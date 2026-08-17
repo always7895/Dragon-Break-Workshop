@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skyrim-modops.invalid/schemas/event62-artifact-manifest.schema.json",
+  "title": "Skyrim ModOps TW Event 62 Artifact Manifest",
+  "type": "object",
+  "required": ["schema_version", "files"],
+  "properties": {
+    "schema_version": {"const": "modops.event62-artifact-manifest.v1"},
+    "files": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["path", "size_bytes", "sha256"],
+        "properties": {
+          "path": {"enum": ["formal-profile-activation-commit-path-qualification.json", "event62-windows-acceptance.json"]},
+          "size_bytes": {"type": "integer", "minimum": 1, "maximum": 2097152},
+          "sha256": {"type": "string", "pattern": "^[A-Fa-f0-9]{64}$"}
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

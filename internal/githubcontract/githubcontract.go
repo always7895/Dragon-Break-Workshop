@@ -22,6 +22,22 @@ func Validate(root string) error {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 	}
+	ci, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		return err
+	}
+	codeql, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "codeql.yml"))
+	if err != nil {
+		return err
+	}
+	for name, text := range map[string]string{"ci.yml": string(ci), "codeql.yml": string(codeql)} {
+		if !strings.Contains(text, `branches: ["main", "develop", "develop/**", "release/**"]`) {
+			return fmt.Errorf("%s does not cover develop/** push branches", name)
+		}
+	}
+	if !strings.Contains(string(ci), `Test-PowerShell-Compatibility.ps1`) {
+		return errors.New("ci.yml does not execute the Windows PowerShell compatibility contract")
+	}
 	dependabot := filepath.Join(root, ".github", "dependabot.yml")
 	if info, err := os.Stat(dependabot); err != nil || !info.Mode().IsRegular() {
 		return errors.New(".github/dependabot.yml is missing or not a regular file")

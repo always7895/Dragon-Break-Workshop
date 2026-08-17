@@ -1,0 +1,28 @@
+{
+  "schema_version": "modops.v450-rc11.1-event62-evidence-contract.v1",
+  "candidate": "0.2.0-preview.4.5.0.rc.11.1",
+  "event": 62,
+  "phase": "FORMAL_PROFILE_ACTIVATION_COMMIT_PATH_QUALIFICATION",
+  "manifest_member": "ARTIFACT-MANIFEST.json",
+  "qualification_report_member": "formal-profile-activation-commit-path-qualification.json",
+  "acceptance_member": "event62-windows-acceptance.json",
+  "expected_members": [
+    "ARTIFACT-MANIFEST.json",
+    "formal-profile-activation-commit-path-qualification.json",
+    "event62-windows-acceptance.json"
+  ],
+  "parent_event": 61,
+  "parent_candidate": "0.2.0-preview.4.5.0.rc.10",
+  "parent_evidence_sha256": "568C1F8469D4339C2C65E4B4B6598A5D31395643AC312BA11022CCE17950DBF1",
+  "qualification_mode": "EVIDENCE_BOUND_READ_ONLY_NO_REEXECUTION",
+  "expected_executor_state": "WAITING_FOR_V450_POST_RC11_HUMAN_AUTHORIZATION_DECISION",
+  "rc10_rerun_authorized": false,
+  "recovery_rerun_authorized": false,
+  "synthetic_candidate_rerun_authorized": false,
+  "modlist_rerun_authorized": false,
+  "production_formal_profile_write_authorized": false,
+  "production_mod_activation_authorized": false,
+  "loot_candidate_sort_authorized": false,
+  "load_order_apply_authorized": false,
+  "cloud_calls_authorized": false
+}

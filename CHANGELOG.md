@@ -1,13 +1,29 @@
-## 0.2.0-preview.4.5.0.rc.11.1 — Commit Path Qualification Policy Parity Corrective Candidate
+## 0.2.0-preview.4.5.0.rc.12.dev.2 — Event 62 Evidence Contract + Rerun Isolation
 
-- Rejects delivered RC11 before Windows target execution as `SUPERVISOR_POLICY_VERSION_PIN_DRIFT`.
-- Restores exact Go / `supervisor-policy.json` / PowerShell 5.1 version parity at `0.2.0-preview.4.5.0.rc.11.1`.
-- Adds an actual package-root policy parity test so release drift cannot hide behind synthetic-only fixtures.
-- Adds exact RC11 static-failure evidence/lock and a regression verifier; RC11 target execution is prohibited.
-- Adds RC10 Event 61 acceptance verifier tests for byte drift, capability drift, unsafe ZIP members, case-fold duplicate ZIP members, and accepted-matrix production-boundary drift.
-- Adds a command-level read-only qualification test proving no parent evidence mutation and no write/rerun authorization.
-- Adds RC11.1 launchers to both Go entry-contract validation and the independent Windows PowerShell 5.1 launcher contract.
-- Preserves `PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZED=false` and `MOD_ACTIVATION=false`.
+- Add an exact, strict Event 62 / RC11.1 Windows evidence ZIP contract and read-only verifier.
+- Bind Event 62 evidence to the RC11.1 qualification version, Event 61 / RC10 parent SHA, 8/8 accepted failure matrix, recovery count 2, and protected-target invariance.
+- Reject traversal, Windows-drive paths, case-colliding members, special ZIP entries, duplicate/unknown JSON fields, payload hash drift, malformed timestamps, rerun claims, and any production capability grant.
+- Parse and hash the same stable evidence bytes to remove the prior hash-then-reopen TOCTOU window.
+- Require Event 62 acceptance timestamps to be RFC3339 UTC and not precede the qualification report timestamp.
+- Hard-disable the RC10 formal-profile failure-injection dispatch after Event 61 so RC12 cannot rerun the accepted failure matrix.
+- Version-pin the RC11.1 qualification command so the RC12 binary cannot rerun RC11.1 or manufacture cross-version Event 62 evidence.
+- Keep verified evidence as `VERIFIED_NOT_SEALED`; exact Event 62 sealing and human authorization remain separate later gates.
+- Extend GitHub push CI/CodeQL branch coverage to `develop/**`, matching the actual development-branch convention.
+
+## 0.2.0-preview.4.5.0.rc.12.dev.1 — Production Formal Profile Write Authorization Gate Preflight
+
+- Start the post-RC11.1 authorization-gate development line without granting any production capability.
+- Add strict pending Event 62 state with duplicate-key and unknown-field rejection.
+- Add a read-only authorization-gate preflight that can only return `BLOCKED_PENDING_EVENT62` until exact RC11.1 Windows acceptance is sealed.
+- Add RC12 DEV1 Windows launcher contracts and policy-version parity.
+- Keep human authorization artifact acceptance, production commit command, Formal Profile write, MOD activation, LOOT sort/apply, and cloud automatic invocation disabled.
+
+## 0.2.0-preview.4.5.0.rc.11.1 — Policy Parity Corrective Candidate
+
+- Reject delivered RC11 before target execution because the Go identity was RC11 while supervisor policy and PowerShell compatibility gate remained pinned to RC10.
+- Restore Go / supervisor-policy / PowerShell identity parity at RC11.1.
+- Lock exact Event 61 / RC10 acceptance and RC11 static failure regression.
+- Preserve evidence-bound, read-only commit-path qualification with no production write authorization.
 
 ## 0.2.0-preview.4.5.0.rc.11 — Formal Profile Activation Commit Path Qualification
 

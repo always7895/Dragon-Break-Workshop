@@ -1,18 +1,32 @@
-# Skyrim ModOps TW v4.5.0 RC11.1
+# Skyrim ModOps TW v4.5.0 RC12 DEV2
 
-`0.2.0-preview.4.5.0.rc.11.1` — **Formal Profile Activation Commit Path Qualification — Policy Parity Corrective Candidate**。
+`0.2.0-preview.4.5.0.rc.12.dev.2` — **Event 62 Evidence Contract + Authorization Gate Preflight**。
 
-RC11 在交付後 source-level 稽核中被判定 `STATIC_FAIL_CLOSED / SUPERVISOR_POLICY_VERSION_PIN_DRIFT`：Go `buildinfo` 已升至 `rc.11`，但 `config/supervisor-policy.json` 與 Windows PowerShell 5.1 compatibility gate 仍鎖在 `rc.10`。RC11 **不得執行 Windows target acceptance**，也不得作為任何後續 acceptance parent。
+RC12 DEV2 在 DEV1 的 fail-closed gate 上加入正式 Event 62 / RC11.1 Windows evidence contract。它只會驗證已由 RC11.1 Windows 測試執行器產生的 evidence ZIP，**不會**從 RC12 重跑 RC11.1 qualification，也不會因 evidence 驗證成功而自動 seal acceptance。
 
-RC11.1 修復 Go / packaged policy / PowerShell 5.1 三方版本 identity parity，並新增實際 package-root parity test、RC11 static-failure regression lock、RC10 Event 61 acceptance verifier 邊界測試，以及 RC11.1 Windows launcher contract。
+RC10 failure-injection 在 RC12 的 command dispatch 也已硬封鎖；即使舊 handler 原始碼仍保留作 regression/lineage 參考，RC12 binary 不可重新執行 Event 61 已採認的 RC10 matrix。Event 62 acceptance timestamp 另必須不早於 qualification timestamp。
 
-正式 Windows 起點：`Start-Here-v450-RC11.1.cmd`。它只執行 package/self-test、RC11 failure regression lock 與 Event 61 / RC10 accepted-parent verification；commit-path qualification **不自動執行**。需要測試時再單獨執行 `Run-v450-RC11.1-Formal-Profile-Activation-Commit-Path-Qualification.cmd`。
+Event 62 ZIP 必須只有三個 root member：`ARTIFACT-MANIFEST.json`、`formal-profile-activation-commit-path-qualification.json`、`event62-windows-acceptance.json`。Verifier 會綁定 RC11.1 candidate、Event 62、Event 61 / RC10 parent SHA `568C1F8469D4339C2C65E4B4B6598A5D31395643AC312BA11022CCE17950DBF1`、8/8 matrix、2 recovery scenarios、`EVIDENCE_BOUND_READ_ONLY_NO_REEXECUTION`，並要求所有 production/rerun capability 仍為 false。
 
-安全邊界不變：`PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZED=false`、`MOD_ACTIVATION=false`、`PRODUCTION_MOD_ACTIVATION_AUTHORIZED=false`、LOOT sort/apply=false、cloud automatic invocation=false。RC10、Recovery、synthetic candidate、modlist transaction 均不得重跑。
+Windows 開發入口：`Start-Here-v450-RC12-DEV2.cmd`。Event 62 evidence 必須由人工明確提供給 `Run-v450-RC12-DEV2-Event62-Evidence-Verify.cmd <Event62-Evidence.zip>`；Start-Here 不會自動執行它。即使 verifier PASS，狀態也只能到 `READY_FOR_EXACT_EVENT62_SEAL_REVIEW`，且 `V450_RC11_1_EVENT62_ACCEPTANCE_SEALED=false`。
 
-# Skyrim ModOps TW v4.5.0 RC11 — REJECTED PRE-TARGET
+安全邊界仍為：`HUMAN_AUTHORIZATION_ARTIFACT_ACCEPTED=false`、`PRODUCTION_COMMIT_COMMAND_AVAILABLE=false`、`PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZED=false`、`MOD_ACTIVATION=false`、`PRODUCTION_MOD_ACTIVATION_AUTHORIZED=false`、`LOOT_CANDIDATE_SORT_AUTHORIZED=false`、`LOAD_ORDER_APPLY_AUTHORIZED=false`、`CLOUD_AUTOMATIC_INVOCATION=false`。
 
-`0.2.0-preview.4.5.0.rc.11` — **Formal Profile Activation Commit Path Qualification（拒絕執行）**。
+# Skyrim ModOps TW v4.5.0 RC12 DEV1
+
+`0.2.0-preview.4.5.0.rc.12.dev.1` — **Production Formal Profile Write Authorization Gate Preflight**。
+
+RC12 DEV1 是下一階段的 fail-closed 開發骨架，不是 production authorization。RC11 因 `SUPERVISOR_POLICY_VERSION_PIN_DRIFT` 永久拒絕；Event 61 / RC10 維持 immutable accepted parent；RC11.1 是 commit-path qualification corrective candidate，但 Event 62 Windows acceptance 尚未 sealed。
+
+因此本版唯一合法 gate 結果是 `BLOCKED_PENDING_EVENT62`。它不接受 human authorization artifact、不提供 production commit command，也不會執行 RC10、Recovery、synthetic candidate、modlist transaction、Formal Profile write、MOD activation 或 LOOT apply。
+
+安全邊界：`PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZED=false`、`MOD_ACTIVATION=false`、`PRODUCTION_MOD_ACTIVATION_AUTHORIZED=false`、`LOOT_CANDIDATE_SORT_AUTHORIZED=false`、`LOAD_ORDER_APPLY_AUTHORIZED=false`、`CLOUD_AUTOMATIC_INVOCATION=false`。
+
+開發入口：`Start-Here-v450-RC12-DEV1.cmd`；preflight 命令：`Run-v450-RC12-DEV1-Authorization-Gate-Preflight.cmd`。
+
+# Skyrim ModOps TW v4.5.0 RC11
+
+`0.2.0-preview.4.5.0.rc.11` — **Formal Profile Activation Commit Path Qualification**。
 
 RC11 以 Event 61 已採認的 RC10 Windows 證據 ZIP（SHA-256 `568C1F8469D4339C2C65E4B4B6598A5D31395643AC312BA11022CCE17950DBF1`）作為 immutable parent。RC10、Recovery、synthetic candidate 與 modlist transaction 均不得重跑。
 

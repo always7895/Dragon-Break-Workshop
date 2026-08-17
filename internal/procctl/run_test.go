@@ -55,7 +55,11 @@ func TestRunWithReportDetectsAndKillsDescendantOnTimeout(t *testing.T) {
 	defer cancel()
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		cmd = exec.Command("cmd", "/c", "start", "/b", "cmd", "/c", "ping 127.0.0.1 -n 10 >nul & ping 127.0.0.1 -n 10 >nul")
+		// Pass the complete command string after /c so cmd.exe, not os/exec
+		// argument quoting, owns the start/background and command-chain syntax.
+		// The outer ping keeps the root alive beyond the context deadline while
+		// start /b creates a real descendant for taskkill /T to clean up.
+		cmd = exec.Command("cmd", "/c", `start "" /b cmd /c "ping 127.0.0.1 -n 10 >nul" & ping 127.0.0.1 -n 10 >nul`)
 	} else {
 		cmd = exec.Command("sh", "-c", "sleep 10 & wait")
 	}

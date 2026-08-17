@@ -143,7 +143,7 @@ func main() {
 	case "v450-rc9-formal-failure-regression-verify":
 		err = cmdV450RC9FormalFailureRegressionVerify(os.Args[2:])
 	case "v450-formal-profile-activation-failure-injection":
-		err = cmdV450FormalProfileActivationFailureInjection(os.Args[2:])
+		err = errors.New("RC10 Formal Profile Activation Failure-Injection rerun is disabled after Event 61 acceptance")
 	case "v450-formal-profile-activation-failure-recover":
 		err = errors.New("RC10 recovery rerun is disabled after Event 61 acceptance")
 	case "v450-rc11-static-failure-regression-verify":
@@ -152,6 +152,10 @@ func main() {
 		err = cmdV450RC10WindowsParentVerify(os.Args[2:])
 	case "v450-formal-profile-activation-commit-path-qualify":
 		err = cmdV450FormalProfileActivationCommitPathQualify(os.Args[2:])
+	case "v450-rc11.1-event62-acceptance-evidence-verify":
+		err = cmdV450RC111Event62AcceptanceEvidenceVerify(os.Args[2:])
+	case "v450-production-formal-profile-write-authorization-gate-preflight":
+		err = cmdV450ProductionFormalProfileWriteAuthorizationGatePreflight(os.Args[2:])
 	case "plan-validate":
 		err = cmdPlanValidate(os.Args[2:])
 	case "run":
@@ -172,7 +176,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Println(`Skyrim ModOps TW v4.5.0 RC11.1 Formal Profile Activation Commit Path Qualification Policy Parity Fix
+	fmt.Println(`Skyrim ModOps TW v4.5.0 RC12 DEV2 Event 62 Evidence Contract + Authorization Gate Preflight
 
 Commands:
   version
@@ -188,12 +192,14 @@ Commands:
   v450-rc7-canary-failure-regression-verify --root <package>
   v450-rc8-windows-parent-verify --root <package>
   v450-rc9-formal-failure-regression-verify --root <package>
-  v450-formal-profile-activation-failure-injection [--package-root <package>] [--out <artifact-dir>]
+  v450-formal-profile-activation-failure-injection [disabled after Event 61]
   v450-rc11-static-failure-regression-verify --root <package>
   v450-rc10-windows-parent-verify --root <package>
-  v450-formal-profile-activation-commit-path-qualify [--package-root <package>] [--out <artifact-dir>]
+  v450-formal-profile-activation-commit-path-qualify [version-pinned to RC11.1; unavailable in RC12]
+  v450-rc11.1-event62-acceptance-evidence-verify --package-root <package> --evidence <event62.zip> [--out <artifact-dir>]
+  v450-production-formal-profile-write-authorization-gate-preflight [--package-root <package>] [--event62-evidence <event62.zip>] [--out <artifact-dir>]
 
-RC11.1 rejects the RC11 policy-parity failure, binds Event 61 / RC10 as an immutable accepted parent, and qualifies the next formal activation commit path from accepted evidence only. It does not rerun RC10, Recovery, synthetic candidate, or modlist operations and performs no protected-environment writes. Production Formal Profile write, MOD activation, LOOT sort/apply, and cloud invocation remain unavailable.`)
+RC12 DEV2 remains fail-closed. It can validate a returned Event 62 / RC11.1 Windows evidence bundle against an exact contract, but validation does not seal acceptance and cannot authorize a production write. RC11.1 qualification cannot be rerun from the RC12 binary. Human authorization remains unaccepted, no production commit command exists, and production Formal Profile write, MOD activation, LOOT sort/apply, and cloud invocation remain unavailable.`)
 }
 
 func cmdPackageVerify(args []string) error {

@@ -80,6 +80,9 @@ func cmdV450RC10WindowsParentVerify(args []string) error {
 }
 
 func cmdV450FormalProfileActivationCommitPathQualify(args []string) error {
+	if buildinfo.Version != "0.2.0-preview.4.5.0.rc.11.1" {
+		return fmt.Errorf("RC11.1 commit-path qualification command is version-pinned and unavailable under %s", buildinfo.Version)
+	}
 	fs := flag.NewFlagSet("v450-formal-profile-activation-commit-path-qualify", flag.ContinueOnError)
 	root := fs.String("package-root", exeDir(), "package root")
 	out := fs.String("out", "", "optional package-local artifact directory")
