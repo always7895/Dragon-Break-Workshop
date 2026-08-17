@@ -1,0 +1,166 @@
+{
+  "schema_version": "modops.supervisor-plan.v3",
+  "job_id": "V450-RC4-SUPERVISOR-SELF-VALIDATION-001",
+  "description": "Non-interfering deterministic validation of the v4.5.0 RC4 isolated activation qualification implementation, exact RC3 Windows acceptance parent, RC1/RC2 fail-closed regressions, official MO2 + / - / * modlist writer compatibility, and exact LOOT bridge lock. No formal Profile write, production MOD activation, candidate sort, or load-order apply is authorized.",
+  "mode": "NON_INTERFERING_VALIDATION",
+  "variables": {},
+  "protected_targets": [
+    {
+      "id": "v450-rc2-policy-file",
+      "path": "${PACKAGE_ROOT}/config/supervisor-policy.json",
+      "kind": "FILE",
+      "required": true,
+      "max_files": 1,
+      "max_bytes": 1048576
+    }
+  ],
+  "executor": {
+    "id": "version-probe",
+    "access_mode": "PACKAGE_READ_ONLY",
+    "executable": "${PACKAGE_ROOT}/ModOpsSupervisor.exe",
+    "expected_executable_sha256": "883DFE19D3D9E4809F4335ECFDA0FF7C65319E60C2DC473AA0BD66C43963938B",
+    "arguments": [
+      "version"
+    ],
+    "working_directory": "${PACKAGE_ROOT}",
+    "timeout_seconds": 60,
+    "expected_exit_codes": [
+      0
+    ],
+    "required_markers": [
+      "0.2.0-preview.4.5.0.rc.4"
+    ],
+    "forbidden_markers": [
+      "ERROR:",
+      "CURRENT_WORK_INTERFERENCE=true"
+    ],
+    "environment": {}
+  },
+  "automated_tests": [
+    {
+      "id": "package-verify",
+      "access_mode": "PACKAGE_READ_ONLY",
+      "executable": "${PACKAGE_ROOT}/ModOpsSupervisor.exe",
+      "expected_executable_sha256": "883DFE19D3D9E4809F4335ECFDA0FF7C65319E60C2DC473AA0BD66C43963938B",
+      "arguments": [
+        "package-verify",
+        "--root",
+        "${PACKAGE_ROOT}"
+      ],
+      "working_directory": "${PACKAGE_ROOT}",
+      "timeout_seconds": 120,
+      "expected_exit_codes": [
+        0
+      ],
+      "required_markers": [
+        "PACKAGE_VERIFY=PASS"
+      ],
+      "forbidden_markers": [
+        "PACKAGE_VERIFY=FAIL"
+      ],
+      "environment": {}
+    },
+    {
+      "id": "supervisor-self-test",
+      "access_mode": "PACKAGE_READ_ONLY",
+      "executable": "${PACKAGE_ROOT}/ModOpsSupervisor.exe",
+      "expected_executable_sha256": "883DFE19D3D9E4809F4335ECFDA0FF7C65319E60C2DC473AA0BD66C43963938B",
+      "arguments": [
+        "self-test",
+        "--root",
+        "${PACKAGE_ROOT}"
+      ],
+      "working_directory": "${PACKAGE_ROOT}",
+      "timeout_seconds": 300,
+      "expected_exit_codes": [
+        0
+      ],
+      "required_markers": [
+        "MODOPS_SUPERVISOR_SELF_TEST=PASS",
+        "PROVIDER_ADAPTER_MOCK_MATRIX=PASS",
+        "V440_RC1_QUALIFICATION_MATRIX_IMPLEMENTED=true",
+        "CLOUD_AUTOMATIC_INVOCATION=false",
+        "WINDOWS_RC20_LIVE_COUNCIL_FAILURE_REGRESSION=PASS",
+        "STRUCTURED_LOCAL_RECEIPT_QUALIFICATION=PASS",
+        "LOCAL_LIVE_QUALIFICATION_POLICY=PASS",
+        "REQUIRED_LIVE_ADVISORY_QUORUM=PASS",
+        "EVIDENCE_BOUND_AGENT_RECEIPT_V2=PASS",
+        "LOCAL_MODEL_IDENTITY_ATTESTATION=PASS",
+        "LOOPBACK_NO_PROXY_REDIRECT_HARDENING=PASS",
+        "STRICT_MODEL_CATALOG_PARSING=PASS",
+        "STRICT_OPENAI_RESPONSE_ENVELOPE=PASS",
+        "RESPONSE_MODEL_IDENTITY_BINDING=PASS",
+        "LEGACY_COUNCIL_TOTAL_QUORUM=PASS",
+        "WINDOWS_RC21_FINAL_ACCEPTANCE_REGRESSION=PASS",
+        "FINAL_V430_RC21_ACCEPTANCE_REGRESSION=PASS",
+        "GITHUB_AUTOMATION_CONTRACT=PASS",
+        "SUPERVISOR_HARDENING_CONTRACT=PASS",
+        "PACKAGE_ROOT_IMPLICIT_PROTECTION=PASS",
+        "STABLE_PROTECTED_SNAPSHOT_CAPTURE=PASS",
+        "PINNED_RECEIPT_ONLY_RUNTIME_VALIDATION=PASS",
+        "PINNED_AGENT_RECEIPT_RUNTIME_VALIDATION=PASS",
+        "EXECUTABLE_RUNTIME_PIN_REVALIDATION=PASS",
+        "PACKAGE_READ_ONLY_NO_DIRECTORY_CREATION=PASS",
+        "OBSERVED_MODEL_ROUTE_ATTESTATION=PASS",
+        "MODEL_PATH_CORROBORATION=PASS",
+        "STABLE_PACKAGE_AND_ARTIFACT_HASHING=PASS",
+        "POWERSHELL_POLICY_SCHEMA_PARITY=PASS",
+        "POWERSHELL_POLICY_VERSION_PARITY=PASS",
+        "V450_RC1_INSTALLER_FAILURE_REGRESSION=PASS",
+        "V450_RC2_TARGET_PREFLIGHT_FAILURE_REGRESSION=PASS",
+        "V450_MO2_FOREIGN_MOD_ASTERISK_PREFIX_COMPATIBILITY=PASS",
+        "V440_FINAL_ACCEPTANCE_PARENT_LOCK=PASS",
+        "V450_ACTIVATION_TARGET_PREFLIGHT_IMPLEMENTED=true",
+        "V450_RC2_RERUN=PROHIBITED"
+      ],
+      "forbidden_markers": [
+        "ERROR:"
+      ],
+      "environment": {}
+    }
+  ],
+  "agent_council": {
+    "mode": "DETERMINISTIC_ONLY",
+    "deterministic_core_required": true,
+    "no_ai_fallback": "BUILTIN_DETERMINISTIC",
+    "local_automatic_invocation": false,
+    "cloud_automatic_invocation": false,
+    "max_parallel": 1,
+    "minimum_receipts": 1,
+    "minimum_agreement": 1,
+    "agents": [],
+    "quorum_policy": "DIVERSITY_AWARE_MAJORITY",
+    "minimum_advisory_receipts": 0,
+    "minimum_advisory_agreement": 0
+  },
+  "read_only_reviewer": {
+    "mode": "BUILTIN_DETERMINISTIC",
+    "required_evidence": [],
+    "required_evidence_refs": [
+      "executor-result.json",
+      "automated-test-results.json",
+      "agent-council-result.json",
+      "protected-before.json",
+      "protected-after.json"
+    ],
+    "max_findings": 100
+  },
+  "exception_arbitration": {
+    "mode": "EXCEPTION_ONLY_MULTI_PROVIDER",
+    "automatic_invocation": false,
+    "hard_failures_overridable": false,
+    "triggers": [
+      "REVIEW_INCONCLUSIVE",
+      "POLICY_CONFLICT",
+      "REPEATED_FAILURE"
+    ],
+    "allowed_providers": [
+      "openai-codex-cli",
+      "anthropic-claude-code",
+      "google-gemini-cli",
+      "google-antigravity-cli",
+      "github-copilot-cli",
+      "opencode-cli"
+    ]
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skyrim-modops.local/schemas/v450-activation-failure-matrix.schema.json",
+  "title": "Skyrim ModOps TW v4.5 Activation Failure-Injection Matrix",
+  "type": "object",
+  "required": [
+    "schema_version", "version", "passed", "phase", "scenario_count", "scenarios_passed",
+    "recovery_used_scenarios", "scenarios", "all_expected_failures_rolled_back",
+    "all_protected_targets_unchanged", "real_mo2_write_attempted", "formal_profile_write_attempted",
+    "production_mod_activation_authorized", "loot_candidate_sort_executed", "load_order_applied", "cloud_calls_made"
+  ],
+  "properties": {
+    "schema_version": {"const": "modops.v450-activation-failure-matrix.v1"},
+    "version": {"type": "string"},
+    "passed": {"type": "boolean"},
+    "phase": {"const": "ACTIVATION_FAILURE_INJECTION_RECOVERY_QUALIFICATION"},
+    "scenario_count": {"const": 8},
+    "scenarios_passed": {"const": 8},
+    "recovery_used_scenarios": {"const": 2},
+    "scenarios": {"type": "array", "minItems": 8, "maxItems": 8},
+    "all_expected_failures_rolled_back": {"const": true},
+    "all_protected_targets_unchanged": {"const": true},
+    "real_mo2_write_attempted": {"const": true},
+    "real_mo2_write_scope": {"const": "DISPOSABLE_QUALIFICATION_MOD_AND_PROFILE_ONLY"},
+    "mod_activation_attempted": {"const": true},
+    "mod_activation_scope": {"const": "DISPOSABLE_PROFILE_ONLY"},
+    "formal_profile_write_attempted": {"const": false},
+    "production_mod_activation_authorized": {"const": false},
+    "loot_candidate_sort_executed": {"const": false},
+    "load_order_applied": {"const": false},
+    "cloud_calls_made": {"const": false}
+  },
+  "additionalProperties": true
+}

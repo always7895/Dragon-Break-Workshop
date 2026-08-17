@@ -1,0 +1,14 @@
+{
+  "schema_version": "modops.v450-rc11-static-failure-lock.v1",
+  "rejected_candidate": "0.2.0-preview.4.5.0.rc.11",
+  "classification": "SUPERVISOR_POLICY_VERSION_PIN_DRIFT",
+  "evidence": {
+    "relative_path": "fixtures/v450-rc11-failure/RC11-Policy-Parity-Failure.json",
+    "size_bytes": 1201,
+    "sha256": "86641DABDC2E49F8348772C0BE1B4F026B952257F43C96C9D059C87D2938721C"
+  },
+  "target_execution_authorized": false,
+  "production_formal_profile_write_authorized": false,
+  "production_mod_activation_authorized": false,
+  "superseded_by": "0.2.0-preview.4.5.0.rc.11.1"
+}

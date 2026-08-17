@@ -1,0 +1,52 @@
+{
+  "schema_version": "modops.v450-rc8-windows-acceptance-lock.v1",
+  "accepted_candidate": "0.2.0-preview.4.5.0.rc.8",
+  "classification": "WINDOWS_FORMAL_PROFILE_ACTIVATION_CANARY_PASS_ROLLED_BACK",
+  "evidence": {
+    "filename": "ModOps-v450-RC8-Formal-Profile-Activation-Canary-20260817-010523.349.zip",
+    "relative_path": "fixtures/v450-rc8-acceptance/ModOps-v450-RC8-Formal-Profile-Activation-Canary-20260817-010523.349.zip",
+    "size_bytes": 25991,
+    "sha256": "456A215D8D2F3840AB7CF98928950583E28C49D4FB7886CB545E6CD278FE4BB1"
+  },
+  "release_checkpoint": {
+    "build_validation_relative_path": "fixtures/v450-rc8-acceptance/Skyrim-ModOps-TW-v4.5.0-RC8-Build-Validation.json",
+    "build_validation_size_bytes": 12755,
+    "build_validation_sha256": "0E00080A116A7173E9EF88C7C0DC7EC4B551D4DC3539AB3D862B9CB51F08FB7C",
+    "final_sums_relative_path": "fixtures/v450-rc8-acceptance/Skyrim-ModOps-TW-v4.5.0-RC8-FINAL-SHA256SUMS.txt",
+    "final_sums_size_bytes": 1319,
+    "final_sums_sha256": "68289F00A0894679611A7536FA28D5DDB2F76286F90080106668376FA0E3AE2D",
+    "delivery_size_bytes": 6061914,
+    "delivery_sha256": "E85D2BB85D14E102BA7EA40158B36ED141DBF86EC32717A05F016B79A5A5E32A",
+    "win64_size_bytes": 4730255,
+    "win64_sha256": "18E13118A32D018B915F04C72EA4B457822E92A3637E92C217D0B191EB12DDB9",
+    "source_size_bytes": 1429302,
+    "source_sha256": "5A4778EF0BEC68B0D284472C69BB0CB9331C006DD835B4285B4D072DD2D2827D",
+    "executable_size_bytes": 9267712,
+    "executable_sha256": "00361334FA7009B5AA37EC9ED119D78A85AFE6EC6A20F3753A9134AA72749AE6",
+    "build_checks": "71/71 PASS",
+    "windows_target_was_pending_at_build_time": true
+  },
+  "expected": {
+    "report_member": "formal-profile-activation-canary.json",
+    "report_sha256": "9E63B235099656255DA2627492813BCEF988E0EA5D62A5E11AFC31044D5760E4",
+    "passed": true,
+    "transaction_id": "c2718c7e5b0b",
+    "candidate_mod_name": "_ModOpsFormalActivationCandidate-025bf2b11297",
+    "current_modlist_sha256": "375B8A9A5DC27748B957FB54CB0570AA9A307206B8FF20B3EF69DA099583A9B1",
+    "proposed_modlist_sha256": "C8D4873078E0002A109BE91D5014CCE086641C4394DA71DD608EA6326641E54C",
+    "candidate_entry_count": 1,
+    "candidate_enabled": true,
+    "formal_profile_sha256": "0415628AB73C03A0A7E6A0B1544E3CE8836B5CF9B0438FDE372B8DD54FC8800A",
+    "overwrite_sha256": "C618818B9879FAD3DA663AA7449A7D278624FF7504022FCC58B84AA911E52BA7",
+    "mods_inventory_sha256": "A0E8566005EB9F0D94D776A052EA48BE3CAEDD99B2C753F25213D81BCD6011FA",
+    "mo2_write_count": 15
+  },
+  "formal_failure_injection_authorized": true,
+  "formal_recovery_qualification_authorized": true,
+  "production_candidate_repository_install_authorized": false,
+  "production_formal_profile_write_authorized": false,
+  "production_mod_activation_authorized": false,
+  "loot_candidate_sort_authorized": false,
+  "load_order_apply_authorized": false,
+  "cloud_calls_authorized": false
+}

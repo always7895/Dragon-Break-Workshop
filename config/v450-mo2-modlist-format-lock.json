@@ -1,0 +1,11 @@
+{
+  "schema_version": "modops.v450-mo2-modlist-format-lock.v1",
+  "repository": "ModOrganizer2/modorganizer",
+  "commit_sha": "4907704797c66b64aab98a8bc4643109e784633e",
+  "source_path": "src/profile.cpp",
+  "enabled_prefix": "+",
+  "disabled_prefix": "-",
+  "foreign_prefix": "*",
+  "policy": "ACCEPT_ONLY_OFFICIAL_WRITER_PREFIXES_FAIL_CLOSED_ON_UNKNOWN_PREFIX",
+  "reason": "MO2 Profile::doWriteModlist emits * for foreign mods, + for enabled regular mods, and - for disabled regular mods."
+}

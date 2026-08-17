@@ -1,0 +1,58 @@
+{
+  "schema_version": "modops.final-acceptance-regression-lock.v4.3.1",
+  "accepted_release_version": "0.2.0-preview.4.3.0",
+  "accepted_runtime_candidate": "0.2.0-preview.4.3.0.rc.21",
+  "accepted_installer_hotfix": "installer.hf.1",
+  "promotion_mode": "EXACT_RC21_ACCEPTED_RUNTIME_BYTES_NO_REBUILD",
+  "final_delivery": {
+    "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.3.0-Final-Accepted-RC21-Delivery.zip",
+    "size": 7694985,
+    "sha256": "E93E834314A2E3ADFB30F3B898B6E649473A2EA598F6A97BE8B14E475285E50F"
+  },
+  "accepted_runtime": {
+    "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.3.0.rc.21-Structured-Local-Receipt-Live-Council-Qualification-Win64.zip",
+    "size": 3326341,
+    "sha256": "4DA95275D2A70FC7D09470F386CBAFDCF1957D8E06314B35963642E7BDF12808"
+  },
+  "bundled_evidence": {
+    "ModOps-RC21-Automatic-Discovery-20260815-173034.713.zip": {
+      "size": 13717,
+      "sha256": "E9250C46BB03534EA7D9A3D2EA7AF97FF2F50333BA68A0BB97C71169AC860C1B"
+    },
+    "ModOps-RC21-Installer-HF1-Evidence-20260815-173100.zip": {
+      "size": 4119,
+      "sha256": "97FA65EF3C36D01E199CD17B909B7A9052952FB1A21391FFE1490C035A94D341"
+    },
+    "ModOps-RC21-Qualification-Matrix-20260815-160854.736.zip": {
+      "size": 190344,
+      "sha256": "B752D9AED02E43F540CA021BB09E943FA120C395F4CB561DA09E3B9C354B32D9"
+    },
+    "ModOps-RC21-Supervisor-Self-Validation-20260815-160939.701.zip": {
+      "size": 23801,
+      "sha256": "D9763D2461DFAB488F5F5397788967B64AB885D9ACB47EEF21590ABB688F9644"
+    },
+    "Skyrim-ModOps-TW-v4.3.0-Final-Accepted-RC21-Independent-Audit.json": {
+      "size": 17800,
+      "sha256": "C7F7349B23B7A132D93D0F33638B7C8CE6F2F25022BEC983F62699CF91C27BF3"
+    },
+    "Skyrim-ModOps-TW-v4.3.0-Final-Accepted-RC21-Validation.json": {
+      "size": 16568,
+      "sha256": "C8EAFEE930DA09FCC4B9C6576A1AEDE0B633A07A7C73C3476FA52ABCF6D7F528"
+    }
+  },
+  "required_matrix_modes": [
+    "NO_AI_DETERMINISTIC",
+    "ONE_LOCAL_MODEL_SEQUENTIAL_ROLES",
+    "THREE_LOCAL_MODEL_COUNCIL",
+    "ONE_LOCAL_MODEL_FAILS_MIDRUN",
+    "LOCAL_ENDPOINT_UNAVAILABLE",
+    "ALL_CLOUD_PROVIDERS_UNAVAILABLE",
+    "EXPLICIT_HYBRID_PROVIDER_MOCK_RECEIPT"
+  ],
+  "required_installer_markers": [
+    "V430_RC21_INSTALLER_HF1=PASS",
+    "EXTERNAL_ATTRIBUTES_SIGNED_INT32_REINTERPRETATION=PASS",
+    "SECURE_EXTRACTION_PREFLIGHT=PASS",
+    "V430_RC21_DELIVERY_INSTALL=PASS"
+  ]
+}

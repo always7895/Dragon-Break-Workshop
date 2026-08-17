@@ -1,0 +1,22 @@
+{
+  "schema_version": "modops.windows-supervisor-e2e-lock.v1",
+  "accepted_version": "0.2.0-preview.4.3.0.rc.17",
+  "artifact": {
+    "filename": "ModOps-RC17-Supervisor-Self-Validation-20260815-081356.973.zip",
+    "size_bytes": 16214,
+    "sha256": "2BE446979DD753CBA190236BCDA291B39C1BED92E155241AEACE5B444D0FF33D"
+  },
+  "accepted_result": {
+    "decision": "PASS",
+    "decision_class": "DETERMINISTIC_PASS",
+    "protected_unchanged": true,
+    "current_work_interference": false,
+    "codex_automatic_invocation": false,
+    "formal_write_attempted": false
+  },
+  "known_rc17_entry_defects": [
+    "delivery installer PowerShell foreach grammar missing whitespace before '['",
+    "runtime wrapper duplicated Go artifact packaging and failed ZipArchiveMode resolution on Windows PowerShell 5.1"
+  ],
+  "rc18_rule": "Preserve the validated Go pipeline semantics, replace only the defective Windows entry path, and keep Codex exception-only."
+}

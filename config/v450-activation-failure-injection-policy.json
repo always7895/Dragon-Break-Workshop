@@ -1,0 +1,34 @@
+{
+  "schema_version": "modops.v450-activation-failure-injection-policy.v1",
+  "phase": "ACTIVATION_FAILURE_INJECTION_RECOVERY_QUALIFICATION",
+  "qualification_mod_prefix": "_ModOpsActivationQualification-",
+  "qualification_profile_prefix": "_ModOpsActivationProfile-",
+  "profile_copy_excluded_directories": ["saves", "_saves"],
+  "real_mo2_write_scope": "DISPOSABLE_QUALIFICATION_MOD_AND_PROFILE_ONLY",
+  "mod_activation_scope": "DISPOSABLE_PROFILE_ONLY",
+  "formal_profile_write_authorized": false,
+  "production_mod_activation_authorized": false,
+  "loot_candidate_sort_authorized": false,
+  "load_order_apply_authorized": false,
+  "cloud_calls_authorized": false,
+  "failure_points": [
+    "AFTER_QUALIFICATION_MOD_DIRECTORY_CREATION",
+    "AFTER_FIRST_MOD_FILE",
+    "AFTER_QUALIFICATION_MOD_EXTRACTION",
+    "AFTER_QUALIFICATION_PROFILE_CLONE",
+    "AFTER_ACTIVATION_MODLIST_WRITE",
+    "VALIDATION_FAILURE",
+    "SIMULATED_PROCESS_INTERRUPTION",
+    "ROLLBACK_INTERRUPTION"
+  ],
+  "recovery_required_points": [
+    "SIMULATED_PROCESS_INTERRUPTION",
+    "ROLLBACK_INTERRUPTION"
+  ],
+  "package_local_fixture": {
+    "filename": "synthetic-harmless-mod.zip",
+    "relative_path": "fixtures/v440/synthetic-harmless-mod.zip",
+    "size_bytes": 852,
+    "sha256": "C5B958481464A367086F3C958657D50517F9DC1F0A9464BA3D5F079BC7DB51AF"
+  }
+}

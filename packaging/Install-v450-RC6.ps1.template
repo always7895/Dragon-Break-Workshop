@@ -1,0 +1,258 @@
+﻿#Requires -Version 5.1
+[CmdletBinding()]
+param()
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$PackageRoot = $PSScriptRoot
+$Desktop = [Environment]::GetFolderPath('Desktop')
+if ([string]::IsNullOrWhiteSpace($Desktop)) { throw 'Desktop path could not be resolved.' }
+$TestRoot = Join-Path $Desktop 'test'
+$Target = Join-Path $TestRoot 'ModOps-v450-RC6'
+$Win64Zip = Join-Path $PackageRoot 'ModOps-v450-RC6-Win64.zip'
+$SourceZip = Join-Path $PackageRoot 'ModOps-v450-RC6-Source.zip'
+$ExpectedWin64 = '@@WIN64_SHA256@@'
+$ExpectedSource = '@@SOURCE_SHA256@@'
+$ExpectedRuntimeFiles = @@RUNTIME_FILES@@
+$ExpectedManifestFiles = @@MANIFEST_FILES@@
+$ExpectedLedgerFiles = @@LEDGER_FILES@@
+
+function Get-SHA256([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','') }
+        finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
+
+function Get-RelativePath([string]$Root,[string]$Path) {
+    $r = [Uri]((Resolve-Path -LiteralPath $Root).Path.TrimEnd('\') + '\')
+    $p = [Uri](Resolve-Path -LiteralPath $Path).Path
+    return [Uri]::UnescapeDataString($r.MakeRelativeUri($p).ToString()).Replace('/','\')
+}
+
+function Assert-Ledger([string]$Root,[int]$Expected) {
+    $ledger = Join-Path $Root 'SHA256SUMS.txt'
+    if (-not (Test-Path -LiteralPath $ledger -PathType Leaf)) { throw 'SHA256SUMS.txt missing.' }
+    $lines = @([IO.File]::ReadAllLines($ledger,[Text.Encoding]::UTF8) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($lines.Count -ne $Expected) { throw "SHA256SUMS count mismatch: $($lines.Count) != $Expected" }
+    $seen = @{}
+    foreach ($line in $lines) {
+        if ($line -notmatch '^([A-Fa-f0-9]{64})  (.+)$') { throw "Invalid SHA256SUMS line: $line" }
+        $rel = $Matches[2].Replace('/','\')
+        if ($rel.Contains('..') -or [IO.Path]::IsPathRooted($rel)) { throw "Unsafe ledger path: $rel" }
+        $key = $rel.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { throw "Duplicate ledger path: $rel" }
+        $seen[$key] = $true
+        $path = Join-Path $Root $rel
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Ledger file missing: $rel" }
+        if ((Get-SHA256 $path) -ne $Matches[1].ToUpperInvariant()) { throw "Ledger hash mismatch: $rel" }
+    }
+    return $lines.Count
+}
+
+function Assert-Manifest([string]$Root,[int]$Expected) {
+    $path = Join-Path $Root 'PACKAGE-MANIFEST.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'PACKAGE-MANIFEST.json missing.' }
+    $m = [IO.File]::ReadAllText($path,[Text.Encoding]::UTF8) | ConvertFrom-Json
+    if ($m.version -ne '0.2.0-preview.4.5.0.rc.6') { throw 'Runtime manifest version mismatch.' }
+    $props = @($m.files.PSObject.Properties)
+    if ($props.Count -ne $Expected) { throw "Manifest count mismatch: $($props.Count) != $Expected" }
+    $seen = @{}
+    foreach ($prop in $props) {
+        $rel = ([string]$prop.Name).Replace('/','\')
+        $key = $rel.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { throw "Duplicate manifest path: $rel" }
+        $seen[$key] = $true
+        $file = Join-Path $Root $rel
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Manifest file missing: $rel" }
+        if ((Get-SHA256 $file) -ne ([string]$prop.Value).ToUpperInvariant()) { throw "Manifest hash mismatch: $rel" }
+    }
+    $actual = @(Get-ChildItem -LiteralPath $Root -File -Recurse | ForEach-Object { Get-RelativePath $Root $_.FullName })
+    if ($actual.Count -ne ($Expected + 1)) { throw "Runtime physical file count mismatch: $($actual.Count) != $($Expected + 1)" }
+    return $props.Count
+}
+
+function Assert-BOM([string]$Root) {
+    $files = @(Get-ChildItem -LiteralPath $Root -Filter '*.ps1' -File -Recurse)
+    foreach ($file in $files) {
+        $b = [IO.File]::ReadAllBytes($file.FullName)
+        if ($b.Length -lt 3 -or $b[0] -ne 0xEF -or $b[1] -ne 0xBB -or $b[2] -ne 0xBF) { throw "UTF-8 BOM missing: $($file.FullName)" }
+        $tokens=$null; $errors=$null
+        [void][Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$errors)
+        if (@($errors).Count -ne 0) { throw "PowerShell AST error: $($file.FullName)" }
+    }
+    return $files.Count
+}
+
+function Assert-Runtime([string]$Root) {
+    $mf = Assert-Manifest $Root $ExpectedManifestFiles
+    $lf = Assert-Ledger $Root $ExpectedLedgerFiles
+    $bf = Assert-BOM $Root
+    $count = @(Get-ChildItem -LiteralPath $Root -File -Recurse).Count
+    if ($count -ne $ExpectedRuntimeFiles) { throw "Runtime file count mismatch: $count != $ExpectedRuntimeFiles" }
+    return [pscustomobject]@{ Manifest=$mf; Ledger=$lf; BOM=$bf; Files=$count }
+}
+
+function Test-ReservedName([string]$Name) {
+    $base = [IO.Path]::GetFileNameWithoutExtension($Name).TrimEnd(' ','.').ToUpperInvariant()
+    return $base -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$'
+}
+
+function Expand-SecureZip([string]$Zip,[string]$Destination,[string]$ExpectedRoot) {
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Directory]::CreateDirectory($Destination) | Out-Null
+    $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+        if ($archive.Entries.Count -gt 4096) { throw 'ZIP entry count exceeds bound.' }
+        $seen=@{}; [Int64]$total=0; [int]$maxLength=0
+        foreach ($entry in $archive.Entries) {
+            $name = $entry.FullName
+            if ([string]::IsNullOrWhiteSpace($name)) { continue }
+            if ($name.Contains('\') -or $name.Contains('//') -or $name.Contains(':') -or $name.StartsWith('/') -or $name -match '(^|/)\.\.(/|$)') { throw "Unsafe ZIP entry: $name" }
+            $segments = @($name.TrimEnd('/').Split('/'))
+            if ($segments.Count -eq 0 -or $segments[0] -ne $ExpectedRoot) { throw "Unexpected ZIP root: $name" }
+            foreach ($segment in $segments) {
+                if ([string]::IsNullOrWhiteSpace($segment) -or $segment.EndsWith(' ') -or $segment.EndsWith('.') -or (Test-ReservedName $segment)) { throw "Unsafe Windows ZIP segment: $segment" }
+                foreach ($c in [IO.Path]::GetInvalidFileNameChars()) { if ($segment.IndexOf($c) -ge 0) { throw "Invalid Windows filename: $segment" } }
+            }
+            $key = $name.TrimEnd('/').Normalize([Text.NormalizationForm]::FormC).ToLowerInvariant()
+            if ($seen.ContainsKey($key)) { throw "Case/NFC ZIP collision: $name" }
+            $seen[$key]=$true
+            # ZipArchiveEntry.ExternalAttributes is Int32. Unix mode bits commonly set bit 31,
+            # so a direct [uint32] cast fails in Windows PowerShell 5.1. Reinterpret the
+            # signed Int32 bytes instead of performing a numeric conversion.
+            [byte[]]$externalAttributeBytes = [BitConverter]::GetBytes([int32]$entry.ExternalAttributes)
+            [uint32]$externalAttributes = [BitConverter]::ToUInt32($externalAttributeBytes,0)
+            [uint32]$unixEntryType = (($externalAttributes -shr 16) -band 0xF000)
+            [uint32]$dosAttributes = ($externalAttributes -band 0xFFFF)
+            if (($dosAttributes -band [uint32]([IO.FileAttributes]::ReparsePoint)) -ne 0) {
+                throw "Reparse-point ZIP entry prohibited: $name"
+            }
+            if ($unixEntryType -ne 0 -and $unixEntryType -ne 0x4000 -and $unixEntryType -ne 0x8000) {
+                throw "Symlink/special ZIP entry prohibited: $name"
+            }
+            if (-not $name.EndsWith('/')) { $total += $entry.Length }
+            if ($total -gt 536870912) { throw 'ZIP uncompressed size exceeds 512 MiB.' }
+            $target = Join-Path $Destination ($name.Replace('/','\'))
+            $full = [IO.Path]::GetFullPath($target)
+            $rootFull = [IO.Path]::GetFullPath($Destination).TrimEnd('\') + '\'
+            if (-not $full.StartsWith($rootFull,[StringComparison]::OrdinalIgnoreCase)) { throw "ZIP traversal: $name" }
+            if ($full.Length -ge 240) { throw "Extracted path exceeds safety bound: $($full.Length) $full" }
+            if ($full.Length -gt $maxLength) { $maxLength=$full.Length }
+        }
+        foreach ($entry in $archive.Entries) {
+            if ([string]::IsNullOrWhiteSpace($entry.FullName)) { continue }
+            $target = Join-Path $Destination ($entry.FullName.Replace('/','\'))
+            if ($entry.FullName.EndsWith('/')) { [IO.Directory]::CreateDirectory($target) | Out-Null; continue }
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+            $input=$entry.Open()
+            try {
+                $output=[IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                try { $input.CopyTo($output) } finally { $output.Dispose() }
+            } finally { $input.Dispose() }
+        }
+        return $maxLength
+    } finally { $archive.Dispose() }
+}
+
+New-Item -ItemType Directory -Path $TestRoot -Force | Out-Null
+if ((Get-SHA256 $Win64Zip) -ne $ExpectedWin64) { throw 'Win64 ZIP SHA-256 mismatch.' }
+if ((Get-SHA256 $SourceZip) -ne $ExpectedSource) { throw 'Source ZIP SHA-256 mismatch.' }
+
+$outerManifest = Assert-Manifest $PackageRoot 8
+$outerLedger = Assert-Ledger $PackageRoot 7
+
+$already = $false
+$extractor='DOTNET_ZIPARCHIVE_SECURE'
+$maxPath=0
+$stage = Join-Path $TestRoot ('.m32-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
+try {
+    # Always exercise the secure extraction path, even when an exact Runtime is
+    # already installed. This prevents a stale pre-existing target from hiding a
+    # regression in ZipArchiveEntry.ExternalAttributes or path validation.
+    $maxPath = Expand-SecureZip $Win64Zip (Join-Path $stage 'x') 'ModOps-v450-RC6'
+    $extracted = Join-Path (Join-Path $stage 'x') 'ModOps-v450-RC6'
+    $null = Assert-Runtime $extracted
+    if (Test-Path -LiteralPath $Target -PathType Container) {
+        $null = Assert-Runtime $Target
+        $already=$true
+        $extractor='DOTNET_ZIPARCHIVE_SECURE_PREFLIGHT_EXISTING_EXACT_RUNTIME'
+    } else {
+        [IO.Directory]::Move($extracted,$Target)
+    }
+} finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+}
+$runtime = Assert-Runtime $Target
+$exe = Join-Path $Target 'ModOpsSupervisor.exe'
+& $exe version | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'Runtime version probe failed.' }
+& $exe package-verify --root $Target | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'Runtime package-verify failed.' }
+& $exe self-test --root $Target | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'Runtime self-test failed.' }
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Target 'scripts\Test-PowerShell-Compatibility.ps1') | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'PowerShell 5.1 self-test failed.' }
+
+# RC6 installation qualifies package/runtime/v4.4 Final identity, RC1/RC2 regressions, and exact RC3/RC4/RC5 Windows parent acceptance.
+# Formal Profile Activation Preflight is deliberately not autorun and is read-only. It computes candidate bytes/write-sets without MO2 writes.
+& $exe v450-rc1-installer-failure-regression-verify --root $Target | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'v4.5.0 RC1 installer failure regression verification failed.' }
+
+& $exe v450-rc2-target-preflight-failure-regression-verify --root $Target | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'v4.5.0 RC2 target-preflight failure regression verification failed.' }
+
+& $exe v450-v440-final-parent-verify --root $Target | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'v4.4.0 Final acceptance parent verification failed.' }
+
+& $exe v450-rc3-windows-parent-verify --root $Target | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'v4.5.0 RC3 Windows acceptance parent verification failed.' }
+
+& $exe v450-rc4-windows-parent-verify --root $Target | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'v4.5.0 RC4 Windows isolated-activation acceptance parent verification failed.' }
+
+& $exe v450-rc5-windows-parent-verify --root $Target | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'v4.5.0 RC5 Windows activation failure/recovery acceptance parent verification failed.' }
+
+Write-Host 'EXTERNAL_ATTRIBUTES_SIGNED_INT32_REINTERPRETATION=PASS'
+Write-Host 'SECURE_EXTRACTION_PREFLIGHT=PASS'
+Write-Host 'V450_RC6_INSTALLER=PASS' -ForegroundColor Green
+Write-Host 'V450_RC6_DELIVERY_INSTALL=PASS' -ForegroundColor Green
+Write-Host "V450_RC6_ALREADY_INSTALLED_BYTES_EXACT=$($already.ToString().ToLowerInvariant())"
+Write-Host "SECURE_EXTRACTOR=$extractor"
+Write-Host "MAX_EXTRACTED_PATH_LENGTH=$maxPath"
+Write-Host "V450_RC6_FILES=$($runtime.Files)"
+Write-Host "PACKAGE_MANIFEST_VERIFIED=$($runtime.Manifest)"
+Write-Host "SHA256SUMS_VERIFIED=$($runtime.Ledger)"
+Write-Host "POWERSHELL_BOM_VERIFIED=$($runtime.BOM)"
+Write-Host 'RUNTIME_EXECUTION_QUALIFIED=PASS'
+Write-Host 'WINDOWS_PACKAGE_VERIFY=PASS'
+Write-Host 'WINDOWS_SUPERVISOR_SELF_TEST=PASS'
+Write-Host 'WINDOWS_POWERSHELL_SELF_TEST=PASS'
+Write-Host 'V450_RC6_SUPERVISOR_POLICY_VERSION_PARITY=PASS'
+Write-Host 'ACTIVE_SUPERVISOR_POLICY_VERSION=0.2.0-preview.4.5.0.rc.6'
+Write-Host 'INHERITED_PROVIDER_ADAPTER_BASE=0.2.0-preview.4.4.0.rc.7'
+Write-Host 'V450_RC1_INSTALLER_FAILURE_REGRESSION=PASS'
+Write-Host 'V450_RC2_TARGET_PREFLIGHT_FAILURE_REGRESSION=PASS'
+Write-Host 'V440_FINAL_ACCEPTANCE_PARENT_LOCK=PASS'
+Write-Host 'V450_RC3_WINDOWS_ACCEPTANCE_PARENT_LOCK=PASS'
+Write-Host 'V450_RC4_WINDOWS_ACCEPTANCE_PARENT_LOCK=PASS'
+Write-Host 'V450_RC5_WINDOWS_ACCEPTANCE_PARENT_LOCK=PASS'
+Write-Host 'FORMAL_PROFILE_ACTIVATION_PREFLIGHT_NOT_AUTORUN=true'
+Write-Host 'FORMAL_ACTIVATION_TRANSACTION_CANDIDATE=READ_ONLY'
+Write-Host 'CANDIDATE_REPOSITORY_INSTALL_AUTHORIZED=false'
+Write-Host 'FORMAL_PROFILE_WRITE_AUTHORIZED=false'
+Write-Host 'PRODUCTION_MOD_ACTIVATION_AUTHORIZED=false'
+Write-Host 'FORMAL_WRITE_TRANSACTION_AVAILABLE=false'
+Write-Host 'LOOT_CANDIDATE_SORT_AUTHORIZED=false'
+Write-Host 'LOAD_ORDER_APPLY_AUTHORIZED=false'
+Write-Host 'REAL_MO2_WRITE_ATTEMPTED=false'
+Write-Host 'CANDIDATE_REPOSITORY_WRITE_ATTEMPTED=false'
+Write-Host 'FORMAL_PROFILE_WRITE_ATTEMPTED=false'
+Write-Host 'MOD_ACTIVATION_ATTEMPTED=false'
+Write-Host 'CLOUD_AUTOMATIC_INVOCATION=false'
+Write-Host 'CREDENTIAL_MATERIAL_READ=false'

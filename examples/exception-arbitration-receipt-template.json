@@ -1,0 +1,12 @@
+{
+  "schema_version": "modops.exception-arbitration-receipt.v1",
+  "job_id": "REPLACE_WITH_JOB_ID",
+  "pipeline_zip_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "decision": "FAIL",
+  "summary": "Exception-only final arbitration based only on cited immutable evidence.",
+  "evidence_refs": ["pipeline-report.json"],
+  "model": "REPLACE_WITH_EXACT_MODEL",
+  "provider": "anthropic-claude-code",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "hard_failure_override": false
+}

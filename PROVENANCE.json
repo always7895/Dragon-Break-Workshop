@@ -1,0 +1,181 @@
+{
+  "schema_version": "modops.build-provenance.v4.5.0.rc.11.1",
+  "version": "0.2.0-preview.4.5.0.rc.11.1",
+  "product": "Skyrim ModOps TW v4.5.0 RC11.1 Formal Profile Activation Commit Path Qualification Policy Parity Fix",
+  "generated_at": "2026-08-17T03:07:00Z",
+  "toolchain": {
+    "go_version": "go1.26.5",
+    "host": "linux/amd64",
+    "target": "windows/amd64",
+    "cgo_enabled": false,
+    "gotoolchain": "local",
+    "go_mod_language_level": "go 1.23",
+    "build_flags": [
+      "-mod=readonly",
+      "-trimpath",
+      "-buildvcs=false",
+      "-ldflags=-s -w -buildid="
+    ],
+    "build_distribution": {
+      "provider": "GitHub actions/go-versions",
+      "workflow_run_id": 28913679792,
+      "workflow_head_sha": "8d1ce1bb72084ee5dd9ea42cc8653f50dd291b03",
+      "artifact_id": 8156811240,
+      "artifact_name": "go-1.26.5-linux-x64",
+      "artifact_size_bytes": 67209798,
+      "artifact_digest_sha256": "A3A83C553631A72EE997C4F68B6624358C59BC6C1BF011926481B2471FACAA46",
+      "nested_archive_size_bytes": 67722765,
+      "nested_archive_sha256": "DDC5EB7FA8FA1971754DE80A666A604A09CE92B8585205C63041366F4A6EA4E2"
+    },
+    "official_go_distribution_separate_attestation": {
+      "filename": "go1.26.5.linux-amd64.tar.gz",
+      "size_bytes": 66879095,
+      "sha256": "5C2C3B16CAEFA1D968A94C1DACA04A7CA301A496D9B086E17AD77BB81393F053",
+      "note": "Official go.dev exact-byte identity is retained separately from the actual RC11.1 builder distribution; no byte-equivalence claim is made."
+    }
+  },
+  "sealed_parent": {
+    "version": "0.2.0-preview.4.4.0",
+    "final_delivery_size_bytes": 11068659,
+    "final_delivery_sha256": "77EB8A9BD18BC80F7BDFAA5B3A6F2B83903DD9EEC883F1A25C480BD119D208C5",
+    "promotion_mode": "EXACT_ACCEPTED_RC7_BYTES_NO_REBUILD",
+    "landing_evidence_sha256": "D08D439C862A527FCC1DD80DC92A673C1F5AA28267C306F181D5B141EEE2490F",
+    "representation": "COMPACT_ATTESTED_FINAL_CHECKPOINT",
+    "full_parent_delivery_embedded": false
+  },
+  "rc6_windows_acceptance": {
+    "candidate": "0.2.0-preview.4.5.0.rc.6",
+    "evidence_size_bytes": 33374,
+    "evidence_sha256": "B0A6AA635C0121AC6F3FF2665DA36673C64FF86D0D028D55933B9C1967836F2A",
+    "candidate_mod_name": "_ModOpsFormalActivationCandidate-025bf2b11297",
+    "current_modlist_sha256": "375B8A9A5DC27748B957FB54CB0570AA9A307206B8FF20B3EF69DA099583A9B1",
+    "proposed_modlist_sha256": "C8D4873078E0002A109BE91D5014CCE086641C4394DA71DD608EA6326641E54C",
+    "prospective_mo2_write_set_count": 15,
+    "protected_targets_unchanged": true,
+    "representation": "COMPACT_ATTESTED_CHECKPOINT"
+  },
+  "rc7_windows_failure": {
+    "candidate": "0.2.0-preview.4.5.0.rc.7",
+    "classification": "RC7_WALKREGULARFILES_RELATIVE_PATH_CONTRACT_MISUSE",
+    "evidence_size_bytes": 25360,
+    "evidence_sha256": "7CBA644634B34B94962FB5D1964099C3103AE2A82F7AC84DFD5676D24CE404C4",
+    "candidate_repository_write_attempted": true,
+    "formal_profile_write_attempted": false,
+    "rc7_rerun_prohibited": true
+  },
+  "rc8_windows_acceptance": {
+    "candidate": "0.2.0-preview.4.5.0.rc.8",
+    "evidence_size_bytes": 25991,
+    "evidence_sha256": "456A215D8D2F3840AB7CF98928950583E28C49D4FB7886CB545E6CD278FE4BB1",
+    "report_sha256": "9E63B235099656255DA2627492813BCEF988E0EA5D62A5E11AFC31044D5760E4",
+    "transaction_result": "PASS_ROLLED_BACK",
+    "transaction_id": "c2718c7e5b0b",
+    "current_modlist_sha256": "375B8A9A5DC27748B957FB54CB0570AA9A307206B8FF20B3EF69DA099583A9B1",
+    "active_proposed_modlist_sha256": "C8D4873078E0002A109BE91D5014CCE086641C4394DA71DD608EA6326641E54C",
+    "restored_modlist_sha256": "375B8A9A5DC27748B957FB54CB0570AA9A307206B8FF20B3EF69DA099583A9B1",
+    "exact_mo2_write_set_count": 15,
+    "formal_profile_unchanged_after_rollback": true,
+    "overwrite_unchanged": true,
+    "mods_inventory_unchanged_after_rollback": true,
+    "representation": "COMPACT_EXACT_WINDOWS_ACCEPTANCE"
+  },
+  "rc9_windows_failure": {
+    "candidate": "0.2.0-preview.4.5.0.rc.9",
+    "classification": "RC9_DUPLICATE_POST_ROLLBACK_EMERGENCY_CLEANUP",
+    "evidence_size_bytes": 27640,
+    "evidence_sha256": "807FE862BA703D0CCACE5426BD4B853AAD5537DDFDC590E69985C47893DFA5D1",
+    "report_sha256": "FA6771955FAF925D1D075BA730EE845EB20A1C88431532AC7298BB2797919EBA",
+    "scenario_count": 1,
+    "scenarios_passed": 0,
+    "scenario": "AFTER_CANDIDATE_MOD_DIRECTORY_CREATION",
+    "transaction_id": "ad16d3257be1",
+    "synchronous_rollback_succeeded": true,
+    "candidate_mod_removed": true,
+    "formal_temp_removed": true,
+    "backup_removed": true,
+    "recovery_journal_removed": true,
+    "formal_profile_write_attempted": false,
+    "mod_activation_attempted": false,
+    "failure_was_post_rollback_duplicate_cleanup": true,
+    "rc9_rerun_prohibited": true,
+    "representation": "EXACT_EVENT60_FAILURE_REGRESSION"
+  },
+  "executable": {
+    "filename": "ModOpsSupervisor.exe",
+    "size_bytes": 9378304,
+    "sha256": "BDFF4084556AB129B94A1C0A6F9929FA720F6F69357B7C87509CD985BB049A01",
+    "format": "PE32+ AMD64 Windows Console"
+  },
+  "source_snapshot": {
+    "algorithm": "SHA256(sorted path NUL size NUL sha256 LF)",
+    "excludes": [
+      "PROVENANCE.json",
+      "SBOM.spdx.json",
+      "SOURCE-SHA256SUMS.txt"
+    ],
+    "files": 395,
+    "sha256": "99CF3FB694977104045E69850A38AF8758727D6EFA0A23ECB58E0EBAC570E240"
+  },
+  "windows_target": {
+    "installer": "PENDING_TARGET_EXECUTION",
+    "rc11_static_failure_regression": "PENDING_TARGET_EXECUTION",
+    "rc10_event61_parent_verification": "PENDING_TARGET_EXECUTION",
+    "formal_profile_activation_commit_path_qualification": "PENDING_EXPLICIT_TARGET_EXECUTION",
+    "windows_target_acceptance_claimed": false
+  },
+  "rc10_windows_acceptance": {
+    "event": 61,
+    "accepted_candidate": "0.2.0-preview.4.5.0.rc.10",
+    "evidence_size_bytes": 28505,
+    "evidence_sha256": "568C1F8469D4339C2C65E4B4B6598A5D31395643AC312BA11022CCE17950DBF1",
+    "rerun_authorized": false,
+    "commit_path_qualification_authorized": true
+  },
+  "rc10_formal_activation_failure_requalification_parent_scope": {
+    "phase": "FORMAL_PROFILE_ACTIVATION_FAILURE_INJECTION_RECOVERY_QUALIFICATION",
+    "failure_scenarios": 8,
+    "recovery_required_scenarios": 2,
+    "mandatory_rollback": true,
+    "candidate_repository_canary_install_authorized": true,
+    "formal_canary_profile_write_authorized": true,
+    "production_candidate_repository_install_authorized": false,
+    "production_formal_profile_write_authorized": false,
+    "production_mod_activation_authorized": false,
+    "loot_candidate_sort_authorized": false,
+    "load_order_apply_authorized": false,
+    "cloud_calls_authorized": false,
+    "accepted_current_modlist_sha256": "375B8A9A5DC27748B957FB54CB0570AA9A307206B8FF20B3EF69DA099583A9B1",
+    "accepted_proposed_modlist_sha256": "C8D4873078E0002A109BE91D5014CCE086641C4394DA71DD608EA6326641E54C",
+    "accepted_rc8_windows_canary_parent_locked": true,
+    "rc9_double_cleanup_regression_locked": true
+  },
+  "rc11_static_failure": {
+    "candidate": "0.2.0-preview.4.5.0.rc.11",
+    "classification": "SUPERVISOR_POLICY_VERSION_PIN_DRIFT",
+    "source_artifact_size_bytes": 1544214,
+    "source_artifact_sha256": "6842FC98502F72AA2C6DBD2B6595BF62B36AD21E357179A1CBD8CFA673247FEF",
+    "delivery_artifact_size_bytes": 1486802,
+    "delivery_artifact_sha256": "1BA252C94C0199C554A8D3ED1544BF4F92251E75D064293ABA0FAF64B01EEB40",
+    "windows_target_execution": "PROHIBITED",
+    "protected_environment_write_attempted": false,
+    "superseded_by": "0.2.0-preview.4.5.0.rc.11.1"
+  },
+  "rc11_1_boundary": {
+    "phase": "FORMAL_PROFILE_ACTIVATION_COMMIT_PATH_QUALIFICATION",
+    "qualification_mode": "EVIDENCE_BOUND_READ_ONLY_NO_REEXECUTION",
+    "rc11_failure_regression_locked": true,
+    "rc10_event61_parent_locked": true,
+    "rc10_rerun_authorized": false,
+    "recovery_rerun_authorized": false,
+    "synthetic_candidate_rerun_authorized": false,
+    "modlist_rerun_authorized": false,
+    "commit_path_qualification_autorun": false,
+    "production_candidate_repository_install_authorized": false,
+    "production_formal_profile_write_authorized": false,
+    "mod_activation": false,
+    "production_mod_activation_authorized": false,
+    "loot_candidate_sort_authorized": false,
+    "load_order_apply_authorized": false,
+    "cloud_automatic_invocation": false
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "schema_version": "modops.readonly-reviewer-receipt.v1",
+  "disposition": "DEFER_CONTEXT_REQUIRED",
+  "summary": "Replace with an evidence-only reviewer conclusion.",
+  "findings": [],
+  "evidence_refs": ["executor-result.json", "automated-test-results.json", "agent-council-result.json"],
+  "requires_exception_arbitration": true
+}

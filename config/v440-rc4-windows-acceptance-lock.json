@@ -1,0 +1,26 @@
+{
+  "schema_version": "modops.v440-rc4-windows-acceptance-lock.v1",
+  "accepted_version": "0.2.0-preview.4.4.0.rc.4",
+  "parent_delivery": {
+    "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.4.0.rc.4-Desktop-test-Delivery.zip",
+    "size_bytes": 62756652,
+    "sha256": "EA733159102E27D9F4C6F01651BDF0EE67E39272622C364F4E0AC14B4FE822DC"
+  },
+  "windows_acceptance": {
+    "filename": "ModOps-v440-RC4-Real-MO2-Canary-20260816-131532.783.zip",
+    "size_bytes": 9850,
+    "sha256": "9E4B026A298402DCE4683658E310A5C6ED862138427262A0FE4AAFF5FEA34E00",
+    "transaction_result": "PASS_ROLLED_BACK",
+    "transaction_id": "cf71e1dcdbd0"
+  },
+  "accepted_runtime_sha256": "426469193B522EFE631BA5E6BED10E519E06592AC3C8546456EEA4328455E284",
+  "accepted_source_sha256": "1EC9D86D882BAF36C17E9970585E9F5D364E1E728B34EFB86187C8D17556EB8C",
+  "accepted_executable_sha256": "A4B0A641C64EBF6CAE3B6EBCC43CDB60C55EE9744422350C12CA1773C1BCCD2D",
+  "formal_profile_sha256": "0415628AB73C03A0A7E6A0B1544E3CE8836B5CF9B0438FDE372B8DD54FC8800A",
+  "overwrite_sha256": "C618818B9879FAD3DA663AA7449A7D278624FF7504022FCC58B84AA911E52BA7",
+  "mods_top_level_sha256": "A0E8566005EB9F0D94D776A052EA48BE3CAEDD99B2C753F25213D81BCD6011FA",
+  "archive_sha256": "C5B958481464A367086F3C958657D50517F9DC1F0A9464BA3D5F079BC7DB51AF",
+  "write_scope": "DISPOSABLE_CANARY_ONLY",
+  "permanent_mod_install": false,
+  "formal_profile_write": false
+}

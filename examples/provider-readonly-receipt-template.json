@@ -1,0 +1,13 @@
+{
+  "schema_version": "modops.provider-readonly-receipt.v1",
+  "provider_id": "anthropic-claude-code",
+  "task_id": "V431-RC4-EXPLICIT-READONLY-TASK",
+  "disposition": "DEFER_CONTEXT_REQUIRED",
+  "summary": "Example only. Live provider invocation is not enabled by v4.4.0 RC1.",
+  "evidence_refs": ["executor-result.json"],
+  "read_only": true,
+  "formal_write_attempted": false,
+  "credential_material_emitted": false,
+  "hard_failure_override": false,
+  "generated_at": "1970-01-01T00:00:00Z"
+}

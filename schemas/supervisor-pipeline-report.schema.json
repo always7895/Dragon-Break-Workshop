@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skyrim-modops.local/schemas/supervisor-pipeline-report-v2.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "version",
+    "job_id",
+    "generated_at",
+    "mode",
+    "plan_sha256",
+    "executor",
+    "automated_tests",
+    "agent_council",
+    "read_only_reviewer",
+    "protected_before",
+    "protected_after",
+    "protected_unchanged",
+    "decision",
+    "journal_final_hash",
+    "current_work_interference",
+    "formal_write_attempted",
+    "exception_provider_invoked",
+    "codex_invoked"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "modops.supervisor-pipeline-report.v2"
+    },
+    "version": {
+      "type": "string"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "plan_sha256": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{64}$"
+    },
+    "executor": {
+      "type": "object"
+    },
+    "automated_tests": {
+      "type": "array"
+    },
+    "agent_council": {
+      "type": "object"
+    },
+    "read_only_reviewer": {
+      "type": "object"
+    },
+    "protected_before": {
+      "type": "object"
+    },
+    "protected_after": {
+      "type": "object"
+    },
+    "protected_unchanged": {
+      "type": "boolean"
+    },
+    "decision": {
+      "type": "object"
+    },
+    "journal_final_hash": {
+      "type": "string"
+    },
+    "current_work_interference": {
+      "type": "boolean"
+    },
+    "formal_write_attempted": {
+      "const": false
+    },
+    "exception_provider_invoked": {
+      "const": false
+    },
+    "codex_invoked": {
+      "const": false
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

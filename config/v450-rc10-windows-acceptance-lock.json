@@ -1,0 +1,28 @@
+{
+  "schema_version": "modops.v450-rc10-windows-acceptance-lock.v1",
+  "accepted_candidate": "0.2.0-preview.4.5.0.rc.10",
+  "classification": "WINDOWS_FORMAL_PROFILE_ACTIVATION_FAILURE_RECOVERY_PASS",
+  "event": 61,
+  "evidence": {
+    "relative_path": "fixtures/v450-rc10-acceptance/ModOps-v450-RC10-Windows-Acceptance-Event61.zip",
+    "size_bytes": 28505,
+    "sha256": "568C1F8469D4339C2C65E4B4B6598A5D31395643AC312BA11022CCE17950DBF1"
+  },
+  "expected": {
+    "report_member": "formal-profile-activation-failure-matrix.json",
+    "scenario_count": 8,
+    "scenarios_passed": 8,
+    "recovery_used_scenarios": 2,
+    "phase": "FORMAL_PROFILE_ACTIVATION_FAILURE_INJECTION_RECOVERY_QUALIFICATION"
+  },
+  "commit_path_qualification_authorized": true,
+  "rc10_rerun_authorized": false,
+  "recovery_rerun_authorized": false,
+  "synthetic_candidate_rerun_authorized": false,
+  "modlist_rerun_authorized": false,
+  "production_formal_profile_write_authorized": false,
+  "production_mod_activation_authorized": false,
+  "loot_candidate_sort_authorized": false,
+  "load_order_apply_authorized": false,
+  "cloud_calls_authorized": false
+}

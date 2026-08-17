@@ -1,0 +1,36 @@
+name: Reproducible Windows Build
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build-reproducibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Build twice and compare exact bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out/a out/b
+          export CGO_ENABLED=0 GOOS=windows GOARCH=amd64
+          go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o out/a/ModOpsSupervisor.exe ./cmd/modops-supervisor
+          go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o out/b/ModOpsSupervisor.exe ./cmd/modops-supervisor
+          cmp out/a/ModOpsSupervisor.exe out/b/ModOpsSupervisor.exe
+          sha256sum out/a/ModOpsSupervisor.exe out/b/ModOpsSupervisor.exe

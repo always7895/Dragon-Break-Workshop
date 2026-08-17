@@ -1,0 +1,67 @@
+{
+  "schema_version": "modops.rc21-final-windows-acceptance-lock.v1",
+  "accepted_version": "0.2.0-preview.4.3.0.rc.21",
+  "formal_release_version": "0.2.0-preview.4.3.0",
+  "runtime": {
+    "filename": "ModOps-RC21-Win64.zip",
+    "size": 3326341,
+    "sha256": "4DA95275D2A70FC7D09470F386CBAFDCF1957D8E06314B35963642E7BDF12808"
+  },
+  "installer_hf1_source": {
+    "filename": "ModOps-RC21-Installer-HF1-Source.zip",
+    "size": 415392,
+    "sha256": "E6C828725B0276032C2EC5D41C782AE13D225DBDABFD9DAE4337D26A32F7752F"
+  },
+  "final_delivery": {
+    "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.3.0-Final-Accepted-RC21-Delivery.zip",
+    "size": 7694985,
+    "sha256": "E93E834314A2E3ADFB30F3B898B6E649473A2EA598F6A97BE8B14E475285E50F"
+  },
+  "artifacts": [
+    {
+      "kind": "AUTOMATIC_DISCOVERY",
+      "filename": "ModOps-RC21-Automatic-Discovery-20260815-160847.433.zip",
+      "size": 13717,
+      "sha256": "76FB52B75811761591A0E6893B10B76694E4CE2E66856495C484F96E30070AF9"
+    },
+    {
+      "kind": "PROVIDER_MOCK",
+      "filename": "ModOps-RC21-Provider-Mock-Qualification-20260815-160852.272.zip",
+      "size": 1894,
+      "sha256": "BEAB2245B71D5A4EEB468AEC57B89E56486D77AAF83DE5FC471F795685B71159"
+    },
+    {
+      "kind": "QUALIFICATION_MATRIX",
+      "filename": "ModOps-RC21-Qualification-Matrix-20260815-160854.736.zip",
+      "size": 190344,
+      "sha256": "B752D9AED02E43F540CA021BB09E943FA120C395F4CB561DA09E3B9C354B32D9"
+    },
+    {
+      "kind": "SUPERVISOR_SELF_VALIDATION",
+      "filename": "ModOps-RC21-Supervisor-Self-Validation-20260815-160939.701.zip",
+      "size": 23801,
+      "sha256": "D9763D2461DFAB488F5F5397788967B64AB885D9ACB47EEF21590ABB688F9644"
+    },
+    {
+      "kind": "INSTALLER_HF1_EVIDENCE",
+      "filename": "ModOps-RC21-Installer-HF1-Evidence-20260815-173100.zip",
+      "size": 4119,
+      "sha256": "97FA65EF3C36D01E199CD17B909B7A9052952FB1A21391FFE1490C035A94D341"
+    }
+  ],
+  "acceptance": {
+    "automatic_discovery_passed": true,
+    "provider_mock_qualified": 22,
+    "qualification_modes_passed": 7,
+    "one_model_live_receipts": 3,
+    "three_model_live_receipts": 3,
+    "three_model_identities": 3,
+    "three_model_pass_votes": 3,
+    "three_model_required_agreement": 2,
+    "protected_unchanged": true,
+    "current_work_interference": false,
+    "cloud_calls_made": false,
+    "formal_write_attempted": false,
+    "installer_hf1_exit_code": 0
+  }
+}

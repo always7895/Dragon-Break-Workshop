@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skyrim-modops.local/schemas/v440-real-mo2-target-preflight.schema.json",
+  "title": "Skyrim ModOps TW v4.4.0 RC2 Real MO2 Target Preflight",
+  "type": "object",
+  "required": ["schema_version","version","generated_at","passed","mo2_root","profile_name","profile_root","mods_root","overwrite_root","formal_profile_snapshot","overwrite_snapshot","mods_top_level_inventory","archive_identity","install_plan","planned_canary_mod_absent","planned_canary_profile_absent","process_inventory","real_mo2_write_attempted","permanent_mod_install_attempted","formal_profile_write_attempted","cloud_calls_made","write_transaction_available"],
+  "properties": {
+    "schema_version": {"const": "modops.v440-real-mo2-target-preflight.v1"},
+    "version": {"type": "string"},
+    "generated_at": {"type": "string"},
+    "passed": {"type": "boolean"},
+    "mo2_root": {"type": "string", "minLength": 1},
+    "profile_name": {"type": "string", "minLength": 1},
+    "profile_root": {"type": "string", "minLength": 1},
+    "mods_root": {"type": "string", "minLength": 1},
+    "overwrite_root": {"type": "string", "minLength": 1},
+    "planned_canary_mod_absent": {"const": true},
+    "planned_canary_profile_absent": {"const": true},
+    "real_mo2_write_attempted": {"const": false},
+    "permanent_mod_install_attempted": {"const": false},
+    "formal_profile_write_attempted": {"const": false},
+    "cloud_calls_made": {"const": false},
+    "write_transaction_available": {"const": false},
+    "process_inventory": {
+      "type": "object",
+      "required": ["evaluated","active_blocked"],
+      "properties": {
+        "evaluated": {"const": true},
+        "active_blocked": {"type": "array", "maxItems": 0}
+      }
+    }
+  },
+  "additionalProperties": true
+}

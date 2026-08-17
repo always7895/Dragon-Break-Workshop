@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skyrim-modops.local/schemas/routing-recommendation-v2.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "default_mode",
+    "available_modes",
+    "role_assignments",
+    "deterministic_fallback",
+    "no_ai_independent",
+    "local_only_independent",
+    "cloud_optional",
+    "cloud_automatic_invocation",
+    "max_parallel",
+    "unique_local_models",
+    "quorum_policy",
+    "minimum_advisory_receipts",
+    "minimum_advisory_agreement"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "modops.routing-recommendation.v2"
+    },
+    "default_mode": {
+      "enum": [
+        "NO_AI_DETERMINISTIC",
+        "LOCAL_FIRST_OFFLINE"
+      ]
+    },
+    "available_modes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "role_assignments": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "deterministic_fallback": {
+      "const": true
+    },
+    "no_ai_independent": {
+      "const": true
+    },
+    "local_only_independent": {
+      "type": "boolean"
+    },
+    "cloud_optional": {
+      "type": "boolean"
+    },
+    "cloud_automatic_invocation": {
+      "const": false
+    },
+    "max_parallel": {
+      "const": 1
+    },
+    "unique_local_models": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "quorum_policy": {
+      "const": "DIVERSITY_AWARE_MAJORITY"
+    },
+    "minimum_advisory_receipts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "minimum_advisory_agreement": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

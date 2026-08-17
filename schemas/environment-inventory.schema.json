@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skyrim-modops.local/schemas/environment-inventory-v2.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "version",
+    "generated_at",
+    "host",
+    "game_environment",
+    "providers",
+    "models",
+    "local_endpoints",
+    "routing_recommendation",
+    "deterministic_ready",
+    "cloud_calls_made"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "modops.environment-inventory.v2"
+    },
+    "version": {
+      "type": "string"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "host": {
+      "type": "object"
+    },
+    "game_environment": {
+      "type": "object"
+    },
+    "providers": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "local_endpoints": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "routing_recommendation": {
+      "type": "object"
+    },
+    "deterministic_ready": {
+      "const": true
+    },
+    "cloud_calls_made": {
+      "const": false
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

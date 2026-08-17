@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skyrim-modops.local/schemas/v440-permanent-install-transaction.schema.json",
+  "title": "v4.4.0 RC7 Permanent Disabled MOD Install Transaction",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "version",
+    "passed",
+    "transaction_id",
+    "mod_name",
+    "install_result",
+    "real_mo2_write_attempted",
+    "real_mo2_write_scope",
+    "permanent_mod_install_attempted",
+    "formal_profile_write_attempted",
+    "mod_activation_attempted",
+    "cloud_calls_made",
+    "mo2_write_set_within_allowed",
+    "source_identity_stable",
+    "protected_readonly_unchanged"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "modops.v440-permanent-install-transaction.v1"
+    },
+    "version": {
+      "const": "0.2.0-preview.4.4.0.rc.7"
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "transaction_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{12}$"
+    },
+    "mod_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "install_result": {
+      "enum": [
+        "PASS_COMMITTED_DISABLED",
+        "PASS_COMMITTED_VERIFIED_CLEANED",
+        "EXPECTED_FAILURE_ROLLED_BACK",
+        "FAIL_CONTRACT"
+      ]
+    },
+    "real_mo2_write_attempted": {
+      "type": "boolean"
+    },
+    "real_mo2_write_scope": {
+      "const": "DISABLED_MOD_DIRECTORY_ONLY"
+    },
+    "permanent_mod_install_attempted": {
+      "type": "boolean"
+    },
+    "formal_profile_write_attempted": {
+      "const": false
+    },
+    "mod_activation_attempted": {
+      "const": false
+    },
+    "cloud_calls_made": {
+      "const": false
+    },
+    "mo2_write_set_within_allowed": {
+      "type": "boolean"
+    },
+    "source_identity_stable": {
+      "type": "boolean"
+    },
+    "protected_readonly_unchanged": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": true
+}

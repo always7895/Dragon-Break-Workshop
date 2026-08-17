@@ -1,0 +1,85 @@
+{
+  "schema_version": "modops.supervisor-plan.v2",
+  "job_id": "MODOPS-STAGING-JOB-001",
+  "description": "Template only. Copy it and pin every executable SHA-256 before use.",
+  "mode": "STAGING_ONLY",
+  "variables": {},
+  "protected_targets": [
+    {
+      "id": "formal-profile",
+      "path": "E:\\Modding\\Skyrim\\MO2\\profiles\\Skyrim CHT BFCO",
+      "kind": "TREE",
+      "required": true,
+      "max_files": 5000,
+      "max_bytes": 1073741824
+    },
+    {
+      "id": "project-control-state",
+      "path": "E:\\Modding\\Skyrim\\Skyrim-CHT-BFCO-Mega-Codex-v3\\state\\current.json",
+      "kind": "FILE",
+      "required": true,
+      "max_bytes": 4194304
+    }
+  ],
+  "executor": {
+    "id": "executor",
+    "access_mode": "SANDBOXED_PROCESS",
+    "executable": "${PACKAGE_ROOT}\\REPLACE-WITH-PINNED-EXECUTOR.exe",
+    "expected_executable_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "arguments": [],
+    "working_directory": "${SANDBOX_ROOT}\\executor",
+    "timeout_seconds": 900,
+    "expected_exit_codes": [
+      0
+    ],
+    "required_markers": [
+      "EXECUTOR_PASS"
+    ],
+    "forbidden_markers": [
+      "FORMAL_WRITE_ATTEMPTED=true"
+    ],
+    "environment": {}
+  },
+  "automated_tests": [],
+  "agent_council": {
+    "mode": "DETERMINISTIC_ONLY",
+    "deterministic_core_required": true,
+    "no_ai_fallback": "BUILTIN_DETERMINISTIC",
+    "local_automatic_invocation": false,
+    "cloud_automatic_invocation": false,
+    "max_parallel": 1,
+    "minimum_receipts": 1,
+    "minimum_agreement": 1,
+    "agents": []
+  },
+  "read_only_reviewer": {
+    "mode": "BUILTIN_DETERMINISTIC",
+    "required_evidence": [],
+    "required_evidence_refs": [
+      "executor-result.json",
+      "automated-test-results.json",
+      "agent-council-result.json",
+      "protected-before.json",
+      "protected-after.json"
+    ],
+    "max_findings": 100
+  },
+  "exception_arbitration": {
+    "mode": "EXCEPTION_ONLY_MULTI_PROVIDER",
+    "automatic_invocation": false,
+    "hard_failures_overridable": false,
+    "triggers": [
+      "REVIEW_INCONCLUSIVE",
+      "POLICY_CONFLICT",
+      "REPEATED_FAILURE"
+    ],
+    "allowed_providers": [
+      "openai-codex-cli",
+      "anthropic-claude-code",
+      "google-gemini-cli",
+      "google-antigravity-cli",
+      "github-copilot-cli",
+      "opencode-cli"
+    ]
+  }
+}

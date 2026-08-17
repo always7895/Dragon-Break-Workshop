@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skyrim-modops.local/schemas/v440-permanent-install-preflight.schema.json",
+  "title": "Skyrim ModOps TW v4.4.0 RC6 Permanent MOD Install Preflight",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "version",
+    "passed",
+    "preflight_qualified",
+    "target_identity_matched",
+    "rc5_acceptance_parent_locked",
+    "archive_content_lock_matched",
+    "install_plan_lock_matched",
+    "candidate_mod_name",
+    "candidate_mod_path",
+    "candidate_mod_absent",
+    "planned_modlist_entry_absent",
+    "prospective_permanent_mo2_writes",
+    "prospective_paths_within_safety_bound",
+    "asset_conflict_count",
+    "plugin_candidate_count",
+    "protected_targets_unchanged",
+    "source_archive_identity_stable",
+    "real_mo2_write_attempted",
+    "permanent_mod_install_attempted",
+    "formal_profile_write_attempted",
+    "permanent_install_authorized",
+    "formal_profile_write_authorized",
+    "write_transaction_available",
+    "cloud_calls_made"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "modops.v440-permanent-install-preflight.v1"
+    },
+    "version": {
+      "const": "0.2.0-preview.4.4.0.rc.6"
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "preflight_qualified": {
+      "type": "boolean"
+    },
+    "target_identity_matched": {
+      "type": "boolean"
+    },
+    "rc5_acceptance_parent_locked": {
+      "const": true
+    },
+    "archive_content_lock_matched": {
+      "type": "boolean"
+    },
+    "install_plan_lock_matched": {
+      "type": "boolean"
+    },
+    "candidate_mod_name": {
+      "type": "string",
+      "pattern": "^_ModOpsPermanentCandidate-[a-f0-9]{12}$"
+    },
+    "candidate_mod_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "candidate_mod_absent": {
+      "const": true
+    },
+    "planned_modlist_entry_absent": {
+      "const": true
+    },
+    "prospective_permanent_mo2_writes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "prospective_paths_within_safety_bound": {
+      "const": true
+    },
+    "asset_conflict_count": {
+      "const": 0
+    },
+    "plugin_candidate_count": {
+      "const": 0
+    },
+    "protected_targets_unchanged": {
+      "const": true
+    },
+    "source_archive_identity_stable": {
+      "const": true
+    },
+    "real_mo2_write_attempted": {
+      "const": false
+    },
+    "permanent_mod_install_attempted": {
+      "const": false
+    },
+    "formal_profile_write_attempted": {
+      "const": false
+    },
+    "permanent_install_authorized": {
+      "const": false
+    },
+    "formal_profile_write_authorized": {
+      "const": false
+    },
+    "write_transaction_available": {
+      "const": false
+    },
+    "cloud_calls_made": {
+      "const": false
+    }
+  },
+  "additionalProperties": true
+}

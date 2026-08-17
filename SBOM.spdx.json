@@ -1,0 +1,26 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "Skyrim-ModOps-TW-v4.5.0-RC11.1",
+  "documentNamespace": "https://skyrim-modops.local/spdx/0.2.0-preview.4.5.0.rc.11.1/RC11_1_COMMITPATH_POLICY_PARITY",
+  "creationInfo": {
+    "created": "2026-08-17T03:07:00Z",
+    "creators": [
+      "Tool: Skyrim ModOps TW deterministic packaging"
+    ]
+  },
+  "packages": [
+    {
+      "name": "Skyrim ModOps TW v4.5.0 RC11.1 Formal Profile Activation Commit Path Qualification Policy Parity Fix",
+      "SPDXID": "SPDXRef-Package-ModOps",
+      "versionInfo": "0.2.0-preview.4.5.0.rc.11.1",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION"
+    }
+  ],
+  "relationships": []
+}

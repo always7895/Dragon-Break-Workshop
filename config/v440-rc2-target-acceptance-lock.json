@@ -1,0 +1,28 @@
+{
+  "schema_version": "modops.v440-rc2-target-acceptance-lock.v1",
+  "version": "0.2.0-preview.4.4.0.rc.2",
+  "delivery": {
+    "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.4.0.rc.2-Desktop-test-Delivery.zip",
+    "size_bytes": 31320899,
+    "sha256": "A4D4219C454F1A678EECF6EB7E6BBC47ADCBC9E31197F5F08B89B5833A9CCF47"
+  },
+  "windows_target_evidence": {
+    "filename": "ModOps-v440-RC2-Real-MO2-Target-Preflight-20260816-120129.400.zip",
+    "size_bytes": 9397,
+    "sha256": "230AAF2B6A5000F1A5B1D7384A5129B7B1D283DF96C0D1967D14125D25B44B7C",
+    "artifact_manifest": "4/4 PASS"
+  },
+  "accepted_target": {
+    "game_root": "E:\\SteamLibrary\\steamapps\\common\\Skyrim Special Edition",
+    "mo2_root": "E:\\Modding\\Skyrim\\MO2",
+    "profile": "Skyrim CHT BFCO",
+    "formal_profile_sha256": "0415628AB73C03A0A7E6A0B1544E3CE8836B5CF9B0438FDE372B8DD54FC8800A",
+    "overwrite_sha256": "C618818B9879FAD3DA663AA7449A7D278624FF7504022FCC58B84AA911E52BA7",
+    "mods_top_level_inventory_sha256": "A0E8566005EB9F0D94D776A052EA48BE3CAEDD99B2C753F25213D81BCD6011FA",
+    "preview_transaction_id": "cf71e1dcdbd0",
+    "archive_sha256": "C5B958481464A367086F3C958657D50517F9DC1F0A9464BA3D5F079BC7DB51AF"
+  },
+  "write_scope_next": "DISPOSABLE_REAL_MO2_CANARY_ONLY",
+  "permanent_mod_install": false,
+  "formal_profile_write": false
+}

@@ -1,0 +1,36 @@
+{
+  "schema_version": "modops.v450-rc4-windows-acceptance-lock.v1",
+  "accepted_candidate": "0.2.0-preview.4.5.0.rc.4",
+  "classification": "WINDOWS_ISOLATED_ACTIVATION_QUALIFICATION_PASS",
+  "evidence": {
+    "filename": "ModOps-v450-RC4-Isolated-Activation-Qualification-20260816-221826.959.zip",
+    "relative_path": "fixtures/v450-rc4-acceptance/ModOps-v450-RC4-Isolated-Activation-Qualification-20260816-221826.959.zip",
+    "size_bytes": 12209,
+    "sha256": "204EBFD820901F8EF67BECD3F59F7679AD76EDEF3C1E2EA42DB81EE751303699"
+  },
+  "expected": {
+    "report_member": "isolated-activation-qualification.json",
+    "report_sha256": "6C0EC4D1F92EBA197EAA957EFE33E4A1A6EF89FD1DA8CB428D6DE69A89143A6B",
+    "passed": true,
+    "transaction_result": "PASS_ROLLED_BACK",
+    "transaction_id": "e2c8817970c7",
+    "accepted_rc3_evidence_sha256": "9AC6F507CACE0D79CC58D807B04EFB1E629231589C1879D1D6E9354552892D58",
+    "allowed_write_count": 27,
+    "observed_write_count": 27,
+    "disposable_modlist_entries": 210,
+    "disposable_modlist_enabled": 183,
+    "disposable_modlist_disabled": 19,
+    "disposable_modlist_foreign": 8,
+    "formal_profile_sha256": "0415628AB73C03A0A7E6A0B1544E3CE8836B5CF9B0438FDE372B8DD54FC8800A",
+    "overwrite_sha256": "C618818B9879FAD3DA663AA7449A7D278624FF7504022FCC58B84AA911E52BA7",
+    "mods_inventory_sha256": "A0E8566005EB9F0D94D776A052EA48BE3CAEDD99B2C753F25213D81BCD6011FA",
+    "lootcli_sha256": "929E3910F70B14E0C917271C357984139A0634145179FC808F9D113396EBE1DC",
+    "libloot_sha256": "95BD31D06A91A5128408D66FEF7E54A26B1FD33EA2384DD51CDD745B447CC95B",
+    "qt6core_sha256": "FAE4778A42E93ADC82B831C879C886A05147E9CC26760808D21116BE5547259B"
+  },
+  "formal_profile_write_authorized": false,
+  "production_mod_activation_authorized": false,
+  "loot_candidate_sort_authorized": false,
+  "load_order_apply_authorized": false,
+  "cloud_calls_authorized": false
+}

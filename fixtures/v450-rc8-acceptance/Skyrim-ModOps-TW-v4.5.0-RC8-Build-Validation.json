@@ -1,0 +1,514 @@
+{
+  "schema_version": "modops.v450-rc8-build-validation.v1",
+  "version": "0.2.0-preview.4.5.0.rc.8",
+  "product": "Skyrim ModOps TW v4.5.0 RC8 Formal Profile Activation Canary Rel-Contract Fix + Mandatory Rollback",
+  "phase": "FORMAL_PROFILE_ACTIVATION_CANARY_TRANSACTION",
+  "passed": true,
+  "checks_total": 71,
+  "checks_passed": 71,
+  "checks_failed": 0,
+  "failures": [],
+  "source_snapshot": {
+    "algorithm": "SHA256(sorted path NUL size NUL sha256 LF)",
+    "excludes": [
+      "PROVENANCE.json",
+      "SBOM.spdx.json",
+      "SOURCE-SHA256SUMS.txt"
+    ],
+    "files": 354,
+    "sha256": "B2CC4F57D7812702A993809007B52AA9F2DD19F159411782E82F37383CBFA2E8"
+  },
+  "executable": {
+    "filename": "ModOpsSupervisor.exe",
+    "size_bytes": 9267712,
+    "sha256": "00361334FA7009B5AA37EC9ED119D78A85AFE6EC6A20F3753A9134AA72749AE6"
+  },
+  "rc7_failure_regression": {
+    "candidate": "0.2.0-preview.4.5.0.rc.7",
+    "classification": "RC7_WALKREGULARFILES_RELATIVE_PATH_CONTRACT_MISUSE",
+    "evidence_size_bytes": 25360,
+    "evidence_sha256": "7CBA644634B34B94962FB5D1964099C3103AE2A82F7AC84DFD5676D24CE404C4",
+    "report_sha256": "9FDE5E0F3725E3C47B0D88FC17022D5F549EA0E3CB2BA6E8BF306BA64434C0FF",
+    "candidate_repository_write_attempted": true,
+    "formal_profile_write_attempted": false,
+    "formal_profile_independently_restored": true,
+    "rc7_rerun_prohibited": true,
+    "fix": "consume filex.WalkRegularFiles portable relative paths directly; re-anchor only for filesystem I/O"
+  },
+  "artifacts": {
+    "delivery": {
+      "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.5.0.rc.8-Desktop-test-Delivery.zip",
+      "size_bytes": 6061914,
+      "sha256": "E85D2BB85D14E102BA7EA40158B36ED141DBF86EC32717A05F016B79A5A5E32A"
+    },
+    "win64": {
+      "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.5.0.rc.8-Formal-Profile-Activation-Canary-Rel-Contract-Fix-Win64.zip",
+      "size_bytes": 4730255,
+      "sha256": "18E13118A32D018B915F04C72EA4B457822E92A3637E92C217D0B191EB12DDB9"
+    },
+    "source": {
+      "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.5.0.rc.8-Formal-Profile-Activation-Canary-Rel-Contract-Fix-Source.zip",
+      "size_bytes": 1429302,
+      "sha256": "5A4778EF0BEC68B0D284472C69BB0CB9331C006DD835B4285B4D072DD2D2827D"
+    }
+  },
+  "windows_target": {
+    "installer": "PENDING_TARGET_EXECUTION",
+    "formal_profile_activation_canary": "PENDING_TARGET_EXECUTION",
+    "windows_target_acceptance_claimed": false
+  },
+  "checks": [
+    {
+      "id": "GO_VERSION",
+      "category": "toolchain",
+      "passed": true,
+      "details": "go version go1.26.5 linux/amd64"
+    },
+    {
+      "id": "GOTOOLCHAIN_LOCAL",
+      "category": "toolchain",
+      "passed": true,
+      "details": "local"
+    },
+    {
+      "id": "GO_MOD_VERIFY",
+      "category": "go-validation",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "GOFMT_CLEAN",
+      "category": "go-validation",
+      "passed": true,
+      "details": "none"
+    },
+    {
+      "id": "GO_TEST",
+      "category": "go-validation",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "GO_VET",
+      "category": "go-validation",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "GO_RACE",
+      "category": "go-validation",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "WINDOWS_EXE_SIZE",
+      "category": "build",
+      "passed": true,
+      "details": 9267712
+    },
+    {
+      "id": "WINDOWS_EXE_SHA",
+      "category": "build",
+      "passed": true,
+      "details": "00361334FA7009B5AA37EC9ED119D78A85AFE6EC6A20F3753A9134AA72749AE6"
+    },
+    {
+      "id": "WINDOWS_DOUBLE_BUILD_BYTE_IDENTICAL",
+      "category": "build",
+      "passed": true,
+      "details": "BYTE_IDENTICAL"
+    },
+    {
+      "id": "FRESH_SOURCE_REBUILD_BYTE_IDENTICAL",
+      "category": "build",
+      "passed": true,
+      "details": "00361334FA7009B5AA37EC9ED119D78A85AFE6EC6A20F3753A9134AA72749AE6"
+    },
+    {
+      "id": "WINDOWS_EXE_PE32PLUS_AMD64",
+      "category": "build",
+      "passed": true,
+      "details": {
+        "machine": "0x8664",
+        "magic": "0x20b"
+      }
+    },
+    {
+      "id": "PROVENANCE_VERSION",
+      "category": "provenance",
+      "passed": true,
+      "details": "0.2.0-preview.4.5.0.rc.8"
+    },
+    {
+      "id": "PROVENANCE_EXE",
+      "category": "provenance",
+      "passed": true,
+      "details": {
+        "filename": "ModOpsSupervisor.exe",
+        "size_bytes": 9267712,
+        "sha256": "00361334FA7009B5AA37EC9ED119D78A85AFE6EC6A20F3753A9134AA72749AE6",
+        "format": "PE32+ AMD64 Windows Console"
+      }
+    },
+    {
+      "id": "RC7_FAILURE_PROVENANCE",
+      "category": "provenance",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "RUNTIME_PACKAGE_VERIFY",
+      "category": "runtime",
+      "passed": true,
+      "details": "209/209 PASS"
+    },
+    {
+      "id": "RUNTIME_SELF_TEST",
+      "category": "runtime",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "RC7_FAILURE_REGRESSION_RUNTIME",
+      "category": "runtime",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "RC8_IMPLEMENTED_RUNTIME",
+      "category": "runtime",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "BUILD_HOST_CANARY_FAIL_CLOSED",
+      "category": "runtime-smoke",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "RUNTIME_MANIFEST_COUNT",
+      "category": "package",
+      "passed": true,
+      "details": 209
+    },
+    {
+      "id": "RUNTIME_MANIFEST_HASHES",
+      "category": "package",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "RUNTIME_LEDGER_COUNT",
+      "category": "package",
+      "passed": true,
+      "details": 208
+    },
+    {
+      "id": "RUNTIME_LEDGER_HASHES",
+      "category": "package",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "RUNTIME_PHYSICAL_FILES",
+      "category": "package",
+      "passed": true,
+      "details": 210
+    },
+    {
+      "id": "RUNTIME_POWERSHELL_BOM",
+      "category": "package",
+      "passed": true,
+      "details": "7/7"
+    },
+    {
+      "id": "SOURCE_LEDGER_COUNT",
+      "category": "package",
+      "passed": true,
+      "details": 356
+    },
+    {
+      "id": "SOURCE_LEDGER_HASHES",
+      "category": "package",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "SOURCE_PHYSICAL_FILES",
+      "category": "package",
+      "passed": true,
+      "details": 357
+    },
+    {
+      "id": "DELIVERY_MANIFEST_COUNT",
+      "category": "package",
+      "passed": true,
+      "details": 8
+    },
+    {
+      "id": "DELIVERY_MANIFEST_HASHES",
+      "category": "package",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "DELIVERY_LEDGER_COUNT",
+      "category": "package",
+      "passed": true,
+      "details": 7
+    },
+    {
+      "id": "DELIVERY_LEDGER_HASHES",
+      "category": "package",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "DELIVERY_PHYSICAL_FILES",
+      "category": "package",
+      "passed": true,
+      "details": 9
+    },
+    {
+      "id": "DELIVERY_BOUNDARY",
+      "category": "delivery",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "RC7_FIX_CONTRACT",
+      "category": "delivery",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "DELIVERY_INNER_WIN64",
+      "category": "delivery",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "DELIVERY_INNER_SOURCE",
+      "category": "delivery",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "SOURCE_ZIP_CRC",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "SOURCE_ZIP_CASE",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "SOURCE_ZIP_NFC",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "SOURCE_ZIP_SPECIAL",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "SOURCE_ZIP_TRAVERSAL",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "SOURCE_ZIP_ABSOLUTE",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "SOURCE_ZIP_FIXED",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "SOURCE_ZIP_ROOT",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "SOURCE_DETERMINISTIC_REBUILD",
+      "category": "reproducibility",
+      "passed": true,
+      "details": "5A4778EF0BEC68B0D284472C69BB0CB9331C006DD835B4285B4D072DD2D2827D"
+    },
+    {
+      "id": "RUNTIME_ZIP_CRC",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "RUNTIME_ZIP_CASE",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "RUNTIME_ZIP_NFC",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "RUNTIME_ZIP_SPECIAL",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "RUNTIME_ZIP_TRAVERSAL",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "RUNTIME_ZIP_ABSOLUTE",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "RUNTIME_ZIP_FIXED",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "RUNTIME_ZIP_ROOT",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "RUNTIME_DETERMINISTIC_REBUILD",
+      "category": "reproducibility",
+      "passed": true,
+      "details": "18E13118A32D018B915F04C72EA4B457822E92A3637E92C217D0B191EB12DDB9"
+    },
+    {
+      "id": "DELIVERY_ZIP_CRC",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "DELIVERY_ZIP_CASE",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "DELIVERY_ZIP_NFC",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "DELIVERY_ZIP_SPECIAL",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "DELIVERY_ZIP_TRAVERSAL",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "DELIVERY_ZIP_ABSOLUTE",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "DELIVERY_ZIP_FIXED",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "DELIVERY_ZIP_ROOT",
+      "category": "zip-safety",
+      "passed": true,
+      "details": true
+    },
+    {
+      "id": "DELIVERY_DETERMINISTIC_REBUILD",
+      "category": "reproducibility",
+      "passed": true,
+      "details": "E85D2BB85D14E102BA7EA40158B36ED141DBF86EC32717A05F016B79A5A5E32A"
+    },
+    {
+      "id": "SOURCE_RC7_FAILURE_FIXTURE",
+      "category": "regression",
+      "passed": true,
+      "details": {
+        "size": 25360,
+        "sha": "7CBA644634B34B94962FB5D1964099C3103AE2A82F7AC84DFD5676D24CE404C4"
+      }
+    },
+    {
+      "id": "RUNTIME_RC7_FAILURE_FIXTURE",
+      "category": "regression",
+      "passed": true,
+      "details": {
+        "size": 25360,
+        "sha": "7CBA644634B34B94962FB5D1964099C3103AE2A82F7AC84DFD5676D24CE404C4"
+      }
+    },
+    {
+      "id": "DELIVERY_ARTIFACT",
+      "category": "artifact",
+      "passed": true,
+      "details": {
+        "size_bytes": 6061914,
+        "sha256": "E85D2BB85D14E102BA7EA40158B36ED141DBF86EC32717A05F016B79A5A5E32A"
+      }
+    },
+    {
+      "id": "WIN64_ARTIFACT",
+      "category": "artifact",
+      "passed": true,
+      "details": {
+        "size_bytes": 4730255,
+        "sha256": "18E13118A32D018B915F04C72EA4B457822E92A3637E92C217D0B191EB12DDB9"
+      }
+    },
+    {
+      "id": "SOURCE_ARTIFACT",
+      "category": "artifact",
+      "passed": true,
+      "details": {
+        "size_bytes": 1429302,
+        "sha256": "5A4778EF0BEC68B0D284472C69BB0CB9331C006DD835B4285B4D072DD2D2827D"
+      }
+    },
+    {
+      "id": "MODELED_WINDOWS_INSTALL_PATH_BOUND",
+      "category": "windows-path",
+      "passed": true,
+      "details": {
+        "max_length": 164,
+        "path": "C:\\Users\\moon9\\Desktop\\test\\.m32-12345678\\x\\ModOps-v450-RC8\\fixtures\\v450-rc6-acceptance\\ModOps-v450-RC6-Formal-Profile-Activation-Preflight-20260816-234039.461.zip"
+      }
+    }
+  ]
+}

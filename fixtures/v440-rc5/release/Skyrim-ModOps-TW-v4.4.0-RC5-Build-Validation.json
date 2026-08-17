@@ -1,0 +1,236 @@
+{
+  "schema_version": "modops.v440-rc5-build-validation.v1",
+  "version": "0.2.0-preview.4.4.0.rc.5",
+  "product": "Skyrim ModOps TW v4.4.0 RC5 Real MO2 Failure-Injection + Recovery Qualification",
+  "generated_at_utc": "2026-08-16T06:33:00Z",
+  "passed": true,
+  "checks_total": 36,
+  "checks_passed": 36,
+  "checks_failed": 0,
+  "artifacts": {
+    "delivery": {
+      "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.4.0.rc.5-Desktop-test-Delivery.zip",
+      "size_bytes": 125603407,
+      "sha256": "DF09BA3521C3613526302B22921537B09EF0125D9D6766C80ADF73BE8AF60551",
+      "physical_files": 9,
+      "manifest_files": 8,
+      "sha256sums_entries": 7
+    },
+    "win64": {
+      "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.4.0.rc.5-Real-MO2-Failure-Injection-Recovery-Qualification-Win64.zip",
+      "size_bytes": 124555176,
+      "sha256": "8EA828AD2C4D612811FAB1F0C270C17C2763318009AA7D78AB599B1805C34C31",
+      "physical_files": 125,
+      "manifest_files": 124,
+      "sha256sums_entries": 123,
+      "powershell_bom": 7
+    },
+    "source": {
+      "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.4.0.rc.5-Real-MO2-Failure-Injection-Recovery-Qualification-Source.zip",
+      "size_bytes": 1056288,
+      "sha256": "DEA45DE35735A65DF3C2F3FBFB1300E8845811A3E154E8E1AD05DDEE4AF965CB",
+      "physical_files": 223,
+      "sha256sums_entries": 222,
+      "source_snapshot_files": 220,
+      "source_snapshot_sha256": "11EE57C37F86B86C3664A2F584D7A0427F19CFE3105A4AE18344F867FA187E39"
+    },
+    "executable": {
+      "filename": "ModOpsSupervisor.exe",
+      "size_bytes": 8696832,
+      "sha256": "0CADDCE5C03C7461C125FB677958452ABD638EF19FC87E70CF7B434773B445F3",
+      "format": "PE32+ AMD64 Windows Console",
+      "go": "go1.26.5",
+      "cgo": 0
+    }
+  },
+  "direct_parent": {
+    "version": "0.2.0-preview.4.4.0.rc.4",
+    "delivery_sha256": "EA733159102E27D9F4C6F01651BDF0EE67E39272622C364F4E0AC14B4FE822DC",
+    "windows_acceptance_artifact_sha256": "9E4B026A298402DCE4683658E310A5C6ED862138427262A0FE4AAFF5FEA34E00",
+    "transaction_result": "PASS_ROLLED_BACK"
+  },
+  "checks": [
+    {
+      "id": "RC4_EVENT46_ARTIFACT_ZIP_CRC",
+      "passed": true,
+      "details": "PASS / 5 entries"
+    },
+    {
+      "id": "RC4_EVENT46_ARTIFACT_MANIFEST",
+      "passed": true,
+      "details": "4/4 PASS"
+    },
+    {
+      "id": "RC4_EVENT46_TRANSACTION_SEMANTICS",
+      "passed": true,
+      "details": "PASS_ROLLED_BACK; exact write-set 27/27; rollback; protected unchanged; permanent/formal/cloud=false"
+    },
+    {
+      "id": "RC4_WINDOWS_ACCEPTANCE_PARENT_VERIFY",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "GO_TOOLCHAIN",
+      "passed": true,
+      "details": "go1.26.5 linux/amd64; GOTOOLCHAIN=local; target windows/amd64"
+    },
+    {
+      "id": "GO_MOD_LANGUAGE_LEVEL",
+      "passed": true,
+      "details": "go 1.23 unchanged"
+    },
+    {
+      "id": "GOFMT",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "GO_MOD_VERIFY",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "GO_TEST",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "GO_VET",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "GO_TEST_RACE",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "WINDOWS_AMD64_BUILD_1",
+      "passed": true,
+      "details": "0CADDCE5C03C7461C125FB677958452ABD638EF19FC87E70CF7B434773B445F3"
+    },
+    {
+      "id": "WINDOWS_AMD64_BUILD_2_BYTE_IDENTICAL",
+      "passed": true,
+      "details": "0CADDCE5C03C7461C125FB677958452ABD638EF19FC87E70CF7B434773B445F3"
+    },
+    {
+      "id": "FRESH_SOURCE_ZIP_EXE_BYTE_IDENTICAL",
+      "passed": true,
+      "details": "0CADDCE5C03C7461C125FB677958452ABD638EF19FC87E70CF7B434773B445F3"
+    },
+    {
+      "id": "PE32_PLUS_AMD64",
+      "passed": true,
+      "details": "PE32+ AMD64 Windows Console"
+    },
+    {
+      "id": "RUNTIME_PACKAGE_VERIFY",
+      "passed": true,
+      "details": "124/124 PASS"
+    },
+    {
+      "id": "RUNTIME_SELF_TEST",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "RC5_REAL_MO2_FAILURE_MATRIX_IMPLEMENTED",
+      "passed": true,
+      "details": "8 scenarios"
+    },
+    {
+      "id": "SINGLE_REAL_MO2_CANARY_RERUN_DISABLED",
+      "passed": true,
+      "details": "true"
+    },
+    {
+      "id": "RUNTIME_FILES",
+      "passed": true,
+      "details": "125 physical / manifest 124 / ledger 123 / PowerShell BOM 7"
+    },
+    {
+      "id": "SOURCE_FILES",
+      "passed": true,
+      "details": "223 physical / SOURCE-SHA256SUMS 222"
+    },
+    {
+      "id": "SOURCE_SNAPSHOT",
+      "passed": true,
+      "details": "220 files / 11EE57C37F86B86C3664A2F584D7A0427F19CFE3105A4AE18344F867FA187E39"
+    },
+    {
+      "id": "DELIVERY_FILES",
+      "passed": true,
+      "details": "9 physical / manifest 8 / ledger 7"
+    },
+    {
+      "id": "RUNTIME_ZIP_CRC_PATH_CASE_NFC_SYMLINK",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "SOURCE_ZIP_CRC_PATH_CASE_NFC_SYMLINK",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "DELIVERY_ZIP_CRC_PATH_CASE_NFC_SYMLINK",
+      "passed": true,
+      "details": "PASS"
+    },
+    {
+      "id": "RUNTIME_ZIP_DETERMINISTIC",
+      "passed": true,
+      "details": "8EA828AD2C4D612811FAB1F0C270C17C2763318009AA7D78AB599B1805C34C31"
+    },
+    {
+      "id": "SOURCE_ZIP_DETERMINISTIC",
+      "passed": true,
+      "details": "DEA45DE35735A65DF3C2F3FBFB1300E8845811A3E154E8E1AD05DDEE4AF965CB"
+    },
+    {
+      "id": "DELIVERY_ZIP_DETERMINISTIC",
+      "passed": true,
+      "details": "DF09BA3521C3613526302B22921537B09EF0125D9D6766C80ADF73BE8AF60551"
+    },
+    {
+      "id": "LINUX_FAILURE_MATRIX_FAIL_CLOSED_SMOKE",
+      "passed": true,
+      "details": "0/8 on non-Windows; no MO2 write; evidence published; target qualification not claimed"
+    },
+    {
+      "id": "PERMANENT_MOD_INSTALL",
+      "passed": true,
+      "details": "PROHIBITED"
+    },
+    {
+      "id": "FORMAL_PROFILE_WRITE",
+      "passed": true,
+      "details": "PROHIBITED"
+    },
+    {
+      "id": "LOOT_APPLY_SETLOADORDER",
+      "passed": true,
+      "details": "PROHIBITED"
+    },
+    {
+      "id": "XEDIT_WRITE",
+      "passed": true,
+      "details": "PROHIBITED"
+    },
+    {
+      "id": "CLOUD_AUTOMATIC_INVOCATION",
+      "passed": true,
+      "details": "false"
+    },
+    {
+      "id": "RC4_ACCEPTED_CONTENT_LOCK",
+      "passed": true,
+      "details": "archive C5B958... + exact plan + target digests preserved"
+    }
+  ],
+  "target_windows_execution": "PENDING_RC5_REAL_MO2_FAILURE_INJECTION_RECOVERY",
+  "windows_target_acceptance_claimed": false
+}

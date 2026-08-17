@@ -1,0 +1,49 @@
+{
+  "schema_version": "modops.cloud-interface-template.v1",
+  "automatic_invocation": false,
+  "mode": "HYBRID_EXPLICIT",
+  "interfaces": [
+    {
+      "provider_id": "openai-codex-cli",
+      "display_name": "OpenAI Codex CLI",
+      "transport": "EXTERNAL_CLI_JSON",
+      "receipt_schema": "modops.agent-receipt.v2"
+    },
+    {
+      "provider_id": "anthropic-claude-code",
+      "display_name": "Anthropic Claude Code",
+      "transport": "EXTERNAL_CLI_JSON",
+      "receipt_schema": "modops.agent-receipt.v2"
+    },
+    {
+      "provider_id": "google-gemini-cli",
+      "display_name": "Google Gemini CLI",
+      "transport": "EXTERNAL_CLI_JSON",
+      "receipt_schema": "modops.agent-receipt.v2"
+    },
+    {
+      "provider_id": "google-antigravity-cli",
+      "display_name": "Google Antigravity CLI",
+      "transport": "EXTERNAL_CLI_JSON",
+      "receipt_schema": "modops.agent-receipt.v2"
+    },
+    {
+      "provider_id": "github-copilot-cli",
+      "display_name": "GitHub Copilot CLI",
+      "transport": "EXTERNAL_CLI_JSON",
+      "receipt_schema": "modops.agent-receipt.v2"
+    },
+    {
+      "provider_id": "opencode-cli",
+      "display_name": "OpenCode multi-provider router",
+      "transport": "EXTERNAL_CLI_JSON",
+      "receipt_schema": "modops.agent-receipt.v2"
+    }
+  ],
+  "requirements": [
+    "The user must explicitly launch a HYBRID_EXPLICIT plan.",
+    "Every CLI executable and wrapper must be SHA-256 pinned.",
+    "Cloud outputs must be strict read-only JSON receipts.",
+    "No cloud interface may override a deterministic hard failure or authorize a formal write."
+  ]
+}

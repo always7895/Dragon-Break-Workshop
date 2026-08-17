@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skyrim-modops.local/schemas/exception-arbitration-receipt-v1.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "job_id",
+    "pipeline_zip_sha256",
+    "decision",
+    "summary",
+    "evidence_refs",
+    "model",
+    "provider",
+    "generated_at",
+    "hard_failure_override"
+  ],
+  "properties": {
+    "schema_version": {
+      "enum": [
+        "modops.exception-arbitration-receipt.v1",
+        "modops.codex-arbitration-receipt.v1"
+      ]
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "pipeline_zip_sha256": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{64}$"
+    },
+    "decision": {
+      "enum": [
+        "PASS",
+        "FAIL"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "evidence_refs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    },
+    "model": {
+      "type": "string"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "hard_failure_override": {
+      "const": false
+    }
+  }
+}

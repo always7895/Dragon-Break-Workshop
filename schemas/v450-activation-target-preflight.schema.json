@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://modops.invalid/schemas/v450-activation-target-preflight.schema.json",
+  "title": "Skyrim ModOps TW v4.5.0 RC3 Activation Target Preflight",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "version",
+    "passed",
+    "phase",
+    "mo2_root",
+    "profile_root",
+    "qualification_mod_absent",
+    "prospective_modlist_entry_absent",
+    "loot_bridge",
+    "protected_targets_unchanged",
+    "formal_profile_write_authorized",
+    "mod_activation_authorized",
+    "real_mo2_write_attempted"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "modops.v450-activation-target-preflight.v1"
+    },
+    "version": {
+      "const": "0.2.0-preview.4.5.0.rc.3"
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "phase": {
+      "const": "ACTIVATION_TARGET_PREFLIGHT"
+    },
+    "mo2_root": {
+      "type": "string",
+      "minLength": 1
+    },
+    "profile_root": {
+      "type": "string",
+      "minLength": 1
+    },
+    "qualification_mod_absent": {
+      "type": "boolean"
+    },
+    "prospective_modlist_entry_absent": {
+      "type": "boolean"
+    },
+    "protected_targets_unchanged": {
+      "type": "boolean"
+    },
+    "formal_profile_write_authorized": {
+      "const": false
+    },
+    "mod_activation_authorized": {
+      "const": false
+    },
+    "real_mo2_write_attempted": {
+      "const": false
+    },
+    "loot_bridge": {
+      "type": "object",
+      "required": [
+        "passed",
+        "candidate_sort_executed",
+        "load_order_applied"
+      ],
+      "properties": {
+        "passed": {
+          "type": "boolean"
+        },
+        "candidate_sort_executed": {
+          "const": false
+        },
+        "load_order_applied": {
+          "const": false
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

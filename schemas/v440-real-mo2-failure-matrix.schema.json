@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skyrim-modops.local/schemas/v440-real-mo2-failure-matrix.schema.json",
+  "title": "Skyrim ModOps TW v4.4.0 RC5 Real MO2 Failure-Injection + Recovery Qualification",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "version",
+    "passed",
+    "scenario_count",
+    "scenarios_passed",
+    "scenarios",
+    "all_expected_failures_rolled_back",
+    "all_target_preflight_locks_matched",
+    "all_mo2_write_sets_within_allowed",
+    "all_source_identities_stable",
+    "all_canary_artifacts_removed",
+    "all_recovery_journals_removed",
+    "all_protected_targets_unchanged",
+    "all_blocked_process_inventories_zero",
+    "real_mo2_write_attempted",
+    "real_mo2_write_scope",
+    "permanent_mod_install_attempted",
+    "formal_profile_write_attempted",
+    "cloud_calls_made"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "modops.v440-real-mo2-failure-matrix.v1"
+    },
+    "version": {
+      "const": "0.2.0-preview.4.4.0.rc.5"
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "scenario_count": {
+      "const": 8
+    },
+    "scenarios_passed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8
+    },
+    "scenarios": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8
+    },
+    "all_expected_failures_rolled_back": {
+      "type": "boolean"
+    },
+    "all_target_preflight_locks_matched": {
+      "type": "boolean"
+    },
+    "all_mo2_write_sets_within_allowed": {
+      "type": "boolean"
+    },
+    "all_source_identities_stable": {
+      "type": "boolean"
+    },
+    "all_canary_artifacts_removed": {
+      "type": "boolean"
+    },
+    "all_recovery_journals_removed": {
+      "type": "boolean"
+    },
+    "all_protected_targets_unchanged": {
+      "type": "boolean"
+    },
+    "all_blocked_process_inventories_zero": {
+      "type": "boolean"
+    },
+    "real_mo2_write_attempted": {
+      "type": "boolean"
+    },
+    "real_mo2_write_scope": {
+      "const": "DISPOSABLE_CANARY_ONLY"
+    },
+    "permanent_mod_install_attempted": {
+      "const": false
+    },
+    "formal_profile_write_attempted": {
+      "const": false
+    },
+    "cloud_calls_made": {
+      "const": false
+    }
+  },
+  "additionalProperties": true
+}

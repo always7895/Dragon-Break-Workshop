@@ -1,0 +1,57 @@
+{
+  "schema_version": "modops.v440-rc5-windows-acceptance-lock.v1",
+  "accepted_version": "0.2.0-preview.4.4.0.rc.5",
+  "parent_representation": "COMPACT_ATTESTED_CHECKPOINT",
+  "full_parent_delivery_embedded": false,
+  "release_identity": {
+    "delivery": {
+      "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.4.0.rc.5-Desktop-test-Delivery.zip",
+      "size_bytes": 125603407,
+      "sha256": "DF09BA3521C3613526302B22921537B09EF0125D9D6766C80ADF73BE8AF60551"
+    },
+    "win64": {
+      "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.4.0.rc.5-Real-MO2-Failure-Injection-Recovery-Qualification-Win64.zip",
+      "size_bytes": 124555176,
+      "sha256": "8EA828AD2C4D612811FAB1F0C270C17C2763318009AA7D78AB599B1805C34C31"
+    },
+    "source": {
+      "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.4.0.rc.5-Real-MO2-Failure-Injection-Recovery-Qualification-Source.zip",
+      "size_bytes": 1056288,
+      "sha256": "DEA45DE35735A65DF3C2F3FBFB1300E8845811A3E154E8E1AD05DDEE4AF965CB"
+    },
+    "executable": {
+      "size_bytes": 8696832,
+      "sha256": "0CADDCE5C03C7461C125FB677958452ABD638EF19FC87E70CF7B434773B445F3",
+      "go": "go1.26.5",
+      "cgo": 0
+    }
+  },
+  "release_checkpoint": {
+    "build_validation": {
+      "filename": "Skyrim-ModOps-TW-v4.4.0-RC5-Build-Validation.json",
+      "size_bytes": 6686,
+      "sha256": "FED58B0FBE8647CA888A9FAC1948EC64BB8DCBBD3676421845232F9652EBA22D"
+    },
+    "final_sha256sums": {
+      "filename": "Skyrim-ModOps-TW-v4.4.0-RC5-FINAL-SHA256SUMS.txt",
+      "size_bytes": 1319,
+      "sha256": "3672168E26E123C4AB61B225638080257953ED1842CDBEBA44D2EA626AB2FCB3"
+    }
+  },
+  "windows_acceptance": {
+    "filename": "ModOps-v440-RC5-Real-MO2-Failure-Injection-20260816-143704.226.zip",
+    "size_bytes": 12964,
+    "sha256": "0456D5ED9BF73C1C30D35874E368E06F6E5F4C59694CDEA95E4AC97D11F18FAE",
+    "failure_injection": "8/8 PASS",
+    "recovery_used_scenarios": 2
+  },
+  "accepted_target": {
+    "formal_profile_sha256": "0415628AB73C03A0A7E6A0B1544E3CE8836B5CF9B0438FDE372B8DD54FC8800A",
+    "overwrite_sha256": "C618818B9879FAD3DA663AA7449A7D278624FF7504022FCC58B84AA911E52BA7",
+    "mods_top_level_sha256": "A0E8566005EB9F0D94D776A052EA48BE3CAEDD99B2C753F25213D81BCD6011FA",
+    "archive_sha256": "C5B958481464A367086F3C958657D50517F9DC1F0A9464BA3D5F079BC7DB51AF"
+  },
+  "next_scope": "READ_ONLY_PERMANENT_INSTALL_PREFLIGHT",
+  "permanent_mod_install_authorized": false,
+  "formal_profile_write_authorized": false
+}

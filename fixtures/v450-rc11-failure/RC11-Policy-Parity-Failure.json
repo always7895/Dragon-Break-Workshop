@@ -1,0 +1,26 @@
+{
+  "schema_version": "modops.v450-rc11-static-failure-evidence.v1",
+  "rejected_candidate": "0.2.0-preview.4.5.0.rc.11",
+  "classification": "SUPERVISOR_POLICY_VERSION_PIN_DRIFT",
+  "detected_by": "POST_DELIVERY_SOURCE_LEVEL_AUDIT",
+  "buildinfo_version": "0.2.0-preview.4.5.0.rc.11",
+  "supervisor_policy_version": "0.2.0-preview.4.5.0.rc.10",
+  "powershell_policy_version": "0.2.0-preview.4.5.0.rc.10",
+  "source_artifact": {
+    "filename": "Skyrim-ModOps-TW-v0.2.0-preview.4.5.0.rc.11-Formal-Profile-Activation-Commit-Path-Qualification-Source.zip",
+    "size_bytes": 1544214,
+    "sha256": "6842FC98502F72AA2C6DBD2B6595BF62B36AD21E357179A1CBD8CFA673247FEF"
+  },
+  "delivery_artifact": {
+    "filename": "ModOps-v450-RC11-Formal-Activation-Commit-Path-Qualification-Delivery.zip",
+    "size_bytes": 1486802,
+    "sha256": "1BA252C94C0199C554A8D3ED1544BF4F92251E75D064293ABA0FAF64B01EEB40"
+  },
+  "windows_target_execution_attempted": false,
+  "protected_environment_write_attempted": false,
+  "rc10_rerun_attempted": false,
+  "recovery_rerun_attempted": false,
+  "synthetic_candidate_rerun_attempted": false,
+  "modlist_rerun_attempted": false,
+  "superseded_by": "0.2.0-preview.4.5.0.rc.11.1"
+}
