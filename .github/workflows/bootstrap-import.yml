@@ -3,7 +3,7 @@ name: One-shot validated source import
 on:
   push:
     branches:
-      - main
+      - bootstrap/publication-staging
     paths:
       - bootstrap/IMPORT_READY
 
@@ -13,56 +13,75 @@ permissions:
 jobs:
   import-validated-trees:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Checkout bootstrap commit
+      - name: Checkout publication staging commit
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Verify and import validated Git bundle
+      - name: Verify payload and import exact validated trees
         shell: bash
         run: |
           set -euo pipefail
-          BUNDLE='/tmp/Skyrim-ModOps-RC12-DEV2.bundle'
-          EXPECTED_BUNDLE_SHA256='3974cc726ffac17ea8bd771637b61dc94ec42dea3f69823557734df99ccb2aeb'
-          EXPECTED_BUNDLE_BYTES='1168807'
+          PAYLOAD='/tmp/rc12-publication-payload.tar.xz'
+          PUB='/tmp/rc12-publication'
+          EXPECTED_PAYLOAD_SHA256='87d374c358cb46fd2d23e30bceaaf229c8551ab0555a1cf571b179235e7dfd32'
+          EXPECTED_PAYLOAD_BYTES='853540'
+          EXPECTED_BASE_ARCHIVE_SHA256='b7624447697da5358460efc07b2bf7edd032a0fbc1c4920bcaeb120c47ce1f44'
+          EXPECTED_PATCH_XZ_SHA256='dc4872610a12201c18914802197a894526fed6905923e9c90ea9d4b6210f593f'
+          EXPECTED_MANIFEST_SHA256='c1f52795815cdf34f644e174527aea3d823e0a91ce2c7ceb15a78152e232c1ec'
           EXPECTED_BASE_TREE='19f4a5cca88e1780f800391a6aee59f246a48069'
           EXPECTED_DEV_TREE='01aa6da86e3d93aa5d326303b7c005ec490a2964'
-          EXPECTED_PART_COUNT=83
-          EXPECTED_FIRST='bootstrap/chunks/chunk-0000.b64'
-          EXPECTED_LAST='bootstrap/chunks/chunk-0082.b64'
+          EXPECTED_CHUNK_COUNT='281'
+          EXPECTED_FIRST='bootstrap/payload/chunk-0000.b85'
+          EXPECTED_LAST='bootstrap/payload/chunk-0280.b85'
           DEV_BRANCH='develop/v450-rc12-event62-evidence-contract'
 
           test -f bootstrap/IMPORT_READY
-          mapfile -d '' PARTS < <(find bootstrap/chunks -maxdepth 1 -type f -name 'chunk-*.b64' -print0 | sort -z)
-          test "${#PARTS[@]}" -eq "$EXPECTED_PART_COUNT"
-          test "${PARTS[0]}" = "$EXPECTED_FIRST"
-          test "${PARTS[82]}" = "$EXPECTED_LAST"
-          cat "${PARTS[@]}" | base64 --decode > "$BUNDLE"
-          test "$(stat -c '%s' "$BUNDLE")" = "$EXPECTED_BUNDLE_BYTES"
-          test "$(sha256sum "$BUNDLE" | awk '{print $1}')" = "$EXPECTED_BUNDLE_SHA256"
-          git bundle verify "$BUNDLE"
-          git fetch "$BUNDLE" \
-            refs/heads/main:refs/remotes/bundle/main \
-            refs/heads/develop/v450-rc12-event62-evidence-contract:refs/remotes/bundle/dev
+          mapfile -d '' CHUNKS < <(find bootstrap/payload -maxdepth 1 -type f -name 'chunk-*.b85' -print0 | sort -z)
+          test "${#CHUNKS[@]}" -eq "$EXPECTED_CHUNK_COUNT"
+          test "${CHUNKS[0]}" = "$EXPECTED_FIRST"
+          test "${CHUNKS[280]}" = "$EXPECTED_LAST"
 
-          test "$(git rev-parse 'refs/remotes/bundle/main^{tree}')" = "$EXPECTED_BASE_TREE"
-          test "$(git rev-parse 'refs/remotes/bundle/dev^{tree}')" = "$EXPECTED_DEV_TREE"
+          python - "${CHUNKS[@]}" <<'PY'
+          import base64, pathlib, sys
+          out = pathlib.Path('/tmp/rc12-publication-payload.tar.xz')
+          encoded = ''.join(pathlib.Path(p).read_text(encoding='ascii') for p in sys.argv[1:])
+          out.write_bytes(base64.b85decode(encoded.encode('ascii')))
+          PY
+
+          test "$(stat -c '%s' "$PAYLOAD")" = "$EXPECTED_PAYLOAD_BYTES"
+          test "$(sha256sum "$PAYLOAD" | awk '{print $1}')" = "$EXPECTED_PAYLOAD_SHA256"
+
+          rm -rf "$PUB"
+          mkdir -p "$PUB"
+          tar -xJf "$PAYLOAD" -C "$PUB"
+          test "$(sha256sum "$PUB/baseline.tar.xz" | awk '{print $1}')" = "$EXPECTED_BASE_ARCHIVE_SHA256"
+          test "$(sha256sum "$PUB/rc12-dev2.patch.xz" | awk '{print $1}')" = "$EXPECTED_PATCH_XZ_SHA256"
+          test "$(sha256sum "$PUB/MANIFEST.txt" | awk '{print $1}')" = "$EXPECTED_MANIFEST_SHA256"
+          grep -Fxq 'BASE_COMMIT=3d3da53e99ac4bdbc23372b1ba5ca663d9c24d01' "$PUB/MANIFEST.txt"
+          grep -Fxq 'BASE_TREE=19f4a5cca88e1780f800391a6aee59f246a48069' "$PUB/MANIFEST.txt"
+          grep -Fxq 'DEV_COMMIT=475ad069d614af645aa7511a187a7933f7db8f49' "$PUB/MANIFEST.txt"
+          grep -Fxq 'DEV_TREE=01aa6da86e3d93aa5d326303b7c005ec490a2964' "$PUB/MANIFEST.txt"
 
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
-          # Replace the temporary bootstrap tree with the exact validated RC11.1 source tree.
-          git read-tree --reset -u refs/remotes/bundle/main
+          # Replace bootstrap/staging files with the exact RC11.1 source snapshot.
+          git rm -rf .
+          tar -xJf "$PUB/baseline.tar.xz" -C .
+          git add -A
+          test "$(git write-tree)" = "$EXPECTED_BASE_TREE"
           git commit -m 'Import v4.5.0 RC11.1 corrective source baseline'
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_BASE_TREE"
           BASE_COMMIT="$(git rev-parse HEAD)"
           git push origin HEAD:main
 
-          # Create RC12 DEV2 from the imported RC11.1 baseline and replace only its tree.
+          # Build RC12 DEV2 strictly from that baseline via the pinned binary patch.
           git switch -c "$DEV_BRANCH" "$BASE_COMMIT"
-          git read-tree --reset -u refs/remotes/bundle/dev
+          xz -dc "$PUB/rc12-dev2.patch.xz" | git apply --index --binary -
+          test "$(git write-tree)" = "$EXPECTED_DEV_TREE"
           git commit -m 'Develop RC12 Event 62 evidence contract'
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_DEV_TREE"
           git push --set-upstream origin "$DEV_BRANCH"
