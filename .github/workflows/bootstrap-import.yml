@@ -12,6 +12,9 @@ permissions:
 
 jobs:
   import-validated-trees:
+    # Deleting or modifying an old marker must never execute the importer.
+    # The publication transaction creates this path exactly once.
+    if: ${{ contains(github.event.head_commit.added, 'bootstrap/IMPORT_READY') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -68,23 +71,32 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
-          # Replace bootstrap/staging files with the exact RC11.1 source snapshot.
+          # Reconstruct the exact RC11.1 tree in the index, but do NOT commit it
+          # on top of the publication-staging history. The formal main commit is
+          # constructed with current origin/main as its sole parent.
+          MAIN_PARENT="$(git rev-parse origin/main)"
           git rm -rf .
           tar -xJf "$PUB/baseline.tar.xz" -C .
           git add -A
-          test "$(git write-tree)" = "$EXPECTED_BASE_TREE"
-          git commit -m 'Import v4.5.0 RC11.1 corrective source baseline'
-          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_BASE_TREE"
-          BASE_COMMIT="$(git rev-parse HEAD)"
-          git push origin HEAD:main
+          BASE_TREE="$(git write-tree)"
+          test "$BASE_TREE" = "$EXPECTED_BASE_TREE"
+          BASE_COMMIT="$(printf '%s\n' 'Import v4.5.0 RC11.1 corrective source baseline' | git commit-tree "$BASE_TREE" -p "$MAIN_PARENT")"
+          test "$(git rev-parse "$BASE_COMMIT^{tree}")" = "$EXPECTED_BASE_TREE"
+          test "$(git rev-parse "$BASE_COMMIT^")" = "$MAIN_PARENT"
+          git push origin "$BASE_COMMIT:refs/heads/main"
 
-          # Build RC12 DEV2 strictly from that baseline via the pinned binary patch.
-          git switch -c "$DEV_BRANCH" "$BASE_COMMIT"
+          # Check out exactly that new baseline, apply the pinned binary patch,
+          # and similarly create RC12 DEV2 with BASE_COMMIT as its sole parent.
+          git switch --detach "$BASE_COMMIT"
+          git reset --hard "$BASE_COMMIT"
           xz -dc "$PUB/rc12-dev2.patch.xz" | git apply --index --binary -
-          test "$(git write-tree)" = "$EXPECTED_DEV_TREE"
-          git commit -m 'Develop RC12 Event 62 evidence contract'
-          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_DEV_TREE"
-          git push --set-upstream origin "$DEV_BRANCH"
+          DEV_TREE="$(git write-tree)"
+          test "$DEV_TREE" = "$EXPECTED_DEV_TREE"
+          DEV_COMMIT="$(printf '%s\n' 'Develop RC12 Event 62 evidence contract' | git commit-tree "$DEV_TREE" -p "$BASE_COMMIT")"
+          test "$(git rev-parse "$DEV_COMMIT^{tree}")" = "$EXPECTED_DEV_TREE"
+          test "$(git rev-parse "$DEV_COMMIT^")" = "$BASE_COMMIT"
+          git push origin "$DEV_COMMIT:refs/heads/$DEV_BRANCH"
 
+          echo "MAIN_PARENT=$MAIN_PARENT"
           echo "BASE_COMMIT=$BASE_COMMIT"
-          echo "DEV_COMMIT=$(git rev-parse HEAD)"
+          echo "DEV_COMMIT=$DEV_COMMIT"
