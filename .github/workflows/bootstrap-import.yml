@@ -1,0 +1,60 @@
+name: One-shot validated source import
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - bootstrap/Skyrim-ModOps-RC12-DEV2.bundle
+
+permissions:
+  contents: write
+
+jobs:
+  import-validated-trees:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout bootstrap commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify and import validated Git bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE='bootstrap/Skyrim-ModOps-RC12-DEV2.bundle'
+          EXPECTED_BUNDLE_SHA256='3974cc726ffac17ea8bd771637b61dc94ec42dea3f69823557734df99ccb2aeb'
+          EXPECTED_BASE_TREE='5ec043d0db4d76a5ae11242035845c3ac927b48f'
+          EXPECTED_DEV_TREE='01aa6da86e3d93aa5d326303b7c005ec490a2964'
+          DEV_BRANCH='develop/v450-rc12-event62-evidence-contract'
+
+          test "$(sha256sum "$BUNDLE" | awk '{print $1}')" = "$EXPECTED_BUNDLE_SHA256"
+          git bundle verify "$BUNDLE"
+          git fetch "$BUNDLE" \
+            refs/heads/main:refs/remotes/bundle/main \
+            refs/heads/develop/v450-rc12-event62-evidence-contract:refs/remotes/bundle/dev
+
+          test "$(git rev-parse 'refs/remotes/bundle/main^{tree}')" = "$EXPECTED_BASE_TREE"
+          test "$(git rev-parse 'refs/remotes/bundle/dev^{tree}')" = "$EXPECTED_DEV_TREE"
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          # Replace the temporary bootstrap tree with the exact validated RC11.1 source tree.
+          git read-tree --reset -u refs/remotes/bundle/main
+          git commit -m 'Import v4.5.0 RC11.1 corrective source baseline'
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_BASE_TREE"
+          BASE_COMMIT="$(git rev-parse HEAD)"
+          git push origin HEAD:main
+
+          # Create RC12 DEV2 from the imported RC11.1 baseline and replace only its tree.
+          git switch -c "$DEV_BRANCH" "$BASE_COMMIT"
+          git read-tree --reset -u refs/remotes/bundle/dev
+          git commit -m 'Develop RC12 Event 62 evidence contract'
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_DEV_TREE"
+          git push --set-upstream origin "$DEV_BRANCH"
+
+          echo "BASE_COMMIT=$BASE_COMMIT"
+          echo "DEV_COMMIT=$(git rev-parse HEAD)"
