@@ -11,6 +11,7 @@ import (
 
 	"skyrimmodops/supervisor/internal/hashx"
 	"skyrimmodops/supervisor/internal/v450rc111event62"
+	"skyrimmodops/supervisor/internal/v450rc111seal"
 )
 
 func v450RC12ProjectRoot(t *testing.T) string {
@@ -26,6 +27,7 @@ func v450RC12ProtectedInputs(root string) []string {
 	return []string{
 		filepath.Join(root, "config", "v450-rc11.1-windows-acceptance-pending.json"),
 		filepath.Join(root, "config", "v450-rc11.1-event62-evidence-contract.json"),
+		filepath.Join(root, "config", "v450-rc11.1-event62-seal-policy.json"),
 		filepath.Join(root, "config", "v450-rc10-windows-acceptance-lock.json"),
 		filepath.Join(root, "config", "v450-rc11-static-failure-lock.json"),
 		filepath.Join(root, "fixtures", "v450-rc10-acceptance", "ModOps-v450-RC10-Windows-Acceptance-Event61.zip"),
@@ -217,6 +219,42 @@ func TestV450RC12GateWithVerifiedEvidenceStillRequiresExactSeal(t *testing.T) {
 	}
 	if r.HumanAuthorizationArtifactAccepted || r.ProductionCommitCommandAvailable || r.ProductionFormalProfileWriteAuthorized || r.ProductionModActivationAuthorized {
 		t.Fatalf("verified evidence crossed authorization boundary: %+v", r)
+	}
+}
+
+func TestV450RC12Event62SealReviewProducesProposalWithoutSealing(t *testing.T) {
+	root := v450RC12ProjectRoot(t)
+	before := hashProtected(t, v450RC12ProtectedInputs(root))
+	evidence := writeV450RC12Event62Evidence(t)
+	out := t.TempDir()
+	if err := cmdV450RC111Event62AcceptanceSealReview([]string{"--package-root", root, "--evidence", evidence, "--out", out}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "event62-acceptance-seal-proposal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r v450rc111seal.Proposal
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Passed || !r.EvidenceVerified || r.AcceptanceSealed || r.LockCandidateCommitted || !r.LockCandidate.AcceptanceSealed {
+		t.Fatalf("unexpected Event 62 seal proposal: %+v", r)
+	}
+	if r.HumanAuthorizationArtifactAccepted || r.ProductionCommitCommandAvailable || r.ProductionAuthorizationGateAuthorized || r.ProductionFormalProfileWriteAuthorized || r.ProductionModActivationAuthorized || r.LootCandidateSortAuthorized || r.LoadOrderApplyAuthorized || r.CloudCallsAuthorized {
+		t.Fatalf("seal proposal crossed authorization boundary: %+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(out, "v450-rc11.1-windows-acceptance-lock.proposed.json")); err != nil {
+		t.Fatal(err)
+	}
+	assertProtectedUnchanged(t, before)
+}
+
+func TestV450RC12Event62SealReviewRejectsDirectSealFlag(t *testing.T) {
+	root := v450RC12ProjectRoot(t)
+	evidence := writeV450RC12Event62Evidence(t)
+	if err := cmdV450RC111Event62AcceptanceSealReview([]string{"--package-root", root, "--evidence", evidence, "--seal"}); err == nil {
+		t.Fatal("DEV3 seal review must not expose a direct seal flag")
 	}
 }
 

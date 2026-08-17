@@ -1,3 +1,17 @@
+# Skyrim ModOps TW v4.5.0 RC12 DEV3
+
+`0.2.0-preview.4.5.0.rc.12.dev.3` — **Event 62 Windows Evidence + Acceptance Seal Review**。
+
+DEV3 延續 DEV2 的 exact Event 62 contract，但把「本機必須有 Go / git / gh」這個人工阻塞移除：新增 PowerShell 5.1 Windows evidence producer，可直接對**已建置完成的 exact RC11.1 package**執行 package verify、PowerShell compatibility、RC11 static failure regression、Event61/RC10 parent verify 與 RC11.1 read-only commit-path qualification，並自動組出 DEV2 verifier 所要求的三檔 Event 62 ZIP。
+
+Windows evidence 入口：`Run-v450-RC11.1-Event62-Windows-Evidence.cmd <RC11.1-Package-Root> [Output-Directory]`。它要求 package version 必須精確為 `0.2.0-preview.4.5.0.rc.11.1`，所有 artifact 寫到 package root 之外，最後再次執行 package verification，防止 qualification 過程造成 package drift。
+
+DEV3 另外新增 `Run-v450-RC12-DEV3-Event62-Seal-Review.cmd`。有效 evidence 只會得到 `event62-acceptance-seal-proposal.json` 與 `v450-rc11.1-windows-acceptance-lock.proposed.json`；proposal/lock candidate 會綁定 exact evidence SHA-256、size 與 qualification report SHA-256，但**不會**寫入 source acceptance lock、不會修改 pending state，也不提供 `--seal` / `--approve`。
+
+Windows 開發入口：`Start-Here-v450-RC12-DEV3.cmd`。在真實 Event 62 evidence 尚未提供前，合法 gate 仍為 `BLOCKED_PENDING_EVENT62`。
+
+安全邊界維持：`V450_RC11_1_EVENT62_ACCEPTANCE_SEALED=false`、`EVENT62_LOCK_CANDIDATE_COMMITTED=false`、`HUMAN_AUTHORIZATION_ARTIFACT_ACCEPTED=false`、`PRODUCTION_COMMIT_COMMAND_AVAILABLE=false`、`PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZED=false`、`MOD_ACTIVATION=false`、`PRODUCTION_MOD_ACTIVATION_AUTHORIZED=false`、`LOOT_CANDIDATE_SORT_AUTHORIZED=false`、`LOAD_ORDER_APPLY_AUTHORIZED=false`、`CLOUD_AUTOMATIC_INVOCATION=false`。
+
 # Skyrim ModOps TW v4.5.0 RC12 DEV2
 
 `0.2.0-preview.4.5.0.rc.12.dev.2` — **Event 62 Evidence Contract + Authorization Gate Preflight**。

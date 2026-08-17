@@ -154,6 +154,8 @@ func main() {
 		err = cmdV450FormalProfileActivationCommitPathQualify(os.Args[2:])
 	case "v450-rc11.1-event62-acceptance-evidence-verify":
 		err = cmdV450RC111Event62AcceptanceEvidenceVerify(os.Args[2:])
+	case "v450-rc11.1-event62-acceptance-seal-review":
+		err = cmdV450RC111Event62AcceptanceSealReview(os.Args[2:])
 	case "v450-production-formal-profile-write-authorization-gate-preflight":
 		err = cmdV450ProductionFormalProfileWriteAuthorizationGatePreflight(os.Args[2:])
 	case "plan-validate":
@@ -176,7 +178,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Println(`Skyrim ModOps TW v4.5.0 RC12 DEV2 Event 62 Evidence Contract + Authorization Gate Preflight
+	fmt.Println(`Skyrim ModOps TW v4.5.0 RC12 DEV3 Event 62 Windows Evidence + Acceptance Seal Review
 
 Commands:
   version
@@ -197,9 +199,10 @@ Commands:
   v450-rc10-windows-parent-verify --root <package>
   v450-formal-profile-activation-commit-path-qualify [version-pinned to RC11.1; unavailable in RC12]
   v450-rc11.1-event62-acceptance-evidence-verify --package-root <package> --evidence <event62.zip> [--out <artifact-dir>]
+  v450-rc11.1-event62-acceptance-seal-review --package-root <package> --evidence <event62.zip> [--out <artifact-dir>]
   v450-production-formal-profile-write-authorization-gate-preflight [--package-root <package>] [--event62-evidence <event62.zip>] [--out <artifact-dir>]
 
-RC12 DEV2 remains fail-closed. It can validate a returned Event 62 / RC11.1 Windows evidence bundle against an exact contract, but validation does not seal acceptance and cannot authorize a production write. RC11.1 qualification cannot be rerun from the RC12 binary. Human authorization remains unaccepted, no production commit command exists, and production Formal Profile write, MOD activation, LOOT sort/apply, and cloud invocation remain unavailable.`)
+RC12 DEV3 remains fail-closed. It adds an offline Windows Event 62 evidence producer and a read-only exact seal-review proposal. Neither evidence verification nor seal review commits an acceptance lock, seals Event 62, accepts human authorization, or creates a production commit command. RC11.1 qualification cannot be rerun from the RC12 binary. Production Formal Profile write, MOD activation, LOOT sort/apply, and cloud invocation remain unavailable.`)
 }
 
 func cmdPackageVerify(args []string) error {
@@ -396,6 +399,11 @@ func cmdSelfTest(args []string) error {
 		"schemas/v450-isolated-activation-qualification.schema.json",
 		"schemas/v450-isolated-activation-recovery-journal.schema.json",
 		"schemas/v450-formal-activation-failure-matrix.schema.json",
+		"schemas/event62-artifact-manifest.schema.json",
+		"schemas/v450-formal-activation-commit-path-qualification.schema.json",
+		"schemas/v450-rc11.1-event62-windows-acceptance.schema.json",
+		"schemas/v450-rc11.1-event62-seal-proposal.schema.json",
+		"schemas/v450-rc11.1-windows-acceptance-lock.schema.json",
 		"config/v431-final-parent-lock.json",
 		"config/v440-rc1-windows-acceptance-lock.json",
 		"config/v440-rc2-target-acceptance-lock.json",
@@ -408,6 +416,9 @@ func cmdSelfTest(args []string) error {
 		"config/v450-rc8-windows-acceptance-lock.json",
 		"config/v450-rc10-windows-acceptance-lock.json",
 		"config/v450-rc11-static-failure-lock.json",
+		"config/v450-rc11.1-windows-acceptance-pending.json",
+		"config/v450-rc11.1-event62-evidence-contract.json",
+		"config/v450-rc11.1-event62-seal-policy.json",
 		"fixtures/v450-rc11-failure/RC11-Policy-Parity-Failure.json",
 		"config/v450-mo2-modlist-format-lock.json",
 		"config/v450-rc2-target-preflight-failure-lock.json",

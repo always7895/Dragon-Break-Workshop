@@ -13,6 +13,7 @@ import (
 	"skyrimmodops/supervisor/internal/v450rc10acceptance"
 	"skyrimmodops/supervisor/internal/v450rc111event62"
 	"skyrimmodops/supervisor/internal/v450rc111pending"
+	"skyrimmodops/supervisor/internal/v450rc111seal"
 	"skyrimmodops/supervisor/internal/v450rc11failure"
 )
 
@@ -89,11 +90,63 @@ func cmdV450RC111Event62AcceptanceEvidenceVerify(args []string) error {
 			return err
 		}
 		fmt.Printf("RC12_DEV2_EVENT62_VERIFY_ARTIFACT=%s\n", p)
+		fmt.Printf("RC12_DEV3_EVENT62_VERIFY_ARTIFACT=%s\n", p)
 	}
 	printJSON(r)
 	fmt.Println("MODOPS_V450_RC12_DEV2_RC11_1_EVENT62_ACCEPTANCE_EVIDENCE_VERIFY=PASS_VERIFIED_NOT_SEALED")
+	fmt.Println("MODOPS_V450_RC12_DEV3_RC11_1_EVENT62_ACCEPTANCE_EVIDENCE_VERIFY=PASS_VERIFIED_NOT_SEALED")
 	fmt.Println("V450_RC11_1_EVENT62_EVIDENCE_VERIFIED=true")
 	fmt.Println("V450_RC11_1_EVENT62_ACCEPTANCE_SEALED=false")
+	fmt.Println("HUMAN_AUTHORIZATION_ARTIFACT_ACCEPTED=false")
+	fmt.Println("PRODUCTION_COMMIT_COMMAND_AVAILABLE=false")
+	fmt.Println("PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZED=false")
+	fmt.Println("MOD_ACTIVATION=false")
+	fmt.Println("PRODUCTION_MOD_ACTIVATION_AUTHORIZED=false")
+	fmt.Println("LOOT_CANDIDATE_SORT_AUTHORIZED=false")
+	fmt.Println("LOAD_ORDER_APPLY_AUTHORIZED=false")
+	fmt.Println("CLOUD_AUTOMATIC_INVOCATION=false")
+	return nil
+}
+
+func cmdV450RC111Event62AcceptanceSealReview(args []string) error {
+	fs := flag.NewFlagSet("v450-rc11.1-event62-acceptance-seal-review", flag.ContinueOnError)
+	root := fs.String("package-root", exeDir(), "package root")
+	evidence := fs.String("evidence", "", "exact Event 62 evidence ZIP returned by the Windows test executor")
+	out := fs.String("out", "", "optional external artifact directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*evidence) == "" {
+		return errors.New("--evidence is required")
+	}
+	pending, err := verifyV450RC12Lineage(*root)
+	if err != nil {
+		return err
+	}
+	if pending.AcceptanceSealed {
+		return errors.New("RC11.1 acceptance already sealed; DEV3 seal review refuses replay")
+	}
+	proposal, err := v450rc111seal.Review(*root, *evidence, buildinfo.Version)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(*out) != "" {
+		proposalPath := filepath.Join(*out, "event62-acceptance-seal-proposal.json")
+		if err := atomicx.WriteJSON(proposalPath, proposal); err != nil {
+			return err
+		}
+		lockPath := filepath.Join(*out, "v450-rc11.1-windows-acceptance-lock.proposed.json")
+		if err := atomicx.WriteJSON(lockPath, proposal.LockCandidate); err != nil {
+			return err
+		}
+		fmt.Printf("RC12_DEV3_EVENT62_SEAL_PROPOSAL=%s\n", proposalPath)
+		fmt.Printf("RC12_DEV3_EVENT62_LOCK_CANDIDATE=%s\n", lockPath)
+	}
+	printJSON(proposal)
+	fmt.Println("MODOPS_V450_RC12_DEV3_RC11_1_EVENT62_ACCEPTANCE_SEAL_REVIEW=PASS_READY_FOR_EXACT_SOURCE_SEAL_REVIEW")
+	fmt.Println("V450_RC11_1_EVENT62_EVIDENCE_VERIFIED=true")
+	fmt.Println("V450_RC11_1_EVENT62_ACCEPTANCE_SEALED=false")
+	fmt.Println("EVENT62_LOCK_CANDIDATE_COMMITTED=false")
 	fmt.Println("HUMAN_AUTHORIZATION_ARTIFACT_ACCEPTED=false")
 	fmt.Println("PRODUCTION_COMMIT_COMMAND_AVAILABLE=false")
 	fmt.Println("PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZED=false")
@@ -171,13 +224,16 @@ func cmdV450ProductionFormalProfileWriteAuthorizationGatePreflight(args []string
 			return err
 		}
 		fmt.Printf("RC12_DEV2_ARTIFACT=%s\n", p)
+		fmt.Printf("RC12_DEV3_ARTIFACT=%s\n", p)
 	}
 	printJSON(r)
 	if evidenceVerified {
 		fmt.Println("MODOPS_V450_RC12_DEV2_PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZATION_GATE_PREFLIGHT=PASS_READY_FOR_EXACT_EVENT62_SEAL_REVIEW")
+		fmt.Println("MODOPS_V450_RC12_DEV3_PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZATION_GATE_PREFLIGHT=PASS_READY_FOR_EXACT_EVENT62_SEAL_REVIEW")
 		fmt.Println("V450_RC11_1_EVENT62_EVIDENCE_VERIFIED=true")
 	} else {
 		fmt.Println("MODOPS_V450_RC12_DEV2_PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZATION_GATE_PREFLIGHT=PASS_BLOCKED_PENDING_EVENT62")
+		fmt.Println("MODOPS_V450_RC12_DEV3_PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZATION_GATE_PREFLIGHT=PASS_BLOCKED_PENDING_EVENT62")
 		fmt.Println("V450_RC11_1_EVENT62_EVIDENCE_VERIFIED=false")
 	}
 	fmt.Println("V450_RC11_1_EVENT62_ACCEPTANCE_SEALED=false")

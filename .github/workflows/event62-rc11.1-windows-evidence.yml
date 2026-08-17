@@ -1,0 +1,156 @@
+name: Event 62 RC11.1 Windows Evidence
+
+on:
+  push:
+    branches: ["develop/v450-rc12-dev3-event62-seal-orchestration"]
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+
+permissions:
+  contents: read
+
+concurrency:
+  group: event62-rc11-1-windows-evidence-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  event62-windows-evidence:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Preserve repository LF bytes on Windows
+        shell: powershell
+        run: git config --global core.autocrlf false
+
+      - name: Checkout DEV3 orchestrator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: orchestrator
+          persist-credentials: false
+
+      - name: Checkout exact RC11.1 source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: a4ee32c6387882548e4bc0434c2cdd56e83e4947
+          path: rc111
+          persist-credentials: false
+
+      - name: Set up exact Go toolchain
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+
+      - name: Build exact RC11.1 Windows supervisor and package
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:GOTOOLCHAIN = 'local'
+          $env:CGO_ENABLED = '0'
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          Push-Location rc111
+          try {
+            $actual = (& go env GOVERSION).Trim()
+            if ($actual -ne 'go1.26.5') { throw "TOOLCHAIN_MISMATCH actual=$actual" }
+            go mod verify
+            if ($LASTEXITCODE -ne 0) { throw 'RC11.1 go mod verify failed.' }
+            New-Item -ItemType Directory -Path build -Force | Out-Null
+            go build -mod=readonly -trimpath -buildvcs=false -ldflags '-s -w -buildid=' -o build/ModOpsSupervisor.exe ./cmd/modops-supervisor
+            if ($LASTEXITCODE -ne 0) { throw 'RC11.1 Windows build failed.' }
+            $exe = Get-Item -LiteralPath build/ModOpsSupervisor.exe
+            $sha = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
+            if ($exe.Length -ne 9378304 -or $sha -ne 'BDFF4084556AB129B94A1C0A6F9929FA720F6F69357B7C87509CD985BB049A01') {
+              throw "RC11.1 deterministic EXE identity mismatch size=$($exe.Length) sha=$sha"
+            }
+          }
+          finally { Pop-Location }
+
+          $src = (Resolve-Path rc111).Path
+          $runtime = Join-Path $env:RUNNER_TEMP 'ModOps-v450-RC11.1'
+          if (Test-Path -LiteralPath $runtime) { Remove-Item -LiteralPath $runtime -Recurse -Force }
+          New-Item -ItemType Directory -Path $runtime -Force | Out-Null
+          Get-ChildItem -LiteralPath $src -Force | Where-Object { $_.Name -ne '.git' -and $_.Name -ne 'build' } | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $runtime -Recurse -Force
+          }
+          Copy-Item -LiteralPath (Join-Path $src 'build\ModOpsSupervisor.exe') -Destination (Join-Path $runtime 'ModOpsSupervisor.exe') -Force
+
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          $ledgerRows = @()
+          $ledgerFiles = @(Get-ChildItem -LiteralPath $runtime -Recurse -File | Where-Object { $_.Name -notin @('PACKAGE-MANIFEST.json','SHA256SUMS.txt') } | Sort-Object FullName)
+          foreach ($file in $ledgerFiles) {
+            $rel = $file.FullName.Substring($runtime.Length + 1).Replace([IO.Path]::DirectorySeparatorChar, '/')
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $ledgerRows += "$hash  $rel"
+          }
+          [IO.File]::WriteAllText((Join-Path $runtime 'SHA256SUMS.txt'), ($ledgerRows -join "`n") + "`n", $utf8)
+
+          $manifestFiles = [ordered]@{}
+          $allFiles = @(Get-ChildItem -LiteralPath $runtime -Recurse -File | Where-Object { $_.Name -ne 'PACKAGE-MANIFEST.json' } | Sort-Object FullName)
+          foreach ($file in $allFiles) {
+            $rel = $file.FullName.Substring($runtime.Length + 1).Replace([IO.Path]::DirectorySeparatorChar, '/')
+            $manifestFiles[$rel] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
+          $manifest = [ordered]@{
+            product = 'Skyrim ModOps TW v4.5.0 RC11.1 Formal Profile Activation Commit Path Qualification Policy Parity Fix'
+            version = '0.2.0-preview.4.5.0.rc.11.1'
+            build_mode = 'github-windows-amd64-event62-qualification-kit'
+            files = $manifestFiles
+          }
+          [IO.File]::WriteAllText((Join-Path $runtime 'PACKAGE-MANIFEST.json'), (($manifest | ConvertTo-Json -Depth 8) + "`n"), $utf8)
+
+          & (Join-Path $runtime 'ModOpsSupervisor.exe') package-verify --root $runtime
+          if ($LASTEXITCODE -ne 0) { throw 'Generated RC11.1 qualification package failed package verification.' }
+          "RC111_RUNTIME=$runtime" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Produce real Windows Event 62 evidence
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'event62-output'
+          & .\orchestrator\scripts\New-v450-RC11.1-Event62-Windows-Evidence.ps1 -PackageRoot $env:RC111_RUNTIME -OutputDirectory $out
+          if ($LASTEXITCODE -ne 0) { throw 'Event 62 Windows evidence producer failed.' }
+          $bundle = Join-Path $out 'ModOps-v450-RC11.1-Windows-Acceptance-Event62.zip'
+          if (-not (Test-Path -LiteralPath $bundle -PathType Leaf)) { throw 'Event 62 evidence ZIP missing.' }
+          "EVENT62_OUTPUT=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "EVENT62_BUNDLE=$bundle" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Verify evidence and seal proposal with DEV3
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:GOTOOLCHAIN = 'local'
+          $verifyOut = Join-Path $env:RUNNER_TEMP 'event62-dev3-verification'
+          New-Item -ItemType Directory -Path $verifyOut -Force | Out-Null
+          Push-Location orchestrator
+          try {
+            go run ./cmd/modops-supervisor v450-rc11.1-event62-acceptance-evidence-verify --package-root . --evidence $env:EVENT62_BUNDLE --out $verifyOut
+            if ($LASTEXITCODE -ne 0) { throw 'DEV3 Event 62 evidence verifier failed.' }
+            go run ./cmd/modops-supervisor v450-rc11.1-event62-acceptance-seal-review --package-root . --evidence $env:EVENT62_BUNDLE --out $verifyOut
+            if ($LASTEXITCODE -ne 0) { throw 'DEV3 Event 62 seal review failed.' }
+          }
+          finally { Pop-Location }
+          "EVENT62_VERIFY_OUT=$verifyOut" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Upload Event 62 evidence and review artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: event62-rc11.1-windows-acceptance
+          path: |
+            ${{ env.EVENT62_OUTPUT }}/ModOps-v450-RC11.1-Windows-Acceptance-Event62.zip
+            ${{ env.EVENT62_OUTPUT }}/Event62-Evidence-Summary.txt
+            ${{ env.EVENT62_VERIFY_OUT }}/rc11.1-event62-acceptance-evidence-verification.json
+            ${{ env.EVENT62_VERIFY_OUT }}/event62-acceptance-seal-proposal.json
+            ${{ env.EVENT62_VERIFY_OUT }}/v450-rc11.1-windows-acceptance-lock.proposed.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload exact RC11.1 qualification package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rc11.1-event62-qualification-package
+          path: ${{ env.RC111_RUNTIME }}
+          if-no-files-found: error
+          retention-days: 30

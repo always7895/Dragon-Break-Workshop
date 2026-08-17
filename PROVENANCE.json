@@ -1,37 +1,48 @@
 {
-  "schema_version": "modops.build-provenance.v4.5.0.rc.12.dev.2",
-  "version": "0.2.0-preview.4.5.0.rc.12.dev.2",
-  "product": "Skyrim ModOps TW v4.5.0 RC12 DEV2 Event 62 Evidence Contract + Authorization Gate Preflight",
-  "generated_at": "2026-08-17T05:32:22Z",
-  "status": "DEVELOPMENT_SNAPSHOT_EVENT62_EVIDENCE_CONTRACT_NOT_RELEASE_ACCEPTANCE",
+  "schema_version": "modops.build-provenance.v4.5.0.rc.12.dev.3",
+  "version": "0.2.0-preview.4.5.0.rc.12.dev.3",
+  "product": "Skyrim ModOps TW v4.5.0 RC12 DEV3 Event 62 Windows Evidence + Acceptance Seal Review",
+  "generated_at": "2026-08-17T16:08:00Z",
+  "status": "DEVELOPMENT_SNAPSHOT_EVENT62_WINDOWS_EVIDENCE_AND_SEAL_REVIEW_NOT_RELEASE_ACCEPTANCE",
   "toolchain": {
     "go_version": "go1.26.5",
     "host": "linux/amd64",
     "target": "windows/amd64",
     "cgo_enabled": false,
-    "gotoolchain": "local",
-    "build_distribution": {
-      "provider": "GitHub actions/go-versions",
-      "workflow_run_id": 28913679792,
-      "workflow_head_sha": "8d1ce1bb72084ee5dd9ea42cc8653f50dd291b03",
-      "artifact_id": 8156811240,
-      "artifact_name": "go-1.26.5-linux-x64",
-      "artifact_size_bytes": 67209798,
-      "artifact_digest_sha256": "A3A83C553631A72EE997C4F68B6624358C59BC6C1BF011926481B2471FACAA46"
-    }
+    "gotoolchain": "local"
+  },
+  "source_parent": {
+    "repository": "always7895/Skyrim-ModOps",
+    "main_merge_commit": "9678f46e215c23d53fea8de96735940c8f1d6c64",
+    "prior_candidate": "0.2.0-preview.4.5.0.rc.12.dev.2",
+    "prior_pr": 1,
+    "prior_pr_merged": true
   },
   "development_parent": {
     "candidate": "0.2.0-preview.4.5.0.rc.11.1",
+    "source_commit": "a4ee32c6387882548e4bc0434c2cdd56e83e4947",
     "source_zip_sha256": "DF16FE2C79C224A12283C61CD2F82E6B8DCADDAD3FFB95EF9637D7315A8FC640",
     "source_zip_size_bytes": 1562781,
+    "expected_windows_exe_size_bytes": 9378304,
+    "expected_windows_exe_sha256": "BDFF4084556AB129B94A1C0A6F9929FA720F6F69357B7C87509CD985BB049A01",
     "event62_windows_acceptance_sealed": false
   },
   "lineage": {
     "rc11_rejected_classification": "SUPERVISOR_POLICY_VERSION_PIN_DRIFT",
     "event61_rc10_acceptance_sha256": "568C1F8469D4339C2C65E4B4B6598A5D31395643AC312BA11022CCE17950DBF1"
   },
+  "event62": {
+    "status": "PENDING_REAL_RC11_1_WINDOWS_ACCEPTANCE_EVIDENCE",
+    "evidence_contract_available": true,
+    "github_hosted_windows_evidence_workflow_available": true,
+    "windows_evidence_producer_available": true,
+    "seal_review_available": true,
+    "seal_review_mode": "READ_ONLY_PROPOSAL_NO_PACKAGE_MUTATION",
+    "acceptance_sealed": false,
+    "lock_candidate_committed": false
+  },
   "authorization_boundary": {
-    "gate_status": "BLOCKED_PENDING_EVENT62_OR_READY_FOR_EXACT_SEAL_REVIEW_AFTER_EXPLICIT_EVIDENCE_VERIFY",
+    "gate_status": "BLOCKED_PENDING_EVENT62_OR_READY_FOR_EXACT_SOURCE_SEAL_REVIEW_AFTER_EXPLICIT_EVIDENCE_VERIFY",
     "human_authorization_artifact_accepted": false,
     "production_commit_command_available": false,
     "production_formal_profile_write_authorized": false,
@@ -39,19 +50,19 @@
     "loot_candidate_sort_authorized": false,
     "load_order_apply_authorized": false,
     "cloud_automatic_invocation": false,
-    "event62_evidence_contract_available": true,
-    "event62_evidence_verification_not_autorun": true,
+    "rc10_rerun_prohibited": true,
+    "recovery_rerun_prohibited": true,
     "rc11_1_qualification_rerun_from_rc12_prohibited": true
   },
   "github": {
     "authenticated_user": "always7895",
     "installation_available": true,
     "installation_id": 154314980,
-    "repository_count": 1,
     "repository_full_name": "always7895/Skyrim-ModOps",
     "repository_visibility": "private",
     "repository_admin": true,
     "repository_push": true,
+    "development_branch": "develop/v450-rc12-dev3-event62-seal-orchestration",
     "published_commit": false,
     "published_pull_request": false
   },
@@ -59,20 +70,21 @@
     "target": "windows/amd64",
     "cgo_enabled": false,
     "a_b_byte_identical": true,
-    "exe_size_bytes": 9309184,
-    "exe_sha256": "23F89973A695EAC319B7FFCEBE13F82DD52E7C7BD414221C276B699153DDB48A"
+    "exe_size_bytes": 9330176,
+    "exe_sha256": "4C1BB123206FF31A519624C93992B09541A8769A16B818D0A448697BB97DE1B0"
   },
   "validation": {
     "go_mod_verify": "PASS",
     "gofmt": "PASS",
     "go_test_all": "PASS",
     "go_vet_all": "PASS",
-    "go_test_race_all": "PASS",
+    "go_test_race_changed_packages": "PASS",
+    "go_test_race_all": "DEFERRED_TO_GITHUB_CI",
     "json_parse": "PASS",
+    "powershell_utf8_bom": "PASS",
     "event62_json_schemas": "PASS",
-    "github_contract": "PASS",
-    "event62_unrelated_handoff_bundle_rejected": "PASS",
-    "event62_acceptance_timestamp_ordering": "PASS",
+    "event62_seal_policy": "PASS",
+    "event62_seal_review_no_mutation": "PASS",
     "rc10_failure_injection_dispatch_disabled_after_event61": "PASS"
   }
 }

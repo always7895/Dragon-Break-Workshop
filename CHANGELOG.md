@@ -1,3 +1,13 @@
+## 0.2.0-preview.4.5.0.rc.12.dev.3 — Event 62 Windows Evidence + Acceptance Seal Review
+
+- Add a PowerShell 5.1-compatible offline Windows Event 62 evidence producer that runs only the exact RC11.1 read-only qualification chain and requires the exact RC11.1 version identity.
+- Remove the local Go/git/gh prerequisite for Event 62 evidence generation; the runner consumes an already-built exact RC11.1 Windows package and writes all artifacts outside that package.
+- Re-verify the RC11.1 package after qualification and emit exactly the three DEV2-contracted ZIP members with report/acceptance SHA binding.
+- Add a strict Event 62 seal policy and a read-only seal-review command that produces an exact proposed evidence path and acceptance-lock candidate without committing either.
+- Bind the lock candidate to the verified evidence SHA-256/size and qualification-report SHA-256.
+- Reject any direct seal/approval flag in DEV3; evidence verification and seal review remain `NOT_SEALED`.
+- Keep human authorization, production commit command, Formal Profile write, MOD activation, LOOT sort/apply, and cloud automatic invocation unavailable.
+
 ## 0.2.0-preview.4.5.0.rc.12.dev.2 — Event 62 Evidence Contract + Rerun Isolation
 
 - Add an exact, strict Event 62 / RC11.1 Windows evidence ZIP contract and read-only verifier.
