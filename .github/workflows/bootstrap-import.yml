@@ -28,14 +28,15 @@ jobs:
           EXPECTED_BUNDLE_SHA256='3974cc726ffac17ea8bd771637b61dc94ec42dea3f69823557734df99ccb2aeb'
           EXPECTED_BASE_TREE='19f4a5cca88e1780f800391a6aee59f246a48069'
           EXPECTED_DEV_TREE='01aa6da86e3d93aa5d326303b7c005ec490a2964'
+          EXPECTED_PART_COUNT=78
           DEV_BRANCH='develop/v450-rc12-event62-evidence-contract'
 
           test -f bootstrap/IMPORT_READY
-          test "$(find bootstrap/parts -maxdepth 1 -type f -name 'part-*.b64' | wc -l)" -eq 4
-          cat bootstrap/parts/part-0001.b64 \
-              bootstrap/parts/part-0002.b64 \
-              bootstrap/parts/part-0003.b64 \
-              bootstrap/parts/part-0004.b64 | base64 --decode > "$BUNDLE"
+          mapfile -d '' PARTS < <(find bootstrap/parts -maxdepth 1 -type f -name 'part-*.b64' -print0 | sort -z)
+          test "${#PARTS[@]}" -eq "$EXPECTED_PART_COUNT"
+          test "${PARTS[0]}" = 'bootstrap/parts/part-0000.b64'
+          test "${PARTS[77]}" = 'bootstrap/parts/part-0077.b64'
+          cat "${PARTS[@]}" | base64 --decode > "$BUNDLE"
           test "$(sha256sum "$BUNDLE" | awk '{print $1}')" = "$EXPECTED_BUNDLE_SHA256"
           git bundle verify "$BUNDLE"
           git fetch "$BUNDLE" \
