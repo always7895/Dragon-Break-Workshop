@@ -19,6 +19,7 @@
     "gpu_name",
     "gpu_vram_bytes",
     "fixed_volume_size_and_free_bytes",
+    "physical_disk_media_and_bus_type",
     "display_resolution_and_refresh",
     "windows_version_and_build"
   ],
@@ -38,7 +39,8 @@
     "ram_working_set_fraction": 0.70,
     "storage_staging_fraction": 0.80,
     "cpu_reserved_logical_processors": 2,
-    "cpu_worker_budget_cap": 16
+    "cpu_worker_budget_hard_cap": 0,
+    "cpu_worker_budget_uses_all_nonreserved_logical_processors": true
   },
   "downstream_modlist_contract": {
     "initial_enabled_mod_target_min": 850,
