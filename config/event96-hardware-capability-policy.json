@@ -24,9 +24,11 @@
   ],
   "gpu_vram_sources": [
     "nvidia-smi",
+    "windows-registry-qwMemorySize",
     "win32_videocontroller"
   ],
   "prefer_high_confidence_vram_source": true,
+  "generic_64bit_vram_detection_required": true,
   "conservative_budget_on_low_confidence_vram": true,
   "fail_closed_on_missing_required_capacity": true,
   "performance_envelope_required": true,
