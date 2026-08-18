@@ -50,7 +50,7 @@ func TestScanRootFindsHighSignalCredentialsWithoutReturningSecretValue(t *testin
 		t.Fatalf("findings=%+v want 3", result.Findings)
 	}
 	want := map[string]bool{
-		"GITHUB_TOKEN":        true,
+		"GITHUB_TOKEN":         true,
 		"OPENAI_STYLE_API_KEY": true,
 		"PRIVATE_KEY_PEM":      true,
 	}
