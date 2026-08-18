@@ -1,0 +1,132 @@
+name: Event95 zh-TW Localization Contract
+
+on:
+  push:
+    branches: ["develop/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+
+permissions:
+  contents: read
+
+concurrency:
+  group: event95-localization-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  localization-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify Event95 localization contract and byte bindings
+        shell: bash
+        run: |
+          set -euo pipefail
+          contract='config/event95-zh-tw-localization-contract.json'
+          test -f "$contract"
+          test "$(wc -c < "$contract" | tr -d ' ')" = '2098'
+          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = '6CE3EB24F3F479392A28BAA8CB737DCB8780CB6EC1A9EBA37A062A99B680414E'
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import subprocess
+
+          contract_path = pathlib.Path('config/event95-zh-tw-localization-contract.json')
+          contract = json.loads(contract_path.read_bytes())
+          assert contract['schema_version'] == 'modops.event95-zh-tw-localization-contract.v1'
+          assert contract['event'] == 95 and contract['parent_event'] == 94
+          assert contract['scope'] == 'DEVELOPMENT_LOCALIZATION_CONTRACT_ONLY'
+          assert contract['parent_validated_head_sha'] == '85c841ab8b6853e68e145092cbeb80faa9663cac'
+          assert contract['source_language'] == 'en'
+          assert contract['game_native_language'] == 'en'
+          assert contract['target_locale'] == 'zh-TW'
+          assert contract['required_coverage_percent'] == 100
+          assert contract['player_visible_english_fallback_allowed'] is False
+          assert contract['completion_requires_real_windows_inventory_evidence'] is True
+          assert contract['full_localization_completed'] is False
+          assert contract['required_gate_marker'] == 'EVENT95_ZH_TW_LOCALIZATION_CONTRACT=PASS'
+          assert contract['required_workflow'] == '.github/workflows/event95-localization-contract.yml'
+          assert contract['required_validator_command'] == 'go run ./cmd/modops-localization-coverage-validate'
+          assert contract['required_test_command'] == 'go test -count=1 ./internal/localizationcoverage'
+          assert contract['runtime_safety_contract_unchanged'] is True
+          assert contract['development_only'] is True
+          assert contract['production_scope_included'] is False
+          assert contract['production_boundaries'] == {
+              'formal_profile_write': False,
+              'mod_activation': False,
+              'loot_apply': False,
+              'load_order_apply': False,
+              'cloud_automatic_invocation': False,
+          }
+
+          for rel, spec in contract['bound_files'].items():
+              path = pathlib.Path(rel)
+              data = path.read_bytes()
+              assert len(data) == spec['size_bytes'], rel
+              blob = subprocess.check_output(['git', 'hash-object', '--', rel], text=True).strip()
+              assert blob == spec['git_blob_sha'], (rel, blob, spec['git_blob_sha'])
+
+          policy = json.loads(pathlib.Path('config/event95-zh-tw-localization-policy.json').read_bytes())
+          assert policy['schema_version'] == 'modops.event95-zh-tw-localization-policy.v1'
+          assert policy['source_language'] == 'en'
+          assert policy['game_native_language'] == 'en'
+          assert policy['target_locale'] == 'zh-TW'
+          assert policy['game_language_setting_mutation_authorized'] is False
+          assert policy['localization_delivery_model'] == 'translation_overlay_or_patch'
+          assert policy['player_visible_english_fallback_allowed'] is False
+          assert policy['required_coverage_percent'] == 100
+          assert policy['machine_translation_without_zh_tw_review_allowed'] is False
+          assert policy['simplified_chinese_as_target_allowed'] is False
+          assert policy['semantic_qa_required'] is True
+          assert policy['opencc_only_is_sufficient_for_final_qa'] is False
+          assert policy['english_remainder_is_hard_failure'] is True
+          assert policy['simplified_chinese_remainder_is_hard_failure'] is True
+          assert policy['placeholder_and_control_token_preservation_required'] is True
+          assert policy['encoding_and_glyph_validation_required'] is True
+          assert policy['ui_overflow_and_truncation_review_required'] is True
+          assert policy['taiwan_terminology_review_required'] is True
+          assert policy['completion_requires_real_windows_inventory_evidence'] is True
+          assert policy['full_localization_completed'] is False
+          assert policy['planned_output_root'] == 'build/localization/zh-TW'
+          assert set(policy['required_origins']) == {'base_game', 'official_content', 'mods'}
+          assert len(set(policy['required_surfaces'])) == 10
+          assert set(policy['supported_source_formats']) == {
+              'strings', 'dlstrings', 'ilstrings', 'ui_text', 'mcm_text', 'runtime_message'
+          }
+
+          source_schema = json.loads(pathlib.Path('schemas/event95-localization-source-inventory.schema.json').read_bytes())
+          coverage_schema = json.loads(pathlib.Path('schemas/event95-zh-tw-localization-coverage.schema.json').read_bytes())
+          assert source_schema['properties']['source_language']['const'] == 'en'
+          assert source_schema['properties']['game_native_language']['const'] == 'en'
+          assert coverage_schema['properties']['target_locale']['const'] == 'zh-TW'
+          assert coverage_schema['properties']['entries']['items']['properties']['zh_tw_reviewed']['const'] is True
+
+          workflow_text = pathlib.Path(contract['required_workflow']).read_text(encoding='utf-8')
+          assert contract['required_gate_marker'] in workflow_text
+          assert contract['required_test_command'] in workflow_text
+          print('EVENT95_ZH_TW_LOCALIZATION_CONTRACT=PASS')
+          PY
+      - name: Check Event95 Go formatting
+        shell: bash
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l ./internal/localizationcoverage ./cmd/modops-localization-coverage-validate)"
+          test -z "$unformatted" || { printf '%s\n' "$unformatted"; exit 1; }
+      - name: Test Event95 localization validator
+        run: go test -count=1 ./internal/localizationcoverage
+      - name: Vet Event95 localization validator
+        run: go vet ./internal/localizationcoverage ./cmd/modops-localization-coverage-validate
+      - name: Event95 localization gate result
+        run: echo 'EVENT95_ZH_TW_LOCALIZATION_GATE=PASS full_localization_completed=false real_windows_inventory_required=true'
