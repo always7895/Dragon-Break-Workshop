@@ -128,7 +128,7 @@ type Result struct {
 
 func Verify(root string) (Result, error) {
 	var c Contract
-	if err := readExact(root, ContractRelativePath, "", &c); err != nil {
+	if _, err := readExact(root, ContractRelativePath, "", &c); err != nil {
 		return Result{}, err
 	}
 	if c.SchemaVersion != "modops.v450-event89-human-authorization-contract.v1" || c.Version != expectedVersion || c.Version != buildinfo.Version || c.Event != 89 || c.ParentEvent != 88 ||
