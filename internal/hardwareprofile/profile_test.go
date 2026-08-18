@@ -44,7 +44,7 @@ func TestNormalizeHighConfidenceEnvelope(t *testing.T) {
 	if profile.Envelope.VRAMConfidence != "HIGH" || profile.Envelope.PlanningMode != "MAXIMIZE_WITH_HIGH_CONFIDENCE_VRAM" {
 		t.Fatalf("unexpected VRAM planning mode: %+v", profile.Envelope)
 	}
-	if profile.Envelope.CPUWorkerBudget != 16 {
+	if profile.Envelope.CPUWorkerBudget != 30 {
 		t.Fatalf("unexpected CPU worker budget: %d", profile.Envelope.CPUWorkerBudget)
 	}
 	if profile.Envelope.DisplayPixelCount != 3840*2160 {
