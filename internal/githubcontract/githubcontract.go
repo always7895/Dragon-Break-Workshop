@@ -35,8 +35,8 @@ func Validate(root string) error {
 			return fmt.Errorf("%s does not cover develop/** push branches", name)
 		}
 	}
-	if !strings.Contains(string(ci), `Test-PowerShell-Compatibility.ps1`) {
-		return errors.New("ci.yml does not execute the Windows PowerShell compatibility contract")
+	if !strings.Contains(string(ci), `Test-PowerShell-Compatibility-DEV4.ps1`) {
+		return errors.New("ci.yml does not execute the DEV4 Windows PowerShell compatibility contract")
 	}
 	dependabot := filepath.Join(root, ".github", "dependabot.yml")
 	if info, err := os.Stat(dependabot); err != nil || !info.Mode().IsRegular() {
