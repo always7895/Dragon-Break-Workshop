@@ -19,9 +19,11 @@
     "gpu_name",
     "gpu_vram_bytes",
     "fixed_volume_size_and_free_bytes",
-    "physical_disk_media_and_bus_type",
     "display_resolution_and_refresh",
     "windows_version_and_build"
+  ],
+  "optional_hardware_facts_for_planner_refinement": [
+    "physical_disk_media_and_bus_type"
   ],
   "gpu_vram_sources": [
     "nvidia-smi",
