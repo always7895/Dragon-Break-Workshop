@@ -37,7 +37,7 @@ jobs:
           contract='config/event95-zh-tw-localization-contract.json'
           test -f "$contract"
           test "$(wc -c < "$contract" | tr -d ' ')" = '2098'
-          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = '6CE3EB24F3F479392A28BAA8CB737DCB8780CB6EC1A9EBA37A062A99B680414E'
+          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = '77291D9F5903F27C755D1578281FF695C2571BFC033FF2C545346AAF3B928F61'
           python3 - <<'PY'
           import json
           import pathlib
