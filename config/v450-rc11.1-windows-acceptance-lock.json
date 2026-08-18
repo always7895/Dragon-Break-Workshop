@@ -1,0 +1,29 @@
+{
+  "schema_version": "modops.v450-rc11.1-windows-acceptance-lock.v1",
+  "accepted_candidate": "0.2.0-preview.4.5.0.rc.11.1",
+  "classification": "EVENT62_RC11_1_WINDOWS_COMMIT_PATH_QUALIFICATION_ACCEPTED",
+  "event": 62,
+  "acceptance_sealed": true,
+  "evidence": {
+    "relative_path": "fixtures/v450-rc11.1-event62/ModOps-v450-RC11.1-Windows-Acceptance-Event62.zip",
+    "size_bytes": 2111,
+    "sha256": "6458B4D050BD8B32BEED6BF762E6C2F9B9ED404A2F85DAB9D9149E8BFBD76E00"
+  },
+  "expected": {
+    "manifest_member": "ARTIFACT-MANIFEST.json",
+    "qualification_report_member": "formal-profile-activation-commit-path-qualification.json",
+    "acceptance_member": "event62-windows-acceptance.json",
+    "qualification_report_sha256": "7A8EDCB024201CA5A9DCC6F6E1C5018CFFE4B800952CEC353EB9506C270C44B6",
+    "phase": "FORMAL_PROFILE_ACTIVATION_COMMIT_PATH_QUALIFICATION",
+    "qualification_mode": "EVIDENCE_BOUND_READ_ONLY_NO_REEXECUTION",
+    "test_executor_state": "WAITING_FOR_V450_POST_RC11_HUMAN_AUTHORIZATION_DECISION",
+    "protected_targets_unchanged": true,
+    "human_authorization_artifact_accepted": false
+  },
+  "production_authorization_gate_authorized": false,
+  "production_formal_profile_write_authorized": false,
+  "production_mod_activation_authorized": false,
+  "loot_candidate_sort_authorized": false,
+  "load_order_apply_authorized": false,
+  "cloud_calls_authorized": false
+}
