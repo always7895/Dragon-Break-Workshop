@@ -3,6 +3,7 @@ name: Event97 Self-hosted Development Continuity
 on:
   push:
     branches: ["develop/**"]
+  pull_request:
   workflow_dispatch:
 
 env:
@@ -17,7 +18,7 @@ concurrency:
 
 jobs:
   core-validation:
-    if: github.repository == 'always7895/Skyrim-ModOps' && startsWith(github.ref, 'refs/heads/develop/')
+    if: github.repository == 'always7895/Skyrim-ModOps' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/develop/')))
     runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
     timeout-minutes: 60
     steps:
@@ -155,9 +156,9 @@ jobs:
           go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o out\b\ModOpsEvent89AuthVerifier.exe ./cmd/modops-event89-auth-verifier
           if ($LASTEXITCODE -ne 0) { throw 'Auth verifier build B failed' }
 
-          cmd /c fc /b out\a\ModOpsSupervisor.exe out\b\ModOpsSupervisor.exe >NUL
+          cmd /c "fc /b out\a\ModOpsSupervisor.exe out\b\ModOpsSupervisor.exe >nul"
           if ($LASTEXITCODE -ne 0) { throw 'Supervisor A/B byte mismatch' }
-          cmd /c fc /b out\a\ModOpsEvent89AuthVerifier.exe out\b\ModOpsEvent89AuthVerifier.exe >NUL
+          cmd /c "fc /b out\a\ModOpsEvent89AuthVerifier.exe out\b\ModOpsEvent89AuthVerifier.exe >nul"
           if ($LASTEXITCODE -ne 0) { throw 'Auth verifier A/B byte mismatch' }
 
           $expected = @{
