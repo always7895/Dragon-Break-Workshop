@@ -1,0 +1,311 @@
+package localizationcoverage
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+)
+
+const (
+	PolicySchemaVersion    = "modops.event95-zh-tw-localization-policy.v1"
+	InventorySchemaVersion = "modops.localization-source-inventory.v1"
+	CoverageSchemaVersion  = "modops.zh-tw-localization-coverage.v1"
+)
+
+var (
+	sha256UpperPattern = regexp.MustCompile(`^[A-F0-9]{64}$`)
+	gitSHA40Pattern    = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
+type Policy struct {
+	SchemaVersion                              string          `json:"schema_version"`
+	Event                                      int             `json:"event"`
+	ParentEvent                                int             `json:"parent_event"`
+	Scope                                      string          `json:"scope"`
+	ParentValidatedHeadSHA                     string          `json:"parent_validated_head_sha"`
+	SourceLanguage                             string          `json:"source_language"`
+	GameNativeLanguage                         string          `json:"game_native_language"`
+	TargetLocale                               string          `json:"target_locale"`
+	GameLanguageSettingMutationAuthorized      bool            `json:"game_language_setting_mutation_authorized"`
+	LocalizationDeliveryModel                  string          `json:"localization_delivery_model"`
+	PlayerVisibleEnglishFallbackAllowed        bool            `json:"player_visible_english_fallback_allowed"`
+	RequiredCoveragePercent                    int             `json:"required_coverage_percent"`
+	MachineTranslationWithoutZHTWReviewAllowed bool            `json:"machine_translation_without_zh_tw_review_allowed"`
+	SimplifiedChineseAsTargetAllowed           bool            `json:"simplified_chinese_as_target_allowed"`
+	ApprovedPreserveRequiresReason             bool            `json:"approved_preserve_requires_reason"`
+	RequiredOrigins                            []string        `json:"required_origins"`
+	RequiredSurfaces                           []string        `json:"required_surfaces"`
+	RuntimeSafetyContractUnchanged             bool            `json:"runtime_safety_contract_unchanged"`
+	DevelopmentOnly                            bool            `json:"development_only"`
+	ProductionScopeIncluded                    bool            `json:"production_scope_included"`
+	ProductionBoundaries                       map[string]bool `json:"production_boundaries"`
+}
+
+type SourceInventory struct {
+	SchemaVersion      string        `json:"schema_version"`
+	SourceLanguage     string        `json:"source_language"`
+	GameNativeLanguage string        `json:"game_native_language"`
+	Entries            []SourceEntry `json:"entries"`
+}
+
+type SourceEntry struct {
+	ID         string `json:"id"`
+	Origin     string `json:"origin"`
+	Surface    string `json:"surface"`
+	SourceText string `json:"source_text"`
+}
+
+type CoverageManifest struct {
+	SchemaVersion         string          `json:"schema_version"`
+	TargetLocale          string          `json:"target_locale"`
+	SourceInventorySHA256 string          `json:"source_inventory_sha256"`
+	Entries               []CoverageEntry `json:"entries"`
+}
+
+type CoverageEntry struct {
+	ID                string `json:"id"`
+	TargetText        string `json:"target_text"`
+	TranslationStatus string `json:"translation_status"`
+	ZHTWReviewed      bool   `json:"zh_tw_reviewed"`
+	PreserveReason    string `json:"preserve_reason,omitempty"`
+}
+
+type Report struct {
+	Total            int
+	Translated       int
+	ApprovedPreserve int
+}
+
+func decodeStrict(data []byte, dst any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("multiple JSON values")
+		}
+		return err
+	}
+	return nil
+}
+
+func setFrom(values []string, label string) (map[string]struct{}, error) {
+	out := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return nil, fmt.Errorf("%s contains an empty value", label)
+		}
+		if _, exists := out[value]; exists {
+			return nil, fmt.Errorf("%s contains duplicate %q", label, value)
+		}
+		out[value] = struct{}{}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s is empty", label)
+	}
+	return out, nil
+}
+
+func ValidatePolicy(policy Policy) error {
+	if policy.SchemaVersion != PolicySchemaVersion {
+		return fmt.Errorf("unexpected policy schema %q", policy.SchemaVersion)
+	}
+	if policy.Event != 95 || policy.ParentEvent != 94 {
+		return fmt.Errorf("unexpected event lineage %d <- %d", policy.Event, policy.ParentEvent)
+	}
+	if policy.Scope != "DEVELOPMENT_LOCALIZATION_CONTRACT_ONLY" {
+		return fmt.Errorf("unexpected scope %q", policy.Scope)
+	}
+	if !gitSHA40Pattern.MatchString(policy.ParentValidatedHeadSHA) {
+		return fmt.Errorf("invalid parent validated head SHA")
+	}
+	if policy.ParentValidatedHeadSHA != "85c841ab8b6853e68e145092cbeb80faa9663cac" {
+		return fmt.Errorf("unexpected Event94 parent head")
+	}
+	if policy.SourceLanguage != "en" || policy.GameNativeLanguage != "en" {
+		return fmt.Errorf("Skyrim source/native language must remain English")
+	}
+	if policy.TargetLocale != "zh-TW" {
+		return fmt.Errorf("target locale must be zh-TW")
+	}
+	if policy.GameLanguageSettingMutationAuthorized {
+		return fmt.Errorf("game language setting mutation must remain unauthorized")
+	}
+	if policy.LocalizationDeliveryModel != "translation_overlay_or_patch" {
+		return fmt.Errorf("unexpected localization delivery model")
+	}
+	if policy.PlayerVisibleEnglishFallbackAllowed {
+		return fmt.Errorf("player-visible English fallback must be disallowed")
+	}
+	if policy.RequiredCoveragePercent != 100 {
+		return fmt.Errorf("required localization coverage must be 100 percent")
+	}
+	if policy.MachineTranslationWithoutZHTWReviewAllowed {
+		return fmt.Errorf("unreviewed machine translation must be disallowed")
+	}
+	if policy.SimplifiedChineseAsTargetAllowed {
+		return fmt.Errorf("Simplified Chinese target must be disallowed")
+	}
+	if !policy.ApprovedPreserveRequiresReason {
+		return fmt.Errorf("approved-preserve must require a reason")
+	}
+	if _, err := setFrom(policy.RequiredOrigins, "required_origins"); err != nil {
+		return err
+	}
+	if _, err := setFrom(policy.RequiredSurfaces, "required_surfaces"); err != nil {
+		return err
+	}
+	if !policy.RuntimeSafetyContractUnchanged || !policy.DevelopmentOnly || policy.ProductionScopeIncluded {
+		return fmt.Errorf("development/runtime safety boundary mismatch")
+	}
+	expectedBoundaries := []string{
+		"formal_profile_write",
+		"mod_activation",
+		"loot_apply",
+		"load_order_apply",
+		"cloud_automatic_invocation",
+	}
+	if len(policy.ProductionBoundaries) != len(expectedBoundaries) {
+		return fmt.Errorf("unexpected production boundary set")
+	}
+	for _, name := range expectedBoundaries {
+		value, exists := policy.ProductionBoundaries[name]
+		if !exists || value {
+			return fmt.Errorf("production boundary %q must be present and false", name)
+		}
+	}
+	return nil
+}
+
+func Validate(policyBytes, inventoryBytes, coverageBytes []byte) (Report, error) {
+	var policy Policy
+	if err := json.Unmarshal(policyBytes, &policy); err != nil {
+		return Report{}, fmt.Errorf("decode policy: %w", err)
+	}
+	if err := ValidatePolicy(policy); err != nil {
+		return Report{}, fmt.Errorf("policy: %w", err)
+	}
+
+	var inventory SourceInventory
+	if err := decodeStrict(inventoryBytes, &inventory); err != nil {
+		return Report{}, fmt.Errorf("decode source inventory: %w", err)
+	}
+	if inventory.SchemaVersion != InventorySchemaVersion {
+		return Report{}, fmt.Errorf("unexpected inventory schema %q", inventory.SchemaVersion)
+	}
+	if inventory.SourceLanguage != policy.SourceLanguage || inventory.GameNativeLanguage != policy.GameNativeLanguage {
+		return Report{}, fmt.Errorf("inventory language contract mismatch")
+	}
+	if len(inventory.Entries) == 0 {
+		return Report{}, fmt.Errorf("source inventory is empty")
+	}
+
+	requiredOrigins, _ := setFrom(policy.RequiredOrigins, "required_origins")
+	requiredSurfaces, _ := setFrom(policy.RequiredSurfaces, "required_surfaces")
+	seenOrigins := make(map[string]bool, len(requiredOrigins))
+	seenSurfaces := make(map[string]bool, len(requiredSurfaces))
+	sourceByID := make(map[string]SourceEntry, len(inventory.Entries))
+	for index, entry := range inventory.Entries {
+		if strings.TrimSpace(entry.ID) == "" {
+			return Report{}, fmt.Errorf("inventory entry %d has empty id", index)
+		}
+		if _, exists := sourceByID[entry.ID]; exists {
+			return Report{}, fmt.Errorf("duplicate inventory id %q", entry.ID)
+		}
+		if _, ok := requiredOrigins[entry.Origin]; !ok {
+			return Report{}, fmt.Errorf("inventory id %q has unsupported origin %q", entry.ID, entry.Origin)
+		}
+		if _, ok := requiredSurfaces[entry.Surface]; !ok {
+			return Report{}, fmt.Errorf("inventory id %q has unsupported surface %q", entry.ID, entry.Surface)
+		}
+		if strings.TrimSpace(entry.SourceText) == "" {
+			return Report{}, fmt.Errorf("inventory id %q has empty source text", entry.ID)
+		}
+		sourceByID[entry.ID] = entry
+		seenOrigins[entry.Origin] = true
+		seenSurfaces[entry.Surface] = true
+	}
+	for origin := range requiredOrigins {
+		if !seenOrigins[origin] {
+			return Report{}, fmt.Errorf("source inventory does not cover required origin %q", origin)
+		}
+	}
+	for surface := range requiredSurfaces {
+		if !seenSurfaces[surface] {
+			return Report{}, fmt.Errorf("source inventory does not cover required surface %q", surface)
+		}
+	}
+
+	var coverage CoverageManifest
+	if err := decodeStrict(coverageBytes, &coverage); err != nil {
+		return Report{}, fmt.Errorf("decode coverage manifest: %w", err)
+	}
+	if coverage.SchemaVersion != CoverageSchemaVersion {
+		return Report{}, fmt.Errorf("unexpected coverage schema %q", coverage.SchemaVersion)
+	}
+	if coverage.TargetLocale != policy.TargetLocale {
+		return Report{}, fmt.Errorf("coverage target locale mismatch")
+	}
+	sum := sha256.Sum256(inventoryBytes)
+	expectedInventorySHA := strings.ToUpper(hex.EncodeToString(sum[:]))
+	if !sha256UpperPattern.MatchString(coverage.SourceInventorySHA256) || coverage.SourceInventorySHA256 != expectedInventorySHA {
+		return Report{}, fmt.Errorf("source inventory SHA-256 binding mismatch")
+	}
+	if len(coverage.Entries) != len(inventory.Entries) {
+		return Report{}, fmt.Errorf("coverage entry count %d does not match source inventory %d", len(coverage.Entries), len(inventory.Entries))
+	}
+
+	seenCoverage := make(map[string]bool, len(coverage.Entries))
+	report := Report{Total: len(inventory.Entries)}
+	for index, entry := range coverage.Entries {
+		source, exists := sourceByID[entry.ID]
+		if !exists {
+			return Report{}, fmt.Errorf("coverage entry %d references unknown id %q", index, entry.ID)
+		}
+		if seenCoverage[entry.ID] {
+			return Report{}, fmt.Errorf("duplicate coverage id %q", entry.ID)
+		}
+		seenCoverage[entry.ID] = true
+		target := strings.TrimSpace(entry.TargetText)
+		if target == "" {
+			return Report{}, fmt.Errorf("coverage id %q has empty target text", entry.ID)
+		}
+		if !entry.ZHTWReviewed {
+			return Report{}, fmt.Errorf("coverage id %q is not zh-TW reviewed", entry.ID)
+		}
+		switch entry.TranslationStatus {
+		case "translated":
+			if entry.TargetText == source.SourceText {
+				return Report{}, fmt.Errorf("coverage id %q uses unchanged English source as translated target", entry.ID)
+			}
+			if strings.TrimSpace(entry.PreserveReason) != "" {
+				return Report{}, fmt.Errorf("coverage id %q has preserve_reason but is translated", entry.ID)
+			}
+			report.Translated++
+		case "approved-preserve":
+			if entry.TargetText != source.SourceText {
+				return Report{}, fmt.Errorf("coverage id %q approved-preserve target differs from source", entry.ID)
+			}
+			if strings.TrimSpace(entry.PreserveReason) == "" {
+				return Report{}, fmt.Errorf("coverage id %q approved-preserve lacks reason", entry.ID)
+			}
+			report.ApprovedPreserve++
+		default:
+			return Report{}, fmt.Errorf("coverage id %q has incomplete status %q", entry.ID, entry.TranslationStatus)
+		}
+	}
+	for id := range sourceByID {
+		if !seenCoverage[id] {
+			return Report{}, fmt.Errorf("source inventory id %q is not localized", id)
+		}
+	}
+	return report, nil
+}
