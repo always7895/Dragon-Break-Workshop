@@ -1,6 +1,6 @@
 {
   "schema_version": "modops.supervisor-policy.v4",
-  "version": "0.2.0-preview.4.5.0.rc.12.dev.4",
+  "version": "0.2.0-preview.4.5.0.rc.12.dev.5",
   "default_mode": "NON_INTERFERING_VALIDATION",
   "pipeline_not_autorun": true,
   "live_write_prohibited": true,

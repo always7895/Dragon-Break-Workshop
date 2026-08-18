@@ -79,7 +79,7 @@ func TestRejectsMissingWindowsPowerShellContractExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bad := strings.ReplaceAll(string(b), "Test-PowerShell-Compatibility-DEV4.ps1", "Test-PowerShell-Compatibility-DEV4.REMOVED")
+	bad := strings.ReplaceAll(string(b), "Test-PowerShell-Compatibility-DEV5.ps1", "Test-PowerShell-Compatibility-DEV5.REMOVED")
 	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
 		t.Fatal(err)
 	}

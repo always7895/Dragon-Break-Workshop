@@ -1,0 +1,13 @@
+{
+  "schema_version": "modops.v450-event89-human-authorization-contract.v1",
+  "version": "0.2.0-preview.4.5.0.rc.12.dev.5",
+  "event": 89,
+  "parent_event": 88,
+  "human_authorization_relative_path": "fixtures/v450-event89-human-authorization/Event89-Human-Authorization.json",
+  "human_authorization_sha256": "536FF74C33E29040CE5C5308FC3612EE817BD7986925DFC45BE61635A82841EC",
+  "event88_acceptance_receipt_relative_path": "fixtures/v450-event88-acceptance/Event88-Acceptance-Receipt.json",
+  "event88_acceptance_receipt_sha256": "8264FA99502E13A4D3EC86ED551458CD46073024EB890BD102C06AF1B0DEADA9",
+  "expected_decision": "APPROVE_EVENT89_GATE_REVIEW_ONLY",
+  "expected_decision_scope": "GATE_REVIEW_ONLY",
+  "next_gate": "REQUIRE_SEPARATE_PRODUCTION_AUTHORIZATION_DECISION_BEFORE_ANY_PRODUCTION_WRITE"
+}

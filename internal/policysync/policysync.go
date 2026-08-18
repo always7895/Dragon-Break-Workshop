@@ -27,9 +27,6 @@ type policyIdentity struct {
 
 // Validate enforces parity between the authoritative Go build/policy identity,
 // the packaged supervisor-policy.json, and the independent PowerShell 5.1 gate.
-// This is intentionally stronger than schema-only validation: v4.5.0 RC1
-// demonstrated that a stale PowerShell version literal can make every Windows
-// installer fail even when the Go self-test otherwise passes.
 func Validate(root string) error {
 	policyPath := filepath.Join(root, "config", "supervisor-policy.json")
 	policyBytes, err := os.ReadFile(policyPath)
@@ -50,7 +47,7 @@ func Validate(root string) error {
 		return fmt.Errorf("Go/config policy version mismatch: go=%s config=%s", buildinfo.Version, identity.Version)
 	}
 
-	psPath := filepath.Join(root, "scripts", "Test-PowerShell-Compatibility-DEV4.ps1")
+	psPath := filepath.Join(root, "scripts", "Test-PowerShell-Compatibility-DEV5.ps1")
 	psBytes, err := os.ReadFile(psPath)
 	if err != nil {
 		return fmt.Errorf("read PowerShell compatibility gate: %w", err)
