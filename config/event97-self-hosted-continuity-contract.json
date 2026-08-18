@@ -12,6 +12,8 @@
     "skyrim-modops-dev"
   ],
   "required_workflow": ".github/workflows/event97-self-hosted-continuity.yml",
+  "same_repository_pull_request_only": true,
+  "fork_pull_request_runner_execution_allowed": false,
   "required_jobs": [
     "core-validation",
     "reproducible-windows-and-hardware",
@@ -48,12 +50,12 @@
   "main_promotion_authorized": false,
   "bound_files": {
     ".github/workflows/event97-self-hosted-continuity.yml": {
-      "size_bytes": 16985,
-      "git_blob_sha": "8fb2cd5a14b8f383d17b1d6e63b785ff99d54179"
+      "size_bytes": 17202,
+      "git_blob_sha": "19b6405091c3ef1c6d0de8d33fe8de1c19ea8429"
     },
     "docs/SELF-HOSTED-RUNNER-WINDOWS-DEVELOPMENT.md": {
-      "size_bytes": 2982,
-      "git_blob_sha": "a7ee5466ac428ff431072f3772212aea0fae325e"
+      "size_bytes": 3181,
+      "git_blob_sha": "607cbf455f86d082a04cd850d077774bc58b63e2"
     }
   },
   "runtime_safety_contract_unchanged": true,
