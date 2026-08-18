@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/skyrim-modops/event97-modlist-candidate-catalog.schema.json",
+  "title": "Skyrim ModOps Event97 Modlist Candidate Catalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "candidates"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "modops.modlist-candidate-catalog.v1"
+    },
+    "candidates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "quality_score",
+          "vram_bytes",
+          "ram_bytes",
+          "install_bytes",
+          "cpu_load_weight",
+          "plugin_class",
+          "player_visible_text",
+          "zh_tw_ready"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "category": {
+            "type": "string"
+          },
+          "dependencies": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "conflicts": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "quality_score": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "vram_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ram_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "install_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cpu_load_weight": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "plugin_class": {
+            "enum": [
+              "none",
+              "full",
+              "light"
+            ]
+          },
+          "player_visible_text": {
+            "type": "boolean"
+          },
+          "zh_tw_ready": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}
