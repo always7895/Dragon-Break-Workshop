@@ -68,6 +68,7 @@ type Proposal struct {
 	EnabledModCount     int            `json:"enabled_mod_count"`
 	FullPluginCount     int            `json:"full_plugin_count"`
 	LightPluginCount    int            `json:"light_plugin_count"`
+	CPUWeightBudget     int            `json:"cpu_load_weight_budget"`
 	Selected            []SelectedMod  `json:"selected"`
 	Totals              ResourceTotals `json:"resource_totals"`
 	Blocked             []BlockedMod   `json:"blocked,omitempty"`
@@ -94,9 +95,9 @@ type BlockedMod struct {
 }
 
 type ResourceTotals struct {
-	VRAMBytes    uint64 `json:"vram_bytes"`
-	RAMBytes     uint64 `json:"ram_bytes"`
-	InstallBytes uint64 `json:"install_bytes"`
+	VRAMBytes     uint64 `json:"vram_bytes"`
+	RAMBytes      uint64 `json:"ram_bytes"`
+	InstallBytes  uint64 `json:"install_bytes"`
 	CPULoadWeight int    `json:"cpu_load_weight"`
 }
 
@@ -209,6 +210,7 @@ func Plan(profile hardwareprofile.Profile, catalog Catalog, request Request) (Pr
 		EnabledModCount:     len(state.selected),
 		FullPluginCount:     state.full,
 		LightPluginCount:    state.light,
+		CPUWeightBudget:     cpuWeightBudget(profile.Envelope),
 		Selected:            selected,
 		Totals:              state.totals,
 		Blocked:             blockedMods,
@@ -448,6 +450,9 @@ func resourceReason(closure []string, candidates map[string]Candidate, envelope 
 	if totals.InstallBytes > envelope.StorageStagingBytes {
 		return "storage staging budget exceeded"
 	}
+	if totals.CPULoadWeight > cpuWeightBudget(envelope) {
+		return "CPU load budget exceeded"
+	}
 	if full > request.FullPluginBudget {
 		return "full-plugin budget exceeded"
 	}
@@ -501,6 +506,16 @@ func candidateScore(envelope hardwareprofile.PerformanceEnvelope, candidate Cand
 		cpuPenalty = 1_000_000_000
 	}
 	return int64(candidate.QualityScore)*1_000_000 - penalty - cpuPenalty
+}
+
+func cpuWeightBudget(envelope hardwareprofile.PerformanceEnvelope) int {
+	if envelope.CPUWorkerBudget <= 0 {
+		return 0
+	}
+	if envelope.CPUWorkerBudget > math.MaxInt/1000 {
+		return math.MaxInt
+	}
+	return envelope.CPUWorkerBudget * 1000
 }
 
 func ratioBasisPoints(value, budget uint64) int64 {
