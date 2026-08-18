@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/skyrim-modops/event97-modlist-plan-request.schema.json",
+  "title": "Skyrim ModOps Event97 Modlist Plan Request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "mode",
+    "full_plugin_budget",
+    "light_plugin_budget"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "modops.modlist-plan-request.v1"
+    },
+    "mode": {
+      "enum": [
+        "INITIAL",
+        "USER_SCALE"
+      ]
+    },
+    "target_enabled_mods": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "minimum_enabled_mods": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "full_plugin_budget": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "light_plugin_budget": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "USER_SCALE"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "target_enabled_mods"
+        ],
+        "properties": {
+          "target_enabled_mods": {
+            "minimum": 1
+          }
+        }
+      }
+    }
+  ]
+}
