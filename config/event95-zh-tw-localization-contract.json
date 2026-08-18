@@ -1,0 +1,52 @@
+{
+  "schema_version": "modops.event95-zh-tw-localization-contract.v1",
+  "event": 95,
+  "parent_event": 94,
+  "scope": "DEVELOPMENT_LOCALIZATION_CONTRACT_ONLY",
+  "parent_validated_head_sha": "85c841ab8b6853e68e145092cbeb80faa9663cac",
+  "source_language": "en",
+  "game_native_language": "en",
+  "target_locale": "zh-TW",
+  "required_coverage_percent": 100,
+  "player_visible_english_fallback_allowed": false,
+  "completion_requires_real_windows_inventory_evidence": true,
+  "full_localization_completed": false,
+  "required_gate_marker": "EVENT95_ZH_TW_LOCALIZATION_CONTRACT=PASS",
+  "required_validator_command": "go run ./cmd/modops-localization-coverage-validate",
+  "bound_files": {
+    "config/event95-zh-tw-localization-policy.json": {
+      "size_bytes": 3068,
+      "git_blob_sha": "a97f9b304c30a24e1277060fa266351325be40e7"
+    },
+    "schemas/event95-localization-source-inventory.schema.json": {
+      "size_bytes": 1703,
+      "git_blob_sha": "f19cd636d83aa02e9a24862fe7f759cece120320"
+    },
+    "schemas/event95-zh-tw-localization-coverage.schema.json": {
+      "size_bytes": 1480,
+      "git_blob_sha": "72b72403339a22be9577f93f7f87ba6b7adc424f"
+    },
+    "internal/localizationcoverage/coverage.go": {
+      "size_bytes": 16054,
+      "git_blob_sha": "fc0a7e555a6391f08dfaff1fee30caeb9d184661"
+    },
+    "internal/localizationcoverage/coverage_test.go": {
+      "size_bytes": 8758,
+      "git_blob_sha": "79840299ff823854e0e06d8b8e5b798c40ce3987"
+    },
+    "cmd/modops-localization-coverage-validate/main.go": {
+      "size_bytes": 1420,
+      "git_blob_sha": "73b5a912af1e1adeff4ce15810ec24802b34ba46"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false
+  }
+}
