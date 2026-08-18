@@ -34,3 +34,11 @@ jobs:
           go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o out/b/ModOpsSupervisor.exe ./cmd/modops-supervisor
           cmp out/a/ModOpsSupervisor.exe out/b/ModOpsSupervisor.exe
           sha256sum out/a/ModOpsSupervisor.exe out/b/ModOpsSupervisor.exe
+      - name: Upload validated Win64 binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ModOps-v450-RC12-DEV4-Win64
+          path: out/a/ModOpsSupervisor.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
