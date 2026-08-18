@@ -27,7 +27,8 @@
     "ram_working_set_fraction_percent": 70,
     "storage_staging_fraction_percent": 80,
     "cpu_reserved_logical_processors": 2,
-    "cpu_worker_budget_cap": 16
+    "cpu_worker_budget_hard_cap": 0,
+    "cpu_worker_budget_uses_all_nonreserved_logical_processors": true
   },
   "downstream_modlist_contract": {
     "initial_enabled_mod_target_min": 850,
@@ -40,20 +41,20 @@
   },
   "bound_files": {
     "config/event96-hardware-capability-policy.json": {
-      "size_bytes": 2116,
-      "git_blob_sha": "074e0a0ac94c50d0f632583517753ba1fa0f2021"
+      "size_bytes": 2289,
+      "git_blob_sha": "de1c7b86fc6317e2a935f730e9056a79d2b9881c"
     },
     "schemas/event96-hardware-capability-profile.schema.json": {
-      "size_bytes": 5814,
-      "git_blob_sha": "9d42466d61763441697156105ac7d6936c4e99c6"
+      "size_bytes": 5799,
+      "git_blob_sha": "3cf95e23b48c592ea2a5c8909f19750faad7bb95"
     },
     "internal/hardwareprofile/profile.go": {
-      "size_bytes": 14681,
-      "git_blob_sha": "ac66eb0988b2e71c17e49e728653ed2ebe2adb4f"
+      "size_bytes": 14641,
+      "git_blob_sha": "01ff2e9013616516c2bac0be2ba145adb958b62a"
     },
     "internal/hardwareprofile/profile_test.go": {
       "size_bytes": 5188,
-      "git_blob_sha": "dc8f6fd4b7667bc1aeb5e129492f699733227146"
+      "git_blob_sha": "5580a912053eb36e507b696e3b9b5b39b8b397ee"
     },
     "internal/hardwareprofile/probe_windows.go": {
       "size_bytes": 2967,
