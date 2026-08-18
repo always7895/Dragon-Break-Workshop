@@ -339,9 +339,6 @@ func DeriveEnvelope(profile Profile) PerformanceEnvelope {
 		if workers < 1 {
 			workers = 1
 		}
-		if workers > 16 {
-			workers = 16
-		}
 		envelope.CPUWorkerBudget = workers
 	}
 	if profile.RAM.TotalBytes > 0 {
