@@ -127,11 +127,15 @@ type Result struct {
 }
 
 func Verify(root string) (Result, error) {
+	if buildinfo.Version != expectedVersion {
+		return Result{}, errors.New("Event 89 build version mismatch")
+	}
+
 	var c Contract
 	if _, err := readExact(root, ContractRelativePath, "", &c); err != nil {
 		return Result{}, err
 	}
-	if c.SchemaVersion != "modops.v450-event89-human-authorization-contract.v1" || c.Version != expectedVersion || c.Version != buildinfo.Version || c.Event != 89 || c.ParentEvent != 88 ||
+	if c.SchemaVersion != "modops.v450-event89-human-authorization-contract.v1" || c.Version != expectedVersion || c.Event != 89 || c.ParentEvent != 88 ||
 		c.HumanAuthorizationRelativePath != ExpectedArtifactRelativePath || !strings.EqualFold(c.HumanAuthorizationSHA256, expectedArtifactSHA) ||
 		c.Event88AcceptanceReceiptRelativePath != ExpectedReceiptRelativePath || !strings.EqualFold(c.Event88AcceptanceReceiptSHA256, expectedReceiptSHA) ||
 		c.ExpectedDecision != "APPROVE_EVENT89_GATE_REVIEW_ONLY" || c.ExpectedDecisionScope != "GATE_REVIEW_ONLY" || c.NextGate != expectedNextGate {
