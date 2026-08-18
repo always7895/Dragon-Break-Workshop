@@ -1,0 +1,121 @@
+{
+  "schema_version": "modops.event95-zh-tw-localization-validation-receipt.v1",
+  "event": 95,
+  "parent_event": 94,
+  "scope": "DEVELOPMENT_LOCALIZATION_CONTRACT_ONLY",
+  "validated_parent_head_sha": "c9a0146e7a99707fec04db07284329e7d990fdb5",
+  "receipt_commit_validates_itself": false,
+  "event94_validated_head_sha": "85c841ab8b6853e68e145092cbeb80faa9663cac",
+  "draft_pr": {
+    "number": 9,
+    "base_branch": "develop/event94-utf16-secret-scan",
+    "base_sha": "85c841ab8b6853e68e145092cbeb80faa9663cac",
+    "head_branch": "develop/event95-zh-tw-localization-contract",
+    "state": "open",
+    "draft": true,
+    "merged": false,
+    "mergeable_at_validation": true,
+    "expected_changed_files": 8
+  },
+  "localization_contract": {
+    "path": "config/event95-zh-tw-localization-contract.json",
+    "size_bytes": 2098,
+    "sha256": "2926F646DF6850C6723531CC4E2E61362AD96EBD32FA6A770EA37D757A2EE970",
+    "contract_validation": "PASS",
+    "source_language": "en",
+    "game_native_language": "en",
+    "target_locale": "zh-TW",
+    "required_coverage_percent": 100,
+    "player_visible_english_fallback_allowed": false,
+    "full_localization_completed": false,
+    "real_windows_inventory_evidence_required_for_completion": true
+  },
+  "localization_validation": {
+    "workflow_run_id": 32144028303,
+    "workflow_run_number": 16,
+    "conclusion": "success",
+    "byte_binding": "PASS",
+    "gofmt": "PASS",
+    "unit_tests": "PASS",
+    "go_vet": "PASS",
+    "gate_marker": "EVENT95_ZH_TW_LOCALIZATION_GATE=PASS",
+    "semantic_zh_tw_review_required": true,
+    "opencc_only_final_qa_allowed": false,
+    "english_remainder_is_hard_failure": true,
+    "simplified_chinese_remainder_is_hard_failure": true,
+    "placeholder_and_control_token_preservation_required": true,
+    "encoding_and_glyph_validation_required": true,
+    "ui_overflow_and_truncation_review_required": true,
+    "taiwan_terminology_review_required": true
+  },
+  "validation": {
+    "ci": {
+      "run_id": 32144028273,
+      "run_number": 135,
+      "conclusion": "success",
+      "ubuntu": "success",
+      "windows": "success",
+      "race": "success",
+      "utf8_secret_scan_result": "PASS",
+      "utf8_scanned_files": 438,
+      "utf8_findings": 0,
+      "utf16_secret_scan_result": "PASS",
+      "utf16_scanned_files": 0,
+      "utf16_findings": 0
+    },
+    "reproducible_windows_build": {
+      "run_id": 32144028261,
+      "run_number": 52,
+      "conclusion": "success",
+      "event93_runtime_identity_freeze": "PASS",
+      "win64_artifact_id": 9327062007,
+      "win64_artifact_size_bytes": 12103472,
+      "win64_artifact_sha256": "67577B979447271BE0962F406A456C5D2C55EAEE5DDD7E3EA8C7662C615D8543",
+      "runtime_root_artifact_id": 9327063109,
+      "runtime_root_artifact_size_bytes": 2778749,
+      "runtime_root_artifact_sha256": "10F3F29C2DD6366C21C3D342C61DAA93F960693E54C247AE5E48E67BEC4D6076"
+    },
+    "codeql": {
+      "run_id": 32144028399,
+      "run_number": 135,
+      "conclusion": "success",
+      "sarif_artifact_id": 9327163363,
+      "sarif_artifact_size_bytes": 306040,
+      "sarif_artifact_sha256": "27DBD0FB24BEC46D9C9BE69A5EDDC141F356617DF4884D714B823C7B8E4BCF3C",
+      "sarif_member": "go.sarif",
+      "sarif_member_size_bytes": 305910,
+      "sarif_member_sha256": "95D03C567884518FFC2F242C416B1692F0C0D5940B8EAE92F6391EC34D6FB26A",
+      "sarif_version": "2.1.0",
+      "sarif_runs": 1,
+      "sarif_results": 0,
+      "execution_successful": true
+    }
+  },
+  "binary_identity": {
+    "ModOpsSupervisor.exe": {
+      "size_bytes": 9340416,
+      "sha256": "E0E61D79B21276014B6FA2BDA8B87491014C7F7CDB0461C6E77A8BFA2C2D0169"
+    },
+    "ModOpsEvent89AuthVerifier.exe": {
+      "size_bytes": 2762752,
+      "sha256": "8FFC7A6D5187078F6A7CBC506A7BFEDC96EEA1096438CC588BB65DB55D927227"
+    },
+    "runtime_binary_bytes_unchanged_vs_event89": true,
+    "event93_runtime_identity_freeze_passed": true
+  },
+  "independent_artifact_download_verification": {
+    "win64_zip_sha256_matches_github_digest": true,
+    "runtime_binary_members_match_event89_identity": true,
+    "codeql_zip_sha256_matches_github_digest": true,
+    "codeql_sarif_parsed": true,
+    "codeql_sarif_results": 0,
+    "codeql_execution_successful": true
+  },
+  "development_only": true,
+  "production_scope_included": false,
+  "production_formal_profile_write_authorized": false,
+  "production_mod_activation_authorized": false,
+  "loot_candidate_sort_authorized": false,
+  "load_order_apply_authorized": false,
+  "cloud_automatic_invocation": false
+}
