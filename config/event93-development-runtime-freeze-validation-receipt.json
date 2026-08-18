@@ -1,0 +1,72 @@
+{
+  "schema_version": "modops.event93-development-runtime-freeze-validation-receipt.v1",
+  "event": 93,
+  "parent_event": 92,
+  "scope": "DEVELOPMENT_RUNTIME_IDENTITY_FREEZE",
+  "validated_parent_head_sha": "bbe101585d52146f2af78968e8bdce830f8a9d16",
+  "receipt_commit_validates_itself": false,
+  "event92_validated_head_sha": "9bcd630ecf03c059def8fc6bad04c94d9afc224a",
+  "runtime_freeze_contract": {
+    "path": "config/event93-development-runtime-freeze-contract.json",
+    "size_bytes": 1212,
+    "sha256": "C3078420EA37BC11CB76AE86D692D1D5FDC29B081C6B79C271F4972809900942",
+    "contract_validation": "PASS"
+  },
+  "runtime_freeze": {
+    "result": "PASS",
+    "gate_marker": "EVENT93_DEVELOPMENT_RUNTIME_FREEZE=PASS",
+    "reproducible_pair_match": true,
+    "event89_baseline_match": true,
+    "fail_closed_on_identity_drift": true
+  },
+  "validation": {
+    "ci": {
+      "run_id": 32135602633,
+      "run_number": 96,
+      "conclusion": "success",
+      "ubuntu": "success",
+      "windows": "success",
+      "race": "success"
+    },
+    "reproducible_windows_build": {
+      "run_id": 32135602509,
+      "run_number": 41,
+      "conclusion": "success",
+      "win64_artifact_id": 9323850218,
+      "win64_artifact_sha256": "9A194082F892E6E18322307C1B851AFD8830E4D26E5B8D8DF0423D771F0B7907",
+      "runtime_root_artifact_id": 9323850946,
+      "runtime_root_artifact_sha256": "7E09E96EDFEAAC0DFF6A0E7C11F2BC8B9D58AC3B5F1B3445DCE0FDC514DF2462"
+    },
+    "codeql": {
+      "run_id": 32135602637,
+      "run_number": 96,
+      "conclusion": "success",
+      "sarif_artifact_id": 9323948206,
+      "sarif_artifact_sha256": "D042AA265B865FBC02623ACC4D80AC5BE92750D0E1E6302AC932F52341538436",
+      "sarif_member": "go.sarif",
+      "sarif_member_sha256": "5CE3A232AFA93762EED448BF9F5C61E86FC2B71C1905949E9CB01F5F9F6D8697",
+      "sarif_version": "2.1.0",
+      "sarif_runs": 1,
+      "sarif_results": 0,
+      "execution_successful": true
+    }
+  },
+  "binary_identity": {
+    "ModOpsSupervisor.exe": {
+      "size_bytes": 9340416,
+      "sha256": "E0E61D79B21276014B6FA2BDA8B87491014C7F7CDB0461C6E77A8BFA2C2D0169"
+    },
+    "ModOpsEvent89AuthVerifier.exe": {
+      "size_bytes": 2762752,
+      "sha256": "8FFC7A6D5187078F6A7CBC506A7BFEDC96EEA1096438CC588BB65DB55D927227"
+    },
+    "runtime_binary_bytes_unchanged_vs_event89": true
+  },
+  "development_only": true,
+  "production_scope_included": false,
+  "production_formal_profile_write_authorized": false,
+  "production_mod_activation_authorized": false,
+  "loot_candidate_sort_authorized": false,
+  "load_order_apply_authorized": false,
+  "cloud_automatic_invocation": false
+}
