@@ -29,12 +29,12 @@
       "git_blob_sha": "72b72403339a22be9577f93f7f87ba6b7adc424f"
     },
     "internal/localizationcoverage/coverage.go": {
-      "size_bytes": 16054,
-      "git_blob_sha": "fc0a7e555a6391f08dfaff1fee30caeb9d184661"
+      "size_bytes": 15917,
+      "git_blob_sha": "17c776a30c82f113fa2d7d867cb42743b59dc2bc"
     },
     "internal/localizationcoverage/coverage_test.go": {
-      "size_bytes": 8758,
-      "git_blob_sha": "79840299ff823854e0e06d8b8e5b798c40ce3987"
+      "size_bytes": 8529,
+      "git_blob_sha": "233d8d9db2de444af39a210c5dd2b24bff132669"
     },
     "cmd/modops-localization-coverage-validate/main.go": {
       "size_bytes": 1420,
