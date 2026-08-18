@@ -34,11 +34,39 @@ jobs:
           go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o out/b/ModOpsSupervisor.exe ./cmd/modops-supervisor
           cmp out/a/ModOpsSupervisor.exe out/b/ModOpsSupervisor.exe
           sha256sum out/a/ModOpsSupervisor.exe out/b/ModOpsSupervisor.exe
+      - name: Stage exact Event 88 runtime root
+        shell: bash
+        run: |
+          set -euo pipefail
+          root='out/event88-runtime'
+          mkdir -p "$root/config" "$root/fixtures/v450-rc10-acceptance" "$root/fixtures/v450-rc11-failure" "$root/fixtures/v450-rc11.1-event62"
+          cp out/a/ModOpsSupervisor.exe "$root/ModOpsSupervisor.exe"
+          cp Run-v450-RC12-DEV4-Authorization-Gate-Preflight.cmd "$root/Run-v450-RC12-DEV4-Authorization-Gate-Preflight.cmd"
+          cp config/v450-rc10-windows-acceptance-lock.json "$root/config/"
+          cp config/v450-rc11-static-failure-lock.json "$root/config/"
+          cp config/v450-rc11.1-windows-acceptance-pending.json "$root/config/"
+          cp config/v450-rc11.1-event62-evidence-contract.json "$root/config/"
+          cp config/v450-rc11.1-event62-seal-policy.json "$root/config/"
+          cp config/v450-rc11.1-windows-acceptance-lock.json "$root/config/"
+          cp fixtures/v450-rc10-acceptance/ModOps-v450-RC10-Windows-Acceptance-Event61.zip "$root/fixtures/v450-rc10-acceptance/"
+          cp fixtures/v450-rc11-failure/RC11-Policy-Parity-Failure.json "$root/fixtures/v450-rc11-failure/"
+          cp fixtures/v450-rc11.1-event62/ModOps-v450-RC11.1-Windows-Acceptance-Event62.zip "$root/fixtures/v450-rc11.1-event62/"
+          find "$root" -type f -print0 | sort -z | xargs -0 sha256sum > out/Event88-RuntimeRoot-SHA256SUMS.txt
       - name: Upload validated Win64 binary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ModOps-v450-RC12-DEV4-Win64
           path: out/a/ModOpsSupervisor.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Upload Event 88 runtime root
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ModOps-v450-RC12-DEV4-Event88-RuntimeRoot
+          path: |
+            out/event88-runtime
+            out/Event88-RuntimeRoot-SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
