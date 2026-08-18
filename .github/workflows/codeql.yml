@@ -13,7 +13,6 @@ env:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   analyze:
@@ -36,5 +35,17 @@ jobs:
           build-mode: autobuild
       - name: Autobuild
         uses: github/codeql-action/autobuild@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
-      - name: Analyze
+      - name: Analyze and export SARIF
         uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
+        with:
+          output: codeql-results
+          upload: never
+          upload-database: false
+      - name: Upload CodeQL SARIF evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: CodeQL-SARIF
+          path: codeql-results
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
