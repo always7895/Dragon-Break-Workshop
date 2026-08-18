@@ -1,0 +1,69 @@
+{
+  "schema_version": "modops.event97-elastic-modlist-policy.v1",
+  "event": 97,
+  "parent_event": 96,
+  "scope": "DEVELOPMENT_MODLIST_PLANNING_ONLY",
+  "parent_validated_head_sha": "0d7f391e91fabc9f1d4c26e624fb97e0fb430ffc",
+  "hardware_profile_schema": "modops.hardware-capability-profile.v1",
+  "hardware_profile_complete_required": true,
+  "hardware_max_performance_plan_safe_required": true,
+  "initial_enabled_mod_range": {
+    "minimum": 850,
+    "maximum": 1050,
+    "range_is_hard_cap": false
+  },
+  "user_scale": {
+    "supported": true,
+    "minimum_demonstrated_target": 3000,
+    "implementation_hard_cap": false,
+    "target_may_exceed_3000": true
+  },
+  "enabled_mod_count_is_separate_from_plugin_count": true,
+  "plugin_classes": [
+    "none",
+    "full",
+    "light"
+  ],
+  "plugin_budgets_must_be_explicit_and_fail_closed": true,
+  "selection_model": "deterministic_quality_per_hardware_pressure_with_dependency_closure",
+  "required_fail_closed_gates": [
+    "hardware_profile_valid",
+    "dependency_graph_valid",
+    "dependency_closure_complete",
+    "conflicts_absent",
+    "player_visible_zh_tw_ready",
+    "aggregate_vram_budget",
+    "aggregate_ram_budget",
+    "aggregate_storage_budget",
+    "aggregate_cpu_load_budget",
+    "full_plugin_budget",
+    "light_plugin_budget"
+  ],
+  "cpu_load_budget_model": {
+    "units": "normalized_mod_cpu_load_weight",
+    "units_per_event96_cpu_worker": 1000,
+    "hard_cap_independent_of_hardware": false
+  },
+  "candidate_quality_score_range": {
+    "minimum": 0,
+    "maximum": 1000
+  },
+  "player_visible_english_fallback_allowed": false,
+  "zh_tw_readiness_required_before_selection": true,
+  "catalog_network_access_required": false,
+  "nexus_live_discovery_in_scope": false,
+  "nexus_live_discovery_deferred_event": 98,
+  "real_user_plan_requires_local_windows_hardware_evidence": true,
+  "real_user_plan_completed": false,
+  "proposal_only": true,
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false
+  }
+}
