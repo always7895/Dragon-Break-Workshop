@@ -20,7 +20,9 @@ The registration token displayed by GitHub is short-lived. Do not commit it, sto
 
 ## Security boundary
 
-The ModOps self-hosted workflow is intentionally triggered by pushes to internal `develop/**` branches and by explicit `workflow_dispatch`; it does not use a `pull_request` trigger. Jobs require the custom `skyrim-modops-dev` label so unrelated self-hosted machines cannot accept them accidentally.
+The ModOps self-hosted workflow is triggered by pushes to internal `develop/**` branches, explicit `workflow_dispatch`, and pull requests. Pull-request jobs are allowed to reach the self-hosted runner only when the PR head repository is exactly the same `always7895/Skyrim-ModOps` repository and the head branch is under `develop/`. A fork PR is skipped before runner assignment.
+
+Jobs require the custom `skyrim-modops-dev` label so unrelated self-hosted machines cannot accept them accidentally.
 
 The development workflow is allowed to:
 
