@@ -12,7 +12,9 @@
   "completion_requires_real_windows_inventory_evidence": true,
   "full_localization_completed": false,
   "required_gate_marker": "EVENT95_ZH_TW_LOCALIZATION_CONTRACT=PASS",
+  "required_workflow": ".github/workflows/event95-localization-contract.yml",
   "required_validator_command": "go run ./cmd/modops-localization-coverage-validate",
+  "required_test_command": "go test -count=1 ./internal/localizationcoverage",
   "bound_files": {
     "config/event95-zh-tw-localization-policy.json": {
       "size_bytes": 3068,
