@@ -8,7 +8,7 @@
   "required_gate_marker": "EVENT97_ELASTIC_MODLIST_PLANNER=PASS",
   "required_workflow": ".github/workflows/event97-elastic-modlist-planner.yml",
   "required_test_command": "go test -count=1 ./internal/modlistplanner",
-  "required_scale_test": "TestUserScaleSupports3000EnabledModsWithoutModCountCap",
+  "required_scale_test": "TestUserScaleSupports3000EnabledModsWithoutHardCap",
   "required_cpu_budget_test": "TestAggregateCPULoadBudgetFailsClosed",
   "initial_enabled_mod_minimum": 850,
   "initial_enabled_mod_maximum": 1050,
