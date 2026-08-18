@@ -27,8 +27,9 @@ func completeRaw() rawProbe {
 			{DeviceID: "C:", Size: 2 * 1024 * 1024 * 1024 * 1024, FreeSpace: 500 * 1024 * 1024 * 1024},
 			{DeviceID: "D:", Size: 4 * 1024 * 1024 * 1024 * 1024, FreeSpace: 2 * 1024 * 1024 * 1024 * 1024},
 		},
-		Disks:  []rawDisk{{FriendlyName: "Synthetic NVMe", MediaType: "SSD", BusType: "NVMe", Size: 4 * 1024 * 1024 * 1024 * 1024}},
-		Nvidia: []rawNvidia{{Name: "NVIDIA GeForce RTX 5090", MemoryTotalMB: 32768, DriverVersion: "synthetic-nvidia"}},
+		Disks:        []rawDisk{{FriendlyName: "Synthetic NVMe", MediaType: "SSD", BusType: "NVMe", Size: 4 * 1024 * 1024 * 1024 * 1024}},
+		RegistryVRAM: []rawRegistryVRAM{{Name: "NVIDIA GeForce RTX 5090", VRAMBytes: 32 * 1024 * 1024 * 1024}},
+		Nvidia:       []rawNvidia{{Name: "NVIDIA GeForce RTX 5090", MemoryTotalMB: 32768, DriverVersion: "synthetic-nvidia"}},
 	}
 }
 
@@ -54,9 +55,25 @@ func TestNormalizeHighConfidenceEnvelope(t *testing.T) {
 	}
 }
 
-func TestNormalizeFallsBackConservativelyWithoutNvidiaSMI(t *testing.T) {
+func TestNormalizeUsesRegistryVRAMWithoutNvidiaSMI(t *testing.T) {
 	raw := completeRaw()
 	raw.Nvidia = nil
+	profile := Normalize(raw, false)
+	if !profile.Complete {
+		t.Fatalf("expected complete registry-backed profile, problems=%v", profile.Problems)
+	}
+	if profile.Envelope.VRAMConfidence != "HIGH" {
+		t.Fatalf("expected HIGH registry VRAM confidence, got %q", profile.Envelope.VRAMConfidence)
+	}
+	if profile.GPUs[0].VRAMSource != "windows-registry-qwMemorySize" {
+		t.Fatalf("unexpected registry VRAM source: %q", profile.GPUs[0].VRAMSource)
+	}
+}
+
+func TestNormalizeFallsBackConservativelyWithoutHighConfidenceVRAM(t *testing.T) {
+	raw := completeRaw()
+	raw.Nvidia = nil
+	raw.RegistryVRAM = nil
 	profile := Normalize(raw, false)
 	if !profile.Complete {
 		t.Fatalf("expected conservative but complete profile, problems=%v", profile.Problems)
@@ -76,6 +93,7 @@ func TestNormalizeFallsBackConservativelyWithoutNvidiaSMI(t *testing.T) {
 func TestNormalizeFailsClosedWhenVRAMMissing(t *testing.T) {
 	raw := completeRaw()
 	raw.Nvidia = nil
+	raw.RegistryVRAM = nil
 	raw.GPUs[0].AdapterRAM = 0
 	profile := Normalize(raw, false)
 	if profile.Complete {
