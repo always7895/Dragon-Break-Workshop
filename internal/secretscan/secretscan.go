@@ -43,14 +43,14 @@ var contentRules = []rule{
 }
 
 var forbiddenCredentialNames = map[string]bool{
-	"credentials.json":      true,
-	"service-account.json":  true,
-	"service_account.json":  true,
-	"id_rsa":                true,
-	"id_dsa":                true,
-	"id_ecdsa":              true,
-	"id_ed25519":            true,
-	"id_xmss":               true,
+	"credentials.json":     true,
+	"service-account.json": true,
+	"service_account.json": true,
+	"id_rsa":               true,
+	"id_dsa":               true,
+	"id_ecdsa":             true,
+	"id_ed25519":           true,
+	"id_xmss":              true,
 }
 
 var allowedDotEnvNames = map[string]bool{
