@@ -37,6 +37,66 @@ jobs:
           cmp out/a/ModOpsSupervisor.exe out/b/ModOpsSupervisor.exe
           cmp out/a/ModOpsEvent89AuthVerifier.exe out/b/ModOpsEvent89AuthVerifier.exe
           sha256sum out/a/ModOpsSupervisor.exe out/b/ModOpsSupervisor.exe out/a/ModOpsEvent89AuthVerifier.exe out/b/ModOpsEvent89AuthVerifier.exe
+      - name: Event93 development runtime identity freeze
+        shell: bash
+        run: |
+          set -euo pipefail
+          contract='config/event93-development-runtime-freeze-contract.json'
+          test -f "$contract"
+          test "$(wc -c < "$contract" | tr -d ' ')" = '1212'
+          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = 'C3078420EA37BC11CB76AE86D692D1D5FDC29B081C6B79C271F4972809900942'
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+
+          contract_path = pathlib.Path('config/event93-development-runtime-freeze-contract.json')
+          contract = json.loads(contract_path.read_bytes())
+          assert contract['schema_version'] == 'modops.event93-development-runtime-freeze-contract.v1'
+          assert contract['event'] == 93 and contract['parent_event'] == 92
+          assert contract['scope'] == 'DEVELOPMENT_RUNTIME_IDENTITY_FREEZE'
+          assert contract['parent_validated_head_sha'] == '9bcd630ecf03c059def8fc6bad04c94d9afc224a'
+          assert contract['baseline_event'] == 89
+          assert contract['baseline_event89_final_dev5_head_sha'] == '1985cc2dacbc55f7b178664f4aed8c97fa7be445'
+          assert contract['required_workflow'] == '.github/workflows/reproducible-build.yml'
+          assert contract['required_gate_marker'] == 'EVENT93_DEVELOPMENT_RUNTIME_FREEZE=PASS'
+          assert contract['require_reproducible_pair_match'] is True
+          assert contract['fail_closed_on_identity_drift'] is True
+          assert contract['development_only'] is True
+          assert contract['production_scope_included'] is False
+          assert contract['runtime_safety_contract_unchanged'] is True
+          assert contract['production_boundaries'] == {
+              'formal_profile_write': False,
+              'mod_activation': False,
+              'loot_apply': False,
+              'load_order_apply': False,
+              'cloud_automatic_invocation': False,
+          }
+
+          expected = {
+              'ModOpsSupervisor.exe': {
+                  'size_bytes': 9340416,
+                  'sha256': 'E0E61D79B21276014B6FA2BDA8B87491014C7F7CDB0461C6E77A8BFA2C2D0169',
+              },
+              'ModOpsEvent89AuthVerifier.exe': {
+                  'size_bytes': 2762752,
+                  'sha256': '8FFC7A6D5187078F6A7CBC506A7BFEDC96EEA1096438CC588BB65DB55D927227',
+              },
+          }
+          assert contract['runtime_binaries'] == expected
+
+          for name, spec in expected.items():
+              expected_identity = (spec['size_bytes'], spec['sha256'])
+              for build in ('a', 'b'):
+                  path = pathlib.Path('out') / build / name
+                  data = path.read_bytes()
+                  actual_identity = (len(data), hashlib.sha256(data).hexdigest().upper())
+                  if actual_identity != expected_identity:
+                      raise SystemExit(
+                          f'Event93 runtime identity drift: {path} '
+                          f'size={actual_identity[0]} sha256={actual_identity[1]}'
+                      )
+
+          print('EVENT93_DEVELOPMENT_RUNTIME_FREEZE=PASS')
+          PY
       - name: Stage exact Event 89 runtime root
         shell: bash
         run: |
