@@ -46,6 +46,9 @@ jobs:
           set -euo pipefail
           unformatted="$(gofmt -l .)"
           test -z "$unformatted" || { printf '%s\n' "$unformatted"; exit 1; }
+      - name: Deterministic credential leak scan
+        if: runner.os == 'Linux'
+        run: go run ./cmd/modops-secret-scan --root .
       - name: Unit tests
         run: go test -count=1 ./...
       - name: Vet
