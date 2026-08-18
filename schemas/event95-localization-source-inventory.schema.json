@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/skyrim-modops/event95-localization-source-inventory.schema.json",
+  "title": "Skyrim ModOps Event95 English Player-Visible Source Inventory",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "source_language",
+    "game_native_language",
+    "entries"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "modops.localization-source-inventory.v1"
+    },
+    "source_language": {
+      "const": "en"
+    },
+    "game_native_language": {
+      "const": "en"
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "origin",
+          "surface",
+          "source_text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "origin": {
+            "enum": [
+              "base_game",
+              "official_content",
+              "mods"
+            ]
+          },
+          "surface": {
+            "enum": [
+              "ui_hud_menus",
+              "dialogue_subtitles",
+              "quests_objectives",
+              "items_equipment",
+              "spells_perks_effects",
+              "locations_map_markers",
+              "books_notes_journals",
+              "loading_screens_tips",
+              "notifications_prompts",
+              "mcm_and_mod_configuration"
+            ]
+          },
+          "source_text": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}
