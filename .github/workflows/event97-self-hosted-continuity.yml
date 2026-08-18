@@ -8,6 +8,7 @@ on:
 
 env:
   GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
 permissions:
   contents: read
@@ -28,12 +29,21 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_OS -ne 'Windows') { throw "Expected Windows runner, got $env:RUNNER_OS" }
           if ($env:RUNNER_ARCH -ne 'X64') { throw "Expected X64 runner, got $env:RUNNER_ARCH" }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw "Invalid validation SHA: $env:VALIDATION_SHA" }
           git config --global core.autocrlf false
-          Write-Host "EVENT97_SELF_HOSTED_RUNNER_PREFLIGHT=PASS runner=$env:RUNNER_NAME os=$env:RUNNER_OS arch=$env:RUNNER_ARCH"
-      - name: Checkout
+          Write-Host "EVENT97_SELF_HOSTED_RUNNER_PREFLIGHT=PASS runner=$env:RUNNER_NAME os=$env:RUNNER_OS arch=$env:RUNNER_ARCH validation_sha=$env:VALIDATION_SHA"
+      - name: Checkout exact development head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.VALIDATION_SHA }}
           persist-credentials: false
+      - name: Verify checkout identity
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VALIDATION_SHA) { throw "Checkout identity mismatch: actual=$actual expected=$env:VALIDATION_SHA" }
+          Write-Host "EVENT97_EXACT_HEAD_CHECKOUT=PASS sha=$actual"
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -50,6 +60,8 @@ jobs:
           if ($continuity.event -ne 97 -or $continuity.parent_event -ne 96) { throw 'Unexpected Event97 lineage' }
           if ($continuity.feature_head_before_runner_recovery -ne '3f204309314ec98b124dbf3dc6d5ee93bfdb2a3a') { throw 'Unexpected Event97 feature head binding' }
           if ($continuity.required_runner_labels -join ',' -ne 'self-hosted,windows,x64,skyrim-modops-dev') { throw 'Unexpected runner labels' }
+          if (-not $continuity.same_repository_pull_request_only -or $continuity.fork_pull_request_runner_execution_allowed) { throw 'PR runner isolation contract mismatch' }
+          if (-not $continuity.exact_development_head_checkout_required) { throw 'Exact development head checkout must be required' }
           if (-not $continuity.development_continuation_allowed_after_self_hosted_pass) { throw 'Development continuation must be explicitly allowed after PASS' }
           if (-not $continuity.hosted_platform_parity_required_before_main_promotion) { throw 'Hosted platform parity must remain required before promotion' }
           if ($continuity.main_promotion_authorized) { throw 'Main promotion must remain unauthorized' }
@@ -130,10 +142,17 @@ jobs:
       - name: Preserve repository LF bytes
         shell: powershell
         run: git config --global core.autocrlf false
-      - name: Checkout
+      - name: Checkout exact development head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.VALIDATION_SHA }}
           persist-credentials: false
+      - name: Verify checkout identity
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VALIDATION_SHA) { throw "Checkout identity mismatch: actual=$actual expected=$env:VALIDATION_SHA" }
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -202,7 +221,7 @@ jobs:
           $hardwarePath = 'out\Event96-Local-Windows-Hardware-Profile.json'
           $receipt = [ordered]@{
             schema_version = 'modops.event97-self-hosted-evidence.v1'
-            commit_sha = $env:GITHUB_SHA
+            commit_sha = $env:VALIDATION_SHA
             runner_name = $env:RUNNER_NAME
             runner_os = $env:RUNNER_OS
             runner_arch = $env:RUNNER_ARCH
@@ -239,10 +258,17 @@ jobs:
       - name: Preserve repository LF bytes
         shell: powershell
         run: git config --global core.autocrlf false
-      - name: Checkout
+      - name: Checkout exact development head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.VALIDATION_SHA }}
           persist-credentials: false
+      - name: Verify checkout identity
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VALIDATION_SHA) { throw "Checkout identity mismatch: actual=$actual expected=$env:VALIDATION_SHA" }
       - name: Set up supported Go toolchain
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
