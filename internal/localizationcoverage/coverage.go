@@ -23,27 +23,40 @@ var (
 )
 
 type Policy struct {
-	SchemaVersion                              string          `json:"schema_version"`
-	Event                                      int             `json:"event"`
-	ParentEvent                                int             `json:"parent_event"`
-	Scope                                      string          `json:"scope"`
-	ParentValidatedHeadSHA                     string          `json:"parent_validated_head_sha"`
-	SourceLanguage                             string          `json:"source_language"`
-	GameNativeLanguage                         string          `json:"game_native_language"`
-	TargetLocale                               string          `json:"target_locale"`
-	GameLanguageSettingMutationAuthorized      bool            `json:"game_language_setting_mutation_authorized"`
-	LocalizationDeliveryModel                  string          `json:"localization_delivery_model"`
-	PlayerVisibleEnglishFallbackAllowed        bool            `json:"player_visible_english_fallback_allowed"`
-	RequiredCoveragePercent                    int             `json:"required_coverage_percent"`
-	MachineTranslationWithoutZHTWReviewAllowed bool            `json:"machine_translation_without_zh_tw_review_allowed"`
-	SimplifiedChineseAsTargetAllowed           bool            `json:"simplified_chinese_as_target_allowed"`
-	ApprovedPreserveRequiresReason             bool            `json:"approved_preserve_requires_reason"`
-	RequiredOrigins                            []string        `json:"required_origins"`
-	RequiredSurfaces                           []string        `json:"required_surfaces"`
-	RuntimeSafetyContractUnchanged             bool            `json:"runtime_safety_contract_unchanged"`
-	DevelopmentOnly                            bool            `json:"development_only"`
-	ProductionScopeIncluded                    bool            `json:"production_scope_included"`
-	ProductionBoundaries                       map[string]bool `json:"production_boundaries"`
+	SchemaVersion                                      string          `json:"schema_version"`
+	Event                                              int             `json:"event"`
+	ParentEvent                                        int             `json:"parent_event"`
+	Scope                                              string          `json:"scope"`
+	ParentValidatedHeadSHA                             string          `json:"parent_validated_head_sha"`
+	SourceLanguage                                     string          `json:"source_language"`
+	GameNativeLanguage                                 string          `json:"game_native_language"`
+	TargetLocale                                       string          `json:"target_locale"`
+	GameLanguageSettingMutationAuthorized              bool            `json:"game_language_setting_mutation_authorized"`
+	LocalizationDeliveryModel                          string          `json:"localization_delivery_model"`
+	PlayerVisibleEnglishFallbackAllowed                bool            `json:"player_visible_english_fallback_allowed"`
+	RequiredCoveragePercent                            int             `json:"required_coverage_percent"`
+	MachineTranslationWithoutZHTWReviewAllowed         bool            `json:"machine_translation_without_zh_tw_review_allowed"`
+	SimplifiedChineseAsTargetAllowed                   bool            `json:"simplified_chinese_as_target_allowed"`
+	ApprovedPreserveRequiresReason                     bool            `json:"approved_preserve_requires_reason"`
+	SemanticQARequired                                 bool            `json:"semantic_qa_required"`
+	OpenCCOnlyIsSufficientForFinalQA                    bool            `json:"opencc_only_is_sufficient_for_final_qa"`
+	EnglishRemainderIsHardFailure                      bool            `json:"english_remainder_is_hard_failure"`
+	SimplifiedChineseRemainderIsHardFailure            bool            `json:"simplified_chinese_remainder_is_hard_failure"`
+	PlaceholderAndControlTokenPreservationRequired     bool            `json:"placeholder_and_control_token_preservation_required"`
+	EncodingAndGlyphValidationRequired                 bool            `json:"encoding_and_glyph_validation_required"`
+	UIOverflowAndTruncationReviewRequired              bool            `json:"ui_overflow_and_truncation_review_required"`
+	TaiwanTerminologyReviewRequired                    bool            `json:"taiwan_terminology_review_required"`
+	CompletionRequiresRealWindowsInventoryEvidence     bool            `json:"completion_requires_real_windows_inventory_evidence"`
+	FullLocalizationCompleted                          bool            `json:"full_localization_completed"`
+	PlannedOutputRoot                                  string          `json:"planned_output_root"`
+	SupportedSourceFormats                             []string        `json:"supported_source_formats"`
+	HighRiskTerminologyReview                          []string        `json:"high_risk_terminology_review"`
+	RequiredOrigins                                    []string        `json:"required_origins"`
+	RequiredSurfaces                                   []string        `json:"required_surfaces"`
+	RuntimeSafetyContractUnchanged                     bool            `json:"runtime_safety_contract_unchanged"`
+	DevelopmentOnly                                    bool            `json:"development_only"`
+	ProductionScopeIncluded                            bool            `json:"production_scope_included"`
+	ProductionBoundaries                               map[string]bool `json:"production_boundaries"`
 }
 
 type SourceInventory struct {
@@ -114,6 +127,22 @@ func setFrom(values []string, label string) (map[string]struct{}, error) {
 	return out, nil
 }
 
+func exactSet(values []string, expected []string, label string) error {
+	actual, err := setFrom(values, label)
+	if err != nil {
+		return err
+	}
+	if len(actual) != len(expected) {
+		return fmt.Errorf("%s has unexpected value count", label)
+	}
+	for _, value := range expected {
+		if _, ok := actual[value]; !ok {
+			return fmt.Errorf("%s is missing required value %q", label, value)
+		}
+	}
+	return nil
+}
+
 func ValidatePolicy(policy Policy) error {
 	if policy.SchemaVersion != PolicySchemaVersion {
 		return fmt.Errorf("unexpected policy schema %q", policy.SchemaVersion)
@@ -157,6 +186,54 @@ func ValidatePolicy(policy Policy) error {
 	if !policy.ApprovedPreserveRequiresReason {
 		return fmt.Errorf("approved-preserve must require a reason")
 	}
+	if !policy.SemanticQARequired || policy.OpenCCOnlyIsSufficientForFinalQA {
+		return fmt.Errorf("semantic zh-TW QA is required; character conversion alone is insufficient")
+	}
+	if !policy.EnglishRemainderIsHardFailure || !policy.SimplifiedChineseRemainderIsHardFailure {
+		return fmt.Errorf("player-visible English and Simplified Chinese remainders must be hard failures")
+	}
+	if !policy.PlaceholderAndControlTokenPreservationRequired {
+		return fmt.Errorf("placeholder/control-token preservation must be required")
+	}
+	if !policy.EncodingAndGlyphValidationRequired {
+		return fmt.Errorf("encoding/glyph validation must be required")
+	}
+	if !policy.UIOverflowAndTruncationReviewRequired {
+		return fmt.Errorf("UI overflow/truncation review must be required")
+	}
+	if !policy.TaiwanTerminologyReviewRequired {
+		return fmt.Errorf("Taiwan terminology review must be required")
+	}
+	if !policy.CompletionRequiresRealWindowsInventoryEvidence {
+		return fmt.Errorf("localization completion must require real Windows inventory evidence")
+	}
+	if policy.FullLocalizationCompleted {
+		return fmt.Errorf("Event95 contract stage must not claim full localization completion")
+	}
+	if policy.PlannedOutputRoot != "build/localization/zh-TW" {
+		return fmt.Errorf("unexpected planned localization output root %q", policy.PlannedOutputRoot)
+	}
+	if err := exactSet(policy.SupportedSourceFormats, []string{
+		"strings",
+		"dlstrings",
+		"ilstrings",
+		"ui_text",
+		"mcm_text",
+		"runtime_message",
+	}, "supported_source_formats"); err != nil {
+		return err
+	}
+	if err := exactSet(policy.HighRiskTerminologyReview, []string{
+		"发/發/髮",
+		"后/後",
+		"里/裡",
+		"面/麵",
+		"干/乾/幹",
+		"只/隻",
+		"复/復/複",
+	}, "high_risk_terminology_review"); err != nil {
+		return err
+	}
 	if _, err := setFrom(policy.RequiredOrigins, "required_origins"); err != nil {
 		return err
 	}
@@ -187,7 +264,7 @@ func ValidatePolicy(policy Policy) error {
 
 func Validate(policyBytes, inventoryBytes, coverageBytes []byte) (Report, error) {
 	var policy Policy
-	if err := json.Unmarshal(policyBytes, &policy); err != nil {
+	if err := decodeStrict(policyBytes, &policy); err != nil {
 		return Report{}, fmt.Errorf("decode policy: %w", err)
 	}
 	if err := ValidatePolicy(policy); err != nil {
