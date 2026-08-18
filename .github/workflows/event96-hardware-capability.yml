@@ -36,8 +36,8 @@ jobs:
           set -euo pipefail
           contract='config/event96-hardware-capability-contract.json'
           test -f "$contract"
-          test "$(wc -c < "$contract" | tr -d ' ')" = '3073'
-          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = 'A23ED8FBD9886C4B13534BF7DCB5C7163FB514B6E0964340578E1747FDC143EB'
+          test "$(wc -c < "$contract" | tr -d ' ')" = '3148'
+          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = '03D7C090B0F2D84C122B0B1BDB3F189403842B744011735FCE1E3D12BC906415'
           python3 - <<'PY'
           import json
           import pathlib
@@ -69,7 +69,8 @@ jobs:
               'ram_working_set_fraction_percent': 70,
               'storage_staging_fraction_percent': 80,
               'cpu_reserved_logical_processors': 2,
-              'cpu_worker_budget_cap': 16,
+              'cpu_worker_budget_hard_cap': 0,
+              'cpu_worker_budget_uses_all_nonreserved_logical_processors': True,
           }
           modlist = contract['downstream_modlist_contract']
           assert modlist['initial_enabled_mod_target_min'] == 850
@@ -108,8 +109,17 @@ jobs:
           assert policy['game_or_mo2_write_allowed'] is False
           assert policy['generic_64bit_vram_detection_required'] is True
           assert policy['gpu_vram_sources'] == contract['gpu_vram_source_priority']
+          assert policy['performance_envelope']['cpu_reserved_logical_processors'] == 2
+          assert policy['performance_envelope']['cpu_worker_budget_hard_cap'] == 0
+          assert policy['performance_envelope']['cpu_worker_budget_uses_all_nonreserved_logical_processors'] is True
+          assert policy['optional_hardware_facts_for_planner_refinement'] == ['physical_disk_media_and_bus_type']
           assert policy['downstream_modlist_contract']['initial_range_is_hard_cap'] is False
           assert policy['downstream_modlist_contract']['large_scale_enabled_mod_target_at_least'] >= 3000
+
+          schema = json.loads(pathlib.Path('schemas/event96-hardware-capability-profile.schema.json').read_bytes())
+          cpu_worker = schema['properties']['performance_envelope']['properties']['cpu_worker_budget']
+          assert cpu_worker['minimum'] == 1
+          assert 'maximum' not in cpu_worker
 
           probe = pathlib.Path('internal/hardwareprofile/probe_windows.go').read_text(encoding='utf-8')
           for required in (
