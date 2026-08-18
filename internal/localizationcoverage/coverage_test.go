@@ -20,22 +20,35 @@ func mustJSON(t *testing.T, value any) []byte {
 
 func validPolicy() Policy {
 	return Policy{
-		SchemaVersion:                              PolicySchemaVersion,
-		Event:                                      95,
-		ParentEvent:                                94,
-		Scope:                                      "DEVELOPMENT_LOCALIZATION_CONTRACT_ONLY",
-		ParentValidatedHeadSHA:                     "85c841ab8b6853e68e145092cbeb80faa9663cac",
-		SourceLanguage:                             "en",
-		GameNativeLanguage:                         "en",
-		TargetLocale:                               "zh-TW",
-		GameLanguageSettingMutationAuthorized:      false,
-		LocalizationDeliveryModel:                  "translation_overlay_or_patch",
-		PlayerVisibleEnglishFallbackAllowed:        false,
-		RequiredCoveragePercent:                    100,
-		MachineTranslationWithoutZHTWReviewAllowed: false,
-		SimplifiedChineseAsTargetAllowed:           false,
-		ApprovedPreserveRequiresReason:             true,
-		RequiredOrigins:                            []string{"base_game", "official_content", "mods"},
+		SchemaVersion:                                      PolicySchemaVersion,
+		Event:                                              95,
+		ParentEvent:                                        94,
+		Scope:                                              "DEVELOPMENT_LOCALIZATION_CONTRACT_ONLY",
+		ParentValidatedHeadSHA:                             "85c841ab8b6853e68e145092cbeb80faa9663cac",
+		SourceLanguage:                                     "en",
+		GameNativeLanguage:                                 "en",
+		TargetLocale:                                       "zh-TW",
+		GameLanguageSettingMutationAuthorized:              false,
+		LocalizationDeliveryModel:                          "translation_overlay_or_patch",
+		PlayerVisibleEnglishFallbackAllowed:                false,
+		RequiredCoveragePercent:                            100,
+		MachineTranslationWithoutZHTWReviewAllowed:         false,
+		SimplifiedChineseAsTargetAllowed:                   false,
+		ApprovedPreserveRequiresReason:                     true,
+		SemanticQARequired:                                 true,
+		OpenCCOnlyIsSufficientForFinalQA:                    false,
+		EnglishRemainderIsHardFailure:                      true,
+		SimplifiedChineseRemainderIsHardFailure:            true,
+		PlaceholderAndControlTokenPreservationRequired:     true,
+		EncodingAndGlyphValidationRequired:                 true,
+		UIOverflowAndTruncationReviewRequired:              true,
+		TaiwanTerminologyReviewRequired:                    true,
+		CompletionRequiresRealWindowsInventoryEvidence:     true,
+		FullLocalizationCompleted:                          false,
+		PlannedOutputRoot:                                  "build/localization/zh-TW",
+		SupportedSourceFormats:                             []string{"strings", "dlstrings", "ilstrings", "ui_text", "mcm_text", "runtime_message"},
+		HighRiskTerminologyReview:                          []string{"发/發/髮", "后/後", "里/裡", "面/麵", "干/乾/幹", "只/隻", "复/復/複"},
+		RequiredOrigins:                                    []string{"base_game", "official_content", "mods"},
 		RequiredSurfaces: []string{
 			"ui_hud_menus",
 			"dialogue_subtitles",
@@ -191,5 +204,21 @@ func TestValidateRejectsUnreviewedTarget(t *testing.T) {
 	_, err := Validate(policyBytes, inventoryBytes, mustJSON(t, coverage))
 	if err == nil || !strings.Contains(err.Error(), "not zh-TW reviewed") {
 		t.Fatalf("expected review failure, got %v", err)
+	}
+}
+
+func TestValidateRejectsOpenCCOnlyFinalQA(t *testing.T) {
+	policy := validPolicy()
+	policy.OpenCCOnlyIsSufficientForFinalQA = true
+	if err := ValidatePolicy(policy); err == nil || !strings.Contains(err.Error(), "character conversion alone is insufficient") {
+		t.Fatalf("expected semantic QA failure, got %v", err)
+	}
+}
+
+func TestValidateRejectsPrematureCompletionClaim(t *testing.T) {
+	policy := validPolicy()
+	policy.FullLocalizationCompleted = true
+	if err := ValidatePolicy(policy); err == nil || !strings.Contains(err.Error(), "must not claim full localization completion") {
+		t.Fatalf("expected premature completion failure, got %v", err)
 	}
 }
