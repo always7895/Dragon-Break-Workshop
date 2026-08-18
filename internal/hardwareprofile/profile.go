@@ -104,13 +104,14 @@ type PerformanceEnvelope struct {
 }
 
 type rawProbe struct {
-	OS      rawOS       `json:"os"`
-	CPUs    []rawCPU    `json:"cpus"`
-	RAM     uint64      `json:"ram_bytes"`
-	GPUs    []rawGPU    `json:"gpus"`
-	Volumes []rawVolume `json:"fixed_volumes"`
-	Disks   []rawDisk   `json:"physical_disks"`
-	Nvidia  []rawNvidia `json:"nvidia"`
+	OS           rawOS             `json:"os"`
+	CPUs         []rawCPU          `json:"cpus"`
+	RAM          uint64            `json:"ram_bytes"`
+	GPUs         []rawGPU          `json:"gpus"`
+	Volumes      []rawVolume       `json:"fixed_volumes"`
+	Disks        []rawDisk         `json:"physical_disks"`
+	Nvidia       []rawNvidia       `json:"nvidia"`
+	RegistryVRAM []rawRegistryVRAM `json:"registry_vram"`
 }
 
 type rawOS struct {
@@ -155,6 +156,11 @@ type rawNvidia struct {
 	DriverVersion string `json:"driver_version"`
 }
 
+type rawRegistryVRAM struct {
+	Name      string `json:"name"`
+	VRAMBytes uint64 `json:"vram_bytes"`
+}
+
 func Normalize(raw rawProbe, nvidiaSMIUsed bool) Profile {
 	profile := Profile{
 		SchemaVersion: SchemaVersion,
@@ -188,6 +194,14 @@ func Normalize(raw rawProbe, nvidiaSMIUsed bool) Profile {
 		}
 	}
 
+	registryByName := make(map[string]rawRegistryVRAM, len(raw.RegistryVRAM))
+	for _, gpu := range raw.RegistryVRAM {
+		if gpu.VRAMBytes == 0 {
+			continue
+		}
+		registryByName[normalizeName(gpu.Name)] = gpu
+	}
+
 	nvidiaByName := make(map[string]rawNvidia, len(raw.Nvidia))
 	for _, gpu := range raw.Nvidia {
 		if gpu.MemoryTotalMB == 0 {
@@ -209,6 +223,11 @@ func Normalize(raw rawProbe, nvidiaSMIUsed bool) Profile {
 			VRAMBytes:        gpu.AdapterRAM,
 			VRAMSource:       "win32_videocontroller",
 			VRAMConfidence:   "LOW",
+		}
+		if registry, ok := bestRegistryMatch(name, registryByName); ok {
+			info.VRAMBytes = registry.VRAMBytes
+			info.VRAMSource = "windows-registry-qwMemorySize"
+			info.VRAMConfidence = "HIGH"
 		}
 		if nv, ok := bestNvidiaMatch(name, nvidiaByName); ok {
 			info.VRAMBytes = nv.MemoryTotalMB * 1024 * 1024
@@ -379,6 +398,19 @@ func normalizeName(value string) string {
 	value = strings.ToLower(strings.TrimSpace(value))
 	replacer := strings.NewReplacer("nvidia", "", "geforce", "", "graphics", "", "gpu", "", " ", "", "-", "", "_", "")
 	return replacer.Replace(value)
+}
+
+func bestRegistryMatch(name string, candidates map[string]rawRegistryVRAM) (rawRegistryVRAM, bool) {
+	needle := normalizeName(name)
+	if exact, ok := candidates[needle]; ok {
+		return exact, true
+	}
+	for candidateName, candidate := range candidates {
+		if needle != "" && candidateName != "" && (strings.Contains(needle, candidateName) || strings.Contains(candidateName, needle)) {
+			return candidate, true
+		}
+	}
+	return rawRegistryVRAM{}, false
 }
 
 func bestNvidiaMatch(name string, candidates map[string]rawNvidia) (rawNvidia, bool) {
