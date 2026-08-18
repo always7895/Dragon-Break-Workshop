@@ -1,0 +1,60 @@
+{
+  "schema_version": "modops.event96-hardware-capability-policy.v1",
+  "event": 96,
+  "parent_event": 95,
+  "scope": "DEVELOPMENT_READ_ONLY_HARDWARE_CAPABILITY",
+  "parent_validated_head_sha": "13113cb13a3d63c378dad1a5153cdcf14c50c7a4",
+  "collector_platform": "windows",
+  "automatic_detection_required": true,
+  "read_only_system_probe_required": true,
+  "network_access_allowed": false,
+  "cloud_invocation_allowed": false,
+  "credential_material_read_allowed": false,
+  "game_or_mo2_write_allowed": false,
+  "required_hardware_facts": [
+    "cpu_name",
+    "cpu_physical_cores",
+    "cpu_logical_processors",
+    "system_ram_bytes",
+    "gpu_name",
+    "gpu_vram_bytes",
+    "fixed_volume_size_and_free_bytes",
+    "display_resolution_and_refresh",
+    "windows_version_and_build"
+  ],
+  "gpu_vram_sources": [
+    "nvidia-smi",
+    "win32_videocontroller"
+  ],
+  "prefer_high_confidence_vram_source": true,
+  "conservative_budget_on_low_confidence_vram": true,
+  "fail_closed_on_missing_required_capacity": true,
+  "performance_envelope_required": true,
+  "performance_envelope": {
+    "high_confidence_vram_fraction": 0.78,
+    "low_confidence_vram_fraction": 0.60,
+    "ram_working_set_fraction": 0.70,
+    "storage_staging_fraction": 0.80,
+    "cpu_reserved_logical_processors": 2,
+    "cpu_worker_budget_cap": 16
+  },
+  "downstream_modlist_contract": {
+    "initial_enabled_mod_target_min": 850,
+    "initial_enabled_mod_target_max": 1050,
+    "initial_range_is_hard_cap": false,
+    "user_requested_scale_supported": true,
+    "large_scale_enabled_mod_target_at_least": 3000,
+    "plugin_count_must_be_modeled_separately_from_enabled_mod_count": true,
+    "maximize_local_hardware_utilization_required": true
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false
+  }
+}
