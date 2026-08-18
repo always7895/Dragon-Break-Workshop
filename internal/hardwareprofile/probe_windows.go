@@ -22,6 +22,21 @@ try {
 } catch {
   $disks = @()
 }
+$registryVram = @()
+try {
+  $registryVram = @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Video' -ErrorAction Stop | ForEach-Object {
+    Get-ChildItem $_.PSPath -ErrorAction SilentlyContinue | ForEach-Object {
+      $item = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+      $name = $item.'HardwareInformation.AdapterString'
+      $bytes = $item.'HardwareInformation.qwMemorySize'
+      if ($null -ne $name -and $null -ne $bytes) {
+        [pscustomobject]@{ name = [string]$name; vram_bytes = [UInt64]$bytes }
+      }
+    }
+  })
+} catch {
+  $registryVram = @()
+}
 $nvidia = @()
 $nvidiaCommand = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
 if ($null -ne $nvidiaCommand) {
@@ -46,6 +61,7 @@ if ($null -ne $nvidiaCommand) {
   gpus = $gpus
   fixed_volumes = $volumes
   physical_disks = $disks
+  registry_vram = $registryVram
   nvidia = $nvidia
 } | ConvertTo-Json -Depth 6 -Compress`
 
