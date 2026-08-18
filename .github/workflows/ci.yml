@@ -50,6 +50,45 @@ jobs:
         run: go test -count=1 ./...
       - name: Vet
         run: go vet ./...
+      - name: Event90 development continuation contract
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          policy='config/event90-development-continuation-policy.json'
+          contract='config/event90-development-continuation-contract.json'
+          test -f "$policy"
+          test -f "$contract"
+          test "$(wc -c < "$policy" | tr -d ' ')" = '1140'
+          test "$(sha256sum "$policy" | awk '{print toupper($1)}')" = '4810E978AC810706332F7F4EDC61679093723D73D2136ADDB775C1CC12A8E7DE'
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          policy_path = pathlib.Path('config/event90-development-continuation-policy.json')
+          contract_path = pathlib.Path('config/event90-development-continuation-contract.json')
+          policy_bytes = policy_path.read_bytes()
+          policy = json.loads(policy_bytes)
+          contract = json.loads(contract_path.read_bytes())
+          assert policy['schema_version'] == 'modops.event90-development-continuation-policy.v1'
+          assert policy['event'] == 90 and policy['parent_event'] == 89
+          assert policy['scope'] == 'DEVELOPMENT_ONLY'
+          assert policy['event89_final_acceptance'] == 'PASS_HUMAN_AUTHORIZATION_ARTIFACT_ACCEPTED_NO_PRODUCTION_AUTH'
+          assert policy['event89_final_dev5_head_sha'] == '1985cc2dacbc55f7b178664f4aed8c97fa7be445'
+          assert policy['event89_windows_evidence_zip_sha256'] == '117E352EDD29843A7E73B43512B4A2D236B22D674CF2831FF7800AAB24D79202'
+          assert policy['development']['per_gate_confirmation_required'] is False
+          assert policy['development']['continue_automatically'] is True
+          assert policy['runtime_safety_contract_unchanged'] is True
+          assert contract['schema_version'] == 'modops.event90-development-continuation-contract.v1'
+          assert contract['policy_size_bytes'] == len(policy_bytes) == 1140
+          assert contract['policy_sha256'] == hashlib.sha256(policy_bytes).hexdigest().upper()
+          assert contract['expected_scope'] == policy['scope']
+          assert contract['expected_event89_final_acceptance'] == policy['event89_final_acceptance']
+          assert contract['expected_event89_dev5_head_sha'] == policy['event89_final_dev5_head_sha']
+          assert contract['expected_event89_windows_evidence_zip_sha256'] == policy['event89_windows_evidence_zip_sha256']
+          assert contract['development_per_gate_confirmation_required'] is False
+          assert contract['runtime_safety_contract_unchanged'] is True
+          assert contract['production_scope_included'] is False
+          print('EVENT90_DEVELOPMENT_CONTINUATION_CONTRACT=PASS')
+          PY
       - name: Windows PowerShell 5.1 AST parse
         if: runner.os == 'Windows'
         shell: powershell
