@@ -37,8 +37,8 @@
       "git_blob_sha": "233d8d9db2de444af39a210c5dd2b24bff132669"
     },
     "cmd/modops-localization-coverage-validate/main.go": {
-      "size_bytes": 1420,
-      "git_blob_sha": "73b5a912af1e1adeff4ce15810ec24802b34ba46"
+      "size_bytes": 1431,
+      "git_blob_sha": "a1d6ab6c1b1985c8f9123c70af5c000a5d6d07f1"
     }
   },
   "runtime_safety_contract_unchanged": true,
