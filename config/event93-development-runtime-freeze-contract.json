@@ -1,0 +1,33 @@
+{
+  "schema_version": "modops.event93-development-runtime-freeze-contract.v1",
+  "event": 93,
+  "parent_event": 92,
+  "scope": "DEVELOPMENT_RUNTIME_IDENTITY_FREEZE",
+  "parent_validated_head_sha": "9bcd630ecf03c059def8fc6bad04c94d9afc224a",
+  "baseline_event": 89,
+  "baseline_event89_final_dev5_head_sha": "1985cc2dacbc55f7b178664f4aed8c97fa7be445",
+  "runtime_binaries": {
+    "ModOpsSupervisor.exe": {
+      "size_bytes": 9340416,
+      "sha256": "E0E61D79B21276014B6FA2BDA8B87491014C7F7CDB0461C6E77A8BFA2C2D0169"
+    },
+    "ModOpsEvent89AuthVerifier.exe": {
+      "size_bytes": 2762752,
+      "sha256": "8FFC7A6D5187078F6A7CBC506A7BFEDC96EEA1096438CC588BB65DB55D927227"
+    }
+  },
+  "required_workflow": ".github/workflows/reproducible-build.yml",
+  "required_gate_marker": "EVENT93_DEVELOPMENT_RUNTIME_FREEZE=PASS",
+  "require_reproducible_pair_match": true,
+  "fail_closed_on_identity_drift": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "runtime_safety_contract_unchanged": true,
+  "production_boundaries": {
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false
+  }
+}
