@@ -14,6 +14,7 @@
   "required_workflow": ".github/workflows/event97-self-hosted-continuity.yml",
   "same_repository_pull_request_only": true,
   "fork_pull_request_runner_execution_allowed": false,
+  "exact_development_head_checkout_required": true,
   "required_jobs": [
     "core-validation",
     "reproducible-windows-and-hardware",
@@ -50,8 +51,8 @@
   "main_promotion_authorized": false,
   "bound_files": {
     ".github/workflows/event97-self-hosted-continuity.yml": {
-      "size_bytes": 17202,
-      "git_blob_sha": "19b6405091c3ef1c6d0de8d33fe8de1c19ea8429"
+      "size_bytes": 19016,
+      "git_blob_sha": "3806002ac3d3080e5741f4c8d0b961db1e2737f6"
     },
     "docs/SELF-HOSTED-RUNNER-WINDOWS-DEVELOPMENT.md": {
       "size_bytes": 3181,
