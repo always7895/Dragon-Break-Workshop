@@ -89,6 +89,53 @@ jobs:
       - name: Deterministic credential leak scan
         if: runner.os == 'Linux'
         run: go run ./cmd/modops-secret-scan --root .
+      - name: Event94 UTF-16 secret scan byte contract
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          contract='config/event94-utf16-secret-scan-contract.json'
+          test -f "$contract"
+          test "$(wc -c < "$contract" | tr -d ' ')" = '1416'
+          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = '194AE00ED8CDC3B4C670009451596CDE8AD9991A96B65F3A7380534E9BB34687'
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          contract_path = pathlib.Path('config/event94-utf16-secret-scan-contract.json')
+          contract = json.loads(contract_path.read_bytes())
+          assert contract['schema_version'] == 'modops.event94-utf16-secret-scan-contract.v1'
+          assert contract['event'] == 94 and contract['parent_event'] == 93
+          assert contract['scope'] == 'DEVELOPMENT_SECURITY_ENCODING_COVERAGE'
+          assert contract['parent_validated_head_sha'] == '1cd5be71b4a2e486d20d56d992e52d6d9702e112'
+          assert contract['required_ci_command'] == 'go run ./cmd/modops-utf16-secret-scan --root .'
+          assert contract['max_scanned_file_bytes'] == 16777216
+          assert set(contract['required_encodings']) == {'UTF-16LE-BOM', 'UTF-16BE-BOM'}
+          assert contract['matched_secret_value_must_not_be_reported'] is True
+          assert contract['event92_utf8_scanner_unchanged'] is True
+          assert contract['development_only'] is True
+          assert contract['production_scope_included'] is False
+          assert contract['runtime_safety_contract_unchanged'] is True
+          expected_rules = {
+              'PRIVATE_KEY_PEM', 'AWS_ACCESS_KEY_ID', 'GITHUB_TOKEN',
+              'GITHUB_FINE_GRAINED_PAT', 'OPENAI_STYLE_API_KEY', 'GOOGLE_API_KEY',
+              'SLACK_TOKEN', 'BEARER_TOKEN', 'STRIPE_LIVE_SECRET', 'TWILIO_API_KEY',
+          }
+          assert set(contract['required_rules']) == expected_rules
+          for rel, spec in contract['scanner_files'].items():
+              data = pathlib.Path(rel).read_bytes()
+              assert len(data) == spec['size_bytes'], rel
+              assert hashlib.sha256(data).hexdigest().upper() == spec['sha256'], rel
+          scanner_text = pathlib.Path('internal/utf16secretscan/utf16secretscan.go').read_text(encoding='utf-8')
+          for rule in expected_rules:
+              assert rule in scanner_text, rule
+          assert 'binary.LittleEndian' in scanner_text
+          assert 'binary.BigEndian' in scanner_text
+          workflow_text = pathlib.Path('.github/workflows/ci.yml').read_text(encoding='utf-8')
+          assert contract['required_ci_command'] in workflow_text
+          print('EVENT94_UTF16_SECRET_SCAN_CONTRACT=PASS')
+          PY
+      - name: Deterministic UTF-16 credential leak scan
+        if: runner.os == 'Linux'
+        run: go run ./cmd/modops-utf16-secret-scan --root .
       - name: Unit tests
         run: go test -count=1 ./...
       - name: Vet
