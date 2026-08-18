@@ -1,0 +1,67 @@
+{
+  "schema_version": "modops.event97-elastic-modlist-contract.v1",
+  "event": 97,
+  "parent_event": 96,
+  "scope": "DEVELOPMENT_MODLIST_PLANNING_ONLY",
+  "parent_validated_head_sha": "0d7f391e91fabc9f1d4c26e624fb97e0fb430ffc",
+  "implementation_head_sha": "b141553c892e442911da14147a300d584f0617ff",
+  "required_gate_marker": "EVENT97_ELASTIC_MODLIST_PLANNER=PASS",
+  "required_workflow": ".github/workflows/event97-elastic-modlist-planner.yml",
+  "required_test_command": "go test -count=1 ./internal/modlistplanner",
+  "required_scale_test": "TestUserScaleSupports3000EnabledModsWithoutModCountCap",
+  "required_cpu_budget_test": "TestAggregateCPULoadBudgetFailsClosed",
+  "initial_enabled_mod_minimum": 850,
+  "initial_enabled_mod_maximum": 1050,
+  "initial_range_is_hard_cap": false,
+  "user_scale_target_3000_required": true,
+  "implementation_hard_cap": false,
+  "enabled_mod_count_is_separate_from_plugin_count": true,
+  "aggregate_cpu_load_gate_required": true,
+  "player_visible_zh_tw_readiness_required": true,
+  "real_user_plan_requires_local_windows_hardware_evidence": true,
+  "real_user_plan_completed": false,
+  "bound_files": {
+    "config/event97-elastic-modlist-policy.json": {
+      "size_bytes": 2226,
+      "git_blob_sha": "3a29de7477cc791feea3ccd854d4c104e97ab778"
+    },
+    "schemas/event97-modlist-candidate-catalog.schema.json": {
+      "size_bytes": 2363,
+      "git_blob_sha": "c203bed0e363c5c222d8f3d085d40549999a9bc8"
+    },
+    "schemas/event97-modlist-plan-request.schema.json": {
+      "size_bytes": 1226,
+      "git_blob_sha": "c2eb4d654463fc47311c706de954ce3985eed957"
+    },
+    "schemas/event97-modlist-plan-proposal.schema.json": {
+      "size_bytes": 3722,
+      "git_blob_sha": "7ff71c4d2a483698d545a8d3f828a2108786281a"
+    },
+    "internal/modlistplanner/planner.go": {
+      "size_bytes": 17343,
+      "git_blob_sha": "c7e1d91c2f6be7b40af97c5659e85065dac73a10"
+    },
+    "internal/modlistplanner/planner_test.go": {
+      "size_bytes": 8669,
+      "git_blob_sha": "cd809ae9e66be940ba677a5537e7aa7e1aee7623"
+    },
+    "internal/modlistplanner/cpu_budget_test.go": {
+      "size_bytes": 1040,
+      "git_blob_sha": "06fe6310229c8fc12f2a61dd7ed17a39730c6bbc"
+    },
+    "cmd/modops-modlist-plan/main.go": {
+      "size_bytes": 2122,
+      "git_blob_sha": "9f8547bd5af860ed08d9028bee2a665578c45fe8"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false
+  }
+}
