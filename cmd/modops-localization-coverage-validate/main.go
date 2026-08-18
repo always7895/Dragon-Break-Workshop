@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"skyrimmodops/internal/localizationcoverage"
+	"skyrimmodops/supervisor/internal/localizationcoverage"
 )
 
 func main() {
