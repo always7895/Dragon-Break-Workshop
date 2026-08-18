@@ -23,7 +23,7 @@ func writeFixture(t *testing.T, root, configSchema, configVersion, scriptSchema,
 		t.Fatal(err)
 	}
 	script := "if ($policy.version -ne '" + scriptVersion + "' -or $policy.schema_version -ne '" + scriptSchema + "') { throw 'mismatch' }\n"
-	if err := os.WriteFile(filepath.Join(root, "scripts", "Test-PowerShell-Compatibility.ps1"), []byte(script), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "scripts", "Test-PowerShell-Compatibility-DEV4.ps1"), []byte(script), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

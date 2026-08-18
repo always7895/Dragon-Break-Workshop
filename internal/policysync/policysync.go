@@ -50,7 +50,7 @@ func Validate(root string) error {
 		return fmt.Errorf("Go/config policy version mismatch: go=%s config=%s", buildinfo.Version, identity.Version)
 	}
 
-	psPath := filepath.Join(root, "scripts", "Test-PowerShell-Compatibility.ps1")
+	psPath := filepath.Join(root, "scripts", "Test-PowerShell-Compatibility-DEV4.ps1")
 	psBytes, err := os.ReadFile(psPath)
 	if err != nil {
 		return fmt.Errorf("read PowerShell compatibility gate: %w", err)

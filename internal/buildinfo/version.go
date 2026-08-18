@@ -1,7 +1,7 @@
 package buildinfo
 
 const (
-	Version = "0.2.0-preview.4.5.0.rc.12.dev.3"
-	Tag     = "v4.5.0-rc.12-dev.3"
-	Product = "Skyrim ModOps TW v4.5.0 RC12 DEV3 Event 62 Windows Evidence + Acceptance Seal Review"
+	Version = "0.2.0-preview.4.5.0.rc.12.dev.4"
+	Tag     = "v4.5.0-rc.12-dev.4"
+	Product = "Skyrim ModOps TW v4.5.0 RC12 DEV4 Sealed-Source Recognition Integration"
 )

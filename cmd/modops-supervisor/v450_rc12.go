@@ -30,6 +30,8 @@ type v450RC12AuthorizationGatePreflightReport struct {
 	RC11_1ExpectedEvent                     int       `json:"rc11_1_expected_event"`
 	RC11_1AcceptanceStatus                  string    `json:"rc11_1_acceptance_status"`
 	RC11_1AcceptanceSealed                  bool      `json:"rc11_1_acceptance_sealed"`
+	SourceAcceptanceLockVerified            bool      `json:"source_acceptance_lock_verified"`
+	SourceAcceptanceLockRelativePath        string    `json:"source_acceptance_lock_relative_path"`
 	Event62EvidenceVerified                 bool      `json:"event62_evidence_verified"`
 	Event62EvidenceSHA256                   string    `json:"event62_evidence_sha256"`
 	Event62EvidenceSizeBytes                int64     `json:"event62_evidence_size_bytes"`
@@ -162,6 +164,7 @@ func cmdV450ProductionFormalProfileWriteAuthorizationGatePreflight(args []string
 	fs := flag.NewFlagSet("v450-production-formal-profile-write-authorization-gate-preflight", flag.ContinueOnError)
 	root := fs.String("package-root", exeDir(), "package root")
 	evidence := fs.String("event62-evidence", "", "optional Event 62 evidence ZIP to verify without sealing")
+	recognizeSourceSeal := fs.Bool("recognize-source-seal", false, "verify the committed Event 62 source acceptance lock before advancing to the human-authorization gate")
 	out := fs.String("out", "", "optional artifact directory")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -173,10 +176,43 @@ func cmdV450ProductionFormalProfileWriteAuthorizationGatePreflight(args []string
 
 	gateStatus := "BLOCKED_PENDING_EVENT62"
 	nextGate := "VERIFY_EXACT_RC11_1_EVENT62_WINDOWS_ACCEPTANCE_EVIDENCE_BEFORE_SEAL_REVIEW"
+	acceptanceStatus := pending.Status
+	acceptanceSealed := false
+	sourceLockVerified := false
+	sourceLockRelativePath := ""
 	evidenceVerified := false
 	evidenceSHA := ""
 	var evidenceSize int64
-	if strings.TrimSpace(*evidence) != "" {
+	commitPathQualificationAcceptanceNeeded := true
+	exactEvent62SealNeeded := true
+
+	if *recognizeSourceSeal {
+		committed, verifyErr := v450rc111seal.VerifyCommitted(*root)
+		if verifyErr != nil {
+			return fmt.Errorf("committed Event 62 source acceptance lock verification: %w", verifyErr)
+		}
+		sourceLockVerified = true
+		sourceLockRelativePath = v450rc111seal.CommittedLockRelativePath
+		acceptanceStatus = "EVENT62_WINDOWS_ACCEPTANCE_SOURCE_SEALED"
+		acceptanceSealed = true
+		evidenceVerified = true
+		evidenceSHA = committed.Evidence.EvidenceSHA256
+		evidenceSize = committed.Evidence.EvidenceSizeBytes
+		commitPathQualificationAcceptanceNeeded = false
+		exactEvent62SealNeeded = false
+		gateStatus = "READY_FOR_HUMAN_AUTHORIZATION_ARTIFACT"
+		nextGate = "REQUIRE_SEPARATE_HUMAN_AUTHORIZATION_ARTIFACT_BEFORE_ANY_PRODUCTION_WRITE"
+
+		if strings.TrimSpace(*evidence) != "" {
+			provided, providedErr := v450rc111event62.Verify(*root, *evidence)
+			if providedErr != nil {
+				return fmt.Errorf("provided Event 62 evidence verification after source seal: %w", providedErr)
+			}
+			if !strings.EqualFold(provided.EvidenceSHA256, committed.Evidence.EvidenceSHA256) || provided.EvidenceSizeBytes != committed.Evidence.EvidenceSizeBytes || !strings.EqualFold(provided.QualificationReportSHA256, committed.Evidence.QualificationReportSHA256) {
+				return errors.New("provided Event 62 evidence does not match committed source acceptance lock")
+			}
+		}
+	} else if strings.TrimSpace(*evidence) != "" {
 		verified, verifyErr := v450rc111event62.Verify(*root, *evidence)
 		if verifyErr != nil {
 			return fmt.Errorf("Event 62 evidence verification: %w", verifyErr)
@@ -189,7 +225,7 @@ func cmdV450ProductionFormalProfileWriteAuthorizationGatePreflight(args []string
 	}
 
 	r := v450RC12AuthorizationGatePreflightReport{
-		SchemaVersion:                           "modops.v450-production-formal-profile-write-authorization-gate-preflight.v2",
+		SchemaVersion:                           "modops.v450-production-formal-profile-write-authorization-gate-preflight.v3",
 		Version:                                 buildinfo.Version,
 		GeneratedAt:                             time.Now().UTC(),
 		PreflightPassed:                         true,
@@ -199,13 +235,15 @@ func cmdV450ProductionFormalProfileWriteAuthorizationGatePreflight(args []string
 		RC10Event61AcceptedParentLocked:         true,
 		RC11_1Candidate:                         pending.Candidate,
 		RC11_1ExpectedEvent:                     pending.Event,
-		RC11_1AcceptanceStatus:                  pending.Status,
-		RC11_1AcceptanceSealed:                  false,
+		RC11_1AcceptanceStatus:                  acceptanceStatus,
+		RC11_1AcceptanceSealed:                  acceptanceSealed,
+		SourceAcceptanceLockVerified:            sourceLockVerified,
+		SourceAcceptanceLockRelativePath:        sourceLockRelativePath,
 		Event62EvidenceVerified:                 evidenceVerified,
 		Event62EvidenceSHA256:                   evidenceSHA,
 		Event62EvidenceSizeBytes:                evidenceSize,
-		CommitPathQualificationAcceptanceNeeded: true,
-		ExactEvent62SealNeeded:                  true,
+		CommitPathQualificationAcceptanceNeeded: commitPathQualificationAcceptanceNeeded,
+		ExactEvent62SealNeeded:                  exactEvent62SealNeeded,
 		HumanAuthorizationArtifactAccepted:      false,
 		ProductionCommitCommandAvailable:        false,
 		ProductionFormalProfileWriteAuthorized:  false,
@@ -225,18 +263,29 @@ func cmdV450ProductionFormalProfileWriteAuthorizationGatePreflight(args []string
 		}
 		fmt.Printf("RC12_DEV2_ARTIFACT=%s\n", p)
 		fmt.Printf("RC12_DEV3_ARTIFACT=%s\n", p)
+		fmt.Printf("RC12_DEV4_ARTIFACT=%s\n", p)
 	}
 	printJSON(r)
-	if evidenceVerified {
+	if sourceLockVerified {
+		fmt.Println("MODOPS_V450_RC12_DEV4_PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZATION_GATE_PREFLIGHT=PASS_READY_FOR_HUMAN_AUTHORIZATION_ARTIFACT")
+		fmt.Println("EVENT62_SOURCE_ACCEPTANCE_LOCK_VERIFIED=true")
+		fmt.Println("V450_RC11_1_EVENT62_EVIDENCE_VERIFIED=true")
+		fmt.Println("V450_RC11_1_EVENT62_ACCEPTANCE_SEALED=true")
+	} else if evidenceVerified {
 		fmt.Println("MODOPS_V450_RC12_DEV2_PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZATION_GATE_PREFLIGHT=PASS_READY_FOR_EXACT_EVENT62_SEAL_REVIEW")
 		fmt.Println("MODOPS_V450_RC12_DEV3_PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZATION_GATE_PREFLIGHT=PASS_READY_FOR_EXACT_EVENT62_SEAL_REVIEW")
+		fmt.Println("MODOPS_V450_RC12_DEV4_PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZATION_GATE_PREFLIGHT=PASS_READY_FOR_EXACT_EVENT62_SEAL_REVIEW")
+		fmt.Println("EVENT62_SOURCE_ACCEPTANCE_LOCK_VERIFIED=false")
 		fmt.Println("V450_RC11_1_EVENT62_EVIDENCE_VERIFIED=true")
+		fmt.Println("V450_RC11_1_EVENT62_ACCEPTANCE_SEALED=false")
 	} else {
 		fmt.Println("MODOPS_V450_RC12_DEV2_PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZATION_GATE_PREFLIGHT=PASS_BLOCKED_PENDING_EVENT62")
 		fmt.Println("MODOPS_V450_RC12_DEV3_PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZATION_GATE_PREFLIGHT=PASS_BLOCKED_PENDING_EVENT62")
+		fmt.Println("MODOPS_V450_RC12_DEV4_PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZATION_GATE_PREFLIGHT=PASS_BLOCKED_PENDING_EVENT62")
+		fmt.Println("EVENT62_SOURCE_ACCEPTANCE_LOCK_VERIFIED=false")
 		fmt.Println("V450_RC11_1_EVENT62_EVIDENCE_VERIFIED=false")
+		fmt.Println("V450_RC11_1_EVENT62_ACCEPTANCE_SEALED=false")
 	}
-	fmt.Println("V450_RC11_1_EVENT62_ACCEPTANCE_SEALED=false")
 	fmt.Println("HUMAN_AUTHORIZATION_ARTIFACT_ACCEPTED=false")
 	fmt.Println("PRODUCTION_COMMIT_COMMAND_AVAILABLE=false")
 	fmt.Println("PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZED=false")
