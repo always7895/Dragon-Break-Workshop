@@ -1,0 +1,54 @@
+{
+  "schema_version": "modops.event104-quarantine-download-contract.v1",
+  "event": 104,
+  "parent_event": 103,
+  "scope": "DEVELOPMENT_EXPLICIT_QUARANTINE_DOWNLOAD",
+  "required_gate_marker": "EVENT104_EXPLICIT_QUARANTINE_DOWNLOAD=PASS",
+  "required_workflow": ".github/workflows/event104-quarantine-download.yml",
+  "required_test_command": "go test -count=1 ./internal/quarantinedownload",
+  "event101_acquisition_manifest_required": true,
+  "event103_immutable_download_plan_required": true,
+  "explicit_operator_invocation_required": true,
+  "live_ci_provider_calls_allowed": false,
+  "live_ci_download_calls_allowed": false,
+  "archive_extraction_authorized": false,
+  "installation_authorized": false,
+  "bound_files": {
+    "config/event104-quarantine-download-policy.json": {
+      "size_bytes": 1707,
+      "git_blob_sha": "cc539fa27a3e1374dbeb45847be376c99e348f46"
+    },
+    "schemas/event104-quarantine-download-receipt.schema.json": {
+      "size_bytes": 2608,
+      "git_blob_sha": "e9b64b9e03c19d1bf3bf9dd1360b35ee4947980e"
+    },
+    "internal/quarantinedownload/executor.go": {
+      "size_bytes": 15520,
+      "git_blob_sha": "7608a9ad32f36198fb6b4971e7fd51e2e2b96e18"
+    },
+    "internal/quarantinedownload/executor_test.go": {
+      "size_bytes": 9300,
+      "git_blob_sha": "eedd6c20b07c3b12cf6d0653ae330dd341d86ff2"
+    },
+    "cmd/modops-quarantine-download/main.go": {
+      "size_bytes": 1770,
+      "git_blob_sha": "7facb6fd721fd68988c84229f7071550bf4fb4eb"
+    },
+    ".github/workflows/event104-quarantine-download.yml": {
+      "size_bytes": 7200,
+      "git_blob_sha": "706becd7e1a99f99c0f0ac1b5e63ddc2a914bc2c"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "archive_extraction": false,
+    "installation": false
+  }
+}
