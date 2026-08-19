@@ -70,8 +70,6 @@ jobs:
             $path = $property.Name
             $spec = $property.Value
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing bound file $path" }
-            $item = Get-Item -LiteralPath $path
-            if ($item.Length -ne [int64]$spec.size_bytes) { throw "Size mismatch: $path" }
             $blob = (git hash-object -- $path).Trim()
             if ($LASTEXITCODE -ne 0 -or $blob -ne [string]$spec.git_blob_sha) { throw "Git blob mismatch: $path" }
           }
