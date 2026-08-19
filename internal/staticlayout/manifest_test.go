@@ -134,11 +134,11 @@ func admissionFixture() payloadadmission.Result {
 		SourceReviewDocumentSHA256:        strings.Repeat("3", 64),
 		Entries: []payloadadmission.ArtifactAdmission{
 			{
-				CandidateID:         "nexus:skyrimspecialedition:100",
-				GameScopedID:        100,
-				FileID:              1000,
-				ArtifactKey:         a,
-				StagingRelativeRoot: a,
+				CandidateID:          "nexus:skyrimspecialedition:100",
+				GameScopedID:         100,
+				FileID:               1000,
+				ArtifactKey:          a,
+				StagingRelativeRoot:  a,
 				StaticLayoutEligible: true,
 				Files: []payloadadmission.FileAdmission{
 					{RelativePath: "meshes/a.nif", SizeBytes: 10, SHA256: c, Category: stagedcontent.CategoryGameAsset, ReviewDecision: contentdisposition.DecisionNotRequired, HandlingClass: payloadadmission.HandlingStaticData, StaticLayoutEligible: true},
@@ -146,11 +146,11 @@ func admissionFixture() payloadadmission.Result {
 				},
 			},
 			{
-				CandidateID:         "nexus:skyrimspecialedition:200",
-				GameScopedID:        200,
-				FileID:              2000,
-				ArtifactKey:         b,
-				StagingRelativeRoot: b,
+				CandidateID:          "nexus:skyrimspecialedition:200",
+				GameScopedID:         200,
+				FileID:               2000,
+				ArtifactKey:          b,
+				StagingRelativeRoot:  b,
 				StaticLayoutEligible: false,
 				Files: []payloadadmission.FileAdmission{
 					{RelativePath: "fomod/ModuleConfig.xml", SizeBytes: 30, SHA256: e, Category: stagedcontent.CategoryInstallerControl, ReviewDecision: contentdisposition.DecisionApprove, HandlingClass: payloadadmission.HandlingInstallerInterpreterRequired, StaticLayoutEligible: false},
