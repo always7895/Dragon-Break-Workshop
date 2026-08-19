@@ -355,10 +355,10 @@ func endpointURL(baseURL, path string, query url.Values) (string, error) {
 
 func parseRateLimit(headers http.Header) *RateLimit {
 	result := RateLimit{
-		DailyLimit:       headerInt(headers, "X-RL-Daily-Limit"),
-		DailyRemaining:   headerInt(headers, "X-RL-Daily-Remaining"),
-		HourlyLimit:      headerInt(headers, "X-RL-Hourly-Limit"),
-		HourlyRemaining:  headerInt(headers, "X-RL-Hourly-Remaining"),
+		DailyLimit:      headerInt(headers, "X-RL-Daily-Limit"),
+		DailyRemaining:  headerInt(headers, "X-RL-Daily-Remaining"),
+		HourlyLimit:     headerInt(headers, "X-RL-Hourly-Limit"),
+		HourlyRemaining: headerInt(headers, "X-RL-Hourly-Remaining"),
 	}
 	if result.DailyLimit == 0 && result.DailyRemaining == 0 && result.HourlyLimit == 0 && result.HourlyRemaining == 0 {
 		return nil
