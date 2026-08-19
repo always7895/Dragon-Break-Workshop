@@ -1,0 +1,48 @@
+{
+  "schema_version": "modops.event111-reviewed-static-layout-manifest-contract.v1",
+  "event": 111,
+  "parent_event": 110,
+  "scope": "DEVELOPMENT_REVIEWED_STATIC_LAYOUT_MANIFEST_ONLY",
+  "required_gate_marker": "EVENT111_REVIEWED_STATIC_LAYOUT_MANIFEST=PASS",
+  "required_workflow": ".github/workflows/event111-reviewed-static-layout-manifest.yml",
+  "required_test_command": "go test -count=1 ./internal/staticlayout",
+  "event110_payload_admission_required": true,
+  "installation_authorized": false,
+  "byte_binding_method": "git_blob_sha1",
+  "git_blob_sha_includes_size_and_content": true,
+  "bound_files": {
+    "config/event111-reviewed-static-layout-manifest-policy.json": {
+      "git_blob_sha": "5c2ef087d0117650eb22c72d4547e048952b7053"
+    },
+    "schemas/event111-static-layout-review.schema.json": {
+      "git_blob_sha": "3f05caadbc9b57a3630662dff6ce01ce6a4b4b2a"
+    },
+    "schemas/event111-reviewed-static-layout-manifest.schema.json": {
+      "git_blob_sha": "89bff59242e13bf9522dba492f18e8eb88b68767"
+    },
+    "internal/staticlayout/manifest.go": {
+      "git_blob_sha": "de6ef22dd034dbfc4f612206fc227b1b9b919e3c"
+    },
+    "internal/staticlayout/manifest_test.go": {
+      "git_blob_sha": "c26585262329bad617a3b3556baeb82f59c28144"
+    },
+    "cmd/modops-static-layout-manifest/main.go": {
+      "git_blob_sha": "5e582f8538128ecc47632358f93a5cf5af734acb"
+    },
+    ".github/workflows/event111-reviewed-static-layout-manifest.yml": {
+      "git_blob_sha": "96a90c64b62dd8bab7ae8e777aea1a8c11204571"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
