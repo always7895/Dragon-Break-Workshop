@@ -23,8 +23,8 @@
   "real_user_catalog_generation_completed": false,
   "bound_files": {
     "internal/nexusdiscovery/client.go": {
-      "size_bytes": 11192,
-      "git_blob_sha": "edf29376060257f9c7b2099f110a143b01505fe9"
+      "size_bytes": 11188,
+      "git_blob_sha": "325b7cc6c71f8f081378102538421b53cbd206a1"
     },
     "internal/nexusdiscovery/client_test.go": {
       "size_bytes": 7019,
