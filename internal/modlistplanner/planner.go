@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	CatalogSchemaVersion = "modops.modlist-candidate-catalog.v1"
-	RequestSchemaVersion = "modops.modlist-plan-request.v1"
+	CatalogSchemaVersion  = "modops.modlist-candidate-catalog.v1"
+	RequestSchemaVersion  = "modops.modlist-plan-request.v1"
 	ProposalSchemaVersion = "modops.modlist-plan-proposal.v1"
 
 	ModeInitial   = "INITIAL"
@@ -79,7 +79,7 @@ type Proposal struct {
 	FormalProfileWrite  bool           `json:"formal_profile_write_authorized"`
 	ModActivation       bool           `json:"mod_activation_authorized"`
 	LOOTApply           bool           `json:"loot_apply_authorized"`
-	LoadOrderApply       bool           `json:"load_order_apply_authorized"`
+	LoadOrderApply      bool           `json:"load_order_apply_authorized"`
 	CloudAutoInvocation bool           `json:"cloud_automatic_invocation"`
 }
 
@@ -218,7 +218,7 @@ func Plan(profile hardwareprofile.Profile, catalog Catalog, request Request) (Pr
 		FormalProfileWrite:  false,
 		ModActivation:       false,
 		LOOTApply:           false,
-		LoadOrderApply:       false,
+		LoadOrderApply:      false,
 		CloudAutoInvocation: false,
 	}, nil
 }
