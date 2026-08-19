@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "modops.event111-static-layout-review.v1",
+  "title": "Event111 reviewed static layout decisions",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "game_domain", "records"],
+  "properties": {
+    "schema_version": {"const": "modops.event111-static-layout-review.v1"},
+    "game_domain": {"type": "string", "pattern": "^[a-z0-9-]+$", "minLength": 1},
+    "records": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["candidate_id", "artifact_key", "relative_path", "sha256", "layout_decision", "target_relative_path", "review_rationale", "review_complete"],
+        "properties": {
+          "candidate_id": {"type": "string", "minLength": 1},
+          "artifact_key": {"type": "string", "pattern": "^[A-F0-9]{64}$"},
+          "relative_path": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^[^\\\\:]+(?:/[^\\\\:]+)*$"},
+          "sha256": {"type": "string", "pattern": "^[A-F0-9]{64}$"},
+          "layout_decision": {"enum": ["map", "omit"]},
+          "target_relative_path": {"type": "string", "maxLength": 4096},
+          "review_rationale": {"type": "string", "minLength": 1, "maxLength": 4096},
+          "review_complete": {"const": true}
+        }
+      }
+    }
+  }
+}
