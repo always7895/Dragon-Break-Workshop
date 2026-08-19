@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "modops.event102-nexus-link-resolution.schema.v1",
+  "title": "Event102 Nexus Ephemeral Link Resolution Receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "provider",
+    "game_domain",
+    "acquisition_manifest_sha256",
+    "entries",
+    "proposal_only",
+    "provider_calls_made",
+    "ephemeral_download_links_resolved",
+    "download_urls_persisted",
+    "mod_download_authorized",
+    "formal_profile_write_authorized",
+    "mod_activation_authorized",
+    "loot_apply_authorized",
+    "load_order_apply_authorized",
+    "cloud_automatic_invocation"
+  ],
+  "properties": {
+    "schema_version": { "const": "modops.event102-nexus-link-resolution.v1" },
+    "provider": { "const": "nexusmods" },
+    "game_domain": { "type": "string", "pattern": "^[a-z0-9-]+$", "minLength": 1 },
+    "acquisition_manifest_sha256": { "type": "string", "pattern": "^[A-F0-9]{64}$" },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["candidate_id", "game_scoped_id", "file_id", "link_count", "link_set_sha256"],
+        "properties": {
+          "candidate_id": { "type": "string", "minLength": 1 },
+          "game_scoped_id": { "type": "integer", "minimum": 1 },
+          "file_id": { "type": "integer", "minimum": 1 },
+          "link_count": { "type": "integer", "minimum": 1 },
+          "link_set_sha256": { "type": "string", "pattern": "^[A-F0-9]{64}$" }
+        }
+      }
+    },
+    "proposal_only": { "const": true },
+    "provider_calls_made": { "const": true },
+    "ephemeral_download_links_resolved": { "const": true },
+    "download_urls_persisted": { "const": false },
+    "mod_download_authorized": { "const": false },
+    "formal_profile_write_authorized": { "const": false },
+    "mod_activation_authorized": { "const": false },
+    "loot_apply_authorized": { "const": false },
+    "load_order_apply_authorized": { "const": false },
+    "cloud_automatic_invocation": { "const": false }
+  }
+}
