@@ -1,0 +1,104 @@
+name: Event98 Nexus Live Discovery
+
+on:
+  push:
+    branches: ["develop/event98-nexus-live-discovery"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: event98-nexus-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nexus-discovery-validation:
+    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'develop/event98-nexus-live-discovery') || (github.event_name != 'pull_request' && github.ref == 'refs/heads/develop/event98-nexus-live-discovery')
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 30
+    steps:
+      - name: Runner safety preflight
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows') { throw "Expected Windows runner" }
+          if ($env:RUNNER_ARCH -ne 'X64') { throw "Expected X64 runner" }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw "Invalid validation SHA" }
+          git config --global core.autocrlf false
+          Write-Host 'EVENT98_SELF_HOSTED_RUNNER_PREFLIGHT=PASS'
+      - name: Checkout exact development head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+      - name: Verify checkout identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VALIDATION_SHA) { throw 'Exact-head checkout mismatch' }
+          Write-Host 'EVENT98_EXACT_HEAD_CHECKOUT=PASS'
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify Event98 contract and safety policy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Read-Utf8Json([string]$Path) {
+            $resolved = (Resolve-Path -LiteralPath $Path).Path
+            $text = [System.IO.File]::ReadAllText($resolved, [System.Text.Encoding]::UTF8)
+            return ($text | ConvertFrom-Json)
+          }
+          $contract = Read-Utf8Json 'config/event98-nexus-live-discovery-contract.json'
+          if ($contract.schema_version -ne 'modops.event98-nexus-live-discovery-contract.v1') { throw 'Unexpected Event98 contract schema' }
+          if ($contract.event -ne 98 -or $contract.parent_event -ne 97) { throw 'Unexpected Event98 lineage' }
+          foreach ($property in $contract.production_boundaries.PSObject.Properties) {
+            if ([bool]$property.Value) { throw "Production boundary opened: $($property.Name)" }
+          }
+          foreach ($property in $contract.bound_files.PSObject.Properties) {
+            $path = $property.Name
+            $spec = $property.Value
+            $item = Get-Item -LiteralPath $path
+            if ($item.Length -ne [int64]$spec.size_bytes) { throw "Size mismatch: $path" }
+            $blob = (git hash-object -- $path).Trim()
+            if ($LASTEXITCODE -ne 0 -or $blob -ne [string]$spec.git_blob_sha) { throw "Git blob mismatch: $path" }
+          }
+          $policy = Read-Utf8Json 'config/event98-nexus-live-discovery-policy.json'
+          if ($policy.scope -ne 'DEVELOPMENT_NEXUS_METADATA_DISCOVERY_ONLY') { throw 'Unexpected Event98 scope' }
+          if ($policy.network_access_model -ne 'EXPLICIT_CLI_INVOCATION_ONLY' -or $policy.automatic_background_network_access) { throw 'Network invocation boundary mismatch' }
+          if (-not $policy.credential_policy.api_key_runtime_environment_only -or $policy.credential_policy.api_key_command_line_argument_allowed -or $policy.credential_policy.api_key_repository_storage_allowed -or $policy.credential_policy.api_key_log_or_error_echo_allowed) { throw 'Credential boundary mismatch' }
+          if (-not $policy.tests_use_local_http_fixtures_only -or $policy.ci_live_nexus_requests_allowed) { throw 'CI live-network boundary mismatch' }
+          if (-not $policy.discovery_output_proposal_only -or $policy.mod_download_authorized) { throw 'Discovery scope expanded beyond metadata proposal' }
+          $schema = Read-Utf8Json 'schemas/event98-nexus-discovery.schema.json'
+          if (-not $schema.properties.proposal_only.const) { throw 'Proposal-only schema mismatch' }
+          foreach ($field in 'mod_download_authorized','formal_profile_write_authorized','mod_activation_authorized','loot_apply_authorized','load_order_apply_authorized','cloud_automatic_invocation') {
+            if ([bool]$schema.properties.$field.const) { throw "Schema boundary opened: $field" }
+          }
+          Write-Host 'EVENT98_NEXUS_DISCOVERY_CONTRACT=PASS'
+      - name: Verify modules
+        run: go mod verify
+      - name: Check Event98 Go formatting
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $unformatted = @(gofmt -l ./internal/nexusdiscovery ./cmd/modops-nexus-discover)
+          if ($unformatted.Count -ne 0) { $unformatted | ForEach-Object { Write-Host $_ }; throw 'Event98 gofmt failure' }
+      - name: Test Event98 Nexus client without live provider calls
+        run: go test -count=1 ./internal/nexusdiscovery
+      - name: Vet Event98 Nexus client and CLI
+        run: go vet ./internal/nexusdiscovery ./cmd/modops-nexus-discover
+      - name: Deterministic UTF-8 credential leak scan
+        run: go run ./cmd/modops-secret-scan --root .
+      - name: Deterministic UTF-16 credential leak scan
+        run: go run ./cmd/modops-utf16-secret-scan --root .
+      - name: Event98 result
+        run: echo EVENT98_NEXUS_LIVE_DISCOVERY=PASS metadata_only=true explicit_invocation=true live_ci_calls=false production_scope=false
