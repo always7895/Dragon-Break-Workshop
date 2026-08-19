@@ -22,8 +22,8 @@
       "git_blob_sha": "4b0ffcae675d03f8689545b4b51932d7ee3f0418"
     },
     "internal/payloadadmission/admission_test.go": {
-      "size_bytes": 11505,
-      "git_blob_sha": "0e7875a37637c10085ac90c1aafa7beaa19996b7"
+      "size_bytes": 7451,
+      "git_blob_sha": "2d57fb6b43274b41122cbac0a99063669676e1f8"
     },
     "cmd/modops-payload-admission/main.go": {
       "size_bytes": 857,
