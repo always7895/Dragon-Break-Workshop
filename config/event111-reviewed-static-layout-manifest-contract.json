@@ -21,10 +21,10 @@
       "git_blob_sha": "89bff59242e13bf9522dba492f18e8eb88b68767"
     },
     "internal/staticlayout/manifest.go": {
-      "git_blob_sha": "de6ef22dd034dbfc4f612206fc227b1b9b919e3c"
+      "git_blob_sha": "c8027aaa7aa833cd0025b9c2a5a96ce4776069fb"
     },
     "internal/staticlayout/manifest_test.go": {
-      "git_blob_sha": "c26585262329bad617a3b3556baeb82f59c28144"
+      "git_blob_sha": "ba1be8cc117867b4b821bd5ea86751f5f0a92007"
     },
     "cmd/modops-static-layout-manifest/main.go": {
       "git_blob_sha": "5e582f8538128ecc47632358f93a5cf5af734acb"
