@@ -1,0 +1,31 @@
+{
+  "schema_version": "modops.event109-reviewed-content-disposition-contract.v1",
+  "event": 109,
+  "parent_event": 108,
+  "scope": "DEVELOPMENT_REVIEWED_CONTENT_DISPOSITION",
+  "required_gate_marker": "EVENT109_REVIEWED_CONTENT_DISPOSITION=PASS",
+  "required_workflow": ".github/workflows/event109-reviewed-content-disposition.yml",
+  "required_test_command": "go test -count=1 ./internal/contentdisposition",
+  "event108_staged_content_inventory_required": true,
+  "bound_files": {
+    ".github/workflows/event109-reviewed-content-disposition.yml": {"git_blob_sha": "779f362e2c3220efa545194734502b9f56f468da"},
+    "cmd/modops-content-disposition/main.go": {"git_blob_sha": "1ec496c0d3a8beb2d8c33803ff4ed00fb06aa46f"},
+    "config/event109-reviewed-content-disposition-policy.json": {"git_blob_sha": "a7d24eb37cb88f9ebcb440a2e1d9a9f2c074b33c"},
+    "internal/contentdisposition/disposition.go": {"git_blob_sha": "8a02ca375283e53a3115133ae3eb18ba5ffcf833"},
+    "internal/contentdisposition/disposition_test.go": {"git_blob_sha": "fb0d30c0d3be5b75a165809039da138bcc04f74d"},
+    "schemas/event109-content-review.schema.json": {"git_blob_sha": "58b235a8251ba46d39d6bf007769046e00bfd9ab"},
+    "schemas/event109-reviewed-content-disposition.schema.json": {"git_blob_sha": "a6503445991e74c1f4b5b9d60c7e3cc5940e4f63"}
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
