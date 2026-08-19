@@ -1,0 +1,334 @@
+name: Event97 Self-hosted Development Continuity
+
+on:
+  push:
+    branches: ["develop/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: event97-self-hosted-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-validation:
+    if: github.repository == 'always7895/Skyrim-ModOps' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/develop/')))
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 60
+    steps:
+      - name: Runner safety preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows') { throw "Expected Windows runner, got $env:RUNNER_OS" }
+          if ($env:RUNNER_ARCH -ne 'X64') { throw "Expected X64 runner, got $env:RUNNER_ARCH" }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw "Invalid validation SHA: $env:VALIDATION_SHA" }
+          git config --global core.autocrlf false
+          Write-Host "EVENT97_SELF_HOSTED_RUNNER_PREFLIGHT=PASS runner=$env:RUNNER_NAME os=$env:RUNNER_OS arch=$env:RUNNER_ARCH validation_sha=$env:VALIDATION_SHA"
+      - name: Checkout exact development head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+      - name: Verify checkout identity
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VALIDATION_SHA) { throw "Checkout identity mismatch: actual=$actual expected=$env:VALIDATION_SHA" }
+          Write-Host "EVENT97_EXACT_HEAD_CHECKOUT=PASS sha=$actual"
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify self-hosted continuity and safety contracts
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Read-Utf8Json([string]$Path) {
+            $resolved = (Resolve-Path -LiteralPath $Path).Path
+            $text = [System.IO.File]::ReadAllText($resolved, [System.Text.Encoding]::UTF8)
+            return ($text | ConvertFrom-Json)
+          }
+
+          $continuityPath = 'config/event97-self-hosted-continuity-contract.json'
+          if (-not (Test-Path -LiteralPath $continuityPath -PathType Leaf)) { throw "Missing $continuityPath" }
+          $continuity = Read-Utf8Json $continuityPath
+          if ($continuity.schema_version -ne 'modops.event97-self-hosted-continuity-contract.v1') { throw 'Unexpected self-hosted continuity schema' }
+          if ($continuity.event -ne 97 -or $continuity.parent_event -ne 96) { throw 'Unexpected Event97 lineage' }
+          if ($continuity.feature_head_before_runner_recovery -ne '3f204309314ec98b124dbf3dc6d5ee93bfdb2a3a') { throw 'Unexpected Event97 feature head binding' }
+          if (($continuity.required_runner_labels -join ',') -ne 'self-hosted,windows,x64,skyrim-modops-dev') { throw 'Unexpected runner labels' }
+          if (-not $continuity.same_repository_pull_request_only -or $continuity.fork_pull_request_runner_execution_allowed) { throw 'PR runner isolation contract mismatch' }
+          if (-not $continuity.exact_development_head_checkout_required) { throw 'Exact development head checkout must be required' }
+          if (-not $continuity.development_continuation_allowed_after_self_hosted_pass) { throw 'Development continuation must be explicitly allowed after PASS' }
+          if (-not $continuity.hosted_platform_parity_required_before_main_promotion) { throw 'Hosted platform parity must remain required before promotion' }
+          if ($continuity.main_promotion_authorized) { throw 'Main promotion must remain unauthorized' }
+          if (-not $continuity.development_only -or $continuity.production_scope_included) { throw 'Development safety boundary mismatch' }
+          foreach ($property in $continuity.production_boundaries.PSObject.Properties) {
+            if ([bool]$property.Value) { throw "Production boundary opened: $($property.Name)" }
+          }
+          foreach ($property in $continuity.bound_files.PSObject.Properties) {
+            $path = $property.Name
+            $spec = $property.Value
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing bound file $path" }
+            $item = Get-Item -LiteralPath $path
+            if ($item.Length -ne [int64]$spec.size_bytes) { throw "Size mismatch: $path actual=$($item.Length) expected=$($spec.size_bytes)" }
+            $blob = (git hash-object -- $path).Trim()
+            if ($LASTEXITCODE -ne 0 -or $blob -ne [string]$spec.git_blob_sha) { throw "Git blob mismatch: $path actual=$blob expected=$($spec.git_blob_sha)" }
+          }
+
+          $event97 = Read-Utf8Json 'config/event97-elastic-modlist-contract.json'
+          if ($event97.schema_version -ne 'modops.event97-elastic-modlist-contract.v1') { throw 'Unexpected Event97 planner contract' }
+          if ($event97.initial_enabled_mod_minimum -ne 850 -or $event97.initial_enabled_mod_maximum -ne 1050) { throw 'Initial enabled MOD range mismatch' }
+          if ($event97.initial_range_is_hard_cap) { throw 'Initial range must not be a hard cap' }
+          if (-not $event97.user_scale_target_3000_required -or $event97.implementation_hard_cap) { throw 'Elastic 3000+ scale contract mismatch' }
+          if (-not $event97.player_visible_zh_tw_readiness_required) { throw 'zh-TW readiness gate must remain required' }
+          if ($event97.production_scope_included) { throw 'Event97 production scope must remain false' }
+
+          $event96 = Read-Utf8Json 'config/event96-hardware-capability-policy.json'
+          if (-not $event96.automatic_detection_required -or -not $event96.read_only_system_probe_required) { throw 'Event96 hardware detection contract mismatch' }
+          if ($event96.network_access_allowed -or $event96.cloud_invocation_allowed -or $event96.credential_material_read_allowed -or $event96.game_or_mo2_write_allowed) { throw 'Event96 read-only boundary mismatch' }
+
+          $event95 = Read-Utf8Json 'config/event95-zh-tw-localization-policy.json'
+          if ($event95.game_native_language -ne 'en' -or $event95.target_locale -ne 'zh-TW') { throw 'Event95 language contract mismatch' }
+          if ($event95.required_coverage_percent -ne 100 -or $event95.player_visible_english_fallback_allowed) { throw 'Event95 localization coverage contract mismatch' }
+
+          Write-Host 'EVENT97_SELF_HOSTED_CONTINUITY_CONTRACT=PASS POWERSHELL_UTF8_EXPLICIT=true'
+      - name: Verify modules
+        run: go mod verify
+      - name: Check Go formatting
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $unformatted = @(gofmt -l .)
+          if ($unformatted.Count -ne 0) {
+            $unformatted | ForEach-Object { Write-Host $_ }
+            throw 'gofmt produced unformatted paths'
+          }
+      - name: Deterministic UTF-8 credential leak scan
+        run: go run ./cmd/modops-secret-scan --root .
+      - name: Deterministic UTF-16 credential leak scan
+        run: go run ./cmd/modops-utf16-secret-scan --root .
+      - name: Unit tests
+        run: go test -count=1 ./...
+      - name: Demonstrate 3000 enabled MOD scale
+        run: go test -run '^TestUserScaleSupports3000EnabledModsWithoutHardCap$' -count=1 ./internal/modlistplanner
+      - name: Verify aggregate CPU budget fails closed
+        run: go test -run '^TestAggregateCPULoadBudgetFailsClosed$' -count=1 ./internal/modlistplanner
+      - name: Vet
+        run: go vet ./...
+      - name: Optional Windows race detector parity
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $gcc = Get-Command gcc -ErrorAction SilentlyContinue
+          if ($null -eq $gcc) {
+            Write-Host 'SELF_HOSTED_WINDOWS_RACE=DEFERRED_NO_GCC HOSTED_RACE_PARITY_REQUIRED_BEFORE_MAIN=true'
+            exit 0
+          }
+          $env:CGO_ENABLED = '1'
+          go test -race -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Windows race detector failed' }
+          Write-Host 'SELF_HOSTED_WINDOWS_RACE=PASS'
+      - name: Core development continuity result
+        run: echo EVENT97_SELF_HOSTED_CORE_VALIDATION=PASS
+
+  reproducible-windows-and-hardware:
+    needs: core-validation
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 60
+    steps:
+      - name: Preserve repository LF bytes
+        shell: powershell
+        run: git config --global core.autocrlf false
+      - name: Checkout exact development head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+      - name: Verify checkout identity
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VALIDATION_SHA) { throw "Checkout identity mismatch: actual=$actual expected=$env:VALIDATION_SHA" }
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Build twice and enforce Event89 runtime identity
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path 'out\a','out\b' | Out-Null
+          $env:CGO_ENABLED = '0'
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o out\a\ModOpsSupervisor.exe ./cmd/modops-supervisor
+          if ($LASTEXITCODE -ne 0) { throw 'Supervisor build A failed' }
+          go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o out\b\ModOpsSupervisor.exe ./cmd/modops-supervisor
+          if ($LASTEXITCODE -ne 0) { throw 'Supervisor build B failed' }
+          go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o out\a\ModOpsEvent89AuthVerifier.exe ./cmd/modops-event89-auth-verifier
+          if ($LASTEXITCODE -ne 0) { throw 'Auth verifier build A failed' }
+          go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o out\b\ModOpsEvent89AuthVerifier.exe ./cmd/modops-event89-auth-verifier
+          if ($LASTEXITCODE -ne 0) { throw 'Auth verifier build B failed' }
+
+          cmd /c "fc /b out\a\ModOpsSupervisor.exe out\b\ModOpsSupervisor.exe >nul"
+          if ($LASTEXITCODE -ne 0) { throw 'Supervisor A/B byte mismatch' }
+          cmd /c "fc /b out\a\ModOpsEvent89AuthVerifier.exe out\b\ModOpsEvent89AuthVerifier.exe >nul"
+          if ($LASTEXITCODE -ne 0) { throw 'Auth verifier A/B byte mismatch' }
+
+          $expected = @{
+            'ModOpsSupervisor.exe' = @{ Size = 9340416; SHA256 = 'E0E61D79B21276014B6FA2BDA8B87491014C7F7CDB0461C6E77A8BFA2C2D0169' }
+            'ModOpsEvent89AuthVerifier.exe' = @{ Size = 2762752; SHA256 = '8FFC7A6D5187078F6A7CBC506A7BFEDC96EEA1096438CC588BB65DB55D927227' }
+          }
+          foreach ($name in $expected.Keys) {
+            foreach ($build in 'a','b') {
+              $path = Join-Path (Join-Path 'out' $build) $name
+              $item = Get-Item -LiteralPath $path
+              $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToUpperInvariant()
+              if ($item.Length -ne [int64]$expected[$name].Size -or $hash -ne $expected[$name].SHA256) {
+                throw "Event89 runtime identity drift: $path size=$($item.Length) sha256=$hash"
+              }
+            }
+          }
+          Write-Host 'EVENT93_DEVELOPMENT_RUNTIME_FREEZE=PASS SELF_HOSTED_WINDOWS=true'
+      - name: Collect read-only local Windows hardware evidence
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go build -mod=readonly -trimpath -o out\ModOpsHardwareProfile.exe ./cmd/modops-hardware-profile
+          if ($LASTEXITCODE -ne 0) { throw 'Hardware collector build failed' }
+          $lines = @(& .\out\ModOpsHardwareProfile.exe)
+          if ($LASTEXITCODE -ne 0) { throw 'Hardware collector failed' }
+          $text = $lines -join "`r`n"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $hardwarePath = Join-Path $PWD 'out\Event96-Local-Windows-Hardware-Profile.json'
+          [System.IO.File]::WriteAllText($hardwarePath, $text, $utf8NoBom)
+          $profile = $text | ConvertFrom-Json
+          if ($profile.schema_version -ne 'modops.hardware-capability-profile.v1') { throw 'Unexpected hardware profile schema' }
+          if (-not $profile.collector.read_only) { throw 'Hardware collector must be read-only' }
+          if ($profile.collector.network_calls_made -or $profile.collector.cloud_calls_made -or $profile.collector.credential_material_read -or $profile.collector.game_or_mo2_writes) { throw 'Hardware collector safety boundary mismatch' }
+          if (-not $profile.complete -or -not $profile.performance_envelope.max_performance_plan_safe) { throw 'Hardware profile is incomplete or unsafe for planning' }
+          Write-Host "EVENT96_REAL_WINDOWS_HARDWARE_EVIDENCE=PASS cpu=$($profile.cpu.name) gpu=$($profile.performance_envelope.primary_gpu_name) vram_bytes=$($profile.performance_envelope.primary_gpu_vram_bytes)"
+      - name: Write self-hosted evidence receipt
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $supervisor = Get-Item -LiteralPath 'out\a\ModOpsSupervisor.exe'
+          $verifier = Get-Item -LiteralPath 'out\a\ModOpsEvent89AuthVerifier.exe'
+          $hardwarePath = 'out\Event96-Local-Windows-Hardware-Profile.json'
+          $receipt = [ordered]@{
+            schema_version = 'modops.event97-self-hosted-evidence.v1'
+            commit_sha = $env:VALIDATION_SHA
+            runner_name = $env:RUNNER_NAME
+            runner_os = $env:RUNNER_OS
+            runner_arch = $env:RUNNER_ARCH
+            development_only = $true
+            production_scope_included = $false
+            runtime_binary_bytes_unchanged_vs_event89 = $true
+            supervisor = [ordered]@{ size_bytes = $supervisor.Length; sha256 = (Get-FileHash $supervisor.FullName -Algorithm SHA256).Hash.ToUpperInvariant() }
+            auth_verifier = [ordered]@{ size_bytes = $verifier.Length; sha256 = (Get-FileHash $verifier.FullName -Algorithm SHA256).Hash.ToUpperInvariant() }
+            hardware_profile = [ordered]@{ size_bytes = (Get-Item $hardwarePath).Length; sha256 = (Get-FileHash $hardwarePath -Algorithm SHA256).Hash.ToUpperInvariant() }
+            hosted_platform_parity_pending = $true
+            hosted_race_parity_pending = $true
+            main_promotion_authorized = $false
+          }
+          $json = $receipt | ConvertTo-Json -Depth 8
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'out\Event97-SelfHosted-Evidence.json'), $json, $utf8NoBom)
+      - name: Upload self-hosted Win64 and hardware evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Event97-SelfHosted-Windows-Evidence
+          path: |
+            out/a/ModOpsSupervisor.exe
+            out/a/ModOpsEvent89AuthVerifier.exe
+            out/Event96-Local-Windows-Hardware-Profile.json
+            out/Event97-SelfHosted-Evidence.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Windows development evidence result
+        run: echo EVENT97_SELF_HOSTED_WINDOWS_EVIDENCE=PASS
+
+  codeql-self-hosted:
+    needs: core-validation
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 60
+    steps:
+      - name: Preserve repository LF bytes
+        shell: powershell
+        run: git config --global core.autocrlf false
+      - name: Checkout exact development head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+      - name: Verify checkout identity
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VALIDATION_SHA) { throw "Checkout identity mismatch: actual=$actual expected=$env:VALIDATION_SHA" }
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
+        with:
+          languages: go
+          build-mode: autobuild
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
+      - name: Analyze and export SARIF
+        continue-on-error: true
+        uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
+        with:
+          output: codeql-results
+          upload: never
+          upload-database: false
+      - name: Validate self-hosted CodeQL SARIF
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = 'codeql-results\go.sarif'
+          if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'CodeQL SARIF was not produced' }
+          $text = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $path).Path, [System.Text.Encoding]::UTF8)
+          $sarif = $text | ConvertFrom-Json
+          if ($sarif.version -ne '2.1.0') { throw 'Unexpected SARIF version' }
+          $runs = @($sarif.runs)
+          if ($runs.Count -lt 1) { throw 'SARIF contains no runs' }
+          $total = 0
+          foreach ($run in $runs) {
+            $driver = [string]$run.tool.driver.name
+            if ($driver -notmatch '(?i)codeql') { throw "Unexpected SARIF tool driver: $driver" }
+            foreach ($invocation in @($run.invocations)) {
+              if ($null -ne $invocation -and $invocation.executionSuccessful -eq $false) { throw 'SARIF records unsuccessful CodeQL execution' }
+            }
+            $total += @($run.results).Count
+          }
+          Write-Host "EVENT97_SELF_HOSTED_CODEQL_SARIF=PASS version=$($sarif.version) runs=$($runs.Count) results=$total bytes=$((Get-Item $path).Length)"
+      - name: Upload self-hosted CodeQL SARIF
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Event97-SelfHosted-CodeQL-SARIF
+          path: codeql-results
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: CodeQL development evidence result
+        run: echo EVENT97_SELF_HOSTED_CODEQL=PASS
