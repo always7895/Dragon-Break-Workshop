@@ -1,0 +1,34 @@
+{
+  "schema_version": "modops.event99-candidate-intake-validation-receipt.v1",
+  "event": 99,
+  "parent_event": 98,
+  "scope": "DEVELOPMENT_NEXUS_METADATA_TO_PLANNER_CANDIDATE_INTAKE",
+  "validated_contract": {
+    "path": "config/event99-nexus-candidate-intake-contract.json",
+    "size_bytes": 2219,
+    "git_blob_sha": "9a71e9ff5c83d3d322c18b60666615b735327be6"
+  },
+  "validation_workflow": ".github/workflows/event99-nexus-candidate-intake.yml",
+  "required_gate_marker": "EVENT99_NEXUS_CANDIDATE_INTAKE=PASS",
+  "exact_head_checkout_passed": true,
+  "contract_and_safety_policy_passed": true,
+  "module_verification_passed": true,
+  "gofmt_passed": true,
+  "candidate_intake_unit_tests_passed": true,
+  "candidate_intake_cli_compile_passed": true,
+  "go_vet_passed": true,
+  "utf8_secret_scan_passed": true,
+  "utf16_secret_scan_passed": true,
+  "live_provider_requests_executed_by_validation": false,
+  "receipt_commit_validates_itself": false,
+  "receipt_containing_head_requires_independent_revalidation": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false
+  }
+}
