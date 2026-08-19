@@ -18,8 +18,8 @@
       "git_blob_sha": "336e5279aa84159f793a24ec4a5123ea301a38dd"
     },
     "internal/stagingverify/verifier.go": {
-      "size_bytes": 13569,
-      "git_blob_sha": "5fa6160d351505507e313e2ac1c226fc1874ce28"
+      "size_bytes": 13570,
+      "git_blob_sha": "a8c132a158fadff67e19c54ddff0600854943e1d"
     },
     "internal/stagingverify/verifier_test.go": {
       "size_bytes": 5615,
