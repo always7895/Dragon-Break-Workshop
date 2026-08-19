@@ -1,0 +1,70 @@
+{
+  "schema_version": "modops.event106-quarantine-staging-extraction-contract.v1",
+  "event": 106,
+  "parent_event": 105,
+  "scope": "DEVELOPMENT_ISOLATED_ZIP_STAGING_EXTRACTION",
+  "required_gate_marker": "EVENT106_QUARANTINE_STAGING_EXTRACTION=PASS",
+  "required_workflow": ".github/workflows/event106-quarantine-staging-extraction.yml",
+  "required_test_command": "go test -count=1 ./internal/quarantineextract",
+  "event105_quarantine_archive_seal_required": true,
+  "development_archive_extraction_authorized": true,
+  "installation_authorized": false,
+  "bound_files": {
+    "config/event106-quarantine-staging-extraction-policy.json": {
+      "size_bytes": 2297,
+      "git_blob_sha": "8017373fb65d26afabe34f0cd481dd4a6ca2e599"
+    },
+    "schemas/event106-quarantine-staging-extraction-receipt.schema.json": {
+      "size_bytes": 4565,
+      "git_blob_sha": "7728e70b1eed0471ec4bd455ab0106dba982aa5e"
+    },
+    "internal/quarantineextract/types.go": {
+      "size_bytes": 3410,
+      "git_blob_sha": "e80b59c672536aed6b95afae51e30f82e718d387"
+    },
+    "internal/quarantineextract/executor.go": {
+      "size_bytes": 7618,
+      "git_blob_sha": "414403411e465f39570966f2e461e001551225f8"
+    },
+    "internal/quarantineextract/archive.go": {
+      "size_bytes": 8311,
+      "git_blob_sha": "e92bf8f191c1b3b465ff45911ff5608f89423f11"
+    },
+    "internal/quarantineextract/paths.go": {
+      "size_bytes": 2229,
+      "git_blob_sha": "9f6ca9eabf552a6ec4768eb516cfed4c18530a12"
+    },
+    "internal/quarantineextract/executor_test.go": {
+      "size_bytes": 3131,
+      "git_blob_sha": "50892ed0727f39e77973f6a435d5dca35f03dcea"
+    },
+    "internal/quarantineextract/safety_test.go": {
+      "size_bytes": 3124,
+      "git_blob_sha": "c9f0f383445b9419c48dc3ee60f4b1ca06cf78aa"
+    },
+    "internal/quarantineextract/helpers_test.go": {
+      "size_bytes": 3400,
+      "git_blob_sha": "96f875dead9f23e2defee460b8f511ee5413052f"
+    },
+    "cmd/modops-quarantine-extract/main.go": {
+      "size_bytes": 2349,
+      "git_blob_sha": "13463c199019ad10b2cf13bbb96e958a0e2f8313"
+    },
+    ".github/workflows/event106-quarantine-staging-extraction.yml": {
+      "size_bytes": 8121,
+      "git_blob_sha": "ecf325f7839f471b6b38c76dfc162b67acf71750"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
