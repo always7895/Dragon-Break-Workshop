@@ -151,9 +151,9 @@ func testFixture(t *testing.T, archive []byte) ([]byte, []byte, string) {
 		ArchivesExtracted:        false,
 		FormalProfileWrite:       false,
 		ModActivation:            false,
-		LOOTApply:                 false,
-		LoadOrderApply:            false,
-		CloudAutomaticInvocation:  false,
+		LOOTApply:                false,
+		LoadOrderApply:           false,
+		CloudAutomaticInvocation: false,
 	}
 	return planBytes, mustJSON(t, receipt), root
 }
