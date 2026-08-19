@@ -1,0 +1,49 @@
+{
+  "schema_version": "modops.event107-staging-tree-verification-contract.v1",
+  "event": 107,
+  "parent_event": 106,
+  "scope": "DEVELOPMENT_READ_ONLY_STAGING_TREE_VERIFICATION",
+  "required_gate_marker": "EVENT107_STAGING_TREE_VERIFICATION=PASS",
+  "required_workflow": ".github/workflows/event107-staging-tree-verification.yml",
+  "required_test_command": "go test -count=1 ./internal/stagingverify",
+  "event106_staging_extraction_receipt_required": true,
+  "installation_authorized": false,
+  "bound_files": {
+    "config/event107-staging-tree-verification-policy.json": {
+      "size_bytes": 1720,
+      "git_blob_sha": "71dcfa786ece2722d0c33af9b597dccb04ea7d0e"
+    },
+    "schemas/event107-staging-tree-seal.schema.json": {
+      "size_bytes": 3389,
+      "git_blob_sha": "336e5279aa84159f793a24ec4a5123ea301a38dd"
+    },
+    "internal/stagingverify/verifier.go": {
+      "size_bytes": 13443,
+      "git_blob_sha": "bb138abfcdb54987ed256af26b2e57d598e7f6d3"
+    },
+    "internal/stagingverify/verifier_test.go": {
+      "size_bytes": 5615,
+      "git_blob_sha": "fa2ea3a6d4b852d7d3dd925bff10689494e55500"
+    },
+    "cmd/modops-staging-verify/main.go": {
+      "size_bytes": 1534,
+      "git_blob_sha": "217edd13984e066127b2a57eb53f330ec6772c3b"
+    },
+    ".github/workflows/event107-staging-tree-verification.yml": {
+      "size_bytes": 7224,
+      "git_blob_sha": "93675e61f780c8edfb87817e168b0fceebfee2a2"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
