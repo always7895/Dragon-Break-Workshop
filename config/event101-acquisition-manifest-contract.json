@@ -27,8 +27,8 @@
       "git_blob_sha": "e652c481196a8ef198db706d7eef013c324b99e1"
     },
     "internal/acquisitionmanifest/manifest.go": {
-      "size_bytes": 7865,
-      "git_blob_sha": "6b2b4db5565946b15e10508a47a46573478e826e"
+      "size_bytes": 7870,
+      "git_blob_sha": "850ea89ef6b5e7f9be55741ef306d3d1f755a971"
     },
     "internal/acquisitionmanifest/manifest_test.go": {
       "size_bytes": 4990,
