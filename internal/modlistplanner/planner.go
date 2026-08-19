@@ -78,7 +78,7 @@ type Proposal struct {
 	ProposalOnly        bool           `json:"proposal_only"`
 	FormalProfileWrite  bool           `json:"formal_profile_write_authorized"`
 	ModActivation       bool           `json:"mod_activation_authorized"`
-	LOOTApply            bool           `json:"loot_apply_authorized"`
+	LOOTApply           bool           `json:"loot_apply_authorized"`
 	LoadOrderApply       bool           `json:"load_order_apply_authorized"`
 	CloudAutoInvocation bool           `json:"cloud_automatic_invocation"`
 }
@@ -217,7 +217,7 @@ func Plan(profile hardwareprofile.Profile, catalog Catalog, request Request) (Pr
 		ProposalOnly:        true,
 		FormalProfileWrite:  false,
 		ModActivation:       false,
-		LOOTApply:            false,
+		LOOTApply:           false,
 		LoadOrderApply:       false,
 		CloudAutoInvocation: false,
 	}, nil
