@@ -1,0 +1,57 @@
+{
+  "schema_version": "modops.event101-acquisition-manifest-contract.v1",
+  "event": 101,
+  "parent_event": 100,
+  "scope": "DEVELOPMENT_REVIEWED_ACQUISITION_MANIFEST_ONLY",
+  "required_gate_marker": "EVENT101_REVIEWED_ACQUISITION_MANIFEST=PASS",
+  "required_workflow": ".github/workflows/event101-acquisition-manifest.yml",
+  "required_test_command": "go test -count=1 ./internal/acquisitionmanifest",
+  "event100_proposal_required": true,
+  "exact_selected_mod_coverage_required": true,
+  "review_complete_required": true,
+  "positive_nexus_file_id_required": true,
+  "deterministic_candidate_order_required": true,
+  "provider_calls_allowed": false,
+  "download_url_resolution_allowed": false,
+  "bound_files": {
+    "config/event101-acquisition-manifest-policy.json": {
+      "size_bytes": 997,
+      "git_blob_sha": "2b7b382e4823e74c96af8996b4e3982e17e7c279"
+    },
+    "schemas/event101-nexus-file-selection.schema.json": {
+      "size_bytes": 1199,
+      "git_blob_sha": "8bd5eaa651168c092b6dd8ee22a4081d148b9e85"
+    },
+    "schemas/event101-acquisition-manifest.schema.json": {
+      "size_bytes": 2274,
+      "git_blob_sha": "e652c481196a8ef198db706d7eef013c324b99e1"
+    },
+    "internal/acquisitionmanifest/manifest.go": {
+      "size_bytes": 7865,
+      "git_blob_sha": "6b2b4db5565946b15e10508a47a46573478e826e"
+    },
+    "internal/acquisitionmanifest/manifest_test.go": {
+      "size_bytes": 4990,
+      "git_blob_sha": "17f8efd4c652f1a4ec47e245e8f60bd8ed77fb09"
+    },
+    "cmd/modops-acquisition-manifest/main.go": {
+      "size_bytes": 1176,
+      "git_blob_sha": "9e18d410305182ba38bb462573d3bfc414f0e856"
+    },
+    ".github/workflows/event101-acquisition-manifest.yml": {
+      "size_bytes": 6072,
+      "git_blob_sha": "a1a67e410110ccd0c81249675ce3c4cfa1b52f44"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "mod_download": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false
+  }
+}
