@@ -18,7 +18,8 @@ func TestBuildApprovesRequiredReviewAndPreservesSafetyBoundary(t *testing.T) {
 	if !result.AllRequiredReviewsComplete || !result.AllRequiredReviewsApproved {
 		t.Fatalf("required reviews should be complete and approved")
 	}
-	if result.RawReviewRationaleSerialized || result.FilesystemWritesMade || result.ProviderCallsMade || result.NetworkCallsMade || result.Installation || result.FormalProfileWrite || result.ModActivation || result.LOOTApply || result.LoadOrderApply || result.CloudAutomaticInvocation {
+	if result.RawReviewRationaleSerialized || result.FilesystemWritesMade || result.ProviderCallsMade || result.NetworkCallsMade ||
+		result.Installation || result.FormalProfileWrite || result.ModActivation || result.LOOTApply || result.LoadOrderApply || result.CloudAutomaticInvocation {
 		t.Fatalf("safety boundary opened: %#v", result)
 	}
 }
@@ -68,7 +69,14 @@ func TestBuildRejectsReviewForNonRequiredFile(t *testing.T) {
 	if err := json.Unmarshal(mustReview(t, DecisionApprove, true, false), &set); err != nil {
 		t.Fatal(err)
 	}
-	set.Records = append(set.Records, ReviewRecord{ArtifactKey: repeatHex("A"), RelativePath: "Example.esp", SHA256: repeatHex("C"), Decision: DecisionApprove, ReviewComplete: true, Rationale: "reviewed"})
+	set.Records = append(set.Records, ReviewRecord{
+		ArtifactKey:    repeatHex("A"),
+		RelativePath:   "Example.esp",
+		SHA256:         repeatHex("C"),
+		Decision:       DecisionApprove,
+		ReviewComplete: true,
+		Rationale:      "reviewed",
+	})
 	reviewBytes, err := json.Marshal(set)
 	if err != nil {
 		t.Fatal(err)
@@ -81,14 +89,65 @@ func TestBuildRejectsReviewForNonRequiredFile(t *testing.T) {
 func mustInventory(t *testing.T) []byte {
 	t.Helper()
 	inventory := stagedcontent.Inventory{
-		SchemaVersion: stagedcontent.SchemaVersion, Provider: "nexusmods", GameDomain: "skyrimspecialedition",
-		StagingTreeSealSHA256: repeatHex("1"), SourceStagingTreeSHA256: repeatHex("2"),
-		Entries: []stagedcontent.EntryInventory{{CandidateID: "nexus:skyrimspecialedition:42", GameScopedID: 42, FileID: 420, ArtifactKey: repeatHex("A"), StagingRelativeRoot: repeatHex("A"), Files: []stagedcontent.FileInventory{
-			{RelativePath: "Example.esp", SizeBytes: 10, SHA256: repeatHex("C"), Category: stagedcontent.CategoryGamePlugin},
-			{RelativePath: "SKSE/Plugins/example.dll", SizeBytes: 20, SHA256: repeatHex("D"), Category: stagedcontent.CategoryNativePE, PEMagicPresent: true, ExecutableExtension: true, ManualReviewRequired: true},
-		}}},
-		VerifiedFileCount: 2, VerifiedBytes: 30, NativePEFileCount: 1, GamePluginFileCount: 1, ManualReviewFileCount: 1,
-		ContentInventorySHA256: repeatHex("B"), ExactCoverageVerified: true, FileIdentityRechecked: true, NativePEMagicChecked: true, ExecutableExtensionConsistencyChecked: true, InstallerControlMetadataChecked: true, FilesystemReadsMade: true,
+		SchemaVersion:           stagedcontent.SchemaVersion,
+		Provider:                "nexusmods",
+		GameDomain:              "skyrimspecialedition",
+		StagingTreeSealSHA256:   repeatHex("1"),
+		SourceStagingTreeSHA256: repeatHex("2"),
+		Entries: []stagedcontent.EntryInventory{{
+			CandidateID:         "nexus:skyrimspecialedition:42",
+			GameScopedID:        42,
+			FileID:              420,
+			ArtifactKey:         repeatHex("A"),
+			StagingRelativeRoot: repeatHex("A"),
+			Files: []stagedcontent.FileInventory{
+				{
+					RelativePath:         "Example.esp",
+					SizeBytes:            10,
+					SHA256:               repeatHex("C"),
+					Category:             stagedcontent.CategoryGamePlugin,
+					PEMagicPresent:       false,
+					ExecutableExtension:  false,
+					InstallerControlFile: false,
+					ManualReviewRequired: false,
+				},
+				{
+					RelativePath:         "SKSE/Plugins/example.dll",
+					SizeBytes:            20,
+					SHA256:               repeatHex("D"),
+					Category:             stagedcontent.CategoryNativePE,
+					PEMagicPresent:       true,
+					ExecutableExtension:  true,
+					InstallerControlFile: false,
+					ManualReviewRequired: true,
+				},
+			},
+		}},
+		VerifiedFileCount:                     2,
+		VerifiedBytes:                         30,
+		NativePEFileCount:                     1,
+		GamePluginFileCount:                   1,
+		InstallerControlFileCount:             0,
+		HostScriptFileCount:                   0,
+		HostPackageFileCount:                  0,
+		UnknownFileCount:                      0,
+		ManualReviewFileCount:                 1,
+		ContentInventorySHA256:                repeatHex("B"),
+		ExactCoverageVerified:                 true,
+		FileIdentityRechecked:                 true,
+		NativePEMagicChecked:                  true,
+		ExecutableExtensionConsistencyChecked: true,
+		InstallerControlMetadataChecked:       true,
+		FilesystemReadsMade:                   true,
+		FilesystemWritesMade:                  false,
+		ProviderCallsMade:                     false,
+		NetworkCallsMade:                      false,
+		Installation:                          false,
+		FormalProfileWrite:                    false,
+		ModActivation:                         false,
+		LOOTApply:                             false,
+		LoadOrderApply:                        false,
+		CloudAutomaticInvocation:              false,
 	}
 	data, err := json.Marshal(inventory)
 	if err != nil {
@@ -99,11 +158,23 @@ func mustInventory(t *testing.T) []byte {
 
 func mustReview(t *testing.T, decision string, complete bool, omit bool) []byte {
 	t.Helper()
-	records := []ReviewRecord{{ArtifactKey: repeatHex("A"), RelativePath: "SKSE/Plugins/example.dll", SHA256: repeatHex("D"), Decision: decision, ReviewComplete: complete, Rationale: "reviewed native code identity"}}
+	records := []ReviewRecord{{
+		ArtifactKey:    repeatHex("A"),
+		RelativePath:   "SKSE/Plugins/example.dll",
+		SHA256:         repeatHex("D"),
+		Decision:       decision,
+		ReviewComplete: complete,
+		Rationale:      "reviewed native code identity",
+	}}
 	if omit {
 		records = nil
 	}
-	set := ReviewSet{SchemaVersion: ReviewSchemaVersion, GameDomain: "skyrimspecialedition", ContentInventorySHA256: repeatHex("B"), Records: records}
+	set := ReviewSet{
+		SchemaVersion:          ReviewSchemaVersion,
+		GameDomain:             "skyrimspecialedition",
+		ContentInventorySHA256: repeatHex("B"),
+		Records:                records,
+	}
 	data, err := json.Marshal(set)
 	if err != nil {
 		t.Fatal(err)
