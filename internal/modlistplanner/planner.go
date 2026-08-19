@@ -174,11 +174,11 @@ func Plan(profile hardwareprofile.Profile, catalog Catalog, request Request) (Pr
 		}
 	}
 
-	if len(state.selected) < minimum {
-		return Proposal{}, fmt.Errorf("%w: selected %d mods, need at least %d (target %d)", ErrPlanInfeasible, len(state.selected), minimum, target)
-	}
 	if request.Mode == ModeUserScale && len(state.selected) != target {
 		return Proposal{}, fmt.Errorf("%w: user scale requested %d enabled mods but only %d fit all fail-closed gates", ErrPlanInfeasible, target, len(state.selected))
+	}
+	if len(state.selected) < minimum {
+		return Proposal{}, fmt.Errorf("%w: selected %d mods, need at least %d (target %d)", ErrPlanInfeasible, len(state.selected), minimum, target)
 	}
 
 	selectedIDs := make([]string, 0, len(state.selected))
