@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "modops.event98-nexus-discovery.v1",
+  "title": "Event98 Nexus Mods metadata discovery proposal",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "provider",
+    "game_domain",
+    "mode",
+    "source_api",
+    "mods",
+    "proposal_only",
+    "mod_download_authorized",
+    "formal_profile_write_authorized",
+    "mod_activation_authorized",
+    "loot_apply_authorized",
+    "load_order_apply_authorized",
+    "cloud_automatic_invocation"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "modops.event98-nexus-discovery.v1"
+    },
+    "provider": {
+      "const": "nexusmods"
+    },
+    "game_domain": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "mode": {
+      "enum": [
+        "TRENDING",
+        "UPDATED"
+      ]
+    },
+    "period": {
+      "enum": [
+        "1d",
+        "1w",
+        "1m"
+      ]
+    },
+    "source_api": {
+      "enum": [
+        "v1",
+        "v3"
+      ]
+    },
+    "mods": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "game_scoped_id",
+          "source_api"
+        ],
+        "properties": {
+          "game_scoped_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "latest_file_update_unix": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "source_api": {
+            "enum": [
+              "v1",
+              "v3"
+            ]
+          }
+        }
+      }
+    },
+    "rate_limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "daily_limit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "daily_remaining": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hourly_limit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hourly_remaining": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "proposal_only": {
+      "const": true
+    },
+    "mod_download_authorized": {
+      "const": false
+    },
+    "formal_profile_write_authorized": {
+      "const": false
+    },
+    "mod_activation_authorized": {
+      "const": false
+    },
+    "loot_apply_authorized": {
+      "const": false
+    },
+    "load_order_apply_authorized": {
+      "const": false
+    },
+    "cloud_automatic_invocation": {
+      "const": false
+    }
+  }
+}
