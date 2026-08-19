@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "modops.event109-reviewed-content-disposition.v1",
+  "title": "Event109 Reviewed Content Disposition",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "provider",
+    "game_domain",
+    "inventory_document_sha256",
+    "source_content_inventory_sha256",
+    "review_document_sha256",
+    "entries",
+    "required_review_file_count",
+    "approved_review_file_count",
+    "rejected_review_file_count",
+    "all_required_reviews_complete",
+    "all_required_reviews_approved",
+    "raw_review_rationale_serialized",
+    "filesystem_reads_made",
+    "filesystem_writes_made",
+    "provider_calls_made",
+    "network_calls_made",
+    "installation_authorized",
+    "formal_profile_write_authorized",
+    "mod_activation_authorized",
+    "loot_apply_authorized",
+    "load_order_apply_authorized",
+    "cloud_automatic_invocation"
+  ],
+  "properties": {
+    "schema_version": {"const": "modops.event109-reviewed-content-disposition.v1"},
+    "provider": {"const": "nexusmods"},
+    "game_domain": {"type": "string", "pattern": "^[a-z0-9-]+$", "minLength": 1},
+    "inventory_document_sha256": {"type": "string", "pattern": "^[A-F0-9]{64}$"},
+    "source_content_inventory_sha256": {"type": "string", "pattern": "^[A-F0-9]{64}$"},
+    "review_document_sha256": {"type": "string", "pattern": "^[A-F0-9]{64}$"},
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["candidate_id", "game_scoped_id", "file_id", "artifact_key", "staging_relative_root", "files"],
+        "properties": {
+          "candidate_id": {"type": "string", "minLength": 1},
+          "game_scoped_id": {"type": "integer", "minimum": 1},
+          "file_id": {"type": "integer", "minimum": 1},
+          "artifact_key": {"type": "string", "pattern": "^[A-F0-9]{64}$"},
+          "staging_relative_root": {"type": "string", "pattern": "^[A-F0-9]{64}$"},
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["relative_path", "size_bytes", "sha256", "category", "review_required", "review_decision"],
+              "properties": {
+                "relative_path": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^[^\\\\:]+(?:/[^\\\\:]+)*$"},
+                "size_bytes": {"type": "integer", "minimum": 0},
+                "sha256": {"type": "string", "pattern": "^[A-F0-9]{64}$"},
+                "category": {"enum": ["native_pe", "game_plugin", "papyrus_script", "game_archive", "game_asset", "installer_control", "host_script", "host_package", "config_or_metadata", "documentation", "unknown"]},
+                "review_required": {"type": "boolean"},
+                "review_decision": {"enum": ["not_required", "approve", "reject"]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "required_review_file_count": {"type": "integer", "minimum": 0},
+    "approved_review_file_count": {"type": "integer", "minimum": 0},
+    "rejected_review_file_count": {"type": "integer", "minimum": 0},
+    "all_required_reviews_complete": {"const": true},
+    "all_required_reviews_approved": {"type": "boolean"},
+    "raw_review_rationale_serialized": {"const": false},
+    "filesystem_reads_made": {"const": true},
+    "filesystem_writes_made": {"const": false},
+    "provider_calls_made": {"const": false},
+    "network_calls_made": {"const": false},
+    "installation_authorized": {"const": false},
+    "formal_profile_write_authorized": {"const": false},
+    "mod_activation_authorized": {"const": false},
+    "loot_apply_authorized": {"const": false},
+    "load_order_apply_authorized": {"const": false},
+    "cloud_automatic_invocation": {"const": false}
+  }
+}
