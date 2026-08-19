@@ -25,8 +25,8 @@
       "git_blob_sha": "20ff805a4069659d089a4c5fbd9663915d4dcb0e"
     },
     "internal/quarantineverify/verifier_test.go": {
-      "size_bytes": 6854,
-      "git_blob_sha": "07613bf414503d0cf50e0cc0350d426d26da7d48"
+      "size_bytes": 6851,
+      "git_blob_sha": "d95794ea9eb4cdcbafe65256a9e7dc71e7aeaa12"
     },
     "cmd/modops-quarantine-verify/main.go": {
       "size_bytes": 1693,
