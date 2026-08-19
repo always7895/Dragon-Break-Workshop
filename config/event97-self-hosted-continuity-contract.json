@@ -51,8 +51,8 @@
   "main_promotion_authorized": false,
   "bound_files": {
     ".github/workflows/event97-self-hosted-continuity.yml": {
-      "size_bytes": 19016,
-      "git_blob_sha": "3806002ac3d3080e5741f4c8d0b961db1e2737f6"
+      "size_bytes": 19462,
+      "git_blob_sha": "15273debaf121317df2b000fecf7e2fa47fa52ee"
     },
     "docs/SELF-HOSTED-RUNNER-WINDOWS-DEVELOPMENT.md": {
       "size_bytes": 3181,
