@@ -38,8 +38,8 @@
       "git_blob_sha": "7ff71c4d2a483698d545a8d3f828a2108786281a"
     },
     "internal/modlistplanner/planner.go": {
-      "size_bytes": 17343,
-      "git_blob_sha": "c7e1d91c2f6be7b40af97c5659e85065dac73a10"
+      "size_bytes": 17341,
+      "git_blob_sha": "73ec7011abd28ba3c732ca9da71ca3819fa86598"
     },
     "internal/modlistplanner/planner_test.go": {
       "size_bytes": 8669,
