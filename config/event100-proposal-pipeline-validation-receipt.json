@@ -1,0 +1,34 @@
+{
+  "schema_version": "modops.event100-proposal-pipeline-validation-receipt.v1",
+  "event": 100,
+  "parent_event": 99,
+  "scope": "DEVELOPMENT_HARDWARE_CATALOG_TO_PROPOSAL_PIPELINE",
+  "validated_contract": {
+    "path": "config/event100-proposal-pipeline-contract.json",
+    "size_bytes": 1947,
+    "git_blob_sha": "ab6c1495a0f09361fce2562bd98b9badd155d27e"
+  },
+  "validation_workflow": ".github/workflows/event100-proposal-pipeline.yml",
+  "required_gate_marker": "EVENT100_HARDWARE_CATALOG_PROPOSAL_PIPELINE=PASS",
+  "exact_head_checkout_passed": true,
+  "contract_and_safety_policy_passed": true,
+  "module_verification_passed": true,
+  "gofmt_passed": true,
+  "proposal_pipeline_unit_tests_passed": true,
+  "proposal_pipeline_cli_compile_passed": true,
+  "go_vet_passed": true,
+  "utf8_secret_scan_passed": true,
+  "utf16_secret_scan_passed": true,
+  "live_provider_requests_executed_by_validation": false,
+  "receipt_commit_validates_itself": false,
+  "receipt_containing_head_requires_independent_revalidation": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false
+  }
+}
