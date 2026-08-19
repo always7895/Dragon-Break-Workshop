@@ -13,251 +13,100 @@ const (
 	testArtifact = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	testHashA    = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	testHashB    = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
-	testHashC    = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+	testHashC    = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
 )
 
-func TestBuildStaticAndReviewedNativePEEligible(t *testing.T) {
+func TestBuildEligibleStaticAndReviewedNativePE(t *testing.T) {
 	source := baseDisposition([]contentdisposition.FileDisposition{
-		{
-			RelativePath:   "textures/example.dds",
-			SizeBytes:      7,
-			SHA256:         testHashA,
-			Category:       stagedcontent.CategoryGameAsset,
-			ReviewRequired: false,
-			ReviewDecision: contentdisposition.DecisionNotRequired,
-		},
-		{
-			RelativePath:   "SKSE/Plugins/example.dll",
-			SizeBytes:      11,
-			SHA256:         testHashB,
-			Category:       stagedcontent.CategoryNativePE,
-			ReviewRequired: true,
-			ReviewDecision: contentdisposition.DecisionApprove,
-		},
+		file("textures/example.dds", stagedcontent.CategoryGameAsset, false, contentdisposition.DecisionNotRequired, testHashA),
+		file("SKSE/Plugins/example.dll", stagedcontent.CategoryNativePE, true, contentdisposition.DecisionApprove, testHashB),
 	})
 	source.RequiredReviewFileCount = 1
 	source.ApprovedReviewFileCount = 1
-	source.AllRequiredReviewsApproved = true
 
 	result := mustBuild(t, source)
 	if !result.AllArtifactsStaticLayoutEligible || result.StaticLayoutEligibleFileCount != 2 || result.BlockedFileCount != 0 {
 		t.Fatalf("unexpected admission summary: %+v", result)
 	}
-	if result.Entries[0].Files[1].HandlingClass != HandlingStaticData && result.Entries[0].Files[1].HandlingClass != HandlingNativePEReviewed {
-		t.Fatalf("unexpected handling class: %+v", result.Entries[0].Files)
-	}
-	seenNative := false
-	for _, file := range result.Entries[0].Files {
-		if file.Category == stagedcontent.CategoryNativePE {
-			seenNative = true
-			if file.HandlingClass != HandlingNativePEReviewed || !file.StaticLayoutEligible {
-				t.Fatalf("native PE should remain eligible only after explicit review: %+v", file)
-			}
+	for _, got := range result.Entries[0].Files {
+		if got.Category == stagedcontent.CategoryNativePE && (got.HandlingClass != HandlingNativePEReviewed || !got.StaticLayoutEligible) {
+			t.Fatalf("reviewed native PE handling drift: %+v", got)
 		}
-	}
-	if !seenNative {
-		t.Fatal("missing native PE file")
 	}
 	assertSafetyBoundary(t, result)
 }
 
-func TestBuildInstallerControlRequiresDedicatedInterpreter(t *testing.T) {
-	source := baseDisposition([]contentdisposition.FileDisposition{{
-		RelativePath:   "fomod/ModuleConfig.xml",
-		SizeBytes:      13,
-		SHA256:         testHashA,
-		Category:       stagedcontent.CategoryInstallerControl,
-		ReviewRequired: true,
-		ReviewDecision: contentdisposition.DecisionApprove,
-	}})
-	source.RequiredReviewFileCount = 1
-	source.ApprovedReviewFileCount = 1
-	source.AllRequiredReviewsApproved = true
-
-	result := mustBuild(t, source)
-	file := result.Entries[0].Files[0]
-	if file.HandlingClass != HandlingInstallerInterpreterRequired || file.StaticLayoutEligible || result.AllArtifactsStaticLayoutEligible {
-		t.Fatalf("installer control must remain blocked from static layout: %+v", result)
+func TestBuildFailClosedHandlingClasses(t *testing.T) {
+	tests := []struct {
+		name     string
+		category string
+		decision string
+		handling string
+	}{
+		{"installer", stagedcontent.CategoryInstallerControl, contentdisposition.DecisionApprove, HandlingInstallerInterpreterRequired},
+		{"host-script", stagedcontent.CategoryHostScript, contentdisposition.DecisionApprove, HandlingHostExecutionUnsupported},
+		{"host-package", stagedcontent.CategoryHostPackage, contentdisposition.DecisionApprove, HandlingHostExecutionUnsupported},
+		{"unknown", stagedcontent.CategoryUnknown, contentdisposition.DecisionApprove, HandlingUnknownUnsupported},
+		{"rejected-native", stagedcontent.CategoryNativePE, contentdisposition.DecisionReject, HandlingRejectedReview},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := baseDisposition([]contentdisposition.FileDisposition{file("payload/item.bin", tt.category, true, tt.decision, testHashA)})
+			source.RequiredReviewFileCount = 1
+			if tt.decision == contentdisposition.DecisionApprove {
+				source.ApprovedReviewFileCount = 1
+			} else {
+				source.RejectedReviewFileCount = 1
+				source.AllRequiredReviewsApproved = false
+			}
+			result := mustBuild(t, source)
+			got := result.Entries[0].Files[0]
+			if got.HandlingClass != tt.handling || got.StaticLayoutEligible || result.AllArtifactsStaticLayoutEligible {
+				t.Fatalf("content was not blocked as required: %+v", result)
+			}
+		})
 	}
 }
 
-func TestBuildHostExecutionStaysUnsupportedAfterReview(t *testing.T) {
-	source := baseDisposition([]contentdisposition.FileDisposition{{
-		RelativePath:   "tools/install.ps1",
-		SizeBytes:      17,
-		SHA256:         testHashA,
-		Category:       stagedcontent.CategoryHostScript,
-		ReviewRequired: true,
-		ReviewDecision: contentdisposition.DecisionApprove,
-	}})
-	source.RequiredReviewFileCount = 1
-	source.ApprovedReviewFileCount = 1
-	source.AllRequiredReviewsApproved = true
-
-	result := mustBuild(t, source)
-	file := result.Entries[0].Files[0]
-	if file.HandlingClass != HandlingHostExecutionUnsupported || file.StaticLayoutEligible {
-		t.Fatalf("host execution content must stay unsupported: %+v", file)
+func TestBuildRejectsUnsafeDisposition(t *testing.T) {
+	base := func() contentdisposition.Result {
+		return baseDisposition([]contentdisposition.FileDisposition{file("textures/example.dds", stagedcontent.CategoryGameAsset, false, contentdisposition.DecisionNotRequired, testHashA)})
+	}
+	tests := []struct {
+		name string
+		edit func(*contentdisposition.Result)
+		want error
+	}{
+		{"review-decision-mismatch", func(s *contentdisposition.Result) {
+			s.Entries[0].Files[0].ReviewDecision = contentdisposition.DecisionApprove
+		}, ErrUnsafeDisposition},
+		{"review-requirement-drift", func(s *contentdisposition.Result) { s.Entries[0].Files[0].Category = stagedcontent.CategoryNativePE }, ErrUnsafeDisposition},
+		{"aggregate-count-drift", func(s *contentdisposition.Result) { s.RequiredReviewFileCount = 1 }, ErrUnsafeDisposition},
+		{"unsafe-relative-path", func(s *contentdisposition.Result) { s.Entries[0].Files[0].RelativePath = "../escape.txt" }, ErrUnsafeDisposition},
+		{"opened-installation-boundary", func(s *contentdisposition.Result) { s.Installation = true }, ErrInvalidDisposition},
+		{"raw-rationale-serialized", func(s *contentdisposition.Result) { s.RawReviewRationaleSerialized = true }, ErrInvalidDisposition},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := base()
+			tt.edit(&source)
+			_, err := buildFrom(t, source)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("expected %v, got %v", tt.want, err)
+			}
+		})
 	}
 }
 
-func TestBuildUnknownStaysUnsupportedAfterReview(t *testing.T) {
-	source := baseDisposition([]contentdisposition.FileDisposition{{
-		RelativePath:   "payload.bin",
-		SizeBytes:      19,
-		SHA256:         testHashA,
-		Category:       stagedcontent.CategoryUnknown,
-		ReviewRequired: true,
-		ReviewDecision: contentdisposition.DecisionApprove,
-	}})
-	source.RequiredReviewFileCount = 1
-	source.ApprovedReviewFileCount = 1
-	source.AllRequiredReviewsApproved = true
-
-	result := mustBuild(t, source)
-	if result.Entries[0].Files[0].HandlingClass != HandlingUnknownUnsupported || result.AllArtifactsStaticLayoutEligible {
-		t.Fatalf("unknown content must remain blocked: %+v", result)
-	}
-}
-
-func TestBuildRejectedReviewIsBlockedNotPromoted(t *testing.T) {
-	source := baseDisposition([]contentdisposition.FileDisposition{{
-		RelativePath:   "SKSE/Plugins/rejected.dll",
-		SizeBytes:      23,
-		SHA256:         testHashA,
-		Category:       stagedcontent.CategoryNativePE,
-		ReviewRequired: true,
-		ReviewDecision: contentdisposition.DecisionReject,
-	}})
-	source.RequiredReviewFileCount = 1
-	source.RejectedReviewFileCount = 1
-	source.AllRequiredReviewsApproved = false
-
-	result := mustBuild(t, source)
-	file := result.Entries[0].Files[0]
-	if file.HandlingClass != HandlingRejectedReview || file.StaticLayoutEligible || result.AllArtifactsStaticLayoutEligible {
-		t.Fatalf("rejected review must fail closed: %+v", result)
-	}
-}
-
-func TestBuildRejectsReviewDecisionMismatch(t *testing.T) {
-	source := baseDisposition([]contentdisposition.FileDisposition{{
-		RelativePath:   "textures/example.dds",
-		SizeBytes:      7,
-		SHA256:         testHashA,
-		Category:       stagedcontent.CategoryGameAsset,
-		ReviewRequired: false,
-		ReviewDecision: contentdisposition.DecisionApprove,
-	}})
-	_, err := buildFrom(t, source)
-	if !errors.Is(err, ErrUnsafeDisposition) {
-		t.Fatalf("expected unsafe disposition, got %v", err)
-	}
-}
-
-func TestBuildRejectsCategoryReviewRequirementDrift(t *testing.T) {
-	source := baseDisposition([]contentdisposition.FileDisposition{{
-		RelativePath:   "SKSE/Plugins/example.dll",
-		SizeBytes:      11,
-		SHA256:         testHashA,
-		Category:       stagedcontent.CategoryNativePE,
-		ReviewRequired: false,
-		ReviewDecision: contentdisposition.DecisionNotRequired,
-	}})
-	_, err := buildFrom(t, source)
-	if !errors.Is(err, ErrUnsafeDisposition) {
-		t.Fatalf("expected unsafe disposition, got %v", err)
-	}
-}
-
-func TestBuildRejectsAggregateReviewCountDrift(t *testing.T) {
-	source := baseDisposition([]contentdisposition.FileDisposition{{
-		RelativePath:   "SKSE/Plugins/example.dll",
-		SizeBytes:      11,
-		SHA256:         testHashA,
-		Category:       stagedcontent.CategoryNativePE,
-		ReviewRequired: true,
-		ReviewDecision: contentdisposition.DecisionApprove,
-	}})
-	source.RequiredReviewFileCount = 2
-	source.ApprovedReviewFileCount = 1
-	source.AllRequiredReviewsApproved = true
-	_, err := buildFrom(t, source)
-	if !errors.Is(err, ErrUnsafeDisposition) {
-		t.Fatalf("expected unsafe disposition, got %v", err)
-	}
-}
-
-func TestBuildRejectsUnsafeRelativePath(t *testing.T) {
-	source := baseDisposition([]contentdisposition.FileDisposition{{
-		RelativePath:   "../escape.txt",
-		SizeBytes:      5,
-		SHA256:         testHashA,
-		Category:       stagedcontent.CategoryDocumentation,
-		ReviewRequired: false,
-		ReviewDecision: contentdisposition.DecisionNotRequired,
-	}})
-	_, err := buildFrom(t, source)
-	if !errors.Is(err, ErrUnsafeDisposition) {
-		t.Fatalf("expected unsafe disposition, got %v", err)
-	}
-}
-
-func TestBuildRejectsOpenedProductionBoundary(t *testing.T) {
-	source := baseDisposition([]contentdisposition.FileDisposition{{
-		RelativePath:   "textures/example.dds",
-		SizeBytes:      7,
-		SHA256:         testHashA,
-		Category:       stagedcontent.CategoryGameAsset,
-		ReviewRequired: false,
-		ReviewDecision: contentdisposition.DecisionNotRequired,
-	}})
-	source.Installation = true
-	_, err := buildFrom(t, source)
-	if !errors.Is(err, ErrInvalidDisposition) {
-		t.Fatalf("expected invalid disposition, got %v", err)
-	}
-}
-
-func TestBuildRejectsSerializedRawReviewRationale(t *testing.T) {
-	source := baseDisposition([]contentdisposition.FileDisposition{{
-		RelativePath:   "textures/example.dds",
-		SizeBytes:      7,
-		SHA256:         testHashA,
-		Category:       stagedcontent.CategoryGameAsset,
-		ReviewRequired: false,
-		ReviewDecision: contentdisposition.DecisionNotRequired,
-	}})
-	source.RawReviewRationaleSerialized = true
-	_, err := buildFrom(t, source)
-	if !errors.Is(err, ErrInvalidDisposition) {
-		t.Fatalf("expected invalid disposition, got %v", err)
-	}
-}
-
-func TestBuildDeterministicAcrossInputEntryOrder(t *testing.T) {
-	first := baseDisposition([]contentdisposition.FileDisposition{{
-		RelativePath:   "textures/example.dds",
-		SizeBytes:      7,
-		SHA256:         testHashA,
-		Category:       stagedcontent.CategoryGameAsset,
-		ReviewRequired: false,
-		ReviewDecision: contentdisposition.DecisionNotRequired,
-	}})
+func TestBuildDeterministicAcrossEntryOrder(t *testing.T) {
+	first := baseDisposition([]contentdisposition.FileDisposition{file("textures/example.dds", stagedcontent.CategoryGameAsset, false, contentdisposition.DecisionNotRequired, testHashA)})
 	secondEntry := contentdisposition.EntryDisposition{
 		CandidateID:         "nexus:skyrimspecialedition:2",
 		GameScopedID:        2,
 		FileID:              22,
 		ArtifactKey:         testHashC,
 		StagingRelativeRoot: testHashC,
-		Files: []contentdisposition.FileDisposition{{
-			RelativePath:   "scripts/example.pex",
-			SizeBytes:      9,
-			SHA256:         testHashB,
-			Category:       stagedcontent.CategoryPapyrusScript,
-			ReviewRequired: false,
-			ReviewDecision: contentdisposition.DecisionNotRequired,
-		}},
+		Files:               []contentdisposition.FileDisposition{file("scripts/example.pex", stagedcontent.CategoryPapyrusScript, false, contentdisposition.DecisionNotRequired, testHashB)},
 	}
 	first.Entries = append(first.Entries, secondEntry)
 	second := first
@@ -267,6 +116,13 @@ func TestBuildDeterministicAcrossInputEntryOrder(t *testing.T) {
 	two := mustBuild(t, second)
 	if one.PayloadAdmissionSHA256 != two.PayloadAdmissionSHA256 {
 		t.Fatalf("admission identity must be order-independent: %s != %s", one.PayloadAdmissionSHA256, two.PayloadAdmissionSHA256)
+	}
+}
+
+func file(path, category string, reviewRequired bool, decision, hash string) contentdisposition.FileDisposition {
+	return contentdisposition.FileDisposition{
+		RelativePath: path, SizeBytes: 7, SHA256: hash, Category: category,
+		ReviewRequired: reviewRequired, ReviewDecision: decision,
 	}
 }
 
@@ -290,15 +146,6 @@ func baseDisposition(files []contentdisposition.FileDisposition) contentdisposit
 		AllRequiredReviewsApproved:   true,
 		RawReviewRationaleSerialized: false,
 		FilesystemReadsMade:          true,
-		FilesystemWritesMade:         false,
-		ProviderCallsMade:            false,
-		NetworkCallsMade:             false,
-		Installation:                 false,
-		FormalProfileWrite:           false,
-		ModActivation:                false,
-		LOOTApply:                    false,
-		LoadOrderApply:               false,
-		CloudAutomaticInvocation:     false,
 	}
 }
 
