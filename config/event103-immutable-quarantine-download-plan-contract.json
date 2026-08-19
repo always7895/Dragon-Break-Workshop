@@ -1,0 +1,52 @@
+{
+  "schema_version": "modops.event103-immutable-quarantine-download-plan-contract.v1",
+  "event": 103,
+  "parent_event": 102,
+  "scope": "DEVELOPMENT_IMMUTABLE_QUARANTINE_DOWNLOAD_PLAN",
+  "required_gate_marker": "EVENT103_IMMUTABLE_QUARANTINE_DOWNLOAD_PLAN=PASS",
+  "required_workflow": ".github/workflows/event103-immutable-quarantine-download-plan.yml",
+  "required_test_command": "go test -count=1 ./internal/downloadplan",
+  "event101_acquisition_manifest_required": true,
+  "event102_link_resolution_receipt_required": true,
+  "raw_download_url_persistence_allowed": false,
+  "filesystem_writes_authorized": false,
+  "mod_download_authorized": false,
+  "bound_files": {
+    "config/event103-immutable-quarantine-download-plan-policy.json": {
+      "size_bytes": 1140,
+      "git_blob_sha": "b1e439ef980f3b89bf971eff069f70ac9137298c"
+    },
+    "schemas/event103-immutable-quarantine-download-plan.schema.json": {
+      "size_bytes": 2886,
+      "git_blob_sha": "37359e5a331bf0d71a752943da06da9c25d23754"
+    },
+    "internal/downloadplan/plan.go": {
+      "size_bytes": 11994,
+      "git_blob_sha": "73a4f21aacfcc489ef35a13a2afd703d739afcad"
+    },
+    "internal/downloadplan/plan_test.go": {
+      "size_bytes": 5552,
+      "git_blob_sha": "054cdd4758d340d789d361ecf4a77fc785f3c608"
+    },
+    "cmd/modops-download-plan/main.go": {
+      "size_bytes": 1107,
+      "git_blob_sha": "1af363c7f2ae6900f58a5c2b321eb53060d8a47d"
+    },
+    ".github/workflows/event103-immutable-quarantine-download-plan.yml": {
+      "size_bytes": 6397,
+      "git_blob_sha": "b293ca32f1866800533cc47686dfe47269f9bbb2"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "formal_profile_write": false,
+    "filesystem_write": false,
+    "mod_download": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false
+  }
+}
