@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:skyrim-modops:event99-candidate-enrichment",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "game_domain", "records"],
+  "properties": {
+    "schema_version": {"const": "modops.event99-candidate-intake.v1"},
+    "game_domain": {"type": "string", "minLength": 1, "pattern": "^[a-z0-9-]+$"},
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "game_scoped_id",
+          "quality_score",
+          "vram_bytes",
+          "ram_bytes",
+          "install_bytes",
+          "cpu_load_weight",
+          "plugin_class",
+          "player_visible_text",
+          "zh_tw_ready",
+          "review_complete"
+        ],
+        "properties": {
+          "game_scoped_id": {"type": "integer", "minimum": 1},
+          "name": {"type": "string"},
+          "category": {"type": "string"},
+          "dependencies": {"type": "array", "items": {"type": "integer", "minimum": 1}, "uniqueItems": true},
+          "conflicts": {"type": "array", "items": {"type": "integer", "minimum": 1}, "uniqueItems": true},
+          "quality_score": {"type": "integer", "minimum": 0, "maximum": 1000},
+          "vram_bytes": {"type": "integer", "minimum": 0},
+          "ram_bytes": {"type": "integer", "minimum": 0},
+          "install_bytes": {"type": "integer", "minimum": 0},
+          "cpu_load_weight": {"type": "integer", "minimum": 0},
+          "plugin_class": {"enum": ["none", "full", "light"]},
+          "player_visible_text": {"type": "boolean"},
+          "zh_tw_ready": {"type": "boolean"},
+          "review_complete": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}
