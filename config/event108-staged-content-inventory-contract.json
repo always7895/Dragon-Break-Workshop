@@ -1,0 +1,61 @@
+{
+  "schema_version": "modops.event108-staged-content-inventory-contract.v1",
+  "event": 108,
+  "parent_event": 107,
+  "scope": "DEVELOPMENT_READ_ONLY_STAGED_CONTENT_INVENTORY",
+  "required_gate_marker": "EVENT108_STAGED_CONTENT_INVENTORY=PASS",
+  "required_workflow": ".github/workflows/event108-staged-content-inventory.yml",
+  "required_test_command": "go test -count=1 ./internal/stagedcontent",
+  "event107_staging_tree_seal_required": true,
+  "installation_authorized": false,
+  "bound_files": {
+    "config/event108-staged-content-inventory-policy.json": {
+      "size_bytes": 1943,
+      "git_blob_sha": "46e78c98f00228a1b443eed80fb401b6303744be"
+    },
+    "schemas/event108-staged-content-inventory.schema.json": {
+      "size_bytes": 5200,
+      "git_blob_sha": "4414e45e445e97159feebc4afa3c3c8f8f28c138"
+    },
+    "internal/stagedcontent/types.go": {
+      "size_bytes": 4930,
+      "git_blob_sha": "8d2b36dede52086308c346c479fd285ac24db5f2"
+    },
+    "internal/stagedcontent/build.go": {
+      "size_bytes": 6583,
+      "git_blob_sha": "4c82977436f5ab7219ab1e53d93cf24bd0cd8330"
+    },
+    "internal/stagedcontent/validate.go": {
+      "size_bytes": 4080,
+      "git_blob_sha": "9b1c437b0a7150f66db4f3584370416ce3734913"
+    },
+    "internal/stagedcontent/classify.go": {
+      "size_bytes": 5327,
+      "git_blob_sha": "a389141b7ac69e6fabf6fd1c9aa64874c865a3b9"
+    },
+    "internal/stagedcontent/inventory_test.go": {
+      "size_bytes": 7149,
+      "git_blob_sha": "367a9c914856a32511e377f0f9dc13fe5d635a90"
+    },
+    "cmd/modops-staged-content-inventory/main.go": {
+      "size_bytes": 1513,
+      "git_blob_sha": "e3d3481d89caeeb91a5dadd2c206557ccf15bb6d"
+    },
+    ".github/workflows/event108-staged-content-inventory.yml": {
+      "size_bytes": 7536,
+      "git_blob_sha": "f5651d5a7872fde15cbd8530e9c2601684880315"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
