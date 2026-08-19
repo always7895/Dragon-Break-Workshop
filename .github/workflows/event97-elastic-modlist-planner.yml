@@ -37,7 +37,7 @@ jobs:
           contract='config/event97-elastic-modlist-contract.json'
           test -f "$contract"
           test "$(wc -c < "$contract" | tr -d ' ')" = '2654'
-          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = 'A6B23987A5D7C88B4D05CE888AACBB9713709B62C66BACA78855A9018FB252DC'
+          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = '868291DC6213C1817C8DA4AA89BF38CBD4947B45541FD76A509D76357E41879D'
           python3 - <<'PY'
           import json
           import pathlib
