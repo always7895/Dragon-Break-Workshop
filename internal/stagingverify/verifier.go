@@ -341,12 +341,16 @@ func requireUnredirected(full string) error {
 	if err != nil {
 		return ErrStagingPathRedirect
 	}
+	originalInfo, err := os.Lstat(absolute)
+	if err != nil || originalInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return ErrStagingPathRedirect
+	}
 	resolved, err := filepath.EvalSymlinks(absolute)
 	if err != nil {
 		return ErrStagingPathRedirect
 	}
-	resolved, err = filepath.Abs(resolved)
-	if err != nil || !strings.EqualFold(filepath.Clean(absolute), filepath.Clean(resolved)) {
+	resolvedInfo, err := os.Lstat(resolved)
+	if err != nil || !os.SameFile(originalInfo, resolvedInfo) {
 		return ErrStagingPathRedirect
 	}
 	return nil
