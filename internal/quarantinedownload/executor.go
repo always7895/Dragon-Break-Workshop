@@ -142,11 +142,11 @@ func (e *Executor) Execute(ctx context.Context, manifestBytes, planBytes []byte,
 		if err := os.MkdirAll(filepath.Dir(partPath), 0o700); err != nil {
 			return rollback(errors.New("create quarantine directory"))
 		}
-		created = append(created, partPath)
 		size, hash, err := e.downloadOne(ctx, resolvedEntry.URLs[0], partPath, options.MaxArchiveBytes)
 		if err != nil {
 			return rollback(fmt.Errorf("download candidate %q: %w", item.CandidateID, err))
 		}
+		created = append(created, partPath)
 		if _, err := os.Stat(finalPath); err == nil {
 			return rollback(fmt.Errorf("final quarantine archive already exists for candidate %q", item.CandidateID))
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -221,9 +221,13 @@ func (e *Executor) downloadOne(ctx context.Context, rawURL, partPath string, max
 		return 0, "", errors.New("create quarantine part file")
 	}
 	closed := false
+	succeeded := false
 	defer func() {
 		if !closed {
 			_ = file.Close()
+		}
+		if !succeeded {
+			_ = os.Remove(partPath)
 		}
 	}()
 
@@ -243,6 +247,7 @@ func (e *Executor) downloadOne(ctx context.Context, rawURL, partPath string, max
 		return 0, "", errors.New("close quarantine part file")
 	}
 	closed = true
+	succeeded = true
 	return written, strings.ToUpper(hex.EncodeToString(hash.Sum(nil))), nil
 }
 

@@ -23,12 +23,12 @@
       "git_blob_sha": "e9b64b9e03c19d1bf3bf9dd1360b35ee4947980e"
     },
     "internal/quarantinedownload/executor.go": {
-      "size_bytes": 15520,
-      "git_blob_sha": "7608a9ad32f36198fb6b4971e7fd51e2e2b96e18"
+      "size_bytes": 15607,
+      "git_blob_sha": "73727211ed0fbb5cc0512c90fb665a6611235acf"
     },
     "internal/quarantinedownload/executor_test.go": {
-      "size_bytes": 9300,
-      "git_blob_sha": "eedd6c20b07c3b12cf6d0653ae330dd341d86ff2"
+      "size_bytes": 10830,
+      "git_blob_sha": "3ade989ab9577c879d44ec7b3012cd47079333bd"
     },
     "cmd/modops-quarantine-download/main.go": {
       "size_bytes": 1770,

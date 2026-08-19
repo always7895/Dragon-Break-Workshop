@@ -20,15 +20,19 @@ import (
 )
 
 type fakeResolver struct {
-	result nexusresolver.Result
-	err    error
-	called bool
+	result       nexusresolver.Result
+	err          error
+	called       bool
+	beforeReturn func()
 }
 
 func (f *fakeResolver) Resolve(_ context.Context, _ []byte, apiKey string) (nexusresolver.Result, error) {
 	f.called = true
 	if strings.TrimSpace(apiKey) == "" {
 		return nexusresolver.Result{}, nexusresolver.ErrMissingAPIKey
+	}
+	if f.beforeReturn != nil {
+		f.beforeReturn()
 	}
 	return f.result, f.err
 }
@@ -133,6 +137,43 @@ func TestExecuteRejectsArchiveOverLimitAndCleansPartFile(t *testing.T) {
 		t.Fatalf("expected archive limit failure, got %v", err)
 	}
 	assertNoRegularFiles(t, root)
+}
+
+func TestExecuteDoesNotDeleteForeignPartFileOnExclusiveCreateFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("archive"))
+	}))
+	defer server.Close()
+
+	manifestBytes, planBytes, liveResolution := testInputs(t, []string{server.URL + "/file"})
+	var plan downloadplan.Plan
+	if err := json.Unmarshal(planBytes, &plan); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "quarantine-root")
+	foreignPath := filepath.Join(root, filepath.FromSlash(plan.Entries[0].QuarantineRelativePath))
+	resolver := &fakeResolver{result: liveResolution}
+	resolver.beforeReturn = func() {
+		if err := os.MkdirAll(filepath.Dir(foreignPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(foreignPath, []byte("foreign"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executor := &Executor{Resolver: resolver, AllowLoopbackHTTPForTests: true}
+
+	_, err := executor.Execute(context.Background(), manifestBytes, planBytes, "test-key", Options{QuarantineRoot: root, MaxArchiveBytes: 1024})
+	if err == nil || !strings.Contains(err.Error(), "create quarantine part file") {
+		t.Fatalf("expected exclusive create failure, got %v", err)
+	}
+	got, readErr := os.ReadFile(foreignPath)
+	if readErr != nil {
+		t.Fatalf("foreign part file was removed: %v", readErr)
+	}
+	if string(got) != "foreign" {
+		t.Fatalf("foreign part file changed: %q", got)
+	}
 }
 
 func TestExecuteRejectsNonEmptyQuarantineBeforeProviderCall(t *testing.T) {
