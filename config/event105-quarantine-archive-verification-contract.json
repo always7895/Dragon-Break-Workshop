@@ -1,0 +1,53 @@
+{
+  "schema_version": "modops.event105-quarantine-archive-verification-contract.v1",
+  "event": 105,
+  "parent_event": 104,
+  "scope": "DEVELOPMENT_READ_ONLY_QUARANTINE_ARCHIVE_VERIFICATION",
+  "required_gate_marker": "EVENT105_QUARANTINE_ARCHIVE_VERIFICATION=PASS",
+  "required_workflow": ".github/workflows/event105-quarantine-archive-verification.yml",
+  "required_test_command": "go test -count=1 ./internal/quarantineverify",
+  "event103_immutable_download_plan_required": true,
+  "event104_quarantine_download_receipt_required": true,
+  "filesystem_write_authorized": false,
+  "archive_extraction_authorized": false,
+  "installation_authorized": false,
+  "bound_files": {
+    "config/event105-quarantine-archive-verification-policy.json": {
+      "size_bytes": 1626,
+      "git_blob_sha": "91be5848ade021d05f50d17f1a3b4295c53bbf94"
+    },
+    "schemas/event105-quarantine-archive-seal.schema.json": {
+      "size_bytes": 2829,
+      "git_blob_sha": "b7a82c818ad29ea8864a16582cf71c46f7ceee1a"
+    },
+    "internal/quarantineverify/verifier.go": {
+      "size_bytes": 12717,
+      "git_blob_sha": "20ff805a4069659d089a4c5fbd9663915d4dcb0e"
+    },
+    "internal/quarantineverify/verifier_test.go": {
+      "size_bytes": 6851,
+      "git_blob_sha": "d95794ea9eb4cdcbafe65256a9e7dc71e7aeaa12"
+    },
+    "cmd/modops-quarantine-verify/main.go": {
+      "size_bytes": 1693,
+      "git_blob_sha": "4995e0ad9f8dbc6898ce3029c3c9ee2ab84e273a"
+    },
+    ".github/workflows/event105-quarantine-archive-verification.yml": {
+      "size_bytes": 7164,
+      "git_blob_sha": "0b728f0de2e4d4832995d0661c7091604ab7e6d3"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "filesystem_write": false,
+    "archive_extraction": false,
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false
+  }
+}
