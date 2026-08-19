@@ -1,0 +1,48 @@
+{
+  "schema_version": "modops.event112-reviewed-static-layout-resolution-contract.v1",
+  "event": 112,
+  "parent_event": 111,
+  "scope": "DEVELOPMENT_REVIEWED_STATIC_LAYOUT_RESOLUTION_ONLY",
+  "required_gate_marker": "EVENT112_REVIEWED_STATIC_LAYOUT_RESOLUTION=PASS",
+  "required_workflow": ".github/workflows/event112-reviewed-static-layout-resolution.yml",
+  "required_test_command": "go test -count=1 ./internal/layoutresolution",
+  "event111_static_layout_manifest_required": true,
+  "installation_authorized": false,
+  "byte_binding_method": "git_blob_sha1",
+  "git_blob_sha_includes_size_and_content": true,
+  "bound_files": {
+    "config/event112-reviewed-static-layout-resolution-policy.json": {
+      "git_blob_sha": "87770a146bd567374b6c9255c93c655b63ff8a08"
+    },
+    "schemas/event112-static-layout-resolution-review.schema.json": {
+      "git_blob_sha": "7beab3bbf6bf2cffc7db7b1d96f458952f26d391"
+    },
+    "schemas/event112-reviewed-static-layout-resolution.schema.json": {
+      "git_blob_sha": "892df0ae1151f82ad3ce786764c5b349b2fe4f25"
+    },
+    "internal/layoutresolution/resolver.go": {
+      "git_blob_sha": "d910bc2495ad2ba28e4f12390a505dda4f5c0714"
+    },
+    "internal/layoutresolution/resolver_test.go": {
+      "git_blob_sha": "0ef848419b5285f4c20d9a467fb8542c4ecc4709"
+    },
+    "cmd/modops-static-layout-resolve/main.go": {
+      "git_blob_sha": "c69145e1a4730e42a895f6f69c2c4016c86c5585"
+    },
+    ".github/workflows/event112-reviewed-static-layout-resolution.yml": {
+      "git_blob_sha": "c7d31fee4878e4218966c3bd3166b05ebbc84a0e"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
