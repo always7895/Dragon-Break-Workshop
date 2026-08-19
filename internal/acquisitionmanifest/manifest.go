@@ -28,11 +28,11 @@ type SelectionSet struct {
 }
 
 type SelectionRecord struct {
-	GameScopedID  int64  `json:"game_scoped_id"`
-	FileID        int64  `json:"file_id"`
-	FileName      string `json:"file_name"`
-	Version       string `json:"version"`
-	ReviewComplete bool  `json:"review_complete"`
+	GameScopedID   int64  `json:"game_scoped_id"`
+	FileID         int64  `json:"file_id"`
+	FileName       string `json:"file_name"`
+	Version        string `json:"version"`
+	ReviewComplete bool   `json:"review_complete"`
 }
 
 type Entry struct {
