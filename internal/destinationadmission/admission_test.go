@@ -194,6 +194,45 @@ func TestInspectRejectsOperationAndByteLimits(t *testing.T) {
 	}
 }
 
+func TestInspectRejectsAggregateByteOverflow(t *testing.T) {
+	const largeSize int64 = 4000000000000000000
+	plan := validPlan()
+	operations := make([]materializationplan.Operation, 0, 5)
+	for i := 0; i < 5; i++ {
+		suffix := strconv.Itoa(i)
+		operations = append(operations, materializationplan.Operation{
+			OperationType:       materializationplan.OperationCopyNewFile,
+			CandidateID:         "candidate-1",
+			GameScopedID:        1,
+			FileID:              int64(i + 1),
+			ArtifactKey:         testHex,
+			StagingRelativeRoot: testHex,
+			RelativePath:        "overflow-" + suffix + ".bin",
+			SizeBytes:           largeSize,
+			SHA256:              testHex,
+			Category:            "game_asset",
+			HandlingClass:       "static_layout",
+			TargetRelativePath:  "meshes/overflow-" + suffix + ".bin",
+			SourceOverlapClass:  staticlayout.OverlapNone,
+			ResolutionDecision:  "direct",
+		})
+	}
+	plan.Operations = operations
+	plan.PlannedOperationCount = len(operations)
+	plan.PlannedBytes = 1553255926290448384
+	plan.MaterializationPlanSHA256 = independentPlanSHA256(plan)
+
+	_, err := Inspect(mustPlanJSON(t, plan), Options{
+		DestinationRoot:   filepath.Join(t.TempDir(), "fresh"),
+		MaxOperationCount: 10,
+		MaxFileBytes:      9223372036854775807,
+		MaxTotalBytes:     9223372036854775807,
+	})
+	if !errors.Is(err, ErrAdmissionLimit) {
+		t.Fatalf("error = %v, want ErrAdmissionLimit", err)
+	}
+}
+
 func validPlan() materializationplan.Plan {
 	operations := []materializationplan.Operation{{
 		OperationType:       materializationplan.OperationCopyNewFile,
