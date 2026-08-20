@@ -141,6 +141,7 @@ func validatePlan(source materializationplan.Plan, options Options) error {
 	}
 
 	targetSeen := make(map[string]bool, len(source.Operations))
+	requiredDirs := make(map[string]bool, len(source.Operations))
 	sourceSeen := make(map[string]bool, len(source.Operations))
 	var total int64
 	lastOrder := ""
@@ -181,6 +182,15 @@ func validatePlan(source materializationplan.Plan, options Options) error {
 		targetKey := strings.ToLower(operation.TargetRelativePath)
 		if targetSeen[targetKey] {
 			return fmt.Errorf("%w: duplicate target", ErrUnsafePlan)
+		}
+		if requiredDirs[targetKey] {
+			return fmt.Errorf("%w: target file conflicts with required directory", ErrUnsafePlan)
+		}
+		for ancestor := path.Dir(targetKey); ancestor != "."; ancestor = path.Dir(ancestor) {
+			if targetSeen[ancestor] {
+				return fmt.Errorf("%w: target directory conflicts with planned file", ErrUnsafePlan)
+			}
+			requiredDirs[ancestor] = true
 		}
 		targetSeen[targetKey] = true
 		sourceKey := operation.CandidateID + "\x00" + operation.ArtifactKey + "\x00" + operation.RelativePath
