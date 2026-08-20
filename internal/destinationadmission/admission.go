@@ -135,7 +135,7 @@ func validatePlan(source materializationplan.Plan, options Options) error {
 		source.PlannedOperationCount != len(source.Operations) {
 		return ErrUnsafePlan
 	}
-	if len(source.Operations) > options.MaxOperationCount {
+	if len(source.Operations) > options.MaxOperationCount || source.PlannedBytes > options.MaxTotalBytes {
 		return ErrAdmissionLimit
 	}
 
@@ -202,6 +202,9 @@ func validatePlan(source materializationplan.Plan, options Options) error {
 			return fmt.Errorf("%w: nondeterministic operation order", ErrUnsafePlan)
 		}
 		lastOrder = orderKey
+		if operation.SizeBytes > options.MaxTotalBytes-total {
+			return ErrAdmissionLimit
+		}
 		total += operation.SizeBytes
 		if total > options.MaxTotalBytes {
 			return ErrAdmissionLimit
