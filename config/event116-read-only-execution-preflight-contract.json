@@ -20,10 +20,10 @@
       "git_blob_sha": "eacc6b8de60c6b8923e5c5416679f26e7002a5a2"
     },
     "internal/executionpreflight/preflight.go": {
-      "git_blob_sha": "a456604d54563503dd897c3bf2cd4a8c9f6d475d"
+      "git_blob_sha": "39d9dd38ff67b912d922b1f2c1a635649965d9c5"
     },
     "internal/executionpreflight/preflight_test.go": {
-      "git_blob_sha": "4275d5226b9935cac89099081d1da0f213641863"
+      "git_blob_sha": "4f827679e97f592790878b305980e41aea80b66e"
     },
     "cmd/modops-execution-preflight/main.go": {
       "git_blob_sha": "d4f98216660befb1aa3360d2d8f153ff661cc63b"
