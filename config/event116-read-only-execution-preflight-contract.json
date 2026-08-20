@@ -23,7 +23,7 @@
       "git_blob_sha": "39d9dd38ff67b912d922b1f2c1a635649965d9c5"
     },
     "internal/executionpreflight/preflight_test.go": {
-      "git_blob_sha": "4f827679e97f592790878b305980e41aea80b66e"
+      "git_blob_sha": "e4e1276626f4b1edba85c7957454466b36ac27ec"
     },
     "cmd/modops-execution-preflight/main.go": {
       "git_blob_sha": "d4f98216660befb1aa3360d2d8f153ff661cc63b"
