@@ -220,7 +220,7 @@ func validatePlan(source materializationplan.Plan, options Options) error {
 }
 
 func validateDestination(destinationRoot string) error {
-	if explicitWindowsNamespaceUnsafe(destinationRoot) || !filepath.IsAbs(destinationRoot) {
+	if explicitWindowsNamespaceUnsafe(destinationRoot) || hasDotPathSegment(destinationRoot) || !filepath.IsAbs(destinationRoot) {
 		return ErrDestinationUnsafe
 	}
 	rawRoot := strings.TrimRight(destinationRoot, `/\`)
@@ -274,6 +274,16 @@ func explicitWindowsNamespaceUnsafe(value string) bool {
 	return strings.HasPrefix(normalized, `\\`) ||
 		strings.HasPrefix(lower, `\??\`) ||
 		strings.HasPrefix(lower, `\device\`)
+}
+
+func hasDotPathSegment(value string) bool {
+	normalized := strings.ReplaceAll(value, "/", `\`)
+	for _, segment := range strings.Split(normalized, `\`) {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func requireNoSymlinkAncestors(value string) error {
