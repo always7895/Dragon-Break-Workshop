@@ -17,6 +17,7 @@ import (
 
 	"skyrimmodops/supervisor/internal/executiontranscript"
 	"skyrimmodops/supervisor/internal/materializeexec"
+	"skyrimmodops/supervisor/internal/staticlayout"
 	"skyrimmodops/supervisor/internal/transactionpreflight"
 )
 
@@ -314,15 +315,15 @@ func validateTranscript(source executiontranscript.Transcript, options Options) 
 			return ErrVerificationLimit
 		}
 		switch intent.SourceOverlapClass {
-		case "none":
+		case staticlayout.OverlapNone:
 			if intent.ResolutionDecision != "direct" {
 				return ErrTranscriptBinding
 			}
-		case "identical":
+		case staticlayout.OverlapIdentical:
 			if intent.ResolutionDecision != "dedupe_identical" {
 				return ErrTranscriptBinding
 			}
-		case "conflict":
+		case staticlayout.OverlapConflict:
 			if intent.ResolutionDecision != "select_member" {
 				return ErrTranscriptBinding
 			}
@@ -697,7 +698,6 @@ func windowsSafeRelative(value string) bool {
 			if r < 0x20 || strings.ContainsRune(`<>:"/\\|?*`, r) {
 				return false
 			}
-		}
 	}
 	return true
 }
