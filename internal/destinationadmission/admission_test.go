@@ -52,6 +52,22 @@ func TestInspectAdmitsAbsentChildWithoutSerializingPath(t *testing.T) {
 	}
 }
 
+func TestInspectRejectsUnsafeDestinationRootName(t *testing.T) {
+	for _, name := range []string{"CON", "fresh.", "bad:name"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Inspect(mustPlanJSON(t, validPlan()), Options{
+				DestinationRoot:   filepath.Join(t.TempDir(), name),
+				MaxOperationCount: 10,
+				MaxFileBytes:      1024,
+				MaxTotalBytes:     4096,
+			})
+			if !errors.Is(err, ErrDestinationUnsafe) {
+				t.Fatalf("error = %v, want ErrDestinationUnsafe", err)
+			}
+		})
+	}
+}
+
 func TestInspectRejectsExistingDestination(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "existing")
 	if err := os.Mkdir(root, 0o700); err != nil {
