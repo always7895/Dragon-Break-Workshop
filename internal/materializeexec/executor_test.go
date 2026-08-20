@@ -99,7 +99,7 @@ func TestExecuteRollsBackOnSourceDriftDuringTransaction(t *testing.T) {
 		MaxTotalBytes:     1 << 20,
 	}, hooks{BeforeFileCopy: func(index int, sourcePath, destinationPath string) error {
 		if index == 1 {
-			return os.WriteFile(sourcePath, []byte("changed-after-preflight"), 0o600)
+			return os.WriteFile(sourcePath, []byte("XXXXXXXXXXXXXXX"), 0o600)
 		}
 		return nil
 	}})
