@@ -1,0 +1,51 @@
+{
+  "schema_version": "modops.event114-immutable-materialization-plan-contract.v1",
+  "event": 114,
+  "parent_event": 113,
+  "scope": "DEVELOPMENT_IMMUTABLE_MATERIALIZATION_PLAN_ONLY",
+  "required_gate_marker": "EVENT114_IMMUTABLE_MATERIALIZATION_PLAN=PASS",
+  "required_workflow": ".github/workflows/event114-immutable-materialization-plan.yml",
+  "required_test_command": "go test -count=1 ./internal/materializationplan",
+  "event113_materialization_preflight_required": true,
+  "installation_authorized": false,
+  "byte_binding_method": "git_blob_sha1",
+  "git_blob_sha_includes_size_and_content": true,
+  "bound_files": {
+    "config/event114-immutable-materialization-plan-policy.json": {
+      "size_bytes": 1674,
+      "git_blob_sha": "1e377488acc991910e565e7efa400db9887e1724"
+    },
+    "schemas/event114-immutable-materialization-plan.schema.json": {
+      "size_bytes": 4136,
+      "git_blob_sha": "9b6079d443d47376bae3e16ae9da4d93bc1cebce"
+    },
+    "internal/materializationplan/plan.go": {
+      "size_bytes": 13905,
+      "git_blob_sha": "47df3909038071c76ded2a42e74fbe5b2b7809f8"
+    },
+    "internal/materializationplan/plan_test.go": {
+      "size_bytes": 7026,
+      "git_blob_sha": "58e5b53430f1747baa4c8e01815b7836c654f45c"
+    },
+    "cmd/modops-materialization-plan/main.go": {
+      "size_bytes": 1388,
+      "git_blob_sha": "0017837b452620c69572b2585cc0d81255ae53a1"
+    },
+    ".github/workflows/event114-immutable-materialization-plan.yml": {
+      "size_bytes": 7288,
+      "git_blob_sha": "83a0572605fd408f5a969aa3d22ca412e937d233"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
