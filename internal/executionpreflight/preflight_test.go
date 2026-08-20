@@ -91,14 +91,14 @@ func TestInspectRejectsDestinationIdentityShape(t *testing.T) {
 }
 
 type fixture struct {
-	stagingRoot      string
+	stagingRoot       string
 	destinationParent string
-	destinationRoot  string
-	sourceFile       string
-	content          []byte
-	planBytes        []byte
-	admissionBytes   []byte
-	options          Options
+	destinationRoot   string
+	sourceFile        string
+	content           []byte
+	planBytes         []byte
+	admissionBytes    []byte
+	options           Options
 }
 
 func newFixture(t *testing.T) fixture {
