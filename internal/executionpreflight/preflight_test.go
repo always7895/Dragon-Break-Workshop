@@ -214,8 +214,6 @@ func testPlanSHA256(plan materializationplan.Plan) string {
 }
 
 func testWriteHashField(writer io.Writer, value string) {
-	_, _ = io.WriteString(writer, strconv.Itoa(len(value)))
-	_, _ = io.WriteString(writer, ":")
 	_, _ = io.WriteString(writer, value)
-	_, _ = io.WriteString(writer, "\n")
+	_, _ = writer.Write([]byte{0})
 }
