@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path"
@@ -233,7 +232,7 @@ func executeWithHooks(transcriptBytes, replayPreflightBytes []byte, options Opti
 		if err != nil {
 			return Receipt{}, rollback(err)
 		}
-		if err := verifyRegularFile(destinationFull, resolvedDestinationRoot, intent.SizeBytes, intent.SHA256); err != nil {
+		if err := verifyRegularFile(destinationFull, intent.SizeBytes, intent.SHA256); err != nil {
 			return Receipt{}, rollback(err)
 		}
 	}
@@ -374,7 +373,7 @@ func copyExclusiveVerified(sourceFull, resolvedStagingRoot, destinationFull, des
 	if err != nil || afterSource.Size() != expectedSize || !os.SameFile(opened, afterSource) {
 		return created, ErrSourceIdentity
 	}
-	if err := verifyRegularFile(destinationFull, resolvedDestinationRoot, expectedSize, expectedSHA256); err != nil {
+	if err := verifyRegularFile(destinationFull, expectedSize, expectedSHA256); err != nil {
 		return created, err
 	}
 	return created, nil
@@ -404,21 +403,10 @@ func verifyDestinationParent(destinationRoot, resolvedDestinationRoot, destinati
 	return requireContained(resolvedDestinationRoot, resolvedParent, ErrDestinationDrift)
 }
 
-func verifyRegularFile(filename, resolvedDestinationRoot string, expectedSize int64, expectedSHA256 string) error {
+func verifyRegularFile(filename string, expectedSize int64, expectedSHA256 string) error {
 	info, err := os.Lstat(filename)
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() != expectedSize {
 		return ErrDestinationDrift
-	}
-	resolved, err := filepath.EvalSymlinks(filename)
-	if err != nil {
-		return ErrDestinationDrift
-	}
-	resolvedInfo, err := os.Lstat(resolved)
-	if err != nil || !os.SameFile(info, resolvedInfo) {
-		return ErrDestinationDrift
-	}
-	if err := requireContained(resolvedDestinationRoot, resolved, ErrDestinationDrift); err != nil {
-		return err
 	}
 	file, err := os.Open(filename)
 	if err != nil {
