@@ -22,12 +22,12 @@
       "git_blob_sha": "2988bb81730f45a6fd3086efaa7ca5b397b1dbd5"
     },
     "internal/materializeexec/executor.go": {
-      "size_bytes": 17048,
-      "git_blob_sha": "f92b15115274f0a12f728cc46ab367c6aa93a3ac"
+      "size_bytes": 19264,
+      "git_blob_sha": "e90903b47a5db8b2b85cb3a8167cf11c3fd70ee3"
     },
     "internal/materializeexec/executor_test.go": {
-      "size_bytes": 11335,
-      "git_blob_sha": "62b54113f0f32d1923258be4354cd40e252228b6"
+      "size_bytes": 11327,
+      "git_blob_sha": "9a815a07361810a5b3235d492d0d1fabf87b8f6a"
     },
     "cmd/modops-exclusive-materialize/main.go": {
       "size_bytes": 2622,
