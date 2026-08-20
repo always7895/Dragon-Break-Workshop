@@ -217,6 +217,18 @@ func validatePlan(source materializationplan.Plan, options Options) error {
 }
 
 func validateDestination(destinationRoot string) error {
+	rawRoot := strings.TrimRight(destinationRoot, `/\`)
+	if rawRoot == "" {
+		return ErrDestinationUnsafe
+	}
+	rawLeaf := rawRoot
+	if separator := strings.LastIndexAny(rawRoot, `/\`); separator >= 0 {
+		rawLeaf = rawRoot[separator+1:]
+	}
+	if !windowsSafeRelative(rawLeaf) {
+		return ErrDestinationUnsafe
+	}
+
 	root, err := filepath.Abs(destinationRoot)
 	if err != nil {
 		return ErrDestinationUnsafe
