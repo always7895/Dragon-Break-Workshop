@@ -7,6 +7,7 @@
   "materialization_plan_document_sha256_binding_required": true,
   "source_materialization_plan_sha256_revalidation_required": true,
   "exact_operation_coverage_revalidation_required": true,
+  "target_file_directory_ancestor_conflicts_rejected": true,
   "destination_root_must_be_absent": true,
   "destination_parent_must_exist": true,
   "destination_parent_must_be_directory": true,
