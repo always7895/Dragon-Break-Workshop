@@ -69,10 +69,10 @@ jobs:
             $path = $property.Name
             $spec = $property.Value
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing bound file $path" }
-            $item = Get-Item -LiteralPath $path
-            if ($item.Length -ne [int64]$spec.size_bytes) { throw "Size mismatch: $path" }
             $blob = (git hash-object -- $path).Trim()
             if ($LASTEXITCODE -ne 0 -or $blob -ne [string]$spec.git_blob_sha) { throw "Git blob mismatch: $path" }
+            $blobSize = (git cat-file -s $blob).Trim()
+            if ($LASTEXITCODE -ne 0 -or [int64]$blobSize -ne [int64]$spec.size_bytes) { throw "Git blob size mismatch: $path" }
           }
           $policy = Read-Utf8Json 'config/event119-exclusive-materialization-executor-policy.json'
           if ($policy.schema_version -ne 'modops.event119-exclusive-materialization-executor-policy.v1') { throw 'Unexpected Event119 policy' }
