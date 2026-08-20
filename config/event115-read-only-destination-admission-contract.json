@@ -18,13 +18,13 @@
       "git_blob_sha": "a45f7b2a1bd8c2ad175874c84520539fe87223b5"
     },
     "internal/destinationadmission/admission.go": {
-      "git_blob_sha": "efbe8eabbd679316b3f74c37fdc35d53b6dfa179"
+      "git_blob_sha": "c3696879e051cbdab69b59863748b4234fb25418"
     },
     "internal/destinationadmission/admission_test.go": {
       "git_blob_sha": "d515d4174e2927e34211e638213007a9c3956ef7"
     },
     "internal/destinationadmission/absolute_root_test.go": {
-      "git_blob_sha": "fbc6bf7ac5d4b6283977fd022954a7366badf97f"
+      "git_blob_sha": "9ea0859acb5eefb77e89ad825f7c6e5502037862"
     },
     "cmd/modops-destination-preflight/main.go": {
       "git_blob_sha": "2232ebb0b090e470e1ed537aa63d09e0d8d885de"
