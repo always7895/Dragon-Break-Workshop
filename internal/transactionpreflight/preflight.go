@@ -22,7 +22,7 @@ import (
 const SchemaVersion = "modops.event118-read-only-transaction-replay-preflight.v1"
 
 var (
-	ErrInvalidInput        = errors.New("invalid Event118 transaction replay preflight input")
+	ErrInvalidInput       = errors.New("invalid Event118 transaction replay preflight input")
 	ErrUnsafeTranscript   = errors.New("unsafe Event117 execution transcript")
 	ErrTranscriptIdentity = errors.New("Event117 transaction transcript identity mismatch")
 	ErrDestinationUnsafe  = errors.New("unsafe transaction destination")
