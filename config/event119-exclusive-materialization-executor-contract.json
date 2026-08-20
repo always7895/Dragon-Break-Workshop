@@ -34,8 +34,8 @@
       "git_blob_sha": "40c63a1ba856f12ddfdf73cf000ba206feeed9e8"
     },
     ".github/workflows/event119-exclusive-materialization-executor.yml": {
-      "size_bytes": 8146,
-      "git_blob_sha": "c2e6ebdd5c1d627226de72d3dd3b380069bc5acb"
+      "size_bytes": 8190,
+      "git_blob_sha": "6410ec3a4ce0db5729bbff78af0a8e2ed923ba61"
     }
   },
   "runtime_safety_contract_unchanged": true,
