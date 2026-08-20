@@ -1,0 +1,54 @@
+{
+  "schema_version": "modops.event119-exclusive-materialization-executor-contract.v1",
+  "event": 119,
+  "parent_event": 118,
+  "scope": "DEVELOPMENT_EXCLUSIVE_MATERIALIZATION_EXECUTOR",
+  "required_gate_marker": "EVENT119_EXCLUSIVE_MATERIALIZATION=PASS",
+  "required_workflow": ".github/workflows/event119-exclusive-materialization-executor.yml",
+  "required_test_command": "go test -count=1 ./internal/materializeexec",
+  "event117_execution_transcript_required": true,
+  "event118_replay_preflight_required": true,
+  "development_materialization_authorized": true,
+  "installation_authorized": false,
+  "byte_binding_method": "git_blob_sha1",
+  "git_blob_sha_includes_size_and_content": true,
+  "bound_files": {
+    "config/event119-exclusive-materialization-executor-policy.json": {
+      "size_bytes": 2204,
+      "git_blob_sha": "8775c3622de4b63ab907356dcaefa8fa00558677"
+    },
+    "schemas/event119-exclusive-materialization-receipt.schema.json": {
+      "size_bytes": 3374,
+      "git_blob_sha": "2988bb81730f45a6fd3086efaa7ca5b397b1dbd5"
+    },
+    "internal/materializeexec/executor.go": {
+      "size_bytes": 17048,
+      "git_blob_sha": "f92b15115274f0a12f728cc46ab367c6aa93a3ac"
+    },
+    "internal/materializeexec/executor_test.go": {
+      "size_bytes": 11335,
+      "git_blob_sha": "62b54113f0f32d1923258be4354cd40e252228b6"
+    },
+    "cmd/modops-exclusive-materialize/main.go": {
+      "size_bytes": 2622,
+      "git_blob_sha": "40c63a1ba856f12ddfdf73cf000ba206feeed9e8"
+    },
+    ".github/workflows/event119-exclusive-materialization-executor.yml": {
+      "size_bytes": 8146,
+      "git_blob_sha": "c2e6ebdd5c1d627226de72d3dd3b380069bc5acb"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "runtime_supervisor_integration": false,
+    "source_promotion_to_main": false
+  }
+}
