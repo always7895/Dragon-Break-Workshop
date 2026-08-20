@@ -1,0 +1,55 @@
+{
+  "schema_version": "modops.event118-read-only-transaction-replay-preflight-contract.v1",
+  "event": 118,
+  "parent_event": 117,
+  "scope": "DEVELOPMENT_READ_ONLY_TRANSACTION_REPLAY_PREFLIGHT",
+  "required_gate_marker": "EVENT118_READ_ONLY_TRANSACTION_REPLAY_PREFLIGHT=PASS",
+  "required_workflow": ".github/workflows/event118-read-only-transaction-replay-preflight.yml",
+  "required_test_command": "go test -count=1 ./internal/transactionpreflight",
+  "event117_execution_transcript_required": true,
+  "destination_creation_authorized": false,
+  "materialization_authorized": false,
+  "installation_authorized": false,
+  "byte_binding_method": "git_blob_sha1",
+  "git_blob_sha_includes_size_and_content": true,
+  "bound_files": {
+    "config/event118-read-only-transaction-replay-preflight-policy.json": {
+      "size_bytes": 2146,
+      "git_blob_sha": "e229628951a04291b6f29102c686b4bf4fc2bd97"
+    },
+    "schemas/event118-read-only-transaction-replay-preflight.schema.json": {
+      "size_bytes": 3126,
+      "git_blob_sha": "25c24e4c8e2a5fe7af01234df3820665fb060d45"
+    },
+    "internal/transactionpreflight/preflight.go": {
+      "size_bytes": 21313,
+      "git_blob_sha": "30bef3c2603be3f3bb48448629d98be67625d688"
+    },
+    "internal/transactionpreflight/preflight_test.go": {
+      "size_bytes": 9032,
+      "git_blob_sha": "2019c348fb481606db1870927002a251c87b16e9"
+    },
+    "cmd/modops-transaction-replay-preflight/main.go": {
+      "size_bytes": 2127,
+      "git_blob_sha": "ea91b03c496a5114333a902d23146369088b7db6"
+    },
+    ".github/workflows/event118-read-only-transaction-replay-preflight.yml": {
+      "size_bytes": 8066,
+      "git_blob_sha": "cd22920a3774aef0c3d54abe3263afdd7e33928b"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "destination_creation": false,
+    "materialization": false,
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
