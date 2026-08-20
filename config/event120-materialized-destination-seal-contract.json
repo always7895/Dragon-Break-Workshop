@@ -16,7 +16,7 @@
       "git_blob_sha": "3fc6faa7a9c5be4ff7da4bc7c1c43ca19c27ef59"
     },
     "internal/materializationverify/verifier.go": {
-      "git_blob_sha": "1c4f5a8a6e4fae4c97c7ad64a93941be85c0adcc"
+      "git_blob_sha": "9da3b53d5452c4c4ecb9c90b37f76b6f95c7eae9"
     },
     "internal/materializationverify/verifier_test.go": {
       "git_blob_sha": "d548350193a0bbbb92b6ad3e5ff2c95ea8351077"
