@@ -1,0 +1,45 @@
+{
+  "schema_version": "modops.event115-read-only-destination-admission-contract.v1",
+  "event": 115,
+  "parent_event": 114,
+  "scope": "DEVELOPMENT_READ_ONLY_DESTINATION_ADMISSION_ONLY",
+  "required_gate_marker": "EVENT115_READ_ONLY_DESTINATION_ADMISSION=PASS",
+  "required_workflow": ".github/workflows/event115-read-only-destination-admission.yml",
+  "required_test_command": "go test -count=1 ./internal/destinationadmission",
+  "event114_materialization_plan_required": true,
+  "installation_authorized": false,
+  "byte_binding_method": "git_blob_sha1",
+  "git_blob_sha_includes_size_and_content": true,
+  "bound_files": {
+    "config/event115-read-only-destination-admission-policy.json": {
+      "git_blob_sha": "664c2bd167464bad88d1c2757eeaef98899f428d"
+    },
+    "schemas/event115-read-only-destination-admission.schema.json": {
+      "git_blob_sha": "a45f7b2a1bd8c2ad175874c84520539fe87223b5"
+    },
+    "internal/destinationadmission/admission.go": {
+      "git_blob_sha": "4bfc95e4d67e19d329825366ea98166d3a49f530"
+    },
+    "internal/destinationadmission/admission_test.go": {
+      "git_blob_sha": "0c2dc964ccc1cd7028fce800fdc74a840865928f"
+    },
+    "cmd/modops-destination-preflight/main.go": {
+      "git_blob_sha": "2232ebb0b090e470e1ed537aa63d09e0d8d885de"
+    },
+    ".github/workflows/event115-read-only-destination-admission.yml": {
+      "git_blob_sha": "e2d33990e8fa28f2b197010a8abcb71204c7c620"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
