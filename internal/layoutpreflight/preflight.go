@@ -375,8 +375,16 @@ func selectedRegularFile(root string, placement layoutresolution.Placement) (os.
 }
 
 func requireStablePath(value string) error {
+	originalInfo, err := os.Lstat(value)
+	if err != nil || originalInfo.Mode()&os.ModeSymlink != 0 {
+		return ErrStagingPathRedirect
+	}
 	resolved, err := filepath.EvalSymlinks(value)
-	if err != nil || !samePath(value, resolved) {
+	if err != nil {
+		return ErrStagingPathRedirect
+	}
+	resolvedInfo, err := os.Lstat(resolved)
+	if err != nil || !os.SameFile(originalInfo, resolvedInfo) {
 		return ErrStagingPathRedirect
 	}
 	return nil
