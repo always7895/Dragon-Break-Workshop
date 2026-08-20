@@ -12,22 +12,22 @@
   "git_blob_sha_includes_size_and_content": true,
   "bound_files": {
     "config/event115-read-only-destination-admission-policy.json": {
-      "git_blob_sha": "3c55ef3c62c5e91b1e597b9e9bbecf2e9c1ee15b"
+      "git_blob_sha": "ff124aeef372a04188cb75a67bf6cdcd4b0d4950"
     },
     "schemas/event115-read-only-destination-admission.schema.json": {
       "git_blob_sha": "a45f7b2a1bd8c2ad175874c84520539fe87223b5"
     },
     "internal/destinationadmission/admission.go": {
-      "git_blob_sha": "927e5d7a1ea849a7c971c903cb6d1bfa5be54d80"
+      "git_blob_sha": "dc9c6ebab1a46b8ed8795931107e2b1bfba91c85"
     },
     "internal/destinationadmission/admission_test.go": {
-      "git_blob_sha": "f628b89b30e56c385649446bbbcceb859ca55e99"
+      "git_blob_sha": "6761833ed144ddf6609c87a0011ff7e961398069"
     },
     "cmd/modops-destination-preflight/main.go": {
       "git_blob_sha": "2232ebb0b090e470e1ed537aa63d09e0d8d885de"
     },
     ".github/workflows/event115-read-only-destination-admission.yml": {
-      "git_blob_sha": "7932777f883099c668883ffabe999b027e652abe"
+      "git_blob_sha": "be4648131a2abb209e89c80d82f781441ac22f4e"
     }
   },
   "runtime_safety_contract_unchanged": true,
