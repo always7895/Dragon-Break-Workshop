@@ -14,28 +14,22 @@
   "git_blob_sha_includes_size_and_content": true,
   "bound_files": {
     "config/event119-exclusive-materialization-executor-policy.json": {
-      "size_bytes": 2204,
       "git_blob_sha": "8775c3622de4b63ab907356dcaefa8fa00558677"
     },
     "schemas/event119-exclusive-materialization-receipt.schema.json": {
-      "size_bytes": 3374,
       "git_blob_sha": "2988bb81730f45a6fd3086efaa7ca5b397b1dbd5"
     },
     "internal/materializeexec/executor.go": {
-      "size_bytes": 19257,
       "git_blob_sha": "4112e3798bf7522b323ccb29ff859ffd75563bda"
     },
     "internal/materializeexec/executor_test.go": {
-      "size_bytes": 11327,
       "git_blob_sha": "9a815a07361810a5b3235d492d0d1fabf87b8f6a"
     },
     "cmd/modops-exclusive-materialize/main.go": {
-      "size_bytes": 2622,
       "git_blob_sha": "40c63a1ba856f12ddfdf73cf000ba206feeed9e8"
     },
     ".github/workflows/event119-exclusive-materialization-executor.yml": {
-      "size_bytes": 8190,
-      "git_blob_sha": "6410ec3a4ce0db5729bbff78af0a8e2ed923ba61"
+      "git_blob_sha": "a7963e7d4a4a1a00d831c04c070cedb0277746c2"
     }
   },
   "runtime_safety_contract_unchanged": true,
