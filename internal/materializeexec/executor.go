@@ -161,12 +161,25 @@ func executeWithHooks(transcriptBytes, replayPreflightBytes []byte, options Opti
 		return cause
 	}
 
+	destinationParent := filepath.Dir(destinationRoot)
+	parentBefore, err := os.Lstat(destinationParent)
+	if err != nil || !parentBefore.IsDir() || parentBefore.Mode()&os.ModeSymlink != 0 {
+		return Receipt{}, ErrDestinationUnsafe
+	}
 	if err := os.Mkdir(destinationRoot, 0o755); err != nil {
 		return Receipt{}, ErrDestinationUnsafe
 	}
 	createdDirs = append(createdDirs, destinationRoot)
-	if err := verifyCreatedDirectory(destinationRoot, filepath.Dir(destinationRoot)); err != nil {
+	parentAfter, err := os.Lstat(destinationParent)
+	if err != nil || !parentAfter.IsDir() || parentAfter.Mode()&os.ModeSymlink != 0 || !os.SameFile(parentBefore, parentAfter) {
+		return Receipt{}, rollback(ErrDestinationDrift)
+	}
+	if err := verifyCreatedDirectory(destinationRoot, destinationParent); err != nil {
 		return Receipt{}, rollback(err)
+	}
+	resolvedDestinationRoot, err := filepath.EvalSymlinks(destinationRoot)
+	if err != nil {
+		return Receipt{}, rollback(ErrDestinationDrift)
 	}
 
 	for _, intent := range transcript.DirectoryIntents {
@@ -202,10 +215,13 @@ func executeWithHooks(transcriptBytes, replayPreflightBytes []byte, options Opti
 				return Receipt{}, rollback(err)
 			}
 		}
-		if err := copyExclusiveVerified(sourceFull, resolvedStagingRoot, destinationFull, intent.SizeBytes, intent.SHA256); err != nil {
+		created, err := copyExclusiveVerified(sourceFull, resolvedStagingRoot, destinationFull, destinationRoot, resolvedDestinationRoot, intent.SizeBytes, intent.SHA256)
+		if created {
+			createdFiles = append(createdFiles, destinationFull)
+		}
+		if err != nil {
 			return Receipt{}, rollback(err)
 		}
-		createdFiles = append(createdFiles, destinationFull)
 		materializedBytes += intent.SizeBytes
 	}
 	if len(createdFiles) != transcript.PlannedFileCount || materializedBytes != transcript.PlannedBytes {
@@ -217,7 +233,7 @@ func executeWithHooks(transcriptBytes, replayPreflightBytes []byte, options Opti
 		if err != nil {
 			return Receipt{}, rollback(err)
 		}
-		if err := verifyRegularFile(destinationFull, intent.SizeBytes, intent.SHA256); err != nil {
+		if err := verifyRegularFile(destinationFull, resolvedDestinationRoot, intent.SizeBytes, intent.SHA256); err != nil {
 			return Receipt{}, rollback(err)
 		}
 	}
@@ -302,36 +318,40 @@ func verifyCreatedDirectory(full, expectedRoot string) error {
 	return nil
 }
 
-func copyExclusiveVerified(sourceFull, resolvedStagingRoot, destinationFull string, expectedSize int64, expectedSHA256 string) error {
+func copyExclusiveVerified(sourceFull, resolvedStagingRoot, destinationFull, destinationRoot, resolvedDestinationRoot string, expectedSize int64, expectedSHA256 string) (bool, error) {
 	before, err := os.Lstat(sourceFull)
 	if err != nil || !before.Mode().IsRegular() || before.Mode()&os.ModeSymlink != 0 || before.Size() != expectedSize {
-		return ErrSourceIdentity
+		return false, ErrSourceIdentity
 	}
 	resolvedSource, err := filepath.EvalSymlinks(sourceFull)
 	if err != nil {
-		return ErrSourceIdentity
+		return false, ErrSourceIdentity
 	}
 	if err := requireContained(resolvedStagingRoot, resolvedSource, ErrSourceIdentity); err != nil {
-		return err
+		return false, err
 	}
 	resolvedInfo, err := os.Lstat(resolvedSource)
 	if err != nil || !os.SameFile(before, resolvedInfo) {
-		return ErrSourceIdentity
+		return false, ErrSourceIdentity
 	}
 	source, err := os.Open(sourceFull)
 	if err != nil {
-		return ErrSourceIdentity
+		return false, ErrSourceIdentity
 	}
 	defer source.Close()
 	opened, err := source.Stat()
 	if err != nil || !opened.Mode().IsRegular() || opened.Size() != expectedSize || !os.SameFile(before, opened) {
-		return ErrSourceIdentity
+		return false, ErrSourceIdentity
+	}
+	if err := verifyDestinationParent(destinationRoot, resolvedDestinationRoot, destinationFull); err != nil {
+		return false, err
 	}
 
 	destination, err := os.OpenFile(destinationFull, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return ErrDestinationDrift
+		return false, ErrDestinationDrift
 	}
+	created := true
 	closed := false
 	defer func() {
 		if !closed {
@@ -341,29 +361,64 @@ func copyExclusiveVerified(sourceFull, resolvedStagingRoot, destinationFull stri
 	hash := sha256.New()
 	written, err := io.Copy(io.MultiWriter(destination, hash), source)
 	if err != nil || written != expectedSize || strings.ToUpper(hex.EncodeToString(hash.Sum(nil))) != expectedSHA256 {
-		return ErrSourceIdentity
+		return created, ErrSourceIdentity
 	}
 	if err := destination.Sync(); err != nil {
-		return ErrDestinationDrift
+		return created, ErrDestinationDrift
 	}
 	if err := destination.Close(); err != nil {
-		return ErrDestinationDrift
+		return created, ErrDestinationDrift
 	}
 	closed = true
 	afterSource, err := source.Stat()
 	if err != nil || afterSource.Size() != expectedSize || !os.SameFile(opened, afterSource) {
-		return ErrSourceIdentity
+		return created, ErrSourceIdentity
 	}
-	if err := verifyRegularFile(destinationFull, expectedSize, expectedSHA256); err != nil {
-		return err
+	if err := verifyRegularFile(destinationFull, resolvedDestinationRoot, expectedSize, expectedSHA256); err != nil {
+		return created, err
 	}
-	return nil
+	return created, nil
 }
 
-func verifyRegularFile(filename string, expectedSize int64, expectedSHA256 string) error {
+func verifyDestinationParent(destinationRoot, resolvedDestinationRoot, destinationFull string) error {
+	parent := filepath.Dir(destinationFull)
+	parentInfo, err := os.Lstat(parent)
+	if err != nil || !parentInfo.IsDir() || parentInfo.Mode()&os.ModeSymlink != 0 {
+		return ErrDestinationDrift
+	}
+	resolvedParent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return ErrDestinationDrift
+	}
+	resolvedInfo, err := os.Lstat(resolvedParent)
+	if err != nil || !os.SameFile(parentInfo, resolvedInfo) {
+		return ErrDestinationDrift
+	}
+	if filepath.Clean(parent) == filepath.Clean(destinationRoot) {
+		rootInfo, err := os.Lstat(destinationRoot)
+		if err != nil || !os.SameFile(parentInfo, rootInfo) {
+			return ErrDestinationDrift
+		}
+		return nil
+	}
+	return requireContained(resolvedDestinationRoot, resolvedParent, ErrDestinationDrift)
+}
+
+func verifyRegularFile(filename, resolvedDestinationRoot string, expectedSize int64, expectedSHA256 string) error {
 	info, err := os.Lstat(filename)
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() != expectedSize {
 		return ErrDestinationDrift
+	}
+	resolved, err := filepath.EvalSymlinks(filename)
+	if err != nil {
+		return ErrDestinationDrift
+	}
+	resolvedInfo, err := os.Lstat(resolved)
+	if err != nil || !os.SameFile(info, resolvedInfo) {
+		return ErrDestinationDrift
+	}
+	if err := requireContained(resolvedDestinationRoot, resolved, ErrDestinationDrift); err != nil {
+		return err
 	}
 	file, err := os.Open(filename)
 	if err != nil {
