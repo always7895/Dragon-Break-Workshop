@@ -11,6 +11,8 @@
   "destination_root_must_be_absent": true,
   "destination_root_absolute_required": true,
   "destination_root_windows_safe_name_required": true,
+  "destination_root_explicit_network_namespace_allowed": false,
+  "destination_root_device_namespace_allowed": false,
   "destination_parent_must_exist": true,
   "destination_parent_must_be_directory": true,
   "destination_parent_symlink_allowed": false,
