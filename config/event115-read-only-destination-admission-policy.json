@@ -9,6 +9,7 @@
   "exact_operation_coverage_revalidation_required": true,
   "target_file_directory_ancestor_conflicts_rejected": true,
   "destination_root_must_be_absent": true,
+  "destination_root_absolute_required": true,
   "destination_root_windows_safe_name_required": true,
   "destination_parent_must_exist": true,
   "destination_parent_must_be_directory": true,
