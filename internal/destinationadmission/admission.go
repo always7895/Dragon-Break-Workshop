@@ -11,7 +11,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -241,7 +240,7 @@ func validateDestination(destinationRoot string) error {
 		return err
 	}
 	resolved, err := filepath.EvalSymlinks(parent)
-	if err != nil || !samePath(parent, resolved) {
+	if err != nil {
 		return ErrDestinationUnsafe
 	}
 	resolvedInfo, err := os.Lstat(resolved)
@@ -264,15 +263,6 @@ func requireNoSymlinkAncestors(value string) error {
 		}
 		current = next
 	}
-}
-
-func samePath(a, b string) bool {
-	a = filepath.Clean(a)
-	b = filepath.Clean(b)
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
 }
 
 func planSHA256(documentSHA256, sourcePreflightSHA256, targetRoot string, operations []materializationplan.Operation) string {
