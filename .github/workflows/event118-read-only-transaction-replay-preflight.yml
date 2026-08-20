@@ -1,0 +1,109 @@
+name: Event118 Read-only Transaction Replay Preflight
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: event118-read-only-transaction-replay-preflight-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  transaction-replay-preflight:
+    if: ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/develop/')))
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 45
+    steps:
+      - name: Runner safety preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows') { throw "Expected Windows runner, got $env:RUNNER_OS" }
+          if ($env:RUNNER_ARCH -ne 'X64') { throw "Expected X64 runner, got $env:RUNNER_ARCH" }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid validation SHA' }
+          if ($env:NEXUS_API_KEY) { throw 'Event118 CI must not receive NEXUS_API_KEY' }
+          git config --global core.autocrlf false
+          Write-Host 'EVENT118_SELF_HOSTED_RUNNER_PREFLIGHT=PASS'
+      - name: Checkout exact development head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+      - name: Verify checkout identity
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VALIDATION_SHA) { throw 'Checkout identity mismatch' }
+          Write-Host 'EVENT118_EXACT_HEAD_CHECKOUT=PASS'
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify Event118 contract and safety policy
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Read-Utf8Json([string]$Path) {
+            $resolved = (Resolve-Path -LiteralPath $Path).Path
+            $text = [System.IO.File]::ReadAllText($resolved, [System.Text.Encoding]::UTF8)
+            return ($text | ConvertFrom-Json)
+          }
+          $contract = Read-Utf8Json 'config/event118-read-only-transaction-replay-preflight-contract.json'
+          if ($contract.schema_version -ne 'modops.event118-read-only-transaction-replay-preflight-contract.v1' -or $contract.event -ne 118 -or $contract.parent_event -ne 117) { throw 'Unexpected Event118 contract' }
+          if (-not $contract.development_only -or $contract.production_scope_included) { throw 'Event118 development boundary mismatch' }
+          if (-not $contract.event117_execution_transcript_required -or $contract.destination_creation_authorized -or $contract.materialization_authorized -or $contract.installation_authorized) { throw 'Event118 execution boundary mismatch' }
+          if ($contract.byte_binding_method -ne 'git_blob_sha1' -or -not $contract.git_blob_sha_includes_size_and_content) { throw 'Event118 byte binding mismatch' }
+          foreach ($property in $contract.production_boundaries.PSObject.Properties) {
+            if ([bool]$property.Value) { throw "Production boundary opened: $($property.Name)" }
+          }
+          foreach ($property in $contract.bound_files.PSObject.Properties) {
+            $path = $property.Name
+            $spec = $property.Value
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing bound file $path" }
+            $item = Get-Item -LiteralPath $path
+            if ($item.Length -ne [int64]$spec.size_bytes) { throw "Size mismatch: $path" }
+            $blob = (git hash-object -- $path).Trim()
+            if ($LASTEXITCODE -ne 0 -or $blob -ne [string]$spec.git_blob_sha) { throw "Git blob mismatch: $path" }
+          }
+          $policy = Read-Utf8Json 'config/event118-read-only-transaction-replay-preflight-policy.json'
+          if ($policy.schema_version -ne 'modops.event118-read-only-transaction-replay-preflight-policy.v1') { throw 'Unexpected Event118 policy' }
+          if (-not $policy.event117_execution_transcript_required -or -not $policy.execution_transcript_document_sha256_binding_required -or -not $policy.transaction_transcript_identity_revalidation_required -or -not $policy.exclusive_creation_semantics_revalidation_required) { throw 'Event118 input binding weakened' }
+          if (-not $policy.exact_directory_intent_coverage_required -or -not $policy.exact_file_intent_coverage_required -or -not $policy.parent_before_child_directory_order_required -or -not $policy.case_insensitive_target_uniqueness_required -or -not $policy.file_directory_ancestor_collision_rejected -or -not $policy.duplicate_source_rejected) { throw 'Event118 topology boundary weakened' }
+          if (-not $policy.destination_id_exact_match_required -or -not $policy.destination_root_must_remain_absent -or -not $policy.destination_parent_must_exist_and_be_unredirected -or -not $policy.source_identity_recheck_required -or -not $policy.source_path_resolution_recheck_required) { throw 'Event118 replay boundary weakened' }
+          if (-not $policy.explicit_max_file_count_required -or -not $policy.explicit_max_directory_count_required -or -not $policy.explicit_max_file_bytes_required -or -not $policy.explicit_max_total_bytes_required -or -not $policy.aggregate_byte_overflow_fail_closed -or -not $policy.rollback_on_failure_requirement_preserved) { throw 'Event118 verification limits weakened' }
+          if ($policy.absolute_source_path_serialization_allowed -or $policy.absolute_destination_path_serialization_allowed -or $policy.source_file_content_serialization_allowed) { throw 'Event118 privacy boundary weakened' }
+          if (-not $policy.source_filesystem_reads_allowed -or -not $policy.destination_filesystem_reads_allowed -or $policy.filesystem_writes_allowed -or $policy.destination_creation_authorized -or $policy.materialization_authorized -or $policy.installation_authorized -or $policy.formal_profile_write_authorized -or $policy.mod_activation_authorized -or $policy.loot_apply_authorized -or $policy.load_order_apply_authorized -or $policy.provider_calls_allowed -or $policy.network_calls_allowed -or $policy.cloud_automatic_invocation -or $policy.production_scope_included) { throw 'Event118 production boundary opened' }
+          if (-not $policy.ci_requires_nexus_api_key_absent -or -not $policy.ci_synthetic_filesystem_only -or -not $policy.development_only) { throw 'Event118 CI isolation weakened' }
+          Write-Host 'EVENT118_READ_ONLY_TRANSACTION_REPLAY_PREFLIGHT_CONTRACT=PASS'
+      - name: Verify modules
+        run: go mod verify
+      - name: Check Go formatting
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $unformatted = @(gofmt -l .)
+          if ($unformatted.Count -ne 0) {
+            $unformatted | ForEach-Object { Write-Host $_ }
+            throw 'gofmt produced unformatted paths'
+          }
+      - name: Transaction replay preflight unit tests
+        run: go test -count=1 ./internal/transactionpreflight
+      - name: Transaction replay preflight CLI compile test
+        run: go test -count=1 ./cmd/modops-transaction-replay-preflight
+      - name: Vet transaction replay preflight surface
+        run: go vet ./internal/transactionpreflight ./cmd/modops-transaction-replay-preflight
+      - name: Deterministic UTF-8 credential leak scan
+        run: go run ./cmd/modops-secret-scan --root .
+      - name: Deterministic UTF-16 credential leak scan
+        run: go run ./cmd/modops-utf16-secret-scan --root .
+      - name: Event118 result
+        run: echo EVENT118_READ_ONLY_TRANSACTION_REPLAY_PREFLIGHT=PASS
