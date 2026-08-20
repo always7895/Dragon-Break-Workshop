@@ -206,9 +206,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          go build -mod=readonly -trimpath -o out\ModOpsHardwareProfile.exe ./cmd/modops-hardware-profile
-          if ($LASTEXITCODE -ne 0) { throw 'Hardware collector build failed' }
-          $lines = @(& .\out\ModOpsHardwareProfile.exe)
+          $lines = @(go run -mod=readonly ./cmd/modops-hardware-profile)
           if ($LASTEXITCODE -ne 0) { throw 'Hardware collector failed' }
           $text = $lines -join "`r`n"
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
