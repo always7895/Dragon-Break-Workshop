@@ -1,0 +1,51 @@
+{
+  "schema_version": "modops.event113-read-only-materialization-preflight-contract.v1",
+  "event": 113,
+  "parent_event": 112,
+  "scope": "DEVELOPMENT_READ_ONLY_MATERIALIZATION_PREFLIGHT",
+  "required_gate_marker": "EVENT113_READ_ONLY_MATERIALIZATION_PREFLIGHT=PASS",
+  "required_workflow": ".github/workflows/event113-read-only-materialization-preflight.yml",
+  "required_test_command": "go test -count=1 ./internal/layoutpreflight",
+  "event112_static_layout_resolution_required": true,
+  "installation_authorized": false,
+  "byte_binding_method": "git_blob_sha1",
+  "git_blob_sha_includes_size_and_content": true,
+  "bound_files": {
+    "config/event113-read-only-materialization-preflight-policy.json": {
+      "size_bytes": 1802,
+      "git_blob_sha": "f4e7956400f8529d3a2b56ef9f20410bb241f17f"
+    },
+    "schemas/event113-read-only-materialization-preflight.schema.json": {
+      "size_bytes": 3898,
+      "git_blob_sha": "61c6feba8ee2007944745bacb9fd9fe66a800c4c"
+    },
+    "internal/layoutpreflight/preflight.go": {
+      "size_bytes": 20938,
+      "git_blob_sha": "f51cc1101d8f3b936b86c30aefb812cb71d1d97c"
+    },
+    "internal/layoutpreflight/preflight_test.go": {
+      "size_bytes": 8434,
+      "git_blob_sha": "171615b0eabe8bd7c6e228d32818d8110a491723"
+    },
+    "cmd/modops-layout-preflight/main.go": {
+      "size_bytes": 1666,
+      "git_blob_sha": "18234da3b4ca4719d44196d7ec3f0018d4ab86ce"
+    },
+    ".github/workflows/event113-read-only-materialization-preflight.yml": {
+      "size_bytes": 7399,
+      "git_blob_sha": "ccf2c74bc28131e383a46b10997390f0c4e3ab27"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
