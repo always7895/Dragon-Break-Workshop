@@ -1,0 +1,50 @@
+{
+  "schema_version": "modops.event117-immutable-exclusive-creation-transcript-contract.v1",
+  "event": 117,
+  "parent_event": 116,
+  "scope": "DEVELOPMENT_IMMUTABLE_EXCLUSIVE_CREATION_TRANSCRIPT_ONLY",
+  "required_gate_marker": "EVENT117_IMMUTABLE_EXCLUSIVE_CREATION_TRANSCRIPT=PASS",
+  "required_workflow": ".github/workflows/event117-immutable-exclusive-creation-transcript.yml",
+  "required_test_command": "go test -count=1 ./internal/executiontranscript",
+  "event114_materialization_plan_required": true,
+  "event116_execution_preflight_required": true,
+  "destination_creation_authorized": false,
+  "materialization_authorized": false,
+  "installation_authorized": false,
+  "byte_binding_method": "git_blob_sha1",
+  "git_blob_sha_includes_size_and_content": true,
+  "bound_files": {
+    "config/event117-immutable-exclusive-creation-transcript-policy.json": {
+      "git_blob_sha": "63035d2c944df4c5bf7483f82318671a69e4907a"
+    },
+    "schemas/event117-immutable-exclusive-creation-transcript.schema.json": {
+      "git_blob_sha": "5d2b28d75792b0b6c836c99984a6d95f4c0b0950"
+    },
+    "internal/executiontranscript/transcript.go": {
+      "git_blob_sha": "98fbe0790669a7ecb368378450f2cd8c570cf6b0"
+    },
+    "internal/executiontranscript/transcript_test.go": {
+      "git_blob_sha": "48b6809751267cda232621ce4a468fbccf1ca9db"
+    },
+    "cmd/modops-execution-transcript/main.go": {
+      "git_blob_sha": "596e9f33060aa1e5ac85f698c627aa74f369c9f4"
+    },
+    ".github/workflows/event117-immutable-exclusive-creation-transcript.yml": {
+      "git_blob_sha": "4206e32b7ba69677ec04f84a5986154f8aeebf97"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "destination_creation": false,
+    "materialization": false,
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
