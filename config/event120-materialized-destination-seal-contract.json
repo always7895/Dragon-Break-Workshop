@@ -1,0 +1,44 @@
+{
+  "schema_version": "modops.event120-materialized-destination-seal-contract.v1",
+  "event": 120,
+  "parent_event": 119,
+  "scope": "DEVELOPMENT_READ_ONLY_MATERIALIZED_DESTINATION_VERIFICATION",
+  "required_gate_marker": "EVENT120_MATERIALIZED_DESTINATION_SEAL=PASS",
+  "required_workflow": ".github/workflows/event120-materialized-destination-seal.yml",
+  "required_test_command": "go test -count=1 ./internal/materializationverify",
+  "event119_materialization_receipt_required": true,
+  "installation_authorized": false,
+  "bound_files": {
+    "config/event120-materialized-destination-seal-policy.json": {
+      "git_blob_sha": "9c180fed95d4071043b86814f2f02a0321b1aeb2"
+    },
+    "schemas/event120-materialized-destination-seal.schema.json": {
+      "git_blob_sha": "3fc6faa7a9c5be4ff7da4bc7c1c43ca19c27ef59"
+    },
+    "internal/materializationverify/verifier.go": {
+      "git_blob_sha": "8df4f0f512d9ab12551dbcbd05b65d4b3044fae5"
+    },
+    "internal/materializationverify/verifier_test.go": {
+      "git_blob_sha": "d548350193a0bbbb92b6ad3e5ff2c95ea8351077"
+    },
+    "cmd/modops-materialization-verify/main.go": {
+      "git_blob_sha": "afc7a134f48c54bc3e8181b5f8782fcabb6f02dd"
+    },
+    ".github/workflows/event120-materialized-destination-seal.yml": {
+      "git_blob_sha": "abee34a942e283656c5c7e47035fcba48cc3579e"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "runtime_supervisor_integration": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
