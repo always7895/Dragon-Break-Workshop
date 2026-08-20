@@ -1,0 +1,49 @@
+{
+  "schema_version": "modops.event116-read-only-execution-preflight-contract.v1",
+  "event": 116,
+  "parent_event": 115,
+  "scope": "DEVELOPMENT_READ_ONLY_EXECUTION_PREFLIGHT_ONLY",
+  "required_gate_marker": "EVENT116_READ_ONLY_EXECUTION_PREFLIGHT=PASS",
+  "required_workflow": ".github/workflows/event116-read-only-execution-preflight.yml",
+  "required_test_command": "go test -count=1 ./internal/executionpreflight",
+  "event114_materialization_plan_required": true,
+  "event115_destination_admission_required": true,
+  "materialization_authorized": false,
+  "installation_authorized": false,
+  "byte_binding_method": "git_blob_sha1",
+  "git_blob_sha_includes_size_and_content": true,
+  "bound_files": {
+    "config/event116-read-only-execution-preflight-policy.json": {
+      "git_blob_sha": "0f06e33efc57bb13d9ce7fc49df5dc7bce655046"
+    },
+    "schemas/event116-read-only-execution-preflight.schema.json": {
+      "git_blob_sha": "eacc6b8de60c6b8923e5c5416679f26e7002a5a2"
+    },
+    "internal/executionpreflight/preflight.go": {
+      "git_blob_sha": "a456604d54563503dd897c3bf2cd4a8c9f6d475d"
+    },
+    "internal/executionpreflight/preflight_test.go": {
+      "git_blob_sha": "4275d5226b9935cac89099081d1da0f213641863"
+    },
+    "cmd/modops-execution-preflight/main.go": {
+      "git_blob_sha": "d4f98216660befb1aa3360d2d8f153ff661cc63b"
+    },
+    ".github/workflows/event116-read-only-execution-preflight.yml": {
+      "git_blob_sha": "8b5de989e2e244f4419f6fa4ae0ecfc149fea5ab"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "destination_creation": false,
+    "materialization": false,
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
