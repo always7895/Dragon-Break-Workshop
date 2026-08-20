@@ -40,34 +40,34 @@ type Options struct {
 }
 
 type Result struct {
-	SchemaVersion                     string `json:"schema_version"`
-	Provider                          string `json:"provider"`
-	GameDomain                        string `json:"game_domain"`
-	MaterializationPlanDocumentSHA256 string `json:"materialization_plan_document_sha256"`
+	SchemaVersion                      string `json:"schema_version"`
+	Provider                           string `json:"provider"`
+	GameDomain                         string `json:"game_domain"`
+	MaterializationPlanDocumentSHA256  string `json:"materialization_plan_document_sha256"`
 	DestinationAdmissionDocumentSHA256 string `json:"destination_admission_document_sha256"`
-	SourceMaterializationPlanSHA256   string `json:"source_materialization_plan_sha256"`
-	SourceDestinationAdmissionSHA256  string `json:"source_destination_admission_sha256"`
-	DestinationID                     string `json:"destination_id"`
-	VerifiedOperationCount            int    `json:"verified_operation_count"`
-	VerifiedBytes                     int64  `json:"verified_bytes"`
-	PlanAndAdmissionRevalidated       bool   `json:"plan_and_admission_revalidated"`
-	AllSourceIdentitiesRechecked      bool   `json:"all_source_identities_rechecked"`
-	SourcePathResolutionValidated     bool   `json:"source_path_resolution_validated"`
-	DestinationReadmitted             bool   `json:"destination_readmitted"`
-	DestinationRootAbsent             bool   `json:"destination_root_absent"`
-	ExecutionPreflightSHA256          string `json:"execution_preflight_sha256"`
-	PlanningOnly                      bool   `json:"planning_only"`
-	SourceFilesystemReadsMade         bool   `json:"source_filesystem_reads_made"`
-	DestinationFilesystemReadsMade    bool   `json:"destination_filesystem_reads_made"`
-	FilesystemWritesMade              bool   `json:"filesystem_writes_made"`
-	ProviderCallsMade                 bool   `json:"provider_calls_made"`
-	NetworkCallsMade                  bool   `json:"network_calls_made"`
-	Installation                      bool   `json:"installation_authorized"`
-	FormalProfileWrite                bool   `json:"formal_profile_write_authorized"`
-	ModActivation                     bool   `json:"mod_activation_authorized"`
-	LOOTApply                         bool   `json:"loot_apply_authorized"`
-	LoadOrderApply                    bool   `json:"load_order_apply_authorized"`
-	CloudAutomaticInvocation          bool   `json:"cloud_automatic_invocation"`
+	SourceMaterializationPlanSHA256    string `json:"source_materialization_plan_sha256"`
+	SourceDestinationAdmissionSHA256   string `json:"source_destination_admission_sha256"`
+	DestinationID                      string `json:"destination_id"`
+	VerifiedOperationCount             int    `json:"verified_operation_count"`
+	VerifiedBytes                      int64  `json:"verified_bytes"`
+	PlanAndAdmissionRevalidated        bool   `json:"plan_and_admission_revalidated"`
+	AllSourceIdentitiesRechecked       bool   `json:"all_source_identities_rechecked"`
+	SourcePathResolutionValidated      bool   `json:"source_path_resolution_validated"`
+	DestinationReadmitted              bool   `json:"destination_readmitted"`
+	DestinationRootAbsent              bool   `json:"destination_root_absent"`
+	ExecutionPreflightSHA256           string `json:"execution_preflight_sha256"`
+	PlanningOnly                       bool   `json:"planning_only"`
+	SourceFilesystemReadsMade          bool   `json:"source_filesystem_reads_made"`
+	DestinationFilesystemReadsMade     bool   `json:"destination_filesystem_reads_made"`
+	FilesystemWritesMade               bool   `json:"filesystem_writes_made"`
+	ProviderCallsMade                  bool   `json:"provider_calls_made"`
+	NetworkCallsMade                   bool   `json:"network_calls_made"`
+	Installation                       bool   `json:"installation_authorized"`
+	FormalProfileWrite                 bool   `json:"formal_profile_write_authorized"`
+	ModActivation                      bool   `json:"mod_activation_authorized"`
+	LOOTApply                          bool   `json:"loot_apply_authorized"`
+	LoadOrderApply                     bool   `json:"load_order_apply_authorized"`
+	CloudAutomaticInvocation           bool   `json:"cloud_automatic_invocation"`
 }
 
 func Inspect(planBytes, admissionBytes []byte, options Options) (Result, error) {
