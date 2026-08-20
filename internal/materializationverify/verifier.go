@@ -698,6 +698,7 @@ func windowsSafeRelative(value string) bool {
 			if r < 0x20 || strings.ContainsRune(`<>:"/\\|?*`, r) {
 				return false
 			}
+		}
 	}
 	return true
 }
