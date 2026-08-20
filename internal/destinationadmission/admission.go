@@ -217,6 +217,9 @@ func validatePlan(source materializationplan.Plan, options Options) error {
 }
 
 func validateDestination(destinationRoot string) error {
+	if !filepath.IsAbs(destinationRoot) {
+		return ErrDestinationUnsafe
+	}
 	rawRoot := strings.TrimRight(destinationRoot, `/\`)
 	if rawRoot == "" {
 		return ErrDestinationUnsafe
