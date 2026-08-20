@@ -106,6 +106,57 @@ func TestInspectRejectsPlanHashDrift(t *testing.T) {
 	}
 }
 
+func TestInspectRejectsTargetFileDirectoryAncestorConflict(t *testing.T) {
+	plan := validPlan()
+	plan.Operations = []materializationplan.Operation{
+		{
+			OperationType:       materializationplan.OperationCopyNewFile,
+			CandidateID:         "candidate-1",
+			GameScopedID:        1,
+			FileID:              2,
+			ArtifactKey:         testHex,
+			StagingRelativeRoot: testHex,
+			RelativePath:        "root-file.bin",
+			SizeBytes:           4,
+			SHA256:              testHex,
+			Category:            "game_asset",
+			HandlingClass:       "static_layout",
+			TargetRelativePath:  "meshes",
+			SourceOverlapClass:  staticlayout.OverlapNone,
+			ResolutionDecision:  "direct",
+		},
+		{
+			OperationType:       materializationplan.OperationCopyNewFile,
+			CandidateID:         "candidate-1",
+			GameScopedID:        1,
+			FileID:              2,
+			ArtifactKey:         testHex,
+			StagingRelativeRoot: testHex,
+			RelativePath:        "nested-file.bin",
+			SizeBytes:           4,
+			SHA256:              testHex,
+			Category:            "game_asset",
+			HandlingClass:       "static_layout",
+			TargetRelativePath:  "meshes/example.nif",
+			SourceOverlapClass:  staticlayout.OverlapNone,
+			ResolutionDecision:  "direct",
+		},
+	}
+	plan.PlannedOperationCount = len(plan.Operations)
+	plan.PlannedBytes = 8
+	plan.MaterializationPlanSHA256 = independentPlanSHA256(plan)
+
+	_, err := Inspect(mustPlanJSON(t, plan), Options{
+		DestinationRoot:   filepath.Join(t.TempDir(), "fresh"),
+		MaxOperationCount: 10,
+		MaxFileBytes:      1024,
+		MaxTotalBytes:     4096,
+	})
+	if !errors.Is(err, ErrUnsafePlan) {
+		t.Fatalf("error = %v, want ErrUnsafePlan", err)
+	}
+}
+
 func TestInspectRejectsOperationAndByteLimits(t *testing.T) {
 	data := mustPlanJSON(t, validPlan())
 	root := filepath.Join(t.TempDir(), "fresh")
