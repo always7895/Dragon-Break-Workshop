@@ -22,8 +22,8 @@
       "git_blob_sha": "2988bb81730f45a6fd3086efaa7ca5b397b1dbd5"
     },
     "internal/materializeexec/executor.go": {
-      "size_bytes": 19264,
-      "git_blob_sha": "e90903b47a5db8b2b85cb3a8167cf11c3fd70ee3"
+      "size_bytes": 19257,
+      "git_blob_sha": "4112e3798bf7522b323ccb29ff859ffd75563bda"
     },
     "internal/materializeexec/executor_test.go": {
       "size_bytes": 11327,
