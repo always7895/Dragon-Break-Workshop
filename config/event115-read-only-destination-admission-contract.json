@@ -12,7 +12,7 @@
   "git_blob_sha_includes_size_and_content": true,
   "bound_files": {
     "config/event115-read-only-destination-admission-policy.json": {
-      "git_blob_sha": "e3cd2b409f4d2a8c87dd9baac87d5df74fe9aaca"
+      "git_blob_sha": "1b33e86554cf7e56a4b74507120d63813258c84b"
     },
     "schemas/event115-read-only-destination-admission.schema.json": {
       "git_blob_sha": "a45f7b2a1bd8c2ad175874c84520539fe87223b5"
@@ -30,7 +30,7 @@
       "git_blob_sha": "2232ebb0b090e470e1ed537aa63d09e0d8d885de"
     },
     ".github/workflows/event115-read-only-destination-admission.yml": {
-      "git_blob_sha": "89f7891a5fb67a458321efb303552b429617d2cb"
+      "git_blob_sha": "d35c2aeb80b8283e1c858281a4c420d75f7eb12d"
     }
   },
   "runtime_safety_contract_unchanged": true,
