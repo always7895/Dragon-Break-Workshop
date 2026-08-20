@@ -20,8 +20,8 @@
       "git_blob_sha": "61c6feba8ee2007944745bacb9fd9fe66a800c4c"
     },
     "internal/layoutpreflight/preflight.go": {
-      "size_bytes": 20938,
-      "git_blob_sha": "f51cc1101d8f3b936b86c30aefb812cb71d1d97c"
+      "size_bytes": 21178,
+      "git_blob_sha": "2edd38d55abfd9206dda55f7c1e4b663ff7a8ffe"
     },
     "internal/layoutpreflight/preflight_test.go": {
       "size_bytes": 8434,
