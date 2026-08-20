@@ -217,7 +217,7 @@ func validatePlan(source materializationplan.Plan, options Options) error {
 }
 
 func validateDestination(destinationRoot string) error {
-	if !filepath.IsAbs(destinationRoot) {
+	if explicitWindowsNamespaceUnsafe(destinationRoot) || !filepath.IsAbs(destinationRoot) {
 		return ErrDestinationUnsafe
 	}
 	rawRoot := strings.TrimRight(destinationRoot, `/\`)
@@ -263,6 +263,14 @@ func validateDestination(destinationRoot string) error {
 		return ErrDestinationUnsafe
 	}
 	return nil
+}
+
+func explicitWindowsNamespaceUnsafe(value string) bool {
+	normalized := strings.ReplaceAll(value, "/", `\`)
+	lower := strings.ToLower(normalized)
+	return strings.HasPrefix(normalized, `\\`) ||
+		strings.HasPrefix(lower, `\??\`) ||
+		strings.HasPrefix(lower, `\device\`)
 }
 
 func requireNoSymlinkAncestors(value string) error {
