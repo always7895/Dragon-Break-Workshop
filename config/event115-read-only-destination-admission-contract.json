@@ -18,7 +18,7 @@
       "git_blob_sha": "a45f7b2a1bd8c2ad175874c84520539fe87223b5"
     },
     "internal/destinationadmission/admission.go": {
-      "git_blob_sha": "dc9c6ebab1a46b8ed8795931107e2b1bfba91c85"
+      "git_blob_sha": "bfb1a692b52ad4678dcf0195f3e372812a3e0599"
     },
     "internal/destinationadmission/admission_test.go": {
       "git_blob_sha": "6761833ed144ddf6609c87a0011ff7e961398069"
