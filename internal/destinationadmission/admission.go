@@ -223,7 +223,7 @@ func validateDestination(destinationRoot string) error {
 		return ErrDestinationUnsafe
 	}
 	root = filepath.Clean(root)
-	if root == filepath.Dir(root) {
+	if root == filepath.Dir(root) || !windowsSafeRelative(filepath.Base(root)) {
 		return ErrDestinationUnsafe
 	}
 	if _, err := os.Lstat(root); err == nil {
