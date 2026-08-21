@@ -1,0 +1,70 @@
+{
+  "schema_version": "modops.event128-transitive-master-disposition-contract.v1",
+  "event": 128,
+  "parent_event": 127,
+  "scope": "DEVELOPMENT_REVIEWED_TRANSITIVE_MASTER_DISPOSITION",
+  "required_gate_marker": "EVENT128_TRANSITIVE_MASTER_DISPOSITION=PASS",
+  "required_workflow": ".github/workflows/event128-transitive-master-disposition.yml",
+  "required_test_command": "go test -count=1 ./internal/transitivemasterreview",
+  "event127_dependency_frontier_required": true,
+  "external_master_resolution_authorized": false,
+  "load_order_planning_authorized": false,
+  "bound_files": {
+    "config/event128-transitive-master-disposition-policy.json": {
+      "size_bytes": 1563,
+      "git_blob_sha": "7322e365403d83f3fe5f1c32e4e68ee0b64cc417"
+    },
+    "schemas/event128-transitive-master-review-input.schema.json": {
+      "size_bytes": 1304,
+      "git_blob_sha": "67c5375bf8e8be0b62fece52bbd5d37dc1965f77"
+    },
+    "schemas/event128-transitive-master-disposition.schema.json": {
+      "size_bytes": 4323,
+      "git_blob_sha": "e8c5d44ae81d86b28be9f20ab31bed2af140ecb9"
+    },
+    "internal/transitivemasterreview/build.go": {
+      "size_bytes": 6049,
+      "git_blob_sha": "04c247ec8092fdd45cbb2752088d14359ea7df92"
+    },
+    "internal/transitivemasterreview/helpers.go": {
+      "size_bytes": 5382,
+      "git_blob_sha": "3a2375e9d2ce7d24ab0960e3716398dfccb1c7d0"
+    },
+    "internal/transitivemasterreview/types.go": {
+      "size_bytes": 3949,
+      "git_blob_sha": "03e508cdea510d978cc1c7f36ea1b5eb53341f18"
+    },
+    "internal/transitivemasterreview/validate.go": {
+      "size_bytes": 10417,
+      "git_blob_sha": "884bbb35e32bcb5ffff525835dd6d7aaf9bf3fca"
+    },
+    "internal/transitivemasterreview/build_test.go": {
+      "size_bytes": 8314,
+      "git_blob_sha": "e786f079ed9a7e3ecdfa65101d458e952b848d17"
+    },
+    "cmd/modops-transitive-master-review/main.go": {
+      "size_bytes": 2017,
+      "git_blob_sha": "d297db33ccd7d720e6ee7494f4d0058fbabeac1b"
+    },
+    ".github/workflows/event128-transitive-master-disposition.yml": {
+      "size_bytes": 7223,
+      "git_blob_sha": "e238bea329fe5faaa609ed45308f64d923ecdf20"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "filesystem_write": false,
+    "external_master_resolution": false,
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_planning": false,
+    "load_order_apply": false,
+    "runtime_supervisor_integration": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
