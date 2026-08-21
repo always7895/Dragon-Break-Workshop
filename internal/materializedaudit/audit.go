@@ -559,7 +559,7 @@ func windowsReservedSegment(segment string) bool {
 }
 
 func safeSlashRelative(value string) bool {
-	if value == "" || strings.Contains(value, "\") || strings.Contains(value, ":") || strings.HasPrefix(value, "/") || path.Clean(value) != value || value == "." {
+	if value == "" || strings.Contains(value, "\\") || strings.Contains(value, ":") || strings.HasPrefix(value, "/") || path.Clean(value) != value || value == "." {
 		return false
 	}
 	for _, part := range strings.Split(value, "/") {
