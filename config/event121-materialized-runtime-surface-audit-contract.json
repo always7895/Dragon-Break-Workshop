@@ -25,7 +25,7 @@
       "git_blob_sha": "ff291c2856e933623ab3b46c129d6ff55b9c9497"
     },
     ".github/workflows/event121-materialized-runtime-surface-audit.yml": {
-      "git_blob_sha": "0b05f07bf70dbb7248c2681c16af1e3c90d6929e"
+      "git_blob_sha": "22fd1e3eb8823177e0287cff3de82c9d77b686c9"
     }
   },
   "runtime_safety_contract_unchanged": true,
