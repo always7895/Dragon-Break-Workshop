@@ -16,10 +16,10 @@
       "git_blob_sha": "c34c604651981051e45ad7ae8fff0281d24ee60d"
     },
     "internal/plugindependency/audit.go": {
-      "git_blob_sha": "6eb1d79b627aa350e10853bc019784337dc3b2e3"
+      "git_blob_sha": "ba80a0cde19160ab3110fd059a10ab77548fd753"
     },
     "internal/plugindependency/audit_test.go": {
-      "git_blob_sha": "8c98a6a294fa077b76b33590771ed60ca79d1d6c"
+      "git_blob_sha": "4919d38c4176ee0f3b0768c15276f67e652980a8"
     },
     "cmd/modops-plugin-dependency-audit/main.go": {
       "git_blob_sha": "2ccd3fa6135886400f9a3c681cb8541f356d7794"
