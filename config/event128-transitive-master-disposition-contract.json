@@ -23,8 +23,8 @@
       "git_blob_sha": "e8c5d44ae81d86b28be9f20ab31bed2af140ecb9"
     },
     "internal/transitivemasterreview/build.go": {
-      "size_bytes": 6049,
-      "git_blob_sha": "04c247ec8092fdd45cbb2752088d14359ea7df92"
+      "size_bytes": 4513,
+      "git_blob_sha": "16ab223d7f844a432ad1ed18aa0d88d57270d1cc"
     },
     "internal/transitivemasterreview/helpers.go": {
       "size_bytes": 5382,
