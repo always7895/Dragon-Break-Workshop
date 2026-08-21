@@ -122,12 +122,12 @@ func makeFixture(t *testing.T, target, category, handling string, content []byte
 
 	dirs := directoryIntents(target)
 	transcript := executiontranscript.Transcript{
-		SchemaVersion:                executiontranscript.SchemaVersion,
-		Provider:                     "nexusmods",
-		GameDomain:                   "skyrimspecialedition",
-		DestinationID:                testDestinationID,
-		DirectoryIntents:             dirs,
-		FileIntents:                  []executiontranscript.FileIntent{{
+		SchemaVersion:    executiontranscript.SchemaVersion,
+		Provider:         "nexusmods",
+		GameDomain:       "skyrimspecialedition",
+		DestinationID:    testDestinationID,
+		DirectoryIntents: dirs,
+		FileIntents: []executiontranscript.FileIntent{{
 			IntentType:          executiontranscript.IntentCreateFileExclusive,
 			CandidateID:         "candidate-1",
 			GameScopedID:        1,
