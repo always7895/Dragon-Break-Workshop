@@ -220,7 +220,9 @@ func Inspect(verificationBytes []byte, options Options) (Document, error) {
 	if len(nodes) != source.VerifiedExternalMasterCount || parsedBytes != source.VerifiedSourceBytes {
 		return Document{}, ErrSourceIdentity
 	}
-	sort.Slice(nodes, func(i, j int) bool { return strings.ToLower(nodes[i].MasterName) < strings.ToLower(nodes[j].MasterName) })
+	sort.Slice(nodes, func(i, j int) bool {
+		return strings.ToLower(nodes[i].MasterName) < strings.ToLower(nodes[j].MasterName)
+	})
 	if err := requireAcyclic(nodes); err != nil {
 		return Document{}, err
 	}
