@@ -18,11 +18,29 @@
     "schemas/event123-external-master-disposition.schema.json": {
       "git_blob_sha": "5ce1fc02427e07064c0e7df1260637806a5a15da"
     },
-    "internal/externalmasterreview/review.go": {
-      "git_blob_sha": "659c40bcd3fa5ef24b998411796d5d8abb73ffbf"
+    "internal/externalmasterreview/types.go": {
+      "git_blob_sha": "3d6125d73bfdae12ddf9b4d7087c6bc576879731"
     },
-    "internal/externalmasterreview/review_test.go": {
-      "git_blob_sha": "38b4a476d191ee28982f2b7b815d4b1b71b9a035"
+    "internal/externalmasterreview/build.go": {
+      "git_blob_sha": "0e063059f8b8317a12920345eb4e42f608d27be7"
+    },
+    "internal/externalmasterreview/surface.go": {
+      "git_blob_sha": "42cc9f2f5364182044bd7c5a4e76d059f65513f2"
+    },
+    "internal/externalmasterreview/hash.go": {
+      "git_blob_sha": "f07b3aa31305df71eb0bf94bf34dc8388e3a59e1"
+    },
+    "internal/externalmasterreview/path.go": {
+      "git_blob_sha": "b81a7c6818cd242f988d873ed159e516f471002b"
+    },
+    "internal/externalmasterreview/build_test.go": {
+      "git_blob_sha": "61f0ebd5d74d07a9eda6194d77bff7ccd9255690"
+    },
+    "internal/externalmasterreview/reject_test.go": {
+      "git_blob_sha": "5f9e29210383885b0d767b051a09363aaf4e2b60"
+    },
+    "internal/externalmasterreview/fixtures_test.go": {
+      "git_blob_sha": "e367cfaef98070ebe8d3d5ab8a6f569d490b75af"
     },
     "cmd/modops-external-master-review/main.go": {
       "git_blob_sha": "1e040b20d64e6fa33f75c89520a5c5bfb84545ac"
