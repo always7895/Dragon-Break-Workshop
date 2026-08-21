@@ -22,6 +22,13 @@ func Build(frontierBytes, reviewBytes []byte, options Options) (Document, error)
 	if err := validateFrontier(source, options); err != nil {
 		return Document{}, err
 	}
+	for _, node := range source.ExternalMasters {
+		for _, dependency := range node.Dependencies {
+			if dependency.Class != externalmasterdependencyfrontier.DependencyUnresolved && !strings.EqualFold(dependency.Name, dependency.ResolvedMasterName) {
+				return Document{}, ErrUnsafeFrontier
+			}
+		}
+	}
 
 	var review ReviewDocument
 	if err := decodeStrict(reviewBytes, &review); err != nil {
