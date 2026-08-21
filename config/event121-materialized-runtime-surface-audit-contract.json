@@ -10,28 +10,22 @@
   "installation_authorized": false,
   "bound_files": {
     "config/event121-materialized-runtime-surface-audit-policy.json": {
-      "size_bytes": 2150,
       "git_blob_sha": "64b1e16de82b79fe0c1f4122e1ccd590a0f5b31e"
     },
     "schemas/event121-materialized-runtime-surface-audit.schema.json": {
-      "size_bytes": 4893,
       "git_blob_sha": "8e5f5bc733e0b664845c72f1a01c55e34eaeb653"
     },
     "internal/materializedaudit/audit.go": {
-      "size_bytes": 27736,
-      "git_blob_sha": "cffea91bd4d9e83d621bc8df9ecb6a6bf878a34b"
+      "git_blob_sha": "2fcda2d6bced66276243db8a3e8c47d5c796538e"
     },
     "internal/materializedaudit/audit_test.go": {
-      "size_bytes": 9057,
-      "git_blob_sha": "7df529091a9a26d63aaf6049ef66bc634d3c0c6b"
+      "git_blob_sha": "7d96092717e6c856168a81030c78e77b4d98b27a"
     },
     "cmd/modops-materialized-runtime-audit/main.go": {
-      "size_bytes": 2253,
       "git_blob_sha": "ff291c2856e933623ab3b46c129d6ff55b9c9497"
     },
     ".github/workflows/event121-materialized-runtime-surface-audit.yml": {
-      "size_bytes": 7918,
-      "git_blob_sha": "0ad3ce1527837c0d4247471cec054222690c251a"
+      "git_blob_sha": "0b05f07bf70dbb7248c2681c16af1e3c90d6929e"
     }
   },
   "runtime_safety_contract_unchanged": true,
