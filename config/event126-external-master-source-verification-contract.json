@@ -23,7 +23,7 @@
       "git_blob_sha": "0d459ab11796d7050db99b6428690cb9bdfafd44"
     },
     "internal/externalmastersourceverify/filesystem.go": {
-      "git_blob_sha": "46713451edb2ef60d8f4968748fee6fc0d94ca2b"
+      "git_blob_sha": "f8a9c79f7bbe800a31797bcb770017e240cb6d37"
     },
     "internal/externalmastersourceverify/hash.go": {
       "git_blob_sha": "6b3bfa0f970bc1b49976d047cc4005351988e02e"
