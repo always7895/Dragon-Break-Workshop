@@ -217,3 +217,23 @@ func TestBuildRejectsOversizedRationale(t *testing.T) {
 		t.Fatalf("Build() error = %v, want %v", err, ErrReviewDecision)
 	}
 }
+
+func TestBuildRejectsResolvedMasterAliasDrift(t *testing.T) {
+	_, source := testFrontier(t)
+	source.ExternalMasters[0].Dependencies[1].ResolvedMasterName = "Update.esm"
+	source.ExternalMasterDependencyFrontierSHA256 = dependencyFrontierSHA256(
+		source.SourceVerificationDocumentSHA256,
+		source.SourceExternalMasterVerificationSHA256,
+		source.ExternalMasters,
+		source.TransitiveFrontier,
+	)
+	tampered, err := json.Marshal(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := reviewBytes(t, tampered, source, DispositionExpectedExternalMaster, "Beta.esm")
+	_, err = Build(tampered, review, testOptions())
+	if !errors.Is(err, ErrUnsafeFrontier) {
+		t.Fatalf("Build() error = %v, want %v", err, ErrUnsafeFrontier)
+	}
+}
