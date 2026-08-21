@@ -24,14 +24,14 @@ import (
 const SchemaVersion = "modops.event122-plugin-dependency-surface.v1"
 
 var (
-	ErrInvalidInput          = errors.New("invalid Event122 plugin dependency input")
-	ErrUnsafeRuntimeAudit    = errors.New("unsafe Event121 runtime surface audit")
-	ErrUnsafeDestination     = errors.New("unsafe materialized destination")
-	ErrPluginIdentityDrift   = errors.New("materialized plugin identity drift")
-	ErrPluginFormat          = errors.New("invalid Skyrim plugin TES4 header")
-	ErrDependencyAmbiguity   = errors.New("ambiguous plugin dependency identity")
-	ErrDependencyCycle       = errors.New("internal plugin dependency cycle")
-	ErrVerificationLimit     = errors.New("plugin dependency verification limit exceeded")
+	ErrInvalidInput        = errors.New("invalid Event122 plugin dependency input")
+	ErrUnsafeRuntimeAudit  = errors.New("unsafe Event121 runtime surface audit")
+	ErrUnsafeDestination   = errors.New("unsafe materialized destination")
+	ErrPluginIdentityDrift = errors.New("materialized plugin identity drift")
+	ErrPluginFormat        = errors.New("invalid Skyrim plugin TES4 header")
+	ErrDependencyAmbiguity = errors.New("ambiguous plugin dependency identity")
+	ErrDependencyCycle     = errors.New("internal plugin dependency cycle")
+	ErrVerificationLimit   = errors.New("plugin dependency verification limit exceeded")
 )
 
 type Options struct {
@@ -44,40 +44,40 @@ type Options struct {
 }
 
 type Surface struct {
-	SchemaVersion                         string             `json:"schema_version"`
-	Provider                              string             `json:"provider"`
-	GameDomain                            string             `json:"game_domain"`
-	RuntimeSurfaceAuditDocumentSHA256     string             `json:"runtime_surface_audit_document_sha256"`
-	SourceRuntimeSurfaceAuditSHA256       string             `json:"source_runtime_surface_audit_sha256"`
-	DestinationID                         string             `json:"destination_id"`
-	Plugins                               []PluginDependency `json:"plugins"`
-	VerifiedPluginCount                   int                `json:"verified_plugin_count"`
-	VerifiedPluginBytes                   int64              `json:"verified_plugin_bytes"`
-	TotalMasterReferenceCount             int                `json:"total_master_reference_count"`
-	InternalMasterReferenceCount          int                `json:"internal_master_reference_count"`
-	ExternalMasterReferenceCount          int                `json:"external_master_reference_count"`
-	ExactPluginCoverageRechecked          bool               `json:"exact_plugin_coverage_rechecked"`
-	PluginFileIdentityRechecked           bool               `json:"plugin_file_identity_rechecked"`
-	TES4HeadersParsed                     bool               `json:"tes4_headers_parsed"`
-	MasterReferencesInventoried           bool               `json:"master_references_inventoried"`
-	PluginBasenamesUnambiguous            bool               `json:"plugin_basenames_unambiguous"`
-	InternalDependencyGraphAcyclic        bool               `json:"internal_dependency_graph_acyclic"`
-	PluginDependencySurfaceSHA256         string             `json:"plugin_dependency_surface_sha256"`
-	ReadOnlyAudit                         bool               `json:"read_only_audit"`
-	FilesystemReadsMade                   bool               `json:"filesystem_reads_made"`
-	FilesystemWritesMade                  bool               `json:"filesystem_writes_made"`
-	ProviderCallsMade                     bool               `json:"provider_calls_made"`
-	NetworkCallsMade                      bool               `json:"network_calls_made"`
-	Installation                          bool               `json:"installation_authorized"`
-	FormalProfileWrite                    bool               `json:"formal_profile_write_authorized"`
-	ModActivation                         bool               `json:"mod_activation_authorized"`
-	LOOTApply                             bool               `json:"loot_apply_authorized"`
-	LoadOrderPlanning                     bool               `json:"load_order_planning_authorized"`
-	LoadOrderApply                        bool               `json:"load_order_apply_authorized"`
-	RuntimeSupervisorIntegration          bool               `json:"runtime_supervisor_integration_authorized"`
-	CloudAutomaticInvocation              bool               `json:"cloud_automatic_invocation"`
-	ProductionScopeIncluded               bool               `json:"production_scope_included"`
-	DevelopmentOnly                       bool               `json:"development_only"`
+	SchemaVersion                     string             `json:"schema_version"`
+	Provider                          string             `json:"provider"`
+	GameDomain                        string             `json:"game_domain"`
+	RuntimeSurfaceAuditDocumentSHA256 string             `json:"runtime_surface_audit_document_sha256"`
+	SourceRuntimeSurfaceAuditSHA256   string             `json:"source_runtime_surface_audit_sha256"`
+	DestinationID                     string             `json:"destination_id"`
+	Plugins                           []PluginDependency `json:"plugins"`
+	VerifiedPluginCount               int                `json:"verified_plugin_count"`
+	VerifiedPluginBytes               int64              `json:"verified_plugin_bytes"`
+	TotalMasterReferenceCount         int                `json:"total_master_reference_count"`
+	InternalMasterReferenceCount      int                `json:"internal_master_reference_count"`
+	ExternalMasterReferenceCount      int                `json:"external_master_reference_count"`
+	ExactPluginCoverageRechecked      bool               `json:"exact_plugin_coverage_rechecked"`
+	PluginFileIdentityRechecked       bool               `json:"plugin_file_identity_rechecked"`
+	TES4HeadersParsed                 bool               `json:"tes4_headers_parsed"`
+	MasterReferencesInventoried       bool               `json:"master_references_inventoried"`
+	PluginBasenamesUnambiguous        bool               `json:"plugin_basenames_unambiguous"`
+	InternalDependencyGraphAcyclic    bool               `json:"internal_dependency_graph_acyclic"`
+	PluginDependencySurfaceSHA256     string             `json:"plugin_dependency_surface_sha256"`
+	ReadOnlyAudit                     bool               `json:"read_only_audit"`
+	FilesystemReadsMade               bool               `json:"filesystem_reads_made"`
+	FilesystemWritesMade              bool               `json:"filesystem_writes_made"`
+	ProviderCallsMade                 bool               `json:"provider_calls_made"`
+	NetworkCallsMade                  bool               `json:"network_calls_made"`
+	Installation                      bool               `json:"installation_authorized"`
+	FormalProfileWrite                bool               `json:"formal_profile_write_authorized"`
+	ModActivation                     bool               `json:"mod_activation_authorized"`
+	LOOTApply                         bool               `json:"loot_apply_authorized"`
+	LoadOrderPlanning                 bool               `json:"load_order_planning_authorized"`
+	LoadOrderApply                    bool               `json:"load_order_apply_authorized"`
+	RuntimeSupervisorIntegration      bool               `json:"runtime_supervisor_integration_authorized"`
+	CloudAutomaticInvocation          bool               `json:"cloud_automatic_invocation"`
+	ProductionScopeIncluded           bool               `json:"production_scope_included"`
+	DevelopmentOnly                   bool               `json:"development_only"`
 }
 
 type PluginDependency struct {
