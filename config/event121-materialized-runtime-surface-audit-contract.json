@@ -16,10 +16,10 @@
       "git_blob_sha": "8e5f5bc733e0b664845c72f1a01c55e34eaeb653"
     },
     "internal/materializedaudit/audit.go": {
-      "git_blob_sha": "e99af51806988a39c92dbf0bc32b6aece1ca02d4"
+      "git_blob_sha": "de42360d4174f4c4101506bc077410416266fa1c"
     },
     "internal/materializedaudit/audit_test.go": {
-      "git_blob_sha": "dbbbb46fef6d44191ca6b9bf23978dda4d40aa52"
+      "git_blob_sha": "1a33dba97b6b804d8056c40a48beee49ceb32f24"
     },
     "cmd/modops-materialized-runtime-audit/main.go": {
       "git_blob_sha": "ff291c2856e933623ab3b46c129d6ff55b9c9497"
