@@ -1,0 +1,52 @@
+{
+  "schema_version": "modops.event127-external-master-dependency-frontier-contract.v1",
+  "event": 127,
+  "parent_event": 126,
+  "scope": "DEVELOPMENT_READ_ONLY_EXTERNAL_MASTER_DEPENDENCY_FRONTIER",
+  "required_gate_marker": "EVENT127_EXTERNAL_MASTER_DEPENDENCY_FRONTIER=PASS",
+  "required_workflow": ".github/workflows/event127-external-master-dependency-frontier.yml",
+  "required_test_command": "go test -count=1 ./internal/externalmasterdependencyfrontier",
+  "event126_source_verification_required": true,
+  "external_master_resolution_authorized": false,
+  "load_order_planning_authorized": false,
+  "bound_files": {
+    "config/event127-external-master-dependency-frontier-policy.json": {
+      "size_bytes": 1985,
+      "git_blob_sha": "fade2acb62c214a85afb194a82153bc92a1e0168"
+    },
+    "schemas/event127-external-master-dependency-frontier.schema.json": {
+      "size_bytes": 5882,
+      "git_blob_sha": "b396bfc76438aa7c71fa7723a7dd5a72dddddca3"
+    },
+    "internal/externalmasterdependencyfrontier/verifier.go": {
+      "size_bytes": 24997,
+      "git_blob_sha": "f921db707f5c505064982becb68e61f34ead4074"
+    },
+    "internal/externalmasterdependencyfrontier/verifier_test.go": {
+      "size_bytes": 6541,
+      "git_blob_sha": "d29826bc6b2953849b76b1379d756b9340ad76f8"
+    },
+    "cmd/modops-external-master-dependency-frontier/main.go": {
+      "size_bytes": 2109,
+      "git_blob_sha": "faa42f76774cf8657b4695c741e814cc9c7085d5"
+    },
+    ".github/workflows/event127-external-master-dependency-frontier.yml": {
+      "size_bytes": 7032,
+      "git_blob_sha": "72c3703d80846a17315ad48803162cb931c704c6"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_planning": false,
+    "load_order_apply": false,
+    "runtime_supervisor_integration": false,
+    "source_promotion_to_main": false,
+    "cloud_automatic_invocation": false
+  }
+}
