@@ -1,0 +1,111 @@
+name: Event122 Plugin Dependency Surface
+
+on:
+  push:
+    branches: ["develop/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: event122-plugin-dependency-surface-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plugin-dependency-surface:
+    if: ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/develop/')))
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 45
+    steps:
+      - name: Runner safety preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows') { throw "Expected Windows runner, got $env:RUNNER_OS" }
+          if ($env:RUNNER_ARCH -ne 'X64') { throw "Expected X64 runner, got $env:RUNNER_ARCH" }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid validation SHA' }
+          if ($env:NEXUS_API_KEY) { throw 'Event122 CI must not receive NEXUS_API_KEY' }
+          git config --global core.autocrlf false
+          Write-Host 'EVENT122_SELF_HOSTED_RUNNER_PREFLIGHT=PASS'
+      - name: Checkout exact development head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+      - name: Verify checkout identity
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VALIDATION_SHA) { throw 'Checkout identity mismatch' }
+          Write-Host 'EVENT122_EXACT_HEAD_CHECKOUT=PASS'
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify Event122 contract and safety policy
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Read-Utf8Json([string]$Path) {
+            $resolved = (Resolve-Path -LiteralPath $Path).Path
+            $text = [System.IO.File]::ReadAllText($resolved, [System.Text.Encoding]::UTF8)
+            return ($text | ConvertFrom-Json)
+          }
+          $contract = Read-Utf8Json 'config/event122-plugin-dependency-surface-contract.json'
+          if ($contract.schema_version -ne 'modops.event122-plugin-dependency-surface-contract.v1' -or $contract.event -ne 122 -or $contract.parent_event -ne 121) { throw 'Unexpected Event122 contract' }
+          if (-not $contract.development_only -or $contract.production_scope_included) { throw 'Event122 development boundary mismatch' }
+          if (-not $contract.event121_runtime_surface_audit_required -or $contract.load_order_planning_authorized) { throw 'Event122 execution boundary mismatch' }
+          foreach ($property in $contract.production_boundaries.PSObject.Properties) {
+            if ([bool]$property.Value) { throw "Production boundary opened: $($property.Name)" }
+          }
+          foreach ($property in $contract.bound_files.PSObject.Properties) {
+            $path = $property.Name
+            $spec = $property.Value
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing bound file $path" }
+            $item = Get-Item -LiteralPath $path
+            if ($item.Length -ne [int64]$spec.size_bytes) { throw "Size mismatch: $path" }
+            $blob = (git hash-object -- $path).Trim()
+            if ($LASTEXITCODE -ne 0 -or $blob -ne [string]$spec.git_blob_sha) { throw "Git blob mismatch: $path" }
+          }
+          $policy = Read-Utf8Json 'config/event122-plugin-dependency-surface-policy.json'
+          if ($policy.schema_version -ne 'modops.event122-plugin-dependency-surface-policy.v1') { throw 'Unexpected Event122 policy' }
+          if (-not $policy.event121_runtime_surface_audit_required -or -not $policy.runtime_surface_audit_document_sha256_binding_required -or -not $policy.materialized_plugin_identity_recheck_required) { throw 'Event122 input binding weakened' }
+          if (-not $policy.tes4_record_signature_required -or -not $policy.tes4_header_payload_limit_required -or -not $policy.hedr_subrecord_required -or -not $policy.mast_reference_inventory_required) { throw 'Event122 plugin parser boundary weakened' }
+          if ($policy.duplicate_master_reference_allowed -or $policy.plugin_basename_ambiguity_allowed -or $policy.self_master_reference_allowed -or $policy.internal_dependency_cycle_allowed) { throw 'Event122 dependency fail-closed boundary weakened' }
+          if (-not $policy.external_master_references_allowed_as_unresolved_inventory_only -or $policy.external_master_reference_resolution_authorized) { throw 'Event122 external dependency boundary mismatch' }
+          if (-not $policy.explicit_max_plugin_count_required -or -not $policy.explicit_max_plugin_bytes_required -or -not $policy.explicit_max_total_plugin_bytes_required -or -not $policy.explicit_max_tes4_header_bytes_required -or -not $policy.explicit_max_masters_per_plugin_required) { throw 'Event122 verification limits weakened' }
+          if ($policy.absolute_destination_root_serialization_allowed -or $policy.plugin_file_content_serialization_allowed -or -not $policy.filesystem_reads_allowed -or $policy.filesystem_writes_allowed -or $policy.provider_calls_allowed -or $policy.network_calls_allowed) { throw 'Event122 read-only boundary mismatch' }
+          if ($policy.installation_authorized -or $policy.formal_profile_write_authorized -or $policy.mod_activation_authorized -or $policy.loot_apply_authorized -or $policy.load_order_planning_authorized -or $policy.load_order_apply_authorized -or $policy.runtime_supervisor_integration_authorized -or $policy.cloud_automatic_invocation -or $policy.production_scope_included) { throw 'Event122 production boundary opened' }
+          if (-not $policy.ci_requires_nexus_api_key_absent -or $policy.ci_live_provider_calls_allowed -or $policy.ci_live_download_calls_allowed -or -not $policy.ci_synthetic_destination_only -or -not $policy.development_only) { throw 'Event122 CI isolation weakened' }
+          Write-Host 'EVENT122_PLUGIN_DEPENDENCY_SURFACE_CONTRACT=PASS'
+      - name: Verify modules
+        run: go mod verify
+      - name: Check Go formatting
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $unformatted = @(gofmt -l .)
+          if ($unformatted.Count -ne 0) {
+            $unformatted | ForEach-Object { Write-Host $_ }
+            throw 'gofmt produced unformatted paths'
+          }
+      - name: Plugin dependency unit tests
+        run: go test -count=1 ./internal/plugindependency
+      - name: Plugin dependency CLI compile test
+        run: go test -count=1 ./cmd/modops-plugin-dependency-audit
+      - name: Vet plugin dependency surface
+        run: go vet ./internal/plugindependency ./cmd/modops-plugin-dependency-audit
+      - name: Deterministic UTF-8 credential leak scan
+        run: go run ./cmd/modops-secret-scan --root .
+      - name: Deterministic UTF-16 credential leak scan
+        run: go run ./cmd/modops-utf16-secret-scan --root .
+      - name: Event122 result
+        run: echo EVENT122_PLUGIN_DEPENDENCY_SURFACE=PASS
