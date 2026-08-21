@@ -19,7 +19,7 @@
       "git_blob_sha": "de42360d4174f4c4101506bc077410416266fa1c"
     },
     "internal/materializedaudit/audit_test.go": {
-      "git_blob_sha": "1a33dba97b6b804d8056c40a48beee49ceb32f24"
+      "git_blob_sha": "7df529091a9a26d63aaf6049ef66bc634d3c0c6b"
     },
     "cmd/modops-materialized-runtime-audit/main.go": {
       "git_blob_sha": "ff291c2856e933623ab3b46c129d6ff55b9c9497"
