@@ -93,7 +93,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $unformatted = @(gofmt -l .)
           if ($unformatted.Count -ne 0) {
-            $unformatted | ForEach-Object { Write-Host $_ }
+            foreach ($path in $unformatted) {
+              Write-Host "UNFORMATTED=$path"
+              gofmt -d -- $path
+            }
             throw 'gofmt produced unformatted paths'
           }
       - name: Runtime surface audit unit tests
