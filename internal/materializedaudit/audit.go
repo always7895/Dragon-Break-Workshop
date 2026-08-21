@@ -278,7 +278,7 @@ func Inspect(transcriptBytes, sealBytes []byte, options Options) (Audit, error) 
 		TargetPathSemanticsChecked:              true,
 		PEMagicChecked:                          true,
 		ExecutableExtensionConsistencyChecked:   true,
-		RuntimeSurfaceAuditSHA256:                auditSHA,
+		RuntimeSurfaceAuditSHA256:               auditSHA,
 		ReadOnlyAudit:                           true,
 		FilesystemReadsMade:                     true,
 		FilesystemWritesMade:                    false,
