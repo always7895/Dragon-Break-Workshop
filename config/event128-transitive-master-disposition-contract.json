@@ -23,24 +23,24 @@
       "git_blob_sha": "e8c5d44ae81d86b28be9f20ab31bed2af140ecb9"
     },
     "internal/transitivemasterreview/build.go": {
-      "size_bytes": 4513,
-      "git_blob_sha": "16ab223d7f844a432ad1ed18aa0d88d57270d1cc"
+      "size_bytes": 5248,
+      "git_blob_sha": "bb35e43ad8ba2b97eed2ca110ef372c71315e10e"
     },
     "internal/transitivemasterreview/helpers.go": {
       "size_bytes": 4811,
       "git_blob_sha": "7c3213978a63ee8986b0bc864232a5d9b3fda202"
     },
     "internal/transitivemasterreview/types.go": {
-      "size_bytes": 5880,
-      "git_blob_sha": "fea15d1157fc847ee04b5a3eb624a0cc81931275"
+      "size_bytes": 5866,
+      "git_blob_sha": "89f6d7ce01edd7f3f2ff1dab933e078a3382ead7"
     },
     "internal/transitivemasterreview/validate.go": {
       "size_bytes": 7014,
       "git_blob_sha": "b71ae2f084e0c686942155529efc062a66311b17"
     },
     "internal/transitivemasterreview/build_test.go": {
-      "size_bytes": 8605,
-      "git_blob_sha": "875f38dcb98ba795d0dab412f8ac7adc5cd7eba6"
+      "size_bytes": 8570,
+      "git_blob_sha": "89ddf259aac20a78674c2f4989752a83585e0281"
     },
     "cmd/modops-transitive-master-review/main.go": {
       "size_bytes": 2017,
