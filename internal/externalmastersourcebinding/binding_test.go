@@ -256,9 +256,9 @@ func testOptions() Options {
 	return Options{
 		MaxExternalMasters:  32,
 		MaxMasterReferences: 64,
-		MaxSourceBytes:       16 << 20,
-		MaxTotalBoundBytes:   64 << 20,
-		MaxRationaleBytes:    2048,
+		MaxSourceBytes:      16 << 20,
+		MaxTotalBoundBytes:  64 << 20,
+		MaxRationaleBytes:   2048,
 	}
 }
 

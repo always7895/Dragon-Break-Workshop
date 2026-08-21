@@ -37,9 +37,9 @@ var (
 type Options struct {
 	MaxExternalMasters  int
 	MaxMasterReferences int
-	MaxSourceBytes       int64
-	MaxTotalBoundBytes   int64
-	MaxRationaleBytes    int
+	MaxSourceBytes      int64
+	MaxTotalBoundBytes  int64
+	MaxRationaleBytes   int
 }
 
 type ReviewDocument struct {

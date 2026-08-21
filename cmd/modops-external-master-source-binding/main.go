@@ -38,9 +38,9 @@ func main() {
 	document, err := externalmastersourcebinding.Build(requirementsBytes, reviewBytes, externalmastersourcebinding.Options{
 		MaxExternalMasters:  *maxExternalMasters,
 		MaxMasterReferences: *maxMasterReferences,
-		MaxSourceBytes:       *maxSourceBytes,
-		MaxTotalBoundBytes:   *maxTotalBoundBytes,
-		MaxRationaleBytes:    *maxRationaleBytes,
+		MaxSourceBytes:      *maxSourceBytes,
+		MaxTotalBoundBytes:  *maxTotalBoundBytes,
+		MaxRationaleBytes:   *maxRationaleBytes,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "external master source binding failed: %v\n", err)

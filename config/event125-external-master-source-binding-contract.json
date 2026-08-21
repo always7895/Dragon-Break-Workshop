@@ -21,13 +21,13 @@
       "git_blob_sha": "e7b544f41f4eabe39aea71c8cc9b917e56b2d012"
     },
     "internal/externalmastersourcebinding/binding.go": {
-      "git_blob_sha": "e505c2ca5d2cf4c38fa9cbe50b5b6dc3ff8eafa5"
+      "git_blob_sha": "baf9c834d9f9d3fd1639440a1d3b52bca18e79c1"
     },
     "internal/externalmastersourcebinding/binding_test.go": {
-      "git_blob_sha": "5ec01c4f869637336c9b47b477b69cb7557f68e8"
+      "git_blob_sha": "0276cee631489f7e08e879682128e0b6a57da1db"
     },
     "cmd/modops-external-master-source-binding/main.go": {
-      "git_blob_sha": "83d5782e1dbe9fee8140875c58a3e97147183ee7"
+      "git_blob_sha": "64a88fe0ff4c80ae6725cfe3b514abe3a78b3f69"
     },
     ".github/workflows/event125-external-master-source-binding.yml": {
       "git_blob_sha": "b025ccee5aba29e5d7aa0832914f7d37fb155358"
