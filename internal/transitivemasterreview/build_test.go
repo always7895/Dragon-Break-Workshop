@@ -184,7 +184,7 @@ func TestBuildRejectsMissingReviewCoverage(t *testing.T) {
 		SchemaVersion:                                ReviewSchemaVersion,
 		SourceDependencyFrontierDocumentSHA256:       sha256Upper(sourceBytes),
 		SourceExternalMasterDependencyFrontierSHA256: source.ExternalMasterDependencyFrontierSHA256,
-		Decisions:                                    nil,
+		Decisions: nil,
 	}
 	reviewData, err := json.Marshal(review)
 	if err != nil {
