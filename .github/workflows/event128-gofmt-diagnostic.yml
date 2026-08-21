@@ -1,8 +1,6 @@
 name: Event128 Gofmt Diagnostic
 
 on:
-  push:
-    branches: ["develop/event128-reviewed-transitive-master-disposition"]
   pull_request:
 
 permissions:
@@ -10,9 +8,9 @@ permissions:
 
 jobs:
   gofmt-diagnostic:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')
-    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
-    timeout-minutes: 15
+    if: github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout exact development head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -25,9 +23,9 @@ jobs:
           go-version: '1.26.5'
           cache: false
       - name: Print Event128 gofmt diffs
-        shell: powershell
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
+          set -euo pipefail
           gofmt -d internal/transitivemasterreview/build.go
           gofmt -d internal/transitivemasterreview/build_test.go
           gofmt -d internal/transitivemasterreview/types.go
