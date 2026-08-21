@@ -1,0 +1,50 @@
+{
+  "schema_version": "modops.event121-materialized-runtime-surface-audit-contract.v1",
+  "event": 121,
+  "parent_event": 120,
+  "scope": "DEVELOPMENT_READ_ONLY_MATERIALIZED_RUNTIME_SURFACE_AUDIT",
+  "required_gate_marker": "EVENT121_MATERIALIZED_RUNTIME_SURFACE_AUDIT=PASS",
+  "required_workflow": ".github/workflows/event121-materialized-runtime-surface-audit.yml",
+  "required_test_command": "go test -count=1 ./internal/materializedaudit",
+  "event120_materialized_destination_seal_required": true,
+  "installation_authorized": false,
+  "bound_files": {
+    "config/event121-materialized-runtime-surface-audit-policy.json": {
+      "size_bytes": 2150,
+      "git_blob_sha": "64b1e16de82b79fe0c1f4122e1ccd590a0f5b31e"
+    },
+    "schemas/event121-materialized-runtime-surface-audit.schema.json": {
+      "size_bytes": 4893,
+      "git_blob_sha": "8e5f5bc733e0b664845c72f1a01c55e34eaeb653"
+    },
+    "internal/materializedaudit/audit.go": {
+      "size_bytes": 27736,
+      "git_blob_sha": "cffea91bd4d9e83d621bc8df9ecb6a6bf878a34b"
+    },
+    "internal/materializedaudit/audit_test.go": {
+      "size_bytes": 9057,
+      "git_blob_sha": "7df529091a9a26d63aaf6049ef66bc634d3c0c6b"
+    },
+    "cmd/modops-materialized-runtime-audit/main.go": {
+      "size_bytes": 2253,
+      "git_blob_sha": "ff291c2856e933623ab3b46c129d6ff55b9c9497"
+    },
+    ".github/workflows/event121-materialized-runtime-surface-audit.yml": {
+      "size_bytes": 7918,
+      "git_blob_sha": "0ad3ce1527837c0d4247471cec054222690c251a"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_apply": false,
+    "runtime_supervisor_integration": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
