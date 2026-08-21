@@ -1,0 +1,47 @@
+{
+  "schema_version": "modops.event124-external-master-requirements-contract.v1",
+  "event": 124,
+  "parent_event": 123,
+  "scope": "DEVELOPMENT_IMMUTABLE_EXTERNAL_MASTER_REQUIREMENTS_ONLY",
+  "required_gate_marker": "EVENT124_EXTERNAL_MASTER_REQUIREMENTS=PASS",
+  "required_workflow": ".github/workflows/event124-external-master-requirements.yml",
+  "required_test_command": "go test -count=1 ./internal/externalmasterrequirements",
+  "event123_external_master_disposition_required": true,
+  "bound_files": {
+    "config/event124-external-master-requirements-policy.json": {
+      "git_blob_sha": "2935560b7fda20f88112b0792ab74b2719949135"
+    },
+    "schemas/event124-external-master-requirements.schema.json": {
+      "git_blob_sha": "a82590705772692e3928971d023c56375f110a3b"
+    },
+    "internal/externalmasterrequirements/requirements.go": {
+      "git_blob_sha": "92e91ac40d322686d6b69c302341255e178a105e"
+    },
+    "internal/externalmasterrequirements/requirements_test.go": {
+      "git_blob_sha": "c6d338fc5f385221cf2308257f166ea466851d4a"
+    },
+    "cmd/modops-external-master-requirements/main.go": {
+      "git_blob_sha": "9c3d58e725a9d900cc529724a92e789422bfdc3a"
+    },
+    ".github/workflows/event124-external-master-requirements.yml": {
+      "git_blob_sha": "79adc36da77735a466a9c1580f596914b3907eaf"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "filesystem_reads": false,
+    "filesystem_writes": false,
+    "external_master_resolution": false,
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_planning": false,
+    "load_order_apply": false,
+    "runtime_supervisor_integration": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
