@@ -12,13 +12,13 @@ const (
 )
 
 var (
-	ErrInvalidInput        = errors.New("invalid Event128 transitive master review input")
-	ErrUnsafeFrontier      = errors.New("unsafe Event127 external master dependency frontier")
-	ErrFrontierAmbiguity   = errors.New("ambiguous transitive master identity")
-	ErrReviewCoverage      = errors.New("transitive master review coverage mismatch")
-	ErrReviewDecision      = errors.New("invalid transitive master review decision")
-	ErrVerificationLimit   = errors.New("transitive master review verification limit exceeded")
-	ErrDependencyCycle     = errors.New("external master dependency cycle")
+	ErrInvalidInput      = errors.New("invalid Event128 transitive master review input")
+	ErrUnsafeFrontier    = errors.New("unsafe Event127 external master dependency frontier")
+	ErrFrontierAmbiguity = errors.New("ambiguous transitive master identity")
+	ErrReviewCoverage    = errors.New("transitive master review coverage mismatch")
+	ErrReviewDecision    = errors.New("invalid transitive master review decision")
+	ErrVerificationLimit = errors.New("transitive master review verification limit exceeded")
+	ErrDependencyCycle   = errors.New("external master dependency cycle")
 )
 
 type Options struct {
