@@ -127,7 +127,7 @@ func makeFixture(t *testing.T, target, category, handling string, content []byte
 		GameDomain:                   "skyrimspecialedition",
 		DestinationID:                testDestinationID,
 		DirectoryIntents:             dirs,
-		FileIntents: []executiontranscript.FileIntent{{
+		FileIntents:                  []executiontranscript.FileIntent{{
 			IntentType:          executiontranscript.IntentCreateFileExclusive,
 			CandidateID:         "candidate-1",
 			GameScopedID:        1,
