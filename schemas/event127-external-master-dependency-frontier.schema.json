@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "modops.event127-external-master-dependency-frontier.v1",
+  "title": "Event127 External Master Dependency Frontier",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "provider", "game_domain", "source_verification_document_sha256",
+    "source_external_master_verification_sha256", "source_external_master_requirements_sha256",
+    "source_plugin_dependency_surface_sha256", "destination_id", "external_masters", "transitive_frontier",
+    "verified_external_master_count", "parsed_external_master_bytes", "total_master_reference_count",
+    "platform_master_reference_count", "verified_external_reference_count", "unresolved_transitive_reference_count",
+    "transitive_frontier_master_count", "exact_verified_source_coverage_rechecked", "source_file_identity_rechecked",
+    "tes4_headers_parsed", "master_references_inventoried", "dependency_names_unambiguous",
+    "external_dependency_graph_acyclic", "dependency_closure_complete", "external_master_dependency_frontier_sha256",
+    "read_only_audit", "filesystem_reads_made", "filesystem_writes_made", "provider_calls_made", "network_calls_made",
+    "external_master_resolution_authorized", "installation_authorized", "formal_profile_write_authorized",
+    "mod_activation_authorized", "loot_apply_authorized", "load_order_planning_authorized", "load_order_apply_authorized",
+    "runtime_supervisor_integration_authorized", "cloud_automatic_invocation", "production_scope_included", "development_only"
+  ],
+  "properties": {
+    "schema_version": {"const": "modops.event127-external-master-dependency-frontier.v1"},
+    "provider": {"const": "nexusmods"},
+    "game_domain": {"type": "string", "pattern": "^[a-z0-9-]+$", "minLength": 1, "maxLength": 128},
+    "source_verification_document_sha256": {"$ref": "#/$defs/sha256"},
+    "source_external_master_verification_sha256": {"$ref": "#/$defs/sha256"},
+    "source_external_master_requirements_sha256": {"$ref": "#/$defs/sha256"},
+    "source_plugin_dependency_surface_sha256": {"$ref": "#/$defs/sha256"},
+    "destination_id": {"type": "string", "pattern": "^modops-dev-[0-9a-f]{32}$"},
+    "external_masters": {"type": "array", "items": {"$ref": "#/$defs/external_master"}},
+    "transitive_frontier": {"type": "array", "items": {"$ref": "#/$defs/frontier"}},
+    "verified_external_master_count": {"type": "integer", "minimum": 0},
+    "parsed_external_master_bytes": {"type": "integer", "minimum": 0},
+    "total_master_reference_count": {"type": "integer", "minimum": 0},
+    "platform_master_reference_count": {"type": "integer", "minimum": 0},
+    "verified_external_reference_count": {"type": "integer", "minimum": 0},
+    "unresolved_transitive_reference_count": {"type": "integer", "minimum": 0},
+    "transitive_frontier_master_count": {"type": "integer", "minimum": 0},
+    "exact_verified_source_coverage_rechecked": {"const": true},
+    "source_file_identity_rechecked": {"const": true},
+    "tes4_headers_parsed": {"const": true},
+    "master_references_inventoried": {"const": true},
+    "dependency_names_unambiguous": {"const": true},
+    "external_dependency_graph_acyclic": {"const": true},
+    "dependency_closure_complete": {"type": "boolean"},
+    "external_master_dependency_frontier_sha256": {"$ref": "#/$defs/sha256"},
+    "read_only_audit": {"const": true},
+    "filesystem_reads_made": {"const": true},
+    "filesystem_writes_made": {"const": false},
+    "provider_calls_made": {"const": false},
+    "network_calls_made": {"const": false},
+    "external_master_resolution_authorized": {"const": false},
+    "installation_authorized": {"const": false},
+    "formal_profile_write_authorized": {"const": false},
+    "mod_activation_authorized": {"const": false},
+    "loot_apply_authorized": {"const": false},
+    "load_order_planning_authorized": {"const": false},
+    "load_order_apply_authorized": {"const": false},
+    "runtime_supervisor_integration_authorized": {"const": false},
+    "cloud_automatic_invocation": {"const": false},
+    "production_scope_included": {"const": false},
+    "development_only": {"const": true}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[A-F0-9]{64}$"},
+    "dependency": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "class"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 260},
+        "class": {"enum": ["platform", "verified_external", "unresolved_transitive"]},
+        "resolved_master_name": {"type": "string", "minLength": 1, "maxLength": 260}
+      }
+    },
+    "external_master": {
+      "type": "object", "additionalProperties": false,
+      "required": ["master_name", "candidate_id", "artifact_key", "relative_path", "size_bytes", "sha256", "dependencies", "dependency_count"],
+      "properties": {
+        "master_name": {"type": "string", "minLength": 1, "maxLength": 260},
+        "candidate_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
+        "artifact_key": {"$ref": "#/$defs/sha256"},
+        "relative_path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "size_bytes": {"type": "integer", "minimum": 1},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "dependencies": {"type": "array", "items": {"$ref": "#/$defs/dependency"}},
+        "dependency_count": {"type": "integer", "minimum": 0}
+      }
+    },
+    "frontier": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "referenced_by", "reference_count"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 260},
+        "referenced_by": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 260}},
+        "reference_count": {"type": "integer", "minimum": 1}
+      }
+    }
+  }
+}
