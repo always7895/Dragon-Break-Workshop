@@ -19,12 +19,12 @@
       "git_blob_sha": "b396bfc76438aa7c71fa7723a7dd5a72dddddca3"
     },
     "internal/externalmasterdependencyfrontier/verifier.go": {
-      "size_bytes": 24997,
-      "git_blob_sha": "f921db707f5c505064982becb68e61f34ead4074"
+      "size_bytes": 25000,
+      "git_blob_sha": "74860b1507225e8a4256a254d0a10bf9c5e82409"
     },
     "internal/externalmasterdependencyfrontier/verifier_test.go": {
-      "size_bytes": 6541,
-      "git_blob_sha": "d29826bc6b2953849b76b1379d756b9340ad76f8"
+      "size_bytes": 6554,
+      "git_blob_sha": "7cec53284b96267af3bfb4ae5a641a748f90d19b"
     },
     "cmd/modops-external-master-dependency-frontier/main.go": {
       "size_bytes": 2109,
