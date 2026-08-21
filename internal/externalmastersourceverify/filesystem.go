@@ -49,6 +49,9 @@ func verifySourceFile(root string, binding externalmastersourcebinding.SourceBin
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
 			return ErrSourceIdentity
 		}
+		if err := requireStablePath(current); err != nil {
+			return err
+		}
 		if index < len(parts)-1 {
 			if !info.IsDir() {
 				return ErrSourceIdentity
@@ -59,19 +62,6 @@ func verifySourceFile(root string, binding externalmastersourcebinding.SourceBin
 			}
 			finalInfo = info
 		}
-	}
-
-	resolved, err := filepath.EvalSymlinks(full)
-	if err != nil {
-		return ErrStagingPathRedirect
-	}
-	resolvedRel, err := filepath.Rel(root, resolved)
-	if err != nil || resolvedRel == "." || resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(os.PathSeparator)) || filepath.IsAbs(resolvedRel) {
-		return ErrStagingPathRedirect
-	}
-	resolvedInfo, err := os.Lstat(resolved)
-	if err != nil || !os.SameFile(finalInfo, resolvedInfo) {
-		return ErrStagingPathRedirect
 	}
 
 	file, err := os.Open(full)
@@ -102,6 +92,22 @@ func verifySourceFile(root string, binding externalmastersourcebinding.SourceBin
 	pathAfter, err := os.Lstat(full)
 	if err != nil || pathAfter.Mode()&os.ModeSymlink != 0 || !pathAfter.Mode().IsRegular() || pathAfter.Size() != binding.SizeBytes || !os.SameFile(handleAfter, pathAfter) {
 		return ErrSourceIdentity
+	}
+	return nil
+}
+
+func requireStablePath(value string) error {
+	originalInfo, err := os.Lstat(value)
+	if err != nil || originalInfo.Mode()&os.ModeSymlink != 0 {
+		return ErrStagingPathRedirect
+	}
+	resolved, err := filepath.EvalSymlinks(value)
+	if err != nil {
+		return ErrStagingPathRedirect
+	}
+	resolvedInfo, err := os.Lstat(resolved)
+	if err != nil || !os.SameFile(originalInfo, resolvedInfo) {
+		return ErrStagingPathRedirect
 	}
 	return nil
 }
