@@ -3,19 +3,21 @@ name: Event128 Gofmt Diagnostic
 on:
   push:
     branches: ["develop/event128-reviewed-transitive-master-disposition"]
+  pull_request:
 
 permissions:
   contents: read
 
 jobs:
   gofmt-diagnostic:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')
     runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
     timeout-minutes: 15
     steps:
       - name: Checkout exact development head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
