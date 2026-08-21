@@ -39,8 +39,8 @@
       "git_blob_sha": "b71ae2f084e0c686942155529efc062a66311b17"
     },
     "internal/transitivemasterreview/build_test.go": {
-      "size_bytes": 9291,
-      "git_blob_sha": "4489b75d76e2c50d24d80f0ed342f4ff155a27ae"
+      "size_bytes": 9295,
+      "git_blob_sha": "5b69e3ebea25c528889590cdd9be08e5ca20f7e3"
     },
     "cmd/modops-transitive-master-review/main.go": {
       "size_bytes": 2017,
