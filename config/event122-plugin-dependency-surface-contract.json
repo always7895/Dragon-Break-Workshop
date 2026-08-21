@@ -1,0 +1,45 @@
+{
+  "schema_version": "modops.event122-plugin-dependency-surface-contract.v1",
+  "event": 122,
+  "parent_event": 121,
+  "scope": "DEVELOPMENT_READ_ONLY_PLUGIN_DEPENDENCY_SURFACE",
+  "required_gate_marker": "EVENT122_PLUGIN_DEPENDENCY_SURFACE=PASS",
+  "required_workflow": ".github/workflows/event122-plugin-dependency-surface.yml",
+  "required_test_command": "go test -count=1 ./internal/plugindependency",
+  "event121_runtime_surface_audit_required": true,
+  "load_order_planning_authorized": false,
+  "bound_files": {
+    "config/event122-plugin-dependency-surface-policy.json": {
+      "git_blob_sha": "cbe3f2e88b3214706232d13309569f0945423871"
+    },
+    "schemas/event122-plugin-dependency-surface.schema.json": {
+      "git_blob_sha": "c34c604651981051e45ad7ae8fff0281d24ee60d"
+    },
+    "internal/plugindependency/audit.go": {
+      "git_blob_sha": "6eb1d79b627aa350e10853bc019784337dc3b2e3"
+    },
+    "internal/plugindependency/audit_test.go": {
+      "git_blob_sha": "8c98a6a294fa077b76b33590771ed60ca79d1d6c"
+    },
+    "cmd/modops-plugin-dependency-audit/main.go": {
+      "git_blob_sha": "2ccd3fa6135886400f9a3c681cb8541f356d7794"
+    },
+    ".github/workflows/event122-plugin-dependency-surface.yml": {
+      "git_blob_sha": "b9ee7139f770048cac590395e5a178fdb148a4d7"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_planning": false,
+    "load_order_apply": false,
+    "runtime_supervisor_integration": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
