@@ -1,0 +1,54 @@
+{
+  "schema_version": "modops.event125-external-master-source-binding-contract.v1",
+  "event": 125,
+  "parent_event": 124,
+  "scope": "DEVELOPMENT_REVIEWED_EXTERNAL_MASTER_SOURCE_BINDING_ONLY",
+  "required_gate_marker": "EVENT125_EXTERNAL_MASTER_SOURCE_BINDING=PASS",
+  "required_workflow": ".github/workflows/event125-external-master-source-binding.yml",
+  "required_test_command": "go test -count=1 ./internal/externalmastersourcebinding",
+  "event124_external_master_requirements_required": true,
+  "review_document_required": true,
+  "review_schema": "modops.event125-external-master-source-review.v1",
+  "output_schema": "modops.event125-external-master-source-binding.v1",
+  "bound_files": {
+    "config/event125-external-master-source-binding-policy.json": {
+      "git_blob_sha": "9458682a1868dfb04cebb27aaa79d5dd88b2fff9"
+    },
+    "schemas/event125-external-master-source-review.schema.json": {
+      "git_blob_sha": "a130e75ef1cdd95b2ad645b7621157190018e419"
+    },
+    "schemas/event125-external-master-source-binding.schema.json": {
+      "git_blob_sha": "e7b544f41f4eabe39aea71c8cc9b917e56b2d012"
+    },
+    "internal/externalmastersourcebinding/binding.go": {
+      "git_blob_sha": "e505c2ca5d2cf4c38fa9cbe50b5b6dc3ff8eafa5"
+    },
+    "internal/externalmastersourcebinding/binding_test.go": {
+      "git_blob_sha": "5ec01c4f869637336c9b47b477b69cb7557f68e8"
+    },
+    "cmd/modops-external-master-source-binding/main.go": {
+      "git_blob_sha": "83d5782e1dbe9fee8140875c58a3e97147183ee7"
+    },
+    ".github/workflows/event125-external-master-source-binding.yml": {
+      "git_blob_sha": "b025ccee5aba29e5d7aa0832914f7d37fb155358"
+    }
+  },
+  "runtime_safety_contract_unchanged": true,
+  "development_only": true,
+  "production_scope_included": false,
+  "production_boundaries": {
+    "external_master_resolution": false,
+    "filesystem_write": false,
+    "provider_call": false,
+    "network_call": false,
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_planning": false,
+    "load_order_apply": false,
+    "runtime_supervisor_integration": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  }
+}
