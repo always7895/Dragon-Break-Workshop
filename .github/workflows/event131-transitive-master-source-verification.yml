@@ -63,6 +63,7 @@ jobs:
           if ($contract.schema_version -ne 'modops.event131-transitive-master-source-verification-contract.v1' -or $contract.event -ne 131 -or $contract.parent_event -ne 130) { throw 'Unexpected Event131 contract' }
           if (-not $contract.development_only -or $contract.production_scope_included) { throw 'Event131 development boundary mismatch' }
           if (-not $contract.event130_transitive_master_source_binding_required -or -not $contract.existing_staging_root_required) { throw 'Event131 upstream contract weakened' }
+          if ($contract.root_path_serialization_allowed -or $contract.external_master_resolution_authorized) { throw 'Event131 serialization or resolution boundary opened' }
           foreach ($property in $contract.production_boundaries.PSObject.Properties) {
             if ([bool]$property.Value) { throw "Production boundary opened: $($property.Name)" }
           }
