@@ -50,7 +50,7 @@
   },
   "$defs": {
     "sha256": {"type": "string", "pattern": "^[0-9A-F]{64}$"},
-    "pluginName": {"type": "string", "minLength": 5, "maxLength": 255, "pattern": "(?i)^[^\\\\/:*?\"<>|]+\\.(esm|esp|esl)$"},
+    "pluginName": {"type": "string", "minLength": 5, "maxLength": 255, "pattern": "^[^\\\\/:*?\"<>|]+\\.(?:[Ee][Ss][Mm]|[Ee][Ss][Pp]|[Ee][Ss][Ll])$"},
     "masterRequirement": {
       "type": "object",
       "additionalProperties": false,
