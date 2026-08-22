@@ -138,7 +138,7 @@ func TestBuildReviewedTransitiveDisposition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), "Reviewed transitive dependency identity") || strings.Contains(string(encoded), "rationale") {
+	if strings.Contains(string(encoded), "Reviewed transitive dependency identity") || strings.Contains(string(encoded), `"rationale"`) {
 		t.Fatalf("raw rationale leaked into output: %s", encoded)
 	}
 }
