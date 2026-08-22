@@ -1,0 +1,62 @@
+{
+  "schema_version": "modops.event132-verified-master-source-set-contract.v1",
+  "event": 132,
+  "parent_event": 131,
+  "development_only": true,
+  "production_scope_included": false,
+  "event126_external_master_source_verification_required": true,
+  "event127_external_master_dependency_frontier_required": true,
+  "event131_transitive_master_source_verification_required": true,
+  "root_path_serialization_allowed": false,
+  "external_master_resolution_authorized": false,
+  "production_boundaries": {
+    "filesystem_reads": false,
+    "filesystem_writes": false,
+    "provider_calls": false,
+    "network_calls": false,
+    "installation": false,
+    "formal_profile_write": false,
+    "mod_activation": false,
+    "loot_apply": false,
+    "load_order_planning": false,
+    "load_order_apply": false,
+    "runtime_supervisor_integration": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main": false
+  },
+  "bound_files": {
+    ".github/workflows/event132-verified-master-source-set.yml": {
+      "git_blob_sha": "cee20b4450e60f005148a651c568ae86e2fbf290"
+    },
+    "cmd/modops-verified-master-source-set/main.go": {
+      "git_blob_sha": "11486b696fea69de794eb71b4c177241b16fa807"
+    },
+    "config/event132-verified-master-source-set-policy.json": {
+      "git_blob_sha": "07b6cd1641f94faafd54be9f808e5f6e62aacb6f"
+    },
+    "internal/verifiedmastersourceset/build.go": {
+      "git_blob_sha": "82f0eb1b43fcbc6709a07bdf875748540731efbf"
+    },
+    "internal/verifiedmastersourceset/hash.go": {
+      "git_blob_sha": "03a82f2f67f268f67d527f98852ff13ae9086b2f"
+    },
+    "internal/verifiedmastersourceset/merge.go": {
+      "git_blob_sha": "3d03166b3d5467203fd63ee86171a64066add825"
+    },
+    "internal/verifiedmastersourceset/path.go": {
+      "git_blob_sha": "497e279e76189f5e18d3c6efd21601906c0da88d"
+    },
+    "internal/verifiedmastersourceset/set_test.go": {
+      "git_blob_sha": "9039478cdc5d662491f04cc924d4844d53de28d8"
+    },
+    "internal/verifiedmastersourceset/types.go": {
+      "git_blob_sha": "5cabe2d69c2c5dbed1cce375ddcb5836994b25b5"
+    },
+    "internal/verifiedmastersourceset/validate.go": {
+      "git_blob_sha": "17169472efc723e04f66b2acdb222801ab42976b"
+    },
+    "schemas/event132-verified-master-source-set.schema.json": {
+      "git_blob_sha": "a66c5d6935f2b9c2732287fcb452497890944e58"
+    }
+  }
+}
