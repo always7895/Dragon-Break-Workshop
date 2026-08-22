@@ -71,9 +71,9 @@ type Document struct {
 	LoadOrderPlanning                            bool                                             `json:"load_order_planning_authorized"`
 	LoadOrderApply                               bool                                             `json:"load_order_apply_authorized"`
 	RuntimeSupervisorIntegration                 bool                                             `json:"runtime_supervisor_integration_authorized"`
-	CloudAutomaticInvocation                    bool                                             `json:"cloud_automatic_invocation"`
-	ProductionScopeIncluded                     bool                                             `json:"production_scope_included"`
-	DevelopmentOnly                             bool                                             `json:"development_only"`
+	CloudAutomaticInvocation                     bool                                             `json:"cloud_automatic_invocation"`
+	ProductionScopeIncluded                      bool                                             `json:"production_scope_included"`
+	DevelopmentOnly                              bool                                             `json:"development_only"`
 }
 
 type VerifiedSource struct {
