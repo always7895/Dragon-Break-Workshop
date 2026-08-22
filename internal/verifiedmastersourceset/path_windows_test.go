@@ -29,6 +29,17 @@ func TestWindowsSafeRelativeRejectsReservedIntermediateDeviceComponent(t *testin
 	}
 }
 
+func TestWindowsSafeSegmentRejectsUnicodeSimpleFoldLowerAmbiguity(t *testing.T) {
+	for _, value := range []string{
+		"ſource.esm",
+		"ςigma.esm",
+	} {
+		if windowsSafeSegment(value) {
+			t.Fatalf("Unicode simple-fold ambiguity accepted: %q", value)
+		}
+	}
+}
+
 func TestWindowsSafeSegmentAllowsOrdinaryDottedNames(t *testing.T) {
 	for _, value := range []string{
 		"Content.cache.esm",

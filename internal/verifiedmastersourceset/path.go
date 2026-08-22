@@ -73,7 +73,7 @@ func windowsSafeSegment(value string) bool {
 		return false
 	}
 	for _, r := range value {
-		if r < 32 || unicode.IsControl(r) || strings.ContainsRune(`<>:"/\\|?*`, r) {
+		if r < 32 || unicode.IsControl(r) || strings.ContainsRune(`<>:"/\\|?*`, r) || !lowerKeyStableRune(r) {
 			return false
 		}
 	}
@@ -89,6 +89,10 @@ func windowsSafeSegment(value string) bool {
 		return false
 	}
 	return true
+}
+
+func lowerKeyStableRune(r rune) bool {
+	return unicode.ToLower(r) == unicode.ToLower(unicode.ToUpper(r))
 }
 
 func sortedUniqueMasterNames(values []string) bool {
