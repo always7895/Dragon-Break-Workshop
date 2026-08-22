@@ -30,8 +30,8 @@
     "internal/transitivemastersourceverify/hash.go": {"git_blob_sha": "f1f09408757d4be8c25a5ae2fbc5d0ac7d533084"},
     "internal/transitivemastersourceverify/json.go": {"git_blob_sha": "8eca0941eb44c9a98ddf4ed1a918b7695bbc4983"},
     "internal/transitivemastersourceverify/validate.go": {"git_blob_sha": "e4ce88ea8fb5c0b76977199917ba8e6e944e64fe"},
-    "internal/transitivemastersourceverify/verifier.go": {"git_blob_sha": "138c1642a35406370804713b122537a313bbf623"},
-    "internal/transitivemastersourceverify/verifier_test.go": {"git_blob_sha": "2409b99cfcd1ebf7eb145ad87383b8e6fc6b1418"},
+    "internal/transitivemastersourceverify/verifier.go": {"git_blob_sha": "30229f574a5e406a181bf5a455636f2014aa0f4a"},
+    "internal/transitivemastersourceverify/verifier_test.go": {"git_blob_sha": "d7972dbd2b0ed9810cd88bbd14089fb13e88859e"},
     "schemas/event131-transitive-master-source-verification.schema.json": {"git_blob_sha": "7e3d2e4efb40fbb10a34e296c892dc549855d07a"}
   }
 }
