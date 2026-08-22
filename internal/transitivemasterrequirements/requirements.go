@@ -126,11 +126,11 @@ func Build(dispositionBytes []byte, options Options) (Document, error) {
 	)
 
 	return Document{
-		SchemaVersion:                                SchemaVersion,
-		Provider:                                     source.Provider,
-		GameDomain:                                   source.GameDomain,
-		SourceDispositionDocumentSHA256:              sourceDocumentSHA,
-		SourceTransitiveMasterDispositionSHA256:      source.TransitiveMasterDispositionSHA256,
+		SchemaVersion:                           SchemaVersion,
+		Provider:                                source.Provider,
+		GameDomain:                              source.GameDomain,
+		SourceDispositionDocumentSHA256:         sourceDocumentSHA,
+		SourceTransitiveMasterDispositionSHA256: source.TransitiveMasterDispositionSHA256,
 		SourceExternalMasterDependencyFrontierSHA256: source.SourceExternalMasterDependencyFrontierSHA256,
 		SourceExternalMasterRequirementsSHA256:       source.SourceExternalMasterRequirementsSHA256,
 		SourcePluginDependencySurfaceSHA256:          source.SourcePluginDependencySurfaceSHA256,
@@ -238,7 +238,7 @@ func validateSource(source transitivemasterreview.Document, options Options) err
 			}
 			seenRefs[refKey] = struct{}{}
 		}
-		if item.ReferenceCount > options.MaxMasterReferences - referenceCount {
+		if item.ReferenceCount > options.MaxMasterReferences-referenceCount {
 			return ErrVerificationLimit
 		}
 		referenceCount += item.ReferenceCount
