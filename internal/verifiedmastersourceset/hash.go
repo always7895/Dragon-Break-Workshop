@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 
+	"skyrimmodops/supervisor/internal/externalmasterdependencyfrontier"
 	"skyrimmodops/supervisor/internal/externalmastersourceverify"
 	"skyrimmodops/supervisor/internal/transitivemastersourceverify"
 )
@@ -61,6 +62,32 @@ func transitiveVerificationSHA256(source transitivemastersourceverify.Document) 
 		writeHashField(hash, decimalInt64(item.SizeBytes))
 		writeHashField(hash, item.SHA256)
 		for _, ref := range item.ReferencedBy {
+			writeHashField(hash, ref)
+		}
+	}
+	return strings.ToUpper(hex.EncodeToString(hash.Sum(nil)))
+}
+
+func dependencyFrontierSHA256(sourceDocSHA, sourceVerificationSHA string, nodes []externalmasterdependencyfrontier.ExternalMasterNode, frontier []externalmasterdependencyfrontier.FrontierRequirement) string {
+	hash := sha256.New()
+	writeHashField(hash, sourceDocSHA)
+	writeHashField(hash, sourceVerificationSHA)
+	for _, node := range nodes {
+		writeHashField(hash, node.MasterName)
+		writeHashField(hash, node.CandidateID)
+		writeHashField(hash, node.ArtifactKey)
+		writeHashField(hash, node.RelativePath)
+		writeHashField(hash, decimalInt64(node.SizeBytes))
+		writeHashField(hash, node.SHA256)
+		for _, dep := range node.Dependencies {
+			writeHashField(hash, dep.Name)
+			writeHashField(hash, dep.Class)
+			writeHashField(hash, dep.ResolvedMasterName)
+		}
+	}
+	for _, req := range frontier {
+		writeHashField(hash, req.Name)
+		for _, ref := range req.ReferencedBy {
 			writeHashField(hash, ref)
 		}
 	}
