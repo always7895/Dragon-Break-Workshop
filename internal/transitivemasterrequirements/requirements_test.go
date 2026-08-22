@@ -196,7 +196,7 @@ func TestBuildRejectsUnknownInputFields(t *testing.T) {
 	}
 }
 
-func TestOutputDoesNotSerializeReviewRationaleOrLocalPaths(t *testing.T) {
+func TestOutputDoesNotSerializeReviewRationaleOrFilesystemRoots(t *testing.T) {
 	source := validSource()
 	document, err := Build(sourceBytes(t, source), defaultOptions())
 	if err != nil {
@@ -207,7 +207,7 @@ func TestOutputDoesNotSerializeReviewRationaleOrLocalPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(encoded)
-	if strings.Contains(text, "rationale") || strings.Contains(text, `C:\\`) || strings.Contains(text, `D:\\`) {
-		t.Fatalf("output contains forbidden review/path material: %s", text)
+	if strings.Contains(text, "rationale") || strings.Contains(text, "staging_root") || strings.Contains(text, "destination_root") {
+		t.Fatalf("output contains forbidden review/filesystem-root material: %s", text)
 	}
 }
