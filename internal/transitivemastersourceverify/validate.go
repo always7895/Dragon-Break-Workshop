@@ -167,7 +167,7 @@ func validDestinationID(value string) bool {
 }
 
 func windowsSafePluginName(value string) bool {
-	if !windowsSafeSegment(value) {
+	if len(value) > 255 || !windowsSafeSegment(value) {
 		return false
 	}
 	switch strings.ToLower(path.Ext(value)) {
@@ -179,7 +179,7 @@ func windowsSafePluginName(value string) bool {
 }
 
 func windowsSafeRelative(value string) bool {
-	if value == "" || strings.Contains(value, "\\") || strings.Contains(value, ":") || strings.HasPrefix(value, "/") || path.Clean(value) != value || value == "." {
+	if value == "" || len(value) > 1024 || strings.Contains(value, "\\") || strings.Contains(value, ":") || strings.HasPrefix(value, "/") || path.Clean(value) != value || value == "." {
 		return false
 	}
 	for _, segment := range strings.Split(value, "/") {
@@ -191,7 +191,7 @@ func windowsSafeRelative(value string) bool {
 }
 
 func windowsSafeSegment(value string) bool {
-	if value == "" || value == "." || value == ".." || strings.HasSuffix(value, ".") || strings.HasSuffix(value, " ") || !utf8.ValidString(value) {
+	if value == "" || len(value) > 255 || value == "." || value == ".." || strings.HasSuffix(value, ".") || strings.HasSuffix(value, " ") || !utf8.ValidString(value) {
 		return false
 	}
 	for _, r := range value {
