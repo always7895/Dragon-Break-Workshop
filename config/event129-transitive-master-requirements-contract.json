@@ -17,7 +17,7 @@
       "git_blob_sha": "12b7d0470fa961f131fcbc85cd6b8904762862d4"
     },
     "internal/transitivemasterrequirements/requirements.go": {
-      "git_blob_sha": "b32527a78265160f23e9282680e2a5b84c3da653"
+      "git_blob_sha": "9a348e9ae1bb445e16734787d588b474d3243f2a"
     },
     "internal/transitivemasterrequirements/requirements_test.go": {
       "git_blob_sha": "a8bd3c668a10d6b962e45161a0f0d82ceb8cadb1"
