@@ -238,10 +238,10 @@ func validateSource(source transitivemasterreview.Document, options Options) err
 			}
 			seenRefs[refKey] = struct{}{}
 		}
-		referenceCount += item.ReferenceCount
-		if referenceCount > options.MaxMasterReferences {
+		if item.ReferenceCount > options.MaxMasterReferences-referenceCount {
 			return ErrVerificationLimit
 		}
+		referenceCount += item.ReferenceCount
 		switch item.Disposition {
 		case transitivemasterreview.DispositionExpectedPlatformMaster:
 			platformCount++
