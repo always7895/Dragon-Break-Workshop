@@ -20,7 +20,7 @@
       "git_blob_sha": "38009d2195c98c265a884c35c23316bc9b308464"
     },
     "internal/transitivemasterrequirements/requirements_test.go": {
-      "git_blob_sha": "b45f73f5dada61c96949d1018f50bd40712a6c4d"
+      "git_blob_sha": "a8bd3c668a10d6b962e45161a0f0d82ceb8cadb1"
     },
     "cmd/modops-transitive-master-requirements/main.go": {
       "git_blob_sha": "b5a94c2bb7c74d5343d6e65a1ccc262a7e90225e"
