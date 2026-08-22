@@ -55,6 +55,47 @@ func TestBuildRejectsFrontierCoverageDrift(t *testing.T) {
 	}
 }
 
+func TestBuildRejectsFrontierNodeTopologyDrift(t *testing.T) {
+	externalBytes, frontierBytes, transitiveBytes := fixture(t)
+	var frontier externalmasterdependencyfrontier.Document
+	if err := json.Unmarshal(frontierBytes, &frontier); err != nil {
+		t.Fatal(err)
+	}
+	frontier.ExternalMasters[0].Dependencies[0].Name = "Ghost.esm"
+	frontierBytes, _ = json.Marshal(frontier)
+	_, err := Build(externalBytes, frontierBytes, transitiveBytes, Options{MaxVerifiedMasters: 16, MaxMasterReferences: 64, MaxTotalVerifiedBytes: 1 << 20})
+	if !errors.Is(err, ErrSourceIdentity) {
+		t.Fatalf("expected ErrSourceIdentity, got %v", err)
+	}
+}
+
+func TestBuildRejectsExternalReferenceAggregateDrift(t *testing.T) {
+	externalBytes, frontierBytes, transitiveBytes := fixture(t)
+	var external externalmastersourceverify.Document
+	var frontier externalmasterdependencyfrontier.Document
+	var transitive transitivemastersourceverify.Document
+	if err := json.Unmarshal(externalBytes, &external); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(frontierBytes, &frontier); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(transitiveBytes, &transitive); err != nil {
+		t.Fatal(err)
+	}
+	external.ExternalMasterReferenceCount++
+	externalBytes, _ = json.Marshal(external)
+	frontier.SourceVerificationDocumentSHA256 = sha256Upper(externalBytes)
+	frontier.ExternalMasterDependencyFrontierSHA256 = dependencyFrontierSHA256(frontier.SourceVerificationDocumentSHA256, frontier.SourceExternalMasterVerificationSHA256, frontier.ExternalMasters, frontier.TransitiveFrontier)
+	frontierBytes, _ = json.Marshal(frontier)
+	transitive.SourceExternalMasterDependencyFrontierSHA256 = frontier.ExternalMasterDependencyFrontierSHA256
+	transitiveBytes, _ = json.Marshal(transitive)
+	_, err := Build(externalBytes, frontierBytes, transitiveBytes, Options{MaxVerifiedMasters: 16, MaxMasterReferences: 64, MaxTotalVerifiedBytes: 1 << 20})
+	if !errors.Is(err, ErrSourceIdentity) {
+		t.Fatalf("expected ErrSourceIdentity, got %v", err)
+	}
+}
+
 func TestBuildRejectsDuplicateSourceIdentity(t *testing.T) {
 	externalBytes, frontierBytes, transitiveBytes := fixture(t)
 	var transitive transitivemastersourceverify.Document
@@ -109,6 +150,21 @@ func TestBuildRejectsWindowsUnsafeMasterName(t *testing.T) {
 	}
 }
 
+func TestBuildRejectsReservedWindowsSourceComponent(t *testing.T) {
+	externalBytes, frontierBytes, transitiveBytes := fixture(t)
+	var transitive transitivemastersourceverify.Document
+	if err := json.Unmarshal(transitiveBytes, &transitive); err != nil {
+		t.Fatal(err)
+	}
+	transitive.VerifiedExternalMasters[0].RelativePath = "CON/Transitive.esm"
+	transitive.TransitiveMasterSourceVerificationSHA256 = transitiveVerificationSHA256(transitive)
+	transitiveBytes, _ = json.Marshal(transitive)
+	_, err := Build(externalBytes, frontierBytes, transitiveBytes, Options{MaxVerifiedMasters: 16, MaxMasterReferences: 64, MaxTotalVerifiedBytes: 1 << 20})
+	if !errors.Is(err, ErrSourceIdentity) {
+		t.Fatalf("expected ErrSourceIdentity, got %v", err)
+	}
+}
+
 func fixture(t *testing.T) ([]byte, []byte, []byte) {
 	t.Helper()
 	external := externalmastersourceverify.Document{
@@ -117,7 +173,7 @@ func fixture(t *testing.T) ([]byte, []byte, []byte) {
 		SourceBindingDocumentSHA256: sha('1'), SourceExternalMasterSourceBindingSHA256: sha('2'), SourceExternalMasterRequirementsSHA256: sha('3'), SourcePluginDependencySurfaceSHA256: sha('4'),
 		PlatformRequirements:        []externalmasterrequirements.MasterRequirement{{Name: "Skyrim.esm", ReferencedBy: []string{"Root.esp"}, ReferenceCount: 1}},
 		VerifiedExternalMasters:     []externalmastersourceverify.VerifiedSource{{MasterName: "Direct.esm", ReferencedBy: []string{"Root.esp"}, ReferenceCount: 1, CandidateID: "candidate-direct", ArtifactKey: sha('A'), RelativePath: "direct/Direct.esm", SizeBytes: 10, SHA256: sha('B'), SourceBytesVerified: true}},
-		ExpectedPlatformMasterCount: 1, ExpectedExternalMasterCount: 1, VerifiedExternalMasterCount: 1, ExternalMasterReferenceCount: 1, VerifiedSourceBytes: 10,
+		ExpectedPlatformMasterCount: 1, ExpectedExternalMasterCount: 1, VerifiedExternalMasterCount: 1, ExternalMasterReferenceCount: 2, VerifiedSourceBytes: 10,
 		ExactBoundSourceCoverageVerified: true, StagedSourceBytesVerified: true, SourcePathResolutionValidated: true, SourceSymlinksAndSpecialFilesRejected: true, DependencySetAdmissible: true,
 		ReadOnlyVerification: true, FilesystemReadsMade: true, DevelopmentOnly: true,
 	}
@@ -131,11 +187,16 @@ func fixture(t *testing.T) ([]byte, []byte, []byte) {
 		SchemaVersion: externalmasterdependencyfrontier.SchemaVersion, Provider: external.Provider, GameDomain: external.GameDomain, DestinationID: external.DestinationID,
 		SourceVerificationDocumentSHA256: sha256Upper(externalBytes), SourceExternalMasterVerificationSHA256: external.ExternalMasterSourceVerificationSHA256,
 		SourceExternalMasterRequirementsSHA256: external.SourceExternalMasterRequirementsSHA256, SourcePluginDependencySurfaceSHA256: external.SourcePluginDependencySurfaceSHA256,
+		ExternalMasters: []externalmasterdependencyfrontier.ExternalMasterNode{{
+			MasterName: "Direct.esm", CandidateID: "candidate-direct", ArtifactKey: sha('A'), RelativePath: "direct/Direct.esm", SizeBytes: 10, SHA256: sha('B'),
+			Dependencies: []externalmasterdependencyfrontier.DependencyRef{{Name: "Transitive.esm", Class: externalmasterdependencyfrontier.DependencyUnresolved}, {Name: "Update.esm", Class: externalmasterdependencyfrontier.DependencyUnresolved}}, DependencyCount: 2,
+		}},
 		TransitiveFrontier:          []externalmasterdependencyfrontier.FrontierRequirement{{Name: "Transitive.esm", ReferencedBy: []string{"Direct.esm"}, ReferenceCount: 1}, {Name: "Update.esm", ReferencedBy: []string{"Direct.esm"}, ReferenceCount: 1}},
-		VerifiedExternalMasterCount: 1, ParsedExternalMasterBytes: 10, TotalMasterReferenceCount: 2, UnresolvedTransitiveReferenceCount: 2, TransitiveFrontierMasterCount: 2,
+		VerifiedExternalMasterCount: 1, ParsedExternalMasterBytes: 10, TotalMasterReferenceCount: 2, PlatformMasterReferenceCount: 0, VerifiedExternalReferenceCount: 0, UnresolvedTransitiveReferenceCount: 2, TransitiveFrontierMasterCount: 2,
 		ExactVerifiedSourceCoverageRechecked: true, SourceFileIdentityRechecked: true, TES4HeadersParsed: true, MasterReferencesInventoried: true, DependencyNamesUnambiguous: true, ExternalDependencyGraphAcyclic: true,
-		ExternalMasterDependencyFrontierSHA256: sha('C'), ReadOnlyAudit: true, FilesystemReadsMade: true, DevelopmentOnly: true,
+		ReadOnlyAudit: true, FilesystemReadsMade: true, DevelopmentOnly: true,
 	}
+	frontier.ExternalMasterDependencyFrontierSHA256 = dependencyFrontierSHA256(frontier.SourceVerificationDocumentSHA256, frontier.SourceExternalMasterVerificationSHA256, frontier.ExternalMasters, frontier.TransitiveFrontier)
 	frontierBytes, err := json.Marshal(frontier)
 	if err != nil {
 		t.Fatal(err)
