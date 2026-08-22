@@ -4,10 +4,11 @@ import (
 	"path"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 func safeGameDomain(value string) bool {
-	if value == "" || len(value) > 128 {
+	if value == "" || len(value) > 128 || strings.HasPrefix(value, "-") || strings.HasSuffix(value, "-") {
 		return false
 	}
 	for _, r := range value {
@@ -32,13 +33,8 @@ func validDestinationID(value string) bool {
 }
 
 func safeMasterName(value string) bool {
-	if value == "" || len(value) > 255 || strings.ContainsAny(value, "/\\:*?\"<>|") || strings.HasSuffix(value, ".") || strings.HasSuffix(value, " ") {
+	if len(value) > 255 || !windowsSafeSegment(value) {
 		return false
-	}
-	for _, r := range value {
-		if r < 32 || unicode.IsControl(r) {
-			return false
-		}
 	}
 	ext := strings.ToLower(path.Ext(value))
 	return ext == ".esm" || ext == ".esp" || ext == ".esl"
@@ -65,14 +61,26 @@ func windowsSafeRelative(value string) bool {
 		return false
 	}
 	for _, segment := range strings.Split(value, "/") {
-		if segment == "" || segment == "." || segment == ".." || strings.HasSuffix(segment, ".") || strings.HasSuffix(segment, " ") || strings.ContainsAny(segment, "<>\"|?*") {
+		if !windowsSafeSegment(segment) {
 			return false
 		}
-		for _, r := range segment {
-			if r < 32 || unicode.IsControl(r) {
-				return false
-			}
+	}
+	return true
+}
+
+func windowsSafeSegment(value string) bool {
+	if value == "" || len(value) > 255 || value == "." || value == ".." || strings.HasSuffix(value, ".") || strings.HasSuffix(value, " ") || !utf8.ValidString(value) {
+		return false
+	}
+	for _, r := range value {
+		if r < 32 || unicode.IsControl(r) || strings.ContainsRune(`<>:"/\\|?*`, r) {
+			return false
 		}
+	}
+	base := strings.ToUpper(strings.TrimSuffix(value, path.Ext(value)))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return false
 	}
 	return true
 }
