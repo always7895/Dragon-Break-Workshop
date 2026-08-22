@@ -47,7 +47,10 @@
       "git_blob_sha": "3d03166b3d5467203fd63ee86171a64066add825"
     },
     "internal/verifiedmastersourceset/path.go": {
-      "git_blob_sha": "3fc763cf807fba348e9f9f28eb2bc8aa1a8f638b"
+      "git_blob_sha": "82625cece08f315a920e1c33818472afca1e984b"
+    },
+    "internal/verifiedmastersourceset/path_windows_test.go": {
+      "git_blob_sha": "5721190f27238a06e26231d73bde0d4f7998d774"
     },
     "internal/verifiedmastersourceset/set_test.go": {
       "git_blob_sha": "6093ef6bf7a65223e6edc71470a8ed14e7e0981a"
