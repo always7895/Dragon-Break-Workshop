@@ -77,9 +77,15 @@ func windowsSafeSegment(value string) bool {
 			return false
 		}
 	}
-	base := strings.ToUpper(strings.TrimSuffix(value, path.Ext(value)))
-	switch base {
-	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+	deviceBase := value
+	if dot := strings.IndexByte(deviceBase, '.'); dot >= 0 {
+		deviceBase = deviceBase[:dot]
+	}
+	switch strings.ToUpper(deviceBase) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+		"COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³":
 		return false
 	}
 	return true
