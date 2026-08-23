@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/schemas/event133-control-plane-state.schema.json",
+  "title": "Event133 Control Plane State",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "lease", "failures"],
+  "properties": {
+    "schema_version": {"const": "modops.event133-control-plane-state.v1"},
+    "lease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generation", "expires_at_unix"],
+      "properties": {
+        "owner_token": {"type": "string", "pattern": "^lease-[0-9a-f]{32}$"},
+        "generation": {"type": "integer", "minimum": 0},
+        "expires_at_unix": {"type": "integer", "minimum": 0}
+      }
+    },
+    "failures": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task_id", "input_sha256", "evidence_sha256", "signature_sha256", "attempts", "max_attempts"],
+        "properties": {
+          "task_id": {"type": "string", "pattern": "^task-[0-9a-f]{32}$"},
+          "input_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "evidence_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "signature_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "attempts": {"type": "integer", "minimum": 1, "maximum": 100},
+          "max_attempts": {"type": "integer", "minimum": 1, "maximum": 100}
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/schemas/event133-control-plane-tasks.schema.json",
+  "title": "Event133 Control Plane Tasks",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "tasks"],
+  "properties": {
+    "schema_version": {"const": "modops.event133-control-plane-tasks.v1"},
+    "tasks": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "tier", "priority", "mutation", "input_sha256", "evidence_sha256", "dirty_scopes"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^task-[0-9a-f]{32}$"},
+          "tier": {"enum": ["recovery", "resume", "ready", "monitor"]},
+          "priority": {"type": "integer", "minimum": 0, "maximum": 1000},
+          "mutation": {"type": "boolean"},
+          "input_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "evidence_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "dirty_scopes": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {"enum": ["archive", "capability", "conflict", "dependency", "evidence", "install_plan", "localization", "profile", "promotion", "runtime"]}
+          }
+        }
+      }
+    }
+  }
+}

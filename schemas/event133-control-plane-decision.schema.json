@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/schemas/event133-control-plane-decision.schema.json",
+  "title": "Event133 Control Plane Decision",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "event", "parent_event", "state_document_sha256", "tasks_document_sha256", "selected_tier", "dispatch", "suppressed", "dirty_scopes", "counts", "safety", "decision_sha256"],
+  "properties": {
+    "schema_version": {"const": "modops.event133-control-plane-decision.v1"},
+    "event": {"const": 133},
+    "parent_event": {"const": 132},
+    "state_document_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "tasks_document_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "selected_tier": {"enum": ["recovery", "resume", "ready", "monitor", "idle"]},
+    "dispatch": {"type": "array"},
+    "suppressed": {"type": "array"},
+    "lease_proposal": {"type": "object"},
+    "dirty_scopes": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+    "counts": {"type": "object"},
+    "safety": {"type": "object"},
+    "decision_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

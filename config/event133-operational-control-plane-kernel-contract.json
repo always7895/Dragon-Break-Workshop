@@ -1,0 +1,64 @@
+{
+  "schema_version": "modops.event133-operational-control-plane-kernel-contract.v1",
+  "event": 133,
+  "parent_event": 132,
+  "development_only": true,
+  "production_scope_included": false,
+  "source_event132_validated_base_required": true,
+  "resume_first_monitor_last": true,
+  "transaction_recovery_priority": true,
+  "single_writer_dispatch": true,
+  "external_cas_required_for_mutation": true,
+  "failure_budget_fail_closed": true,
+  "bounded_read_only_concurrency": true,
+  "dirty_scope_incremental_planning": true,
+  "deterministic_dispatch": true,
+  "opaque_identity_required": true,
+  "raw_failure_text_serialization_allowed": false,
+  "failure_signature_serialization_allowed": false,
+  "local_absolute_path_serialization_allowed": false,
+  "filesystem_writes_allowed": false,
+  "process_termination_authorized": false,
+  "installation_authorized": false,
+  "formal_profile_write_authorized": false,
+  "mod_activation_authorized": false,
+  "loot_execution_authorized": false,
+  "load_order_planning_authorized": false,
+  "load_order_apply_authorized": false,
+  "runtime_supervisor_integration_authorized": false,
+  "cloud_automatic_invocation": false,
+  "source_promotion_to_main_authorized": false,
+  "runtime_safety_contract_unchanged": true,
+  "bound_files": {
+    ".github/workflows/event133-operational-control-plane-kernel.yml": {
+      "git_blob_sha": "3aeb867852ca3f7a6b3636ce8ab7501f02d7adbe"
+    },
+    "cmd/modops-control-plane-kernel/main.go": {
+      "git_blob_sha": "36d79ce824daaa7a85f42d414bc089647d07683b"
+    },
+    "config/event133-operational-control-plane-kernel-policy.json": {
+      "git_blob_sha": "17af811fe63e1c08bcdcf1f76e6d56fb36928fbb"
+    },
+    "internal/controlplanekernel/kernel.go": {
+      "git_blob_sha": "17a150788014508e2ec7402ff06e3d3f02bcb165"
+    },
+    "internal/controlplanekernel/kernel_test.go": {
+      "git_blob_sha": "301fac8871c02ec984a63cbf9c3872179fdd9e6a"
+    },
+    "internal/controlplanekernel/types.go": {
+      "git_blob_sha": "aac1773a061630d9591935fb43a6f4126a1a9af0"
+    },
+    "internal/controlplanekernel/validate.go": {
+      "git_blob_sha": "0f08a315b940114ecba5dbc77371786f7c6c99f0"
+    },
+    "schemas/event133-control-plane-decision.schema.json": {
+      "git_blob_sha": "ea5b7580f6c69c2441f92a976f3426cffe8eaeba"
+    },
+    "schemas/event133-control-plane-state.schema.json": {
+      "git_blob_sha": "ee3ee80a76b03c0d9d25ffbdfedfc44ac31e5efc"
+    },
+    "schemas/event133-control-plane-tasks.schema.json": {
+      "git_blob_sha": "fbcf14368ab91152ea8b52b59a2a182743c2c52f"
+    }
+  }
+}
