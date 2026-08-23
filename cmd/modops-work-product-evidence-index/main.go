@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 
 	"skyrimmodops/supervisor/internal/workproductindex"
@@ -17,17 +18,39 @@ func main() {
 		os.Exit(2)
 	}
 
-	b, err := os.ReadFile(*inputPath)
+	pathInfo, err := os.Lstat(*inputPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	var input workproductindex.InputDocument
-	if err := json.Unmarshal(b, &input); err != nil {
+	if pathInfo.Mode()&os.ModeSymlink != 0 || !pathInfo.Mode().IsRegular() {
+		fmt.Fprintln(os.Stderr, "input control document must be a regular non-symlink file")
+		os.Exit(1)
+	}
+	if pathInfo.Size() < 0 || pathInfo.Size() > int64(workproductindex.MaxControlDocumentBytes) {
+		fmt.Fprintln(os.Stderr, "input control document exceeds byte limit")
+		os.Exit(1)
+	}
+	f, err := os.Open(*inputPath)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	out, err := workproductindex.Build(input, workproductindex.DefaultOptions())
+	b, readErr := io.ReadAll(io.LimitReader(f, int64(workproductindex.MaxControlDocumentBytes)+1))
+	closeErr := f.Close()
+	if readErr != nil {
+		fmt.Fprintln(os.Stderr, readErr)
+		os.Exit(1)
+	}
+	if closeErr != nil {
+		fmt.Fprintln(os.Stderr, closeErr)
+		os.Exit(1)
+	}
+	if len(b) > workproductindex.MaxControlDocumentBytes {
+		fmt.Fprintln(os.Stderr, "input control document exceeds byte limit")
+		os.Exit(1)
+	}
+	out, err := workproductindex.BuildBytes(b, workproductindex.DefaultOptions())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
