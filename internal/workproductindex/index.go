@@ -184,6 +184,15 @@ func build(input InputDocument, inputSHA string, opts Options) (IndexDocument, e
 	}
 	sort.Slice(workProducts, func(i, j int) bool { return workProducts[i].ID < workProducts[j].ID })
 
+	hasIndependentHotProof := func(work WorkProduct) bool {
+		for _, ref := range work.EvidenceRefs {
+			if ev, ok := evidenceByID[ref]; ok && ev.Tier == EvidenceTierHot {
+				return true
+			}
+		}
+		return false
+	}
+
 	for _, item := range input.Evidence {
 		if item.Tier != EvidenceTierCold {
 			continue
@@ -192,9 +201,15 @@ func build(input InputDocument, inputSHA string, opts Options) (IndexDocument, e
 		if !ok || summary.Kind != "sidecar_summary" || summary.Status != StatusVerifiedPresent || summary.SourceIdentitySHA256 != item.ContentSHA256 {
 			return IndexDocument{}, fmt.Errorf("cold evidence %q summary identity is not backed by a verified sidecar summary bound to the archived content", item.ID)
 		}
+		if !hasIndependentHotProof(summary) {
+			return IndexDocument{}, fmt.Errorf("cold evidence %q summary support lacks independent hot verification evidence", item.ID)
+		}
 		restore, ok := workByContent[item.RestoreVerificationSHA256]
 		if !ok || restore.Kind != "validation_receipt" || restore.Status != StatusVerifiedPresent || restore.SourceIdentitySHA256 != item.ContentSHA256 {
 			return IndexDocument{}, fmt.Errorf("cold evidence %q restore identity is not backed by a verified validation receipt bound to the archived content", item.ID)
+		}
+		if !hasIndependentHotProof(restore) {
+			return IndexDocument{}, fmt.Errorf("cold evidence %q restore support lacks independent hot verification evidence", item.ID)
 		}
 	}
 
