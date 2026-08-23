@@ -6,7 +6,11 @@ import (
 	"sort"
 )
 
-func BuildBytes(raw []byte, opts Options) (IndexDocument, error) {
+func BuildBytes(raw []byte) (IndexDocument, error) {
+	return buildBytesWithOptions(raw, DefaultOptions())
+}
+
+func buildBytesWithOptions(raw []byte, opts Options) (IndexDocument, error) {
 	input, inputSHA, err := decodeInputBytes(raw)
 	if err != nil {
 		return IndexDocument{}, err
