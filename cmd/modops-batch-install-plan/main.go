@@ -12,12 +12,18 @@ import (
 )
 
 func main() {
+	event134Path := flag.String("event134-index", "", "path to Event134 work-product/evidence index document")
 	event135Path := flag.String("event135-attestation", "", "path to Event135 capability/compatibility attestation document")
 	inputPath := flag.String("input", "", "path to Event136 deterministic batch-install planner input document")
 	flag.Parse()
-	if *event135Path == "" || *inputPath == "" {
-		fmt.Fprintln(os.Stderr, "--event135-attestation and --input are required")
+	if *event134Path == "" || *event135Path == "" || *inputPath == "" {
+		fmt.Fprintln(os.Stderr, "--event134-index, --event135-attestation and --input are required")
 		os.Exit(2)
+	}
+	event134Raw, err := readStableRegularFile(*event134Path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 	event135Raw, err := readStableRegularFile(*event135Path)
 	if err != nil {
@@ -29,7 +35,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	out, err := batchinstallplanner.BuildFromRaw(event135Raw, inputRaw)
+	out, err := batchinstallplanner.BuildFromRaw(event134Raw, event135Raw, inputRaw)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
