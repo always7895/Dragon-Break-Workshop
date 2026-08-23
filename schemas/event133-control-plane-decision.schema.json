@@ -4,20 +4,412 @@
   "title": "Event133 Control Plane Decision",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "event", "parent_event", "state_document_sha256", "tasks_document_sha256", "selected_tier", "dispatch", "suppressed", "dirty_scopes", "counts", "safety", "decision_sha256"],
+  "required": [
+    "schema_version",
+    "event",
+    "parent_event",
+    "state_document_sha256",
+    "tasks_document_sha256",
+    "selected_tier",
+    "dispatch",
+    "suppressed",
+    "dirty_scopes",
+    "counts",
+    "safety",
+    "decision_sha256"
+  ],
   "properties": {
-    "schema_version": {"const": "modops.event133-control-plane-decision.v1"},
-    "event": {"const": 133},
-    "parent_event": {"const": 132},
-    "state_document_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-    "tasks_document_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-    "selected_tier": {"enum": ["recovery", "resume", "ready", "monitor", "idle"]},
-    "dispatch": {"type": "array"},
-    "suppressed": {"type": "array"},
-    "lease_proposal": {"type": "object"},
-    "dirty_scopes": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
-    "counts": {"type": "object"},
-    "safety": {"type": "object"},
-    "decision_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    "schema_version": {
+      "const": "modops.event133-control-plane-decision.v1"
+    },
+    "event": {
+      "const": 133
+    },
+    "parent_event": {
+      "const": 132
+    },
+    "state_document_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "tasks_document_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "selected_tier": {
+      "enum": [
+        "recovery",
+        "resume",
+        "ready",
+        "monitor",
+        "idle"
+      ]
+    },
+    "dispatch": {
+      "type": "array",
+      "maxItems": 129,
+      "items": {
+        "$ref": "#/$defs/dispatchItem"
+      }
+    },
+    "suppressed": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "$ref": "#/$defs/suppressedTask"
+      }
+    },
+    "lease_proposal": {
+      "$ref": "#/$defs/leaseProposal"
+    },
+    "dirty_scopes": {
+      "type": "array",
+      "maxItems": 10,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/dirtyScope"
+      }
+    },
+    "counts": {
+      "$ref": "#/$defs/counts"
+    },
+    "safety": {
+      "$ref": "#/$defs/safety"
+    },
+    "decision_sha256": {
+      "$ref": "#/$defs/sha256"
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "taskID": {
+      "type": "string",
+      "pattern": "^task-[0-9a-f]{32}$"
+    },
+    "leaseToken": {
+      "type": "string",
+      "pattern": "^lease-[0-9a-f]{32}$"
+    },
+    "dirtyScope": {
+      "enum": [
+        "archive",
+        "capability",
+        "conflict",
+        "dependency",
+        "evidence",
+        "install_plan",
+        "localization",
+        "profile",
+        "promotion",
+        "runtime"
+      ]
+    },
+    "dispatchItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "tier",
+        "priority",
+        "mutation",
+        "input_sha256",
+        "evidence_sha256",
+        "requires_lease_cas",
+        "mutation_authorized"
+      ],
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/taskID"
+        },
+        "tier": {
+          "enum": [
+            "recovery",
+            "resume",
+            "ready",
+            "monitor"
+          ]
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "mutation": {
+          "type": "boolean"
+        },
+        "input_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "evidence_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "requires_lease_cas": {
+          "type": "boolean"
+        },
+        "mutation_authorized": {
+          "const": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mutation": {
+                "const": true
+              }
+            },
+            "required": [
+              "mutation"
+            ]
+          },
+          "then": {
+            "properties": {
+              "requires_lease_cas": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mutation": {
+                "const": false
+              }
+            },
+            "required": [
+              "mutation"
+            ]
+          },
+          "then": {
+            "properties": {
+              "requires_lease_cas": {
+                "const": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "suppressedTask": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "reason"
+      ],
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/taskID"
+        },
+        "reason": {
+          "enum": [
+            "failure_budget_exhausted_same_evidence",
+            "single_writer_deferred",
+            "active_foreign_lease",
+            "recovery_serialization_deferred",
+            "read_only_concurrency_deferred"
+          ]
+        }
+      }
+    },
+    "leaseProposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "expected_generation",
+        "new_generation",
+        "proposed_owner_token",
+        "expires_at_unix",
+        "external_cas_required",
+        "lease_committed"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "acquire",
+            "renew"
+          ]
+        },
+        "expected_generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "new_generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expected_owner_token": {
+          "$ref": "#/$defs/leaseToken"
+        },
+        "proposed_owner_token": {
+          "$ref": "#/$defs/leaseToken"
+        },
+        "expires_at_unix": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "external_cas_required": {
+          "const": true
+        },
+        "lease_committed": {
+          "const": false
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input_tasks",
+        "failure_records",
+        "eligible_selected_tier",
+        "dispatched",
+        "read_only_dispatched",
+        "mutation_proposed",
+        "failure_budget_suppressed",
+        "foreign_lease_blocked_mutation"
+      ],
+      "properties": {
+        "input_tasks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "failure_records": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "eligible_selected_tier": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "dispatched": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 129
+        },
+        "read_only_dispatched": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 128
+        },
+        "mutation_proposed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "failure_budget_suppressed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "foreign_lease_blocked_mutation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "safety": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "development_only",
+        "resume_first_monitor_last",
+        "transaction_recovery_priority",
+        "single_writer_dispatch",
+        "external_cas_required_for_mutation",
+        "bounded_read_only_concurrency",
+        "deterministic_dispatch",
+        "raw_failure_text_serialized",
+        "local_absolute_path_serialized",
+        "game_filesystem_read_authorized",
+        "mo2_filesystem_read_authorized",
+        "filesystem_write_authorized",
+        "process_termination_authorized",
+        "installation_authorized",
+        "formal_profile_write_authorized",
+        "mod_activation_authorized",
+        "loot_apply_authorized",
+        "load_order_planning_authorized",
+        "load_order_apply_authorized",
+        "runtime_supervisor_integration_authorized",
+        "cloud_automatic_invocation",
+        "source_promotion_to_main_authorized"
+      ],
+      "properties": {
+        "development_only": {
+          "const": true
+        },
+        "resume_first_monitor_last": {
+          "const": true
+        },
+        "transaction_recovery_priority": {
+          "const": true
+        },
+        "single_writer_dispatch": {
+          "const": true
+        },
+        "external_cas_required_for_mutation": {
+          "const": true
+        },
+        "bounded_read_only_concurrency": {
+          "const": true
+        },
+        "deterministic_dispatch": {
+          "const": true
+        },
+        "raw_failure_text_serialized": {
+          "const": false
+        },
+        "local_absolute_path_serialized": {
+          "const": false
+        },
+        "game_filesystem_read_authorized": {
+          "const": false
+        },
+        "mo2_filesystem_read_authorized": {
+          "const": false
+        },
+        "filesystem_write_authorized": {
+          "const": false
+        },
+        "process_termination_authorized": {
+          "const": false
+        },
+        "installation_authorized": {
+          "const": false
+        },
+        "formal_profile_write_authorized": {
+          "const": false
+        },
+        "mod_activation_authorized": {
+          "const": false
+        },
+        "loot_apply_authorized": {
+          "const": false
+        },
+        "load_order_planning_authorized": {
+          "const": false
+        },
+        "load_order_apply_authorized": {
+          "const": false
+        },
+        "runtime_supervisor_integration_authorized": {
+          "const": false
+        },
+        "cloud_automatic_invocation": {
+          "const": false
+        },
+        "source_promotion_to_main_authorized": {
+          "const": false
+        }
+      }
+    }
   }
 }
