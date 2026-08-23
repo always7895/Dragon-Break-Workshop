@@ -50,7 +50,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "input control document exceeds byte limit")
 		os.Exit(1)
 	}
-	out, err := workproductindex.BuildBytes(b, workproductindex.DefaultOptions())
+	out, err := workproductindex.BuildBytes(b)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
