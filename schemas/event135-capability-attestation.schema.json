@@ -3,7 +3,7 @@
   "$id": "modops.event135-capability-attestation.v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "event", "parent_event", "source_event134_document_sha256", "source_event134_index_sha256", "input_document_sha256", "observations", "requirements", "counts", "safety", "attestation_sha256"],
+  "required": ["schema_version", "event", "parent_event", "source_event134_document_sha256", "source_event134_index_sha256", "input_document_sha256", "observations", "requirements", "counts", "compatibility_admissible", "safety", "attestation_sha256"],
   "properties": {
     "schema_version": {"const": "modops.event135-capability-attestation.v1"},
     "event": {"const": 135},
@@ -14,12 +14,15 @@
     "observations": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/observation"}},
     "requirements": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/result"}},
     "counts": {"$ref": "#/$defs/counts"},
+    "compatibility_admissible": {"type": "boolean"},
     "safety": {"$ref": "#/$defs/safety"},
     "attestation_sha256": {"$ref": "#/$defs/sha"}
   },
   "$defs": {
     "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$"},
     "sha": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "capability": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{2,95}$"},
+    "version": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){0,3}$", "maxLength": 23},
     "observation": {
       "type": "object",
       "additionalProperties": false,
@@ -27,13 +30,20 @@
       "properties": {
         "id": {"$ref": "#/$defs/id"},
         "kind": {"enum": ["game_runtime", "skse_runtime", "address_library", "native_plugin", "tool"]},
-        "version": {"type": "string"},
+        "version": {"$ref": "#/$defs/version"},
         "architecture": {"enum": ["x86_64", "not_applicable"]},
         "runtime_channel": {"enum": ["se_1_5", "ae_1_6", "vr", "tooling"]},
-        "capabilities": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"type": "string"}},
+        "abi_key": {"$ref": "#/$defs/capability"},
+        "capabilities": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/capability"}},
         "evidence_work_product_id": {"$ref": "#/$defs/id"},
         "evidence_content_sha256": {"$ref": "#/$defs/sha"}
-      }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"enum": ["skse_runtime", "native_plugin"]}}, "required": ["kind"]},
+          "then": {"required": ["abi_key"]}
+        }
+      ]
     },
     "blocker": {
       "type": "object",
@@ -43,7 +53,7 @@
         "requirement_id": {"$ref": "#/$defs/id"},
         "clause_id": {"$ref": "#/$defs/id"},
         "dependency_id": {"$ref": "#/$defs/id"},
-        "code": {"enum": ["missing_capability", "architecture_constraint_unsatisfied", "runtime_channel_constraint_unsatisfied", "version_constraint_unsatisfied", "dependency_unsatisfied"]}
+        "code": {"enum": ["missing_capability", "abi_constraint_unsatisfied", "architecture_constraint_unsatisfied", "runtime_channel_constraint_unsatisfied", "version_constraint_unsatisfied", "dependency_unsatisfied"]}
       }
     },
     "result": {
@@ -73,10 +83,11 @@
     "safety": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["development_only", "exact_version_attestation_required", "exact_evidence_binding_required", "name_regex_capability_inference_allowed", "complete_blocker_set_required", "dependency_closure_required", "filesystem_read_authorized", "filesystem_write_authorized", "provider_calls_authorized", "network_calls_authorized", "installation_authorized", "formal_profile_write_authorized", "mod_activation_authorized", "loot_execution_authorized", "load_order_planning_authorized", "load_order_apply_authorized", "runtime_supervisor_integration_authorized", "cloud_automatic_invocation", "source_promotion_to_main_authorized"],
+      "required": ["development_only", "exact_version_attestation_required", "exact_abi_attestation_required", "exact_evidence_binding_required", "name_regex_capability_inference_allowed", "complete_blocker_set_required", "dependency_closure_required", "filesystem_read_authorized", "filesystem_write_authorized", "provider_calls_authorized", "network_calls_authorized", "installation_authorized", "formal_profile_write_authorized", "mod_activation_authorized", "loot_execution_authorized", "load_order_planning_authorized", "load_order_apply_authorized", "runtime_supervisor_integration_authorized", "cloud_automatic_invocation", "source_promotion_to_main_authorized"],
       "properties": {
         "development_only": {"const": true},
         "exact_version_attestation_required": {"const": true},
+        "exact_abi_attestation_required": {"const": true},
         "exact_evidence_binding_required": {"const": true},
         "name_regex_capability_inference_allowed": {"const": false},
         "complete_blocker_set_required": {"const": true},
