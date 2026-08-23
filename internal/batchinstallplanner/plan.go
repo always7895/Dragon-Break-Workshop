@@ -306,6 +306,7 @@ func propagateDependencyBlocks(mods []ModCandidate, blocked map[string]map[strin
 					changed = true
 					break
 				}
+			}
 		}
 	}
 }
