@@ -52,7 +52,7 @@
       "git_blob_sha": "0f08a315b940114ecba5dbc77371786f7c6c99f0"
     },
     "schemas/event133-control-plane-decision.schema.json": {
-      "git_blob_sha": "ea5b7580f6c69c2441f92a976f3426cffe8eaeba"
+      "git_blob_sha": "30b07e385f029ec06481173fef7693fbe2d3a7c8"
     },
     "schemas/event133-control-plane-state.schema.json": {
       "git_blob_sha": "ee3ee80a76b03c0d9d25ffbdfedfc44ac31e5efc"
