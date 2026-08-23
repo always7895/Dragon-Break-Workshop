@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"skyrimmodops/supervisor/internal/workproductindex"
 )
 
 type placementMember struct {
@@ -13,7 +15,7 @@ type placementMember struct {
 	Placement Placement
 }
 
-func BuildFromRaw(event135Raw, inputRaw []byte) (OutputDocument, error) {
+func BuildFromRaw(event134Raw, event135Raw, inputRaw []byte) (OutputDocument, error) {
 	decoded135, err := decodeStrict[Event135Document](event135Raw, "Event135 attestation document")
 	if err != nil {
 		return OutputDocument{}, err
@@ -22,11 +24,22 @@ func BuildFromRaw(event135Raw, inputRaw []byte) (OutputDocument, error) {
 	if err != nil {
 		return OutputDocument{}, err
 	}
+	decoded134, err := decodeStrict[workproductindex.IndexDocument](event134Raw, "Event134 work-product/evidence index document")
+	if err != nil {
+		return OutputDocument{}, err
+	}
+	workProducts, err := validateEvent134Source(decoded134.Value, decoded134.SHA256, decoded135.Value)
+	if err != nil {
+		return OutputDocument{}, err
+	}
 	decodedInput, err := decodeStrict[InputDocument](inputRaw, "Event136 input document")
 	if err != nil {
 		return OutputDocument{}, err
 	}
 	if err := validateInput(decodedInput.Value, requirements); err != nil {
+		return OutputDocument{}, err
+	}
+	if err := validateCandidateSourceBindings(decodedInput.Value, workProducts); err != nil {
 		return OutputDocument{}, err
 	}
 
@@ -293,7 +306,6 @@ func propagateDependencyBlocks(mods []ModCandidate, blocked map[string]map[strin
 					changed = true
 					break
 				}
-			}
 		}
 	}
 }
