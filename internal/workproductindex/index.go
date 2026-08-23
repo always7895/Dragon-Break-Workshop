@@ -6,7 +6,15 @@ import (
 	"sort"
 )
 
-func Build(input InputDocument, opts Options) (IndexDocument, error) {
+func BuildBytes(raw []byte, opts Options) (IndexDocument, error) {
+	input, inputSHA, err := decodeInputBytes(raw)
+	if err != nil {
+		return IndexDocument{}, err
+	}
+	return build(input, inputSHA, opts)
+}
+
+func build(input InputDocument, inputSHA string, opts Options) (IndexDocument, error) {
 	if err := validateOptions(opts); err != nil {
 		return IndexDocument{}, err
 	}
@@ -18,11 +26,6 @@ func Build(input InputDocument, opts Options) (IndexDocument, error) {
 	}
 	if len(input.Evidence) > opts.MaxEvidenceRecords {
 		return IndexDocument{}, errors.New("evidence-record limit exceeded")
-	}
-
-	inputSHA, err := canonicalDocumentSHA(input)
-	if err != nil {
-		return IndexDocument{}, err
 	}
 
 	evidenceByID := make(map[string]EvidenceRecord, len(input.Evidence))
