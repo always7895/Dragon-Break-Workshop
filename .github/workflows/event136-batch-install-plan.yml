@@ -68,7 +68,16 @@ jobs:
       - name: Check Go formatting
         shell: powershell
         run: |
-          $u = @(gofmt -l .); if ($u.Count -ne 0) { $u | ForEach-Object { Write-Host $_ }; throw 'gofmt produced unformatted paths' }
+          $ErrorActionPreference = 'Stop'
+          $u = @(gofmt -l .)
+          if ($u.Count -ne 0) {
+            foreach ($path in $u) {
+              Write-Host "::group::gofmt diff $path"
+              & gofmt -d $path
+              Write-Host '::endgroup::'
+            }
+            throw 'gofmt produced unformatted paths'
+          }
       - run: go test -count=1 ./internal/batchinstallplanner
       - run: go test -count=1 ./cmd/modops-batch-install-plan
       - run: go vet ./internal/batchinstallplanner ./cmd/modops-batch-install-plan
