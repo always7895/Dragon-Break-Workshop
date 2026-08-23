@@ -60,10 +60,11 @@
     ".github/workflows/event135-capability-attestation.yml": {"git_blob_sha": "adb8cc399218677d84c502d9204499bf1949821d"},
     "cmd/modops-capability-attestation/main.go": {"git_blob_sha": "2f30dbff32b1e12bca659c3a5c980170f309ee3a"},
     "config/event135-capability-attestation-policy.json": {"git_blob_sha": "ffc866c9b282c165478235aea59cac6bc66e0f64"},
-    "internal/capabilityattestation/attest.go": {"git_blob_sha": "545ff1796f59f04494decc398831123bdcc0f336"},
+    "internal/capabilityattestation/attest.go": {"git_blob_sha": "2a49ad7c5c6ac2aa2c9bd3d911368f873779c546"},
     "internal/capabilityattestation/attest_test.go": {"git_blob_sha": "3268b402cd0df3f41bce504d35a34925c1bcfaec"},
     "internal/capabilityattestation/hardening.go": {"git_blob_sha": "16d685bc896d70c46e3bb6c7628e9e0dd133272b"},
     "internal/capabilityattestation/types.go": {"git_blob_sha": "5f932321c628ff3de8348f24e01468d7bdb111cc"},
+    "internal/capabilityattestation/upstream_safety_test.go": {"git_blob_sha": "f06c2e058b477e15750e0e264c83545a6aa06f65"},
     "internal/capabilityattestation/validate.go": {"git_blob_sha": "f8f650e722d072bc984b005b9299b278f0e23bf9"},
     "schemas/event135-capability-attestation-input.schema.json": {"git_blob_sha": "787e7a6868175825b0563a44193494257ac29640"},
     "schemas/event135-capability-attestation.schema.json": {"git_blob_sha": "6bc0fd3e12b290328404212d3d353cc0409b35f9"}
