@@ -1,0 +1,56 @@
+{
+  "schema_version": "modops.event134-work-product-evidence-index-contract.v1",
+  "event": 134,
+  "parent_event": 133,
+  "development_only": true,
+  "production_scope_included": false,
+  "source_event133_validated_base_required": true,
+  "exact_work_product_identity_required": true,
+  "content_addressed_evidence_required": true,
+  "hot_cold_evidence_separation_required": true,
+  "cold_evidence_restore_verification_required": true,
+  "deterministic_handoff_identity_required": true,
+  "aggregate_overflow_fail_closed": true,
+  "raw_evidence_content_serialization_allowed": false,
+  "local_absolute_path_serialization_allowed": false,
+  "filesystem_writes_allowed": false,
+  "installation_authorized": false,
+  "formal_profile_write_authorized": false,
+  "mod_activation_authorized": false,
+  "loot_execution_authorized": false,
+  "load_order_planning_authorized": false,
+  "load_order_apply_authorized": false,
+  "runtime_supervisor_integration_authorized": false,
+  "cloud_automatic_invocation": false,
+  "source_promotion_to_main_authorized": false,
+  "runtime_safety_contract_unchanged": true,
+  "bound_files": {
+    ".github/workflows/event134-work-product-evidence-index.yml": {
+      "git_blob_sha": "b9fdcf605f3fe4d27caa64ccc6286e5f78cbf420"
+    },
+    "cmd/modops-work-product-evidence-index/main.go": {
+      "git_blob_sha": "58ddc6862677e3a991f4bd63d4809a283b88ac3a"
+    },
+    "config/event134-work-product-evidence-index-policy.json": {
+      "git_blob_sha": "2a97321165833d10402c59be295cf6e1946505a7"
+    },
+    "internal/workproductindex/index.go": {
+      "git_blob_sha": "d619390ee89db26aac26274a87aef41732765972"
+    },
+    "internal/workproductindex/index_test.go": {
+      "git_blob_sha": "b11746b64b9ac94942a4b54217d687321e25a0d6"
+    },
+    "internal/workproductindex/types.go": {
+      "git_blob_sha": "b802cfa42cc4e12187be113d833d701683d528df"
+    },
+    "internal/workproductindex/validate.go": {
+      "git_blob_sha": "2a6f3b67aad34a589a567f0b727c6adc027f57fd"
+    },
+    "schemas/event134-work-product-evidence-index.schema.json": {
+      "git_blob_sha": "31e177f352b524c5dcd5b20fe6d8f9937992eb4d"
+    },
+    "schemas/event134-work-product-evidence-input.schema.json": {
+      "git_blob_sha": "d8a24d648835362d8ca000229223d6857807c6a9"
+    }
+  }
+}
