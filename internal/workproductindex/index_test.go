@@ -29,13 +29,21 @@ func validInput() InputDocument {
 	}
 }
 
+func buildInput(input InputDocument, opts Options) (IndexDocument, error) {
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return IndexDocument{}, err
+	}
+	return BuildBytes(raw, opts)
+}
+
 func TestBuildDeterministicAndPrivacySafe(t *testing.T) {
 	in := validInput()
-	a, err := Build(in, DefaultOptions())
+	a, err := buildInput(in, DefaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := Build(in, DefaultOptions())
+	b, err := buildInput(in, DefaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +70,7 @@ func TestBuildDeterministicAndPrivacySafe(t *testing.T) {
 func TestBuildSortsRecordsButRequiresSortedReferences(t *testing.T) {
 	in := validInput()
 	in.Evidence = []EvidenceRecord{in.Evidence[1], in.Evidence[0]}
-	out, err := Build(in, DefaultOptions())
+	out, err := buildInput(in, DefaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +80,7 @@ func TestBuildSortsRecordsButRequiresSortedReferences(t *testing.T) {
 
 	in = validInput()
 	in.WorkProducts[0].EvidenceRefs = []string{"ev-hot-001", "ev-cold-001"}
-	if _, err := Build(in, DefaultOptions()); err == nil {
+	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("unsorted evidence references were accepted")
 	}
 }
@@ -80,7 +88,7 @@ func TestBuildSortsRecordsButRequiresSortedReferences(t *testing.T) {
 func TestBuildRejectsColdEvidenceWithoutRestoreProof(t *testing.T) {
 	in := validInput()
 	in.Evidence[1].RestoreVerificationSHA256 = ""
-	if _, err := Build(in, DefaultOptions()); err == nil {
+	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("cold evidence without restore proof was accepted")
 	}
 }
@@ -88,7 +96,7 @@ func TestBuildRejectsColdEvidenceWithoutRestoreProof(t *testing.T) {
 func TestBuildRejectsMismatchedEvidenceSubject(t *testing.T) {
 	in := validInput()
 	in.Evidence[0].SubjectContentSHA256 = hashE
-	if _, err := Build(in, DefaultOptions()); err == nil {
+	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("evidence bound to a different subject content identity was accepted")
 	}
 }
@@ -96,7 +104,7 @@ func TestBuildRejectsMismatchedEvidenceSubject(t *testing.T) {
 func TestBuildRejectsColdEvidenceWithoutArchiveRetention(t *testing.T) {
 	in := validInput()
 	in.Evidence[1].RetentionClass = RetentionRecent
-	if _, err := Build(in, DefaultOptions()); err == nil {
+	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("cold evidence without archive retention was accepted")
 	}
 }
@@ -104,7 +112,7 @@ func TestBuildRejectsColdEvidenceWithoutArchiveRetention(t *testing.T) {
 func TestBuildRejectsHotEvidenceClaimingRestoreState(t *testing.T) {
 	in := validInput()
 	in.Evidence[0].Restorable = true
-	if _, err := Build(in, DefaultOptions()); err == nil {
+	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("hot evidence claiming restore state was accepted")
 	}
 }
@@ -112,7 +120,7 @@ func TestBuildRejectsHotEvidenceClaimingRestoreState(t *testing.T) {
 func TestBuildRejectsUnmappedEvidenceClaim(t *testing.T) {
 	in := validInput()
 	in.WorkProducts[0].Status = StatusUnmapped
-	if _, err := Build(in, DefaultOptions()); err == nil {
+	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("unmapped product with evidence was accepted")
 	}
 }
@@ -120,7 +128,7 @@ func TestBuildRejectsUnmappedEvidenceClaim(t *testing.T) {
 func TestBuildRejectsOrphanEvidence(t *testing.T) {
 	in := validInput()
 	in.WorkProducts[0].EvidenceRefs = []string{"ev-hot-001"}
-	if _, err := Build(in, DefaultOptions()); err == nil {
+	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("orphan evidence was accepted")
 	}
 }
@@ -128,7 +136,7 @@ func TestBuildRejectsOrphanEvidence(t *testing.T) {
 func TestBuildRejectsUnknownEvidenceRef(t *testing.T) {
 	in := validInput()
 	in.WorkProducts[0].EvidenceRefs = []string{"ev-missing-001"}
-	if _, err := Build(in, DefaultOptions()); err == nil {
+	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("unknown evidence reference was accepted")
 	}
 }
@@ -136,7 +144,7 @@ func TestBuildRejectsUnknownEvidenceRef(t *testing.T) {
 func TestBuildRejectsDuplicateContentIdentity(t *testing.T) {
 	in := validInput()
 	in.Evidence[1].ContentSHA256 = in.Evidence[0].ContentSHA256
-	if _, err := Build(in, DefaultOptions()); err == nil {
+	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("duplicate evidence content identity was accepted")
 	}
 }
@@ -151,7 +159,7 @@ func TestBuildFailsClosedOnAggregateOverflow(t *testing.T) {
 	opts := DefaultOptions()
 	opts.MaxSingleBytes = math.MaxUint64
 	opts.MaxAggregateBytes = math.MaxUint64
-	if _, err := Build(in, opts); err == nil {
+	if _, err := buildInput(in, opts); err == nil {
 		t.Fatal("aggregate overflow was accepted")
 	}
 }
@@ -159,13 +167,51 @@ func TestBuildFailsClosedOnAggregateOverflow(t *testing.T) {
 func TestBuildRejectsUnsupportedDirtyScopeAndPathLikeIdentity(t *testing.T) {
 	in := validInput()
 	in.WorkProducts[0].DirtyScopes = []string{"unknown"}
-	if _, err := Build(in, DefaultOptions()); err == nil {
+	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("unknown dirty scope was accepted")
 	}
 
 	in = validInput()
 	in.WorkProducts[0].ID = "wp/archive"
-	if _, err := Build(in, DefaultOptions()); err == nil {
+	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("path-like work-product identity was accepted")
+	}
+}
+
+func TestBuildBytesRejectsUnknownFieldAndBindsExactBytes(t *testing.T) {
+	in := validInput()
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := BuildBytes(raw, DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaced := append([]byte(" \n"), raw...)
+	outSpaced, err := BuildBytes(spaced, DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.InputDocumentSHA256 == outSpaced.InputDocumentSHA256 {
+		t.Fatal("exact input byte binding did not change with input bytes")
+	}
+
+	unknown := append([]byte(nil), raw...)
+	unknown = append(unknown[:len(unknown)-1], []byte(`,"unexpected":true}`)...)
+	if _, err := BuildBytes(unknown, DefaultOptions()); err == nil {
+		t.Fatal("unknown JSON field was accepted")
+	}
+}
+
+func TestBuildBytesRejectsDuplicateKeysTrailingJSONAndOversize(t *testing.T) {
+	if _, err := BuildBytes([]byte(`{"schema_version":"modops.event134-work-product-evidence-input.v1","schema_version":"modops.event134-work-product-evidence-input.v1","work_products":[],"evidence":[]}`), DefaultOptions()); err == nil {
+		t.Fatal("duplicate JSON object key was accepted")
+	}
+	if _, err := BuildBytes([]byte(`{"schema_version":"modops.event134-work-product-evidence-input.v1","work_products":[],"evidence":[]} {}`), DefaultOptions()); err == nil {
+		t.Fatal("trailing JSON was accepted")
+	}
+	if _, err := BuildBytes(make([]byte, MaxControlDocumentBytes+1), DefaultOptions()); err == nil {
+		t.Fatal("oversized control document was accepted")
 	}
 }
