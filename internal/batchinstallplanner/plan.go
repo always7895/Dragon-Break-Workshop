@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 type placementMember struct {
@@ -169,6 +170,16 @@ func buildConflictGraph(mods []ModCandidate, reviews []ConflictReview) ([]Confli
 			}
 			canonicalTarget[key] = placement.Target
 			byTarget[key] = append(byTarget[key], placementMember{ModID: mod.ID, Target: placement.Target, Placement: placement})
+		}
+	}
+	allTargetKeys := make([]string, 0, len(byTarget))
+	for key := range byTarget {
+		allTargetKeys = append(allTargetKeys, key)
+	}
+	sort.Strings(allTargetKeys)
+	for i := 0; i+1 < len(allTargetKeys); i++ {
+		if strings.HasPrefix(allTargetKeys[i+1], allTargetKeys[i]+"/") {
+			return nil, nil, nil, Counts{}, fmt.Errorf("planned file target %q is an ancestor of %q", canonicalTarget[allTargetKeys[i]], canonicalTarget[allTargetKeys[i+1]])
 		}
 	}
 	reviewByKey := map[string]ConflictReview{}
