@@ -53,10 +53,10 @@
       "git_blob_sha": "65764dc3fe890271793ac74edc474043878c2fc8"
     },
     "internal/workproductindex/index.go": {
-      "git_blob_sha": "4da94645e027e9de5bb6a1be83117536cf074af5"
+      "git_blob_sha": "8b821cd4eb6ef7f268f40ef7b34909b01822229f"
     },
     "internal/workproductindex/index_test.go": {
-      "git_blob_sha": "1dca3dea98434d76e08a69b035d79b9a20adef9a"
+      "git_blob_sha": "11cf5b3dc4442b0cb9bbe3d975b9cbc06267e650"
     },
     "internal/workproductindex/types.go": {
       "git_blob_sha": "05082f9ee347fcf5a1d63fbea3df1a7825ae3b7c"
