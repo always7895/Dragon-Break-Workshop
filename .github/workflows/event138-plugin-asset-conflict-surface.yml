@@ -1,0 +1,84 @@
+name: Event138 Plugin Asset Conflict Surface
+
+on:
+  push:
+    branches: ["develop/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: event138-plugin-asset-conflict-surface-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plugin-asset-conflict-surface:
+    if: ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/develop/')))
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 45
+    steps:
+      - name: Runner safety preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Unexpected runner identity' }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid validation SHA' }
+          if ($env:NEXUS_API_KEY) { throw 'Event138 CI must not receive NEXUS_API_KEY' }
+          git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+      - name: Verify exact development head
+        shell: powershell
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:VALIDATION_SHA) { throw 'Checkout identity mismatch' }
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify Event138 contract and policy
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function ReadJson([string]$Path) { [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $Path).Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json }
+          $c = ReadJson 'config/event138-plugin-asset-conflict-surface-contract.json'
+          $p = ReadJson 'config/event138-plugin-asset-conflict-surface-policy.json'
+          if ($c.schema_version -ne 'modops.event138-plugin-asset-conflict-surface-contract.v1' -or $c.event -ne 138 -or $c.parent_event -ne 137 -or -not $c.development_only -or $c.production_scope_included) { throw 'Event138 contract mismatch' }
+          if ($p.schema_version -ne 'modops.event138-plugin-asset-conflict-surface-policy.v1' -or $p.event -ne 138 -or $p.parent_event -ne 137 -or -not $p.development_only) { throw 'Event138 policy mismatch' }
+          $mustTrue = @('source_event137_exact_document_binding_required','source_event137_independent_rebuild_required','source_event137_contract_set_admissible_required','static_and_fomod_placement_coverage_required','archive_member_manifest_exact_coverage_required','plugin_surface_exact_coverage_required','case_insensitive_asset_identity_required','unicode_casefold_aliases_rejected','windows_reserved_device_aliases_rejected','loose_archive_conflict_inventory_required','plugin_record_conflict_inventory_required','plugin_budget_checks_required','udr_fails_closed','deleted_navmesh_fails_closed','native_and_script_risk_inventory_required','generator_outputs_remain_unmaterialized','complete_blocker_set_required','deterministic_output_required','strict_input_json_required','duplicate_json_keys_rejected','unknown_input_fields_rejected','noncanonical_json_key_casing_rejected','bounded_control_document_bytes_required','opened_file_identity_stability_required')
+          foreach ($name in $mustTrue) { if (-not [bool]$c.$name) { throw "Required Event138 invariant disabled: $name" } }
+          $mustFalse = @('conflict_winner_selection_authorized','patch_generation_authorized','game_mo2_filesystem_read_authorized','filesystem_write_authorized','provider_calls_authorized','network_calls_authorized','process_termination_authorized','installation_authorized','formal_profile_write_authorized','mod_activation_authorized','loot_execution_authorized','load_order_planning_authorized','load_order_apply_authorized','runtime_supervisor_integration_authorized','cloud_automatic_invocation','source_promotion_to_main_authorized','production_scope_included')
+          foreach ($name in $mustFalse) { if ([bool]$c.$name) { throw "Forbidden Event138 boundary opened: $name" } }
+          foreach ($x in $c.bound_files.PSObject.Properties) {
+            if (-not (Test-Path -LiteralPath $x.Name -PathType Leaf)) { throw "Missing bound file $($x.Name)" }
+            if ((git hash-object -- $x.Name).Trim() -ne [string]$x.Value.git_blob_sha) { throw "Git blob mismatch: $($x.Name)" }
+          }
+          foreach ($name in $mustTrue) { if (-not [bool]$p.requirements.$name) { throw "Event138 policy invariant disabled: $name" } }
+          foreach ($name in $mustFalse) { if ($p.safety_boundary.PSObject.Properties.Name -contains $name) { if ([bool]$p.safety_boundary.$name) { throw "Event138 policy boundary opened: $name" } } }
+      - run: go mod verify
+      - name: Check Go formatting
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $u = @(gofmt -l .)
+          if ($u.Count -ne 0) {
+            foreach ($path in $u) {
+              Write-Host "::group::gofmt diff $path"
+              & gofmt -d $path
+              Write-Host '::endgroup::'
+            }
+            throw 'gofmt produced unformatted paths'
+          }
+      - run: go test -count=1 ./internal/conflictsurface
+      - run: go test -count=1 ./cmd/modops-plugin-asset-conflict-surface
+      - run: go vet ./internal/conflictsurface ./cmd/modops-plugin-asset-conflict-surface
+      - run: go run ./cmd/modops-secret-scan --root .
+      - run: go run ./cmd/modops-utf16-secret-scan --root .
+      - run: echo EVENT138_PLUGIN_ASSET_CONFLICT_SURFACE=PASS
