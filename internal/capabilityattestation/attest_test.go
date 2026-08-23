@@ -160,7 +160,7 @@ func fixtureEvent134(t *testing.T) []byte {
 	index := Event134IndexDocument{
 		SchemaVersion: Event134IndexSchema, Event: 134, ParentEvent: 133,
 		InputDocumentSHA256: inputSHA, WorkProducts: workProducts, Evidence: evidence,
-		Counts: Event134Counts{WorkProducts: 3, VerifiedPresent: 3, EvidenceRecords: 3, HotEvidence: 3, ReferencedEvidence: 3, WorkProductBytes: 30, EvidenceBytes: 15},
+		Counts:                    Event134Counts{WorkProducts: 3, VerifiedPresent: 3, EvidenceRecords: 3, HotEvidence: 3, ReferencedEvidence: 3, WorkProductBytes: 30, EvidenceBytes: 15},
 		HotEvidenceManifestSHA256: hotSHA, ColdEvidenceManifestSHA256: coldSHA, HandoffSHA256: handoffSHA,
 		Safety: Event134SafetyBoundary{DevelopmentOnly: true, ExactIdentityRequired: true, HotColdEvidenceSeparated: true, ColdEvidenceRestoreVerificationRequired: true, ContentAddressedEvidenceRequired: true, DeterministicHandoff: true},
 	}
