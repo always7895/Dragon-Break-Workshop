@@ -19,6 +19,14 @@
   "deterministic_manifest_ordering_required": true,
   "deterministic_handoff_identity_required": true,
   "aggregate_overflow_fail_closed": true,
+  "exact_input_byte_binding_required": true,
+  "strict_input_json_required": true,
+  "unknown_input_fields_rejected": true,
+  "duplicate_json_keys_rejected": true,
+  "trailing_json_rejected": true,
+  "bounded_control_document_bytes_required": true,
+  "control_document_regular_file_required": true,
+  "control_document_symlink_rejected": true,
   "raw_evidence_content_serialization_allowed": false,
   "local_absolute_path_serialization_allowed": false,
   "filesystem_writes_allowed": false,
@@ -34,25 +42,25 @@
   "runtime_safety_contract_unchanged": true,
   "bound_files": {
     ".github/workflows/event134-work-product-evidence-index.yml": {
-      "git_blob_sha": "e19e479e789cdda745929714c08e3e5f8d8a1458"
+      "git_blob_sha": "56a70883875d089b700eb7d0e2025a9c06734188"
     },
     "cmd/modops-work-product-evidence-index/main.go": {
-      "git_blob_sha": "58ddc6862677e3a991f4bd63d4809a283b88ac3a"
+      "git_blob_sha": "e9dceda3bc3e88c7a6a0bb1649304f387b93c0b3"
     },
     "config/event134-work-product-evidence-index-policy.json": {
-      "git_blob_sha": "4a8cd045bc186fbafb2504656f78789abf12e576"
+      "git_blob_sha": "2e2c28a5038ba453d51bc16825161ff331f3cfa3"
     },
     "internal/workproductindex/index.go": {
-      "git_blob_sha": "6a69bb7eec9339e4b5ce7a198466c0018c9b9f22"
+      "git_blob_sha": "032795521c457b8b8efa25ddf9b8397430b31c0f"
     },
     "internal/workproductindex/index_test.go": {
-      "git_blob_sha": "6e503ed80658e5f291d31a4bf25161332fd1e667"
+      "git_blob_sha": "157f9b10ce57abee6f1ca1664c8212c48b1d5ce1"
     },
     "internal/workproductindex/types.go": {
       "git_blob_sha": "05082f9ee347fcf5a1d63fbea3df1a7825ae3b7c"
     },
     "internal/workproductindex/validate.go": {
-      "git_blob_sha": "2a6f3b67aad34a589a567f0b727c6adc027f57fd"
+      "git_blob_sha": "616a8c1c30ee6857f73f6df0fdf174904e29b6b8"
     },
     "schemas/event134-work-product-evidence-index.schema.json": {
       "git_blob_sha": "b4cf1a4f66abe79af628ecc90a721592a7aa8570"
