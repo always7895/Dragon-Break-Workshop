@@ -63,21 +63,21 @@ type PluginRecord struct {
 }
 
 type OutputDocument struct {
-	SchemaVersion                    string           `json:"schema_version"`
-	Event                            int              `json:"event"`
-	ParentEvent                      int              `json:"parent_event"`
-	SourceEvent137DocumentSHA256     string           `json:"source_event137_document_sha256"`
-	SourceEvent137ContractSetSHA256  string           `json:"source_event137_contract_set_sha256"`
-	InputDocumentSHA256              string           `json:"input_document_sha256"`
-	AssetConflicts                   []AssetConflict  `json:"asset_conflicts"`
-	PluginRecordConflicts            []PluginConflict `json:"plugin_record_conflicts"`
-	Risks                            []Risk            `json:"risks"`
-	BlockedMods                      []BlockedMod      `json:"blocked_mods"`
-	GlobalBlockers                   []string          `json:"global_blockers"`
-	Counts                           Counts            `json:"counts"`
-	ConflictSurfaceAdmissible        bool              `json:"conflict_surface_admissible"`
-	Safety                           SafetyBoundary    `json:"safety"`
-	ConflictSurfaceSHA256            string            `json:"conflict_surface_sha256"`
+	SchemaVersion                   string           `json:"schema_version"`
+	Event                           int              `json:"event"`
+	ParentEvent                     int              `json:"parent_event"`
+	SourceEvent137DocumentSHA256    string           `json:"source_event137_document_sha256"`
+	SourceEvent137ContractSetSHA256 string           `json:"source_event137_contract_set_sha256"`
+	InputDocumentSHA256             string           `json:"input_document_sha256"`
+	AssetConflicts                  []AssetConflict  `json:"asset_conflicts"`
+	PluginRecordConflicts           []PluginConflict `json:"plugin_record_conflicts"`
+	Risks                           []Risk           `json:"risks"`
+	BlockedMods                     []BlockedMod     `json:"blocked_mods"`
+	GlobalBlockers                  []string         `json:"global_blockers"`
+	Counts                          Counts           `json:"counts"`
+	ConflictSurfaceAdmissible       bool             `json:"conflict_surface_admissible"`
+	Safety                          SafetyBoundary   `json:"safety"`
+	ConflictSurfaceSHA256           string           `json:"conflict_surface_sha256"`
 }
 
 type AssetConflict struct {
