@@ -132,6 +132,30 @@ func TestBuildRejectsColdEvidenceWithUnresolvedOrMismatchedSupport(t *testing.T)
 			t.Fatal("cold evidence with an unverified restore support work product was accepted")
 		}
 	})
+
+	t.Run("summary support has only cold proof", func(t *testing.T) {
+		in := validInput()
+		in.Evidence[2].Tier = EvidenceTierCold
+		in.Evidence[2].RetentionClass = RetentionArchive
+		in.Evidence[2].Restorable = true
+		in.Evidence[2].SummarySHA256 = hashC
+		in.Evidence[2].RestoreVerificationSHA256 = hashD
+		if _, err := buildInput(in, DefaultOptions()); err == nil {
+			t.Fatal("cold evidence with circular-only sidecar-summary proof was accepted")
+		}
+	})
+
+	t.Run("restore support has only cold proof", func(t *testing.T) {
+		in := validInput()
+		in.Evidence[3].Tier = EvidenceTierCold
+		in.Evidence[3].RetentionClass = RetentionArchive
+		in.Evidence[3].Restorable = true
+		in.Evidence[3].SummarySHA256 = hashC
+		in.Evidence[3].RestoreVerificationSHA256 = hashD
+		if _, err := buildInput(in, DefaultOptions()); err == nil {
+			t.Fatal("cold evidence with circular-only restore proof was accepted")
+		}
+	})
 }
 
 func TestBuildRejectsMismatchedEvidenceSubject(t *testing.T) {
