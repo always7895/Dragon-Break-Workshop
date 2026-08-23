@@ -1,0 +1,77 @@
+name: Event134 Work Product Evidence Index
+
+on:
+  push:
+    branches: ["develop/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: event134-work-product-evidence-index-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  work-product-evidence-index:
+    if: ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/develop/')))
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 45
+    steps:
+      - name: Runner safety preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Unexpected runner identity' }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid validation SHA' }
+          if ($env:NEXUS_API_KEY) { throw 'Event134 CI must not receive NEXUS_API_KEY' }
+          git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+      - name: Verify exact development head
+        shell: powershell
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:VALIDATION_SHA) { throw 'Checkout identity mismatch' }
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify Event134 contract and policy
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function ReadJson([string]$Path) { [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $Path).Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json }
+          $c = ReadJson 'config/event134-work-product-evidence-index-contract.json'
+          $p = ReadJson 'config/event134-work-product-evidence-index-policy.json'
+          if ($c.schema_version -ne 'modops.event134-work-product-evidence-index-contract.v1' -or $c.event -ne 134 -or $c.parent_event -ne 133 -or -not $c.development_only -or $c.production_scope_included) { throw 'Event134 contract mismatch' }
+          $contractTrue = @('source_event133_validated_base_required','exact_work_product_identity_required','content_addressed_evidence_required','hot_cold_evidence_separation_required','cold_evidence_restore_verification_required','deterministic_handoff_identity_required','aggregate_overflow_fail_closed','runtime_safety_contract_unchanged')
+          foreach ($name in $contractTrue) { if (-not [bool]$c.$name) { throw "Required Event134 contract disabled: $name" } }
+          $contractFalse = @('raw_evidence_content_serialization_allowed','local_absolute_path_serialization_allowed','filesystem_writes_allowed','installation_authorized','formal_profile_write_authorized','mod_activation_authorized','loot_execution_authorized','load_order_planning_authorized','load_order_apply_authorized','runtime_supervisor_integration_authorized','cloud_automatic_invocation','source_promotion_to_main_authorized','production_scope_included')
+          foreach ($name in $contractFalse) { if ([bool]$c.$name) { throw "Forbidden Event134 contract opened: $name" } }
+          foreach ($x in $c.bound_files.PSObject.Properties) {
+            if (-not (Test-Path -LiteralPath $x.Name -PathType Leaf)) { throw "Missing bound file $($x.Name)" }
+            if ((git hash-object -- $x.Name).Trim() -ne [string]$x.Value.git_blob_sha) { throw "Git blob mismatch: $($x.Name)" }
+          }
+          if ($p.schema_version -ne 'modops.event134-work-product-evidence-index-policy.v1' -or $p.event -ne 134 -or $p.parent_event -ne 133 -or -not $p.development_only) { throw 'Event134 policy mismatch' }
+          $mustTrue = @('source_event133_validated_base_required','exact_work_product_identity_required','content_addressed_evidence_required','hot_cold_evidence_separation_required','cold_evidence_sidecar_summary_required','cold_evidence_restore_verification_required','exact_evidence_reference_resolution_required','work_product_status_classification_required','deterministic_manifest_ordering_required','deterministic_handoff_identity_required','aggregate_overflow_fail_closed','control_document_reads_allowed','runtime_safety_contract_unchanged')
+          foreach ($name in $mustTrue) { if (-not [bool]$p.$name) { throw "Required fail-closed policy disabled: $name" } }
+          $mustFalse = @('raw_evidence_content_serialization_allowed','local_absolute_path_serialization_allowed','profile_name_serialization_allowed','os_account_name_serialization_allowed','development_repository_identity_serialization_allowed','installation_identity_serialization_allowed','provider_url_serialization_allowed','game_filesystem_reads_allowed','mo2_filesystem_reads_allowed','filesystem_writes_allowed','provider_calls_allowed','network_calls_allowed','process_termination_authorized','installation_authorized','formal_profile_write_authorized','mod_activation_authorized','loot_execution_authorized','load_order_planning_authorized','load_order_apply_authorized','runtime_supervisor_integration_authorized','cloud_automatic_invocation','source_promotion_to_main_authorized','production_scope_included')
+          foreach ($name in $mustFalse) { if ([bool]$p.$name) { throw "Forbidden boundary opened: $name" } }
+      - run: go mod verify
+      - name: Check Go formatting
+        shell: powershell
+        run: |
+          $u = @(gofmt -l .); if ($u.Count -ne 0) { $u | ForEach-Object { Write-Host $_ }; throw 'gofmt produced unformatted paths' }
+      - run: go test -count=1 ./internal/workproductindex
+      - run: go test -count=1 ./cmd/modops-work-product-evidence-index
+      - run: go vet ./internal/workproductindex ./cmd/modops-work-product-evidence-index
+      - run: go run ./cmd/modops-secret-scan --root .
+      - run: go run ./cmd/modops-utf16-secret-scan --root .
+      - run: echo EVENT134_WORK_PRODUCT_EVIDENCE_INDEX=PASS
