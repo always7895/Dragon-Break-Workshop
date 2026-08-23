@@ -17,12 +17,12 @@ var event134InstallSourceKinds = map[string]struct{}{
 }
 
 var event134AllWorkKinds = map[string]struct{}{
-	"archive":              {},
-	"staged_tree":          {},
-	"materialized_tree":    {},
-	"generated_output":     {},
-	"validation_receipt":   {},
-	"sidecar_summary":      {},
+	"archive":            {},
+	"staged_tree":        {},
+	"materialized_tree":  {},
+	"generated_output":   {},
+	"validation_receipt": {},
+	"sidecar_summary":    {},
 }
 
 var event134DirtyScopes = map[string]struct{}{
