@@ -1,16 +1,117 @@
 package workproductindex
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"sort"
 	"strings"
 )
+
+const MaxControlDocumentBytes = 64 << 20
+
+func decodeInputBytes(raw []byte) (InputDocument, string, error) {
+	if len(raw) == 0 {
+		return InputDocument{}, "", errors.New("input control document is empty")
+	}
+	if len(raw) > MaxControlDocumentBytes {
+		return InputDocument{}, "", errors.New("input control document exceeds byte limit")
+	}
+	if err := rejectDuplicateJSONKeys(raw); err != nil {
+		return InputDocument{}, "", err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var input InputDocument
+	if err := dec.Decode(&input); err != nil {
+		return InputDocument{}, "", fmt.Errorf("decode input control document: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return InputDocument{}, "", errors.New("input control document contains trailing JSON")
+		}
+		return InputDocument{}, "", fmt.Errorf("decode trailing input: %w", err)
+	}
+	h := sha256.Sum256(raw)
+	return input, hex.EncodeToString(h[:]), nil
+}
+
+func rejectDuplicateJSONKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := consumeJSONValue(dec); err != nil {
+		return fmt.Errorf("validate JSON object keys: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return errors.New("input control document contains trailing JSON")
+		}
+		return fmt.Errorf("validate trailing JSON: %w", err)
+	}
+	return nil
+}
+
+func consumeJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]struct{})
+		for dec.More() {
+			keyToken, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyToken.(string)
+			if !ok {
+				return errors.New("object key is not a string")
+			}
+			if _, exists := seen[key]; exists {
+				return fmt.Errorf("duplicate JSON object key %q", key)
+			}
+			seen[key] = struct{}{}
+			if err := consumeJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if end != json.Delim('}') {
+			return errors.New("object did not terminate correctly")
+		}
+	case '[':
+		for dec.More() {
+			if err := consumeJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if end != json.Delim(']') {
+			return errors.New("array did not terminate correctly")
+		}
+	default:
+		return fmt.Errorf("unexpected JSON delimiter %q", delim)
+	}
+	return nil
+}
 
 var opaqueIDRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,63}$`)
 var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
