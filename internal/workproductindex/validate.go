@@ -58,6 +58,8 @@ func rejectDuplicateJSONKeys(raw []byte) error {
 	return nil
 }
 
+var canonicalJSONKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
 func consumeJSONValue(dec *json.Decoder) error {
 	tok, err := dec.Token()
 	if err != nil {
@@ -78,6 +80,9 @@ func consumeJSONValue(dec *json.Decoder) error {
 			key, ok := keyToken.(string)
 			if !ok {
 				return errors.New("object key is not a string")
+			}
+			if !canonicalJSONKeyRE.MatchString(key) {
+				return fmt.Errorf("JSON object key %q must use canonical lowercase snake_case", key)
 			}
 			if _, exists := seen[key]; exists {
 				return fmt.Errorf("duplicate JSON object key %q", key)
