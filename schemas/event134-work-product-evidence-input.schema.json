@@ -7,16 +7,8 @@
   "required": ["schema_version", "work_products", "evidence"],
   "properties": {
     "schema_version": {"const": "modops.event134-work-product-evidence-input.v1"},
-    "work_products": {
-      "type": "array",
-      "maxItems": 10000,
-      "items": {"$ref": "#/$defs/workProduct"}
-    },
-    "evidence": {
-      "type": "array",
-      "maxItems": 20000,
-      "items": {"$ref": "#/$defs/evidenceRecord"}
-    }
+    "work_products": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/workProduct"}},
+    "evidence": {"type": "array", "maxItems": 20000, "items": {"$ref": "#/$defs/evidenceRecord"}}
   },
   "$defs": {
     "opaqueId": {"type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$"},
@@ -33,24 +25,18 @@
         "content_sha256": {"$ref": "#/$defs/sha256"},
         "size_bytes": {"$ref": "#/$defs/positiveBytes"},
         "status": {"enum": ["verified_present", "verify_required", "unmapped"]},
-        "evidence_refs": {
-          "type": "array",
-          "maxItems": 256,
-          "items": {"$ref": "#/$defs/opaqueId"}
-        },
-        "dirty_scopes": {
-          "type": "array",
-          "maxItems": 16,
-          "items": {"enum": ["archive", "localization", "profile", "promotion", "runtime", "evidence"]}
-        }
+        "evidence_refs": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/opaqueId"}},
+        "dirty_scopes": {"type": "array", "maxItems": 16, "items": {"enum": ["archive", "localization", "profile", "promotion", "runtime", "evidence"]}}
       }
     },
     "evidenceRecord": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "tier", "content_sha256", "size_bytes", "retention_class", "restorable"],
+      "required": ["id", "subject_work_product_id", "subject_content_sha256", "tier", "content_sha256", "size_bytes", "retention_class", "restorable"],
       "properties": {
         "id": {"$ref": "#/$defs/opaqueId"},
+        "subject_work_product_id": {"$ref": "#/$defs/opaqueId"},
+        "subject_content_sha256": {"$ref": "#/$defs/sha256"},
         "tier": {"enum": ["hot", "cold"]},
         "content_sha256": {"$ref": "#/$defs/sha256"},
         "size_bytes": {"$ref": "#/$defs/positiveBytes"},
@@ -58,7 +44,23 @@
         "summary_sha256": {"$ref": "#/$defs/sha256"},
         "restorable": {"type": "boolean"},
         "restore_verification_sha256": {"$ref": "#/$defs/sha256"}
-      }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"tier": {"const": "cold"}}, "required": ["tier"]},
+          "then": {
+            "required": ["summary_sha256", "restore_verification_sha256"],
+            "properties": {"retention_class": {"const": "archive"}, "restorable": {"const": true}}
+          }
+        },
+        {
+          "if": {"properties": {"tier": {"const": "hot"}}, "required": ["tier"]},
+          "then": {
+            "properties": {"retention_class": {"enum": ["active", "recent"]}, "restorable": {"const": false}},
+            "not": {"anyOf": [{"required": ["summary_sha256"]}, {"required": ["restore_verification_sha256"]}]}
+          }
+        }
+      ]
     }
   }
 }
