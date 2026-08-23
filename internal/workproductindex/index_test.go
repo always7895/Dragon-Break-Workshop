@@ -34,7 +34,7 @@ func buildInput(input InputDocument, opts Options) (IndexDocument, error) {
 	if err != nil {
 		return IndexDocument{}, err
 	}
-	return BuildBytes(raw, opts)
+	return buildBytesWithOptions(raw, opts)
 }
 
 func TestBuildDeterministicAndPrivacySafe(t *testing.T) {
@@ -184,12 +184,12 @@ func TestBuildBytesRejectsUnknownFieldAndBindsExactBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := BuildBytes(raw, DefaultOptions())
+	out, err := BuildBytes(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	spaced := append([]byte(" \n"), raw...)
-	outSpaced, err := BuildBytes(spaced, DefaultOptions())
+	outSpaced, err := BuildBytes(spaced)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,19 +199,19 @@ func TestBuildBytesRejectsUnknownFieldAndBindsExactBytes(t *testing.T) {
 
 	unknown := append([]byte(nil), raw...)
 	unknown = append(unknown[:len(unknown)-1], []byte(`,"unexpected":true}`)...)
-	if _, err := BuildBytes(unknown, DefaultOptions()); err == nil {
+	if _, err := BuildBytes(unknown); err == nil {
 		t.Fatal("unknown JSON field was accepted")
 	}
 }
 
 func TestBuildBytesRejectsDuplicateKeysTrailingJSONAndOversize(t *testing.T) {
-	if _, err := BuildBytes([]byte(`{"schema_version":"modops.event134-work-product-evidence-input.v1","schema_version":"modops.event134-work-product-evidence-input.v1","work_products":[],"evidence":[]}`), DefaultOptions()); err == nil {
+	if _, err := BuildBytes([]byte(`{"schema_version":"modops.event134-work-product-evidence-input.v1","schema_version":"modops.event134-work-product-evidence-input.v1","work_products":[],"evidence":[]}`)); err == nil {
 		t.Fatal("duplicate JSON object key was accepted")
 	}
-	if _, err := BuildBytes([]byte(`{"schema_version":"modops.event134-work-product-evidence-input.v1","work_products":[],"evidence":[]} {}`), DefaultOptions()); err == nil {
+	if _, err := BuildBytes([]byte(`{"schema_version":"modops.event134-work-product-evidence-input.v1","work_products":[],"evidence":[]} {}`)); err == nil {
 		t.Fatal("trailing JSON was accepted")
 	}
-	if _, err := BuildBytes(make([]byte, MaxControlDocumentBytes+1), DefaultOptions()); err == nil {
+	if _, err := BuildBytes(make([]byte, MaxControlDocumentBytes+1)); err == nil {
 		t.Fatal("oversized control document was accepted")
 	}
 }
