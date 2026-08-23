@@ -50,6 +50,9 @@ func normalizeRelativePath(v string) (string, error) {
 }
 
 func stableSimpleFoldRune(r rune) bool {
+	if r < utf8.RuneSelf {
+		return true
+	}
 	base := unicode.ToLower(r)
 	for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
 		if unicode.ToLower(next) != base {
