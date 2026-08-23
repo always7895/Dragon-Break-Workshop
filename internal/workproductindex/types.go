@@ -60,18 +60,18 @@ type Options struct {
 }
 
 type IndexDocument struct {
-	SchemaVersion               string                  `json:"schema_version"`
-	Event                       int                     `json:"event"`
-	ParentEvent                 int                     `json:"parent_event"`
-	InputDocumentSHA256         string                  `json:"input_document_sha256"`
-	WorkProducts                []IndexedWorkProduct    `json:"work_products"`
-	Evidence                    []IndexedEvidenceRecord `json:"evidence"`
-	Counts                      IndexCounts             `json:"counts"`
-	HotEvidenceManifestSHA256   string                  `json:"hot_evidence_manifest_sha256"`
-	ColdEvidenceManifestSHA256  string                  `json:"cold_evidence_manifest_sha256"`
-	HandoffSHA256               string                  `json:"handoff_sha256"`
-	Safety                      SafetyBoundary          `json:"safety"`
-	IndexSHA256                 string                  `json:"index_sha256"`
+	SchemaVersion              string                  `json:"schema_version"`
+	Event                      int                     `json:"event"`
+	ParentEvent                int                     `json:"parent_event"`
+	InputDocumentSHA256        string                  `json:"input_document_sha256"`
+	WorkProducts               []IndexedWorkProduct    `json:"work_products"`
+	Evidence                   []IndexedEvidenceRecord `json:"evidence"`
+	Counts                     IndexCounts             `json:"counts"`
+	HotEvidenceManifestSHA256  string                  `json:"hot_evidence_manifest_sha256"`
+	ColdEvidenceManifestSHA256 string                  `json:"cold_evidence_manifest_sha256"`
+	HandoffSHA256              string                  `json:"handoff_sha256"`
+	Safety                     SafetyBoundary          `json:"safety"`
+	IndexSHA256                string                  `json:"index_sha256"`
 }
 
 type IndexedWorkProduct struct {
@@ -97,16 +97,16 @@ type IndexedEvidenceRecord struct {
 }
 
 type IndexCounts struct {
-	WorkProducts        int    `json:"work_products"`
-	VerifiedPresent     int    `json:"verified_present"`
-	VerifyRequired      int    `json:"verify_required"`
-	Unmapped            int    `json:"unmapped"`
-	EvidenceRecords     int    `json:"evidence_records"`
-	HotEvidence         int    `json:"hot_evidence"`
-	ColdEvidence        int    `json:"cold_evidence"`
-	ReferencedEvidence  int    `json:"referenced_evidence"`
-	WorkProductBytes    uint64 `json:"work_product_bytes"`
-	EvidenceBytes       uint64 `json:"evidence_bytes"`
+	WorkProducts       int    `json:"work_products"`
+	VerifiedPresent    int    `json:"verified_present"`
+	VerifyRequired     int    `json:"verify_required"`
+	Unmapped           int    `json:"unmapped"`
+	EvidenceRecords    int    `json:"evidence_records"`
+	HotEvidence        int    `json:"hot_evidence"`
+	ColdEvidence       int    `json:"cold_evidence"`
+	ReferencedEvidence int    `json:"referenced_evidence"`
+	WorkProductBytes   uint64 `json:"work_product_bytes"`
+	EvidenceBytes      uint64 `json:"evidence_bytes"`
 }
 
 type SafetyBoundary struct {
