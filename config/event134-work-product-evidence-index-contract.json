@@ -55,10 +55,10 @@
       "git_blob_sha": "2a6f3b67aad34a589a567f0b727c6adc027f57fd"
     },
     "schemas/event134-work-product-evidence-index.schema.json": {
-      "git_blob_sha": "ffa5ebcb20dcfb8fac36d7dd478771adf32de2f6"
+      "git_blob_sha": "b4cf1a4f66abe79af628ecc90a721592a7aa8570"
     },
     "schemas/event134-work-product-evidence-input.schema.json": {
-      "git_blob_sha": "da17826e81cc3f49703ee37226d5a40ca2e229cc"
+      "git_blob_sha": "8a1088b722f5eec65d888483e56a3afb809c39c1"
     }
   }
 }
