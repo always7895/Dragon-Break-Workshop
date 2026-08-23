@@ -210,7 +210,7 @@ func validateEvent134(index Event134IndexDocument) (map[string]Event134WorkProdu
 		return nil, errors.New("Event134 index identity mismatch")
 	}
 	for label, value := range map[string]string{
-		"Event134 input_document_sha256": index.InputDocumentSHA256,
+		"Event134 input_document_sha256":  index.InputDocumentSHA256,
 		"Event134 hot evidence manifest":  index.HotEvidenceManifestSHA256,
 		"Event134 cold evidence manifest": index.ColdEvidenceManifestSHA256,
 		"Event134 handoff":                index.HandoffSHA256,
