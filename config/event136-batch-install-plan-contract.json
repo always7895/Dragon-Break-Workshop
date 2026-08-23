@@ -68,7 +68,7 @@
     ".github/workflows/event136-batch-install-plan.yml": {"git_blob_sha": "23702dca60b5f9394bbf164642bf27b3f15b73a9"},
     "cmd/modops-batch-install-plan/main.go": {"git_blob_sha": "a840c2ff955ae9775688a3929df94a6ce14cd04a"},
     "config/event136-batch-install-plan-policy.json": {"git_blob_sha": "6482cee9af7caa7f74b80c3ac6b212d9caef82d9"},
-    "internal/batchinstallplanner/event134_validation.go": {"git_blob_sha": "86010339108acea850728865d3eeee9e43631535"},
+    "internal/batchinstallplanner/event134_validation.go": {"git_blob_sha": "a55290888550ea2d4622b1807237c330d0203964"},
     "internal/batchinstallplanner/event135_validation.go": {"git_blob_sha": "307b86d87f0573872d81447e1a60180dbeb78365"},
     "internal/batchinstallplanner/input_validation.go": {"git_blob_sha": "4b56d97a6c61ce7e933c59cc9782b85599516fc5"},
     "internal/batchinstallplanner/plan.go": {"git_blob_sha": "3fbab4646b3475176b64612bf30b537aa32c66f2"},
