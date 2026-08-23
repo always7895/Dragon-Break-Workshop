@@ -239,10 +239,10 @@ func validateEvent134Source(index workproductindex.IndexDocument, rawSHA string,
 		return nil, errors.New("Event134 evidence manifest identity mismatch")
 	}
 	handoff := struct {
-		InputDocumentSHA256        string                                  `json:"input_document_sha256"`
+		InputDocumentSHA256        string                                `json:"input_document_sha256"`
 		WorkProducts               []workproductindex.IndexedWorkProduct `json:"work_products"`
-		HotEvidenceManifestSHA256  string                                  `json:"hot_evidence_manifest_sha256"`
-		ColdEvidenceManifestSHA256 string                                  `json:"cold_evidence_manifest_sha256"`
+		HotEvidenceManifestSHA256  string                                `json:"hot_evidence_manifest_sha256"`
+		ColdEvidenceManifestSHA256 string                                `json:"cold_evidence_manifest_sha256"`
 	}{
 		InputDocumentSHA256:        index.InputDocumentSHA256,
 		WorkProducts:               index.WorkProducts,
