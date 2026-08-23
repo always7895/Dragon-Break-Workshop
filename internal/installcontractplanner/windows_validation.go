@@ -3,6 +3,7 @@ package installcontractplanner
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -10,6 +11,7 @@ var reservedDeviceBases = map[string]struct{}{
 	"con": {}, "prn": {}, "aux": {}, "nul": {},
 	"com1": {}, "com2": {}, "com3": {}, "com4": {}, "com5": {}, "com6": {}, "com7": {}, "com8": {}, "com9": {},
 	"lpt1": {}, "lpt2": {}, "lpt3": {}, "lpt4": {}, "lpt5": {}, "lpt6": {}, "lpt7": {}, "lpt8": {}, "lpt9": {},
+	"com¹": {}, "com²": {}, "com³": {}, "lpt¹": {}, "lpt²": {}, "lpt³": {},
 }
 
 func windowsRelativePathKey(path string) (string, error) {
@@ -35,6 +37,12 @@ func validateWindowsComponent(component string) error {
 	for _, r := range component {
 		if r < 0x20 || strings.ContainsRune(`<>:"/\\|?*`, r) {
 			return fmt.Errorf("path component contains forbidden character: %q", component)
+		}
+		lower := unicode.ToLower(r)
+		for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
+			if unicode.ToLower(folded) != lower {
+				return fmt.Errorf("path component has unstable Windows case-fold identity: %q", component)
+			}
 		}
 	}
 	base := component
