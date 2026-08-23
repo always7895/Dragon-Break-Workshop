@@ -36,14 +36,34 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	openedInfo, statErr := f.Stat()
+	if statErr != nil {
+		_ = f.Close()
+		fmt.Fprintln(os.Stderr, statErr)
+		os.Exit(1)
+	}
+	if !openedInfo.Mode().IsRegular() || !os.SameFile(pathInfo, openedInfo) || openedInfo.Size() != pathInfo.Size() {
+		_ = f.Close()
+		fmt.Fprintln(os.Stderr, "input control document identity changed before read")
+		os.Exit(1)
+	}
 	b, readErr := io.ReadAll(io.LimitReader(f, int64(workproductindex.MaxControlDocumentBytes)+1))
+	finalInfo, finalStatErr := f.Stat()
 	closeErr := f.Close()
 	if readErr != nil {
 		fmt.Fprintln(os.Stderr, readErr)
 		os.Exit(1)
 	}
+	if finalStatErr != nil {
+		fmt.Fprintln(os.Stderr, finalStatErr)
+		os.Exit(1)
+	}
 	if closeErr != nil {
 		fmt.Fprintln(os.Stderr, closeErr)
+		os.Exit(1)
+	}
+	if !os.SameFile(openedInfo, finalInfo) || finalInfo.Size() != openedInfo.Size() || int64(len(b)) != openedInfo.Size() {
+		fmt.Fprintln(os.Stderr, "input control document identity or size changed during read")
 		os.Exit(1)
 	}
 	if len(b) > workproductindex.MaxControlDocumentBytes {
