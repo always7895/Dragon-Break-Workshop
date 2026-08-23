@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -11,6 +12,7 @@ var reservedDeviceNames = map[string]struct{}{
 	"con": {}, "prn": {}, "aux": {}, "nul": {},
 	"com1": {}, "com2": {}, "com3": {}, "com4": {}, "com5": {}, "com6": {}, "com7": {}, "com8": {}, "com9": {},
 	"lpt1": {}, "lpt2": {}, "lpt3": {}, "lpt4": {}, "lpt5": {}, "lpt6": {}, "lpt7": {}, "lpt8": {}, "lpt9": {},
+	"com¹": {}, "com²": {}, "com³": {}, "lpt¹": {}, "lpt²": {}, "lpt³": {},
 }
 
 func normalizeRelativePath(v string) (string, error) {
@@ -32,6 +34,9 @@ func normalizeRelativePath(v string) (string, error) {
 			if r < 0x20 || strings.ContainsRune(`<>:"/\\|?*`, r) {
 				return "", fmt.Errorf("unsafe path character")
 			}
+			if !stableSimpleFoldRune(r) {
+				return "", fmt.Errorf("path component has unstable case-fold identity")
+			}
 		}
 		base := strings.ToLower(part)
 		if i := strings.IndexByte(base, '.'); i >= 0 {
@@ -42,6 +47,16 @@ func normalizeRelativePath(v string) (string, error) {
 		}
 	}
 	return strings.ToLower(v), nil
+}
+
+func stableSimpleFoldRune(r rune) bool {
+	base := unicode.ToLower(r)
+	for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+		if unicode.ToLower(next) != base {
+			return false
+		}
+	}
+	return true
 }
 
 func isArchiveTarget(v string) bool {
