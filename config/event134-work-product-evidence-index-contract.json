@@ -45,16 +45,16 @@
       "git_blob_sha": "56a70883875d089b700eb7d0e2025a9c06734188"
     },
     "cmd/modops-work-product-evidence-index/main.go": {
-      "git_blob_sha": "e9dceda3bc3e88c7a6a0bb1649304f387b93c0b3"
+      "git_blob_sha": "c746aeace27927701c873c7437c26d2b80aa131f"
     },
     "config/event134-work-product-evidence-index-policy.json": {
       "git_blob_sha": "2e2c28a5038ba453d51bc16825161ff331f3cfa3"
     },
     "internal/workproductindex/index.go": {
-      "git_blob_sha": "032795521c457b8b8efa25ddf9b8397430b31c0f"
+      "git_blob_sha": "9f1db543d3ddfdcbfec363026f257545fa62c5dd"
     },
     "internal/workproductindex/index_test.go": {
-      "git_blob_sha": "157f9b10ce57abee6f1ca1664c8212c48b1d5ce1"
+      "git_blob_sha": "5beaea5208f93c0203922148270d707b3363c6a5"
     },
     "internal/workproductindex/types.go": {
       "git_blob_sha": "05082f9ee347fcf5a1d63fbea3df1a7825ae3b7c"
