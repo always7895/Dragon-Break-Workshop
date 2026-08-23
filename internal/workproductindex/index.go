@@ -40,6 +40,12 @@ func Build(input InputDocument, opts Options) (IndexDocument, error) {
 		if _, exists := evidenceByID[item.ID]; exists {
 			return IndexDocument{}, fmt.Errorf("duplicate evidence id %q", item.ID)
 		}
+		if err := validateOpaqueID("evidence subject work-product id", item.SubjectWorkProductID); err != nil {
+			return IndexDocument{}, err
+		}
+		if err := validateSHA("evidence subject_content_sha256", item.SubjectContentSHA256); err != nil {
+			return IndexDocument{}, err
+		}
 		if err := validateTier(item.Tier); err != nil {
 			return IndexDocument{}, err
 		}
@@ -56,6 +62,9 @@ func Build(input InputDocument, opts Options) (IndexDocument, error) {
 			return IndexDocument{}, fmt.Errorf("duplicate evidence content identity %q and %q", prior, item.ID)
 		}
 		if item.Tier == EvidenceTierCold {
+			if item.RetentionClass != RetentionArchive {
+				return IndexDocument{}, fmt.Errorf("cold evidence %q must use archive retention", item.ID)
+			}
 			if !item.Restorable {
 				return IndexDocument{}, fmt.Errorf("cold evidence %q must be restorable", item.ID)
 			}
@@ -67,6 +76,9 @@ func Build(input InputDocument, opts Options) (IndexDocument, error) {
 			}
 			counts.ColdEvidence++
 		} else {
+			if item.Restorable {
+				return IndexDocument{}, fmt.Errorf("hot evidence %q cannot claim restore verification", item.ID)
+			}
 			if item.SummarySHA256 != "" || item.RestoreVerificationSHA256 != "" {
 				return IndexDocument{}, fmt.Errorf("hot evidence %q must not carry cold-only hashes", item.ID)
 			}
@@ -131,8 +143,12 @@ func Build(input InputDocument, opts Options) (IndexDocument, error) {
 			return IndexDocument{}, fmt.Errorf("duplicate work-product content identity %q and %q", prior, item.ID)
 		}
 		for _, ref := range item.EvidenceRefs {
-			if _, ok := evidenceByID[ref]; !ok {
+			ev, ok := evidenceByID[ref]
+			if !ok {
 				return IndexDocument{}, fmt.Errorf("work product %q references unknown evidence %q", item.ID, ref)
+			}
+			if ev.SubjectWorkProductID != item.ID || ev.SubjectContentSHA256 != item.ContentSHA256 {
+				return IndexDocument{}, fmt.Errorf("work product %q references evidence %q bound to a different subject", item.ID, ref)
 			}
 			referencedEvidence[ref] = struct{}{}
 		}
@@ -161,6 +177,9 @@ func Build(input InputDocument, opts Options) (IndexDocument, error) {
 	}
 	sort.Slice(workProducts, func(i, j int) bool { return workProducts[i].ID < workProducts[j].ID })
 
+	if len(referencedEvidence) != len(evidenceByID) {
+		return IndexDocument{}, errors.New("orphan evidence record is not referenced by its bound work product")
+	}
 	counts.WorkProducts = len(workProducts)
 	counts.ReferencedEvidence = len(referencedEvidence)
 	counts.WorkProductBytes = workBytes
