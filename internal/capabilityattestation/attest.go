@@ -17,11 +17,17 @@ func BuildFromRaw(event134Raw, inputRaw []byte) (OutputDocument, error) {
 	if err != nil {
 		return OutputDocument{}, err
 	}
+	if err := validateEvent134FullConsistency(decodedIndex.Value); err != nil {
+		return OutputDocument{}, err
+	}
 	decodedInput, err := decodeStrict[InputDocument](inputRaw, "Event135 input document")
 	if err != nil {
 		return OutputDocument{}, err
 	}
 	if err := validateInput(decodedInput.Value, workProducts); err != nil {
+		return OutputDocument{}, err
+	}
+	if err := validateABIInput(decodedInput.Value); err != nil {
 		return OutputDocument{}, err
 	}
 
@@ -60,9 +66,11 @@ func BuildFromRaw(event134Raw, inputRaw []byte) (OutputDocument, error) {
 		Observations:                 attested,
 		Requirements:                 results,
 		Counts:                       counts,
+		CompatibilityAdmissible:      counts.BlockedRequirements == 0,
 		Safety: SafetyBoundary{
 			DevelopmentOnly:                        true,
 			ExactVersionAttestationRequired:        true,
+			ExactABIAttestationRequired:            true,
 			ExactEvidenceBindingRequired:           true,
 			NameRegexCapabilityInferenceAllowed:    false,
 			CompleteBlockerSetRequired:             true,
@@ -176,6 +184,14 @@ func evaluateClause(requirementID string, clause RequirementClause, observations
 
 	matching := append([]Observation(nil), base...)
 	var blockers []Blocker
+	if clause.ABIKey != "" {
+		filtered := filterObservations(matching, func(obs Observation) bool { return obs.ABIKey == clause.ABIKey })
+		if len(filtered) == 0 {
+			blockers = append(blockers, Blocker{RequirementID: requirementID, ClauseID: clause.ID, Code: "abi_constraint_unsatisfied"})
+		} else {
+			matching = filtered
+		}
+	}
 	if clause.Architecture != "" {
 		filtered := filterObservations(matching, func(obs Observation) bool { return obs.Architecture == clause.Architecture })
 		if len(filtered) == 0 {
