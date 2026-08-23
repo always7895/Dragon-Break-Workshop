@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "modops.event135-capability-attestation-input.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "observations", "requirements"],
+  "properties": {
+    "schema_version": {"const": "modops.event135-capability-attestation-input.v1"},
+    "observations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": {"$ref": "#/$defs/observation"}
+    },
+    "requirements": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": {"$ref": "#/$defs/requirement"}
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$"},
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "version": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){0,3}$", "maxLength": 23},
+    "capability": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{2,95}$"},
+    "kind": {"enum": ["game_runtime", "skse_runtime", "address_library", "native_plugin", "tool"]},
+    "architecture": {"enum": ["x86_64", "not_applicable"]},
+    "runtime_channel": {"enum": ["se_1_5", "ae_1_6", "vr", "tooling"]},
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "version", "architecture", "runtime_channel", "capabilities", "evidence_work_product_id", "evidence_content_sha256"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "kind": {"$ref": "#/$defs/kind"},
+        "version": {"$ref": "#/$defs/version"},
+        "architecture": {"$ref": "#/$defs/architecture"},
+        "runtime_channel": {"$ref": "#/$defs/runtime_channel"},
+        "capabilities": {"type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/capability"}},
+        "evidence_work_product_id": {"$ref": "#/$defs/id"},
+        "evidence_content_sha256": {"$ref": "#/$defs/sha"}
+      }
+    },
+    "clause": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "provider_kind", "capability"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "provider_kind": {"$ref": "#/$defs/kind"},
+        "capability": {"$ref": "#/$defs/capability"},
+        "exact_version": {"$ref": "#/$defs/version"},
+        "min_version": {"$ref": "#/$defs/version"},
+        "max_version": {"$ref": "#/$defs/version"},
+        "architecture": {"$ref": "#/$defs/architecture"},
+        "runtime_channel": {"enum": ["se_1_5", "ae_1_6", "vr", "tooling", "any"]}
+      }
+    },
+    "requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "depends_on", "clauses"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "depends_on": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+        "clauses": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/$defs/clause"}}
+      }
+    }
+  }
+}
