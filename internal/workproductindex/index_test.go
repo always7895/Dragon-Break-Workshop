@@ -8,6 +8,9 @@ import (
 )
 
 const (
+	hash1 = "1111111111111111111111111111111111111111111111111111111111111111"
+	hash2 = "2222222222222222222222222222222222222222222222222222222222222222"
+	hash3 = "3333333333333333333333333333333333333333333333333333333333333333"
 	hashA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	hashB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	hashC = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
@@ -22,9 +25,13 @@ func validInput() InputDocument {
 		Evidence: []EvidenceRecord{
 			{ID: "ev-hot-001", SubjectWorkProductID: "wp-archive-001", SubjectContentSHA256: hashF, Tier: EvidenceTierHot, ContentSHA256: hashA, SizeBytes: 32, RetentionClass: RetentionActive},
 			{ID: "ev-cold-001", SubjectWorkProductID: "wp-archive-001", SubjectContentSHA256: hashF, Tier: EvidenceTierCold, ContentSHA256: hashB, SizeBytes: 64, RetentionClass: RetentionArchive, SummarySHA256: hashC, Restorable: true, RestoreVerificationSHA256: hashD},
+			{ID: "ev-summary-001", SubjectWorkProductID: "wp-summary-001", SubjectContentSHA256: hashC, Tier: EvidenceTierHot, ContentSHA256: hash1, SizeBytes: 16, RetentionClass: RetentionActive},
+			{ID: "ev-restore-001", SubjectWorkProductID: "wp-restore-001", SubjectContentSHA256: hashD, Tier: EvidenceTierHot, ContentSHA256: hash2, SizeBytes: 16, RetentionClass: RetentionRecent},
 		},
 		WorkProducts: []WorkProduct{
 			{ID: "wp-archive-001", Kind: "archive", SourceIdentitySHA256: hashE, ContentSHA256: hashF, SizeBytes: 128, Status: StatusVerifiedPresent, EvidenceRefs: []string{"ev-cold-001", "ev-hot-001"}, DirtyScopes: []string{"archive"}},
+			{ID: "wp-summary-001", Kind: "sidecar_summary", SourceIdentitySHA256: hashB, ContentSHA256: hashC, SizeBytes: 24, Status: StatusVerifiedPresent, EvidenceRefs: []string{"ev-summary-001"}, DirtyScopes: []string{"evidence"}},
+			{ID: "wp-restore-001", Kind: "validation_receipt", SourceIdentitySHA256: hashB, ContentSHA256: hashD, SizeBytes: 24, Status: StatusVerifiedPresent, EvidenceRefs: []string{"ev-restore-001"}, DirtyScopes: []string{"evidence"}},
 		},
 	}
 }
@@ -69,7 +76,7 @@ func TestBuildDeterministicAndPrivacySafe(t *testing.T) {
 
 func TestBuildSortsRecordsButRequiresSortedReferences(t *testing.T) {
 	in := validInput()
-	in.Evidence = []EvidenceRecord{in.Evidence[1], in.Evidence[0]}
+	in.Evidence[0], in.Evidence[1] = in.Evidence[1], in.Evidence[0]
 	out, err := buildInput(in, DefaultOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -91,6 +98,40 @@ func TestBuildRejectsColdEvidenceWithoutRestoreProof(t *testing.T) {
 	if _, err := buildInput(in, DefaultOptions()); err == nil {
 		t.Fatal("cold evidence without restore proof was accepted")
 	}
+}
+
+func TestBuildRejectsColdEvidenceWithUnresolvedOrMismatchedSupport(t *testing.T) {
+	t.Run("missing summary work product", func(t *testing.T) {
+		in := validInput()
+		in.Evidence[1].SummarySHA256 = hash3
+		if _, err := buildInput(in, DefaultOptions()); err == nil {
+			t.Fatal("cold evidence with an unresolved sidecar-summary identity was accepted")
+		}
+	})
+
+	t.Run("summary not bound to archived content", func(t *testing.T) {
+		in := validInput()
+		in.WorkProducts[1].SourceIdentitySHA256 = hashA
+		if _, err := buildInput(in, DefaultOptions()); err == nil {
+			t.Fatal("cold evidence with a sidecar summary bound to different content was accepted")
+		}
+	})
+
+	t.Run("restore identity has wrong work-product kind", func(t *testing.T) {
+		in := validInput()
+		in.WorkProducts[2].Kind = "generated_output"
+		if _, err := buildInput(in, DefaultOptions()); err == nil {
+			t.Fatal("cold evidence with a non-receipt restore identity was accepted")
+		}
+	})
+
+	t.Run("restore support is not verified present", func(t *testing.T) {
+		in := validInput()
+		in.WorkProducts[2].Status = StatusVerifyRequired
+		if _, err := buildInput(in, DefaultOptions()); err == nil {
+			t.Fatal("cold evidence with an unverified restore support work product was accepted")
+		}
+	})
 }
 
 func TestBuildRejectsMismatchedEvidenceSubject(t *testing.T) {
