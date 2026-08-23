@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "modops.event138-plugin-asset-conflict-input.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "archive_manifests", "plugin_surfaces"],
+  "properties": {
+    "schema_version": {"const": "modops.event138-plugin-asset-conflict-input.v1"},
+    "archive_manifests": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {"$ref": "#/$defs/archive_manifest"}
+    },
+    "plugin_surfaces": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {"$ref": "#/$defs/plugin_surface"}
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "opaque_id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$"},
+    "relative_path": {"type": "string", "minLength": 1, "maxLength": 1024},
+    "archive_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mod_id", "archive_target", "archive_content_sha256", "review_sha256", "members"],
+      "properties": {
+        "mod_id": {"$ref": "#/$defs/opaque_id"},
+        "archive_target": {"$ref": "#/$defs/relative_path"},
+        "archive_content_sha256": {"$ref": "#/$defs/sha256"},
+        "review_sha256": {"$ref": "#/$defs/sha256"},
+        "members": {
+          "type": "array",
+          "maxItems": 500000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "content_sha256"],
+            "properties": {
+              "path": {"$ref": "#/$defs/relative_path"},
+              "content_sha256": {"$ref": "#/$defs/sha256"}
+            }
+          }
+        }
+      }
+    },
+    "plugin_surface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mod_id", "plugin_target", "plugin_content_sha256", "review_sha256", "light_plugin", "new_record_count", "itm_count", "udr_count", "deleted_navmesh_count", "records"],
+      "properties": {
+        "mod_id": {"$ref": "#/$defs/opaque_id"},
+        "plugin_target": {"$ref": "#/$defs/relative_path"},
+        "plugin_content_sha256": {"$ref": "#/$defs/sha256"},
+        "review_sha256": {"$ref": "#/$defs/sha256"},
+        "light_plugin": {"type": "boolean"},
+        "new_record_count": {"type": "integer", "minimum": 0, "maximum": 10000000},
+        "itm_count": {"type": "integer", "minimum": 0, "maximum": 10000000},
+        "udr_count": {"type": "integer", "minimum": 0, "maximum": 10000000},
+        "deleted_navmesh_count": {"type": "integer", "minimum": 0, "maximum": 10000000},
+        "records": {
+          "type": "array",
+          "maxItems": 500000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "record_sha256", "deleted", "navmesh"],
+            "properties": {
+              "key": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:@-]{0,159}$"},
+              "record_sha256": {"$ref": "#/$defs/sha256"},
+              "deleted": {"type": "boolean"},
+              "navmesh": {"type": "boolean"}
+            }
+          }
+        }
+      }
+    }
+  }
+}
