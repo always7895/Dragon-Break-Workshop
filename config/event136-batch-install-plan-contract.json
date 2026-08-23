@@ -76,7 +76,6 @@
     "internal/batchinstallplanner/source_binding_test.go": {"git_blob_sha": "679f676ab3e5669bfb2fc0dda103440f940acc0b"},
     "internal/batchinstallplanner/strict_json.go": {"git_blob_sha": "5516bbf3622bc642129b8d4897c9f5389ee2e4d7"},
     "internal/batchinstallplanner/types.go": {"git_blob_sha": "c4d716d050328affeaf211321f736947d981e421"},
-    "internal/batchinstallplanner/validate.go": {"git_blob_sha": "80ee50ebfc5da83a97bf4334ce06ae0b5aa2ba0b"},
     "internal/batchinstallplanner/windows_validation.go": {"git_blob_sha": "0aafd627cf78262df16806c86851c1883a57b02c"},
     "schemas/event136-batch-install-plan-input.schema.json": {"git_blob_sha": "ea21e461f1901eef037087699c7f39ae3c8d551c"},
     "schemas/event136-batch-install-plan.schema.json": {"git_blob_sha": "0d1770a4c8eb1d3851614819d18c0ff052c1fc29"}
