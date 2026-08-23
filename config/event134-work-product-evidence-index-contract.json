@@ -45,7 +45,7 @@
       "git_blob_sha": "56a70883875d089b700eb7d0e2025a9c06734188"
     },
     "cmd/modops-work-product-evidence-index/main.go": {
-      "git_blob_sha": "c746aeace27927701c873c7437c26d2b80aa131f"
+      "git_blob_sha": "15a757bbec441046999fb8a87dc03aacd9092dc2"
     },
     "config/event134-work-product-evidence-index-policy.json": {
       "git_blob_sha": "2e2c28a5038ba453d51bc16825161ff331f3cfa3"
@@ -54,13 +54,13 @@
       "git_blob_sha": "9f1db543d3ddfdcbfec363026f257545fa62c5dd"
     },
     "internal/workproductindex/index_test.go": {
-      "git_blob_sha": "5beaea5208f93c0203922148270d707b3363c6a5"
+      "git_blob_sha": "1f32829b77cba541c80ac62f062cd3ed648b7de3"
     },
     "internal/workproductindex/types.go": {
       "git_blob_sha": "05082f9ee347fcf5a1d63fbea3df1a7825ae3b7c"
     },
     "internal/workproductindex/validate.go": {
-      "git_blob_sha": "616a8c1c30ee6857f73f6df0fdf174904e29b6b8"
+      "git_blob_sha": "7d8eb2a7dc9ec9e880ac01abdee5d7853316b059"
     },
     "schemas/event134-work-product-evidence-index.schema.json": {
       "git_blob_sha": "b4cf1a4f66abe79af628ecc90a721592a7aa8570"
