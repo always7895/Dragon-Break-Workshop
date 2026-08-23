@@ -40,9 +40,11 @@
     "evidenceRecord": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "tier", "content_sha256", "size_bytes", "retention_class", "restorable"],
+      "required": ["id", "subject_work_product_id", "subject_content_sha256", "tier", "content_sha256", "size_bytes", "retention_class", "restorable"],
       "properties": {
         "id": {"$ref": "#/$defs/opaqueId"},
+        "subject_work_product_id": {"$ref": "#/$defs/opaqueId"},
+        "subject_content_sha256": {"$ref": "#/$defs/sha256"},
         "tier": {"enum": ["hot", "cold"]},
         "content_sha256": {"$ref": "#/$defs/sha256"},
         "size_bytes": {"type": "integer", "minimum": 1},
@@ -50,7 +52,23 @@
         "summary_sha256": {"$ref": "#/$defs/sha256"},
         "restorable": {"type": "boolean"},
         "restore_verification_sha256": {"$ref": "#/$defs/sha256"}
-      }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"tier": {"const": "cold"}}, "required": ["tier"]},
+          "then": {
+            "required": ["summary_sha256", "restore_verification_sha256"],
+            "properties": {"retention_class": {"const": "archive"}, "restorable": {"const": true}}
+          }
+        },
+        {
+          "if": {"properties": {"tier": {"const": "hot"}}, "required": ["tier"]},
+          "then": {
+            "properties": {"retention_class": {"enum": ["active", "recent"]}, "restorable": {"const": false}},
+            "not": {"anyOf": [{"required": ["summary_sha256"]}, {"required": ["restore_verification_sha256"]}]}
+          }
+        }
+      ]
     },
     "counts": {
       "type": "object",
