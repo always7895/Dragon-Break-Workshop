@@ -20,11 +20,11 @@ func validInput() InputDocument {
 	return InputDocument{
 		SchemaVersion: InputSchemaVersion,
 		Evidence: []EvidenceRecord{
-			{ID: "ev-hot-001", Tier: EvidenceTierHot, ContentSHA256: hashA, SizeBytes: 32, RetentionClass: RetentionActive},
-			{ID: "ev-cold-001", Tier: EvidenceTierCold, ContentSHA256: hashB, SizeBytes: 64, RetentionClass: RetentionArchive, SummarySHA256: hashC, Restorable: true, RestoreVerificationSHA256: hashD},
+			{ID: "ev-hot-001", SubjectWorkProductID: "wp-archive-001", SubjectContentSHA256: hashF, Tier: EvidenceTierHot, ContentSHA256: hashA, SizeBytes: 32, RetentionClass: RetentionActive},
+			{ID: "ev-cold-001", SubjectWorkProductID: "wp-archive-001", SubjectContentSHA256: hashF, Tier: EvidenceTierCold, ContentSHA256: hashB, SizeBytes: 64, RetentionClass: RetentionArchive, SummarySHA256: hashC, Restorable: true, RestoreVerificationSHA256: hashD},
 		},
 		WorkProducts: []WorkProduct{
-			{ID: "wp-archive-001", Kind: "archive", SourceIdentitySHA256: hashE, ContentSHA256: hashF, SizeBytes: 128, Status: StatusVerifiedPresent, EvidenceRefs: []string{"ev-hot-001"}, DirtyScopes: []string{"archive"}},
+			{ID: "wp-archive-001", Kind: "archive", SourceIdentitySHA256: hashE, ContentSHA256: hashF, SizeBytes: 128, Status: StatusVerifiedPresent, EvidenceRefs: []string{"ev-cold-001", "ev-hot-001"}, DirtyScopes: []string{"archive"}},
 		},
 	}
 }
@@ -85,11 +85,43 @@ func TestBuildRejectsColdEvidenceWithoutRestoreProof(t *testing.T) {
 	}
 }
 
+func TestBuildRejectsMismatchedEvidenceSubject(t *testing.T) {
+	in := validInput()
+	in.Evidence[0].SubjectContentSHA256 = hashE
+	if _, err := Build(in, DefaultOptions()); err == nil {
+		t.Fatal("evidence bound to a different subject content identity was accepted")
+	}
+}
+
+func TestBuildRejectsColdEvidenceWithoutArchiveRetention(t *testing.T) {
+	in := validInput()
+	in.Evidence[1].RetentionClass = RetentionRecent
+	if _, err := Build(in, DefaultOptions()); err == nil {
+		t.Fatal("cold evidence without archive retention was accepted")
+	}
+}
+
+func TestBuildRejectsHotEvidenceClaimingRestoreState(t *testing.T) {
+	in := validInput()
+	in.Evidence[0].Restorable = true
+	if _, err := Build(in, DefaultOptions()); err == nil {
+		t.Fatal("hot evidence claiming restore state was accepted")
+	}
+}
+
 func TestBuildRejectsUnmappedEvidenceClaim(t *testing.T) {
 	in := validInput()
 	in.WorkProducts[0].Status = StatusUnmapped
 	if _, err := Build(in, DefaultOptions()); err == nil {
 		t.Fatal("unmapped product with evidence was accepted")
+	}
+}
+
+func TestBuildRejectsOrphanEvidence(t *testing.T) {
+	in := validInput()
+	in.WorkProducts[0].EvidenceRefs = []string{"ev-hot-001"}
+	if _, err := Build(in, DefaultOptions()); err == nil {
+		t.Fatal("orphan evidence was accepted")
 	}
 }
 
@@ -111,6 +143,7 @@ func TestBuildRejectsDuplicateContentIdentity(t *testing.T) {
 
 func TestBuildFailsClosedOnAggregateOverflow(t *testing.T) {
 	in := validInput()
+	in.Evidence = nil
 	in.WorkProducts = []WorkProduct{
 		{ID: "wp-one-001", Kind: "archive", SourceIdentitySHA256: hashA, ContentSHA256: hashB, SizeBytes: math.MaxUint64 - 8, Status: StatusVerifyRequired, DirtyScopes: []string{"archive"}},
 		{ID: "wp-two-001", Kind: "archive", SourceIdentitySHA256: hashC, ContentSHA256: hashD, SizeBytes: 16, Status: StatusVerifyRequired, DirtyScopes: []string{"archive"}},
