@@ -113,6 +113,7 @@ type Observation struct {
 	Version               string   `json:"version"`
 	Architecture          string   `json:"architecture"`
 	RuntimeChannel        string   `json:"runtime_channel"`
+	ABIKey                string   `json:"abi_key,omitempty"`
 	Capabilities          []string `json:"capabilities"`
 	EvidenceWorkProductID string   `json:"evidence_work_product_id"`
 	EvidenceContentSHA256 string   `json:"evidence_content_sha256"`
@@ -133,6 +134,7 @@ type RequirementClause struct {
 	MaxVersion     string `json:"max_version,omitempty"`
 	Architecture   string `json:"architecture,omitempty"`
 	RuntimeChannel string `json:"runtime_channel,omitempty"`
+	ABIKey         string `json:"abi_key,omitempty"`
 }
 
 type OutputDocument struct {
@@ -145,6 +147,7 @@ type OutputDocument struct {
 	Observations                 []AttestedObservation `json:"observations"`
 	Requirements                 []RequirementResult   `json:"requirements"`
 	Counts                       Counts                `json:"counts"`
+	CompatibilityAdmissible      bool                  `json:"compatibility_admissible"`
 	Safety                       SafetyBoundary        `json:"safety"`
 	AttestationSHA256            string                `json:"attestation_sha256"`
 }
@@ -155,6 +158,7 @@ type AttestedObservation struct {
 	Version               string   `json:"version"`
 	Architecture          string   `json:"architecture"`
 	RuntimeChannel        string   `json:"runtime_channel"`
+	ABIKey                string   `json:"abi_key,omitempty"`
 	Capabilities          []string `json:"capabilities"`
 	EvidenceWorkProductID string   `json:"evidence_work_product_id"`
 	EvidenceContentSHA256 string   `json:"evidence_content_sha256"`
@@ -186,6 +190,7 @@ type Counts struct {
 type SafetyBoundary struct {
 	DevelopmentOnly                        bool `json:"development_only"`
 	ExactVersionAttestationRequired        bool `json:"exact_version_attestation_required"`
+	ExactABIAttestationRequired            bool `json:"exact_abi_attestation_required"`
 	ExactEvidenceBindingRequired           bool `json:"exact_evidence_binding_required"`
 	NameRegexCapabilityInferenceAllowed    bool `json:"name_regex_capability_inference_allowed"`
 	CompleteBlockerSetRequired             bool `json:"complete_blocker_set_required"`
