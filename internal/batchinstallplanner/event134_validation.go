@@ -10,28 +10,28 @@ import (
 )
 
 var event134InstallSourceKinds = map[string]struct{}{
-	"archive": {},
-	"staged_tree": {},
+	"archive":           {},
+	"staged_tree":       {},
 	"materialized_tree": {},
-	"generated_output": {},
+	"generated_output":  {},
 }
 
 var event134AllWorkKinds = map[string]struct{}{
-	"archive": {},
-	"staged_tree": {},
-	"materialized_tree": {},
-	"generated_output": {},
-	"validation_receipt": {},
-	"sidecar_summary": {},
+	"archive":              {},
+	"staged_tree":          {},
+	"materialized_tree":    {},
+	"generated_output":     {},
+	"validation_receipt":   {},
+	"sidecar_summary":      {},
 }
 
 var event134DirtyScopes = map[string]struct{}{
-	"archive": {},
+	"archive":      {},
 	"localization": {},
-	"profile": {},
-	"promotion": {},
-	"runtime": {},
-	"evidence": {},
+	"profile":      {},
+	"promotion":    {},
+	"runtime":      {},
+	"evidence":     {},
 }
 
 func validateEvent134Source(index workproductindex.IndexDocument, rawSHA string, event135 Event135Document) (map[string]workproductindex.IndexedWorkProduct, error) {
