@@ -115,7 +115,7 @@ func build(input InputDocument, inputSHA string, opts Options) (IndexDocument, e
 
 	workProducts := make([]IndexedWorkProduct, 0, len(input.WorkProducts))
 	workByID := make(map[string]struct{}, len(input.WorkProducts))
-	contentByProduct := make(map[string]string, len(input.WorkProducts))
+	workByContent := make(map[string]WorkProduct, len(input.WorkProducts))
 	referencedEvidence := make(map[string]struct{})
 	var workBytes uint64
 	for _, item := range input.WorkProducts {
@@ -146,8 +146,8 @@ func build(input InputDocument, inputSHA string, opts Options) (IndexDocument, e
 		if err := validateDirtyScopes(item.DirtyScopes, opts.MaxDirtyScopes); err != nil {
 			return IndexDocument{}, err
 		}
-		if prior, exists := contentByProduct[item.ContentSHA256]; exists {
-			return IndexDocument{}, fmt.Errorf("duplicate work-product content identity %q and %q", prior, item.ID)
+		if prior, exists := workByContent[item.ContentSHA256]; exists {
+			return IndexDocument{}, fmt.Errorf("duplicate work-product content identity %q and %q", prior.ID, item.ID)
 		}
 		for _, ref := range item.EvidenceRefs {
 			ev, ok := evidenceByID[ref]
@@ -180,9 +180,23 @@ func build(input InputDocument, inputSHA string, opts Options) (IndexDocument, e
 		}
 		workProducts = append(workProducts, IndexedWorkProduct(item))
 		workByID[item.ID] = struct{}{}
-		contentByProduct[item.ContentSHA256] = item.ID
+		workByContent[item.ContentSHA256] = item
 	}
 	sort.Slice(workProducts, func(i, j int) bool { return workProducts[i].ID < workProducts[j].ID })
+
+	for _, item := range input.Evidence {
+		if item.Tier != EvidenceTierCold {
+			continue
+		}
+		summary, ok := workByContent[item.SummarySHA256]
+		if !ok || summary.Kind != "sidecar_summary" || summary.Status != StatusVerifiedPresent || summary.SourceIdentitySHA256 != item.ContentSHA256 {
+			return IndexDocument{}, fmt.Errorf("cold evidence %q summary identity is not backed by a verified sidecar summary bound to the archived content", item.ID)
+		}
+		restore, ok := workByContent[item.RestoreVerificationSHA256]
+		if !ok || restore.Kind != "validation_receipt" || restore.Status != StatusVerifiedPresent || restore.SourceIdentitySHA256 != item.ContentSHA256 {
+			return IndexDocument{}, fmt.Errorf("cold evidence %q restore identity is not backed by a verified validation receipt bound to the archived content", item.ID)
+		}
+	}
 
 	if len(referencedEvidence) != len(evidenceByID) {
 		return IndexDocument{}, errors.New("orphan evidence record is not referenced by its bound work product")
