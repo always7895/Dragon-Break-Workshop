@@ -20,6 +20,9 @@ func BuildFromRaw(event134Raw, inputRaw []byte) (OutputDocument, error) {
 	if err := validateEvent134FullConsistency(decodedIndex.Value); err != nil {
 		return OutputDocument{}, err
 	}
+	if decodedIndex.Value.Safety.FilesystemReadAuthorized {
+		return OutputDocument{}, errors.New("Event134 filesystem-read authorization is outside the validated safety boundary")
+	}
 	decodedInput, err := decodeStrict[InputDocument](inputRaw, "Event135 input document")
 	if err != nil {
 		return OutputDocument{}, err
