@@ -38,6 +38,9 @@ func resolveFOMOD(mod Event136Mod, review FOMODReview, facts map[string]Fact) (R
 			if err := validateOpaqueID("FOMOD option id", option.ID); err != nil {
 				return ResolvedFOMOD{}, err
 			}
+			if len(option.Placements) > 100000 {
+				return ResolvedFOMOD{}, fmt.Errorf("FOMOD option %s/%s placement count exceeds limit", group.ID, option.ID)
+			}
 			optionIDs = append(optionIDs, option.ID)
 			eligible, err := conditionsSatisfied(option.Conditions, facts)
 			if err != nil {
@@ -113,6 +116,9 @@ func conditionsSatisfied(conditions []FOMODCondition, facts map[string]Fact) (bo
 		return false, errors.New("condition count exceeds limit")
 	}
 	for _, condition := range conditions {
+		if len(condition.Value) > 1024 {
+			return false, errors.New("condition value exceeds limit")
+		}
 		if err := validateCapability("condition fact key", condition.FactKey); err != nil {
 			return false, err
 		}
