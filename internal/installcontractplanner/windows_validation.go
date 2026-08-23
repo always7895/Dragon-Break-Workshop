@@ -38,11 +38,8 @@ func validateWindowsComponent(component string) error {
 		if r < 0x20 || strings.ContainsRune(`<>:"/\\|?*`, r) {
 			return fmt.Errorf("path component contains forbidden character: %q", component)
 		}
-		lower := unicode.ToLower(r)
-		for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
-			if unicode.ToLower(folded) != lower {
-				return fmt.Errorf("path component has unstable Windows case-fold identity: %q", component)
-			}
+		if unicode.ToLower(r) != unicode.ToLower(unicode.ToUpper(r)) {
+			return fmt.Errorf("path component has unstable Windows case-fold identity: %q", component)
 		}
 	}
 	base := component
