@@ -192,23 +192,23 @@ func Build(input InputDocument, opts Options) (IndexDocument, error) {
 	}
 
 	out := IndexDocument{
-		SchemaVersion:                IndexSchemaVersion,
-		Event:                        134,
-		ParentEvent:                  133,
-		InputDocumentSHA256:          inputSHA,
-		WorkProducts:                 workProducts,
-		Evidence:                     evidence,
-		Counts:                       counts,
-		HotEvidenceManifestSHA256:    hotSHA,
-		ColdEvidenceManifestSHA256:   coldSHA,
-		HandoffSHA256:                handoffSHA,
+		SchemaVersion:              IndexSchemaVersion,
+		Event:                      134,
+		ParentEvent:                133,
+		InputDocumentSHA256:        inputSHA,
+		WorkProducts:               workProducts,
+		Evidence:                   evidence,
+		Counts:                     counts,
+		HotEvidenceManifestSHA256:  hotSHA,
+		ColdEvidenceManifestSHA256: coldSHA,
+		HandoffSHA256:              handoffSHA,
 		Safety: SafetyBoundary{
 			DevelopmentOnly:                         true,
 			ExactIdentityRequired:                   true,
 			HotColdEvidenceSeparated:                true,
 			ColdEvidenceRestoreVerificationRequired: true,
-			ContentAddressedEvidenceRequired:         true,
-			DeterministicHandoff:                     true,
+			ContentAddressedEvidenceRequired:        true,
+			DeterministicHandoff:                    true,
 		},
 	}
 	clone := out
