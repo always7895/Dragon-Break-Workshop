@@ -208,6 +208,9 @@ func TestBuildBytesRejectsDuplicateKeysTrailingJSONAndOversize(t *testing.T) {
 	if _, err := BuildBytes([]byte(`{"schema_version":"modops.event134-work-product-evidence-input.v1","schema_version":"modops.event134-work-product-evidence-input.v1","work_products":[],"evidence":[]}`)); err == nil {
 		t.Fatal("duplicate JSON object key was accepted")
 	}
+	if _, err := BuildBytes([]byte(`{"schema_version":"modops.event134-work-product-evidence-input.v1","Schema_Version":"modops.event134-work-product-evidence-input.v1","work_products":[],"evidence":[]}`)); err == nil {
+		t.Fatal("non-canonical case-variant JSON field was accepted")
+	}
 	if _, err := BuildBytes([]byte(`{"schema_version":"modops.event134-work-product-evidence-input.v1","work_products":[],"evidence":[]} {}`)); err == nil {
 		t.Fatal("trailing JSON was accepted")
 	}
