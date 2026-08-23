@@ -12,6 +12,8 @@
   "cold_evidence_sidecar_summary_required": true,
   "cold_evidence_archive_retention_required": true,
   "cold_evidence_restore_verification_required": true,
+  "cold_evidence_support_work_products_required": true,
+  "cold_evidence_support_subject_binding_required": true,
   "hot_evidence_restore_claim_forbidden": true,
   "exact_evidence_reference_resolution_required": true,
   "work_product_status_classification_required": true,
