@@ -75,7 +75,7 @@
     "internal/installcontractplanner/build_test.go": {"git_blob_sha": "4e174e3eea2476cd714387621149f353a6fa654e"},
     "internal/installcontractplanner/fomod.go": {"git_blob_sha": "afb218830695f2c171f4787957548624d6693c00"},
     "internal/installcontractplanner/generator.go": {"git_blob_sha": "50284b3ad4d97b05b370f7bd8adf79737dd48be0"},
-    "internal/installcontractplanner/generator_hardening_test.go": {"git_blob_sha": "e022788cbeafd3a102119124d5665a843c49a5e3"},
+    "internal/installcontractplanner/generator_hardening_test.go": {"git_blob_sha": "7f3b0064c1570d59e0e5f73fc208c19b5f3053c7"},
     "internal/installcontractplanner/strict_json.go": {"git_blob_sha": "047b7b4b8c900570fef35cf6cfbc17359195d532"},
     "internal/installcontractplanner/types.go": {"git_blob_sha": "19284298354b7680974c767543f0f0e72360474e"},
     "internal/installcontractplanner/upstream_validation.go": {"git_blob_sha": "f0ececb8aaa02e12fc0ba1e6a1cc74a211e36631"},
