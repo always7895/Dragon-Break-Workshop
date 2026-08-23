@@ -13,6 +13,8 @@
   "cold_evidence_sidecar_summary_required": true,
   "cold_evidence_archive_retention_required": true,
   "cold_evidence_restore_verification_required": true,
+  "cold_evidence_support_work_products_required": true,
+  "cold_evidence_support_subject_binding_required": true,
   "hot_evidence_restore_claim_forbidden": true,
   "exact_evidence_reference_resolution_required": true,
   "work_product_status_classification_required": true,
@@ -42,19 +44,19 @@
   "runtime_safety_contract_unchanged": true,
   "bound_files": {
     ".github/workflows/event134-work-product-evidence-index.yml": {
-      "git_blob_sha": "56a70883875d089b700eb7d0e2025a9c06734188"
+      "git_blob_sha": "cd23f7c67dfe3dd8edfd535945a29f2273a4de78"
     },
     "cmd/modops-work-product-evidence-index/main.go": {
       "git_blob_sha": "15a757bbec441046999fb8a87dc03aacd9092dc2"
     },
     "config/event134-work-product-evidence-index-policy.json": {
-      "git_blob_sha": "2e2c28a5038ba453d51bc16825161ff331f3cfa3"
+      "git_blob_sha": "65764dc3fe890271793ac74edc474043878c2fc8"
     },
     "internal/workproductindex/index.go": {
-      "git_blob_sha": "9f1db543d3ddfdcbfec363026f257545fa62c5dd"
+      "git_blob_sha": "4da94645e027e9de5bb6a1be83117536cf074af5"
     },
     "internal/workproductindex/index_test.go": {
-      "git_blob_sha": "1f32829b77cba541c80ac62f062cd3ed648b7de3"
+      "git_blob_sha": "1dca3dea98434d76e08a69b035d79b9a20adef9a"
     },
     "internal/workproductindex/types.go": {
       "git_blob_sha": "05082f9ee347fcf5a1d63fbea3df1a7825ae3b7c"
