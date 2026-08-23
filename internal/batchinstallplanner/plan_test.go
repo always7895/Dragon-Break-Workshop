@@ -282,6 +282,59 @@ func TestRejectsUpstreamSafetyDriftEvenWithRecomputedHash(t *testing.T) {
 	}
 }
 
+func TestRejectsTamperedEvent135ObservationAndDependencyClosure(t *testing.T) {
+	t.Run("observation semantics", func(t *testing.T) {
+		doc := validEvent135(t)
+		doc.Observations[0].Kind = "unknown_runtime"
+		doc.AttestationSHA256 = ""
+		sha, err := canonicalSHA(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc.AttestationSHA256 = sha
+		eventRaw, inputRaw := marshalDocs(t, doc, baseInput())
+		if _, err := BuildFromRaw(eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "unsupported kind") {
+			t.Fatalf("expected tampered observation rejection, got %v", err)
+		}
+	})
+
+	t.Run("dependency blocker coverage", func(t *testing.T) {
+		doc := validEvent135(t)
+		doc.Requirements = []Event135Requirement{
+			{
+				ID:                    "req-base",
+				DependsOn:             []string{},
+				Satisfied:             false,
+				MatchedObservationIDs: []string{},
+				Blockers: []Event135Blocker{{
+					RequirementID: "req-base",
+					ClauseID:      "clause-base",
+					Code:          "missing_capability",
+				}},
+			},
+			{
+				ID:                    "req-core",
+				DependsOn:             []string{"req-base"},
+				Satisfied:             true,
+				MatchedObservationIDs: []string{"runtime-proof"},
+				Blockers:              []Event135Blocker{},
+			},
+		}
+		doc.Counts = Event135Counts{Observations: 1, Requirements: 2, SatisfiedRequirements: 1, BlockedRequirements: 1, Blockers: 1}
+		doc.CompatibilityAdmissible = false
+		doc.AttestationSHA256 = ""
+		sha, err := canonicalSHA(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc.AttestationSHA256 = sha
+		eventRaw, inputRaw := marshalDocs(t, doc, baseInput())
+		if _, err := BuildFromRaw(eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "dependency blocker coverage drift") {
+			t.Fatalf("expected dependency blocker coverage rejection, got %v", err)
+		}
+	})
+}
+
 func TestRejectsDuplicateJSONKey(t *testing.T) {
 	doc := validEvent135(t)
 	eventRaw, _ := json.Marshal(doc)
