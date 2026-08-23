@@ -1,0 +1,61 @@
+{
+  "schema_version": "modops.event136-batch-install-plan-policy.v1",
+  "event": 136,
+  "parent_event": 135,
+  "development_only": true,
+  "purpose": "deterministic execution-neutral batch installation planning from validated capability evidence",
+  "requirements": {
+    "source_event135_exact_document_binding": true,
+    "source_event135_semantic_attestation_revalidation": true,
+    "source_event135_compatibility_must_fail_closed": true,
+    "deterministic_tiered_batching": true,
+    "dependency_closure_required": true,
+    "dependency_cycles_rejected": true,
+    "tier_dependency_inversions_blocked": true,
+    "normalization_by_delta_required": true,
+    "case_insensitive_target_identity_required": true,
+    "windows_safe_logical_targets_required": true,
+    "identical_overlap_deduplication_required": true,
+    "differing_content_conflicts_require_explicit_review": true,
+    "conflict_review_raw_rationale_serialized": false,
+    "per_mod_localization_gate_required": true,
+    "per_mod_runtime_gate_required": true,
+    "capability_requirement_binding_required": true,
+    "unsupported_installer_contracts_blocked": true,
+    "single_writer_required": true,
+    "external_lease_compare_and_swap_required": true,
+    "rollback_order_required": true,
+    "mutation_authorized": false
+  },
+  "supported_install_modes": {
+    "static": "plan-capable",
+    "fomod": "blocked-until-event137-contract",
+    "generator": "blocked-until-event137-contract"
+  },
+  "privacy": {
+    "local_absolute_paths_serialized": false,
+    "profile_or_os_account_identity_serialized": false,
+    "development_hosting_identity_serialized": false,
+    "installation_identity_serialized": false,
+    "provider_urls_serialized": false,
+    "raw_review_rationale_serialized": false,
+    "credentials_serialized": false
+  },
+  "safety_boundary": {
+    "control_document_reads_only": true,
+    "game_or_mo2_filesystem_reads_authorized": false,
+    "filesystem_writes_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_planning_authorized": false,
+    "load_order_apply_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false
+  }
+}
