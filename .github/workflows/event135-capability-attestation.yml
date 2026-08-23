@@ -1,0 +1,72 @@
+name: Event135 Capability Compatibility Attestation
+
+on:
+  push:
+    branches: ["develop/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: event135-capability-attestation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capability-attestation:
+    if: ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/develop/')))
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 45
+    steps:
+      - name: Runner safety preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Unexpected runner identity' }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid validation SHA' }
+          if ($env:NEXUS_API_KEY) { throw 'Event135 CI must not receive NEXUS_API_KEY' }
+          git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+      - name: Verify exact development head
+        shell: powershell
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:VALIDATION_SHA) { throw 'Checkout identity mismatch' }
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify Event135 contract and policy
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function ReadJson([string]$Path) { [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $Path).Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json }
+          $c = ReadJson 'config/event135-capability-attestation-contract.json'
+          $p = ReadJson 'config/event135-capability-attestation-policy.json'
+          if ($c.schema_version -ne 'modops.event135-capability-attestation-contract.v1' -or $c.event -ne 135 -or $c.parent_event -ne 134 -or -not $c.development_only -or $c.production_scope_included) { throw 'Event135 contract mismatch' }
+          $mustTrue = @('source_event134_validated_base_required','source_event134_exact_document_binding_required','source_event134_semantic_hash_revalidation_required','source_event134_verified_evidence_binding_required','strict_input_json_required','unknown_input_fields_rejected','duplicate_json_keys_rejected','noncanonical_json_key_casing_rejected','trailing_json_rejected','bounded_control_document_bytes_required','control_document_regular_file_required','control_document_symlink_rejected','opened_file_identity_stability_required','exact_version_attestation_required','canonical_numeric_versions_required','exact_architecture_attestation_required','exact_runtime_channel_attestation_required','explicit_capability_claims_required','requirement_dependency_closure_required','requirement_dependency_cycles_rejected','complete_blocker_set_required','deterministic_result_ordering_required','runtime_safety_contract_unchanged')
+          foreach ($name in $mustTrue) { if (-not [bool]$c.$name -or -not [bool]$p.$name) { throw "Required Event135 invariant disabled: $name" } }
+          $mustFalse = @('name_regex_capability_inference_allowed','local_absolute_path_serialization_allowed','filesystem_writes_allowed','provider_calls_allowed','network_calls_allowed','process_termination_authorized','installation_authorized','formal_profile_write_authorized','mod_activation_authorized','loot_execution_authorized','load_order_planning_authorized','load_order_apply_authorized','runtime_supervisor_integration_authorized','cloud_automatic_invocation','source_promotion_to_main_authorized','production_scope_included')
+          foreach ($name in $mustFalse) { if ([bool]$c.$name -or [bool]$p.$name) { throw "Forbidden Event135 boundary opened: $name" } }
+          foreach ($x in $c.bound_files.PSObject.Properties) {
+            if (-not (Test-Path -LiteralPath $x.Name -PathType Leaf)) { throw "Missing bound file $($x.Name)" }
+            if ((git hash-object -- $x.Name).Trim() -ne [string]$x.Value.git_blob_sha) { throw "Git blob mismatch: $($x.Name)" }
+          }
+      - run: go mod verify
+      - name: Check Go formatting
+        shell: powershell
+        run: |
+          $u = @(gofmt -l .); if ($u.Count -ne 0) { $u | ForEach-Object { Write-Host $_ }; throw 'gofmt produced unformatted paths' }
+      - run: go test -count=1 ./internal/capabilityattestation
+      - run: go test -count=1 ./cmd/modops-capability-attestation
+      - run: go vet ./internal/capabilityattestation ./cmd/modops-capability-attestation
+      - run: go run ./cmd/modops-secret-scan --root .
+      - run: go run ./cmd/modops-utf16-secret-scan --root .
+      - run: echo EVENT135_CAPABILITY_ATTESTATION=PASS
