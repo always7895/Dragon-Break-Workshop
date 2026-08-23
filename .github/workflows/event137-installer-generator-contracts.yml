@@ -1,0 +1,84 @@
+name: Event137 Installer Generator Contracts
+
+on:
+  push:
+    branches: ["develop/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: event137-installer-generator-contracts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer-generator-contracts:
+    if: ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/develop/')))
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 45
+    steps:
+      - name: Runner safety preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Unexpected runner identity' }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid validation SHA' }
+          if ($env:NEXUS_API_KEY) { throw 'Event137 CI must not receive NEXUS_API_KEY' }
+          git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+      - name: Verify exact development head
+        shell: powershell
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:VALIDATION_SHA) { throw 'Checkout identity mismatch' }
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify Event137 contract and policy
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function ReadJson([string]$Path) { [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $Path).Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json }
+          $c = ReadJson 'config/event137-installer-generator-contracts-contract.json'
+          $p = ReadJson 'config/event137-installer-generator-contracts-policy.json'
+          if ($c.schema_version -ne 'modops.event137-installer-generator-contracts-contract.v1' -or $c.event -ne 137 -or $c.parent_event -ne 136 -or -not $c.development_only -or $c.production_scope_included) { throw 'Event137 contract mismatch' }
+          if ($p.schema_version -ne 'modops.event137-installer-generator-contracts-policy.v1' -or $p.event -ne 137 -or $p.parent_event -ne 136 -or -not $p.development_only) { throw 'Event137 policy mismatch' }
+          $mustTrue = @('source_event135_exact_document_binding_required','source_event135_semantic_attestation_revalidation_required','source_event135_safety_boundary_revalidation_required','source_event136_exact_input_binding_required','source_event136_exact_plan_binding_required','source_event136_semantic_plan_revalidation_required','source_event136_safety_boundary_revalidation_required','non_static_contract_coverage_required','upstream_non_installer_blockers_preserved','deterministic_fomod_interpretation_required','fomod_fact_evidence_binding_required','fomod_selection_rules_required','fomod_windows_safe_paths_required','generator_tool_allowlist_required','generator_event135_tool_attestation_required','generator_tool_content_binding_required','generator_tool_capability_binding_required','generator_configuration_binding_required','generator_input_manifest_binding_required','generator_expected_output_manifest_binding_required','generator_output_scope_binding_required','strict_input_json_required','duplicate_json_keys_rejected','unknown_input_fields_rejected','noncanonical_json_key_casing_rejected','trailing_json_rejected','bounded_control_document_bytes_required','control_document_regular_file_required','control_document_symlink_rejected','opened_file_identity_stability_required','deterministic_output_required','runtime_safety_contract_unchanged')
+          foreach ($name in $mustTrue) { if (-not [bool]$c.$name) { throw "Required Event137 invariant disabled: $name" } }
+          $mustFalse = @('generator_invocation_authorized','mutation_authorized','game_mo2_filesystem_reads_allowed','filesystem_writes_allowed','provider_calls_allowed','network_calls_allowed','process_termination_authorized','installation_authorized','formal_profile_write_authorized','mod_activation_authorized','loot_execution_authorized','load_order_planning_authorized','load_order_apply_authorized','runtime_supervisor_integration_authorized','cloud_automatic_invocation','source_promotion_to_main_authorized','production_scope_included')
+          foreach ($name in $mustFalse) { if ([bool]$c.$name) { throw "Forbidden Event137 boundary opened: $name" } }
+          foreach ($x in $c.bound_files.PSObject.Properties) {
+            if (-not (Test-Path -LiteralPath $x.Name -PathType Leaf)) { throw "Missing bound file $($x.Name)" }
+            if ((git hash-object -- $x.Name).Trim() -ne [string]$x.Value.git_blob_sha) { throw "Git blob mismatch: $($x.Name)" }
+          }
+          if (-not [bool]$p.requirements.deterministic_fomod_interpretation -or -not [bool]$p.requirements.fomod_fact_evidence_binding_required -or -not [bool]$p.requirements.generator_tool_event135_attestation_required -or [bool]$p.requirements.generator_invocation_authorized) { throw 'Event137 policy invariant mismatch' }
+          if ([bool]$p.safety_boundary.filesystem_writes_authorized -or [bool]$p.safety_boundary.installation_authorized -or [bool]$p.safety_boundary.loot_execution_authorized -or [bool]$p.safety_boundary.load_order_apply_authorized) { throw 'Event137 policy safety boundary opened' }
+      - run: go mod verify
+      - name: Check Go formatting
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $u = @(gofmt -l .)
+          if ($u.Count -ne 0) {
+            foreach ($path in $u) {
+              Write-Host "::group::gofmt diff $path"
+              & gofmt -d $path
+              Write-Host '::endgroup::'
+            }
+            throw 'gofmt produced unformatted paths'
+          }
+      - run: go test -count=1 ./internal/installcontractplanner
+      - run: go test -count=1 ./cmd/modops-installer-generator-contracts
+      - run: go vet ./internal/installcontractplanner ./cmd/modops-installer-generator-contracts
+      - run: go run ./cmd/modops-secret-scan --root .
+      - run: go run ./cmd/modops-utf16-secret-scan --root .
+      - run: echo EVENT137_INSTALLER_GENERATOR_CONTRACTS=PASS
