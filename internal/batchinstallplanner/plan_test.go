@@ -16,12 +16,13 @@ const (
 
 func validEvent135(t *testing.T) Event135Document {
 	t.Helper()
+	_, sourceDocumentSHA, sourceIndexSHA := event134Binding(t)
 	doc := Event135Document{
 		SchemaVersion:                Event135Schema,
 		Event:                        135,
 		ParentEvent:                  134,
-		SourceEvent134DocumentSHA256: hashA,
-		SourceEvent134IndexSHA256:    hashB,
+		SourceEvent134DocumentSHA256: sourceDocumentSHA,
+		SourceEvent134IndexSHA256:    sourceIndexSHA,
 		InputDocumentSHA256:          hashC,
 		Observations: []Event135Observation{{
 			ID:                    "runtime-proof",
@@ -163,7 +164,7 @@ func marshalDocs(t *testing.T, event135 Event135Document, input InputDocument) (
 
 func TestBuildDeterministicTieredPlan(t *testing.T) {
 	eventRaw, inputRaw := marshalDocs(t, validEvent135(t), baseInput())
-	out, err := BuildFromRaw(eventRaw, inputRaw)
+	out, err := buildFromRawForTest(t, eventRaw, inputRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +197,7 @@ func TestBuildDeterministicTieredPlan(t *testing.T) {
 	if out.PlanSHA256 == "" {
 		t.Fatal("missing plan hash")
 	}
-	out2, err := BuildFromRaw(eventRaw, inputRaw)
+	out2, err := buildFromRawForTest(t, eventRaw, inputRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +223,7 @@ func TestUnreviewedConflictBlocksMembersAndDependents(t *testing.T) {
 		Placements:                     []Placement{{Target: "patches/delta.esp", SourceSHA256: hashD, EffectiveSHA256: hashD, Normalization: NormalizationIdentity}},
 	})
 	eventRaw, inputRaw := marshalDocs(t, validEvent135(t), input)
-	out, err := BuildFromRaw(eventRaw, inputRaw)
+	out, err := buildFromRawForTest(t, eventRaw, inputRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +243,7 @@ func TestUnsupportedInstallerContractBlocksCandidate(t *testing.T) {
 	input := baseInput()
 	input.Mods[0].InstallMode = InstallModeFOMOD
 	eventRaw, inputRaw := marshalDocs(t, validEvent135(t), input)
-	out, err := BuildFromRaw(eventRaw, inputRaw)
+	out, err := buildFromRawForTest(t, eventRaw, inputRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,14 +256,14 @@ func TestRejectsReservedWindowsTargetAndExtraReview(t *testing.T) {
 	input := baseInput()
 	input.Mods[0].Placements[0].Target = "meshes/CON.cache.nif"
 	eventRaw, inputRaw := marshalDocs(t, validEvent135(t), input)
-	if _, err := BuildFromRaw(eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "reserved Windows device") {
+	if _, err := buildFromRawForTest(t, eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "reserved Windows device") {
 		t.Fatalf("expected reserved-device rejection, got %v", err)
 	}
 
 	input = baseInput()
 	input.ConflictReviews = append(input.ConflictReviews, ConflictReview{Target: "meshes/alpha.nif", Complete: true, Decision: ConflictDecisionBlockTarget, ReviewSHA256: hashA})
 	eventRaw, inputRaw = marshalDocs(t, validEvent135(t), input)
-	if _, err := BuildFromRaw(eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "does not bind a differing-content conflict") {
+	if _, err := buildFromRawForTest(t, eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "does not bind a differing-content conflict") {
 		t.Fatalf("expected extra-review rejection, got %v", err)
 	}
 }
@@ -277,7 +278,7 @@ func TestRejectsUpstreamSafetyDriftEvenWithRecomputedHash(t *testing.T) {
 	}
 	doc.AttestationSHA256 = sha
 	eventRaw, inputRaw := marshalDocs(t, doc, baseInput())
-	if _, err := BuildFromRaw(eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "safety boundary") {
+	if _, err := buildFromRawForTest(t, eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "safety boundary") {
 		t.Fatalf("expected upstream safety rejection, got %v", err)
 	}
 }
@@ -293,7 +294,7 @@ func TestRejectsTamperedEvent135ObservationAndDependencyClosure(t *testing.T) {
 		}
 		doc.AttestationSHA256 = sha
 		eventRaw, inputRaw := marshalDocs(t, doc, baseInput())
-		if _, err := BuildFromRaw(eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "unsupported kind") {
+		if _, err := buildFromRawForTest(t, eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "unsupported kind") {
 			t.Fatalf("expected tampered observation rejection, got %v", err)
 		}
 	})
@@ -329,7 +330,7 @@ func TestRejectsTamperedEvent135ObservationAndDependencyClosure(t *testing.T) {
 		}
 		doc.AttestationSHA256 = sha
 		eventRaw, inputRaw := marshalDocs(t, doc, baseInput())
-		if _, err := BuildFromRaw(eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "dependency blocker coverage drift") {
+		if _, err := buildFromRawForTest(t, eventRaw, inputRaw); err == nil || !strings.Contains(err.Error(), "dependency blocker coverage drift") {
 			t.Fatalf("expected dependency blocker coverage rejection, got %v", err)
 		}
 	})
@@ -339,7 +340,7 @@ func TestRejectsDuplicateJSONKey(t *testing.T) {
 	doc := validEvent135(t)
 	eventRaw, _ := json.Marshal(doc)
 	badInput := []byte(`{"schema_version":"` + InputSchemaVersion + `","max_batch_mods":2,"max_batch_mods":3,"max_read_only_parallel":1,"mods":[],"conflict_reviews":[]}`)
-	if _, err := BuildFromRaw(eventRaw, badInput); err == nil || !strings.Contains(err.Error(), "duplicate JSON object key") {
+	if _, err := buildFromRawForTest(t, eventRaw, badInput); err == nil || !strings.Contains(err.Error(), "duplicate JSON object key") {
 		t.Fatalf("expected duplicate-key rejection, got %v", err)
 	}
 }
