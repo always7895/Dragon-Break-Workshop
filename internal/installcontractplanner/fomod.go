@@ -52,6 +52,9 @@ func resolveFOMOD(mod Event136Mod, review FOMODReview, facts map[string]Fact) (R
 			if !option.Selected {
 				continue
 			}
+			if len(option.Placements) > 1000000-len(placements) {
+				return ResolvedFOMOD{}, errors.New("FOMOD selected placement aggregate exceeds limit")
+			}
 			selectedInGroup++
 			selected = append(selected, group.ID+"/"+option.ID)
 			for _, placement := range option.Placements {
