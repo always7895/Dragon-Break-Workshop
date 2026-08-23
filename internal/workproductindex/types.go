@@ -41,6 +41,8 @@ type WorkProduct struct {
 
 type EvidenceRecord struct {
 	ID                        string `json:"id"`
+	SubjectWorkProductID      string `json:"subject_work_product_id"`
+	SubjectContentSHA256      string `json:"subject_content_sha256"`
 	Tier                      string `json:"tier"`
 	ContentSHA256             string `json:"content_sha256"`
 	SizeBytes                 uint64 `json:"size_bytes"`
@@ -87,6 +89,8 @@ type IndexedWorkProduct struct {
 
 type IndexedEvidenceRecord struct {
 	ID                        string `json:"id"`
+	SubjectWorkProductID      string `json:"subject_work_product_id"`
+	SubjectContentSHA256      string `json:"subject_content_sha256"`
 	Tier                      string `json:"tier"`
 	ContentSHA256             string `json:"content_sha256"`
 	SizeBytes                 uint64 `json:"size_bytes"`
