@@ -61,7 +61,7 @@
     "internal/conflictsurface/build_test.go": {"git_blob_sha": "ad3f13ef2946aef608bab8a8836f9f201966ae8c"},
     "internal/conflictsurface/strict_json.go": {"git_blob_sha": "2eca989f35231fabe7bca3d8160e468bdea67050"},
     "internal/conflictsurface/types.go": {"git_blob_sha": "93766e2983b3b1ca321b1dca53f36ca4bac93d00"},
-    "internal/conflictsurface/windows.go": {"git_blob_sha": "3221e544ab9df1feda6e9fb9c367ba90d05f12b0"},
+    "internal/conflictsurface/windows.go": {"git_blob_sha": "cb881db9105e8ad4da833ac1daafb2102c41efb1"},
     "schemas/event138-plugin-asset-conflict-input.schema.json": {"git_blob_sha": "cdead4a6ac72c5f561771edbcca94b08b0bfbb49"},
     "schemas/event138-plugin-asset-conflict-surface.schema.json": {"git_blob_sha": "12bed5d09fba4786c049c84d0870069e3da3045e"}
   }
