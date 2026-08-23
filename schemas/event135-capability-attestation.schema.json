@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "modops.event135-capability-attestation.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "event", "parent_event", "source_event134_document_sha256", "source_event134_index_sha256", "input_document_sha256", "observations", "requirements", "counts", "safety", "attestation_sha256"],
+  "properties": {
+    "schema_version": {"const": "modops.event135-capability-attestation.v1"},
+    "event": {"const": 135},
+    "parent_event": {"const": 134},
+    "source_event134_document_sha256": {"$ref": "#/$defs/sha"},
+    "source_event134_index_sha256": {"$ref": "#/$defs/sha"},
+    "input_document_sha256": {"$ref": "#/$defs/sha"},
+    "observations": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/observation"}},
+    "requirements": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/result"}},
+    "counts": {"$ref": "#/$defs/counts"},
+    "safety": {"$ref": "#/$defs/safety"},
+    "attestation_sha256": {"$ref": "#/$defs/sha"}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$"},
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "version", "architecture", "runtime_channel", "capabilities", "evidence_work_product_id", "evidence_content_sha256"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "kind": {"enum": ["game_runtime", "skse_runtime", "address_library", "native_plugin", "tool"]},
+        "version": {"type": "string"},
+        "architecture": {"enum": ["x86_64", "not_applicable"]},
+        "runtime_channel": {"enum": ["se_1_5", "ae_1_6", "vr", "tooling"]},
+        "capabilities": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"type": "string"}},
+        "evidence_work_product_id": {"$ref": "#/$defs/id"},
+        "evidence_content_sha256": {"$ref": "#/$defs/sha"}
+      }
+    },
+    "blocker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requirement_id", "code"],
+      "properties": {
+        "requirement_id": {"$ref": "#/$defs/id"},
+        "clause_id": {"$ref": "#/$defs/id"},
+        "dependency_id": {"$ref": "#/$defs/id"},
+        "code": {"enum": ["missing_capability", "architecture_constraint_unsatisfied", "runtime_channel_constraint_unsatisfied", "version_constraint_unsatisfied", "dependency_unsatisfied"]}
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "depends_on", "satisfied", "matched_observation_ids", "blockers"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "depends_on": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+        "satisfied": {"type": "boolean"},
+        "matched_observation_ids": {"type": "array", "maxItems": 4096, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+        "blockers": {"type": "array", "maxItems": 65536, "items": {"$ref": "#/$defs/blocker"}}
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observations", "requirements", "satisfied_requirements", "blocked_requirements", "blockers"],
+      "properties": {
+        "observations": {"type": "integer", "minimum": 0, "maximum": 4096},
+        "requirements": {"type": "integer", "minimum": 0, "maximum": 4096},
+        "satisfied_requirements": {"type": "integer", "minimum": 0, "maximum": 4096},
+        "blocked_requirements": {"type": "integer", "minimum": 0, "maximum": 4096},
+        "blockers": {"type": "integer", "minimum": 0, "maximum": 65536}
+      }
+    },
+    "safety": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["development_only", "exact_version_attestation_required", "exact_evidence_binding_required", "name_regex_capability_inference_allowed", "complete_blocker_set_required", "dependency_closure_required", "filesystem_read_authorized", "filesystem_write_authorized", "provider_calls_authorized", "network_calls_authorized", "installation_authorized", "formal_profile_write_authorized", "mod_activation_authorized", "loot_execution_authorized", "load_order_planning_authorized", "load_order_apply_authorized", "runtime_supervisor_integration_authorized", "cloud_automatic_invocation", "source_promotion_to_main_authorized"],
+      "properties": {
+        "development_only": {"const": true},
+        "exact_version_attestation_required": {"const": true},
+        "exact_evidence_binding_required": {"const": true},
+        "name_regex_capability_inference_allowed": {"const": false},
+        "complete_blocker_set_required": {"const": true},
+        "dependency_closure_required": {"const": true},
+        "filesystem_read_authorized": {"const": false},
+        "filesystem_write_authorized": {"const": false},
+        "provider_calls_authorized": {"const": false},
+        "network_calls_authorized": {"const": false},
+        "installation_authorized": {"const": false},
+        "formal_profile_write_authorized": {"const": false},
+        "mod_activation_authorized": {"const": false},
+        "loot_execution_authorized": {"const": false},
+        "load_order_planning_authorized": {"const": false},
+        "load_order_apply_authorized": {"const": false},
+        "runtime_supervisor_integration_authorized": {"const": false},
+        "cloud_automatic_invocation": {"const": false},
+        "source_promotion_to_main_authorized": {"const": false}
+      }
+    }
+  }
+}
