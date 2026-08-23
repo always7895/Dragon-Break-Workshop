@@ -1,11 +1,11 @@
 package capabilityattestation
 
 const (
-	InputSchemaVersion         = "modops.event135-capability-attestation-input.v1"
-	OutputSchemaVersion        = "modops.event135-capability-attestation.v1"
-	Event134IndexSchema        = "modops.event134-work-product-evidence-index.v1"
-	StatusVerifiedPresent      = "verified_present"
-	ArchitectureX8664          = "x86_64"
+	InputSchemaVersion        = "modops.event135-capability-attestation-input.v1"
+	OutputSchemaVersion       = "modops.event135-capability-attestation.v1"
+	Event134IndexSchema       = "modops.event134-work-product-evidence-index.v1"
+	StatusVerifiedPresent     = "verified_present"
+	ArchitectureX8664         = "x86_64"
 	ArchitectureNotApplicable = "not_applicable"
 )
 
