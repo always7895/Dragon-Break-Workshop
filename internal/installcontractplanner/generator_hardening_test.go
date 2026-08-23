@@ -8,7 +8,7 @@ import (
 func TestBuildFromRawRejectsGeneratorObservationThatIsNotTool(t *testing.T) {
 	e135, e136in, e136, in := validFixture(t)
 	e135.Observations[0].Kind = "runtime"
-	e135.AttestationSHA256 = mustCanonicalSHA(t, e135)
+	rebindEvent135Fixture(t, &e135, &e136)
 
 	out, err := BuildFromRaw(mustJSON(t, e135), mustJSON(t, e136in), mustJSON(t, e136), mustJSON(t, in))
 	if err != nil {
@@ -22,7 +22,7 @@ func TestBuildFromRawRejectsGeneratorObservationThatIsNotTool(t *testing.T) {
 func TestBuildFromRawRejectsGeneratorCapabilityAlias(t *testing.T) {
 	e135, e136in, e136, in := validFixture(t)
 	e135.Observations[0].Capabilities = []string{"tool.other.generate", "tool.pandora.generate"}
-	e135.AttestationSHA256 = mustCanonicalSHA(t, e135)
+	rebindEvent135Fixture(t, &e135, &e136)
 	in.GeneratorContracts[0].RequiredToolCapability = "tool.other.generate"
 
 	out, err := BuildFromRaw(mustJSON(t, e135), mustJSON(t, e136in), mustJSON(t, e136), mustJSON(t, in))
@@ -69,4 +69,15 @@ func TestGeneratorHardeningFixturesRemainStrictJSONCompatible(t *testing.T) {
 	if _, err := decodeStrict[InputDocument](raw, "Event137 hardening fixture"); err != nil {
 		t.Fatalf("fixture should remain strict JSON compatible: %v", err)
 	}
+}
+
+func rebindEvent135Fixture(t *testing.T, e135 *Event135Document, e136 *Event136Document) {
+	t.Helper()
+	e135.AttestationSHA256 = ""
+	e135.AttestationSHA256 = mustCanonicalSHA(t, *e135)
+	e135Raw := mustJSON(t, *e135)
+	e136.SourceEvent135DocumentSHA256 = shaBytes(e135Raw)
+	e136.SourceEvent135AttestationSHA256 = e135.AttestationSHA256
+	e136.PlanSHA256 = ""
+	e136.PlanSHA256 = mustCanonicalSHA(t, *e136)
 }
