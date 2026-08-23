@@ -31,11 +31,21 @@
         "kind": {"enum": ["archive", "staged_tree", "materialized_tree", "generated_output", "validation_receipt", "sidecar_summary"]},
         "source_identity_sha256": {"$ref": "#/$defs/sha256"},
         "content_sha256": {"$ref": "#/$defs/sha256"},
-        "size_bytes": {"type": "integer", "minimum": 1},
+        "size_bytes": {"type": "integer", "minimum": 1, "maximum": 1099511627776},
         "status": {"enum": ["verified_present", "verify_required", "unmapped"]},
-        "evidence_refs": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/opaqueId"}},
-        "dirty_scopes": {"type": "array", "maxItems": 16, "items": {"enum": ["archive", "localization", "profile", "promotion", "runtime", "evidence"]}}
-      }
+        "evidence_refs": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/opaqueId"}},
+        "dirty_scopes": {"type": "array", "maxItems": 16, "uniqueItems": true, "items": {"enum": ["archive", "localization", "profile", "promotion", "runtime", "evidence"]}}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "verified_present"}}, "required": ["status"]},
+          "then": {"properties": {"evidence_refs": {"minItems": 1}}}
+        },
+        {
+          "if": {"properties": {"status": {"const": "unmapped"}}, "required": ["status"]},
+          "then": {"properties": {"evidence_refs": {"maxItems": 0}}}
+        }
+      ]
     },
     "evidenceRecord": {
       "type": "object",
@@ -47,7 +57,7 @@
         "subject_content_sha256": {"$ref": "#/$defs/sha256"},
         "tier": {"enum": ["hot", "cold"]},
         "content_sha256": {"$ref": "#/$defs/sha256"},
-        "size_bytes": {"type": "integer", "minimum": 1},
+        "size_bytes": {"type": "integer", "minimum": 1, "maximum": 1099511627776},
         "retention_class": {"enum": ["active", "recent", "archive"]},
         "summary_sha256": {"$ref": "#/$defs/sha256"},
         "restorable": {"type": "boolean"},
@@ -83,8 +93,8 @@
         "hot_evidence": {"type": "integer", "minimum": 0, "maximum": 20000},
         "cold_evidence": {"type": "integer", "minimum": 0, "maximum": 20000},
         "referenced_evidence": {"type": "integer", "minimum": 0, "maximum": 20000},
-        "work_product_bytes": {"type": "integer", "minimum": 0},
-        "evidence_bytes": {"type": "integer", "minimum": 0}
+        "work_product_bytes": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "evidence_bytes": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807}
       }
     },
     "safety": {
