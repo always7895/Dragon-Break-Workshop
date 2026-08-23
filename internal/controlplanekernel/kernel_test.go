@@ -39,22 +39,26 @@ func TestRecoveryBeatsResumeReadyAndMonitor(t *testing.T) {
 	}
 }
 
-func TestFailureBudgetBlocksSameEvidenceAndAllowsChangedEvidence(t *testing.T) {
+func TestFailureBudgetBlocksSameEvidenceWithoutFallingThrough(t *testing.T) {
 	state := stateJSON(t, StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{}, Failures: []FailureRecord{{TaskID: taskA, InputSHA256: hashA, EvidenceSHA256: hashB, SignatureSHA256: hashC, Attempts: 2, MaxAttempts: 2}}})
-	same := tasksJSON(t, []Task{{ID: taskA, Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"archive"}}})
-	decision, err := Build(state, same, defaultOptions())
+	tasks := tasksJSON(t, []Task{
+		{ID: taskA, Tier: TierRecovery, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"profile"}},
+		{ID: taskB, Tier: TierReady, Priority: 1000, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"archive"}},
+	})
+	decision, err := Build(state, tasks, defaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decision.SelectedTier != "idle" || len(decision.Dispatch) != 0 || decision.Counts.FailureBudgetSuppressed != 1 {
-		t.Fatalf("same-evidence failure budget not enforced: %#v", decision)
+	if decision.SelectedTier != TierRecovery || len(decision.Dispatch) != 0 || decision.Counts.FailureBudgetSuppressed != 1 {
+		t.Fatalf("blocked recovery tier was bypassed: %#v", decision)
 	}
-	changed := tasksJSON(t, []Task{{ID: taskA, Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashD, DirtyScopes: []string{"archive"}}})
+
+	changed := tasksJSON(t, []Task{{ID: taskA, Tier: TierRecovery, InputSHA256: hashA, EvidenceSHA256: hashD, DirtyScopes: []string{"profile"}}})
 	decision, err = Build(state, changed, defaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decision.SelectedTier != TierReady || len(decision.Dispatch) != 1 {
+	if decision.SelectedTier != TierRecovery || len(decision.Dispatch) != 1 {
 		t.Fatalf("changed evidence did not reopen retry: %#v", decision)
 	}
 }
@@ -82,8 +86,8 @@ func TestSingleWriterAndBoundedReadOnlyDispatch(t *testing.T) {
 			writers++
 		}
 	}
-	if writers != 1 {
-		t.Fatalf("writers = %d", writers)
+	if writers != 1 || !hasSuppression(decision, taskB, "single_writer_deferred") || !hasSuppression(decision, taskD, "read_only_concurrency_deferred") {
+		t.Fatalf("single-writer/deferred accounting failed: %#v", decision)
 	}
 }
 
@@ -152,10 +156,7 @@ func TestRejectsUnsafeOrAmbiguousControlInputs(t *testing.T) {
 		{name: "non-opaque task id", state: baseState, tasks: []Task{{ID: "task/not-opaque", Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashB}}, opts: defaultOptions()},
 		{name: "monitor mutation", state: baseState, tasks: []Task{{ID: taskA, Tier: TierMonitor, Mutation: true, InputSHA256: hashA, EvidenceSHA256: hashB}}, opts: defaultOptions()},
 		{name: "unknown scope", state: baseState, tasks: []Task{{ID: taskA, Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"secret-root"}}}, opts: defaultOptions()},
-		{name: "duplicate failure", state: StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{}, Failures: []FailureRecord{
-			{TaskID: taskA, InputSHA256: hashA, EvidenceSHA256: hashB, SignatureSHA256: hashC, Attempts: 1, MaxAttempts: 1},
-			{TaskID: taskA, InputSHA256: hashA, EvidenceSHA256: hashB, SignatureSHA256: hashC, Attempts: 1, MaxAttempts: 1},
-		}}, tasks: []Task{}, opts: defaultOptions()},
+		{name: "duplicate failure", state: StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{}, Failures: []FailureRecord{{TaskID: taskA, InputSHA256: hashA, EvidenceSHA256: hashB, SignatureSHA256: hashC, Attempts: 1, MaxAttempts: 1}, {TaskID: taskA, InputSHA256: hashA, EvidenceSHA256: hashB, SignatureSHA256: hashC, Attempts: 1, MaxAttempts: 1}}}, tasks: []Task{}, opts: defaultOptions()},
 		{name: "identifying lease token form", state: baseState, tasks: []Task{}, opts: func() Options { o := defaultOptions(); o.LeaseOwnerToken = "developer-account"; return o }()},
 	}
 	for _, tc := range cases {
@@ -184,6 +185,15 @@ func TestOutputContainsNoFailureSignatureOrUnsafeCapability(t *testing.T) {
 	if decision.Safety.RawFailureTextSerialized || decision.Safety.LocalAbsolutePathSerialized || decision.Safety.GameFilesystemReadAuthorized || decision.Safety.MO2FilesystemReadAuthorized || decision.Safety.FilesystemWriteAuthorized || decision.Safety.ProcessTerminationAuthorized || decision.Safety.InstallationAuthorized || decision.Safety.FormalProfileWriteAuthorized || decision.Safety.MODActivationAuthorized || decision.Safety.LOOTApplyAuthorized || decision.Safety.LoadOrderPlanningAuthorized || decision.Safety.LoadOrderApplyAuthorized || decision.Safety.RuntimeSupervisorIntegrationAuthorized || decision.Safety.CloudAutomaticInvocation || decision.Safety.SourcePromotionToMainAuthorized {
 		t.Fatalf("safety boundary opened: %#v", decision.Safety)
 	}
+}
+
+func hasSuppression(decision Decision, taskID, reason string) bool {
+	for _, item := range decision.Suppressed {
+		if item.TaskID == taskID && item.Reason == reason {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultOptions() Options {

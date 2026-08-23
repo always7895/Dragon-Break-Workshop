@@ -40,10 +40,10 @@
       "git_blob_sha": "17af811fe63e1c08bcdcf1f76e6d56fb36928fbb"
     },
     "internal/controlplanekernel/kernel.go": {
-      "git_blob_sha": "17a150788014508e2ec7402ff06e3d3f02bcb165"
+      "git_blob_sha": "a789465398721557f8eefad6e8994f7cfae9cde1"
     },
     "internal/controlplanekernel/kernel_test.go": {
-      "git_blob_sha": "069ae79f745ad98b3c319a8cff3c5342c2bef6c8"
+      "git_blob_sha": "9ca603d133adde842e248392283b0ad9e6b0b1fa"
     },
     "internal/controlplanekernel/types.go": {
       "git_blob_sha": "aac1773a061630d9591935fb43a6f4126a1a9af0"
