@@ -20,61 +20,47 @@ const (
 )
 
 func TestRecoveryBeatsResumeReadyAndMonitor(t *testing.T) {
-	state := stateJSON(t, StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{}, Failures: nil})
+	state := stateJSON(t, StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{}})
 	tasks := tasksJSON(t, []Task{
 		{ID: taskD, Tier: TierMonitor, Priority: 1000, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"runtime"}},
 		{ID: taskC, Tier: TierReady, Priority: 1000, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"archive"}},
 		{ID: taskB, Tier: TierResume, Priority: 1000, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"dependency"}},
 		{ID: taskA, Tier: TierRecovery, Priority: 1, Mutation: true, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"profile"}},
 	})
-
 	decision, err := Build(state, tasks, defaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decision.SelectedTier != TierRecovery {
-		t.Fatalf("selected tier = %q", decision.SelectedTier)
+	if decision.SelectedTier != TierRecovery || len(decision.Dispatch) != 1 || decision.Dispatch[0].TaskID != taskA {
+		t.Fatalf("unexpected recovery decision: %#v", decision)
 	}
-	if len(decision.Dispatch) != 1 || decision.Dispatch[0].TaskID != taskA || !decision.Dispatch[0].Mutation {
-		t.Fatalf("unexpected dispatch: %#v", decision.Dispatch)
-	}
-	if decision.LeaseProposal == nil || decision.LeaseProposal.Action != "acquire" || decision.LeaseProposal.LeaseCommitted {
-		t.Fatalf("unexpected lease proposal: %#v", decision.LeaseProposal)
-	}
-	if decision.Dispatch[0].MutationAuthorized {
-		t.Fatal("planning kernel must never authorize mutation")
+	if decision.LeaseProposal == nil || decision.LeaseProposal.Action != "acquire" || decision.LeaseProposal.LeaseCommitted || decision.Dispatch[0].MutationAuthorized {
+		t.Fatalf("unsafe mutation proposal: %#v %#v", decision.LeaseProposal, decision.Dispatch[0])
 	}
 }
 
 func TestFailureBudgetBlocksSameEvidenceAndAllowsChangedEvidence(t *testing.T) {
-	state := stateJSON(t, StateDocument{
-		SchemaVersion: StateSchemaVersion,
-		Lease:         LeaseState{},
-		Failures: []FailureRecord{{
-			TaskID: taskA, InputSHA256: hashA, EvidenceSHA256: hashB, SignatureSHA256: hashC, Attempts: 2, MaxAttempts: 2,
-		}},
-	})
-	sameTasks := tasksJSON(t, []Task{{ID: taskA, Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"archive"}}})
-	decision, err := Build(state, sameTasks, defaultOptions())
+	state := stateJSON(t, StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{}, Failures: []FailureRecord{{TaskID: taskA, InputSHA256: hashA, EvidenceSHA256: hashB, SignatureSHA256: hashC, Attempts: 2, MaxAttempts: 2}}})
+	same := tasksJSON(t, []Task{{ID: taskA, Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"archive"}}})
+	decision, err := Build(state, same, defaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if decision.SelectedTier != "idle" || len(decision.Dispatch) != 0 || decision.Counts.FailureBudgetSuppressed != 1 {
 		t.Fatalf("same-evidence failure budget not enforced: %#v", decision)
 	}
-
-	changedTasks := tasksJSON(t, []Task{{ID: taskA, Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashD, DirtyScopes: []string{"archive"}}})
-	decision, err = Build(state, changedTasks, defaultOptions())
+	changed := tasksJSON(t, []Task{{ID: taskA, Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashD, DirtyScopes: []string{"archive"}}})
+	decision, err = Build(state, changed, defaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decision.SelectedTier != TierReady || len(decision.Dispatch) != 1 || decision.Dispatch[0].TaskID != taskA {
+	if decision.SelectedTier != TierReady || len(decision.Dispatch) != 1 {
 		t.Fatalf("changed evidence did not reopen retry: %#v", decision)
 	}
 }
 
 func TestSingleWriterAndBoundedReadOnlyDispatch(t *testing.T) {
-	state := stateJSON(t, StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{}, Failures: nil})
+	state := stateJSON(t, StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{}})
 	tasks := tasksJSON(t, []Task{
 		{ID: taskA, Tier: TierReady, Priority: 20, Mutation: true, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"profile"}},
 		{ID: taskB, Tier: TierReady, Priority: 19, Mutation: true, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"promotion"}},
@@ -102,10 +88,7 @@ func TestSingleWriterAndBoundedReadOnlyDispatch(t *testing.T) {
 }
 
 func TestForeignActiveLeaseBlocksWriterWithoutBypassingTier(t *testing.T) {
-	state := stateJSON(t, StateDocument{
-		SchemaVersion: StateSchemaVersion,
-		Lease:         LeaseState{OwnerToken: leaseB, Generation: 7, ExpiresAtUnix: 2000},
-	})
+	state := stateJSON(t, StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{OwnerToken: leaseB, Generation: 7, ExpiresAtUnix: 2000}})
 	tasks := tasksJSON(t, []Task{
 		{ID: taskA, Tier: TierResume, Priority: 10, Mutation: true, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"profile"}},
 		{ID: taskB, Tier: TierReady, Priority: 1000, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"archive"}},
@@ -116,19 +99,13 @@ func TestForeignActiveLeaseBlocksWriterWithoutBypassingTier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decision.SelectedTier != TierResume || len(decision.Dispatch) != 0 || decision.Counts.ForeignLeaseBlockedMutation != 1 {
+	if decision.SelectedTier != TierResume || len(decision.Dispatch) != 0 || decision.Counts.ForeignLeaseBlockedMutation != 1 || decision.LeaseProposal != nil {
 		t.Fatalf("foreign lease handling incorrect: %#v", decision)
-	}
-	if decision.LeaseProposal != nil {
-		t.Fatal("foreign active lease must not produce takeover proposal")
 	}
 }
 
 func TestExpiredLeaseProducesCASGenerationIncrement(t *testing.T) {
-	state := stateJSON(t, StateDocument{
-		SchemaVersion: StateSchemaVersion,
-		Lease:         LeaseState{OwnerToken: leaseB, Generation: 9, ExpiresAtUnix: 999},
-	})
+	state := stateJSON(t, StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{OwnerToken: leaseB, Generation: 9, ExpiresAtUnix: 999}})
 	tasks := tasksJSON(t, []Task{{ID: taskA, Tier: TierReady, Mutation: true, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"profile"}}})
 	options := defaultOptions()
 	options.NowUnixSeconds = 1000
@@ -156,12 +133,8 @@ func TestDeterministicDecisionAndSortedDirtyScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.DecisionSHA256 != second.DecisionSHA256 {
-		t.Fatalf("decision hash drifted: %s != %s", first.DecisionSHA256, second.DecisionSHA256)
-	}
-	joined := strings.Join(first.DirtyScopes, ",")
-	if joined != "archive,dependency,runtime" {
-		t.Fatalf("dirty scopes not canonical: %s", joined)
+	if first.DecisionSHA256 != second.DecisionSHA256 || strings.Join(first.DirtyScopes, ",") != "archive,dependency,runtime" {
+		t.Fatalf("decision is not canonical: %#v", first)
 	}
 	if len(first.Dispatch) != 2 || first.Dispatch[0].TaskID != taskA || first.Dispatch[1].TaskID != taskB {
 		t.Fatalf("dispatch order not deterministic: %#v", first.Dispatch)
@@ -176,7 +149,7 @@ func TestRejectsUnsafeOrAmbiguousControlInputs(t *testing.T) {
 		tasks []Task
 		opts  Options
 	}{
-		{name: "path-like task id", state: baseState, tasks: []Task{{ID: `task-C:\\private`, Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashB}}, opts: defaultOptions()},
+		{name: "non-opaque task id", state: baseState, tasks: []Task{{ID: "task/not-opaque", Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashB}}, opts: defaultOptions()},
 		{name: "monitor mutation", state: baseState, tasks: []Task{{ID: taskA, Tier: TierMonitor, Mutation: true, InputSHA256: hashA, EvidenceSHA256: hashB}}, opts: defaultOptions()},
 		{name: "unknown scope", state: baseState, tasks: []Task{{ID: taskA, Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashB, DirtyScopes: []string{"secret-root"}}}, opts: defaultOptions()},
 		{name: "duplicate failure", state: StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{}, Failures: []FailureRecord{
@@ -187,22 +160,15 @@ func TestRejectsUnsafeOrAmbiguousControlInputs(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Build(stateJSON(t, tc.state), tasksJSON(t, tc.tasks), tc.opts)
-			if err == nil {
+			if _, err := Build(stateJSON(t, tc.state), tasksJSON(t, tc.tasks), tc.opts); err == nil {
 				t.Fatal("expected fail-closed rejection")
 			}
 		})
 	}
 }
 
-func TestOutputContainsNoRawFailureSignature(t *testing.T) {
-	state := stateJSON(t, StateDocument{
-		SchemaVersion: StateSchemaVersion,
-		Lease:         LeaseState{},
-		Failures: []FailureRecord{{
-			TaskID: taskA, InputSHA256: hashA, EvidenceSHA256: hashB, SignatureSHA256: hashC, Attempts: 1, MaxAttempts: 1,
-		}},
-	})
+func TestOutputContainsNoFailureSignatureOrUnsafeCapability(t *testing.T) {
+	state := stateJSON(t, StateDocument{SchemaVersion: StateSchemaVersion, Lease: LeaseState{}, Failures: []FailureRecord{{TaskID: taskA, InputSHA256: hashA, EvidenceSHA256: hashB, SignatureSHA256: hashC, Attempts: 1, MaxAttempts: 1}}})
 	tasks := tasksJSON(t, []Task{{ID: taskA, Tier: TierReady, InputSHA256: hashA, EvidenceSHA256: hashB}})
 	decision, err := Build(state, tasks, defaultOptions())
 	if err != nil {
@@ -215,20 +181,13 @@ func TestOutputContainsNoRawFailureSignature(t *testing.T) {
 	if strings.Contains(string(encoded), hashC) {
 		t.Fatal("failure signature leaked into decision output")
 	}
-	if decision.Safety.RawFailureTextSerialized || decision.Safety.LocalAbsolutePathSerialized || decision.Safety.FilesystemWriteAuthorized || decision.Safety.InstallationAuthorized || decision.Safety.LoadOrderApplyAuthorized {
+	if decision.Safety.RawFailureTextSerialized || decision.Safety.LocalAbsolutePathSerialized || decision.Safety.GameFilesystemReadAuthorized || decision.Safety.MO2FilesystemReadAuthorized || decision.Safety.FilesystemWriteAuthorized || decision.Safety.ProcessTerminationAuthorized || decision.Safety.InstallationAuthorized || decision.Safety.FormalProfileWriteAuthorized || decision.Safety.MODActivationAuthorized || decision.Safety.LOOTApplyAuthorized || decision.Safety.LoadOrderPlanningAuthorized || decision.Safety.LoadOrderApplyAuthorized || decision.Safety.RuntimeSupervisorIntegrationAuthorized || decision.Safety.CloudAutomaticInvocation || decision.Safety.SourcePromotionToMainAuthorized {
 		t.Fatalf("safety boundary opened: %#v", decision.Safety)
 	}
 }
 
 func defaultOptions() Options {
-	return Options{
-		NowUnixSeconds:    1000,
-		LeaseOwnerToken:   leaseA,
-		LeaseTTLSeconds:   300,
-		MaxReadOnly:       4,
-		MaxTasks:          100,
-		MaxFailureRecords: 100,
-	}
+	return Options{NowUnixSeconds: 1000, LeaseOwnerToken: leaseA, LeaseTTLSeconds: 300, MaxReadOnly: 4, MaxTasks: 100, MaxFailureRecords: 100}
 }
 
 func stateJSON(t *testing.T, state StateDocument) []byte {

@@ -43,7 +43,7 @@
       "git_blob_sha": "17a150788014508e2ec7402ff06e3d3f02bcb165"
     },
     "internal/controlplanekernel/kernel_test.go": {
-      "git_blob_sha": "301fac8871c02ec984a63cbf9c3872179fdd9e6a"
+      "git_blob_sha": "069ae79f745ad98b3c319a8cff3c5342c2bef6c8"
     },
     "internal/controlplanekernel/types.go": {
       "git_blob_sha": "aac1773a061630d9591935fb43a6f4126a1a9af0"
