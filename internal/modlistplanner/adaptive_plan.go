@@ -148,7 +148,9 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	}
 
 	var recommendation *adaptiveRecommendation
+	recommendationSearchBudget := 0
 	if request.PlanMode == AdaptivePlanModeInitialFramework {
+		recommendationSearchBudget = maxAdaptiveRecommendationEvaluations
 		recommendation, err = buildInitialFrameworkRecommendation(profile, candidates, evidenceByID, request, ids, target, riskBudget)
 		if err != nil {
 			return AdaptiveProposal{}, err
@@ -161,6 +163,7 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	recommendedFull := 0
 	recommendedLight := 0
 	recommendedRisk := 0
+	recommendationEvaluations := 0
 	frameworkStatus := FrameworkStatusNotApplicable
 	frameworkComplete := false
 	if recommendation != nil {
@@ -169,6 +172,7 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 		recommendedFull = recommendation.full
 		recommendedLight = recommendation.light
 		recommendedRisk = recommendation.compositionRisk
+		recommendationEvaluations = recommendation.evaluations
 		frameworkStatus, frameworkComplete = initialFrameworkStatus(len(recommended))
 	}
 
@@ -176,57 +180,60 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	suppressed := adaptiveSuppressedMods(ids, state.selected, blocked, len(state.selected) >= target)
 
 	proposal := AdaptiveProposal{
-		SchemaVersion:                    AdaptiveProposalSchemaVersion,
-		PlanMode:                         request.PlanMode,
-		PlanModeInferred:                 planModeInferred,
-		SelectionAlgorithm:               AdaptiveSelectionAlgorithm,
-		AdmissibleSelectionAlgorithm:     AdaptiveAdmissibleSelectionAlgorithm,
-		RecommendationSelectionAlgorithm: AdaptiveRecommendationSelectionAlgorithm,
-		GlobalOptimalityClaimed:          false,
-		GlobalEnabledModCapClaimed:       false,
-		RealRuntimeCapacityClaimed:       false,
-		ValidatedSinglePlanEnvelope:      ValidatedSinglePlanEnvelope,
-		ResolvedEvaluationLimit:          target,
-		AdmissibleEnabledModCount:        len(state.selected),
-		RecommendedEnabledModCount:       len(recommended),
-		RequiredFeatureCount:             len(request.RequiredFeatureKeys),
-		CoveredRequiredFeatureCount:      coveredRequired,
-		RequiredFeatureCoverageComplete:  coveredRequired == len(request.RequiredFeatureKeys),
-		RequiredDomainCount:              len(request.RequiredDomainKeys),
-		CoveredRequiredDomainCount:       coveredDomains,
-		RequiredDomainCoverageComplete:   coveredDomains == len(request.RequiredDomainKeys),
-		FeatureProfileSHA256:             request.FeatureProfileSHA256,
-		InitialFrameworkTargetMinimum:    InitialFrameworkTargetMinimum,
-		InitialFrameworkTargetMaximum:    InitialFrameworkTargetMaximum,
-		TargetRangeIsCompletionCriterion: false,
-		InitialFrameworkStatus:           frameworkStatus,
-		InitialFrameworkComplete:         frameworkComplete,
-		ExpansionPlanningReady:           false,
-		BaselinePlanSHA256:                request.BaselinePlanSHA256,
-		BaselineFeatureProfileSHA256:      request.BaselineFeatureProfileSHA256,
-		ExpansionGeneration:              request.ExpansionGeneration,
-		FullPluginCount:                  state.full,
-		LightPluginCount:                 state.light,
-		RecommendedFullPluginCount:       recommendedFull,
-		RecommendedLightPluginCount:      recommendedLight,
-		CPUWeightBudget:                  cpuWeightBudget(profile.Envelope),
-		CompositionRiskBudget:            riskBudget,
-		CompositionRiskUsed:              state.compositionRisk,
-		RecommendedCompositionRiskUsed:   recommendedRisk,
-		Selected:                         selected,
-		Recommended:                      recommended,
-		Totals:                           state.totals,
-		RecommendedTotals:                recommendedTotals,
-		Blocked:                          blockedMods,
-		Suppressed:                       suppressed,
-		SemanticInputSHA256:              semanticInputSHA,
-		RawInputBytesBound:               false,
-		ProposalOnly:                     true,
-		FormalProfileWrite:               false,
-		ModActivation:                    false,
-		LOOTApply:                        false,
-		LoadOrderApply:                   false,
-		CloudAutoInvocation:              false,
+		SchemaVersion:                       AdaptiveProposalSchemaVersion,
+		PlanMode:                            request.PlanMode,
+		PlanModeInferred:                    planModeInferred,
+		SelectionAlgorithm:                  AdaptiveSelectionAlgorithm,
+		AdmissibleSelectionAlgorithm:        AdaptiveAdmissibleSelectionAlgorithm,
+		RecommendationSelectionAlgorithm:    AdaptiveRecommendationSelectionAlgorithm,
+		GlobalOptimalityClaimed:             false,
+		RecommendationGlobalMinimumClaimed:  false,
+		RecommendationSearchEvaluationBudget: recommendationSearchBudget,
+		RecommendationSearchEvaluationsUsed: recommendationEvaluations,
+		GlobalEnabledModCapClaimed:           false,
+		RealRuntimeCapacityClaimed:           false,
+		ValidatedSinglePlanEnvelope:          ValidatedSinglePlanEnvelope,
+		ResolvedEvaluationLimit:              target,
+		AdmissibleEnabledModCount:            len(state.selected),
+		RecommendedEnabledModCount:           len(recommended),
+		RequiredFeatureCount:                 len(request.RequiredFeatureKeys),
+		CoveredRequiredFeatureCount:          coveredRequired,
+		RequiredFeatureCoverageComplete:      coveredRequired == len(request.RequiredFeatureKeys),
+		RequiredDomainCount:                  len(request.RequiredDomainKeys),
+		CoveredRequiredDomainCount:           coveredDomains,
+		RequiredDomainCoverageComplete:       coveredDomains == len(request.RequiredDomainKeys),
+		FeatureProfileSHA256:                 request.FeatureProfileSHA256,
+		InitialFrameworkTargetMinimum:        InitialFrameworkTargetMinimum,
+		InitialFrameworkTargetMaximum:        InitialFrameworkTargetMaximum,
+		TargetRangeIsCompletionCriterion:     false,
+		InitialFrameworkStatus:               frameworkStatus,
+		InitialFrameworkComplete:             frameworkComplete,
+		ExpansionPlanningReady:               false,
+		BaselinePlanSHA256:                    request.BaselinePlanSHA256,
+		BaselineFeatureProfileSHA256:          request.BaselineFeatureProfileSHA256,
+		ExpansionGeneration:                  request.ExpansionGeneration,
+		FullPluginCount:                      state.full,
+		LightPluginCount:                     state.light,
+		RecommendedFullPluginCount:           recommendedFull,
+		RecommendedLightPluginCount:          recommendedLight,
+		CPUWeightBudget:                      cpuWeightBudget(profile.Envelope),
+		CompositionRiskBudget:                riskBudget,
+		CompositionRiskUsed:                  state.compositionRisk,
+		RecommendedCompositionRiskUsed:       recommendedRisk,
+		Selected:                             selected,
+		Recommended:                          recommended,
+		Totals:                               state.totals,
+		RecommendedTotals:                    recommendedTotals,
+		Blocked:                              blockedMods,
+		Suppressed:                           suppressed,
+		SemanticInputSHA256:                  semanticInputSHA,
+		RawInputBytesBound:                   false,
+		ProposalOnly:                         true,
+		FormalProfileWrite:                   false,
+		ModActivation:                        false,
+		LOOTApply:                            false,
+		LoadOrderApply:                       false,
+		CloudAutoInvocation:                  false,
 	}
 	proposal.ProposalSHA256 = adaptiveProposalIdentity(proposal)
 	return proposal, nil
