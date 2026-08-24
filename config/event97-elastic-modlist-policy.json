@@ -14,9 +14,12 @@
   },
   "user_scale": {
     "supported": true,
-    "minimum_demonstrated_target": 3000,
-    "implementation_hard_cap": false,
-    "target_may_exceed_3000": true
+    "validated_capacity_ceiling": 5000,
+    "capacity_is_count_objective": false,
+    "force_fill_to_capacity_allowed": false,
+    "adaptive_recommendation_required": true,
+    "requests_above_validated_capacity_fail_closed": true,
+    "implementation_hard_cap": false
   },
   "enabled_mod_count_is_separate_from_plugin_count": true,
   "plugin_classes": [
@@ -25,20 +28,39 @@
     "light"
   ],
   "plugin_budgets_must_be_explicit_and_fail_closed": true,
-  "selection_model": "deterministic_quality_per_hardware_pressure_with_dependency_closure",
+  "selection_model": "deterministic_quality_density_per_hardware_and_composition_pressure_with_dependency_closure",
   "required_fail_closed_gates": [
     "hardware_profile_valid",
     "dependency_graph_valid",
     "dependency_closure_complete",
-    "conflicts_absent",
+    "conflict_closure_complete",
+    "required_patch_closure_complete",
+    "reviewed_handling_complete",
+    "save_compatibility_admissible",
     "player_visible_zh_tw_ready",
     "aggregate_vram_budget",
     "aggregate_ram_budget",
     "aggregate_storage_budget",
     "aggregate_cpu_load_budget",
+    "composition_risk_budget",
     "full_plugin_budget",
     "light_plugin_budget"
   ],
+  "composition_risk_dimensions": [
+    "patch_debt",
+    "conflict_density",
+    "native_dll_surface",
+    "script_load",
+    "generator_output_debt",
+    "worldspace_navmesh_risk",
+    "mcm_runtime_debt",
+    "save_compatibility_risk"
+  ],
+  "quality_density_rules": {
+    "duplicate_functionality_suppression_required": true,
+    "required_infrastructure_exception_allowed": true,
+    "count_only_additions_allowed": false
+  },
   "cpu_load_budget_model": {
     "units": "normalized_mod_cpu_load_weight",
     "units_per_event96_cpu_worker": 1000,
