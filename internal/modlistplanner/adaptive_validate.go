@@ -17,8 +17,14 @@ func validateAdaptiveRequest(request AdaptiveRequest) error {
 	if request.MinimumEnabledMods < 0 || request.MinimumEnabledMods > request.RequestedCeiling {
 		return errors.New("minimum_enabled_mods must be >= 0 and <= requested_ceiling")
 	}
-	if request.FullPluginBudget < 0 || request.LightPluginBudget < 0 || request.CompositionRiskBudget < 0 {
-		return errors.New("plugin and composition-risk budgets must be non-negative")
+	if request.FullPluginBudget < 0 || request.FullPluginBudget > maxAdaptiveFullPluginBudget {
+		return fmt.Errorf("full_plugin_budget must be 0..%d", maxAdaptiveFullPluginBudget)
+	}
+	if request.LightPluginBudget < 0 || request.LightPluginBudget > maxAdaptiveLightPluginBudget {
+		return fmt.Errorf("light_plugin_budget must be 0..%d", maxAdaptiveLightPluginBudget)
+	}
+	if request.CompositionRiskBudget < 0 {
+		return errors.New("composition_risk_budget must be non-negative")
 	}
 	if len(request.RequiredFeatureKeys) > maxAdaptiveFeatureGoals {
 		return fmt.Errorf("required_feature_keys exceeds %d entries", maxAdaptiveFeatureGoals)
@@ -86,7 +92,7 @@ func validateFeatureKeys(values []string, label, owner string) error {
 	previous := ""
 	for index, value := range values {
 		if !validFeatureKey(value) {
-			return fmt.Errorf("%s %q has invalid %s entry %q", label, owner, label, value)
+			return fmt.Errorf("%s %q has invalid entry %q", label, owner, value)
 		}
 		if index > 0 && value <= previous {
 			return fmt.Errorf("%s %q must be strictly sorted and unique", label, owner)
