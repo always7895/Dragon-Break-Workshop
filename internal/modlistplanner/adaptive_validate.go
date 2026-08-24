@@ -12,7 +12,7 @@ func normalizeAdaptiveRequest(request AdaptiveRequest) (AdaptiveRequest, bool, e
 	inferred := false
 	if request.PlanMode == "" {
 		inferred = true
-		if len(request.RequiredFeatureKeys) == 0 {
+		if len(request.RequiredFeatureKeys) == 0 && len(request.RequiredDomainKeys) == 0 {
 			request.PlanMode = AdaptivePlanModeCapacityProbe
 		} else {
 			request.PlanMode = AdaptivePlanModeInitialFramework
@@ -50,14 +50,20 @@ func validateAdaptiveRequest(request AdaptiveRequest) error {
 	if len(request.RequiredFeatureKeys) > maxAdaptiveFeatureGoals {
 		return fmt.Errorf("required_feature_keys exceeds %d entries", maxAdaptiveFeatureGoals)
 	}
+	if len(request.RequiredDomainKeys) > maxAdaptiveDomainGoals {
+		return fmt.Errorf("required_domain_keys exceeds %d entries", maxAdaptiveDomainGoals)
+	}
 	if err := validateFeatureKeys(request.RequiredFeatureKeys, "required_feature_keys", "request"); err != nil {
+		return err
+	}
+	if err := validateFeatureKeys(request.RequiredDomainKeys, "required_domain_keys", "request"); err != nil {
 		return err
 	}
 
 	switch request.PlanMode {
 	case AdaptivePlanModeCapacityProbe:
-		if len(request.RequiredFeatureKeys) != 0 || request.MinimumEnabledMods != 0 || request.PreferSmallestCoherentSet {
-			return errors.New("capacity probe cannot contain feature goals, count minimums, or recommendation controls")
+		if len(request.RequiredFeatureKeys) != 0 || len(request.RequiredDomainKeys) != 0 || request.MinimumEnabledMods != 0 || request.PreferSmallestCoherentSet {
+			return errors.New("capacity probe cannot contain feature/domain goals, count minimums, or recommendation controls")
 		}
 		if request.FeatureProfileSHA256 != "" || request.BaselinePlanSHA256 != "" || request.BaselineFeatureProfileSHA256 != "" || request.ExpansionGeneration != 0 {
 			return errors.New("capacity probe cannot bind a feature profile or expansion baseline")
@@ -65,6 +71,9 @@ func validateAdaptiveRequest(request AdaptiveRequest) error {
 	case AdaptivePlanModeInitialFramework:
 		if len(request.RequiredFeatureKeys) == 0 {
 			return errors.New("initial framework requires reviewed feature goals")
+		}
+		if err := validateInitialFrameworkDomainKeys(request.RequiredDomainKeys); err != nil {
+			return err
 		}
 		if !request.PreferSmallestCoherentSet {
 			return errors.New("initial framework must prefer the smallest coherent feature-complete recommendation")
@@ -74,6 +83,9 @@ func validateAdaptiveRequest(request AdaptiveRequest) error {
 		}
 		if !validUpperSHA256(request.FeatureProfileSHA256) {
 			return errors.New("initial framework requires feature_profile_sha256")
+		}
+		if err := validateFeatureProfileIdentity(request); err != nil {
+			return err
 		}
 		if request.BaselinePlanSHA256 != "" || request.BaselineFeatureProfileSHA256 != "" || request.ExpansionGeneration != 0 {
 			return errors.New("initial framework cannot claim an expansion baseline")
@@ -119,10 +131,16 @@ func validateAdaptiveEvidence(candidates map[string]Candidate, evidence []Adapti
 		if len(item.FeatureKeys) > maxAdaptiveFeatureKeysPerMod {
 			return nil, fmt.Errorf("candidate %q feature_keys exceeds %d entries", item.CandidateID, maxAdaptiveFeatureKeysPerMod)
 		}
+		if len(item.DomainKeys) > maxAdaptiveDomainKeysPerMod {
+			return nil, fmt.Errorf("candidate %q domain_keys exceeds %d entries", item.CandidateID, maxAdaptiveDomainKeysPerMod)
+		}
 		if !item.RequiredInfrastructure && len(item.FeatureKeys) == 0 {
 			return nil, fmt.Errorf("candidate %q is a count-only addition without reviewed capability", item.CandidateID)
 		}
 		if err := validateFeatureKeys(item.FeatureKeys, "feature_keys", item.CandidateID); err != nil {
+			return nil, err
+		}
+		if err := validateFeatureKeys(item.DomainKeys, "domain_keys", item.CandidateID); err != nil {
 			return nil, err
 		}
 		if item.MaintenanceScore < 0 || item.MaintenanceScore > 1000 {
