@@ -47,9 +47,9 @@ func TestAdaptiveScaleReturnsLowerAdmissibleCountInsteadOfForceFilling(t *testin
 		catalog.Candidates[index].VRAMBytes = profile.Envelope.VRAMBudgetBytes / 4
 	}
 	proposal, err := PlanAdaptive(profile, catalog, AdaptiveRequest{
-		SchemaVersion:    AdaptiveRequestSchemaVersion,
-		RequestedCeiling: 20,
-		FullPluginBudget: 254,
+		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		RequestedCeiling:  20,
+		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
 	}, adaptiveEvidenceFor(catalog))
 	if err != nil {
@@ -66,9 +66,9 @@ func TestAdaptiveScaleFailsClosedOnPatchDebtAndSaveRisk(t *testing.T) {
 	evidence[1].PatchClosureComplete = false
 	evidence[2].SaveCompatibilityAdmissible = false
 	proposal, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
-		SchemaVersion:    AdaptiveRequestSchemaVersion,
-		RequestedCeiling: 4,
-		FullPluginBudget: 254,
+		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		RequestedCeiling:  4,
+		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
 	}, evidence)
 	if err != nil {
@@ -94,9 +94,9 @@ func TestAdaptiveScaleSuppressesPureDuplicateFunctionality(t *testing.T) {
 	evidence[0].FeatureKeys = []string{"camera-lock-on"}
 	evidence[1].FeatureKeys = []string{"camera-lock-on"}
 	proposal, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
-		SchemaVersion:    AdaptiveRequestSchemaVersion,
-		RequestedCeiling: 2,
-		FullPluginBudget: 254,
+		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		RequestedCeiling:  2,
+		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
 	}, evidence)
 	if err != nil {
@@ -113,9 +113,9 @@ func TestAdaptiveScaleSuppressesPureDuplicateFunctionality(t *testing.T) {
 func TestAdaptiveScaleRejectsRequestsAboveValidatedCapacity(t *testing.T) {
 	catalog := syntheticCatalog(1)
 	_, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
-		SchemaVersion:    AdaptiveRequestSchemaVersion,
-		RequestedCeiling: ValidatedCapacityCeiling + 1,
-		FullPluginBudget: 254,
+		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		RequestedCeiling:  ValidatedCapacityCeiling + 1,
+		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
 	}, adaptiveEvidenceFor(catalog))
 	if err == nil || !strings.Contains(err.Error(), "requested_ceiling") {
