@@ -52,6 +52,10 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 		features:     make(map[string]bool),
 		domains:      make(map[string]bool),
 	}
+	requiredDomainSet := make(map[string]bool, len(request.RequiredDomainKeys))
+	for _, domain := range request.RequiredDomainKeys {
+		requiredDomainSet[domain] = true
+	}
 	var recommendation *adaptiveRecommendation
 	blocked := make(map[string]string)
 	ids := make([]string, 0, len(candidates))
@@ -86,8 +90,8 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 		}
 
 		reasons := make([]string, 0)
-		if !candidateAddsUniqueReviewedCapability(id, evidenceByID, state.features) {
-			reasons = append(reasons, "candidate adds no unique reviewed capability")
+		if !candidateAddsUniqueReviewedValue(id, evidenceByID, state.features, state.domains, requiredDomainSet) {
+			reasons = append(reasons, "candidate adds no unique reviewed capability or unmet mandatory domain")
 		}
 		if len(state.selected)+len(closure) > target {
 			reasons = append(reasons, "dependency closure would exceed resolved single-plan evaluation limit")
