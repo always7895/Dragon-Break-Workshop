@@ -123,8 +123,8 @@ jobs:
             Expand-Archive -LiteralPath $pythonArchive -DestinationPath $pythonRoot -Force
             $python = Join-Path $pythonRoot 'python.exe'
             if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Pinned portable Python interpreter missing after extraction' }
-            $version = (& $python -c 'import sys; print(".".join(str(x) for x in sys.version_info[:3]))').Trim()
-            if ($LASTEXITCODE -ne 0 -or $version -ne '3.13.7') { throw 'Pinned portable Python version mismatch' }
+            $versionOutput = @(& $python --version 2>&1)
+            if ($LASTEXITCODE -ne 0 -or $versionOutput.Count -ne 1 -or ([string]$versionOutput[0]).Trim() -ne 'Python 3.13.7') { throw 'Pinned portable Python version mismatch' }
             function InvokeScanner([string]$Root, [string]$Forbidden) {
               $identityArgs = @('--forbid-owner','synthetic-owner','--forbid-repository','synthetic-owner/synthetic-repository','--forbid-term',$Forbidden)
               & $python scripts/check_public_privacy.py --root $Root @identityArgs
