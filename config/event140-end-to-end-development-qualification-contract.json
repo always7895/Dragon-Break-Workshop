@@ -29,6 +29,7 @@
   "public_snapshot_not_created_required": true,
   "public_privacy_scanner_byte_binding_required": true,
   "public_privacy_scanner_self_test_required": true,
+  "private_identity_forbid_term_required": true,
   "strict_input_json_required": true,
   "duplicate_json_keys_rejected": true,
   "unknown_input_fields_rejected": true,
@@ -62,15 +63,15 @@
   "raw_provider_url_serialization_allowed": false,
   "raw_review_rationale_serialization_allowed": false,
   "bound_files": {
-    ".github/workflows/event140-end-to-end-development-qualification.yml": {"git_blob_sha": "40c72f0b4e653aef84f6add35f118a711dc94996"},
+    ".github/workflows/event140-end-to-end-development-qualification.yml": {"git_blob_sha": "326accb18e407aaf4ee12dfc71bd8dbc22530881"},
     "cmd/modops-end-to-end-development-qualification/main.go": {"git_blob_sha": "04239135d1dec6f8a072dfb75885f3293c3349ab"},
-    "config/event140-end-to-end-development-qualification-policy.json": {"git_blob_sha": "f6a6e86cd47f8ef34b3f3a71bca9f20e8bec9424"},
+    "config/event140-end-to-end-development-qualification-policy.json": {"git_blob_sha": "58d64a22705bea45a772b389e95e0b1a6127f8bb"},
     "internal/e2equalification/build.go": {"git_blob_sha": "e70032cf7d31d5fb4214f34a77a3fc67e388d8ba"},
     "internal/e2equalification/build_test.go": {"git_blob_sha": "282068f1c8749cd7f075cb6ddc8f850aabb48657"},
     "internal/e2equalification/strict_json.go": {"git_blob_sha": "ba2edd1892ec6d0b02f9b158a7cf273bd096a197"},
     "internal/e2equalification/types.go": {"git_blob_sha": "ab1f60866f5bea9182b0ac0fe0c878fe5df7eb66"},
     "schemas/event140-end-to-end-development-qualification-input.schema.json": {"git_blob_sha": "1cedc9f1b3e08ddebf7b13f8c2c3db5a7c113160"},
     "schemas/event140-end-to-end-development-qualification.schema.json": {"git_blob_sha": "fc472b5b07bf20cf02d9661ae4b6002a6a1dc28b"},
-    "scripts/check_public_privacy.py": {"git_blob_sha": "493df3bb079874293efecbb979b689bb489e5e3f"}
+    "scripts/check_public_privacy.py": {"git_blob_sha": "1a85740b51a2f3b2faed0203e2852da4ec5b35fc"}
   }
 }
