@@ -36,8 +36,8 @@ jobs:
           set -euo pipefail
           contract='config/event97-elastic-modlist-contract.json'
           test -f "$contract"
-          test "$(wc -c < "$contract" | tr -d ' ')" = '2654'
-          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = '868291DC6213C1817C8DA4AA89BF38CBD4947B45541FD76A509D76357E41879D'
+          test "$(wc -c < "$contract" | tr -d ' ')" = '2781'
+          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = 'CCA60360DC691B6382E61C6F510BFA95305C1AB50C981A27608739645CA8DA07'
           python3 - <<'PY'
           import json
           import pathlib
@@ -52,10 +52,13 @@ jobs:
           assert contract['initial_enabled_mod_minimum'] == 850
           assert contract['initial_enabled_mod_maximum'] == 1050
           assert contract['initial_range_is_hard_cap'] is False
-          assert contract['user_scale_target_3000_required'] is True
+          assert contract['validated_capacity_ceiling'] == 5000
+          assert contract['capacity_is_count_objective'] is False
+          assert contract['adaptive_recommendation_required'] is True
           assert contract['implementation_hard_cap'] is False
           assert contract['enabled_mod_count_is_separate_from_plugin_count'] is True
           assert contract['aggregate_cpu_load_gate_required'] is True
+          assert contract['composition_risk_gate_required'] is True
           assert contract['player_visible_zh_tw_readiness_required'] is True
           assert contract['real_user_plan_requires_local_windows_hardware_evidence'] is True
           assert contract['real_user_plan_completed'] is False
@@ -81,11 +84,15 @@ jobs:
               'minimum': 850, 'maximum': 1050, 'range_is_hard_cap': False
           }
           assert policy['user_scale']['supported'] is True
-          assert policy['user_scale']['minimum_demonstrated_target'] == 3000
+          assert policy['user_scale']['validated_capacity_ceiling'] == 5000
+          assert policy['user_scale']['capacity_is_count_objective'] is False
+          assert policy['user_scale']['force_fill_to_capacity_allowed'] is False
+          assert policy['user_scale']['adaptive_recommendation_required'] is True
+          assert policy['user_scale']['requests_above_validated_capacity_fail_closed'] is True
           assert policy['user_scale']['implementation_hard_cap'] is False
-          assert policy['user_scale']['target_may_exceed_3000'] is True
           assert policy['enabled_mod_count_is_separate_from_plugin_count'] is True
           assert 'aggregate_cpu_load_budget' in policy['required_fail_closed_gates']
+          assert 'composition_risk_budget' in policy['required_fail_closed_gates']
           assert policy['cpu_load_budget_model']['units_per_event96_cpu_worker'] == 1000
           assert policy['nexus_live_discovery_in_scope'] is False
           assert policy['nexus_live_discovery_deferred_event'] == 98
@@ -115,11 +122,11 @@ jobs:
           test -z "$unformatted" || { printf '%s\n' "$unformatted"; exit 1; }
       - name: Test Event97 planner
         run: go test -count=1 ./internal/modlistplanner
-      - name: Demonstrate 3000 enabled-mod scale without a count hard cap
-        run: go test -run '^TestUserScaleSupports3000EnabledModsWithoutHardCap$' -count=1 ./internal/modlistplanner
+      - name: Demonstrate adaptive 5000 enabled-mod capacity without force-fill
+        run: go test -run '^TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill$' -count=1 ./internal/modlistplanner
       - name: Verify aggregate CPU budget fails closed
         run: go test -run '^TestAggregateCPULoadBudgetFailsClosed$' -count=1 ./internal/modlistplanner
       - name: Vet Event97 planner and CLI
         run: go vet ./internal/modlistplanner ./cmd/modops-modlist-plan
       - name: Event97 result
-        run: echo 'EVENT97_ELASTIC_MODLIST_PLANNER=PASS initial=850-1050 hard_cap=false demonstrated_user_scale=3000 real_windows_plan_pending=true'
+        run: echo 'EVENT97_ELASTIC_MODLIST_PLANNER=PASS initial=850-1050 capacity_ceiling=5000 force_fill=false adaptive=true real_windows_plan_pending=true'
