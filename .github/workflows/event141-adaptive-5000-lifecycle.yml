@@ -1,4 +1,4 @@
-name: Event141 Adaptive 5000 Lifecycle
+name: Event141 Adaptive Growth and Lifecycle
 
 on:
   push:
@@ -14,11 +14,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: event141-adaptive-5000-${{ github.ref }}
+  group: event141-adaptive-growth-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  adaptive-5000-lifecycle:
+  adaptive-growth-lifecycle:
     if: github.repository == 'always7895/Skyrim-ModOps' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/develop/')))
     runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
     timeout-minutes: 60
@@ -48,7 +48,7 @@ jobs:
         with:
           go-version: '1.26.5'
           cache: false
-      - name: Verify Event141 contract and parent receipt
+      - name: Verify Event141 contract, first-framework profile, and parent receipt
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -56,19 +56,27 @@ jobs:
             $resolved = (Resolve-Path -LiteralPath $Path).Path
             return ([System.IO.File]::ReadAllText($resolved, [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
           }
+          function Assert-False([object]$Value, [string]$Label) {
+            if ([bool]$Value) { throw "$Label must remain false" }
+          }
+
           $contract = Read-Utf8Json 'config/event141-adaptive-5000-lifecycle-contract.json'
-          if ($contract.schema_version -ne 'modops.event141-adaptive-5000-lifecycle-contract.v1' -or $contract.event -ne 141 -or $contract.parent_event -ne 140) { throw 'Unexpected Event141 contract' }
-          if (-not $contract.development_only -or $contract.validated_capacity_ceiling -ne 5000 -or $contract.capacity_is_count_objective) { throw 'Event141 capacity contract mismatch' }
-          if (-not $contract.adaptive_recommendation_required -or -not $contract.complete_candidate_accounting_required -or -not $contract.featureless_infrastructure_dependency_only_required -or -not $contract.count_only_additions_rejected) { throw 'Event141 anti-padding contract mismatch' }
-          if ($contract.selection_algorithm -ne 'deterministic_bounded_quality_density_greedy_v1' -or $contract.global_optimality_claimed -or $contract.real_runtime_capacity_claimed) { throw 'Event141 heuristic disclosure mismatch' }
+          if ($contract.schema_version -ne 'modops.event141-adaptive-growth-lifecycle-contract.v2' -or $contract.event -ne 141 -or $contract.parent_event -ne 140) { throw 'Unexpected Event141 contract' }
+          if (-not $contract.development_only) { throw 'Event141 must remain development-only' }
+          if ($null -ne $contract.global_enabled_mod_cap -or $contract.global_enabled_mod_cap_claimed) { throw 'Event141 must not define or claim a global enabled-MOD cap' }
+          if ($contract.validated_single_plan_processing_envelope -ne 5000 -or $contract.processing_envelope_is_product_limit -or $contract.processing_envelope_is_lifetime_limit) { throw 'Event141 single-plan envelope semantics mismatch' }
+          if ($contract.initial_framework_target_minimum -ne 850 -or $contract.initial_framework_target_maximum -ne 1000 -or $contract.initial_framework_target_is_hard_cap -or $contract.initial_framework_target_is_completion_criterion) { throw 'Event141 first-framework target semantics mismatch' }
+          if (-not $contract.initial_framework_feature_profile_required -or -not $contract.initial_framework_count_padding_rejected -or -not $contract.initial_framework_completion_below_target_allowed -or -not $contract.initial_framework_above_target_requires_review) { throw 'Event141 first-framework completion contract mismatch' }
+          if (-not $contract.admissible_and_recommended_frontiers_separate -or -not $contract.complete_candidate_accounting_required -or -not $contract.result_sets_disjoint_required -or -not $contract.all_independent_blockers_required) { throw 'Event141 result-accounting contract mismatch' }
+          if ($contract.selection_algorithm -ne 'deterministic_bounded_quality_density_greedy_v2' -or $contract.global_optimality_claimed -or $contract.real_runtime_capacity_claimed) { throw 'Event141 heuristic disclosure mismatch' }
           if (-not $contract.semantic_input_and_proposal_identity_required -or $contract.raw_input_bytes_bound_in_event141) { throw 'Event141 input identity contract mismatch' }
-          if (-not $contract.bounded_adaptive_evidence_required -or -not $contract.overflow_safe_adaptive_scoring_required -or -not $contract.deterministic_input_order_independence_required) { throw 'Event141 boundedness contract mismatch' }
+          if (-not $contract.expansion_delta_baseline_identity_required -or $contract.expansion_delta_executable_in_event141 -or $contract.expansion_baseline_set_graph_deferred_event -ne 142) { throw 'Event141 expansion boundary mismatch' }
+          if (-not $contract.event97_historical_bytes_frozen -or -not $contract.event97_legacy_3000_regression_retained) { throw 'Event97 historical integrity contract mismatch' }
           if (-not $contract.lifecycle_replacement_evidence_required -or -not $contract.complete_lifecycle_input_identity_required -or -not $contract.provider_mod_file_archive_content_identity_required) { throw 'Event141 lifecycle identity contract mismatch' }
-          if (-not $contract.lineage_and_verified_version_evidence_required -or -not $contract.partial_replacement_companion_coverage_required -or -not $contract.save_applicability_and_compatibility_gate_required) { throw 'Event141 migration completeness contract mismatch' }
           if (-not $contract.qualification_evidence_pairing_required -or -not $contract.local_absolute_url_or_redirecting_identity_rejected -or $contract.automatic_mod_deletion_authorized) { throw 'Event141 lifecycle safety contract mismatch' }
-          if (-not $contract.pairwise_lifecycle_baseline_only -or $contract.replacement_set_graph_deferred_event -ne 142) { throw 'Event141 architecture boundary mismatch' }
+          if (-not $contract.pairwise_lifecycle_baseline_only -or $contract.replacement_set_graph_deferred_event -ne 142) { throw 'Event141 lifecycle architecture boundary mismatch' }
           foreach ($property in $contract.safety_boundary.PSObject.Properties) {
-            if ([bool]$property.Value) { throw "Event141 production boundary opened: $($property.Name)" }
+            Assert-False $property.Value "Event141 production boundary $($property.Name)"
           }
           foreach ($property in $contract.bound_files.PSObject.Properties) {
             $path = $property.Name
@@ -76,17 +84,45 @@ jobs:
             $blob = (git hash-object -- $path).Trim()
             if ($LASTEXITCODE -ne 0 -or $blob -ne [string]$property.Value.git_blob_sha) { throw "Git blob mismatch: $path" }
           }
+
+          $frozenEvent97 = @{
+            'config/event97-elastic-modlist-policy.json' = '3a29de7477cc791feea3ccd854d4c104e97ab778'
+            'config/event97-elastic-modlist-contract.json' = '00e4ed019f13711a0e61fee65ae4d3a99715c5fb'
+            'config/event97-self-hosted-continuity-contract.json' = 'a1537a4eabf101ad0855a7b11cd5171a50ca8468'
+            '.github/workflows/event97-elastic-modlist-planner.yml' = '49573306766b6e43a6bdabdc9cecffaf14d2517a'
+          }
+          foreach ($path in $frozenEvent97.Keys) {
+            $blob = (git hash-object -- $path).Trim()
+            if ($LASTEXITCODE -ne 0 -or $blob -ne $frozenEvent97[$path]) { throw "Validated Event97 historical byte drift: $path" }
+          }
+
           $policy = Read-Utf8Json 'config/event141-adaptive-5000-lifecycle-policy.json'
-          if ($policy.capacity.selection_algorithm -ne 'deterministic_bounded_quality_density_greedy_v1' -or $policy.capacity.global_optimality_claimed -or $policy.capacity.real_runtime_capacity_claimed) { throw 'Event141 policy heuristic disclosure mismatch' }
-          if ($policy.capacity.raw_control_document_bytes_bound_in_this_event) { throw 'Event141 must not overclaim raw input byte binding' }
+          if ($policy.schema_version -ne 'modops.event141-adaptive-5000-lifecycle-policy.v2') { throw 'Unexpected Event141 policy schema' }
+          if ($null -ne $policy.growth_model.global_enabled_mod_cap -or $policy.growth_model.global_enabled_mod_cap_claimed) { throw 'Event141 policy must not define a global enabled-MOD cap' }
+          if ($policy.growth_model.validated_single_plan_processing_envelope -ne 5000 -or $policy.growth_model.processing_envelope_is_product_limit -or $policy.growth_model.processing_envelope_is_lifetime_limit) { throw 'Event141 policy processing-envelope mismatch' }
+          if ($policy.plan_modes.INITIAL_FRAMEWORK.target_enabled_mod_minimum -ne 850 -or $policy.plan_modes.INITIAL_FRAMEWORK.target_enabled_mod_maximum -ne 1000 -or $policy.plan_modes.INITIAL_FRAMEWORK.target_range_is_hard_cap -or $policy.plan_modes.INITIAL_FRAMEWORK.target_range_is_completion_criterion) { throw 'Event141 policy first-framework target mismatch' }
+          if ($policy.plan_modes.INITIAL_FRAMEWORK.count_padding_allowed -or -not $policy.plan_modes.INITIAL_FRAMEWORK.reviewed_feature_profile_required -or $policy.plan_modes.INITIAL_FRAMEWORK.required_feature_coverage_percent -ne 100) { throw 'Event141 policy first-framework completeness mismatch' }
+          if ($policy.selection.algorithm -ne 'deterministic_bounded_quality_density_greedy_v2' -or $policy.selection.global_optimality_claimed -or -not $policy.selection.admissible_and_recommended_frontiers_separate -or -not $policy.selection.selected_blocked_suppressed_sets_must_be_disjoint -or -not $policy.selection.all_independent_candidate_blockers_reported) { throw 'Event141 policy selection mismatch' }
+          if (-not $policy.historical_event_integrity.event97_contract_policy_and_workflow_must_remain_byte_frozen) { throw 'Event141 policy must freeze historical Event97 bytes' }
           if (-not $policy.resource_model.conservative_aggregate_baseline -or $policy.resource_model.scene_residency_model_complete -or $policy.resource_model.scene_residency_model_deferred_event -ne 142) { throw 'Event141 resource-model boundary mismatch' }
           if (-not $policy.replacement.pairwise_baseline_only -or $policy.replacement.replacement_set_graph_deferred_event -ne 142 -or $policy.replacement.strict_raw_json_and_cli_admission_deferred_event -ne 142) { throw 'Event141 replacement architecture boundary mismatch' }
+
+          $profile = Read-Utf8Json 'config/event141-initial-framework-profile.json'
+          if ($profile.schema_version -ne 'modops.event141-initial-framework-profile.v1' -or $profile.plan_mode -ne 'INITIAL_FRAMEWORK') { throw 'Unexpected Event141 first-framework profile' }
+          if ($profile.target_enabled_mod_range.minimum -ne 850 -or $profile.target_enabled_mod_range.maximum -ne 1000 -or $profile.target_enabled_mod_range.range_is_hard_cap -or $profile.target_enabled_mod_range.range_is_completion_criterion -or $profile.target_enabled_mod_range.count_padding_allowed) { throw 'First-framework profile count semantics mismatch' }
+          if ($profile.completion_model.required_domain_coverage_percent -ne 100 -or -not $profile.completion_model.fine_grained_reviewed_feature_inventory_required -or $profile.completion_model.broad_domain_label_alone_is_sufficient) { throw 'First-framework profile completeness mismatch' }
+          if (@($profile.mandatory_domains).Count -ne 20) { throw 'First-framework profile must retain all 20 mandatory domains' }
+          if (-not $profile.baseline_freeze.required_after_initial_framework_acceptance -or $profile.expansion.executable_in_event141 -or $profile.expansion.deferred_event -ne 142) { throw 'First-framework freeze/expansion boundary mismatch' }
+          foreach ($property in $profile.safety_boundary.PSObject.Properties) {
+            Assert-False $property.Value "First-framework production boundary $($property.Name)"
+          }
+
           $parent = Read-Utf8Json 'config/event140-end-to-end-development-qualification-validation-receipt.json'
           if ($parent.schema_version -ne 'modops.event140-end-to-end-development-qualification-validation-receipt.v1') { throw 'Unexpected Event140 receipt' }
           if ($parent.scoped_self_hosted_windows_validation -ne 'PASS' -or $parent.inherited_self_hosted_core_validation -ne 'PASS' -or $parent.inherited_self_hosted_codeql_sarif -ne 'PASS' -or $parent.inherited_self_hosted_reproducible_windows_and_hardware -ne 'PASS') { throw 'Event140 implementation evidence incomplete' }
           if ($parent.receipt_commit_validates_itself -or -not $parent.development_only -or $parent.production_scope_included) { throw 'Event140 receipt safety mismatch' }
           if ($parent.installation_authorized -or $parent.formal_profile_write_authorized -or $parent.mod_activation_authorized -or $parent.loot_execution_authorized -or $parent.load_order_apply_authorized -or $parent.runtime_supervisor_integration_authorized -or $parent.cloud_automatic_invocation -or $parent.source_promotion_to_main_authorized) { throw 'Event140 production boundary opened' }
-          Write-Host 'EVENT141_CONTRACT_PARENT_RECEIPT=PASS'
+          Write-Host 'EVENT141_CONTRACT_PROFILE_PARENT_RECEIPT=PASS'
       - name: Verify modules
         run: go mod verify
       - name: Check Go formatting
@@ -98,14 +134,16 @@ jobs:
             $unformatted | ForEach-Object { Write-Host $_ }
             throw 'Event141 gofmt gate failed'
           }
-      - name: Test adaptive modlist planner
-        run: go test -count=1 ./internal/modlistplanner
-      - name: Demonstrate adaptive 5000 capacity without force-fill
+      - name: Test adaptive planner and lifecycle packages
+        run: go test -count=1 ./internal/modlistplanner ./internal/modlifecycle
+      - name: Preserve validated Event97 initial and 3000-scale regressions
+        run: go test -run '^(TestInitialModeSelectsWithin850To1050Baseline|TestUserScaleSupports3000EnabledModsWithoutHardCap)$' -count=1 ./internal/modlistplanner
+      - name: Demonstrate 5000 synthetic single-plan envelope without a global cap claim
         run: go test -run '^TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill$' -count=1 ./internal/modlistplanner
-      - name: Verify adaptive quality-density, boundedness, identity, privacy, and deterministic accounting
-        run: go test -run '^(TestAdaptiveScaleRejectsCountOnlyCandidates|TestAdaptiveScaleAllowsFeaturelessRequiredInfrastructureOnlyThroughDependencyClosure|TestAdaptiveScaleDoesNotSelectFeaturelessInfrastructureAsStandalonePadding|TestAdaptiveScaleCanPreferSmallestFeatureCompleteSet|TestAdaptiveScaleFailsClosedOnMissingRequiredFeature|TestAdaptiveScaleRejectsStaleMaintenanceAndIncompleteNativeABI|TestAdaptiveScaleRejectsRiskComponentsAboveBound|TestAdaptiveScaleAccountsForEveryCandidate|TestAdaptiveScaleIsDeterministicAcrossCatalogAndEvidenceOrder|TestAdaptiveProposalBindsSemanticInputAndDisclaimsGlobalOptimality|TestAdaptiveCatalogBoundsAndPluginBudgetCapsFailClosed|TestAdaptiveCatalogRejectsPathOrURLLikeDisplayMetadata|TestAdaptiveConflictEvidenceIsDeterministicAcrossReferenceOrder)$' -count=1 ./internal/modlistplanner
-      - name: Test lifecycle replacement engine
-        run: go test -count=1 ./internal/modlifecycle
+      - name: Verify first-playable-framework and expansion boundaries
+        run: go test -run '^(TestInitialFrameworkCompletesInside850To1000TargetByFeatureCoverage|TestInitialFrameworkDoesNotPadACompleteSetTo850|TestInitialFrameworkAbove1000RequiresReviewInsteadOfSilentCompletion|TestAutomaticEvaluationLimitUsesValidatedEnvelopeWithoutClaimingGlobalCap|TestExpansionDeltaFailsClosedUntilBaselineSetGraphExists|TestInitialFrameworkRejectsCountMinimumAsCompletionProxy)$' -count=1 ./internal/modlistplanner
+      - name: Verify adaptive accounting, complete blockers, boundedness, identities, and determinism
+        run: go test -run '^(TestAdaptiveScaleAllowsFeaturelessRequiredInfrastructureOnlyThroughDependencyClosure|TestAdaptiveScaleDoesNotSelectFeaturelessInfrastructureAsStandalonePadding|TestAdaptiveScaleReportsAllIndependentEvidenceBlockers|TestAdaptiveScaleAccountsForEveryCandidate|TestAdaptiveScaleIsDeterministicAcrossCatalogAndEvidenceOrder|TestAdaptiveProposalBindsSemanticInputAndDisclaimsGlobalOptimality|TestAdaptiveCatalogBoundsPluginBudgetCapsAndDuplicateReferencesFailClosed|TestAdaptiveCatalogRejectsPathOrURLLikeDisplayMetadata|TestAdaptiveConflictEvidenceIsDeterministicAcrossReferenceOrder)$' -count=1 ./internal/modlistplanner
       - name: Verify lifecycle fail-closed identity, migration, save, privacy, and qualification cases
         run: go test -run '^(TestPartialFeatureCoverageCannotMasqueradeAsFullReplacement|TestPartialReplacementRequiresCompanionCoverage|TestReviewedRemovedFeatureMustBelongToCurrentOnly|TestSaveRiskBlocksReplacement|TestAmbiguousRelationshipFailsClosed|TestPublicationDateOrNameAloneCannotAuthorizeReplacement|TestIdenticalContentAcrossDifferentIDsRequiresRepackRelationship|TestUpdateRequiresSameLineageAndVerifiedVersionEvidence|TestStaleMaintenanceEvidenceRetainsCurrent|TestSaveCompatibilityNotApplicableRejectedWhenCurrentHasSaveData|TestCompanionIdentityCannotRepeatCurrentOrCandidate|TestLocalAbsoluteIdentityIsRejected|TestURLLikeIdentityIsRejected|TestQualificationEvidenceCannotExistWithoutMatchingState|TestInputIdentityBindsProviderAndMigrationMetadata|TestCanaryAndFreezeEvidenceAdvanceOnlyMetadataState)$' -count=1 ./internal/modlifecycle
       - name: Vet Event141 packages
@@ -115,4 +153,4 @@ jobs:
       - name: Deterministic UTF-16 credential leak scan
         run: go run ./cmd/modops-utf16-secret-scan --root .
       - name: Event141 result
-        run: echo EVENT141_ADAPTIVE_5000_LIFECYCLE=PASS
+        run: echo EVENT141_ADAPTIVE_GROWTH_LIFECYCLE=PASS
