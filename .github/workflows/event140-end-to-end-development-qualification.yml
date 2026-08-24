@@ -62,9 +62,12 @@ jobs:
             'utf8_secret_scan_clean_required','utf16_secret_scan_clean_required','clean_export_required_before_public_snapshot',
             'check_public_privacy_required_before_public_snapshot','public_snapshot_not_created_required',
             'public_privacy_scanner_byte_binding_required','public_privacy_scanner_self_test_required',
-            'private_owner_forbid_identity_required','private_repository_forbid_identity_required','strict_input_json_required',
-            'duplicate_json_keys_rejected','unknown_input_fields_rejected','noncanonical_json_key_casing_rejected',
-            'bounded_control_document_bytes_required','opened_file_identity_stability_required','deterministic_output_required'
+            'public_privacy_directory_scan_fail_closed_required','public_privacy_reparse_point_rejection_required',
+            'public_privacy_casefold_collision_rejection_required','public_privacy_extended_development_metadata_scan_required',
+            'public_privacy_utf16_bom_scan_required','private_owner_forbid_identity_required','private_repository_forbid_identity_required',
+            'strict_input_json_required','duplicate_json_keys_rejected','unknown_input_fields_rejected',
+            'noncanonical_json_key_casing_rejected','bounded_control_document_bytes_required','opened_file_identity_stability_required',
+            'deterministic_output_required'
           )
           foreach ($name in $mustTrue) {
             if (-not [bool]$c.$name) { throw "Required Event140 invariant disabled: $name" }
@@ -135,7 +138,9 @@ jobs:
               $clean = Join-Path $fixtureRoot 'clean'
               $private = Join-Path $fixtureRoot 'private'
               $history = Join-Path $fixtureRoot 'history'
-              New-Item -ItemType Directory -Force -Path $clean,$private,$history | Out-Null
+              $utf16 = Join-Path $fixtureRoot 'utf16'
+              $metadata = Join-Path $fixtureRoot 'metadata'
+              New-Item -ItemType Directory -Force -Path $clean,$private,$history,$utf16,$metadata | Out-Null
               [System.IO.File]::WriteAllText((Join-Path $clean 'README.txt'), 'clean export fixture', [System.Text.Encoding]::UTF8)
               if ((InvokeScanner $clean 'private-owner-fixture') -ne 0) { throw 'Privacy scanner rejected clean synthetic export' }
               [System.IO.File]::WriteAllText((Join-Path $private 'README.txt'), 'private-owner-fixture', [System.Text.Encoding]::UTF8)
@@ -143,6 +148,10 @@ jobs:
               New-Item -ItemType Directory -Force -Path (Join-Path $history '.git') | Out-Null
               [System.IO.File]::WriteAllText((Join-Path $history '.git/config'), 'synthetic history fixture', [System.Text.Encoding]::UTF8)
               if ((InvokeScanner $history 'private-owner-fixture') -ne 2) { throw 'Privacy scanner failed to reject inherited Git history fixture' }
+              [System.IO.File]::WriteAllText((Join-Path $utf16 'README.txt'), 'private-owner-fixture', [System.Text.Encoding]::Unicode)
+              if ((InvokeScanner $utf16 'private-owner-fixture') -ne 2) { throw 'Privacy scanner failed to reject UTF-16 private identity fixture' }
+              [System.IO.File]::WriteAllText((Join-Path $metadata 'README.txt'), 'workflow_run_id = 12345', [System.Text.Encoding]::UTF8)
+              if ((InvokeScanner $metadata 'private-owner-fixture') -ne 2) { throw 'Privacy scanner failed to reject development metadata identifier fixture' }
             } finally {
               Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
             }
