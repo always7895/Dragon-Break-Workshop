@@ -1,0 +1,106 @@
+{
+  "schema_version": "modops.event141-adaptive-5000-lifecycle-policy.v1",
+  "event": 141,
+  "parent_event": 140,
+  "scope": "DEVELOPMENT_ADAPTIVE_MODLIST_AND_LIFECYCLE_PLANNING_ONLY",
+  "development_only": true,
+  "capacity": {
+    "validated_enabled_mod_ceiling": 5000,
+    "capacity_is_count_objective": false,
+    "force_fill_to_ceiling_allowed": false,
+    "adaptive_recommendation_required": true,
+    "enabled_mod_count_separate_from_plugin_counts": true
+  },
+  "required_admission_dimensions": [
+    "hardware_envelope",
+    "dependency_closure",
+    "conflict_closure",
+    "required_patch_closure",
+    "reviewed_handling",
+    "save_compatibility",
+    "plugin_budget",
+    "resource_budget",
+    "composition_risk_budget",
+    "quality_density",
+    "maintenance_evidence"
+  ],
+  "composition_risk_dimensions": [
+    "patch_debt",
+    "conflict_density",
+    "native_dll_surface",
+    "script_load",
+    "generator_output_debt",
+    "worldspace_navmesh_risk",
+    "mcm_runtime_debt",
+    "save_compatibility_risk"
+  ],
+  "anti_bloat": {
+    "duplicate_functionality_suppression_required": true,
+    "required_infrastructure_exception_allowed": true,
+    "count_only_additions_allowed": false,
+    "smallest_coherent_feature_complete_set_preferred": true
+  },
+  "replacement": {
+    "publication_date_alone_sufficient": false,
+    "download_or_endorsement_count_alone_sufficient": false,
+    "filename_similarity_alone_sufficient": false,
+    "author_replacement_claim_alone_sufficient": false,
+    "exact_identity_and_migration_evidence_required": true,
+    "partial_replacement_must_not_claim_full_coverage": true,
+    "save_risk_fails_closed": true,
+    "old_mod_retained_until_migration_qualified": true,
+    "automatic_deletion_authorized": false
+  },
+  "required_replacement_relationships": [
+    "UPDATE_IN_PLACE",
+    "SUPERSEDES_VERSION",
+    "DIRECT_SUCCESSOR",
+    "MAINTAINED_FORK",
+    "FULL_REWRITE",
+    "PARTIAL_REPLACEMENT",
+    "COMPATIBILITY_REPLACEMENT",
+    "OPTIONAL_ALTERNATIVE",
+    "PATCH_ONLY",
+    "TRANSLATION_OVERLAY",
+    "REQUIRED_LEGACY_BASE",
+    "BYTE_IDENTICAL_REPACK",
+    "UNKNOWN_OR_AMBIGUOUS"
+  ],
+  "required_replacement_decisions": [
+    "KEEP_CURRENT",
+    "UPDATE_CURRENT",
+    "REPLACE_FULL",
+    "REPLACE_PARTIAL_WITH_COMPANIONS",
+    "RETAIN_REQUIRED_LEGACY",
+    "RETAIN_UNTIL_MIGRATION_VALIDATED",
+    "DEPRECATE_AFTER_CANARY_PASS",
+    "CLEANUP_CANDIDATE_AFTER_FREEZE",
+    "BLOCK_REPLACEMENT_AMBIGUOUS",
+    "BLOCK_REPLACEMENT_SAVE_RISK"
+  ],
+  "scale_qualification_cases": [
+    "feasible_low_cost_5000",
+    "hardware_limited_below_5000",
+    "plugin_budget_limited",
+    "patch_or_save_risk_limited",
+    "duplicate_functionality_suppressed",
+    "request_above_validated_capacity_rejected"
+  ],
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false
+  }
+}
