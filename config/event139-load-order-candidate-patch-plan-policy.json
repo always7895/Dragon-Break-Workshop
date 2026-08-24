@@ -22,7 +22,10 @@
     "noncanonical_json_key_casing_rejected": true,
     "bounded_control_document_bytes_required": true,
     "opened_file_identity_stability_required": true,
-    "deterministic_output_required": true
+    "deterministic_output_required": true,
+    "root_data_plugin_targets_required": true,
+    "completed_plugin_reviews_required": true,
+    "bounded_advisory_count_required": true
   },
   "safety_boundary": {
     "conflict_winner_selection_authorized": false,

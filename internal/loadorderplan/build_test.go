@@ -34,8 +34,8 @@ func baseSurface() (conflictsurface.OutputDocument, conflictsurface.InputDocumen
 		{ModID: "addon-mod", PluginTarget: "addon.esp", PluginContentSHA256: sha('d'), ReviewSHA256: sha('e')},
 	}}
 	input := InputDocument{SchemaVersion: InputSchemaVersion, PluginReviews: []PluginReview{
-		{ModID: "addon-mod", PluginTarget: "addon.esp", PluginContentSHA256: sha('d'), ReviewSHA256: sha('f'), InternalMasters: []string{"core.esm"}, After: []string{}, Before: []string{}},
-		{ModID: "core-mod", PluginTarget: "core.esm", PluginContentSHA256: sha('b'), ReviewSHA256: sha('1'), InternalMasters: []string{}, After: []string{}, Before: []string{}},
+		{ModID: "addon-mod", PluginTarget: "addon.esp", PluginContentSHA256: sha('d'), ReviewSHA256: sha('f'), ReviewCompleted: true, InternalMasters: []string{"core.esm"}, After: []string{}, Before: []string{}},
+		{ModID: "core-mod", PluginTarget: "core.esm", PluginContentSHA256: sha('b'), ReviewSHA256: sha('1'), ReviewCompleted: true, InternalMasters: []string{}, After: []string{}, Before: []string{}},
 	}}
 	return surface, surfaceInput, input
 }
@@ -125,5 +125,39 @@ func TestReviewCoverageAndCanonicalConstraintsFailClosed(t *testing.T) {
 	input.PluginReviews[0].InternalMasters = []string{"CORE.ESM"}
 	if _, err := buildPlanFromValidated(surface, surfaceInput, input, sha('2'), sha('3'), sha('4')); err == nil {
 		t.Fatal("noncanonical constraint identity must fail closed")
+	}
+}
+
+func TestNonRootPluginAndIncompleteReviewFailClosed(t *testing.T) {
+	surface, surfaceInput, input := baseSurface()
+	surfaceInput.PluginSurfaces[0].PluginTarget = "subdir/core.esm"
+	if _, err := buildPlanFromValidated(surface, surfaceInput, input, sha('2'), sha('3'), sha('4')); err == nil {
+		t.Fatal("non-root plugin target must fail closed")
+	}
+
+	_, surfaceInput, input = baseSurface()
+	input.PluginReviews[0].ReviewCompleted = false
+	if _, err := buildPlanFromValidated(surface, surfaceInput, input, sha('2'), sha('3'), sha('4')); err == nil {
+		t.Fatal("incomplete plugin review must fail closed")
+	}
+}
+
+func TestUnsafeRootPluginNamesFailClosed(t *testing.T) {
+	surface, surfaceInput, input := baseSurface()
+	surfaceInput.PluginSurfaces[0].PluginTarget = "subdir/core.esm"
+	if _, err := buildPlanFromValidated(surface, surfaceInput, input, sha('2'), sha('3'), sha('4')); err == nil {
+		t.Fatal("non-root plugin target must fail closed")
+	}
+
+	_, surfaceInput, input = baseSurface()
+	surfaceInput.PluginSurfaces[0].PluginTarget = "con.esm"
+	if _, err := buildPlanFromValidated(surface, surfaceInput, input, sha('2'), sha('3'), sha('4')); err == nil {
+		t.Fatal("reserved Windows plugin target must fail closed")
+	}
+
+	_, surfaceInput, input = baseSurface()
+	surfaceInput.PluginSurfaces[0].PluginTarget = "café.esm"
+	if _, err := buildPlanFromValidated(surface, surfaceInput, input, sha('2'), sha('3'), sha('4')); err == nil {
+		t.Fatal("non-ASCII plugin identity must fail closed")
 	}
 }

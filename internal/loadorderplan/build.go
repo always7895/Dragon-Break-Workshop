@@ -42,7 +42,7 @@ func buildPlanFromValidated(surface conflictsurface.OutputDocument, surfaceInput
 	plugins := map[string]conflictsurface.PluginSurface{}
 	for _, p := range surfaceInput.PluginSurfaces {
 		target := strings.ToLower(p.PluginTarget)
-		if target == "" || !validSHA(p.PluginContentSHA256) {
+		if !validLoadablePluginTarget(target) || !validSHA(p.PluginContentSHA256) {
 			return OutputDocument{}, fmt.Errorf("invalid Event138 plugin identity")
 		}
 		if _, exists := plugins[target]; exists {
@@ -56,14 +56,14 @@ func buildPlanFromValidated(surface conflictsurface.OutputDocument, surfaceInput
 
 	reviews := map[string]PluginReview{}
 	for _, review := range in.PluginReviews {
-		if review.PluginTarget == "" || review.PluginTarget != strings.ToLower(review.PluginTarget) {
+		if !validLoadablePluginTarget(review.PluginTarget) || review.PluginTarget != strings.ToLower(review.PluginTarget) {
 			return OutputDocument{}, fmt.Errorf("plugin review target must use canonical lowercase identity")
 		}
 		upstream, ok := plugins[review.PluginTarget]
 		if !ok {
 			return OutputDocument{}, fmt.Errorf("unexpected plugin review for %s", review.PluginTarget)
 		}
-		if review.ModID != upstream.ModID || review.PluginContentSHA256 != upstream.PluginContentSHA256 || !validSHA(review.ReviewSHA256) {
+		if review.ModID != upstream.ModID || review.PluginContentSHA256 != upstream.PluginContentSHA256 || !review.ReviewCompleted || !validSHA(review.ReviewSHA256) {
 			return OutputDocument{}, fmt.Errorf("plugin review identity mismatch for %s", review.PluginTarget)
 		}
 		if _, exists := reviews[review.PluginTarget]; exists {
@@ -160,6 +160,9 @@ func buildPlanFromValidated(surface conflictsurface.OutputDocument, surfaceInput
 			break
 		}
 	}
+	if len(surface.Risks) > MaxAdvisories {
+		return OutputDocument{}, fmt.Errorf("advisory count exceeds limit")
+	}
 	advisories := make([]Advisory, 0, len(surface.Risks))
 	for _, risk := range surface.Risks {
 		advisories = append(advisories, Advisory{ModID: risk.ModID, Target: risk.Target, Code: risk.Code})
@@ -232,7 +235,7 @@ func buildPlanFromValidated(surface conflictsurface.OutputDocument, surfaceInput
 func validateConstraintList(target string, list []string, plugins map[string]conflictsurface.PluginSurface, label string) error {
 	prev := ""
 	for _, v := range list {
-		if v == "" || v != strings.ToLower(v) {
+		if !validLoadablePluginTarget(v) || v != strings.ToLower(v) {
 			return fmt.Errorf("%s reference for %s must use canonical lowercase identity", label, target)
 		}
 		if v == target {
@@ -247,6 +250,26 @@ func validateConstraintList(target string, list []string, plugins map[string]con
 		prev = v
 	}
 	return nil
+}
+
+func validLoadablePluginTarget(v string) bool {
+	if v == "" || len(v) > 260 || v != strings.ToLower(v) || strings.ContainsAny(v, `/\\:`) || strings.TrimRight(v, ". ") != v {
+		return false
+	}
+	for _, r := range v {
+		if r < 0x20 || r > 0x7e || strings.ContainsRune(`<>:"|?*`, r) {
+			return false
+		}
+	}
+	base := v
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	switch base {
+	case "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9":
+		return false
+	}
+	return strings.HasSuffix(v, ".esm") || strings.HasSuffix(v, ".esp") || strings.HasSuffix(v, ".esl")
 }
 
 func topologicalOrder(edges map[string]map[string]struct{}, indegree map[string]int) ([]string, bool) {

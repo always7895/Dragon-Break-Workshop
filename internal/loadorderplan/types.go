@@ -10,6 +10,7 @@ const (
 	MaxPluginReviews        = 4096
 	MaxPluginConstraints    = 32768
 	MaxPatchRequirements    = 500000
+	MaxAdvisories           = 500000
 )
 
 type InputDocument struct {
@@ -22,6 +23,7 @@ type PluginReview struct {
 	PluginTarget        string   `json:"plugin_target"`
 	PluginContentSHA256 string   `json:"plugin_content_sha256"`
 	ReviewSHA256        string   `json:"review_sha256"`
+	ReviewCompleted     bool     `json:"review_completed"`
 	InternalMasters     []string `json:"internal_masters"`
 	After               []string `json:"after"`
 	Before              []string `json:"before"`
