@@ -9,6 +9,7 @@ import re
 import stat
 import sys
 from pathlib import Path
+from typing import List, Optional, Set, Tuple
 
 DEFAULT_MAX_FILE_BYTES = 64 << 20
 
@@ -37,8 +38,8 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def implicit_forbidden_terms() -> list[str]:
-    terms: list[str] = []
+def implicit_forbidden_terms() -> List[str]:
+    terms: List[str] = []
     for name in ("GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY"):
         value = os.environ.get(name, "").strip()
         if value:
@@ -46,9 +47,9 @@ def implicit_forbidden_terms() -> list[str]:
     return terms
 
 
-def normalized_forbidden_terms(explicit_terms: list[str]) -> list[str]:
-    terms: list[str] = []
-    seen: set[str] = set()
+def normalized_forbidden_terms(explicit_terms: List[str]) -> List[str]:
+    terms: List[str] = []
+    seen: Set[str] = set()
     for raw in explicit_terms + implicit_forbidden_terms():
         value = raw.strip()
         folded = value.casefold()
@@ -61,7 +62,7 @@ def normalized_forbidden_terms(explicit_terms: list[str]) -> list[str]:
     return terms
 
 
-def decode_views(data: bytes) -> list[str]:
+def decode_views(data: bytes) -> List[str]:
     views = [data.decode("utf-8", errors="ignore")]
     if b"\x00" in data:
         for encoding in ("utf-16-le", "utf-16-be"):
@@ -72,8 +73,8 @@ def decode_views(data: bytes) -> list[str]:
     return views
 
 
-def scan_text(text: str, forbidden_terms: list[str]) -> set[str]:
-    findings: set[str] = set()
+def scan_text(text: str, forbidden_terms: List[str]) -> Set[str]:
+    findings: Set[str] = set()
     for code, pattern in TEXT_RULES:
         if pattern.search(text):
             findings.add(code)
@@ -85,7 +86,7 @@ def scan_text(text: str, forbidden_terms: list[str]) -> set[str]:
     return findings
 
 
-def read_stable_regular_file(path: Path, max_file_bytes: int) -> tuple[bytes | None, str | None]:
+def read_stable_regular_file(path: Path, max_file_bytes: int) -> Tuple[Optional[bytes], Optional[str]]:
     try:
         before = path.lstat()
     except OSError:
@@ -118,8 +119,8 @@ def read_stable_regular_file(path: Path, max_file_bytes: int) -> tuple[bytes | N
     return data, None
 
 
-def scan(root: Path, forbidden_terms: list[str], max_file_bytes: int) -> list[tuple[str, str]]:
-    findings: list[tuple[str, str]] = []
+def scan(root: Path, forbidden_terms: List[str], max_file_bytes: int) -> List[Tuple[str, str]]:
+    findings: List[Tuple[str, str]] = []
     if max_file_bytes <= 0:
         raise ValueError("max file bytes must be positive")
     if not root.exists() or not root.is_dir() or root.is_symlink():
@@ -129,7 +130,7 @@ def scan(root: Path, forbidden_terms: list[str], max_file_bytes: int) -> list[tu
         rel = path.relative_to(root).as_posix()
         for code in sorted(scan_text(rel, forbidden_terms)):
             findings.append((rel, code))
-        if path.name == ".git" or "/.git/" in f"/{rel}/":
+        if path.name == ".git" or "/.git/" in "/{}/".format(rel):
             findings.append((rel, "inherited_git_history"))
             continue
         if path.name == ".env" or path.name.startswith(".env."):
@@ -149,8 +150,10 @@ def scan(root: Path, forbidden_terms: list[str], max_file_bytes: int) -> list[tu
         if error_code is not None:
             findings.append((rel, error_code))
             continue
-        assert data is not None
-        codes: set[str] = set()
+        if data is None:
+            findings.append((rel, "file_read_failed_closed"))
+            continue
+        codes: Set[str] = set()
         for view in decode_views(data):
             codes.update(scan_text(view, forbidden_terms))
         for code in sorted(codes):
@@ -165,12 +168,12 @@ def main() -> int:
         forbidden_terms = normalized_forbidden_terms(args.forbid_term)
         findings = scan(root, forbidden_terms, args.max_file_bytes)
     except Exception as exc:
-        print(f"PUBLIC_PRIVACY_SCAN=ERROR type={type(exc).__name__}", file=sys.stderr)
+        print("PUBLIC_PRIVACY_SCAN=ERROR type={}".format(type(exc).__name__), file=sys.stderr)
         return 3
     if findings:
         for rel, code in findings:
-            print(f"PUBLIC_PRIVACY_FINDING path={rel} code={code}", file=sys.stderr)
-        print(f"PUBLIC_PRIVACY_SCAN=FAIL findings={len(findings)}", file=sys.stderr)
+            print("PUBLIC_PRIVACY_FINDING path={} code={}".format(rel, code), file=sys.stderr)
+        print("PUBLIC_PRIVACY_SCAN=FAIL findings={}".format(len(findings)), file=sys.stderr)
         return 2
     print("PUBLIC_PRIVACY_SCAN=PASS findings=0")
     return 0
