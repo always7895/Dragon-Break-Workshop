@@ -13,6 +13,8 @@
   "initial_enabled_mod_minimum": 850,
   "initial_enabled_mod_maximum": 1050,
   "initial_range_is_hard_cap": false,
+  "user_scale_target_3000_required": true,
+  "legacy_3000_scale_regression_required": true,
   "validated_capacity_ceiling": 5000,
   "capacity_is_count_objective": false,
   "adaptive_recommendation_required": true,
