@@ -10,21 +10,25 @@ func TestAdaptiveScaleCanPreferSmallestFeatureCompleteSet(t *testing.T) {
 	catalog := syntheticCatalog(5)
 	evidence := adaptiveEvidenceFor(catalog)
 	evidence[0].FeatureKeys = []string{"combat-core"}
+	evidence[0].DomainKeys = initialFrameworkRequiredDomainKeys()
 	evidence[1].FeatureKeys = []string{"camera-core"}
 	evidence[2].FeatureKeys = []string{"cosmetic-a"}
 	evidence[3].FeatureKeys = []string{"cosmetic-b"}
 	evidence[4].FeatureKeys = []string{"cosmetic-c"}
 	catalog.Candidates[0].QualityScore = 1000
 	catalog.Candidates[1].QualityScore = 999
+	requiredFeatures := []string{"camera-core", "combat-core"}
+	requiredDomains := initialFrameworkRequiredDomainKeys()
 	proposal, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
 		SchemaVersion:             AdaptiveRequestSchemaVersion,
 		PlanMode:                  AdaptivePlanModeInitialFramework,
 		RequestedCeiling:          5,
 		FullPluginBudget:          254,
 		LightPluginBudget:         4096,
-		RequiredFeatureKeys:       []string{"camera-core", "combat-core"},
+		RequiredFeatureKeys:       requiredFeatures,
+		RequiredDomainKeys:        requiredDomains,
 		PreferSmallestCoherentSet: true,
-		FeatureProfileSHA256:      strings.Repeat("F", 64),
+		FeatureProfileSHA256:      adaptiveFeatureProfileIdentity(requiredFeatures, requiredDomains),
 	}, evidence)
 	if err != nil {
 		t.Fatal(err)
@@ -32,22 +36,25 @@ func TestAdaptiveScaleCanPreferSmallestFeatureCompleteSet(t *testing.T) {
 	if proposal.AdmissibleEnabledModCount != 5 || proposal.RecommendedEnabledModCount != 2 || len(proposal.Recommended) != 2 {
 		t.Fatalf("expected separate admissible and smallest feature-complete sets, got %+v", proposal)
 	}
-	if proposal.CoveredRequiredFeatureCount != 2 || !proposal.RequiredFeatureCoverageComplete || !proposal.InitialFrameworkComplete || proposal.InitialFrameworkStatus != FrameworkStatusCompleteBelowTargetNoPadding {
+	if proposal.CoveredRequiredFeatureCount != 2 || !proposal.RequiredFeatureCoverageComplete || proposal.CoveredRequiredDomainCount != len(requiredDomains) || !proposal.RequiredDomainCoverageComplete || !proposal.InitialFrameworkComplete || proposal.InitialFrameworkStatus != FrameworkStatusCompleteBelowTargetNoPadding {
 		t.Fatalf("expected complete no-padding framework status, got %+v", proposal)
 	}
 }
 
 func TestAdaptiveScaleFailsClosedOnMissingRequiredFeatureProvider(t *testing.T) {
 	catalog := syntheticCatalog(2)
+	requiredFeatures := []string{"missing-reviewed-goal"}
+	requiredDomains := initialFrameworkRequiredDomainKeys()
 	_, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
 		SchemaVersion:             AdaptiveRequestSchemaVersion,
 		PlanMode:                  AdaptivePlanModeInitialFramework,
 		RequestedCeiling:          2,
 		FullPluginBudget:          254,
 		LightPluginBudget:         4096,
-		RequiredFeatureKeys:       []string{"missing-reviewed-goal"},
+		RequiredFeatureKeys:       requiredFeatures,
+		RequiredDomainKeys:        requiredDomains,
 		PreferSmallestCoherentSet: true,
-		FeatureProfileSHA256:      strings.Repeat("F", 64),
+		FeatureProfileSHA256:      adaptiveFeatureProfileIdentity(requiredFeatures, requiredDomains),
 	}, adaptiveEvidenceFor(catalog))
 	if err == nil || !strings.Contains(err.Error(), "have no candidate provider") {
 		t.Fatalf("expected missing feature-provider rejection, got %v", err)
