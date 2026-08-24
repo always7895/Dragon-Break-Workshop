@@ -29,7 +29,9 @@ const (
 	maxAdaptiveCatalogCandidates = 25000
 	maxAdaptiveEvidenceRecords   = 25000
 	maxAdaptiveFeatureKeysPerMod = 128
+	maxAdaptiveDomainKeysPerMod  = 32
 	maxAdaptiveFeatureGoals      = 2048
+	maxAdaptiveDomainGoals       = 64
 	maxAdaptiveFeatureKeyLength  = 128
 	maxAdaptiveReferencesPerMod  = 4096
 	maxAdaptiveCandidateIDLength = 128
@@ -44,6 +46,7 @@ const (
 type AdaptiveEvidence struct {
 	CandidateID                           string   `json:"candidate_id"`
 	FeatureKeys                           []string `json:"feature_keys,omitempty"`
+	DomainKeys                            []string `json:"domain_keys,omitempty"`
 	RequiredInfrastructure                bool     `json:"required_infrastructure"`
 	PatchDebtWeight                       int      `json:"patch_debt_weight"`
 	ConflictRiskWeight                    int      `json:"conflict_risk_weight"`
@@ -78,6 +81,7 @@ type AdaptiveRequest struct {
 	LightPluginBudget            int      `json:"light_plugin_budget"`
 	CompositionRiskBudget        int      `json:"composition_risk_budget,omitempty"`
 	RequiredFeatureKeys          []string `json:"required_feature_keys,omitempty"`
+	RequiredDomainKeys           []string `json:"required_domain_keys,omitempty"`
 	PreferSmallestCoherentSet    bool     `json:"prefer_smallest_coherent_set"`
 	FeatureProfileSHA256         string   `json:"feature_profile_sha256,omitempty"`
 	BaselinePlanSHA256           string   `json:"baseline_plan_sha256,omitempty"`
@@ -100,6 +104,9 @@ type AdaptiveProposal struct {
 	RequiredFeatureCount             int             `json:"required_feature_count"`
 	CoveredRequiredFeatureCount      int             `json:"covered_required_feature_count"`
 	RequiredFeatureCoverageComplete  bool            `json:"required_feature_coverage_complete"`
+	RequiredDomainCount              int             `json:"required_domain_count"`
+	CoveredRequiredDomainCount       int             `json:"covered_required_domain_count"`
+	RequiredDomainCoverageComplete   bool            `json:"required_domain_coverage_complete"`
 	FeatureProfileSHA256             string          `json:"feature_profile_sha256,omitempty"`
 	InitialFrameworkTargetMinimum    int             `json:"initial_framework_target_minimum"`
 	InitialFrameworkTargetMaximum    int             `json:"initial_framework_target_maximum"`
@@ -144,6 +151,7 @@ type adaptiveState struct {
 	plannerState
 	compositionRisk int
 	features        map[string]bool
+	domains         map[string]bool
 }
 
 type adaptiveRecommendation struct {
