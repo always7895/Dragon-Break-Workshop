@@ -3,9 +3,30 @@ package modlistplanner
 const (
 	AdaptiveRequestSchemaVersion  = "modops.adaptive-modlist-request.v1"
 	AdaptiveProposalSchemaVersion = "modops.adaptive-modlist-proposal.v1"
-	ValidatedCapacityCeiling      = 5000
-	AdaptiveSelectionAlgorithm    = "deterministic_bounded_quality_density_greedy_v1"
 
+	// ValidatedSinglePlanEnvelope is the largest enabled-MOD frontier that this
+	// implementation has been deliberately exercised against in one planning
+	// call. It is not a product-wide or lifetime MOD-count limit.
+	ValidatedSinglePlanEnvelope = 5000
+	// ValidatedCapacityCeiling is retained as a source-compatibility alias for
+	// earlier Event141 callers. New code must use ValidatedSinglePlanEnvelope.
+	ValidatedCapacityCeiling = ValidatedSinglePlanEnvelope
+
+	AdaptiveSelectionAlgorithm = "deterministic_bounded_quality_density_greedy_v2"
+
+	AdaptivePlanModeCapacityProbe    = "CAPACITY_PROBE"
+	AdaptivePlanModeInitialFramework = "INITIAL_FRAMEWORK"
+	AdaptivePlanModeExpansionDelta   = "EXPANSION_DELTA"
+
+	InitialFrameworkTargetMinimum = 850
+	InitialFrameworkTargetMaximum = 1000
+
+	FrameworkStatusNotApplicable                = "NOT_APPLICABLE"
+	FrameworkStatusCompleteBelowTargetNoPadding = "COMPLETE_BELOW_TARGET_NO_PADDING"
+	FrameworkStatusCompleteInTarget             = "COMPLETE_IN_TARGET"
+	FrameworkStatusAboveTargetReviewRequired    = "ABOVE_TARGET_REVIEW_REQUIRED"
+
+	maxAdaptiveCatalogCandidates = 25000
 	maxAdaptiveEvidenceRecords   = 25000
 	maxAdaptiveFeatureKeysPerMod = 128
 	maxAdaptiveFeatureGoals      = 2048
@@ -49,45 +70,69 @@ type AdaptiveEvidence struct {
 }
 
 type AdaptiveRequest struct {
-	SchemaVersion             string   `json:"schema_version"`
-	RequestedCeiling          int      `json:"requested_ceiling"`
-	MinimumEnabledMods        int      `json:"minimum_enabled_mods,omitempty"`
-	FullPluginBudget          int      `json:"full_plugin_budget"`
-	LightPluginBudget         int      `json:"light_plugin_budget"`
-	CompositionRiskBudget     int      `json:"composition_risk_budget,omitempty"`
-	RequiredFeatureKeys       []string `json:"required_feature_keys,omitempty"`
-	PreferSmallestCoherentSet bool     `json:"prefer_smallest_coherent_set"`
+	SchemaVersion                string   `json:"schema_version"`
+	PlanMode                     string   `json:"plan_mode,omitempty"`
+	RequestedCeiling             int      `json:"requested_ceiling,omitempty"`
+	MinimumEnabledMods           int      `json:"minimum_enabled_mods,omitempty"`
+	FullPluginBudget             int      `json:"full_plugin_budget"`
+	LightPluginBudget            int      `json:"light_plugin_budget"`
+	CompositionRiskBudget        int      `json:"composition_risk_budget,omitempty"`
+	RequiredFeatureKeys          []string `json:"required_feature_keys,omitempty"`
+	PreferSmallestCoherentSet    bool     `json:"prefer_smallest_coherent_set"`
+	FeatureProfileSHA256         string   `json:"feature_profile_sha256,omitempty"`
+	BaselinePlanSHA256           string   `json:"baseline_plan_sha256,omitempty"`
+	BaselineFeatureProfileSHA256 string   `json:"baseline_feature_profile_sha256,omitempty"`
+	ExpansionGeneration          int      `json:"expansion_generation,omitempty"`
 }
 
 type AdaptiveProposal struct {
-	SchemaVersion                   string          `json:"schema_version"`
-	SelectionAlgorithm              string          `json:"selection_algorithm"`
-	GlobalOptimalityClaimed         bool            `json:"global_optimality_claimed"`
-	CapacityCeiling                 int             `json:"capacity_ceiling"`
-	RequestedCeiling                int             `json:"requested_ceiling"`
-	AdmissibleEnabledModCount       int             `json:"admissible_enabled_mod_count"`
-	RecommendedEnabledModCount      int             `json:"recommended_enabled_mod_count"`
-	RequiredFeatureCount            int             `json:"required_feature_count"`
-	CoveredRequiredFeatureCount     int             `json:"covered_required_feature_count"`
-	RequiredFeatureCoverageComplete bool            `json:"required_feature_coverage_complete"`
-	FullPluginCount                 int             `json:"full_plugin_count"`
-	LightPluginCount                int             `json:"light_plugin_count"`
-	CPUWeightBudget                 int             `json:"cpu_load_weight_budget"`
-	CompositionRiskBudget           int             `json:"composition_risk_budget"`
-	CompositionRiskUsed             int             `json:"composition_risk_used"`
-	Selected                        []SelectedMod   `json:"selected"`
-	Totals                          ResourceTotals  `json:"resource_totals"`
-	Blocked                         []BlockedMod    `json:"blocked,omitempty"`
-	Suppressed                      []SuppressedMod `json:"suppressed,omitempty"`
-	SemanticInputSHA256             string          `json:"semantic_input_sha256"`
-	ProposalSHA256                  string          `json:"proposal_sha256"`
-	RawInputBytesBound              bool            `json:"raw_input_bytes_bound"`
-	ProposalOnly                    bool            `json:"proposal_only"`
-	FormalProfileWrite              bool            `json:"formal_profile_write_authorized"`
-	ModActivation                   bool            `json:"mod_activation_authorized"`
-	LOOTApply                       bool            `json:"loot_apply_authorized"`
-	LoadOrderApply                  bool            `json:"load_order_apply_authorized"`
-	CloudAutoInvocation             bool            `json:"cloud_automatic_invocation"`
+	SchemaVersion                    string          `json:"schema_version"`
+	PlanMode                         string          `json:"plan_mode"`
+	PlanModeInferred                 bool            `json:"plan_mode_inferred"`
+	SelectionAlgorithm               string          `json:"selection_algorithm"`
+	GlobalOptimalityClaimed          bool            `json:"global_optimality_claimed"`
+	GlobalEnabledModCapClaimed       bool            `json:"global_enabled_mod_cap_claimed"`
+	RealRuntimeCapacityClaimed       bool            `json:"real_runtime_capacity_claimed"`
+	ValidatedSinglePlanEnvelope      int             `json:"validated_single_plan_envelope"`
+	ResolvedEvaluationLimit          int             `json:"resolved_evaluation_limit"`
+	AdmissibleEnabledModCount        int             `json:"admissible_enabled_mod_count"`
+	RecommendedEnabledModCount       int             `json:"recommended_enabled_mod_count"`
+	RequiredFeatureCount             int             `json:"required_feature_count"`
+	CoveredRequiredFeatureCount      int             `json:"covered_required_feature_count"`
+	RequiredFeatureCoverageComplete  bool            `json:"required_feature_coverage_complete"`
+	FeatureProfileSHA256             string          `json:"feature_profile_sha256,omitempty"`
+	InitialFrameworkTargetMinimum    int             `json:"initial_framework_target_minimum"`
+	InitialFrameworkTargetMaximum    int             `json:"initial_framework_target_maximum"`
+	TargetRangeIsCompletionCriterion bool            `json:"target_range_is_completion_criterion"`
+	InitialFrameworkStatus           string          `json:"initial_framework_status"`
+	InitialFrameworkComplete         bool            `json:"initial_framework_complete"`
+	ExpansionPlanningReady           bool            `json:"expansion_planning_ready"`
+	BaselinePlanSHA256                string          `json:"baseline_plan_sha256,omitempty"`
+	BaselineFeatureProfileSHA256      string          `json:"baseline_feature_profile_sha256,omitempty"`
+	ExpansionGeneration              int             `json:"expansion_generation,omitempty"`
+	FullPluginCount                  int             `json:"full_plugin_count"`
+	LightPluginCount                 int             `json:"light_plugin_count"`
+	RecommendedFullPluginCount       int             `json:"recommended_full_plugin_count"`
+	RecommendedLightPluginCount      int             `json:"recommended_light_plugin_count"`
+	CPUWeightBudget                  int             `json:"cpu_load_weight_budget"`
+	CompositionRiskBudget            int             `json:"composition_risk_budget"`
+	CompositionRiskUsed              int             `json:"composition_risk_used"`
+	RecommendedCompositionRiskUsed   int             `json:"recommended_composition_risk_used"`
+	Selected                         []SelectedMod   `json:"selected"`
+	Recommended                      []SelectedMod   `json:"recommended,omitempty"`
+	Totals                           ResourceTotals  `json:"resource_totals"`
+	RecommendedTotals                ResourceTotals  `json:"recommended_resource_totals"`
+	Blocked                          []BlockedMod    `json:"blocked,omitempty"`
+	Suppressed                       []SuppressedMod `json:"suppressed,omitempty"`
+	SemanticInputSHA256              string          `json:"semantic_input_sha256"`
+	ProposalSHA256                   string          `json:"proposal_sha256"`
+	RawInputBytesBound               bool            `json:"raw_input_bytes_bound"`
+	ProposalOnly                     bool            `json:"proposal_only"`
+	FormalProfileWrite               bool            `json:"formal_profile_write_authorized"`
+	ModActivation                    bool            `json:"mod_activation_authorized"`
+	LOOTApply                        bool            `json:"loot_apply_authorized"`
+	LoadOrderApply                   bool            `json:"load_order_apply_authorized"`
+	CloudAutoInvocation              bool            `json:"cloud_automatic_invocation"`
 }
 
 type SuppressedMod struct {
@@ -99,4 +144,12 @@ type adaptiveState struct {
 	plannerState
 	compositionRisk int
 	features        map[string]bool
+}
+
+type adaptiveRecommendation struct {
+	selected        map[string]bool
+	totals          ResourceTotals
+	full            int
+	light           int
+	compositionRisk int
 }
