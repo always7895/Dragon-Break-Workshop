@@ -34,6 +34,7 @@ func adaptiveSemanticInputIdentity(envelope hardwareprofile.PerformanceEnvelope,
 		strconv.Itoa(request.ExpansionGeneration),
 	}
 	parts = appendAdaptiveList(parts, "required_features", request.RequiredFeatureKeys)
+	parts = appendAdaptiveList(parts, "required_domains", request.RequiredDomainKeys)
 	ids := make([]string, 0, len(candidates))
 	for id := range candidates {
 		ids = append(ids, id)
@@ -85,6 +86,7 @@ func adaptiveSemanticInputIdentity(envelope hardwareprofile.PerformanceEnvelope,
 			strconv.FormatBool(item.SaveCompatibilityAdmissible),
 		)
 		parts = appendAdaptiveList(parts, "features", item.FeatureKeys)
+		parts = appendAdaptiveList(parts, "domains", item.DomainKeys)
 	}
 	return adaptiveHashLengthPrefixed(parts)
 }
@@ -105,6 +107,9 @@ func adaptiveProposalIdentity(proposal AdaptiveProposal) string {
 		strconv.Itoa(proposal.RequiredFeatureCount),
 		strconv.Itoa(proposal.CoveredRequiredFeatureCount),
 		strconv.FormatBool(proposal.RequiredFeatureCoverageComplete),
+		strconv.Itoa(proposal.RequiredDomainCount),
+		strconv.Itoa(proposal.CoveredRequiredDomainCount),
+		strconv.FormatBool(proposal.RequiredDomainCoverageComplete),
 		proposal.FeatureProfileSHA256,
 		strconv.Itoa(proposal.InitialFrameworkTargetMinimum),
 		strconv.Itoa(proposal.InitialFrameworkTargetMaximum),
