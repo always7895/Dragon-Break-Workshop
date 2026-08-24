@@ -4,18 +4,39 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
+
+func normalizeAdaptiveRequest(request AdaptiveRequest) (AdaptiveRequest, bool, error) {
+	inferred := false
+	if request.PlanMode == "" {
+		inferred = true
+		if len(request.RequiredFeatureKeys) == 0 {
+			request.PlanMode = AdaptivePlanModeCapacityProbe
+		} else {
+			request.PlanMode = AdaptivePlanModeInitialFramework
+			request.PreferSmallestCoherentSet = true
+		}
+	}
+	if err := validateAdaptiveRequest(request); err != nil {
+		return AdaptiveRequest{}, false, err
+	}
+	return request, inferred, nil
+}
 
 func validateAdaptiveRequest(request AdaptiveRequest) error {
 	if request.SchemaVersion != AdaptiveRequestSchemaVersion {
 		return fmt.Errorf("unexpected adaptive request schema %q", request.SchemaVersion)
 	}
-	if request.RequestedCeiling <= 0 || request.RequestedCeiling > ValidatedCapacityCeiling {
-		return fmt.Errorf("requested_ceiling must be 1..%d", ValidatedCapacityCeiling)
+	if request.RequestedCeiling < 0 || request.RequestedCeiling > ValidatedSinglePlanEnvelope {
+		return fmt.Errorf("requested_ceiling must be 0..%d; zero means automatic within the validated single-plan envelope", ValidatedSinglePlanEnvelope)
 	}
-	if request.MinimumEnabledMods < 0 || request.MinimumEnabledMods > request.RequestedCeiling {
-		return errors.New("minimum_enabled_mods must be >= 0 and <= requested_ceiling")
+	if request.MinimumEnabledMods < 0 {
+		return errors.New("minimum_enabled_mods must be non-negative")
+	}
+	if request.RequestedCeiling > 0 && request.MinimumEnabledMods > request.RequestedCeiling {
+		return errors.New("minimum_enabled_mods must be <= requested_ceiling")
 	}
 	if request.FullPluginBudget < 0 || request.FullPluginBudget > maxAdaptiveFullPluginBudget {
 		return fmt.Errorf("full_plugin_budget must be 0..%d", maxAdaptiveFullPluginBudget)
@@ -32,10 +53,51 @@ func validateAdaptiveRequest(request AdaptiveRequest) error {
 	if err := validateFeatureKeys(request.RequiredFeatureKeys, "required_feature_keys", "request"); err != nil {
 		return err
 	}
-	if request.PreferSmallestCoherentSet && len(request.RequiredFeatureKeys) == 0 {
-		return errors.New("prefer_smallest_coherent_set requires required_feature_keys")
+
+	switch request.PlanMode {
+	case AdaptivePlanModeCapacityProbe:
+		if len(request.RequiredFeatureKeys) != 0 || request.MinimumEnabledMods != 0 || request.PreferSmallestCoherentSet {
+			return errors.New("capacity probe cannot contain feature goals, count minimums, or recommendation controls")
+		}
+		if request.FeatureProfileSHA256 != "" || request.BaselinePlanSHA256 != "" || request.BaselineFeatureProfileSHA256 != "" || request.ExpansionGeneration != 0 {
+			return errors.New("capacity probe cannot bind a feature profile or expansion baseline")
+		}
+	case AdaptivePlanModeInitialFramework:
+		if len(request.RequiredFeatureKeys) == 0 {
+			return errors.New("initial framework requires reviewed feature goals")
+		}
+		if !request.PreferSmallestCoherentSet {
+			return errors.New("initial framework must prefer the smallest coherent feature-complete recommendation")
+		}
+		if request.MinimumEnabledMods != 0 {
+			return errors.New("initial framework count range is a target, not a minimum or completion criterion")
+		}
+		if !validUpperSHA256(request.FeatureProfileSHA256) {
+			return errors.New("initial framework requires feature_profile_sha256")
+		}
+		if request.BaselinePlanSHA256 != "" || request.BaselineFeatureProfileSHA256 != "" || request.ExpansionGeneration != 0 {
+			return errors.New("initial framework cannot claim an expansion baseline")
+		}
+	case AdaptivePlanModeExpansionDelta:
+		if !validUpperSHA256(request.BaselinePlanSHA256) || !validUpperSHA256(request.BaselineFeatureProfileSHA256) || request.ExpansionGeneration <= 0 {
+			return errors.New("expansion delta requires baseline plan/profile SHA-256 identities and a positive generation")
+		}
+		return errors.New("expansion delta requires the Event142 baseline-set graph and is not executable in Event141")
+	default:
+		return fmt.Errorf("unsupported adaptive plan_mode %q", request.PlanMode)
 	}
 	return nil
+}
+
+func resolveAdaptiveEvaluationLimit(request AdaptiveRequest, candidateCount int) int {
+	limit := request.RequestedCeiling
+	if limit == 0 || limit > candidateCount {
+		limit = candidateCount
+	}
+	if limit > ValidatedSinglePlanEnvelope {
+		limit = ValidatedSinglePlanEnvelope
+	}
+	return limit
 }
 
 func validateAdaptiveEvidence(candidates map[string]Candidate, evidence []AdaptiveEvidence) (map[string]AdaptiveEvidence, error) {
@@ -88,6 +150,25 @@ func validateAdaptiveEvidence(candidates map[string]Candidate, evidence []Adapti
 	return byID, nil
 }
 
+func validateRequiredFeatureProviderCoverage(required []string, evidence map[string]AdaptiveEvidence) error {
+	available := make(map[string]bool)
+	for _, item := range evidence {
+		for _, feature := range item.FeatureKeys {
+			available[feature] = true
+		}
+	}
+	missing := make([]string, 0)
+	for _, feature := range required {
+		if !available[feature] {
+			missing = append(missing, feature)
+		}
+	}
+	if len(missing) != 0 {
+		return fmt.Errorf("required reviewed feature goals have no candidate provider: %s", strings.Join(missing, ","))
+	}
+	return nil
+}
+
 func validateFeatureKeys(values []string, label, owner string) error {
 	previous := ""
 	for index, value := range values {
@@ -126,35 +207,68 @@ func validUpperSHA256(value string) bool {
 	return err == nil
 }
 
-func adaptiveClosureEvidenceReason(closure []string, evidence map[string]AdaptiveEvidence) string {
-	for _, id := range closure {
+func adaptiveClosureEvidenceReasons(closure []string, evidence map[string]AdaptiveEvidence) []string {
+	ordered := append([]string(nil), closure...)
+	sort.Strings(ordered)
+	reasons := make([]string, 0)
+	for _, id := range ordered {
 		item := evidence[id]
-		switch {
-		case !item.MaintenanceEvidenceCurrent:
-			return fmt.Sprintf("candidate %q maintenance evidence is stale", id)
-		case (item.MaintenanceState == "deprecated" || item.MaintenanceState == "unknown") && !item.RequiredInfrastructure:
-			return fmt.Sprintf("candidate %q maintenance state is not admissible", id)
-		case !item.DependencyClosureComplete:
-			return fmt.Sprintf("candidate %q dependency closure is incomplete", id)
-		case !item.ConflictClosureComplete:
-			return fmt.Sprintf("candidate %q conflict closure is incomplete", id)
-		case !item.PatchClosureComplete:
-			return fmt.Sprintf("candidate %q required patch closure is incomplete", id)
-		case !item.ReviewedHandlingComplete:
-			return fmt.Sprintf("candidate %q reviewed handling is incomplete", id)
-		case !item.RuntimeCompatibilityComplete:
-			return fmt.Sprintf("candidate %q runtime compatibility is incomplete", id)
-		case item.NativeDLLCount > 0 && !item.NativeABICompatibilityComplete:
-			return fmt.Sprintf("candidate %q native ABI compatibility is incomplete", id)
-		case item.GeneratorOutputWeight > 0 && !item.GeneratorOutputsComplete:
-			return fmt.Sprintf("candidate %q generator outputs are incomplete", id)
-		case item.MCMRuntimeDebtWeight > 0 && !item.MCMSettingsPlanComplete:
-			return fmt.Sprintf("candidate %q MCM settings plan is incomplete", id)
-		case !item.RequiredLocalizationResourcesComplete:
-			return fmt.Sprintf("candidate %q required localization resources are incomplete", id)
-		case !item.SaveCompatibilityAdmissible:
-			return fmt.Sprintf("candidate %q save-compatibility evidence is not admissible", id)
+		if !item.MaintenanceEvidenceCurrent {
+			reasons = append(reasons, fmt.Sprintf("candidate %q maintenance evidence is stale", id))
+		}
+		if (item.MaintenanceState == "deprecated" || item.MaintenanceState == "unknown") && !item.RequiredInfrastructure {
+			reasons = append(reasons, fmt.Sprintf("candidate %q maintenance state is not admissible", id))
+		}
+		if !item.DependencyClosureComplete {
+			reasons = append(reasons, fmt.Sprintf("candidate %q dependency closure is incomplete", id))
+		}
+		if !item.ConflictClosureComplete {
+			reasons = append(reasons, fmt.Sprintf("candidate %q conflict closure is incomplete", id))
+		}
+		if !item.PatchClosureComplete {
+			reasons = append(reasons, fmt.Sprintf("candidate %q required patch closure is incomplete", id))
+		}
+		if !item.ReviewedHandlingComplete {
+			reasons = append(reasons, fmt.Sprintf("candidate %q reviewed handling is incomplete", id))
+		}
+		if !item.RuntimeCompatibilityComplete {
+			reasons = append(reasons, fmt.Sprintf("candidate %q runtime compatibility is incomplete", id))
+		}
+		if item.NativeDLLCount > 0 && !item.NativeABICompatibilityComplete {
+			reasons = append(reasons, fmt.Sprintf("candidate %q native ABI compatibility is incomplete", id))
+		}
+		if item.GeneratorOutputWeight > 0 && !item.GeneratorOutputsComplete {
+			reasons = append(reasons, fmt.Sprintf("candidate %q generator outputs are incomplete", id))
+		}
+		if item.MCMRuntimeDebtWeight > 0 && !item.MCMSettingsPlanComplete {
+			reasons = append(reasons, fmt.Sprintf("candidate %q MCM settings plan is incomplete", id))
+		}
+		if !item.RequiredLocalizationResourcesComplete {
+			reasons = append(reasons, fmt.Sprintf("candidate %q required localization resources are incomplete", id))
+		}
+		if !item.SaveCompatibilityAdmissible {
+			reasons = append(reasons, fmt.Sprintf("candidate %q save-compatibility evidence is not admissible", id))
 		}
 	}
-	return ""
+	return uniqueSortedStrings(reasons)
+}
+
+func adaptiveClosureEvidenceReason(closure []string, evidence map[string]AdaptiveEvidence) string {
+	return strings.Join(adaptiveClosureEvidenceReasons(closure, evidence), "; ")
+}
+
+func uniqueSortedStrings(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	sort.Strings(values)
+	result := values[:0]
+	previous := ""
+	for index, value := range values {
+		if index == 0 || value != previous {
+			result = append(result, value)
+			previous = value
+		}
+	}
+	return result
 }
