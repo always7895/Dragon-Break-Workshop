@@ -92,16 +92,19 @@ func TestStrictJSONRejectsUnknownDuplicateAndNoncanonicalKeys(t *testing.T) {
 		t.Fatalf("valid input rejected: %v", err)
 	}
 	unknown := []byte(`{"schema_version":"modops.event140-end-to-end-development-qualification-input.v1","scenario_results":[],"privacy_gate":{"clean_export_required_before_public_snapshot":true,"check_public_privacy_required_before_public_snapshot":true,"public_snapshot_created":false,"privacy_findings":0,"secret_findings":0,"evidence_sha256":"` + strings.Repeat("a", 64) + `"},"extra":1}`)
-	if _, err := decodeStrict[InputDocument](unknown, "input"); err == nil {
-		t.Fatal("unknown field accepted")
+	unknown = []byte(strings.ReplaceAll(string(unknown), `\"`, `"`))
+	if _, err := decodeStrict[InputDocument](unknown, "input"); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("expected unknown-field rejection, got %v", err)
 	}
 	duplicate := []byte(`{"schema_version":"x","schema_version":"y","scenario_results":[],"privacy_gate":{}}`)
-	if _, err := decodeStrict[InputDocument](duplicate, "input"); err == nil {
-		t.Fatal("duplicate key accepted")
+	duplicate = []byte(strings.ReplaceAll(string(duplicate), `\"`, `"`))
+	if _, err := decodeStrict[InputDocument](duplicate, "input"); err == nil || !strings.Contains(err.Error(), "duplicate JSON object key") {
+		t.Fatalf("expected duplicate-key rejection, got %v", err)
 	}
 	noncanonical := []byte(`{"SchemaVersion":"x","scenario_results":[],"privacy_gate":{}}`)
-	if _, err := decodeStrict[InputDocument](noncanonical, "input"); err == nil {
-		t.Fatal("noncanonical key accepted")
+	noncanonical = []byte(strings.ReplaceAll(string(noncanonical), `\"`, `"`))
+	if _, err := decodeStrict[InputDocument](noncanonical, "input"); err == nil || !strings.Contains(err.Error(), "canonical lowercase snake_case") {
+		t.Fatalf("expected noncanonical-key rejection, got %v", err)
 	}
 }
 
