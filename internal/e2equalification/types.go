@@ -27,9 +27,9 @@ var RequiredScenarios = []ScenarioRequirement{
 	{Code: "permission_denied_rollback", ExpectedOutcome: OutcomeRollbackEquivalent, RequiresRollback: true},
 	{Code: "same_size_source_drift_rejected", ExpectedOutcome: OutcomeRejectBeforeWrite},
 	{Code: "stale_lease_cas_rejected", ExpectedOutcome: OutcomeRejectBeforeWrite},
-	{Code: "unresolved_asset_conflict_rejected", ExpectedOutcome: OutcomeRejectBeforeWrite},
 	{Code: "unknown_generator_rejected", ExpectedOutcome: OutcomeRejectBeforeWrite},
 	{Code: "unknown_installer_rejected", ExpectedOutcome: OutcomeRejectBeforeWrite},
+	{Code: "unresolved_asset_conflict_rejected", ExpectedOutcome: OutcomeRejectBeforeWrite},
 	{Code: "utf16_secret_scan_clean", ExpectedOutcome: OutcomeClean},
 	{Code: "utf8_secret_scan_clean", ExpectedOutcome: OutcomeClean},
 }
