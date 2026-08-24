@@ -12,7 +12,9 @@ const (
 	// earlier Event141 callers. New code must use ValidatedSinglePlanEnvelope.
 	ValidatedCapacityCeiling = ValidatedSinglePlanEnvelope
 
-	AdaptiveSelectionAlgorithm = "deterministic_bounded_quality_density_greedy_v2"
+	AdaptiveSelectionAlgorithm               = "deterministic_bounded_admissible_quality_density_plus_goal_set_cover_v3"
+	AdaptiveAdmissibleSelectionAlgorithm     = "deterministic_bounded_quality_density_greedy_v2"
+	AdaptiveRecommendationSelectionAlgorithm = "deterministic_bounded_goal_focused_set_cover_v1"
 
 	AdaptivePlanModeCapacityProbe    = "CAPACITY_PROBE"
 	AdaptivePlanModeInitialFramework = "INITIAL_FRAMEWORK"
@@ -26,21 +28,22 @@ const (
 	FrameworkStatusCompleteInTarget             = "COMPLETE_IN_TARGET"
 	FrameworkStatusAboveTargetReviewRequired    = "ABOVE_TARGET_REVIEW_REQUIRED"
 
-	maxAdaptiveCatalogCandidates = 25000
-	maxAdaptiveEvidenceRecords   = 25000
-	maxAdaptiveFeatureKeysPerMod = 128
-	maxAdaptiveDomainKeysPerMod  = 32
-	maxAdaptiveFeatureGoals      = 2048
-	maxAdaptiveDomainGoals       = 64
-	maxAdaptiveFeatureKeyLength  = 128
-	maxAdaptiveReferencesPerMod  = 4096
-	maxAdaptiveCandidateIDLength = 128
-	maxAdaptiveCandidateName     = 512
-	maxAdaptiveCategoryLength    = 128
-	maxAdaptiveRiskComponent     = 1_000_000
-	maxAdaptiveNativeDLLCount    = 4096
-	maxAdaptiveFullPluginBudget  = 254
-	maxAdaptiveLightPluginBudget = 4096
+	maxAdaptiveCatalogCandidates          = 25000
+	maxAdaptiveEvidenceRecords            = 25000
+	maxAdaptiveFeatureKeysPerMod          = 128
+	maxAdaptiveDomainKeysPerMod           = 32
+	maxAdaptiveFeatureGoals               = 2048
+	maxAdaptiveDomainGoals                = 64
+	maxAdaptiveFeatureKeyLength           = 128
+	maxAdaptiveReferencesPerMod           = 4096
+	maxAdaptiveCandidateIDLength          = 128
+	maxAdaptiveCandidateName              = 512
+	maxAdaptiveCategoryLength             = 128
+	maxAdaptiveRiskComponent              = 1_000_000
+	maxAdaptiveNativeDLLCount             = 4096
+	maxAdaptiveFullPluginBudget           = 254
+	maxAdaptiveLightPluginBudget          = 4096
+	maxAdaptiveRecommendationEvaluations  = 60_000_000
 )
 
 type AdaptiveEvidence struct {
@@ -94,6 +97,8 @@ type AdaptiveProposal struct {
 	PlanMode                         string          `json:"plan_mode"`
 	PlanModeInferred                 bool            `json:"plan_mode_inferred"`
 	SelectionAlgorithm               string          `json:"selection_algorithm"`
+	AdmissibleSelectionAlgorithm     string          `json:"admissible_selection_algorithm"`
+	RecommendationSelectionAlgorithm string          `json:"recommendation_selection_algorithm"`
 	GlobalOptimalityClaimed          bool            `json:"global_optimality_claimed"`
 	GlobalEnabledModCapClaimed       bool            `json:"global_enabled_mod_cap_claimed"`
 	RealRuntimeCapacityClaimed       bool            `json:"real_runtime_capacity_claimed"`
