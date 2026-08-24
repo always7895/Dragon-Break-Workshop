@@ -180,6 +180,8 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 		PlanMode:                         request.PlanMode,
 		PlanModeInferred:                 planModeInferred,
 		SelectionAlgorithm:               AdaptiveSelectionAlgorithm,
+		AdmissibleSelectionAlgorithm:     AdaptiveAdmissibleSelectionAlgorithm,
+		RecommendationSelectionAlgorithm: AdaptiveRecommendationSelectionAlgorithm,
 		GlobalOptimalityClaimed:          false,
 		GlobalEnabledModCapClaimed:       false,
 		RealRuntimeCapacityClaimed:       false,
