@@ -72,6 +72,6 @@
     "internal/e2equalification/types.go": {"git_blob_sha": "ab1f60866f5bea9182b0ac0fe0c878fe5df7eb66"},
     "schemas/event140-end-to-end-development-qualification-input.schema.json": {"git_blob_sha": "1cedc9f1b3e08ddebf7b13f8c2c3db5a7c113160"},
     "schemas/event140-end-to-end-development-qualification.schema.json": {"git_blob_sha": "fc472b5b07bf20cf02d9661ae4b6002a6a1dc28b"},
-    "scripts/check_public_privacy.py": {"git_blob_sha": "1a85740b51a2f3b2faed0203e2852da4ec5b35fc"}
+    "scripts/check_public_privacy.py": {"git_blob_sha": "eb2bfa8a5426b5bc11f1ad13b42f31778c9aa4ab"}
   }
 }
