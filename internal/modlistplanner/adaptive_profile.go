@@ -34,6 +34,74 @@ func initialFrameworkRequiredDomainKeys() []string {
 	}
 }
 
+// InitialFrameworkRequiredDomainKeys returns a defensive copy of the exact
+// mandatory-domain set for the first playable framework.
+func InitialFrameworkRequiredDomainKeys() []string {
+	return append([]string(nil), initialFrameworkRequiredDomainKeys()...)
+}
+
+// InitialFrameworkFeatureProfileSHA256 validates the caller's reviewed,
+// fine-grained feature inventory and binds it to the exact mandatory-domain
+// set. Callers cannot substitute an arbitrary profile identity.
+func InitialFrameworkFeatureProfileSHA256(requiredFeatures []string) (string, error) {
+	features := append([]string(nil), requiredFeatures...)
+	if len(features) == 0 {
+		return "", fmt.Errorf("initial framework requires reviewed feature goals")
+	}
+	if len(features) > maxAdaptiveFeatureGoals {
+		return "", fmt.Errorf("required_feature_keys exceeds %d entries", maxAdaptiveFeatureGoals)
+	}
+	if err := validateFeatureKeys(features, "required_feature_keys", "initial framework profile"); err != nil {
+		return "", err
+	}
+	return adaptiveFeatureProfileIdentity(features, initialFrameworkRequiredDomainKeys()), nil
+}
+
+// NewInitialFrameworkRequest creates the only canonical Event141 request for
+// the first playable framework. The 850-1000 range is intentionally absent
+// from request minimums because it is a reviewed target, not a count gate.
+func NewInitialFrameworkRequest(requiredFeatures []string, requestedCeiling, fullPluginBudget, lightPluginBudget, compositionRiskBudget int) (AdaptiveRequest, error) {
+	features := append([]string(nil), requiredFeatures...)
+	domains := InitialFrameworkRequiredDomainKeys()
+	profileSHA, err := InitialFrameworkFeatureProfileSHA256(features)
+	if err != nil {
+		return AdaptiveRequest{}, err
+	}
+	request := AdaptiveRequest{
+		SchemaVersion:             AdaptiveRequestSchemaVersion,
+		PlanMode:                  AdaptivePlanModeInitialFramework,
+		RequestedCeiling:          requestedCeiling,
+		FullPluginBudget:          fullPluginBudget,
+		LightPluginBudget:         lightPluginBudget,
+		CompositionRiskBudget:     compositionRiskBudget,
+		RequiredFeatureKeys:       features,
+		RequiredDomainKeys:        domains,
+		PreferSmallestCoherentSet: true,
+		FeatureProfileSHA256:      profileSHA,
+	}
+	if err := validateAdaptiveRequest(request); err != nil {
+		return AdaptiveRequest{}, err
+	}
+	return request, nil
+}
+
+// NewAdaptiveCapacityProbeRequest constructs a synthetic processing-envelope
+// probe. It emits no product recommendation and never claims runtime capacity.
+func NewAdaptiveCapacityProbeRequest(requestedCeiling, fullPluginBudget, lightPluginBudget, compositionRiskBudget int) (AdaptiveRequest, error) {
+	request := AdaptiveRequest{
+		SchemaVersion:         AdaptiveRequestSchemaVersion,
+		PlanMode:              AdaptivePlanModeCapacityProbe,
+		RequestedCeiling:      requestedCeiling,
+		FullPluginBudget:      fullPluginBudget,
+		LightPluginBudget:     lightPluginBudget,
+		CompositionRiskBudget: compositionRiskBudget,
+	}
+	if err := validateAdaptiveRequest(request); err != nil {
+		return AdaptiveRequest{}, err
+	}
+	return request, nil
+}
+
 func validateInitialFrameworkDomainKeys(values []string) error {
 	if len(values) > maxAdaptiveDomainGoals {
 		return fmt.Errorf("required_domain_keys exceeds %d entries", maxAdaptiveDomainGoals)
