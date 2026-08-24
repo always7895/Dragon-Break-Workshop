@@ -61,8 +61,8 @@ jobs:
             'unknown_generator_rejection_required','load_order_cycle_rejection_required','unresolved_asset_conflict_rejection_required',
             'utf8_secret_scan_clean_required','utf16_secret_scan_clean_required','clean_export_required_before_public_snapshot',
             'check_public_privacy_required_before_public_snapshot','public_snapshot_not_created_required',
-            'public_privacy_scanner_byte_binding_required','public_privacy_scanner_self_test_required','strict_input_json_required',
-            'duplicate_json_keys_rejected','unknown_input_fields_rejected','noncanonical_json_key_casing_rejected',
+            'public_privacy_scanner_byte_binding_required','public_privacy_scanner_self_test_required','private_identity_forbid_term_required',
+            'strict_input_json_required','duplicate_json_keys_rejected','unknown_input_fields_rejected','noncanonical_json_key_casing_rejected',
             'bounded_control_document_bytes_required','opened_file_identity_stability_required','deterministic_output_required'
           )
           foreach ($name in $mustTrue) {
