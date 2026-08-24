@@ -70,7 +70,7 @@ func validCanonicalIdentity(value string) bool {
 
 func looksLikeAbsoluteOrRedirectingPath(value string) bool {
 	normalized := strings.ReplaceAll(value, "\\", "/")
-	if strings.HasPrefix(normalized, "/") || strings.HasPrefix(normalized, "~/") {
+	if strings.Contains(normalized, "://") || strings.HasPrefix(normalized, "/") || strings.HasPrefix(normalized, "~/") {
 		return true
 	}
 	if len(normalized) >= 3 && ((normalized[0] >= 'A' && normalized[0] <= 'Z') || (normalized[0] >= 'a' && normalized[0] <= 'z')) && normalized[1] == ':' && normalized[2] == '/' {
