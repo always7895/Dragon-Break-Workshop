@@ -19,7 +19,7 @@
   "plan_modes": {
     "CAPACITY_PROBE": {
       "purpose": "Bounded synthetic processing qualification only",
-      "feature_goals_allowed": false,
+      "feature_or_domain_goals_allowed": false,
       "minimum_count_allowed": false,
       "product_recommendation_emitted": false,
       "real_runtime_capacity_claimed": false
@@ -32,7 +32,12 @@
       "target_range_is_completion_criterion": false,
       "count_padding_allowed": false,
       "reviewed_feature_profile_required": true,
+      "canonical_mandatory_domain_set_required": true,
+      "mandatory_domain_count": 20,
+      "required_domain_coverage_percent": 100,
       "required_feature_coverage_percent": 100,
+      "feature_profile_hash_must_be_recomputed_from_canonical_domains_and_features": true,
+      "caller_supplied_unverified_profile_hash_allowed": false,
       "completion_below_target_allowed_when_feature_complete": true,
       "completion_above_target_requires_review": true,
       "required_profile": "config/event141-initial-framework-profile.json"
@@ -44,18 +49,27 @@
       "positive_generation_required": true,
       "delta_only": true,
       "silent_feature_regression_allowed": false,
+      "silent_domain_regression_allowed": false,
       "silent_removal_or_replacement_allowed": false,
       "executable_in_event141": false,
       "baseline_set_graph_required": true,
       "deferred_event": 142
     }
   },
+  "feature_profile_identity": {
+    "schema": "modops.event141-initial-framework-feature-profile.v1",
+    "profile_id": "initial-playable-framework-v1",
+    "canonical_domain_keys_exact_match_required": true,
+    "required_feature_keys_sorted_unique_required": true,
+    "hash_encoding": "length_prefixed_utf8_sha256_uppercase",
+    "identity_drift_fails_closed": true
+  },
   "selection": {
     "algorithm": "deterministic_bounded_quality_density_greedy_v2",
     "global_optimality_claimed": false,
     "adaptive_recommendation_required": true,
     "admissible_and_recommended_frontiers_separate": true,
-    "smallest_coherent_feature_complete_recommendation_required": true,
+    "smallest_coherent_feature_and_domain_complete_recommendation_required": true,
     "selected_blocked_suppressed_sets_must_be_disjoint": true,
     "all_independent_candidate_blockers_reported": true,
     "dependency_selected_candidate_must_not_remain_blocked": true,
@@ -79,7 +93,8 @@
     "composition_risk_budget",
     "quality_density",
     "maintenance_evidence",
-    "reviewed_feature_provider_coverage"
+    "reviewed_feature_provider_coverage",
+    "mandatory_domain_provider_coverage"
   ],
   "composition_risk_dimensions": [
     "patch_debt",
@@ -93,12 +108,13 @@
   ],
   "anti_bloat": {
     "reviewed_feature_keys_required": true,
-    "feature_keys_canonical_and_bounded": true,
+    "domain_labels_alone_are_not_fine_grained_capabilities": true,
+    "feature_and_domain_keys_canonical_and_bounded": true,
     "duplicate_functionality_suppression_required": true,
     "featureless_required_infrastructure_allowed_only_through_dependency_closure": true,
     "count_only_additions_allowed": false,
     "count_minimum_as_completion_proxy_allowed": false,
-    "smallest_coherent_feature_complete_set_preferred": true,
+    "smallest_coherent_feature_and_domain_complete_set_preferred": true,
     "selected_blocked_suppressed_accounting_required": true
   },
   "boundedness": {
@@ -107,7 +123,9 @@
     "dependency_or_conflict_reference_ceiling_per_mod": 4096,
     "duplicate_dependency_or_conflict_reference_allowed": false,
     "feature_key_ceiling_per_mod": 128,
+    "domain_key_ceiling_per_mod": 32,
     "required_feature_goal_ceiling": 2048,
+    "required_domain_goal_ceiling": 64,
     "candidate_id_length_ceiling": 128,
     "candidate_name_length_ceiling": 512,
     "category_length_ceiling": 128,
@@ -188,6 +206,9 @@
     "initial_framework_complete_in_850_to_1000_target",
     "initial_framework_complete_below_target_without_padding",
     "initial_framework_above_1000_requires_review",
+    "mandatory_domain_set_exact_match_required",
+    "feature_profile_identity_recomputed_and_verified",
+    "feature_or_domain_provider_missing_rejected",
     "count_minimum_completion_proxy_rejected",
     "expansion_delta_requires_event142_baseline_set_graph",
     "hardware_limited_below_requested_limit",
@@ -199,7 +220,6 @@
     "featureless_infrastructure_standalone_padding_rejected",
     "featureless_infrastructure_dependency_closure_allowed",
     "selected_dependency_removed_from_blocked_set",
-    "required_feature_provider_missing_rejected",
     "stale_maintenance_rejected",
     "native_abi_incomplete_rejected",
     "risk_component_overflow_or_ceiling_rejected",
