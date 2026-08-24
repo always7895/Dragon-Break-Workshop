@@ -31,11 +31,11 @@ const (
 )
 
 const (
-	DecisionKeepCurrent                  = "KEEP_CURRENT"
-	DecisionUpdateCurrent                = "UPDATE_CURRENT"
-	DecisionReplaceFull                  = "REPLACE_FULL"
-	DecisionReplacePartialWithCompanions = "REPLACE_PARTIAL_WITH_COMPANIONS"
-	DecisionRetainRequiredLegacy         = "RETAIN_REQUIRED_LEGACY"
+	DecisionKeepCurrent                   = "KEEP_CURRENT"
+	DecisionUpdateCurrent                 = "UPDATE_CURRENT"
+	DecisionReplaceFull                   = "REPLACE_FULL"
+	DecisionReplacePartialWithCompanions  = "REPLACE_PARTIAL_WITH_COMPANIONS"
+	DecisionRetainRequiredLegacy          = "RETAIN_REQUIRED_LEGACY"
 	DecisionRetainUntilMigrationValidated = "RETAIN_UNTIL_MIGRATION_VALIDATED"
 	DecisionDeprecateAfterCanaryPass      = "DEPRECATE_AFTER_CANARY_PASS"
 	DecisionCleanupCandidateAfterFreeze   = "CLEANUP_CANDIDATE_AFTER_FREEZE"
