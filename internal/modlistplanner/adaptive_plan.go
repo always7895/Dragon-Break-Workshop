@@ -21,16 +21,23 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 		return AdaptiveProposal{}, err
 	}
 	candidates = normalizeAdaptiveCandidates(candidates)
-	if err := validateAdaptiveRequest(request); err != nil {
+	request, planModeInferred, err := normalizeAdaptiveRequest(request)
+	if err != nil {
 		return AdaptiveProposal{}, err
 	}
 	evidenceByID, err := validateAdaptiveEvidence(candidates, evidence)
 	if err != nil {
 		return AdaptiveProposal{}, err
 	}
+	if err := validateRequiredFeatureProviderCoverage(request.RequiredFeatureKeys, evidenceByID); err != nil {
+		return AdaptiveProposal{}, err
+	}
 	semanticInputSHA := adaptiveSemanticInputIdentity(profile.Envelope, candidates, request, evidenceByID)
 
-	target := request.RequestedCeiling
+	target := resolveAdaptiveEvaluationLimit(request, len(candidates))
+	if target <= 0 {
+		return AdaptiveProposal{}, fmt.Errorf("%w: resolved evaluation limit is zero", ErrPlanInfeasible)
+	}
 	riskBudget := request.CompositionRiskBudget
 	hardwareBudget := adaptiveHardwareRiskBudget(profile.Envelope)
 	if riskBudget == 0 || riskBudget > hardwareBudget {
@@ -41,6 +48,7 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 		plannerState: plannerState{selected: make(map[string]bool, len(candidates))},
 		features:     make(map[string]bool),
 	}
+	var recommendation *adaptiveRecommendation
 	blocked := make(map[string]string)
 	ids := make([]string, 0, len(candidates))
 	for id := range candidates {
@@ -64,140 +72,212 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 		if len(state.selected) >= target {
 			break
 		}
-		if request.PreferSmallestCoherentSet && len(state.selected) >= request.MinimumEnabledMods && requiredFeaturesCovered(request.RequiredFeatureKeys, state.features) {
-			break
-		}
 		if state.selected[id] {
 			continue
 		}
-		closure, reason := dependencyClosure(id, candidates, state.selected)
-		if reason != "" {
-			blocked[id] = reason
+		closure, dependencyReason := dependencyClosure(id, candidates, state.selected)
+		if dependencyReason != "" {
+			blocked[id] = dependencyReason
 			continue
 		}
+
+		reasons := make([]string, 0)
 		if !candidateAddsUniqueReviewedCapability(id, evidenceByID, state.features) {
-			blocked[id] = "candidate adds no unique reviewed capability"
-			continue
+			reasons = append(reasons, "candidate adds no unique reviewed capability")
 		}
 		if len(state.selected)+len(closure) > target {
-			blocked[id] = "dependency closure would exceed requested capacity ceiling"
-			continue
+			reasons = append(reasons, "dependency closure would exceed resolved single-plan evaluation limit")
 		}
-		if reason = adaptiveClosureEvidenceReason(closure, evidenceByID); reason != "" {
-			blocked[id] = reason
-			continue
+		reasons = append(reasons, adaptiveClosureEvidenceReasons(closure, evidenceByID)...)
+		if reason := closureEligibilityReason(closure, candidates); reason != "" {
+			reasons = append(reasons, reason)
 		}
-		if reason = closureEligibilityReason(closure, candidates); reason != "" {
-			blocked[id] = reason
-			continue
-		}
-		if reason = adaptiveConflictReason(closure, candidates, state.selected); reason != "" {
-			blocked[id] = reason
-			continue
-		}
+		reasons = append(reasons, adaptiveConflictReasons(closure, candidates, state.selected)...)
 		resourceRequest := Request{FullPluginBudget: request.FullPluginBudget, LightPluginBudget: request.LightPluginBudget}
-		if reason = resourceReason(closure, candidates, profile.Envelope, resourceRequest, state.plannerState); reason != "" {
-			blocked[id] = reason
+		if reason := resourceReason(closure, candidates, profile.Envelope, resourceRequest, state.plannerState); reason != "" {
+			reasons = append(reasons, reason)
+		}
+		closureRisk, riskOK := adaptiveClosureRisk(closure, evidenceByID)
+		if !riskOK || closureRisk > math.MaxInt-state.compositionRisk {
+			reasons = append(reasons, "composition risk accounting overflow")
+		} else if state.compositionRisk+closureRisk > riskBudget {
+			reasons = append(reasons, "composition risk budget exceeded")
+		}
+		if reasons = uniqueSortedStrings(reasons); len(reasons) != 0 {
+			blocked[id] = strings.Join(reasons, "; ")
 			continue
 		}
-		closureRisk, ok := adaptiveClosureRisk(closure, evidenceByID)
-		if !ok || closureRisk > math.MaxInt-state.compositionRisk {
-			blocked[id] = "composition risk accounting overflow"
-			continue
-		}
-		if state.compositionRisk+closureRisk > riskBudget {
-			blocked[id] = "composition risk budget exceeded"
-			continue
-		}
+
 		if err := addClosure(closure, candidates, &state.plannerState); err != nil {
 			return AdaptiveProposal{}, err
 		}
 		state.compositionRisk += closureRisk
 		for _, closureID := range closure {
+			// A candidate may first be rejected as a standalone root and later be
+			// admitted legitimately through another root's dependency closure.
+			// Selected, blocked, and suppressed result sets must remain disjoint.
+			delete(blocked, closureID)
 			for _, feature := range evidenceByID[closureID].FeatureKeys {
 				state.features[feature] = true
 			}
 		}
+		if request.PlanMode == AdaptivePlanModeInitialFramework && recommendation == nil && requiredFeaturesCovered(request.RequiredFeatureKeys, state.features) {
+			recommendation = snapshotAdaptiveRecommendation(state)
+		}
 	}
 
+	if len(state.selected) == 0 {
+		return AdaptiveProposal{}, fmt.Errorf("%w: no candidates passed all adaptive fail-closed gates", ErrPlanInfeasible)
+	}
 	coveredRequired := countCoveredFeatures(request.RequiredFeatureKeys, state.features)
 	if coveredRequired != len(request.RequiredFeatureKeys) {
 		missing := missingRequiredFeatures(request.RequiredFeatureKeys, state.features)
 		return AdaptiveProposal{}, fmt.Errorf("%w: required feature coverage incomplete: %s", ErrPlanInfeasible, strings.Join(missing, ","))
 	}
-	if request.MinimumEnabledMods > 0 && len(state.selected) < request.MinimumEnabledMods {
-		return AdaptiveProposal{}, fmt.Errorf("%w: selected %d mods, minimum is %d", ErrPlanInfeasible, len(state.selected), request.MinimumEnabledMods)
-	}
-	if len(state.selected) == 0 {
-		return AdaptiveProposal{}, fmt.Errorf("%w: no candidates passed all adaptive fail-closed gates", ErrPlanInfeasible)
+	if request.PlanMode == AdaptivePlanModeInitialFramework && recommendation == nil {
+		return AdaptiveProposal{}, fmt.Errorf("%w: initial framework recommendation was not captured", ErrPlanInfeasible)
 	}
 
-	selectedIDs := make([]string, 0, len(state.selected))
-	for id := range state.selected {
-		selectedIDs = append(selectedIDs, id)
+	selected := adaptiveSelectedMods(state.selected, candidates)
+	recommended := []SelectedMod(nil)
+	recommendedTotals := ResourceTotals{}
+	recommendedFull := 0
+	recommendedLight := 0
+	recommendedRisk := 0
+	frameworkStatus := FrameworkStatusNotApplicable
+	frameworkComplete := false
+	if recommendation != nil {
+		recommended = adaptiveSelectedMods(recommendation.selected, candidates)
+		recommendedTotals = recommendation.totals
+		recommendedFull = recommendation.full
+		recommendedLight = recommendation.light
+		recommendedRisk = recommendation.compositionRisk
+		frameworkStatus, frameworkComplete = initialFrameworkStatus(len(recommended))
 	}
-	sort.Strings(selectedIDs)
-	selected := make([]SelectedMod, 0, len(selectedIDs))
-	for _, id := range selectedIDs {
+
+	blockedMods := adaptiveBlockedMods(blocked)
+	suppressed := adaptiveSuppressedMods(ids, state.selected, blocked, len(state.selected) >= target)
+
+	proposal := AdaptiveProposal{
+		SchemaVersion:                    AdaptiveProposalSchemaVersion,
+		PlanMode:                         request.PlanMode,
+		PlanModeInferred:                 planModeInferred,
+		SelectionAlgorithm:               AdaptiveSelectionAlgorithm,
+		GlobalOptimalityClaimed:          false,
+		GlobalEnabledModCapClaimed:       false,
+		RealRuntimeCapacityClaimed:       false,
+		ValidatedSinglePlanEnvelope:      ValidatedSinglePlanEnvelope,
+		ResolvedEvaluationLimit:          target,
+		AdmissibleEnabledModCount:        len(state.selected),
+		RecommendedEnabledModCount:       len(recommended),
+		RequiredFeatureCount:             len(request.RequiredFeatureKeys),
+		CoveredRequiredFeatureCount:      coveredRequired,
+		RequiredFeatureCoverageComplete:  coveredRequired == len(request.RequiredFeatureKeys),
+		FeatureProfileSHA256:             request.FeatureProfileSHA256,
+		InitialFrameworkTargetMinimum:    InitialFrameworkTargetMinimum,
+		InitialFrameworkTargetMaximum:    InitialFrameworkTargetMaximum,
+		TargetRangeIsCompletionCriterion: false,
+		InitialFrameworkStatus:           frameworkStatus,
+		InitialFrameworkComplete:         frameworkComplete,
+		ExpansionPlanningReady:           false,
+		BaselinePlanSHA256:                request.BaselinePlanSHA256,
+		BaselineFeatureProfileSHA256:      request.BaselineFeatureProfileSHA256,
+		ExpansionGeneration:              request.ExpansionGeneration,
+		FullPluginCount:                  state.full,
+		LightPluginCount:                 state.light,
+		RecommendedFullPluginCount:       recommendedFull,
+		RecommendedLightPluginCount:      recommendedLight,
+		CPUWeightBudget:                  cpuWeightBudget(profile.Envelope),
+		CompositionRiskBudget:            riskBudget,
+		CompositionRiskUsed:              state.compositionRisk,
+		RecommendedCompositionRiskUsed:   recommendedRisk,
+		Selected:                         selected,
+		Recommended:                      recommended,
+		Totals:                           state.totals,
+		RecommendedTotals:                recommendedTotals,
+		Blocked:                          blockedMods,
+		Suppressed:                       suppressed,
+		SemanticInputSHA256:              semanticInputSHA,
+		RawInputBytesBound:               false,
+		ProposalOnly:                     true,
+		FormalProfileWrite:               false,
+		ModActivation:                    false,
+		LOOTApply:                        false,
+		LoadOrderApply:                   false,
+		CloudAutoInvocation:              false,
+	}
+	proposal.ProposalSHA256 = adaptiveProposalIdentity(proposal)
+	return proposal, nil
+}
+
+func snapshotAdaptiveRecommendation(state adaptiveState) *adaptiveRecommendation {
+	selected := make(map[string]bool, len(state.selected))
+	for id, value := range state.selected {
+		if value {
+			selected[id] = true
+		}
+	}
+	return &adaptiveRecommendation{
+		selected:        selected,
+		totals:          state.totals,
+		full:            state.full,
+		light:           state.light,
+		compositionRisk: state.compositionRisk,
+	}
+}
+
+func initialFrameworkStatus(count int) (string, bool) {
+	switch {
+	case count < InitialFrameworkTargetMinimum:
+		return FrameworkStatusCompleteBelowTargetNoPadding, true
+	case count <= InitialFrameworkTargetMaximum:
+		return FrameworkStatusCompleteInTarget, true
+	default:
+		return FrameworkStatusAboveTargetReviewRequired, false
+	}
+}
+
+func adaptiveSelectedMods(selected map[string]bool, candidates map[string]Candidate) []SelectedMod {
+	ids := make([]string, 0, len(selected))
+	for id, value := range selected {
+		if value {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	mods := make([]SelectedMod, 0, len(ids))
+	for _, id := range ids {
 		candidate := candidates[id]
-		selected = append(selected, SelectedMod{ID: id, Name: candidate.Name, PluginClass: candidate.PluginClass})
+		mods = append(mods, SelectedMod{ID: id, Name: candidate.Name, PluginClass: candidate.PluginClass})
 	}
+	return mods
+}
 
-	blockedIDs := make([]string, 0, len(blocked))
+func adaptiveBlockedMods(blocked map[string]string) []BlockedMod {
+	ids := make([]string, 0, len(blocked))
 	for id := range blocked {
-		blockedIDs = append(blockedIDs, id)
+		ids = append(ids, id)
 	}
-	sort.Strings(blockedIDs)
-	blockedMods := make([]BlockedMod, 0, len(blockedIDs))
-	for _, id := range blockedIDs {
-		blockedMods = append(blockedMods, BlockedMod{ID: id, Reason: blocked[id]})
+	sort.Strings(ids)
+	mods := make([]BlockedMod, 0, len(ids))
+	for _, id := range ids {
+		mods = append(mods, BlockedMod{ID: id, Reason: blocked[id]})
 	}
+	return mods
+}
 
+func adaptiveSuppressedMods(ids []string, selected map[string]bool, blocked map[string]string, limitReached bool) []SuppressedMod {
 	suppressed := make([]SuppressedMod, 0)
 	for _, id := range ids {
-		if state.selected[id] || blocked[id] != "" {
+		if selected[id] || blocked[id] != "" {
 			continue
 		}
-		reason := "candidate was outside the deterministic recommendation frontier"
-		if len(state.selected) >= target {
-			reason = "requested capacity ceiling reached"
-		} else if request.PreferSmallestCoherentSet && len(state.selected) >= request.MinimumEnabledMods && requiredFeaturesCovered(request.RequiredFeatureKeys, state.features) {
-			reason = "smallest coherent reviewed feature set completed"
+		reason := "candidate was outside the deterministic admissible frontier"
+		if limitReached {
+			reason = "resolved single-plan evaluation limit reached"
 		}
 		suppressed = append(suppressed, SuppressedMod{ID: id, Reason: reason})
 	}
 	sort.Slice(suppressed, func(i, j int) bool { return suppressed[i].ID < suppressed[j].ID })
-
-	count := len(state.selected)
-	proposal := AdaptiveProposal{
-		SchemaVersion:                   AdaptiveProposalSchemaVersion,
-		SelectionAlgorithm:              AdaptiveSelectionAlgorithm,
-		GlobalOptimalityClaimed:         false,
-		CapacityCeiling:                 ValidatedCapacityCeiling,
-		RequestedCeiling:                request.RequestedCeiling,
-		AdmissibleEnabledModCount:       count,
-		RecommendedEnabledModCount:      count,
-		RequiredFeatureCount:            len(request.RequiredFeatureKeys),
-		CoveredRequiredFeatureCount:     coveredRequired,
-		RequiredFeatureCoverageComplete: true,
-		FullPluginCount:                 state.full,
-		LightPluginCount:                state.light,
-		CPUWeightBudget:                 cpuWeightBudget(profile.Envelope),
-		CompositionRiskBudget:           riskBudget,
-		CompositionRiskUsed:             state.compositionRisk,
-		Selected:                        selected,
-		Totals:                          state.totals,
-		Blocked:                         blockedMods,
-		Suppressed:                      suppressed,
-		SemanticInputSHA256:             semanticInputSHA,
-		RawInputBytesBound:              false,
-		ProposalOnly:                    true,
-		FormalProfileWrite:              false,
-		ModActivation:                   false,
-		LOOTApply:                       false,
-		LoadOrderApply:                  false,
-		CloudAutoInvocation:             false,
-	}
-	proposal.ProposalSHA256 = adaptiveProposalIdentity(proposal)
-	return proposal, nil
+	return suppressed
 }
