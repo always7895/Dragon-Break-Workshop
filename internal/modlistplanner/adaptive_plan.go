@@ -32,6 +32,9 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	if err := validateRequiredFeatureProviderCoverage(request.RequiredFeatureKeys, evidenceByID); err != nil {
 		return AdaptiveProposal{}, err
 	}
+	if err := validateRequiredDomainProviderCoverage(request.RequiredDomainKeys, evidenceByID); err != nil {
+		return AdaptiveProposal{}, err
+	}
 	semanticInputSHA := adaptiveSemanticInputIdentity(profile.Envelope, candidates, request, evidenceByID)
 
 	target := resolveAdaptiveEvaluationLimit(request, len(candidates))
@@ -47,6 +50,7 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	state := adaptiveState{
 		plannerState: plannerState{selected: make(map[string]bool, len(candidates))},
 		features:     make(map[string]bool),
+		domains:      make(map[string]bool),
 	}
 	var recommendation *adaptiveRecommendation
 	blocked := make(map[string]string)
@@ -120,8 +124,11 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 			for _, feature := range evidenceByID[closureID].FeatureKeys {
 				state.features[feature] = true
 			}
+			for _, domain := range evidenceByID[closureID].DomainKeys {
+				state.domains[domain] = true
+			}
 		}
-		if request.PlanMode == AdaptivePlanModeInitialFramework && recommendation == nil && requiredFeaturesCovered(request.RequiredFeatureKeys, state.features) {
+		if request.PlanMode == AdaptivePlanModeInitialFramework && recommendation == nil && requiredFeaturesCovered(request.RequiredFeatureKeys, state.features) && requiredDomainsCovered(request.RequiredDomainKeys, state.domains) {
 			recommendation = snapshotAdaptiveRecommendation(state)
 		}
 	}
@@ -133,6 +140,11 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	if coveredRequired != len(request.RequiredFeatureKeys) {
 		missing := missingRequiredFeatures(request.RequiredFeatureKeys, state.features)
 		return AdaptiveProposal{}, fmt.Errorf("%w: required feature coverage incomplete: %s", ErrPlanInfeasible, strings.Join(missing, ","))
+	}
+	coveredDomains := countCoveredDomains(request.RequiredDomainKeys, state.domains)
+	if coveredDomains != len(request.RequiredDomainKeys) {
+		missing := missingRequiredDomains(request.RequiredDomainKeys, state.domains)
+		return AdaptiveProposal{}, fmt.Errorf("%w: required framework-domain coverage incomplete: %s", ErrPlanInfeasible, strings.Join(missing, ","))
 	}
 	if request.PlanMode == AdaptivePlanModeInitialFramework && recommendation == nil {
 		return AdaptiveProposal{}, fmt.Errorf("%w: initial framework recommendation was not captured", ErrPlanInfeasible)
@@ -173,6 +185,9 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 		RequiredFeatureCount:             len(request.RequiredFeatureKeys),
 		CoveredRequiredFeatureCount:      coveredRequired,
 		RequiredFeatureCoverageComplete:  coveredRequired == len(request.RequiredFeatureKeys),
+		RequiredDomainCount:              len(request.RequiredDomainKeys),
+		CoveredRequiredDomainCount:       coveredDomains,
+		RequiredDomainCoverageComplete:   coveredDomains == len(request.RequiredDomainKeys),
 		FeatureProfileSHA256:             request.FeatureProfileSHA256,
 		InitialFrameworkTargetMinimum:    InitialFrameworkTargetMinimum,
 		InitialFrameworkTargetMaximum:    InitialFrameworkTargetMaximum,
