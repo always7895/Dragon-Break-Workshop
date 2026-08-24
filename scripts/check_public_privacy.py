@@ -16,7 +16,6 @@ TEXT_RULES = (
     ("unc_absolute_path", re.compile(r"\\\\[^\\/\r\n]+[\\/][^\\/\r\n]+")),
     ("unix_user_path", re.compile(r"/(?:home|Users)/[^/\s\"']+/")),
     ("wsl_user_path", re.compile(r"/mnt/[a-zA-Z]/Users/[^/\s\"']+/")),
-    ("development_repo_url", re.compile(r"(?i)(?:github\.com|api\.github\.com/repos)/[^\s/]+/Skyrim-ModOps(?:\b|/)")),
     ("development_commit_sha", re.compile(r"(?i)\b(?:head_sha|commit_sha|base_sha|validated_implementation_head_sha|development_commit_sha)\b\s*[:=]\s*[\"']?[0-9a-f]{40}\b")),
     ("development_platform_id", re.compile(r"(?i)\b(?:workflow_id|job_id|check_suite_id|artifact_id|installation_id)\b\s*[:=]\s*[\"']?\d{3,}\b")),
     ("profile_or_account_value", re.compile(r"(?i)\b(?:profile_name|os_account_name)\b\s*[:=]\s*[\"'][^\"']+[\"']")),
@@ -31,7 +30,7 @@ TEXT_RULES = (
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, help="clean export root to scan")
-    parser.add_argument("--forbid-term", action="append", default=[], help="additional private identity term to reject")
+    parser.add_argument("--forbid-term", action="append", default=[], help="private identity term to reject; may be repeated")
     parser.add_argument("--max-file-bytes", type=int, default=DEFAULT_MAX_FILE_BYTES)
     return parser.parse_args()
 
@@ -42,6 +41,21 @@ def implicit_forbidden_terms() -> list[str]:
         value = os.environ.get(name, "").strip()
         if value:
             terms.append(value)
+    return terms
+
+
+def normalized_forbidden_terms(explicit_terms: list[str]) -> list[str]:
+    terms: list[str] = []
+    seen: set[str] = set()
+    for raw in explicit_terms + implicit_forbidden_terms():
+        value = raw.strip()
+        folded = value.casefold()
+        if not value or folded in seen:
+            continue
+        seen.add(folded)
+        terms.append(value)
+    if not terms:
+        raise ValueError("at least one private identity forbid term is required")
     return terms
 
 
@@ -63,8 +77,7 @@ def scan_text(text: str, forbidden_terms: list[str]) -> set[str]:
             findings.add(code)
     lowered = text.casefold()
     for term in forbidden_terms:
-        term = term.strip()
-        if term and term.casefold() in lowered:
+        if term.casefold() in lowered:
             findings.add("forbidden_private_identity")
             break
     return findings
@@ -79,6 +92,8 @@ def scan(root: Path, forbidden_terms: list[str], max_file_bytes: int) -> list[tu
 
     for path in sorted(root.rglob("*"), key=lambda p: p.as_posix().casefold()):
         rel = path.relative_to(root).as_posix()
+        for code in sorted(scan_text(rel, forbidden_terms)):
+            findings.append((rel, code))
         if path.name == ".git" or "/.git/" in f"/{rel}/":
             findings.append((rel, "inherited_git_history"))
             continue
@@ -116,8 +131,8 @@ def scan(root: Path, forbidden_terms: list[str], max_file_bytes: int) -> list[tu
 def main() -> int:
     args = parse_args()
     root = Path(args.root)
-    forbidden_terms = args.forbid_term + implicit_forbidden_terms()
     try:
+        forbidden_terms = normalized_forbidden_terms(args.forbid_term)
         findings = scan(root, forbidden_terms, args.max_file_bytes)
     except Exception as exc:
         print(f"PUBLIC_PRIVACY_SCAN=ERROR type={type(exc).__name__}", file=sys.stderr)
