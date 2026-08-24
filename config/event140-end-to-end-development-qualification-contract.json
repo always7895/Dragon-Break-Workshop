@@ -29,6 +29,11 @@
   "public_snapshot_not_created_required": true,
   "public_privacy_scanner_byte_binding_required": true,
   "public_privacy_scanner_self_test_required": true,
+  "public_privacy_directory_scan_fail_closed_required": true,
+  "public_privacy_reparse_point_rejection_required": true,
+  "public_privacy_casefold_collision_rejection_required": true,
+  "public_privacy_extended_development_metadata_scan_required": true,
+  "public_privacy_utf16_bom_scan_required": true,
   "private_owner_forbid_identity_required": true,
   "private_repository_forbid_identity_required": true,
   "strict_input_json_required": true,
@@ -64,15 +69,15 @@
   "raw_provider_url_serialization_allowed": false,
   "raw_review_rationale_serialization_allowed": false,
   "bound_files": {
-    ".github/workflows/event140-end-to-end-development-qualification.yml": {"git_blob_sha": "0a44d5b6c5ef3083dad3f4823566400a117f083e"},
+    ".github/workflows/event140-end-to-end-development-qualification.yml": {"git_blob_sha": "8b5185ef062777d47d738e20f0772b76fb9cb78c"},
     "cmd/modops-end-to-end-development-qualification/main.go": {"git_blob_sha": "04239135d1dec6f8a072dfb75885f3293c3349ab"},
-    "config/event140-end-to-end-development-qualification-policy.json": {"git_blob_sha": "49ad40e0e97a1b506cfd91cb1d25b273b3cc05ef"},
+    "config/event140-end-to-end-development-qualification-policy.json": {"git_blob_sha": "d9f21cea4915c11ecbe9a147e33981d29495985d"},
     "internal/e2equalification/build.go": {"git_blob_sha": "2cb5c647c59afd844980c1ec931e1704940b54a5"},
     "internal/e2equalification/build_test.go": {"git_blob_sha": "282068f1c8749cd7f075cb6ddc8f850aabb48657"},
     "internal/e2equalification/strict_json.go": {"git_blob_sha": "ee10da92b6a8b99d3bebccc17000bae882fb971e"},
     "internal/e2equalification/types.go": {"git_blob_sha": "2d1d23b81b3cff3d42fb0009609a874bf2816f82"},
     "schemas/event140-end-to-end-development-qualification-input.schema.json": {"git_blob_sha": "1cedc9f1b3e08ddebf7b13f8c2c3db5a7c113160"},
     "schemas/event140-end-to-end-development-qualification.schema.json": {"git_blob_sha": "fc472b5b07bf20cf02d9661ae4b6002a6a1dc28b"},
-    "scripts/check_public_privacy.py": {"git_blob_sha": "f61ef8ce23852815c97fba9069033205ce846047"}
+    "scripts/check_public_privacy.py": {"git_blob_sha": "366936a8cefb4795aa03a62abcc59377aa8287aa"}
   }
 }
