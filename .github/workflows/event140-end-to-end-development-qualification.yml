@@ -60,7 +60,8 @@ jobs:
             'duplicate_worker_suppression_required','stale_lease_cas_rejection_required','unknown_installer_rejection_required',
             'unknown_generator_rejection_required','load_order_cycle_rejection_required','unresolved_asset_conflict_rejection_required',
             'utf8_secret_scan_clean_required','utf16_secret_scan_clean_required','clean_export_required_before_public_snapshot',
-            'check_public_privacy_required_before_public_snapshot','public_snapshot_not_created_required','strict_input_json_required',
+            'check_public_privacy_required_before_public_snapshot','public_snapshot_not_created_required',
+            'public_privacy_scanner_byte_binding_required','public_privacy_scanner_self_test_required','strict_input_json_required',
             'duplicate_json_keys_rejected','unknown_input_fields_rejected','noncanonical_json_key_casing_rejected',
             'bounded_control_document_bytes_required','opened_file_identity_stability_required','deterministic_output_required'
           )
@@ -81,7 +82,6 @@ jobs:
             }
           }
           if (-not [bool]$c.load_order_planning_authorized -or -not [bool]$p.safety_boundary.load_order_planning_authorized) { throw 'Event140 must preserve planning-only authority' }
-          if (-not (Test-Path -LiteralPath 'scripts/check_public_privacy.py' -PathType Leaf)) { throw 'Public privacy gate script missing' }
           foreach ($x in $c.bound_files.PSObject.Properties) {
             if (-not (Test-Path -LiteralPath $x.Name -PathType Leaf)) { throw "Missing bound file $($x.Name)" }
             if ((git hash-object -- $x.Name).Trim() -ne [string]$x.Value.git_blob_sha) { throw "Git blob mismatch: $($x.Name)" }
@@ -103,6 +103,41 @@ jobs:
       - run: go test -count=1 ./internal/e2equalification
       - run: go test -count=1 ./cmd/modops-end-to-end-development-qualification
       - run: go vet ./internal/e2equalification ./cmd/modops-end-to-end-development-qualification
+      - name: Self-test clean-export public privacy scanner
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Get-Command python -ErrorAction SilentlyContinue
+          $usePyLauncher = $false
+          if (-not $python) {
+            $python = Get-Command py -ErrorAction SilentlyContinue
+            $usePyLauncher = $true
+          }
+          if (-not $python) { throw 'Python interpreter unavailable for public privacy scanner self-test' }
+          function InvokeScanner([string]$Root, [string]$Forbidden) {
+            if ($usePyLauncher) {
+              & $python.Source -3 scripts/check_public_privacy.py --root $Root --forbid-term $Forbidden
+            } else {
+              & $python.Source scripts/check_public_privacy.py --root $Root --forbid-term $Forbidden
+            }
+            return $LASTEXITCODE
+          }
+          $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('modops-privacy-fixture-' + [Guid]::NewGuid().ToString('N'))
+          try {
+            $clean = Join-Path $fixtureRoot 'clean'
+            $private = Join-Path $fixtureRoot 'private'
+            $history = Join-Path $fixtureRoot 'history'
+            New-Item -ItemType Directory -Force -Path $clean,$private,$history | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $clean 'README.txt'), 'clean export fixture', [System.Text.Encoding]::UTF8)
+            if ((InvokeScanner $clean 'private-owner-fixture') -ne 0) { throw 'Privacy scanner rejected clean synthetic export' }
+            [System.IO.File]::WriteAllText((Join-Path $private 'README.txt'), 'private-owner-fixture', [System.Text.Encoding]::UTF8)
+            if ((InvokeScanner $private 'private-owner-fixture') -ne 2) { throw 'Privacy scanner failed to reject private identity fixture' }
+            New-Item -ItemType Directory -Force -Path (Join-Path $history '.git') | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $history '.git/config'), 'synthetic history fixture', [System.Text.Encoding]::UTF8)
+            if ((InvokeScanner $history 'private-owner-fixture') -ne 2) { throw 'Privacy scanner failed to reject inherited Git history fixture' }
+          } finally {
+            Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
+          }
       - run: go run ./cmd/modops-secret-scan --root .
       - run: go run ./cmd/modops-utf16-secret-scan --root .
       - run: echo EVENT140_END_TO_END_DEVELOPMENT_QUALIFICATION=PASS
