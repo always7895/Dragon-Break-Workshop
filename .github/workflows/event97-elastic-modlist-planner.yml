@@ -36,8 +36,8 @@ jobs:
           set -euo pipefail
           contract='config/event97-elastic-modlist-contract.json'
           test -f "$contract"
-          test "$(wc -c < "$contract" | tr -d ' ')" = '2781'
-          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = 'CCA60360DC691B6382E61C6F510BFA95305C1AB50C981A27608739645CA8DA07'
+          test "$(wc -c < "$contract" | tr -d ' ')" = '2873'
+          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = 'AEFB705446D7CD2AA3EC84B73EABE1738776FF7EE4EAD4D4E972967D5CEEDFB2'
           python3 - <<'PY'
           import json
           import pathlib
@@ -55,6 +55,8 @@ jobs:
           assert contract['validated_capacity_ceiling'] == 5000
           assert contract['capacity_is_count_objective'] is False
           assert contract['adaptive_recommendation_required'] is True
+          assert contract['user_scale_target_3000_required'] is True
+          assert contract['legacy_3000_scale_regression_required'] is True
           assert contract['implementation_hard_cap'] is False
           assert contract['enabled_mod_count_is_separate_from_plugin_count'] is True
           assert contract['aggregate_cpu_load_gate_required'] is True
@@ -129,4 +131,4 @@ jobs:
       - name: Vet Event97 planner and CLI
         run: go vet ./internal/modlistplanner ./cmd/modops-modlist-plan
       - name: Event97 result
-        run: echo 'EVENT97_ELASTIC_MODLIST_PLANNER=PASS initial=850-1050 capacity_ceiling=5000 force_fill=false adaptive=true real_windows_plan_pending=true'
+        run: echo 'EVENT97_ELASTIC_MODLIST_PLANNER=PASS initial=850-1050 capacity_ceiling=5000 force_fill=false adaptive=true legacy_3000_regression=true real_windows_plan_pending=true'
