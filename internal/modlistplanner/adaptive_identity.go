@@ -21,12 +21,17 @@ func adaptiveSemanticInputIdentity(envelope hardwareprofile.PerformanceEnvelope,
 		strconv.FormatUint(envelope.DisplayPixelCount, 10),
 		strconv.FormatBool(envelope.MaxPerformancePlanSafe),
 		request.SchemaVersion,
+		request.PlanMode,
 		strconv.Itoa(request.RequestedCeiling),
 		strconv.Itoa(request.MinimumEnabledMods),
 		strconv.Itoa(request.FullPluginBudget),
 		strconv.Itoa(request.LightPluginBudget),
 		strconv.Itoa(request.CompositionRiskBudget),
 		strconv.FormatBool(request.PreferSmallestCoherentSet),
+		request.FeatureProfileSHA256,
+		request.BaselinePlanSHA256,
+		request.BaselineFeatureProfileSHA256,
+		strconv.Itoa(request.ExpansionGeneration),
 	}
 	parts = appendAdaptiveList(parts, "required_features", request.RequiredFeatureKeys)
 	ids := make([]string, 0, len(candidates))
@@ -87,24 +92,45 @@ func adaptiveSemanticInputIdentity(envelope hardwareprofile.PerformanceEnvelope,
 func adaptiveProposalIdentity(proposal AdaptiveProposal) string {
 	parts := []string{
 		proposal.SchemaVersion,
+		proposal.PlanMode,
+		strconv.FormatBool(proposal.PlanModeInferred),
 		proposal.SelectionAlgorithm,
 		strconv.FormatBool(proposal.GlobalOptimalityClaimed),
-		strconv.Itoa(proposal.CapacityCeiling),
-		strconv.Itoa(proposal.RequestedCeiling),
+		strconv.FormatBool(proposal.GlobalEnabledModCapClaimed),
+		strconv.FormatBool(proposal.RealRuntimeCapacityClaimed),
+		strconv.Itoa(proposal.ValidatedSinglePlanEnvelope),
+		strconv.Itoa(proposal.ResolvedEvaluationLimit),
 		strconv.Itoa(proposal.AdmissibleEnabledModCount),
 		strconv.Itoa(proposal.RecommendedEnabledModCount),
 		strconv.Itoa(proposal.RequiredFeatureCount),
 		strconv.Itoa(proposal.CoveredRequiredFeatureCount),
 		strconv.FormatBool(proposal.RequiredFeatureCoverageComplete),
+		proposal.FeatureProfileSHA256,
+		strconv.Itoa(proposal.InitialFrameworkTargetMinimum),
+		strconv.Itoa(proposal.InitialFrameworkTargetMaximum),
+		strconv.FormatBool(proposal.TargetRangeIsCompletionCriterion),
+		proposal.InitialFrameworkStatus,
+		strconv.FormatBool(proposal.InitialFrameworkComplete),
+		strconv.FormatBool(proposal.ExpansionPlanningReady),
+		proposal.BaselinePlanSHA256,
+		proposal.BaselineFeatureProfileSHA256,
+		strconv.Itoa(proposal.ExpansionGeneration),
 		strconv.Itoa(proposal.FullPluginCount),
 		strconv.Itoa(proposal.LightPluginCount),
+		strconv.Itoa(proposal.RecommendedFullPluginCount),
+		strconv.Itoa(proposal.RecommendedLightPluginCount),
 		strconv.Itoa(proposal.CPUWeightBudget),
 		strconv.Itoa(proposal.CompositionRiskBudget),
 		strconv.Itoa(proposal.CompositionRiskUsed),
+		strconv.Itoa(proposal.RecommendedCompositionRiskUsed),
 		strconv.FormatUint(proposal.Totals.VRAMBytes, 10),
 		strconv.FormatUint(proposal.Totals.RAMBytes, 10),
 		strconv.FormatUint(proposal.Totals.InstallBytes, 10),
 		strconv.Itoa(proposal.Totals.CPULoadWeight),
+		strconv.FormatUint(proposal.RecommendedTotals.VRAMBytes, 10),
+		strconv.FormatUint(proposal.RecommendedTotals.RAMBytes, 10),
+		strconv.FormatUint(proposal.RecommendedTotals.InstallBytes, 10),
+		strconv.Itoa(proposal.RecommendedTotals.CPULoadWeight),
 		proposal.SemanticInputSHA256,
 		strconv.FormatBool(proposal.RawInputBytesBound),
 		strconv.FormatBool(proposal.ProposalOnly),
@@ -114,10 +140,8 @@ func adaptiveProposalIdentity(proposal AdaptiveProposal) string {
 		strconv.FormatBool(proposal.LoadOrderApply),
 		strconv.FormatBool(proposal.CloudAutoInvocation),
 	}
-	parts = append(parts, "selected", strconv.Itoa(len(proposal.Selected)))
-	for _, item := range proposal.Selected {
-		parts = append(parts, item.ID, item.Name, item.PluginClass)
-	}
+	parts = appendAdaptiveSelected(parts, "selected", proposal.Selected)
+	parts = appendAdaptiveSelected(parts, "recommended", proposal.Recommended)
 	parts = append(parts, "blocked", strconv.Itoa(len(proposal.Blocked)))
 	for _, item := range proposal.Blocked {
 		parts = append(parts, item.ID, item.Reason)
@@ -127,6 +151,14 @@ func adaptiveProposalIdentity(proposal AdaptiveProposal) string {
 		parts = append(parts, item.ID, item.Reason)
 	}
 	return adaptiveHashLengthPrefixed(parts)
+}
+
+func appendAdaptiveSelected(parts []string, label string, values []SelectedMod) []string {
+	parts = append(parts, label, strconv.Itoa(len(values)))
+	for _, item := range values {
+		parts = append(parts, item.ID, item.Name, item.PluginClass)
+	}
+	return parts
 }
 
 func appendAdaptiveList(parts []string, label string, values []string) []string {
