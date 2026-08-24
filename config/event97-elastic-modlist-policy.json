@@ -36,15 +36,23 @@
     "conflict_closure_complete",
     "required_patch_closure_complete",
     "reviewed_handling_complete",
+    "maintenance_evidence_current",
+    "runtime_compatibility_complete",
+    "native_abi_compatibility_complete",
+    "generator_outputs_complete",
+    "mcm_settings_plan_complete",
+    "required_localization_resources_complete",
     "save_compatibility_admissible",
     "player_visible_zh_tw_ready",
+    "reviewed_feature_coverage",
     "aggregate_vram_budget",
     "aggregate_ram_budget",
     "aggregate_storage_budget",
     "aggregate_cpu_load_budget",
     "composition_risk_budget",
     "full_plugin_budget",
-    "light_plugin_budget"
+    "light_plugin_budget",
+    "complete_candidate_accounting"
   ],
   "composition_risk_dimensions": [
     "patch_debt",
@@ -57,9 +65,22 @@
     "save_compatibility_risk"
   ],
   "quality_density_rules": {
+    "reviewed_feature_keys_required": true,
+    "feature_keys_canonical_and_bounded": true,
     "duplicate_functionality_suppression_required": true,
-    "required_infrastructure_exception_allowed": true,
-    "count_only_additions_allowed": false
+    "featureless_required_infrastructure_allowed_only_through_dependency_closure": true,
+    "count_only_additions_allowed": false,
+    "smallest_coherent_feature_complete_set_preferred": true,
+    "selected_blocked_suppressed_accounting_required": true
+  },
+  "boundedness": {
+    "adaptive_evidence_record_ceiling": 25000,
+    "feature_key_ceiling_per_mod": 128,
+    "required_feature_goal_ceiling": 2048,
+    "risk_component_ceiling": 1000000,
+    "native_dll_count_ceiling_per_mod": 4096,
+    "overflow_safe_aggregate_arithmetic_required": true,
+    "deterministic_input_order_independence_required": true
   },
   "cpu_load_budget_model": {
     "units": "normalized_mod_cpu_load_weight",
