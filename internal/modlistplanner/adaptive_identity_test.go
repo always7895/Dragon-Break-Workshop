@@ -18,8 +18,14 @@ func TestAdaptiveProposalBindsSemanticInputAndDisclaimsGlobalOptimality(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.SelectionAlgorithm != AdaptiveSelectionAlgorithm || first.GlobalOptimalityClaimed || first.GlobalEnabledModCapClaimed || first.RealRuntimeCapacityClaimed || first.RawInputBytesBound {
+	if first.SelectionAlgorithm != AdaptiveSelectionAlgorithm || first.AdmissibleSelectionAlgorithm != AdaptiveAdmissibleSelectionAlgorithm || first.RecommendationSelectionAlgorithm != AdaptiveRecommendationSelectionAlgorithm {
+		t.Fatalf("adaptive algorithm disclosure mismatch: %+v", first)
+	}
+	if first.GlobalOptimalityClaimed || first.RecommendationGlobalMinimumClaimed || first.GlobalEnabledModCapClaimed || first.RealRuntimeCapacityClaimed || first.RawInputBytesBound {
 		t.Fatalf("adaptive heuristic/capacity disclosure mismatch: %+v", first)
+	}
+	if first.RecommendationSearchEvaluationBudget != 0 || first.RecommendationSearchEvaluationsUsed != 0 {
+		t.Fatalf("capacity probe must not report recommendation search work: %+v", first)
 	}
 	if first.PlanMode != AdaptivePlanModeCapacityProbe || first.ValidatedSinglePlanEnvelope != 5000 || first.ResolvedEvaluationLimit != 2 {
 		t.Fatalf("adaptive plan-mode or single-plan envelope mismatch: %+v", first)
