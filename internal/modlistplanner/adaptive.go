@@ -17,23 +17,23 @@ const (
 )
 
 type AdaptiveEvidence struct {
-	CandidateID                string   `json:"candidate_id"`
-	FeatureKeys                []string `json:"feature_keys,omitempty"`
-	RequiredInfrastructure     bool     `json:"required_infrastructure"`
-	PatchDebtWeight            int      `json:"patch_debt_weight"`
-	ConflictRiskWeight         int      `json:"conflict_risk_weight"`
-	NativeDLLCount             int      `json:"native_dll_count"`
-	ScriptLoadWeight           int      `json:"script_load_weight"`
-	GeneratorOutputWeight      int      `json:"generator_output_weight"`
-	WorldspaceRiskWeight       int      `json:"worldspace_risk_weight"`
-	MCMRuntimeDebtWeight       int      `json:"mcm_runtime_debt_weight"`
-	SaveCompatibilityRisk      int      `json:"save_compatibility_risk_weight"`
-	MaintenanceScore           int      `json:"maintenance_score"`
-	DependencyClosureComplete  bool     `json:"dependency_closure_complete"`
-	ConflictClosureComplete    bool     `json:"conflict_closure_complete"`
-	PatchClosureComplete       bool     `json:"patch_closure_complete"`
-	ReviewedHandlingComplete   bool     `json:"reviewed_handling_complete"`
-	SaveCompatibilityAdmissible bool    `json:"save_compatibility_admissible"`
+	CandidateID                 string   `json:"candidate_id"`
+	FeatureKeys                 []string `json:"feature_keys,omitempty"`
+	RequiredInfrastructure      bool     `json:"required_infrastructure"`
+	PatchDebtWeight             int      `json:"patch_debt_weight"`
+	ConflictRiskWeight          int      `json:"conflict_risk_weight"`
+	NativeDLLCount              int      `json:"native_dll_count"`
+	ScriptLoadWeight            int      `json:"script_load_weight"`
+	GeneratorOutputWeight       int      `json:"generator_output_weight"`
+	WorldspaceRiskWeight        int      `json:"worldspace_risk_weight"`
+	MCMRuntimeDebtWeight        int      `json:"mcm_runtime_debt_weight"`
+	SaveCompatibilityRisk       int      `json:"save_compatibility_risk_weight"`
+	MaintenanceScore            int      `json:"maintenance_score"`
+	DependencyClosureComplete   bool     `json:"dependency_closure_complete"`
+	ConflictClosureComplete     bool     `json:"conflict_closure_complete"`
+	PatchClosureComplete        bool     `json:"patch_closure_complete"`
+	ReviewedHandlingComplete    bool     `json:"reviewed_handling_complete"`
+	SaveCompatibilityAdmissible bool     `json:"save_compatibility_admissible"`
 }
 
 type AdaptiveRequest struct {
@@ -46,25 +46,25 @@ type AdaptiveRequest struct {
 }
 
 type AdaptiveProposal struct {
-	SchemaVersion               string         `json:"schema_version"`
-	CapacityCeiling             int            `json:"capacity_ceiling"`
-	RequestedCeiling            int            `json:"requested_ceiling"`
-	AdmissibleEnabledModCount   int            `json:"admissible_enabled_mod_count"`
-	RecommendedEnabledModCount  int            `json:"recommended_enabled_mod_count"`
-	FullPluginCount             int            `json:"full_plugin_count"`
-	LightPluginCount            int            `json:"light_plugin_count"`
-	CPUWeightBudget             int            `json:"cpu_load_weight_budget"`
-	CompositionRiskBudget       int            `json:"composition_risk_budget"`
-	CompositionRiskUsed         int            `json:"composition_risk_used"`
-	Selected                    []SelectedMod  `json:"selected"`
-	Totals                      ResourceTotals `json:"resource_totals"`
-	Blocked                     []BlockedMod   `json:"blocked,omitempty"`
-	ProposalOnly                bool           `json:"proposal_only"`
-	FormalProfileWrite          bool           `json:"formal_profile_write_authorized"`
-	ModActivation               bool           `json:"mod_activation_authorized"`
-	LOOTApply                   bool           `json:"loot_apply_authorized"`
-	LoadOrderApply              bool           `json:"load_order_apply_authorized"`
-	CloudAutoInvocation         bool           `json:"cloud_automatic_invocation"`
+	SchemaVersion              string         `json:"schema_version"`
+	CapacityCeiling            int            `json:"capacity_ceiling"`
+	RequestedCeiling           int            `json:"requested_ceiling"`
+	AdmissibleEnabledModCount  int            `json:"admissible_enabled_mod_count"`
+	RecommendedEnabledModCount int            `json:"recommended_enabled_mod_count"`
+	FullPluginCount            int            `json:"full_plugin_count"`
+	LightPluginCount           int            `json:"light_plugin_count"`
+	CPUWeightBudget            int            `json:"cpu_load_weight_budget"`
+	CompositionRiskBudget      int            `json:"composition_risk_budget"`
+	CompositionRiskUsed        int            `json:"composition_risk_used"`
+	Selected                   []SelectedMod  `json:"selected"`
+	Totals                     ResourceTotals `json:"resource_totals"`
+	Blocked                    []BlockedMod   `json:"blocked,omitempty"`
+	ProposalOnly               bool           `json:"proposal_only"`
+	FormalProfileWrite         bool           `json:"formal_profile_write_authorized"`
+	ModActivation              bool           `json:"mod_activation_authorized"`
+	LOOTApply                  bool           `json:"loot_apply_authorized"`
+	LoadOrderApply             bool           `json:"load_order_apply_authorized"`
+	CloudAutoInvocation        bool           `json:"cloud_automatic_invocation"`
 }
 
 type adaptiveState struct {
