@@ -1,0 +1,64 @@
+{
+  "schema_version": "modops.event141-adaptive-5000-lifecycle-contract.v1",
+  "event": 141,
+  "parent_event": 140,
+  "scope": "DEVELOPMENT_ADAPTIVE_MODLIST_AND_LIFECYCLE_PLANNING_ONLY",
+  "development_only": true,
+  "event140_validated_base_required": true,
+  "event140_receipt_commit_validates_itself_required": false,
+  "validated_capacity_ceiling": 5000,
+  "capacity_is_count_objective": false,
+  "adaptive_recommendation_required": true,
+  "legacy_3000_regression_retained": true,
+  "lifecycle_replacement_evidence_required": true,
+  "partial_replacement_must_not_claim_full_coverage": true,
+  "automatic_mod_deletion_authorized": false,
+  "required_scale_test": "TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill",
+  "required_lifecycle_package": "./internal/modlifecycle",
+  "required_workflow": ".github/workflows/event141-adaptive-5000-lifecycle.yml",
+  "bound_files": {
+    "config/event141-adaptive-5000-lifecycle-policy.json": {
+      "git_blob_sha": "0e4f68781d789160ebc3fd8f36298c3be9eabf34"
+    },
+    "config/event97-elastic-modlist-policy.json": {
+      "git_blob_sha": "d8f0b99fb10d7185bdc6a87ea4f4cbadb176e434"
+    },
+    "config/event97-elastic-modlist-contract.json": {
+      "git_blob_sha": "55dd06fea7a7f859a827a351300773b1a804c6eb"
+    },
+    ".github/workflows/event97-elastic-modlist-planner.yml": {
+      "git_blob_sha": "17c930f3b5441939067d82b15b0dca8f631aa2fc"
+    },
+    "internal/modlistplanner/adaptive.go": {
+      "git_blob_sha": "70c707c894baddac3c41f1bd1f3a68a88a3d6471"
+    },
+    "internal/modlistplanner/adaptive_test.go": {
+      "git_blob_sha": "50ee66ed3f099771f71cfe3aa19db8c2595dc3c3"
+    },
+    "internal/modlifecycle/plan.go": {
+      "git_blob_sha": "36303fab2d58184487b14c2d8fd57187e453aedd"
+    },
+    "internal/modlifecycle/plan_test.go": {
+      "git_blob_sha": "ed3d823de48abc537ed40a3c9b4f01643d0ca976"
+    },
+    "config/event140-end-to-end-development-qualification-validation-receipt.json": {
+      "git_blob_sha": "d49119cffd1f621d6e7d4e3543ecc2e4f07c45ed"
+    }
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false
+  }
+}
