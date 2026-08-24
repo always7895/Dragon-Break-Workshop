@@ -20,7 +20,7 @@ TEXT_RULES = (
     ("wsl_user_path", re.compile(r"/mnt/[a-zA-Z]/Users/[^/\s\"']+/")),
     ("development_commit_sha", re.compile(r"(?i)[\"']?(?:head_sha|commit_sha|base_sha|validated_implementation_head_sha|development_commit_sha)[\"']?\s*[:=]\s*[\"']?[0-9a-f]{40}\b")),
     ("development_platform_id", re.compile(r"(?i)[\"']?(?:workflow_id|job_id|check_suite_id|artifact_id|installation_id)[\"']?\s*[:=]\s*[\"']?\d{3,}\b")),
-    ("profile_or_account_value", re.compile(r"(?i)[\"']?(?:profile_name|os_account_name)[\"']?\s*[:=]\s*[\"'][^\"']+[\"']")),
+    ("profile_or_account_value", re.compile(r"(?i)[\"']?(?:profile_name|os_account_name)[\"']?\s*[:=]\s*(?:[\"'][^\"']+[\"']|[A-Za-z0-9._-]{2,})")),
     ("github_token", re.compile(r"\b(?:github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b")),
     ("openai_style_key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
@@ -33,32 +33,32 @@ TEXT_RULES = (
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, help="clean export root to scan")
-    parser.add_argument("--forbid-term", action="append", default=[], help="private identity term to reject; may be repeated")
+    parser.add_argument("--forbid-owner", default="", help="private development owner/account identity to reject")
+    parser.add_argument("--forbid-repository", default="", help="private development repository identity to reject")
+    parser.add_argument("--forbid-term", action="append", default=[], help="additional private identity term to reject; may be repeated")
     parser.add_argument("--max-file-bytes", type=int, default=DEFAULT_MAX_FILE_BYTES)
     return parser.parse_args()
 
 
-def implicit_forbidden_terms() -> List[str]:
-    terms: List[str] = []
-    for name in ("GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY"):
-        value = os.environ.get(name, "").strip()
-        if value:
-            terms.append(value)
-    return terms
+def resolved_required_identity(explicit: str, env_name: str, label: str) -> str:
+    value = explicit.strip() or os.environ.get(env_name, "").strip()
+    if not value:
+        raise ValueError("{} forbid identity is required".format(label))
+    return value
 
 
-def normalized_forbidden_terms(explicit_terms: List[str]) -> List[str]:
+def normalized_forbidden_terms(owner: str, repository: str, extra_terms: List[str]) -> List[str]:
     terms: List[str] = []
     seen: Set[str] = set()
-    for raw in explicit_terms + implicit_forbidden_terms():
+    for raw in [owner, repository] + extra_terms:
         value = raw.strip()
         folded = value.casefold()
         if not value or folded in seen:
             continue
         seen.add(folded)
         terms.append(value)
-    if not terms:
-        raise ValueError("at least one private identity forbid term is required")
+    if len(terms) < 2:
+        raise ValueError("distinct private owner and repository identities are required")
     return terms
 
 
@@ -165,7 +165,9 @@ def main() -> int:
     args = parse_args()
     root = Path(args.root)
     try:
-        forbidden_terms = normalized_forbidden_terms(args.forbid_term)
+        owner = resolved_required_identity(args.forbid_owner, "GITHUB_REPOSITORY_OWNER", "private owner")
+        repository = resolved_required_identity(args.forbid_repository, "GITHUB_REPOSITORY", "private repository")
+        forbidden_terms = normalized_forbidden_terms(owner, repository, args.forbid_term)
         findings = scan(root, forbidden_terms, args.max_file_bytes)
     except Exception as exc:
         print("PUBLIC_PRIVACY_SCAN=ERROR type={}".format(type(exc).__name__), file=sys.stderr)
