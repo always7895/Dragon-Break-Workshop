@@ -27,6 +27,8 @@
     "clean_export_required_before_public_snapshot": true,
     "check_public_privacy_required_before_public_snapshot": true,
     "public_snapshot_not_created_required": true,
+    "public_privacy_scanner_byte_binding_required": true,
+    "public_privacy_scanner_self_test_required": true,
     "strict_input_json_required": true,
     "duplicate_json_keys_rejected": true,
     "unknown_input_fields_rejected": true,
