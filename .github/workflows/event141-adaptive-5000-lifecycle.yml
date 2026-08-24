@@ -59,8 +59,14 @@ jobs:
           $contract = Read-Utf8Json 'config/event141-adaptive-5000-lifecycle-contract.json'
           if ($contract.schema_version -ne 'modops.event141-adaptive-5000-lifecycle-contract.v1' -or $contract.event -ne 141 -or $contract.parent_event -ne 140) { throw 'Unexpected Event141 contract' }
           if (-not $contract.development_only -or $contract.validated_capacity_ceiling -ne 5000 -or $contract.capacity_is_count_objective) { throw 'Event141 capacity contract mismatch' }
-          if (-not $contract.adaptive_recommendation_required -or -not $contract.complete_candidate_accounting_required -or -not $contract.featureless_infrastructure_dependency_only_required) { throw 'Event141 adaptive hardening contract mismatch' }
-          if (-not $contract.lifecycle_replacement_evidence_required -or -not $contract.complete_lifecycle_input_identity_required -or -not $contract.qualification_evidence_pairing_required -or $contract.automatic_mod_deletion_authorized) { throw 'Event141 lifecycle contract mismatch' }
+          if (-not $contract.adaptive_recommendation_required -or -not $contract.complete_candidate_accounting_required -or -not $contract.featureless_infrastructure_dependency_only_required -or -not $contract.count_only_additions_rejected) { throw 'Event141 anti-padding contract mismatch' }
+          if ($contract.selection_algorithm -ne 'deterministic_bounded_quality_density_greedy_v1' -or $contract.global_optimality_claimed -or $contract.real_runtime_capacity_claimed) { throw 'Event141 heuristic disclosure mismatch' }
+          if (-not $contract.semantic_input_and_proposal_identity_required -or $contract.raw_input_bytes_bound_in_event141) { throw 'Event141 input identity contract mismatch' }
+          if (-not $contract.bounded_adaptive_evidence_required -or -not $contract.overflow_safe_adaptive_scoring_required -or -not $contract.deterministic_input_order_independence_required) { throw 'Event141 boundedness contract mismatch' }
+          if (-not $contract.lifecycle_replacement_evidence_required -or -not $contract.complete_lifecycle_input_identity_required -or -not $contract.provider_mod_file_archive_content_identity_required) { throw 'Event141 lifecycle identity contract mismatch' }
+          if (-not $contract.lineage_and_verified_version_evidence_required -or -not $contract.partial_replacement_companion_coverage_required -or -not $contract.save_applicability_and_compatibility_gate_required) { throw 'Event141 migration completeness contract mismatch' }
+          if (-not $contract.qualification_evidence_pairing_required -or -not $contract.local_absolute_url_or_redirecting_identity_rejected -or $contract.automatic_mod_deletion_authorized) { throw 'Event141 lifecycle safety contract mismatch' }
+          if (-not $contract.pairwise_lifecycle_baseline_only -or $contract.replacement_set_graph_deferred_event -ne 142) { throw 'Event141 architecture boundary mismatch' }
           foreach ($property in $contract.safety_boundary.PSObject.Properties) {
             if ([bool]$property.Value) { throw "Event141 production boundary opened: $($property.Name)" }
           }
@@ -70,6 +76,11 @@ jobs:
             $blob = (git hash-object -- $path).Trim()
             if ($LASTEXITCODE -ne 0 -or $blob -ne [string]$property.Value.git_blob_sha) { throw "Git blob mismatch: $path" }
           }
+          $policy = Read-Utf8Json 'config/event141-adaptive-5000-lifecycle-policy.json'
+          if ($policy.capacity.selection_algorithm -ne 'deterministic_bounded_quality_density_greedy_v1' -or $policy.capacity.global_optimality_claimed -or $policy.capacity.real_runtime_capacity_claimed) { throw 'Event141 policy heuristic disclosure mismatch' }
+          if ($policy.capacity.raw_control_document_bytes_bound_in_this_event) { throw 'Event141 must not overclaim raw input byte binding' }
+          if (-not $policy.resource_model.conservative_aggregate_baseline -or $policy.resource_model.scene_residency_model_complete -or $policy.resource_model.scene_residency_model_deferred_event -ne 142) { throw 'Event141 resource-model boundary mismatch' }
+          if (-not $policy.replacement.pairwise_baseline_only -or $policy.replacement.replacement_set_graph_deferred_event -ne 142 -or $policy.replacement.strict_raw_json_and_cli_admission_deferred_event -ne 142) { throw 'Event141 replacement architecture boundary mismatch' }
           $parent = Read-Utf8Json 'config/event140-end-to-end-development-qualification-validation-receipt.json'
           if ($parent.schema_version -ne 'modops.event140-end-to-end-development-qualification-validation-receipt.v1') { throw 'Unexpected Event140 receipt' }
           if ($parent.scoped_self_hosted_windows_validation -ne 'PASS' -or $parent.inherited_self_hosted_core_validation -ne 'PASS' -or $parent.inherited_self_hosted_codeql_sarif -ne 'PASS' -or $parent.inherited_self_hosted_reproducible_windows_and_hardware -ne 'PASS') { throw 'Event140 implementation evidence incomplete' }
@@ -91,12 +102,12 @@ jobs:
         run: go test -count=1 ./internal/modlistplanner
       - name: Demonstrate adaptive 5000 capacity without force-fill
         run: go test -run '^TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill$' -count=1 ./internal/modlistplanner
-      - name: Verify adaptive quality-density and evidence hardening
-        run: go test -run '^(TestAdaptiveScaleRejectsCountOnlyCandidates|TestAdaptiveScaleAllowsFeaturelessRequiredInfrastructureOnlyThroughDependencyClosure|TestAdaptiveScaleDoesNotSelectFeaturelessInfrastructureAsStandalonePadding|TestAdaptiveScaleCanPreferSmallestFeatureCompleteSet|TestAdaptiveScaleFailsClosedOnMissingRequiredFeature|TestAdaptiveScaleRejectsStaleMaintenanceAndIncompleteNativeABI|TestAdaptiveScaleRejectsRiskComponentsAboveBound|TestAdaptiveScaleAccountsForEveryCandidate|TestAdaptiveScaleIsDeterministicAcrossCatalogAndEvidenceOrder)$' -count=1 ./internal/modlistplanner
+      - name: Verify adaptive quality-density, boundedness, identity, privacy, and deterministic accounting
+        run: go test -run '^(TestAdaptiveScaleRejectsCountOnlyCandidates|TestAdaptiveScaleAllowsFeaturelessRequiredInfrastructureOnlyThroughDependencyClosure|TestAdaptiveScaleDoesNotSelectFeaturelessInfrastructureAsStandalonePadding|TestAdaptiveScaleCanPreferSmallestFeatureCompleteSet|TestAdaptiveScaleFailsClosedOnMissingRequiredFeature|TestAdaptiveScaleRejectsStaleMaintenanceAndIncompleteNativeABI|TestAdaptiveScaleRejectsRiskComponentsAboveBound|TestAdaptiveScaleAccountsForEveryCandidate|TestAdaptiveScaleIsDeterministicAcrossCatalogAndEvidenceOrder|TestAdaptiveProposalBindsSemanticInputAndDisclaimsGlobalOptimality|TestAdaptiveCatalogBoundsAndPluginBudgetCapsFailClosed|TestAdaptiveCatalogRejectsPathOrURLLikeDisplayMetadata|TestAdaptiveConflictEvidenceIsDeterministicAcrossReferenceOrder)$' -count=1 ./internal/modlistplanner
       - name: Test lifecycle replacement engine
         run: go test -count=1 ./internal/modlifecycle
-      - name: Verify lifecycle fail-closed cases
-        run: go test -run '^(TestPartialFeatureCoverageCannotMasqueradeAsFullReplacement|TestPartialReplacementRequiresCompanionCoverage|TestSaveRiskBlocksReplacement|TestAmbiguousRelationshipFailsClosed|TestPublicationDateOrNameAloneCannotAuthorizeReplacement|TestIdenticalContentAcrossDifferentIDsRequiresRepackRelationship|TestUpdateRequiresSameLineageAndVerifiedVersionEvidence|TestSaveCompatibilityNotApplicableRejectedWhenCurrentHasSaveData|TestCompanionIdentityCannotRepeatCurrentOrCandidate|TestLocalAbsoluteIdentityIsRejected|TestQualificationEvidenceCannotExistWithoutMatchingState)$' -count=1 ./internal/modlifecycle
+      - name: Verify lifecycle fail-closed identity, migration, save, privacy, and qualification cases
+        run: go test -run '^(TestPartialFeatureCoverageCannotMasqueradeAsFullReplacement|TestPartialReplacementRequiresCompanionCoverage|TestReviewedRemovedFeatureMustBelongToCurrentOnly|TestSaveRiskBlocksReplacement|TestAmbiguousRelationshipFailsClosed|TestPublicationDateOrNameAloneCannotAuthorizeReplacement|TestIdenticalContentAcrossDifferentIDsRequiresRepackRelationship|TestUpdateRequiresSameLineageAndVerifiedVersionEvidence|TestStaleMaintenanceEvidenceRetainsCurrent|TestSaveCompatibilityNotApplicableRejectedWhenCurrentHasSaveData|TestCompanionIdentityCannotRepeatCurrentOrCandidate|TestLocalAbsoluteIdentityIsRejected|TestURLLikeIdentityIsRejected|TestQualificationEvidenceCannotExistWithoutMatchingState|TestInputIdentityBindsProviderAndMigrationMetadata|TestCanaryAndFreezeEvidenceAdvanceOnlyMetadataState)$' -count=1 ./internal/modlifecycle
       - name: Vet Event141 packages
         run: go vet ./internal/modlistplanner ./internal/modlifecycle
       - name: Deterministic UTF-8 credential leak scan
