@@ -21,14 +21,45 @@
     "processing_envelope_is_versioned_and_replaceable": true,
     "synthetic_capacity_is_runtime_acceptance": false
   },
+  "feature_profile_identity": {
+    "schema": "modops.event141-initial-framework-feature-profile.v1",
+    "profile_id": "initial-playable-framework-v1",
+    "required_domain_keys_must_equal_canonical_set": true,
+    "required_feature_keys_must_be_sorted_unique_and_reviewed": true,
+    "hash_encoding": "length_prefixed_utf8_sha256_uppercase",
+    "caller_supplied_unverified_hash_allowed": false
+  },
+  "canonical_domain_keys": [
+    "animation-behavior-skeleton",
+    "audio-voice-ambience",
+    "camera-movement-interaction",
+    "combat-gameplay-progression",
+    "configuration-mcm-persistence",
+    "diagnostics-canary-observability",
+    "engine-runtime-foundation",
+    "generators-lod-derived-outputs",
+    "mod-management-infrastructure",
+    "npc-character-appearance-ai",
+    "patching-load-order-compatibility",
+    "performance-resource-governance",
+    "save-safety-rollback",
+    "skse-native-abi",
+    "stability-crash-prevention",
+    "traditional-chinese-localization",
+    "ui-input-accessibility-qol",
+    "visuals-textures-meshes",
+    "weather-lighting-water-environment",
+    "world-quests-content"
+  ],
   "completion_model": {
     "required_domain_coverage_percent": 100,
+    "required_feature_coverage_percent": 100,
     "fine_grained_reviewed_feature_inventory_required": true,
     "broad_domain_label_alone_is_sufficient": false,
     "feature_profile_sha256_binding_required": true,
     "unresolved_critical_blockers_allowed": false,
     "unknown_runtime_or_save_risk_allowed": false,
-    "initial_framework_complete_only_when_all_required_features_are_covered": true
+    "initial_framework_complete_only_when_all_required_domains_and_features_are_covered": true
   },
   "mandatory_domains": [
     {
