@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Fail-closed privacy/secret scanner for a clean public export tree."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+
+DEFAULT_MAX_FILE_BYTES = 64 << 20
+
+TEXT_RULES = (
+    ("windows_absolute_path", re.compile(r"(?i)(?<![A-Za-z0-9])[A-Z]:[\\/][^\r\n\"']+")),
+    ("unc_absolute_path", re.compile(r"\\\\[^\\/\r\n]+[\\/][^\\/\r\n]+")),
+    ("unix_user_path", re.compile(r"/(?:home|Users)/[^/\s\"']+/")),
+    ("wsl_user_path", re.compile(r"/mnt/[a-zA-Z]/Users/[^/\s\"']+/")),
+    ("development_repo_url", re.compile(r"(?i)(?:github\.com|api\.github\.com/repos)/[^\s/]+/Skyrim-ModOps(?:\b|/)")),
+    ("development_commit_sha", re.compile(r"(?i)\b(?:head_sha|commit_sha|base_sha|validated_implementation_head_sha|development_commit_sha)\b\s*[:=]\s*[\"']?[0-9a-f]{40}\b")),
+    ("development_platform_id", re.compile(r"(?i)\b(?:workflow_id|job_id|check_suite_id|artifact_id|installation_id)\b\s*[:=]\s*[\"']?\d{3,}\b")),
+    ("profile_or_account_value", re.compile(r"(?i)\b(?:profile_name|os_account_name)\b\s*[:=]\s*[\"'][^\"']+[\"']")),
+    ("github_token", re.compile(r"\b(?:github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b")),
+    ("openai_style_key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("credential_assignment", re.compile(r"(?i)\b(?:api[_-]?key|token|password|secret|cookie|private[_-]?key)\b\s*[:=]\s*[\"']?[A-Za-z0-9+/=_-]{12,}")),
+    ("private_key_block", re.compile(r"-----BEGIN(?: [A-Z0-9]+)? PRIVATE KEY-----")),
+)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", required=True, help="clean export root to scan")
+    parser.add_argument("--forbid-term", action="append", default=[], help="additional private identity term to reject")
+    parser.add_argument("--max-file-bytes", type=int, default=DEFAULT_MAX_FILE_BYTES)
+    return parser.parse_args()
+
+
+def implicit_forbidden_terms() -> list[str]:
+    terms: list[str] = []
+    for name in ("GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            terms.append(value)
+    return terms
+
+
+def decode_views(data: bytes) -> list[str]:
+    views = [data.decode("utf-8", errors="ignore")]
+    if b"\x00" in data:
+        for encoding in ("utf-16-le", "utf-16-be"):
+            try:
+                views.append(data.decode(encoding))
+            except UnicodeDecodeError:
+                pass
+    return views
+
+
+def scan_text(text: str, forbidden_terms: list[str]) -> set[str]:
+    findings: set[str] = set()
+    for code, pattern in TEXT_RULES:
+        if pattern.search(text):
+            findings.add(code)
+    lowered = text.casefold()
+    for term in forbidden_terms:
+        term = term.strip()
+        if term and term.casefold() in lowered:
+            findings.add("forbidden_private_identity")
+            break
+    return findings
+
+
+def scan(root: Path, forbidden_terms: list[str], max_file_bytes: int) -> list[tuple[str, str]]:
+    findings: list[tuple[str, str]] = []
+    if max_file_bytes <= 0:
+        raise ValueError("max file bytes must be positive")
+    if not root.exists() or not root.is_dir():
+        raise ValueError("root must be an existing directory")
+
+    for path in sorted(root.rglob("*"), key=lambda p: p.as_posix().casefold()):
+        rel = path.relative_to(root).as_posix()
+        if path.name == ".git" or "/.git/" in f"/{rel}/":
+            findings.append((rel, "inherited_git_history"))
+            continue
+        if path.name == ".env" or path.name.startswith(".env."):
+            findings.append((rel, "environment_secret_file"))
+            continue
+        if path.is_symlink():
+            findings.append((rel, "symlink_not_allowed"))
+            continue
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            findings.append((rel, "special_file_not_allowed"))
+            continue
+        size = path.stat().st_size
+        if size < 0 or size > max_file_bytes:
+            findings.append((rel, "oversize_file_unscanned"))
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            findings.append((rel, "file_read_failed"))
+            continue
+        if len(data) != size:
+            findings.append((rel, "file_size_changed_during_scan"))
+            continue
+        codes: set[str] = set()
+        for view in decode_views(data):
+            codes.update(scan_text(view, forbidden_terms))
+        for code in sorted(codes):
+            findings.append((rel, code))
+    return findings
+
+
+def main() -> int:
+    args = parse_args()
+    root = Path(args.root)
+    forbidden_terms = args.forbid_term + implicit_forbidden_terms()
+    try:
+        findings = scan(root, forbidden_terms, args.max_file_bytes)
+    except Exception as exc:
+        print(f"PUBLIC_PRIVACY_SCAN=ERROR type={type(exc).__name__}", file=sys.stderr)
+        return 3
+    if findings:
+        for rel, code in findings:
+            print(f"PUBLIC_PRIVACY_FINDING path={rel} code={code}", file=sys.stderr)
+        print(f"PUBLIC_PRIVACY_SCAN=FAIL findings={len(findings)}", file=sys.stderr)
+        return 2
+    print("PUBLIC_PRIVACY_SCAN=PASS findings=0")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
