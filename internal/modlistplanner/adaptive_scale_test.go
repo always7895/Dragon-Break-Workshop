@@ -9,18 +9,22 @@ func TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill(t *testing.T) {
 	catalog := syntheticCatalog(5200)
 	proposal, err := PlanAdaptive(testHardware(64), catalog, AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
-		RequestedCeiling:  ValidatedCapacityCeiling,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
+		RequestedCeiling:  ValidatedSinglePlanEnvelope,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
 	}, adaptiveEvidenceFor(catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if proposal.CapacityCeiling != 5000 || proposal.AdmissibleEnabledModCount != 5000 || proposal.RecommendedEnabledModCount != 5000 {
-		t.Fatalf("unexpected 5000-capacity proposal: %+v", proposal)
+	if proposal.ValidatedSinglePlanEnvelope != 5000 || proposal.ResolvedEvaluationLimit != 5000 || proposal.AdmissibleEnabledModCount != 5000 {
+		t.Fatalf("unexpected 5000 single-plan envelope proposal: %+v", proposal)
 	}
-	if proposal.RequiredFeatureCount != 0 || proposal.CoveredRequiredFeatureCount != 0 || !proposal.RequiredFeatureCoverageComplete {
-		t.Fatalf("unexpected capacity-mode feature coverage: %+v", proposal)
+	if proposal.RecommendedEnabledModCount != 0 || len(proposal.Recommended) != 0 {
+		t.Fatalf("capacity probe must not become a product recommendation: %+v", proposal)
+	}
+	if proposal.GlobalEnabledModCapClaimed || proposal.RealRuntimeCapacityClaimed || proposal.InitialFrameworkComplete || proposal.InitialFrameworkStatus != FrameworkStatusNotApplicable {
+		t.Fatalf("capacity probe overclaimed global/runtime/framework acceptance: %+v", proposal)
 	}
 	if !proposal.ProposalOnly || proposal.FormalProfileWrite || proposal.ModActivation || proposal.LOOTApply || proposal.LoadOrderApply || proposal.CloudAutoInvocation {
 		t.Fatalf("adaptive proposal opened a production boundary: %+v", proposal)
@@ -35,6 +39,7 @@ func TestAdaptiveScaleReturnsLowerAdmissibleCountInsteadOfForceFilling(t *testin
 	}
 	proposal, err := PlanAdaptive(profile, catalog, AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  20,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
@@ -54,6 +59,7 @@ func TestAdaptiveScaleFailsClosedOnPatchDebtAndSaveRisk(t *testing.T) {
 	evidence[2].SaveCompatibilityAdmissible = false
 	proposal, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  4,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
@@ -82,6 +88,7 @@ func TestAdaptiveScaleSuppressesPureDuplicateFunctionality(t *testing.T) {
 	evidence[1].FeatureKeys = []string{"camera-lock-on"}
 	proposal, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  2,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
@@ -103,6 +110,7 @@ func TestAdaptiveScaleRejectsCountOnlyCandidates(t *testing.T) {
 	evidence[0].FeatureKeys = nil
 	_, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  1,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
@@ -122,6 +130,7 @@ func TestAdaptiveScaleAllowsFeaturelessRequiredInfrastructureOnlyThroughDependen
 	evidence[1].FeatureKeys = []string{"feature-root"}
 	proposal, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  2,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
@@ -132,6 +141,11 @@ func TestAdaptiveScaleAllowsFeaturelessRequiredInfrastructureOnlyThroughDependen
 	if proposal.AdmissibleEnabledModCount != 2 {
 		t.Fatalf("expected required infrastructure through dependency closure, got %+v", proposal)
 	}
+	for _, blocked := range proposal.Blocked {
+		if blocked.ID == catalog.Candidates[0].ID {
+			t.Fatalf("selected dependency remained blocked: %+v", proposal)
+		}
+	}
 }
 
 func TestAdaptiveScaleDoesNotSelectFeaturelessInfrastructureAsStandalonePadding(t *testing.T) {
@@ -141,6 +155,7 @@ func TestAdaptiveScaleDoesNotSelectFeaturelessInfrastructureAsStandalonePadding(
 	evidence[0].RequiredInfrastructure = true
 	_, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  1,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
