@@ -100,6 +100,24 @@ func candidateAddsUniqueReviewedValue(id string, evidence map[string]AdaptiveEvi
 	return false
 }
 
+func candidateContributesToUnmetRequiredGoal(id string, evidence map[string]AdaptiveEvidence, selectedFeatures, selectedDomains, requiredFeatures, requiredDomains map[string]bool) bool {
+	item := evidence[id]
+	if item.RequiredInfrastructure && len(item.FeatureKeys) == 0 {
+		return false
+	}
+	for _, feature := range item.FeatureKeys {
+		if requiredFeatures[feature] && !selectedFeatures[feature] {
+			return true
+		}
+	}
+	for _, domain := range item.DomainKeys {
+		if requiredDomains[domain] && !selectedDomains[domain] {
+			return true
+		}
+	}
+	return false
+}
+
 func requiredFeaturesCovered(required []string, selected map[string]bool) bool {
 	return countCoveredFeatures(required, selected) == len(required)
 }
