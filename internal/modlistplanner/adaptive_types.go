@@ -4,13 +4,20 @@ const (
 	AdaptiveRequestSchemaVersion  = "modops.adaptive-modlist-request.v1"
 	AdaptiveProposalSchemaVersion = "modops.adaptive-modlist-proposal.v1"
 	ValidatedCapacityCeiling      = 5000
+	AdaptiveSelectionAlgorithm    = "deterministic_bounded_quality_density_greedy_v1"
 
 	maxAdaptiveEvidenceRecords   = 25000
 	maxAdaptiveFeatureKeysPerMod = 128
 	maxAdaptiveFeatureGoals      = 2048
 	maxAdaptiveFeatureKeyLength  = 128
+	maxAdaptiveReferencesPerMod  = 4096
+	maxAdaptiveCandidateIDLength = 128
+	maxAdaptiveCandidateName     = 512
+	maxAdaptiveCategoryLength    = 128
 	maxAdaptiveRiskComponent     = 1_000_000
 	maxAdaptiveNativeDLLCount    = 4096
+	maxAdaptiveFullPluginBudget  = 254
+	maxAdaptiveLightPluginBudget = 4096
 )
 
 type AdaptiveEvidence struct {
@@ -54,6 +61,8 @@ type AdaptiveRequest struct {
 
 type AdaptiveProposal struct {
 	SchemaVersion                   string          `json:"schema_version"`
+	SelectionAlgorithm              string          `json:"selection_algorithm"`
+	GlobalOptimalityClaimed         bool            `json:"global_optimality_claimed"`
 	CapacityCeiling                 int             `json:"capacity_ceiling"`
 	RequestedCeiling                int             `json:"requested_ceiling"`
 	AdmissibleEnabledModCount       int             `json:"admissible_enabled_mod_count"`
@@ -70,6 +79,9 @@ type AdaptiveProposal struct {
 	Totals                          ResourceTotals  `json:"resource_totals"`
 	Blocked                         []BlockedMod    `json:"blocked,omitempty"`
 	Suppressed                      []SuppressedMod `json:"suppressed,omitempty"`
+	SemanticInputSHA256             string          `json:"semantic_input_sha256"`
+	ProposalSHA256                  string          `json:"proposal_sha256"`
+	RawInputBytesBound              bool            `json:"raw_input_bytes_bound"`
 	ProposalOnly                    bool            `json:"proposal_only"`
 	FormalProfileWrite              bool            `json:"formal_profile_write_authorized"`
 	ModActivation                   bool            `json:"mod_activation_authorized"`
