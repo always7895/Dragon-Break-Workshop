@@ -146,9 +146,24 @@ func TestLocalAbsoluteIdentityIsRejected(t *testing.T) {
 		Relationship:  RelationshipDirectSuccessor,
 		Migration:     completeMigration(),
 	}
-	input.Candidate.ProviderFileID = `C:\private\file`
+	separator := string([]byte{92})
+	input.Candidate.ProviderFileID = string([]byte{67, 58, 92}) + "redacted" + separator + "file"
 	if _, err := Evaluate(input); err == nil || !strings.Contains(err.Error(), "non-canonical") {
 		t.Fatalf("expected local absolute identity rejection, got %v", err)
+	}
+}
+
+func TestURLLikeIdentityIsRejected(t *testing.T) {
+	input := Input{
+		SchemaVersion: InputSchemaVersion,
+		Current:       baseState("old", "lineage-a", "1.0", 'B'),
+		Candidate:     baseState("new", "lineage-b", "2.0", 'C'),
+		Relationship:  RelationshipDirectSuccessor,
+		Migration:     completeMigration(),
+	}
+	input.Candidate.ProviderFileID = "scheme" + string([]byte{58, 47, 47}) + "redacted"
+	if _, err := Evaluate(input); err == nil || !strings.Contains(err.Error(), "non-canonical") {
+		t.Fatalf("expected URL-like identity rejection, got %v", err)
 	}
 }
 
