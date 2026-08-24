@@ -56,7 +56,6 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	for _, domain := range request.RequiredDomainKeys {
 		requiredDomainSet[domain] = true
 	}
-	var recommendation *adaptiveRecommendation
 	blocked := make(map[string]string)
 	ids := make([]string, 0, len(candidates))
 	for id := range candidates {
@@ -132,9 +131,6 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 				state.domains[domain] = true
 			}
 		}
-		if request.PlanMode == AdaptivePlanModeInitialFramework && recommendation == nil && requiredFeaturesCovered(request.RequiredFeatureKeys, state.features) && requiredDomainsCovered(request.RequiredDomainKeys, state.domains) {
-			recommendation = snapshotAdaptiveRecommendation(state)
-		}
 	}
 
 	if len(state.selected) == 0 {
@@ -150,8 +146,13 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 		missing := missingRequiredDomains(request.RequiredDomainKeys, state.domains)
 		return AdaptiveProposal{}, fmt.Errorf("%w: required framework-domain coverage incomplete: %s", ErrPlanInfeasible, strings.Join(missing, ","))
 	}
-	if request.PlanMode == AdaptivePlanModeInitialFramework && recommendation == nil {
-		return AdaptiveProposal{}, fmt.Errorf("%w: initial framework recommendation was not captured", ErrPlanInfeasible)
+
+	var recommendation *adaptiveRecommendation
+	if request.PlanMode == AdaptivePlanModeInitialFramework {
+		recommendation, err = buildInitialFrameworkRecommendation(profile, candidates, evidenceByID, request, ids, target, riskBudget)
+		if err != nil {
+			return AdaptiveProposal{}, err
+		}
 	}
 
 	selected := adaptiveSelectedMods(state.selected, candidates)
