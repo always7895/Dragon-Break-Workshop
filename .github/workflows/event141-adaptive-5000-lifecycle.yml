@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   adaptive-5000-lifecycle:
-    if: ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/develop/')))
+    if: github.repository == 'always7895/Skyrim-ModOps' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/develop/')))
     runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
     timeout-minutes: 60
     steps:
@@ -59,7 +59,8 @@ jobs:
           $contract = Read-Utf8Json 'config/event141-adaptive-5000-lifecycle-contract.json'
           if ($contract.schema_version -ne 'modops.event141-adaptive-5000-lifecycle-contract.v1' -or $contract.event -ne 141 -or $contract.parent_event -ne 140) { throw 'Unexpected Event141 contract' }
           if (-not $contract.development_only -or $contract.validated_capacity_ceiling -ne 5000 -or $contract.capacity_is_count_objective) { throw 'Event141 capacity contract mismatch' }
-          if (-not $contract.adaptive_recommendation_required -or -not $contract.lifecycle_replacement_evidence_required -or $contract.automatic_mod_deletion_authorized) { throw 'Event141 lifecycle contract mismatch' }
+          if (-not $contract.adaptive_recommendation_required -or -not $contract.complete_candidate_accounting_required -or -not $contract.featureless_infrastructure_dependency_only_required) { throw 'Event141 adaptive hardening contract mismatch' }
+          if (-not $contract.lifecycle_replacement_evidence_required -or -not $contract.complete_lifecycle_input_identity_required -or -not $contract.qualification_evidence_pairing_required -or $contract.automatic_mod_deletion_authorized) { throw 'Event141 lifecycle contract mismatch' }
           foreach ($property in $contract.safety_boundary.PSObject.Properties) {
             if ([bool]$property.Value) { throw "Event141 production boundary opened: $($property.Name)" }
           }
@@ -90,10 +91,12 @@ jobs:
         run: go test -count=1 ./internal/modlistplanner
       - name: Demonstrate adaptive 5000 capacity without force-fill
         run: go test -run '^TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill$' -count=1 ./internal/modlistplanner
+      - name: Verify adaptive quality-density and evidence hardening
+        run: go test -run '^(TestAdaptiveScaleRejectsCountOnlyCandidates|TestAdaptiveScaleAllowsFeaturelessRequiredInfrastructureOnlyThroughDependencyClosure|TestAdaptiveScaleDoesNotSelectFeaturelessInfrastructureAsStandalonePadding|TestAdaptiveScaleCanPreferSmallestFeatureCompleteSet|TestAdaptiveScaleFailsClosedOnMissingRequiredFeature|TestAdaptiveScaleRejectsStaleMaintenanceAndIncompleteNativeABI|TestAdaptiveScaleRejectsRiskComponentsAboveBound|TestAdaptiveScaleAccountsForEveryCandidate|TestAdaptiveScaleIsDeterministicAcrossCatalogAndEvidenceOrder)$' -count=1 ./internal/modlistplanner
       - name: Test lifecycle replacement engine
         run: go test -count=1 ./internal/modlifecycle
       - name: Verify lifecycle fail-closed cases
-        run: go test -run '^(TestPartialFeatureCoverageCannotMasqueradeAsFullReplacement|TestSaveRiskBlocksReplacement|TestAmbiguousRelationshipFailsClosed|TestPublicationDateOrNameAloneCannotAuthorizeReplacement)$' -count=1 ./internal/modlifecycle
+        run: go test -run '^(TestPartialFeatureCoverageCannotMasqueradeAsFullReplacement|TestPartialReplacementRequiresCompanionCoverage|TestSaveRiskBlocksReplacement|TestAmbiguousRelationshipFailsClosed|TestPublicationDateOrNameAloneCannotAuthorizeReplacement|TestIdenticalContentAcrossDifferentIDsRequiresRepackRelationship|TestUpdateRequiresSameLineageAndVerifiedVersionEvidence|TestSaveCompatibilityNotApplicableRejectedWhenCurrentHasSaveData|TestCompanionIdentityCannotRepeatCurrentOrCandidate|TestLocalAbsoluteIdentityIsRejected|TestQualificationEvidenceCannotExistWithoutMatchingState)$' -count=1 ./internal/modlifecycle
       - name: Vet Event141 packages
         run: go vet ./internal/modlistplanner ./internal/modlifecycle
       - name: Deterministic UTF-8 credential leak scan
