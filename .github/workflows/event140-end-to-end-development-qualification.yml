@@ -1,0 +1,108 @@
+name: Event140 End-to-End Development Qualification
+
+on:
+  push:
+    branches: ["develop/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: event140-end-to-end-development-qualification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  end-to-end-development-qualification:
+    if: ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'develop/')) || (github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/develop/')))
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 45
+    steps:
+      - name: Runner safety preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Unexpected runner identity' }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid validation SHA' }
+          if ($env:NEXUS_API_KEY) { throw 'Event140 CI must not receive NEXUS_API_KEY' }
+          git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+      - name: Verify exact development head
+        shell: powershell
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:VALIDATION_SHA) { throw 'Checkout identity mismatch' }
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify Event140 contract and policy
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function ReadJson([string]$Path) { [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $Path).Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json }
+          $c = ReadJson 'config/event140-end-to-end-development-qualification-contract.json'
+          $p = ReadJson 'config/event140-end-to-end-development-qualification-policy.json'
+          if ($c.schema_version -ne 'modops.event140-end-to-end-development-qualification-contract.v1' -or $c.event -ne 140 -or $c.parent_event -ne 139 -or -not $c.development_only -or $c.production_scope_included) { throw 'Event140 contract mismatch' }
+          if ($p.schema_version -ne 'modops.event140-end-to-end-development-qualification-policy.v1' -or $p.event -ne 140 -or $p.parent_event -ne 139 -or -not $p.development_only) { throw 'Event140 policy mismatch' }
+          $mustTrue = @(
+            'source_event139_exact_document_binding_required','source_event139_independent_rebuild_required','source_event139_input_binding_required',
+            'exact_required_scenario_coverage_required','deterministic_replay_required','interruption_rollback_required',
+            'same_size_drift_rejection_required','path_redirection_rejection_required','destination_preexistence_rejection_required',
+            'disk_full_rollback_required','permission_denied_rollback_required','antivirus_contention_rollback_required',
+            'duplicate_worker_suppression_required','stale_lease_cas_rejection_required','unknown_installer_rejection_required',
+            'unknown_generator_rejection_required','load_order_cycle_rejection_required','unresolved_asset_conflict_rejection_required',
+            'utf8_secret_scan_clean_required','utf16_secret_scan_clean_required','clean_export_required_before_public_snapshot',
+            'check_public_privacy_required_before_public_snapshot','public_snapshot_not_created_required','strict_input_json_required',
+            'duplicate_json_keys_rejected','unknown_input_fields_rejected','noncanonical_json_key_casing_rejected',
+            'bounded_control_document_bytes_required','opened_file_identity_stability_required','deterministic_output_required'
+          )
+          foreach ($name in $mustTrue) {
+            if (-not [bool]$c.$name) { throw "Required Event140 invariant disabled: $name" }
+            if (-not [bool]$p.requirements.$name) { throw "Event140 policy invariant disabled: $name" }
+          }
+          $mustFalse = @(
+            'game_mo2_filesystem_read_authorized','filesystem_write_authorized','provider_calls_authorized','network_calls_authorized',
+            'process_termination_authorized','installation_authorized','formal_profile_write_authorized','mod_activation_authorized',
+            'loot_execution_authorized','load_order_apply_authorized','patch_generation_authorized','runtime_supervisor_integration_authorized',
+            'cloud_automatic_invocation','source_promotion_to_main_authorized','public_snapshot_authorized','production_scope_included'
+          )
+          foreach ($name in $mustFalse) {
+            if ([bool]$c.$name) { throw "Forbidden Event140 boundary opened: $name" }
+            if ($p.safety_boundary.PSObject.Properties.Name -contains $name) {
+              if ([bool]$p.safety_boundary.$name) { throw "Event140 policy boundary opened: $name" }
+            }
+          }
+          if (-not [bool]$c.load_order_planning_authorized -or -not [bool]$p.safety_boundary.load_order_planning_authorized) { throw 'Event140 must preserve planning-only authority' }
+          if (-not (Test-Path -LiteralPath 'scripts/check_public_privacy.py' -PathType Leaf)) { throw 'Public privacy gate script missing' }
+          foreach ($x in $c.bound_files.PSObject.Properties) {
+            if (-not (Test-Path -LiteralPath $x.Name -PathType Leaf)) { throw "Missing bound file $($x.Name)" }
+            if ((git hash-object -- $x.Name).Trim() -ne [string]$x.Value.git_blob_sha) { throw "Git blob mismatch: $($x.Name)" }
+          }
+      - run: go mod verify
+      - name: Check Go formatting
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $u = @(gofmt -l .)
+          if ($u.Count -ne 0) {
+            foreach ($path in $u) {
+              Write-Host "::group::gofmt diff $path"
+              & gofmt -d $path
+              Write-Host '::endgroup::'
+            }
+            throw 'gofmt produced unformatted paths'
+          }
+      - run: go test -count=1 ./internal/e2equalification
+      - run: go test -count=1 ./cmd/modops-end-to-end-development-qualification
+      - run: go vet ./internal/e2equalification ./cmd/modops-end-to-end-development-qualification
+      - run: go run ./cmd/modops-secret-scan --root .
+      - run: go run ./cmd/modops-utf16-secret-scan --root .
+      - run: echo EVENT140_END_TO_END_DEVELOPMENT_QUALIFICATION=PASS
