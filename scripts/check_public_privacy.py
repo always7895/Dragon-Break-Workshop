@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import stat
@@ -28,6 +29,17 @@ TEXT_RULES = (
     ("authorization_bearer", re.compile(r"(?i)\bauthorization\b\s*[:=]\s*[\"']?bearer\s+[A-Za-z0-9._~+/=-]{16,}")),
     ("private_key_block", re.compile(r"-----BEGIN(?: [A-Z0-9]+)? PRIVATE KEY-----")),
 )
+
+SENSITIVE_FILENAMES = {
+    ".git-credentials",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    "cookies.txt",
+    "id_ed25519",
+    "id_rsa",
+}
+SENSITIVE_SUFFIXES = (".key", ".kdbx", ".p12", ".pfx")
 
 
 def parse_args() -> argparse.Namespace:
@@ -127,14 +139,20 @@ def scan(root: Path, forbidden_terms: List[str], max_file_bytes: int) -> List[Tu
         raise ValueError("root must be an existing non-symlink directory")
 
     for path in sorted(root.rglob("*"), key=lambda p: p.as_posix().casefold()):
-        rel = path.relative_to(root).as_posix()
+        relative_path = path.relative_to(root)
+        rel = relative_path.as_posix()
+        parts_folded = [part.casefold() for part in relative_path.parts]
+        name_folded = path.name.casefold()
         for code in sorted(scan_text(rel, forbidden_terms)):
             findings.append((rel, code))
-        if path.name == ".git" or "/.git/" in "/{}/".format(rel):
+        if ".git" in parts_folded:
             findings.append((rel, "inherited_git_history"))
             continue
-        if path.name == ".env" or path.name.startswith(".env."):
+        if name_folded == ".env" or name_folded.startswith(".env."):
             findings.append((rel, "environment_secret_file"))
+            continue
+        if name_folded in SENSITIVE_FILENAMES or name_folded.endswith(SENSITIVE_SUFFIXES):
+            findings.append((rel, "sensitive_credential_file"))
             continue
         try:
             info = path.lstat()
@@ -161,6 +179,10 @@ def scan(root: Path, forbidden_terms: List[str], max_file_bytes: int) -> List[Tu
     return findings
 
 
+def redacted_path_identity(rel: str) -> str:
+    return hashlib.sha256(rel.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
 def main() -> int:
     args = parse_args()
     root = Path(args.root)
@@ -174,7 +196,7 @@ def main() -> int:
         return 3
     if findings:
         for rel, code in findings:
-            print("PUBLIC_PRIVACY_FINDING path={} code={}".format(rel, code), file=sys.stderr)
+            print("PUBLIC_PRIVACY_FINDING path_sha256={} code={}".format(redacted_path_identity(rel), code), file=sys.stderr)
         print("PUBLIC_PRIVACY_SCAN=FAIL findings={}".format(len(findings)), file=sys.stderr)
         return 2
     print("PUBLIC_PRIVACY_SCAN=PASS findings=0")
