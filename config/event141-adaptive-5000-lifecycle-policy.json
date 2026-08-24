@@ -10,7 +10,12 @@
     "force_fill_to_ceiling_allowed": false,
     "adaptive_recommendation_required": true,
     "enabled_mod_count_separate_from_plugin_counts": true,
-    "complete_candidate_accounting_required": true
+    "complete_candidate_accounting_required": true,
+    "selection_algorithm": "deterministic_bounded_quality_density_greedy_v1",
+    "global_optimality_claimed": false,
+    "real_runtime_capacity_claimed": false,
+    "semantic_input_and_proposal_identity_required": true,
+    "raw_control_document_bytes_bound_in_this_event": false
   },
   "required_admission_dimensions": [
     "hardware_envelope",
@@ -50,13 +55,29 @@
     "selected_blocked_suppressed_accounting_required": true
   },
   "boundedness": {
+    "candidate_catalog_ceiling": 25000,
     "adaptive_evidence_record_ceiling": 25000,
+    "dependency_or_conflict_reference_ceiling_per_mod": 4096,
     "feature_key_ceiling_per_mod": 128,
     "required_feature_goal_ceiling": 2048,
+    "candidate_id_length_ceiling": 128,
+    "candidate_name_length_ceiling": 512,
+    "category_length_ceiling": 128,
+    "full_plugin_budget_ceiling": 254,
+    "light_plugin_budget_ceiling": 4096,
     "risk_component_ceiling": 1000000,
     "native_dll_count_ceiling_per_mod": 4096,
     "overflow_safe_aggregate_arithmetic_required": true,
-    "deterministic_input_order_independence_required": true
+    "deterministic_reference_normalization_required": true,
+    "deterministic_input_order_independence_required": true,
+    "path_or_url_like_display_metadata_rejected": true
+  },
+  "resource_model": {
+    "conservative_aggregate_baseline": true,
+    "scene_residency_model_complete": false,
+    "scene_residency_model_deferred_event": 142,
+    "shader_cache_and_visual_profile_cost_model_complete": false,
+    "shader_cache_and_visual_profile_cost_model_deferred_event": 142
   },
   "replacement": {
     "publication_date_alone_sufficient": false,
@@ -72,12 +93,14 @@
     "save_risk_fails_closed": true,
     "mcm_and_generated_output_migration_required_when_applicable": true,
     "complete_input_identity_hash_required": true,
-    "local_absolute_or_redirecting_identity_rejected": true,
+    "local_absolute_url_or_redirecting_identity_rejected": true,
     "qualification_state_and_evidence_pairing_required": true,
     "old_mod_retained_until_migration_qualified": true,
     "automatic_deletion_authorized": false,
     "pairwise_baseline_only": true,
-    "replacement_set_graph_deferred_event": 142
+    "replacement_set_graph_deferred_event": 142,
+    "provider_trust_and_evidence_ttl_deferred_event": 142,
+    "strict_raw_json_and_cli_admission_deferred_event": 142
   },
   "required_replacement_relationships": [
     "UPDATE_IN_PLACE",
@@ -119,8 +142,12 @@
     "stale_maintenance_rejected",
     "native_abi_incomplete_rejected",
     "risk_component_overflow_or_ceiling_rejected",
+    "catalog_and_reference_ceiling_rejected",
+    "path_or_url_like_metadata_rejected",
     "complete_candidate_accounting",
+    "reference_order_normalized",
     "input_order_deterministic_replay",
+    "semantic_identity_drift_invalidation",
     "request_above_validated_capacity_rejected"
   ],
   "safety_boundary": {
