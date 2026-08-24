@@ -15,51 +15,51 @@ const (
 )
 
 const (
-	RelationshipUpdateInPlace          = "UPDATE_IN_PLACE"
-	RelationshipSupersedesVersion      = "SUPERSEDES_VERSION"
-	RelationshipDirectSuccessor        = "DIRECT_SUCCESSOR"
-	RelationshipMaintainedFork         = "MAINTAINED_FORK"
-	RelationshipFullRewrite            = "FULL_REWRITE"
-	RelationshipPartialReplacement     = "PARTIAL_REPLACEMENT"
-	RelationshipCompatibilityReplace   = "COMPATIBILITY_REPLACEMENT"
-	RelationshipOptionalAlternative    = "OPTIONAL_ALTERNATIVE"
-	RelationshipPatchOnly              = "PATCH_ONLY"
-	RelationshipTranslationOverlay     = "TRANSLATION_OVERLAY"
-	RelationshipRequiredLegacyBase     = "REQUIRED_LEGACY_BASE"
-	RelationshipByteIdenticalRepack    = "BYTE_IDENTICAL_REPACK"
-	RelationshipUnknownAmbiguous       = "UNKNOWN_OR_AMBIGUOUS"
+	RelationshipUpdateInPlace        = "UPDATE_IN_PLACE"
+	RelationshipSupersedesVersion    = "SUPERSEDES_VERSION"
+	RelationshipDirectSuccessor      = "DIRECT_SUCCESSOR"
+	RelationshipMaintainedFork       = "MAINTAINED_FORK"
+	RelationshipFullRewrite          = "FULL_REWRITE"
+	RelationshipPartialReplacement   = "PARTIAL_REPLACEMENT"
+	RelationshipCompatibilityReplace = "COMPATIBILITY_REPLACEMENT"
+	RelationshipOptionalAlternative  = "OPTIONAL_ALTERNATIVE"
+	RelationshipPatchOnly            = "PATCH_ONLY"
+	RelationshipTranslationOverlay   = "TRANSLATION_OVERLAY"
+	RelationshipRequiredLegacyBase   = "REQUIRED_LEGACY_BASE"
+	RelationshipByteIdenticalRepack  = "BYTE_IDENTICAL_REPACK"
+	RelationshipUnknownAmbiguous     = "UNKNOWN_OR_AMBIGUOUS"
 )
 
 const (
-	DecisionKeepCurrent                   = "KEEP_CURRENT"
-	DecisionUpdateCurrent                 = "UPDATE_CURRENT"
-	DecisionReplaceFull                   = "REPLACE_FULL"
-	DecisionReplacePartialWithCompanions  = "REPLACE_PARTIAL_WITH_COMPANIONS"
-	DecisionRetainRequiredLegacy          = "RETAIN_REQUIRED_LEGACY"
+	DecisionKeepCurrent                  = "KEEP_CURRENT"
+	DecisionUpdateCurrent                = "UPDATE_CURRENT"
+	DecisionReplaceFull                  = "REPLACE_FULL"
+	DecisionReplacePartialWithCompanions = "REPLACE_PARTIAL_WITH_COMPANIONS"
+	DecisionRetainRequiredLegacy         = "RETAIN_REQUIRED_LEGACY"
 	DecisionRetainUntilMigrationValidated = "RETAIN_UNTIL_MIGRATION_VALIDATED"
-	DecisionDeprecateAfterCanaryPass       = "DEPRECATE_AFTER_CANARY_PASS"
-	DecisionCleanupCandidateAfterFreeze    = "CLEANUP_CANDIDATE_AFTER_FREEZE"
-	DecisionBlockReplacementAmbiguous      = "BLOCK_REPLACEMENT_AMBIGUOUS"
-	DecisionBlockReplacementSaveRisk       = "BLOCK_REPLACEMENT_SAVE_RISK"
+	DecisionDeprecateAfterCanaryPass      = "DEPRECATE_AFTER_CANARY_PASS"
+	DecisionCleanupCandidateAfterFreeze   = "CLEANUP_CANDIDATE_AFTER_FREEZE"
+	DecisionBlockReplacementAmbiguous     = "BLOCK_REPLACEMENT_AMBIGUOUS"
+	DecisionBlockReplacementSaveRisk      = "BLOCK_REPLACEMENT_SAVE_RISK"
 )
 
 type ModState struct {
-	ID                   string   `json:"id"`
-	LineageID            string   `json:"lineage_id"`
-	Version              string   `json:"version"`
-	ContentSHA256        string   `json:"content_sha256"`
-	RuntimeKey           string   `json:"runtime_key"`
-	SKSEKey              string   `json:"skse_key,omitempty"`
-	ABIKey               string   `json:"abi_key,omitempty"`
-	MaintenanceState     string   `json:"maintenance_state"`
+	ID                  string   `json:"id"`
+	LineageID           string   `json:"lineage_id"`
+	Version             string   `json:"version"`
+	ContentSHA256       string   `json:"content_sha256"`
+	RuntimeKey          string   `json:"runtime_key"`
+	SKSEKey             string   `json:"skse_key,omitempty"`
+	ABIKey              string   `json:"abi_key,omitempty"`
+	MaintenanceState    string   `json:"maintenance_state"`
 	MaintenanceEvidence string   `json:"maintenance_evidence_sha256"`
-	Features             []string `json:"features"`
-	Dependencies         []string `json:"dependencies,omitempty"`
-	Patches              []string `json:"patches,omitempty"`
-	Translations         []string `json:"translations,omitempty"`
-	GeneratedOutputs     []string `json:"generated_outputs,omitempty"`
-	MCMKeys              []string `json:"mcm_keys,omitempty"`
-	SaveDataKinds        []string `json:"save_data_kinds,omitempty"`
+	Features            []string `json:"features"`
+	Dependencies        []string `json:"dependencies,omitempty"`
+	Patches             []string `json:"patches,omitempty"`
+	Translations        []string `json:"translations,omitempty"`
+	GeneratedOutputs    []string `json:"generated_outputs,omitempty"`
+	MCMKeys             []string `json:"mcm_keys,omitempty"`
+	SaveDataKinds       []string `json:"save_data_kinds,omitempty"`
 }
 
 type MigrationEvidence struct {
@@ -193,10 +193,10 @@ func validateInput(input Input) error {
 
 func validateModState(label string, state ModState) error {
 	for field, value := range map[string]string{
-		"id": state.ID,
-		"lineage_id": state.LineageID,
-		"version": state.Version,
-		"runtime_key": state.RuntimeKey,
+		"id":                state.ID,
+		"lineage_id":        state.LineageID,
+		"version":           state.Version,
+		"runtime_key":       state.RuntimeKey,
 		"maintenance_state": state.MaintenanceState,
 	} {
 		if value == "" || strings.TrimSpace(value) != value {
@@ -212,13 +212,13 @@ func validateModState(label string, state ModState) error {
 		return fmt.Errorf("%s has unsupported maintenance_state %q", label, state.MaintenanceState)
 	}
 	lists := map[string][]string{
-		"features": state.Features,
-		"dependencies": state.Dependencies,
-		"patches": state.Patches,
-		"translations": state.Translations,
+		"features":          state.Features,
+		"dependencies":      state.Dependencies,
+		"patches":           state.Patches,
+		"translations":      state.Translations,
 		"generated_outputs": state.GeneratedOutputs,
-		"mcm_keys": state.MCMKeys,
-		"save_data_kinds": state.SaveDataKinds,
+		"mcm_keys":          state.MCMKeys,
+		"save_data_kinds":   state.SaveDataKinds,
 	}
 	for listLabel, values := range lists {
 		if err := validateSortedUnique(values, label+"."+listLabel); err != nil {
