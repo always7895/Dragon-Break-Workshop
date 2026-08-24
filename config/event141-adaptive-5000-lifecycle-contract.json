@@ -20,7 +20,13 @@
   "initial_framework_target_is_completion_criterion": false,
   "initial_framework_feature_profile_required": true,
   "initial_framework_feature_profile": "config/event141-initial-framework-profile.json",
+  "canonical_mandatory_domain_set_required": true,
+  "mandatory_domain_count": 20,
+  "initial_framework_required_domain_coverage_percent": 100,
   "initial_framework_required_feature_coverage_percent": 100,
+  "feature_profile_identity_schema": "modops.event141-initial-framework-feature-profile.v1",
+  "feature_profile_identity_recomputed_required": true,
+  "caller_supplied_unverified_profile_hash_allowed": false,
   "initial_framework_count_padding_rejected": true,
   "initial_framework_completion_below_target_allowed": true,
   "initial_framework_above_target_requires_review": true,
@@ -45,6 +51,7 @@
   "deterministic_input_order_independence_required": true,
   "path_or_url_like_adaptive_metadata_rejected": true,
   "reviewed_feature_provider_coverage_required": true,
+  "mandatory_domain_provider_coverage_required": true,
   "maintenance_runtime_native_generator_mcm_localization_save_gates_required": true,
   "conservative_aggregate_resource_baseline": true,
   "scene_residency_model_complete": false,
@@ -52,6 +59,7 @@
   "expansion_delta_baseline_identity_required": true,
   "expansion_delta_only": true,
   "expansion_silent_feature_regression_allowed": false,
+  "expansion_silent_domain_regression_allowed": false,
   "expansion_silent_removal_or_replacement_allowed": false,
   "expansion_delta_executable_in_event141": false,
   "expansion_baseline_set_graph_deferred_event": 142,
@@ -86,6 +94,7 @@
     "TestInitialFrameworkCompletesInside850To1000TargetByFeatureCoverage",
     "TestInitialFrameworkDoesNotPadACompleteSetTo850",
     "TestInitialFrameworkAbove1000RequiresReviewInsteadOfSilentCompletion",
+    "TestInitialFrameworkRejectsDomainOrFeatureProfileDrift",
     "TestInitialFrameworkRejectsCountMinimumAsCompletionProxy"
   ],
   "required_accounting_and_identity_tests": [
@@ -99,10 +108,10 @@
   "required_expansion_boundary_test": "TestExpansionDeltaFailsClosedUntilBaselineSetGraphExists",
   "bound_files": {
     "config/event141-adaptive-5000-lifecycle-policy.json": {
-      "git_blob_sha": "f27375d807e804adfb541f233ef7b9fcfeb9ad90"
+      "git_blob_sha": "2f635c93929f6ccb835e1f0877b786f1f09dc2c6"
     },
     "config/event141-initial-framework-profile.json": {
-      "git_blob_sha": "9ccc6f7d02a53ea494b723bbb56d1152ef658d90"
+      "git_blob_sha": "1c895faeb3a63b6a19bb64c71cbd0ae7f95b1fce"
     },
     "config/event97-elastic-modlist-policy.json": {
       "git_blob_sha": "3a29de7477cc791feea3ccd854d4c104e97ab778"
@@ -117,40 +126,43 @@
       "git_blob_sha": "49573306766b6e43a6bdabdc9cecffaf14d2517a"
     },
     ".github/workflows/event141-adaptive-5000-lifecycle.yml": {
-      "git_blob_sha": "50161e5add08e456dbfee2bb1c1569b25f096bf3"
+      "git_blob_sha": "6d7304464f2a81aa1512e445d6c73ed939f6e633"
     },
     "internal/modlistplanner/adaptive_types.go": {
-      "git_blob_sha": "951b12d78ee9e63a1122dea95f8ee1aa96aa8fcc"
+      "git_blob_sha": "847b14a622e2517061aa82a6df7e30024bf69991"
     },
     "internal/modlistplanner/adaptive_catalog.go": {
       "git_blob_sha": "c1e57f5446ee5aa1e77b1a9dcaabc603cff5d497"
     },
     "internal/modlistplanner/adaptive_plan.go": {
-      "git_blob_sha": "2154e109be8c894ecfa73c20cb59a774ff358619"
+      "git_blob_sha": "ef85cfaa7a825b482c949dd684f18fe944d17f6f"
     },
     "internal/modlistplanner/adaptive_validate.go": {
-      "git_blob_sha": "42a197e8f3eafab50721f60f4ae3f8f52fff4fd8"
+      "git_blob_sha": "daf292b9d43b6a1b1bbb17f5a162060d4e617d38"
     },
     "internal/modlistplanner/adaptive_score.go": {
       "git_blob_sha": "786d7feffceb6dee8d76f96c28ef9a1f4a4969ce"
     },
     "internal/modlistplanner/adaptive_identity.go": {
-      "git_blob_sha": "171ea04092a4d7ec37d680a718d6093c514dd8a7"
+      "git_blob_sha": "10180813cc6f9eb5db5a3d2ffa03defad64686f0"
+    },
+    "internal/modlistplanner/adaptive_profile.go": {
+      "git_blob_sha": "9f0f35cdfdc421778c934c24c1ea964286adb6e8"
     },
     "internal/modlistplanner/adaptive_helpers_test.go": {
-      "git_blob_sha": "85baf76814a61f1febcf1403a2d7a49625836695"
+      "git_blob_sha": "130a3c01f5f0677404107cc8d60941c36b943cf3"
     },
     "internal/modlistplanner/adaptive_scale_test.go": {
       "git_blob_sha": "8e11acf1a2d1861fee1c8b63fb97b7001d57896f"
     },
     "internal/modlistplanner/adaptive_quality_test.go": {
-      "git_blob_sha": "63d095b7656b8cf48a455557c11cc44b25271de7"
+      "git_blob_sha": "ccb301c726ed1b08b2141034b0d721ee3a9f8eea"
     },
     "internal/modlistplanner/adaptive_identity_test.go": {
       "git_blob_sha": "3b0a959d42c64cd87c5dbea3272d3e0458de3f49"
     },
     "internal/modlistplanner/adaptive_framework_test.go": {
-      "git_blob_sha": "5e7643d93ae36c53fed6ac83b6e52cb2bbc9feef"
+      "git_blob_sha": "6484756a6a81e81720d7ae762d75fb5a0a215290"
     },
     "internal/modlifecycle/types.go": {
       "git_blob_sha": "0dfb29153ee7f32a2b4a28c5ef9a821cde5b9b4e"
