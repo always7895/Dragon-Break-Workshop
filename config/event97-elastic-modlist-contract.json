@@ -8,22 +8,25 @@
   "required_gate_marker": "EVENT97_ELASTIC_MODLIST_PLANNER=PASS",
   "required_workflow": ".github/workflows/event97-elastic-modlist-planner.yml",
   "required_test_command": "go test -count=1 ./internal/modlistplanner",
-  "required_scale_test": "TestUserScaleSupports3000EnabledModsWithoutHardCap",
+  "required_scale_test": "TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill",
   "required_cpu_budget_test": "TestAggregateCPULoadBudgetFailsClosed",
   "initial_enabled_mod_minimum": 850,
   "initial_enabled_mod_maximum": 1050,
   "initial_range_is_hard_cap": false,
-  "user_scale_target_3000_required": true,
+  "validated_capacity_ceiling": 5000,
+  "capacity_is_count_objective": false,
+  "adaptive_recommendation_required": true,
   "implementation_hard_cap": false,
   "enabled_mod_count_is_separate_from_plugin_count": true,
   "aggregate_cpu_load_gate_required": true,
+  "composition_risk_gate_required": true,
   "player_visible_zh_tw_readiness_required": true,
   "real_user_plan_requires_local_windows_hardware_evidence": true,
   "real_user_plan_completed": false,
   "bound_files": {
     "config/event97-elastic-modlist-policy.json": {
-      "size_bytes": 2226,
-      "git_blob_sha": "3a29de7477cc791feea3ccd854d4c104e97ab778"
+      "size_bytes": 2985,
+      "git_blob_sha": "d8f0b99fb10d7185bdc6a87ea4f4cbadb176e434"
     },
     "schemas/event97-modlist-candidate-catalog.schema.json": {
       "size_bytes": 2363,
