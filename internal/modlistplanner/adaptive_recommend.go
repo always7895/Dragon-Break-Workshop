@@ -90,7 +90,9 @@ func buildInitialFrameworkRecommendation(profile hardwareprofile.Profile, candid
 			}
 		}
 		if requiredFeaturesCovered(request.RequiredFeatureKeys, state.features) && requiredDomainsCovered(request.RequiredDomainKeys, state.domains) {
-			return snapshotAdaptiveRecommendation(state), nil
+			result := snapshotAdaptiveRecommendation(state)
+			result.evaluations = evaluations
+			return result, nil
 		}
 	}
 
