@@ -13,10 +13,14 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	if err := hardwareprofile.EnsureValid(profile); err != nil {
 		return AdaptiveProposal{}, fmt.Errorf("hardware profile: %w", err)
 	}
+	if err := validateAdaptiveCatalogBounds(catalog); err != nil {
+		return AdaptiveProposal{}, err
+	}
 	candidates, err := validateCatalog(catalog)
 	if err != nil {
 		return AdaptiveProposal{}, err
 	}
+	candidates = normalizeAdaptiveCandidates(candidates)
 	if err := validateAdaptiveRequest(request); err != nil {
 		return AdaptiveProposal{}, err
 	}
@@ -24,11 +28,9 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	if err != nil {
 		return AdaptiveProposal{}, err
 	}
+	semanticInputSHA := adaptiveSemanticInputIdentity(profile.Envelope, candidates, request, evidenceByID)
 
 	target := request.RequestedCeiling
-	if target > ValidatedCapacityCeiling {
-		target = ValidatedCapacityCeiling
-	}
 	riskBudget := request.CompositionRiskBudget
 	hardwareBudget := adaptiveHardwareRiskBudget(profile.Envelope)
 	if riskBudget == 0 || riskBudget > hardwareBudget {
@@ -89,7 +91,7 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 			blocked[id] = reason
 			continue
 		}
-		if reason = conflictReason(closure, candidates, state.selected); reason != "" {
+		if reason = adaptiveConflictReason(closure, candidates, state.selected); reason != "" {
 			blocked[id] = reason
 			continue
 		}
@@ -167,8 +169,10 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	sort.Slice(suppressed, func(i, j int) bool { return suppressed[i].ID < suppressed[j].ID })
 
 	count := len(state.selected)
-	return AdaptiveProposal{
+	proposal := AdaptiveProposal{
 		SchemaVersion:                   AdaptiveProposalSchemaVersion,
+		SelectionAlgorithm:              AdaptiveSelectionAlgorithm,
+		GlobalOptimalityClaimed:         false,
 		CapacityCeiling:                 ValidatedCapacityCeiling,
 		RequestedCeiling:                request.RequestedCeiling,
 		AdmissibleEnabledModCount:       count,
@@ -185,11 +189,15 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 		Totals:                          state.totals,
 		Blocked:                         blockedMods,
 		Suppressed:                      suppressed,
+		SemanticInputSHA256:             semanticInputSHA,
+		RawInputBytesBound:              false,
 		ProposalOnly:                    true,
 		FormalProfileWrite:              false,
 		ModActivation:                   false,
 		LOOTApply:                       false,
 		LoadOrderApply:                  false,
 		CloudAutoInvocation:             false,
-	}, nil
+	}
+	proposal.ProposalSHA256 = adaptiveProposalIdentity(proposal)
+	return proposal, nil
 }
