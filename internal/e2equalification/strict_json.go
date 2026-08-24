@@ -105,6 +105,7 @@ func consumeJSONValue(dec *json.Decoder) error {
 			if err := consumeJSONValue(dec); err != nil {
 				return err
 			}
+		}
 		end, err := dec.Token()
 		if err != nil {
 			return err
