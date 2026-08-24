@@ -1,0 +1,245 @@
+{
+  "schema_version": "modops.event141-initial-framework-profile.v1",
+  "event": 141,
+  "profile_id": "initial-playable-framework-v1",
+  "plan_mode": "INITIAL_FRAMEWORK",
+  "purpose": "Build the first coherent playable Skyrim framework before any expansion generation.",
+  "target_enabled_mod_range": {
+    "minimum": 850,
+    "maximum": 1000,
+    "range_is_hard_cap": false,
+    "range_is_completion_criterion": false,
+    "count_padding_allowed": false,
+    "completion_below_target_allowed_when_feature_complete": true,
+    "completion_above_target_requires_review": true
+  },
+  "scale_semantics": {
+    "global_enabled_mod_cap": null,
+    "global_enabled_mod_cap_claimed": false,
+    "validated_single_plan_processing_envelope": 5000,
+    "processing_envelope_is_product_limit": false,
+    "processing_envelope_is_versioned_and_replaceable": true,
+    "synthetic_capacity_is_runtime_acceptance": false
+  },
+  "completion_model": {
+    "required_domain_coverage_percent": 100,
+    "fine_grained_reviewed_feature_inventory_required": true,
+    "broad_domain_label_alone_is_sufficient": false,
+    "feature_profile_sha256_binding_required": true,
+    "unresolved_critical_blockers_allowed": false,
+    "unknown_runtime_or_save_risk_allowed": false,
+    "initial_framework_complete_only_when_all_required_features_are_covered": true
+  },
+  "mandatory_domains": [
+    {
+      "id": "engine-runtime-foundation",
+      "required": true,
+      "includes": [
+        "engine fixes",
+        "runtime address/version compatibility",
+        "core libraries and frameworks"
+      ]
+    },
+    {
+      "id": "stability-crash-prevention",
+      "required": true,
+      "includes": [
+        "crash prevention",
+        "memory and handle safety",
+        "known engine failure mitigations"
+      ]
+    },
+    {
+      "id": "skse-native-abi",
+      "required": true,
+      "includes": [
+        "SKSE compatibility",
+        "native DLL ABI review",
+        "runtime plugin compatibility"
+      ]
+    },
+    {
+      "id": "mod-management-infrastructure",
+      "required": true,
+      "includes": [
+        "dependency frameworks",
+        "configuration infrastructure",
+        "archive and asset precedence evidence"
+      ]
+    },
+    {
+      "id": "ui-input-accessibility-qol",
+      "required": true,
+      "includes": [
+        "user interface",
+        "input and controller",
+        "accessibility and quality of life"
+      ]
+    },
+    {
+      "id": "traditional-chinese-localization",
+      "required": true,
+      "includes": [
+        "zh-TW player-visible text",
+        "font and glyph readiness",
+        "localized MCM and interface resources"
+      ]
+    },
+    {
+      "id": "configuration-mcm-persistence",
+      "required": true,
+      "includes": [
+        "MCM configuration",
+        "settings persistence",
+        "configuration migration evidence"
+      ]
+    },
+    {
+      "id": "performance-resource-governance",
+      "required": true,
+      "includes": [
+        "CPU and script pressure",
+        "RAM and VRAM budgets",
+        "storage and generated-output budgets"
+      ]
+    },
+    {
+      "id": "animation-behavior-skeleton",
+      "required": true,
+      "includes": [
+        "animation framework",
+        "behavior generation",
+        "skeleton and animation compatibility"
+      ]
+    },
+    {
+      "id": "combat-gameplay-progression",
+      "required": true,
+      "includes": [
+        "combat baseline",
+        "gameplay systems",
+        "skills, perks, economy, and progression"
+      ]
+    },
+    {
+      "id": "npc-character-appearance-ai",
+      "required": true,
+      "includes": [
+        "NPC behavior",
+        "character appearance",
+        "AI and social systems"
+      ]
+    },
+    {
+      "id": "camera-movement-interaction",
+      "required": true,
+      "includes": [
+        "camera",
+        "movement",
+        "interaction and targeting"
+      ]
+    },
+    {
+      "id": "world-quests-content",
+      "required": true,
+      "includes": [
+        "worldspaces and locations",
+        "quests and encounters",
+        "content integration"
+      ]
+    },
+    {
+      "id": "visuals-textures-meshes",
+      "required": true,
+      "includes": [
+        "textures",
+        "meshes",
+        "materials and visual consistency"
+      ]
+    },
+    {
+      "id": "weather-lighting-water-environment",
+      "required": true,
+      "includes": [
+        "weather",
+        "lighting",
+        "water and environmental presentation"
+      ]
+    },
+    {
+      "id": "audio-voice-ambience",
+      "required": true,
+      "includes": [
+        "audio systems",
+        "voice compatibility",
+        "ambient sound"
+      ]
+    },
+    {
+      "id": "patching-load-order-compatibility",
+      "required": true,
+      "includes": [
+        "plugin and record compatibility",
+        "patch closure",
+        "load-order constraints"
+      ]
+    },
+    {
+      "id": "generators-lod-derived-outputs",
+      "required": true,
+      "includes": [
+        "behavior outputs",
+        "BodySlide and patcher outputs",
+        "LOD and other derived artifacts"
+      ]
+    },
+    {
+      "id": "save-safety-rollback",
+      "required": true,
+      "includes": [
+        "save and co-save safety",
+        "rollback planning",
+        "persistent-script migration"
+      ]
+    },
+    {
+      "id": "diagnostics-canary-observability",
+      "required": true,
+      "includes": [
+        "diagnostics",
+        "canary qualification",
+        "evidence and observability"
+      ]
+    }
+  ],
+  "baseline_freeze": {
+    "required_after_initial_framework_acceptance": true,
+    "plan_sha256_required": true,
+    "feature_profile_sha256_required": true,
+    "hardware_profile_sha256_required": true,
+    "catalog_snapshot_sha256_required": true,
+    "runtime_identity_sha256_required": true
+  },
+  "expansion": {
+    "mode": "EXPANSION_DELTA",
+    "delta_only": true,
+    "baseline_identity_required": true,
+    "silent_removal_or_replacement_allowed": false,
+    "mandatory_domain_regression_allowed": false,
+    "plugin_resource_risk_rebudget_required": true,
+    "lifecycle_migration_required_for_replacement": true,
+    "executable_in_event141": false,
+    "baseline_set_graph_required": true,
+    "deferred_event": 142
+  },
+  "safety_boundary": {
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "cloud_automatic_invocation": false
+  }
+}
