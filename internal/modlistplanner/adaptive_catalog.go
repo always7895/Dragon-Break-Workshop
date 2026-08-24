@@ -4,33 +4,46 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 func validateAdaptiveCatalogBounds(catalog Catalog) error {
-	if len(catalog.Candidates) == 0 {
-		return nil
-	}
-	if len(catalog.Candidates) > maxAdaptiveEvidenceRecords {
-		return fmt.Errorf("candidate catalog exceeds %d records", maxAdaptiveEvidenceRecords)
+	if len(catalog.Candidates) > maxAdaptiveCatalogCandidates {
+		return fmt.Errorf("candidate catalog exceeds %d records", maxAdaptiveCatalogCandidates)
 	}
 	for index, candidate := range catalog.Candidates {
 		if !validAdaptiveCandidateID(candidate.ID) {
 			return fmt.Errorf("candidate %d has invalid bounded canonical id", index)
 		}
-		if candidate.Name == "" || len(candidate.Name) > maxAdaptiveCandidateName || strings.TrimSpace(candidate.Name) != candidate.Name || strings.ContainsAny(candidate.Name, "\r\n\t") || looksLikeAdaptiveLocalPath(candidate.Name) {
+		if candidate.Name == "" || len(candidate.Name) > maxAdaptiveCandidateName || strings.TrimSpace(candidate.Name) != candidate.Name || containsAdaptiveControl(candidate.Name) || looksLikeAdaptiveLocalPath(candidate.Name) {
 			return fmt.Errorf("candidate %q has invalid bounded name", candidate.ID)
 		}
-		if len(candidate.Category) > maxAdaptiveCategoryLength || strings.ContainsAny(candidate.Category, "\r\n\t") || looksLikeAdaptiveLocalPath(candidate.Category) {
+		if len(candidate.Category) > maxAdaptiveCategoryLength || containsAdaptiveControl(candidate.Category) || looksLikeAdaptiveLocalPath(candidate.Category) {
 			return fmt.Errorf("candidate %q has invalid bounded category", candidate.ID)
 		}
 		if len(candidate.Dependencies) > maxAdaptiveReferencesPerMod || len(candidate.Conflicts) > maxAdaptiveReferencesPerMod {
 			return fmt.Errorf("candidate %q dependency/conflict references exceed %d", candidate.ID, maxAdaptiveReferencesPerMod)
 		}
-		for _, value := range append(append([]string(nil), candidate.Dependencies...), candidate.Conflicts...) {
-			if !validAdaptiveCandidateID(value) {
-				return fmt.Errorf("candidate %q has invalid bounded reference %q", candidate.ID, value)
-			}
+		if err := validateAdaptiveReferences(candidate.ID, "dependencies", candidate.Dependencies); err != nil {
+			return err
 		}
+		if err := validateAdaptiveReferences(candidate.ID, "conflicts", candidate.Conflicts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateAdaptiveReferences(owner, label string, values []string) error {
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		if !validAdaptiveCandidateID(value) {
+			return fmt.Errorf("candidate %q has invalid bounded %s reference %q", owner, label, value)
+		}
+		if seen[value] {
+			return fmt.Errorf("candidate %q has duplicate %s reference %q", owner, label, value)
+		}
+		seen[value] = true
 	}
 	return nil
 }
@@ -63,6 +76,15 @@ func validAdaptiveCandidateID(value string) bool {
 	return true
 }
 
+func containsAdaptiveControl(value string) bool {
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func looksLikeAdaptiveLocalPath(value string) bool {
 	normalized := strings.ReplaceAll(value, "\\", "/")
 	if strings.Contains(normalized, "://") || strings.HasPrefix(normalized, "/") || strings.HasPrefix(normalized, "~/") {
@@ -79,7 +101,7 @@ func looksLikeAdaptiveLocalPath(value string) bool {
 	return false
 }
 
-func adaptiveConflictReason(closure []string, candidates map[string]Candidate, selected map[string]bool) string {
+func adaptiveConflictReasons(closure []string, candidates map[string]Candidate, selected map[string]bool) []string {
 	inClosure := make(map[string]bool, len(closure))
 	for _, id := range closure {
 		inClosure[id] = true
@@ -91,19 +113,24 @@ func adaptiveConflictReason(closure []string, candidates map[string]Candidate, s
 		selectedIDs = append(selectedIDs, id)
 	}
 	sort.Strings(selectedIDs)
+	reasons := make([]string, 0)
 	for _, id := range orderedClosure {
 		for _, conflict := range candidates[id].Conflicts {
 			if selected[conflict] || inClosure[conflict] {
-				return fmt.Sprintf("candidate %q conflicts with %q", id, conflict)
+				reasons = append(reasons, fmt.Sprintf("candidate %q conflicts with %q", id, conflict))
 			}
 		}
 		for _, selectedID := range selectedIDs {
 			for _, conflict := range candidates[selectedID].Conflicts {
 				if conflict == id {
-					return fmt.Sprintf("selected candidate %q conflicts with %q", selectedID, id)
+					reasons = append(reasons, fmt.Sprintf("selected candidate %q conflicts with %q", selectedID, id))
 				}
 			}
 		}
 	}
-	return ""
+	return uniqueSortedStrings(reasons)
+}
+
+func adaptiveConflictReason(closure []string, candidates map[string]Candidate, selected map[string]bool) string {
+	return strings.Join(adaptiveConflictReasons(closure, candidates, selected), "; ")
 }
