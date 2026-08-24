@@ -35,4 +35,7 @@ func TestInitialFrameworkRecommendationExcludesHigherScoredOptionalCandidates(t 
 	if proposal.RecommendedEnabledModCount != 1 || len(proposal.Recommended) != 1 || proposal.Recommended[0].ID != catalog.Candidates[1].ID {
 		t.Fatalf("goal-focused recommendation included optional high-score candidates: %+v", proposal)
 	}
+	if proposal.RecommendationGlobalMinimumClaimed || proposal.RecommendationSearchEvaluationBudget != maxAdaptiveRecommendationEvaluations || proposal.RecommendationSearchEvaluationsUsed <= 0 || proposal.RecommendationSearchEvaluationsUsed > proposal.RecommendationSearchEvaluationBudget {
+		t.Fatalf("bounded recommendation search disclosure mismatch: %+v", proposal)
+	}
 }
