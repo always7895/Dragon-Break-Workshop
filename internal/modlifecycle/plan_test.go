@@ -11,14 +11,14 @@ func testSHA(ch byte) string {
 
 func baseState(id, lineage, version string, hashByte byte) ModState {
 	return ModState{
-		ID:                   id,
-		LineageID:            lineage,
-		Version:              version,
-		ContentSHA256:        testSHA(hashByte),
-		RuntimeKey:           "runtime-se",
-		MaintenanceState:     "maintained",
+		ID:                  id,
+		LineageID:           lineage,
+		Version:             version,
+		ContentSHA256:       testSHA(hashByte),
+		RuntimeKey:          "runtime-se",
+		MaintenanceState:    "maintained",
 		MaintenanceEvidence: testSHA('A'),
-		Features:             []string{"feature-a", "feature-b"},
+		Features:            []string{"feature-a", "feature-b"},
 	}
 }
 
