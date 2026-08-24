@@ -30,9 +30,14 @@ func buildInitialFrameworkRecommendation(profile hardwareprofile.Profile, candid
 		requiredDomainSet[domain] = true
 	}
 
+	evaluations := 0
 	for len(state.selected) < target {
 		var best *adaptiveRecommendationOption
 		for _, id := range ids {
+			evaluations++
+			if evaluations > maxAdaptiveRecommendationEvaluations {
+				return nil, fmt.Errorf("%w: recommendation search exceeded %d deterministic option evaluations", ErrPlanInfeasible, maxAdaptiveRecommendationEvaluations)
+			}
 			if state.selected[id] || !candidateContributesToUnmetRequiredGoal(id, evidence, state.features, state.domains, requiredFeatureSet, requiredDomainSet) {
 				continue
 			}
@@ -95,6 +100,11 @@ func buildInitialFrameworkRecommendation(profile hardwareprofile.Profile, candid
 func betterAdaptiveRecommendationOption(candidate, current *adaptiveRecommendationOption) bool {
 	if current == nil {
 		return true
+	}
+	candidateDensity := candidate.contribution * len(current.closure)
+	currentDensity := current.contribution * len(candidate.closure)
+	if candidateDensity != currentDensity {
+		return candidateDensity > currentDensity
 	}
 	if candidate.contribution != current.contribution {
 		return candidate.contribution > current.contribution
