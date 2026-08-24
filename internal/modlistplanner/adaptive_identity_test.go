@@ -9,6 +9,7 @@ func TestAdaptiveProposalBindsSemanticInputAndDisclaimsGlobalOptimality(t *testi
 	catalog := syntheticCatalog(3)
 	request := AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  2,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
@@ -17,8 +18,11 @@ func TestAdaptiveProposalBindsSemanticInputAndDisclaimsGlobalOptimality(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.SelectionAlgorithm != AdaptiveSelectionAlgorithm || first.GlobalOptimalityClaimed || first.RawInputBytesBound {
-		t.Fatalf("adaptive heuristic disclosure mismatch: %+v", first)
+	if first.SelectionAlgorithm != AdaptiveSelectionAlgorithm || first.GlobalOptimalityClaimed || first.GlobalEnabledModCapClaimed || first.RealRuntimeCapacityClaimed || first.RawInputBytesBound {
+		t.Fatalf("adaptive heuristic/capacity disclosure mismatch: %+v", first)
+	}
+	if first.PlanMode != AdaptivePlanModeCapacityProbe || first.ValidatedSinglePlanEnvelope != 5000 || first.ResolvedEvaluationLimit != 2 {
+		t.Fatalf("adaptive plan-mode or single-plan envelope mismatch: %+v", first)
 	}
 	if !validUpperSHA256(first.SemanticInputSHA256) || !validUpperSHA256(first.ProposalSHA256) {
 		t.Fatalf("adaptive identities are not valid SHA-256 values: %+v", first)
@@ -33,11 +37,12 @@ func TestAdaptiveProposalBindsSemanticInputAndDisclaimsGlobalOptimality(t *testi
 	}
 }
 
-func TestAdaptiveCatalogBoundsAndPluginBudgetCapsFailClosed(t *testing.T) {
+func TestAdaptiveCatalogBoundsPluginBudgetCapsAndDuplicateReferencesFailClosed(t *testing.T) {
 	catalog := syntheticCatalog(1)
 	catalog.Candidates[0].Dependencies = make([]string, maxAdaptiveReferencesPerMod+1)
 	_, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  1,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
@@ -49,12 +54,26 @@ func TestAdaptiveCatalogBoundsAndPluginBudgetCapsFailClosed(t *testing.T) {
 	catalog = syntheticCatalog(1)
 	_, err = PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  1,
 		FullPluginBudget:  maxAdaptiveFullPluginBudget + 1,
 		LightPluginBudget: 4096,
 	}, adaptiveEvidenceFor(catalog))
 	if err == nil || !strings.Contains(err.Error(), "full_plugin_budget") {
 		t.Fatalf("expected full-plugin budget cap rejection, got %v", err)
+	}
+
+	catalog = syntheticCatalog(2)
+	catalog.Candidates[1].Dependencies = []string{catalog.Candidates[0].ID, catalog.Candidates[0].ID}
+	_, err = PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
+		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
+		RequestedCeiling:  2,
+		FullPluginBudget:  254,
+		LightPluginBudget: 4096,
+	}, adaptiveEvidenceFor(catalog))
+	if err == nil || !strings.Contains(err.Error(), "duplicate dependencies reference") {
+		t.Fatalf("expected duplicate dependency reference rejection, got %v", err)
 	}
 }
 
@@ -64,6 +83,7 @@ func TestAdaptiveCatalogRejectsPathOrURLLikeDisplayMetadata(t *testing.T) {
 	catalog.Candidates[0].Name = string([]byte{67, 58, 92}) + "redacted" + separator + "name"
 	_, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  1,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
@@ -76,6 +96,7 @@ func TestAdaptiveCatalogRejectsPathOrURLLikeDisplayMetadata(t *testing.T) {
 	catalog.Candidates[0].Category = "scheme" + string([]byte{58, 47, 47}) + "redacted"
 	_, err = PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  1,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
@@ -92,22 +113,19 @@ func TestAdaptiveConflictEvidenceIsDeterministicAcrossReferenceOrder(t *testing.
 	catalog.Candidates[2].QualityScore = 800
 	catalog.Candidates[1].Conflicts = []string{catalog.Candidates[2].ID, catalog.Candidates[0].ID}
 	evidence := adaptiveEvidenceFor(catalog)
-	first, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
+	request := AdaptiveRequest{
 		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
 		RequestedCeiling:  3,
 		FullPluginBudget:  254,
 		LightPluginBudget: 4096,
-	}, evidence)
+	}
+	first, err := PlanAdaptive(testHardware(32), catalog, request, evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
 	catalog.Candidates[1].Conflicts[0], catalog.Candidates[1].Conflicts[1] = catalog.Candidates[1].Conflicts[1], catalog.Candidates[1].Conflicts[0]
-	second, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
-		SchemaVersion:     AdaptiveRequestSchemaVersion,
-		RequestedCeiling:  3,
-		FullPluginBudget:  254,
-		LightPluginBudget: 4096,
-	}, evidence)
+	second, err := PlanAdaptive(testHardware(32), catalog, request, evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
