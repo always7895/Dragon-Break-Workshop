@@ -80,15 +80,15 @@ func buildQualification(plan loadorderplan.OutputDocument, event139DocumentSHA s
 	}
 
 	out := OutputDocument{
-		SchemaVersion:                  OutputSchemaVersion,
-		Event:                          140,
-		ParentEvent:                    139,
-		SourceEvent139DocumentSHA256:   event139DocumentSHA,
-		SourceEvent139PlanSHA256:       plan.LoadOrderPlanSHA256,
-		SourceEvent139InputSHA256:      plan.InputDocumentSHA256,
-		InputDocumentSHA256:            inputSHA,
-		ScenarioQualifications:         qualifications,
-		PrivacyGate:                    in.PrivacyGate,
+		SchemaVersion:                OutputSchemaVersion,
+		Event:                        140,
+		ParentEvent:                  139,
+		SourceEvent139DocumentSHA256: event139DocumentSHA,
+		SourceEvent139PlanSHA256:     plan.LoadOrderPlanSHA256,
+		SourceEvent139InputSHA256:    plan.InputDocumentSHA256,
+		InputDocumentSHA256:          inputSHA,
+		ScenarioQualifications:       qualifications,
+		PrivacyGate:                  in.PrivacyGate,
 		Counts: Counts{
 			RequiredScenarios: len(RequiredScenarios),
 			PassedScenarios:   passed,
