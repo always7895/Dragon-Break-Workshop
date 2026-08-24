@@ -75,16 +75,25 @@ func adaptiveCandidateScore(envelope hardwareprofile.PerformanceEnvelope, candid
 	return base - riskPenalty
 }
 
-func candidateAddsUniqueReviewedCapability(id string, evidence map[string]AdaptiveEvidence, selectedFeatures map[string]bool) bool {
+func candidateAddsUniqueReviewedValue(id string, evidence map[string]AdaptiveEvidence, selectedFeatures, selectedDomains, requiredDomains map[string]bool) bool {
 	item := evidence[id]
 	// Featureless infrastructure may enter only as a dependency closure member.
 	// Treating it as an independently selectable root would turn the
-	// infrastructure exception into a count-padding escape hatch.
+	// infrastructure exception into a count-padding escape hatch, even when a
+	// broad domain label is attached to it.
 	if item.RequiredInfrastructure && len(item.FeatureKeys) == 0 {
 		return false
 	}
 	for _, feature := range item.FeatureKeys {
 		if !selectedFeatures[feature] {
+			return true
+		}
+	}
+	// A candidate with an already-covered fine-grained feature may still be
+	// necessary when it is the first admissible provider for an unmet mandatory
+	// framework domain. Domain labels never make a featureless root selectable.
+	for _, domain := range item.DomainKeys {
+		if requiredDomains[domain] && !selectedDomains[domain] {
 			return true
 		}
 	}
