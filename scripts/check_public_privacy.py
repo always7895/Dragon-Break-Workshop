@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -16,13 +17,14 @@ TEXT_RULES = (
     ("unc_absolute_path", re.compile(r"\\\\[^\\/\r\n]+[\\/][^\\/\r\n]+")),
     ("unix_user_path", re.compile(r"/(?:home|Users)/[^/\s\"']+/")),
     ("wsl_user_path", re.compile(r"/mnt/[a-zA-Z]/Users/[^/\s\"']+/")),
-    ("development_commit_sha", re.compile(r"(?i)\b(?:head_sha|commit_sha|base_sha|validated_implementation_head_sha|development_commit_sha)\b\s*[:=]\s*[\"']?[0-9a-f]{40}\b")),
-    ("development_platform_id", re.compile(r"(?i)\b(?:workflow_id|job_id|check_suite_id|artifact_id|installation_id)\b\s*[:=]\s*[\"']?\d{3,}\b")),
-    ("profile_or_account_value", re.compile(r"(?i)\b(?:profile_name|os_account_name)\b\s*[:=]\s*[\"'][^\"']+[\"']")),
+    ("development_commit_sha", re.compile(r"(?i)[\"']?(?:head_sha|commit_sha|base_sha|validated_implementation_head_sha|development_commit_sha)[\"']?\s*[:=]\s*[\"']?[0-9a-f]{40}\b")),
+    ("development_platform_id", re.compile(r"(?i)[\"']?(?:workflow_id|job_id|check_suite_id|artifact_id|installation_id)[\"']?\s*[:=]\s*[\"']?\d{3,}\b")),
+    ("profile_or_account_value", re.compile(r"(?i)[\"']?(?:profile_name|os_account_name)[\"']?\s*[:=]\s*[\"'][^\"']+[\"']")),
     ("github_token", re.compile(r"\b(?:github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b")),
     ("openai_style_key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("credential_assignment", re.compile(r"(?i)\b(?:api[_-]?key|token|password|secret|cookie|private[_-]?key)\b\s*[:=]\s*[\"']?[A-Za-z0-9+/=_-]{12,}")),
+    ("credential_assignment", re.compile(r"(?i)[\"']?(?:api[_-]?key|token|password|secret|cookie|private[_-]?key)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9+/=_-]{12,}")),
+    ("authorization_bearer", re.compile(r"(?i)\bauthorization\b\s*[:=]\s*[\"']?bearer\s+[A-Za-z0-9._~+/=-]{16,}")),
     ("private_key_block", re.compile(r"-----BEGIN(?: [A-Z0-9]+)? PRIVATE KEY-----")),
 )
 
@@ -83,12 +85,45 @@ def scan_text(text: str, forbidden_terms: list[str]) -> set[str]:
     return findings
 
 
+def read_stable_regular_file(path: Path, max_file_bytes: int) -> tuple[bytes | None, str | None]:
+    try:
+        before = path.lstat()
+    except OSError:
+        return None, "file_stat_failed"
+    if stat.S_ISLNK(before.st_mode):
+        return None, "symlink_not_allowed"
+    if not stat.S_ISREG(before.st_mode):
+        return None, "special_file_not_allowed"
+    if before.st_size < 0 or before.st_size > max_file_bytes:
+        return None, "oversize_file_unscanned"
+    try:
+        with path.open("rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if not os.path.samestat(before, opened) or not stat.S_ISREG(opened.st_mode) or opened.st_size != before.st_size:
+                return None, "file_identity_changed_before_read"
+            data = handle.read(max_file_bytes + 1)
+            after_open = os.fstat(handle.fileno())
+    except OSError:
+        return None, "file_read_failed"
+    if len(data) > max_file_bytes:
+        return None, "oversize_file_unscanned"
+    if not os.path.samestat(opened, after_open) or after_open.st_size != opened.st_size or len(data) != opened.st_size:
+        return None, "file_identity_or_size_changed_during_read"
+    try:
+        after_path = path.lstat()
+    except OSError:
+        return None, "file_stat_failed_after_read"
+    if not os.path.samestat(opened, after_path) or after_path.st_size != opened.st_size:
+        return None, "file_path_identity_changed_after_read"
+    return data, None
+
+
 def scan(root: Path, forbidden_terms: list[str], max_file_bytes: int) -> list[tuple[str, str]]:
     findings: list[tuple[str, str]] = []
     if max_file_bytes <= 0:
         raise ValueError("max file bytes must be positive")
-    if not root.exists() or not root.is_dir():
-        raise ValueError("root must be an existing directory")
+    if not root.exists() or not root.is_dir() or root.is_symlink():
+        raise ValueError("root must be an existing non-symlink directory")
 
     for path in sorted(root.rglob("*"), key=lambda p: p.as_posix().casefold()):
         rel = path.relative_to(root).as_posix()
@@ -100,26 +135,21 @@ def scan(root: Path, forbidden_terms: list[str], max_file_bytes: int) -> list[tu
         if path.name == ".env" or path.name.startswith(".env."):
             findings.append((rel, "environment_secret_file"))
             continue
-        if path.is_symlink():
+        try:
+            info = path.lstat()
+        except OSError:
+            findings.append((rel, "file_stat_failed"))
+            continue
+        if stat.S_ISLNK(info.st_mode):
             findings.append((rel, "symlink_not_allowed"))
             continue
-        if path.is_dir():
+        if stat.S_ISDIR(info.st_mode):
             continue
-        if not path.is_file():
-            findings.append((rel, "special_file_not_allowed"))
+        data, error_code = read_stable_regular_file(path, max_file_bytes)
+        if error_code is not None:
+            findings.append((rel, error_code))
             continue
-        size = path.stat().st_size
-        if size < 0 or size > max_file_bytes:
-            findings.append((rel, "oversize_file_unscanned"))
-            continue
-        try:
-            data = path.read_bytes()
-        except OSError:
-            findings.append((rel, "file_read_failed"))
-            continue
-        if len(data) != size:
-            findings.append((rel, "file_size_changed_during_scan"))
-            continue
+        assert data is not None
         codes: set[str] = set()
         for view in decode_views(data):
             codes.update(scan_text(view, forbidden_terms))
