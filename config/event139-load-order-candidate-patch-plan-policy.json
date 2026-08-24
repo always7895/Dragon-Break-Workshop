@@ -24,6 +24,7 @@
     "opened_file_identity_stability_required": true,
     "deterministic_output_required": true,
     "root_data_plugin_targets_required": true,
+    "windows_safe_plugin_identity_required": true,
     "completed_plugin_reviews_required": true,
     "bounded_advisory_count_required": true
   },
