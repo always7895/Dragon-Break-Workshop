@@ -35,7 +35,7 @@ func completeMigration() MigrationEvidence {
 		CandidateVersionVerifiedNewer: true,
 		MaintenanceEvidenceCurrent:    true,
 		DependencyClosureComplete:     true,
-		PatchCoverageComplete:        true,
+		PatchCoverageComplete:         true,
 		TranslationCoverageComplete:  true,
 		GeneratedOutputsRegenerated:   true,
 		MCMMigrationComplete:          true,
