@@ -130,8 +130,14 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $versionOutput.Count -ne 1 -or ([string]$versionOutput[0]).Trim() -ne 'Python 3.13.7') { throw 'Pinned portable Python version mismatch' }
             function InvokeScanner([string]$Root, [string]$Forbidden) {
               $identityArgs = @('--forbid-owner','synthetic-owner','--forbid-repository','synthetic-owner/synthetic-repository','--forbid-term',$Forbidden)
-              $scannerOutput = @(& $python scripts/check_public_privacy.py --root $Root @identityArgs 2>&1)
-              $scannerExitCode = $LASTEXITCODE
+              $previousErrorActionPreference = $ErrorActionPreference
+              try {
+                $ErrorActionPreference = 'Continue'
+                $scannerOutput = @(& $python scripts/check_public_privacy.py --root $Root @identityArgs 2>&1)
+                $scannerExitCode = $LASTEXITCODE
+              } finally {
+                $ErrorActionPreference = $previousErrorActionPreference
+              }
               foreach ($line in $scannerOutput) { Write-Host $line }
               return [int]$scannerExitCode
             }
