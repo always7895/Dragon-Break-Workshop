@@ -135,6 +135,7 @@ jobs:
                 $ErrorActionPreference = 'Continue'
                 $scannerOutput = @(& $python scripts/check_public_privacy.py --root $Root @identityArgs 2>&1)
                 $scannerExitCode = $LASTEXITCODE
+                $global:LASTEXITCODE = 0
               } finally {
                 $ErrorActionPreference = $previousErrorActionPreference
               }
