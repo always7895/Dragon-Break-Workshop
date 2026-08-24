@@ -13,6 +13,9 @@
   "required_quality_density_test": "TestAdaptiveScaleRejectsCountOnlyCandidates",
   "required_candidate_accounting_test": "TestAdaptiveScaleAccountsForEveryCandidate",
   "required_input_order_determinism_test": "TestAdaptiveScaleIsDeterministicAcrossCatalogAndEvidenceOrder",
+  "required_semantic_identity_test": "TestAdaptiveProposalBindsSemanticInputAndDisclaimsGlobalOptimality",
+  "required_catalog_bounds_test": "TestAdaptiveCatalogBoundsAndPluginBudgetCapsFailClosed",
+  "required_reference_normalization_test": "TestAdaptiveConflictEvidenceIsDeterministicAcrossReferenceOrder",
   "initial_enabled_mod_minimum": 850,
   "initial_enabled_mod_maximum": 1050,
   "initial_range_is_hard_cap": false,
@@ -21,9 +24,16 @@
   "validated_capacity_ceiling": 5000,
   "capacity_is_count_objective": false,
   "adaptive_recommendation_required": true,
+  "selection_algorithm": "deterministic_bounded_quality_density_greedy_v1",
+  "global_optimality_claimed": false,
+  "real_runtime_capacity_claimed": false,
+  "semantic_input_and_proposal_identity_required": true,
+  "raw_input_bytes_bound_in_event141": false,
   "complete_candidate_accounting_required": true,
   "featureless_infrastructure_dependency_only_required": true,
   "bounded_adaptive_evidence_required": true,
+  "bounded_catalog_and_references_required": true,
+  "plugin_budget_ceiling_required": true,
   "maintenance_evidence_current_required": true,
   "runtime_and_native_compatibility_evidence_required": true,
   "implementation_hard_cap": false,
@@ -67,20 +77,28 @@
       "git_blob_sha": "9f8547bd5af860ed08d9028bee2a665578c45fe8"
     },
     "internal/modlistplanner/adaptive_types.go": {
-      "size_bytes": 5187,
-      "git_blob_sha": "9f498cbd01cfdc6e9d038b6300d62505f15294ad"
+      "size_bytes": 5884,
+      "git_blob_sha": "aa52954e9a03a41204f847b28cf6118fe7e59f16"
+    },
+    "internal/modlistplanner/adaptive_catalog.go": {
+      "size_bytes": 3917,
+      "git_blob_sha": "4f582791a038f88869096904db3aad285c77277b"
     },
     "internal/modlistplanner/adaptive_plan.go": {
-      "size_bytes": 7068,
-      "git_blob_sha": "55fb33c8f355ddd7657ca8bc47bd3f766b4c8774"
+      "size_bytes": 7539,
+      "git_blob_sha": "76c7099e5af279e1c1b6d659c1f08bb758cec2aa"
     },
     "internal/modlistplanner/adaptive_validate.go": {
-      "size_bytes": 6776,
-      "git_blob_sha": "9eaa98f7fb5acbb6bf0eaa39fabade95f283e652"
+      "size_bytes": 7056,
+      "git_blob_sha": "faa0f93529068247175cfaa3409b2577fbc2805f"
     },
     "internal/modlistplanner/adaptive_score.go": {
       "size_bytes": 2944,
       "git_blob_sha": "786d7feffceb6dee8d76f96c28ef9a1f4a4969ce"
+    },
+    "internal/modlistplanner/adaptive_identity.go": {
+      "size_bytes": 5670,
+      "git_blob_sha": "226b0720aa740e677fb05605a2b29cff528bc301"
     },
     "internal/modlistplanner/adaptive_helpers_test.go": {
       "size_bytes": 1162,
@@ -93,6 +111,10 @@
     "internal/modlistplanner/adaptive_quality_test.go": {
       "size_bytes": 5784,
       "git_blob_sha": "da9e9218c9320fdcd738a24f9da2c7a39079020d"
+    },
+    "internal/modlistplanner/adaptive_identity_test.go": {
+      "size_bytes": 4540,
+      "git_blob_sha": "acef95f1d711226bfed23717b56675b02a7edd35"
     }
   },
   "runtime_safety_contract_unchanged": true,
