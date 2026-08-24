@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "modops.event139-load-order-candidate-patch-plan-input.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "plugin_reviews"],
+  "properties": {
+    "schema_version": {"const": "modops.event139-load-order-candidate-patch-plan-input.v1"},
+    "plugin_reviews": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mod_id", "plugin_target", "plugin_content_sha256", "review_sha256", "internal_masters", "after", "before"],
+        "properties": {
+          "mod_id": {"type": "string", "minLength": 1, "maxLength": 128},
+          "plugin_target": {"type": "string", "minLength": 5, "maxLength": 1024, "pattern": "^[^\\\\:/]+(?:/[^\\\\:/]+)*\\.(?:esm|esp|esl)$"},
+          "plugin_content_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "review_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "internal_masters": {"$ref": "#/$defs/plugin_refs"},
+          "after": {"$ref": "#/$defs/plugin_refs"},
+          "before": {"$ref": "#/$defs/plugin_refs"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "plugin_refs": {
+      "type": "array",
+      "maxItems": 4096,
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 5, "maxLength": 1024, "pattern": "^[^\\\\:/]+(?:/[^\\\\:/]+)*\\.(?:esm|esp|esl)$"}
+    }
+  }
+}
