@@ -43,10 +43,6 @@ jobs:
         with:
           go-version: '1.26.5'
           cache: false
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: '3.13.7'
-          cache: false
       - name: Verify Event140 contract and policy
         shell: powershell
         run: |
@@ -112,37 +108,47 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $python = Get-Command python -ErrorAction SilentlyContinue
-          $usePyLauncher = $false
-          if (-not $python) {
-            $python = Get-Command py -ErrorAction SilentlyContinue
-            $usePyLauncher = $true
-          }
-          if (-not $python) { throw 'Python interpreter unavailable for public privacy scanner self-test' }
-          function InvokeScanner([string]$Root, [string]$Forbidden) {
-            $identityArgs = @('--forbid-owner','synthetic-owner','--forbid-repository','synthetic-owner/synthetic-repository','--forbid-term',$Forbidden)
-            if ($usePyLauncher) {
-              & $python.Source -3 scripts/check_public_privacy.py --root $Root @identityArgs
-            } else {
-              & $python.Source scripts/check_public_privacy.py --root $Root @identityArgs
-            }
-            return $LASTEXITCODE
-          }
-          $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('modops-privacy-fixture-' + [Guid]::NewGuid().ToString('N'))
+          $pythonArchive = Join-Path $env:RUNNER_TEMP 'python-3.13.7-embeddable-amd64.zip'
+          $pythonRoot = Join-Path $env:RUNNER_TEMP 'event140-python-3.13.7'
+          $pythonUrl = 'https://www.python.org/ftp/python/3.13.7/python-3.13.7-embeddable-amd64.zip'
+          $pythonSha256 = 'e201b2da753a88c1af29d87f9f48af4d64a0fc8522a204ae672bd2c382496701'
+          $pythonBytes = 10923196
           try {
-            $clean = Join-Path $fixtureRoot 'clean'
-            $private = Join-Path $fixtureRoot 'private'
-            $history = Join-Path $fixtureRoot 'history'
-            New-Item -ItemType Directory -Force -Path $clean,$private,$history | Out-Null
-            [System.IO.File]::WriteAllText((Join-Path $clean 'README.txt'), 'clean export fixture', [System.Text.Encoding]::UTF8)
-            if ((InvokeScanner $clean 'private-owner-fixture') -ne 0) { throw 'Privacy scanner rejected clean synthetic export' }
-            [System.IO.File]::WriteAllText((Join-Path $private 'README.txt'), 'private-owner-fixture', [System.Text.Encoding]::UTF8)
-            if ((InvokeScanner $private 'private-owner-fixture') -ne 2) { throw 'Privacy scanner failed to reject private identity fixture' }
-            New-Item -ItemType Directory -Force -Path (Join-Path $history '.git') | Out-Null
-            [System.IO.File]::WriteAllText((Join-Path $history '.git/config'), 'synthetic history fixture', [System.Text.Encoding]::UTF8)
-            if ((InvokeScanner $history 'private-owner-fixture') -ne 2) { throw 'Privacy scanner failed to reject inherited Git history fixture' }
+            Remove-Item -LiteralPath $pythonArchive -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $pythonRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Invoke-WebRequest -UseBasicParsing -Uri $pythonUrl -OutFile $pythonArchive
+            $archiveInfo = Get-Item -LiteralPath $pythonArchive
+            if ($archiveInfo.Length -ne $pythonBytes) { throw 'Pinned Python archive size mismatch' }
+            if ((Get-FileHash -LiteralPath $pythonArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pythonSha256) { throw 'Pinned Python archive SHA-256 mismatch' }
+            Expand-Archive -LiteralPath $pythonArchive -DestinationPath $pythonRoot -Force
+            $python = Join-Path $pythonRoot 'python.exe'
+            if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Pinned portable Python interpreter missing after extraction' }
+            $version = (& $python -c 'import sys; print(".".join(str(x) for x in sys.version_info[:3]))').Trim()
+            if ($LASTEXITCODE -ne 0 -or $version -ne '3.13.7') { throw 'Pinned portable Python version mismatch' }
+            function InvokeScanner([string]$Root, [string]$Forbidden) {
+              $identityArgs = @('--forbid-owner','synthetic-owner','--forbid-repository','synthetic-owner/synthetic-repository','--forbid-term',$Forbidden)
+              & $python scripts/check_public_privacy.py --root $Root @identityArgs
+              return $LASTEXITCODE
+            }
+            $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('modops-privacy-fixture-' + [Guid]::NewGuid().ToString('N'))
+            try {
+              $clean = Join-Path $fixtureRoot 'clean'
+              $private = Join-Path $fixtureRoot 'private'
+              $history = Join-Path $fixtureRoot 'history'
+              New-Item -ItemType Directory -Force -Path $clean,$private,$history | Out-Null
+              [System.IO.File]::WriteAllText((Join-Path $clean 'README.txt'), 'clean export fixture', [System.Text.Encoding]::UTF8)
+              if ((InvokeScanner $clean 'private-owner-fixture') -ne 0) { throw 'Privacy scanner rejected clean synthetic export' }
+              [System.IO.File]::WriteAllText((Join-Path $private 'README.txt'), 'private-owner-fixture', [System.Text.Encoding]::UTF8)
+              if ((InvokeScanner $private 'private-owner-fixture') -ne 2) { throw 'Privacy scanner failed to reject private identity fixture' }
+              New-Item -ItemType Directory -Force -Path (Join-Path $history '.git') | Out-Null
+              [System.IO.File]::WriteAllText((Join-Path $history '.git/config'), 'synthetic history fixture', [System.Text.Encoding]::UTF8)
+              if ((InvokeScanner $history 'private-owner-fixture') -ne 2) { throw 'Privacy scanner failed to reject inherited Git history fixture' }
+            } finally {
+              Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
           } finally {
-            Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $pythonArchive -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $pythonRoot -Recurse -Force -ErrorAction SilentlyContinue
           }
       - run: go run ./cmd/modops-secret-scan --root .
       - run: go run ./cmd/modops-utf16-secret-scan --root .
