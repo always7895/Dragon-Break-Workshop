@@ -1,0 +1,143 @@
+{
+  "schema_version": "modops.event142-replacement-migration-admission-validation-receipt.v1",
+  "event": 142,
+  "parent_event": 141,
+  "scope": "DEVELOPMENT_REPLACEMENT_MIGRATION_STRICT_ADMISSION_ONLY",
+  "development_only": true,
+  "production_scope_included": false,
+  "status": "VALIDATED_DEVELOPMENT_SUBGATE",
+  "not_final_event142_receipt": true,
+  "validated_capabilities": {
+    "strict_raw_json_control_document_admission": true,
+    "feature_ontology_exact_identity_and_static_semantics": true,
+    "baseline_set_graph_exact_identity_and_internal_accounting": true,
+    "baseline_provenance_identities_required": true,
+    "authoritative_required_feature_set_required": true,
+    "baseline_feature_profile_identity_required": true,
+    "baseline_feature_provider_binding_required": true,
+    "migration_bundle_exact_baseline_binding_required": true,
+    "migration_bundle_exact_feature_ontology_binding_required": true,
+    "migration_source_candidate_exact_baseline_membership_required": true,
+    "migration_source_candidate_identity_matches_baseline_required": true,
+    "migration_source_feature_surface_complete_required": true,
+    "invalidation_graph_exact_migration_bundle_binding_required": true,
+    "duplicate_json_keys_rejected": true,
+    "unknown_json_fields_rejected": true,
+    "trailing_json_values_rejected": true,
+    "redirecting_or_reparse_control_document_surfaces_rejected": true,
+    "opened_file_identity_stability_required": true,
+    "bounded_control_document_reads_required": true,
+    "stdout_proposal_only": true,
+    "filesystem_output_authorized": false,
+    "execution_neutral": true
+  },
+  "validation_lanes": {
+    "exact_head_contract_byte_binding": "PASS",
+    "module_verification_and_canonical_formatting": "PASS",
+    "deterministic_utf8_utf16_secret_scans": "PASS",
+    "full_repository_unit_and_regression_suite": "PASS",
+    "dedicated_event142_migration_admission_tests": "PASS",
+    "legacy_3000_and_event141_5000_scale_continuity": "PASS",
+    "vet_and_windows_race_parity": "PASS",
+    "reproducible_frozen_windows_runtime_identities": "PASS",
+    "read_only_hardware_validation": "PASS",
+    "self_hosted_codeql_sarif": "PASS"
+  },
+  "bound_files": {
+    "config/event142-expansion-evidence-contract.json": {
+      "git_blob_sha": "13b1544e49a101ecf405ce94eea6b757a04e343f"
+    },
+    "config/event142-expansion-evidence-policy.json": {
+      "git_blob_sha": "a4ffca40208f410e86a2d0758ccf15f225489ba2"
+    },
+    ".github/workflows/pr-event142-self-hosted-validation.yml": {
+      "git_blob_sha": "8de7318b6b89f2dbf0501ad40e76621523d2552a"
+    },
+    "cmd/modops-replacement-migration-admission/main.go": {
+      "git_blob_sha": "2f16df624df7fe4cb2f7edb0d904ac264ee52235"
+    },
+    "cmd/modops-replacement-migration-admission/main_test.go": {
+      "git_blob_sha": "5df2b30e8b13db6e0d3ed76f7638f521b8e29866"
+    },
+    "internal/modexpansion/migration_admission.go": {
+      "git_blob_sha": "ca5c8e05adc9115a45591170e76664188f4f9f44"
+    },
+    "internal/modexpansion/migration_admission_test.go": {
+      "git_blob_sha": "f97f8d76567d65cb137dcd10cc18590e7ba783fb"
+    },
+    "internal/modexpansion/io.go": {
+      "git_blob_sha": "79719017e8655143434f9459cc32edee98cb6cc3"
+    },
+    "internal/modexpansion/path_redirect_windows.go": {
+      "git_blob_sha": "454c329f9ba9081caf58dc325c8c885a82921fd9"
+    },
+    "internal/modexpansion/path_redirect_other.go": {
+      "git_blob_sha": "f770dea8f0cc8b156a2113849260d66e421e238e"
+    },
+    "internal/modexpansion/types.go": {
+      "git_blob_sha": "0b7391560b69013a081dd47242a79487cd90d499"
+    },
+    "internal/modexpansion/ontology.go": {
+      "git_blob_sha": "8ab0f60f046af51e569dd6dccd601bd213404026"
+    },
+    "internal/modexpansion/graph.go": {
+      "git_blob_sha": "ec15d6a0bf31e04ce62259e47f20d0c37c2ae80b"
+    },
+    "internal/modexpansion/migration_bundle.go": {
+      "git_blob_sha": "484e31283256c5460f8c889194ad1170e534f1c6"
+    },
+    "internal/modexpansion/migration_bundle_test.go": {
+      "git_blob_sha": "c9ee3133a21e8bbefaa5d8a9ddce312ac767e35d"
+    },
+    "internal/modexpansion/migration_invalidation.go": {
+      "git_blob_sha": "96f30a30d1317d6d2ccba13873a5d00dca1a3a3c"
+    },
+    "internal/modexpansion/migration_invalidation_test.go": {
+      "git_blob_sha": "2907e784cb6cfae2c502ee40c3745673df13284b"
+    },
+    "config/event142-replacement-migration-core-validation-receipt.json": {
+      "git_blob_sha": "8fa517ed0f892bccde6248e8c0167eedab667a66"
+    },
+    "config/event141-adaptive-5000-lifecycle-validation-receipt.json": {
+      "git_blob_sha": "83434b1e40318994b08dd0c6cc394005ee9ddda4"
+    }
+  },
+  "remaining_event142_gates": [
+    "typed_provider_maintenance_and_trust_evidence_for_replacement_candidates",
+    "stronger_bounded_solver_qualification",
+    "detailed_scene_residency_and_hardware_pressure_model",
+    "canary_rollback_and_cleanup_proposal_surface"
+  ],
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false
+  },
+  "public_release_boundary": {
+    "clean_export_without_inherited_git_history_required": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_facing_output": false,
+    "development_commit_identity_allowed_in_public_facing_output": false,
+    "local_absolute_path_allowed_in_public_facing_output": false,
+    "profile_name_allowed_in_public_facing_output": false,
+    "os_account_name_allowed_in_public_facing_output": false,
+    "installation_identity_allowed_in_public_facing_output": false,
+    "workflow_job_check_artifact_identity_allowed_in_public_facing_output": false
+  },
+  "receipt_commit_validates_itself": false
+}
