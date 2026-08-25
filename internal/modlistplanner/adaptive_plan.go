@@ -113,7 +113,12 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	}
 
 	if request.PlanMode == AdaptivePlanModeInitialFramework && recommendation == nil {
-		recommendation, err = buildInitialFrameworkRecommendation(profile, candidates, evidenceByID, request, ids, target, riskBudget)
+		// The admissible frontier is already a known-feasible, mutually compatible,
+		// dependency-closed superset of every required goal. Restricting the compact
+		// recommendation pass to that frontier prevents an unrelated conflicting
+		// candidate from turning a proven feasible plan into a heuristic false negative.
+		recommendationIDs := adaptiveSelectedIDsInOrder(ids, state.selected)
+		recommendation, err = buildInitialFrameworkRecommendation(profile, candidates, evidenceByID, request, recommendationIDs, target, riskBudget)
 		if err != nil {
 			return AdaptiveProposal{}, err
 		}
@@ -298,6 +303,16 @@ func adaptiveStateSeededFromRecommendation(recommendation *adaptiveRecommendatio
 		}
 	}
 	return state
+}
+
+func adaptiveSelectedIDsInOrder(ids []string, selected map[string]bool) []string {
+	result := make([]string, 0, len(selected))
+	for _, id := range ids {
+		if selected[id] {
+			result = append(result, id)
+		}
+	}
+	return result
 }
 
 func snapshotAdaptiveRecommendation(state adaptiveState) *adaptiveRecommendation {

@@ -12,7 +12,7 @@ const (
 	// earlier Event141 callers. New code must use ValidatedSinglePlanEnvelope.
 	ValidatedCapacityCeiling = ValidatedSinglePlanEnvelope
 
-	AdaptiveSelectionAlgorithm               = "deterministic_bounded_admissible_quality_density_plus_goal_set_cover_v3"
+	AdaptiveSelectionAlgorithm               = "deterministic_bounded_admissible_quality_density_plus_goal_set_cover_v4"
 	AdaptiveAdmissibleSelectionAlgorithm     = "deterministic_bounded_quality_density_greedy_v2"
 	AdaptiveRecommendationSelectionAlgorithm = "deterministic_bounded_goal_focused_set_cover_v1"
 

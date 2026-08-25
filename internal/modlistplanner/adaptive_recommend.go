@@ -38,11 +38,15 @@ func buildInitialFrameworkRecommendation(profile hardwareprofile.Profile, candid
 			if evaluations > maxAdaptiveRecommendationEvaluations {
 				return nil, fmt.Errorf("%w: recommendation search exceeded %d deterministic option evaluations", ErrPlanInfeasible, maxAdaptiveRecommendationEvaluations)
 			}
-			if state.selected[id] || !candidateContributesToUnmetRequiredGoal(id, evidence, state.features, state.domains, requiredFeatureSet, requiredDomainSet) {
+			if state.selected[id] || (evidence[id].RequiredInfrastructure && len(evidence[id].FeatureKeys) == 0) {
 				continue
 			}
 			closure, reason := dependencyClosure(id, candidates, state.selected)
 			if reason != "" || len(state.selected)+len(closure) > target {
+				continue
+			}
+			contribution := adaptiveClosureUnmetGoalContribution(closure, evidence, state.features, state.domains, requiredFeatureSet, requiredDomainSet)
+			if contribution == 0 {
 				continue
 			}
 			if len(adaptiveClosureEvidenceReasons(closure, evidence)) != 0 {
@@ -57,10 +61,6 @@ func buildInitialFrameworkRecommendation(profile hardwareprofile.Profile, candid
 			}
 			closureRisk, ok := adaptiveClosureRisk(closure, evidence)
 			if !ok || closureRisk > math.MaxInt-state.compositionRisk || state.compositionRisk+closureRisk > riskBudget {
-				continue
-			}
-			contribution := adaptiveClosureUnmetGoalContribution(closure, evidence, state.features, state.domains, requiredFeatureSet, requiredDomainSet)
-			if contribution == 0 {
 				continue
 			}
 			option := &adaptiveRecommendationOption{
