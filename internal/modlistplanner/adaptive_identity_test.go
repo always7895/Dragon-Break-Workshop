@@ -1,6 +1,7 @@
 package modlistplanner
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -137,5 +138,93 @@ func TestAdaptiveConflictEvidenceIsDeterministicAcrossReferenceOrder(t *testing.
 	}
 	if first.SemanticInputSHA256 != second.SemanticInputSHA256 || first.ProposalSHA256 != second.ProposalSHA256 {
 		t.Fatalf("reference-order normalization drifted adaptive identities")
+	}
+}
+
+func TestAdaptiveSemanticInputIdentityBindsEveryPerformanceEnvelopeField(t *testing.T) {
+	catalog := syntheticCatalog(1)
+	candidates, err := validateCatalog(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates = normalizeAdaptiveCandidates(candidates)
+	evidence, err := validateAdaptiveEvidence(candidates, adaptiveEvidenceFor(catalog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := AdaptiveRequest{
+		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
+		RequestedCeiling:  1,
+		FullPluginBudget:  254,
+		LightPluginBudget: 4096,
+	}
+	baselineEnvelope := testHardware(32).Envelope
+	baseline := adaptiveSemanticInputIdentity(baselineEnvelope, candidates, request, evidence)
+	envelopeType := reflect.TypeOf(baselineEnvelope)
+
+	for index := 0; index < envelopeType.NumField(); index++ {
+		fieldMeta := envelopeType.Field(index)
+		t.Run(fieldMeta.Name, func(t *testing.T) {
+			mutated := baselineEnvelope
+			field := reflect.ValueOf(&mutated).Elem().Field(index)
+			if !field.CanSet() {
+				t.Fatalf("performance-envelope field %s is not settable for identity regression", fieldMeta.Name)
+			}
+			switch field.Kind() {
+			case reflect.String:
+				field.SetString(field.String() + "-identity-drift")
+			case reflect.Bool:
+				field.SetBool(!field.Bool())
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+				field.SetInt(field.Int() + 1)
+			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+				field.SetUint(field.Uint() + 1)
+			default:
+				t.Fatalf("performance-envelope field %s has unsupported identity-test kind %s", fieldMeta.Name, field.Kind())
+			}
+			if got := adaptiveSemanticInputIdentity(mutated, candidates, request, evidence); got == baseline {
+				t.Fatalf("performance-envelope field %s is not bound into semantic identity", fieldMeta.Name)
+			}
+		})
+	}
+}
+
+func TestAdaptiveSemanticInputIdentityBindsEvidenceListBoundaries(t *testing.T) {
+	catalog := syntheticCatalog(1)
+	candidates, err := validateCatalog(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates = normalizeAdaptiveCandidates(candidates)
+	request := AdaptiveRequest{
+		SchemaVersion:     AdaptiveRequestSchemaVersion,
+		PlanMode:          AdaptivePlanModeCapacityProbe,
+		RequestedCeiling:  1,
+		FullPluginBudget:  254,
+		LightPluginBudget: 4096,
+	}
+
+	firstEvidence := adaptiveEvidenceFor(catalog)
+	firstEvidence[0].FeatureKeys = []string{"feature-a", "feature-b"}
+	firstEvidence[0].DomainKeys = nil
+	firstByID, err := validateAdaptiveEvidence(candidates, firstEvidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secondEvidence := adaptiveEvidenceFor(catalog)
+	secondEvidence[0].FeatureKeys = []string{"feature-a"}
+	secondEvidence[0].DomainKeys = []string{"feature-b"}
+	secondByID, err := validateAdaptiveEvidence(candidates, secondEvidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	envelope := testHardware(32).Envelope
+	first := adaptiveSemanticInputIdentity(envelope, candidates, request, firstByID)
+	second := adaptiveSemanticInputIdentity(envelope, candidates, request, secondByID)
+	if first == second {
+		t.Fatalf("feature/domain list boundaries are not bound into semantic identity: %s", first)
 	}
 }
