@@ -1,0 +1,189 @@
+{
+  "schema_version": "modops.event142-expansion-evidence-contract.v1",
+  "event": 142,
+  "parent_event": 141,
+  "scope": "DEVELOPMENT_BASELINE_SET_GRAPH_AND_RESOURCE_AWARE_EXPANSION_ONLY",
+  "development_only": true,
+  "production_scope_included": false,
+  "event141_validated_base_required": true,
+  "event141_validation_receipt_required": true,
+  "event141_historical_bytes_must_remain_unchanged": true,
+  "global_enabled_mod_cap": null,
+  "global_enabled_mod_cap_claimed": false,
+  "validated_single_plan_processing_envelope": 5000,
+  "processing_envelope_is_product_limit": false,
+  "processing_envelope_is_lifetime_limit": false,
+  "real_runtime_capacity_claimed": false,
+  "baseline_set_graph_required": true,
+  "baseline_set_graph_exact_identity_required": true,
+  "baseline_candidate_identity_recomputed_required": true,
+  "baseline_dependency_closure_required": true,
+  "baseline_feature_and_domain_coverage_required": true,
+  "baseline_retained_exactly_in_expansion_plan": true,
+  "baseline_candidate_removal_authorized": false,
+  "baseline_candidate_replacement_authorized_by_expansion_planner": false,
+  "positive_monotonic_expansion_generation_required": true,
+  "expansion_delta_only": true,
+  "silent_feature_regression_allowed": false,
+  "silent_domain_regression_allowed": false,
+  "silent_removal_or_replacement_allowed": false,
+  "complete_candidate_accounting_required": true,
+  "dependency_closure_required": true,
+  "bidirectional_conflict_surface_required": true,
+  "plugin_budget_ceiling_required": true,
+  "resource_budget_fail_closed_required": true,
+  "zero_resource_budget_grants_additional_authority": false,
+  "scene_residency_model_complete": true,
+  "shader_cache_cost_model_complete": true,
+  "visual_profile_vram_cost_model_complete": true,
+  "overflow_safe_resource_aggregation_required": true,
+  "resource_evidence_complete_coverage_required": true,
+  "resource_evidence_reviewed_required": true,
+  "resource_evidence_provider_trust_required": true,
+  "resource_evidence_ttl_required": true,
+  "deterministic_evaluation_timestamp_required": true,
+  "trusted_provider_states": [
+    "trusted_primary",
+    "trusted_secondary"
+  ],
+  "unknown_or_untrusted_provider_evidence_rejected": true,
+  "stale_provider_evidence_rejected": true,
+  "replacement_set_graph_required": true,
+  "replacement_set_graph_bound_to_exact_baseline": true,
+  "replacement_migration_qualification_required": true,
+  "replacement_save_compatibility_required": true,
+  "replacement_mcm_or_generated_output_migration_required_when_applicable": true,
+  "replacement_target_executable_as_expansion_addition": false,
+  "automatic_replacement_authorized": false,
+  "automatic_mod_deletion_authorized": false,
+  "strict_event141_input_surface_preserved": true,
+  "strict_raw_json_cli_admission_complete": true,
+  "strict_json_duplicate_keys_rejected": true,
+  "strict_json_unknown_fields_rejected": true,
+  "strict_json_trailing_values_rejected": true,
+  "strict_json_control_document_byte_ceiling": 67108864,
+  "strict_json_redirecting_file_surface_rejected": true,
+  "strict_json_read_identity_stability_required": true,
+  "cli_filesystem_output_authorized": false,
+  "cli_stdout_proposal_output_only": true,
+  "deterministic_input_order_independence_required": true,
+  "semantic_input_identity_required": true,
+  "plan_identity_required": true,
+  "proposal_only": true,
+  "public_release_boundary": {
+    "clean_export_without_inherited_git_history_required": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_facing_output": false,
+    "development_commit_identity_allowed_in_public_facing_output": false,
+    "local_absolute_path_allowed_in_public_facing_output": false,
+    "profile_name_allowed_in_public_facing_output": false,
+    "os_account_name_allowed_in_public_facing_output": false,
+    "installation_identity_allowed_in_public_facing_output": false,
+    "workflow_job_check_artifact_identity_allowed_in_public_facing_output": false
+  },
+  "boundedness": {
+    "baseline_node_ceiling": 5000,
+    "candidate_catalog_ceiling": 25000,
+    "resource_evidence_ceiling": 25000,
+    "replacement_edge_ceiling": 25000,
+    "reference_ceiling_per_candidate": 4096,
+    "feature_key_ceiling_per_candidate": 128,
+    "domain_key_ceiling_per_candidate": 32,
+    "required_feature_goal_ceiling": 2048,
+    "required_domain_goal_ceiling": 64,
+    "full_plugin_budget_ceiling": 254,
+    "light_plugin_budget_ceiling": 4096
+  },
+  "required_workflow": ".github/workflows/pr-event142-self-hosted-validation.yml",
+  "required_package": "./internal/modexpansion",
+  "required_cli": "./cmd/modops-expansion-delta-plan",
+  "required_tests": [
+    "TestExpansionDeltaPreservesBaselineAndAddsGoalClosure",
+    "TestExpansionDeltaZeroResourceBudgetGrantsNoAdditionalAuthority",
+    "TestExpansionDeltaRejectsStaleResourceEvidence",
+    "TestExpansionDeltaCannotExecuteReviewedReplacementTarget",
+    "TestExpansionDeltaRejectsIncompleteReplacementMigration",
+    "TestExpansionDeltaIsDeterministicAcrossInputOrder",
+    "TestExpansionDeltaRejectsBaselineCandidateIdentityDrift",
+    "TestExpansionDeltaCannotDropBaselineGoals",
+    "TestReadStrictJSONFileAcceptsCanonicalDocument",
+    "TestReadStrictJSONFileRejectsDuplicateKey",
+    "TestReadStrictJSONFileRejectsUnknownField",
+    "TestReadStrictJSONFileRejectsTrailingValue",
+    "TestStrictExpansionRejectsNonCanonicalEvent141CandidateID",
+    "TestStrictExpansionRejectsUnsortedEvent141FeatureEvidence",
+    "TestStrictExpansionRejectsEvent141DependencyCycle",
+    "TestStrictExpansionRejectsEvent141AdaptiveRiskCeilingDrift",
+    "TestStrictExpansionAcceptsValidatedFixture"
+  ],
+  "bound_files": {
+    "config/event142-expansion-evidence-policy.json": {
+      "git_blob_sha": "5836e6c82bc243abf57904e826465bfc504ea215"
+    },
+    ".github/workflows/pr-event142-self-hosted-validation.yml": {
+      "git_blob_sha": "e38a03021ffa50d041884fbab0d32423f7c671f2"
+    },
+    "cmd/modops-expansion-delta-plan/main.go": {
+      "git_blob_sha": "35b083de36ca3787cad1bb146d8c51b49cf41059"
+    },
+    "internal/modexpansion/types.go": {
+      "git_blob_sha": "dd511b4170807dacf76c7be4815835b4a9d2c461"
+    },
+    "internal/modexpansion/validate.go": {
+      "git_blob_sha": "83261a8dcebf84fd2a7873b672e781dd11db43b9"
+    },
+    "internal/modexpansion/graph.go": {
+      "git_blob_sha": "ec15d6a0bf31e04ce62259e47f20d0c37c2ae80b"
+    },
+    "internal/modexpansion/plan.go": {
+      "git_blob_sha": "636cabbf6e2de6410a1c9020b6e1186d17e1273a"
+    },
+    "internal/modexpansion/io.go": {
+      "git_blob_sha": "debd30c4b81da6425739a5ecaa3e2a16082d144e"
+    },
+    "internal/modexpansion/strict_plan.go": {
+      "git_blob_sha": "233b8e4f24d17f7dc564d37a5c5990e5f4d5bca5"
+    },
+    "internal/modexpansion/upstream.go": {
+      "git_blob_sha": "474838e5a1b7d462ab63a75bf07338c29ded1ecc"
+    },
+    "internal/modexpansion/expansion_test.go": {
+      "git_blob_sha": "54ca8b20e89ca0bf87d0a9201980815db55e1575"
+    },
+    "internal/modexpansion/io_test.go": {
+      "git_blob_sha": "b05a5776cbbb6aae6dc259915b2114e6b1eff7b1"
+    },
+    "internal/modexpansion/upstream_test.go": {
+      "git_blob_sha": "3745db8621211adc39cee91bf29bd9ff83c640f7"
+    },
+    "config/event141-adaptive-5000-lifecycle-contract.json": {
+      "git_blob_sha": "7b7da8e05edd419afc3d350a6ca2f08d0ce86989"
+    },
+    "config/event141-adaptive-5000-lifecycle-policy.json": {
+      "git_blob_sha": "78b685b7ed44bdf97607515d1efc3da1e137380c"
+    },
+    "config/event141-adaptive-5000-lifecycle-validation-receipt.json": {
+      "git_blob_sha": "83434b1e40318994b08dd0c6cc394005ee9ddda4"
+    }
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  }
+}
