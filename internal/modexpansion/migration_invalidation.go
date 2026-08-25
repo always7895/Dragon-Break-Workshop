@@ -15,12 +15,12 @@ const (
 )
 
 type ReplacementInvalidationGraph struct {
-	SchemaVersion                   string                       `json:"schema_version"`
-	MigrationBundleSHA256           string                       `json:"migration_bundle_sha256"`
-	SourceAffectedArtifactSHA256s   []string                     `json:"source_affected_artifact_sha256s"`
-	Entries                         []MigrationInvalidationEntry `json:"entries"`
-	GraphSHA256                     string                       `json:"graph_sha256"`
-	ProposalOnly                    bool                         `json:"proposal_only"`
+	SchemaVersion                  string                       `json:"schema_version"`
+	MigrationBundleSHA256          string                       `json:"migration_bundle_sha256"`
+	SourceAffectedArtifactSHA256s  []string                     `json:"source_affected_artifact_sha256s"`
+	Entries                        []MigrationInvalidationEntry `json:"entries"`
+	GraphSHA256                    string                       `json:"graph_sha256"`
+	ProposalOnly                   bool                         `json:"proposal_only"`
 	AutomaticReplacementAuthorized bool                         `json:"automatic_replacement_authorized"`
 	AutomaticDeletionAuthorized    bool                         `json:"automatic_deletion_authorized"`
 	InstallationAuthorized         bool                         `json:"installation_authorized"`
