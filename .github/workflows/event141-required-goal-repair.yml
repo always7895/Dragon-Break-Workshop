@@ -1,0 +1,90 @@
+name: Event141 Required Goal Repair
+
+on:
+  push:
+    branches:
+      - develop/event141-adaptive-5000-lifecycle-deep-audit
+    paths:
+      - .github/workflows/event141-required-goal-repair.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: event141-required-goal-repair-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repair transaction
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up Go
+        uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Apply deterministic repair
+        run: python3 scripts/event141-required-goal-repair-transaction.py
+
+      - name: Verify full repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l $(git ls-files '*.go'))"
+          go test -count=1 ./...
+          go vet ./...
+          go test -race -count=1 ./internal/modlistplanner ./internal/modlifecycle
+          go test -count=50 ./internal/modlistplanner
+          go test -count=25 ./internal/modlifecycle
+          git diff --check
+
+      - name: Verify Event141 bound Git blobs and declared tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+          import subprocess
+          root = pathlib.Path('.')
+          contract = json.loads((root / 'config/event141-adaptive-5000-lifecycle-contract.json').read_text())
+          failures = []
+          for relative, metadata in contract['bound_files'].items():
+              actual = subprocess.check_output(['git', 'hash-object', '--', relative], text=True).strip()
+              if actual.lower() != metadata['git_blob_sha'].lower():
+                  failures.append(f"blob mismatch: {relative}: {metadata['git_blob_sha']} != {actual}")
+          tests = {}
+          for path in root.rglob('*_test.go'):
+              for name in re.findall(r'^func\s+(Test[A-Za-z0-9_]+)\s*\(', path.read_text(), re.M):
+                  tests.setdefault(name, []).append(str(path))
+          for key, value in contract.items():
+              if key.startswith('required_') and key.endswith('_tests') and isinstance(value, list):
+                  for name in value:
+                      if len(tests.get(name, [])) != 1:
+                          failures.append(f"declared test must exist exactly once: {name}: {tests.get(name, [])}")
+          if failures:
+              raise SystemExit('\n'.join(failures))
+          PY
+
+      - name: Commit verified repair and remove transaction files
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f scripts/event141-required-goal-repair.py
+          rm -f scripts/event141-required-goal-repair-transaction.py
+          rm -f .github/workflows/event141-required-goal-repair.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --check
+          git commit -m "fix(planner): reserve capacity for required goals"
+          git push origin "HEAD:${{ github.ref_name }}"
