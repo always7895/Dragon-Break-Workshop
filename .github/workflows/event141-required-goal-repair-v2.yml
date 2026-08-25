@@ -1,0 +1,162 @@
+name: Event141 Required Goal Repair v2
+
+on:
+  push:
+    branches:
+      - develop/event141-adaptive-5000-lifecycle-deep-audit
+    paths:
+      - .github/workflows/event141-required-goal-repair-v2.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: event141-required-goal-repair-v2-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  repair-verify-clean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout exact PR branch head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up repository Go version
+        uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Apply idempotent required-goal repair
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f scripts/event141-required-goal-repair-v2.py
+          python3 scripts/event141-required-goal-repair-v2.py
+          head -n 1 internal/modlistplanner/adaptive_plan.go | grep -Fx 'package modlistplanner'
+          grep -Fq 'requiredGoalPhase := range []bool{true, false}' internal/modlistplanner/adaptive_plan.go
+          test -f internal/modlistplanner/adaptive_required_goals.go
+          test -f internal/modlistplanner/adaptive_required_goals_test.go
+
+      - name: Verify formatting modules tests vet race and repeatability
+        shell: bash
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l $(git ls-files '*.go'))"
+          test -z "$unformatted" || { printf 'Unformatted Go files:\n%s\n' "$unformatted" >&2; exit 1; }
+          go mod verify
+          go mod tidy -diff
+          go test -count=1 ./...
+          go vet ./...
+          go test -race -count=1 ./internal/modlistplanner ./internal/modlifecycle
+          go test -shuffle=on -count=20 ./internal/modlistplanner ./internal/modlifecycle
+          git diff --check
+
+      - name: Verify Event141 contract bindings and declared regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+          import subprocess
+
+          root = pathlib.Path('.')
+          contract_path = root / 'config/event141-adaptive-5000-lifecycle-contract.json'
+          policy_path = root / 'config/event141-adaptive-5000-lifecycle-policy.json'
+          contract = json.loads(contract_path.read_text(encoding='utf-8'))
+          policy = json.loads(policy_path.read_text(encoding='utf-8'))
+          failures = []
+
+          required_contract_flags = (
+              'required_goal_first_admission',
+              'optional_candidates_consume_only_remaining_capacity',
+              'required_goal_phase_evaluates_dependency_closure',
+          )
+          for key in required_contract_flags:
+              if contract.get(key) is not True:
+                  failures.append(f'contract flag is not true: {key}')
+
+          selection = policy.get('selection', {})
+          for key in required_contract_flags:
+              if selection.get(key) is not True:
+                  failures.append(f'policy selection flag is not true: {key}')
+
+          bound_files = contract.get('bound_files')
+          if not isinstance(bound_files, dict) or not bound_files:
+              failures.append('contract bound_files missing or empty')
+          else:
+              for relative, metadata in bound_files.items():
+                  path = root / relative
+                  if not path.is_file():
+                      failures.append(f'bound file missing: {relative}')
+                      continue
+                  expected = str(metadata.get('git_blob_sha', '')).lower()
+                  actual = subprocess.check_output(
+                      ['git', 'hash-object', '--', relative], text=True
+                  ).strip().lower()
+                  if expected != actual:
+                      failures.append(f'blob mismatch: {relative}: {expected} != {actual}')
+
+          tests = {}
+          for path in root.rglob('*_test.go'):
+              text = path.read_text(encoding='utf-8')
+              for name in re.findall(r'^func\s+(Test[A-Za-z0-9_]+)\s*\(', text, re.M):
+                  tests.setdefault(name, []).append(str(path))
+          for key, value in contract.items():
+              if key.startswith('required_') and key.endswith('_tests') and isinstance(value, list):
+                  for name in value:
+                      locations = tests.get(name, [])
+                      if len(locations) != 1:
+                          failures.append(
+                              f'declared test must exist exactly once: {name}: {locations}'
+                          )
+
+          expected_tests = {
+              'TestAdaptiveRequiredGoalPhaseUsesCompleteDependencyClosure',
+              'TestAdaptiveRequiredGoalPhaseExcludesOptionalOnlyClosure',
+              'TestAdaptiveRequiredGoalPhaseDoesNotReconsumeCoveredGoal',
+              'TestAdaptiveRequiredGoalsCompleteRequiresEveryFeatureAndDomain',
+          }
+          declared = set(contract.get('required_goal_priority_tests', []))
+          if declared != expected_tests:
+              failures.append(
+                  f'required_goal_priority_tests mismatch: {sorted(declared)}'
+              )
+
+          if failures:
+              raise SystemExit('\n'.join(failures))
+          print(f'Verified {len(bound_files)} bound files and {len(tests)} unique test names.')
+          PY
+
+      - name: Remove repair transaction surfaces
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f scripts/event141-required-goal-repair.py
+          rm -f scripts/event141-required-goal-repair-transaction.py
+          rm -f scripts/event141-required-goal-repair-v2.py
+          rm -f .github/workflows/event141-required-goal-repair.yml
+          rm -f .github/workflows/event141-required-goal-repair-fallback.yml
+          rm -f .github/workflows/event141-required-goal-repair-v2.yml
+          git diff --check
+
+      - name: Commit and push only the fully verified state
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git diff --cached --check
+          if git diff --cached --quiet; then
+            echo 'No repository change remained after verification and cleanup.'
+            exit 0
+          fi
+          git commit -m 'fix(planner): reserve capacity for required goals'
+          git push origin "HEAD:${{ github.ref_name }}"
