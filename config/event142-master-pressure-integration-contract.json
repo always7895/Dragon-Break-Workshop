@@ -1,0 +1,69 @@
+{
+  "schema_version": "modops.event142-master-pressure-integration-contract.v1",
+  "event": 142,
+  "parent_event": 141,
+  "development_only": true,
+  "proposal_only": true,
+  "validated_hardware_pressure_subgate_required": true,
+  "validated_canary_rollback_cleanup_subgate_required": true,
+  "master_strict_control_document_path_required": true,
+  "detailed_resource_evidence_required": true,
+  "hardware_pressure_evidence_required": true,
+  "pressure_bound_plan_output_required": true,
+  "runtime_qualification_claim_rejected": true,
+  "strict_raw_json_cli_admission_required": true,
+  "required_package": "./internal/modexpansion",
+  "required_cli": "./cmd/modops-event142-master-strict-plan",
+  "required_tests": [
+    "TestMasterStrictExpansionBindsPressureEvidence",
+    "TestMasterStrictExpansionRejectsMissingDetailedEvidence",
+    "TestMasterStrictExpansionRejectsRuntimeQualificationClaim",
+    "TestMasterStrictPressureIntegrationContractBindings"
+  ],
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  },
+  "bound_files": {
+    "cmd/modops-event142-master-strict-plan/main.go": {
+      "git_blob_sha": "6b43617aa9edfbd24e68cb47278e3a603e5019fc"
+    },
+    "config/event142-canary-rollback-cleanup-validation-receipt.json": {
+      "git_blob_sha": "85cd223f4eeda34e3c6986e709eb2e7b2601958f"
+    },
+    "config/event142-hardware-pressure-model-contract.json": {
+      "git_blob_sha": "bab20fe5e8708352b5c99cec4eb0178970a3c524"
+    },
+    "config/event142-hardware-pressure-model-validation-receipt.json": {
+      "git_blob_sha": "fd431f7c2439b81ebd2ff06ac3f1d35b560be411"
+    },
+    "config/event142-master-pressure-integration-policy.json": {
+      "git_blob_sha": "501acdd8c08aa8a9715b7f0ffaf68eff0ce06641"
+    },
+    "internal/modexpansion/master_strict.go": {
+      "git_blob_sha": "f6974f70a92962d49acef5dd0288c58ebbe11244"
+    },
+    "internal/modexpansion/master_strict_contract_test.go": {
+      "git_blob_sha": "7feac980dec21c08a6af5f1a8ec264951ccefba9"
+    },
+    "internal/modexpansion/master_strict_test.go": {
+      "git_blob_sha": "feb0b6cc7598b78404f6858939d428c9e9879bcd"
+    }
+  }
+}
