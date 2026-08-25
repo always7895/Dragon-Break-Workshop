@@ -64,7 +64,7 @@ type CanaryCandidateReview struct {
 	TTLSeconds              int64               `json:"ttl_seconds"`
 	ReviewEvidenceSHA256    string              `json:"review_evidence_sha256"`
 	Reviewed                bool                `json:"reviewed"`
-	ReviewSHA256             string              `json:"review_sha256"`
+	ReviewSHA256            string              `json:"review_sha256"`
 }
 
 type CanaryReviewBundle struct {
@@ -427,7 +427,9 @@ func canaryReviewBundleIdentity(bundle CanaryReviewBundle) string {
 		sort.Slice(review.Cleanup, func(i, j int) bool { return review.Cleanup[i].EffectID < review.Cleanup[j].EffectID })
 		sort.Strings(review.ObservationRequirements)
 	}
-	sort.Slice(copyBundle.Candidates, func(i, j int) bool { return copyBundle.Candidates[i].CandidateID < copyBundle.Candidates[j].CandidateID })
+	sort.Slice(copyBundle.Candidates, func(i, j int) bool {
+		return copyBundle.Candidates[i].CandidateID < copyBundle.Candidates[j].CandidateID
+	})
 	return hashCanaryValue(copyBundle)
 }
 
@@ -446,7 +448,9 @@ func canaryProposalIdentity(proposal CanaryRollbackCleanupProposal) string {
 		sort.Slice(candidate.Cleanup, func(i, j int) bool { return candidate.Cleanup[i].EffectID < candidate.Cleanup[j].EffectID })
 		sort.Strings(candidate.ObservationRequirements)
 	}
-	sort.Slice(copyProposal.Candidates, func(i, j int) bool { return copyProposal.Candidates[i].CandidateID < copyProposal.Candidates[j].CandidateID })
+	sort.Slice(copyProposal.Candidates, func(i, j int) bool {
+		return copyProposal.Candidates[i].CandidateID < copyProposal.Candidates[j].CandidateID
+	})
 	return hashCanaryValue(copyProposal)
 }
 
