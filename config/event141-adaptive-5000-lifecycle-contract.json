@@ -88,14 +88,18 @@
   "required_scale_tests": [
     "TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill",
     "TestAutomaticEvaluationLimitUsesValidatedEnvelopeWithoutClaimingGlobalCap",
-    "TestAdaptiveScaleReturnsLowerAdmissibleCountInsteadOfForceFilling"
+    "TestAdaptiveScaleReturnsLowerAdmissibleCountInsteadOfForceFilling",
+    "TestCanonicalCapacityProbeConstructorCannotEmitRecommendationControls"
   ],
   "required_initial_framework_tests": [
     "TestInitialFrameworkCompletesInside850To1000TargetByFeatureCoverage",
     "TestInitialFrameworkDoesNotPadACompleteSetTo850",
     "TestInitialFrameworkAbove1000RequiresReviewInsteadOfSilentCompletion",
     "TestInitialFrameworkRejectsDomainOrFeatureProfileDrift",
-    "TestInitialFrameworkRejectsCountMinimumAsCompletionProxy"
+    "TestInitialFrameworkRejectsCountMinimumAsCompletionProxy",
+    "TestCanonicalInitialFrameworkConstructorBindsDomainsAndFeatureProfile",
+    "TestInitialFrameworkAdmitsDuplicateFeatureProviderForUnmetMandatoryDomain",
+    "TestInitialFrameworkRecommendationExcludesHigherScoredOptionalCandidates"
   ],
   "required_accounting_and_identity_tests": [
     "TestAdaptiveScaleReportsAllIndependentEvidenceBlockers",
@@ -129,25 +133,37 @@
       "git_blob_sha": "6d7304464f2a81aa1512e445d6c73ed939f6e633"
     },
     "internal/modlistplanner/adaptive_types.go": {
-      "git_blob_sha": "847b14a622e2517061aa82a6df7e30024bf69991"
+      "git_blob_sha": "314c026fbe34593aa029523a6119f48175e84535"
     },
     "internal/modlistplanner/adaptive_catalog.go": {
       "git_blob_sha": "c1e57f5446ee5aa1e77b1a9dcaabc603cff5d497"
     },
+    "internal/modlistplanner/adaptive_constructor_test.go": {
+      "git_blob_sha": "b030c310ebe57ef2695d152459202472bf028c93"
+    },
+    "internal/modlistplanner/adaptive_domain_value_test.go": {
+      "git_blob_sha": "6bdbd9dafb72aa9f4a1205e2e28eb051e055cf81"
+    },
     "internal/modlistplanner/adaptive_plan.go": {
-      "git_blob_sha": "ef85cfaa7a825b482c949dd684f18fe944d17f6f"
+      "git_blob_sha": "984a842915949d10ebccb8cb5607cc7bd7ede187"
     },
     "internal/modlistplanner/adaptive_validate.go": {
       "git_blob_sha": "daf292b9d43b6a1b1bbb17f5a162060d4e617d38"
     },
     "internal/modlistplanner/adaptive_score.go": {
-      "git_blob_sha": "786d7feffceb6dee8d76f96c28ef9a1f4a4969ce"
+      "git_blob_sha": "e95533cf38248ee7193bb1cb24a3978c5b114ff5"
     },
     "internal/modlistplanner/adaptive_identity.go": {
-      "git_blob_sha": "10180813cc6f9eb5db5a3d2ffa03defad64686f0"
+      "git_blob_sha": "573212c7f66b8ce38a6becd8132af8db6d6abf33"
     },
     "internal/modlistplanner/adaptive_profile.go": {
-      "git_blob_sha": "9f0f35cdfdc421778c934c24c1ea964286adb6e8"
+      "git_blob_sha": "a0b22392fa94bd65ea678d7073bd8e6bf593a1f8"
+    },
+    "internal/modlistplanner/adaptive_recommend.go": {
+      "git_blob_sha": "907451fe6216844a72bf8a37891b9f6ca90b9589"
+    },
+    "internal/modlistplanner/adaptive_recommend_test.go": {
+      "git_blob_sha": "320a2be3860abe9a188cf6b5f32acd48467dcfcb"
     },
     "internal/modlistplanner/adaptive_helpers_test.go": {
       "git_blob_sha": "130a3c01f5f0677404107cc8d60941c36b943cf3"
@@ -159,7 +175,7 @@
       "git_blob_sha": "ccb301c726ed1b08b2141034b0d721ee3a9f8eea"
     },
     "internal/modlistplanner/adaptive_identity_test.go": {
-      "git_blob_sha": "3b0a959d42c64cd87c5dbea3272d3e0458de3f49"
+      "git_blob_sha": "0bdbc4eb31053ba272ca12da31278f7d6d5f5dcb"
     },
     "internal/modlistplanner/adaptive_framework_test.go": {
       "git_blob_sha": "6484756a6a81e81720d7ae762d75fb5a0a215290"
