@@ -151,5 +151,24 @@
     "proposal_only": true,
     "automatic_replacement_authorized": false,
     "automatic_deletion_authorized": false
+  },
+  "replacement_migration_control_document_admission": {
+    "schema_version": "modops.event142-replacement-migration-admission.v1",
+    "strict_raw_json_required": true,
+    "feature_ontology_exact_identity_required": true,
+    "feature_ontology_static_semantics_required": true,
+    "baseline_set_graph_exact_identity_required": true,
+    "baseline_internal_closure_and_accounting_required": true,
+    "migration_bundle_exact_identity_required": true,
+    "invalidation_graph_exact_identity_required": true,
+    "duplicate_json_keys_rejected": true,
+    "unknown_json_fields_rejected": true,
+    "trailing_json_rejected": true,
+    "redirecting_file_surfaces_rejected": true,
+    "opened_file_identity_stability_required": true,
+    "bounded_control_document_read_required": true,
+    "stdout_proposal_only": true,
+    "filesystem_output_authorized": false,
+    "execution_neutral": true
   }
 }
