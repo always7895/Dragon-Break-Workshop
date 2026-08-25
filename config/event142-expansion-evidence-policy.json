@@ -2,7 +2,7 @@
   "schema_version": "modops.event142-expansion-evidence-policy.v1",
   "event": 142,
   "parent_event": 141,
-  "scope": "DEVELOPMENT_BASELINE_SET_GRAPH_AND_RESOURCE_AWARE_EXPANSION_ONLY",
+  "scope": "DEVELOPMENT_BASELINE_EXPANSION_AND_REPLACEMENT_MIGRATION_CORE_ONLY",
   "development_only": true,
   "global_enabled_mod_cap": null,
   "global_enabled_mod_cap_claimed": false,
@@ -37,6 +37,11 @@
     "scene_residency_budget_supported": true,
     "shader_cache_budget_supported": true,
     "visual_profile_vram_budget_supported": true,
+    "scene_residency_model_complete": false,
+    "shader_cache_cost_model_complete": false,
+    "visual_profile_vram_cost_model_complete": false,
+    "current_resource_values_are_conservative_aggregate_evidence": true,
+    "synthetic_or_aggregate_resource_budget_must_not_claim_runtime_qualification": true,
     "all_selected_additions_require_reviewed_current_resource_evidence": true,
     "overflow_safe_aggregate_arithmetic_required": true,
     "zero_budget_means_no_additional_budget_authority": true
@@ -62,11 +67,38 @@
     "migration_qualification_required": true,
     "expansion_planner_may_execute_replacement": false
   },
+  "replacement_migration_bundle": {
+    "schema_version": "modops.event142-replacement-migration-bundle.v1",
+    "core_subgate_required": true,
+    "exact_baseline_identity_binding_required": true,
+    "exact_feature_ontology_identity_binding_required": true,
+    "exact_source_and_destination_node_identity_required": true,
+    "many_to_one_and_one_to_many_replacement_sets_supported": true,
+    "typed_companion_patch_compatibility_translation_generated_output_config_save_and_load_order_relations_supported": true,
+    "source_set_exact_replacement_or_required_legacy_disposition_required": true,
+    "destination_set_exact_replacement_or_required_legacy_coverage_required": true,
+    "required_legacy_identity_retention_required": true,
+    "ambiguous_double_replacement_rejected": true,
+    "replacement_cycles_rejected": true,
+    "complete_source_feature_disposition_required": true,
+    "non_optional_feature_removal_rejected": true,
+    "complete_invalidation_class_coverage_required": true,
+    "deterministic_canonical_identity_required": true,
+    "input_order_independence_required": true,
+    "execution_neutral": true,
+    "proposal_only": true,
+    "automatic_replacement_authorized": false,
+    "automatic_deletion_authorized": false
+  },
   "boundedness": {
     "baseline_node_ceiling": 5000,
     "candidate_catalog_ceiling": 25000,
     "resource_evidence_ceiling": 25000,
     "replacement_edge_ceiling": 25000,
+    "migration_source_node_ceiling": 5000,
+    "migration_destination_node_ceiling": 5000,
+    "migration_relation_ceiling": 25000,
+    "migration_feature_disposition_ceiling": 4096,
     "reference_ceiling_per_candidate": 4096,
     "feature_key_ceiling_per_candidate": 128,
     "domain_key_ceiling_per_candidate": 32,
@@ -99,6 +131,7 @@
     "cloud_automatic_invocation": false,
     "source_promotion_to_main_authorized": false,
     "public_snapshot_authorized": false,
-    "automatic_mod_deletion_authorized": false
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
   }
 }
