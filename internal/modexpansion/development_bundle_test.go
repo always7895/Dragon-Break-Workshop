@@ -13,7 +13,7 @@ func TestDevelopmentPlanningBundleAcceptsExactValidatedChain(t *testing.T) {
 		t.Fatalf("BuildCanaryRollbackCleanupProposal: %v", err)
 	}
 
-	bundle, err := BuildEvent142DevelopmentPlanningBundle(pressurePlan, canaryProposal)
+	bundle, err := BuildEvent142DevelopmentPlanningBundle(pressurePlan, reviewBundle, canaryProposal)
 	if err != nil {
 		t.Fatalf("BuildEvent142DevelopmentPlanningBundle: %v", err)
 	}
@@ -29,7 +29,7 @@ func TestDevelopmentPlanningBundleAcceptsExactValidatedChain(t *testing.T) {
 	if bundle.CanaryRollbackCleanupProposalSHA256 != canaryProposal.ProposalSHA256 || bundle.CanaryReviewBundleSHA256 != canaryProposal.CanaryReviewBundleSHA256 {
 		t.Fatalf("canary binding drift: %#v", bundle)
 	}
-	if !bundle.CandidateCoverageComplete || !bundle.PressureEvidenceBound || !bundle.CanaryRollbackCleanupBound || !bundle.RuntimeEvidenceRequired || bundle.RuntimeEvidenceCollected {
+	if !bundle.CandidateCoverageComplete || !bundle.PressureEvidenceBound || !bundle.CanaryReviewBundleRevalidated || !bundle.CanaryRollbackCleanupBound || !bundle.RuntimeEvidenceRequired || bundle.RuntimeEvidenceCollected {
 		t.Fatalf("development bundle evidence boundary drift: %#v", bundle)
 	}
 	if !bundle.ProposalOnly || bundle.GameOrMO2ReadAuthorized || bundle.FilesystemWriteAuthorized || bundle.ProviderCallsAuthorized || bundle.NetworkCallsAuthorized || bundle.RuntimeActionAuthorized || bundle.FormalProfileWriteAuthorized || bundle.ModActivationAuthorized || bundle.LOOTExecutionAuthorized || bundle.LoadOrderApplyAuthorized || bundle.AutomaticReplacementAuthorized || bundle.AutomaticDeletionAuthorized || bundle.RuntimeSupervisorIntegrationAuthorized || bundle.ProductionScopeIncluded {
@@ -51,7 +51,7 @@ func TestDevelopmentPlanningBundleRejectsPressurePlanIdentityDrift(t *testing.T)
 	}
 	pressurePlan.PlanSHA256 = strings.Repeat("A", 64)
 
-	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, canaryProposal)
+	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, reviewBundle, canaryProposal)
 	if err == nil || !strings.Contains(err.Error(), "identity drift") {
 		t.Fatalf("expected pressure-plan identity drift rejection, got %v", err)
 	}
@@ -66,9 +66,24 @@ func TestDevelopmentPlanningBundleRejectsCanaryPressureBindingDrift(t *testing.T
 	canaryProposal.PressureBoundExpansionPlanSHA256 = strings.Repeat("A", 64)
 	canaryProposal.ProposalSHA256 = canaryProposalIdentity(canaryProposal)
 
-	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, canaryProposal)
+	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, reviewBundle, canaryProposal)
 	if err == nil || !strings.Contains(err.Error(), "binding drift") {
 		t.Fatalf("expected exact pressure-to-canary binding rejection, got %v", err)
+	}
+}
+
+func TestDevelopmentPlanningBundleRejectsCanaryReviewBundleDrift(t *testing.T) {
+	pressurePlan, reviewBundle := testCanaryProposalFixture(t)
+	canaryProposal, err := BuildCanaryRollbackCleanupProposal(pressurePlan, reviewBundle)
+	if err != nil {
+		t.Fatalf("BuildCanaryRollbackCleanupProposal: %v", err)
+	}
+	reviewBundle.RuntimeActionPerformed = true
+	reviewBundle.BundleSHA256 = canaryReviewBundleIdentity(reviewBundle)
+
+	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, reviewBundle, canaryProposal)
+	if err == nil || !strings.Contains(err.Error(), "execution-neutral") {
+		t.Fatalf("expected canary review bundle activity rejection, got %v", err)
 	}
 }
 
@@ -81,7 +96,7 @@ func TestDevelopmentPlanningBundleRejectsCanaryExecutionAuthority(t *testing.T) 
 	canaryProposal.ModActivationAuthorized = true
 	canaryProposal.ProposalSHA256 = canaryProposalIdentity(canaryProposal)
 
-	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, canaryProposal)
+	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, reviewBundle, canaryProposal)
 	if err == nil || !strings.Contains(err.Error(), "unauthorized runtime or production boundary") {
 		t.Fatalf("expected canary execution authority rejection, got %v", err)
 	}
@@ -96,7 +111,7 @@ func TestDevelopmentPlanningBundleRejectsRuntimeEvidenceAlreadyCollected(t *test
 	canaryProposal.RuntimeEvidenceCollected = true
 	canaryProposal.ProposalSHA256 = canaryProposalIdentity(canaryProposal)
 
-	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, canaryProposal)
+	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, reviewBundle, canaryProposal)
 	if err == nil || !strings.Contains(err.Error(), "runtime evidence is outside") {
 		t.Fatalf("expected collected runtime evidence rejection, got %v", err)
 	}
@@ -111,7 +126,7 @@ func TestDevelopmentPlanningBundleRejectsCandidateIdentityDrift(t *testing.T) {
 	canaryProposal.Candidates[0].CandidateIdentitySHA256 = strings.Repeat("B", 64)
 	canaryProposal.ProposalSHA256 = canaryProposalIdentity(canaryProposal)
 
-	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, canaryProposal)
+	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, reviewBundle, canaryProposal)
 	if err == nil || !strings.Contains(err.Error(), "identity drift") {
 		t.Fatalf("expected candidate identity drift rejection, got %v", err)
 	}
@@ -125,7 +140,7 @@ func TestDevelopmentPlanningBundleRejectsCanaryProposalIdentityDrift(t *testing.
 	}
 	canaryProposal.ProposalSHA256 = strings.Repeat("C", 64)
 
-	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, canaryProposal)
+	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, reviewBundle, canaryProposal)
 	if err == nil || !strings.Contains(err.Error(), "proposal_sha256 identity drift") {
 		t.Fatalf("expected canary proposal identity drift rejection, got %v", err)
 	}
@@ -140,7 +155,7 @@ func TestDevelopmentPlanningBundleRejectsIncompleteRollbackCoverage(t *testing.T
 	canaryProposal.Candidates[0].Rollback = canaryProposal.Candidates[0].Rollback[:1]
 	canaryProposal.ProposalSHA256 = canaryProposalIdentity(canaryProposal)
 
-	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, canaryProposal)
+	_, err = BuildEvent142DevelopmentPlanningBundle(pressurePlan, reviewBundle, canaryProposal)
 	if err == nil || !strings.Contains(err.Error(), "rollback coverage mismatch") {
 		t.Fatalf("expected rollback coverage rejection, got %v", err)
 	}
@@ -152,7 +167,7 @@ func TestDevelopmentPlanningBundleIsDeterministicAcrossCandidateOrder(t *testing
 	if err != nil {
 		t.Fatalf("BuildCanaryRollbackCleanupProposal: %v", err)
 	}
-	first, err := BuildEvent142DevelopmentPlanningBundle(pressurePlan, canaryProposal)
+	first, err := BuildEvent142DevelopmentPlanningBundle(pressurePlan, reviewBundle, canaryProposal)
 	if err != nil {
 		t.Fatalf("first development bundle: %v", err)
 	}
@@ -161,7 +176,7 @@ func TestDevelopmentPlanningBundleIsDeterministicAcrossCandidateOrder(t *testing
 		canaryProposal.Candidates[left], canaryProposal.Candidates[right] = canaryProposal.Candidates[right], canaryProposal.Candidates[left]
 	}
 	canaryProposal.ProposalSHA256 = canaryProposalIdentity(canaryProposal)
-	second, err := BuildEvent142DevelopmentPlanningBundle(pressurePlan, canaryProposal)
+	second, err := BuildEvent142DevelopmentPlanningBundle(pressurePlan, reviewBundle, canaryProposal)
 	if err != nil {
 		t.Fatalf("second development bundle: %v", err)
 	}
