@@ -87,7 +87,7 @@
   "replacement_migration_input_order_independence_required": true,
   "replacement_migration_execution_authorized": false,
   "strict_event141_input_surface_preserved": true,
-  "strict_raw_json_cli_admission_complete": false,
+  "strict_raw_json_cli_admission_complete": true,
   "strict_json_duplicate_keys_rejected": true,
   "strict_json_unknown_fields_rejected": true,
   "strict_json_trailing_values_rejected": true,
@@ -133,6 +133,7 @@
   "required_workflow": ".github/workflows/pr-event142-self-hosted-validation.yml",
   "required_package": "./internal/modexpansion",
   "required_cli": "./cmd/modops-expansion-delta-plan",
+  "required_migration_admission_cli": "./cmd/modops-replacement-migration-admission",
   "required_tests": [
     "TestExpansionDeltaPreservesBaselineAndAddsGoalClosure",
     "TestExpansionDeltaZeroResourceBudgetGrantsNoAdditionalAuthority",
@@ -169,17 +170,31 @@
     "TestMigrationInvalidationGraphRequiresExactArtifactCoverage",
     "TestMigrationInvalidationGraphRejectsDuplicateArtifactClassification",
     "TestMigrationInvalidationGraphRequiresNotApplicableForEmptyClass",
-    "TestMigrationInvalidationGraphIsDeterministicAcrossInputOrder"
+    "TestMigrationInvalidationGraphIsDeterministicAcrossInputOrder",
+    "TestReplacementMigrationControlAdmissionAcceptsExactBindings",
+    "TestReplacementMigrationControlAdmissionRejectsBaselineBindingDrift",
+    "TestReplacementMigrationControlAdmissionRejectsOntologyBindingDrift",
+    "TestReplacementMigrationControlAdmissionRejectsSafetyBoundaryDrift",
+    "TestReplacementMigrationControlAdmissionRejectsEmptyBaseline",
+    "TestMigrationAdmissionCLIRejectsDuplicateKey",
+    "TestMigrationAdmissionCLIRejectsUnknownField",
+    "TestMigrationAdmissionCLIRejectsTrailingJSON"
   ],
   "bound_files": {
     "config/event142-expansion-evidence-policy.json": {
-      "git_blob_sha": "7bbb65a687c1c34dbb46d779e3b0d862ea228bd2"
+      "git_blob_sha": "2fa2d2a81321b402f17fe1267410e58a63889921"
     },
     ".github/workflows/pr-event142-self-hosted-validation.yml": {
-      "git_blob_sha": "e38a03021ffa50d041884fbab0d32423f7c671f2"
+      "git_blob_sha": "a34e45b2d250bce075211ca407fba5603c6215c2"
     },
     "cmd/modops-expansion-delta-plan/main.go": {
       "git_blob_sha": "e5e1c85649b340807f9c892c2ed65bdb88133511"
+    },
+    "cmd/modops-replacement-migration-admission/main.go": {
+      "git_blob_sha": "2f16df624df7fe4cb2f7edb0d904ac264ee52235"
+    },
+    "cmd/modops-replacement-migration-admission/main_test.go": {
+      "git_blob_sha": "5df2b30e8b13db6e0d3ed76f7638f521b8e29866"
     },
     "internal/modexpansion/types.go": {
       "git_blob_sha": "0b7391560b69013a081dd47242a79487cd90d499"
@@ -214,6 +229,9 @@
     "internal/modexpansion/migration_bundle.go": {
       "git_blob_sha": "484e31283256c5460f8c889194ad1170e534f1c6"
     },
+    "internal/modexpansion/migration_admission.go": {
+      "git_blob_sha": "2c8144cf2bfb07289cf8a96f0c11c870d5b5e3d8"
+    },
     "internal/modexpansion/expansion_test.go": {
       "git_blob_sha": "1fa52ae3097c099df2ac8f8a10c0b9f581f622fb"
     },
@@ -225,6 +243,9 @@
     },
     "internal/modexpansion/migration_bundle_test.go": {
       "git_blob_sha": "c9ee3133a21e8bbefaa5d8a9ddce312ac767e35d"
+    },
+    "internal/modexpansion/migration_admission_test.go": {
+      "git_blob_sha": "b215ba2634d37e657219968d8225b7a1fcd4a95c"
     },
     "config/event141-adaptive-5000-lifecycle-contract.json": {
       "git_blob_sha": "7b7da8e05edd419afc3d350a6ca2f08d0ce86989"
@@ -262,7 +283,9 @@
     "automatic_replacement_authorized": false
   },
   "expansion_strict_raw_json_cli_admission_complete": true,
-  "replacement_migration_strict_raw_json_cli_admission_complete": false,
+  "replacement_migration_strict_raw_json_cli_admission_complete": true,
+  "replacement_invalidation_strict_raw_json_cli_admission_complete": true,
+  "replacement_migration_admission_schema_version": "modops.event142-replacement-migration-admission.v1",
   "replacement_invalidation_graph_core_required": true,
   "replacement_invalidation_graph_schema_version": "modops.event142-replacement-invalidation-graph.v1",
   "replacement_invalidation_exact_migration_bundle_binding_required": true,
