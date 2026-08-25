@@ -86,6 +86,12 @@
   "replacement_migration_deterministic_identity_required": true,
   "replacement_migration_input_order_independence_required": true,
   "replacement_migration_execution_authorized": false,
+  "replacement_migration_admission_baseline_provenance_identities_required": true,
+  "replacement_migration_admission_authoritative_required_feature_set_required": true,
+  "replacement_migration_admission_baseline_feature_profile_identity_required": true,
+  "replacement_migration_admission_baseline_feature_provider_binding_required": true,
+  "replacement_migration_admission_source_candidate_exact_baseline_binding_required": true,
+  "replacement_migration_admission_source_feature_surface_complete_required": true,
   "strict_event141_input_surface_preserved": true,
   "strict_raw_json_cli_admission_complete": true,
   "strict_json_duplicate_keys_rejected": true,
@@ -176,13 +182,19 @@
     "TestReplacementMigrationControlAdmissionRejectsOntologyBindingDrift",
     "TestReplacementMigrationControlAdmissionRejectsSafetyBoundaryDrift",
     "TestReplacementMigrationControlAdmissionRejectsEmptyBaseline",
+    "TestReplacementMigrationControlAdmissionRejectsBaselineFeatureProfileDrift",
+    "TestReplacementMigrationControlAdmissionRejectsAuthoritativeRequiredFeatureDrift",
+    "TestReplacementMigrationControlAdmissionRejectsUnknownBaselineFeature",
+    "TestReplacementMigrationControlAdmissionRejectsSourceCandidateOutsideBaseline",
+    "TestReplacementMigrationControlAdmissionRejectsSourceCandidateIdentityDrift",
+    "TestReplacementMigrationControlAdmissionRejectsIncompleteSourceFeatureSurface",
     "TestMigrationAdmissionCLIRejectsDuplicateKey",
     "TestMigrationAdmissionCLIRejectsUnknownField",
     "TestMigrationAdmissionCLIRejectsTrailingJSON"
   ],
   "bound_files": {
     "config/event142-expansion-evidence-policy.json": {
-      "git_blob_sha": "2fa2d2a81321b402f17fe1267410e58a63889921"
+      "git_blob_sha": "a4ffca40208f410e86a2d0758ccf15f225489ba2"
     },
     ".github/workflows/pr-event142-self-hosted-validation.yml": {
       "git_blob_sha": "8de7318b6b89f2dbf0501ad40e76621523d2552a"
@@ -230,7 +242,7 @@
       "git_blob_sha": "484e31283256c5460f8c889194ad1170e534f1c6"
     },
     "internal/modexpansion/migration_admission.go": {
-      "git_blob_sha": "2c8144cf2bfb07289cf8a96f0c11c870d5b5e3d8"
+      "git_blob_sha": "ca5c8e05adc9115a45591170e76664188f4f9f44"
     },
     "internal/modexpansion/expansion_test.go": {
       "git_blob_sha": "1fa52ae3097c099df2ac8f8a10c0b9f581f622fb"
@@ -245,7 +257,7 @@
       "git_blob_sha": "c9ee3133a21e8bbefaa5d8a9ddce312ac767e35d"
     },
     "internal/modexpansion/migration_admission_test.go": {
-      "git_blob_sha": "b215ba2634d37e657219968d8225b7a1fcd4a95c"
+      "git_blob_sha": "70c7d55de93f930acaccad10672177ee83495a9d"
     },
     "config/event141-adaptive-5000-lifecycle-contract.json": {
       "git_blob_sha": "7b7da8e05edd419afc3d350a6ca2f08d0ce86989"
