@@ -140,7 +140,7 @@
       "git_blob_sha": "636cabbf6e2de6410a1c9020b6e1186d17e1273a"
     },
     "internal/modexpansion/io.go": {
-      "git_blob_sha": "debd30c4b81da6425739a5ecaa3e2a16082d144e"
+      "git_blob_sha": "afb4354f598e9261961427b1fbf8d650bde0dc93"
     },
     "internal/modexpansion/strict_plan.go": {
       "git_blob_sha": "233b8e4f24d17f7dc564d37a5c5990e5f4d5bca5"
