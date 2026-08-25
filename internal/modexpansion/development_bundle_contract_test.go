@@ -15,42 +15,42 @@ type developmentBundleContractFile struct {
 }
 
 type developmentBundlePublicReleaseBoundary struct {
-	PublicSnapshotAuthorized                                     bool   `json:"public_snapshot_authorized"`
+	PublicSnapshotAuthorized                                    bool   `json:"public_snapshot_authorized"`
 	CleanExportWithoutInheritedGitHistoryRequiredBeforeSnapshot bool   `json:"clean_export_without_inherited_git_history_required_before_future_public_snapshot"`
-	RequiredPrivacyCheck                                         string `json:"required_privacy_check"`
-	PrivacyOrSecretFindingFailsClosed                            bool   `json:"privacy_or_secret_finding_fails_closed"`
+	RequiredPrivacyCheck                                        string `json:"required_privacy_check"`
+	PrivacyOrSecretFindingFailsClosed                           bool   `json:"privacy_or_secret_finding_fails_closed"`
 }
 
 type developmentBundleContract struct {
-	SchemaVersion                                      string                                  `json:"schema_version"`
-	Event                                              int                                     `json:"event"`
-	ParentEvent                                        int                                     `json:"parent_event"`
-	DevelopmentOnly                                    bool                                    `json:"development_only"`
-	ProposalOnly                                       bool                                    `json:"proposal_only"`
-	ValidatedMasterPressureIntegrationReceiptRequired bool                                    `json:"validated_master_pressure_integration_receipt_required"`
-	ValidatedCanaryRollbackCleanupReceiptRequired     bool                                    `json:"validated_canary_rollback_cleanup_receipt_required"`
-	ExactPressureBoundPlanIdentityRequired            bool                                    `json:"exact_pressure_bound_plan_identity_required"`
-	ExactCanaryReviewBundleIdentityRequired           bool                                    `json:"exact_canary_review_bundle_identity_required"`
-	CompleteCanaryReviewBundleRevalidationRequired    bool                                    `json:"complete_canary_review_bundle_revalidation_required"`
-	ExactCanaryProposalIdentityRequired               bool                                    `json:"exact_canary_proposal_identity_required"`
-	ExactPressureToCanaryBindingRequired              bool                                    `json:"exact_pressure_to_canary_binding_required"`
-	ExactReviewBundleToCanaryProposalBindingRequired  bool                                    `json:"exact_review_bundle_to_canary_proposal_binding_required"`
-	ExactAddedCandidateCoverageRequired               bool                                    `json:"exact_added_candidate_coverage_required"`
-	ExactCandidateIdentityBindingRequired             bool                                    `json:"exact_candidate_identity_binding_required"`
-	RollbackAndCleanupCoverageRequired                bool                                    `json:"rollback_and_cleanup_coverage_required"`
-	ReviewedTrustedFreshCanaryEvidenceRequired        bool                                    `json:"reviewed_trusted_fresh_canary_evidence_required"`
-	RuntimeEvidenceRequiredBeforeFutureExecution      bool                                    `json:"runtime_evidence_required_before_future_execution"`
-	RuntimeEvidenceCollectedByThisSubgate             bool                                    `json:"runtime_evidence_collected_by_this_subgate"`
-	UpstreamRuntimeQualificationClaimsRejected        bool                                    `json:"upstream_runtime_qualification_claims_rejected"`
-	UpstreamExecutionAuthorityRejected                bool                                    `json:"upstream_execution_authority_rejected"`
-	StrictRawJSONCLIAdmissionRequired                 bool                                    `json:"strict_raw_json_cli_admission_required"`
-	DeterministicInputOrderIndependenceRequired       bool                                    `json:"deterministic_input_order_independence_required"`
-	RequiredPackage                                    string                                  `json:"required_package"`
-	RequiredCLI                                        string                                  `json:"required_cli"`
-	RequiredTests                                      []string                                `json:"required_tests"`
-	PublicReleaseBoundary                              developmentBundlePublicReleaseBoundary `json:"public_release_boundary"`
-	SafetyBoundary                                     map[string]bool                         `json:"safety_boundary"`
-	BoundFiles                                         map[string]developmentBundleContractFile `json:"bound_files"`
+	SchemaVersion                                     string                                   `json:"schema_version"`
+	Event                                             int                                      `json:"event"`
+	ParentEvent                                       int                                      `json:"parent_event"`
+	DevelopmentOnly                                   bool                                     `json:"development_only"`
+	ProposalOnly                                      bool                                     `json:"proposal_only"`
+	ValidatedMasterPressureIntegrationReceiptRequired bool                                     `json:"validated_master_pressure_integration_receipt_required"`
+	ValidatedCanaryRollbackCleanupReceiptRequired     bool                                     `json:"validated_canary_rollback_cleanup_receipt_required"`
+	ExactPressureBoundPlanIdentityRequired            bool                                     `json:"exact_pressure_bound_plan_identity_required"`
+	ExactCanaryReviewBundleIdentityRequired           bool                                     `json:"exact_canary_review_bundle_identity_required"`
+	CompleteCanaryReviewBundleRevalidationRequired    bool                                     `json:"complete_canary_review_bundle_revalidation_required"`
+	ExactCanaryProposalIdentityRequired               bool                                     `json:"exact_canary_proposal_identity_required"`
+	ExactPressureToCanaryBindingRequired              bool                                     `json:"exact_pressure_to_canary_binding_required"`
+	ExactReviewBundleToCanaryProposalBindingRequired  bool                                     `json:"exact_review_bundle_to_canary_proposal_binding_required"`
+	ExactAddedCandidateCoverageRequired               bool                                     `json:"exact_added_candidate_coverage_required"`
+	ExactCandidateIdentityBindingRequired             bool                                     `json:"exact_candidate_identity_binding_required"`
+	RollbackAndCleanupCoverageRequired                bool                                     `json:"rollback_and_cleanup_coverage_required"`
+	ReviewedTrustedFreshCanaryEvidenceRequired        bool                                     `json:"reviewed_trusted_fresh_canary_evidence_required"`
+	RuntimeEvidenceRequiredBeforeFutureExecution      bool                                     `json:"runtime_evidence_required_before_future_execution"`
+	RuntimeEvidenceCollectedByThisSubgate             bool                                     `json:"runtime_evidence_collected_by_this_subgate"`
+	UpstreamRuntimeQualificationClaimsRejected        bool                                     `json:"upstream_runtime_qualification_claims_rejected"`
+	UpstreamExecutionAuthorityRejected                bool                                     `json:"upstream_execution_authority_rejected"`
+	StrictRawJSONCLIAdmissionRequired                 bool                                     `json:"strict_raw_json_cli_admission_required"`
+	DeterministicInputOrderIndependenceRequired       bool                                     `json:"deterministic_input_order_independence_required"`
+	RequiredPackage                                   string                                   `json:"required_package"`
+	RequiredCLI                                       string                                   `json:"required_cli"`
+	RequiredTests                                     []string                                 `json:"required_tests"`
+	PublicReleaseBoundary                             developmentBundlePublicReleaseBoundary   `json:"public_release_boundary"`
+	SafetyBoundary                                    map[string]bool                          `json:"safety_boundary"`
+	BoundFiles                                        map[string]developmentBundleContractFile `json:"bound_files"`
 }
 
 func TestDevelopmentPlanningBundleContractBindings(t *testing.T) {
