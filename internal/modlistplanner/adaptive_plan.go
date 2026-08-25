@@ -219,9 +219,7 @@ func extendAdaptiveAdmissibleFrontier(
 	blocked map[string]string,
 ) error {
 	for _, id := range ids {
-		if len(state.selected) >= target {
-			break
-		}
+		limitReached := len(state.selected) >= target
 		if state.selected[id] {
 			continue
 		}
@@ -235,7 +233,7 @@ func extendAdaptiveAdmissibleFrontier(
 		if !candidateAddsUniqueReviewedValue(id, evidenceByID, state.features, state.domains, requiredDomainSet) {
 			reasons = append(reasons, "candidate adds no unique reviewed capability or unmet mandatory domain")
 		}
-		if len(state.selected)+len(closure) > target {
+		if !limitReached && len(state.selected)+len(closure) > target {
 			reasons = append(reasons, "dependency closure would exceed resolved single-plan evaluation limit")
 		}
 		reasons = append(reasons, adaptiveClosureEvidenceReasons(closure, evidenceByID)...)
@@ -255,6 +253,12 @@ func extendAdaptiveAdmissibleFrontier(
 		}
 		if reasons = uniqueSortedStrings(reasons); len(reasons) != 0 {
 			blocked[id] = strings.Join(reasons, "; ")
+			continue
+		}
+		if limitReached {
+			// Capacity suppresses an otherwise admissible candidate, but it must not
+			// hide independent evidence, eligibility, conflict, resource, or risk
+			// blockers on candidates that sort after the selected frontier.
 			continue
 		}
 
