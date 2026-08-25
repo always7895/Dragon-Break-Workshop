@@ -1,0 +1,62 @@
+{
+  "schema_version": "modops.event142-development-planning-bundle-policy.v1",
+  "event": 142,
+  "parent_event": 141,
+  "development_only": true,
+  "proposal_only": true,
+  "purpose": "Bind the validated pressure-bound expansion proposal to the validated execution-neutral canary/rollback/cleanup proposal without granting execution authority.",
+  "requirements": {
+    "validated_master_pressure_integration_receipt_required": true,
+    "validated_canary_rollback_cleanup_receipt_required": true,
+    "exact_pressure_bound_plan_identity_required": true,
+    "exact_canary_proposal_identity_required": true,
+    "exact_pressure_to_canary_binding_required": true,
+    "exact_added_candidate_coverage_required": true,
+    "exact_candidate_identity_binding_required": true,
+    "rollback_and_cleanup_coverage_required": true,
+    "future_runtime_evidence_required": true,
+    "runtime_evidence_collected_by_this_gate": false,
+    "strict_bounded_control_document_reads_only": true,
+    "stdout_proposal_output_only": true
+  },
+  "rejected_upstream_states": {
+    "real_runtime_qualification_claimed": true,
+    "synthetic_capacity_qualification_claimed": true,
+    "runtime_evidence_already_collected": true,
+    "runtime_action_authorized": true,
+    "filesystem_write_authorized": true,
+    "formal_profile_write_authorized": true,
+    "mod_activation_authorized": true,
+    "loot_execution_authorized": true,
+    "load_order_apply_authorized": true,
+    "automatic_replacement_authorized": true,
+    "automatic_deletion_authorized": true,
+    "runtime_supervisor_integration_authorized": true
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  }
+}
