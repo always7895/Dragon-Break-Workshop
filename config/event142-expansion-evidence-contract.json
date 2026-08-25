@@ -185,7 +185,7 @@
       "git_blob_sha": "2fa2d2a81321b402f17fe1267410e58a63889921"
     },
     ".github/workflows/pr-event142-self-hosted-validation.yml": {
-      "git_blob_sha": "a34e45b2d250bce075211ca407fba5603c6215c2"
+      "git_blob_sha": "8de7318b6b89f2dbf0501ad40e76621523d2552a"
     },
     "cmd/modops-expansion-delta-plan/main.go": {
       "git_blob_sha": "e5e1c85649b340807f9c892c2ed65bdb88133511"
