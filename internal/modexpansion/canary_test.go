@@ -108,6 +108,7 @@ func TestCanaryRollbackCleanupProposalRejectsMissingRequiredObservation(t *testi
 		"resource_pressure_observation",
 		"rollback_recovery_check",
 		"save_load_smoke",
+		"script_health_check",
 	}
 	bundle.Candidates[0].ReviewSHA256 = canaryCandidateReviewIdentity(bundle.Candidates[0])
 	bundle.BundleSHA256 = canaryReviewBundleIdentity(bundle)
