@@ -7,11 +7,15 @@
   "validated_master_pressure_integration_receipt_required": true,
   "validated_canary_rollback_cleanup_receipt_required": true,
   "exact_pressure_bound_plan_identity_required": true,
+  "exact_canary_review_bundle_identity_required": true,
+  "complete_canary_review_bundle_revalidation_required": true,
   "exact_canary_proposal_identity_required": true,
   "exact_pressure_to_canary_binding_required": true,
+  "exact_review_bundle_to_canary_proposal_binding_required": true,
   "exact_added_candidate_coverage_required": true,
   "exact_candidate_identity_binding_required": true,
   "rollback_and_cleanup_coverage_required": true,
+  "reviewed_trusted_fresh_canary_evidence_required": true,
   "runtime_evidence_required_before_future_execution": true,
   "runtime_evidence_collected_by_this_subgate": false,
   "upstream_runtime_qualification_claims_rejected": true,
@@ -27,6 +31,7 @@
     "TestDevelopmentPlanningBundleRejectsCanaryExecutionAuthority",
     "TestDevelopmentPlanningBundleRejectsCanaryPressureBindingDrift",
     "TestDevelopmentPlanningBundleRejectsCanaryProposalIdentityDrift",
+    "TestDevelopmentPlanningBundleRejectsCanaryReviewBundleDrift",
     "TestDevelopmentPlanningBundleRejectsCandidateIdentityDrift",
     "TestDevelopmentPlanningBundleRejectsIncompleteRollbackCoverage",
     "TestDevelopmentPlanningBundleRejectsPressurePlanIdentityDrift",
@@ -60,7 +65,7 @@
   },
   "bound_files": {
     "cmd/modops-event142-development-bundle/main.go": {
-      "git_blob_sha": "687bcdc8d3d94df79bcbdc93500c826dad85d93d"
+      "git_blob_sha": "d8f9b71f54ed8b595adeacbf6d12a741906976bb"
     },
     "config/event142-canary-rollback-cleanup-contract.json": {
       "git_blob_sha": "af4f2155e5f4fa71b79a4e0ebc916369945a61db"
@@ -69,7 +74,7 @@
       "git_blob_sha": "85cd223f4eeda34e3c6986e709eb2e7b2601958f"
     },
     "config/event142-development-planning-bundle-policy.json": {
-      "git_blob_sha": "7ade2d272c3ed0fd811fdb9754addf1c84524b85"
+      "git_blob_sha": "ba48793c84c4c008266fe7dd1ae7fe3e85bff2dd"
     },
     "config/event142-master-pressure-integration-contract.json": {
       "git_blob_sha": "46dc21138f8a0f43ebed511f900496092b0fa176"
@@ -78,13 +83,13 @@
       "git_blob_sha": "2277f514f2ad9c0bd70519990fe03d3047e69334"
     },
     "internal/modexpansion/development_bundle.go": {
-      "git_blob_sha": "741bfabb5b7ee18f57a854bda45ac73b07bb0dcb"
+      "git_blob_sha": "18906bf162035c211270b4f369ab76efb96dbd50"
     },
     "internal/modexpansion/development_bundle_contract_test.go": {
-      "git_blob_sha": "d35eab07bdab0674e84c259ff1500301e1e1454c"
+      "git_blob_sha": "c09a104db462fd099c7499edc1271c262ef170c2"
     },
     "internal/modexpansion/development_bundle_test.go": {
-      "git_blob_sha": "660514cba34919910f585a7d067e3b905c5e28f7"
+      "git_blob_sha": "813256d85f8122d4f160ad2fe23eb3ab34de3ce0"
     }
   }
 }
