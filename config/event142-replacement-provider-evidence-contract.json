@@ -1,0 +1,64 @@
+{
+  "schema_version": "modops.event142-replacement-provider-evidence-contract.v1",
+  "event": 142,
+  "development_only": true,
+  "evidence_bundle_schema_version": "modops.event142-replacement-provider-evidence.v1",
+  "required_dimensions": [
+    "maintenance",
+    "provenance",
+    "release_channel",
+    "support",
+    "trust",
+    "visibility"
+  ],
+  "assertion_ceiling": 512,
+  "source_ceiling": 64,
+  "disagreement_ceiling": 64,
+  "required_tests": [
+    "TestReplacementProviderEvidenceAcceptsCompleteReviewedEvidence",
+    "TestReplacementProviderEvidenceContractBindsExactSubgateBytes",
+    "TestReplacementProviderEvidenceIsDeterministicAcrossInputOrder",
+    "TestReplacementProviderEvidenceRejectsHiddenProvider",
+    "TestReplacementProviderEvidenceRejectsInsufficientProvenance",
+    "TestReplacementProviderEvidenceRejectsMissingDimension",
+    "TestReplacementProviderEvidenceRejectsReuseWindowDrift",
+    "TestReplacementProviderEvidenceRejectsSourceWithoutTrustEvidence",
+    "TestReplacementProviderEvidenceRejectsStaleEvidence",
+    "TestReplacementProviderEvidenceRejectsUnknownOrRevokedTrust",
+    "TestReplacementProviderEvidenceRejectsUnresolvedDisagreement",
+    "TestReplacementProviderEvidenceRejectsUnstableReleaseChannel",
+    "TestReplacementProviderEvidenceRejectsUnsupportedProvider"
+  ],
+  "bound_files": {
+    "config/event142-replacement-provider-evidence-policy.json": {
+      "git_blob_sha": "744034ca998b3bd5972b5e7c3dd146beae8eb999"
+    },
+    "internal/modexpansion/io.go": {
+      "git_blob_sha": "79719017e8655143434f9459cc32edee98cb6cc3"
+    },
+    "internal/modexpansion/provider_evidence.go": {
+      "git_blob_sha": "144ee0b90c78762b6c95ec27e0fd0ca5656d68bc"
+    },
+    "internal/modexpansion/provider_evidence_contract_test.go": {
+      "git_blob_sha": "ae143a18f17e93bde2a7ebf845f91a6dc5546080"
+    },
+    "internal/modexpansion/provider_evidence_test.go": {
+      "git_blob_sha": "f4c7ccf04effcb6f562e10fe7c905aeb42275f8d"
+    }
+  },
+  "safety_boundary": {
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "filesystem_write_authorized": false,
+    "automatic_replacement_authorized": false,
+    "automatic_deletion_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "cloud_automatic_invocation": false
+  }
+}
