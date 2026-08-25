@@ -14,7 +14,7 @@ env:
   VALIDATION_SHA: ${{ github.event.pull_request.head.sha }}
 
 concurrency:
-  group: pr-event142-self-hosted-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  group: pr-event142-self-hosted-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
