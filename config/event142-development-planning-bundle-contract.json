@@ -86,7 +86,7 @@
       "git_blob_sha": "18906bf162035c211270b4f369ab76efb96dbd50"
     },
     "internal/modexpansion/development_bundle_contract_test.go": {
-      "git_blob_sha": "c09a104db462fd099c7499edc1271c262ef170c2"
+      "git_blob_sha": "599296f03b8b33f654a1534bb752571f57dd959a"
     },
     "internal/modexpansion/development_bundle_test.go": {
       "git_blob_sha": "813256d85f8122d4f160ad2fe23eb3ab34de3ce0"
