@@ -39,3 +39,44 @@ func TestInitialFrameworkRecommendationExcludesHigherScoredOptionalCandidates(t 
 		t.Fatalf("bounded recommendation search disclosure mismatch: %+v", proposal)
 	}
 }
+
+func TestInitialFrameworkAdmissibleFrontierSeedsRequiredGoalsBeforeOptionalFill(t *testing.T) {
+	catalog := syntheticCatalog(3)
+	catalog.Candidates[0].QualityScore = 1000
+	catalog.Candidates[1].QualityScore = 10
+	catalog.Candidates[2].QualityScore = 9
+
+	evidence := adaptiveEvidenceFor(catalog)
+	evidence[0].FeatureKeys = []string{"optional-high-score"}
+	evidence[1].FeatureKeys = []string{"required-framework-a"}
+	evidence[1].DomainKeys = initialFrameworkRequiredDomainKeys()
+	evidence[2].FeatureKeys = []string{"required-framework-b"}
+
+	requiredFeatures := []string{"required-framework-a", "required-framework-b"}
+	requiredDomains := initialFrameworkRequiredDomainKeys()
+	proposal, err := PlanAdaptive(testHardware(32), catalog, AdaptiveRequest{
+		SchemaVersion:             AdaptiveRequestSchemaVersion,
+		PlanMode:                  AdaptivePlanModeInitialFramework,
+		RequestedCeiling:          2,
+		FullPluginBudget:          254,
+		LightPluginBudget:         4096,
+		RequiredFeatureKeys:       requiredFeatures,
+		RequiredDomainKeys:        requiredDomains,
+		PreferSmallestCoherentSet: true,
+		FeatureProfileSHA256:      adaptiveFeatureProfileIdentity(requiredFeatures, requiredDomains),
+	}, evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	selected := make(map[string]bool, len(proposal.Selected))
+	for _, candidate := range proposal.Selected {
+		selected[candidate.ID] = true
+	}
+	if proposal.AdmissibleEnabledModCount != 2 || !selected[catalog.Candidates[1].ID] || !selected[catalog.Candidates[2].ID] || selected[catalog.Candidates[0].ID] {
+		t.Fatalf("optional high-score candidate displaced required goals: %+v", proposal)
+	}
+	if proposal.RecommendedEnabledModCount != 2 || !proposal.RequiredFeatureCoverageComplete || !proposal.RequiredDomainCoverageComplete {
+		t.Fatalf("goal-complete recommendation was not preserved in the admissible frontier: %+v", proposal)
+	}
+}

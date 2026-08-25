@@ -75,82 +75,44 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 		return a.ID < b.ID
 	})
 
-	for _, id := range ids {
-		if len(state.selected) >= target {
-			break
-		}
-		if state.selected[id] {
-			continue
-		}
-		closure, dependencyReason := dependencyClosure(id, candidates, state.selected)
-		if dependencyReason != "" {
-			blocked[id] = dependencyReason
-			continue
-		}
+	if err := extendAdaptiveAdmissibleFrontier(profile, candidates, evidenceByID, request, ids, requiredDomainSet, target, riskBudget, &state, blocked); err != nil {
+		return AdaptiveProposal{}, err
+	}
 
-		reasons := make([]string, 0)
-		if !candidateAddsUniqueReviewedValue(id, evidenceByID, state.features, state.domains, requiredDomainSet) {
-			reasons = append(reasons, "candidate adds no unique reviewed capability or unmet mandatory domain")
-		}
-		if len(state.selected)+len(closure) > target {
-			reasons = append(reasons, "dependency closure would exceed resolved single-plan evaluation limit")
-		}
-		reasons = append(reasons, adaptiveClosureEvidenceReasons(closure, evidenceByID)...)
-		if reason := closureEligibilityReason(closure, candidates); reason != "" {
-			reasons = append(reasons, reason)
-		}
-		reasons = append(reasons, adaptiveConflictReasons(closure, candidates, state.selected)...)
-		resourceRequest := Request{FullPluginBudget: request.FullPluginBudget, LightPluginBudget: request.LightPluginBudget}
-		if reason := resourceReason(closure, candidates, profile.Envelope, resourceRequest, state.plannerState); reason != "" {
-			reasons = append(reasons, reason)
-		}
-		closureRisk, riskOK := adaptiveClosureRisk(closure, evidenceByID)
-		if !riskOK || closureRisk > math.MaxInt-state.compositionRisk {
-			reasons = append(reasons, "composition risk accounting overflow")
-		} else if state.compositionRisk+closureRisk > riskBudget {
-			reasons = append(reasons, "composition risk budget exceeded")
-		}
-		if reasons = uniqueSortedStrings(reasons); len(reasons) != 0 {
-			blocked[id] = strings.Join(reasons, "; ")
-			continue
-		}
-
-		if err := addClosure(closure, candidates, &state.plannerState); err != nil {
-			return AdaptiveProposal{}, err
-		}
-		state.compositionRisk += closureRisk
-		for _, closureID := range closure {
-			// A candidate may first be rejected as a standalone root and later be
-			// admitted legitimately through another root's dependency closure.
-			// Selected, blocked, and suppressed result sets must remain disjoint.
-			delete(blocked, closureID)
-			for _, feature := range evidenceByID[closureID].FeatureKeys {
-				state.features[feature] = true
+	coveredRequired := countCoveredFeatures(request.RequiredFeatureKeys, state.features)
+	coveredDomains := countCoveredDomains(request.RequiredDomainKeys, state.domains)
+	var recommendation *adaptiveRecommendation
+	recommendationSearchBudget := 0
+	if request.PlanMode == AdaptivePlanModeInitialFramework {
+		recommendationSearchBudget = maxAdaptiveRecommendationEvaluations
+		if coveredRequired != len(request.RequiredFeatureKeys) || coveredDomains != len(request.RequiredDomainKeys) {
+			recommendation, err = buildInitialFrameworkRecommendation(profile, candidates, evidenceByID, request, ids, target, riskBudget)
+			if err != nil {
+				return AdaptiveProposal{}, err
 			}
-			for _, domain := range evidenceByID[closureID].DomainKeys {
-				state.domains[domain] = true
+			state = adaptiveStateSeededFromRecommendation(recommendation, evidenceByID)
+			blocked = make(map[string]string)
+			if err := extendAdaptiveAdmissibleFrontier(profile, candidates, evidenceByID, request, ids, requiredDomainSet, target, riskBudget, &state, blocked); err != nil {
+				return AdaptiveProposal{}, err
 			}
+			coveredRequired = countCoveredFeatures(request.RequiredFeatureKeys, state.features)
+			coveredDomains = countCoveredDomains(request.RequiredDomainKeys, state.domains)
 		}
 	}
 
 	if len(state.selected) == 0 {
 		return AdaptiveProposal{}, fmt.Errorf("%w: no candidates passed all adaptive fail-closed gates", ErrPlanInfeasible)
 	}
-	coveredRequired := countCoveredFeatures(request.RequiredFeatureKeys, state.features)
 	if coveredRequired != len(request.RequiredFeatureKeys) {
 		missing := missingRequiredFeatures(request.RequiredFeatureKeys, state.features)
 		return AdaptiveProposal{}, fmt.Errorf("%w: required feature coverage incomplete: %s", ErrPlanInfeasible, strings.Join(missing, ","))
 	}
-	coveredDomains := countCoveredDomains(request.RequiredDomainKeys, state.domains)
 	if coveredDomains != len(request.RequiredDomainKeys) {
 		missing := missingRequiredDomains(request.RequiredDomainKeys, state.domains)
 		return AdaptiveProposal{}, fmt.Errorf("%w: required framework-domain coverage incomplete: %s", ErrPlanInfeasible, strings.Join(missing, ","))
 	}
 
-	var recommendation *adaptiveRecommendation
-	recommendationSearchBudget := 0
-	if request.PlanMode == AdaptivePlanModeInitialFramework {
-		recommendationSearchBudget = maxAdaptiveRecommendationEvaluations
+	if request.PlanMode == AdaptivePlanModeInitialFramework && recommendation == nil {
 		recommendation, err = buildInitialFrameworkRecommendation(profile, candidates, evidenceByID, request, ids, target, riskBudget)
 		if err != nil {
 			return AdaptiveProposal{}, err
@@ -237,6 +199,105 @@ func PlanAdaptive(profile hardwareprofile.Profile, catalog Catalog, request Adap
 	}
 	proposal.ProposalSHA256 = adaptiveProposalIdentity(proposal)
 	return proposal, nil
+}
+
+func extendAdaptiveAdmissibleFrontier(
+	profile hardwareprofile.Profile,
+	candidates map[string]Candidate,
+	evidenceByID map[string]AdaptiveEvidence,
+	request AdaptiveRequest,
+	ids []string,
+	requiredDomainSet map[string]bool,
+	target int,
+	riskBudget int,
+	state *adaptiveState,
+	blocked map[string]string,
+) error {
+	for _, id := range ids {
+		if len(state.selected) >= target {
+			break
+		}
+		if state.selected[id] {
+			continue
+		}
+		closure, dependencyReason := dependencyClosure(id, candidates, state.selected)
+		if dependencyReason != "" {
+			blocked[id] = dependencyReason
+			continue
+		}
+
+		reasons := make([]string, 0)
+		if !candidateAddsUniqueReviewedValue(id, evidenceByID, state.features, state.domains, requiredDomainSet) {
+			reasons = append(reasons, "candidate adds no unique reviewed capability or unmet mandatory domain")
+		}
+		if len(state.selected)+len(closure) > target {
+			reasons = append(reasons, "dependency closure would exceed resolved single-plan evaluation limit")
+		}
+		reasons = append(reasons, adaptiveClosureEvidenceReasons(closure, evidenceByID)...)
+		if reason := closureEligibilityReason(closure, candidates); reason != "" {
+			reasons = append(reasons, reason)
+		}
+		reasons = append(reasons, adaptiveConflictReasons(closure, candidates, state.selected)...)
+		resourceRequest := Request{FullPluginBudget: request.FullPluginBudget, LightPluginBudget: request.LightPluginBudget}
+		if reason := resourceReason(closure, candidates, profile.Envelope, resourceRequest, state.plannerState); reason != "" {
+			reasons = append(reasons, reason)
+		}
+		closureRisk, riskOK := adaptiveClosureRisk(closure, evidenceByID)
+		if !riskOK || closureRisk > math.MaxInt-state.compositionRisk {
+			reasons = append(reasons, "composition risk accounting overflow")
+		} else if state.compositionRisk+closureRisk > riskBudget {
+			reasons = append(reasons, "composition risk budget exceeded")
+		}
+		if reasons = uniqueSortedStrings(reasons); len(reasons) != 0 {
+			blocked[id] = strings.Join(reasons, "; ")
+			continue
+		}
+
+		if err := addClosure(closure, candidates, &state.plannerState); err != nil {
+			return err
+		}
+		state.compositionRisk += closureRisk
+		for _, closureID := range closure {
+			// A candidate may first be rejected as a standalone root and later be
+			// admitted legitimately through another root's dependency closure.
+			// Selected, blocked, and suppressed result sets must remain disjoint.
+			delete(blocked, closureID)
+			for _, feature := range evidenceByID[closureID].FeatureKeys {
+				state.features[feature] = true
+			}
+			for _, domain := range evidenceByID[closureID].DomainKeys {
+				state.domains[domain] = true
+			}
+		}
+	}
+	return nil
+}
+
+func adaptiveStateSeededFromRecommendation(recommendation *adaptiveRecommendation, evidence map[string]AdaptiveEvidence) adaptiveState {
+	state := adaptiveState{
+		plannerState: plannerState{
+			selected: make(map[string]bool, len(recommendation.selected)),
+			totals:   recommendation.totals,
+			full:     recommendation.full,
+			light:    recommendation.light,
+		},
+		compositionRisk: recommendation.compositionRisk,
+		features:        make(map[string]bool),
+		domains:         make(map[string]bool),
+	}
+	for id, selected := range recommendation.selected {
+		if !selected {
+			continue
+		}
+		state.selected[id] = true
+		for _, feature := range evidence[id].FeatureKeys {
+			state.features[feature] = true
+		}
+		for _, domain := range evidence[id].DomainKeys {
+			state.domains[domain] = true
+		}
+	}
+	return state
 }
 
 func snapshotAdaptiveRecommendation(state adaptiveState) *adaptiveRecommendation {
