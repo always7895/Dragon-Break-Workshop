@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	invalidFileAttributes       = 0xffffffff
-	fileAttributeReparsePoint   = 0x00000400
+	invalidFileAttributes     = 0xffffffff
+	fileAttributeReparsePoint = 0x00000400
 )
 
 var (
