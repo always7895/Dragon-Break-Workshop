@@ -66,7 +66,14 @@
   },
   "selection": {
     "algorithm": "deterministic_bounded_quality_density_greedy_v2",
+    "algorithm_field_is_legacy_admissible_alias": true,
+    "composite_algorithm": "deterministic_bounded_admissible_quality_density_plus_goal_set_cover_v3",
+    "admissible_algorithm": "deterministic_bounded_quality_density_greedy_v2",
+    "recommendation_algorithm": "deterministic_bounded_goal_focused_set_cover_v1",
     "global_optimality_claimed": false,
+    "recommendation_global_minimum_claimed": false,
+    "bounded_recommendation_search_required": true,
+    "recommendation_search_evaluation_budget": 60000000,
     "adaptive_recommendation_required": true,
     "admissible_and_recommended_frontiers_separate": true,
     "smallest_coherent_feature_and_domain_complete_recommendation_required": true,
@@ -230,7 +237,9 @@
     "reference_order_normalized",
     "input_order_deterministic_replay",
     "semantic_identity_drift_invalidation",
-    "request_above_validated_single_plan_envelope_rejected"
+    "request_above_validated_single_plan_envelope_rejected",
+    "bounded_goal_focused_recommendation_excludes_optional_high_score_candidates",
+    "recommendation_search_budget_and_non_minimality_disclosed"
   ],
   "safety_boundary": {
     "game_mo2_filesystem_read_authorized": false,
