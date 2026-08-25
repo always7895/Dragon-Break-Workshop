@@ -11,18 +11,24 @@ import (
 	"skyrimmodops/supervisor/internal/modlistplanner"
 )
 
-func PlanExpansionDelta(baseline BaselineSetGraph, catalog modlistplanner.Catalog, adaptive []modlistplanner.AdaptiveEvidence, resources []ResourceEvidence, replacements ReplacementSetGraph, request ExpansionRequest) (ExpansionPlan, error) {
+func PlanExpansionDelta(ontology FeatureOntology, foundation FoundationReference, baseline BaselineSetGraph, catalog modlistplanner.Catalog, adaptive []modlistplanner.AdaptiveEvidence, resources []ResourceEvidence, replacements ReplacementSetGraph, request ExpansionRequest) (ExpansionPlan, error) {
 	candidates, adaptiveByID, resourcesByID, err := normalizeInputs(catalog, adaptive, resources, request.EvaluationUnix)
 	if err != nil {
 		return ExpansionPlan{}, err
 	}
+	if err := validateFeatureOntology(ontology, candidates, adaptiveByID); err != nil {
+		return ExpansionPlan{}, fmt.Errorf("feature ontology: %w", err)
+	}
 	if err := validateBaselineSetGraph(baseline, candidates, adaptiveByID, resourcesByID); err != nil {
 		return ExpansionPlan{}, fmt.Errorf("baseline set graph: %w", err)
+	}
+	if err := validateFoundationReference(foundation, ontology, baseline, candidates, adaptiveByID); err != nil {
+		return ExpansionPlan{}, fmt.Errorf("foundation reference: %w", err)
 	}
 	if err := validateReplacementSetGraph(replacements, baseline, candidates, request.EvaluationUnix); err != nil {
 		return ExpansionPlan{}, fmt.Errorf("replacement set graph: %w", err)
 	}
-	request, err = normalizeExpansionRequest(request, baseline, replacements)
+	request, err = normalizeExpansionRequest(request, ontology, foundation, baseline, replacements)
 	if err != nil {
 		return ExpansionPlan{}, err
 	}
@@ -153,9 +159,12 @@ func PlanExpansionDelta(baseline BaselineSetGraph, catalog modlistplanner.Catalo
 	return plan, nil
 }
 
-func normalizeExpansionRequest(request ExpansionRequest, baseline BaselineSetGraph, replacements ReplacementSetGraph) (ExpansionRequest, error) {
+func normalizeExpansionRequest(request ExpansionRequest, ontology FeatureOntology, foundation FoundationReference, baseline BaselineSetGraph, replacements ReplacementSetGraph) (ExpansionRequest, error) {
 	if request.SchemaVersion != ExpansionRequestSchemaVersion {
 		return ExpansionRequest{}, fmt.Errorf("unexpected expansion request schema %q", request.SchemaVersion)
+	}
+	if request.FeatureOntologySHA256 != ontology.OntologySHA256 || request.FoundationReferenceSHA256 != foundation.FoundationSHA256 {
+		return ExpansionRequest{}, fmt.Errorf("expansion request is not bound to the exact ontology/foundation identities")
 	}
 	if request.BaselineSetGraphSHA256 != baseline.GraphSHA256 || request.ReplacementSetGraphSHA256 != replacements.GraphSHA256 {
 		return ExpansionRequest{}, fmt.Errorf("expansion request is not bound to the exact baseline/replacement graph identities")
@@ -194,6 +203,9 @@ func normalizeExpansionRequest(request ExpansionRequest, baseline BaselineSetGra
 	}
 	request.RequiredFeatureKeys = features
 	request.RequiredDomainKeys = domains
+	if err := validateExpansionOntologyGoals(ontology, request); err != nil {
+		return ExpansionRequest{}, err
+	}
 	return request, nil
 }
 
@@ -343,6 +355,8 @@ func buildExpansionPlan(baseline BaselineSetGraph, replacements ReplacementSetGr
 	suppressedList := mapReasons(suppressed)
 	plan := ExpansionPlan{
 		SchemaVersion:                   ExpansionPlanSchemaVersion,
+		FeatureOntologySHA256:           request.FeatureOntologySHA256,
+		FoundationReferenceSHA256:       request.FoundationReferenceSHA256,
 		BaselineSetGraphSHA256:          baseline.GraphSHA256,
 		ReplacementSetGraphSHA256:       replacements.GraphSHA256,
 		ExpansionGeneration:             request.ExpansionGeneration,
@@ -377,11 +391,13 @@ func expansionSemanticInputIdentity(baseline BaselineSetGraph, replacements Repl
 		bindings = append(bindings, candidateBinding{ID: id, Identity: candidateIdentity(candidates[id], adaptive[id], resources[id])})
 	}
 	payload := struct {
-		BaselineSHA    string             `json:"baseline_set_graph_sha256"`
-		ReplacementSHA string             `json:"replacement_set_graph_sha256"`
-		Request        ExpansionRequest   `json:"request"`
-		Candidates     []candidateBinding `json:"candidate_bindings"`
-	}{BaselineSHA: baseline.GraphSHA256, ReplacementSHA: replacements.GraphSHA256, Request: request, Candidates: bindings}
+		FeatureOntologySHA string             `json:"feature_ontology_sha256"`
+		FoundationSHA      string             `json:"foundation_reference_sha256"`
+		BaselineSHA        string             `json:"baseline_set_graph_sha256"`
+		ReplacementSHA     string             `json:"replacement_set_graph_sha256"`
+		Request            ExpansionRequest   `json:"request"`
+		Candidates         []candidateBinding `json:"candidate_bindings"`
+	}{FeatureOntologySHA: request.FeatureOntologySHA256, FoundationSHA: request.FoundationReferenceSHA256, BaselineSHA: baseline.GraphSHA256, ReplacementSHA: replacements.GraphSHA256, Request: request, Candidates: bindings}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)
 	return strings.ToUpper(hex.EncodeToString(sum[:]))
