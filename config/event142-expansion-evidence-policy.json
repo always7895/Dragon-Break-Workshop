@@ -33,6 +33,24 @@
     "deterministic_input_order_independence_required": true,
     "proposal_only": true
   },
+  "bounded_solver": {
+    "schema_version": "modops.event142-bounded-expansion-solver-evidence.v1",
+    "algorithm": "deterministic_bounded_goal_repair_v1",
+    "deterministic_goal_focused_repair_required": true,
+    "evaluation_budget_required": true,
+    "repair_attempt_budget_required": true,
+    "repair_exclusion_reference_budget_required": true,
+    "repair_exclusion_byte_budget_required": true,
+    "budget_exhaustion_fails_closed": true,
+    "partial_delta_on_budget_exhaustion_allowed": false,
+    "complete_candidate_accounting_required": true,
+    "global_optimality_proof_required_for_claim": true,
+    "global_optimality_claimed": false,
+    "real_runtime_qualification_claimed": false,
+    "synthetic_capacity_qualification_claimed": false,
+    "strict_cli_uses_bounded_solver": true,
+    "proposal_only": true
+  },
   "resource_model": {
     "scene_residency_budget_supported": true,
     "shader_cache_budget_supported": true,
@@ -106,7 +124,11 @@
     "required_domain_goal_ceiling": 64,
     "full_plugin_budget_ceiling": 254,
     "light_plugin_budget_ceiling": 4096,
-    "migration_invalidation_artifact_ceiling": 25000
+    "migration_invalidation_artifact_ceiling": 25000,
+    "solver_default_evaluation_budget": 10000000,
+    "solver_default_repair_attempt_budget": 1024,
+    "solver_exclusion_reference_budget": 262144,
+    "solver_exclusion_byte_budget": 16777216
   },
   "public_release_boundary": {
     "clean_export_without_git_history_required": true,
