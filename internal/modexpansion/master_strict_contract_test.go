@@ -15,24 +15,24 @@ type masterPressureIntegrationContractFile struct {
 }
 
 type masterPressureIntegrationContract struct {
-	SchemaVersion                                string                                           `json:"schema_version"`
-	Event                                        int                                              `json:"event"`
-	ParentEvent                                  int                                              `json:"parent_event"`
-	DevelopmentOnly                              bool                                             `json:"development_only"`
-	ProposalOnly                                 bool                                             `json:"proposal_only"`
-	ValidatedHardwarePressureSubgateRequired     bool                                             `json:"validated_hardware_pressure_subgate_required"`
-	ValidatedCanaryRollbackCleanupSubgateRequired bool                                            `json:"validated_canary_rollback_cleanup_subgate_required"`
-	MasterStrictControlDocumentPathRequired      bool                                             `json:"master_strict_control_document_path_required"`
-	DetailedResourceEvidenceRequired             bool                                             `json:"detailed_resource_evidence_required"`
-	HardwarePressureEvidenceRequired             bool                                             `json:"hardware_pressure_evidence_required"`
-	PressureBoundPlanOutputRequired              bool                                             `json:"pressure_bound_plan_output_required"`
-	RuntimeQualificationClaimRejected            bool                                             `json:"runtime_qualification_claim_rejected"`
+	SchemaVersion                                 string                                           `json:"schema_version"`
+	Event                                         int                                              `json:"event"`
+	ParentEvent                                   int                                              `json:"parent_event"`
+	DevelopmentOnly                               bool                                             `json:"development_only"`
+	ProposalOnly                                  bool                                             `json:"proposal_only"`
+	ValidatedHardwarePressureSubgateRequired      bool                                             `json:"validated_hardware_pressure_subgate_required"`
+	ValidatedCanaryRollbackCleanupSubgateRequired bool                                             `json:"validated_canary_rollback_cleanup_subgate_required"`
+	MasterStrictControlDocumentPathRequired       bool                                             `json:"master_strict_control_document_path_required"`
+	DetailedResourceEvidenceRequired              bool                                             `json:"detailed_resource_evidence_required"`
+	HardwarePressureEvidenceRequired              bool                                             `json:"hardware_pressure_evidence_required"`
+	PressureBoundPlanOutputRequired               bool                                             `json:"pressure_bound_plan_output_required"`
+	RuntimeQualificationClaimRejected             bool                                             `json:"runtime_qualification_claim_rejected"`
 	StrictRawJSONCLIAdmissionRequired             bool                                             `json:"strict_raw_json_cli_admission_required"`
-	RequiredPackage                              string                                           `json:"required_package"`
-	RequiredCLI                                  string                                           `json:"required_cli"`
-	RequiredTests                                []string                                         `json:"required_tests"`
-	SafetyBoundary                               map[string]bool                                  `json:"safety_boundary"`
-	BoundFiles                                   map[string]masterPressureIntegrationContractFile `json:"bound_files"`
+	RequiredPackage                               string                                           `json:"required_package"`
+	RequiredCLI                                   string                                           `json:"required_cli"`
+	RequiredTests                                 []string                                         `json:"required_tests"`
+	SafetyBoundary                                map[string]bool                                  `json:"safety_boundary"`
+	BoundFiles                                    map[string]masterPressureIntegrationContractFile `json:"bound_files"`
 }
 
 func TestMasterStrictPressureIntegrationContractBindings(t *testing.T) {
