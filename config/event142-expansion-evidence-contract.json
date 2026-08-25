@@ -180,7 +180,7 @@
       "git_blob_sha": "b05a5776cbbb6aae6dc259915b2114e6b1eff7b1"
     },
     "internal/modexpansion/upstream_test.go": {
-      "git_blob_sha": "3745db8621211adc39cee91bf29bd9ff83c640f7"
+      "git_blob_sha": "381075d4b22a72647c39bedb3ba718bb5c9d1b03"
     },
     "config/event141-adaptive-5000-lifecycle-contract.json": {
       "git_blob_sha": "7b7da8e05edd419afc3d350a6ca2f08d0ce86989"
