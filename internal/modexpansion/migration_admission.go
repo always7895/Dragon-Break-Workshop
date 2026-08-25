@@ -48,6 +48,9 @@ func AdmitReplacementMigrationControlDocuments(ontology FeatureOntology, baselin
 	if bundle.BaselineSetGraphSHA256 != baseline.GraphSHA256 {
 		return ReplacementMigrationAdmission{}, fmt.Errorf("replacement migration bundle is not bound to the exact baseline set graph")
 	}
+	if err := validateMigrationAdmissionSourceSurface(baseline, bundle); err != nil {
+		return ReplacementMigrationAdmission{}, err
+	}
 	if err := ValidateReplacementMigrationBundleAgainstOntology(bundle, ontology); err != nil {
 		return ReplacementMigrationAdmission{}, fmt.Errorf("replacement migration bundle: %w", err)
 	}
@@ -179,11 +182,35 @@ func validateMigrationAdmissionBaselineSurface(baseline BaselineSetGraph, ontolo
 	if baseline.FeatureOntologySHA256 != ontology.OntologySHA256 {
 		return fmt.Errorf("replacement migration admission baseline is not bound to the exact ontology")
 	}
+	if !validUpperSHA256(baseline.BaselinePlanSHA256) || !validUpperSHA256(baseline.BaselineFeatureProfileSHA256) || !validUpperSHA256(baseline.FoundationReferenceSHA256) {
+		return fmt.Errorf("replacement migration admission baseline provenance identities must be valid SHA-256 values")
+	}
 	if baseline.Generation <= 0 || len(baseline.Nodes) == 0 || len(baseline.Nodes) > ValidatedSinglePlanEnvelope {
 		return fmt.Errorf("replacement migration admission baseline node count/generation is outside the validated envelope")
 	}
 	if err := validateCanonicalFeatureSet(baseline.RequiredFeatureKeys, "baseline required_feature_keys"); err != nil || len(baseline.RequiredFeatureKeys) == 0 || len(baseline.RequiredFeatureKeys) > maxRequiredFeatureGoals {
 		return fmt.Errorf("replacement migration admission baseline has invalid required feature coverage")
+	}
+	ontologyFeatures := make(map[string]OntologyFeature, len(ontology.Features))
+	expectedRequiredFeatures := make([]string, 0)
+	for _, feature := range ontology.Features {
+		if feature.Deprecated {
+			continue
+		}
+		ontologyFeatures[feature.FeatureID] = feature
+		if feature.Class == FeatureClassRequired {
+			expectedRequiredFeatures = append(expectedRequiredFeatures, feature.FeatureID)
+		}
+	}
+	if !equalStrings(baseline.RequiredFeatureKeys, expectedRequiredFeatures) {
+		return fmt.Errorf("replacement migration admission baseline required feature set drifted from the authoritative ontology")
+	}
+	profileSHA256, err := modlistplanner.InitialFrameworkFeatureProfileSHA256(baseline.RequiredFeatureKeys)
+	if err != nil {
+		return fmt.Errorf("replacement migration admission baseline feature profile: %w", err)
+	}
+	if baseline.BaselineFeatureProfileSHA256 != profileSHA256 {
+		return fmt.Errorf("replacement migration admission baseline feature-profile identity drift")
 	}
 	if !equalStrings(baseline.RequiredDomainKeys, modlistplanner.InitialFrameworkRequiredDomainKeys()) {
 		return fmt.Errorf("replacement migration admission baseline must preserve the exact Event141 mandatory-domain set")
@@ -217,8 +244,15 @@ func validateMigrationAdmissionBaselineSurface(baseline BaselineSetGraph, ontolo
 			}
 			coveredDomains[domain] = true
 		}
-		for _, feature := range node.FeatureKeys {
-			coveredFeatures[feature] = true
+		for _, featureID := range node.FeatureKeys {
+			feature, ok := ontologyFeatures[featureID]
+			if !ok {
+				return fmt.Errorf("replacement migration admission baseline node %q references an unknown or deprecated ontology feature %q", node.CandidateID, featureID)
+			}
+			if !containsSorted(feature.ProviderCandidateIDs, node.CandidateID) {
+				return fmt.Errorf("replacement migration admission baseline node %q is not a reviewed provider for feature %q", node.CandidateID, featureID)
+			}
+			coveredFeatures[featureID] = true
 		}
 		switch node.PluginClass {
 		case modlistplanner.PluginNone:
@@ -266,6 +300,30 @@ func validateMigrationAdmissionBaselineSurface(baseline BaselineSetGraph, ontolo
 	}
 	if !validUpperSHA256(baseline.GraphSHA256) || baseline.GraphSHA256 != baselineGraphIdentity(baseline) {
 		return fmt.Errorf("replacement migration admission baseline identity drift")
+	}
+	return nil
+}
+
+func validateMigrationAdmissionSourceSurface(baseline BaselineSetGraph, bundle ReplacementMigrationBundle) error {
+	baselineNodes := make(map[string]BaselineNode, len(baseline.Nodes))
+	for _, node := range baseline.Nodes {
+		baselineNodes[node.CandidateID] = node
+	}
+	sourceFeatures := make(map[string]bool)
+	for _, source := range bundle.SourceSet {
+		baselineNode, ok := baselineNodes[source.CandidateID]
+		if !ok {
+			return fmt.Errorf("replacement migration source candidate %q is not a member of the exact baseline set graph", source.CandidateID)
+		}
+		if source.CandidateIdentitySHA256 != baselineNode.CandidateIdentitySHA256 {
+			return fmt.Errorf("replacement migration source candidate %q identity drifted from the exact baseline set graph", source.CandidateID)
+		}
+		for _, featureID := range baselineNode.FeatureKeys {
+			sourceFeatures[featureID] = true
+		}
+	}
+	if !equalStrings(bundle.SourceFeatureIDs, sortedMapKeys(sourceFeatures)) {
+		return fmt.Errorf("replacement migration source feature coverage drifted from the exact baseline source set")
 	}
 	return nil
 }
