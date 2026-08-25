@@ -58,7 +58,7 @@ func run() error {
 		return fmt.Errorf("request input: %w", err)
 	}
 
-	plan, planErr := modexpansion.PlanExpansionDelta(baseline, catalog, adaptive, resources, replacements, request)
+	plan, planErr := modexpansion.PlanExpansionDeltaStrict(baseline, catalog, adaptive, resources, replacements, request)
 	if plan.SchemaVersion != "" {
 		encoded, err := json.MarshalIndent(plan, "", "  ")
 		if err != nil {
