@@ -22,6 +22,8 @@ func main() {
 }
 
 func run() error {
+	ontologyPath := flag.String("feature-ontology", "", "Event142 authoritative Foundation V1 feature ontology JSON")
+	foundationPath := flag.String("foundation-reference", "", "Event142 accepted Foundation V1 reference JSON")
 	baselinePath := flag.String("baseline", "", "Event142 baseline set graph JSON")
 	catalogPath := flag.String("catalog", "", "candidate catalog JSON")
 	adaptivePath := flag.String("adaptive-evidence", "", "Event141 adaptive evidence JSON array")
@@ -33,6 +35,14 @@ func run() error {
 		return fmt.Errorf("unexpected positional arguments")
 	}
 
+	ontology, err := modexpansion.ReadStrictJSONFile[modexpansion.FeatureOntology](*ontologyPath)
+	if err != nil {
+		return fmt.Errorf("feature ontology input: %w", err)
+	}
+	foundation, err := modexpansion.ReadStrictJSONFile[modexpansion.FoundationReference](*foundationPath)
+	if err != nil {
+		return fmt.Errorf("foundation reference input: %w", err)
+	}
 	baseline, err := modexpansion.ReadStrictJSONFile[modexpansion.BaselineSetGraph](*baselinePath)
 	if err != nil {
 		return fmt.Errorf("baseline input: %w", err)
@@ -58,7 +68,7 @@ func run() error {
 		return fmt.Errorf("request input: %w", err)
 	}
 
-	plan, planErr := modexpansion.PlanExpansionDeltaStrict(baseline, catalog, adaptive, resources, replacements, request)
+	plan, planErr := modexpansion.PlanExpansionDeltaStrict(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if plan.SchemaVersion != "" {
 		encoded, err := json.MarshalIndent(plan, "", "  ")
 		if err != nil {
