@@ -144,10 +144,10 @@
       "git_blob_sha": "e5e1c85649b340807f9c892c2ed65bdb88133511"
     },
     "internal/modexpansion/types.go": {
-      "git_blob_sha": "c511ed8098f5ea539fe5d40b4793342f37cc6f9e"
+      "git_blob_sha": "0b7391560b69013a081dd47242a79487cd90d499"
     },
     "internal/modexpansion/ontology.go": {
-      "git_blob_sha": "72134101a8fc47819b67072fd4710aae0b15d0dd"
+      "git_blob_sha": "8ab0f60f046af51e569dd6dccd601bd213404026"
     },
     "internal/modexpansion/validate.go": {
       "git_blob_sha": "83261a8dcebf84fd2a7873b672e781dd11db43b9"
@@ -174,7 +174,7 @@
       "git_blob_sha": "474838e5a1b7d462ab63a75bf07338c29ded1ecc"
     },
     "internal/modexpansion/expansion_test.go": {
-      "git_blob_sha": "98cdc570e486d9ffea82d093f4f1ba675e1a2858"
+      "git_blob_sha": "1fa52ae3097c099df2ac8f8a10c0b9f581f622fb"
     },
     "internal/modexpansion/io_test.go": {
       "git_blob_sha": "b05a5776cbbb6aae6dc259915b2114e6b1eff7b1"
