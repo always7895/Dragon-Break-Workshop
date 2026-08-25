@@ -182,9 +182,11 @@
     "TestReplacementMigrationControlAdmissionRejectsOntologyBindingDrift",
     "TestReplacementMigrationControlAdmissionRejectsSafetyBoundaryDrift",
     "TestReplacementMigrationControlAdmissionRejectsEmptyBaseline",
+    "TestReplacementMigrationControlAdmissionRejectsMissingBaselineProvenanceIdentity",
     "TestReplacementMigrationControlAdmissionRejectsBaselineFeatureProfileDrift",
     "TestReplacementMigrationControlAdmissionRejectsAuthoritativeRequiredFeatureDrift",
     "TestReplacementMigrationControlAdmissionRejectsUnknownBaselineFeature",
+    "TestReplacementMigrationControlAdmissionRejectsUnreviewedBaselineProvider",
     "TestReplacementMigrationControlAdmissionRejectsSourceCandidateOutsideBaseline",
     "TestReplacementMigrationControlAdmissionRejectsSourceCandidateIdentityDrift",
     "TestReplacementMigrationControlAdmissionRejectsIncompleteSourceFeatureSurface",
@@ -257,7 +259,7 @@
       "git_blob_sha": "c9ee3133a21e8bbefaa5d8a9ddce312ac767e35d"
     },
     "internal/modexpansion/migration_admission_test.go": {
-      "git_blob_sha": "70c7d55de93f930acaccad10672177ee83495a9d"
+      "git_blob_sha": "f97f8d76567d65cb137dcd10cc18590e7ba783fb"
     },
     "config/event141-adaptive-5000-lifecycle-contract.json": {
       "git_blob_sha": "7b7da8e05edd419afc3d350a6ca2f08d0ce86989"
