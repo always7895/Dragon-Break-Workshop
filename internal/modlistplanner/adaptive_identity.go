@@ -2,28 +2,25 @@ package modlistplanner
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"sort"
 	"strconv"
-	"strings"
 
 	"skyrimmodops/supervisor/internal/hardwareprofile"
 )
 
-func adaptiveSemanticInputIdentity(envelope hardwareprofile.PerformanceEnvelope, candidates map[string]Candidate, request AdaptiveRequest, evidence map[string]AdaptiveEvidence) string {
+func adaptiveSemanticInputIdentity(envelope hardwareprofile.Envelope, candidates map[string]Candidate, request AdaptiveRequest, evidence map[string]AdaptiveEvidence) string {
 	parts := []string{
 		AdaptiveRequestSchemaVersion,
 		AdaptiveSelectionAlgorithm,
 		AdaptiveAdmissibleSelectionAlgorithm,
 		AdaptiveRecommendationSelectionAlgorithm,
+		strconv.Itoa(ValidatedSinglePlanEnvelope),
 		strconv.Itoa(maxAdaptiveRecommendationEvaluations),
-		strconv.FormatUint(envelope.VRAMBudgetBytes, 10),
-		strconv.FormatUint(envelope.RAMWorkingSetBytes, 10),
-		strconv.FormatUint(envelope.StorageStagingBytes, 10),
-		strconv.Itoa(envelope.CPUWorkerBudget),
-		strconv.FormatUint(envelope.DisplayPixelCount, 10),
-		strconv.FormatBool(envelope.MaxPerformancePlanSafe),
-		request.SchemaVersion,
+		strconv.Itoa(maxAdaptiveRecommendationAttempts),
+		strconv.Itoa(maxAdaptiveRecommendationExclusionReferences),
+		strconv.Itoa(maxAdaptiveRecommendationExclusionBytes),
 		request.PlanMode,
 		strconv.Itoa(request.RequestedCeiling),
 		strconv.Itoa(request.MinimumEnabledMods),
@@ -35,33 +32,47 @@ func adaptiveSemanticInputIdentity(envelope hardwareprofile.PerformanceEnvelope,
 		request.BaselinePlanSHA256,
 		request.BaselineFeatureProfileSHA256,
 		strconv.Itoa(request.ExpansionGeneration),
+		strconv.Itoa(envelope.LogicalCPU),
+		strconv.Itoa(envelope.EffectiveCPUCores),
+		strconv.FormatInt(envelope.RAMBytes, 10),
+		strconv.FormatInt(envelope.VRAMBytes, 10),
+		strconv.FormatInt(envelope.DiskFreeBytes, 10),
+		strconv.FormatInt(envelope.MaxDiskReadBPS, 10),
+		strconv.FormatInt(envelope.MaxDiskWriteBPS, 10),
+		strconv.Itoa(envelope.MaxNativeDLLs),
 	}
-	parts = appendAdaptiveList(parts, "required_features", request.RequiredFeatureKeys)
-	parts = appendAdaptiveList(parts, "required_domains", request.RequiredDomainKeys)
+	parts = append(parts, request.RequiredFeatureKeys...)
+	parts = append(parts, request.RequiredDomainKeys...)
+
 	ids := make([]string, 0, len(candidates))
 	for id := range candidates {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	parts = append(parts, "candidate_count", strconv.Itoa(len(ids)))
 	for _, id := range ids {
 		candidate := candidates[id]
-		item := evidence[id]
 		parts = append(parts,
 			candidate.ID,
 			candidate.Name,
 			candidate.Category,
-			strconv.Itoa(candidate.QualityScore),
-			strconv.FormatUint(candidate.VRAMBytes, 10),
-			strconv.FormatUint(candidate.RAMBytes, 10),
-			strconv.FormatUint(candidate.InstallBytes, 10),
-			strconv.Itoa(candidate.CPULoadWeight),
 			candidate.PluginClass,
-			strconv.FormatBool(candidate.PlayerVisibleText),
-			strconv.FormatBool(candidate.ZHTWReady),
+			strconv.Itoa(candidate.QualityScore),
+			strconv.FormatBool(candidate.EnabledByDefault),
+			strconv.FormatBool(candidate.RequiresPatch),
+			strconv.FormatBool(candidate.PatchAvailable),
+			strconv.FormatBool(candidate.HasUnresolvedConflict),
+			strconv.FormatBool(candidate.RuntimeCompatible),
+			strconv.FormatBool(candidate.NeededForCurrentSave),
+			strconv.FormatInt(candidate.Resource.VRAMBytes, 10),
+			strconv.FormatInt(candidate.Resource.RAMBytes, 10),
+			strconv.FormatInt(candidate.Resource.DiskReadBPS, 10),
+			strconv.FormatInt(candidate.Resource.DiskWriteBPS, 10),
+			strconv.Itoa(candidate.Resource.CPULoadWeight),
 		)
-		parts = appendAdaptiveList(parts, "dependencies", candidate.Dependencies)
-		parts = appendAdaptiveList(parts, "conflicts", candidate.Conflicts)
+		parts = append(parts, candidate.Dependencies...)
+		parts = append(parts, candidate.Conflicts...)
+
+		item := evidence[id]
 		parts = append(parts,
 			item.CandidateID,
 			strconv.FormatBool(item.RequiredInfrastructure),
@@ -88,10 +99,10 @@ func adaptiveSemanticInputIdentity(envelope hardwareprofile.PerformanceEnvelope,
 			strconv.FormatBool(item.RequiredLocalizationResourcesComplete),
 			strconv.FormatBool(item.SaveCompatibilityAdmissible),
 		)
-		parts = appendAdaptiveList(parts, "features", item.FeatureKeys)
-		parts = appendAdaptiveList(parts, "domains", item.DomainKeys)
+		parts = append(parts, item.FeatureKeys...)
+		parts = append(parts, item.DomainKeys...)
 	}
-	return adaptiveHashLengthPrefixed(parts)
+	return hashLengthPrefixedStrings(parts...)
 }
 
 func adaptiveProposalIdentity(proposal AdaptiveProposal) string {
@@ -106,6 +117,13 @@ func adaptiveProposalIdentity(proposal AdaptiveProposal) string {
 		strconv.FormatBool(proposal.RecommendationGlobalMinimumClaimed),
 		strconv.Itoa(proposal.RecommendationSearchEvaluationBudget),
 		strconv.Itoa(proposal.RecommendationSearchEvaluationsUsed),
+		strconv.Itoa(proposal.RecommendationRepairAttemptBudget),
+		strconv.Itoa(proposal.RecommendationRepairAttemptsUsed),
+		strconv.Itoa(proposal.RecommendationRepairExclusionReferenceBudget),
+		strconv.Itoa(proposal.RecommendationRepairExclusionReferencesUsed),
+		strconv.Itoa(proposal.RecommendationRepairExclusionByteBudget),
+		strconv.Itoa(proposal.RecommendationRepairExclusionBytesUsed),
+		strconv.FormatBool(proposal.RecommendationRepairResourceBudgetReached),
 		strconv.FormatBool(proposal.GlobalEnabledModCapClaimed),
 		strconv.FormatBool(proposal.RealRuntimeCapacityClaimed),
 		strconv.Itoa(proposal.ValidatedSinglePlanEnvelope),
@@ -136,13 +154,15 @@ func adaptiveProposalIdentity(proposal AdaptiveProposal) string {
 		strconv.Itoa(proposal.CompositionRiskBudget),
 		strconv.Itoa(proposal.CompositionRiskUsed),
 		strconv.Itoa(proposal.RecommendedCompositionRiskUsed),
-		strconv.FormatUint(proposal.Totals.VRAMBytes, 10),
-		strconv.FormatUint(proposal.Totals.RAMBytes, 10),
-		strconv.FormatUint(proposal.Totals.InstallBytes, 10),
+		strconv.FormatInt(proposal.Totals.VRAMBytes, 10),
+		strconv.FormatInt(proposal.Totals.RAMBytes, 10),
+		strconv.FormatInt(proposal.Totals.DiskReadBPS, 10),
+		strconv.FormatInt(proposal.Totals.DiskWriteBPS, 10),
 		strconv.Itoa(proposal.Totals.CPULoadWeight),
-		strconv.FormatUint(proposal.RecommendedTotals.VRAMBytes, 10),
-		strconv.FormatUint(proposal.RecommendedTotals.RAMBytes, 10),
-		strconv.FormatUint(proposal.RecommendedTotals.InstallBytes, 10),
+		strconv.FormatInt(proposal.RecommendedTotals.VRAMBytes, 10),
+		strconv.FormatInt(proposal.RecommendedTotals.RAMBytes, 10),
+		strconv.FormatInt(proposal.RecommendedTotals.DiskReadBPS, 10),
+		strconv.FormatInt(proposal.RecommendedTotals.DiskWriteBPS, 10),
 		strconv.Itoa(proposal.RecommendedTotals.CPULoadWeight),
 		proposal.SemanticInputSHA256,
 		strconv.FormatBool(proposal.RawInputBytesBound),
@@ -153,40 +173,28 @@ func adaptiveProposalIdentity(proposal AdaptiveProposal) string {
 		strconv.FormatBool(proposal.LoadOrderApply),
 		strconv.FormatBool(proposal.CloudAutoInvocation),
 	}
-	parts = appendAdaptiveSelected(parts, "selected", proposal.Selected)
-	parts = appendAdaptiveSelected(parts, "recommended", proposal.Recommended)
-	parts = append(parts, "blocked", strconv.Itoa(len(proposal.Blocked)))
+	for _, item := range proposal.Selected {
+		parts = append(parts, "selected", item.ID, item.Name, item.PluginClass)
+	}
+	for _, item := range proposal.Recommended {
+		parts = append(parts, "recommended", item.ID, item.Name, item.PluginClass)
+	}
 	for _, item := range proposal.Blocked {
-		parts = append(parts, item.ID, item.Reason)
+		parts = append(parts, "blocked", item.ID, item.Reason)
 	}
-	parts = append(parts, "suppressed", strconv.Itoa(len(proposal.Suppressed)))
 	for _, item := range proposal.Suppressed {
-		parts = append(parts, item.ID, item.Reason)
+		parts = append(parts, "suppressed", item.ID, item.Reason)
 	}
-	return adaptiveHashLengthPrefixed(parts)
+	return hashLengthPrefixedStrings(parts...)
 }
 
-func appendAdaptiveSelected(parts []string, label string, values []SelectedMod) []string {
-	parts = append(parts, label, strconv.Itoa(len(values)))
-	for _, item := range values {
-		parts = append(parts, item.ID, item.Name, item.PluginClass)
+func hashLengthPrefixedStrings(values ...string) string {
+	hash := sha256.New()
+	var length [8]byte
+	for _, value := range values {
+		binary.BigEndian.PutUint64(length[:], uint64(len(value)))
+		_, _ = hash.Write(length[:])
+		_, _ = hash.Write([]byte(value))
 	}
-	return parts
-}
-
-func appendAdaptiveList(parts []string, label string, values []string) []string {
-	parts = append(parts, label, strconv.Itoa(len(values)))
-	return append(parts, values...)
-}
-
-func adaptiveHashLengthPrefixed(parts []string) string {
-	var builder strings.Builder
-	for _, part := range parts {
-		builder.WriteString(strconv.Itoa(len(part)))
-		builder.WriteByte(':')
-		builder.WriteString(part)
-		builder.WriteByte('\n')
-	}
-	sum := sha256.Sum256([]byte(builder.String()))
-	return strings.ToUpper(hex.EncodeToString(sum[:]))
+	return hex.EncodeToString(hash.Sum(nil))
 }
