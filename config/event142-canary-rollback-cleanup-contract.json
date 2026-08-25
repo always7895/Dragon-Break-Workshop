@@ -38,13 +38,16 @@
     "TestCanaryRollbackCleanupProposalRejectsPerformedRuntimeOrMutationActivity",
     "TestCanaryRollbackCleanupProposalRejectsUpstreamExecutionAuthorityDrift",
     "TestCanaryRollbackCleanupProposalIsDeterministicAcrossReviewOrder",
-    "TestCanaryRollbackCleanupProposalRejectsReviewIdentityDrift"
+    "TestCanaryRollbackCleanupProposalRejectsReviewIdentityDrift",
+    "TestCanaryProviderEvidenceRejectsUntrustedOrUnreviewedState",
+    "TestCanaryProviderEvidenceRejectsInvalidTimeAndTTL"
   ],
   "boundedness": {
     "candidate_ceiling": 5000,
     "effect_ceiling_per_candidate": 32,
     "observation_requirement_ceiling_per_candidate": 16,
-    "opaque_id_length_ceiling": 128
+    "opaque_id_length_ceiling": 128,
+    "review_evidence_ttl_ceiling_seconds": 2592000
   },
   "safety_boundary": {
     "game_mo2_filesystem_read_authorized": false,
@@ -78,6 +81,12 @@
     },
     "internal/modexpansion/canary_test.go": {
       "git_blob_sha": "228ada30ac6459b8c4689e24a10f855ea6eee25e"
+    },
+    "internal/modexpansion/canary_evidence.go": {
+      "git_blob_sha": "549460c4d75404b6ed0e15ceb0c71cac7509fa1d"
+    },
+    "internal/modexpansion/canary_evidence_test.go": {
+      "git_blob_sha": "3d039e35d9abbb93b32ea3b850ae6689e435fa16"
     }
   }
 }
