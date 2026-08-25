@@ -1,0 +1,101 @@
+name: Event141 Required Goal Repair Fallback
+
+on:
+  push:
+    branches:
+      - develop/event141-adaptive-5000-lifecycle-deep-audit
+    paths:
+      - .github/workflows/event141-required-goal-repair-fallback.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: event141-required-goal-repair-fallback-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  repair-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout transaction
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Apply repair or verify prior application
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/event141-required-goal-repair-transaction.py ]]; then
+            python3 scripts/event141-required-goal-repair-transaction.py
+          elif grep -q 'requiredGoalPhase := range \[\]bool{true, false}' internal/modlistplanner/adaptive_plan.go \
+            && [[ -f internal/modlistplanner/adaptive_required_goals.go ]] \
+            && [[ -f internal/modlistplanner/adaptive_required_goals_test.go ]]; then
+            echo 'repair already present'
+          else
+            echo 'repair transaction and verified repair are both absent' >&2
+            exit 1
+          fi
+
+      - name: Verify repository and deterministic planner behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l $(git ls-files '*.go'))"
+          go test -count=1 ./...
+          go vet ./...
+          go test -race -count=1 ./internal/modlistplanner ./internal/modlifecycle
+          go test -count=50 ./internal/modlistplanner
+          go test -count=25 ./internal/modlifecycle
+          git diff --check
+
+      - name: Verify Event141 contract bindings
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+          import subprocess
+          root = pathlib.Path('.')
+          contract = json.loads((root / 'config/event141-adaptive-5000-lifecycle-contract.json').read_text())
+          failures = []
+          for relative, metadata in contract['bound_files'].items():
+              actual = subprocess.check_output(['git', 'hash-object', '--', relative], text=True).strip()
+              if actual.lower() != metadata['git_blob_sha'].lower():
+                  failures.append(f"blob mismatch: {relative}: {metadata['git_blob_sha']} != {actual}")
+          tests = {}
+          for path in root.rglob('*_test.go'):
+              for name in re.findall(r'^func\s+(Test[A-Za-z0-9_]+)\s*\(', path.read_text(), re.M):
+                  tests.setdefault(name, []).append(str(path))
+          for key, value in contract.items():
+              if key.startswith('required_') and key.endswith('_tests') and isinstance(value, list):
+                  for name in value:
+                      if len(tests.get(name, [])) != 1:
+                          failures.append(f"declared test must exist exactly once: {name}: {tests.get(name, [])}")
+          if failures:
+              raise SystemExit('\n'.join(failures))
+          PY
+
+      - name: Remove transaction surfaces and push verified state
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f scripts/event141-required-goal-repair.py
+          rm -f scripts/event141-required-goal-repair-transaction.py
+          rm -f .github/workflows/event141-required-goal-repair.yml
+          rm -f .github/workflows/event141-required-goal-repair-fallback.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --check
+          if git diff --cached --quiet; then
+            echo 'nothing to commit'
+            exit 0
+          fi
+          git commit -m "fix(planner): reserve capacity for required goals"
+          git push origin "HEAD:${{ github.ref_name }}"
