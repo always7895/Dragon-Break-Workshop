@@ -325,20 +325,20 @@ func testExpansionFixture(t *testing.T) (FeatureOntology, FoundationReference, B
 		t.Fatalf("normalize fixture: %v", err)
 	}
 	baseline := BaselineSetGraph{
-		SchemaVersion:                 BaselineSetGraphSchemaVersion,
-		BaselinePlanSHA256:            strings.Repeat("1", 64),
-		BaselineFeatureProfileSHA256:  profileSHA,
-		FeatureOntologySHA256:         ontology.OntologySHA256,
-		FoundationReferenceSHA256:     foundation.FoundationSHA256,
-		Generation:                    1,
-		RequiredFeatureKeys:           []string{"foundation.base"},
-		RequiredDomainKeys:            canonicalDomains,
-		FullPluginCount:               0,
-		LightPluginCount:              1,
-		SceneResidencyBytes:           10,
-		ShaderCacheBytes:              5,
-		VisualProfileVRAMBytes:        2,
-		ProposalOnly:                  true,
+		SchemaVersion:                BaselineSetGraphSchemaVersion,
+		BaselinePlanSHA256:           strings.Repeat("1", 64),
+		BaselineFeatureProfileSHA256: profileSHA,
+		FeatureOntologySHA256:        ontology.OntologySHA256,
+		FoundationReferenceSHA256:    foundation.FoundationSHA256,
+		Generation:                   1,
+		RequiredFeatureKeys:          []string{"foundation.base"},
+		RequiredDomainKeys:           canonicalDomains,
+		FullPluginCount:              0,
+		LightPluginCount:             1,
+		SceneResidencyBytes:          10,
+		ShaderCacheBytes:             5,
+		VisualProfileVRAMBytes:       2,
+		ProposalOnly:                 true,
 	}
 	baseCandidate := candidates["base"]
 	baseEvidence := adaptiveByID["base"]
@@ -362,21 +362,21 @@ func testExpansionFixture(t *testing.T) (FeatureOntology, FoundationReference, B
 	}
 	replacements.GraphSHA256 = replacementGraphIdentity(replacements)
 	request := ExpansionRequest{
-		SchemaVersion:                 ExpansionRequestSchemaVersion,
-		FeatureOntologySHA256:         ontology.OntologySHA256,
-		FoundationReferenceSHA256:     foundation.FoundationSHA256,
-		BaselineSetGraphSHA256:        baseline.GraphSHA256,
-		ReplacementSetGraphSHA256:     replacements.GraphSHA256,
-		ExpansionGeneration:           2,
-		RequestedEnabledModCeiling:    3,
-		FullPluginBudget:              1,
-		LightPluginBudget:             1,
-		SceneResidencyBudgetBytes:     60,
-		ShaderCacheBudgetBytes:        30,
-		VisualProfileVRAMBudgetBytes:  15,
-		RequiredFeatureKeys:           []string{"foundation.base", "foundation.new"},
-		RequiredDomainKeys:            canonicalDomains,
-		EvaluationUnix:                testEvaluationUnix,
+		SchemaVersion:                ExpansionRequestSchemaVersion,
+		FeatureOntologySHA256:        ontology.OntologySHA256,
+		FoundationReferenceSHA256:    foundation.FoundationSHA256,
+		BaselineSetGraphSHA256:       baseline.GraphSHA256,
+		ReplacementSetGraphSHA256:    replacements.GraphSHA256,
+		ExpansionGeneration:          2,
+		RequestedEnabledModCeiling:   3,
+		FullPluginBudget:             1,
+		LightPluginBudget:            1,
+		SceneResidencyBudgetBytes:    60,
+		ShaderCacheBudgetBytes:       30,
+		VisualProfileVRAMBudgetBytes: 15,
+		RequiredFeatureKeys:          []string{"foundation.base", "foundation.new"},
+		RequiredDomainKeys:           canonicalDomains,
+		EvaluationUnix:               testEvaluationUnix,
 	}
 	return ontology, foundation, baseline, catalog, adaptive, resources, replacements, request
 }
