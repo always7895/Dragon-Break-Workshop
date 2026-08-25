@@ -76,7 +76,8 @@
     "recommendation_search_evaluation_budget": 60000000,
     "adaptive_recommendation_required": true,
     "admissible_and_recommended_frontiers_separate": true,
-    "smallest_coherent_feature_and_domain_complete_recommendation_required": true,
+    "compact_goal_focused_feature_and_domain_complete_recommendation_required": true,
+    "globally_smallest_recommendation_required": false,
     "selected_blocked_suppressed_sets_must_be_disjoint": true,
     "all_independent_candidate_blockers_reported": true,
     "dependency_selected_candidate_must_not_remain_blocked": true,
@@ -121,7 +122,8 @@
     "featureless_required_infrastructure_allowed_only_through_dependency_closure": true,
     "count_only_additions_allowed": false,
     "count_minimum_as_completion_proxy_allowed": false,
-    "smallest_coherent_feature_and_domain_complete_set_preferred": true,
+    "compact_goal_focused_feature_and_domain_complete_set_preferred": true,
+    "global_minimum_claimed": false,
     "selected_blocked_suppressed_accounting_required": true
   },
   "boundedness": {
@@ -171,6 +173,10 @@
     "save_risk_fails_closed": true,
     "mcm_and_generated_output_migration_required_when_applicable": true,
     "complete_input_identity_hash_required": true,
+    "complete_decision_identity_hash_required": true,
+    "optional_evidence_sha_identity_validation_required": true,
+    "deterministic_validation_order_required": true,
+    "control_character_rejection_required": true,
     "local_absolute_url_or_redirecting_identity_rejected": true,
     "qualification_state_and_evidence_pairing_required": true,
     "old_mod_retained_until_migration_qualified": true,
@@ -239,7 +245,11 @@
     "semantic_identity_drift_invalidation",
     "request_above_validated_single_plan_envelope_rejected",
     "bounded_goal_focused_recommendation_excludes_optional_high_score_candidates",
-    "recommendation_search_budget_and_non_minimality_disclosed"
+    "recommendation_search_budget_and_non_minimality_disclosed",
+    "lifecycle_decision_identity_binds_all_safety_flags",
+    "lifecycle_validation_order_is_deterministic",
+    "lifecycle_control_characters_rejected",
+    "optional_lifecycle_evidence_sha_rejected_when_malformed"
   ],
   "safety_boundary": {
     "game_mo2_filesystem_read_authorized": false,

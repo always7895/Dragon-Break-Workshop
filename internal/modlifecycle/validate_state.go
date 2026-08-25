@@ -7,21 +7,26 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 func validateModState(label string, state ModState) error {
-	for field, value := range map[string]string{
-		"id":                state.ID,
-		"lineage_id":        state.LineageID,
-		"version":           state.Version,
-		"provider":          state.Provider,
-		"provider_mod_id":   state.ProviderModID,
-		"provider_file_id":  state.ProviderFileID,
-		"runtime_key":       state.RuntimeKey,
-		"maintenance_state": state.MaintenanceState,
-	} {
-		if !validCanonicalIdentity(value) {
-			return fmt.Errorf("%s %s is empty, oversized, or non-canonical", label, field)
+	required := []struct {
+		name  string
+		value string
+	}{
+		{name: "id", value: state.ID},
+		{name: "lineage_id", value: state.LineageID},
+		{name: "version", value: state.Version},
+		{name: "provider", value: state.Provider},
+		{name: "provider_mod_id", value: state.ProviderModID},
+		{name: "provider_file_id", value: state.ProviderFileID},
+		{name: "runtime_key", value: state.RuntimeKey},
+		{name: "maintenance_state", value: state.MaintenanceState},
+	}
+	for _, field := range required {
+		if !validCanonicalIdentity(field.value) {
+			return fmt.Errorf("%s %s is empty, oversized, or non-canonical", label, field.name)
 		}
 	}
 	if state.SKSEKey != "" && !validCanonicalIdentity(state.SKSEKey) {
@@ -41,17 +46,20 @@ func validateModState(label string, state ModState) error {
 	default:
 		return fmt.Errorf("%s has unsupported maintenance_state %q", label, state.MaintenanceState)
 	}
-	lists := map[string][]string{
-		"features":          state.Features,
-		"dependencies":      state.Dependencies,
-		"patches":           state.Patches,
-		"translations":      state.Translations,
-		"generated_outputs": state.GeneratedOutputs,
-		"mcm_keys":          state.MCMKeys,
-		"save_data_kinds":   state.SaveDataKinds,
+	lists := []struct {
+		name   string
+		values []string
+	}{
+		{name: "features", values: state.Features},
+		{name: "dependencies", values: state.Dependencies},
+		{name: "patches", values: state.Patches},
+		{name: "translations", values: state.Translations},
+		{name: "generated_outputs", values: state.GeneratedOutputs},
+		{name: "mcm_keys", values: state.MCMKeys},
+		{name: "save_data_kinds", values: state.SaveDataKinds},
 	}
-	for listLabel, values := range lists {
-		if err := validateSortedUnique(values, label+"."+listLabel); err != nil {
+	for _, list := range lists {
+		if err := validateSortedUnique(list.values, label+"."+list.name); err != nil {
 			return err
 		}
 	}
@@ -59,8 +67,13 @@ func validateModState(label string, state ModState) error {
 }
 
 func validCanonicalIdentity(value string) bool {
-	if value == "" || len(value) > maxIdentityLength || strings.TrimSpace(value) != value || strings.ContainsAny(value, "\r\n\t") {
+	if value == "" || len(value) > maxIdentityLength || strings.TrimSpace(value) != value {
 		return false
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return false
+		}
 	}
 	if looksLikeAbsoluteOrRedirectingPath(value) {
 		return false

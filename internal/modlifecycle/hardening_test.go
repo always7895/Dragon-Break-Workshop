@@ -180,3 +180,100 @@ func TestQualificationEvidenceCannotExistWithoutMatchingState(t *testing.T) {
 		t.Fatalf("expected unpaired qualification evidence rejection, got %v", err)
 	}
 }
+
+func TestLifecycleDecisionIdentityBindsEverySafetyAuthorizationFlag(t *testing.T) {
+	base := Decision{
+		SchemaVersion:          DecisionSchemaVersion,
+		State:                  DecisionKeepCurrent,
+		Relationship:           RelationshipOptionalAlternative,
+		CurrentContentSHA256:   testSHA('A'),
+		CandidateContentSHA256: testSHA('B'),
+		InputSHA256:            testSHA('C'),
+	}
+	baseline := decisionIdentity(base)
+	mutations := []struct {
+		name  string
+		apply func(*Decision)
+	}{
+		{name: "execution", apply: func(decision *Decision) { decision.ExecutionAuthorized = true }},
+		{name: "deletion", apply: func(decision *Decision) { decision.DeletionAuthorized = true }},
+		{name: "activation", apply: func(decision *Decision) { decision.ModActivationAuthorized = true }},
+		{name: "load-order apply", apply: func(decision *Decision) { decision.LoadOrderApplyAuthorized = true }},
+		{name: "formal-profile write", apply: func(decision *Decision) { decision.FormalProfileWriteAllowed = true }},
+	}
+	for _, mutation := range mutations {
+		t.Run(mutation.name, func(t *testing.T) {
+			changed := base
+			mutation.apply(&changed)
+			if decisionIdentity(changed) == baseline {
+				t.Fatalf("%s authorization drift did not invalidate decision identity", mutation.name)
+			}
+		})
+	}
+}
+
+func TestLifecycleValidationOrderIsDeterministic(t *testing.T) {
+	state := baseState("old", "lineage-a", "1.0", 'B')
+	state.ID = ""
+	state.LineageID = ""
+	const expected = "current id is empty, oversized, or non-canonical"
+	for attempt := 0; attempt < 256; attempt++ {
+		err := validateModState("current", state)
+		if err == nil || err.Error() != expected {
+			t.Fatalf("validation order drifted on attempt %d: got %v, want %q", attempt, err, expected)
+		}
+	}
+}
+
+func TestLifecycleCanonicalIdentityRejectsControlCharacters(t *testing.T) {
+	controls := []struct {
+		name  string
+		value string
+	}{
+		{name: "nul", value: "file" + string(rune(0)) + "id"},
+		{name: "escape", value: "file" + string(rune(0x1b)) + "id"},
+		{name: "delete", value: "file" + string(rune(0x7f)) + "id"},
+		{name: "next-line", value: "file" + string(rune(0x85)) + "id"},
+	}
+	for _, control := range controls {
+		t.Run(control.name, func(t *testing.T) {
+			input := Input{
+				SchemaVersion: InputSchemaVersion,
+				Current:       baseState("old", "lineage-a", "1.0", 'B'),
+				Candidate:     baseState("new", "lineage-b", "2.0", 'C'),
+				Relationship:  RelationshipDirectSuccessor,
+				Migration:     completeMigration(),
+			}
+			input.Candidate.ProviderFileID = control.value
+			if _, err := Evaluate(input); err == nil || !strings.Contains(err.Error(), "non-canonical") {
+				t.Fatalf("expected control-character rejection, got %v", err)
+			}
+		})
+	}
+}
+
+func TestOptionalLifecycleEvidenceSHAFieldsRejectMalformedValues(t *testing.T) {
+	mutations := []struct {
+		name  string
+		apply func(*MigrationEvidence)
+	}{
+		{name: "lineage_evidence_sha256", apply: func(migration *MigrationEvidence) { migration.LineageEvidenceSHA256 = "not-a-sha" }},
+		{name: "version_evidence_sha256", apply: func(migration *MigrationEvidence) { migration.VersionEvidenceSHA256 = "not-a-sha" }},
+		{name: "compatibility_evidence_sha256", apply: func(migration *MigrationEvidence) { migration.CompatibilityEvidenceSHA256 = "not-a-sha" }},
+	}
+	for _, mutation := range mutations {
+		t.Run(mutation.name, func(t *testing.T) {
+			input := Input{
+				SchemaVersion: InputSchemaVersion,
+				Current:       baseState("old", "lineage-a", "1.0", 'B'),
+				Candidate:     baseState("new", "lineage-b", "2.0", 'C'),
+				Relationship:  RelationshipOptionalAlternative,
+				Migration:     completeMigration(),
+			}
+			mutation.apply(&input.Migration)
+			if _, err := Evaluate(input); err == nil || !strings.Contains(err.Error(), mutation.name) {
+				t.Fatalf("expected malformed optional evidence rejection for %s, got %v", mutation.name, err)
+			}
+		})
+	}
+}

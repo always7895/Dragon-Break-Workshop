@@ -105,11 +105,11 @@ func decisionIdentity(decision Decision) string {
 	parts = appendList(parts, "reviewed_removed_features", decision.ReviewedRemovedFeatures)
 	parts = appendList(parts, "companion_ids", decision.CompanionIDs)
 	parts = append(parts,
-		"execution=false",
-		"deletion=false",
-		"activation=false",
-		"load_order_apply=false",
-		"formal_profile_write=false",
+		"execution="+strconv.FormatBool(decision.ExecutionAuthorized),
+		"deletion="+strconv.FormatBool(decision.DeletionAuthorized),
+		"activation="+strconv.FormatBool(decision.ModActivationAuthorized),
+		"load_order_apply="+strconv.FormatBool(decision.LoadOrderApplyAuthorized),
+		"formal_profile_write="+strconv.FormatBool(decision.FormalProfileWriteAllowed),
 	)
 	return hashLengthPrefixed(parts)
 }

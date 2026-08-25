@@ -46,6 +46,8 @@
   "recommendation_global_minimum_claimed": false,
   "bounded_recommendation_search_required": true,
   "recommendation_search_evaluation_budget": 60000000,
+  "compact_goal_focused_recommendation_required": true,
+  "globally_smallest_recommendation_required": false,
   "real_runtime_capacity_claimed": false,
   "semantic_input_and_proposal_identity_required": true,
   "raw_input_bytes_bound_in_event141": false,
@@ -76,6 +78,10 @@
   "event141_must_not_rewrite_prior_validated_event_semantics": true,
   "lifecycle_replacement_evidence_required": true,
   "complete_lifecycle_input_identity_required": true,
+  "complete_lifecycle_decision_identity_required": true,
+  "lifecycle_validation_order_deterministic_required": true,
+  "lifecycle_identity_control_characters_rejected": true,
+  "optional_lifecycle_evidence_sha_validated_when_present": true,
   "provider_mod_file_archive_content_identity_required": true,
   "lineage_and_verified_version_evidence_required": true,
   "partial_replacement_must_not_claim_full_coverage": true,
@@ -116,10 +122,16 @@
     "TestAdaptiveCatalogBoundsPluginBudgetCapsAndDuplicateReferencesFailClosed",
     "TestAdaptiveConflictEvidenceIsDeterministicAcrossReferenceOrder"
   ],
+  "required_lifecycle_hardening_tests": [
+    "TestLifecycleDecisionIdentityBindsEverySafetyAuthorizationFlag",
+    "TestLifecycleValidationOrderIsDeterministic",
+    "TestLifecycleCanonicalIdentityRejectsControlCharacters",
+    "TestOptionalLifecycleEvidenceSHAFieldsRejectMalformedValues"
+  ],
   "required_expansion_boundary_test": "TestExpansionDeltaFailsClosedUntilBaselineSetGraphExists",
   "bound_files": {
     "config/event141-adaptive-5000-lifecycle-policy.json": {
-      "git_blob_sha": "417a656645529e0e845641dbf7a5c4242490d0f0"
+      "git_blob_sha": "e82ab754f9bc372c08391dd00ce25d5400e21b4f"
     },
     "config/event141-initial-framework-profile.json": {
       "git_blob_sha": "1c895faeb3a63b6a19bb64c71cbd0ae7f95b1fce"
@@ -194,13 +206,13 @@
       "git_blob_sha": "804d3eacc8dd00817c656beb995e5abbd392f0f9"
     },
     "internal/modlifecycle/validate_input.go": {
-      "git_blob_sha": "9b0d7dcddff2061b4acf6b7d3e211b6632a4a82f"
+      "git_blob_sha": "d298e116a274caf6427e5755ca1c27d14e492112"
     },
     "internal/modlifecycle/validate_state.go": {
-      "git_blob_sha": "2101a1fb2cf7038a98fa1b8ca17d564ed10ec615"
+      "git_blob_sha": "22b450e23641a25f7e36411e9ace36277b0418fb"
     },
     "internal/modlifecycle/identity.go": {
-      "git_blob_sha": "3c4f74bdf3683159b7062cc97a75485649ac008d"
+      "git_blob_sha": "f48450681ec5a7c167f987c115ac16da8f40f670"
     },
     "internal/modlifecycle/helpers_test.go": {
       "git_blob_sha": "8dc52e4d39398a1b0d6387c654ad4898d8bf8310"
@@ -209,7 +221,7 @@
       "git_blob_sha": "161e177363763858df59412d369769159eb3fcce"
     },
     "internal/modlifecycle/hardening_test.go": {
-      "git_blob_sha": "5e1f993991f7b6c2abcf9852b042be7b85709a32"
+      "git_blob_sha": "b828f403530407a827184be28792ae8888a365c8"
     },
     "config/event140-end-to-end-development-qualification-validation-receipt.json": {
       "git_blob_sha": "d49119cffd1f621d6e7d4e3543ecc2e4f07c45ed"

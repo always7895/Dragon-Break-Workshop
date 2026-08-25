@@ -21,6 +21,19 @@ func validateInput(input Input) error {
 	if !validSHA256(input.Migration.ReviewSHA256) {
 		return errors.New("migration review_sha256 is required")
 	}
+	optionalEvidence := []struct {
+		name  string
+		value string
+	}{
+		{name: "lineage_evidence_sha256", value: input.Migration.LineageEvidenceSHA256},
+		{name: "version_evidence_sha256", value: input.Migration.VersionEvidenceSHA256},
+		{name: "compatibility_evidence_sha256", value: input.Migration.CompatibilityEvidenceSHA256},
+	}
+	for _, field := range optionalEvidence {
+		if field.value != "" && !validSHA256(field.value) {
+			return fmt.Errorf("migration %s must be an uppercase SHA-256 identity when present", field.name)
+		}
+	}
 	if input.Current.ContentSHA256 == input.Candidate.ContentSHA256 && input.Relationship != RelationshipByteIdenticalRepack {
 		return errors.New("identical current/candidate content requires BYTE_IDENTICAL_REPACK relationship")
 	}
