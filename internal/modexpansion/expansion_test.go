@@ -12,9 +12,9 @@ import (
 const testEvaluationUnix int64 = 1000
 
 func TestExpansionDeltaPreservesBaselineAndAddsGoalClosure(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
 
-	plan, err := PlanExpansionDelta(baseline, catalog, adaptive, resources, replacements, request)
+	plan, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err != nil {
 		t.Fatalf("PlanExpansionDelta: %v", err)
 	}
@@ -33,6 +33,9 @@ func TestExpansionDeltaPreservesBaselineAndAddsGoalClosure(t *testing.T) {
 	if !plan.RequiredFeatureCoverageComplete || !plan.RequiredDomainCoverageComplete || !plan.CompleteCandidateAccounting {
 		t.Fatalf("coverage/accounting incomplete: %#v", plan)
 	}
+	if plan.FeatureOntologySHA256 != ontology.OntologySHA256 || plan.FoundationReferenceSHA256 != foundation.FoundationSHA256 {
+		t.Fatalf("ontology/Foundation identities were not propagated: %#v", plan)
+	}
 	if !plan.ProposalOnly || plan.AutomaticReplacementAuthorized || plan.AutomaticDeletionAuthorized || plan.FormalProfileWriteAuthorized || plan.ModActivationAuthorized || plan.LOOTExecutionAuthorized || plan.LoadOrderApplyAuthorized || plan.FilesystemWriteAuthorized || plan.NetworkCallsAuthorized || plan.RuntimeSupervisorIntegration {
 		t.Fatalf("production safety boundary opened: %#v", plan)
 	}
@@ -42,12 +45,12 @@ func TestExpansionDeltaPreservesBaselineAndAddsGoalClosure(t *testing.T) {
 }
 
 func TestExpansionDeltaZeroResourceBudgetGrantsNoAdditionalAuthority(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
 	request.SceneResidencyBudgetBytes = 0
 	request.ShaderCacheBudgetBytes = 0
 	request.VisualProfileVRAMBudgetBytes = 0
 
-	plan, err := PlanExpansionDelta(baseline, catalog, adaptive, resources, replacements, request)
+	plan, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if !errors.Is(err, ErrExpansionInfeasible) {
 		t.Fatalf("expected ErrExpansionInfeasible, got %v", err)
 	}
@@ -60,18 +63,18 @@ func TestExpansionDeltaZeroResourceBudgetGrantsNoAdditionalAuthority(t *testing.
 }
 
 func TestExpansionDeltaRejectsStaleResourceEvidence(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
 	resources[2].ObservedUnix = 1
 	resources[2].TTLSeconds = 10
 
-	_, err := PlanExpansionDelta(baseline, catalog, adaptive, resources, replacements, request)
+	_, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err == nil || !strings.Contains(err.Error(), "stale") {
 		t.Fatalf("expected stale evidence rejection, got %v", err)
 	}
 }
 
 func TestExpansionDeltaCannotExecuteReviewedReplacementTarget(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
 	replacements.Edges = []ReplacementEdge{{
 		CurrentCandidateID:          "base",
 		ReplacementCandidateID:      "root",
@@ -86,7 +89,7 @@ func TestExpansionDeltaCannotExecuteReviewedReplacementTarget(t *testing.T) {
 	replacements.GraphSHA256 = replacementGraphIdentity(replacements)
 	request.ReplacementSetGraphSHA256 = replacements.GraphSHA256
 
-	plan, err := PlanExpansionDelta(baseline, catalog, adaptive, resources, replacements, request)
+	plan, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if !errors.Is(err, ErrExpansionInfeasible) {
 		t.Fatalf("expected replacement target to remain non-executable, got %v", err)
 	}
@@ -96,7 +99,7 @@ func TestExpansionDeltaCannotExecuteReviewedReplacementTarget(t *testing.T) {
 }
 
 func TestExpansionDeltaRejectsIncompleteReplacementMigration(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
 	replacements.Edges = []ReplacementEdge{{
 		CurrentCandidateID:                  "base",
 		ReplacementCandidateID:              "root",
@@ -113,15 +116,15 @@ func TestExpansionDeltaRejectsIncompleteReplacementMigration(t *testing.T) {
 	replacements.GraphSHA256 = replacementGraphIdentity(replacements)
 	request.ReplacementSetGraphSHA256 = replacements.GraphSHA256
 
-	_, err := PlanExpansionDelta(baseline, catalog, adaptive, resources, replacements, request)
+	_, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err == nil || !strings.Contains(err.Error(), "migration") {
 		t.Fatalf("expected incomplete migration rejection, got %v", err)
 	}
 }
 
 func TestExpansionDeltaIsDeterministicAcrossInputOrder(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
-	first, err := PlanExpansionDelta(baseline, catalog, adaptive, resources, replacements, request)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	first, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err != nil {
 		t.Fatalf("first PlanExpansionDelta: %v", err)
 	}
@@ -129,7 +132,7 @@ func TestExpansionDeltaIsDeterministicAcrossInputOrder(t *testing.T) {
 	reverseCandidates(catalog.Candidates)
 	reverseAdaptive(adaptive)
 	reverseResources(resources)
-	second, err := PlanExpansionDelta(baseline, catalog, adaptive, resources, replacements, request)
+	second, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err != nil {
 		t.Fatalf("second PlanExpansionDelta: %v", err)
 	}
@@ -139,26 +142,134 @@ func TestExpansionDeltaIsDeterministicAcrossInputOrder(t *testing.T) {
 }
 
 func TestExpansionDeltaRejectsBaselineCandidateIdentityDrift(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
 	catalog.Candidates[0].QualityScore++
 
-	_, err := PlanExpansionDelta(baseline, catalog, adaptive, resources, replacements, request)
+	_, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err == nil || !strings.Contains(err.Error(), "identity drift") {
 		t.Fatalf("expected baseline identity drift rejection, got %v", err)
 	}
 }
 
 func TestExpansionDeltaCannotDropBaselineGoals(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
-	request.RequiredFeatureKeys = []string{"new"}
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	request.RequiredFeatureKeys = []string{"foundation.new"}
 
-	_, err := PlanExpansionDelta(baseline, catalog, adaptive, resources, replacements, request)
+	_, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err == nil || !strings.Contains(err.Error(), "may not regress baseline") {
 		t.Fatalf("expected baseline-goal regression rejection, got %v", err)
 	}
 }
 
-func testExpansionFixture(t *testing.T) (BaselineSetGraph, modlistplanner.Catalog, []modlistplanner.AdaptiveEvidence, []ResourceEvidence, ReplacementSetGraph, ExpansionRequest) {
+func TestExpansionDeltaRequiresAuthoritativeFoundationOntology(t *testing.T) {
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	request.FeatureOntologySHA256 = strings.Repeat("9", 64)
+
+	_, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
+	if err == nil || !strings.Contains(err.Error(), "ontology/foundation identities") {
+		t.Fatalf("expected exact ontology binding rejection, got %v", err)
+	}
+}
+
+func TestExpansionDeltaRejectsUnknownOntologyFeatureGoal(t *testing.T) {
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	request.RequiredFeatureKeys = []string{"foundation.base", "foundation.unknown"}
+
+	_, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
+	if err == nil || !strings.Contains(err.Error(), "unknown or deprecated ontology feature") {
+		t.Fatalf("expected unknown ontology feature rejection, got %v", err)
+	}
+}
+
+func TestFeatureOntologyRejectsCanonicalDomainDrift(t *testing.T) {
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology.DomainKeys = append([]string(nil), ontology.DomainKeys...)
+	ontology.DomainKeys[0] = "not-a-foundation-domain"
+	ontology.OntologySHA256 = featureOntologyIdentity(ontology)
+	foundation.OntologySHA256 = ontology.OntologySHA256
+	foundation.FoundationSHA256 = foundationReferenceIdentity(foundation)
+	baseline.FeatureOntologySHA256 = ontology.OntologySHA256
+	baseline.FoundationReferenceSHA256 = foundation.FoundationSHA256
+	baseline.GraphSHA256 = baselineGraphIdentity(baseline)
+	request.FeatureOntologySHA256 = ontology.OntologySHA256
+	request.FoundationReferenceSHA256 = foundation.FoundationSHA256
+	request.BaselineSetGraphSHA256 = baseline.GraphSHA256
+	replacements.BaselineSetGraphSHA256 = baseline.GraphSHA256
+	replacements.GraphSHA256 = replacementGraphIdentity(replacements)
+	request.ReplacementSetGraphSHA256 = replacements.GraphSHA256
+
+	_, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
+	if err == nil || !strings.Contains(err.Error(), "mandatory-domain set") {
+		t.Fatalf("expected canonical-domain rejection, got %v", err)
+	}
+}
+
+func TestFeatureOntologyRejectsAmbiguousAlias(t *testing.T) {
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology.Aliases = []FeatureAlias{
+		{AliasID: "legacy.feature", CanonicalFeatureID: "foundation.base", Relationship: "equivalent", ReviewEvidenceSHA256: strings.Repeat("7", 64)},
+		{AliasID: "legacy.feature", CanonicalFeatureID: "foundation.new", Relationship: "partial_overlap", ReviewEvidenceSHA256: strings.Repeat("8", 64)},
+	}
+	ontology.OntologySHA256 = featureOntologyIdentity(ontology)
+	foundation.OntologySHA256 = ontology.OntologySHA256
+	foundation.FoundationSHA256 = foundationReferenceIdentity(foundation)
+	baseline.FeatureOntologySHA256 = ontology.OntologySHA256
+	baseline.FoundationReferenceSHA256 = foundation.FoundationSHA256
+	baseline.GraphSHA256 = baselineGraphIdentity(baseline)
+	request.FeatureOntologySHA256 = ontology.OntologySHA256
+	request.FoundationReferenceSHA256 = foundation.FoundationSHA256
+	request.BaselineSetGraphSHA256 = baseline.GraphSHA256
+	replacements.BaselineSetGraphSHA256 = baseline.GraphSHA256
+	replacements.GraphSHA256 = replacementGraphIdentity(replacements)
+	request.ReplacementSetGraphSHA256 = replacements.GraphSHA256
+
+	_, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
+	if err == nil || !strings.Contains(err.Error(), "aliases") {
+		t.Fatalf("expected ambiguous alias rejection, got %v", err)
+	}
+}
+
+func TestFeatureOntologyRejectsDeprecatedRequiredWithoutMigration(t *testing.T) {
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology.Features[0].Deprecated = true
+	ontology.OntologySHA256 = featureOntologyIdentity(ontology)
+	foundation.OntologySHA256 = ontology.OntologySHA256
+	foundation.FoundationSHA256 = foundationReferenceIdentity(foundation)
+	baseline.FeatureOntologySHA256 = ontology.OntologySHA256
+	baseline.FoundationReferenceSHA256 = foundation.FoundationSHA256
+	baseline.GraphSHA256 = baselineGraphIdentity(baseline)
+	request.FeatureOntologySHA256 = ontology.OntologySHA256
+	request.FoundationReferenceSHA256 = foundation.FoundationSHA256
+	request.BaselineSetGraphSHA256 = baseline.GraphSHA256
+	replacements.BaselineSetGraphSHA256 = baseline.GraphSHA256
+	replacements.GraphSHA256 = replacementGraphIdentity(replacements)
+	request.ReplacementSetGraphSHA256 = replacements.GraphSHA256
+
+	_, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
+	if err == nil || !strings.Contains(err.Error(), "lacks an explicit migration target") {
+		t.Fatalf("expected deprecated-feature migration rejection, got %v", err)
+	}
+}
+
+func TestFoundationReferenceRequiresExactEvent141ProfileIdentity(t *testing.T) {
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	foundation.Event141FeatureProfileSHA256 = strings.Repeat("9", 64)
+	foundation.FoundationSHA256 = foundationReferenceIdentity(foundation)
+	baseline.FoundationReferenceSHA256 = foundation.FoundationSHA256
+	baseline.GraphSHA256 = baselineGraphIdentity(baseline)
+	request.FoundationReferenceSHA256 = foundation.FoundationSHA256
+	request.BaselineSetGraphSHA256 = baseline.GraphSHA256
+	replacements.BaselineSetGraphSHA256 = baseline.GraphSHA256
+	replacements.GraphSHA256 = replacementGraphIdentity(replacements)
+	request.ReplacementSetGraphSHA256 = replacements.GraphSHA256
+
+	_, err := PlanExpansionDelta(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
+	if err == nil || !strings.Contains(err.Error(), "feature-profile identity drift") {
+		t.Fatalf("expected Event141 profile identity rejection, got %v", err)
+	}
+}
+
+func testExpansionFixture(t *testing.T) (FeatureOntology, FoundationReference, BaselineSetGraph, modlistplanner.Catalog, []modlistplanner.AdaptiveEvidence, []ResourceEvidence, ReplacementSetGraph, ExpansionRequest) {
 	t.Helper()
 	catalog := modlistplanner.Catalog{
 		SchemaVersion: modlistplanner.CatalogSchemaVersion,
@@ -168,33 +279,66 @@ func testExpansionFixture(t *testing.T) (BaselineSetGraph, modlistplanner.Catalo
 			{ID: "root", Name: "Expansion", Dependencies: []string{"dep"}, QualityScore: 800, PluginClass: modlistplanner.PluginFull},
 		},
 	}
+	canonicalDomains := modlistplanner.InitialFrameworkRequiredDomainKeys()
 	adaptive := []modlistplanner.AdaptiveEvidence{
-		testAdaptiveEvidence("base", []string{"base"}, []string{"world"}, false, 900),
-		testAdaptiveEvidence("dep", []string{"infra"}, nil, true, 700),
-		testAdaptiveEvidence("root", []string{"new"}, []string{"newdomain"}, false, 800),
+		testAdaptiveEvidence("base", []string{"foundation.base"}, canonicalDomains, false, 900),
+		testAdaptiveEvidence("dep", []string{"foundation.infra"}, nil, true, 700),
+		testAdaptiveEvidence("root", []string{"foundation.new"}, nil, false, 800),
 	}
 	resources := []ResourceEvidence{
 		testResourceEvidence("base", 10, 5, 2, "A"),
 		testResourceEvidence("dep", 20, 10, 5, "B"),
 		testResourceEvidence("root", 30, 15, 8, "C"),
 	}
+
+	ontology := FeatureOntology{
+		SchemaVersion:   FeatureOntologySchemaVersion,
+		OntologyVersion: FoundationOntologyVersion,
+		DomainKeys:      canonicalDomains,
+		Features: []OntologyFeature{
+			{FeatureID: "foundation.base", DomainKey: "engine-runtime-foundation", Class: FeatureClassRequired, ReviewEvidenceSHA256: strings.Repeat("A", 64), ProviderCandidateIDs: []string{"base"}},
+			{FeatureID: "foundation.infra", DomainKey: "mod-management-infrastructure", Class: FeatureClassInfrastructure, ReviewEvidenceSHA256: strings.Repeat("B", 64), ProviderCandidateIDs: []string{"dep"}},
+			{FeatureID: "foundation.new", DomainKey: "world-quests-content", Class: FeatureClassOptional, ReviewEvidenceSHA256: strings.Repeat("C", 64), ProviderCandidateIDs: []string{"root"}},
+		},
+		ProposalOnly: true,
+	}
+	ontology.OntologySHA256 = featureOntologyIdentity(ontology)
+
+	profileSHA, err := modlistplanner.InitialFrameworkFeatureProfileSHA256([]string{"foundation.base"})
+	if err != nil {
+		t.Fatalf("initial framework profile identity: %v", err)
+	}
+	foundation := FoundationReference{
+		SchemaVersion:                FoundationReferenceSchemaVersion,
+		OntologyVersion:              FoundationOntologyVersion,
+		OntologySHA256:               ontology.OntologySHA256,
+		Event141FeatureProfileSHA256: profileSHA,
+		RequiredDomainKeys:           canonicalDomains,
+		RequiredFeatureIDs:           []string{"foundation.base"},
+		ProviderCandidateIDs:         []string{"base"},
+		ProposalOnly:                 true,
+	}
+	foundation.FoundationSHA256 = foundationReferenceIdentity(foundation)
+
 	candidates, adaptiveByID, resourceByID, err := normalizeInputs(catalog, adaptive, resources, testEvaluationUnix)
 	if err != nil {
 		t.Fatalf("normalize fixture: %v", err)
 	}
 	baseline := BaselineSetGraph{
-		SchemaVersion:                BaselineSetGraphSchemaVersion,
-		BaselinePlanSHA256:           strings.Repeat("1", 64),
-		BaselineFeatureProfileSHA256: strings.Repeat("2", 64),
-		Generation:                   1,
-		RequiredFeatureKeys:          []string{"base"},
-		RequiredDomainKeys:           []string{"world"},
-		FullPluginCount:              0,
-		LightPluginCount:             1,
-		SceneResidencyBytes:          10,
-		ShaderCacheBytes:             5,
-		VisualProfileVRAMBytes:       2,
-		ProposalOnly:                 true,
+		SchemaVersion:                 BaselineSetGraphSchemaVersion,
+		BaselinePlanSHA256:            strings.Repeat("1", 64),
+		BaselineFeatureProfileSHA256:  profileSHA,
+		FeatureOntologySHA256:         ontology.OntologySHA256,
+		FoundationReferenceSHA256:     foundation.FoundationSHA256,
+		Generation:                    1,
+		RequiredFeatureKeys:           []string{"foundation.base"},
+		RequiredDomainKeys:            canonicalDomains,
+		FullPluginCount:               0,
+		LightPluginCount:              1,
+		SceneResidencyBytes:           10,
+		ShaderCacheBytes:              5,
+		VisualProfileVRAMBytes:        2,
+		ProposalOnly:                  true,
 	}
 	baseCandidate := candidates["base"]
 	baseEvidence := adaptiveByID["base"]
@@ -218,21 +362,23 @@ func testExpansionFixture(t *testing.T) (BaselineSetGraph, modlistplanner.Catalo
 	}
 	replacements.GraphSHA256 = replacementGraphIdentity(replacements)
 	request := ExpansionRequest{
-		SchemaVersion:                ExpansionRequestSchemaVersion,
-		BaselineSetGraphSHA256:       baseline.GraphSHA256,
-		ReplacementSetGraphSHA256:    replacements.GraphSHA256,
-		ExpansionGeneration:          2,
-		RequestedEnabledModCeiling:   3,
-		FullPluginBudget:             1,
-		LightPluginBudget:            1,
-		SceneResidencyBudgetBytes:    60,
-		ShaderCacheBudgetBytes:       30,
-		VisualProfileVRAMBudgetBytes: 15,
-		RequiredFeatureKeys:          []string{"base", "new"},
-		RequiredDomainKeys:           []string{"newdomain", "world"},
-		EvaluationUnix:               testEvaluationUnix,
+		SchemaVersion:                 ExpansionRequestSchemaVersion,
+		FeatureOntologySHA256:         ontology.OntologySHA256,
+		FoundationReferenceSHA256:     foundation.FoundationSHA256,
+		BaselineSetGraphSHA256:        baseline.GraphSHA256,
+		ReplacementSetGraphSHA256:     replacements.GraphSHA256,
+		ExpansionGeneration:           2,
+		RequestedEnabledModCeiling:    3,
+		FullPluginBudget:              1,
+		LightPluginBudget:             1,
+		SceneResidencyBudgetBytes:     60,
+		ShaderCacheBudgetBytes:        30,
+		VisualProfileVRAMBudgetBytes:  15,
+		RequiredFeatureKeys:           []string{"foundation.base", "foundation.new"},
+		RequiredDomainKeys:            canonicalDomains,
+		EvaluationUnix:                testEvaluationUnix,
 	}
-	return baseline, catalog, adaptive, resources, replacements, request
+	return ontology, foundation, baseline, catalog, adaptive, resources, replacements, request
 }
 
 func testAdaptiveEvidence(id string, features, domains []string, infrastructure bool, maintenanceScore int) modlistplanner.AdaptiveEvidence {
