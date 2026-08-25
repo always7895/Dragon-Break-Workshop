@@ -7,8 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 )
 
 const MaxControlDocumentBytes int64 = 64 << 20
@@ -32,17 +30,11 @@ func ReadStrictJSONFile[T any](path string) (T, error) {
 	if err != nil {
 		return zero, fmt.Errorf("cannot resolve input identity")
 	}
-	resolved, err := filepath.EvalSymlinks(absolute)
+	redirected, err := pathHasRedirectSurface(absolute)
 	if err != nil {
 		return zero, fmt.Errorf("cannot resolve input identity")
 	}
-	cleanAbsolute := filepath.Clean(absolute)
-	cleanResolved := filepath.Clean(resolved)
-	sameResolvedPath := cleanResolved == cleanAbsolute
-	if runtime.GOOS == "windows" {
-		sameResolvedPath = strings.EqualFold(cleanResolved, cleanAbsolute)
-	}
-	if !sameResolvedPath {
+	if redirected {
 		return zero, fmt.Errorf("input path redirects through a symbolic or reparse surface")
 	}
 	file, err := os.Open(path)
