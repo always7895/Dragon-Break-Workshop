@@ -1,0 +1,104 @@
+{
+  "schema_version": "modops.event142-expansion-evidence-policy.v1",
+  "event": 142,
+  "parent_event": 141,
+  "scope": "DEVELOPMENT_BASELINE_SET_GRAPH_AND_RESOURCE_AWARE_EXPANSION_ONLY",
+  "development_only": true,
+  "global_enabled_mod_cap": null,
+  "global_enabled_mod_cap_claimed": false,
+  "validated_single_plan_processing_envelope": 5000,
+  "processing_envelope_is_product_limit": false,
+  "real_runtime_capacity_claimed": false,
+  "baseline_set_graph": {
+    "required": true,
+    "exact_identity_required": true,
+    "candidate_identity_recomputed_required": true,
+    "dependency_closure_required": true,
+    "baseline_feature_and_domain_coverage_preserved": true,
+    "baseline_candidate_removal_allowed": false,
+    "baseline_candidate_replacement_allowed_in_expansion_plan": false,
+    "positive_monotonic_generation_required": true
+  },
+  "expansion_delta": {
+    "delta_only": true,
+    "baseline_retained_exactly": true,
+    "silent_feature_regression_allowed": false,
+    "silent_domain_regression_allowed": false,
+    "silent_removal_or_replacement_allowed": false,
+    "complete_candidate_accounting_required": true,
+    "dependency_closure_required": true,
+    "conflict_closure_required": true,
+    "plugin_budget_ceiling_required": true,
+    "conservative_resource_budget_required": true,
+    "deterministic_input_order_independence_required": true,
+    "proposal_only": true
+  },
+  "resource_model": {
+    "scene_residency_budget_supported": true,
+    "shader_cache_budget_supported": true,
+    "visual_profile_vram_budget_supported": true,
+    "all_selected_additions_require_reviewed_current_resource_evidence": true,
+    "overflow_safe_aggregate_arithmetic_required": true,
+    "zero_budget_means_no_additional_budget_authority": true
+  },
+  "provider_evidence": {
+    "deterministic_evaluation_timestamp_required": true,
+    "observed_timestamp_required": true,
+    "ttl_seconds_required": true,
+    "trusted_states": [
+      "trusted_primary",
+      "trusted_secondary"
+    ],
+    "unknown_or_untrusted_rejected": true,
+    "stale_evidence_rejected": true,
+    "evidence_sha256_required": true
+  },
+  "replacement_set_graph": {
+    "validated_surface_required": true,
+    "automatic_replacement_authorized": false,
+    "automatic_deletion_authorized": false,
+    "save_compatibility_required": true,
+    "mcm_and_generated_output_migration_required_when_applicable": true,
+    "migration_qualification_required": true,
+    "expansion_planner_may_execute_replacement": false
+  },
+  "boundedness": {
+    "baseline_node_ceiling": 5000,
+    "candidate_catalog_ceiling": 25000,
+    "resource_evidence_ceiling": 25000,
+    "replacement_edge_ceiling": 25000,
+    "reference_ceiling_per_candidate": 4096,
+    "feature_key_ceiling_per_candidate": 128,
+    "domain_key_ceiling_per_candidate": 32,
+    "required_feature_goal_ceiling": 2048,
+    "required_domain_goal_ceiling": 64,
+    "full_plugin_budget_ceiling": 254,
+    "light_plugin_budget_ceiling": 4096
+  },
+  "public_release_boundary": {
+    "clean_export_without_git_history_required": true,
+    "privacy_scanner_required": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_output": false,
+    "development_commit_identity_allowed_in_public_output": false,
+    "local_absolute_path_allowed_in_public_output": false
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false
+  }
+}
