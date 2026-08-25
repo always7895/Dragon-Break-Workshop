@@ -6,50 +6,50 @@ import (
 )
 
 func TestStrictExpansionRejectsNonCanonicalEvent141CandidateID(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
 	catalog.Candidates[2].ID = "Root"
 	adaptive[2].CandidateID = "Root"
 	catalog.Candidates[2].Dependencies = []string{"dep"}
 
-	_, err := PlanExpansionDeltaStrict(baseline, catalog, adaptive, resources, replacements, request)
+	_, err := PlanExpansionDeltaStrict(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err == nil || !strings.Contains(err.Error(), "canonical id") {
 		t.Fatalf("expected canonical-id rejection, got %v", err)
 	}
 }
 
 func TestStrictExpansionRejectsUnsortedEvent141FeatureEvidence(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
 	adaptive[2].FeatureKeys = []string{"new.z", "new.a"}
 
-	_, err := PlanExpansionDeltaStrict(baseline, catalog, adaptive, resources, replacements, request)
+	_, err := PlanExpansionDeltaStrict(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err == nil || !strings.Contains(err.Error(), "strictly sorted") {
 		t.Fatalf("expected feature-order rejection, got %v", err)
 	}
 }
 
 func TestStrictExpansionRejectsEvent141DependencyCycle(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
 	catalog.Candidates[1].Dependencies = []string{"root"}
 
-	_, err := PlanExpansionDeltaStrict(baseline, catalog, adaptive, resources, replacements, request)
+	_, err := PlanExpansionDeltaStrict(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err == nil || !strings.Contains(err.Error(), "dependency cycle") {
 		t.Fatalf("expected dependency-cycle rejection, got %v", err)
 	}
 }
 
 func TestStrictExpansionRejectsEvent141AdaptiveRiskCeilingDrift(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
 	adaptive[2].PatchDebtWeight = 1_000_001
 
-	_, err := PlanExpansionDeltaStrict(baseline, catalog, adaptive, resources, replacements, request)
+	_, err := PlanExpansionDeltaStrict(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err == nil || !strings.Contains(err.Error(), "risk weight") {
 		t.Fatalf("expected risk ceiling rejection, got %v", err)
 	}
 }
 
 func TestStrictExpansionAcceptsValidatedFixture(t *testing.T) {
-	baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
-	plan, err := PlanExpansionDeltaStrict(baseline, catalog, adaptive, resources, replacements, request)
+	ontology, foundation, baseline, catalog, adaptive, resources, replacements, request := testExpansionFixture(t)
+	plan, err := PlanExpansionDeltaStrict(ontology, foundation, baseline, catalog, adaptive, resources, replacements, request)
 	if err != nil {
 		t.Fatalf("PlanExpansionDeltaStrict: %v", err)
 	}
