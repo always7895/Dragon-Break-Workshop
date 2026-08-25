@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"sort"
 	"strconv"
+	"strings"
 
 	"skyrimmodops/supervisor/internal/hardwareprofile"
 )
@@ -196,5 +197,5 @@ func hashLengthPrefixedStrings(values ...string) string {
 		_, _ = hash.Write(length[:])
 		_, _ = hash.Write([]byte(value))
 	}
-	return hex.EncodeToString(hash.Sum(nil))
+	return strings.ToUpper(hex.EncodeToString(hash.Sum(nil)))
 }
