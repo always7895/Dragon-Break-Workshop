@@ -29,6 +29,7 @@ type DevelopmentPlanningBundle struct {
 	Candidates                             []DevelopmentPlanningCandidateBinding `json:"candidates"`
 	CandidateCoverageComplete              bool                                  `json:"candidate_coverage_complete"`
 	PressureEvidenceBound                  bool                                  `json:"pressure_evidence_bound"`
+	CanaryReviewBundleRevalidated          bool                                  `json:"canary_review_bundle_revalidated"`
 	CanaryRollbackCleanupBound             bool                                  `json:"canary_rollback_cleanup_bound"`
 	RuntimeEvidenceRequired                bool                                  `json:"runtime_evidence_required"`
 	RuntimeEvidenceCollected               bool                                  `json:"runtime_evidence_collected"`
@@ -51,16 +52,24 @@ type DevelopmentPlanningBundle struct {
 
 // BuildEvent142DevelopmentPlanningBundle chains the independently validated
 // pressure-bound expansion and canary/rollback/cleanup proposal surfaces by
-// exact semantic identities. The result is execution-neutral development
-// metadata only; it does not collect runtime evidence or authorize any runtime,
-// filesystem, game, MO2, provider, network, replacement, deletion, or
-// production action.
-func BuildEvent142DevelopmentPlanningBundle(pressurePlan PressureBoundExpansionPlan, canaryProposal CanaryRollbackCleanupProposal) (DevelopmentPlanningBundle, error) {
+// exact semantic identities. It also revalidates the complete canary review
+// bundle and requires it to rebuild the exact supplied canary proposal. The
+// result is execution-neutral development metadata only; it does not collect
+// runtime evidence or authorize any runtime, filesystem, game, MO2, provider,
+// network, replacement, deletion, or production action.
+func BuildEvent142DevelopmentPlanningBundle(pressurePlan PressureBoundExpansionPlan, canaryReviewBundle CanaryReviewBundle, canaryProposal CanaryRollbackCleanupProposal) (DevelopmentPlanningBundle, error) {
 	if err := validatePressurePlanForCanary(pressurePlan); err != nil {
 		return DevelopmentPlanningBundle{}, fmt.Errorf("pressure-bound expansion plan: %w", err)
 	}
+	rebuiltCanaryProposal, err := BuildCanaryRollbackCleanupProposal(pressurePlan, canaryReviewBundle)
+	if err != nil {
+		return DevelopmentPlanningBundle{}, fmt.Errorf("canary review bundle: %w", err)
+	}
 	if err := validateCanaryProposalForDevelopmentBundle(canaryProposal, pressurePlan); err != nil {
 		return DevelopmentPlanningBundle{}, fmt.Errorf("canary rollback cleanup proposal: %w", err)
+	}
+	if rebuiltCanaryProposal.ProposalSHA256 != canaryProposal.ProposalSHA256 || rebuiltCanaryProposal.CanaryReviewBundleSHA256 != canaryProposal.CanaryReviewBundleSHA256 || rebuiltCanaryProposal.EvaluationUnix != canaryProposal.EvaluationUnix {
+		return DevelopmentPlanningBundle{}, fmt.Errorf("canary proposal does not match the revalidated review bundle")
 	}
 
 	candidates := make([]DevelopmentPlanningCandidateBinding, 0, len(canaryProposal.Candidates))
@@ -85,6 +94,7 @@ func BuildEvent142DevelopmentPlanningBundle(pressurePlan PressureBoundExpansionP
 		Candidates:                          candidates,
 		CandidateCoverageComplete:           true,
 		PressureEvidenceBound:               true,
+		CanaryReviewBundleRevalidated:       true,
 		CanaryRollbackCleanupBound:          true,
 		RuntimeEvidenceRequired:             true,
 		RuntimeEvidenceCollected:            false,
