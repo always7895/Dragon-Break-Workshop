@@ -63,6 +63,8 @@ jobs:
           if (-not $contract.development_only -or $contract.production_scope_included) { throw 'Event142 development boundary mismatch' }
           if ($contract.parent_event -ne 141 -or -not $contract.event141_validated_base_required) { throw 'Event141 validated-base requirement missing' }
           if ($contract.validated_single_plan_processing_envelope -ne 5000 -or $contract.global_enabled_mod_cap_claimed) { throw 'Event142 scale semantics drift' }
+          if (-not $contract.strict_raw_json_cli_admission_complete -or -not $contract.replacement_migration_strict_raw_json_cli_admission_complete -or -not $contract.replacement_invalidation_strict_raw_json_cli_admission_complete) { throw 'Event142 strict migration control-document admission is incomplete' }
+          if ($contract.replacement_migration_admission_schema_version -ne 'modops.event142-replacement-migration-admission.v1') { throw 'Unexpected replacement migration admission schema' }
           foreach ($property in $contract.safety_boundary.PSObject.Properties) {
             if ([bool]$property.Value) { throw "Production boundary opened: $($property.Name)" }
           }
@@ -105,6 +107,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'repository tests failed' }
           go test -count=1 ./internal/modexpansion
           if ($LASTEXITCODE -ne 0) { throw 'Event142 expansion tests failed' }
+          go test -count=1 ./cmd/modops-replacement-migration-admission
+          if ($LASTEXITCODE -ne 0) { throw 'Event142 replacement migration CLI admission tests failed' }
           go test -run '^(TestUserScaleSupports3000EnabledModsWithoutHardCap|TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill)$' -count=1 ./internal/modlistplanner
           if ($LASTEXITCODE -ne 0) { throw 'legacy scale continuity failed' }
 
