@@ -8,6 +8,16 @@
   "event141_validated_base_required": true,
   "event141_validation_receipt_required": true,
   "event141_historical_bytes_must_remain_unchanged": true,
+  "foundation_v1_feature_ontology_required": true,
+  "foundation_v1_reference_required": true,
+  "event141_canonical_domain_boundary_required": true,
+  "authoritative_feature_ids_and_provenance_required": true,
+  "required_feature_coverage_complete_required": true,
+  "required_domain_coverage_complete_required": true,
+  "deprecated_feature_migration_required": true,
+  "unknown_or_ambiguous_feature_alias_rejected": true,
+  "foundation_reference_exact_provider_set_required": true,
+  "foundation_reference_event141_feature_profile_binding_required": true,
   "global_enabled_mod_cap": null,
   "global_enabled_mod_cap_claimed": false,
   "validated_single_plan_processing_envelope": 5000,
@@ -107,6 +117,12 @@
     "TestExpansionDeltaIsDeterministicAcrossInputOrder",
     "TestExpansionDeltaRejectsBaselineCandidateIdentityDrift",
     "TestExpansionDeltaCannotDropBaselineGoals",
+    "TestExpansionDeltaRequiresAuthoritativeFoundationOntology",
+    "TestExpansionDeltaRejectsUnknownOntologyFeatureGoal",
+    "TestFeatureOntologyRejectsCanonicalDomainDrift",
+    "TestFeatureOntologyRejectsAmbiguousAlias",
+    "TestFeatureOntologyRejectsDeprecatedRequiredWithoutMigration",
+    "TestFoundationReferenceRequiresExactEvent141ProfileIdentity",
     "TestReadStrictJSONFileAcceptsCanonicalDocument",
     "TestReadStrictJSONFileRejectsDuplicateKey",
     "TestReadStrictJSONFileRejectsUnknownField",
@@ -125,10 +141,13 @@
       "git_blob_sha": "e38a03021ffa50d041884fbab0d32423f7c671f2"
     },
     "cmd/modops-expansion-delta-plan/main.go": {
-      "git_blob_sha": "35b083de36ca3787cad1bb146d8c51b49cf41059"
+      "git_blob_sha": "e5e1c85649b340807f9c892c2ed65bdb88133511"
     },
     "internal/modexpansion/types.go": {
-      "git_blob_sha": "dd511b4170807dacf76c7be4815835b4a9d2c461"
+      "git_blob_sha": "c511ed8098f5ea539fe5d40b4793342f37cc6f9e"
+    },
+    "internal/modexpansion/ontology.go": {
+      "git_blob_sha": "72134101a8fc47819b67072fd4710aae0b15d0dd"
     },
     "internal/modexpansion/validate.go": {
       "git_blob_sha": "83261a8dcebf84fd2a7873b672e781dd11db43b9"
@@ -137,7 +156,7 @@
       "git_blob_sha": "ec15d6a0bf31e04ce62259e47f20d0c37c2ae80b"
     },
     "internal/modexpansion/plan.go": {
-      "git_blob_sha": "636cabbf6e2de6410a1c9020b6e1186d17e1273a"
+      "git_blob_sha": "1319695dbd3ad4640e985baabf1fcf498a618298"
     },
     "internal/modexpansion/io.go": {
       "git_blob_sha": "79719017e8655143434f9459cc32edee98cb6cc3"
@@ -149,13 +168,13 @@
       "git_blob_sha": "f770dea8f0cc8b156a2113849260d66e421e238e"
     },
     "internal/modexpansion/strict_plan.go": {
-      "git_blob_sha": "233b8e4f24d17f7dc564d37a5c5990e5f4d5bca5"
+      "git_blob_sha": "7024639e44640367e321df461c370d45f164acd6"
     },
     "internal/modexpansion/upstream.go": {
       "git_blob_sha": "474838e5a1b7d462ab63a75bf07338c29ded1ecc"
     },
     "internal/modexpansion/expansion_test.go": {
-      "git_blob_sha": "54ca8b20e89ca0bf87d0a9201980815db55e1575"
+      "git_blob_sha": "98cdc570e486d9ffea82d093f4f1ba675e1a2858"
     },
     "internal/modexpansion/io_test.go": {
       "git_blob_sha": "b05a5776cbbb6aae6dc259915b2114e6b1eff7b1"
