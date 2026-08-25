@@ -1,7 +1,6 @@
 package modlistplanner
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -88,9 +87,4 @@ func event141RepositoryRoot(t *testing.T) string {
 		t.Fatalf("cannot resolve repository root from %q: %v", filename, err)
 	}
 	return root
-}
-
-func Example_event141RepositorySurfaceBoundary() {
-	fmt.Println("one read-only Event141 workflow; zero Event141 mutation scripts")
-	// Output: one read-only Event141 workflow; zero Event141 mutation scripts
 }
