@@ -9,7 +9,11 @@ import (
 	"skyrimmodops/supervisor/internal/hardwareprofile"
 )
 
-const maxAdaptiveRecommendationAttempts = 4096
+const (
+	maxAdaptiveRecommendationAttempts            = 4096
+	maxAdaptiveRecommendationExclusionReferences = 262_144
+	maxAdaptiveRecommendationExclusionBytes      = 16 * 1024 * 1024
+)
 
 type adaptiveRecommendationOption struct {
 	id           string
@@ -20,6 +24,105 @@ type adaptiveRecommendationOption struct {
 }
 
 func buildInitialFrameworkRecommendation(profile hardwareprofile.Profile, candidates map[string]Candidate, evidence map[string]AdaptiveEvidence, request AdaptiveRequest, ids []string, target, riskBudget int) (*adaptiveRecommendation, error) {
+	queue := [][]string{nil}
+	seen := map[string]bool{"": true}
+	attempts := 0
+	evaluations := 0
+	exclusionReferences := 0
+	exclusionBytes := 0
+	repairResourceLimitReached := false
+	lastMissingFeatures := append([]string(nil), request.RequiredFeatureKeys...)
+	lastMissingDomains := append([]string(nil), request.RequiredDomainKeys...)
+
+	for len(queue) != 0 && attempts < maxAdaptiveRecommendationAttempts {
+		excludedIDs := queue[0]
+		queue[0] = nil
+		queue = queue[1:]
+		attempts++
+
+		result, roots, attemptEvaluations, missingFeatures, missingDomains, err := buildInitialFrameworkRecommendationAttempt(
+			profile,
+			candidates,
+			evidence,
+			request,
+			ids,
+			target,
+			riskBudget,
+			excludedIDs,
+			maxAdaptiveRecommendationEvaluations-evaluations,
+		)
+		evaluations += attemptEvaluations
+		lastMissingFeatures = missingFeatures
+		lastMissingDomains = missingDomains
+		if err != nil {
+			return nil, err
+		}
+		if result != nil {
+			result.evaluations = evaluations
+			result.repairAttempts = attempts
+			result.repairExclusionReferences = exclusionReferences
+			result.repairExclusionBytes = exclusionBytes
+			result.repairResourceBudgetReached = repairResourceLimitReached
+			return result, nil
+		}
+		if evaluations >= maxAdaptiveRecommendationEvaluations {
+			return nil, fmt.Errorf("%w: recommendation search exceeded %d deterministic option evaluations", ErrPlanInfeasible, maxAdaptiveRecommendationEvaluations)
+		}
+
+		for _, id := range roots {
+			if containsSortedString(excludedIDs, id) {
+				continue
+			}
+			next := append([]string(nil), excludedIDs...)
+			next = append(next, id)
+			sort.Strings(next)
+			key := strings.Join(next, "\x00")
+			if seen[key] {
+				continue
+			}
+			if len(next) > maxAdaptiveRecommendationExclusionReferences-exclusionReferences ||
+				len(key) > maxAdaptiveRecommendationExclusionBytes-exclusionBytes {
+				repairResourceLimitReached = true
+				continue
+			}
+			seen[key] = true
+			exclusionReferences += len(next)
+			exclusionBytes += len(key)
+			queue = append(queue, next)
+			if len(seen) >= maxAdaptiveRecommendationAttempts {
+				break
+			}
+		}
+	}
+
+	return nil, fmt.Errorf(
+		"%w: bounded goal-focused recommendation could not cover features [%s] and domains [%s] after %d deterministic repair attempts (%d exclusion references, %d exclusion-key bytes, resource budget reached=%t)",
+		ErrPlanInfeasible,
+		joinMissingGoals(lastMissingFeatures),
+		joinMissingGoals(lastMissingDomains),
+		attempts,
+		exclusionReferences,
+		exclusionBytes,
+		repairResourceLimitReached,
+	)
+}
+
+func buildInitialFrameworkRecommendationAttempt(
+	profile hardwareprofile.Profile,
+	candidates map[string]Candidate,
+	evidence map[string]AdaptiveEvidence,
+	request AdaptiveRequest,
+	ids []string,
+	target int,
+	riskBudget int,
+	excludedIDs []string,
+	evaluationBudget int,
+) (*adaptiveRecommendation, []string, int, []string, []string, error) {
+	state := adaptiveState{
+		plannerState: plannerState{selected: make(map[string]bool, len(candidates))},
+		features:     make(map[string]bool),
+		domains:      make(map[string]bool),
+	}
 	requiredFeatureSet := make(map[string]bool, len(request.RequiredFeatureKeys))
 	for _, feature := range request.RequiredFeatureKeys {
 		requiredFeatureSet[feature] = true
@@ -28,91 +131,19 @@ func buildInitialFrameworkRecommendation(profile hardwareprofile.Profile, candid
 	for _, domain := range request.RequiredDomainKeys {
 		requiredDomainSet[domain] = true
 	}
-
-	evaluations := 0
-	attempts := 0
-	queue := [][]string{nil}
-	seen := map[string]bool{"": true}
-	bestCoverage := -1
-	bestFailedState := newAdaptiveRecommendationState(len(candidates))
-
-	for len(queue) != 0 && attempts < maxAdaptiveRecommendationAttempts {
-		excludedIDs := queue[0]
-		queue = queue[1:]
-		state, roots, complete, err := runInitialFrameworkRecommendationAttempt(
-			profile,
-			candidates,
-			evidence,
-			request,
-			ids,
-			target,
-			riskBudget,
-			requiredFeatureSet,
-			requiredDomainSet,
-			adaptiveRecommendationExcludedSet(excludedIDs),
-			&evaluations,
-		)
-		if err != nil {
-			return nil, err
-		}
-		attempts++
-
-		coverage := countCoveredFeatures(request.RequiredFeatureKeys, state.features) + countCoveredDomains(request.RequiredDomainKeys, state.domains)
-		if coverage > bestCoverage {
-			bestCoverage = coverage
-			bestFailedState = state
-		}
-		if complete {
-			result := snapshotAdaptiveRecommendation(state)
-			result.evaluations = evaluations
-			return result, nil
-		}
-
-		for _, root := range roots {
-			if len(seen) >= maxAdaptiveRecommendationAttempts {
-				break
-			}
-			next := adaptiveRecommendationExclusionsWith(excludedIDs, root)
-			key := strings.Join(next, "\x00")
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			queue = append(queue, next)
-		}
+	excluded := make(map[string]bool, len(excludedIDs))
+	for _, id := range excludedIDs {
+		excluded[id] = true
 	}
 
-	return nil, fmt.Errorf(
-		"%w: bounded goal-focused recommendation could not cover features [%s] and domains [%s] after %d deterministic attempts",
-		ErrPlanInfeasible,
-		joinMissingGoals(missingRequiredFeatures(request.RequiredFeatureKeys, bestFailedState.features)),
-		joinMissingGoals(missingRequiredDomains(request.RequiredDomainKeys, bestFailedState.domains)),
-		attempts,
-	)
-}
-
-func runInitialFrameworkRecommendationAttempt(
-	profile hardwareprofile.Profile,
-	candidates map[string]Candidate,
-	evidence map[string]AdaptiveEvidence,
-	request AdaptiveRequest,
-	ids []string,
-	target int,
-	riskBudget int,
-	requiredFeatureSet map[string]bool,
-	requiredDomainSet map[string]bool,
-	excluded map[string]bool,
-	evaluations *int,
-) (adaptiveState, []string, bool, error) {
-	state := newAdaptiveRecommendationState(len(candidates))
+	evaluations := 0
 	roots := make([]string, 0)
-
 	for len(state.selected) < target {
 		var best *adaptiveRecommendationOption
 		for _, id := range ids {
-			*evaluations = *evaluations + 1
-			if *evaluations > maxAdaptiveRecommendationEvaluations {
-				return state, roots, false, fmt.Errorf("%w: recommendation search exceeded %d deterministic option evaluations", ErrPlanInfeasible, maxAdaptiveRecommendationEvaluations)
+			evaluations++
+			if evaluations > evaluationBudget {
+				return nil, roots, evaluations, nil, nil, fmt.Errorf("%w: recommendation search exceeded %d deterministic option evaluations", ErrPlanInfeasible, maxAdaptiveRecommendationEvaluations)
 			}
 			if excluded[id] || state.selected[id] || (evidence[id].RequiredInfrastructure && len(evidence[id].FeatureKeys) == 0) {
 				continue
@@ -154,7 +185,7 @@ func runInitialFrameworkRecommendationAttempt(
 			break
 		}
 		if err := addClosure(best.closure, candidates, &state.plannerState); err != nil {
-			return state, roots, false, err
+			return nil, roots, evaluations, nil, nil, err
 		}
 		roots = append(roots, best.id)
 		state.compositionRisk += best.risk
@@ -167,39 +198,16 @@ func runInitialFrameworkRecommendationAttempt(
 			}
 		}
 		if requiredFeaturesCovered(request.RequiredFeatureKeys, state.features) && requiredDomainsCovered(request.RequiredDomainKeys, state.domains) {
-			return state, roots, true, nil
+			return snapshotAdaptiveRecommendation(state), roots, evaluations, nil, nil, nil
 		}
 	}
 
-	return state, roots, false, nil
-}
-
-func newAdaptiveRecommendationState(candidateCount int) adaptiveState {
-	return adaptiveState{
-		plannerState: plannerState{selected: make(map[string]bool, candidateCount)},
-		features:     make(map[string]bool),
-		domains:      make(map[string]bool),
-	}
-}
-
-func adaptiveRecommendationExcludedSet(ids []string) map[string]bool {
-	excluded := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		excluded[id] = true
-	}
-	return excluded
-}
-
-func adaptiveRecommendationExclusionsWith(ids []string, id string) []string {
-	index := sort.SearchStrings(ids, id)
-	if index < len(ids) && ids[index] == id {
-		return ids
-	}
-	result := make([]string, len(ids)+1)
-	copy(result, ids[:index])
-	result[index] = id
-	copy(result[index+1:], ids[index:])
-	return result
+	return nil,
+		roots,
+		evaluations,
+		missingRequiredFeatures(request.RequiredFeatureKeys, state.features),
+		missingRequiredDomains(request.RequiredDomainKeys, state.domains),
+		nil
 }
 
 func betterAdaptiveRecommendationOption(candidate, current *adaptiveRecommendationOption) bool {
@@ -244,13 +252,14 @@ func adaptiveClosureUnmetGoalContribution(closure []string, evidence map[string]
 	return len(features) + len(domains)
 }
 
+func containsSortedString(values []string, target string) bool {
+	index := sort.SearchStrings(values, target)
+	return index < len(values) && values[index] == target
+}
+
 func joinMissingGoals(values []string) string {
 	if len(values) == 0 {
 		return "none"
 	}
-	result := values[0]
-	for _, value := range values[1:] {
-		result += "," + value
-	}
-	return result
+	return strings.Join(values, ",")
 }
