@@ -234,7 +234,7 @@ func adaptiveClosureEvidenceReasons(closure []string, evidence map[string]Adapti
 		if !item.MaintenanceEvidenceCurrent {
 			reasons = append(reasons, fmt.Sprintf("candidate %q maintenance evidence is stale", id))
 		}
-		if (item.MaintenanceState == "deprecated" || item.MaintenanceState == "unknown") && !item.RequiredInfrastructure {
+		if item.MaintenanceState == "deprecated" || item.MaintenanceState == "unknown" {
 			reasons = append(reasons, fmt.Sprintf("candidate %q maintenance state is not admissible", id))
 		}
 		if !item.DependencyClosureComplete {
