@@ -106,21 +106,20 @@ func adaptiveConflictReasons(closure []string, candidates map[string]Candidate, 
 	for _, id := range closure {
 		inClosure[id] = true
 	}
-	orderedClosure := append([]string(nil), closure...)
-	sort.Strings(orderedClosure)
-	selectedIDs := make([]string, 0, len(selected))
-	for id := range selected {
-		selectedIDs = append(selectedIDs, id)
-	}
-	sort.Strings(selectedIDs)
+
+	// The returned reason set is sorted and de-duplicated below, so sorting the
+	// closure and selected IDs before collecting reasons adds no determinism.
+	// Avoiding those per-candidate copies and sorts is material after a 5,000-MOD
+	// frontier has been reached and the remaining catalog still needs complete
+	// blocker accounting.
 	reasons := make([]string, 0)
-	for _, id := range orderedClosure {
+	for _, id := range closure {
 		for _, conflict := range candidates[id].Conflicts {
 			if selected[conflict] || inClosure[conflict] {
 				reasons = append(reasons, fmt.Sprintf("candidate %q conflicts with %q", id, conflict))
 			}
 		}
-		for _, selectedID := range selectedIDs {
+		for selectedID := range selected {
 			for _, conflict := range candidates[selectedID].Conflicts {
 				if conflict == id {
 					reasons = append(reasons, fmt.Sprintf("selected candidate %q conflicts with %q", selectedID, id))
