@@ -77,7 +77,7 @@
       "git_blob_sha": "6d901c57908bcda35f7bf5e8d111114a8a6e6aaf"
     },
     "internal/modexpansion/canary.go": {
-      "git_blob_sha": "bcdc77c255abc70c179b5a21500a96c895be9d2a"
+      "git_blob_sha": "a19d677b90d8140bb910d5ea15962aeba1dc30a1"
     },
     "internal/modexpansion/canary_test.go": {
       "git_blob_sha": "228ada30ac6459b8c4689e24a10f855ea6eee25e"
