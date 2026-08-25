@@ -2,7 +2,7 @@
   "schema_version": "modops.event142-expansion-evidence-contract.v1",
   "event": 142,
   "parent_event": 141,
-  "scope": "DEVELOPMENT_BASELINE_SET_GRAPH_AND_RESOURCE_AWARE_EXPANSION_ONLY",
+  "scope": "DEVELOPMENT_BASELINE_EXPANSION_AND_REPLACEMENT_MIGRATION_CORE_ONLY",
   "development_only": true,
   "production_scope_included": false,
   "event141_validated_base_required": true,
@@ -43,9 +43,11 @@
   "plugin_budget_ceiling_required": true,
   "resource_budget_fail_closed_required": true,
   "zero_resource_budget_grants_additional_authority": false,
-  "scene_residency_model_complete": true,
-  "shader_cache_cost_model_complete": true,
-  "visual_profile_vram_cost_model_complete": true,
+  "scene_residency_model_complete": false,
+  "shader_cache_cost_model_complete": false,
+  "visual_profile_vram_cost_model_complete": false,
+  "current_resource_values_are_conservative_aggregate_evidence": true,
+  "synthetic_or_aggregate_resource_budget_must_not_claim_runtime_qualification": true,
   "overflow_safe_resource_aggregation_required": true,
   "resource_evidence_complete_coverage_required": true,
   "resource_evidence_reviewed_required": true,
@@ -66,8 +68,26 @@
   "replacement_target_executable_as_expansion_addition": false,
   "automatic_replacement_authorized": false,
   "automatic_mod_deletion_authorized": false,
+  "replacement_migration_bundle_core_required": true,
+  "replacement_migration_bundle_schema_version": "modops.event142-replacement-migration-bundle.v1",
+  "replacement_migration_exact_baseline_identity_binding_required": true,
+  "replacement_migration_exact_feature_ontology_identity_binding_required": true,
+  "replacement_migration_exact_source_and_destination_node_identity_required": true,
+  "replacement_migration_many_to_one_and_one_to_many_supported": true,
+  "replacement_migration_typed_relations_required": true,
+  "replacement_migration_source_disposition_complete_required": true,
+  "replacement_migration_destination_coverage_complete_required": true,
+  "replacement_migration_required_legacy_exact_retention_required": true,
+  "replacement_migration_ambiguous_double_replacement_rejected": true,
+  "replacement_migration_cycles_rejected": true,
+  "replacement_migration_feature_disposition_complete_required": true,
+  "replacement_migration_non_optional_feature_removal_rejected": true,
+  "replacement_migration_invalidation_graph_complete_required": true,
+  "replacement_migration_deterministic_identity_required": true,
+  "replacement_migration_input_order_independence_required": true,
+  "replacement_migration_execution_authorized": false,
   "strict_event141_input_surface_preserved": true,
-  "strict_raw_json_cli_admission_complete": true,
+  "strict_raw_json_cli_admission_complete": false,
   "strict_json_duplicate_keys_rejected": true,
   "strict_json_unknown_fields_rejected": true,
   "strict_json_trailing_values_rejected": true,
@@ -97,13 +117,18 @@
     "candidate_catalog_ceiling": 25000,
     "resource_evidence_ceiling": 25000,
     "replacement_edge_ceiling": 25000,
+    "migration_source_node_ceiling": 5000,
+    "migration_destination_node_ceiling": 5000,
+    "migration_relation_ceiling": 25000,
+    "migration_feature_disposition_ceiling": 4096,
     "reference_ceiling_per_candidate": 4096,
     "feature_key_ceiling_per_candidate": 128,
     "domain_key_ceiling_per_candidate": 32,
     "required_feature_goal_ceiling": 2048,
     "required_domain_goal_ceiling": 64,
     "full_plugin_budget_ceiling": 254,
-    "light_plugin_budget_ceiling": 4096
+    "light_plugin_budget_ceiling": 4096,
+    "migration_invalidation_artifact_ceiling": 25000
   },
   "required_workflow": ".github/workflows/pr-event142-self-hosted-validation.yml",
   "required_package": "./internal/modexpansion",
@@ -131,11 +156,24 @@
     "TestStrictExpansionRejectsUnsortedEvent141FeatureEvidence",
     "TestStrictExpansionRejectsEvent141DependencyCycle",
     "TestStrictExpansionRejectsEvent141AdaptiveRiskCeilingDrift",
-    "TestStrictExpansionAcceptsValidatedFixture"
+    "TestStrictExpansionAcceptsValidatedFixture",
+    "TestReplacementMigrationBundleSupportsManyToOneAndOneToMany",
+    "TestReplacementMigrationBundleRejectsIncompleteSourceSetCoverage",
+    "TestReplacementMigrationBundleRejectsAmbiguousDoubleReplacement",
+    "TestReplacementMigrationBundleRejectsReplacementCycle",
+    "TestReplacementMigrationBundleRequiresCompleteInvalidationClassCoverage",
+    "TestReplacementMigrationBundleRequiresCompleteFeatureDisposition",
+    "TestReplacementMigrationBundleRejectsRequiredFeatureRemovalAgainstOntology",
+    "TestReplacementMigrationBundleRetainedLegacyRequiresExactIdentity",
+    "TestReplacementMigrationBundleIsDeterministicAcrossInputOrder",
+    "TestMigrationInvalidationGraphRequiresExactArtifactCoverage",
+    "TestMigrationInvalidationGraphRejectsDuplicateArtifactClassification",
+    "TestMigrationInvalidationGraphRequiresNotApplicableForEmptyClass",
+    "TestMigrationInvalidationGraphIsDeterministicAcrossInputOrder"
   ],
   "bound_files": {
     "config/event142-expansion-evidence-policy.json": {
-      "git_blob_sha": "5836e6c82bc243abf57904e826465bfc504ea215"
+      "git_blob_sha": "7bbb65a687c1c34dbb46d779e3b0d862ea228bd2"
     },
     ".github/workflows/pr-event142-self-hosted-validation.yml": {
       "git_blob_sha": "e38a03021ffa50d041884fbab0d32423f7c671f2"
@@ -173,6 +211,9 @@
     "internal/modexpansion/upstream.go": {
       "git_blob_sha": "474838e5a1b7d462ab63a75bf07338c29ded1ecc"
     },
+    "internal/modexpansion/migration_bundle.go": {
+      "git_blob_sha": "484e31283256c5460f8c889194ad1170e534f1c6"
+    },
     "internal/modexpansion/expansion_test.go": {
       "git_blob_sha": "1fa52ae3097c099df2ac8f8a10c0b9f581f622fb"
     },
@@ -182,6 +223,9 @@
     "internal/modexpansion/upstream_test.go": {
       "git_blob_sha": "381075d4b22a72647c39bedb3ba718bb5c9d1b03"
     },
+    "internal/modexpansion/migration_bundle_test.go": {
+      "git_blob_sha": "c9ee3133a21e8bbefaa5d8a9ddce312ac767e35d"
+    },
     "config/event141-adaptive-5000-lifecycle-contract.json": {
       "git_blob_sha": "7b7da8e05edd419afc3d350a6ca2f08d0ce86989"
     },
@@ -190,6 +234,12 @@
     },
     "config/event141-adaptive-5000-lifecycle-validation-receipt.json": {
       "git_blob_sha": "83434b1e40318994b08dd0c6cc394005ee9ddda4"
+    },
+    "internal/modexpansion/migration_invalidation.go": {
+      "git_blob_sha": "809a206b4ee008aa2715d670e3abc3ff129f1f5c"
+    },
+    "internal/modexpansion/migration_invalidation_test.go": {
+      "git_blob_sha": "2907e784cb6cfae2c502ee40c3745673df13284b"
     }
   },
   "safety_boundary": {
@@ -210,5 +260,18 @@
     "public_snapshot_authorized": false,
     "automatic_mod_deletion_authorized": false,
     "automatic_replacement_authorized": false
-  }
+  },
+  "expansion_strict_raw_json_cli_admission_complete": true,
+  "replacement_migration_strict_raw_json_cli_admission_complete": false,
+  "replacement_invalidation_graph_core_required": true,
+  "replacement_invalidation_graph_schema_version": "modops.event142-replacement-invalidation-graph.v1",
+  "replacement_invalidation_exact_migration_bundle_binding_required": true,
+  "replacement_invalidation_source_affected_artifact_set_required": true,
+  "replacement_invalidation_exact_one_to_one_artifact_disposition_coverage_required": true,
+  "replacement_invalidation_duplicate_artifact_classification_rejected": true,
+  "replacement_invalidation_empty_class_must_be_not_applicable": true,
+  "replacement_invalidation_affected_class_may_not_be_not_applicable": true,
+  "replacement_invalidation_deterministic_identity_required": true,
+  "replacement_invalidation_input_order_independence_required": true,
+  "replacement_invalidation_execution_authorized": false
 }
