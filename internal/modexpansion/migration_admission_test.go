@@ -102,6 +102,24 @@ func TestReplacementMigrationControlAdmissionRejectsEmptyBaseline(t *testing.T) 
 	}
 }
 
+func TestReplacementMigrationControlAdmissionRejectsMissingBaselineProvenanceIdentity(t *testing.T) {
+	ontology := testMigrationAdmissionOntology()
+	baseline := testMigrationAdmissionBaseline(ontology)
+	baseline.BaselinePlanSHA256 = ""
+	baseline.GraphSHA256 = baselineGraphIdentity(baseline)
+	bundle, graph := testMigrationInvalidationGraph(t)
+	bundle.BaselineSetGraphSHA256 = baseline.GraphSHA256
+	bundle.FeatureOntologySHA256 = ontology.OntologySHA256
+	bundle.BundleSHA256 = replacementMigrationBundleIdentity(bundle)
+	graph.MigrationBundleSHA256 = bundle.BundleSHA256
+	graph.GraphSHA256 = replacementInvalidationGraphIdentity(graph)
+
+	_, err := AdmitReplacementMigrationControlDocuments(ontology, baseline, bundle, graph)
+	if err == nil || !strings.Contains(err.Error(), "provenance identities") {
+		t.Fatalf("expected baseline provenance-identity failure, got %v", err)
+	}
+}
+
 func TestReplacementMigrationControlAdmissionRejectsBaselineFeatureProfileDrift(t *testing.T) {
 	ontology := testMigrationAdmissionOntology()
 	baseline := testMigrationAdmissionBaseline(ontology)
@@ -158,6 +176,24 @@ func TestReplacementMigrationControlAdmissionRejectsUnknownBaselineFeature(t *te
 	_, err := AdmitReplacementMigrationControlDocuments(ontology, baseline, bundle, graph)
 	if err == nil || !strings.Contains(err.Error(), "unknown or deprecated ontology feature") {
 		t.Fatalf("expected baseline ontology-feature failure, got %v", err)
+	}
+}
+
+func TestReplacementMigrationControlAdmissionRejectsUnreviewedBaselineProvider(t *testing.T) {
+	ontology := testMigrationAdmissionOntology()
+	ontology.Features[1].ProviderCandidateIDs = []string{"other-provider"}
+	ontology.OntologySHA256 = featureOntologyIdentity(ontology)
+	baseline := testMigrationAdmissionBaseline(ontology)
+	bundle, graph := testMigrationInvalidationGraph(t)
+	bundle.BaselineSetGraphSHA256 = baseline.GraphSHA256
+	bundle.FeatureOntologySHA256 = ontology.OntologySHA256
+	bundle.BundleSHA256 = replacementMigrationBundleIdentity(bundle)
+	graph.MigrationBundleSHA256 = bundle.BundleSHA256
+	graph.GraphSHA256 = replacementInvalidationGraphIdentity(graph)
+
+	_, err := AdmitReplacementMigrationControlDocuments(ontology, baseline, bundle, graph)
+	if err == nil || !strings.Contains(err.Error(), "not a reviewed provider") {
+		t.Fatalf("expected baseline provider-binding failure, got %v", err)
 	}
 }
 
