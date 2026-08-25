@@ -18,7 +18,7 @@ func validateAdaptiveCatalogBounds(catalog Catalog) error {
 		if candidate.Name == "" || len(candidate.Name) > maxAdaptiveCandidateName || strings.TrimSpace(candidate.Name) != candidate.Name || containsAdaptiveControl(candidate.Name) || looksLikeAdaptiveLocalPath(candidate.Name) {
 			return fmt.Errorf("candidate %q has invalid bounded name", candidate.ID)
 		}
-		if len(candidate.Category) > maxAdaptiveCategoryLength || containsAdaptiveControl(candidate.Category) || looksLikeAdaptiveLocalPath(candidate.Category) {
+		if len(candidate.Category) > maxAdaptiveCategoryLength || strings.TrimSpace(candidate.Category) != candidate.Category || containsAdaptiveControl(candidate.Category) || looksLikeAdaptiveLocalPath(candidate.Category) {
 			return fmt.Errorf("candidate %q has invalid bounded category", candidate.ID)
 		}
 		if len(candidate.Dependencies) > maxAdaptiveReferencesPerMod || len(candidate.Conflicts) > maxAdaptiveReferencesPerMod {
@@ -78,7 +78,7 @@ func validAdaptiveCandidateID(value string) bool {
 
 func containsAdaptiveControl(value string) bool {
 	for _, r := range value {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return true
 		}
 	}

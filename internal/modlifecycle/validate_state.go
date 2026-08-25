@@ -71,7 +71,7 @@ func validCanonicalIdentity(value string) bool {
 		return false
 	}
 	for _, r := range value {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return false
 		}
 	}
@@ -83,7 +83,8 @@ func validCanonicalIdentity(value string) bool {
 
 func looksLikeAbsoluteOrRedirectingPath(value string) bool {
 	normalized := strings.ReplaceAll(value, "\\", "/")
-	if strings.Contains(normalized, "://") || strings.HasPrefix(normalized, "/") || strings.HasPrefix(normalized, "~/") {
+	lower := strings.ToLower(normalized)
+	if strings.Contains(normalized, "://") || strings.HasPrefix(normalized, "/") || strings.HasPrefix(normalized, "~/") || strings.HasPrefix(lower, "file:") {
 		return true
 	}
 	if len(normalized) >= 3 && ((normalized[0] >= 'A' && normalized[0] <= 'Z') || (normalized[0] >= 'a' && normalized[0] <= 'z')) && normalized[1] == ':' && normalized[2] == '/' {

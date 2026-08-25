@@ -141,10 +141,10 @@ func buildInitialFrameworkRecommendationAttempt(
 	for len(state.selected) < target {
 		var best *adaptiveRecommendationOption
 		for _, id := range ids {
-			evaluations++
-			if evaluations > evaluationBudget {
+			if evaluations >= evaluationBudget {
 				return nil, roots, evaluations, nil, nil, fmt.Errorf("%w: recommendation search exceeded %d deterministic option evaluations", ErrPlanInfeasible, maxAdaptiveRecommendationEvaluations)
 			}
+			evaluations++
 			if excluded[id] || state.selected[id] || (evidence[id].RequiredInfrastructure && len(evidence[id].FeatureKeys) == 0) {
 				continue
 			}
