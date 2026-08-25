@@ -236,7 +236,7 @@
       "git_blob_sha": "83434b1e40318994b08dd0c6cc394005ee9ddda4"
     },
     "internal/modexpansion/migration_invalidation.go": {
-      "git_blob_sha": "809a206b4ee008aa2715d670e3abc3ff129f1f5c"
+      "git_blob_sha": "96f30a30d1317d6d2ccba13873a5d00dca1a3a3c"
     },
     "internal/modexpansion/migration_invalidation_test.go": {
       "git_blob_sha": "2907e784cb6cfae2c502ee40c3745673df13284b"
