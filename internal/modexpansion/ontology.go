@@ -28,15 +28,15 @@ const (
 )
 
 type FeatureOntology struct {
-	SchemaVersion                 string            `json:"schema_version"`
-	OntologyVersion               string            `json:"ontology_version"`
-	DomainKeys                    []string          `json:"domain_keys"`
-	Features                      []OntologyFeature `json:"features"`
-	Aliases                       []FeatureAlias    `json:"aliases,omitempty"`
-	OntologySHA256                string            `json:"ontology_sha256"`
-	ProposalOnly                  bool              `json:"proposal_only"`
-	FilesystemWriteAuthorized     bool              `json:"filesystem_write_authorized"`
-	NetworkCallsAuthorized        bool              `json:"network_calls_authorized"`
+	SchemaVersion                string            `json:"schema_version"`
+	OntologyVersion              string            `json:"ontology_version"`
+	DomainKeys                   []string          `json:"domain_keys"`
+	Features                     []OntologyFeature `json:"features"`
+	Aliases                      []FeatureAlias    `json:"aliases,omitempty"`
+	OntologySHA256               string            `json:"ontology_sha256"`
+	ProposalOnly                 bool              `json:"proposal_only"`
+	FilesystemWriteAuthorized    bool              `json:"filesystem_write_authorized"`
+	NetworkCallsAuthorized       bool              `json:"network_calls_authorized"`
 	FormalProfileWriteAuthorized bool              `json:"formal_profile_write_authorized"`
 	ModActivationAuthorized      bool              `json:"mod_activation_authorized"`
 	LOOTExecutionAuthorized      bool              `json:"loot_execution_authorized"`
@@ -45,12 +45,12 @@ type FeatureOntology struct {
 }
 
 type OntologyFeature struct {
-	FeatureID             string   `json:"feature_id"`
-	DomainKey             string   `json:"domain_key"`
-	Class                 string   `json:"class"`
-	ReviewEvidenceSHA256  string   `json:"review_evidence_sha256"`
-	ProviderCandidateIDs  []string `json:"provider_candidate_ids"`
-	Deprecated            bool     `json:"deprecated"`
+	FeatureID              string   `json:"feature_id"`
+	DomainKey              string   `json:"domain_key"`
+	Class                  string   `json:"class"`
+	ReviewEvidenceSHA256   string   `json:"review_evidence_sha256"`
+	ProviderCandidateIDs   []string `json:"provider_candidate_ids"`
+	Deprecated             bool     `json:"deprecated"`
 	SupersededByFeatureIDs []string `json:"superseded_by_feature_ids,omitempty"`
 }
 
@@ -62,18 +62,18 @@ type FeatureAlias struct {
 }
 
 type FoundationReference struct {
-	SchemaVersion                 string   `json:"schema_version"`
-	OntologyVersion               string   `json:"ontology_version"`
-	OntologySHA256                string   `json:"ontology_sha256"`
-	Event141FeatureProfileSHA256  string   `json:"event141_feature_profile_sha256"`
-	RequiredDomainKeys            []string `json:"required_domain_keys"`
-	RequiredFeatureIDs            []string `json:"required_feature_ids"`
-	OptionalFeatureIDs            []string `json:"optional_feature_ids,omitempty"`
-	ProviderCandidateIDs          []string `json:"provider_candidate_ids"`
-	FoundationSHA256              string   `json:"foundation_sha256"`
-	ProposalOnly                  bool     `json:"proposal_only"`
-	FilesystemWriteAuthorized     bool     `json:"filesystem_write_authorized"`
-	NetworkCallsAuthorized        bool     `json:"network_calls_authorized"`
+	SchemaVersion                string   `json:"schema_version"`
+	OntologyVersion              string   `json:"ontology_version"`
+	OntologySHA256               string   `json:"ontology_sha256"`
+	Event141FeatureProfileSHA256 string   `json:"event141_feature_profile_sha256"`
+	RequiredDomainKeys           []string `json:"required_domain_keys"`
+	RequiredFeatureIDs           []string `json:"required_feature_ids"`
+	OptionalFeatureIDs           []string `json:"optional_feature_ids,omitempty"`
+	ProviderCandidateIDs         []string `json:"provider_candidate_ids"`
+	FoundationSHA256             string   `json:"foundation_sha256"`
+	ProposalOnly                 bool     `json:"proposal_only"`
+	FilesystemWriteAuthorized    bool     `json:"filesystem_write_authorized"`
+	NetworkCallsAuthorized       bool     `json:"network_calls_authorized"`
 	FormalProfileWriteAuthorized bool     `json:"formal_profile_write_authorized"`
 	ModActivationAuthorized      bool     `json:"mod_activation_authorized"`
 	LOOTExecutionAuthorized      bool     `json:"loot_execution_authorized"`
