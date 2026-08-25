@@ -105,7 +105,8 @@
     "required_feature_goal_ceiling": 2048,
     "required_domain_goal_ceiling": 64,
     "full_plugin_budget_ceiling": 254,
-    "light_plugin_budget_ceiling": 4096
+    "light_plugin_budget_ceiling": 4096,
+    "migration_invalidation_artifact_ceiling": 25000
   },
   "public_release_boundary": {
     "clean_export_without_git_history_required": true,
@@ -133,5 +134,22 @@
     "public_snapshot_authorized": false,
     "automatic_mod_deletion_authorized": false,
     "automatic_replacement_authorized": false
+  },
+  "replacement_invalidation_graph": {
+    "schema_version": "modops.event142-replacement-invalidation-graph.v1",
+    "core_subgate_required": true,
+    "exact_migration_bundle_identity_binding_required": true,
+    "source_affected_artifact_set_required": true,
+    "exact_one_to_one_artifact_disposition_coverage_required": true,
+    "duplicate_artifact_classification_rejected": true,
+    "canonical_invalidation_class_required": true,
+    "empty_class_must_be_not_applicable": true,
+    "affected_class_may_not_be_not_applicable": true,
+    "deterministic_canonical_identity_required": true,
+    "input_order_independence_required": true,
+    "execution_neutral": true,
+    "proposal_only": true,
+    "automatic_replacement_authorized": false,
+    "automatic_deletion_authorized": false
   }
 }
