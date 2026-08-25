@@ -4,7 +4,7 @@
   "development_only": true,
   "proposal_only": true,
   "subgate": "canary_rollback_cleanup",
-  "request_revision": 5,
+  "request_revision": 6,
   "exact_head_validation_requested": true,
   "runtime_action_authorized": false,
   "filesystem_write_authorized": false,
