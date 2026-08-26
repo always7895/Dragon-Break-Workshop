@@ -93,6 +93,8 @@ func TestRuntimeEvidenceHandoffRejectsCandidateReviewBindingDrift(t *testing.T) 
 	bundle, canaryProposal := testRuntimeEvidenceHandoffFixture(t)
 	canaryProposal.Candidates[0].ReviewSHA256 = strings.Repeat("D", 64)
 	canaryProposal.ProposalSHA256 = canaryProposalIdentity(canaryProposal)
+	bundle.CanaryRollbackCleanupProposalSHA256 = canaryProposal.ProposalSHA256
+	bundle.BundleSHA256 = developmentPlanningBundleIdentity(bundle)
 	_, err := BuildEvent142RuntimeEvidenceHandoff(bundle, canaryProposal)
 	if err == nil || !strings.Contains(err.Error(), "identity or review binding drift") {
 		t.Fatalf("expected candidate review-binding rejection, got %v", err)
