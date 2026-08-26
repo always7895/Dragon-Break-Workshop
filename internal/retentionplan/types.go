@@ -9,13 +9,13 @@ const (
 )
 
 const (
-	KindModArchive           = "mod_archive"
-	KindTranslationPackage   = "translation_package"
-	KindCompatibilityPatch   = "compatibility_patch"
-	KindGeneratedOutput      = "generated_output"
-	KindProjectEvidence      = "project_evidence"
-	KindRollbackMaterial     = "rollback_material"
-	KindHistoricalEvidence   = "historical_evidence"
+	KindModArchive         = "mod_archive"
+	KindTranslationPackage = "translation_package"
+	KindCompatibilityPatch = "compatibility_patch"
+	KindGeneratedOutput    = "generated_output"
+	KindProjectEvidence    = "project_evidence"
+	KindRollbackMaterial   = "rollback_material"
+	KindHistoricalEvidence = "historical_evidence"
 )
 
 const (
@@ -55,23 +55,23 @@ type InputDocument struct {
 }
 
 type Artifact struct {
-	ID                         string `json:"id"`
-	Kind                       string `json:"kind"`
-	SourceIdentitySHA256       string `json:"source_identity_sha256"`
-	ContentSHA256              string `json:"content_sha256"`
-	SizeBytes                  uint64 `json:"size_bytes"`
-	InstalledState             string `json:"installed_state"`
-	ReplacementState           string `json:"replacement_state"`
-	ReplacementCoverageSHA256  string `json:"replacement_coverage_sha256,omitempty"`
-	RollbackEvidenceSHA256     string `json:"rollback_evidence_sha256,omitempty"`
-	ModsetFreezeEvidenceSHA256 string `json:"modset_freeze_evidence_sha256,omitempty"`
-	ExactIdentityVerified      bool   `json:"exact_identity_verified"`
-	InstalledStateVerified     bool   `json:"installed_state_verified"`
-	ReplacementCoverageComplete bool `json:"replacement_coverage_complete"`
-	RollbackEvidenceComplete   bool   `json:"rollback_evidence_complete"`
-	ModsetFreezeEvidenceComplete bool `json:"modset_freeze_evidence_complete"`
-	ProjectEvidenceRequired    bool   `json:"project_evidence_required"`
-	RollbackMaterialRequired   bool   `json:"rollback_material_required"`
+	ID                           string `json:"id"`
+	Kind                         string `json:"kind"`
+	SourceIdentitySHA256         string `json:"source_identity_sha256"`
+	ContentSHA256                string `json:"content_sha256"`
+	SizeBytes                    uint64 `json:"size_bytes"`
+	InstalledState               string `json:"installed_state"`
+	ReplacementState             string `json:"replacement_state"`
+	ReplacementCoverageSHA256    string `json:"replacement_coverage_sha256,omitempty"`
+	RollbackEvidenceSHA256       string `json:"rollback_evidence_sha256,omitempty"`
+	ModsetFreezeEvidenceSHA256   string `json:"modset_freeze_evidence_sha256,omitempty"`
+	ExactIdentityVerified        bool   `json:"exact_identity_verified"`
+	InstalledStateVerified       bool   `json:"installed_state_verified"`
+	ReplacementCoverageComplete  bool   `json:"replacement_coverage_complete"`
+	RollbackEvidenceComplete     bool   `json:"rollback_evidence_complete"`
+	ModsetFreezeEvidenceComplete bool   `json:"modset_freeze_evidence_complete"`
+	ProjectEvidenceRequired      bool   `json:"project_evidence_required"`
+	RollbackMaterialRequired     bool   `json:"rollback_material_required"`
 }
 
 type Decision struct {
@@ -115,15 +115,15 @@ type SafetyBoundary struct {
 }
 
 type Plan struct {
-	SchemaVersion                    string         `json:"schema_version"`
-	Event                            int            `json:"event"`
-	ParentEvent                      int            `json:"parent_event"`
-	EvaluationUnix                   int64          `json:"evaluation_unix"`
-	Decisions                        []Decision     `json:"decisions"`
-	Counts                           Counts         `json:"counts"`
-	CompleteArtifactAccounting       bool           `json:"complete_artifact_accounting"`
-	ImmediatePreDeleteRevalidationRequired bool      `json:"immediate_pre_delete_revalidation_required"`
-	DeletionExecutorIncluded         bool           `json:"deletion_executor_included"`
-	Safety                           SafetyBoundary `json:"safety"`
-	PlanSHA256                       string         `json:"plan_sha256"`
+	SchemaVersion                          string         `json:"schema_version"`
+	Event                                  int            `json:"event"`
+	ParentEvent                            int            `json:"parent_event"`
+	EvaluationUnix                         int64          `json:"evaluation_unix"`
+	Decisions                              []Decision     `json:"decisions"`
+	Counts                                 Counts         `json:"counts"`
+	CompleteArtifactAccounting             bool           `json:"complete_artifact_accounting"`
+	ImmediatePreDeleteRevalidationRequired bool           `json:"immediate_pre_delete_revalidation_required"`
+	DeletionExecutorIncluded               bool           `json:"deletion_executor_included"`
+	Safety                                 SafetyBoundary `json:"safety"`
+	PlanSHA256                             string         `json:"plan_sha256"`
 }
