@@ -50,6 +50,9 @@
   "automatic_push_prohibited": true,
   "automatic_schedule_prohibited": true,
   "automatic_pull_request_target_prohibited": true,
+  "historical_receipt_path_blob_resolution_required": true,
+  "historical_receipt_current_files_must_match_current_tree": true,
+  "historical_receipt_absent_files_must_exist_at_recorded_path_in_git_history": true,
   "explicit_receipt_structure_validation_required": true,
   "receipt_commit_single_parent_required": true,
   "receipt_commit_only_receipt_path_required": true,
@@ -103,7 +106,7 @@
   },
   "bound_files": {
     ".github/workflows/pr-event143-predelete-observation-authority-self-hosted-validation.yml": {
-      "git_blob_sha": "f61e80c20a54e370d041347c7e4c65db0f50dd03"
+      "git_blob_sha": "5a6034d76bbd106125dae3780afd03c3ac97f4de"
     },
     "config/event143-predelete-observation-result-validation-receipt.json": {
       "git_blob_sha": "6aa276dd6de2bfaa9f15b4ec8f6543363c3df0c1"
