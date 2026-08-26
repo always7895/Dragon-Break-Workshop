@@ -139,6 +139,7 @@ type Admission struct {
 	SchemaVersion                          string         `json:"schema_version"`
 	Event                                  int            `json:"event"`
 	ParentEvent                            int            `json:"parent_event"`
+	RetentionInputDocumentSHA256           string         `json:"retention_input_document_sha256"`
 	Event134InputDocumentSHA256            string         `json:"event134_input_document_sha256"`
 	Event134IndexSHA256                    string         `json:"event134_index_sha256"`
 	Event134HandoffSHA256                  string         `json:"event134_handoff_sha256"`
