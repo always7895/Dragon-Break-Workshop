@@ -1,0 +1,89 @@
+{
+  "schema_version": "modops.event142-manual-local-runtime-gate-request-contract.v1",
+  "event": 142,
+  "parent_event": 141,
+  "development_only": true,
+  "execution_neutral_only": true,
+  "validated_manual_capture_bundle_receipt_required": true,
+  "exact_manual_capture_bundle_reconstruction_required": true,
+  "complete_blocked_observation_accounting_required": true,
+  "minimum_required_local_capability_scope_only": true,
+  "separate_explicit_human_authorization_required": true,
+  "authorization_decision_only": true,
+  "capture_attempt_authorized": false,
+  "execution_instruction_emission_authorized": false,
+  "collector_execution_authorized": false,
+  "manual_operator_runtime_action_authorized": false,
+  "filesystem_write_authorized": false,
+  "mod_activation_authorized": false,
+  "loot_execution_authorized": false,
+  "load_order_apply_authorized": false,
+  "cloud_automatic_invocation_authorized": false,
+  "real_runtime_qualification_established": false,
+  "real_runtime_capacity_claimed": false,
+  "strict_raw_json_cli_admission_required": true,
+  "deterministic_output_required": true,
+  "current_required_observation_count": 5,
+  "current_manual_runtime_action_required": true,
+  "current_candidate_activation_required": true,
+  "current_filesystem_mutation_required": true,
+  "current_network_required": false,
+  "required_package": "./internal/modexpansion",
+  "required_cli": "./cmd/modops-event142-manual-local-runtime-gate-request",
+  "required_tests": [
+    "TestRuntimeEvidenceManualGateRequestContractBindings",
+    "TestRuntimeEvidenceManualGateRequestDerivesMinimumBlockedScopeWithoutAuthority",
+    "TestRuntimeEvidenceManualGateRequestIsDeterministic",
+    "TestRuntimeEvidenceManualGateRequestRejectsCaptureBundleDrift",
+    "TestRuntimeEvidenceManualGateRequestRejectsUnexpectedNetworkRequirement"
+  ],
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  },
+  "bound_files": {
+    "cmd/modops-event142-manual-local-runtime-gate-request/main.go": {
+      "git_blob_sha": "5df30d327d829e5b2f0657917d933e258f51086f"
+    },
+    "config/event142-manual-local-evidence-capture-bundle-contract.json": {
+      "git_blob_sha": "fcfde29fbbca41b807c6ecb2ec6a0f19974bee3f"
+    },
+    "config/event142-manual-local-evidence-capture-bundle-validation-receipt.json": {
+      "git_blob_sha": "a349bcf327948b267dfb1996099de6b128a062cb"
+    },
+    "config/event142-manual-local-runtime-gate-request-policy.json": {
+      "git_blob_sha": "df7d1cd703820b1f0bc97c0db8c1708af9aa292d"
+    },
+    "internal/modexpansion/runtime_evidence_manual_gate_request.go": {
+      "git_blob_sha": "9aa7861c01f785477b7e70f15d9beab0a319bba9"
+    },
+    "internal/modexpansion/runtime_evidence_manual_gate_request_contract_test.go": {
+      "git_blob_sha": "46f7673bf521fce6df232b6b248abe8649aa1472"
+    },
+    "internal/modexpansion/runtime_evidence_manual_gate_request_test.go": {
+      "git_blob_sha": "32e8f1521ba2c1217aac429024a01be665a384ff"
+    }
+  }
+}
