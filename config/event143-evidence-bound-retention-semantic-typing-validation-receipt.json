@@ -1,0 +1,116 @@
+{
+  "schema_version": "modops.event143-evidence-bound-retention-semantic-typing-validation-receipt.v1",
+  "event": 143,
+  "parent_event": 142,
+  "scope": "EVIDENCE_BOUND_RETENTION_SEMANTIC_TYPING_ONLY",
+  "development_only": true,
+  "planning_only": true,
+  "production_scope_included": false,
+  "status": "VALIDATED_DEVELOPMENT_SUBGATE",
+  "non_self_validating_receipt": true,
+  "implementation_validation_completed_before_receipt_creation": true,
+  "validated_capabilities": {
+    "validated_strict_admission_base_required": true,
+    "exact_four_kind_semantic_evidence_coverage": true,
+    "artifact_work_product_content_subject_binding": true,
+    "exact_event134_bound_evidence_identity_binding": true,
+    "semantic_evidence_validity_interval_enforced": true,
+    "semantic_evidence_input_order_independent": true,
+    "installed_state_derived_from_typed_record": true,
+    "replacement_coverage_derived_from_typed_record": true,
+    "rollback_completeness_derived_from_typed_record": true,
+    "modset_freeze_completeness_derived_from_typed_record": true,
+    "caller_semantic_claims_authoritative": false,
+    "semantic_evidence_typing_complete": true,
+    "semantic_evidence_trust_complete": false,
+    "semantic_evidence_raw_json_admission_complete": false,
+    "strict_admission_safe_to_delete_enabled": false,
+    "untrusted_semantic_evidence_disposition": "KEEP_UNTIL_MODSET_FREEZE",
+    "deletion_executor_included": false
+  },
+  "validation_lanes": {
+    "exact_head_contract_byte_binding": "PASS",
+    "module_verification_and_canonical_formatting": "PASS",
+    "deterministic_utf8_utf16_secret_scans": "PASS",
+    "full_repository_unit_and_regression_suite": "PASS",
+    "dedicated_event143_retention_tests": "PASS",
+    "dedicated_event143_semantic_typing_tests": "PASS",
+    "event142_validated_base_continuity": "PASS",
+    "event143_core_receipt_continuity": "PASS",
+    "event143_strict_admission_receipt_continuity": "PASS",
+    "legacy_3000_and_event141_5000_scale_continuity": "PASS",
+    "vet_and_windows_race_parity": "PASS",
+    "reproducible_frozen_windows_runtime_identities": "PASS",
+    "read_only_hardware_validation": "PASS",
+    "self_hosted_codeql_sarif": "PASS"
+  },
+  "bound_files": {
+    "config/event143-evidence-bound-retention-contract.json": {
+      "git_blob_sha": "2bd06fa72fa9eb5c1985a32df64827dbfc3f1e8a"
+    },
+    ".github/workflows/pr-event143-self-hosted-validation.yml": {
+      "git_blob_sha": "97f0f03422bd2386e35555025dd898e965e28476"
+    },
+    "config/event143-evidence-bound-retention-policy.json": {
+      "git_blob_sha": "92ec4b01e894a175c7908e49143dc2f530e1b5f7"
+    },
+    "config/event143-evidence-bound-retention-core-validation-receipt.json": {
+      "git_blob_sha": "7a870ffb53498fc93a0fbbeaee86c4faca2e32b1"
+    },
+    "config/event143-evidence-bound-retention-strict-admission-validation-receipt.json": {
+      "git_blob_sha": "fd5ae04889a9711d11b34ec967a78d0343afec0a"
+    },
+    "internal/retentionplan/semantic_evidence.go": {
+      "git_blob_sha": "2c1760df52f03acfe681c985626a5745b1ed3756"
+    },
+    "internal/retentionplan/semantic_evidence_test.go": {
+      "git_blob_sha": "ff26fdb1289834fb682f0e6a345be270f6148db4"
+    },
+    "internal/retentionplan/admission.go": {
+      "git_blob_sha": "7fe33521159fa8626442dc79672c274d9ef7b7f7"
+    },
+    "internal/retentionplan/types.go": {
+      "git_blob_sha": "55b17208375f3260503f13481e9a5553ef6817b0"
+    }
+  },
+  "remaining_event143_gates": [
+    "strict_raw_semantic_evidence_bundle_admission",
+    "semantic_evidence_trust_and_provenance_binding",
+    "safe_to_delete_admission_only_after_complete_typed_trusted_evidence",
+    "future_immediate_pre_delete_identity_revalidation_transaction_separately_authorized"
+  ],
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  },
+  "public_release_boundary": {
+    "clean_export_without_inherited_git_history_required": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_facing_output": false,
+    "development_commit_identity_allowed_in_public_facing_output": false,
+    "local_absolute_path_allowed_in_public_facing_output": false,
+    "profile_name_allowed_in_public_facing_output": false,
+    "os_account_name_allowed_in_public_facing_output": false,
+    "installation_identity_allowed_in_public_facing_output": false,
+    "workflow_job_check_artifact_identity_allowed_in_public_facing_output": false
+  },
+  "receipt_commit_validates_itself": false,
+  "receipt_containing_head_requires_independent_revalidation": true
+}
