@@ -34,7 +34,7 @@ func TestBuildWithTypedSemanticEvidenceRawBindsExactBytesWithoutTrust(t *testing
 	if admission.SemanticEvidenceRawSHA256 != upperHex(rawSum[:]) {
 		t.Fatal("raw semantic evidence bytes are not exactly bound")
 	}
-	if admission.SemanticEvidenceBundleSHA256 != canonicalIdentity(bundle) || admission.SemanticEvidenceBundleSHA256 != admission.TypedAdmission.SemanticEvidenceBundleSHA256 {
+	if admission.SemanticEvidenceBundleSHA256 != canonicalSemanticEvidenceBundleIdentity(bundle) || admission.SemanticEvidenceBundleSHA256 != admission.TypedAdmission.SemanticEvidenceBundleSHA256 {
 		t.Fatal("raw admission lost the canonical semantic evidence identity")
 	}
 	if !validUpperSHA256(admission.AdmissionSHA256) || admission.AdmissionSHA256 != semanticEvidenceRawAdmissionIdentity(admission) {
