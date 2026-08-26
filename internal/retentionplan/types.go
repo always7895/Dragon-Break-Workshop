@@ -1,11 +1,12 @@
 package retentionplan
 
 const (
-	InputSchemaVersion = "modops.event143-retention-plan-input.v1"
-	PlanSchemaVersion  = "modops.event143-retention-plan.v1"
-	EventNumber        = 143
-	ParentEventNumber  = 142
-	MaxArtifacts       = 5000
+	InputSchemaVersion     = "modops.event143-retention-plan-input.v2"
+	PlanSchemaVersion      = "modops.event143-retention-plan.v2"
+	AdmissionSchemaVersion = "modops.event143-retention-admission.v1"
+	EventNumber            = 143
+	ParentEventNumber      = 142
+	MaxArtifacts           = 5000
 )
 
 const (
@@ -46,6 +47,7 @@ const (
 	BlockReplacementIncomplete   = "replacement_coverage_incomplete"
 	BlockRollbackEvidenceMissing = "rollback_evidence_incomplete"
 	BlockModsetFreezeMissing     = "modset_freeze_evidence_incomplete"
+	BlockSemanticEvidenceTyping  = "semantic_evidence_typing_incomplete"
 )
 
 type InputDocument struct {
@@ -57,10 +59,12 @@ type InputDocument struct {
 type Artifact struct {
 	ID                           string `json:"id"`
 	Kind                         string `json:"kind"`
+	WorkProductID                string `json:"work_product_id,omitempty"`
 	SourceIdentitySHA256         string `json:"source_identity_sha256"`
 	ContentSHA256                string `json:"content_sha256"`
 	SizeBytes                    uint64 `json:"size_bytes"`
 	InstalledState               string `json:"installed_state"`
+	InstalledStateEvidenceSHA256 string `json:"installed_state_evidence_sha256,omitempty"`
 	ReplacementState             string `json:"replacement_state"`
 	ReplacementCoverageSHA256    string `json:"replacement_coverage_sha256,omitempty"`
 	RollbackEvidenceSHA256       string `json:"rollback_evidence_sha256,omitempty"`
@@ -77,8 +81,10 @@ type Artifact struct {
 type Decision struct {
 	ArtifactID                     string   `json:"artifact_id"`
 	ArtifactKind                   string   `json:"artifact_kind"`
+	WorkProductID                  string   `json:"work_product_id,omitempty"`
 	SourceIdentitySHA256           string   `json:"source_identity_sha256"`
 	ContentSHA256                  string   `json:"content_sha256"`
+	ArtifactInputSHA256            string   `json:"artifact_input_sha256"`
 	Disposition                    string   `json:"disposition"`
 	Blockers                       []string `json:"blockers"`
 	ImmediatePreDeleteRevalidation bool     `json:"immediate_pre_delete_revalidation_required"`
@@ -119,6 +125,7 @@ type Plan struct {
 	Event                                  int            `json:"event"`
 	ParentEvent                            int            `json:"parent_event"`
 	EvaluationUnix                         int64          `json:"evaluation_unix"`
+	InputSHA256                            string         `json:"input_sha256"`
 	Decisions                              []Decision     `json:"decisions"`
 	Counts                                 Counts         `json:"counts"`
 	CompleteArtifactAccounting             bool           `json:"complete_artifact_accounting"`
@@ -126,4 +133,22 @@ type Plan struct {
 	DeletionExecutorIncluded               bool           `json:"deletion_executor_included"`
 	Safety                                 SafetyBoundary `json:"safety"`
 	PlanSHA256                             string         `json:"plan_sha256"`
+}
+
+type Admission struct {
+	SchemaVersion                          string         `json:"schema_version"`
+	Event                                  int            `json:"event"`
+	ParentEvent                            int            `json:"parent_event"`
+	Event134InputDocumentSHA256            string         `json:"event134_input_document_sha256"`
+	Event134IndexSHA256                    string         `json:"event134_index_sha256"`
+	Event134HandoffSHA256                  string         `json:"event134_handoff_sha256"`
+	Plan                                   Plan           `json:"plan"`
+	ExactUpstreamArchiveEvidenceBinding    bool           `json:"exact_upstream_archive_evidence_binding"`
+	UpstreamEvidenceSubjectBindingVerified bool           `json:"upstream_evidence_subject_binding_verified"`
+	CallerExactIdentityClaimAuthoritative  bool           `json:"caller_exact_identity_claim_authoritative"`
+	SemanticEvidenceTypingComplete         bool           `json:"semantic_evidence_typing_complete"`
+	StrictAdmissionSafeToDeleteEnabled     bool           `json:"strict_admission_safe_to_delete_enabled"`
+	StrictRawJSONCLIAdmission              bool           `json:"strict_raw_json_cli_admission"`
+	Safety                                 SafetyBoundary `json:"safety"`
+	AdmissionSHA256                        string         `json:"admission_sha256"`
 }
