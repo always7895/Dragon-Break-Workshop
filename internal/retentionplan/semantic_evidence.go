@@ -17,8 +17,8 @@ const (
 const (
 	SemanticKindInstalledState      = "installed_state"
 	SemanticKindReplacementCoverage = "replacement_coverage"
-	SemanticKindRollback             = "rollback"
-	SemanticKindModsetFreeze         = "modset_freeze"
+	SemanticKindRollback            = "rollback"
+	SemanticKindModsetFreeze        = "modset_freeze"
 )
 
 const (
