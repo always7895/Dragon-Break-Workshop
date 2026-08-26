@@ -4,14 +4,19 @@ package procctl
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"sort"
 	"strconv"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
-const th32csSnapProcess = 0x00000002
+const (
+	th32csSnapProcess             = 0x00000002
+	processTreeTerminationTimeout = 3 * time.Second
+)
 
 var (
 	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
@@ -35,8 +40,79 @@ type processEntry32 struct {
 
 func prepare(cmd *exec.Cmd) {}
 
-func terminateTree(pid int) error {
-	return exec.Command("taskkill.exe", "/PID", strconv.Itoa(pid), "/T", "/F").Run()
+// terminateTree first asks Windows to terminate the complete current tree, then
+// kills the root through its retained process handle so it cannot create more
+// descendants. It keeps a lineage set across process-table snapshots and
+// explicitly reaps every still-live known descendant. Retaining dead parent
+// PIDs in the lineage set is intentional: Windows descendants keep numeric
+// parent IDs after a parent exits, so a one-shot ancestry walk can otherwise
+// lose grandchildren during concurrent teardown.
+func terminateTree(process *os.Process) error {
+	if process == nil || process.Pid <= 0 {
+		return fmt.Errorf("invalid process for Windows process-tree termination")
+	}
+	rootPID := process.Pid
+	known := map[int]bool{rootPID: true}
+	if parents, err := snapshotParents(); err == nil {
+		expandKnownDescendants(known, parents)
+	}
+
+	_ = exec.Command("taskkill.exe", "/PID", strconv.Itoa(rootPID), "/T", "/F").Run()
+	_ = process.Kill()
+
+	deadline := time.Now().Add(processTreeTerminationTimeout)
+	var last []int
+	for {
+		parents, err := snapshotParents()
+		if err != nil {
+			return fmt.Errorf("snapshot process tree during termination: %w", err)
+		}
+		expandKnownDescendants(known, parents)
+		alive := knownProcessesAlive(known, parents)
+		if len(alive) == 0 {
+			return nil
+		}
+		last = alive
+		for _, pid := range alive {
+			if pid == rootPID {
+				_ = process.Kill()
+				continue
+			}
+			_ = exec.Command("taskkill.exe", "/PID", strconv.Itoa(pid), "/T", "/F").Run()
+		}
+		_ = process.Kill()
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("Windows process tree did not converge; residual_pids=%v", last)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func expandKnownDescendants(known map[int]bool, parents map[int]int) {
+	for {
+		added := false
+		for pid, parent := range parents {
+			if pid <= 0 || parent <= 0 || pid == parent || known[pid] || !known[parent] {
+				continue
+			}
+			known[pid] = true
+			added = true
+		}
+		if !added {
+			return
+		}
+	}
+}
+
+func knownProcessesAlive(known map[int]bool, parents map[int]int) []int {
+	alive := make([]int, 0, len(known))
+	for pid := range known {
+		if _, exists := parents[pid]; exists {
+			alive = append(alive, pid)
+		}
+	}
+	sort.Ints(alive)
+	return alive
 }
 
 // processTreeClean independently enumerates the Windows process table and

@@ -4,6 +4,7 @@ package procctl
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -12,8 +13,11 @@ func prepare(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
-func terminateTree(pid int) error {
-	return syscall.Kill(-pid, syscall.SIGKILL)
+func terminateTree(process *os.Process) error {
+	if process == nil || process.Pid <= 0 {
+		return errors.New("invalid process for process-group termination")
+	}
+	return syscall.Kill(-process.Pid, syscall.SIGKILL)
 }
 
 // On Unix every launched command gets its own process group. A surviving

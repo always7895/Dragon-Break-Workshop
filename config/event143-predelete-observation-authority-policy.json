@@ -36,6 +36,10 @@
   "filesystem_mutation_authorized_by_gate": false,
   "future_actual_observation_requires_separate_authorization": true,
   "future_actual_deletion_requires_separate_authorization": true,
+  "validation_process_tree_cleanup_must_converge": true,
+  "windows_timeout_cleanup_retains_lineage_across_snapshots": true,
+  "windows_timeout_cleanup_root_handle_termination_required": true,
+  "windows_timeout_cleanup_stress_iterations": 6,
   "public_release_boundary": {
     "public_snapshot_authorized": false,
     "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,

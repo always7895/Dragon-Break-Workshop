@@ -21,12 +21,19 @@
   "routing_head_workflow_tree_equality_required": true,
   "validation_head_routing_base_ancestry_required": true,
   "explicit_receipt_structure_validation_required": true,
+  "windows_process_tree_cleanup_convergence_hardening_required": true,
+  "windows_process_tree_cleanup_retained_lineage_required": true,
+  "windows_process_tree_cleanup_root_handle_termination_required": true,
+  "windows_process_tree_cleanup_stress_iterations": 6,
   "required_package": "./internal/retentionplan",
   "required_tests": [
     "TestAdmitPreDeleteObservationAuthorizationAcceptsExactReviewedExternalProvenanceWithoutDeletionAuthority",
     "TestAdmitPreDeleteObservationAuthorizationPreservesMismatchFailClosed",
     "TestAdmitPreDeleteObservationAuthorizationRejectsIncompleteOrSyntheticCoverage",
-    "TestAdmitPreDeleteObservationAuthorizationRejectsOverbroadOrNonIndependentAuthority"
+    "TestAdmitPreDeleteObservationAuthorizationRejectsOverbroadOrNonIndependentAuthority",
+    "TestRunWithReportDetectsAndKillsDescendantOnTimeout",
+    "TestExpandKnownDescendantsRetainsExitedParentLineage",
+    "TestKnownProcessesAliveUsesRetainedLineageSet"
   ],
   "required_validation_lanes": [
     "exact_head_contract_and_git_blob_binding",
@@ -35,6 +42,7 @@
     "module_verification_and_canonical_formatting",
     "deterministic_utf8_utf16_secret_scans",
     "full_repository_and_dedicated_regression_suite",
+    "windows_process_tree_cleanup_stress",
     "event143_observation_result_request_and_trusted_semantic_continuity",
     "event142_and_legacy_scale_continuity",
     "go_vet_and_qualified_windows_race",

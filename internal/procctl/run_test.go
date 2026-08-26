@@ -51,23 +51,32 @@ func TestRunWithReportClean(t *testing.T) {
 }
 
 func TestRunWithReportDetectsAndKillsDescendantOnTimeout(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
-	defer cancel()
-	var cmd *exec.Cmd
+	iterations := 1
 	if runtime.GOOS == "windows" {
-		// Pass the complete command string after /c so cmd.exe, not os/exec
-		// argument quoting, owns the start/background and command-chain syntax.
-		// The outer ping keeps the root alive beyond the context deadline while
-		// start /b creates a real descendant for taskkill /T to clean up.
-		cmd = exec.Command("cmd", "/c", `start "" /b cmd /c "ping 127.0.0.1 -n 10 >nul" & ping 127.0.0.1 -n 10 >nul`)
-	} else {
-		cmd = exec.Command("sh", "-c", "sleep 10 & wait")
+		// Exercise the Windows taskkill/root-handle/lineage convergence path
+		// repeatedly. The original one-shot cleanup was timing-sensitive when a
+		// child was created while taskkill was enumerating the tree.
+		iterations = 6
 	}
-	report, err := RunWithReport(ctx, cmd)
-	if err == nil {
-		t.Fatal("expected timeout")
-	}
-	if !report.TimedOut || !report.TerminateRequested || !report.ProcessTreeClean {
-		t.Fatalf("timeout cleanup proof failed: %+v", report)
+	for iteration := 0; iteration < iterations; iteration++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
+		var cmd *exec.Cmd
+		if runtime.GOOS == "windows" {
+			// Pass the complete command string after /c so cmd.exe, not os/exec
+			// argument quoting, owns the start/background and command-chain syntax.
+			// The outer ping keeps the root alive beyond the context deadline while
+			// start /b creates a real descendant for process-tree cleanup.
+			cmd = exec.Command("cmd", "/c", `start "" /b cmd /c "ping 127.0.0.1 -n 10 >nul" & ping 127.0.0.1 -n 10 >nul`)
+		} else {
+			cmd = exec.Command("sh", "-c", "sleep 10 & wait")
+		}
+		report, err := RunWithReport(ctx, cmd)
+		cancel()
+		if err == nil {
+			t.Fatalf("iteration %d: expected timeout", iteration)
+		}
+		if !report.TimedOut || !report.TerminateRequested || !report.ProcessTreeClean {
+			t.Fatalf("iteration %d: timeout cleanup proof failed: %+v", iteration, report)
+		}
 	}
 }

@@ -59,6 +59,10 @@
   "receipt_implementation_parent_identity_required": true,
   "receipt_bound_file_blob_revalidation_required": true,
   "receipt_validation_lane_semantics_revalidation_required": true,
+  "windows_process_tree_cleanup_convergence_hardening_required": true,
+  "windows_process_tree_cleanup_retained_lineage_required": true,
+  "windows_process_tree_cleanup_root_handle_termination_required": true,
+  "windows_process_tree_cleanup_stress_iterations": 6,
   "validation_receipt_path": "config/event143-predelete-observation-authority-validation-receipt.json",
   "validation_receipt_required_only_after_implementation_validation": true,
   "required_governance_script": "scripts/Test-Event143PreDeleteObservationAuthorityGovernance.ps1",
@@ -69,6 +73,11 @@
     "TestAdmitPreDeleteObservationAuthorizationPreservesMismatchFailClosed",
     "TestAdmitPreDeleteObservationAuthorizationRejectsIncompleteOrSyntheticCoverage",
     "TestAdmitPreDeleteObservationAuthorizationRejectsOverbroadOrNonIndependentAuthority"
+  ],
+  "required_validation_hardening_tests": [
+    "TestRunWithReportDetectsAndKillsDescendantOnTimeout",
+    "TestExpandKnownDescendantsRetainsExitedParentLineage",
+    "TestKnownProcessesAliveUsesRetainedLineageSet"
   ],
   "public_release_boundary": {
     "public_snapshot_authorized": false,
@@ -112,7 +121,7 @@
       "git_blob_sha": "6aa276dd6de2bfaa9f15b4ec8f6543363c3df0c1"
     },
     "config/event143-predelete-observation-authority-policy.json": {
-      "git_blob_sha": "b251e19a6cdd1f7120dcffcc4ec18444fc3fa3bb"
+      "git_blob_sha": "23da4f2e0e8cff32b33e3a12019d935efe1538a4"
     },
     "internal/retentionplan/predelete_observation_result.go": {
       "git_blob_sha": "28516f6a30b4d4955a0f507d23fa9a0fd4c7f9b0"
@@ -123,11 +132,26 @@
     "internal/retentionplan/predelete_observation_authority_test.go": {
       "git_blob_sha": "65550929433ceb8781910becf24f98fc281d479e"
     },
+    "internal/procctl/run.go": {
+      "git_blob_sha": "e1b8d73ef3683b5c5e6e5eae1306dea02b4d2eda"
+    },
+    "internal/procctl/process_unix.go": {
+      "git_blob_sha": "0c5863259817689b2c1a8207dede8452295872b3"
+    },
+    "internal/procctl/process_windows.go": {
+      "git_blob_sha": "f66854762c3adddcb88c42c6a23cc42369211e12"
+    },
+    "internal/procctl/run_test.go": {
+      "git_blob_sha": "37dd337c6dda270d1d905583a21553d88a9b185b"
+    },
+    "internal/procctl/process_windows_test.go": {
+      "git_blob_sha": "a46b5b9c6f98cab18c6cbd9ee6f2cbb89d77da2c"
+    },
     "scripts/Test-Event143PreDeleteObservationAuthorityGovernance.ps1": {
       "git_blob_sha": "627011015ff74c0c5a2b2c06c9664e69c79ea213"
     },
     "validation/checkpoints/event143-predelete-observation-authority-request-v1.json": {
-      "git_blob_sha": "3c27a84154cb45e7edafccd05451e694fbd67904"
+      "git_blob_sha": "5b30d8b8d689d2da97035d350db3a9f10f42925c"
     }
   }
 }

@@ -53,13 +53,14 @@ func RunWithReport(ctx context.Context, cmd *exec.Cmd) (RunReport, error) {
 	go func() { done <- cmd.Wait() }()
 
 	var waitErr error
+	var terminateErr error
 	select {
 	case waitErr = <-done:
 		// normal (or tool-declared non-zero) completion
 	case <-ctx.Done():
 		report.TimedOut = true
 		report.TerminateRequested = true
-		_ = terminateTree(report.PID)
+		terminateErr = terminateTree(cmd.Process)
 		select {
 		case waitErr = <-done:
 		case <-time.After(5 * time.Second):
@@ -84,11 +85,13 @@ func RunWithReport(ctx context.Context, cmd *exec.Cmd) (RunReport, error) {
 		report.WaitError = waitErr.Error()
 	}
 
-	clean, residual, probeErr := waitForProcessTreeClean(report.PID, 2*time.Second)
+	clean, residual, probeErr := waitForProcessTreeClean(report.PID, 3*time.Second)
 	report.ProcessTreeClean = clean
 	report.ResidualPIDs = residual
 	if probeErr != nil {
 		report.TreeProbeError = probeErr.Error()
+	} else if !clean && terminateErr != nil {
+		report.TreeProbeError = terminateErr.Error()
 	}
 
 	if report.TimedOut {
