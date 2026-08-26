@@ -8,7 +8,7 @@ import (
 	"skyrimmodops/supervisor/internal/workproductindex"
 )
 
-func TestBuildWithTrustedSemanticEvidenceEnablesClassificationWithoutDeletionAuthority(t *testing.T) {
+func TestBuildWithTrustedSemanticEvidenceBindsEvidenceWithoutCompletingAuthorityTrust(t *testing.T) {
 	event134Raw, index := event134Fixture(t)
 	input := strictRetentionFixture()
 	retentionRaw := marshalRetentionFixture(t, input)
@@ -20,21 +20,27 @@ func TestBuildWithTrustedSemanticEvidenceEnablesClassificationWithoutDeletionAut
 	if err != nil {
 		t.Fatalf("BuildWithTrustedSemanticEvidence() error = %v", err)
 	}
-	if !admission.CompleteSemanticRecordCoverage || !admission.SemanticEvidenceTypingComplete || !admission.SemanticEvidenceTrustComplete || !admission.StrictAdmissionSafeToDeleteEnabled {
-		t.Fatalf("trusted semantic admission is incomplete: %+v", admission)
+	if !admission.CompleteSemanticRecordCoverage || !admission.SemanticEvidenceTypingComplete || !admission.SemanticTrustEvidenceBindingComplete {
+		t.Fatalf("semantic trust evidence binding is incomplete: %+v", admission)
+	}
+	if admission.TrustedAuthorityRegistryBound || admission.SemanticEvidenceTrustComplete || admission.StrictAdmissionSafeToDeleteEnabled {
+		t.Fatal("evidence binding must not self-establish authority trust or SAFE_TO_DELETE")
 	}
 	if admission.CallerSemanticClaimsAuthoritative || admission.DeletionExecutorIncluded || !admission.ImmediatePreDeleteRevalidation || safetyBoundaryOpened(admission.Safety) {
-		t.Fatal("trusted semantic admission widened authority or weakened revalidation")
+		t.Fatal("semantic trust evidence admission widened authority or weakened future revalidation")
 	}
-	if admission.DerivedPlan.Counts.SafeToDelete != 1 || admission.DerivedPlan.Counts.KeepUntilModsetFreeze != 0 {
-		t.Fatalf("unexpected trusted derived counts: %+v", admission.DerivedPlan.Counts)
+	if admission.DerivedPlan.Counts.SafeToDelete != 0 || admission.DerivedPlan.Counts.KeepUntilModsetFreeze != 1 {
+		t.Fatalf("unexpected evidence-bound derived counts: %+v", admission.DerivedPlan.Counts)
 	}
 	decision := admission.DerivedPlan.Decisions[0]
-	if decision.Disposition != DispositionSafeToDelete || !decision.ImmediatePreDeleteRevalidation || decision.DeletionAuthorized {
-		t.Fatalf("trusted classification has unsafe decision: %+v", decision)
+	if decision.Disposition != DispositionKeepUntilFreeze || decision.DeletionAuthorized {
+		t.Fatalf("evidence-bound classification has unsafe decision: %+v", decision)
+	}
+	if len(decision.Blockers) != 1 || decision.Blockers[0] != BlockSemanticEvidenceTrust {
+		t.Fatalf("evidence-bound blockers = %#v", decision.Blockers)
 	}
 	if !validUpperSHA256(admission.SemanticTrustBundleRawSHA256) || !validUpperSHA256(admission.SemanticTrustBundleSHA256) || !validUpperSHA256(admission.AdmissionSHA256) || admission.AdmissionSHA256 != semanticTrustAdmissionIdentity(admission) {
-		t.Fatal("trusted semantic admission identity is invalid")
+		t.Fatal("semantic trust evidence admission identity is invalid")
 	}
 }
 
@@ -118,6 +124,29 @@ func TestBuildWithTrustedSemanticEvidenceRejectsSubjectDriftAndDisagreement(t *t
 	}
 }
 
+func TestBuildWithTrustedSemanticEvidenceRejectsUnboundSourceOrReviewEvidence(t *testing.T) {
+	event134Raw, index := event134Fixture(t)
+	input := strictRetentionFixture()
+	retentionRaw := marshalRetentionFixture(t, input)
+	semanticBundle := semanticEvidenceFixture(input.EvaluationUnix)
+	semanticRaw := marshalSemanticBundle(t, semanticBundle)
+	baseBundle := semanticTrustFixture(t, retentionRaw, event134Raw, index, semanticRaw, semanticBundle)
+
+	unknown := baseBundle
+	unknown.Assertions = append([]SemanticTrustAssertion(nil), baseBundle.Assertions...)
+	unknown.Assertions[0].SourceEvidenceID = "evidence-missing"
+	if _, err := BuildWithTrustedSemanticEvidence(retentionRaw, event134Raw, index, semanticRaw, marshalTrustBundle(t, unknown)); err == nil || !strings.Contains(err.Error(), "unknown Event134 source/review evidence") {
+		t.Fatalf("unknown source evidence error = %v", err)
+	}
+
+	drift := baseBundle
+	drift.Assertions = append([]SemanticTrustAssertion(nil), baseBundle.Assertions...)
+	drift.Assertions[0].ReviewEvidenceSHA256 = strings.Repeat("9", 64)
+	if _, err := BuildWithTrustedSemanticEvidence(retentionRaw, event134Raw, index, semanticRaw, marshalTrustBundle(t, drift)); err == nil || !strings.Contains(err.Error(), "do not match exact Event134 evidence") {
+		t.Fatalf("review evidence identity drift error = %v", err)
+	}
+}
+
 func TestBuildWithTrustedSemanticEvidencePreservesCanonicalIdentityAcrossAssertionPermutation(t *testing.T) {
 	event134Raw, index := event134Fixture(t)
 	input := strictRetentionFixture()
@@ -168,10 +197,30 @@ func semanticTrustFixture(t *testing.T, retentionRaw, event134Raw []byte, index 
 	if err != nil {
 		t.Fatalf("build raw admission for trust fixture: %v", err)
 	}
+	evidenceByHash := make(map[string]workproductindex.IndexedEvidenceRecord, len(index.Evidence))
+	for _, evidence := range index.Evidence {
+		evidenceByHash[strings.ToUpper(evidence.ContentSHA256)] = evidence
+	}
 	assertions := make([]SemanticTrustAssertion, 0, len(semanticBundle.Records))
-	for i, record := range semanticBundle.Records {
-		sourceHash := strings.Repeat(string("123456789ABCDEF0"[i%16]), 64)
-		reviewHash := strings.Repeat(string("FEDCBA9876543210"[i%16]), 64)
+	for _, record := range semanticBundle.Records {
+		var sourceHash, reviewHash string
+		switch record.Kind {
+		case SemanticKindInstalledState:
+			sourceHash, reviewHash = strings.Repeat("D", 64), strings.Repeat("E", 64)
+		case SemanticKindReplacementCoverage:
+			sourceHash, reviewHash = strings.Repeat("C", 64), strings.Repeat("E", 64)
+		case SemanticKindRollback:
+			sourceHash, reviewHash = strings.Repeat("C", 64), strings.Repeat("D", 64)
+		case SemanticKindModsetFreeze:
+			sourceHash, reviewHash = strings.Repeat("C", 64), strings.Repeat("D", 64)
+		default:
+			t.Fatalf("unexpected semantic kind %q", record.Kind)
+		}
+		sourceEvidence, sourceOK := evidenceByHash[sourceHash]
+		reviewEvidence, reviewOK := evidenceByHash[reviewHash]
+		if !sourceOK || !reviewOK {
+			t.Fatalf("trust fixture lacks Event134 evidence for %q", record.Kind)
+		}
 		assertions = append(assertions, SemanticTrustAssertion{
 			SemanticEvidenceID:      record.ID,
 			ArtifactID:              record.ArtifactID,
@@ -180,8 +229,10 @@ func semanticTrustFixture(t *testing.T, retentionRaw, event134Raw []byte, index 
 			SourceID:                "source-" + record.Kind,
 			TrustState:              SemanticTrustPrimary,
 			ProvenanceState:         SemanticProvenanceOriginVerified,
+			SourceEvidenceID:        sourceEvidence.ID,
 			SourceAttestationSHA256: sourceHash,
 			ReviewerID:              "reviewer-" + record.Kind,
+			ReviewEvidenceID:        reviewEvidence.ID,
 			ReviewEvidenceSHA256:    reviewHash,
 			ObservedAtUnix:          semanticBundle.EvaluationUnix - 30,
 			TTLSeconds:              3600,
