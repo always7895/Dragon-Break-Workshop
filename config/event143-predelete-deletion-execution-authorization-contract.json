@@ -53,7 +53,7 @@
       "git_blob_sha": "414994b13e7983830d61557b3dee0cc7f3d4c11e"
     },
     "config/event143-predelete-deletion-execution-request-contract.json": {
-      "git_blob_sha": "4f2d490825bdd2d012d8564c684d58f77b1d894c"
+      "git_blob_sha": "56f39966c164e39bbed752c1b95df3363239ad90"
     },
     "internal/retentionplan/predelete_execution_request.go": {
       "git_blob_sha": "29d16b033f308dc283d0792b0eee436f81fac86c"
@@ -62,7 +62,7 @@
       "git_blob_sha": "a5b1ae82678163511122a6b1543f4139ea3ab36a"
     },
     "internal/retentionplan/predelete_execution_request_receipt_test.go": {
-      "git_blob_sha": "4d42dbd5518581dd4fbc955c757bd1ccbabe0035"
+      "git_blob_sha": "b3d7b162d22f93805c6fac47cc725b6bc0455bd3"
     },
     ".github/workflows/pr-event143-predelete-observation-authority-self-hosted-validation.yml": {
       "git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"
