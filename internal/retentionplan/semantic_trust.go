@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	"skyrimmodops/supervisor/internal/workproductindex"
 )
@@ -34,8 +35,10 @@ type SemanticTrustAssertion struct {
 	SourceID                string `json:"source_id"`
 	TrustState              string `json:"trust_state"`
 	ProvenanceState         string `json:"provenance_state"`
+	SourceEvidenceID        string `json:"source_evidence_id"`
 	SourceAttestationSHA256 string `json:"source_attestation_sha256"`
 	ReviewerID              string `json:"reviewer_id"`
+	ReviewEvidenceID        string `json:"review_evidence_id"`
 	ReviewEvidenceSHA256    string `json:"review_evidence_sha256"`
 	ObservedAtUnix          int64  `json:"observed_at_unix"`
 	TTLSeconds              int64  `json:"ttl_seconds"`
@@ -60,31 +63,34 @@ type SemanticTrustBundle struct {
 }
 
 type TrustedSemanticEvidenceAdmission struct {
-	SchemaVersion                      string                   `json:"schema_version"`
-	Event                              int                      `json:"event"`
-	ParentEvent                        int                      `json:"parent_event"`
-	SemanticRawAdmissionSHA256         string                   `json:"semantic_raw_admission_sha256"`
-	SemanticTrustBundleRawSHA256       string                   `json:"semantic_trust_bundle_raw_sha256"`
-	SemanticTrustBundleSHA256          string                   `json:"semantic_trust_bundle_sha256"`
-	Assertions                         []SemanticTrustAssertion `json:"assertions"`
-	DerivedPlan                        Plan                     `json:"derived_plan"`
-	CompleteSemanticRecordCoverage     bool                     `json:"complete_semantic_record_coverage"`
-	SemanticEvidenceTypingComplete     bool                     `json:"semantic_evidence_typing_complete"`
-	SemanticEvidenceTrustComplete      bool                     `json:"semantic_evidence_trust_complete"`
-	CallerSemanticClaimsAuthoritative  bool                     `json:"caller_semantic_claims_authoritative"`
-	StrictAdmissionSafeToDeleteEnabled bool                     `json:"strict_admission_safe_to_delete_enabled"`
-	DeletionExecutorIncluded           bool                     `json:"deletion_executor_included"`
-	ImmediatePreDeleteRevalidation     bool                     `json:"immediate_pre_delete_revalidation_required"`
-	Safety                             SafetyBoundary           `json:"safety"`
-	AdmissionSHA256                    string                   `json:"admission_sha256"`
+	SchemaVersion                       string                   `json:"schema_version"`
+	Event                               int                      `json:"event"`
+	ParentEvent                         int                      `json:"parent_event"`
+	SemanticRawAdmissionSHA256          string                   `json:"semantic_raw_admission_sha256"`
+	SemanticTrustBundleRawSHA256        string                   `json:"semantic_trust_bundle_raw_sha256"`
+	SemanticTrustBundleSHA256           string                   `json:"semantic_trust_bundle_sha256"`
+	Assertions                          []SemanticTrustAssertion `json:"assertions"`
+	DerivedPlan                         Plan                     `json:"derived_plan"`
+	CompleteSemanticRecordCoverage      bool                     `json:"complete_semantic_record_coverage"`
+	SemanticEvidenceTypingComplete      bool                     `json:"semantic_evidence_typing_complete"`
+	SemanticTrustEvidenceBindingComplete bool                    `json:"semantic_trust_evidence_binding_complete"`
+	TrustedAuthorityRegistryBound       bool                     `json:"trusted_authority_registry_bound"`
+	SemanticEvidenceTrustComplete       bool                     `json:"semantic_evidence_trust_complete"`
+	CallerSemanticClaimsAuthoritative   bool                     `json:"caller_semantic_claims_authoritative"`
+	StrictAdmissionSafeToDeleteEnabled  bool                     `json:"strict_admission_safe_to_delete_enabled"`
+	DeletionExecutorIncluded            bool                     `json:"deletion_executor_included"`
+	ImmediatePreDeleteRevalidation      bool                     `json:"immediate_pre_delete_revalidation_required"`
+	Safety                              SafetyBoundary           `json:"safety"`
+	AdmissionSHA256                     string                   `json:"admission_sha256"`
 }
 
 // BuildWithTrustedSemanticEvidence binds a bounded, reviewed trust/provenance
 // assertion surface to every exact semantic evidence record admitted by the
-// prior raw subgate. Trust is a development classification precondition only:
-// even when SAFE_TO_DELETE survives strict admission, no deletion authority or
-// filesystem write is granted and immediate pre-delete identity revalidation
-// remains mandatory for any separately authorized future transaction.
+// prior raw subgate. The source and review attestation identities must resolve
+// to distinct Event134 evidence records bound to the same exact work product.
+// This subgate deliberately does not establish authority trust: until a later
+// independently validated authority-registry gate exists, SAFE_TO_DELETE stays
+// downgraded and no deletion or filesystem-write authority is granted.
 func BuildWithTrustedSemanticEvidence(
 	retentionRaw, event134Raw []byte,
 	suppliedIndex workproductindex.IndexDocument,
@@ -134,6 +140,11 @@ func BuildWithTrustedSemanticEvidence(
 		return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic trust bundle contains unresolved disagreement")
 	}
 
+	evidenceByID := make(map[string]workproductindex.IndexedEvidenceRecord, len(suppliedIndex.Evidence))
+	for _, evidence := range suppliedIndex.Evidence {
+		evidenceByID[evidence.ID] = evidence
+	}
+
 	assertions := append([]SemanticTrustAssertion(nil), bundle.Assertions...)
 	sort.Slice(assertions, func(i, j int) bool {
 		if assertions[i].SemanticEvidenceID != assertions[j].SemanticEvidenceID {
@@ -166,8 +177,31 @@ func BuildWithTrustedSemanticEvidence(
 		if assertion.ProvenanceState != SemanticProvenanceOriginVerified && assertion.ProvenanceState != SemanticProvenanceMirrorVerified {
 			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic provenance is insufficiently proven for evidence %q", assertion.SemanticEvidenceID)
 		}
+		if !validOpaqueID(assertion.SourceEvidenceID) || !validOpaqueID(assertion.ReviewEvidenceID) || assertion.SourceEvidenceID == assertion.ReviewEvidenceID {
+			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic trust assertion lacks distinct Event134 source/review evidence ids")
+		}
+		sourceEvidence, sourceExists := evidenceByID[assertion.SourceEvidenceID]
+		reviewEvidence, reviewExists := evidenceByID[assertion.ReviewEvidenceID]
+		if !sourceExists || !reviewExists {
+			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic trust assertion references unknown Event134 source/review evidence")
+		}
+		if sourceEvidence.SubjectWorkProductID != record.WorkProductID || reviewEvidence.SubjectWorkProductID != record.WorkProductID ||
+			strings.ToUpper(sourceEvidence.SubjectContentSHA256) != strings.ToUpper(record.SubjectContentSHA256) ||
+			strings.ToUpper(reviewEvidence.SubjectContentSHA256) != strings.ToUpper(record.SubjectContentSHA256) {
+			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic trust source/review evidence subject binding mismatch for evidence %q", assertion.SemanticEvidenceID)
+		}
+		if sourceEvidence.Tier != workproductindex.EvidenceTierHot || reviewEvidence.Tier != workproductindex.EvidenceTierHot ||
+			sourceEvidence.RetentionClass != workproductindex.RetentionActive || reviewEvidence.RetentionClass != workproductindex.RetentionActive {
+			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic trust source/review evidence is not hot active evidence")
+		}
 		if !validUpperSHA256(assertion.SourceAttestationSHA256) || !validUpperSHA256(assertion.ReviewEvidenceSHA256) || assertion.SourceAttestationSHA256 == assertion.ReviewEvidenceSHA256 {
 			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic trust assertion lacks independent reviewed identities")
+		}
+		if assertion.SourceAttestationSHA256 != strings.ToUpper(sourceEvidence.ContentSHA256) || assertion.ReviewEvidenceSHA256 != strings.ToUpper(reviewEvidence.ContentSHA256) {
+			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic trust source/review identities do not match exact Event134 evidence")
+		}
+		if assertion.SourceAttestationSHA256 == record.EvidenceSHA256 || assertion.ReviewEvidenceSHA256 == record.EvidenceSHA256 {
+			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic trust source/review evidence must be independent of the semantic fact evidence")
 		}
 		if !assertion.ReviewComplete || assertion.Revoked || assertion.Synthetic {
 			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic trust assertion is incomplete, revoked, or synthetic")
@@ -229,12 +263,13 @@ func BuildWithTrustedSemanticEvidence(
 	if err != nil {
 		return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("build trusted semantic retention plan: %w", err)
 	}
+	downgradeUntrustedSafeToDelete(&plan)
 	for _, decision := range plan.Decisions {
 		if decision.DeletionAuthorized {
-			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("trusted semantic retention plan opened deletion authority")
+			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic trust evidence plan opened deletion authority")
 		}
-		if decision.Disposition == DispositionSafeToDelete && !decision.ImmediatePreDeleteRevalidation {
-			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("SAFE_TO_DELETE classification lost immediate revalidation requirement")
+		if decision.Disposition == DispositionSafeToDelete {
+			return TrustedSemanticEvidenceAdmission{}, fmt.Errorf("semantic trust evidence binding bypassed authority-registry gate")
 		}
 	}
 
@@ -243,22 +278,24 @@ func BuildWithTrustedSemanticEvidence(
 	canonicalBundle.Disagreements = nil
 	rawSum := sha256.Sum256(semanticTrustRaw)
 	result := TrustedSemanticEvidenceAdmission{
-		SchemaVersion:                      SemanticTrustAdmissionSchemaVersion,
-		Event:                              EventNumber,
-		ParentEvent:                        ParentEventNumber,
-		SemanticRawAdmissionSHA256:         rawAdmission.AdmissionSHA256,
-		SemanticTrustBundleRawSHA256:       upperHex(rawSum[:]),
-		SemanticTrustBundleSHA256:          canonicalIdentity(canonicalBundle),
-		Assertions:                         assertions,
-		DerivedPlan:                        plan,
-		CompleteSemanticRecordCoverage:     true,
-		SemanticEvidenceTypingComplete:     true,
-		SemanticEvidenceTrustComplete:      true,
-		CallerSemanticClaimsAuthoritative:  false,
-		StrictAdmissionSafeToDeleteEnabled: true,
-		DeletionExecutorIncluded:           false,
-		ImmediatePreDeleteRevalidation:     true,
-		Safety:                             rawAdmission.Safety,
+		SchemaVersion:                        SemanticTrustAdmissionSchemaVersion,
+		Event:                                EventNumber,
+		ParentEvent:                          ParentEventNumber,
+		SemanticRawAdmissionSHA256:           rawAdmission.AdmissionSHA256,
+		SemanticTrustBundleRawSHA256:         upperHex(rawSum[:]),
+		SemanticTrustBundleSHA256:            canonicalIdentity(canonicalBundle),
+		Assertions:                           assertions,
+		DerivedPlan:                          plan,
+		CompleteSemanticRecordCoverage:       true,
+		SemanticEvidenceTypingComplete:       true,
+		SemanticTrustEvidenceBindingComplete: true,
+		TrustedAuthorityRegistryBound:        false,
+		SemanticEvidenceTrustComplete:        false,
+		CallerSemanticClaimsAuthoritative:    false,
+		StrictAdmissionSafeToDeleteEnabled:   false,
+		DeletionExecutorIncluded:             false,
+		ImmediatePreDeleteRevalidation:       true,
+		Safety:                               rawAdmission.Safety,
 	}
 	result.AdmissionSHA256 = semanticTrustAdmissionIdentity(result)
 	return result, nil
