@@ -121,7 +121,7 @@
     "internal/retentionplan/path_redirect_windows.go": {"git_blob_sha": "4b427205b94f7e337c4977d181cef3cd80751392"},
     "internal/retentionplan/plan.go": {"git_blob_sha": "a76ffca8734de474444a8cb44bf354e0bb546851"},
     "internal/retentionplan/plan_test.go": {"git_blob_sha": "9527662d6d0ee898ba697f8d82685760d89a4531"},
-    "internal/retentionplan/semantic_evidence.go": {"git_blob_sha": "5ff439f3603e220fb77611ec29829bd0bb08cf55"},
+    "internal/retentionplan/semantic_evidence.go": {"git_blob_sha": "2c1760df52f03acfe681c985626a5745b1ed3756"},
     "internal/retentionplan/semantic_evidence_test.go": {"git_blob_sha": "ff26fdb1289834fb682f0e6a345be270f6148db4"},
     "internal/retentionplan/types.go": {"git_blob_sha": "55b17208375f3260503f13481e9a5553ef6817b0"},
     "internal/workproductindex/index.go": {"git_blob_sha": "8b821cd4eb6ef7f268f40ef7b34909b01822229f"},
