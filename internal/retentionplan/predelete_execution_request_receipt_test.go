@@ -52,14 +52,14 @@ func TestEvent143DeletionExecutionRequestOptionalReceiptStructure(t *testing.T) 
 			WindowsRacePassClaimed   bool   `json:"windows_race_pass_claimed"`
 		} `json:"validation_lanes"`
 		RequestGate struct {
-			ExactTransactionBinding                 bool `json:"exact_transaction_binding"`
-			ExternalLeaseCASRequired                bool `json:"external_lease_cas_required"`
-			IndependentExecutionAuthorization       bool `json:"independent_execution_authorization_required"`
+			ExactTransactionBinding                bool `json:"exact_transaction_binding"`
+			ExternalLeaseCASRequired               bool `json:"external_lease_cas_required"`
+			IndependentExecutionAuthorization      bool `json:"independent_execution_authorization_required"`
 			RequestAdmissibleAsDevelopmentEvidence bool `json:"request_admissible_as_development_evidence"`
-			TransactionReadyForExecution            bool `json:"transaction_ready_for_execution"`
-			DeletionAuthorized                      bool `json:"deletion_authorized"`
-			FilesystemMutationAuthorized            bool `json:"filesystem_mutation_authorized"`
-			DeletionExecutorIncluded                bool `json:"deletion_executor_included"`
+			TransactionReadyForExecution           bool `json:"transaction_ready_for_execution"`
+			DeletionAuthorized                     bool `json:"deletion_authorized"`
+			FilesystemMutationAuthorized           bool `json:"filesystem_mutation_authorized"`
+			DeletionExecutorIncluded               bool `json:"deletion_executor_included"`
 		} `json:"execution_request_gate"`
 		BoundFiles map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
