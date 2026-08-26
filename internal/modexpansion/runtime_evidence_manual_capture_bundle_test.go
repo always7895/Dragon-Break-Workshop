@@ -52,8 +52,8 @@ func TestRuntimeEvidenceManualCaptureBundleBindsEvidenceKindsAndPrivacyBoundary(
 	}
 	expectedKinds := map[string]string{
 		RuntimeEvidenceSourceManualReviewedExport: RuntimeEvidenceManualCaptureKindReviewedExport,
-		RuntimeEvidenceSourceReadOnlyOSObserver: RuntimeEvidenceManualCaptureKindOSObserverSnapshot,
-		RuntimeEvidenceSourceManualRuntimeCanary: RuntimeEvidenceManualCaptureKindRuntimeCanaryReview,
+		RuntimeEvidenceSourceReadOnlyOSObserver:   RuntimeEvidenceManualCaptureKindOSObserverSnapshot,
+		RuntimeEvidenceSourceManualRuntimeCanary:  RuntimeEvidenceManualCaptureKindRuntimeCanaryReview,
 	}
 	for _, item := range bundle.Items {
 		if expectedKinds[item.EvidenceSource] != item.EvidenceKind {
