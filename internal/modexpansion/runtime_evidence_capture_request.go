@@ -39,7 +39,7 @@ type RuntimeEvidenceCaptureRequest struct {
 	RuntimeSupervisorIntegrationAuthorized     bool     `json:"runtime_supervisor_integration_authorized"`
 	CloudAutomaticInvocationAuthorized         bool     `json:"cloud_automatic_invocation_authorized"`
 	RealRuntimeQualificationEstablished        bool     `json:"real_runtime_qualification_established"`
-	RealRuntimeCapacityClaimed                  bool     `json:"real_runtime_capacity_claimed"`
+	RealRuntimeCapacityClaimed                 bool     `json:"real_runtime_capacity_claimed"`
 	ProposalOnly                               bool     `json:"proposal_only"`
 	ProductionScopeIncluded                    bool     `json:"production_scope_included"`
 	RequestSHA256                              string   `json:"request_sha256"`
