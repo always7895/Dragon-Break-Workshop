@@ -83,6 +83,6 @@
     "internal/retentionplan/trusted_semantic_admission.go": {"git_blob_sha": "70b1c352619ce87ca51540df424f536887c5f891"},
     "internal/retentionplan/predelete_revalidation_request.go": {"git_blob_sha": "c65a0c2030253dfdcd4960e844d8c1bb0e792e57"},
     "internal/retentionplan/predelete_revalidation_request_test.go": {"git_blob_sha": "0fde65491baafd0dca4aa06c680c341a6fdc82f7"},
-    "internal/retentionplan/validation_evidence_clarification_contract_test.go": {"git_blob_sha": "fc2168b47c84418ee20ac7ecce445ab1a76b92ca"}
+    "internal/retentionplan/validation_evidence_clarification_contract_test.go": {"git_blob_sha": "00b5e4e16e8c9d79b4b029239a09c430e44105e8"}
   }
 }
