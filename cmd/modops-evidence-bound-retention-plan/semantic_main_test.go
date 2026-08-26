@@ -60,6 +60,7 @@ func TestRunRejectsNonCanonicalSemanticEvidenceJSON(t *testing.T) {
 	paths := writeCLIFixture(t, false)
 	semanticPath := filepath.Join(filepath.Dir(paths.retentionInput), "semantic-evidence.json")
 	raw := []byte(`{"Schema_version":"modops.event143-retention-semantic-evidence-bundle.v1","evaluation_unix":1770000000,"records":[]}`)
+	raw = bytes.ReplaceAll(raw, []byte(`\"`), []byte(`"`))
 	if err := os.WriteFile(semanticPath, raw, 0o600); err != nil {
 		t.Fatalf("write semantic fixture: %v", err)
 	}
