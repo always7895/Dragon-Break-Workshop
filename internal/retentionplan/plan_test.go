@@ -71,9 +71,9 @@ func TestBuildRetainsEvidenceRollbackAndInstalledArtifacts(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"archive:installed":    DispositionRetainActive,
-		"evidence:review":      DispositionRetainProjectEvidence,
-		"rollback:prior-set":   DispositionRetainRollback,
+		"archive:installed":  DispositionRetainActive,
+		"evidence:review":    DispositionRetainProjectEvidence,
+		"rollback:prior-set": DispositionRetainRollback,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("dispositions = %#v, want %#v", got, want)
@@ -172,7 +172,7 @@ func fullyQualifiedArchive(id string) Artifact {
 		ModsetFreezeEvidenceSHA256:   strings.Repeat("E", 64),
 		ExactIdentityVerified:        true,
 		InstalledStateVerified:       true,
-		ReplacementCoverageComplete: true,
+		ReplacementCoverageComplete:  true,
 		RollbackEvidenceComplete:     true,
 		ModsetFreezeEvidenceComplete: true,
 	}
