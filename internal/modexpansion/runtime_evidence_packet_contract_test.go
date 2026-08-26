@@ -14,45 +14,6 @@ type runtimeEvidencePacketAdmissionContractFile struct {
 	GitBlobSHA string `json:"git_blob_sha"`
 }
 
-type runtimeEvidencePacketAdmissionPublicReleaseBoundary struct {
-	PublicSnapshotAuthorized                                    bool   `json:"public_snapshot_authorized"`
-	CleanExportWithoutInheritedGitHistoryRequiredBeforeSnapshot bool   `json:"clean_export_without_inherited_git_history_required_before_future_public_snapshot"`
-	RequiredPrivacyCheck                                        string `json:"required_privacy_check"`
-	PrivacyOrSecretFindingFailsClosed                           bool   `json:"privacy_or_secret_finding_fails_closed"`
-}
-
-type runtimeEvidencePacketAdmissionContract struct {
-	SchemaVersion                                    string                                               `json:"schema_version"`
-	Event                                            int                                                  `json:"event"`
-	ParentEvent                                      int                                                  `json:"parent_event"`
-	DevelopmentOnly                                  bool                                                 `json:"development_only"`
-	ProposalOnly                                     bool                                                 `json:"proposal_only"`
-	ValidatedRuntimeEvidenceHandoffReceiptRequired   bool                                                 `json:"validated_runtime_evidence_handoff_receipt_required"`
-	ExactHandoffIdentityRequired                     bool                                                 `json:"exact_handoff_identity_required"`
-	ExactPacketToHandoffBindingRequired              bool                                                 `json:"exact_packet_to_handoff_binding_required"`
-	ExactCandidateIdentityAndReviewBindingRequired   bool                                                 `json:"exact_candidate_identity_and_review_binding_required"`
-	CompleteCandidateCoverageRequired                bool                                                 `json:"complete_candidate_coverage_required"`
-	CompleteObservationRequirementCoverageRequired   bool                                                 `json:"complete_observation_requirement_coverage_required"`
-	BoundedEvidenceMetadataRequired                  bool                                                 `json:"bounded_evidence_metadata_required"`
-	TrustedCompleteFreshObservationMetadataRequired  bool                                                 `json:"trusted_complete_fresh_observation_metadata_required"`
-	FailedOrUnavailablePreservedWithoutQualification bool                                                 `json:"failed_or_unavailable_observation_preserved_without_qualification"`
-	SyntheticFixtureStructuralAdmissionAllowed       bool                                                 `json:"synthetic_fixture_structural_admission_allowed"`
-	SyntheticFixtureRuntimeQualificationAllowed      bool                                                 `json:"synthetic_fixture_runtime_qualification_allowed"`
-	LocalRuntimeCaptureDeclarationIsNotVerification  bool                                                 `json:"local_runtime_capture_declaration_is_not_verification"`
-	CollectorAuthorizationVerifiedByThisSubgate      bool                                                 `json:"collector_authorization_verified_by_this_subgate"`
-	RuntimeEvidenceCollectedByThisSubgate            bool                                                 `json:"runtime_evidence_collected_by_this_subgate"`
-	RealRuntimeQualificationEstablished              bool                                                 `json:"real_runtime_qualification_established"`
-	RealRuntimeCapacityClaimed                       bool                                                 `json:"real_runtime_capacity_claimed"`
-	StrictRawJSONCLIAdmissionRequired                bool                                                 `json:"strict_raw_json_cli_admission_required"`
-	DeterministicInputOrderIndependenceRequired      bool                                                 `json:"deterministic_input_order_independence_required"`
-	RequiredPackage                                  string                                               `json:"required_package"`
-	RequiredCLI                                      string                                               `json:"required_cli"`
-	RequiredTests                                    []string                                             `json:"required_tests"`
-	PublicReleaseBoundary                            runtimeEvidencePacketAdmissionPublicReleaseBoundary  `json:"public_release_boundary"`
-	SafetyBoundary                                   map[string]bool                                      `json:"safety_boundary"`
-	BoundFiles                                       map[string]runtimeEvidencePacketAdmissionContractFile `json:"bound_files"`
-}
-
 func TestRuntimeEvidencePacketAdmissionContractBindings(t *testing.T) {
 	root := filepath.Join("..", "..")
 	path := filepath.Join(root, "config", "event142-runtime-evidence-packet-admission-contract.json")
@@ -60,37 +21,97 @@ func TestRuntimeEvidencePacketAdmissionContractBindings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read runtime evidence packet admission contract: %v", err)
 	}
-	var contract runtimeEvidencePacketAdmissionContract
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&contract); err != nil {
+	var contract map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &contract); err != nil {
 		t.Fatalf("decode runtime evidence packet admission contract: %v", err)
 	}
-	if contract.SchemaVersion != "modops.event142-runtime-evidence-packet-admission-contract.v1" || contract.Event != 142 || contract.ParentEvent != 141 {
-		t.Fatalf("unexpected packet admission contract identity: %#v", contract)
+	expectedTopLevel := []string{
+		"bound_files",
+		"bounded_evidence_metadata_required",
+		"collector_authorization_verified_by_this_subgate",
+		"complete_candidate_coverage_required",
+		"complete_observation_requirement_coverage_required",
+		"deterministic_input_order_independence_required",
+		"development_only",
+		"event",
+		"exact_candidate_identity_and_review_binding_required",
+		"exact_handoff_identity_required",
+		"exact_packet_to_handoff_binding_required",
+		"failed_or_unavailable_observation_preserved_without_qualification",
+		"local_runtime_capture_declaration_is_not_verification",
+		"parent_event",
+		"proposal_only",
+		"public_release_boundary",
+		"real_runtime_capacity_claimed",
+		"real_runtime_qualification_established",
+		"required_cli",
+		"required_package",
+		"required_tests",
+		"runtime_evidence_collected_by_this_subgate",
+		"safety_boundary",
+		"schema_version",
+		"strict_raw_json_cli_admission_required",
+		"synthetic_fixture_runtime_qualification_allowed",
+		"synthetic_fixture_structural_admission_allowed",
+		"trusted_complete_fresh_observation_metadata_required",
+		"validated_runtime_evidence_handoff_receipt_required",
 	}
-	if !contract.DevelopmentOnly || !contract.ProposalOnly || !contract.ValidatedRuntimeEvidenceHandoffReceiptRequired {
-		t.Fatalf("validated handoff prerequisite drift: %#v", contract)
+	actualTopLevel := make([]string, 0, len(contract))
+	for key := range contract {
+		actualTopLevel = append(actualTopLevel, key)
 	}
-	if !contract.ExactHandoffIdentityRequired || !contract.ExactPacketToHandoffBindingRequired || !contract.ExactCandidateIdentityAndReviewBindingRequired || !contract.CompleteCandidateCoverageRequired || !contract.CompleteObservationRequirementCoverageRequired {
-		t.Fatalf("identity/coverage requirements are incomplete: %#v", contract)
+	sort.Strings(actualTopLevel)
+	if !equalRuntimeEvidencePacketAdmissionStrings(actualTopLevel, expectedTopLevel) {
+		t.Fatalf("top-level contract key drift:\nactual=%#v\nexpected=%#v", actualTopLevel, expectedTopLevel)
 	}
-	if !contract.BoundedEvidenceMetadataRequired || !contract.TrustedCompleteFreshObservationMetadataRequired || !contract.FailedOrUnavailablePreservedWithoutQualification {
-		t.Fatalf("evidence fail-closed requirements are incomplete: %#v", contract)
+
+	if runtimePacketContractString(t, contract, "schema_version") != "modops.event142-runtime-evidence-packet-admission-contract.v1" || runtimePacketContractInt(t, contract, "event") != 142 || runtimePacketContractInt(t, contract, "parent_event") != 141 {
+		t.Fatalf("unexpected packet admission contract identity")
 	}
-	if !contract.SyntheticFixtureStructuralAdmissionAllowed || contract.SyntheticFixtureRuntimeQualificationAllowed || !contract.LocalRuntimeCaptureDeclarationIsNotVerification || contract.CollectorAuthorizationVerifiedByThisSubgate || contract.RuntimeEvidenceCollectedByThisSubgate || contract.RealRuntimeQualificationEstablished || contract.RealRuntimeCapacityClaimed {
-		t.Fatalf("runtime qualification boundary drift: %#v", contract)
+	for _, key := range []string{
+		"development_only",
+		"proposal_only",
+		"validated_runtime_evidence_handoff_receipt_required",
+		"exact_handoff_identity_required",
+		"exact_packet_to_handoff_binding_required",
+		"exact_candidate_identity_and_review_binding_required",
+		"complete_candidate_coverage_required",
+		"complete_observation_requirement_coverage_required",
+		"bounded_evidence_metadata_required",
+		"trusted_complete_fresh_observation_metadata_required",
+		"failed_or_unavailable_observation_preserved_without_qualification",
+		"synthetic_fixture_structural_admission_allowed",
+		"local_runtime_capture_declaration_is_not_verification",
+		"strict_raw_json_cli_admission_required",
+		"deterministic_input_order_independence_required",
+	} {
+		if !runtimePacketContractBool(t, contract, key) {
+			t.Fatalf("required fail-closed contract flag %q is false", key)
+		}
 	}
-	if !contract.StrictRawJSONCLIAdmissionRequired || !contract.DeterministicInputOrderIndependenceRequired {
-		t.Fatalf("strict deterministic admission requirements are incomplete: %#v", contract)
+	for _, key := range []string{
+		"synthetic_fixture_runtime_qualification_allowed",
+		"collector_authorization_verified_by_this_subgate",
+		"runtime_evidence_collected_by_this_subgate",
+		"real_runtime_qualification_established",
+		"real_runtime_capacity_claimed",
+	} {
+		if runtimePacketContractBool(t, contract, key) {
+			t.Fatalf("runtime qualification boundary flag %q is open", key)
+		}
 	}
-	if contract.RequiredPackage != "./internal/modexpansion" || contract.RequiredCLI != "./cmd/modops-event142-runtime-evidence-packet-admission" {
-		t.Fatalf("unexpected required package/CLI: %#v", contract)
+	if runtimePacketContractString(t, contract, "required_package") != "./internal/modexpansion" || runtimePacketContractString(t, contract, "required_cli") != "./cmd/modops-event142-runtime-evidence-packet-admission" {
+		t.Fatalf("unexpected required package or CLI")
 	}
-	if contract.PublicReleaseBoundary.PublicSnapshotAuthorized || !contract.PublicReleaseBoundary.CleanExportWithoutInheritedGitHistoryRequiredBeforeSnapshot || contract.PublicReleaseBoundary.RequiredPrivacyCheck != "scripts/check_public_privacy.py" || !contract.PublicReleaseBoundary.PrivacyOrSecretFindingFailsClosed {
-		t.Fatalf("public-release privacy boundary drift: %#v", contract.PublicReleaseBoundary)
+
+	var publicBoundary map[string]json.RawMessage
+	runtimePacketContractDecode(t, contract, "public_release_boundary", &publicBoundary)
+	if runtimePacketRawBool(t, publicBoundary, "public_snapshot_authorized") || !runtimePacketRawBool(t, publicBoundary, "clean_export_without_inherited_git_history_required_before_future_public_snapshot") || runtimePacketRawString(t, publicBoundary, "required_privacy_check") != "scripts/check_public_privacy.py" || !runtimePacketRawBool(t, publicBoundary, "privacy_or_secret_finding_fails_closed") {
+		t.Fatalf("public-release privacy boundary drift")
 	}
-	for name, value := range contract.SafetyBoundary {
+	var safety map[string]bool
+	runtimePacketContractDecode(t, contract, "safety_boundary", &safety)
+	for name, value := range safety {
 		if value {
 			t.Fatalf("safety boundary %q is open", name)
 		}
@@ -107,7 +128,8 @@ func TestRuntimeEvidencePacketAdmissionContractBindings(t *testing.T) {
 		"TestRuntimeEvidencePacketAdmissionRejectsPacketBindingDrift",
 		"TestRuntimeEvidencePacketAdmissionRejectsStaleObservation",
 	}
-	actualTests := append([]string(nil), contract.RequiredTests...)
+	var actualTests []string
+	runtimePacketContractDecode(t, contract, "required_tests", &actualTests)
 	sort.Strings(actualTests)
 	if !equalRuntimeEvidencePacketAdmissionStrings(actualTests, expectedTests) {
 		t.Fatalf("required test set drift:\nactual=%#v\nexpected=%#v", actualTests, expectedTests)
@@ -122,8 +144,10 @@ func TestRuntimeEvidencePacketAdmissionContractBindings(t *testing.T) {
 		"internal/modexpansion/runtime_evidence_packet_contract_test.go",
 		"internal/modexpansion/runtime_evidence_packet_test.go",
 	}
-	actualFiles := make([]string, 0, len(contract.BoundFiles))
-	for file := range contract.BoundFiles {
+	var boundFiles map[string]runtimeEvidencePacketAdmissionContractFile
+	runtimePacketContractDecode(t, contract, "bound_files", &boundFiles)
+	actualFiles := make([]string, 0, len(boundFiles))
+	for file := range boundFiles {
 		actualFiles = append(actualFiles, file)
 	}
 	sort.Strings(actualFiles)
@@ -134,7 +158,7 @@ func TestRuntimeEvidencePacketAdmissionContractBindings(t *testing.T) {
 		if filepath.IsAbs(file) || strings.HasPrefix(filepath.ToSlash(file), "../") {
 			t.Fatalf("unsafe contract-bound path %q", file)
 		}
-		expected := contract.BoundFiles[file].GitBlobSHA
+		expected := boundFiles[file].GitBlobSHA
 		if !validRuntimeEvidencePacketAdmissionGitBlobSHA(expected) {
 			t.Fatalf("invalid expected Git blob identity for %q", file)
 		}
@@ -144,11 +168,62 @@ func TestRuntimeEvidencePacketAdmissionContractBindings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hash contract-bound file %q: %v", file, err)
 		}
-		actual := strings.TrimSpace(string(output))
-		if actual != expected {
+		if actual := strings.TrimSpace(string(output)); actual != expected {
 			t.Fatalf("contract-bound file identity drift for %q", file)
 		}
 	}
+}
+
+func runtimePacketContractDecode(t *testing.T, contract map[string]json.RawMessage, key string, target any) {
+	t.Helper()
+	raw, ok := contract[key]
+	if !ok {
+		t.Fatalf("missing contract key %q", key)
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		t.Fatalf("decode contract key %q: %v", key, err)
+	}
+}
+
+func runtimePacketContractBool(t *testing.T, contract map[string]json.RawMessage, key string) bool {
+	t.Helper()
+	var value bool
+	runtimePacketContractDecode(t, contract, key, &value)
+	return value
+}
+
+func runtimePacketContractInt(t *testing.T, contract map[string]json.RawMessage, key string) int {
+	t.Helper()
+	var value int
+	runtimePacketContractDecode(t, contract, key, &value)
+	return value
+}
+
+func runtimePacketContractString(t *testing.T, contract map[string]json.RawMessage, key string) string {
+	t.Helper()
+	var value string
+	runtimePacketContractDecode(t, contract, key, &value)
+	return value
+}
+
+func runtimePacketRawBool(t *testing.T, values map[string]json.RawMessage, key string) bool {
+	t.Helper()
+	var value bool
+	raw, ok := values[key]
+	if !ok || json.Unmarshal(raw, &value) != nil {
+		t.Fatalf("invalid boolean field %q", key)
+	}
+	return value
+}
+
+func runtimePacketRawString(t *testing.T, values map[string]json.RawMessage, key string) string {
+	t.Helper()
+	var value string
+	raw, ok := values[key]
+	if !ok || json.Unmarshal(raw, &value) != nil {
+		t.Fatalf("invalid string field %q", key)
+	}
+	return value
 }
 
 func validRuntimeEvidencePacketAdmissionGitBlobSHA(value string) bool {
