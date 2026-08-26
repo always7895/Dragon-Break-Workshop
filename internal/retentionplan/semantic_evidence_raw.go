@@ -3,6 +3,7 @@ package retentionplan
 import (
 	"crypto/sha256"
 	"fmt"
+	"sort"
 
 	"skyrimmodops/supervisor/internal/workproductindex"
 )
@@ -48,7 +49,7 @@ func BuildWithTypedSemanticEvidenceRaw(
 	if !validUpperSHA256(typed.AdmissionSHA256) || typed.AdmissionSHA256 != semanticEvidenceAdmissionIdentity(typed) {
 		return SemanticEvidenceRawAdmission{}, fmt.Errorf("typed semantic evidence admission identity is invalid")
 	}
-	if typed.SemanticEvidenceBundleSHA256 != canonicalIdentity(bundle) {
+	if typed.SemanticEvidenceBundleSHA256 != canonicalSemanticEvidenceBundleIdentity(bundle) {
 		return SemanticEvidenceRawAdmission{}, fmt.Errorf("typed semantic evidence canonical identity mismatch")
 	}
 	if !typed.SemanticEvidenceTypingComplete || typed.SemanticEvidenceTrustComplete || typed.CallerSemanticClaimsAuthoritative || typed.StrictAdmissionSafeToDeleteEnabled || typed.DeletionExecutorIncluded || safetyBoundaryOpened(typed.Safety) {
@@ -74,6 +75,21 @@ func BuildWithTypedSemanticEvidenceRaw(
 	}
 	result.AdmissionSHA256 = semanticEvidenceRawAdmissionIdentity(result)
 	return result, nil
+}
+
+func canonicalSemanticEvidenceBundleIdentity(bundle SemanticEvidenceBundle) string {
+	copy := bundle
+	copy.Records = append([]SemanticEvidenceRecord(nil), bundle.Records...)
+	sort.Slice(copy.Records, func(i, j int) bool {
+		if copy.Records[i].ArtifactID != copy.Records[j].ArtifactID {
+			return copy.Records[i].ArtifactID < copy.Records[j].ArtifactID
+		}
+		if copy.Records[i].Kind != copy.Records[j].Kind {
+			return copy.Records[i].Kind < copy.Records[j].Kind
+		}
+		return copy.Records[i].ID < copy.Records[j].ID
+	})
+	return canonicalIdentity(copy)
 }
 
 func semanticEvidenceRawAdmissionIdentity(admission SemanticEvidenceRawAdmission) string {
