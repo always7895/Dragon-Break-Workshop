@@ -12,10 +12,11 @@ func TestBuildBoundToEvent134DerivesIdentityAndFailsClosedWithoutTypedSemantics(
 	raw, index := event134Fixture(t)
 	input := strictRetentionFixture()
 	input.Artifacts[0].ExactIdentityVerified = false
+	retentionRaw := marshalRetentionFixture(t, input)
 
-	admission, err := BuildBoundToEvent134(input, raw, index)
+	admission, err := BuildBoundToEvent134Raw(retentionRaw, raw, index)
 	if err != nil {
-		t.Fatalf("BuildBoundToEvent134() error = %v", err)
+		t.Fatalf("BuildBoundToEvent134Raw() error = %v", err)
 	}
 	if !admission.ExactUpstreamArchiveEvidenceBinding || !admission.UpstreamEvidenceSubjectBindingVerified || !admission.StrictRawJSONCLIAdmission {
 		t.Fatalf("strict upstream admission properties missing: %+v", admission)
@@ -39,8 +40,8 @@ func TestBuildBoundToEvent134DerivesIdentityAndFailsClosedWithoutTypedSemantics(
 	if decision.ImmediatePreDeleteRevalidation || decision.DeletionAuthorized || admission.Safety.DeletionAuthorized || admission.Safety.FilesystemWriteAuthorized {
 		t.Fatal("strict admission opened deletion or write authority")
 	}
-	if !validUpperSHA256(admission.AdmissionSHA256) || admission.AdmissionSHA256 != admissionIdentity(admission) {
-		t.Fatal("admission identity is invalid or non-deterministic")
+	if !validUpperSHA256(admission.RetentionInputDocumentSHA256) || !validUpperSHA256(admission.AdmissionSHA256) || admission.AdmissionSHA256 != admissionIdentity(admission) {
+		t.Fatal("admission byte/evidence identity is invalid or non-deterministic")
 	}
 }
 
@@ -49,7 +50,7 @@ func TestBuildBoundToEvent134RejectsUnboundArtifactIdentity(t *testing.T) {
 	input := strictRetentionFixture()
 	input.Artifacts[0].ContentSHA256 = strings.Repeat("1", 64)
 
-	_, err := BuildBoundToEvent134(input, raw, index)
+	_, err := BuildBoundToEvent134Raw(marshalRetentionFixture(t, input), raw, index)
 	if err == nil || !strings.Contains(err.Error(), "exact source/content/size identity does not match Event134") {
 		t.Fatalf("identity mismatch error = %v", err)
 	}
@@ -60,7 +61,7 @@ func TestBuildBoundToEvent134RejectsUnboundEvidence(t *testing.T) {
 	input := strictRetentionFixture()
 	input.Artifacts[0].RollbackEvidenceSHA256 = strings.Repeat("1", 64)
 
-	_, err := BuildBoundToEvent134(input, raw, index)
+	_, err := BuildBoundToEvent134Raw(marshalRetentionFixture(t, input), raw, index)
 	if err == nil || !strings.Contains(err.Error(), "rollback evidence is not bound") {
 		t.Fatalf("unbound evidence error = %v", err)
 	}
@@ -73,9 +74,33 @@ func TestBuildBoundToEvent134RejectsReusedWorkProduct(t *testing.T) {
 	second.ID = "archive:second"
 	input.Artifacts = append(input.Artifacts, second)
 
-	_, err := BuildBoundToEvent134(input, raw, index)
+	_, err := BuildBoundToEvent134Raw(marshalRetentionFixture(t, input), raw, index)
 	if err == nil || !strings.Contains(err.Error(), "is reused by multiple retention artifacts") {
 		t.Fatalf("reused work-product error = %v", err)
+	}
+}
+
+func TestBuildBoundToEvent134RawBindsExactRetentionBytes(t *testing.T) {
+	event134Raw, index := event134Fixture(t)
+	input := strictRetentionFixture()
+	compact := marshalRetentionFixture(t, input)
+	indented, err := json.MarshalIndent(input, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal indented retention fixture: %v", err)
+	}
+	first, err := BuildBoundToEvent134Raw(compact, event134Raw, index)
+	if err != nil {
+		t.Fatalf("compact admission error = %v", err)
+	}
+	second, err := BuildBoundToEvent134Raw(indented, event134Raw, index)
+	if err != nil {
+		t.Fatalf("indented admission error = %v", err)
+	}
+	if first.RetentionInputDocumentSHA256 == second.RetentionInputDocumentSHA256 || first.AdmissionSHA256 == second.AdmissionSHA256 {
+		t.Fatal("exact raw retention-byte drift did not change strict admission identity")
+	}
+	if first.Plan.PlanSHA256 != second.Plan.PlanSHA256 {
+		t.Fatal("format-only raw drift changed normalized retention-plan semantics")
 	}
 }
 
@@ -102,42 +127,10 @@ func event134Fixture(t *testing.T) ([]byte, workproductindex.IndexDocument) {
 			},
 		},
 		Evidence: []workproductindex.EvidenceRecord{
-			{
-				ID:                   "evidence-freeze",
-				SubjectWorkProductID: "archive-old",
-				SubjectContentSHA256: lower("b"),
-				Tier:                 workproductindex.EvidenceTierHot,
-				ContentSHA256:        lower("f"),
-				SizeBytes:            101,
-				RetentionClass:       workproductindex.RetentionActive,
-			},
-			{
-				ID:                   "evidence-install",
-				SubjectWorkProductID: "archive-old",
-				SubjectContentSHA256: lower("b"),
-				Tier:                 workproductindex.EvidenceTierHot,
-				ContentSHA256:        lower("c"),
-				SizeBytes:            102,
-				RetentionClass:       workproductindex.RetentionActive,
-			},
-			{
-				ID:                   "evidence-replace",
-				SubjectWorkProductID: "archive-old",
-				SubjectContentSHA256: lower("b"),
-				Tier:                 workproductindex.EvidenceTierHot,
-				ContentSHA256:        lower("d"),
-				SizeBytes:            103,
-				RetentionClass:       workproductindex.RetentionActive,
-			},
-			{
-				ID:                   "evidence-rollback",
-				SubjectWorkProductID: "archive-old",
-				SubjectContentSHA256: lower("b"),
-				Tier:                 workproductindex.EvidenceTierHot,
-				ContentSHA256:        lower("e"),
-				SizeBytes:            104,
-				RetentionClass:       workproductindex.RetentionActive,
-			},
+			{ID: "evidence-freeze", SubjectWorkProductID: "archive-old", SubjectContentSHA256: lower("b"), Tier: workproductindex.EvidenceTierHot, ContentSHA256: lower("f"), SizeBytes: 101, RetentionClass: workproductindex.RetentionActive},
+			{ID: "evidence-install", SubjectWorkProductID: "archive-old", SubjectContentSHA256: lower("b"), Tier: workproductindex.EvidenceTierHot, ContentSHA256: lower("c"), SizeBytes: 102, RetentionClass: workproductindex.RetentionActive},
+			{ID: "evidence-replace", SubjectWorkProductID: "archive-old", SubjectContentSHA256: lower("b"), Tier: workproductindex.EvidenceTierHot, ContentSHA256: lower("d"), SizeBytes: 103, RetentionClass: workproductindex.RetentionActive},
+			{ID: "evidence-rollback", SubjectWorkProductID: "archive-old", SubjectContentSHA256: lower("b"), Tier: workproductindex.EvidenceTierHot, ContentSHA256: lower("e"), SizeBytes: 104, RetentionClass: workproductindex.RetentionActive},
 		},
 	}
 	raw, err := json.Marshal(input)
@@ -149,6 +142,15 @@ func event134Fixture(t *testing.T) ([]byte, workproductindex.IndexDocument) {
 		t.Fatalf("BuildBytes(Event134 fixture) error = %v", err)
 	}
 	return raw, index
+}
+
+func marshalRetentionFixture(t *testing.T, input InputDocument) []byte {
+	t.Helper()
+	raw, err := json.Marshal(input)
+	if err != nil {
+		t.Fatalf("marshal retention fixture: %v", err)
+	}
+	return raw
 }
 
 func strictRetentionFixture() InputDocument {
