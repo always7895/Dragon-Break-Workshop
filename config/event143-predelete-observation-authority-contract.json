@@ -63,6 +63,23 @@
   "windows_process_tree_cleanup_retained_lineage_required": true,
   "windows_process_tree_cleanup_root_handle_termination_required": true,
   "windows_process_tree_cleanup_stress_iterations": 6,
+  "historical_event89_runtime_commit": "1985cc2dacbc55f7b178664f4aed8c97fa7be445",
+  "historical_event89_runtime_identity_built_from_frozen_commit_required": true,
+  "historical_runtime_identity_rewrite_authorized": false,
+  "current_candidate_runtime_reproducibility_required": true,
+  "current_candidate_runtime_identity_recording_required": true,
+  "current_candidate_may_differ_from_historical_baseline": true,
+  "current_candidate_runtime_promotion_authorized": false,
+  "historical_event89_runtime_identities": {
+    "ModOpsSupervisor.exe": {
+      "size_bytes": 9340416,
+      "sha256": "E0E61D79B21276014B6FA2BDA8B87491014C7F7CDB0461C6E77A8BFA2C2D0169"
+    },
+    "ModOpsEvent89AuthVerifier.exe": {
+      "size_bytes": 2762752,
+      "sha256": "8FFC7A6D5187078F6A7CBC506A7BFEDC96EEA1096438CC588BB65DB55D927227"
+    }
+  },
   "validation_receipt_path": "config/event143-predelete-observation-authority-validation-receipt.json",
   "validation_receipt_required_only_after_implementation_validation": true,
   "required_governance_script": "scripts/Test-Event143PreDeleteObservationAuthorityGovernance.ps1",
@@ -115,13 +132,13 @@
   },
   "bound_files": {
     ".github/workflows/pr-event143-predelete-observation-authority-self-hosted-validation.yml": {
-      "git_blob_sha": "5a6034d76bbd106125dae3780afd03c3ac97f4de"
+      "git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"
     },
     "config/event143-predelete-observation-result-validation-receipt.json": {
       "git_blob_sha": "6aa276dd6de2bfaa9f15b4ec8f6543363c3df0c1"
     },
     "config/event143-predelete-observation-authority-policy.json": {
-      "git_blob_sha": "23da4f2e0e8cff32b33e3a12019d935efe1538a4"
+      "git_blob_sha": "ad81b13da58e760ed210be44ef1b58b92552f4fb"
     },
     "internal/retentionplan/predelete_observation_result.go": {
       "git_blob_sha": "28516f6a30b4d4955a0f507d23fa9a0fd4c7f9b0"
@@ -151,7 +168,7 @@
       "git_blob_sha": "627011015ff74c0c5a2b2c06c9664e69c79ea213"
     },
     "validation/checkpoints/event143-predelete-observation-authority-request-v1.json": {
-      "git_blob_sha": "5b30d8b8d689d2da97035d350db3a9f10f42925c"
+      "git_blob_sha": "e8ef8efe23426364bae5334f05b5acdd89889065"
     }
   }
 }

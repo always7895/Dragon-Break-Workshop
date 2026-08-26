@@ -40,6 +40,13 @@
   "windows_timeout_cleanup_retains_lineage_across_snapshots": true,
   "windows_timeout_cleanup_root_handle_termination_required": true,
   "windows_timeout_cleanup_stress_iterations": 6,
+  "historical_event89_runtime_commit": "1985cc2dacbc55f7b178664f4aed8c97fa7be445",
+  "historical_event89_runtime_identity_built_from_frozen_commit_required": true,
+  "historical_runtime_identity_rewrite_authorized": false,
+  "current_candidate_runtime_reproducibility_required": true,
+  "current_candidate_may_differ_from_historical_baseline": true,
+  "current_candidate_runtime_promotion_authorized": false,
+  "current_candidate_runtime_identity_must_be_recorded_in_validation_evidence": true,
   "public_release_boundary": {
     "public_snapshot_authorized": false,
     "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
