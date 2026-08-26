@@ -39,6 +39,14 @@ type runtimeEvidenceManualCaptureBundleContract struct {
 	EvidenceDigestRequired                                bool                                                       `json:"evidence_digest_required"`
 	EvidenceByteSizeRequired                              bool                                                       `json:"evidence_byte_size_required"`
 	EvidenceTimestampRequired                             bool                                                       `json:"evidence_timestamp_required"`
+	CollectorExecutionAuthorized                          bool                                                       `json:"collector_execution_authorized"`
+	ManualOperatorRuntimeActionAuthorized                 bool                                                       `json:"manual_operator_runtime_action_authorized"`
+	GameMO2ReadAuthorized                                 bool                                                       `json:"game_mo2_read_authorized"`
+	FilesystemWriteAuthorized                             bool                                                       `json:"filesystem_write_authorized"`
+	ModActivationAuthorized                               bool                                                       `json:"mod_activation_authorized"`
+	LOOTExecutionAuthorized                               bool                                                       `json:"loot_execution_authorized"`
+	LoadOrderApplyAuthorized                              bool                                                       `json:"load_order_apply_authorized"`
+	CloudAutomaticInvocationAuthorized                    bool                                                       `json:"cloud_automatic_invocation_authorized"`
 	RealRuntimeQualificationEstablished                   bool                                                       `json:"real_runtime_qualification_established"`
 	RealRuntimeCapacityClaimed                            bool                                                       `json:"real_runtime_capacity_claimed"`
 	StrictRawJSONCLIAdmissionRequired                     bool                                                       `json:"strict_raw_json_cli_admission_required"`
@@ -76,7 +84,7 @@ func TestRuntimeEvidenceManualCaptureBundleContractBindings(t *testing.T) {
 	if !contract.DevelopmentOnly || !contract.ExecutionNeutralOnly || !contract.ValidatedManualFeasibilityReceiptRequired || !contract.ExactManualFeasibilityReconstructionRequired || !contract.CompleteObservationRequirementAccountingRequired || !contract.KnownEvidenceSourceTaxonomyOnly || !contract.EvidenceSpecificationOnly || !contract.BlockedObservationPreventsCaptureAttempt || !contract.SeparateLocalAuthorizationRequiredBeforeManualRuntime || !contract.CollectorBehaviorMustRemainReadOnly || !contract.PrivacyRedactionRequired || !contract.LocalPathSerializationForbidden || !contract.HostIdentitySerializationForbidden || !contract.SecretMaterialForbidden || !contract.EvidenceDigestRequired || !contract.EvidenceByteSizeRequired || !contract.EvidenceTimestampRequired || !contract.StrictRawJSONCLIAdmissionRequired || !contract.DeterministicOutputRequired {
 		t.Fatalf("required fail-closed capture bundle contract flag is false")
 	}
-	if contract.EvidencePayloadIngestionAuthorized || contract.ExecutionInstructionEmissionAuthorized || contract.CaptureAttemptAuthorized || contract.RealRuntimeQualificationEstablished || contract.RealRuntimeCapacityClaimed {
+	if contract.EvidencePayloadIngestionAuthorized || contract.ExecutionInstructionEmissionAuthorized || contract.CaptureAttemptAuthorized || contract.CollectorExecutionAuthorized || contract.ManualOperatorRuntimeActionAuthorized || contract.GameMO2ReadAuthorized || contract.FilesystemWriteAuthorized || contract.ModActivationAuthorized || contract.LOOTExecutionAuthorized || contract.LoadOrderApplyAuthorized || contract.CloudAutomaticInvocationAuthorized || contract.RealRuntimeQualificationEstablished || contract.RealRuntimeCapacityClaimed {
 		t.Fatalf("capture bundle contract incorrectly opens execution or runtime qualification")
 	}
 	if contract.RequiredPackage != "./internal/modexpansion" || contract.RequiredCLI != "./cmd/modops-event142-manual-local-evidence-capture-bundle" {
