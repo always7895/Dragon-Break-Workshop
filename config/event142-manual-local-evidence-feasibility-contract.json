@@ -1,0 +1,99 @@
+{
+  "schema_version": "modops.event142-manual-local-evidence-feasibility-contract.v1",
+  "event": 142,
+  "parent_event": 141,
+  "development_only": true,
+  "execution_neutral_only": true,
+  "validated_local_runtime_qualification_receipt_required": true,
+  "exact_handoff_reconstruction_required": true,
+  "exact_collector_provenance_binding_required": true,
+  "exact_capture_request_reconstruction_required": true,
+  "exact_authorization_admission_reconstruction_required": true,
+  "complete_observation_requirement_accounting_required": true,
+  "known_observation_taxonomy_only": true,
+  "standing_boundary_feasibility_required_before_capture": true,
+  "blocked_observation_prevents_capture_ready": true,
+  "collector_behavior_must_remain_read_only": true,
+  "capture_ready_expected_under_standing_boundary": false,
+  "real_runtime_qualification_established": false,
+  "real_runtime_capacity_claimed": false,
+  "strict_raw_json_cli_admission_required": true,
+  "deterministic_input_order_independence_required": true,
+  "required_package": "./internal/modexpansion",
+  "required_cli": "./cmd/modops-event142-manual-local-evidence-feasibility",
+  "required_observation_requirements": [
+    "critical_error_scan",
+    "resource_pressure_observation",
+    "rollback_recovery_check",
+    "save_load_smoke",
+    "startup_smoke"
+  ],
+  "required_evidence_sources": [
+    "manual_reviewed_export",
+    "manual_runtime_canary",
+    "read_only_os_observer"
+  ],
+  "required_blocker_codes": [
+    "standing_boundary_filesystem_mutation_forbidden",
+    "standing_boundary_mod_activation_forbidden",
+    "standing_boundary_runtime_action_forbidden"
+  ],
+  "required_tests": [
+    "TestRuntimeEvidenceManualFeasibilityBundleAccountsFilesystemMutationRequirements",
+    "TestRuntimeEvidenceManualFeasibilityBundleFailsClosedUnderStandingBoundary",
+    "TestRuntimeEvidenceManualFeasibilityBundleIsDeterministicAcrossObservationOrder",
+    "TestRuntimeEvidenceManualFeasibilityBundleRejectsAuthorizationAdmissionDrift",
+    "TestRuntimeEvidenceManualFeasibilityBundleRejectsCaptureRequestDrift",
+    "TestRuntimeEvidenceManualFeasibilityBundleRejectsUnknownObservationRequirement",
+    "TestRuntimeEvidenceManualFeasibilityContractBindings"
+  ],
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  },
+  "bound_files": {
+    "cmd/modops-event142-manual-local-evidence-feasibility/main.go": {
+      "git_blob_sha": "e1457f1cf0225cfee3a4e0377a9e346157f382bd"
+    },
+    "config/event142-local-runtime-evidence-qualification-contract.json": {
+      "git_blob_sha": "9027c02e38ce330cb17a682cf8da2e05a7090544"
+    },
+    "config/event142-local-runtime-evidence-qualification-validation-receipt.json": {
+      "git_blob_sha": "0138b8d815297d893f336cdd718bbe7a14e407ba"
+    },
+    "config/event142-manual-local-evidence-feasibility-policy.json": {
+      "git_blob_sha": "82c1a8203022a5b36221c122521180fddb5cf2d9"
+    },
+    "internal/modexpansion/runtime_evidence_manual_feasibility.go": {
+      "git_blob_sha": "e2237b2dbfca85f1a6622284e583694f52249554"
+    },
+    "internal/modexpansion/runtime_evidence_manual_feasibility_contract_test.go": {
+      "git_blob_sha": "0e0fd2468b2a0d6efca4d8bf4b9daac9287c055e"
+    },
+    "internal/modexpansion/runtime_evidence_manual_feasibility_test.go": {
+      "git_blob_sha": "7542f94194ee34d4d084428988fd84bad4521a34"
+    }
+  }
+}
