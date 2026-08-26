@@ -1,10 +1,7 @@
 package retentionplan
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -224,11 +221,4 @@ func marshalDeletionTransactionProposal(t *testing.T, proposal PreDeleteDeletion
 		t.Fatalf("marshal deletion transaction proposal: %v", err)
 	}
 	return raw
-}
-
-func gitBlobSHA1(data []byte) string {
-	h := sha1.New()
-	_, _ = fmt.Fprintf(h, "blob %d\x00", len(data))
-	_, _ = h.Write(data)
-	return hex.EncodeToString(h.Sum(nil))
 }
