@@ -43,7 +43,7 @@
       "git_blob_sha": "ee400636c88b1548f9a24a7b6fd746333016a779"
     },
     "internal/retentionplan/predelete_final_readiness.go": {
-      "git_blob_sha": "d4f1c96b85f1b74e52a8c7462ae1d33817054cec"
+      "git_blob_sha": "6b0b6c92a27a26768e0c0d41b91fd6bbca7485e3"
     },
     "internal/retentionplan/predelete_final_readiness_test.go": {
       "git_blob_sha": "1654a9428ef1bb155afa5a8f19d6c347263d4693"
