@@ -24,13 +24,20 @@
   "automatic_deletion_authorized": false,
   "future_actual_observation_requires_separate_authorization": true,
   "future_actual_deletion_requires_separate_authorization": true,
+  "validation_evidence_clarification_required": true,
+  "validation_evidence_clarification_path": "config/event143-validation-evidence-clarification.json",
+  "go_vet_evidence_result": "PASS",
+  "windows_race_evidence_result": "DEFERRED_NO_GCC",
+  "windows_race_tests_executed": false,
+  "windows_race_pass_may_be_claimed": false,
   "validation_receipt_path": "config/event143-predelete-revalidation-request-validation-receipt.json",
   "validation_receipt_required_only_after_implementation_validation": true,
   "required_package": "./internal/retentionplan",
   "required_tests": [
     "TestBuildPreDeleteIdentityRevalidationRequestBindsSafeClassificationWithoutExecutionAuthority",
     "TestBuildPreDeleteIdentityRevalidationRequestAccountsZeroSafeClassificationsWithoutInventingWork",
-    "TestBuildPreDeleteIdentityRevalidationRequestPreservesCanonicalPlanAndBindsExactAuthorityBytes"
+    "TestBuildPreDeleteIdentityRevalidationRequestPreservesCanonicalPlanAndBindsExactAuthorityBytes",
+    "TestEvent143ValidationEvidenceClarificationFailsClosedOnDeferredWindowsRace"
   ],
   "public_release_boundary": {
     "public_snapshot_authorized": false,
@@ -67,10 +74,15 @@
   },
   "bound_files": {
     ".github/workflows/pr-event143-predelete-revalidation-request-self-hosted-validation.yml": {"git_blob_sha": "34187c239a059081f9b459221439c0cf904f876d"},
+    "config/event142-runtime-evidence-development-closure-validation-receipt.json": {"git_blob_sha": "c727e9cd514f24f82727ae61d5247fc9f7800361"},
+    "config/event143-evidence-bound-retention-semantic-trust-validation-receipt.json": {"git_blob_sha": "85218938bcd4a780a89f0bdcc31b46cbe817ccff"},
+    "config/event143-semantic-authority-registry-validation-receipt.json": {"git_blob_sha": "6126153687fb3a486af3e8856b6acafc196f9b6e"},
     "config/event143-trusted-semantic-admission-validation-receipt.json": {"git_blob_sha": "b4a488bb06d83c65fce05e0e6e8c749d2811ef3c"},
+    "config/event143-validation-evidence-clarification.json": {"git_blob_sha": "b4430d9d74f724c5446444f5bfc9270051e024a5"},
     "config/event143-predelete-revalidation-request-policy.json": {"git_blob_sha": "dbbf99ddc68ed9523f6bfea6315efee81a1aad67"},
     "internal/retentionplan/trusted_semantic_admission.go": {"git_blob_sha": "70b1c352619ce87ca51540df424f536887c5f891"},
     "internal/retentionplan/predelete_revalidation_request.go": {"git_blob_sha": "c65a0c2030253dfdcd4960e844d8c1bb0e792e57"},
-    "internal/retentionplan/predelete_revalidation_request_test.go": {"git_blob_sha": "0fde65491baafd0dca4aa06c680c341a6fdc82f7"}
+    "internal/retentionplan/predelete_revalidation_request_test.go": {"git_blob_sha": "0fde65491baafd0dca4aa06c680c341a6fdc82f7"},
+    "internal/retentionplan/validation_evidence_clarification_contract_test.go": {"git_blob_sha": "fc2168b47c84418ee20ac7ecce445ab1a76b92ca"}
   }
 }
