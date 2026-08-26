@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   exact-head-quality:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'validation/event143-predelete-observation-authority-20260827'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'validation/event143-predelete-observation-authority-scheme-b-20260827'
     runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
     timeout-minutes: 90
     steps:
