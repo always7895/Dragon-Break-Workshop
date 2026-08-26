@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"skyrimmodops/supervisor/internal/workproductindex"
 )
 
 func TestBuildWithTrustedSemanticEvidenceEnablesClassificationWithoutDeletionAuthority(t *testing.T) {
