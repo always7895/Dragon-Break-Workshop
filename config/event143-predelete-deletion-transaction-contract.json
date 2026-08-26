@@ -43,6 +43,9 @@
     },
     ".github/workflows/pr-event143-predelete-observation-authority-self-hosted-validation.yml": {
       "git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"
+    },
+    "internal/retentionplan/predelete_transaction_receipt_test.go": {
+      "git_blob_sha": "25015a06762df496ed7ca620fac1b259668afdcc"
     }
   },
   "public_release_boundary": {
