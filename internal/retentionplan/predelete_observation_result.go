@@ -11,12 +11,12 @@ import (
 )
 
 const (
-	PreDeleteIdentityObservationResultSchemaVersion     = "modops.event143-predelete-identity-observation-result.v1"
-	PreDeleteIdentityObservationAdmissionSchemaVersion = "modops.event143-predelete-identity-observation-result-admission.v1"
-	PreDeleteObservationMatched                         = "matched"
-	PreDeleteObservationMismatch                        = "mismatch"
-	PreDeleteObservationUnavailable                     = "unavailable"
-	MaxPreDeleteObservationAgeSeconds             int64 = 300
+	PreDeleteIdentityObservationResultSchemaVersion          = "modops.event143-predelete-identity-observation-result.v1"
+	PreDeleteIdentityObservationAdmissionSchemaVersion       = "modops.event143-predelete-identity-observation-result-admission.v1"
+	PreDeleteObservationMatched                              = "matched"
+	PreDeleteObservationMismatch                             = "mismatch"
+	PreDeleteObservationUnavailable                          = "unavailable"
+	MaxPreDeleteObservationAgeSeconds                  int64 = 300
 )
 
 type PreDeleteIdentityObservationResultItem struct {
@@ -72,15 +72,10 @@ type PreDeleteIdentityObservationAdmission struct {
 	DeletionAuthorized                     bool           `json:"deletion_authorized"`
 	DeletionExecutorIncluded               bool           `json:"deletion_executor_included"`
 	FilesystemMutationAuthorized           bool           `json:"filesystem_mutation_authorized"`
-	Safety                                  SafetyBoundary `json:"safety"`
-	AdmissionSHA256                         string         `json:"admission_sha256"`
+	Safety                                 SafetyBoundary `json:"safety"`
+	AdmissionSHA256                        string         `json:"admission_sha256"`
 }
 
-// AdmitPreDeleteIdentityObservationResult validates a separately produced,
-// bounded identity-observation result against the exact reconstructed request.
-// It performs no observation, Game/MO2 read, filesystem mutation, or deletion.
-// A matched result remains evidence only; it never grants deletion authority or
-// makes a future deletion transaction ready.
 func AdmitPreDeleteIdentityObservationResult(
 	retentionRaw, event134Raw []byte,
 	suppliedIndex workproductindex.IndexDocument,
@@ -88,12 +83,7 @@ func AdmitPreDeleteIdentityObservationResult(
 	admissionUnix int64,
 ) (PreDeleteIdentityObservationAdmission, error) {
 	request, err := BuildPreDeleteIdentityRevalidationRequest(
-		retentionRaw,
-		event134Raw,
-		suppliedIndex,
-		semanticEvidenceRaw,
-		semanticTrustRaw,
-		authorityRegistryRaw,
+		retentionRaw, event134Raw, suppliedIndex, semanticEvidenceRaw, semanticTrustRaw, authorityRegistryRaw,
 	)
 	if err != nil {
 		return PreDeleteIdentityObservationAdmission{}, fmt.Errorf("pre-delete revalidation request: %w", err)
@@ -128,9 +118,7 @@ func AdmitPreDeleteIdentityObservationResult(
 		return PreDeleteIdentityObservationAdmission{}, fmt.Errorf("observation result accounting mismatch")
 	}
 
-	matched := 0
-	mismatched := 0
-	unavailable := 0
+	matched, mismatched, unavailable := 0, 0, 0
 	for index, requestItem := range request.Items {
 		item := result.Items[index]
 		if index > 0 && result.Items[index-1].RequestedArtifactID >= item.RequestedArtifactID {
@@ -139,7 +127,6 @@ func AdmitPreDeleteIdentityObservationResult(
 		if item.RequestedArtifactID != requestItem.ArtifactID || !validUpperSHA256(item.ObservationEvidenceSHA256) {
 			return PreDeleteIdentityObservationAdmission{}, fmt.Errorf("observation result item does not bind the requested artifact")
 		}
-
 		switch item.Status {
 		case PreDeleteObservationUnavailable:
 			if item.ObservationExecuted || item.ObservedArtifactID != "" || item.ObservedArtifactKind != "" || item.ObservedWorkProductID != "" || item.ObservedSourceIdentitySHA256 != "" || item.ObservedContentSHA256 != "" || item.ObservedArtifactInputSHA256 != "" || item.BoundTrustedPlanSHA256 != "" {
@@ -160,11 +147,8 @@ func AdmitPreDeleteIdentityObservationResult(
 				item.ObservedContentSHA256 == requestItem.ExpectedContentSHA256 &&
 				item.ObservedArtifactInputSHA256 == requestItem.ExpectedArtifactInputSHA256 &&
 				item.BoundTrustedPlanSHA256 == requestItem.TrustedPlanSHA256
-			if exactMatch && item.Status != PreDeleteObservationMatched {
-				return PreDeleteIdentityObservationAdmission{}, fmt.Errorf("exact observation is mislabeled as mismatch")
-			}
-			if !exactMatch && item.Status != PreDeleteObservationMismatch {
-				return PreDeleteIdentityObservationAdmission{}, fmt.Errorf("non-exact observation is mislabeled as matched")
+			if exactMatch != (item.Status == PreDeleteObservationMatched) {
+				return PreDeleteIdentityObservationAdmission{}, fmt.Errorf("observation status does not match exact identity comparison")
 			}
 			if exactMatch {
 				matched++
@@ -199,7 +183,7 @@ func AdmitPreDeleteIdentityObservationResult(
 		DeletionAuthorized:                     false,
 		DeletionExecutorIncluded:               false,
 		FilesystemMutationAuthorized:           false,
-		Safety:                                  request.Safety,
+		Safety:                                 request.Safety,
 	}
 	admission.AdmissionSHA256 = preDeleteObservationAdmissionIdentity(admission)
 	return admission, nil
