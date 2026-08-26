@@ -42,12 +42,12 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("Event134 index admission: %w", err)
 	}
-	retentionInput, _, err := retentionplan.ReadStrictJSONFile[retentionplan.InputDocument](*retentionInputPath)
+	retentionRaw, err := retentionplan.ReadStableControlDocumentBytes(*retentionInputPath)
 	if err != nil {
 		return fmt.Errorf("Event143 retention input admission: %w", err)
 	}
 
-	admission, err := retentionplan.BuildBoundToEvent134(retentionInput, event134Raw, event134Index)
+	admission, err := retentionplan.BuildBoundToEvent134Raw(retentionRaw, event134Raw, event134Index)
 	if err != nil {
 		return err
 	}
