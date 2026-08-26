@@ -66,6 +66,7 @@ jobs:
           if (-not $contract.exact_observation_result_admission_reconstruction_required -or -not $contract.strict_raw_authorization_admission_required -or -not $contract.complete_executed_observation_coverage_required -or -not $contract.authorization_must_predate_observation -or -not $contract.independent_observer_reviewer_required) { throw 'Observation-authority contract is incomplete' }
           if (-not $contract.scheme_b_routing_isolation_required -or $contract.exact_workflow_allowlist_size -ne 5 -or $contract.dedicated_automatic_validator_count -ne 1 -or $contract.protected_manual_only_compatibility_workflow_count -ne 4) { throw 'Scheme-B routing cardinality contract mismatch' }
           if (-not $contract.routing_head_workflow_tree_equality_required -or -not $contract.validation_head_routing_base_ancestry_required -or -not $contract.explicit_receipt_structure_validation_required) { throw 'Scheme-B routing or receipt contract is incomplete' }
+          if (-not $contract.historical_event89_runtime_identity_built_from_frozen_commit_required -or -not $contract.current_candidate_runtime_reproducibility_required -or -not $contract.current_candidate_may_differ_from_historical_baseline -or $contract.historical_runtime_identity_rewrite_authorized -or $contract.current_candidate_runtime_promotion_authorized) { throw 'Historical baseline/current candidate identity model is invalid' }
           if ($contract.observation_executed_by_gate -or $contract.game_mo2_read_authorized_by_gate -or $contract.deletion_authorized -or $contract.deletion_executor_included -or $contract.filesystem_mutation_authorized_by_gate -or $contract.future_deletion_transaction_ready) { throw 'Observation-authority execution boundary mismatch' }
           foreach ($property in $contract.safety_boundary.PSObject.Properties) {
             if ([bool]$property.Value) { throw "Production boundary opened: $($property.Name)" }
@@ -171,18 +172,18 @@ jobs:
   reproducible-windows-and-hardware:
     needs: exact-head-quality
     runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - name: Preserve LF bytes
         shell: powershell
         run: git config --global core.autocrlf false
 
-      - name: Checkout exact pull-request head
+      - name: Checkout exact pull-request head with frozen history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.VALIDATION_SHA }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
@@ -190,32 +191,68 @@ jobs:
           go-version: '1.26.5'
           cache: false
 
-      - name: Reproducible Windows binaries and frozen runtime identities
+      - name: Verify frozen Event89 baseline and current candidate reproducibility
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path 'out\a','out\b' | Out-Null
+          $historicalCommit = '1985cc2dacbc55f7b178664f4aed8c97fa7be445'
+          git cat-file -e "${historicalCommit}^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen Event89 commit is unavailable' }
+
+          $historicalRoot = Join-Path $env:RUNNER_TEMP ('event89-frozen-' + [guid]::NewGuid().ToString('N'))
+          $historicalOut = Join-Path $env:RUNNER_TEMP ('event89-frozen-out-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $historicalOut | Out-Null
+          try {
+            git worktree add --detach $historicalRoot $historicalCommit
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to create frozen Event89 worktree' }
+            Push-Location $historicalRoot
+            try {
+              $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
+              go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o (Join-Path $historicalOut 'ModOpsSupervisor.exe') ./cmd/modops-supervisor
+              if ($LASTEXITCODE -ne 0) { throw 'Frozen Event89 supervisor build failed' }
+              go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o (Join-Path $historicalOut 'ModOpsEvent89AuthVerifier.exe') ./cmd/modops-event89-auth-verifier
+              if ($LASTEXITCODE -ne 0) { throw 'Frozen Event89 verifier build failed' }
+            } finally {
+              Pop-Location
+            }
+            $historicalExpected = @{
+              'ModOpsSupervisor.exe' = @{ Size = 9340416; SHA = 'E0E61D79B21276014B6FA2BDA8B87491014C7F7CDB0461C6E77A8BFA2C2D0169' }
+              'ModOpsEvent89AuthVerifier.exe' = @{ Size = 2762752; SHA = '8FFC7A6D5187078F6A7CBC506A7BFEDC96EEA1096438CC588BB65DB55D927227' }
+            }
+            foreach ($name in $historicalExpected.Keys) {
+              $file = Get-Item -LiteralPath (Join-Path $historicalOut $name)
+              $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
+              if ($file.Length -ne [int64]$historicalExpected[$name].Size -or $hash -ne $historicalExpected[$name].SHA) { throw "Frozen Event89 runtime identity drift: $name" }
+            }
+            Write-Host 'HISTORICAL_EVENT89_RUNTIME_IDENTITIES=PASS'
+          } finally {
+            git worktree remove --force $historicalRoot 2>$null
+            Remove-Item -LiteralPath $historicalRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $historicalOut -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+          New-Item -ItemType Directory -Force -Path 'out\candidate-a','out\candidate-b' | Out-Null
           $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
-          foreach ($build in 'a','b') {
+          foreach ($build in 'candidate-a','candidate-b') {
             go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o "out\$build\ModOpsSupervisor.exe" ./cmd/modops-supervisor
-            if ($LASTEXITCODE -ne 0) { throw "Supervisor build $build failed" }
+            if ($LASTEXITCODE -ne 0) { throw "Current supervisor build $build failed" }
             go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o "out\$build\ModOpsEvent89AuthVerifier.exe" ./cmd/modops-event89-auth-verifier
-            if ($LASTEXITCODE -ne 0) { throw "Verifier build $build failed" }
+            if ($LASTEXITCODE -ne 0) { throw "Current verifier build $build failed" }
           }
-          cmd /c 'fc /b out\a\ModOpsSupervisor.exe out\b\ModOpsSupervisor.exe >nul'
-          if ($LASTEXITCODE -ne 0) { throw 'Supervisor reproducibility mismatch' }
-          cmd /c 'fc /b out\a\ModOpsEvent89AuthVerifier.exe out\b\ModOpsEvent89AuthVerifier.exe >nul'
-          if ($LASTEXITCODE -ne 0) { throw 'Verifier reproducibility mismatch' }
-          $expected = @{
-            'ModOpsSupervisor.exe' = @{ Size = 9340416; SHA = 'E0E61D79B21276014B6FA2BDA8B87491014C7F7CDB0461C6E77A8BFA2C2D0169' }
-            'ModOpsEvent89AuthVerifier.exe' = @{ Size = 2762752; SHA = '8FFC7A6D5187078F6A7CBC506A7BFEDC96EEA1096438CC588BB65DB55D927227' }
-          }
-          foreach ($name in $expected.Keys) {
-            $file = Get-Item -LiteralPath (Join-Path 'out\a' $name)
-            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
-            if ($file.Length -ne [int64]$expected[$name].Size -or $hash -ne $expected[$name].SHA) { throw "Frozen runtime identity drift: $name" }
-          }
-          Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_REPRODUCIBLE_WINDOWS_IDENTITIES=PASS'
+          cmd /c 'fc /b out\candidate-a\ModOpsSupervisor.exe out\candidate-b\ModOpsSupervisor.exe >nul'
+          if ($LASTEXITCODE -ne 0) { throw 'Current supervisor reproducibility mismatch' }
+          cmd /c 'fc /b out\candidate-a\ModOpsEvent89AuthVerifier.exe out\candidate-b\ModOpsEvent89AuthVerifier.exe >nul'
+          if ($LASTEXITCODE -ne 0) { throw 'Current verifier reproducibility mismatch' }
+
+          $candidateSupervisor = Get-Item -LiteralPath 'out\candidate-a\ModOpsSupervisor.exe'
+          $candidateSupervisorHash = (Get-FileHash -LiteralPath $candidateSupervisor.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
+          $candidateVerifier = Get-Item -LiteralPath 'out\candidate-a\ModOpsEvent89AuthVerifier.exe'
+          $candidateVerifierHash = (Get-FileHash -LiteralPath $candidateVerifier.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
+          Write-Host "CURRENT_CANDIDATE_SUPERVISOR_SIZE=$($candidateSupervisor.Length)"
+          Write-Host "CURRENT_CANDIDATE_SUPERVISOR_SHA256=$candidateSupervisorHash"
+          Write-Host "CURRENT_CANDIDATE_EVENT89_VERIFIER_SIZE=$($candidateVerifier.Length)"
+          Write-Host "CURRENT_CANDIDATE_EVENT89_VERIFIER_SHA256=$candidateVerifierHash"
+          Write-Host 'CURRENT_CANDIDATE_RUNTIME_REPRODUCIBILITY=PASS'
 
       - name: Read-only local hardware profile
         shell: powershell
