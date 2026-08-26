@@ -21,14 +21,14 @@ func Build(input InputDocument) (Plan, error) {
 	sort.Slice(artifacts, func(i, j int) bool { return artifacts[i].ID < artifacts[j].ID })
 
 	plan := Plan{
-		SchemaVersion:                            PlanSchemaVersion,
-		Event:                                    EventNumber,
-		ParentEvent:                              ParentEventNumber,
-		EvaluationUnix:                           input.EvaluationUnix,
-		Decisions:                                make([]Decision, 0, len(artifacts)),
-		CompleteArtifactAccounting:               true,
-		ImmediatePreDeleteRevalidationRequired:   true,
-		DeletionExecutorIncluded:                 false,
+		SchemaVersion:                          PlanSchemaVersion,
+		Event:                                  EventNumber,
+		ParentEvent:                            ParentEventNumber,
+		EvaluationUnix:                         input.EvaluationUnix,
+		Decisions:                              make([]Decision, 0, len(artifacts)),
+		CompleteArtifactAccounting:             true,
+		ImmediatePreDeleteRevalidationRequired: true,
+		DeletionExecutorIncluded:               false,
 		Safety: SafetyBoundary{
 			DevelopmentOnly: true,
 			PlanningOnly:    true,
@@ -241,7 +241,7 @@ func planIdentity(plan Plan) string {
 		panic(err)
 	}
 	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])[:0] + upperHex(sum[:])
+	return upperHex(sum[:])
 }
 
 func upperHex(data []byte) string {
