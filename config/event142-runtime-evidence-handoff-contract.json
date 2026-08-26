@@ -1,0 +1,84 @@
+{
+  "schema_version": "modops.event142-runtime-evidence-handoff-contract.v1",
+  "event": 142,
+  "parent_event": 141,
+  "development_only": true,
+  "proposal_only": true,
+  "validated_development_planning_bundle_receipt_required": true,
+  "exact_development_bundle_identity_required": true,
+  "exact_canary_proposal_identity_required": true,
+  "exact_bundle_to_canary_binding_required": true,
+  "exact_candidate_identity_and_review_binding_required": true,
+  "complete_candidate_coverage_required": true,
+  "complete_observation_requirement_coverage_required": true,
+  "future_local_runtime_evidence_required": true,
+  "runtime_evidence_collected_by_this_subgate": false,
+  "evidence_collection_authorized_by_this_subgate": false,
+  "real_runtime_capacity_claimed": false,
+  "synthetic_capacity_qualification_claimed": false,
+  "strict_raw_json_cli_admission_required": true,
+  "deterministic_input_order_independence_required": true,
+  "expected_future_evidence_packet_schema_version": "modops.event142-future-runtime-evidence-packet.v1",
+  "required_package": "./internal/modexpansion",
+  "required_cli": "./cmd/modops-event142-runtime-evidence-handoff",
+  "required_tests": [
+    "TestRuntimeEvidenceHandoffAcceptsExactValidatedDevelopmentBundle",
+    "TestRuntimeEvidenceHandoffContractBindings",
+    "TestRuntimeEvidenceHandoffIsDeterministicAcrossCandidateOrder",
+    "TestRuntimeEvidenceHandoffRejectsCanaryBindingDrift",
+    "TestRuntimeEvidenceHandoffRejectsCanaryIdentityDrift",
+    "TestRuntimeEvidenceHandoffRejectsCandidateReviewBindingDrift",
+    "TestRuntimeEvidenceHandoffRejectsCollectedRuntimeEvidence",
+    "TestRuntimeEvidenceHandoffRejectsDevelopmentBundleIdentityDrift",
+    "TestRuntimeEvidenceHandoffRejectsExecutionAuthority"
+  ],
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  },
+  "bound_files": {
+    "cmd/modops-event142-runtime-evidence-handoff/main.go": {
+      "git_blob_sha": "998abeb89b7955031639ad0401ecd1499edadbbb"
+    },
+    "config/event142-development-planning-bundle-contract.json": {
+      "git_blob_sha": "74c890d5971f7e5c24574187dc30e2091f7002c1"
+    },
+    "config/event142-development-planning-bundle-validation-receipt.json": {
+      "git_blob_sha": "d82c7b0de7f80c60b82b7f1e7be95edb1c1e0871"
+    },
+    "config/event142-runtime-evidence-handoff-policy.json": {
+      "git_blob_sha": "db5387a2f2301d4b6dd71fd80fea4cbf9fe130b8"
+    },
+    "internal/modexpansion/runtime_evidence_handoff.go": {
+      "git_blob_sha": "be82a406daf8e228cfb2acf047bb8116c9eca7f0"
+    },
+    "internal/modexpansion/runtime_evidence_handoff_contract_test.go": {
+      "git_blob_sha": "e9d6cdd2e814a6ce2aa59fc46eb7aa084034418f"
+    },
+    "internal/modexpansion/runtime_evidence_handoff_test.go": {
+      "git_blob_sha": "bd7c14a433a14f9c20df0f8182f2576b1e4cd0c2"
+    }
+  }
+}
