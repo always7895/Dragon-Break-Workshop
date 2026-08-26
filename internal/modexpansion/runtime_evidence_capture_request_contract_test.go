@@ -31,7 +31,7 @@ type runtimeEvidenceCaptureRequestContract struct {
 	LocalRuntimeObservationAuthorizedByThisSubgate bool                                                 `json:"local_runtime_observation_authorized_by_this_subgate"`
 	RealRuntimeQualificationEstablished            bool                                                 `json:"real_runtime_qualification_established"`
 	RealRuntimeCapacityClaimed                     bool                                                 `json:"real_runtime_capacity_claimed"`
-	StrictRawJSONCLIAdmissionRequired               bool                                                 `json:"strict_raw_json_cli_admission_required"`
+	StrictRawJSONCLIAdmissionRequired              bool                                                 `json:"strict_raw_json_cli_admission_required"`
 	DeterministicInputOrderIndependenceRequired    bool                                                 `json:"deterministic_input_order_independence_required"`
 	RequiredPackage                                string                                               `json:"required_package"`
 	RequiredCLI                                    string                                               `json:"required_cli"`
