@@ -9,10 +9,10 @@ import (
 )
 
 const (
-	PreDeleteDeletionExecutionRequestSchemaVersion          = "modops.event143-predelete-deletion-execution-request.v1"
-	PreDeleteDeletionExecutionRequestAdmissionSchemaVersion = "modops.event143-predelete-deletion-execution-request-admission.v1"
-	PreDeleteDeletionExecutionLeaseScope                    = "exclusive_delete_exact_artifact"
-	MaxPreDeleteDeletionExecutionRequestTTLSeconds    int64 = 30
+	PreDeleteDeletionExecutionRequestSchemaVersion                = "modops.event143-predelete-deletion-execution-request.v1"
+	PreDeleteDeletionExecutionRequestAdmissionSchemaVersion       = "modops.event143-predelete-deletion-execution-request-admission.v1"
+	PreDeleteDeletionExecutionLeaseScope                          = "exclusive_delete_exact_artifact"
+	MaxPreDeleteDeletionExecutionRequestTTLSeconds          int64 = 30
 )
 
 type PreDeleteDeletionExecutionRequestItem struct {
@@ -37,55 +37,55 @@ type PreDeleteDeletionExecutionRequestItem struct {
 }
 
 type PreDeleteDeletionExecutionRequest struct {
-	SchemaVersion                          string                                  `json:"schema_version"`
-	Event                                  int                                     `json:"event"`
-	ParentEvent                            int                                     `json:"parent_event"`
-	TransactionAdmissionSHA256             string                                  `json:"transaction_admission_sha256"`
-	ProposalDocumentSHA256                 string                                  `json:"proposal_document_sha256"`
-	ProposalSHA256                         string                                  `json:"proposal_sha256"`
-	RequestedAtUnix                        int64                                   `json:"requested_at_unix"`
-	TTLSeconds                             int64                                   `json:"ttl_seconds"`
-	Items                                  []PreDeleteDeletionExecutionRequestItem `json:"items"`
-	ArtifactCount                          int                                     `json:"artifact_count"`
-	CompleteTransactionAccounting          bool                                    `json:"complete_transaction_accounting"`
-	ExactTransactionBindingRequired        bool                                    `json:"exact_transaction_binding_required"`
-	ExactIdentityCompareBeforeWriteRequired bool                                   `json:"exact_identity_compare_before_write_required"`
-	ExternalLeaseCASRequired               bool                                    `json:"external_lease_cas_required"`
-	IndependentExecutionAuthorizationRequired bool                                 `json:"independent_execution_authorization_required"`
-	RequestAdmissibleAsDevelopmentEvidence bool                                    `json:"request_admissible_as_development_evidence"`
-	TransactionReadyForExecution           bool                                    `json:"transaction_ready_for_execution"`
-	DeletionAuthorized                     bool                                    `json:"deletion_authorized"`
-	FilesystemMutationAuthorized           bool                                    `json:"filesystem_mutation_authorized"`
-	DeletionExecutorIncluded               bool                                    `json:"deletion_executor_included"`
-	Safety                                 SafetyBoundary                          `json:"safety"`
-	RequestSHA256                          string                                  `json:"request_sha256"`
+	SchemaVersion                             string                                  `json:"schema_version"`
+	Event                                     int                                     `json:"event"`
+	ParentEvent                               int                                     `json:"parent_event"`
+	TransactionAdmissionSHA256                string                                  `json:"transaction_admission_sha256"`
+	ProposalDocumentSHA256                    string                                  `json:"proposal_document_sha256"`
+	ProposalSHA256                            string                                  `json:"proposal_sha256"`
+	RequestedAtUnix                           int64                                   `json:"requested_at_unix"`
+	TTLSeconds                                int64                                   `json:"ttl_seconds"`
+	Items                                     []PreDeleteDeletionExecutionRequestItem `json:"items"`
+	ArtifactCount                             int                                     `json:"artifact_count"`
+	CompleteTransactionAccounting             bool                                    `json:"complete_transaction_accounting"`
+	ExactTransactionBindingRequired           bool                                    `json:"exact_transaction_binding_required"`
+	ExactIdentityCompareBeforeWriteRequired   bool                                    `json:"exact_identity_compare_before_write_required"`
+	ExternalLeaseCASRequired                  bool                                    `json:"external_lease_cas_required"`
+	IndependentExecutionAuthorizationRequired bool                                    `json:"independent_execution_authorization_required"`
+	RequestAdmissibleAsDevelopmentEvidence    bool                                    `json:"request_admissible_as_development_evidence"`
+	TransactionReadyForExecution              bool                                    `json:"transaction_ready_for_execution"`
+	DeletionAuthorized                        bool                                    `json:"deletion_authorized"`
+	FilesystemMutationAuthorized              bool                                    `json:"filesystem_mutation_authorized"`
+	DeletionExecutorIncluded                  bool                                    `json:"deletion_executor_included"`
+	Safety                                    SafetyBoundary                          `json:"safety"`
+	RequestSHA256                             string                                  `json:"request_sha256"`
 }
 
 type PreDeleteDeletionExecutionRequestAdmission struct {
-	SchemaVersion                          string                                  `json:"schema_version"`
-	Event                                  int                                     `json:"event"`
-	ParentEvent                            int                                     `json:"parent_event"`
-	TransactionAdmissionSHA256             string                                  `json:"transaction_admission_sha256"`
-	ProposalDocumentSHA256                 string                                  `json:"proposal_document_sha256"`
-	ProposalSHA256                         string                                  `json:"proposal_sha256"`
-	RequestDocumentSHA256                  string                                  `json:"request_document_sha256"`
-	RequestSHA256                          string                                  `json:"request_sha256"`
-	AdmissionUnix                          int64                                   `json:"admission_unix"`
-	Items                                  []PreDeleteDeletionExecutionRequestItem `json:"items"`
-	ArtifactCount                          int                                     `json:"artifact_count"`
-	FreshWithinProposalWindow              bool                                    `json:"fresh_within_proposal_window"`
-	CompleteTransactionAccounting          bool                                    `json:"complete_transaction_accounting"`
-	ExactTransactionBinding                bool                                    `json:"exact_transaction_binding"`
-	CompareBeforeWriteRequired             bool                                    `json:"compare_before_write_required"`
-	ExternalLeaseCASRequired               bool                                    `json:"external_lease_cas_required"`
-	IndependentExecutionAuthorizationRequired bool                                 `json:"independent_execution_authorization_required"`
-	RequestAdmissible                      bool                                    `json:"request_admissible"`
-	TransactionReadyForExecution           bool                                    `json:"transaction_ready_for_execution"`
-	DeletionAuthorized                     bool                                    `json:"deletion_authorized"`
-	FilesystemMutationAuthorized           bool                                    `json:"filesystem_mutation_authorized"`
-	DeletionExecutorIncluded               bool                                    `json:"deletion_executor_included"`
-	Safety                                 SafetyBoundary                          `json:"safety"`
-	AdmissionSHA256                        string                                  `json:"admission_sha256"`
+	SchemaVersion                             string                                  `json:"schema_version"`
+	Event                                     int                                     `json:"event"`
+	ParentEvent                               int                                     `json:"parent_event"`
+	TransactionAdmissionSHA256                string                                  `json:"transaction_admission_sha256"`
+	ProposalDocumentSHA256                    string                                  `json:"proposal_document_sha256"`
+	ProposalSHA256                            string                                  `json:"proposal_sha256"`
+	RequestDocumentSHA256                     string                                  `json:"request_document_sha256"`
+	RequestSHA256                             string                                  `json:"request_sha256"`
+	AdmissionUnix                             int64                                   `json:"admission_unix"`
+	Items                                     []PreDeleteDeletionExecutionRequestItem `json:"items"`
+	ArtifactCount                             int                                     `json:"artifact_count"`
+	FreshWithinProposalWindow                 bool                                    `json:"fresh_within_proposal_window"`
+	CompleteTransactionAccounting             bool                                    `json:"complete_transaction_accounting"`
+	ExactTransactionBinding                   bool                                    `json:"exact_transaction_binding"`
+	CompareBeforeWriteRequired                bool                                    `json:"compare_before_write_required"`
+	ExternalLeaseCASRequired                  bool                                    `json:"external_lease_cas_required"`
+	IndependentExecutionAuthorizationRequired bool                                    `json:"independent_execution_authorization_required"`
+	RequestAdmissible                         bool                                    `json:"request_admissible"`
+	TransactionReadyForExecution              bool                                    `json:"transaction_ready_for_execution"`
+	DeletionAuthorized                        bool                                    `json:"deletion_authorized"`
+	FilesystemMutationAuthorized              bool                                    `json:"filesystem_mutation_authorized"`
+	DeletionExecutorIncluded                  bool                                    `json:"deletion_executor_included"`
+	Safety                                    SafetyBoundary                          `json:"safety"`
+	AdmissionSHA256                           string                                  `json:"admission_sha256"`
 }
 
 // BuildPreDeleteDeletionExecutionRequest derives only a bounded request for a
@@ -191,12 +191,12 @@ func BuildPreDeleteDeletionExecutionRequest(
 		ExactIdentityCompareBeforeWriteRequired: true,
 		ExternalLeaseCASRequired:                true,
 		IndependentExecutionAuthorizationRequired: true,
-		RequestAdmissibleAsDevelopmentEvidence: true,
-		TransactionReadyForExecution:            false,
-		DeletionAuthorized:                      false,
-		FilesystemMutationAuthorized:            false,
-		DeletionExecutorIncluded:                false,
-		Safety:                                  admission.Safety,
+		RequestAdmissibleAsDevelopmentEvidence:    true,
+		TransactionReadyForExecution:              false,
+		DeletionAuthorized:                        false,
+		FilesystemMutationAuthorized:              false,
+		DeletionExecutorIncluded:                  false,
+		Safety:                                    admission.Safety,
 	}
 	request.RequestSHA256 = preDeleteDeletionExecutionRequestIdentity(request)
 	return request, nil
@@ -266,29 +266,29 @@ func AdmitPreDeleteDeletionExecutionRequest(
 	}
 
 	admission := PreDeleteDeletionExecutionRequestAdmission{
-		SchemaVersion:                           PreDeleteDeletionExecutionRequestAdmissionSchemaVersion,
-		Event:                                   EventNumber,
-		ParentEvent:                             ParentEventNumber,
-		TransactionAdmissionSHA256:              request.TransactionAdmissionSHA256,
-		ProposalDocumentSHA256:                  request.ProposalDocumentSHA256,
-		ProposalSHA256:                          request.ProposalSHA256,
-		RequestDocumentSHA256:                   upperSHA256Bytes(requestRaw),
-		RequestSHA256:                           request.RequestSHA256,
-		AdmissionUnix:                           admissionUnix,
-		Items:                                   append([]PreDeleteDeletionExecutionRequestItem(nil), request.Items...),
-		ArtifactCount:                           len(request.Items),
-		FreshWithinProposalWindow:               true,
-		CompleteTransactionAccounting:           true,
-		ExactTransactionBinding:                 true,
-		CompareBeforeWriteRequired:              true,
-		ExternalLeaseCASRequired:                true,
+		SchemaVersion:                 PreDeleteDeletionExecutionRequestAdmissionSchemaVersion,
+		Event:                         EventNumber,
+		ParentEvent:                   ParentEventNumber,
+		TransactionAdmissionSHA256:    request.TransactionAdmissionSHA256,
+		ProposalDocumentSHA256:        request.ProposalDocumentSHA256,
+		ProposalSHA256:                request.ProposalSHA256,
+		RequestDocumentSHA256:         upperSHA256Bytes(requestRaw),
+		RequestSHA256:                 request.RequestSHA256,
+		AdmissionUnix:                 admissionUnix,
+		Items:                         append([]PreDeleteDeletionExecutionRequestItem(nil), request.Items...),
+		ArtifactCount:                 len(request.Items),
+		FreshWithinProposalWindow:     true,
+		CompleteTransactionAccounting: true,
+		ExactTransactionBinding:       true,
+		CompareBeforeWriteRequired:    true,
+		ExternalLeaseCASRequired:      true,
 		IndependentExecutionAuthorizationRequired: true,
-		RequestAdmissible:                       true,
-		TransactionReadyForExecution:            false,
-		DeletionAuthorized:                      false,
-		FilesystemMutationAuthorized:            false,
-		DeletionExecutorIncluded:                false,
-		Safety:                                  request.Safety,
+		RequestAdmissible:                         true,
+		TransactionReadyForExecution:              false,
+		DeletionAuthorized:                        false,
+		FilesystemMutationAuthorized:              false,
+		DeletionExecutorIncluded:                  false,
+		Safety:                                    request.Safety,
 	}
 	admission.AdmissionSHA256 = preDeleteDeletionExecutionRequestAdmissionIdentity(admission)
 	return admission, nil
