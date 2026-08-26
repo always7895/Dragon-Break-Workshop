@@ -24,6 +24,7 @@
   "deterministic_output_required": true,
   "deletion_executor_included": false,
   "strict_raw_json_cli_admission_complete": true,
+  "exact_retention_input_raw_byte_binding_required": true,
   "bounded_control_document_bytes_required": true,
   "duplicate_json_keys_rejected": true,
   "canonical_lowercase_snake_case_keys_required": true,
@@ -52,6 +53,7 @@
     "TestBuildClassifiesSafeToDeleteWithoutAuthorizingDeletion",
     "TestBuildIdentityBindsEvidenceInputs",
     "TestBuildBoundToEvent134DerivesIdentityAndFailsClosedWithoutTypedSemantics",
+    "TestBuildBoundToEvent134RawBindsExactRetentionBytes",
     "TestBuildBoundToEvent134RejectsUnboundArtifactIdentity",
     "TestBuildBoundToEvent134RejectsUnboundEvidence",
     "TestBuildBoundToEvent134RejectsReusedWorkProduct",
@@ -86,62 +88,24 @@
     "automatic_replacement_authorized": false
   },
   "bound_files": {
-    ".github/workflows/pr-event143-self-hosted-validation.yml": {
-      "git_blob_sha": "7dc7a9c915933eb1c8b38d12681fb9af735224d0"
-    },
-    "cmd/modops-evidence-bound-retention-plan/main.go": {
-      "git_blob_sha": "38022fbb45eb53e28d72f6792363d8c0bcf4bb77"
-    },
-    "cmd/modops-evidence-bound-retention-plan/main_test.go": {
-      "git_blob_sha": "fae951535ccbc6401a6326dc520be6b63cd06f22"
-    },
-    "config/event134-work-product-evidence-index-contract.json": {
-      "git_blob_sha": "4f3b7f09f470ca26b46f8fd8c1430812656da5a5"
-    },
-    "config/event134-work-product-evidence-index-validation-receipt.json": {
-      "git_blob_sha": "eb503ed1f13fdbaad4a6fe1bb2eb7bf3bf5c7263"
-    },
-    "config/event143-evidence-bound-retention-core-validation-receipt.json": {
-      "git_blob_sha": "7a870ffb53498fc93a0fbbeaee86c4faca2e32b1"
-    },
-    "config/event143-evidence-bound-retention-policy.json": {
-      "git_blob_sha": "23c99dc9e2423eeb08f93cb703ce78ac2a5f3210"
-    },
-    "internal/retentionplan/admission.go": {
-      "git_blob_sha": "1c5eb9504abbca81a7888308206b75a83384f598"
-    },
-    "internal/retentionplan/admission_test.go": {
-      "git_blob_sha": "df9efe0727bcfdb6d0d0fb9f647b83463b3246a0"
-    },
-    "internal/retentionplan/io.go": {
-      "git_blob_sha": "6dca07d515a68f1b5760da3258226cecf69c319d"
-    },
-    "internal/retentionplan/io_test.go": {
-      "git_blob_sha": "4867bbbd47783d8a72ee3df4041ea411443e9858"
-    },
-    "internal/retentionplan/path_redirect_other.go": {
-      "git_blob_sha": "ff3d205b91f3709a902a72768c2a290c9326994c"
-    },
-    "internal/retentionplan/path_redirect_windows.go": {
-      "git_blob_sha": "4b427205b94f7e337c4977d181cef3cd80751392"
-    },
-    "internal/retentionplan/plan.go": {
-      "git_blob_sha": "a76ffca8734de474444a8cb44bf354e0bb546851"
-    },
-    "internal/retentionplan/plan_test.go": {
-      "git_blob_sha": "9527662d6d0ee898ba697f8d82685760d89a4531"
-    },
-    "internal/retentionplan/types.go": {
-      "git_blob_sha": "f7b7a9edf52ebfd3821e4781aad4353238f0b1b1"
-    },
-    "internal/workproductindex/index.go": {
-      "git_blob_sha": "8b821cd4eb6ef7f268f40ef7b34909b01822229f"
-    },
-    "internal/workproductindex/types.go": {
-      "git_blob_sha": "05082f9ee347fcf5a1d63fbea3df1a7825ae3b7c"
-    },
-    "internal/workproductindex/validate.go": {
-      "git_blob_sha": "7d8eb2a7dc9ec9e880ac01abdee5d7853316b059"
-    }
+    ".github/workflows/pr-event143-self-hosted-validation.yml": {"git_blob_sha": "7dc7a9c915933eb1c8b38d12681fb9af735224d0"},
+    "cmd/modops-evidence-bound-retention-plan/main.go": {"git_blob_sha": "9b683a76e8b55c958e8ff2745de9b849295a013e"},
+    "cmd/modops-evidence-bound-retention-plan/main_test.go": {"git_blob_sha": "fae951535ccbc6401a6326dc520be6b63cd06f22"},
+    "config/event134-work-product-evidence-index-contract.json": {"git_blob_sha": "4f3b7f09f470ca26b46f8fd8c1430812656da5a5"},
+    "config/event134-work-product-evidence-index-validation-receipt.json": {"git_blob_sha": "eb503ed1f13fdbaad4a6fe1bb2eb7bf3bf5c7263"},
+    "config/event143-evidence-bound-retention-core-validation-receipt.json": {"git_blob_sha": "7a870ffb53498fc93a0fbbeaee86c4faca2e32b1"},
+    "config/event143-evidence-bound-retention-policy.json": {"git_blob_sha": "362fd8520682103892665a9b84f4c5783d66ff27"},
+    "internal/retentionplan/admission.go": {"git_blob_sha": "7fe33521159fa8626442dc79672c274d9ef7b7f7"},
+    "internal/retentionplan/admission_test.go": {"git_blob_sha": "34748b589ddf47e2bc13dc50845ae58784fd3bb8"},
+    "internal/retentionplan/io.go": {"git_blob_sha": "6dca07d515a68f1b5760da3258226cecf69c319d"},
+    "internal/retentionplan/io_test.go": {"git_blob_sha": "4867bbbd47783d8a72ee3df4041ea411443e9858"},
+    "internal/retentionplan/path_redirect_other.go": {"git_blob_sha": "ff3d205b91f3709a902a72768c2a290c9326994c"},
+    "internal/retentionplan/path_redirect_windows.go": {"git_blob_sha": "4b427205b94f7e337c4977d181cef3cd80751392"},
+    "internal/retentionplan/plan.go": {"git_blob_sha": "a76ffca8734de474444a8cb44bf354e0bb546851"},
+    "internal/retentionplan/plan_test.go": {"git_blob_sha": "9527662d6d0ee898ba697f8d82685760d89a4531"},
+    "internal/retentionplan/types.go": {"git_blob_sha": "55b17208375f3260503f13481e9a5553ef6817b0"},
+    "internal/workproductindex/index.go": {"git_blob_sha": "8b821cd4eb6ef7f268f40ef7b34909b01822229f"},
+    "internal/workproductindex/types.go": {"git_blob_sha": "05082f9ee347fcf5a1d63fbea3df1a7825ae3b7c"},
+    "internal/workproductindex/validate.go": {"git_blob_sha": "7d8eb2a7dc9ec9e880ac01abdee5d7853316b059"}
   }
 }
