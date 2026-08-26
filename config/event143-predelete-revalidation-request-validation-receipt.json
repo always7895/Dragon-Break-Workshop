@@ -38,7 +38,8 @@
     "event143_semantic_authority_continuity": "PASS",
     "event142_validated_base_continuity": "PASS",
     "legacy_3000_and_event141_5000_scale_continuity": "PASS",
-    "vet_and_windows_race_parity": "PASS",
+    "go_vet": "PASS",
+    "windows_race": "DEFERRED_NO_GCC",
     "reproducible_frozen_windows_runtime_identities": "PASS",
     "read_only_hardware_validation": "PASS",
     "self_hosted_codeql_sarif": "PASS"
