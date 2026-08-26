@@ -87,19 +87,6 @@ func TestEvent143DeletionTransactionOptionalReceiptStructure(t *testing.T) {
 	if _, selfBound := receipt.BoundFiles[receiptRelative]; selfBound {
 		t.Fatal("transaction validation receipt may not bind itself")
 	}
-	for relative, binding := range receipt.BoundFiles {
-		clean := filepath.ToSlash(relative)
-		if !sha40.MatchString(binding.GitBlobSHA) || filepath.IsAbs(relative) || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
-			t.Fatalf("transaction validation receipt contains unsafe bound file %q", relative)
-		}
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
-		if err != nil {
-			t.Fatalf("read receipt-bound file %s: %v", relative, err)
-		}
-		if actual := gitBlobSHA1(data); actual != binding.GitBlobSHA {
-			t.Fatalf("receipt-bound blob mismatch for %s", relative)
-		}
-	}
 
 	gitText := func(args ...string) string {
 		t.Helper()
@@ -110,22 +97,55 @@ func TestEvent143DeletionTransactionOptionalReceiptStructure(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	head := gitText("rev-parse", "HEAD")
-	parents := strings.Fields(gitText("rev-list", "--parents", "-n", "1", "HEAD"))
-	if len(parents) != 2 || parents[0] != head || parents[1] != receipt.ImplementationValidationHead {
-		t.Fatal("transaction receipt commit is not a one-parent child of the validated implementation head")
+
+	// A receipt binds the validated implementation bytes, not every future
+	// descendant's current copies of those paths. Re-resolve each bound path at
+	// the recorded implementation-validation head so later development cannot
+	// invalidate historical evidence merely by changing a descendant file.
+	for relative, binding := range receipt.BoundFiles {
+		clean := filepath.ToSlash(relative)
+		if !sha40.MatchString(binding.GitBlobSHA) || filepath.IsAbs(relative) || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
+			t.Fatalf("transaction validation receipt contains unsafe bound file %q", relative)
+		}
+		if actual := gitText("rev-parse", receipt.ImplementationValidationHead+":"+clean); actual != binding.GitBlobSHA {
+			t.Fatalf("receipt-bound implementation blob mismatch for %s", relative)
+		}
 	}
+
 	if gitText("rev-parse", receipt.ImplementationValidationHead+"^{tree}") != receipt.ImplementationTreeSHA {
 		t.Fatal("transaction receipt implementation-tree binding mismatch")
 	}
-	if gitText("rev-parse", "HEAD:.github/workflows") != receipt.WorkflowTreeSHA {
+
+	// Locate the historical receipt-only commit instead of assuming the current
+	// descendant HEAD is still that commit. Exactly one commit must be a direct
+	// one-parent child of the validated implementation head and change only the
+	// receipt document.
+	var receiptCommits []string
+	for _, candidate := range strings.Fields(gitText("rev-list", "--all", "--", receiptRelative)) {
+		parents := strings.Fields(gitText("rev-list", "--parents", "-n", "1", candidate))
+		if len(parents) != 2 || parents[0] != candidate || parents[1] != receipt.ImplementationValidationHead {
+			continue
+		}
+		changed := strings.Fields(gitText("diff-tree", "--no-commit-id", "--name-only", "-r", receipt.ImplementationValidationHead, candidate))
+		if len(changed) == 1 && filepath.ToSlash(changed[0]) == receiptRelative {
+			receiptCommits = append(receiptCommits, candidate)
+		}
+	}
+	if len(receiptCommits) != 1 {
+		t.Fatalf("transaction receipt historical lineage is ambiguous or missing: %d candidates", len(receiptCommits))
+	}
+	receiptCommit := receiptCommits[0]
+	if gitText("rev-parse", receiptCommit+":"+receiptRelative) != gitBlobSHA1(raw) {
+		t.Fatal("transaction receipt document bytes differ from the historical receipt-only commit")
+	}
+	if gitText("rev-parse", receiptCommit+":.github/workflows") != receipt.WorkflowTreeSHA {
 		t.Fatal("transaction receipt workflow-tree binding mismatch")
 	}
-	if exec.Command("git", "-C", root, "merge-base", "--is-ancestor", receipt.RoutingBaseHead, "HEAD").Run() != nil {
-		t.Fatal("transaction receipt head is not descended from the recorded routing base")
+	head := gitText("rev-parse", "HEAD")
+	if exec.Command("git", "-C", root, "merge-base", "--is-ancestor", receipt.RoutingBaseHead, receiptCommit).Run() != nil {
+		t.Fatal("transaction receipt commit is not descended from the recorded routing base")
 	}
-	changed := strings.Fields(gitText("diff-tree", "--no-commit-id", "--name-only", "-r", receipt.ImplementationValidationHead, head))
-	if len(changed) != 1 || filepath.ToSlash(changed[0]) != receiptRelative {
-		t.Fatal("transaction receipt commit must change only the receipt document")
+	if exec.Command("git", "-C", root, "merge-base", "--is-ancestor", receiptCommit, head).Run() != nil {
+		t.Fatal("transaction receipt commit is not an ancestor of the current development head")
 	}
 }
