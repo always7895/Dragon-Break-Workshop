@@ -80,7 +80,7 @@
       "git_blob_sha": "9aa7861c01f785477b7e70f15d9beab0a319bba9"
     },
     "internal/modexpansion/runtime_evidence_manual_gate_request_contract_test.go": {
-      "git_blob_sha": "46f7673bf521fce6df232b6b248abe8649aa1472"
+      "git_blob_sha": "1a28ef69db5829234b88bb2603e4fb3a51174911"
     },
     "internal/modexpansion/runtime_evidence_manual_gate_request_test.go": {
       "git_blob_sha": "32e8f1521ba2c1217aac429024a01be665a384ff"
