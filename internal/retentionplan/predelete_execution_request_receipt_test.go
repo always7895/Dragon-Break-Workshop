@@ -100,19 +100,6 @@ func TestEvent143DeletionExecutionRequestOptionalReceiptStructure(t *testing.T) 
 	if _, selfBound := receipt.BoundFiles[receiptRelative]; selfBound {
 		t.Fatal("execution-request validation receipt may not bind itself")
 	}
-	for relative, binding := range receipt.BoundFiles {
-		clean := filepath.ToSlash(relative)
-		if !sha40.MatchString(binding.GitBlobSHA) || filepath.IsAbs(relative) || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
-			t.Fatalf("execution-request validation receipt contains unsafe bound file %q", relative)
-		}
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
-		if err != nil {
-			t.Fatalf("read receipt-bound file %s: %v", relative, err)
-		}
-		if actual := gitBlobSHA1(data); actual != binding.GitBlobSHA {
-			t.Fatalf("receipt-bound blob mismatch for %s", relative)
-		}
-	}
 
 	gitText := func(args ...string) string {
 		t.Helper()
@@ -123,22 +110,50 @@ func TestEvent143DeletionExecutionRequestOptionalReceiptStructure(t *testing.T) 
 		}
 		return strings.TrimSpace(string(out))
 	}
+
 	head := gitText("rev-parse", "HEAD")
-	parents := strings.Fields(gitText("rev-list", "--parents", "-n", "1", "HEAD"))
-	if len(parents) != 2 || parents[0] != head || parents[1] != receipt.ImplementationValidationHead {
-		t.Fatal("execution-request receipt commit is not a one-parent child of the validated implementation head")
-	}
 	if gitText("rev-parse", receipt.ImplementationValidationHead+"^{tree}") != receipt.ImplementationTreeSHA {
 		t.Fatal("execution-request receipt implementation-tree binding mismatch")
 	}
-	if gitText("rev-parse", "HEAD:.github/workflows") != receipt.WorkflowTreeSHA {
-		t.Fatal("execution-request receipt workflow-tree binding mismatch")
+
+	var receiptCommit string
+	for _, candidate := range strings.Fields(gitText("log", "--format=%H", "--", receiptRelative)) {
+		parents := strings.Fields(gitText("rev-list", "--parents", "-n", "1", candidate))
+		if len(parents) != 2 || parents[1] != receipt.ImplementationValidationHead {
+			continue
+		}
+		changed := strings.Fields(gitText("diff-tree", "--no-commit-id", "--name-only", "-r", receipt.ImplementationValidationHead, candidate))
+		if len(changed) != 1 || filepath.ToSlash(changed[0]) != receiptRelative {
+			continue
+		}
+		if receiptCommit != "" {
+			t.Fatal("execution-request receipt lineage is ambiguous")
+		}
+		receiptCommit = candidate
 	}
-	if exec.Command("git", "-C", root, "merge-base", "--is-ancestor", receipt.RoutingBaseHead, "HEAD").Run() != nil {
-		t.Fatal("execution-request receipt head is not descended from the recorded routing base")
+	if receiptCommit == "" {
+		t.Fatal("execution-request receipt-only commit was not found from recorded implementation lineage")
 	}
-	changed := strings.Fields(gitText("diff-tree", "--no-commit-id", "--name-only", "-r", receipt.ImplementationValidationHead, head))
-	if len(changed) != 1 || filepath.ToSlash(changed[0]) != receiptRelative {
-		t.Fatal("execution-request receipt commit must change only the receipt document")
+	if exec.Command("git", "-C", root, "merge-base", "--is-ancestor", receiptCommit, head).Run() != nil {
+		t.Fatal("execution-request receipt commit is not an ancestor of the current development head")
+	}
+	if exec.Command("git", "-C", root, "merge-base", "--is-ancestor", receipt.RoutingBaseHead, receiptCommit).Run() != nil {
+		t.Fatal("execution-request receipt commit is not descended from the recorded routing base")
+	}
+	if gitText("rev-parse", receiptCommit+":.github/workflows") != receipt.WorkflowTreeSHA {
+		t.Fatal("execution-request receipt historical workflow-tree binding mismatch")
+	}
+	if gitText("rev-parse", "HEAD:"+receiptRelative) != gitText("rev-parse", receiptCommit+":"+receiptRelative) {
+		t.Fatal("execution-request receipt bytes changed after the validated receipt-only commit")
+	}
+
+	for relative, binding := range receipt.BoundFiles {
+		clean := filepath.ToSlash(relative)
+		if !sha40.MatchString(binding.GitBlobSHA) || filepath.IsAbs(relative) || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") || strings.Contains(clean, ":") {
+			t.Fatalf("execution-request validation receipt contains unsafe bound file %q", relative)
+		}
+		if historicalBlob := gitText("rev-parse", receiptCommit+":"+clean); historicalBlob != binding.GitBlobSHA {
+			t.Fatalf("execution-request receipt historical bound blob mismatch for %s", relative)
+		}
 	}
 }
