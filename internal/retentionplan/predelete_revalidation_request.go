@@ -31,23 +31,23 @@ type PreDeleteIdentityRevalidationItem struct {
 }
 
 type PreDeleteIdentityRevalidationRequest struct {
-	SchemaVersion                       string                              `json:"schema_version"`
-	Event                               int                                 `json:"event"`
-	ParentEvent                         int                                 `json:"parent_event"`
-	TrustedSemanticAdmissionSHA256      string                              `json:"trusted_semantic_admission_sha256"`
-	TrustedPlanSHA256                   string                              `json:"trusted_plan_sha256"`
-	Items                               []PreDeleteIdentityRevalidationItem `json:"items"`
-	SafeToDeleteClassificationCount     int                                 `json:"safe_to_delete_classification_count"`
-	CompleteSafeToDeleteAccounting      bool                                `json:"complete_safe_to_delete_accounting"`
-	LogicalIdentityOnly                 bool                                `json:"logical_identity_only"`
-	ImmediatePreDeleteObservation       bool                                `json:"immediate_pre_delete_observation_required"`
-	IdentityObservationExecuted         bool                                `json:"identity_observation_executed"`
-	FutureResultAdmissionRequired       bool                                `json:"future_result_admission_required"`
-	DeletionAuthorized                  bool                                `json:"deletion_authorized"`
-	DeletionExecutorIncluded            bool                                `json:"deletion_executor_included"`
-	FilesystemMutationAuthorized        bool                                `json:"filesystem_mutation_authorized"`
-	Safety                              SafetyBoundary                      `json:"safety"`
-	RequestSHA256                       string                              `json:"request_sha256"`
+	SchemaVersion                   string                              `json:"schema_version"`
+	Event                           int                                 `json:"event"`
+	ParentEvent                     int                                 `json:"parent_event"`
+	TrustedSemanticAdmissionSHA256  string                              `json:"trusted_semantic_admission_sha256"`
+	TrustedPlanSHA256               string                              `json:"trusted_plan_sha256"`
+	Items                           []PreDeleteIdentityRevalidationItem `json:"items"`
+	SafeToDeleteClassificationCount int                                 `json:"safe_to_delete_classification_count"`
+	CompleteSafeToDeleteAccounting  bool                                `json:"complete_safe_to_delete_accounting"`
+	LogicalIdentityOnly             bool                                `json:"logical_identity_only"`
+	ImmediatePreDeleteObservation   bool                                `json:"immediate_pre_delete_observation_required"`
+	IdentityObservationExecuted     bool                                `json:"identity_observation_executed"`
+	FutureResultAdmissionRequired   bool                                `json:"future_result_admission_required"`
+	DeletionAuthorized              bool                                `json:"deletion_authorized"`
+	DeletionExecutorIncluded        bool                                `json:"deletion_executor_included"`
+	FilesystemMutationAuthorized    bool                                `json:"filesystem_mutation_authorized"`
+	Safety                          SafetyBoundary                      `json:"safety"`
+	RequestSHA256                   string                              `json:"request_sha256"`
 }
 
 // BuildPreDeleteIdentityRevalidationRequest converts only authority-bound,
