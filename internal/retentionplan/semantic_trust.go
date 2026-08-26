@@ -27,21 +27,21 @@ const (
 )
 
 type SemanticTrustAssertion struct {
-	SemanticEvidenceID     string `json:"semantic_evidence_id"`
-	ArtifactID             string `json:"artifact_id"`
-	Kind                   string `json:"kind"`
-	EvidenceSHA256         string `json:"evidence_sha256"`
-	SourceID               string `json:"source_id"`
-	TrustState             string `json:"trust_state"`
-	ProvenanceState        string `json:"provenance_state"`
+	SemanticEvidenceID      string `json:"semantic_evidence_id"`
+	ArtifactID              string `json:"artifact_id"`
+	Kind                    string `json:"kind"`
+	EvidenceSHA256          string `json:"evidence_sha256"`
+	SourceID                string `json:"source_id"`
+	TrustState              string `json:"trust_state"`
+	ProvenanceState         string `json:"provenance_state"`
 	SourceAttestationSHA256 string `json:"source_attestation_sha256"`
-	ReviewerID             string `json:"reviewer_id"`
-	ReviewEvidenceSHA256   string `json:"review_evidence_sha256"`
-	ObservedAtUnix         int64  `json:"observed_at_unix"`
-	TTLSeconds             int64  `json:"ttl_seconds"`
-	ReviewComplete         bool   `json:"review_complete"`
-	Revoked                bool   `json:"revoked"`
-	Synthetic              bool   `json:"synthetic"`
+	ReviewerID              string `json:"reviewer_id"`
+	ReviewEvidenceSHA256    string `json:"review_evidence_sha256"`
+	ObservedAtUnix          int64  `json:"observed_at_unix"`
+	TTLSeconds              int64  `json:"ttl_seconds"`
+	ReviewComplete          bool   `json:"review_complete"`
+	Revoked                 bool   `json:"revoked"`
+	Synthetic               bool   `json:"synthetic"`
 }
 
 type SemanticTrustDisagreement struct {
