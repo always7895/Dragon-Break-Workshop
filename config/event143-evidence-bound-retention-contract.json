@@ -59,7 +59,7 @@
   },
   "bound_files": {
     ".github/workflows/pr-event143-self-hosted-validation.yml": {
-      "git_blob_sha": "8b22e67eda0f8483de4102f1b476d5cc0bb75229"
+      "git_blob_sha": "6e23c485aa9c0dee79a99ebd4315418baf735b53"
     },
     "config/event142-runtime-evidence-development-closure-contract.json": {
       "git_blob_sha": "59d9ae305cc1600a983e470fa0cf0435b318d21e"
