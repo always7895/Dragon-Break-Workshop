@@ -3,7 +3,7 @@ name: PR Event143 Self-Hosted Validation
 on:
   pull_request:
     branches:
-      - validation/event142-expansion-evidence-20260826
+      - routing/event143-evidence-bound-retention-20260826
 
 permissions:
   contents: read
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   exact-head-quality:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'develop/event143-evidence-bound-retention-plan'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'validation/event143-evidence-bound-retention-20260826'
     runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
     timeout-minutes: 90
     steps:
