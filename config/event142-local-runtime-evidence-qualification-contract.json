@@ -1,0 +1,97 @@
+{
+  "schema_version": "modops.event142-local-runtime-evidence-qualification-contract.v1",
+  "event": 142,
+  "parent_event": 141,
+  "development_only": true,
+  "offline_qualification_only": true,
+  "validated_collector_receipt_required": true,
+  "validated_packet_admission_receipt_required": true,
+  "validated_capture_authorization_receipt_required": true,
+  "exact_upstream_reconstruction_required": true,
+  "exact_collector_binary_binding_required": true,
+  "non_synthetic_local_execution_attestation_required": true,
+  "manual_local_windows_execution_required": true,
+  "cloud_automatic_invocation_forbidden": true,
+  "exact_observation_scope_required": true,
+  "execution_authorization_window_required": true,
+  "trusted_complete_execution_evidence_required": true,
+  "independent_local_review_required": true,
+  "failed_or_unavailable_observation_preserved_without_qualification": true,
+  "all_observations_pass_required_for_real_runtime_qualification": true,
+  "real_runtime_capacity_claimed": false,
+  "runtime_actions_authorized_by_this_subgate": false,
+  "strict_raw_json_cli_admission_required": true,
+  "deterministic_input_order_independence_required": true,
+  "required_package": "./internal/modexpansion",
+  "required_cli": "./cmd/modops-event142-local-runtime-evidence-qualify",
+  "required_tests": [
+    "TestRuntimeEvidenceLocalQualificationAcceptsExactBoundedEvidenceWithoutActionAuthority",
+    "TestRuntimeEvidenceLocalQualificationContractBindings",
+    "TestRuntimeEvidenceLocalQualificationIsDeterministicAcrossInputOrder",
+    "TestRuntimeEvidenceLocalQualificationPreservesFailedObservationWithoutQualification",
+    "TestRuntimeEvidenceLocalQualificationRejectsAuthorizationAdmissionDrift",
+    "TestRuntimeEvidenceLocalQualificationRejectsCollectorBindingDrift",
+    "TestRuntimeEvidenceLocalQualificationRejectsExecutionOutsideAuthorizationWindow",
+    "TestRuntimeEvidenceLocalQualificationRejectsForbiddenCollectorAction",
+    "TestRuntimeEvidenceLocalQualificationRejectsNonLocalPacket",
+    "TestRuntimeEvidenceLocalQualificationRejectsSyntheticExecutionAttestation"
+  ],
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  },
+  "bound_files": {
+    "cmd/modops-event142-local-runtime-evidence-qualify/main.go": {
+      "git_blob_sha": "e63c9f1529b1bcbfba03818f8c6b9f9feea6a19d"
+    },
+    "config/event142-local-runtime-evidence-qualification-policy.json": {
+      "git_blob_sha": "f41a264cc4078f3fbd31ff3389fae5a4ae11a37c"
+    },
+    "config/event142-runtime-evidence-capture-authorization-contract.json": {
+      "git_blob_sha": "8294ed166ac51bd735601a3de83c83d2c9bb30f3"
+    },
+    "config/event142-runtime-evidence-capture-authorization-validation-receipt.json": {
+      "git_blob_sha": "3f822797ea16fdee5bd6d95fadd1e080625d151b"
+    },
+    "config/event142-runtime-evidence-collector-contract-validation-receipt.json": {
+      "git_blob_sha": "74b246a981bf3940c200ec62450ecdb159ce66dc"
+    },
+    "config/event142-runtime-evidence-packet-admission-contract.json": {
+      "git_blob_sha": "6d6a7fd8e0bc2e6c1859694df0c466988daa54a1"
+    },
+    "config/event142-runtime-evidence-packet-admission-validation-receipt.json": {
+      "git_blob_sha": "30c785351b56130e68c559d2329bf059926b7085"
+    },
+    "internal/modexpansion/runtime_evidence_local_qualification.go": {
+      "git_blob_sha": "bb064a87472afe0eac85a7432e9b83d0848fbc46"
+    },
+    "internal/modexpansion/runtime_evidence_local_qualification_contract_test.go": {
+      "git_blob_sha": "82661649f074302115ec6b36a1bac0189cb50f16"
+    },
+    "internal/modexpansion/runtime_evidence_local_qualification_test.go": {
+      "git_blob_sha": "2c7d2302940f0d5bf660c969e894f4312530fc4a"
+    }
+  }
+}
