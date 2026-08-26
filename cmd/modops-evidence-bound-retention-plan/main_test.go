@@ -48,8 +48,8 @@ func TestRunRejectsNonCanonicalRetentionJSON(t *testing.T) {
 }
 
 type cliPaths struct {
-	event134Input string
-	event134Index string
+	event134Input  string
+	event134Index  string
 	retentionInput string
 }
 
@@ -124,13 +124,13 @@ func writeCLIFixture(t *testing.T, corruptRetentionKey bool) cliPaths {
 
 	dir := t.TempDir()
 	paths := cliPaths{
-		event134Input: filepath.Join(dir, "event134-input.json"),
-		event134Index: filepath.Join(dir, "event134-index.json"),
+		event134Input:  filepath.Join(dir, "event134-input.json"),
+		event134Index:  filepath.Join(dir, "event134-index.json"),
 		retentionInput: filepath.Join(dir, "retention-input.json"),
 	}
 	for path, data := range map[string][]byte{
-		paths.event134Input: event134Raw,
-		paths.event134Index: indexRaw,
+		paths.event134Input:  event134Raw,
+		paths.event134Index:  indexRaw,
 		paths.retentionInput: retentionRaw,
 	} {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
