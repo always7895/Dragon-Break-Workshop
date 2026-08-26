@@ -33,8 +33,8 @@ func TestRuntimeEvidenceCollectorContractBindings(t *testing.T) {
 		"collector_binary_identity_required",
 		"collector_execution_authorized_by_this_subgate",
 		"collector_source_identity_required",
-		"completed_review_required",
 		"complete_observation_requirement_coverage_required",
+		"completed_review_required",
 		"deterministic_input_order_independence_required",
 		"development_only",
 		"event",
@@ -206,7 +206,6 @@ func runtimeEvidenceCollectorContractString(t *testing.T, contract map[string]js
 }
 
 func runtimeEvidenceCollectorRawBool(t *testing.T, values map[string]json.RawMessage, key string) bool {
-	t.Helper()
 	var value bool
 	raw, ok := values[key]
 	if !ok || json.Unmarshal(raw, &value) != nil {
@@ -216,7 +215,6 @@ func runtimeEvidenceCollectorRawBool(t *testing.T, values map[string]json.RawMes
 }
 
 func runtimeEvidenceCollectorRawString(t *testing.T, values map[string]json.RawMessage, key string) string {
-	t.Helper()
 	var value string
 	raw, ok := values[key]
 	if !ok || json.Unmarshal(raw, &value) != nil {
