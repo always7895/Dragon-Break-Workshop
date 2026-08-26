@@ -24,6 +24,7 @@ func run(args []string, stdout io.Writer) error {
 	event134InputPath := flags.String("event134-input", "", "Event134 work-product/evidence input control document")
 	event134IndexPath := flags.String("event134-index", "", "Event134 validated work-product/evidence index control document")
 	retentionInputPath := flags.String("retention-input", "", "Event143 retention input control document")
+	semanticEvidencePath := flags.String("semantic-evidence", "", "Event143 typed semantic-evidence bundle control document")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("invalid arguments")
 	}
@@ -47,13 +48,28 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("Event143 retention input admission: %w", err)
 	}
 
+	encoder := json.NewEncoder(stdout)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if *semanticEvidencePath != "" {
+		semanticRaw, err := retentionplan.ReadStableControlDocumentBytes(*semanticEvidencePath)
+		if err != nil {
+			return fmt.Errorf("Event143 semantic evidence admission: %w", err)
+		}
+		admission, err := retentionplan.BuildWithTypedSemanticEvidenceRaw(retentionRaw, event134Raw, event134Index, semanticRaw)
+		if err != nil {
+			return err
+		}
+		if err := encoder.Encode(admission); err != nil {
+			return fmt.Errorf("encode Event143 semantic evidence admission")
+		}
+		return nil
+	}
+
 	admission, err := retentionplan.BuildBoundToEvent134Raw(retentionRaw, event134Raw, event134Index)
 	if err != nil {
 		return err
 	}
-	encoder := json.NewEncoder(stdout)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(admission); err != nil {
 		return fmt.Errorf("encode Event143 admission")
 	}
