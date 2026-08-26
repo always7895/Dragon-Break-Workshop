@@ -35,8 +35,8 @@ func TestBuildClassifiesSafeToDeleteWithoutAuthorizingDeletion(t *testing.T) {
 	if plan.Counts.SafeToDelete != 1 || !plan.CompleteArtifactAccounting || !plan.ImmediatePreDeleteRevalidationRequired {
 		t.Fatalf("unexpected plan accounting: %+v", plan)
 	}
-	if !validUpperSHA256(plan.PlanSHA256) || plan.PlanSHA256 != planIdentity(plan) {
-		t.Fatal("plan identity is invalid or non-deterministic")
+	if !validUpperSHA256(plan.InputSHA256) || !validUpperSHA256(decision.ArtifactInputSHA256) || !validUpperSHA256(plan.PlanSHA256) || plan.PlanSHA256 != planIdentity(plan) {
+		t.Fatal("plan evidence identity is invalid or non-deterministic")
 	}
 }
 
@@ -85,6 +85,7 @@ func TestBuildKeepsUncertainArtifactUntilFreeze(t *testing.T) {
 	artifact.ExactIdentityVerified = false
 	artifact.InstalledStateVerified = false
 	artifact.InstalledState = InstalledUnknown
+	artifact.InstalledStateEvidenceSHA256 = ""
 	artifact.ReplacementCoverageComplete = false
 	artifact.ReplacementCoverageSHA256 = ""
 	artifact.RollbackEvidenceComplete = false
@@ -136,6 +137,27 @@ func TestBuildIsDeterministicAcrossInputOrdering(t *testing.T) {
 	}
 }
 
+func TestBuildIdentityBindsEvidenceInputs(t *testing.T) {
+	first := fullyQualifiedArchive("archive:evidence-bound")
+	second := first
+	second.RollbackEvidenceSHA256 = strings.Repeat("1", 64)
+
+	planFirst, err := Build(InputDocument{SchemaVersion: InputSchemaVersion, EvaluationUnix: 1770000000, Artifacts: []Artifact{first}})
+	if err != nil {
+		t.Fatalf("Build(first) error = %v", err)
+	}
+	planSecond, err := Build(InputDocument{SchemaVersion: InputSchemaVersion, EvaluationUnix: 1770000000, Artifacts: []Artifact{second}})
+	if err != nil {
+		t.Fatalf("Build(second) error = %v", err)
+	}
+	if planFirst.InputSHA256 == planSecond.InputSHA256 || planFirst.PlanSHA256 == planSecond.PlanSHA256 || planFirst.Decisions[0].ArtifactInputSHA256 == planSecond.Decisions[0].ArtifactInputSHA256 {
+		t.Fatal("evidence identity drift did not change the bound plan identities")
+	}
+	if planFirst.Decisions[0].Disposition != planSecond.Decisions[0].Disposition {
+		t.Fatal("evidence identity binding unexpectedly changed the classification semantics")
+	}
+}
+
 func TestBuildRejectsDuplicateOrMalformedIdentity(t *testing.T) {
 	artifact := fullyQualifiedArchive("archive:dup")
 	_, err := Build(InputDocument{
@@ -166,6 +188,7 @@ func fullyQualifiedArchive(id string) Artifact {
 		ContentSHA256:                strings.Repeat("B", 64),
 		SizeBytes:                    4096,
 		InstalledState:               InstalledNotInstalled,
+		InstalledStateEvidenceSHA256: strings.Repeat("F", 64),
 		ReplacementState:             ReplacementFullyReplaced,
 		ReplacementCoverageSHA256:    strings.Repeat("C", 64),
 		RollbackEvidenceSHA256:       strings.Repeat("D", 64),
