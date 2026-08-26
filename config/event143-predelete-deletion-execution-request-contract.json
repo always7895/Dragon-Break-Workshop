@@ -37,7 +37,7 @@
       "git_blob_sha": "a5b1ae82678163511122a6b1543f4139ea3ab36a"
     },
     "internal/retentionplan/predelete_execution_request_receipt_test.go": {
-      "git_blob_sha": "4d42dbd5518581dd4fbc955c757bd1ccbabe0035"
+      "git_blob_sha": "b3d7b162d22f93805c6fac47cc725b6bc0455bd3"
     },
     "config/event143-predelete-deletion-transaction-contract.json": {
       "git_blob_sha": "87b3c0defcede8c20ca9ffcf7088d6144b573008"
