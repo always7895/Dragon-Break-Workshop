@@ -8,10 +8,11 @@ import (
 	"sort"
 )
 
-// Build constructs a deterministic, execution-neutral redundancy and retention
-// plan. SAFE_TO_DELETE is a classification only: it never authorizes deletion
-// and always requires immediate identity revalidation by a separately
-// authorized future transaction.
+// Build constructs the deterministic core redundancy and retention plan. It is
+// execution-neutral. SAFE_TO_DELETE is a classification only and never grants
+// deletion authority. Strict upstream evidence admission is performed by
+// BuildBoundToEvent134 before the plan may be used as Event143 admitted
+// development evidence.
 func Build(input InputDocument) (Plan, error) {
 	if err := validateInput(input); err != nil {
 		return Plan{}, err
@@ -19,12 +20,15 @@ func Build(input InputDocument) (Plan, error) {
 
 	artifacts := append([]Artifact(nil), input.Artifacts...)
 	sort.Slice(artifacts, func(i, j int) bool { return artifacts[i].ID < artifacts[j].ID })
+	canonicalInput := input
+	canonicalInput.Artifacts = artifacts
 
 	plan := Plan{
 		SchemaVersion:                          PlanSchemaVersion,
 		Event:                                  EventNumber,
 		ParentEvent:                            ParentEventNumber,
 		EvaluationUnix:                         input.EvaluationUnix,
+		InputSHA256:                            canonicalIdentity(canonicalInput),
 		Decisions:                              make([]Decision, 0, len(artifacts)),
 		CompleteArtifactAccounting:             true,
 		ImmediatePreDeleteRevalidationRequired: true,
@@ -62,8 +66,10 @@ func classify(artifact Artifact) Decision {
 	decision := Decision{
 		ArtifactID:           artifact.ID,
 		ArtifactKind:         artifact.Kind,
+		WorkProductID:        artifact.WorkProductID,
 		SourceIdentitySHA256: artifact.SourceIdentitySHA256,
 		ContentSHA256:        artifact.ContentSHA256,
+		ArtifactInputSHA256:  canonicalIdentity(artifact),
 		DeletionAuthorized:   false,
 	}
 
@@ -137,6 +143,9 @@ func validateArtifact(artifact Artifact) error {
 	if !validOpaqueID(artifact.ID) {
 		return fmt.Errorf("invalid id %q", artifact.ID)
 	}
+	if artifact.WorkProductID != "" && !validWorkProductID(artifact.WorkProductID) {
+		return fmt.Errorf("invalid work_product_id %q", artifact.WorkProductID)
+	}
 	if !validArtifactKind(artifact.Kind) {
 		return fmt.Errorf("unsupported kind %q", artifact.Kind)
 	}
@@ -148,6 +157,12 @@ func validateArtifact(artifact Artifact) error {
 	}
 	if !validInstalledState(artifact.InstalledState) {
 		return fmt.Errorf("unsupported installed_state %q", artifact.InstalledState)
+	}
+	if artifact.InstalledStateVerified && !validUpperSHA256(artifact.InstalledStateEvidenceSHA256) {
+		return fmt.Errorf("verified installed state requires exact evidence identity")
+	}
+	if !artifact.InstalledStateVerified && artifact.InstalledStateEvidenceSHA256 != "" && !validUpperSHA256(artifact.InstalledStateEvidenceSHA256) {
+		return fmt.Errorf("invalid installed state evidence identity")
 	}
 	if !validReplacementState(artifact.ReplacementState) {
 		return fmt.Errorf("unsupported replacement_state %q", artifact.ReplacementState)
@@ -220,6 +235,25 @@ func validOpaqueID(value string) bool {
 	return true
 }
 
+func validWorkProductID(value string) bool {
+	if len(value) < 3 || len(value) > 64 || value[0] < 'a' || value[0] > 'z' {
+		return false
+	}
+	previousDash := false
+	for _, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			previousDash = false
+			continue
+		}
+		if r == '-' && !previousDash {
+			previousDash = true
+			continue
+		}
+		return false
+	}
+	return !previousDash
+}
+
 func validUpperSHA256(value string) bool {
 	if len(value) != 64 {
 		return false
@@ -236,7 +270,11 @@ func validUpperSHA256(value string) bool {
 func planIdentity(plan Plan) string {
 	copy := plan
 	copy.PlanSHA256 = ""
-	data, err := json.Marshal(copy)
+	return canonicalIdentity(copy)
+}
+
+func canonicalIdentity(value any) string {
+	data, err := json.Marshal(value)
 	if err != nil {
 		panic(err)
 	}
