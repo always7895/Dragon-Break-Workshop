@@ -20,6 +20,7 @@
   "immediate_pre_delete_identity_revalidation_required": true,
   "deletion_executor_included": false,
   "strict_raw_json_cli_admission_complete": true,
+  "exact_retention_input_raw_byte_binding_required": true,
   "bounded_control_document_bytes_required": true,
   "duplicate_json_keys_rejected": true,
   "canonical_lowercase_snake_case_keys_required": true,
