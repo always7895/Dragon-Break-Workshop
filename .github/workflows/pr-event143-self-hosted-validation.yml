@@ -59,10 +59,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $path = 'config/event143-evidence-bound-retention-contract.json'
           $contract = ([System.IO.File]::ReadAllText((Resolve-Path $path), [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
-          if ($contract.schema_version -ne 'modops.event143-evidence-bound-retention-contract.v1' -or $contract.event -ne 143 -or $contract.parent_event -ne 142) { throw 'Unexpected Event143 contract' }
-          if (-not $contract.development_only -or -not $contract.planning_only -or -not $contract.validated_event142_base_required) { throw 'Event143 development boundary mismatch' }
+          if ($contract.schema_version -ne 'modops.event143-evidence-bound-retention-contract.v2' -or $contract.event -ne 143 -or $contract.parent_event -ne 142) { throw 'Unexpected Event143 contract' }
+          if (-not $contract.development_only -or -not $contract.planning_only -or -not $contract.validated_event142_base_required -or -not $contract.validated_event143_core_required) { throw 'Event143 development boundary mismatch' }
           if (-not $contract.safe_to_delete_is_classification_only -or -not $contract.immediate_pre_delete_identity_revalidation_required -or $contract.deletion_executor_included) { throw 'Event143 deletion boundary mismatch' }
-          if ($contract.strict_raw_json_cli_admission_complete) { throw 'Event143 core subgate must not overclaim strict CLI admission' }
+          if (-not $contract.strict_raw_json_cli_admission_complete -or -not $contract.exact_event134_work_product_evidence_binding_required -or -not $contract.event134_raw_input_rebuild_required) { throw 'Event143 strict admission is incomplete' }
+          if (-not $contract.plan_input_evidence_identity_binding_required -or -not $contract.artifact_input_evidence_identity_binding_required) { throw 'Event143 evidence identity binding is incomplete' }
+          if ($contract.caller_exact_identity_boolean_authoritative -or $contract.semantic_evidence_typing_complete -or $contract.strict_admission_safe_to_delete_enabled) { throw 'Event143 strict admission overclaims semantic evidence authority' }
           foreach ($property in $contract.safety_boundary.PSObject.Properties) {
             if ([bool]$property.Value) { throw "Production boundary opened: $($property.Name)" }
           }
@@ -72,7 +74,16 @@ jobs:
             $actualBlob = (git hash-object -- $file).Trim()
             if ($LASTEXITCODE -ne 0 -or $actualBlob -ne [string]$property.Value.git_blob_sha) { throw "Bound blob mismatch: $file" }
           }
-          Write-Host 'EVENT143_BOUND_FILES_AND_SAFETY=PASS'
+          $event134Path = 'config/event134-work-product-evidence-index-contract.json'
+          $event134 = ([System.IO.File]::ReadAllText((Resolve-Path $event134Path), [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
+          if ($event134.schema_version -ne 'modops.event134-work-product-evidence-index-contract.v1' -or $event134.event -ne 134 -or -not $event134.strict_input_json_required -or -not $event134.exact_evidence_subject_binding_required) { throw 'Unexpected Event134 evidence contract' }
+          foreach ($property in $event134.bound_files.PSObject.Properties) {
+            $file = $property.Name
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing Event134 bound file: $file" }
+            $actualBlob = (git hash-object -- $file).Trim()
+            if ($LASTEXITCODE -ne 0 -or $actualBlob -ne [string]$property.Value.git_blob_sha) { throw "Event134 bound blob mismatch: $file" }
+          }
+          Write-Host 'EVENT143_BOUND_FILES_UPSTREAM_AND_SAFETY=PASS'
 
       - name: Verify modules and formatting
         shell: powershell
@@ -103,6 +114,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'repository tests failed' }
           go test -count=1 ./internal/retentionplan
           if ($LASTEXITCODE -ne 0) { throw 'Event143 retention tests failed' }
+          go test -count=1 ./cmd/modops-evidence-bound-retention-plan
+          if ($LASTEXITCODE -ne 0) { throw 'Event143 strict retention CLI tests failed' }
           go test -count=1 ./internal/modexpansion
           if ($LASTEXITCODE -ne 0) { throw 'Event142 continuity failed' }
           go test -run '^(TestUserScaleSupports3000EnabledModsWithoutHardCap|TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill)$' -count=1 ./internal/modlistplanner
