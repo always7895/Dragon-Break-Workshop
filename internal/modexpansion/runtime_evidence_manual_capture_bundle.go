@@ -19,25 +19,25 @@ const (
 )
 
 type RuntimeEvidenceManualCaptureItem struct {
-	Requirement                        string   `json:"requirement"`
-	EvidenceSource                     string   `json:"evidence_source"`
-	EvidenceKind                       string   `json:"evidence_kind"`
-	CollectorReadOnly                  bool     `json:"collector_read_only"`
-	ManualOperatorRuntimeActionRequired bool     `json:"manual_operator_runtime_action_required"`
-	CandidateActivationRequired        bool     `json:"candidate_activation_required"`
-	FilesystemMutationRequired         bool     `json:"filesystem_mutation_required"`
-	CapturePermittedUnderStandingBoundary bool   `json:"capture_permitted_under_standing_boundary"`
-	SeparateLocalAuthorizationRequired bool     `json:"separate_local_authorization_required"`
-	EvidenceSpecificationOnly          bool     `json:"evidence_specification_only"`
-	EvidencePayloadAccepted            bool     `json:"evidence_payload_accepted"`
-	EvidenceDigestRequired             bool     `json:"evidence_digest_required"`
-	EvidenceByteSizeRequired           bool     `json:"evidence_byte_size_required"`
-	EvidenceTimestampRequired          bool     `json:"evidence_timestamp_required"`
-	PrivacyRedactionRequired           bool     `json:"privacy_redaction_required"`
-	LocalPathSerializationForbidden    bool     `json:"local_path_serialization_forbidden"`
-	HostIdentitySerializationForbidden bool     `json:"host_identity_serialization_forbidden"`
-	SecretMaterialForbidden            bool     `json:"secret_material_forbidden"`
-	BlockerCodes                       []string `json:"blocker_codes"`
+	Requirement                           string   `json:"requirement"`
+	EvidenceSource                        string   `json:"evidence_source"`
+	EvidenceKind                          string   `json:"evidence_kind"`
+	CollectorReadOnly                     bool     `json:"collector_read_only"`
+	ManualOperatorRuntimeActionRequired   bool     `json:"manual_operator_runtime_action_required"`
+	CandidateActivationRequired           bool     `json:"candidate_activation_required"`
+	FilesystemMutationRequired            bool     `json:"filesystem_mutation_required"`
+	CapturePermittedUnderStandingBoundary bool     `json:"capture_permitted_under_standing_boundary"`
+	SeparateLocalAuthorizationRequired    bool     `json:"separate_local_authorization_required"`
+	EvidenceSpecificationOnly             bool     `json:"evidence_specification_only"`
+	EvidencePayloadAccepted               bool     `json:"evidence_payload_accepted"`
+	EvidenceDigestRequired                bool     `json:"evidence_digest_required"`
+	EvidenceByteSizeRequired              bool     `json:"evidence_byte_size_required"`
+	EvidenceTimestampRequired             bool     `json:"evidence_timestamp_required"`
+	PrivacyRedactionRequired              bool     `json:"privacy_redaction_required"`
+	LocalPathSerializationForbidden       bool     `json:"local_path_serialization_forbidden"`
+	HostIdentitySerializationForbidden    bool     `json:"host_identity_serialization_forbidden"`
+	SecretMaterialForbidden               bool     `json:"secret_material_forbidden"`
+	BlockerCodes                          []string `json:"blocker_codes"`
 }
 
 type RuntimeEvidenceManualCaptureBundle struct {
@@ -111,24 +111,24 @@ func BuildEvent142ManualLocalEvidenceCaptureBundle(
 			return RuntimeEvidenceManualCaptureBundle{}, err
 		}
 		item := RuntimeEvidenceManualCaptureItem{
-			Requirement:                         observation.Requirement,
-			EvidenceSource:                      observation.EvidenceSource,
-			EvidenceKind:                        kind,
-			CollectorReadOnly:                   observation.CollectorReadOnly,
-			ManualOperatorRuntimeActionRequired: observation.ManualOperatorRuntimeActionRequired,
-			CandidateActivationRequired:         observation.CandidateActivationRequired,
-			FilesystemMutationRequired:          observation.FilesystemMutationRequired,
+			Requirement:                           observation.Requirement,
+			EvidenceSource:                        observation.EvidenceSource,
+			EvidenceKind:                          kind,
+			CollectorReadOnly:                     observation.CollectorReadOnly,
+			ManualOperatorRuntimeActionRequired:   observation.ManualOperatorRuntimeActionRequired,
+			CandidateActivationRequired:           observation.CandidateActivationRequired,
+			FilesystemMutationRequired:            observation.FilesystemMutationRequired,
 			CapturePermittedUnderStandingBoundary: observation.FeasibleUnderStandingBoundary,
-			SeparateLocalAuthorizationRequired:  true,
-			EvidenceSpecificationOnly:           true,
-			EvidenceDigestRequired:              true,
-			EvidenceByteSizeRequired:            true,
-			EvidenceTimestampRequired:           true,
-			PrivacyRedactionRequired:            true,
-			LocalPathSerializationForbidden:     true,
-			HostIdentitySerializationForbidden:  true,
-			SecretMaterialForbidden:             true,
-			BlockerCodes:                        append([]string(nil), observation.BlockerCodes...),
+			SeparateLocalAuthorizationRequired:    true,
+			EvidenceSpecificationOnly:             true,
+			EvidenceDigestRequired:                true,
+			EvidenceByteSizeRequired:              true,
+			EvidenceTimestampRequired:             true,
+			PrivacyRedactionRequired:              true,
+			LocalPathSerializationForbidden:       true,
+			HostIdentitySerializationForbidden:    true,
+			SecretMaterialForbidden:               true,
+			BlockerCodes:                          append([]string(nil), observation.BlockerCodes...),
 		}
 		sort.Strings(item.BlockerCodes)
 		if !item.CapturePermittedUnderStandingBoundary {
