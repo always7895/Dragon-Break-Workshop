@@ -78,7 +78,7 @@
       "git_blob_sha": "27e92daa01c26d35dafdc34fe099d1d682b567d1"
     },
     "internal/modexpansion/runtime_evidence_packet_contract_test.go": {
-      "git_blob_sha": "1317d3966944662284a7e5ccfe30fd6f82fb2717"
+      "git_blob_sha": "5cbc03be19eb126bb71928260448ee67e2099e77"
     },
     "internal/modexpansion/runtime_evidence_packet_test.go": {
       "git_blob_sha": "04ce2b288e065b352b83f897e12f440772de6bef"
