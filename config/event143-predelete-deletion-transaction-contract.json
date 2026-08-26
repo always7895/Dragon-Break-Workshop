@@ -33,7 +33,7 @@
       "git_blob_sha": "e7eb79670ab455aebdbff74309b9ef7a8ef0f125"
     },
     "internal/retentionplan/predelete_transaction_test.go": {
-      "git_blob_sha": "ffa1d16952befc72f2e050f934b4e4237e048558"
+      "git_blob_sha": "cce704b280e7a700be6111dd6a57ee195d05c1ea"
     },
     "internal/retentionplan/predelete_observation_authority.go": {
       "git_blob_sha": "211fad2aefaba1cb916ef80e8439fcf457f8b3fc"
