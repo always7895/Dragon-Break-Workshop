@@ -131,21 +131,21 @@ func TestEvent143DeletionExecutionRequestContractBindsExactDevelopmentFiles(t *t
 		t.Fatalf("read execution request contract: %v", err)
 	}
 	var contract struct {
-		SchemaVersion                            string `json:"schema_version"`
-		Event                                    int    `json:"event"`
-		ParentEvent                              int    `json:"parent_event"`
-		DevelopmentOnly                          bool   `json:"development_only"`
-		PlanningOnly                             bool   `json:"planning_only"`
-		ValidatedDeletionTransactionRequired     bool   `json:"validated_deletion_transaction_admission_required"`
-		ExactTransactionBindingRequired          bool   `json:"exact_transaction_binding_required"`
-		CompareBeforeWriteRequired               bool   `json:"exact_identity_compare_before_write_required"`
-		ExternalLeaseCASRequired                 bool   `json:"external_lease_cas_required"`
-		IndependentExecutionAuthorizationRequired bool `json:"independent_execution_authorization_required"`
-		TransactionReadyForExecution             bool   `json:"transaction_ready_for_execution"`
-		DeletionAuthorized                       bool   `json:"deletion_authorized"`
-		FilesystemMutationAuthorized             bool   `json:"filesystem_mutation_authorized_by_gate"`
-		DeletionExecutorIncluded                 bool   `json:"deletion_executor_included"`
-		BoundFiles                               map[string]struct {
+		SchemaVersion                             string `json:"schema_version"`
+		Event                                     int    `json:"event"`
+		ParentEvent                               int    `json:"parent_event"`
+		DevelopmentOnly                           bool   `json:"development_only"`
+		PlanningOnly                              bool   `json:"planning_only"`
+		ValidatedDeletionTransactionRequired      bool   `json:"validated_deletion_transaction_admission_required"`
+		ExactTransactionBindingRequired           bool   `json:"exact_transaction_binding_required"`
+		CompareBeforeWriteRequired                bool   `json:"exact_identity_compare_before_write_required"`
+		ExternalLeaseCASRequired                  bool   `json:"external_lease_cas_required"`
+		IndependentExecutionAuthorizationRequired bool   `json:"independent_execution_authorization_required"`
+		TransactionReadyForExecution              bool   `json:"transaction_ready_for_execution"`
+		DeletionAuthorized                        bool   `json:"deletion_authorized"`
+		FilesystemMutationAuthorized              bool   `json:"filesystem_mutation_authorized_by_gate"`
+		DeletionExecutorIncluded                  bool   `json:"deletion_executor_included"`
+		BoundFiles                                map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
 		} `json:"bound_files"`
 	}
