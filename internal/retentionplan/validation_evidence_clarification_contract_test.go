@@ -20,18 +20,18 @@ type validationEvidenceClarificationFixture struct {
 	PlanningOnly            bool   `json:"planning_only"`
 	ProductionScopeIncluded bool   `json:"production_scope_included"`
 	ActualLaneSemantics     struct {
-		GoVetResult                            string `json:"go_vet_result"`
-		WindowsRaceResult                      string `json:"windows_race_result"`
-		WindowsRaceTestsExecuted               bool   `json:"windows_race_tests_executed"`
-		WindowsRacePassMayBeClaimed            bool   `json:"windows_race_pass_may_be_claimed"`
+		GoVetResult                           string `json:"go_vet_result"`
+		WindowsRaceResult                     string `json:"windows_race_result"`
+		WindowsRaceTestsExecuted              bool   `json:"windows_race_tests_executed"`
+		WindowsRacePassMayBeClaimed           bool   `json:"windows_race_pass_may_be_claimed"`
 		ExactHeadGatePassedWithPermittedDefer bool   `json:"exact_head_gate_passed_with_permitted_race_defer"`
 	} `json:"actual_lane_semantics"`
 	Interpretation struct {
 		PriorCombinedGateLabelsAreGateLevelOnly bool `json:"prior_combined_vet_and_windows_race_pass_labels_are_gate_level_only"`
-		PriorParityBooleanNotExecutedRacePass    bool `json:"prior_windows_race_parity_boolean_must_not_be_interpreted_as_executed_race_pass"`
-		SupersedesRaceInterpretationOnly         bool `json:"this_clarification_supersedes_only_the_race_execution_interpretation"`
-		ProductSourceSemanticsChanged            bool `json:"validated_product_source_semantics_changed"`
-		DeletionOrRuntimeAuthorityChanged         bool `json:"deletion_or_runtime_authority_changed"`
+		PriorParityBooleanNotExecutedRacePass   bool `json:"prior_windows_race_parity_boolean_must_not_be_interpreted_as_executed_race_pass"`
+		SupersedesRaceInterpretationOnly        bool `json:"this_clarification_supersedes_only_the_race_execution_interpretation"`
+		ProductSourceSemanticsChanged           bool `json:"validated_product_source_semantics_changed"`
+		DeletionOrRuntimeAuthorityChanged       bool `json:"deletion_or_runtime_authority_changed"`
 	} `json:"interpretation"`
 	AffectedReceipts []struct {
 		Path       string `json:"path"`
