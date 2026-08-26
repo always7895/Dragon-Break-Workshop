@@ -139,20 +139,20 @@ func TestEvent143DeletionTransactionContractBindsExactDevelopmentFiles(t *testin
 		t.Fatalf("read transaction contract: %v", err)
 	}
 	var contract struct {
-		SchemaVersion                           string `json:"schema_version"`
-		Event                                   int    `json:"event"`
-		ParentEvent                             int    `json:"parent_event"`
+		SchemaVersion                          string `json:"schema_version"`
+		Event                                  int    `json:"event"`
+		ParentEvent                            int    `json:"parent_event"`
 		DevelopmentOnly                        bool   `json:"development_only"`
 		PlanningOnly                           bool   `json:"planning_only"`
 		AllIdentitiesMatchedRequired           bool   `json:"all_identities_matched_required"`
-		CompareBeforeWriteRequired              bool   `json:"exact_identity_compare_before_write_required"`
+		CompareBeforeWriteRequired             bool   `json:"exact_identity_compare_before_write_required"`
 		ExternalLeaseCASRequired               bool   `json:"external_lease_cas_required"`
 		ExternalExecutionAuthorizationRequired bool   `json:"external_execution_authorization_required"`
 		TransactionReadyForExecution           bool   `json:"transaction_ready_for_execution"`
 		DeletionAuthorized                     bool   `json:"deletion_authorized"`
 		FilesystemMutationAuthorized           bool   `json:"filesystem_mutation_authorized_by_gate"`
 		DeletionExecutorIncluded               bool   `json:"deletion_executor_included"`
-		BoundFiles                              map[string]struct {
+		BoundFiles                             map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
 		} `json:"bound_files"`
 	}
