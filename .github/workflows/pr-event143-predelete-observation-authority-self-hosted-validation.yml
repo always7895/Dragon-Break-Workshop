@@ -80,11 +80,22 @@ jobs:
           $receipt = ([System.IO.File]::ReadAllText((Resolve-Path $receiptPath), [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
           if ($receipt.schema_version -ne 'modops.event143-predelete-observation-result-validation-receipt.v1' -or $receipt.event -ne 143 -or -not $receipt.non_self_validating_receipt -or -not $receipt.implementation_validation_completed_before_receipt_creation -or $receipt.receipt_commit_validates_itself -or -not $receipt.receipt_containing_head_requires_independent_revalidation) { throw 'Frozen observation-result receipt structure is invalid' }
           foreach ($property in $receipt.bound_files.PSObject.Properties) {
-            $file = $property.Name
-            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing frozen observation-result bound file: $file" }
-            $actualBlob = (git hash-object -- $file).Trim()
-            if ($LASTEXITCODE -ne 0 -or $actualBlob -ne [string]$property.Value.git_blob_sha) { throw "Frozen observation-result blob mismatch: $file" }
+            $file = ([string]$property.Name).Replace('\', '/')
+            $expectedBlob = [string]$property.Value.git_blob_sha
+            if ($expectedBlob -notmatch '^[0-9a-f]{40}$') { throw "Invalid frozen observation-result blob identity: $file" }
+            if (Test-Path -LiteralPath $file -PathType Leaf) {
+              $actualBlob = (git hash-object -- $file).Trim()
+              if ($LASTEXITCODE -ne 0 -or $actualBlob -ne $expectedBlob) { throw "Frozen observation-result current blob mismatch: $file" }
+            } else {
+              git cat-file -e "${expectedBlob}^{blob}"
+              if ($LASTEXITCODE -ne 0) { throw "Frozen observation-result historical blob is unavailable: $file" }
+              $history = @(git rev-list --objects --all -- $file)
+              $escapedPath = [regex]::Escape($file)
+              $pathBound = @($history | Where-Object { $_ -match "^$expectedBlob\s+$escapedPath$" }).Count -eq 1
+              if (-not $pathBound) { throw "Frozen observation-result historical path/blob binding is unavailable: $file" }
+            }
           }
+          Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_FROZEN_BASE=PASS'
           Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_BINDINGS_AND_SAFETY=PASS'
 
       - name: Verify Scheme-B routing and optional non-self-validating receipt
