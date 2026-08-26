@@ -63,25 +63,25 @@ type SemanticTrustBundle struct {
 }
 
 type TrustedSemanticEvidenceAdmission struct {
-	SchemaVersion                       string                   `json:"schema_version"`
-	Event                               int                      `json:"event"`
-	ParentEvent                         int                      `json:"parent_event"`
-	SemanticRawAdmissionSHA256          string                   `json:"semantic_raw_admission_sha256"`
-	SemanticTrustBundleRawSHA256        string                   `json:"semantic_trust_bundle_raw_sha256"`
-	SemanticTrustBundleSHA256           string                   `json:"semantic_trust_bundle_sha256"`
-	Assertions                          []SemanticTrustAssertion `json:"assertions"`
-	DerivedPlan                         Plan                     `json:"derived_plan"`
-	CompleteSemanticRecordCoverage      bool                     `json:"complete_semantic_record_coverage"`
-	SemanticEvidenceTypingComplete      bool                     `json:"semantic_evidence_typing_complete"`
-	SemanticTrustEvidenceBindingComplete bool                    `json:"semantic_trust_evidence_binding_complete"`
-	TrustedAuthorityRegistryBound       bool                     `json:"trusted_authority_registry_bound"`
-	SemanticEvidenceTrustComplete       bool                     `json:"semantic_evidence_trust_complete"`
-	CallerSemanticClaimsAuthoritative   bool                     `json:"caller_semantic_claims_authoritative"`
-	StrictAdmissionSafeToDeleteEnabled  bool                     `json:"strict_admission_safe_to_delete_enabled"`
-	DeletionExecutorIncluded            bool                     `json:"deletion_executor_included"`
-	ImmediatePreDeleteRevalidation      bool                     `json:"immediate_pre_delete_revalidation_required"`
-	Safety                              SafetyBoundary           `json:"safety"`
-	AdmissionSHA256                     string                   `json:"admission_sha256"`
+	SchemaVersion                        string                   `json:"schema_version"`
+	Event                                int                      `json:"event"`
+	ParentEvent                          int                      `json:"parent_event"`
+	SemanticRawAdmissionSHA256           string                   `json:"semantic_raw_admission_sha256"`
+	SemanticTrustBundleRawSHA256         string                   `json:"semantic_trust_bundle_raw_sha256"`
+	SemanticTrustBundleSHA256            string                   `json:"semantic_trust_bundle_sha256"`
+	Assertions                           []SemanticTrustAssertion `json:"assertions"`
+	DerivedPlan                          Plan                     `json:"derived_plan"`
+	CompleteSemanticRecordCoverage       bool                     `json:"complete_semantic_record_coverage"`
+	SemanticEvidenceTypingComplete       bool                     `json:"semantic_evidence_typing_complete"`
+	SemanticTrustEvidenceBindingComplete bool                     `json:"semantic_trust_evidence_binding_complete"`
+	TrustedAuthorityRegistryBound        bool                     `json:"trusted_authority_registry_bound"`
+	SemanticEvidenceTrustComplete        bool                     `json:"semantic_evidence_trust_complete"`
+	CallerSemanticClaimsAuthoritative    bool                     `json:"caller_semantic_claims_authoritative"`
+	StrictAdmissionSafeToDeleteEnabled   bool                     `json:"strict_admission_safe_to_delete_enabled"`
+	DeletionExecutorIncluded             bool                     `json:"deletion_executor_included"`
+	ImmediatePreDeleteRevalidation       bool                     `json:"immediate_pre_delete_revalidation_required"`
+	Safety                               SafetyBoundary           `json:"safety"`
+	AdmissionSHA256                      string                   `json:"admission_sha256"`
 }
 
 // BuildWithTrustedSemanticEvidence binds a bounded, reviewed trust/provenance
