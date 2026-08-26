@@ -1,6 +1,7 @@
 package retentionplan
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"reflect"
 	"sort"
@@ -9,16 +10,26 @@ import (
 	"skyrimmodops/supervisor/internal/workproductindex"
 )
 
-// BuildBoundToEvent134 admits an Event143 retention request only after rebuilding
-// the exact Event134 work-product/evidence index from its raw input bytes and
-// proving that every retention artifact is bound to one verified-present work
-// product and only to evidence records already bound to that work product.
+// BuildBoundToEvent134Raw admits an Event143 retention request only after
+// strict raw-JSON admission, rebuilding the exact Event134 work-product/evidence
+// index from its raw input bytes, and proving that every retention artifact is
+// bound to one verified-present work product and only to evidence records
+// already bound to that work product.
 //
 // Event134 evidence is not semantically typed for installed-state, replacement,
 // rollback, or mod-set-freeze meaning. Therefore this subgate deliberately
 // downgrades any core SAFE_TO_DELETE result to KEEP_UNTIL_MODSET_FREEZE until a
 // later independently validated semantic-evidence gate exists.
-func BuildBoundToEvent134(input InputDocument, event134Raw []byte, suppliedIndex workproductindex.IndexDocument) (Admission, error) {
+func BuildBoundToEvent134Raw(retentionRaw, event134Raw []byte, suppliedIndex workproductindex.IndexDocument) (Admission, error) {
+	input, err := DecodeStrictJSONBytes[InputDocument](retentionRaw)
+	if err != nil {
+		return Admission{}, fmt.Errorf("Event143 retention input: %w", err)
+	}
+	retentionSum := sha256.Sum256(retentionRaw)
+	return buildBoundToEvent134(input, upperHex(retentionSum[:]), event134Raw, suppliedIndex)
+}
+
+func buildBoundToEvent134(input InputDocument, retentionInputSHA string, event134Raw []byte, suppliedIndex workproductindex.IndexDocument) (Admission, error) {
 	rebuiltIndex, err := workproductindex.BuildBytes(event134Raw)
 	if err != nil {
 		return Admission{}, fmt.Errorf("rebuild Event134 index: %w", err)
@@ -99,6 +110,7 @@ func BuildBoundToEvent134(input InputDocument, event134Raw []byte, suppliedIndex
 		SchemaVersion:                          AdmissionSchemaVersion,
 		Event:                                  EventNumber,
 		ParentEvent:                            ParentEventNumber,
+		RetentionInputDocumentSHA256:           retentionInputSHA,
 		Event134InputDocumentSHA256:            strings.ToUpper(rebuiltIndex.InputDocumentSHA256),
 		Event134IndexSHA256:                    strings.ToUpper(rebuiltIndex.IndexSHA256),
 		Event134HandoffSHA256:                  strings.ToUpper(rebuiltIndex.HandoffSHA256),
