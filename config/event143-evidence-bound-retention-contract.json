@@ -1,11 +1,13 @@
 {
-  "schema_version": "modops.event143-evidence-bound-retention-contract.v1",
+  "schema_version": "modops.event143-evidence-bound-retention-contract.v2",
   "event": 143,
   "parent_event": 142,
   "development_only": true,
   "planning_only": true,
   "validated_event142_base_required": true,
   "validated_event142_development_closure_required": true,
+  "validated_event143_core_required": true,
+  "event143_core_validation_receipt_non_self_validating": true,
   "max_artifacts": 5000,
   "safe_to_delete_is_classification_only": true,
   "safe_to_delete_requires_exact_identity": true,
@@ -21,15 +23,41 @@
   "complete_artifact_accounting_required": true,
   "deterministic_output_required": true,
   "deletion_executor_included": false,
-  "strict_raw_json_cli_admission_complete": false,
-  "core_subgate_only": true,
+  "strict_raw_json_cli_admission_complete": true,
+  "bounded_control_document_bytes_required": true,
+  "duplicate_json_keys_rejected": true,
+  "canonical_lowercase_snake_case_keys_required": true,
+  "unknown_fields_rejected": true,
+  "trailing_json_rejected": true,
+  "stable_regular_control_document_required": true,
+  "symlink_or_reparse_redirection_rejected": true,
+  "plan_input_evidence_identity_binding_required": true,
+  "artifact_input_evidence_identity_binding_required": true,
+  "exact_event134_work_product_evidence_binding_required": true,
+  "event134_raw_input_rebuild_required": true,
+  "event134_supplied_index_exact_rebuild_match_required": true,
+  "event134_verified_present_required": true,
+  "event134_exact_source_content_size_match_required": true,
+  "event134_evidence_subject_binding_required": true,
+  "event134_work_product_reuse_rejected": true,
+  "caller_exact_identity_boolean_authoritative": false,
+  "semantic_evidence_typing_complete": false,
+  "strict_admission_safe_to_delete_enabled": false,
+  "untyped_event134_evidence_disposition": "KEEP_UNTIL_MODSET_FREEZE",
+  "strict_admission_subgate": true,
+  "core_subgate_only": false,
   "required_package": "./internal/retentionplan",
+  "required_cli": "./cmd/modops-evidence-bound-retention-plan",
   "required_tests": [
     "TestBuildClassifiesSafeToDeleteWithoutAuthorizingDeletion",
-    "TestBuildRetainsEvidenceRollbackAndInstalledArtifacts",
-    "TestBuildKeepsUncertainArtifactUntilFreeze",
-    "TestBuildIsDeterministicAcrossInputOrdering",
-    "TestBuildRejectsDuplicateOrMalformedIdentity"
+    "TestBuildIdentityBindsEvidenceInputs",
+    "TestBuildBoundToEvent134DerivesIdentityAndFailsClosedWithoutTypedSemantics",
+    "TestBuildBoundToEvent134RejectsUnboundArtifactIdentity",
+    "TestBuildBoundToEvent134RejectsUnboundEvidence",
+    "TestBuildBoundToEvent134RejectsReusedWorkProduct",
+    "TestDecodeStrictJSONBytesRejectsUnknownDuplicateCanonicalAndTrailingJSON",
+    "TestRunAdmitsStrictEvidenceBoundRetentionPlan",
+    "TestRunRejectsNonCanonicalRetentionJSON"
   ],
   "public_release_boundary": {
     "public_snapshot_authorized": false,
@@ -59,25 +87,61 @@
   },
   "bound_files": {
     ".github/workflows/pr-event143-self-hosted-validation.yml": {
-      "git_blob_sha": "6e23c485aa9c0dee79a99ebd4315418baf735b53"
+      "git_blob_sha": "7dc7a9c915933eb1c8b38d12681fb9af735224d0"
     },
-    "config/event142-runtime-evidence-development-closure-contract.json": {
-      "git_blob_sha": "59d9ae305cc1600a983e470fa0cf0435b318d21e"
+    "cmd/modops-evidence-bound-retention-plan/main.go": {
+      "git_blob_sha": "38022fbb45eb53e28d72f6792363d8c0bcf4bb77"
     },
-    "config/event142-runtime-evidence-development-closure-validation-receipt.json": {
-      "git_blob_sha": "c727e9cd514f24f82727ae61d5247fc9f7800361"
+    "cmd/modops-evidence-bound-retention-plan/main_test.go": {
+      "git_blob_sha": "fae951535ccbc6401a6326dc520be6b63cd06f22"
+    },
+    "config/event134-work-product-evidence-index-contract.json": {
+      "git_blob_sha": "4f3b7f09f470ca26b46f8fd8c1430812656da5a5"
+    },
+    "config/event134-work-product-evidence-index-validation-receipt.json": {
+      "git_blob_sha": "eb503ed1f13fdbaad4a6fe1bb2eb7bf3bf5c7263"
+    },
+    "config/event143-evidence-bound-retention-core-validation-receipt.json": {
+      "git_blob_sha": "7a870ffb53498fc93a0fbbeaee86c4faca2e32b1"
     },
     "config/event143-evidence-bound-retention-policy.json": {
-      "git_blob_sha": "2530539e40ed88c33abfc170a6cb7c61337fae67"
+      "git_blob_sha": "23c99dc9e2423eeb08f93cb703ce78ac2a5f3210"
+    },
+    "internal/retentionplan/admission.go": {
+      "git_blob_sha": "1c5eb9504abbca81a7888308206b75a83384f598"
+    },
+    "internal/retentionplan/admission_test.go": {
+      "git_blob_sha": "df9efe0727bcfdb6d0d0fb9f647b83463b3246a0"
+    },
+    "internal/retentionplan/io.go": {
+      "git_blob_sha": "6dca07d515a68f1b5760da3258226cecf69c319d"
+    },
+    "internal/retentionplan/io_test.go": {
+      "git_blob_sha": "4867bbbd47783d8a72ee3df4041ea411443e9858"
+    },
+    "internal/retentionplan/path_redirect_other.go": {
+      "git_blob_sha": "ff3d205b91f3709a902a72768c2a290c9326994c"
+    },
+    "internal/retentionplan/path_redirect_windows.go": {
+      "git_blob_sha": "4b427205b94f7e337c4977d181cef3cd80751392"
     },
     "internal/retentionplan/plan.go": {
-      "git_blob_sha": "e8ac5b5e871f19ca3710628f968d1e7cb4543fb7"
+      "git_blob_sha": "a76ffca8734de474444a8cb44bf354e0bb546851"
     },
     "internal/retentionplan/plan_test.go": {
-      "git_blob_sha": "d45823113c244b1d69c354c74cd2f4fdb1e18762"
+      "git_blob_sha": "9527662d6d0ee898ba697f8d82685760d89a4531"
     },
     "internal/retentionplan/types.go": {
-      "git_blob_sha": "af9d4dc9f3de15390fec9cd7bd64770aa0c65743"
+      "git_blob_sha": "f7b7a9edf52ebfd3821e4781aad4353238f0b1b1"
+    },
+    "internal/workproductindex/index.go": {
+      "git_blob_sha": "8b821cd4eb6ef7f268f40ef7b34909b01822229f"
+    },
+    "internal/workproductindex/types.go": {
+      "git_blob_sha": "05082f9ee347fcf5a1d63fbea3df1a7825ae3b7c"
+    },
+    "internal/workproductindex/validate.go": {
+      "git_blob_sha": "7d8eb2a7dc9ec9e880ac01abdee5d7853316b059"
     }
   }
 }
