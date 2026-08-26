@@ -48,30 +48,30 @@ type SemanticEvidenceBundle struct {
 }
 
 type TypedArtifactSemanticEvidence struct {
-	ArtifactID            string                   `json:"artifact_id"`
-	WorkProductID         string                   `json:"work_product_id"`
-	SubjectContentSHA256  string                   `json:"subject_content_sha256"`
-	Records               []SemanticEvidenceRecord `json:"records"`
-	CompleteKindCoverage  bool                     `json:"complete_kind_coverage"`
-	EvidenceTypingComplete bool                    `json:"evidence_typing_complete"`
+	ArtifactID             string                   `json:"artifact_id"`
+	WorkProductID          string                   `json:"work_product_id"`
+	SubjectContentSHA256   string                   `json:"subject_content_sha256"`
+	Records                []SemanticEvidenceRecord `json:"records"`
+	CompleteKindCoverage   bool                     `json:"complete_kind_coverage"`
+	EvidenceTypingComplete bool                     `json:"evidence_typing_complete"`
 }
 
 type SemanticEvidenceAdmission struct {
-	SchemaVersion                       string                          `json:"schema_version"`
-	Event                               int                             `json:"event"`
-	ParentEvent                         int                             `json:"parent_event"`
-	BaseAdmissionSHA256                 string                          `json:"base_admission_sha256"`
-	SemanticEvidenceBundleSHA256        string                          `json:"semantic_evidence_bundle_sha256"`
-	Artifacts                           []TypedArtifactSemanticEvidence `json:"artifacts"`
-	DerivedPlan                         Plan                            `json:"derived_plan"`
-	CompleteArtifactCoverage            bool                            `json:"complete_artifact_coverage"`
-	SemanticEvidenceTypingComplete      bool                            `json:"semantic_evidence_typing_complete"`
-	SemanticEvidenceTrustComplete       bool                            `json:"semantic_evidence_trust_complete"`
-	CallerSemanticClaimsAuthoritative   bool                            `json:"caller_semantic_claims_authoritative"`
-	StrictAdmissionSafeToDeleteEnabled  bool                            `json:"strict_admission_safe_to_delete_enabled"`
-	DeletionExecutorIncluded            bool                            `json:"deletion_executor_included"`
-	Safety                              SafetyBoundary                  `json:"safety"`
-	AdmissionSHA256                     string                          `json:"admission_sha256"`
+	SchemaVersion                      string                          `json:"schema_version"`
+	Event                              int                             `json:"event"`
+	ParentEvent                        int                             `json:"parent_event"`
+	BaseAdmissionSHA256                string                          `json:"base_admission_sha256"`
+	SemanticEvidenceBundleSHA256       string                          `json:"semantic_evidence_bundle_sha256"`
+	Artifacts                          []TypedArtifactSemanticEvidence `json:"artifacts"`
+	DerivedPlan                        Plan                            `json:"derived_plan"`
+	CompleteArtifactCoverage           bool                            `json:"complete_artifact_coverage"`
+	SemanticEvidenceTypingComplete     bool                            `json:"semantic_evidence_typing_complete"`
+	SemanticEvidenceTrustComplete      bool                            `json:"semantic_evidence_trust_complete"`
+	CallerSemanticClaimsAuthoritative  bool                            `json:"caller_semantic_claims_authoritative"`
+	StrictAdmissionSafeToDeleteEnabled bool                            `json:"strict_admission_safe_to_delete_enabled"`
+	DeletionExecutorIncluded           bool                            `json:"deletion_executor_included"`
+	Safety                             SafetyBoundary                  `json:"safety"`
+	AdmissionSHA256                    string                          `json:"admission_sha256"`
 }
 
 // BuildWithTypedSemanticEvidence interprets the four retention evidence
