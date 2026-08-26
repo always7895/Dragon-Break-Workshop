@@ -1,0 +1,51 @@
+{
+  "schema_version": "modops.event142-runtime-evidence-collector-contract-policy.v1",
+  "event": 142,
+  "parent_event": 141,
+  "development_only": true,
+  "proposal_only": true,
+  "purpose": "Validate byte-addressed collector provenance and an execution-neutral future local Windows capture contract without authorizing evidence collection or runtime access.",
+  "required_platform": "windows_amd64",
+  "required_collection_mode": "manual_local_windows_future_gate",
+  "required_properties": {
+    "exact_runtime_evidence_handoff_binding": true,
+    "collector_source_identity_required": true,
+    "collector_binary_identity_required": true,
+    "build_recipe_identity_required": true,
+    "review_evidence_identity_required": true,
+    "reproducible_build_required": true,
+    "completed_review_required": true,
+    "complete_observation_requirement_coverage_required": true,
+    "future_local_windows_capture_required": true,
+    "separate_capture_authorization_required": true,
+    "capture_authorized_by_this_subgate": false,
+    "runtime_qualification_established_by_this_subgate": false,
+    "real_runtime_capacity_claimed_by_this_subgate": false
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  }
+}
