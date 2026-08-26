@@ -1,0 +1,102 @@
+{
+  "schema_version": "modops.event142-runtime-evidence-development-closure-contract.v1",
+  "event": 142,
+  "parent_event": 141,
+  "development_only": true,
+  "execution_neutral_only": true,
+  "validated_qualification_blockade_receipt_required": true,
+  "exact_qualification_blockade_reconstruction_required": true,
+  "offline_development_chain_complete_required": true,
+  "runtime_evidence_execution_blocked_required": true,
+  "complete_evidence_required_for_runtime_qualification": true,
+  "partial_evidence_may_qualify": false,
+  "synthetic_substitution_may_qualify": false,
+  "offline_substitution_may_qualify": false,
+  "read_only_collector_alone_may_qualify": false,
+  "explicit_policy_change_required": true,
+  "separate_execution_gate_required": true,
+  "runtime_qualification_possible": false,
+  "network_required": false,
+  "capture_attempt_authorized": false,
+  "execution_instruction_emission_authorized": false,
+  "collector_execution_authorized": false,
+  "manual_operator_runtime_action_authorized": false,
+  "game_or_mo2_read_authorized": false,
+  "filesystem_write_authorized": false,
+  "provider_calls_authorized": false,
+  "network_calls_authorized": false,
+  "process_termination_authorized": false,
+  "formal_profile_write_authorized": false,
+  "mod_activation_authorized": false,
+  "loot_execution_authorized": false,
+  "load_order_apply_authorized": false,
+  "automatic_replacement_authorized": false,
+  "automatic_deletion_authorized": false,
+  "runtime_supervisor_integration_authorized": false,
+  "cloud_automatic_invocation_authorized": false,
+  "real_runtime_qualification_established": false,
+  "real_runtime_capacity_claimed": false,
+  "strict_raw_json_cli_admission_required": true,
+  "deterministic_output_required": true,
+  "current_required_observation_count": 5,
+  "current_standing_boundary_blocker_count": 3,
+  "current_required_capability_count": 3,
+  "required_package": "./internal/modexpansion",
+  "required_cli": "./cmd/modops-event142-runtime-evidence-development-closure",
+  "required_tests": [
+    "TestRuntimeEvidenceDevelopmentClosureClosesOfflineChainWithoutExecutionAuthority",
+    "TestRuntimeEvidenceDevelopmentClosureContractBindings",
+    "TestRuntimeEvidenceDevelopmentClosureIsDeterministic",
+    "TestRuntimeEvidenceDevelopmentClosureRejectsBlockadeDrift",
+    "TestRuntimeEvidenceDevelopmentClosureRejectsExecutionAuthorityDrift"
+  ],
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  },
+  "bound_files": {
+    "cmd/modops-event142-runtime-evidence-development-closure/main.go": {
+      "git_blob_sha": "a4f031fa3d68695e4a96863845fbb220d88f3b77"
+    },
+    "config/event142-runtime-evidence-development-closure-policy.json": {
+      "git_blob_sha": "14d709e2eb723b13d20c58bc451b36f03805d3ca"
+    },
+    "config/event142-runtime-evidence-qualification-blockade-contract.json": {
+      "git_blob_sha": "919719b56f43a1fc25215f77b83947eca73940c0"
+    },
+    "config/event142-runtime-evidence-qualification-blockade-validation-receipt.json": {
+      "git_blob_sha": "a1ab1dfc51a6f53705a5c434791a01006aeb2c72"
+    },
+    "internal/modexpansion/runtime_evidence_development_closure.go": {
+      "git_blob_sha": "9d5542cc1444da990afdae36eb85d68c7bb05222"
+    },
+    "internal/modexpansion/runtime_evidence_development_closure_contract_test.go": {
+      "git_blob_sha": "c1c2e5996f10886fe5a9085a22447199479d13ab"
+    },
+    "internal/modexpansion/runtime_evidence_development_closure_test.go": {
+      "git_blob_sha": "b6fc54abbbf5fc5e678b600e2938580c8e700c04"
+    }
+  }
+}
