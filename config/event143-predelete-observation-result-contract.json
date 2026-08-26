@@ -83,7 +83,7 @@
     "config/event143-predelete-revalidation-request-validation-receipt.json": {"git_blob_sha": "fea294f938c9390bdbedf0027f480645926b9c7c"},
     "config/event143-predelete-observation-result-policy.json": {"git_blob_sha": "99a5c4a905ecce4af6ecde58c61bc82a309f32be"},
     "internal/retentionplan/predelete_revalidation_request.go": {"git_blob_sha": "c65a0c2030253dfdcd4960e844d8c1bb0e792e57"},
-    "internal/retentionplan/predelete_observation_result.go": {"git_blob_sha": "50d7e1ec5d3dfeb13484f58fe73e5a71498d08f5"},
+    "internal/retentionplan/predelete_observation_result.go": {"git_blob_sha": "28516f6a30b4d4955a0f507d23fa9a0fd4c7f9b0"},
     "internal/retentionplan/predelete_observation_result_test.go": {"git_blob_sha": "eade1b053491cb9066d3202edaabadab2af6e36a"}
   }
 }
