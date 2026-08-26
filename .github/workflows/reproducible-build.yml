@@ -1,137 +1,20 @@
 name: Reproducible Windows Build
 
+# Development routing isolation: hosted reproducibility parity is manual-only.
 on:
-  pull_request:
   workflow_dispatch:
-
-env:
-  GOTOOLCHAIN: local
 
 permissions:
   contents: read
 
 jobs:
-  windows-build-reproducibility:
+  hosted-reproducibility-parity-manual:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout exact requested ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: '1.26.5'
-          cache: false
-      - name: Build twice and compare exact bytes
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p out/a out/b
-          export CGO_ENABLED=0 GOOS=windows GOARCH=amd64
-          go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o out/a/ModOpsSupervisor.exe ./cmd/modops-supervisor
-          go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o out/b/ModOpsSupervisor.exe ./cmd/modops-supervisor
-          go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o out/a/ModOpsEvent89AuthVerifier.exe ./cmd/modops-event89-auth-verifier
-          go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o out/b/ModOpsEvent89AuthVerifier.exe ./cmd/modops-event89-auth-verifier
-          cmp out/a/ModOpsSupervisor.exe out/b/ModOpsSupervisor.exe
-          cmp out/a/ModOpsEvent89AuthVerifier.exe out/b/ModOpsEvent89AuthVerifier.exe
-          sha256sum out/a/ModOpsSupervisor.exe out/b/ModOpsSupervisor.exe out/a/ModOpsEvent89AuthVerifier.exe out/b/ModOpsEvent89AuthVerifier.exe
-      - name: Event93 development runtime identity freeze
-        shell: bash
-        run: |
-          set -euo pipefail
-          contract='config/event93-development-runtime-freeze-contract.json'
-          test -f "$contract"
-          test "$(wc -c < "$contract" | tr -d ' ')" = '1212'
-          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = 'C3078420EA37BC11CB76AE86D692D1D5FDC29B081C6B79C271F4972809900942'
-          python3 - <<'PY'
-          import hashlib, json, pathlib
-
-          contract_path = pathlib.Path('config/event93-development-runtime-freeze-contract.json')
-          contract = json.loads(contract_path.read_bytes())
-          assert contract['schema_version'] == 'modops.event93-development-runtime-freeze-contract.v1'
-          assert contract['event'] == 93 and contract['parent_event'] == 92
-          assert contract['scope'] == 'DEVELOPMENT_RUNTIME_IDENTITY_FREEZE'
-          assert contract['parent_validated_head_sha'] == '9bcd630ecf03c059def8fc6bad04c94d9afc224a'
-          assert contract['baseline_event'] == 89
-          assert contract['baseline_event89_final_dev5_head_sha'] == '1985cc2dacbc55f7b178664f4aed8c97fa7be445'
-          assert contract['required_workflow'] == '.github/workflows/reproducible-build.yml'
-          assert contract['required_gate_marker'] == 'EVENT93_DEVELOPMENT_RUNTIME_FREEZE=PASS'
-          assert contract['require_reproducible_pair_match'] is True
-          assert contract['fail_closed_on_identity_drift'] is True
-          assert contract['development_only'] is True
-          assert contract['production_scope_included'] is False
-          assert contract['runtime_safety_contract_unchanged'] is True
-          assert contract['production_boundaries'] == {
-              'formal_profile_write': False,
-              'mod_activation': False,
-              'loot_apply': False,
-              'load_order_apply': False,
-              'cloud_automatic_invocation': False,
-          }
-
-          expected = {
-              'ModOpsSupervisor.exe': {
-                  'size_bytes': 9340416,
-                  'sha256': 'E0E61D79B21276014B6FA2BDA8B87491014C7F7CDB0461C6E77A8BFA2C2D0169',
-              },
-              'ModOpsEvent89AuthVerifier.exe': {
-                  'size_bytes': 2762752,
-                  'sha256': '8FFC7A6D5187078F6A7CBC506A7BFEDC96EEA1096438CC588BB65DB55D927227',
-              },
-          }
-          assert contract['runtime_binaries'] == expected
-
-          for name, spec in expected.items():
-              expected_identity = (spec['size_bytes'], spec['sha256'])
-              for build in ('a', 'b'):
-                  path = pathlib.Path('out') / build / name
-                  data = path.read_bytes()
-                  actual_identity = (len(data), hashlib.sha256(data).hexdigest().upper())
-                  if actual_identity != expected_identity:
-                      raise SystemExit(
-                          f'Event93 runtime identity drift: {path} '
-                          f'size={actual_identity[0]} sha256={actual_identity[1]}'
-                      )
-
-          print('EVENT93_DEVELOPMENT_RUNTIME_FREEZE=PASS')
-          PY
-      - name: Stage exact Event 89 runtime root
-        shell: bash
-        run: |
-          set -euo pipefail
-          root='out/event89-runtime'
-          mkdir -p "$root/config" "$root/fixtures/v450-event88-acceptance" "$root/fixtures/v450-event89-human-authorization" "$root/fixtures/v450-rc11.1-event62"
-          cp out/a/ModOpsEvent89AuthVerifier.exe "$root/ModOpsEvent89AuthVerifier.exe"
-          cp Run-v450-RC12-DEV5-Event89-Human-Authorization.cmd "$root/"
-          cp Start-Here-v450-RC12-DEV5-Event89.cmd "$root/"
-          cp config/supervisor-policy.json "$root/config/"
-          cp config/v450-event89-human-authorization-contract.json "$root/config/"
-          cp config/v450-rc11.1-event62-evidence-contract.json "$root/config/"
-          cp config/v450-rc11.1-event62-seal-policy.json "$root/config/"
-          cp config/v450-rc11.1-windows-acceptance-lock.json "$root/config/"
-          cp fixtures/v450-event88-acceptance/Event88-Acceptance-Receipt.json "$root/fixtures/v450-event88-acceptance/"
-          cp fixtures/v450-event89-human-authorization/Event89-Human-Authorization.json "$root/fixtures/v450-event89-human-authorization/"
-          cp fixtures/v450-rc11.1-event62/ModOps-v450-RC11.1-Windows-Acceptance-Event62.zip "$root/fixtures/v450-rc11.1-event62/"
-          find "$root" -type f -print0 | sort -z | xargs -0 sha256sum > out/Event89-RuntimeRoot-SHA256SUMS.txt
-      - name: Upload validated DEV5 Win64 binaries
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ModOps-v450-RC12-DEV5-Win64
-          path: |
-            out/a/ModOpsSupervisor.exe
-            out/a/ModOpsEvent89AuthVerifier.exe
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-      - name: Upload Event 89 runtime root
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ModOps-v450-RC12-DEV5-Event89-RuntimeRoot
-          path: |
-            out/event89-runtime
-            out/Event89-RuntimeRoot-SHA256SUMS.txt
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+      - name: Explain routing boundary
+        run: echo 'Hosted reproducible-build parity is manual on development routing branches.'

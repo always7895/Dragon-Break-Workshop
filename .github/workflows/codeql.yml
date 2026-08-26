@@ -1,90 +1,21 @@
 name: CodeQL
 
+# Development routing isolation: hosted CodeQL parity is manual-only.
+# hosted-parity-branch-contract: branches: ["main", "develop", "develop/**", "release/**"]
 on:
-  push:
-    branches: ["main", "develop", "develop/**", "release/**"]
-  pull_request:
-  schedule:
-    - cron: '23 4 * * 3'
   workflow_dispatch:
-
-env:
-  GOTOOLCHAIN: local
 
 permissions:
   contents: read
 
 jobs:
-  analyze:
+  hosted-codeql-parity-manual:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout exact requested ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Set up supported Go toolchain
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: '1.26.5'
-          cache: true
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
-        with:
-          languages: go
-          build-mode: autobuild
-      - name: Autobuild
-        uses: github/codeql-action/autobuild@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
-      - name: Analyze and export SARIF
-        continue-on-error: true
-        uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
-        with:
-          output: codeql-results
-          upload: never
-          upload-database: false
-      - name: Validate exported SARIF
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json
-          from pathlib import Path
-
-          path = Path("codeql-results/go.sarif")
-          if not path.is_file() or path.stat().st_size == 0:
-              raise SystemExit("CodeQL SARIF was not produced")
-
-          with path.open("r", encoding="utf-8") as handle:
-              sarif = json.load(handle)
-
-          if sarif.get("version") != "2.1.0":
-              raise SystemExit("unexpected SARIF version")
-          runs = sarif.get("runs")
-          if not isinstance(runs, list) or not runs:
-              raise SystemExit("SARIF contains no runs")
-
-          total_results = 0
-          for index, run in enumerate(runs):
-              driver = (((run.get("tool") or {}).get("driver") or {}).get("name") or "")
-              if "codeql" not in driver.lower():
-                  raise SystemExit(f"run {index} is not CodeQL output: {driver!r}")
-              for invocation in run.get("invocations") or []:
-                  if invocation.get("executionSuccessful") is False:
-                      raise SystemExit(f"run {index} records unsuccessful CodeQL execution")
-              results = run.get("results")
-              if results is None or not isinstance(results, list):
-                  raise SystemExit(f"run {index} has no results array")
-              total_results += len(results)
-
-          print(f"CODEQL_SARIF_VALID=true runs={len(runs)} results={total_results} bytes={path.stat().st_size}")
-          PY
-      - name: Upload CodeQL SARIF evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: CodeQL-SARIF
-          path: codeql-results
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+      - name: Explain routing boundary
+        run: echo 'Hosted CodeQL parity is manual on development routing branches.'

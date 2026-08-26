@@ -12,6 +12,7 @@ permissions:
 env:
   GOTOOLCHAIN: local
   VALIDATION_SHA: ${{ github.event.pull_request.head.sha }}
+  ROUTING_SHA: ${{ github.event.pull_request.base.sha }}
 
 concurrency:
   group: pr-event143-predelete-observation-authority-${{ github.event.pull_request.number }}
@@ -29,26 +30,31 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Windows x64 self-hosted runner required' }
           if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid exact-head SHA' }
+          if ($env:ROUTING_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid routing-base SHA' }
           if (Test-Path Env:NEXUS_API_KEY) { throw 'NEXUS_API_KEY must be absent from read-only validation' }
           git config --global core.autocrlf false
           Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_PREFLIGHT=PASS'
+
       - name: Checkout exact pull-request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.VALIDATION_SHA }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 0
+
       - name: Verify exact checkout identity
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $actual = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VALIDATION_SHA) { throw 'Exact-head checkout mismatch' }
+
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version: '1.26.5'
           cache: false
+
       - name: Verify Event143 observation-authority contract and frozen observation-result base
         shell: powershell
         run: |
@@ -58,6 +64,8 @@ jobs:
           if ($contract.schema_version -ne 'modops.event143-predelete-observation-authorization-provenance-contract.v1' -or $contract.event -ne 143 -or $contract.parent_event -ne 142) { throw 'Unexpected Event143 observation-authority contract' }
           if (-not $contract.development_only -or -not $contract.planning_only -or -not $contract.validated_observation_result_base_required -or -not $contract.observation_authorization_provenance_subgate) { throw 'Observation-authority development boundary mismatch' }
           if (-not $contract.exact_observation_result_admission_reconstruction_required -or -not $contract.strict_raw_authorization_admission_required -or -not $contract.complete_executed_observation_coverage_required -or -not $contract.authorization_must_predate_observation -or -not $contract.independent_observer_reviewer_required) { throw 'Observation-authority contract is incomplete' }
+          if (-not $contract.scheme_b_routing_isolation_required -or $contract.exact_workflow_allowlist_size -ne 5 -or $contract.dedicated_automatic_validator_count -ne 1 -or $contract.protected_manual_only_compatibility_workflow_count -ne 4) { throw 'Scheme-B routing cardinality contract mismatch' }
+          if (-not $contract.routing_head_workflow_tree_equality_required -or -not $contract.validation_head_routing_base_ancestry_required -or -not $contract.explicit_receipt_structure_validation_required) { throw 'Scheme-B routing or receipt contract is incomplete' }
           if ($contract.observation_executed_by_gate -or $contract.game_mo2_read_authorized_by_gate -or $contract.deletion_authorized -or $contract.deletion_executor_included -or $contract.filesystem_mutation_authorized_by_gate -or $contract.future_deletion_transaction_ready) { throw 'Observation-authority execution boundary mismatch' }
           foreach ($property in $contract.safety_boundary.PSObject.Properties) {
             if ([bool]$property.Value) { throw "Production boundary opened: $($property.Name)" }
@@ -78,6 +86,14 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $actualBlob -ne [string]$property.Value.git_blob_sha) { throw "Frozen observation-result blob mismatch: $file" }
           }
           Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_BINDINGS_AND_SAFETY=PASS'
+
+      - name: Verify Scheme-B routing and optional non-self-validating receipt
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & 'scripts/Test-Event143PreDeleteObservationAuthorityGovernance.ps1' -RepositoryRoot . -RoutingSHA $env:ROUTING_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Event143 Scheme-B governance validation failed' }
+
       - name: Verify modules and formatting
         shell: powershell
         run: |
@@ -89,6 +105,7 @@ jobs:
             $unformatted | ForEach-Object { Write-Host $_ }
             throw 'gofmt gate failed'
           }
+
       - name: Deterministic credential scans
         shell: powershell
         run: |
@@ -97,6 +114,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'UTF-8 credential scan failed' }
           go run ./cmd/modops-utf16-secret-scan --root .
           if ($LASTEXITCODE -ne 0) { throw 'UTF-16 credential scan failed' }
+
       - name: Full unit and regression suite
         shell: powershell
         run: |
@@ -115,7 +133,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Event142 continuity failed' }
           go test -run '^(TestUserScaleSupports3000EnabledModsWithoutHardCap|TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill)$' -count=1 ./internal/modlistplanner
           if ($LASTEXITCODE -ne 0) { throw 'legacy scale continuity failed' }
-      - name: Vet and Windows race parity
+
+      - name: Vet, Windows race parity, and clean working tree
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -129,6 +148,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Windows race detector failed' }
             Write-Host 'WINDOWS_RACE=PASS'
           }
+          $dirty = @(git status --porcelain)
+          if ($dirty.Count -ne 0) {
+            $dirty | ForEach-Object { Write-Host $_ }
+            throw 'Validation mutated the repository working tree'
+          }
+
       - name: Exact-head quality result
         run: echo EVENT143_PREDELETE_OBSERVATION_AUTHORITY_EXACT_HEAD_QUALITY=PASS
 
@@ -140,17 +165,20 @@ jobs:
       - name: Preserve LF bytes
         shell: powershell
         run: git config --global core.autocrlf false
+
       - name: Checkout exact pull-request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.VALIDATION_SHA }}
           persist-credentials: false
           fetch-depth: 1
+
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version: '1.26.5'
           cache: false
+
       - name: Reproducible Windows binaries and frozen runtime identities
         shell: powershell
         run: |
@@ -177,6 +205,7 @@ jobs:
             if ($file.Length -ne [int64]$expected[$name].Size -or $hash -ne $expected[$name].SHA) { throw "Frozen runtime identity drift: $name" }
           }
           Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_REPRODUCIBLE_WINDOWS_IDENTITIES=PASS'
+
       - name: Read-only local hardware profile
         shell: powershell
         run: |
@@ -187,6 +216,7 @@ jobs:
           if (-not $profile.complete -or -not $profile.collector.read_only -or -not $profile.performance_envelope.max_performance_plan_safe) { throw 'Hardware profile is incomplete or unsafe' }
           if ($profile.collector.network_calls_made -or $profile.collector.cloud_calls_made -or $profile.collector.credential_material_read -or $profile.collector.game_or_mo2_writes) { throw 'Hardware collector safety boundary mismatch' }
           Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_READ_ONLY_HARDWARE_PROFILE=PASS'
+
       - name: Reproducibility and hardware result
         run: echo EVENT143_PREDELETE_OBSERVATION_AUTHORITY_REPRODUCIBILITY_HARDWARE=PASS
 
@@ -198,17 +228,20 @@ jobs:
       - name: Preserve LF bytes
         shell: powershell
         run: git config --global core.autocrlf false
+
       - name: Checkout exact pull-request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.VALIDATION_SHA }}
           persist-credentials: false
           fetch-depth: 1
+
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version: '1.26.5'
           cache: false
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
         with:
@@ -216,8 +249,10 @@ jobs:
           build-mode: autobuild
           ram: 4096
           threads: 2
+
       - name: Autobuild
         uses: github/codeql-action/autobuild@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
+
       - name: Analyze and export SARIF
         uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
         with:
@@ -226,6 +261,7 @@ jobs:
           upload-database: false
           ram: 4096
           threads: 2
+
       - name: Validate SARIF
         shell: powershell
         run: |
@@ -241,5 +277,6 @@ jobs:
             }
           }
           Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_CODEQL_SARIF=PASS'
+
       - name: CodeQL result
         run: echo EVENT143_PREDELETE_OBSERVATION_AUTHORITY_CODEQL=PASS

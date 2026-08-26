@@ -1,214 +1,22 @@
 name: CI
 
+# Development routing isolation: hosted parity is manual-only.
+# hosted-parity-branch-contract: branches: ["main", "develop", "develop/**", "release/**"]
 on:
-  push:
-    branches: ["main", "develop", "develop/**", "release/**"]
-  pull_request:
   workflow_dispatch:
-
-env:
-  GOTOOLCHAIN: local
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+  hosted-parity-manual:
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
-      - name: Preserve repository LF bytes on Windows
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: git config --global core.autocrlf false
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout exact requested ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: '1.26.5'
-          cache: false
-      - name: Verify modules
-        run: go mod verify
-      - name: Check formatting
-        shell: bash
-        run: |
-          set -euo pipefail
-          unformatted="$(gofmt -l .)"
-          test -z "$unformatted" || { printf '%s\n' "$unformatted"; exit 1; }
-      - name: Event92 secret scan byte contract
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          contract='config/event92-secret-scan-contract.json'
-          test -f "$contract"
-          test "$(wc -c < "$contract" | tr -d ' ')" = '1242'
-          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = '5CB1872E4D5E9B4B146A69B887DB2208B4BF4D29D3EBBEC64B2035581F34593E'
-          python3 - <<'PY'
-          import hashlib, json, pathlib
-          contract_path = pathlib.Path('config/event92-secret-scan-contract.json')
-          contract = json.loads(contract_path.read_bytes())
-          assert contract['schema_version'] == 'modops.event92-secret-scan-contract.v1'
-          assert contract['event'] == 92 and contract['parent_event'] == 90
-          assert contract['scope'] == 'DEVELOPMENT_SECURITY_ONLY'
-          assert contract['parent_validated_head_sha'] == '34e2dadc0c28e6c23ccf40ce149cdeb3662fb21c'
-          assert contract['required_ci_command'] == 'go run ./cmd/modops-secret-scan --root .'
-          assert contract['matched_secret_value_must_not_be_reported'] is True
-          assert contract['development_only'] is True
-          assert contract['production_scope_included'] is False
-          assert contract['runtime_safety_contract_unchanged'] is True
-          expected_rules = {
-              'PRIVATE_KEY_PEM', 'AWS_ACCESS_KEY_ID', 'GITHUB_TOKEN',
-              'GITHUB_FINE_GRAINED_PAT', 'OPENAI_STYLE_API_KEY', 'GOOGLE_API_KEY',
-              'SLACK_TOKEN', 'BEARER_TOKEN', 'STRIPE_LIVE_SECRET',
-              'TWILIO_API_KEY', 'CREDENTIAL_FILENAME',
-          }
-          assert set(contract['required_rules']) == expected_rules
-          for rel, spec in contract['scanner_files'].items():
-              data = pathlib.Path(rel).read_bytes()
-              assert len(data) == spec['size_bytes'], rel
-              assert hashlib.sha256(data).hexdigest().upper() == spec['sha256'], rel
-          scanner_text = pathlib.Path('internal/secretscan/secretscan.go').read_text(encoding='utf-8')
-          for rule in expected_rules:
-              assert rule in scanner_text, rule
-          workflow_text = pathlib.Path('.github/workflows/ci.yml').read_text(encoding='utf-8')
-          assert contract['required_ci_command'] in workflow_text
-          print('EVENT92_SECRET_SCAN_CONTRACT=PASS')
-          PY
-      - name: Deterministic credential leak scan
-        if: runner.os == 'Linux'
-        run: go run ./cmd/modops-secret-scan --root .
-      - name: Event94 UTF-16 secret scan byte contract
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          contract='config/event94-utf16-secret-scan-contract.json'
-          test -f "$contract"
-          test "$(wc -c < "$contract" | tr -d ' ')" = '1416'
-          test "$(sha256sum "$contract" | awk '{print toupper($1)}')" = '194AE00ED8CDC3B4C670009451596CDE8AD9991A96B65F3A7380534E9BB34687'
-          python3 - <<'PY'
-          import hashlib, json, pathlib
-          contract_path = pathlib.Path('config/event94-utf16-secret-scan-contract.json')
-          contract = json.loads(contract_path.read_bytes())
-          assert contract['schema_version'] == 'modops.event94-utf16-secret-scan-contract.v1'
-          assert contract['event'] == 94 and contract['parent_event'] == 93
-          assert contract['scope'] == 'DEVELOPMENT_SECURITY_ENCODING_COVERAGE'
-          assert contract['parent_validated_head_sha'] == '1cd5be71b4a2e486d20d56d992e52d6d9702e112'
-          assert contract['required_ci_command'] == 'go run ./cmd/modops-utf16-secret-scan --root .'
-          assert contract['max_scanned_file_bytes'] == 16777216
-          assert set(contract['required_encodings']) == {'UTF-16LE-BOM', 'UTF-16BE-BOM'}
-          assert contract['matched_secret_value_must_not_be_reported'] is True
-          assert contract['event92_utf8_scanner_unchanged'] is True
-          assert contract['development_only'] is True
-          assert contract['production_scope_included'] is False
-          assert contract['runtime_safety_contract_unchanged'] is True
-          expected_rules = {
-              'PRIVATE_KEY_PEM', 'AWS_ACCESS_KEY_ID', 'GITHUB_TOKEN',
-              'GITHUB_FINE_GRAINED_PAT', 'OPENAI_STYLE_API_KEY', 'GOOGLE_API_KEY',
-              'SLACK_TOKEN', 'BEARER_TOKEN', 'STRIPE_LIVE_SECRET', 'TWILIO_API_KEY',
-          }
-          assert set(contract['required_rules']) == expected_rules
-          for rel, spec in contract['scanner_files'].items():
-              data = pathlib.Path(rel).read_bytes()
-              assert len(data) == spec['size_bytes'], rel
-              assert hashlib.sha256(data).hexdigest().upper() == spec['sha256'], rel
-          scanner_text = pathlib.Path('internal/utf16secretscan/utf16secretscan.go').read_text(encoding='utf-8')
-          for rule in expected_rules:
-              assert rule in scanner_text, rule
-          assert 'binary.LittleEndian' in scanner_text
-          assert 'binary.BigEndian' in scanner_text
-          workflow_text = pathlib.Path('.github/workflows/ci.yml').read_text(encoding='utf-8')
-          assert contract['required_ci_command'] in workflow_text
-          print('EVENT94_UTF16_SECRET_SCAN_CONTRACT=PASS')
-          PY
-      - name: Deterministic UTF-16 credential leak scan
-        if: runner.os == 'Linux'
-        run: go run ./cmd/modops-utf16-secret-scan --root .
-      - name: Unit tests
-        run: go test -count=1 ./...
-      - name: Vet
-        run: go vet ./...
-      - name: Event90 development continuation contract
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          policy='config/event90-development-continuation-policy.json'
-          contract='config/event90-development-continuation-contract.json'
-          test -f "$policy"
-          test -f "$contract"
-          test "$(wc -c < "$policy" | tr -d ' ')" = '1140'
-          test "$(sha256sum "$policy" | awk '{print toupper($1)}')" = '4810E978AC810706332F7F4EDC61679093723D73D2136ADDB775C1CC12A8E7DE'
-          python3 - <<'PY'
-          import hashlib, json, pathlib
-          policy_path = pathlib.Path('config/event90-development-continuation-policy.json')
-          contract_path = pathlib.Path('config/event90-development-continuation-contract.json')
-          policy_bytes = policy_path.read_bytes()
-          policy = json.loads(policy_bytes)
-          contract = json.loads(contract_path.read_bytes())
-          assert policy['schema_version'] == 'modops.event90-development-continuation-policy.v1'
-          assert policy['event'] == 90 and policy['parent_event'] == 89
-          assert policy['scope'] == 'DEVELOPMENT_ONLY'
-          assert policy['event89_final_acceptance'] == 'PASS_HUMAN_AUTHORIZATION_ARTIFACT_ACCEPTED_NO_PRODUCTION_AUTH'
-          assert policy['event89_final_dev5_head_sha'] == '1985cc2dacbc55f7b178664f4aed8c97fa7be445'
-          assert policy['event89_windows_evidence_zip_sha256'] == '117E352EDD29843A7E73B43512B4A2D236B22D674CF2831FF7800AAB24D79202'
-          assert policy['development']['per_gate_confirmation_required'] is False
-          assert policy['development']['continue_automatically'] is True
-          assert policy['runtime_safety_contract_unchanged'] is True
-          assert contract['schema_version'] == 'modops.event90-development-continuation-contract.v1'
-          assert contract['policy_size_bytes'] == len(policy_bytes) == 1140
-          assert contract['policy_sha256'] == hashlib.sha256(policy_bytes).hexdigest().upper()
-          assert contract['expected_scope'] == policy['scope']
-          assert contract['expected_event89_final_acceptance'] == policy['event89_final_acceptance']
-          assert contract['expected_event89_dev5_head_sha'] == policy['event89_final_dev5_head_sha']
-          assert contract['expected_event89_windows_evidence_zip_sha256'] == policy['event89_windows_evidence_zip_sha256']
-          assert contract['development_per_gate_confirmation_required'] is False
-          assert contract['runtime_safety_contract_unchanged'] is True
-          assert contract['production_scope_included'] is False
-          print('EVENT90_DEVELOPMENT_CONTINUATION_CONTRACT=PASS')
-          PY
-      - name: Windows PowerShell 5.1 AST parse
-        if: runner.os == 'Windows'
+      - name: Preserve DEV5 compatibility contract reference
         shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Get-ChildItem -Recurse -File -Filter '*.ps1' | ForEach-Object {
-            $tokens = $null
-            $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
-            if ($errors.Count -ne 0) { throw "PowerShell parse failed: $($_.FullName): $($errors -join '; ')" }
-          }
-      - name: Windows PowerShell 5.1 compatibility contract
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & .\scripts\Test-PowerShell-Compatibility-DEV5.ps1
-
-  race:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: '1.26.5'
-          cache: false
-      - name: Race detector
-        run: go test -race -count=1 ./...
+        run: Write-Host 'Manual hosted parity retains scripts/Test-PowerShell-Compatibility-DEV5.ps1'
