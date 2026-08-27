@@ -1,0 +1,29 @@
+{
+  "schema_version": "modops.event147-capacity-settlement-validation-request.v1",
+  "event": 147,
+  "parent_event": 146,
+  "development_only": true,
+  "planning_only": true,
+  "requested_validation": [
+    "exact_head_checkout",
+    "contract_and_blob_bindings",
+    "canonical_formatting",
+    "deterministic_utf8_utf16_secret_scans",
+    "full_repository_regression",
+    "event147_capacity_settlement",
+    "event146_event145_event144_event143_event142_continuity",
+    "legacy_3000_5000_scale_continuity",
+    "go_vet",
+    "qualified_windows_race",
+    "reproducible_windows_runtime_identity",
+    "read_only_hardware_validation",
+    "self_hosted_codeql_sarif"
+  ],
+  "real_external_settlement_evidence_requested": false,
+  "runtime_capacity_claim_requested": false,
+  "installation_capacity_authority_requested": false,
+  "filesystem_mutation_requested": false,
+  "production_authority_requested": false,
+  "receipt_may_be_created_only_after_implementation_pass": true,
+  "receipt_containing_head_requires_independent_revalidation": true
+}
