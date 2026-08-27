@@ -67,7 +67,7 @@ func BuildOperationalCapacityExecutionCommit(blockadeRaw, changeRequestRaw, deci
 	if !preflight.ExactEvent161AdmissionReconstruction || !preflight.AuthorizationWindowOpenAtPreflight || !preflight.ExactBoundedCapacityBinding || !preflight.OperationalExecutionPreconditionsRecorded || preflight.OperationalCapacityUseAuthorizedByGate || preflight.OperationalCapacityUsePerformedByGate || !preflight.SeparateOperationalExecutionCommitGateRequired || preflight.CapacityUsableForInstallation || preflight.RuntimeCapacityClaimed || preflight.ProductionCapacityAuthorized || preflight.FilesystemObservationPerformedByGate || preflight.FilesystemMutationAuthorizedByGate || preflight.RuntimeActionAuthorizedByGate || preflight.DeletionAuthorizedByGate || !preflight.DevelopmentEvidenceOnly || !preflight.PlanningOnly || preflight.ProductionScopeIncluded || safetyBoundaryOpened(preflight.Safety) {
 		return OperationalCapacityExecutionCommit{}, fmt.Errorf("Event162 execution preflight boundary is invalid")
 	}
-	if preflight.BoundedOperationalCapacityBytes == 0 || preflight.PreflightUnix <= 0 || preflight.AuthorizationExpiresAtUnix <= preflight.PreflightUnix || commitUnix < preflight.PreflightUnix || commitUnix > preflight.AuthorizationExpiresAtUnix {
+	if preflight.BoundedOperationalCapacityBytes == 0 || preflight.PreflightUnix <= 0 || preflight.AuthorizationExpiresAtUnix < preflight.PreflightUnix || commitUnix < preflight.PreflightUnix || commitUnix > preflight.AuthorizationExpiresAtUnix {
 		return OperationalCapacityExecutionCommit{}, fmt.Errorf("Event163 commit is outside the Event162 authorization window")
 	}
 
