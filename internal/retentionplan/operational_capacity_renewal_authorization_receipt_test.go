@@ -81,9 +81,9 @@ func TestEvent153OperationalCapacityRenewalAuthorizationOptionalReceiptStructure
 			GitBlobSHA string `json:"git_blob_sha"`
 		} `json:"bound_files"`
 		ReceiptBinding struct {
-			ReceiptPath                               string `json:"receipt_path"`
-			ReceiptMayNotBindItself                   bool   `json:"receipt_may_not_bind_itself"`
-			ImplementationEvidenceBoundToPreReceipt   bool   `json:"implementation_evidence_is_bound_to_pre_receipt_head"`
+			ReceiptPath                              string `json:"receipt_path"`
+			ReceiptMayNotBindItself                  bool   `json:"receipt_may_not_bind_itself"`
+			ImplementationEvidenceBoundToPreReceipt  bool   `json:"implementation_evidence_is_bound_to_pre_receipt_head"`
 			IndependentReceiptHeadValidationRequired bool   `json:"independent_receipt_head_revalidation_required"`
 		} `json:"receipt_binding"`
 		PublicReleaseBoundary struct {
@@ -109,18 +109,18 @@ func TestEvent153OperationalCapacityRenewalAuthorizationOptionalReceiptStructure
 	}
 	lanes := receipt.ValidationLanes
 	for name, value := range map[string]string{
-		"exact_head_checkout":                                   lanes.ExactHeadCheckout,
-		"full_repository_regression":                            lanes.FullRepositoryRegression,
-		"utf8_secret_scan":                                      lanes.UTF8SecretScan,
-		"utf16_secret_scan":                                     lanes.UTF16SecretScan,
-		"event153_operational_capacity_renewal_authorization":    lanes.Event153RenewalAuthorization,
-		"event152_continuity":                                   lanes.Event152Continuity,
-		"event151_continuity":                                   lanes.Event151Continuity,
-		"legacy_3000_5000_scale_continuity":                     lanes.Legacy30005000ScaleContinuity,
-		"go_vet":                                                lanes.GoVet,
-		"reproducible_windows_runtime_identity":                 lanes.ReproducibleWindowsRuntimeIdentity,
-		"read_only_hardware_validation":                         lanes.ReadOnlyHardwareValidation,
-		"self_hosted_codeql_sarif":                              lanes.SelfHostedCodeQLSARIF,
+		"exact_head_checkout":        lanes.ExactHeadCheckout,
+		"full_repository_regression": lanes.FullRepositoryRegression,
+		"utf8_secret_scan":           lanes.UTF8SecretScan,
+		"utf16_secret_scan":          lanes.UTF16SecretScan,
+		"event153_operational_capacity_renewal_authorization": lanes.Event153RenewalAuthorization,
+		"event152_continuity":                   lanes.Event152Continuity,
+		"event151_continuity":                   lanes.Event151Continuity,
+		"legacy_3000_5000_scale_continuity":     lanes.Legacy30005000ScaleContinuity,
+		"go_vet":                                lanes.GoVet,
+		"reproducible_windows_runtime_identity": lanes.ReproducibleWindowsRuntimeIdentity,
+		"read_only_hardware_validation":         lanes.ReadOnlyHardwareValidation,
+		"self_hosted_codeql_sarif":              lanes.SelfHostedCodeQLSARIF,
 	} {
 		if value != "PASS" {
 			t.Fatalf("Event153 validation receipt lane %s is %q", name, value)
