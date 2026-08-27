@@ -31,7 +31,7 @@ type OperationalCapacityPolicyChangeRequest struct {
 	ExactEvent154BlockadeBinding                    bool           `json:"exact_event154_blockade_binding"`
 	UpstreamAuthorizationFreshnessExtended          bool           `json:"upstream_authorization_freshness_extended"`
 	ExplicitPolicyDecisionRequired                  bool           `json:"explicit_policy_decision_required"`
-	FreshOperationalUseAuthorizationStillRequired  bool           `json:"fresh_operational_use_authorization_still_required"`
+	FreshOperationalUseAuthorizationStillRequired   bool           `json:"fresh_operational_use_authorization_still_required"`
 	IndependentPolicyDecisionRequired               bool           `json:"independent_policy_decision_required"`
 	IndependentOperationalAuthorizationReviewNeeded bool           `json:"independent_operational_authorization_review_required"`
 	SeparateOperationalCapacityUseGateRequired      bool           `json:"separate_operational_capacity_use_gate_required"`
@@ -99,37 +99,37 @@ func BuildOperationalCapacityPolicyChangeRequest(blockadeRaw []byte, requestUnix
 	}
 
 	result := OperationalCapacityPolicyChangeRequest{
-		SchemaVersion:                                    OperationalCapacityPolicyChangeRequestSchemaVersion,
-		Event:                                            OperationalCapacityPolicyChangeRequestEventNumber,
-		ParentEvent:                                      OperationalCapacityPolicyChangeRequestParentEventNumber,
-		Event154BlockadeDocumentSHA256:                   upperSHA256Bytes(blockadeRaw),
-		Event154BlockadeSHA256:                           blockade.BlockadeSHA256,
-		PlanningSubjectSHA256:                            blockade.PlanningSubjectSHA256,
-		AuthorizedOperationalCapacityBytes:               blockade.AuthorizedOperationalCapacityBytes,
-		RequestUnix:                                      requestUnix,
-		ExpiresUnix:                                      requestUnix + ttlSeconds,
-		RequestedPolicyScope:                             OperationalCapacityPolicyChangeRequestedScope,
-		ExactEvent154BlockadeBinding:                     true,
-		UpstreamAuthorizationFreshnessExtended:           false,
-		ExplicitPolicyDecisionRequired:                   true,
+		SchemaVersion:                                   OperationalCapacityPolicyChangeRequestSchemaVersion,
+		Event:                                           OperationalCapacityPolicyChangeRequestEventNumber,
+		ParentEvent:                                     OperationalCapacityPolicyChangeRequestParentEventNumber,
+		Event154BlockadeDocumentSHA256:                  upperSHA256Bytes(blockadeRaw),
+		Event154BlockadeSHA256:                          blockade.BlockadeSHA256,
+		PlanningSubjectSHA256:                           blockade.PlanningSubjectSHA256,
+		AuthorizedOperationalCapacityBytes:              blockade.AuthorizedOperationalCapacityBytes,
+		RequestUnix:                                     requestUnix,
+		ExpiresUnix:                                     requestUnix + ttlSeconds,
+		RequestedPolicyScope:                            OperationalCapacityPolicyChangeRequestedScope,
+		ExactEvent154BlockadeBinding:                    true,
+		UpstreamAuthorizationFreshnessExtended:          false,
+		ExplicitPolicyDecisionRequired:                  true,
 		FreshOperationalUseAuthorizationStillRequired:   true,
-		IndependentPolicyDecisionRequired:                true,
+		IndependentPolicyDecisionRequired:               true,
 		IndependentOperationalAuthorizationReviewNeeded: true,
-		SeparateOperationalCapacityUseGateRequired:       true,
-		RequestAdmissibleAsDevelopmentEvidence:           true,
-		PolicyChangeGrantedByGate:                        false,
-		OperationalCapacityUseAuthorized:                 false,
-		CapacityUsableForInstallation:                    false,
-		RuntimeCapacityClaimed:                           false,
-		ProductionCapacityAuthorized:                     false,
-		FilesystemObservationPerformedByGate:             false,
-		FilesystemMutationAuthorizedByGate:               false,
-		RuntimeActionAuthorizedByGate:                    false,
-		DeletionAuthorizedByGate:                         false,
-		DevelopmentEvidenceOnly:                          true,
-		PlanningOnly:                                     true,
-		ProductionScopeIncluded:                          false,
-		Safety:                                           SafetyBoundary{DevelopmentOnly: true, PlanningOnly: true},
+		SeparateOperationalCapacityUseGateRequired:      true,
+		RequestAdmissibleAsDevelopmentEvidence:          true,
+		PolicyChangeGrantedByGate:                       false,
+		OperationalCapacityUseAuthorized:                false,
+		CapacityUsableForInstallation:                   false,
+		RuntimeCapacityClaimed:                          false,
+		ProductionCapacityAuthorized:                    false,
+		FilesystemObservationPerformedByGate:            false,
+		FilesystemMutationAuthorizedByGate:              false,
+		RuntimeActionAuthorizedByGate:                   false,
+		DeletionAuthorizedByGate:                        false,
+		DevelopmentEvidenceOnly:                         true,
+		PlanningOnly:                                    true,
+		ProductionScopeIncluded:                         false,
+		Safety:                                          SafetyBoundary{DevelopmentOnly: true, PlanningOnly: true},
 	}
 	result.RequestSHA256 = operationalCapacityPolicyChangeRequestIdentity(result)
 	return result, nil
