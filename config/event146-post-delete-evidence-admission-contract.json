@@ -1,0 +1,115 @@
+{
+  "schema_version": "modops.event146-post-delete-evidence-admission-contract.v1",
+  "event": 146,
+  "parent_event": 145,
+  "development_only": true,
+  "planning_only": true,
+  "validated_event145_post_delete_evidence_request_receipt_required": true,
+  "validated_event145_post_delete_evidence_request_receipt_path": "config/event145-post-delete-evidence-request-validation-receipt.json",
+  "exact_event145_request_binding_required": true,
+  "exact_event144_ledger_reconstruction_required": true,
+  "strict_raw_json_evidence_admission_required": true,
+  "complete_sorted_unique_artifact_coverage_required": true,
+  "exact_source_content_and_expected_reclaim_binding_required": true,
+  "independent_observer_reviewer_required": true,
+  "completed_review_required": true,
+  "synthetic_evidence_accepted": false,
+  "revoked_evidence_accepted": false,
+  "external_absence_observation_required": true,
+  "external_reclaim_measurement_required": true,
+  "max_evidence_ttl_seconds": 300,
+  "measured_reclaim_may_not_exceed_expected_bound": true,
+  "overflow_safe_byte_accounting_required": true,
+  "evidence_hash_reuse_rejected": true,
+  "measured_reclaim_may_be_recorded_as_development_evidence": true,
+  "confirmed_reclaim_may_be_recorded_as_development_evidence": true,
+  "capacity_credit_bytes": 0,
+  "capacity_credit_authorized_by_gate": false,
+  "real_external_evidence_admitted_by_validation": false,
+  "synthetic_fixture_is_runtime_evidence": false,
+  "deletion_observed_by_gate": false,
+  "filesystem_observation_performed_by_gate": false,
+  "filesystem_mutation_performed_by_gate": false,
+  "deletion_authorized_by_gate": false,
+  "post_delete_evidence_collected_by_gate": false,
+  "separate_external_evidence_required": true,
+  "separate_capacity_settlement_required": true,
+  "production_scope_included": false,
+  "validation_receipt_path": "config/event146-post-delete-evidence-admission-validation-receipt.json",
+  "validation_receipt_required_only_after_implementation_validation": true,
+  "bound_files": {
+    "config/event146-post-delete-evidence-admission-policy.json": {
+      "git_blob_sha": "51d912cab6bed3ee3c49ca5cdfd5af5eb89b08ae"
+    },
+    "internal/retentionplan/postdelete_evidence_admission.go": {
+      "git_blob_sha": "abcd39da16d23ef42ec92e54f7a1a5feddc174ab"
+    },
+    "internal/retentionplan/postdelete_evidence_admission_test.go": {
+      "git_blob_sha": "038582142685bfdb84e027ccfdafd6c7ea26d8e0"
+    },
+    "internal/retentionplan/postdelete_evidence_admission_contract_test.go": {
+      "git_blob_sha": "3ad5b77cc926841126e826776fbcb1a39a1da9f4"
+    },
+    "internal/retentionplan/postdelete_evidence_admission_receipt_test.go": {
+      "git_blob_sha": "6f290251c8664abc9fc92f650e419d0a384f3b9a"
+    },
+    "config/event145-post-delete-evidence-request-validation-receipt.json": {
+      "git_blob_sha": "b51e82a40ec57c9d2a5f30906789660f79769a01"
+    },
+    "config/event145-post-delete-evidence-request-contract.json": {
+      "git_blob_sha": "d824edbb0d0d3244697521ffc03d1b89e8ddd6a1"
+    },
+    "config/event145-post-delete-evidence-request-policy.json": {
+      "git_blob_sha": "4db4f3d8fa4d8ed79ce6b2ab223ee16f596d856e"
+    },
+    "internal/retentionplan/postdelete_evidence_request.go": {
+      "git_blob_sha": "fe89e54da3939488bf8b3eef550820337ad9c50d"
+    },
+    "internal/retentionplan/postdelete_evidence_request_receipt_test.go": {
+      "git_blob_sha": "cb71d76a9b2006b14ff28a5c3d23411a50f6ed21"
+    },
+    "config/event144-deferred-reclaim-contract.json": {
+      "git_blob_sha": "574dd514d2c984cf15be92ff49ce090556f3fa0a"
+    },
+    "internal/retentionplan/deferred_reclaim.go": {
+      "git_blob_sha": "bbaf0a13967f60c1c48431e8a5c06b7d2ef4c504"
+    },
+    ".github/workflows/pr-event143-predelete-observation-authority-self-hosted-validation.yml": {
+      "git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"
+    }
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_facing_output": false,
+    "development_commit_identity_allowed_in_public_facing_output": false,
+    "local_absolute_path_allowed_in_public_facing_output": false,
+    "profile_name_allowed_in_public_facing_output": false,
+    "os_account_name_allowed_in_public_facing_output": false,
+    "installation_identity_allowed_in_public_facing_output": false,
+    "workflow_job_check_artifact_identity_allowed_in_public_facing_output": false
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "production_merge_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  }
+}
