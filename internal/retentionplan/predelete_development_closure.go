@@ -70,20 +70,20 @@ func BuildPreDeleteDeletionDevelopmentClosure(readiness PreDeleteDeletionFinalRe
 	}
 
 	closure := PreDeleteDeletionDevelopmentClosure{
-		SchemaVersion:                     PreDeleteDeletionDevelopmentClosureSchemaVersion,
-		Event:                             EventNumber,
-		ParentEvent:                       ParentEventNumber,
-		FinalReadinessAdmissionSHA256:     readiness.AdmissionSHA256,
-		ArtifactCount:                     readiness.ArtifactCount,
-		PreconditionsCompleteAsEvidence:   true,
-		FinalIdentityCompareSatisfied:     true,
-		ExternalLeaseCASSatisfied:         true,
-		ExecutionBlockedByStandingPolicy:  true,
-		ExplicitPolicyChangeRequired:      true,
-		SeparateExecutionGateRequired:     true,
-		DevelopmentEvidenceOnly:           true,
-		ProposalOnly:                      true,
-		ProductionScopeIncluded:           false,
+		SchemaVersion:                    PreDeleteDeletionDevelopmentClosureSchemaVersion,
+		Event:                            EventNumber,
+		ParentEvent:                      ParentEventNumber,
+		FinalReadinessAdmissionSHA256:    readiness.AdmissionSHA256,
+		ArtifactCount:                    readiness.ArtifactCount,
+		PreconditionsCompleteAsEvidence:  true,
+		FinalIdentityCompareSatisfied:    true,
+		ExternalLeaseCASSatisfied:        true,
+		ExecutionBlockedByStandingPolicy: true,
+		ExplicitPolicyChangeRequired:     true,
+		SeparateExecutionGateRequired:    true,
+		DevelopmentEvidenceOnly:          true,
+		ProposalOnly:                     true,
+		ProductionScopeIncluded:          false,
 	}
 	closure.ClosureSHA256 = preDeleteDeletionDevelopmentClosureIdentity(closure)
 	return closure, nil
