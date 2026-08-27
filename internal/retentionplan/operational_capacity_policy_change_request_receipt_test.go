@@ -110,19 +110,19 @@ func TestEvent155OperationalCapacityPolicyChangeRequestOptionalReceiptStructure(
 	}
 	lanes := receipt.ValidationLanes
 	for name, value := range map[string]string{
-		"exact_head_checkout":                                lanes.ExactHeadCheckout,
-		"full_repository_regression":                         lanes.FullRepositoryRegression,
-		"utf8_secret_scan":                                   lanes.UTF8SecretScan,
-		"utf16_secret_scan":                                  lanes.UTF16SecretScan,
+		"exact_head_checkout":        lanes.ExactHeadCheckout,
+		"full_repository_regression": lanes.FullRepositoryRegression,
+		"utf8_secret_scan":           lanes.UTF8SecretScan,
+		"utf16_secret_scan":          lanes.UTF16SecretScan,
 		"event155_operational_capacity_policy_change_request": lanes.Event155PolicyChangeRequest,
-		"event154_continuity":                                lanes.Event154Continuity,
-		"event153_continuity":                                lanes.Event153Continuity,
-		"event152_continuity":                                lanes.Event152Continuity,
-		"legacy_3000_5000_scale_continuity":                  lanes.Legacy30005000ScaleContinuity,
-		"go_vet":                                             lanes.GoVet,
-		"reproducible_windows_runtime_identity":              lanes.ReproducibleWindowsRuntimeIdentity,
-		"read_only_hardware_validation":                      lanes.ReadOnlyHardwareValidation,
-		"self_hosted_codeql_sarif":                           lanes.SelfHostedCodeQLSARIF,
+		"event154_continuity":                   lanes.Event154Continuity,
+		"event153_continuity":                   lanes.Event153Continuity,
+		"event152_continuity":                   lanes.Event152Continuity,
+		"legacy_3000_5000_scale_continuity":     lanes.Legacy30005000ScaleContinuity,
+		"go_vet":                                lanes.GoVet,
+		"reproducible_windows_runtime_identity": lanes.ReproducibleWindowsRuntimeIdentity,
+		"read_only_hardware_validation":         lanes.ReadOnlyHardwareValidation,
+		"self_hosted_codeql_sarif":              lanes.SelfHostedCodeQLSARIF,
 	} {
 		if value != "PASS" {
 			t.Fatalf("Event155 validation receipt lane %s is %q", name, value)
