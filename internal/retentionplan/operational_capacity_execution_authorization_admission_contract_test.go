@@ -17,45 +17,45 @@ func TestEvent161OperationalCapacityExecutionAuthorizationAdmissionContractBindi
 		t.Fatalf("read Event161 contract: %v", err)
 	}
 	var contract struct {
-		SchemaVersion                                      string   `json:"schema_version"`
-		Event                                              int      `json:"event"`
-		ParentEvent                                        int      `json:"parent_event"`
-		DevelopmentOnly                                    bool     `json:"development_only"`
-		PlanningOnly                                       bool     `json:"planning_only"`
-		ProductionScopeIncluded                            bool     `json:"production_scope_included"`
-		ValidatedEvent160RequestReceiptRequired            bool     `json:"validated_event160_request_receipt_required"`
-		ExactEvent160RequestReconstructionRequired         bool     `json:"exact_event160_request_reconstruction_required"`
-		FreshExternalExecutionAuthorizationEvidenceRequired bool   `json:"fresh_external_execution_authorization_evidence_required"`
-		IndependentExecutionAuthorizationReviewRequired    bool     `json:"independent_execution_authorization_review_required"`
-		ExactBoundedCapacityBindingRequired                bool     `json:"exact_bounded_capacity_binding_required"`
-		MaxEvidenceTTLSeconds                              int64    `json:"max_evidence_ttl_seconds"`
-		SeparateOperationalExecutionGateRequired           bool     `json:"separate_operational_execution_gate_required"`
-		OperationalCapacityUseAuthorizedByGate             bool     `json:"operational_capacity_use_authorized_by_gate"`
-		OperationalCapacityUsePerformedByGate              bool     `json:"operational_capacity_use_performed_by_gate"`
-		CapacityUsableForInstallation                      bool     `json:"capacity_usable_for_installation"`
-		RuntimeCapacityClaimAuthorized                     bool     `json:"runtime_capacity_claim_authorized"`
-		ProductionCapacityAuthorized                       bool     `json:"production_capacity_authorized"`
-		FilesystemObservationAuthorizedByGate              bool     `json:"filesystem_observation_authorized_by_gate"`
-		FilesystemMutationAuthorizedByGate                 bool     `json:"filesystem_mutation_authorized_by_gate"`
-		RuntimeActionAuthorizedByGate                      bool     `json:"runtime_action_authorized_by_gate"`
-		DeletionAuthorizedByGate                           bool     `json:"deletion_authorized_by_gate"`
-		SchemeBRoutingIsolationRequired                    bool     `json:"scheme_b_routing_isolation_required"`
-		ExactWorkflowAllowlistSize                         int      `json:"exact_workflow_allowlist_size"`
-		DedicatedAutomaticValidatorCount                   int      `json:"dedicated_automatic_validator_count"`
-		ProtectedHistoricalValidatorCount                 int      `json:"protected_historical_validator_count"`
-		ProtectedManualOnlyCompatibilityWorkflowCount     int      `json:"protected_manual_only_compatibility_workflow_count"`
-		RoutingHeadWorkflowTreeEqualityRequired            bool     `json:"routing_head_workflow_tree_equality_required"`
-		ValidationHeadRoutingBaseAncestryRequired          bool     `json:"validation_head_routing_base_ancestry_required"`
-		IsolatedEvent161DeltaRequired                      bool     `json:"isolated_event161_delta_required"`
-		AutomaticPushProhibited                            bool     `json:"automatic_push_prohibited"`
-		AutomaticScheduleProhibited                        bool     `json:"automatic_schedule_prohibited"`
-		ValidationReceiptRequiredOnlyAfterImplementation   bool     `json:"validation_receipt_required_only_after_implementation_validation"`
-		ReceiptHeadIndependentRevalidationRequired         bool     `json:"receipt_containing_head_requires_independent_revalidation"`
-		ReceiptCompleteValidationLaneEvidenceRequired      bool     `json:"receipt_complete_validation_lane_evidence_required"`
-		ReceiptRoutingBaseAncestryRequired                 bool     `json:"receipt_routing_base_ancestry_required"`
-		ReceiptCompleteBoundFileCoverageRequired           bool     `json:"receipt_complete_bound_file_coverage_required"`
-		RequiredTests                                      []string `json:"required_tests"`
-		BoundFiles                                         map[string]struct {
+		SchemaVersion                                       string   `json:"schema_version"`
+		Event                                               int      `json:"event"`
+		ParentEvent                                         int      `json:"parent_event"`
+		DevelopmentOnly                                     bool     `json:"development_only"`
+		PlanningOnly                                        bool     `json:"planning_only"`
+		ProductionScopeIncluded                             bool     `json:"production_scope_included"`
+		ValidatedEvent160RequestReceiptRequired             bool     `json:"validated_event160_request_receipt_required"`
+		ExactEvent160RequestReconstructionRequired          bool     `json:"exact_event160_request_reconstruction_required"`
+		FreshExternalExecutionAuthorizationEvidenceRequired bool     `json:"fresh_external_execution_authorization_evidence_required"`
+		IndependentExecutionAuthorizationReviewRequired     bool     `json:"independent_execution_authorization_review_required"`
+		ExactBoundedCapacityBindingRequired                 bool     `json:"exact_bounded_capacity_binding_required"`
+		MaxEvidenceTTLSeconds                               int64    `json:"max_evidence_ttl_seconds"`
+		SeparateOperationalExecutionGateRequired            bool     `json:"separate_operational_execution_gate_required"`
+		OperationalCapacityUseAuthorizedByGate              bool     `json:"operational_capacity_use_authorized_by_gate"`
+		OperationalCapacityUsePerformedByGate               bool     `json:"operational_capacity_use_performed_by_gate"`
+		CapacityUsableForInstallation                       bool     `json:"capacity_usable_for_installation"`
+		RuntimeCapacityClaimAuthorized                      bool     `json:"runtime_capacity_claim_authorized"`
+		ProductionCapacityAuthorized                        bool     `json:"production_capacity_authorized"`
+		FilesystemObservationAuthorizedByGate               bool     `json:"filesystem_observation_authorized_by_gate"`
+		FilesystemMutationAuthorizedByGate                  bool     `json:"filesystem_mutation_authorized_by_gate"`
+		RuntimeActionAuthorizedByGate                       bool     `json:"runtime_action_authorized_by_gate"`
+		DeletionAuthorizedByGate                            bool     `json:"deletion_authorized_by_gate"`
+		SchemeBRoutingIsolationRequired                     bool     `json:"scheme_b_routing_isolation_required"`
+		ExactWorkflowAllowlistSize                          int      `json:"exact_workflow_allowlist_size"`
+		DedicatedAutomaticValidatorCount                    int      `json:"dedicated_automatic_validator_count"`
+		ProtectedHistoricalValidatorCount                   int      `json:"protected_historical_validator_count"`
+		ProtectedManualOnlyCompatibilityWorkflowCount       int      `json:"protected_manual_only_compatibility_workflow_count"`
+		RoutingHeadWorkflowTreeEqualityRequired             bool     `json:"routing_head_workflow_tree_equality_required"`
+		ValidationHeadRoutingBaseAncestryRequired           bool     `json:"validation_head_routing_base_ancestry_required"`
+		IsolatedEvent161DeltaRequired                       bool     `json:"isolated_event161_delta_required"`
+		AutomaticPushProhibited                             bool     `json:"automatic_push_prohibited"`
+		AutomaticScheduleProhibited                         bool     `json:"automatic_schedule_prohibited"`
+		ValidationReceiptRequiredOnlyAfterImplementation    bool     `json:"validation_receipt_required_only_after_implementation_validation"`
+		ReceiptHeadIndependentRevalidationRequired          bool     `json:"receipt_containing_head_requires_independent_revalidation"`
+		ReceiptCompleteValidationLaneEvidenceRequired       bool     `json:"receipt_complete_validation_lane_evidence_required"`
+		ReceiptRoutingBaseAncestryRequired                  bool     `json:"receipt_routing_base_ancestry_required"`
+		ReceiptCompleteBoundFileCoverageRequired            bool     `json:"receipt_complete_bound_file_coverage_required"`
+		RequiredTests                                       []string `json:"required_tests"`
+		BoundFiles                                          map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
 		} `json:"bound_files"`
 		PublicReleaseBoundary struct {
@@ -91,10 +91,10 @@ func TestEvent161OperationalCapacityExecutionAuthorizationAdmissionContractBindi
 		}
 	}
 	requiredTests := map[string]bool{
-		"TestAdmitOperationalCapacityExecutionAuthorizationRecordsBoundedAuthorizationWithoutOperationalUse": false,
-		"TestAdmitOperationalCapacityExecutionAuthorizationRejectsInvalidExternalEvidence":                   false,
+		"TestAdmitOperationalCapacityExecutionAuthorizationRecordsBoundedAuthorizationWithoutOperationalUse":  false,
+		"TestAdmitOperationalCapacityExecutionAuthorizationRejectsInvalidExternalEvidence":                    false,
 		"TestAdmitOperationalCapacityExecutionAuthorizationRejectsForgedRequestUnknownFieldsAndEvidenceReuse": false,
-		"TestEvent161OperationalCapacityExecutionAuthorizationAdmissionContractBindings":                     false,
+		"TestEvent161OperationalCapacityExecutionAuthorizationAdmissionContractBindings":                      false,
 		"TestEvent161OperationalCapacityExecutionAuthorizationAdmissionOptionalReceiptStructure":              false,
 	}
 	if len(contract.RequiredTests) != len(requiredTests) {
@@ -125,8 +125,8 @@ func TestEvent161OperationalCapacityExecutionAuthorizationAdmissionContractBindi
 		"validation/checkpoints/event161-operational-capacity-execution-authorization-admission-v1.json":                  {},
 		"config/event160-operational-capacity-execution-authorization-request-validation-receipt.json":                    {},
 		"config/event160-operational-capacity-execution-authorization-request-contract.json":                              {},
-		"internal/retentionplan/operational_capacity_execution_authorization_request.go":                                   {},
-		"internal/retentionplan/operational_capacity_execution_authorization_request_test.go":                              {},
+		"internal/retentionplan/operational_capacity_execution_authorization_request.go":                                  {},
+		"internal/retentionplan/operational_capacity_execution_authorization_request_test.go":                             {},
 	}
 	if len(contract.BoundFiles) != len(requiredBoundFiles) {
 		t.Fatal("Event161 contract bound-file coverage is not exact")
