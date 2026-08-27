@@ -17,39 +17,39 @@ func TestEvent159OperationalCapacityUsePlanContractBindings(t *testing.T) {
 		t.Fatalf("read Event159 contract: %v", err)
 	}
 	var contract struct {
-		SchemaVersion                                      string   `json:"schema_version"`
-		Event                                              int      `json:"event"`
-		ParentEvent                                        int      `json:"parent_event"`
-		DevelopmentOnly                                    bool     `json:"development_only"`
-		PlanningOnly                                       bool     `json:"planning_only"`
-		ProductionScopeIncluded                            bool     `json:"production_scope_included"`
-		ValidatedEvent158ReceiptRequired                   bool     `json:"validated_event158_authorization_admission_receipt_required"`
-		ExactEvent158AdmissionReconstructionRequired       bool     `json:"exact_event158_authorization_admission_reconstruction_required"`
-		AuthorizationFreshnessAtPlanTimeRequired           bool     `json:"authorization_freshness_at_plan_time_required"`
-		ExactBoundedCapacityBindingRequired                bool     `json:"exact_bounded_capacity_binding_required"`
-		ExecutionNeutralPlanOnly                           bool     `json:"execution_neutral_plan_only"`
-		SeparateOperationalExecutionGateRequired           bool     `json:"separate_operational_execution_gate_required"`
-		OperationalCapacityUsePerformedByGate              bool     `json:"operational_capacity_use_performed_by_gate"`
-		CapacityUsableForInstallation                      bool     `json:"capacity_usable_for_installation"`
-		RuntimeCapacityClaimAuthorized                     bool     `json:"runtime_capacity_claim_authorized"`
-		ProductionCapacityAuthorized                       bool     `json:"production_capacity_authorized"`
-		FilesystemObservationAuthorizedByGate              bool     `json:"filesystem_observation_authorized_by_gate"`
-		FilesystemMutationAuthorizedByGate                 bool     `json:"filesystem_mutation_authorized_by_gate"`
-		RuntimeActionAuthorizedByGate                      bool     `json:"runtime_action_authorized_by_gate"`
-		SchemeBRoutingIsolationRequired                    bool     `json:"scheme_b_routing_isolation_required"`
-		ExactWorkflowAllowlistSize                         int      `json:"exact_workflow_allowlist_size"`
-		DedicatedAutomaticValidatorCount                   int      `json:"dedicated_automatic_validator_count"`
-		ProtectedHistoricalValidatorCount                  int      `json:"protected_historical_validator_count"`
-		ProtectedManualOnlyCompatibilityWorkflowCount      int      `json:"protected_manual_only_compatibility_workflow_count"`
-		RoutingHeadWorkflowTreeEqualityRequired            bool     `json:"routing_head_workflow_tree_equality_required"`
-		ValidationHeadRoutingBaseAncestryRequired          bool     `json:"validation_head_routing_base_ancestry_required"`
-		IsolatedEvent159DeltaRequired                      bool     `json:"isolated_event159_delta_required"`
-		AutomaticPushProhibited                            bool     `json:"automatic_push_prohibited"`
-		AutomaticScheduleProhibited                        bool     `json:"automatic_schedule_prohibited"`
-		ValidationReceiptRequiredOnlyAfterImplementation   bool     `json:"validation_receipt_required_only_after_implementation_validation"`
-		ReceiptHeadIndependentRevalidationRequired         bool     `json:"receipt_containing_head_requires_independent_revalidation"`
-		RequiredTests                                      []string `json:"required_tests"`
-		BoundFiles                                         map[string]struct {
+		SchemaVersion                                    string   `json:"schema_version"`
+		Event                                            int      `json:"event"`
+		ParentEvent                                      int      `json:"parent_event"`
+		DevelopmentOnly                                  bool     `json:"development_only"`
+		PlanningOnly                                     bool     `json:"planning_only"`
+		ProductionScopeIncluded                          bool     `json:"production_scope_included"`
+		ValidatedEvent158ReceiptRequired                 bool     `json:"validated_event158_authorization_admission_receipt_required"`
+		ExactEvent158AdmissionReconstructionRequired     bool     `json:"exact_event158_authorization_admission_reconstruction_required"`
+		AuthorizationFreshnessAtPlanTimeRequired         bool     `json:"authorization_freshness_at_plan_time_required"`
+		ExactBoundedCapacityBindingRequired              bool     `json:"exact_bounded_capacity_binding_required"`
+		ExecutionNeutralPlanOnly                         bool     `json:"execution_neutral_plan_only"`
+		SeparateOperationalExecutionGateRequired         bool     `json:"separate_operational_execution_gate_required"`
+		OperationalCapacityUsePerformedByGate            bool     `json:"operational_capacity_use_performed_by_gate"`
+		CapacityUsableForInstallation                    bool     `json:"capacity_usable_for_installation"`
+		RuntimeCapacityClaimAuthorized                   bool     `json:"runtime_capacity_claim_authorized"`
+		ProductionCapacityAuthorized                     bool     `json:"production_capacity_authorized"`
+		FilesystemObservationAuthorizedByGate            bool     `json:"filesystem_observation_authorized_by_gate"`
+		FilesystemMutationAuthorizedByGate               bool     `json:"filesystem_mutation_authorized_by_gate"`
+		RuntimeActionAuthorizedByGate                    bool     `json:"runtime_action_authorized_by_gate"`
+		SchemeBRoutingIsolationRequired                  bool     `json:"scheme_b_routing_isolation_required"`
+		ExactWorkflowAllowlistSize                       int      `json:"exact_workflow_allowlist_size"`
+		DedicatedAutomaticValidatorCount                 int      `json:"dedicated_automatic_validator_count"`
+		ProtectedHistoricalValidatorCount                int      `json:"protected_historical_validator_count"`
+		ProtectedManualOnlyCompatibilityWorkflowCount    int      `json:"protected_manual_only_compatibility_workflow_count"`
+		RoutingHeadWorkflowTreeEqualityRequired          bool     `json:"routing_head_workflow_tree_equality_required"`
+		ValidationHeadRoutingBaseAncestryRequired        bool     `json:"validation_head_routing_base_ancestry_required"`
+		IsolatedEvent159DeltaRequired                    bool     `json:"isolated_event159_delta_required"`
+		AutomaticPushProhibited                          bool     `json:"automatic_push_prohibited"`
+		AutomaticScheduleProhibited                      bool     `json:"automatic_schedule_prohibited"`
+		ValidationReceiptRequiredOnlyAfterImplementation bool     `json:"validation_receipt_required_only_after_implementation_validation"`
+		ReceiptHeadIndependentRevalidationRequired       bool     `json:"receipt_containing_head_requires_independent_revalidation"`
+		RequiredTests                                    []string `json:"required_tests"`
+		BoundFiles                                       map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
 		} `json:"bound_files"`
 		SafetyBoundary map[string]bool `json:"safety_boundary"`
@@ -75,11 +75,11 @@ func TestEvent159OperationalCapacityUsePlanContractBindings(t *testing.T) {
 		}
 	}
 	required := map[string]bool{
-		"TestBuildOperationalCapacityUsePlanRecordsExecutionNeutralBoundedPlan":                  false,
-		"TestBuildOperationalCapacityUsePlanRejectsExpiredOrForgedAdmission":                    false,
-		"TestBuildOperationalCapacityUsePlanRejectsUnknownFieldsAndEvidenceSubstitution":        false,
-		"TestEvent159OperationalCapacityUsePlanContractBindings":                                false,
-		"TestEvent159OperationalCapacityUsePlanOptionalReceiptStructure":                        false,
+		"TestBuildOperationalCapacityUsePlanRecordsExecutionNeutralBoundedPlan":          false,
+		"TestBuildOperationalCapacityUsePlanRejectsExpiredOrForgedAdmission":             false,
+		"TestBuildOperationalCapacityUsePlanRejectsUnknownFieldsAndEvidenceSubstitution": false,
+		"TestEvent159OperationalCapacityUsePlanContractBindings":                         false,
+		"TestEvent159OperationalCapacityUsePlanOptionalReceiptStructure":                 false,
 	}
 	for _, name := range contract.RequiredTests {
 		if _, ok := required[name]; ok {
