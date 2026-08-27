@@ -15,36 +15,36 @@ const (
 )
 
 type OperationalCapacityUsePlan struct {
-	SchemaVersion                                      string         `json:"schema_version"`
-	Event                                              int            `json:"event"`
-	ParentEvent                                        int            `json:"parent_event"`
-	Event158AuthorizationAdmissionDocumentSHA256       string         `json:"event158_authorization_admission_document_sha256"`
-	Event158AuthorizationAdmissionSHA256               string         `json:"event158_authorization_admission_sha256"`
-	Event158AuthorizationEvidenceDocumentSHA256        string         `json:"event158_authorization_evidence_document_sha256"`
-	Event157RequestDocumentSHA256                      string         `json:"event157_request_document_sha256"`
-	Event157RequestSHA256                              string         `json:"event157_request_sha256"`
-	PlanningSubjectSHA256                              string         `json:"planning_subject_sha256"`
-	AuthorizedOperationalCapacityBytes                 uint64         `json:"authorized_operational_capacity_bytes"`
-	PlanUnix                                           int64          `json:"plan_unix"`
-	AuthorizationExpiresAtUnix                         int64          `json:"authorization_expires_at_unix"`
-	ExactEvent158AuthorizationAdmissionReconstruction  bool           `json:"exact_event158_authorization_admission_reconstruction"`
-	AuthorizationFreshAtPlanTime                       bool           `json:"authorization_fresh_at_plan_time"`
-	ExactBoundedCapacityBinding                        bool           `json:"exact_bounded_capacity_binding"`
-	BoundedOperationalCapacityUsePlanRecorded          bool           `json:"bounded_operational_capacity_use_plan_recorded"`
-	OperationalCapacityUsePerformedByGate              bool           `json:"operational_capacity_use_performed_by_gate"`
-	CapacityUsableForInstallation                      bool           `json:"capacity_usable_for_installation"`
-	RuntimeCapacityClaimed                             bool           `json:"runtime_capacity_claimed"`
-	ProductionCapacityAuthorized                       bool           `json:"production_capacity_authorized"`
-	FilesystemObservationPerformedByGate               bool           `json:"filesystem_observation_performed_by_gate"`
-	FilesystemMutationAuthorizedByGate                 bool           `json:"filesystem_mutation_authorized_by_gate"`
-	RuntimeActionAuthorizedByGate                      bool           `json:"runtime_action_authorized_by_gate"`
-	DeletionAuthorizedByGate                           bool           `json:"deletion_authorized_by_gate"`
-	SeparateOperationalExecutionGateRequired           bool           `json:"separate_operational_execution_gate_required"`
-	DevelopmentEvidenceOnly                            bool           `json:"development_evidence_only"`
-	PlanningOnly                                       bool           `json:"planning_only"`
-	ProductionScopeIncluded                            bool           `json:"production_scope_included"`
-	Safety                                             SafetyBoundary `json:"safety"`
-	PlanSHA256                                         string         `json:"plan_sha256"`
+	SchemaVersion                                     string         `json:"schema_version"`
+	Event                                             int            `json:"event"`
+	ParentEvent                                       int            `json:"parent_event"`
+	Event158AuthorizationAdmissionDocumentSHA256      string         `json:"event158_authorization_admission_document_sha256"`
+	Event158AuthorizationAdmissionSHA256              string         `json:"event158_authorization_admission_sha256"`
+	Event158AuthorizationEvidenceDocumentSHA256       string         `json:"event158_authorization_evidence_document_sha256"`
+	Event157RequestDocumentSHA256                     string         `json:"event157_request_document_sha256"`
+	Event157RequestSHA256                             string         `json:"event157_request_sha256"`
+	PlanningSubjectSHA256                             string         `json:"planning_subject_sha256"`
+	AuthorizedOperationalCapacityBytes                uint64         `json:"authorized_operational_capacity_bytes"`
+	PlanUnix                                          int64          `json:"plan_unix"`
+	AuthorizationExpiresAtUnix                        int64          `json:"authorization_expires_at_unix"`
+	ExactEvent158AuthorizationAdmissionReconstruction bool           `json:"exact_event158_authorization_admission_reconstruction"`
+	AuthorizationFreshAtPlanTime                      bool           `json:"authorization_fresh_at_plan_time"`
+	ExactBoundedCapacityBinding                       bool           `json:"exact_bounded_capacity_binding"`
+	BoundedOperationalCapacityUsePlanRecorded         bool           `json:"bounded_operational_capacity_use_plan_recorded"`
+	OperationalCapacityUsePerformedByGate             bool           `json:"operational_capacity_use_performed_by_gate"`
+	CapacityUsableForInstallation                     bool           `json:"capacity_usable_for_installation"`
+	RuntimeCapacityClaimed                            bool           `json:"runtime_capacity_claimed"`
+	ProductionCapacityAuthorized                      bool           `json:"production_capacity_authorized"`
+	FilesystemObservationPerformedByGate              bool           `json:"filesystem_observation_performed_by_gate"`
+	FilesystemMutationAuthorizedByGate                bool           `json:"filesystem_mutation_authorized_by_gate"`
+	RuntimeActionAuthorizedByGate                     bool           `json:"runtime_action_authorized_by_gate"`
+	DeletionAuthorizedByGate                          bool           `json:"deletion_authorized_by_gate"`
+	SeparateOperationalExecutionGateRequired          bool           `json:"separate_operational_execution_gate_required"`
+	DevelopmentEvidenceOnly                           bool           `json:"development_evidence_only"`
+	PlanningOnly                                      bool           `json:"planning_only"`
+	ProductionScopeIncluded                           bool           `json:"production_scope_included"`
+	Safety                                            SafetyBoundary `json:"safety"`
+	PlanSHA256                                        string         `json:"plan_sha256"`
 }
 
 // BuildOperationalCapacityUsePlan reconstructs the exact Event158 admission and
@@ -92,9 +92,9 @@ func BuildOperationalCapacityUsePlan(blockadeRaw, changeRequestRaw, decisionEvid
 	}
 
 	result := OperationalCapacityUsePlan{
-		SchemaVersion:                                     OperationalCapacityUsePlanSchemaVersion,
-		Event:                                             OperationalCapacityUsePlanEventNumber,
-		ParentEvent:                                       OperationalCapacityUsePlanParentEvent,
+		SchemaVersion: OperationalCapacityUsePlanSchemaVersion,
+		Event:         OperationalCapacityUsePlanEventNumber,
+		ParentEvent:   OperationalCapacityUsePlanParentEvent,
 		Event158AuthorizationAdmissionDocumentSHA256:      upperSHA256Bytes(authorizationAdmissionRaw),
 		Event158AuthorizationAdmissionSHA256:              admission.AdmissionSHA256,
 		Event158AuthorizationEvidenceDocumentSHA256:       admission.AuthorizationEvidenceDocumentSHA256,
