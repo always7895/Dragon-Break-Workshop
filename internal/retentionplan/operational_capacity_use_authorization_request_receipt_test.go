@@ -72,12 +72,12 @@ func TestEvent157OperationalCapacityUseAuthorizationRequestOptionalReceiptStruct
 			FreshExternalAuthorizationRequired        bool `json:"fresh_external_operational_use_authorization_required"`
 			IndependentReviewRequired                 bool `json:"independent_operational_authorization_review_required"`
 			SeparateUseGateRequired                   bool `json:"separate_operational_capacity_use_gate_required"`
-			RequestAdmissibleAsDevelopmentEvidence     bool `json:"request_admissible_as_development_evidence"`
-			PolicyChangeAppliedByGate                  bool `json:"policy_change_applied_by_gate"`
-			OperationalCapacityUseAuthorizedByGate     bool `json:"operational_capacity_use_authorized_by_gate"`
-			CapacityUsableForInstallation              bool `json:"capacity_usable_for_installation"`
-			RuntimeCapacityClaimAuthorized             bool `json:"runtime_capacity_claim_authorized"`
-			ProductionCapacityAuthorized               bool `json:"production_capacity_authorized"`
+			RequestAdmissibleAsDevelopmentEvidence    bool `json:"request_admissible_as_development_evidence"`
+			PolicyChangeAppliedByGate                 bool `json:"policy_change_applied_by_gate"`
+			OperationalCapacityUseAuthorizedByGate    bool `json:"operational_capacity_use_authorized_by_gate"`
+			CapacityUsableForInstallation             bool `json:"capacity_usable_for_installation"`
+			RuntimeCapacityClaimAuthorized            bool `json:"runtime_capacity_claim_authorized"`
+			ProductionCapacityAuthorized              bool `json:"production_capacity_authorized"`
 		} `json:"operational_capacity_use_authorization_request_gate"`
 		BoundFiles map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
