@@ -75,10 +75,10 @@ func TestEvent157OperationalCapacityUseAuthorizationRequestContractBindings(t *t
 	}
 	required := map[string]bool{
 		"TestBuildOperationalCapacityUseAuthorizationRequestAcceptsExactDecisionWithoutOperationalAuthority": false,
-		"TestBuildOperationalCapacityUseAuthorizationRequestRejectsForgedAdmissionAndStaleWindow":             false,
+		"TestBuildOperationalCapacityUseAuthorizationRequestRejectsForgedAdmissionAndStaleWindow":            false,
 		"TestBuildOperationalCapacityUseAuthorizationRequestRejectsUnknownOrWidenedAdmission":                false,
-		"TestEvent157OperationalCapacityUseAuthorizationRequestContractBindings":                              false,
-		"TestEvent157OperationalCapacityUseAuthorizationRequestOptionalReceiptStructure":                      false,
+		"TestEvent157OperationalCapacityUseAuthorizationRequestContractBindings":                             false,
+		"TestEvent157OperationalCapacityUseAuthorizationRequestOptionalReceiptStructure":                     false,
 	}
 	for _, name := range contract.RequiredTests {
 		if _, ok := required[name]; ok {
