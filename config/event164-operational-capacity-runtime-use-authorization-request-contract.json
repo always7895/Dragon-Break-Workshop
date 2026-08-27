@@ -59,10 +59,10 @@
       "git_blob_sha": "5beb30ebe156942e071ef9a994a3829a018b3536"
     },
     "internal/retentionplan/operational_capacity_runtime_use_authorization_request_contract_test.go": {
-      "git_blob_sha": "ea512be8d37e1c6d038f2740407bd645f09b34b6"
+      "git_blob_sha": "8cc9e3c79eae6c73586005e8a8f696b2a206868d"
     },
     "internal/retentionplan/operational_capacity_runtime_use_authorization_request_receipt_test.go": {
-      "git_blob_sha": "f5118c8dfdc7f73a4216c862bfe3e03155126a8c"
+      "git_blob_sha": "2e894a3bfd448f2b317e2a5be944ff3cf6e9fbce"
     },
     "validation/checkpoints/event164-operational-capacity-runtime-use-authorization-request-v1.json": {
       "git_blob_sha": "c60844d44ffa84dd67611e49e232a8475a266070"
