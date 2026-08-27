@@ -226,7 +226,7 @@ jobs:
       - name: Analyze and export SARIF
         uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
         with:
-          output: codeql-results
+          output: codeql-results-${{ github.run_id }}-${{ github.run_attempt }}
           upload: never
           upload-database: false
           ram: 4096
@@ -235,12 +235,25 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $path = 'codeql-results\go.sarif'
-          if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'CodeQL SARIF missing' }
-          $sarif = ([System.IO.File]::ReadAllText((Resolve-Path $path), [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
+          $directory = Join-Path $env:GITHUB_WORKSPACE "codeql-results-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (-not (Test-Path -LiteralPath $directory -PathType Container)) { throw 'CodeQL SARIF directory missing' }
+          $allSarif = @(Get-ChildItem -LiteralPath $directory -Recurse -File -Filter '*.sarif')
+          $goSarif = @($allSarif | Where-Object { $_.Name -ieq 'go.sarif' })
+          if ($goSarif.Count -eq 1) {
+            $sarifFile = $goSarif[0]
+          } elseif ($goSarif.Count -eq 0 -and $allSarif.Count -eq 1) {
+            $sarifFile = $allSarif[0]
+          } else {
+            $allSarif | ForEach-Object { Write-Host "SARIF_CANDIDATE=$($_.FullName)" }
+            throw "Expected exactly one unambiguous CodeQL SARIF file; found $($allSarif.Count)"
+          }
+          if ($sarifFile.Length -le 0) { throw 'CodeQL SARIF is empty' }
+          $sarif = ([System.IO.File]::ReadAllText($sarifFile.FullName, [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
           if ($sarif.version -ne '2.1.0' -or @($sarif.runs).Count -lt 1) { throw 'Invalid CodeQL SARIF' }
           foreach ($run in @($sarif.runs)) {
             if ([string]$run.tool.driver.name -notmatch 'CodeQL') { throw 'Unexpected SARIF producer' }
-            foreach ($invocation in @($run.invocations)) { if ($invocation.executionSuccessful -eq $false) { throw 'CodeQL invocation was unsuccessful' }
+            foreach ($invocation in @($run.invocations)) {
+              if ($invocation.executionSuccessful -eq $false) { throw 'CodeQL invocation was unsuccessful' }
+            }
           }
-          Write-Host 'EVENT151_CODEQL_SARIF=PASS'
+          Write-Host "EVENT151_CODEQL_SARIF=PASS PATH=$($sarifFile.FullName)"
