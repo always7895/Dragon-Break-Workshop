@@ -8,6 +8,8 @@
   "validated_event149_operational_capacity_request_receipt_required": true,
   "validated_event149_operational_capacity_request_receipt_path": "config/event149-operational-capacity-request-validation-receipt.json",
   "exact_event149_request_binding_required": true,
+  "exact_event148_application_identity_binding_required": true,
+  "exact_event148_applied_capacity_binding_required": true,
   "full_requested_capacity_authorization_required": true,
   "independent_authorization_review_required": true,
   "synthetic_authorization_evidence_accepted": false,
@@ -33,10 +35,10 @@
       "git_blob_sha": "dc99163842e26b37830d5698c50f480b4ff03999"
     },
     "internal/retentionplan/operational_capacity_authorization.go": {
-      "git_blob_sha": "10d5550bfabda2ec427d7c562b2768fb85357af4"
+      "git_blob_sha": "eea0e5ace735b85d930e636bffb281fc84558584"
     },
     "internal/retentionplan/operational_capacity_authorization_test.go": {
-      "git_blob_sha": "921b41136658bf3c5e0816267a71adef898a9490"
+      "git_blob_sha": "9b4bb06d7aeffd8135f43a432e859aa90302f4ff"
     },
     "internal/retentionplan/operational_capacity_authorization_contract_test.go": {
       "git_blob_sha": "f0fb4ed236f338726c192aa7fa9c133cc9f5c535"
@@ -57,7 +59,7 @@
       "git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"
     }
   },
-  "public_release_boundary": {
+  "public_release_privacy_boundary": {
     "public_snapshot_authorized": false,
     "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
     "required_privacy_check": "scripts/check_public_privacy.py",
