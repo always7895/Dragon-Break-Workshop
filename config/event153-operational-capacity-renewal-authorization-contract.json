@@ -57,16 +57,16 @@
       "git_blob_sha": "a54b6f966f9e1cafb6cec3fdd10a8203440aff03"
     },
     "internal/retentionplan/operational_capacity_renewal_authorization.go": {
-      "git_blob_sha": "9e119ea9afe2ec97b81877f09226c03c71c7213b"
+      "git_blob_sha": "82f7b9448858391a120a0f116f94d8e5675fb3de"
     },
     "internal/retentionplan/operational_capacity_renewal_authorization_test.go": {
-      "git_blob_sha": "9b3e6dc75cf6b2fca6ffa318384fd1495049e684"
+      "git_blob_sha": "ffaa990c3bc70e9c9baf328083be559ecf74be75"
     },
     "internal/retentionplan/operational_capacity_renewal_authorization_contract_test.go": {
-      "git_blob_sha": "3121f0f49e57bd06d3ce57ca251fb0ac72ddef54"
+      "git_blob_sha": "115298ed530e40ee9e842c03ec8690e504abae45"
     },
     "internal/retentionplan/operational_capacity_renewal_authorization_receipt_test.go": {
-      "git_blob_sha": "5163e801228b651efb172aa1b189d6534114da42"
+      "git_blob_sha": "c36a799baa9396a282e91c9c89d361c23c7b74f2"
     },
     "config/event153-operational-capacity-renewal-authorization-policy.json": {
       "git_blob_sha": "0c67b026a9cbdddbe6dbddbd4acffd5bc2c6ae54"
