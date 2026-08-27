@@ -101,21 +101,21 @@ func TestEvent143PreDeleteDevelopmentClosureContractBindsExactDevelopmentFiles(t
 		t.Fatalf("read development closure contract: %v", err)
 	}
 	var contract struct {
-		SchemaVersion                    string `json:"schema_version"`
-		Event                            int    `json:"event"`
-		ParentEvent                      int    `json:"parent_event"`
-		DevelopmentOnly                  bool   `json:"development_only"`
-		PlanningOnly                     bool   `json:"planning_only"`
-		ValidatedFinalReadinessRequired  bool   `json:"validated_final_readiness_admission_required"`
-		ExecutionBlocked                 bool   `json:"execution_blocked_by_standing_policy"`
-		ExplicitPolicyChangeRequired     bool   `json:"explicit_policy_change_required"`
-		SeparateExecutionGateRequired    bool   `json:"separate_execution_gate_required"`
-		TransactionReadyForExecution     bool   `json:"transaction_ready_for_execution"`
-		DeletionAuthorized               bool   `json:"deletion_authorized"`
-		FilesystemMutationAuthorized     bool   `json:"filesystem_mutation_authorized"`
-		DeletionExecutorIncluded         bool   `json:"deletion_executor_included"`
-		ProductionScopeIncluded          bool   `json:"production_scope_included"`
-		BoundFiles                       map[string]struct {
+		SchemaVersion                   string `json:"schema_version"`
+		Event                           int    `json:"event"`
+		ParentEvent                     int    `json:"parent_event"`
+		DevelopmentOnly                 bool   `json:"development_only"`
+		PlanningOnly                    bool   `json:"planning_only"`
+		ValidatedFinalReadinessRequired bool   `json:"validated_final_readiness_admission_required"`
+		ExecutionBlocked                bool   `json:"execution_blocked_by_standing_policy"`
+		ExplicitPolicyChangeRequired    bool   `json:"explicit_policy_change_required"`
+		SeparateExecutionGateRequired   bool   `json:"separate_execution_gate_required"`
+		TransactionReadyForExecution    bool   `json:"transaction_ready_for_execution"`
+		DeletionAuthorized              bool   `json:"deletion_authorized"`
+		FilesystemMutationAuthorized    bool   `json:"filesystem_mutation_authorized"`
+		DeletionExecutorIncluded        bool   `json:"deletion_executor_included"`
+		ProductionScopeIncluded         bool   `json:"production_scope_included"`
+		BoundFiles                      map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
 		} `json:"bound_files"`
 	}
