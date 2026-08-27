@@ -139,16 +139,16 @@ func TestEvent161OperationalCapacityExecutionAuthorizationAdmissionOptionalRecei
 		}
 	}
 	requiredBoundFiles := map[string]struct{}{
-		"config/event161-operational-capacity-execution-authorization-admission-contract.json":                              {},
+		"config/event161-operational-capacity-execution-authorization-admission-contract.json":                            {},
 		".github/workflows/pr-event161-operational-capacity-execution-authorization-admission-self-hosted-validation.yml": {},
-		"config/event161-operational-capacity-execution-authorization-admission-policy.json":                                {},
-		"internal/retentionplan/operational_capacity_execution_authorization_admission.go":                                  {},
-		"internal/retentionplan/operational_capacity_execution_authorization_admission_test.go":                             {},
-		"internal/retentionplan/operational_capacity_execution_authorization_admission_contract_test.go":                    {},
-		"internal/retentionplan/operational_capacity_execution_authorization_admission_receipt_test.go":                     {},
-		"validation/checkpoints/event161-operational-capacity-execution-authorization-admission-v1.json":                    {},
-		"config/event160-operational-capacity-execution-authorization-request-validation-receipt.json":                      {},
-		"config/event160-operational-capacity-execution-authorization-request-contract.json":                                {},
+		"config/event161-operational-capacity-execution-authorization-admission-policy.json":                              {},
+		"internal/retentionplan/operational_capacity_execution_authorization_admission.go":                                {},
+		"internal/retentionplan/operational_capacity_execution_authorization_admission_test.go":                           {},
+		"internal/retentionplan/operational_capacity_execution_authorization_admission_contract_test.go":                  {},
+		"internal/retentionplan/operational_capacity_execution_authorization_admission_receipt_test.go":                   {},
+		"validation/checkpoints/event161-operational-capacity-execution-authorization-admission-v1.json":                  {},
+		"config/event160-operational-capacity-execution-authorization-request-validation-receipt.json":                    {},
+		"config/event160-operational-capacity-execution-authorization-request-contract.json":                              {},
 		"internal/retentionplan/operational_capacity_execution_authorization_request.go":                                  {},
 		"internal/retentionplan/operational_capacity_execution_authorization_request_test.go":                             {},
 	}
