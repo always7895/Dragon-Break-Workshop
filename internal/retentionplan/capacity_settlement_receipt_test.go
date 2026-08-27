@@ -66,15 +66,15 @@ func TestEvent147CapacitySettlementOptionalReceiptStructure(t *testing.T) {
 			SelfHostedCodeQLSARIF      string `json:"self_hosted_codeql_sarif"`
 		} `json:"validation_lanes"`
 		SettlementGate struct {
-			ExactEvent146AdmissionBinding          bool   `json:"exact_event146_admission_binding"`
-			SettlementLogicValidated               bool   `json:"settlement_logic_validated"`
-			RealExternalSettlementAdmitted         bool   `json:"real_external_settlement_admitted"`
-			SyntheticFixtureIsSettlementEvidence   bool   `json:"synthetic_fixture_is_settlement_evidence"`
-			DevelopmentCapacityCreditMayBeRecorded bool   `json:"development_capacity_credit_may_be_recorded"`
-			CapacityCreditUsableForInstallation    bool   `json:"capacity_credit_usable_for_installation"`
-			RuntimeCapacityClaimAuthorized         bool   `json:"runtime_capacity_claim_authorized"`
-			ProductionCapacityCreditAuthorized     bool   `json:"production_capacity_credit_authorized"`
-			SeparateCapacityApplicationRequired    bool   `json:"separate_capacity_application_required"`
+			ExactEvent146AdmissionBinding          bool `json:"exact_event146_admission_binding"`
+			SettlementLogicValidated               bool `json:"settlement_logic_validated"`
+			RealExternalSettlementAdmitted         bool `json:"real_external_settlement_admitted"`
+			SyntheticFixtureIsSettlementEvidence   bool `json:"synthetic_fixture_is_settlement_evidence"`
+			DevelopmentCapacityCreditMayBeRecorded bool `json:"development_capacity_credit_may_be_recorded"`
+			CapacityCreditUsableForInstallation    bool `json:"capacity_credit_usable_for_installation"`
+			RuntimeCapacityClaimAuthorized         bool `json:"runtime_capacity_claim_authorized"`
+			ProductionCapacityCreditAuthorized     bool `json:"production_capacity_credit_authorized"`
+			SeparateCapacityApplicationRequired    bool `json:"separate_capacity_application_required"`
 		} `json:"capacity_settlement_gate"`
 		BoundFiles map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
