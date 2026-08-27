@@ -26,10 +26,10 @@
       "git_blob_sha": "a6715a6aaa7dc779bd177d771c1341210cd25739"
     },
     "internal/retentionplan/predelete_development_closure.go": {
-      "git_blob_sha": "8c192a931c8dd710a5503435c41faf017b13ba9c"
+      "git_blob_sha": "0e236870ddcad138e6ece6ff276aeafcdaa5b805"
     },
     "internal/retentionplan/predelete_development_closure_test.go": {
-      "git_blob_sha": "015338ced0dbc4d08d3a8d35c9635e1227d0888f"
+      "git_blob_sha": "a84a9d17fddc5414e38ce68be056600aa4ffcead"
     },
     "config/event143-predelete-deletion-final-readiness-contract.json": {
       "git_blob_sha": "2016ea6bb563d41bec6bcaf809e449380ad828a3"
