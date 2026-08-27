@@ -75,8 +75,10 @@ func TestEvent164OperationalCapacityRuntimeUseAuthorizationRequestOptionalReceip
 		} `json:"validation_lanes"`
 		RequestGate struct {
 			ExactEvent163ExecutionCommitReconstruction           bool `json:"exact_event163_execution_commit_reconstruction"`
-			AuthorizationWindowOpenForEntireRequest              bool `json:"authorization_window_open_for_entire_request"`
+			Event163CommitAuthorizationWindowValidated           bool `json:"event163_commit_authorization_window_validated"`
+			Event163CommitFreshAtRequestTime                     bool `json:"event163_commit_fresh_at_request_time"`
 			ExactBoundedCapacityBinding                          bool `json:"exact_bounded_capacity_binding"`
+			UpstreamExecutionAuthorizationReusedForRuntimeUse    bool `json:"upstream_execution_authorization_reused_for_runtime_use"`
 			FreshExternalRuntimeUseAuthorizationRequired         bool `json:"fresh_external_runtime_use_authorization_required"`
 			IndependentRuntimeUseAuthorizationReviewRequired     bool `json:"independent_runtime_use_authorization_review_required"`
 			SeparateRuntimeUseAuthorizationAdmissionGateRequired bool `json:"separate_runtime_use_authorization_admission_gate_required"`
@@ -132,7 +134,7 @@ func TestEvent164OperationalCapacityRuntimeUseAuthorizationRequestOptionalReceip
 		t.Fatal("Event164 validation receipt misstates Windows race evidence")
 	}
 	gate := receipt.RequestGate
-	if !gate.ExactEvent163ExecutionCommitReconstruction || !gate.AuthorizationWindowOpenForEntireRequest || !gate.ExactBoundedCapacityBinding || !gate.FreshExternalRuntimeUseAuthorizationRequired || !gate.IndependentRuntimeUseAuthorizationReviewRequired || !gate.SeparateRuntimeUseAuthorizationAdmissionGateRequired || !gate.SeparateRuntimeOperationalUseGateRequired || gate.OperationalCapacityUseAuthorizedByGate || gate.OperationalCapacityUsePerformedByGate || gate.CapacityUsableForInstallation || gate.RuntimeCapacityClaimAuthorized || gate.ProductionCapacityAuthorized {
+	if !gate.ExactEvent163ExecutionCommitReconstruction || !gate.Event163CommitAuthorizationWindowValidated || !gate.Event163CommitFreshAtRequestTime || !gate.ExactBoundedCapacityBinding || gate.UpstreamExecutionAuthorizationReusedForRuntimeUse || !gate.FreshExternalRuntimeUseAuthorizationRequired || !gate.IndependentRuntimeUseAuthorizationReviewRequired || !gate.SeparateRuntimeUseAuthorizationAdmissionGateRequired || !gate.SeparateRuntimeOperationalUseGateRequired || gate.OperationalCapacityUseAuthorizedByGate || gate.OperationalCapacityUsePerformedByGate || gate.CapacityUsableForInstallation || gate.RuntimeCapacityClaimAuthorized || gate.ProductionCapacityAuthorized {
 		t.Fatal("Event164 validation receipt widens operational authority")
 	}
 	for name, opened := range receipt.SafetyBoundary {
