@@ -21,6 +21,7 @@ func TestEvent144DeferredReclaimOptionalReceiptStructure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Event144 deferred reclaim receipt: %v", err)
 	}
+
 	var receipt struct {
 		SchemaVersion                                      string `json:"schema_version"`
 		Event                                              int    `json:"event"`
@@ -92,6 +93,7 @@ func TestEvent144DeferredReclaimOptionalReceiptStructure(t *testing.T) {
 	if !gate.ExactEvent143ParentBinding || !gate.DeferredReclaimLedgerValidated || gate.ConfirmedReclaimBytes != 0 || gate.CapacityCreditBytes != 0 || gate.DeletionObserved || gate.CapacityCreditAuthorized || !gate.NoCapacityAssumptionBeforeProof || !gate.ExternalDeletionEvidenceRequired || !gate.SeparatePostDeleteEvidenceGateRequired {
 		t.Fatal("Event144 deferred reclaim receipt widened capacity or execution authority")
 	}
+
 	sha40 := regexp.MustCompile(`^[0-9a-f]{40}$`)
 	if !sha40.MatchString(receipt.ImplementationValidationHead) || !sha40.MatchString(receipt.ImplementationTreeSHA) || !sha40.MatchString(receipt.RoutingBaseHead) || !sha40.MatchString(receipt.WorkflowTreeSHA) {
 		t.Fatal("Event144 deferred reclaim receipt contains invalid Git identities")
@@ -101,22 +103,23 @@ func TestEvent144DeferredReclaimOptionalReceiptStructure(t *testing.T) {
 		t.Fatal("Event144 deferred reclaim receipt lacks complete implementation validation evidence")
 	}
 	lanes := receipt.ValidationLanes
-	for name, value := range map[string]string{
-		"exact_head_checkout":                    lanes.ExactHeadCheckout,
-		"full_repository_regression":             lanes.FullRepositoryRegression,
-		"utf8_secret_scan":                       lanes.UTF8SecretScan,
-		"utf16_secret_scan":                      lanes.UTF16SecretScan,
-		"event144_deferred_reclaim":              lanes.Event144DeferredReclaim,
-		"event143_continuity":                    lanes.Event143Continuity,
-		"event142_continuity":                    lanes.Event142Continuity,
-		"legacy_3000_5000_scale_continuity":      lanes.Legacy30005000ScaleContinuity,
-		"go_vet":                                 lanes.GoVet,
-		"reproducible_windows_runtime_identity":  lanes.ReproducibleWindowsRuntime,
-		"read_only_hardware_validation":          lanes.ReadOnlyHardwareValidation,
-		"self_hosted_codeql_sarif":               lanes.SelfHostedCodeQLSARIF,
-	} {
+	passLanes := []string{
+		lanes.ExactHeadCheckout,
+		lanes.FullRepositoryRegression,
+		lanes.UTF8SecretScan,
+		lanes.UTF16SecretScan,
+		lanes.Event144DeferredReclaim,
+		lanes.Event143Continuity,
+		lanes.Event142Continuity,
+		lanes.Legacy30005000ScaleContinuity,
+		lanes.GoVet,
+		lanes.ReproducibleWindowsRuntime,
+		lanes.ReadOnlyHardwareValidation,
+		lanes.SelfHostedCodeQLSARIF,
+	}
+	for index, value := range passLanes {
 		if value != "PASS" {
-			t.Fatalf("Event144 deferred reclaim receipt lane %s is not PASS", name)
+			t.Fatalf("Event144 deferred reclaim receipt required PASS lane %d is %q", index, value)
 		}
 	}
 	if lanes.WindowsRace != "DEFERRED_NO_GCC" || lanes.WindowsRaceTestsExecuted || lanes.WindowsRacePassClaimed {
