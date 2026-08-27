@@ -46,32 +46,32 @@ func TestEvent164OperationalCapacityRuntimeUseAuthorizationRequestOptionalReceip
 			AllRequiredJobs                  string `json:"all_required_jobs"`
 		} `json:"implementation_validation_run"`
 		ValidationLanes struct {
-			ExactHeadCheckout                       string `json:"exact_head_checkout"`
-			FullRepositoryRegression                string `json:"full_repository_regression"`
-			UTF8SecretScan                          string `json:"utf8_secret_scan"`
-			UTF16SecretScan                         string `json:"utf16_secret_scan"`
-			Event164RuntimeUseAuthorizationRequest  string `json:"event164_runtime_use_authorization_request"`
-			Event163Continuity                      string `json:"event163_continuity"`
-			Event162Continuity                      string `json:"event162_continuity"`
-			Event161Continuity                      string `json:"event161_continuity"`
-			Event160Continuity                      string `json:"event160_continuity"`
-			Event159Continuity                      string `json:"event159_continuity"`
-			Event158Continuity                      string `json:"event158_continuity"`
-			Event157Continuity                      string `json:"event157_continuity"`
-			Event156Continuity                      string `json:"event156_continuity"`
-			Event155Continuity                      string `json:"event155_continuity"`
-			Event154Continuity                      string `json:"event154_continuity"`
-			Event153Continuity                      string `json:"event153_continuity"`
-			Event152Continuity                      string `json:"event152_continuity"`
-			Event151Continuity                      string `json:"event151_continuity"`
-			LegacyScaleContinuity                   string `json:"legacy_3000_5000_scale_continuity"`
-			GoVet                                   string `json:"go_vet"`
-			WindowsRace                             string `json:"windows_race"`
-			WindowsRaceTestsExecuted                bool   `json:"windows_race_tests_executed"`
-			WindowsRacePassClaimed                  bool   `json:"windows_race_pass_claimed"`
-			ReproducibleWindowsRuntimeIdentity      string `json:"reproducible_windows_runtime_identity"`
-			ReadOnlyHardwareValidation              string `json:"read_only_hardware_validation"`
-			SelfHostedCodeQLSARIF                   string `json:"self_hosted_codeql_sarif"`
+			ExactHeadCheckout                      string `json:"exact_head_checkout"`
+			FullRepositoryRegression               string `json:"full_repository_regression"`
+			UTF8SecretScan                         string `json:"utf8_secret_scan"`
+			UTF16SecretScan                        string `json:"utf16_secret_scan"`
+			Event164RuntimeUseAuthorizationRequest string `json:"event164_runtime_use_authorization_request"`
+			Event163Continuity                     string `json:"event163_continuity"`
+			Event162Continuity                     string `json:"event162_continuity"`
+			Event161Continuity                     string `json:"event161_continuity"`
+			Event160Continuity                     string `json:"event160_continuity"`
+			Event159Continuity                     string `json:"event159_continuity"`
+			Event158Continuity                     string `json:"event158_continuity"`
+			Event157Continuity                     string `json:"event157_continuity"`
+			Event156Continuity                     string `json:"event156_continuity"`
+			Event155Continuity                     string `json:"event155_continuity"`
+			Event154Continuity                     string `json:"event154_continuity"`
+			Event153Continuity                     string `json:"event153_continuity"`
+			Event152Continuity                     string `json:"event152_continuity"`
+			Event151Continuity                     string `json:"event151_continuity"`
+			LegacyScaleContinuity                  string `json:"legacy_3000_5000_scale_continuity"`
+			GoVet                                  string `json:"go_vet"`
+			WindowsRace                            string `json:"windows_race"`
+			WindowsRaceTestsExecuted               bool   `json:"windows_race_tests_executed"`
+			WindowsRacePassClaimed                 bool   `json:"windows_race_pass_claimed"`
+			ReproducibleWindowsRuntimeIdentity     string `json:"reproducible_windows_runtime_identity"`
+			ReadOnlyHardwareValidation             string `json:"read_only_hardware_validation"`
+			SelfHostedCodeQLSARIF                  string `json:"self_hosted_codeql_sarif"`
 		} `json:"validation_lanes"`
 		RequestGate struct {
 			ExactEvent163ExecutionCommitReconstruction           bool `json:"exact_event163_execution_commit_reconstruction"`
@@ -141,18 +141,18 @@ func TestEvent164OperationalCapacityRuntimeUseAuthorizationRequestOptionalReceip
 		}
 	}
 	requiredBoundFiles := map[string]struct{}{
-		"config/event164-operational-capacity-runtime-use-authorization-request-contract.json": {},
+		"config/event164-operational-capacity-runtime-use-authorization-request-contract.json":                            {},
 		".github/workflows/pr-event164-operational-capacity-runtime-use-authorization-request-self-hosted-validation.yml": {},
-		"config/event164-operational-capacity-runtime-use-authorization-request-policy.json": {},
-		"internal/retentionplan/operational_capacity_runtime_use_authorization_request.go": {},
-		"internal/retentionplan/operational_capacity_runtime_use_authorization_request_test.go": {},
-		"internal/retentionplan/operational_capacity_runtime_use_authorization_request_contract_test.go": {},
-		"internal/retentionplan/operational_capacity_runtime_use_authorization_request_receipt_test.go": {},
-		"validation/checkpoints/event164-operational-capacity-runtime-use-authorization-request-v1.json": {},
-		"config/event163-operational-capacity-execution-commit-validation-receipt.json": {},
-		"config/event163-operational-capacity-execution-commit-contract.json": {},
-		"internal/retentionplan/operational_capacity_execution_commit.go": {},
-		"internal/retentionplan/operational_capacity_execution_commit_test.go": {},
+		"config/event164-operational-capacity-runtime-use-authorization-request-policy.json":                              {},
+		"internal/retentionplan/operational_capacity_runtime_use_authorization_request.go":                                {},
+		"internal/retentionplan/operational_capacity_runtime_use_authorization_request_test.go":                           {},
+		"internal/retentionplan/operational_capacity_runtime_use_authorization_request_contract_test.go":                  {},
+		"internal/retentionplan/operational_capacity_runtime_use_authorization_request_receipt_test.go":                   {},
+		"validation/checkpoints/event164-operational-capacity-runtime-use-authorization-request-v1.json":                  {},
+		"config/event163-operational-capacity-execution-commit-validation-receipt.json":                                   {},
+		"config/event163-operational-capacity-execution-commit-contract.json":                                             {},
+		"internal/retentionplan/operational_capacity_execution_commit.go":                                                 {},
+		"internal/retentionplan/operational_capacity_execution_commit_test.go":                                            {},
 	}
 	if len(receipt.BoundFiles) != len(requiredBoundFiles) {
 		t.Fatal("Event164 validation receipt bound-file coverage is not exact")
