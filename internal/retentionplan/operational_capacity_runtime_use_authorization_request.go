@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	OperationalCapacityRuntimeUseAuthorizationRequestSchemaVersion = "modops.event164-operational-capacity-runtime-use-authorization-request.v1"
-	OperationalCapacityRuntimeUseAuthorizationRequestEventNumber   = 164
-	OperationalCapacityRuntimeUseAuthorizationRequestParentEvent   = 163
-	OperationalCapacityRuntimeUseAuthorizationRequestTTLSeconds    = int64(1)
+	OperationalCapacityRuntimeUseAuthorizationRequestSchemaVersion         = "modops.event164-operational-capacity-runtime-use-authorization-request.v1"
+	OperationalCapacityRuntimeUseAuthorizationRequestEventNumber           = 164
+	OperationalCapacityRuntimeUseAuthorizationRequestParentEvent           = 163
+	OperationalCapacityRuntimeUseAuthorizationRequestTTLSeconds            = int64(1)
+	OperationalCapacityRuntimeUseAuthorizationRequestMaxCommitDelaySeconds = int64(1)
 )
 
 type OperationalCapacityRuntimeUseAuthorizationRequest struct {
@@ -31,8 +32,10 @@ type OperationalCapacityRuntimeUseAuthorizationRequest struct {
 	RequestExpiresAtUnix                                 int64          `json:"request_expires_at_unix"`
 	UpstreamAuthorizationExpiresAtUnix                   int64          `json:"upstream_authorization_expires_at_unix"`
 	ExactEvent163ExecutionCommitReconstruction           bool           `json:"exact_event163_execution_commit_reconstruction"`
-	AuthorizationWindowOpenForEntireRequest              bool           `json:"authorization_window_open_for_entire_request"`
+	Event163CommitAuthorizationWindowValidated           bool           `json:"event163_commit_authorization_window_validated"`
+	Event163CommitFreshAtRequestTime                     bool           `json:"event163_commit_fresh_at_request_time"`
 	ExactBoundedCapacityBinding                          bool           `json:"exact_bounded_capacity_binding"`
+	UpstreamExecutionAuthorizationReusedForRuntimeUse    bool           `json:"upstream_execution_authorization_reused_for_runtime_use"`
 	FreshExternalRuntimeUseAuthorizationRequired         bool           `json:"fresh_external_runtime_use_authorization_required"`
 	IndependentRuntimeUseAuthorizationReviewRequired     bool           `json:"independent_runtime_use_authorization_review_required"`
 	SeparateRuntimeUseAuthorizationAdmissionGateRequired bool           `json:"separate_runtime_use_authorization_admission_gate_required"`
@@ -54,11 +57,14 @@ type OperationalCapacityRuntimeUseAuthorizationRequest struct {
 }
 
 // BuildOperationalCapacityRuntimeUseAuthorizationRequest reconstructs the exact
-// Event163 execution-neutral commit and emits only a one-second development
-// request for fresh external runtime-use authorization. It grants no
-// operational, runtime, filesystem, installation, deletion, or production
-// authority. Independent authorization admission and a separate runtime-use
-// gate remain mandatory.
+// Event163 execution-neutral commit and emits only a short-lived development
+// request for fresh external runtime-use authorization. The inherited execution
+// authorization is revalidated only at the Event163 commit time and is never
+// reused as runtime-use authority. The request must follow the validated commit
+// within a one-second freshness bound, but its freshness window may extend past
+// the inherited authorization expiry because the request itself grants no
+// operational authority. Independent authorization admission and a separate
+// runtime-use gate remain mandatory.
 func BuildOperationalCapacityRuntimeUseAuthorizationRequest(blockadeRaw, changeRequestRaw, decisionEvidenceRaw, decisionAdmissionRaw, useRequestRaw, useAuthorizationEvidenceRaw, useAuthorizationAdmissionRaw, planRaw, executionRequestRaw, executionEvidenceRaw, executionAdmissionRaw, preflightRaw, executionCommitRaw []byte, requestedAtUnix int64) (OperationalCapacityRuntimeUseAuthorizationRequest, error) {
 	commit, err := DecodeStrictJSONBytes[OperationalCapacityExecutionCommit](executionCommitRaw)
 	if err != nil {
@@ -73,16 +79,16 @@ func BuildOperationalCapacityRuntimeUseAuthorizationRequest(blockadeRaw, changeR
 	if !commit.ExactEvent162PreflightReconstruction || !commit.AuthorizationWindowOpenAtCommit || !commit.ExactBoundedCapacityBinding || !commit.OperationalExecutionCommitRecorded || commit.OperationalCapacityUseAuthorizedByGate || commit.OperationalCapacityUsePerformedByGate || !commit.SeparateRuntimeOperationalUseGateRequired || commit.CapacityUsableForInstallation || commit.RuntimeCapacityClaimed || commit.ProductionCapacityAuthorized || commit.FilesystemObservationPerformedByGate || commit.FilesystemMutationAuthorizedByGate || commit.RuntimeActionAuthorizedByGate || commit.DeletionAuthorizedByGate || !commit.DevelopmentEvidenceOnly || !commit.PlanningOnly || commit.ProductionScopeIncluded || safetyBoundaryOpened(commit.Safety) {
 		return OperationalCapacityRuntimeUseAuthorizationRequest{}, fmt.Errorf("Event163 execution commit boundary is invalid")
 	}
-	if commit.BoundedOperationalCapacityBytes == 0 || commit.CommitUnix <= 0 || commit.AuthorizationExpiresAtUnix < commit.CommitUnix || requestedAtUnix < commit.CommitUnix || requestedAtUnix > commit.AuthorizationExpiresAtUnix {
-		return OperationalCapacityRuntimeUseAuthorizationRequest{}, fmt.Errorf("Event164 request start is outside the inherited authorization window")
+	if commit.BoundedOperationalCapacityBytes == 0 || commit.CommitUnix <= 0 || commit.AuthorizationExpiresAtUnix < commit.CommitUnix || requestedAtUnix < commit.CommitUnix {
+		return OperationalCapacityRuntimeUseAuthorizationRequest{}, fmt.Errorf("Event164 request timing or bounded capacity is invalid")
+	}
+	if commit.CommitUnix > math.MaxInt64-OperationalCapacityRuntimeUseAuthorizationRequestMaxCommitDelaySeconds || requestedAtUnix > commit.CommitUnix+OperationalCapacityRuntimeUseAuthorizationRequestMaxCommitDelaySeconds {
+		return OperationalCapacityRuntimeUseAuthorizationRequest{}, fmt.Errorf("Event164 request is stale relative to the validated Event163 commit")
 	}
 	if requestedAtUnix > math.MaxInt64-OperationalCapacityRuntimeUseAuthorizationRequestTTLSeconds {
 		return OperationalCapacityRuntimeUseAuthorizationRequest{}, fmt.Errorf("Event164 request expiry overflows")
 	}
 	requestExpiresAtUnix := requestedAtUnix + OperationalCapacityRuntimeUseAuthorizationRequestTTLSeconds
-	if requestExpiresAtUnix > commit.AuthorizationExpiresAtUnix {
-		return OperationalCapacityRuntimeUseAuthorizationRequest{}, fmt.Errorf("Event164 request window exceeds inherited authorization expiry")
-	}
 
 	expected, err := BuildOperationalCapacityExecutionCommit(blockadeRaw, changeRequestRaw, decisionEvidenceRaw, decisionAdmissionRaw, useRequestRaw, useAuthorizationEvidenceRaw, useAuthorizationAdmissionRaw, planRaw, executionRequestRaw, executionEvidenceRaw, executionAdmissionRaw, preflightRaw, commit.CommitUnix)
 	if err != nil {
@@ -107,8 +113,10 @@ func BuildOperationalCapacityRuntimeUseAuthorizationRequest(blockadeRaw, changeR
 		RequestExpiresAtUnix:                                 requestExpiresAtUnix,
 		UpstreamAuthorizationExpiresAtUnix:                   commit.AuthorizationExpiresAtUnix,
 		ExactEvent163ExecutionCommitReconstruction:           true,
-		AuthorizationWindowOpenForEntireRequest:              true,
+		Event163CommitAuthorizationWindowValidated:           true,
+		Event163CommitFreshAtRequestTime:                     true,
 		ExactBoundedCapacityBinding:                          true,
+		UpstreamExecutionAuthorizationReusedForRuntimeUse:    false,
 		FreshExternalRuntimeUseAuthorizationRequired:         true,
 		IndependentRuntimeUseAuthorizationReviewRequired:     true,
 		SeparateRuntimeUseAuthorizationAdmissionGateRequired: true,
