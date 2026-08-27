@@ -46,43 +46,43 @@ func TestEvent160OperationalCapacityExecutionAuthorizationRequestOptionalReceipt
 			AllRequiredJobs                  string `json:"all_required_jobs"`
 		} `json:"implementation_validation_run"`
 		ValidationLanes struct {
-			ExactHeadCheckout                    string `json:"exact_head_checkout"`
-			FullRepositoryRegression             string `json:"full_repository_regression"`
-			UTF8SecretScan                       string `json:"utf8_secret_scan"`
-			UTF16SecretScan                      string `json:"utf16_secret_scan"`
+			ExactHeadCheckout                     string `json:"exact_head_checkout"`
+			FullRepositoryRegression              string `json:"full_repository_regression"`
+			UTF8SecretScan                        string `json:"utf8_secret_scan"`
+			UTF16SecretScan                       string `json:"utf16_secret_scan"`
 			Event160ExecutionAuthorizationRequest string `json:"event160_execution_authorization_request"`
-			Event159Continuity                   string `json:"event159_continuity"`
-			Event158Continuity                   string `json:"event158_continuity"`
-			Event157Continuity                   string `json:"event157_continuity"`
-			Event156Continuity                   string `json:"event156_continuity"`
-			Event155Continuity                   string `json:"event155_continuity"`
-			Event154Continuity                   string `json:"event154_continuity"`
-			Event153Continuity                   string `json:"event153_continuity"`
-			Event152Continuity                   string `json:"event152_continuity"`
-			Event151Continuity                   string `json:"event151_continuity"`
-			LegacyScaleContinuity                string `json:"legacy_3000_5000_scale_continuity"`
-			GoVet                                string `json:"go_vet"`
-			WindowsRace                          string `json:"windows_race"`
-			WindowsRaceTestsExecuted             bool   `json:"windows_race_tests_executed"`
-			WindowsRacePassClaimed               bool   `json:"windows_race_pass_claimed"`
-			ReproducibleWindowsRuntimeIdentity   string `json:"reproducible_windows_runtime_identity"`
-			ReadOnlyHardwareValidation           string `json:"read_only_hardware_validation"`
-			SelfHostedCodeQLSARIF                string `json:"self_hosted_codeql_sarif"`
+			Event159Continuity                    string `json:"event159_continuity"`
+			Event158Continuity                    string `json:"event158_continuity"`
+			Event157Continuity                    string `json:"event157_continuity"`
+			Event156Continuity                    string `json:"event156_continuity"`
+			Event155Continuity                    string `json:"event155_continuity"`
+			Event154Continuity                    string `json:"event154_continuity"`
+			Event153Continuity                    string `json:"event153_continuity"`
+			Event152Continuity                    string `json:"event152_continuity"`
+			Event151Continuity                    string `json:"event151_continuity"`
+			LegacyScaleContinuity                 string `json:"legacy_3000_5000_scale_continuity"`
+			GoVet                                 string `json:"go_vet"`
+			WindowsRace                           string `json:"windows_race"`
+			WindowsRaceTestsExecuted              bool   `json:"windows_race_tests_executed"`
+			WindowsRacePassClaimed                bool   `json:"windows_race_pass_claimed"`
+			ReproducibleWindowsRuntimeIdentity    string `json:"reproducible_windows_runtime_identity"`
+			ReadOnlyHardwareValidation            string `json:"read_only_hardware_validation"`
+			SelfHostedCodeQLSARIF                 string `json:"self_hosted_codeql_sarif"`
 		} `json:"validation_lanes"`
 		RequestGate struct {
-			ExactEvent159PlanReconstruction              bool `json:"exact_event159_plan_reconstruction"`
-			PlanFreshAtRequestTime                       bool `json:"plan_fresh_at_request_time"`
-			ExactBoundedCapacityBinding                  bool `json:"exact_bounded_capacity_binding"`
-			FreshExternalExecutionAuthorizationRequired  bool `json:"fresh_external_execution_authorization_required"`
-			IndependentExecutionAuthorizationReview      bool `json:"independent_execution_authorization_review_required"`
-			RequestRecordedAsDevelopmentEvidence         bool `json:"request_recorded_as_development_evidence"`
-			OperationalCapacityUseAuthorizedByGate       bool `json:"operational_capacity_use_authorized_by_gate"`
-			OperationalCapacityUsePerformedByGate        bool `json:"operational_capacity_use_performed_by_gate"`
-			SeparateExecutionAuthorizationAdmissionGate  bool `json:"separate_execution_authorization_admission_gate_required"`
-			SeparateOperationalExecutionGateRequired     bool `json:"separate_operational_execution_gate_required"`
-			CapacityUsableForInstallation                bool `json:"capacity_usable_for_installation"`
-			RuntimeCapacityClaimAuthorized               bool `json:"runtime_capacity_claim_authorized"`
-			ProductionCapacityAuthorized                 bool `json:"production_capacity_authorized"`
+			ExactEvent159PlanReconstruction             bool `json:"exact_event159_plan_reconstruction"`
+			PlanFreshAtRequestTime                      bool `json:"plan_fresh_at_request_time"`
+			ExactBoundedCapacityBinding                 bool `json:"exact_bounded_capacity_binding"`
+			FreshExternalExecutionAuthorizationRequired bool `json:"fresh_external_execution_authorization_required"`
+			IndependentExecutionAuthorizationReview     bool `json:"independent_execution_authorization_review_required"`
+			RequestRecordedAsDevelopmentEvidence        bool `json:"request_recorded_as_development_evidence"`
+			OperationalCapacityUseAuthorizedByGate      bool `json:"operational_capacity_use_authorized_by_gate"`
+			OperationalCapacityUsePerformedByGate       bool `json:"operational_capacity_use_performed_by_gate"`
+			SeparateExecutionAuthorizationAdmissionGate bool `json:"separate_execution_authorization_admission_gate_required"`
+			SeparateOperationalExecutionGateRequired    bool `json:"separate_operational_execution_gate_required"`
+			CapacityUsableForInstallation               bool `json:"capacity_usable_for_installation"`
+			RuntimeCapacityClaimAuthorized              bool `json:"runtime_capacity_claim_authorized"`
+			ProductionCapacityAuthorized                bool `json:"production_capacity_authorized"`
 		} `json:"operational_capacity_execution_authorization_request_gate"`
 		BoundFiles map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
