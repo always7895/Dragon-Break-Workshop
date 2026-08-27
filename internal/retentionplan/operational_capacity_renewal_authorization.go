@@ -18,39 +18,39 @@ const (
 )
 
 type OperationalCapacityRenewalAuthorizationEvidence struct {
-	SchemaVersion                         string         `json:"schema_version"`
-	Event                                 int            `json:"event"`
-	ParentEvent                           int            `json:"parent_event"`
-	Event152RequestDocumentSHA256         string         `json:"event152_request_document_sha256"`
-	Event152RequestSHA256                 string         `json:"event152_request_sha256"`
-	Event151ClosureDocumentSHA256         string         `json:"event151_closure_document_sha256"`
-	Event151ClosureSHA256                 string         `json:"event151_closure_sha256"`
-	AuthorizedOperationalCapacityBytes    uint64         `json:"authorized_operational_capacity_bytes"`
-	PlanningSubjectSHA256                 string         `json:"planning_subject_sha256"`
-	AuthorizationAuthorityID              string         `json:"authorization_authority_id"`
-	ReviewerID                            string         `json:"reviewer_id"`
-	AuthorizedAtUnix                      int64          `json:"authorized_at_unix"`
-	ExpiresAtUnix                         int64          `json:"expires_at_unix"`
-	Synthetic                             bool           `json:"synthetic"`
-	Revoked                               bool           `json:"revoked"`
-	ReviewComplete                        bool           `json:"review_complete"`
-	ExactRenewalRequestBinding            bool           `json:"exact_renewal_request_binding"`
-	FullRequestedCapacityAuthorization    bool           `json:"full_requested_capacity_authorization"`
-	AuthorizationDecisionSHA256           string         `json:"authorization_decision_sha256"`
-	IndependentReviewSHA256               string         `json:"independent_review_sha256"`
-	ExplicitPolicyChangeStillRequired     bool           `json:"explicit_policy_change_still_required"`
-	DevelopmentEvidenceOnly               bool           `json:"development_evidence_only"`
-	OperationalCapacityUseAuthorized      bool           `json:"operational_capacity_use_authorized"`
-	InstallationUseAuthorized             bool           `json:"installation_use_authorized"`
-	RuntimeCapacityClaimed                bool           `json:"runtime_capacity_claimed"`
-	ProductionCapacityAuthorized          bool           `json:"production_capacity_authorized"`
-	FilesystemObservationAuthorized       bool           `json:"filesystem_observation_authorized"`
-	FilesystemMutationAuthorized          bool           `json:"filesystem_mutation_authorized"`
-	RuntimeActionAuthorized               bool           `json:"runtime_action_authorized"`
-	DeletionAuthorized                    bool           `json:"deletion_authorized"`
-	ProductionScopeIncluded               bool           `json:"production_scope_included"`
-	Safety                                SafetyBoundary `json:"safety"`
-	EvidenceSHA256                        string         `json:"evidence_sha256"`
+	SchemaVersion                      string         `json:"schema_version"`
+	Event                              int            `json:"event"`
+	ParentEvent                        int            `json:"parent_event"`
+	Event152RequestDocumentSHA256      string         `json:"event152_request_document_sha256"`
+	Event152RequestSHA256              string         `json:"event152_request_sha256"`
+	Event151ClosureDocumentSHA256      string         `json:"event151_closure_document_sha256"`
+	Event151ClosureSHA256              string         `json:"event151_closure_sha256"`
+	AuthorizedOperationalCapacityBytes uint64         `json:"authorized_operational_capacity_bytes"`
+	PlanningSubjectSHA256              string         `json:"planning_subject_sha256"`
+	AuthorizationAuthorityID           string         `json:"authorization_authority_id"`
+	ReviewerID                         string         `json:"reviewer_id"`
+	AuthorizedAtUnix                   int64          `json:"authorized_at_unix"`
+	ExpiresAtUnix                      int64          `json:"expires_at_unix"`
+	Synthetic                          bool           `json:"synthetic"`
+	Revoked                            bool           `json:"revoked"`
+	ReviewComplete                     bool           `json:"review_complete"`
+	ExactRenewalRequestBinding         bool           `json:"exact_renewal_request_binding"`
+	FullRequestedCapacityAuthorization bool           `json:"full_requested_capacity_authorization"`
+	AuthorizationDecisionSHA256        string         `json:"authorization_decision_sha256"`
+	IndependentReviewSHA256            string         `json:"independent_review_sha256"`
+	ExplicitPolicyChangeStillRequired  bool           `json:"explicit_policy_change_still_required"`
+	DevelopmentEvidenceOnly            bool           `json:"development_evidence_only"`
+	OperationalCapacityUseAuthorized   bool           `json:"operational_capacity_use_authorized"`
+	InstallationUseAuthorized          bool           `json:"installation_use_authorized"`
+	RuntimeCapacityClaimed             bool           `json:"runtime_capacity_claimed"`
+	ProductionCapacityAuthorized       bool           `json:"production_capacity_authorized"`
+	FilesystemObservationAuthorized    bool           `json:"filesystem_observation_authorized"`
+	FilesystemMutationAuthorized       bool           `json:"filesystem_mutation_authorized"`
+	RuntimeActionAuthorized            bool           `json:"runtime_action_authorized"`
+	DeletionAuthorized                 bool           `json:"deletion_authorized"`
+	ProductionScopeIncluded            bool           `json:"production_scope_included"`
+	Safety                             SafetyBoundary `json:"safety"`
+	EvidenceSHA256                     string         `json:"evidence_sha256"`
 }
 
 type OperationalCapacityRenewalAuthorizationAdmission struct {
@@ -164,8 +164,8 @@ func AdmitOperationalCapacityRenewalAuthorization(closureRaw, requestRaw, eviden
 	}
 
 	protectedEvidence := map[string]struct{}{
-		requestDocumentSHA256:                {},
-		request.RequestSHA256:                {},
+		requestDocumentSHA256:                 {},
+		request.RequestSHA256:                 {},
 		request.Event151ClosureDocumentSHA256: {},
 		request.Event151ClosureSHA256:         {},
 		request.PlanningSubjectSHA256:         {},
