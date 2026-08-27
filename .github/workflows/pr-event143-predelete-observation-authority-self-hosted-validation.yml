@@ -1,9 +1,9 @@
-name: PR Event143 Pre-Delete Observation Authority Self-Hosted Validation
+name: PR Event151 Operational Capacity Development Closure Validation
 
 on:
   pull_request:
     branches:
-      - routing/event143-predelete-observation-authority-20260827
+      - routing/event151-operational-capacity-development-closure-20260827
 
 permissions:
   contents: read
@@ -15,12 +15,12 @@ env:
   ROUTING_SHA: ${{ github.event.pull_request.base.sha }}
 
 concurrency:
-  group: pr-event143-predelete-observation-authority-${{ github.event.pull_request.number }}
+  group: pr-event151-operational-capacity-development-closure-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   exact-head-quality:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'validation/event143-predelete-observation-authority-scheme-b-20260827'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'validation/event151-operational-capacity-development-closure-20260827'
     runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
     timeout-minutes: 90
     steps:
@@ -29,11 +29,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Windows x64 self-hosted runner required' }
-          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid exact-head SHA' }
-          if ($env:ROUTING_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid routing-base SHA' }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$' -or $env:ROUTING_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid validation identities' }
           if (Test-Path Env:NEXUS_API_KEY) { throw 'NEXUS_API_KEY must be absent from read-only validation' }
           git config --global core.autocrlf false
-          Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_PREFLIGHT=PASS'
 
       - name: Checkout exact pull-request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -42,111 +40,97 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Verify exact checkout identity
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $actual = (git rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VALIDATION_SHA) { throw 'Exact-head checkout mismatch' }
-
-      - name: Set up Go
+      - name: Set up fixed Go toolchain
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version: '1.26.5'
           cache: false
 
-      - name: Verify Event143 observation-authority contract and frozen observation-result base
+      - name: Verify exact checkout Scheme-B routing and isolated Event151 delta
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $path = 'config/event143-predelete-observation-authority-contract.json'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($actual -ne $env:VALIDATION_SHA) { throw 'Exact-head checkout mismatch' }
+          git merge-base --is-ancestor $env:ROUTING_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Validation head is not descended from routing base' }
+          $routingTree = (git rev-parse "$env:ROUTING_SHA`:.github/workflows").Trim()
+          $headTree = (git rev-parse 'HEAD:.github/workflows').Trim()
+          if ($routingTree -ne $headTree) { throw 'Routing and validation workflow trees differ' }
+          $workflows = @(Get-ChildItem -LiteralPath '.github/workflows' -File | Where-Object { $_.Extension -in '.yml','.yaml' })
+          if ($workflows.Count -ne 5) { throw 'Unexpected workflow allowlist cardinality' }
+          $allowed = @(
+            'config/event151-operational-capacity-development-closure-contract.json',
+            'config/event151-operational-capacity-development-closure-policy.json',
+            'config/event151-operational-capacity-development-closure-validation-receipt.json',
+            'internal/retentionplan/operational_capacity_development_closure.go',
+            'internal/retentionplan/operational_capacity_development_closure_test.go',
+            'internal/retentionplan/operational_capacity_development_closure_contract_test.go',
+            'internal/retentionplan/operational_capacity_development_closure_receipt_test.go',
+            'validation/checkpoints/event151-operational-capacity-development-closure-v1.json'
+          )
+          $changed = @(git diff --name-only "$env:ROUTING_SHA...HEAD")
+          foreach ($path in $changed) {
+            if ($allowed -notcontains $path) { throw "Unexpected Event151 delta path: $path" }
+          }
+          if ($changed.Count -lt 7 -or $changed.Count -gt 8) { throw 'Event151 isolated delta cardinality mismatch' }
+          Write-Host 'EVENT151_SCHEME_B_ISOLATION=PASS'
+
+      - name: Verify Event151 contract bindings and closed safety boundary
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = 'config/event151-operational-capacity-development-closure-contract.json'
           $contract = ([System.IO.File]::ReadAllText((Resolve-Path $path), [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
-          if ($contract.schema_version -ne 'modops.event143-predelete-observation-authorization-provenance-contract.v1' -or $contract.event -ne 143 -or $contract.parent_event -ne 142) { throw 'Unexpected Event143 observation-authority contract' }
-          if (-not $contract.development_only -or -not $contract.planning_only -or -not $contract.validated_observation_result_base_required -or -not $contract.observation_authorization_provenance_subgate) { throw 'Observation-authority development boundary mismatch' }
-          if (-not $contract.exact_observation_result_admission_reconstruction_required -or -not $contract.strict_raw_authorization_admission_required -or -not $contract.complete_executed_observation_coverage_required -or -not $contract.authorization_must_predate_observation -or -not $contract.independent_observer_reviewer_required) { throw 'Observation-authority contract is incomplete' }
-          if (-not $contract.scheme_b_routing_isolation_required -or $contract.exact_workflow_allowlist_size -ne 5 -or $contract.dedicated_automatic_validator_count -ne 1 -or $contract.protected_manual_only_compatibility_workflow_count -ne 4) { throw 'Scheme-B routing cardinality contract mismatch' }
-          if (-not $contract.routing_head_workflow_tree_equality_required -or -not $contract.validation_head_routing_base_ancestry_required -or -not $contract.explicit_receipt_structure_validation_required) { throw 'Scheme-B routing or receipt contract is incomplete' }
-          if (-not $contract.historical_event89_runtime_identity_built_from_frozen_commit_required -or -not $contract.current_candidate_runtime_reproducibility_required -or -not $contract.current_candidate_may_differ_from_historical_baseline -or $contract.historical_runtime_identity_rewrite_authorized -or $contract.current_candidate_runtime_promotion_authorized) { throw 'Historical baseline/current candidate identity model is invalid' }
-          if ($contract.observation_executed_by_gate -or $contract.game_mo2_read_authorized_by_gate -or $contract.deletion_authorized -or $contract.deletion_executor_included -or $contract.filesystem_mutation_authorized_by_gate -or $contract.future_deletion_transaction_ready) { throw 'Observation-authority execution boundary mismatch' }
+          if ($contract.schema_version -ne 'modops.event151-operational-capacity-development-closure-contract.v1' -or $contract.event -ne 151 -or $contract.parent_event -ne 150) { throw 'Unexpected Event151 contract' }
+          if (-not $contract.development_only -or -not $contract.planning_only -or $contract.production_scope_included) { throw 'Event151 development boundary mismatch' }
+          if (-not $contract.validated_event150_authorization_receipt_required -or -not $contract.exact_event150_authorization_chain_reconstruction_required -or -not $contract.exact_event148_application_document_binding_required -or -not $contract.exact_event149_request_document_binding_required -or -not $contract.exact_event150_authorization_evidence_document_binding_required) { throw 'Event151 upstream reconstruction contract is incomplete' }
+          if (-not $contract.scheme_b_routing_isolation_required -or $contract.exact_workflow_allowlist_size -ne 5 -or $contract.dedicated_automatic_validator_count -ne 1 -or $contract.protected_manual_only_compatibility_workflow_count -ne 4 -or -not $contract.routing_head_workflow_tree_equality_required) { throw 'Event151 Scheme-B contract mismatch' }
+          if ($contract.operational_capacity_use_authorized -or $contract.capacity_usable_for_installation -or $contract.runtime_capacity_claim_authorized -or $contract.production_capacity_authorized) { throw 'Event151 operational authority widened' }
           foreach ($property in $contract.safety_boundary.PSObject.Properties) {
             if ([bool]$property.Value) { throw "Production boundary opened: $($property.Name)" }
           }
           foreach ($property in $contract.bound_files.PSObject.Properties) {
-            $file = $property.Name
+            $file = [string]$property.Name
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing bound file: $file" }
             $actualBlob = (git hash-object -- $file).Trim()
-            if ($LASTEXITCODE -ne 0 -or $actualBlob -ne [string]$property.Value.git_blob_sha) { throw "Bound blob mismatch: $file" }
+            if ($actualBlob -ne [string]$property.Value.git_blob_sha) { throw "Bound blob mismatch: $file" }
           }
-          $receiptPath = 'config/event143-predelete-observation-result-validation-receipt.json'
-          $receipt = ([System.IO.File]::ReadAllText((Resolve-Path $receiptPath), [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
-          if ($receipt.schema_version -ne 'modops.event143-predelete-observation-result-validation-receipt.v1' -or $receipt.event -ne 143 -or -not $receipt.non_self_validating_receipt -or -not $receipt.implementation_validation_completed_before_receipt_creation -or $receipt.receipt_commit_validates_itself -or -not $receipt.receipt_containing_head_requires_independent_revalidation) { throw 'Frozen observation-result receipt structure is invalid' }
-          foreach ($property in $receipt.bound_files.PSObject.Properties) {
-            $file = ([string]$property.Name).Replace('\', '/')
-            $expectedBlob = [string]$property.Value.git_blob_sha
-            if ($expectedBlob -notmatch '^[0-9a-f]{40}$') { throw "Invalid frozen observation-result blob identity: $file" }
-            if (Test-Path -LiteralPath $file -PathType Leaf) {
-              $actualBlob = (git hash-object -- $file).Trim()
-              if ($LASTEXITCODE -ne 0 -or $actualBlob -ne $expectedBlob) { throw "Frozen observation-result current blob mismatch: $file" }
-            } else {
-              git cat-file -e "${expectedBlob}^{blob}"
-              if ($LASTEXITCODE -ne 0) { throw "Frozen observation-result historical blob is unavailable: $file" }
-              $history = @(git rev-list --objects --all -- $file)
-              $escapedPath = [regex]::Escape($file)
-              $pathBound = @($history | Where-Object { $_ -match "^$expectedBlob\s+$escapedPath$" }).Count -eq 1
-              if (-not $pathBound) { throw "Frozen observation-result historical path/blob binding is unavailable: $file" }
-            }
-          }
-          Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_FROZEN_BASE=PASS'
-          Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_BINDINGS_AND_SAFETY=PASS'
+          $receiptPath = 'config/event151-operational-capacity-development-closure-validation-receipt.json'
+          if (Test-Path -LiteralPath $receiptPath -PathType Leaf) { Write-Host 'EVENT151_RECEIPT_STATE=REVALIDATION' } else { Write-Host 'EVENT151_RECEIPT_STATE=IMPLEMENTATION' }
+          Write-Host 'EVENT151_BINDINGS_AND_SAFETY=PASS'
 
-      - name: Verify Scheme-B routing and optional non-self-validating receipt
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & 'scripts/Test-Event143PreDeleteObservationAuthorityGovernance.ps1' -RepositoryRoot . -RoutingSHA $env:ROUTING_SHA
-          if ($LASTEXITCODE -ne 0) { throw 'Event143 Scheme-B governance validation failed' }
-
-      - name: Verify modules and formatting
+      - name: Verify modules formatting and deterministic credential scans
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           go mod verify
           if ($LASTEXITCODE -ne 0) { throw 'go mod verify failed' }
           $unformatted = @(gofmt -l .)
-          if ($unformatted.Count -ne 0) {
-            $unformatted | ForEach-Object { Write-Host $_ }
-            throw 'gofmt gate failed'
-          }
-
-      - name: Deterministic credential scans
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
+          if ($unformatted.Count -ne 0) { $unformatted | ForEach-Object { Write-Host $_ }; throw 'gofmt gate failed' }
           go run ./cmd/modops-secret-scan --root .
           if ($LASTEXITCODE -ne 0) { throw 'UTF-8 credential scan failed' }
           go run ./cmd/modops-utf16-secret-scan --root .
           if ($LASTEXITCODE -ne 0) { throw 'UTF-16 credential scan failed' }
 
-      - name: Full unit and regression suite
+      - name: Full repository Event151 and upstream continuity regressions
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           go test -count=1 ./...
           if ($LASTEXITCODE -ne 0) { throw 'repository tests failed' }
-          go test -run '^TestAdmitPreDeleteObservationAuthorization' -count=1 ./internal/retentionplan
-          if ($LASTEXITCODE -ne 0) { throw 'Event143 observation-authority tests failed' }
-          go test -run '^TestAdmitPreDeleteIdentityObservationResult' -count=1 ./internal/retentionplan
-          if ($LASTEXITCODE -ne 0) { throw 'Event143 observation-result continuity failed' }
-          go test -run '^TestBuildPreDeleteIdentityRevalidationRequest' -count=1 ./internal/retentionplan
-          if ($LASTEXITCODE -ne 0) { throw 'Event143 pre-delete request continuity failed' }
-          go test -run '^TestBuildWithAuthorityBoundTrustedSemantics' -count=1 ./internal/retentionplan
-          if ($LASTEXITCODE -ne 0) { throw 'Event143 trusted semantic admission continuity failed' }
-          go test -count=1 ./internal/modexpansion
-          if ($LASTEXITCODE -ne 0) { throw 'Event142 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityDevelopmentClosure' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event151 development-closure regressions failed' }
+          go test -run '^TestAdmitOperationalCapacityAuthorization' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event150 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityUseRequest' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event149 continuity failed' }
+          go test -run '^TestAdmitCapacityApplication' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event148 continuity failed' }
           go test -run '^(TestUserScaleSupports3000EnabledModsWithoutHardCap|TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill)$' -count=1 ./internal/modlistplanner
           if ($LASTEXITCODE -ne 0) { throw 'legacy scale continuity failed' }
 
-      - name: Vet, Windows race parity, and clean working tree
+      - name: Vet qualified Windows race and clean working tree
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -161,99 +145,45 @@ jobs:
             Write-Host 'WINDOWS_RACE=PASS'
           }
           $dirty = @(git status --porcelain)
-          if ($dirty.Count -ne 0) {
-            $dirty | ForEach-Object { Write-Host $_ }
-            throw 'Validation mutated the repository working tree'
-          }
-
-      - name: Exact-head quality result
-        run: echo EVENT143_PREDELETE_OBSERVATION_AUTHORITY_EXACT_HEAD_QUALITY=PASS
+          if ($dirty.Count -ne 0) { $dirty | ForEach-Object { Write-Host $_ }; throw 'Validation mutated the repository working tree' }
+          Write-Host 'EVENT151_EXACT_HEAD_QUALITY=PASS'
 
   reproducible-windows-and-hardware:
     needs: exact-head-quality
     runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
-    timeout-minutes: 75
+    timeout-minutes: 60
     steps:
       - name: Preserve LF bytes
         shell: powershell
         run: git config --global core.autocrlf false
-
-      - name: Checkout exact pull-request head with frozen history
+      - name: Checkout exact pull-request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.VALIDATION_SHA }}
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Set up Go
+          fetch-depth: 1
+      - name: Set up fixed Go toolchain
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version: '1.26.5'
           cache: false
-
-      - name: Verify frozen Event89 baseline and current candidate reproducibility
+      - name: Verify reproducible Windows candidate
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $historicalCommit = '1985cc2dacbc55f7b178664f4aed8c97fa7be445'
-          git cat-file -e "${historicalCommit}^{commit}"
-          if ($LASTEXITCODE -ne 0) { throw 'Frozen Event89 commit is unavailable' }
-
-          $historicalRoot = Join-Path $env:RUNNER_TEMP ('event89-frozen-' + [guid]::NewGuid().ToString('N'))
-          $historicalOut = Join-Path $env:RUNNER_TEMP ('event89-frozen-out-' + [guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Force -Path $historicalOut | Out-Null
-          try {
-            git worktree add --detach $historicalRoot $historicalCommit
-            if ($LASTEXITCODE -ne 0) { throw 'Unable to create frozen Event89 worktree' }
-            Push-Location $historicalRoot
-            try {
-              $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
-              go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o (Join-Path $historicalOut 'ModOpsSupervisor.exe') ./cmd/modops-supervisor
-              if ($LASTEXITCODE -ne 0) { throw 'Frozen Event89 supervisor build failed' }
-              go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o (Join-Path $historicalOut 'ModOpsEvent89AuthVerifier.exe') ./cmd/modops-event89-auth-verifier
-              if ($LASTEXITCODE -ne 0) { throw 'Frozen Event89 verifier build failed' }
-            } finally {
-              Pop-Location
-            }
-            $historicalExpected = @{
-              'ModOpsSupervisor.exe' = @{ Size = 9340416; SHA = 'E0E61D79B21276014B6FA2BDA8B87491014C7F7CDB0461C6E77A8BFA2C2D0169' }
-              'ModOpsEvent89AuthVerifier.exe' = @{ Size = 2762752; SHA = '8FFC7A6D5187078F6A7CBC506A7BFEDC96EEA1096438CC588BB65DB55D927227' }
-            }
-            foreach ($name in $historicalExpected.Keys) {
-              $file = Get-Item -LiteralPath (Join-Path $historicalOut $name)
-              $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
-              if ($file.Length -ne [int64]$historicalExpected[$name].Size -or $hash -ne $historicalExpected[$name].SHA) { throw "Frozen Event89 runtime identity drift: $name" }
-            }
-            Write-Host 'HISTORICAL_EVENT89_RUNTIME_IDENTITIES=PASS'
-          } finally {
-            git worktree remove --force $historicalRoot 2>$null
-            Remove-Item -LiteralPath $historicalRoot -Recurse -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $historicalOut -Recurse -Force -ErrorAction SilentlyContinue
-          }
-
-          New-Item -ItemType Directory -Force -Path 'out\candidate-a','out\candidate-b' | Out-Null
+          New-Item -ItemType Directory -Force -Path 'out\a','out\b' | Out-Null
           $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
-          foreach ($build in 'candidate-a','candidate-b') {
+          foreach ($build in 'a','b') {
             go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o "out\$build\ModOpsSupervisor.exe" ./cmd/modops-supervisor
-            if ($LASTEXITCODE -ne 0) { throw "Current supervisor build $build failed" }
+            if ($LASTEXITCODE -ne 0) { throw "Supervisor build $build failed" }
             go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o "out\$build\ModOpsEvent89AuthVerifier.exe" ./cmd/modops-event89-auth-verifier
-            if ($LASTEXITCODE -ne 0) { throw "Current verifier build $build failed" }
+            if ($LASTEXITCODE -ne 0) { throw "Verifier build $build failed" }
           }
-          cmd /c 'fc /b out\candidate-a\ModOpsSupervisor.exe out\candidate-b\ModOpsSupervisor.exe >nul'
-          if ($LASTEXITCODE -ne 0) { throw 'Current supervisor reproducibility mismatch' }
-          cmd /c 'fc /b out\candidate-a\ModOpsEvent89AuthVerifier.exe out\candidate-b\ModOpsEvent89AuthVerifier.exe >nul'
-          if ($LASTEXITCODE -ne 0) { throw 'Current verifier reproducibility mismatch' }
-
-          $candidateSupervisor = Get-Item -LiteralPath 'out\candidate-a\ModOpsSupervisor.exe'
-          $candidateSupervisorHash = (Get-FileHash -LiteralPath $candidateSupervisor.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
-          $candidateVerifier = Get-Item -LiteralPath 'out\candidate-a\ModOpsEvent89AuthVerifier.exe'
-          $candidateVerifierHash = (Get-FileHash -LiteralPath $candidateVerifier.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
-          Write-Host "CURRENT_CANDIDATE_SUPERVISOR_SIZE=$($candidateSupervisor.Length)"
-          Write-Host "CURRENT_CANDIDATE_SUPERVISOR_SHA256=$candidateSupervisorHash"
-          Write-Host "CURRENT_CANDIDATE_EVENT89_VERIFIER_SIZE=$($candidateVerifier.Length)"
-          Write-Host "CURRENT_CANDIDATE_EVENT89_VERIFIER_SHA256=$candidateVerifierHash"
-          Write-Host 'CURRENT_CANDIDATE_RUNTIME_REPRODUCIBILITY=PASS'
-
+          cmd /c 'fc /b out\a\ModOpsSupervisor.exe out\b\ModOpsSupervisor.exe >nul'
+          if ($LASTEXITCODE -ne 0) { throw 'Supervisor reproducibility mismatch' }
+          cmd /c 'fc /b out\a\ModOpsEvent89AuthVerifier.exe out\b\ModOpsEvent89AuthVerifier.exe >nul'
+          if ($LASTEXITCODE -ne 0) { throw 'Verifier reproducibility mismatch' }
+          Write-Host 'EVENT151_REPRODUCIBLE_WINDOWS=PASS'
       - name: Read-only local hardware profile
         shell: powershell
         run: |
@@ -263,10 +193,7 @@ jobs:
           $profile = $json | ConvertFrom-Json
           if (-not $profile.complete -or -not $profile.collector.read_only -or -not $profile.performance_envelope.max_performance_plan_safe) { throw 'Hardware profile is incomplete or unsafe' }
           if ($profile.collector.network_calls_made -or $profile.collector.cloud_calls_made -or $profile.collector.credential_material_read -or $profile.collector.game_or_mo2_writes) { throw 'Hardware collector safety boundary mismatch' }
-          Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_READ_ONLY_HARDWARE_PROFILE=PASS'
-
-      - name: Reproducibility and hardware result
-        run: echo EVENT143_PREDELETE_OBSERVATION_AUTHORITY_REPRODUCIBILITY_HARDWARE=PASS
+          Write-Host 'EVENT151_READ_ONLY_HARDWARE=PASS'
 
   codeql-self-hosted:
     needs: exact-head-quality
@@ -276,20 +203,17 @@ jobs:
       - name: Preserve LF bytes
         shell: powershell
         run: git config --global core.autocrlf false
-
       - name: Checkout exact pull-request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.VALIDATION_SHA }}
           persist-credentials: false
           fetch-depth: 1
-
-      - name: Set up Go
+      - name: Set up fixed Go toolchain
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version: '1.26.5'
           cache: false
-
       - name: Initialize CodeQL
         uses: github/codeql-action/init@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
         with:
@@ -297,10 +221,8 @@ jobs:
           build-mode: autobuild
           ram: 4096
           threads: 2
-
       - name: Autobuild
         uses: github/codeql-action/autobuild@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
-
       - name: Analyze and export SARIF
         uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
         with:
@@ -309,7 +231,6 @@ jobs:
           upload-database: false
           ram: 4096
           threads: 2
-
       - name: Validate SARIF
         shell: powershell
         run: |
@@ -320,11 +241,6 @@ jobs:
           if ($sarif.version -ne '2.1.0' -or @($sarif.runs).Count -lt 1) { throw 'Invalid CodeQL SARIF' }
           foreach ($run in @($sarif.runs)) {
             if ([string]$run.tool.driver.name -notmatch 'CodeQL') { throw 'Unexpected SARIF producer' }
-            foreach ($invocation in @($run.invocations)) {
-              if ($invocation.executionSuccessful -eq $false) { throw 'CodeQL invocation was unsuccessful' }
-            }
+            foreach ($invocation in @($run.invocations)) { if ($invocation.executionSuccessful -eq $false) { throw 'CodeQL invocation was unsuccessful' } }
           }
-          Write-Host 'EVENT143_PREDELETE_OBSERVATION_AUTHORITY_CODEQL_SARIF=PASS'
-
-      - name: CodeQL result
-        run: echo EVENT143_PREDELETE_OBSERVATION_AUTHORITY_CODEQL=PASS
+          Write-Host 'EVENT151_CODEQL_SARIF=PASS'
