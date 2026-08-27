@@ -90,13 +90,13 @@ func TestAdmitOperationalCapacityRenewalAuthorizationRejectsSyntheticRevokedPart
 		t.Fatalf("decode evidence fixture: %v", err)
 	}
 	cases := map[string]func(*OperationalCapacityRenewalAuthorizationEvidence){
-		"synthetic": func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.Synthetic = true },
-		"revoked": func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.Revoked = true },
-		"partial": func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.FullRequestedCapacityAuthorization = false },
-		"review-incomplete": func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.ReviewComplete = false },
-		"non-independent": func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.ReviewerID = e.AuthorizationAuthorityID },
+		"synthetic":                  func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.Synthetic = true },
+		"revoked":                    func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.Revoked = true },
+		"partial":                    func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.FullRequestedCapacityAuthorization = false },
+		"review-incomplete":          func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.ReviewComplete = false },
+		"non-independent":            func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.ReviewerID = e.AuthorizationAuthorityID },
 		"policy-change-not-required": func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.ExplicitPolicyChangeStillRequired = false },
-		"operational-authority": func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.OperationalCapacityUseAuthorized = true },
+		"operational-authority":      func(e *OperationalCapacityRenewalAuthorizationEvidence) { e.OperationalCapacityUseAuthorized = true },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
