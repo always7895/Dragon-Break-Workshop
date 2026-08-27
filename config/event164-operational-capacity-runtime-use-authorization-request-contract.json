@@ -8,6 +8,9 @@
   "validated_event163_execution_commit_receipt_required": true,
   "exact_event163_execution_commit_reconstruction_required": true,
   "authorization_window_revalidation_required": true,
+  "authorization_window_revalidation_scope": "EVENT163_COMMIT_TIME_ONLY",
+  "max_event163_commit_to_request_delay_seconds": 1,
+  "upstream_execution_authorization_reusable_for_runtime_use": false,
   "exact_bounded_capacity_binding_required": true,
   "fresh_external_runtime_use_authorization_required": true,
   "independent_runtime_use_authorization_review_required": true,
@@ -50,19 +53,19 @@
       "git_blob_sha": "6c54f00f58d788c0171ac6d3d4a3f548e304bbfc"
     },
     "config/event164-operational-capacity-runtime-use-authorization-request-policy.json": {
-      "git_blob_sha": "f1855f8abb8a3b6b97dbf0b33d2bc1150fd26fbe"
+      "git_blob_sha": "57a2e1f2e84e321018a66238fb67a097d29190dc"
     },
     "internal/retentionplan/operational_capacity_runtime_use_authorization_request.go": {
-      "git_blob_sha": "9d38be84a5b909c975b462e85b034e2066abacba"
+      "git_blob_sha": "34875998f59477fd85b3b8159301aae31f560875"
     },
     "internal/retentionplan/operational_capacity_runtime_use_authorization_request_test.go": {
-      "git_blob_sha": "5beb30ebe156942e071ef9a994a3829a018b3536"
+      "git_blob_sha": "ac226af3353f01a7251db21d0fb2e15ac031c061"
     },
     "internal/retentionplan/operational_capacity_runtime_use_authorization_request_contract_test.go": {
-      "git_blob_sha": "8cc9e3c79eae6c73586005e8a8f696b2a206868d"
+      "git_blob_sha": "a32d98bb270dac28d44d61254b05bd3f840a1097"
     },
     "internal/retentionplan/operational_capacity_runtime_use_authorization_request_receipt_test.go": {
-      "git_blob_sha": "2e894a3bfd448f2b317e2a5be944ff3cf6e9fbce"
+      "git_blob_sha": "607d1419de1571aab2991e4d3ebaf1c5fcd90cc4"
     },
     "validation/checkpoints/event164-operational-capacity-runtime-use-authorization-request-v1.json": {
       "git_blob_sha": "c60844d44ffa84dd67611e49e232a8475a266070"
