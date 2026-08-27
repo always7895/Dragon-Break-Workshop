@@ -60,7 +60,7 @@
       "git_blob_sha": "a9250f15f245acb69703d837d31cf7ad5778dda2"
     },
     "internal/retentionplan/operational_capacity_execution_authorization_request_receipt_test.go": {
-      "git_blob_sha": "e5923d55a530f333d7d1304c29cdf56f3b7038c5"
+      "git_blob_sha": "043a98d82f896056617603a5c386060aef793113"
     },
     "validation/checkpoints/event160-operational-capacity-execution-authorization-request-v1.json": {
       "git_blob_sha": "63e67cf11d7c4ef76847fdc2ca8ef3914adc3ba9"
