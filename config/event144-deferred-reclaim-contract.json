@@ -31,27 +31,14 @@
   "validation_receipt_path": "config/event144-deferred-reclaim-validation-receipt.json",
   "validation_receipt_required_only_after_implementation_validation": true,
   "bound_files": {
-    "config/event144-deferred-reclaim-policy.json": {
-      "git_blob_sha": "a43ad29d3e0b5436eef0b1bf4bfff7de26db8e22"
-    },
-    "internal/retentionplan/deferred_reclaim.go": {
-      "git_blob_sha": "bbaf0a13967f60c1c48431e8a5c06b7d2ef4c504"
-    },
-    "internal/retentionplan/deferred_reclaim_test.go": {
-      "git_blob_sha": "02026e0864c0ae17108261fdc15a1a34bd65404c"
-    },
-    "config/event143-predelete-deletion-development-closure-validation-receipt.json": {
-      "git_blob_sha": "9bc18eb7aa376d9d96185f2107663e92b7e2a62a"
-    },
-    "config/event143-predelete-deletion-development-closure-contract.json": {
-      "git_blob_sha": "84e51444016e535879a75eb3b7926909e50cbada"
-    },
-    "internal/retentionplan/predelete_development_closure.go": {
-      "git_blob_sha": "23cb63c8ef79f7471d16fd80dded9dbe00fa987d"
-    },
-    ".github/workflows/pr-event143-predelete-observation-authority-self-hosted-validation.yml": {
-      "git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"
-    }
+    "config/event144-deferred-reclaim-policy.json": {"git_blob_sha": "a43ad29d3e0b5436eef0b1bf4bfff7de26db8e22"},
+    "internal/retentionplan/deferred_reclaim.go": {"git_blob_sha": "bbaf0a13967f60c1c48431e8a5c06b7d2ef4c504"},
+    "internal/retentionplan/deferred_reclaim_test.go": {"git_blob_sha": "02026e0864c0ae17108261fdc15a1a34bd65404c"},
+    "internal/retentionplan/deferred_reclaim_receipt_test.go": {"git_blob_sha": "ad57c6772ba226d56753a0d32db2babeff68d3ac"},
+    "config/event143-predelete-deletion-development-closure-validation-receipt.json": {"git_blob_sha": "9bc18eb7aa376d9d96185f2107663e92b7e2a62a"},
+    "config/event143-predelete-deletion-development-closure-contract.json": {"git_blob_sha": "84e51444016e535879a75eb3b7926909e50cbada"},
+    "internal/retentionplan/predelete_development_closure.go": {"git_blob_sha": "23cb63c8ef79f7471d16fd80dded9dbe00fa987d"},
+    ".github/workflows/pr-event143-predelete-observation-authority-self-hosted-validation.yml": {"git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"}
   },
   "public_release_boundary": {
     "public_snapshot_authorized": false,
