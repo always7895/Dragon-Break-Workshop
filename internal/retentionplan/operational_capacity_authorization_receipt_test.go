@@ -51,15 +51,15 @@ func TestEvent150OperationalCapacityAuthorizationOptionalReceiptStructure(t *tes
 			WindowsRacePassClaimed   bool   `json:"windows_race_pass_claimed"`
 		} `json:"validation_lanes"`
 		AuthorizationGate struct {
-			ExactEvent149RequestBinding            bool `json:"exact_event149_request_binding"`
-			AuthorizationLogicValidated            bool `json:"authorization_logic_validated"`
+			ExactEvent149RequestBinding             bool `json:"exact_event149_request_binding"`
+			AuthorizationLogicValidated             bool `json:"authorization_logic_validated"`
 			ExternalAuthorizationEvidenceAdmissible bool `json:"external_authorization_evidence_admissible"`
-			RealExternalAuthorizationAdmitted      bool `json:"real_external_authorization_admitted"`
-			OperationalCapacityUseAuthorized       bool `json:"operational_capacity_use_authorized"`
-			CapacityUsableForInstallation          bool `json:"capacity_usable_for_installation"`
-			RuntimeCapacityClaimAuthorized         bool `json:"runtime_capacity_claim_authorized"`
-			ProductionCapacityAuthorized           bool `json:"production_capacity_authorized"`
-			SeparateOperationalUseGateRequired     bool `json:"separate_operational_capacity_use_gate_required"`
+			RealExternalAuthorizationAdmitted       bool `json:"real_external_authorization_admitted"`
+			OperationalCapacityUseAuthorized        bool `json:"operational_capacity_use_authorized"`
+			CapacityUsableForInstallation           bool `json:"capacity_usable_for_installation"`
+			RuntimeCapacityClaimAuthorized          bool `json:"runtime_capacity_claim_authorized"`
+			ProductionCapacityAuthorized            bool `json:"production_capacity_authorized"`
+			SeparateOperationalUseGateRequired      bool `json:"separate_operational_capacity_use_gate_required"`
 		} `json:"operational_capacity_authorization_gate"`
 		BoundFiles map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
