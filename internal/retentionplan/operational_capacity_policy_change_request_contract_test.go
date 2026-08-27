@@ -28,7 +28,7 @@ func TestEvent155OperationalCapacityPolicyChangeRequestContractBindings(t *testi
 		ExactEvent154BlockadeBindingRequired              bool   `json:"exact_event154_blockade_binding_required"`
 		UpstreamAuthorizationFreshnessMayBeExtended       bool   `json:"upstream_authorization_freshness_may_be_extended"`
 		ExplicitPolicyDecisionRequired                    bool   `json:"explicit_policy_decision_required"`
-		FreshOperationalUseAuthorizationStillRequired    bool   `json:"fresh_operational_use_authorization_still_required"`
+		FreshOperationalUseAuthorizationStillRequired     bool   `json:"fresh_operational_use_authorization_still_required"`
 		IndependentPolicyDecisionRequired                 bool   `json:"independent_policy_decision_required"`
 		IndependentOperationalAuthorizationReviewRequired bool   `json:"independent_operational_authorization_review_required"`
 		SeparateOperationalCapacityUseGateRequired        bool   `json:"separate_operational_capacity_use_gate_required"`
