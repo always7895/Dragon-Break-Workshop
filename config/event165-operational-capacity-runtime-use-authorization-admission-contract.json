@@ -71,7 +71,7 @@
       "git_blob_sha": "f068951d8c197430f2310b249bb8779279ec9899"
     },
     "internal/retentionplan/operational_capacity_runtime_use_authorization_admission_receipt_test.go": {
-      "git_blob_sha": "d76a4f9543864f7f211037f2e66e51fd4b50c3c8"
+      "git_blob_sha": "6908d21698b1a77e63cfdc9cd97b8ec34ac720e9"
     },
     "validation/checkpoints/event165-operational-capacity-runtime-use-authorization-admission-v1.json": {
       "git_blob_sha": "2451d834ad206a084dd732b7f30389facc339a44"
