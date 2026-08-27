@@ -18,84 +18,84 @@ const (
 )
 
 type OperationalCapacityPolicyDecisionEvidence struct {
-	SchemaVersion                                  string         `json:"schema_version"`
-	Event                                          int            `json:"event"`
-	ParentEvent                                    int            `json:"parent_event"`
-	Event155RequestDocumentSHA256                  string         `json:"event155_request_document_sha256"`
-	Event155RequestSHA256                          string         `json:"event155_request_sha256"`
-	Event154BlockadeDocumentSHA256                 string         `json:"event154_blockade_document_sha256"`
-	Event154BlockadeSHA256                         string         `json:"event154_blockade_sha256"`
-	PlanningSubjectSHA256                          string         `json:"planning_subject_sha256"`
-	AuthorizedOperationalCapacityBytes             uint64         `json:"authorized_operational_capacity_bytes"`
-	RequestedPolicyScope                           string         `json:"requested_policy_scope"`
-	PolicyAuthorityID                              string         `json:"policy_authority_id"`
-	ReviewerID                                     string         `json:"reviewer_id"`
-	DecidedAtUnix                                  int64          `json:"decided_at_unix"`
-	ExpiresAtUnix                                  int64          `json:"expires_at_unix"`
-	Synthetic                                      bool           `json:"synthetic"`
-	Revoked                                        bool           `json:"revoked"`
-	ReviewComplete                                 bool           `json:"review_complete"`
-	ExactPolicyChangeRequestBinding                bool           `json:"exact_policy_change_request_binding"`
-	FutureBoundedGateEligibilityApproved           bool           `json:"future_bounded_gate_eligibility_approved"`
+	SchemaVersion                                 string         `json:"schema_version"`
+	Event                                         int            `json:"event"`
+	ParentEvent                                   int            `json:"parent_event"`
+	Event155RequestDocumentSHA256                 string         `json:"event155_request_document_sha256"`
+	Event155RequestSHA256                         string         `json:"event155_request_sha256"`
+	Event154BlockadeDocumentSHA256                string         `json:"event154_blockade_document_sha256"`
+	Event154BlockadeSHA256                        string         `json:"event154_blockade_sha256"`
+	PlanningSubjectSHA256                         string         `json:"planning_subject_sha256"`
+	AuthorizedOperationalCapacityBytes            uint64         `json:"authorized_operational_capacity_bytes"`
+	RequestedPolicyScope                          string         `json:"requested_policy_scope"`
+	PolicyAuthorityID                             string         `json:"policy_authority_id"`
+	ReviewerID                                    string         `json:"reviewer_id"`
+	DecidedAtUnix                                 int64          `json:"decided_at_unix"`
+	ExpiresAtUnix                                 int64          `json:"expires_at_unix"`
+	Synthetic                                     bool           `json:"synthetic"`
+	Revoked                                       bool           `json:"revoked"`
+	ReviewComplete                                bool           `json:"review_complete"`
+	ExactPolicyChangeRequestBinding               bool           `json:"exact_policy_change_request_binding"`
+	FutureBoundedGateEligibilityApproved          bool           `json:"future_bounded_gate_eligibility_approved"`
 	FreshOperationalUseAuthorizationStillRequired bool           `json:"fresh_operational_use_authorization_still_required"`
-	IndependentOperationalAuthorizationReview      bool           `json:"independent_operational_authorization_review_required"`
-	SeparateOperationalCapacityUseGateRequired     bool           `json:"separate_operational_capacity_use_gate_required"`
-	DecisionEvidenceSHA256                         string         `json:"decision_evidence_sha256"`
-	IndependentReviewSHA256                        string         `json:"independent_review_sha256"`
-	DevelopmentEvidenceOnly                        bool           `json:"development_evidence_only"`
-	PolicyChangeApplied                            bool           `json:"policy_change_applied"`
-	OperationalCapacityUseAuthorized               bool           `json:"operational_capacity_use_authorized"`
-	InstallationUseAuthorized                      bool           `json:"installation_use_authorized"`
-	RuntimeCapacityClaimed                         bool           `json:"runtime_capacity_claimed"`
-	ProductionCapacityAuthorized                   bool           `json:"production_capacity_authorized"`
-	FilesystemObservationAuthorized                bool           `json:"filesystem_observation_authorized"`
-	FilesystemMutationAuthorized                   bool           `json:"filesystem_mutation_authorized"`
-	RuntimeActionAuthorized                        bool           `json:"runtime_action_authorized"`
-	DeletionAuthorized                             bool           `json:"deletion_authorized"`
-	ProductionScopeIncluded                        bool           `json:"production_scope_included"`
-	Safety                                         SafetyBoundary `json:"safety"`
-	EvidenceSHA256                                 string         `json:"evidence_sha256"`
+	IndependentOperationalAuthorizationReview     bool           `json:"independent_operational_authorization_review_required"`
+	SeparateOperationalCapacityUseGateRequired    bool           `json:"separate_operational_capacity_use_gate_required"`
+	DecisionEvidenceSHA256                        string         `json:"decision_evidence_sha256"`
+	IndependentReviewSHA256                       string         `json:"independent_review_sha256"`
+	DevelopmentEvidenceOnly                       bool           `json:"development_evidence_only"`
+	PolicyChangeApplied                           bool           `json:"policy_change_applied"`
+	OperationalCapacityUseAuthorized              bool           `json:"operational_capacity_use_authorized"`
+	InstallationUseAuthorized                     bool           `json:"installation_use_authorized"`
+	RuntimeCapacityClaimed                        bool           `json:"runtime_capacity_claimed"`
+	ProductionCapacityAuthorized                  bool           `json:"production_capacity_authorized"`
+	FilesystemObservationAuthorized               bool           `json:"filesystem_observation_authorized"`
+	FilesystemMutationAuthorized                  bool           `json:"filesystem_mutation_authorized"`
+	RuntimeActionAuthorized                       bool           `json:"runtime_action_authorized"`
+	DeletionAuthorized                            bool           `json:"deletion_authorized"`
+	ProductionScopeIncluded                       bool           `json:"production_scope_included"`
+	Safety                                        SafetyBoundary `json:"safety"`
+	EvidenceSHA256                                string         `json:"evidence_sha256"`
 }
 
 type OperationalCapacityPolicyDecisionAdmission struct {
-	SchemaVersion                                  string         `json:"schema_version"`
-	Event                                          int            `json:"event"`
-	ParentEvent                                    int            `json:"parent_event"`
-	Event155RequestDocumentSHA256                  string         `json:"event155_request_document_sha256"`
-	Event155RequestSHA256                          string         `json:"event155_request_sha256"`
-	Event154BlockadeDocumentSHA256                 string         `json:"event154_blockade_document_sha256"`
-	Event154BlockadeSHA256                         string         `json:"event154_blockade_sha256"`
-	PlanningSubjectSHA256                          string         `json:"planning_subject_sha256"`
-	AuthorizedOperationalCapacityBytes             uint64         `json:"authorized_operational_capacity_bytes"`
-	RequestedPolicyScope                           string         `json:"requested_policy_scope"`
-	PolicyDecisionEvidenceDocumentSHA256           string         `json:"policy_decision_evidence_document_sha256"`
-	DecisionEvidenceSHA256                         string         `json:"decision_evidence_sha256"`
-	IndependentReviewSHA256                        string         `json:"independent_review_sha256"`
-	PolicyAuthorityID                              string         `json:"policy_authority_id"`
-	ReviewerID                                     string         `json:"reviewer_id"`
-	AdmissionUnix                                  int64          `json:"admission_unix"`
-	ExactEvent155RequestReconstruction             bool           `json:"exact_event155_request_reconstruction"`
-	ExactPolicyDecisionEvidenceBinding             bool           `json:"exact_policy_decision_evidence_binding"`
-	IndependentPolicyDecisionReview                bool           `json:"independent_policy_decision_review"`
-	ExternalPolicyDecisionEvidenceAdmissible       bool           `json:"external_policy_decision_evidence_admissible"`
+	SchemaVersion                                 string         `json:"schema_version"`
+	Event                                         int            `json:"event"`
+	ParentEvent                                   int            `json:"parent_event"`
+	Event155RequestDocumentSHA256                 string         `json:"event155_request_document_sha256"`
+	Event155RequestSHA256                         string         `json:"event155_request_sha256"`
+	Event154BlockadeDocumentSHA256                string         `json:"event154_blockade_document_sha256"`
+	Event154BlockadeSHA256                        string         `json:"event154_blockade_sha256"`
+	PlanningSubjectSHA256                         string         `json:"planning_subject_sha256"`
+	AuthorizedOperationalCapacityBytes            uint64         `json:"authorized_operational_capacity_bytes"`
+	RequestedPolicyScope                          string         `json:"requested_policy_scope"`
+	PolicyDecisionEvidenceDocumentSHA256          string         `json:"policy_decision_evidence_document_sha256"`
+	DecisionEvidenceSHA256                        string         `json:"decision_evidence_sha256"`
+	IndependentReviewSHA256                       string         `json:"independent_review_sha256"`
+	PolicyAuthorityID                             string         `json:"policy_authority_id"`
+	ReviewerID                                    string         `json:"reviewer_id"`
+	AdmissionUnix                                 int64          `json:"admission_unix"`
+	ExactEvent155RequestReconstruction            bool           `json:"exact_event155_request_reconstruction"`
+	ExactPolicyDecisionEvidenceBinding            bool           `json:"exact_policy_decision_evidence_binding"`
+	IndependentPolicyDecisionReview               bool           `json:"independent_policy_decision_review"`
+	ExternalPolicyDecisionEvidenceAdmissible      bool           `json:"external_policy_decision_evidence_admissible"`
 	FutureBoundedGateEligibilityDecisionRecorded  bool           `json:"future_bounded_gate_eligibility_decision_recorded"`
 	FreshOperationalUseAuthorizationStillRequired bool           `json:"fresh_operational_use_authorization_still_required"`
-	IndependentOperationalAuthorizationReview      bool           `json:"independent_operational_authorization_review_required"`
-	SeparateOperationalCapacityUseGateRequired     bool           `json:"separate_operational_capacity_use_gate_required"`
-	PolicyChangeAppliedByGate                      bool           `json:"policy_change_applied_by_gate"`
-	OperationalCapacityUseAuthorizedByGate         bool           `json:"operational_capacity_use_authorized_by_gate"`
-	CapacityUsableForInstallation                  bool           `json:"capacity_usable_for_installation"`
-	RuntimeCapacityClaimed                         bool           `json:"runtime_capacity_claimed"`
-	ProductionCapacityAuthorized                   bool           `json:"production_capacity_authorized"`
-	FilesystemObservationPerformedByGate           bool           `json:"filesystem_observation_performed_by_gate"`
-	FilesystemMutationAuthorizedByGate             bool           `json:"filesystem_mutation_authorized_by_gate"`
-	RuntimeActionAuthorizedByGate                  bool           `json:"runtime_action_authorized_by_gate"`
-	DeletionAuthorizedByGate                       bool           `json:"deletion_authorized_by_gate"`
-	DevelopmentEvidenceOnly                        bool           `json:"development_evidence_only"`
-	PlanningOnly                                   bool           `json:"planning_only"`
-	ProductionScopeIncluded                        bool           `json:"production_scope_included"`
-	Safety                                         SafetyBoundary `json:"safety"`
-	AdmissionSHA256                                string         `json:"admission_sha256"`
+	IndependentOperationalAuthorizationReview     bool           `json:"independent_operational_authorization_review_required"`
+	SeparateOperationalCapacityUseGateRequired    bool           `json:"separate_operational_capacity_use_gate_required"`
+	PolicyChangeAppliedByGate                     bool           `json:"policy_change_applied_by_gate"`
+	OperationalCapacityUseAuthorizedByGate        bool           `json:"operational_capacity_use_authorized_by_gate"`
+	CapacityUsableForInstallation                 bool           `json:"capacity_usable_for_installation"`
+	RuntimeCapacityClaimed                        bool           `json:"runtime_capacity_claimed"`
+	ProductionCapacityAuthorized                  bool           `json:"production_capacity_authorized"`
+	FilesystemObservationPerformedByGate          bool           `json:"filesystem_observation_performed_by_gate"`
+	FilesystemMutationAuthorizedByGate            bool           `json:"filesystem_mutation_authorized_by_gate"`
+	RuntimeActionAuthorizedByGate                 bool           `json:"runtime_action_authorized_by_gate"`
+	DeletionAuthorizedByGate                      bool           `json:"deletion_authorized_by_gate"`
+	DevelopmentEvidenceOnly                       bool           `json:"development_evidence_only"`
+	PlanningOnly                                  bool           `json:"planning_only"`
+	ProductionScopeIncluded                       bool           `json:"production_scope_included"`
+	Safety                                        SafetyBoundary `json:"safety"`
+	AdmissionSHA256                               string         `json:"admission_sha256"`
 }
 
 // AdmitOperationalCapacityPolicyDecision validates a separately produced,
@@ -161,11 +161,11 @@ func AdmitOperationalCapacityPolicyDecision(blockadeRaw, requestRaw, evidenceRaw
 	}
 
 	protectedEvidence := map[string]struct{}{
-		requestDocumentSHA256:               {},
-		request.RequestSHA256:               {},
+		requestDocumentSHA256:                  {},
+		request.RequestSHA256:                  {},
 		request.Event154BlockadeDocumentSHA256: {},
-		request.Event154BlockadeSHA256:       {},
-		request.PlanningSubjectSHA256:        {},
+		request.Event154BlockadeSHA256:         {},
+		request.PlanningSubjectSHA256:          {},
 	}
 	for _, evidenceSHA := range []string{evidence.DecisionEvidenceSHA256, evidence.IndependentReviewSHA256} {
 		if !validUpperSHA256(evidenceSHA) {
@@ -180,43 +180,43 @@ func AdmitOperationalCapacityPolicyDecision(blockadeRaw, requestRaw, evidenceRaw
 	}
 
 	result := OperationalCapacityPolicyDecisionAdmission{
-		SchemaVersion:                                  OperationalCapacityPolicyDecisionAdmissionSchemaVersion,
-		Event:                                          OperationalCapacityPolicyDecisionEventNumber,
-		ParentEvent:                                    OperationalCapacityPolicyDecisionParentEventNumber,
-		Event155RequestDocumentSHA256:                  requestDocumentSHA256,
-		Event155RequestSHA256:                          request.RequestSHA256,
-		Event154BlockadeDocumentSHA256:                 request.Event154BlockadeDocumentSHA256,
-		Event154BlockadeSHA256:                         request.Event154BlockadeSHA256,
-		PlanningSubjectSHA256:                          request.PlanningSubjectSHA256,
-		AuthorizedOperationalCapacityBytes:             request.AuthorizedOperationalCapacityBytes,
-		RequestedPolicyScope:                           request.RequestedPolicyScope,
-		PolicyDecisionEvidenceDocumentSHA256:           upperSHA256Bytes(evidenceRaw),
-		DecisionEvidenceSHA256:                         evidence.DecisionEvidenceSHA256,
-		IndependentReviewSHA256:                        evidence.IndependentReviewSHA256,
-		PolicyAuthorityID:                              evidence.PolicyAuthorityID,
-		ReviewerID:                                     evidence.ReviewerID,
-		AdmissionUnix:                                  admissionUnix,
-		ExactEvent155RequestReconstruction:             true,
-		ExactPolicyDecisionEvidenceBinding:             true,
-		IndependentPolicyDecisionReview:                true,
-		ExternalPolicyDecisionEvidenceAdmissible:       true,
+		SchemaVersion:                                 OperationalCapacityPolicyDecisionAdmissionSchemaVersion,
+		Event:                                         OperationalCapacityPolicyDecisionEventNumber,
+		ParentEvent:                                   OperationalCapacityPolicyDecisionParentEventNumber,
+		Event155RequestDocumentSHA256:                 requestDocumentSHA256,
+		Event155RequestSHA256:                         request.RequestSHA256,
+		Event154BlockadeDocumentSHA256:                request.Event154BlockadeDocumentSHA256,
+		Event154BlockadeSHA256:                        request.Event154BlockadeSHA256,
+		PlanningSubjectSHA256:                         request.PlanningSubjectSHA256,
+		AuthorizedOperationalCapacityBytes:            request.AuthorizedOperationalCapacityBytes,
+		RequestedPolicyScope:                          request.RequestedPolicyScope,
+		PolicyDecisionEvidenceDocumentSHA256:          upperSHA256Bytes(evidenceRaw),
+		DecisionEvidenceSHA256:                        evidence.DecisionEvidenceSHA256,
+		IndependentReviewSHA256:                       evidence.IndependentReviewSHA256,
+		PolicyAuthorityID:                             evidence.PolicyAuthorityID,
+		ReviewerID:                                    evidence.ReviewerID,
+		AdmissionUnix:                                 admissionUnix,
+		ExactEvent155RequestReconstruction:            true,
+		ExactPolicyDecisionEvidenceBinding:            true,
+		IndependentPolicyDecisionReview:               true,
+		ExternalPolicyDecisionEvidenceAdmissible:      true,
 		FutureBoundedGateEligibilityDecisionRecorded:  true,
 		FreshOperationalUseAuthorizationStillRequired: true,
-		IndependentOperationalAuthorizationReview:      true,
-		SeparateOperationalCapacityUseGateRequired:     true,
-		PolicyChangeAppliedByGate:                      false,
-		OperationalCapacityUseAuthorizedByGate:         false,
-		CapacityUsableForInstallation:                  false,
-		RuntimeCapacityClaimed:                         false,
-		ProductionCapacityAuthorized:                   false,
-		FilesystemObservationPerformedByGate:           false,
-		FilesystemMutationAuthorizedByGate:             false,
-		RuntimeActionAuthorizedByGate:                  false,
-		DeletionAuthorizedByGate:                       false,
-		DevelopmentEvidenceOnly:                        true,
-		PlanningOnly:                                   true,
-		ProductionScopeIncluded:                        false,
-		Safety:                                         SafetyBoundary{DevelopmentOnly: true, PlanningOnly: true},
+		IndependentOperationalAuthorizationReview:     true,
+		SeparateOperationalCapacityUseGateRequired:    true,
+		PolicyChangeAppliedByGate:                     false,
+		OperationalCapacityUseAuthorizedByGate:        false,
+		CapacityUsableForInstallation:                 false,
+		RuntimeCapacityClaimed:                        false,
+		ProductionCapacityAuthorized:                  false,
+		FilesystemObservationPerformedByGate:          false,
+		FilesystemMutationAuthorizedByGate:            false,
+		RuntimeActionAuthorizedByGate:                 false,
+		DeletionAuthorizedByGate:                      false,
+		DevelopmentEvidenceOnly:                       true,
+		PlanningOnly:                                  true,
+		ProductionScopeIncluded:                       false,
+		Safety:                                        SafetyBoundary{DevelopmentOnly: true, PlanningOnly: true},
 	}
 	result.AdmissionSHA256 = operationalCapacityPolicyDecisionAdmissionIdentity(result)
 	return result, nil
