@@ -23,6 +23,8 @@ type OperationalCapacityAuthorizationEvidence struct {
 	ParentEvent                        int            `json:"parent_event"`
 	Event149RequestDocumentSHA256      string         `json:"event149_request_document_sha256"`
 	Event149RequestSHA256              string         `json:"event149_request_sha256"`
+	Event148AdmissionSHA256            string         `json:"event148_admission_sha256"`
+	Event148AppliedCapacityBytes       uint64         `json:"event148_applied_capacity_bytes"`
 	PlanningSubjectSHA256              string         `json:"planning_subject_sha256"`
 	AuthorizationAuthorityID           string         `json:"authorization_authority_id"`
 	ReviewerID                         string         `json:"reviewer_id"`
@@ -56,6 +58,8 @@ type OperationalCapacityAuthorizationAdmission struct {
 	ParentEvent                                int            `json:"parent_event"`
 	Event149RequestDocumentSHA256              string         `json:"event149_request_document_sha256"`
 	Event149RequestSHA256                      string         `json:"event149_request_sha256"`
+	Event148AdmissionSHA256                    string         `json:"event148_admission_sha256"`
+	Event148AppliedCapacityBytes               uint64         `json:"event148_applied_capacity_bytes"`
 	PlanningSubjectSHA256                      string         `json:"planning_subject_sha256"`
 	AuthorizationEvidenceDocumentSHA256        string         `json:"authorization_evidence_document_sha256"`
 	AuthorizationDecisionSHA256                string         `json:"authorization_decision_sha256"`
@@ -121,7 +125,7 @@ func AdmitOperationalCapacityAuthorization(requestRaw, evidenceRaw []byte, admis
 		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event150 authorization evidence semantic identity is invalid")
 	}
 	requestDocumentSHA256 := upperSHA256Bytes(requestRaw)
-	if evidence.Event149RequestDocumentSHA256 != requestDocumentSHA256 || evidence.Event149RequestSHA256 != request.RequestSHA256 || evidence.PlanningSubjectSHA256 != request.PlanningSubjectSHA256 || !evidence.ExactRequestBinding {
+	if evidence.Event149RequestDocumentSHA256 != requestDocumentSHA256 || evidence.Event149RequestSHA256 != request.RequestSHA256 || evidence.Event148AdmissionSHA256 != request.Event148AdmissionSHA256 || evidence.Event148AppliedCapacityBytes != request.RequestedOperationalCapacityBytes || evidence.PlanningSubjectSHA256 != request.PlanningSubjectSHA256 || !evidence.ExactRequestBinding {
 		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event150 authorization evidence is not bound to the exact Event149 request")
 	}
 	if !validOpaqueID(evidence.AuthorizationAuthorityID) || !validOpaqueID(evidence.ReviewerID) || evidence.AuthorizationAuthorityID == evidence.ReviewerID {
@@ -146,6 +150,8 @@ func AdmitOperationalCapacityAuthorization(requestRaw, evidenceRaw []byte, admis
 		ParentEvent:                                OperationalCapacityAuthorizationParentEventNumber,
 		Event149RequestDocumentSHA256:              requestDocumentSHA256,
 		Event149RequestSHA256:                      request.RequestSHA256,
+		Event148AdmissionSHA256:                    request.Event148AdmissionSHA256,
+		Event148AppliedCapacityBytes:               request.RequestedOperationalCapacityBytes,
 		PlanningSubjectSHA256:                      request.PlanningSubjectSHA256,
 		AuthorizationEvidenceDocumentSHA256:        upperSHA256Bytes(evidenceRaw),
 		AuthorizationDecisionSHA256:                evidence.AuthorizationDecisionSHA256,
