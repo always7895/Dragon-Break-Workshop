@@ -59,7 +59,7 @@
       "git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"
     }
   },
-  "public_release_privacy_boundary": {
+  "public_release_boundary": {
     "public_snapshot_authorized": false,
     "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
     "required_privacy_check": "scripts/check_public_privacy.py",
