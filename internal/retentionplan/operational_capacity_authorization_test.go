@@ -30,6 +30,8 @@ func validOperationalCapacityAuthorizationFixture(t *testing.T, authorizedAtUnix
 		ParentEvent:                        OperationalCapacityAuthorizationParentEventNumber,
 		Event149RequestDocumentSHA256:      upperSHA256Bytes(requestRaw),
 		Event149RequestSHA256:              request.RequestSHA256,
+		Event148AdmissionSHA256:            request.Event148AdmissionSHA256,
+		Event148AppliedCapacityBytes:       request.RequestedOperationalCapacityBytes,
 		PlanningSubjectSHA256:              request.PlanningSubjectSHA256,
 		AuthorizationAuthorityID:           "operational-capacity-authority-0001",
 		ReviewerID:                         "operational-capacity-reviewer-0001",
@@ -83,8 +85,8 @@ func TestAdmitOperationalCapacityAuthorizationRecordsEvidenceWithoutOperationalU
 	if result.SchemaVersion != OperationalCapacityAuthorizationAdmissionSchemaVersion || result.Event != OperationalCapacityAuthorizationEventNumber || result.ParentEvent != OperationalCapacityAuthorizationParentEventNumber {
 		t.Fatal("unexpected Event150 authorization admission identity")
 	}
-	if result.Event149RequestDocumentSHA256 != upperSHA256Bytes(fixture.requestRaw) || result.Event149RequestSHA256 != fixture.request.RequestSHA256 || result.PlanningSubjectSHA256 != fixture.request.PlanningSubjectSHA256 || result.AuthorizationEvidenceDocumentSHA256 != upperSHA256Bytes(evidenceRaw) {
-		t.Fatal("Event150 authorization admission lost exact request/evidence binding")
+	if result.Event149RequestDocumentSHA256 != upperSHA256Bytes(fixture.requestRaw) || result.Event149RequestSHA256 != fixture.request.RequestSHA256 || result.Event148AdmissionSHA256 != fixture.request.Event148AdmissionSHA256 || result.Event148AppliedCapacityBytes != fixture.request.RequestedOperationalCapacityBytes || result.PlanningSubjectSHA256 != fixture.request.PlanningSubjectSHA256 || result.AuthorizationEvidenceDocumentSHA256 != upperSHA256Bytes(evidenceRaw) {
+		t.Fatal("Event150 authorization admission lost exact request/upstream/evidence binding")
 	}
 	if result.AuthorizedOperationalCapacityBytes != fixture.request.RequestedOperationalCapacityBytes || !result.FreshAuthorizationEvidence || !result.ExactRequestBinding || !result.FullRequestedCapacityAuthorization || !result.IndependentAuthorizationReview || !result.ExternalAuthorizationEvidenceAdmissible || !result.SeparateOperationalCapacityUseGateRequired {
 		t.Fatal("Event150 authorization admission lost bounded evidence semantics")
