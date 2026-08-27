@@ -1,0 +1,91 @@
+{
+  "schema_version": "modops.event145-post-delete-evidence-request-contract.v1",
+  "event": 145,
+  "parent_event": 144,
+  "development_only": true,
+  "planning_only": true,
+  "validated_event144_deferred_reclaim_receipt_required": true,
+  "validated_event144_deferred_reclaim_receipt_path": "config/event144-deferred-reclaim-validation-receipt.json",
+  "exact_event144_ledger_identity_required": true,
+  "complete_sorted_unique_artifact_coverage_required": true,
+  "exact_source_and_content_identity_binding_required": true,
+  "positive_expected_reclaim_bytes_required": true,
+  "overflow_safe_byte_accounting_required": true,
+  "external_deletion_evidence_required": true,
+  "independent_review_required": true,
+  "synthetic_evidence_accepted": false,
+  "confirmed_reclaim_bytes_before_evidence": 0,
+  "capacity_credit_bytes_before_evidence": 0,
+  "deletion_observed_by_gate": false,
+  "filesystem_observation_performed_by_gate": false,
+  "filesystem_mutation_performed_by_gate": false,
+  "capacity_credit_authorized_by_gate": false,
+  "post_delete_evidence_collected_by_gate": false,
+  "separate_future_evidence_admission_required": true,
+  "production_scope_included": false,
+  "validation_receipt_path": "config/event145-post-delete-evidence-request-validation-receipt.json",
+  "validation_receipt_required_only_after_implementation_validation": true,
+  "bound_files": {
+    "config/event145-post-delete-evidence-request-policy.json": {
+      "git_blob_sha": "4db4f3d8fa4d8ed79ce6b2ab223ee16f596d856e"
+    },
+    "internal/retentionplan/postdelete_evidence_request.go": {
+      "git_blob_sha": "fe89e54da3939488bf8b3eef550820337ad9c50d"
+    },
+    "internal/retentionplan/postdelete_evidence_request_test.go": {
+      "git_blob_sha": "792b6deae4ce68250afe4911ab20e17bcb3de11a"
+    },
+    "internal/retentionplan/postdelete_evidence_request_contract_test.go": {
+      "git_blob_sha": "0f44e56940e686ae0858d1544a1ebf2b918774d0"
+    },
+    "config/event144-deferred-reclaim-validation-receipt.json": {
+      "git_blob_sha": "f2044d0f3afabb4c7dd7021d1f593b4d03513a6f"
+    },
+    "config/event144-deferred-reclaim-contract.json": {
+      "git_blob_sha": "574dd514d2c984cf15be92ff49ce090556f3fa0a"
+    },
+    "internal/retentionplan/deferred_reclaim.go": {
+      "git_blob_sha": "bbaf0a13967f60c1c48431e8a5c06b7d2ef4c504"
+    },
+    "internal/retentionplan/deferred_reclaim_receipt_test.go": {
+      "git_blob_sha": "b0539a844c9be6f58b7b5915e69b10ab1ce381d7"
+    },
+    ".github/workflows/pr-event143-predelete-observation-authority-self-hosted-validation.yml": {
+      "git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"
+    }
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_facing_output": false,
+    "development_commit_identity_allowed_in_public_facing_output": false,
+    "local_absolute_path_allowed_in_public_facing_output": false,
+    "profile_name_allowed_in_public_facing_output": false,
+    "os_account_name_allowed_in_public_facing_output": false,
+    "installation_identity_allowed_in_public_facing_output": false,
+    "workflow_job_check_artifact_identity_allowed_in_public_facing_output": false
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "production_merge_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  }
+}
