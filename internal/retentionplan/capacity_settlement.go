@@ -10,75 +10,75 @@ import (
 )
 
 const (
-	CapacitySettlementEvidenceSchemaVersion       = "modops.event147-capacity-settlement-evidence.v1"
-	CapacitySettlementAdmissionSchemaVersion      = "modops.event147-capacity-settlement-admission.v1"
-	CapacitySettlementEventNumber                 = 147
-	CapacitySettlementParentEventNumber           = 146
-	MaxCapacitySettlementTTLSeconds         int64 = 300
+	CapacitySettlementEvidenceSchemaVersion        = "modops.event147-capacity-settlement-evidence.v1"
+	CapacitySettlementAdmissionSchemaVersion       = "modops.event147-capacity-settlement-admission.v1"
+	CapacitySettlementEventNumber                  = 147
+	CapacitySettlementParentEventNumber            = 146
+	MaxCapacitySettlementTTLSeconds          int64 = 300
 )
 
 type CapacitySettlementEvidence struct {
-	SchemaVersion                      string         `json:"schema_version"`
-	Event                              int            `json:"event"`
-	ParentEvent                        int            `json:"parent_event"`
-	Event146AdmissionDocumentSHA256    string         `json:"event146_admission_document_sha256"`
-	Event146AdmissionSHA256            string         `json:"event146_admission_sha256"`
-	SettlementAuthorityID              string         `json:"settlement_authority_id"`
-	ReviewerID                         string         `json:"reviewer_id"`
-	SettledAtUnix                      int64          `json:"settled_at_unix"`
-	ExpiresAtUnix                      int64          `json:"expires_at_unix"`
-	Synthetic                          bool           `json:"synthetic"`
-	Revoked                            bool           `json:"revoked"`
-	ReviewComplete                     bool           `json:"review_complete"`
-	ExactAdmissionBinding              bool           `json:"exact_admission_binding"`
-	CompleteSettlementCoverage         bool           `json:"complete_settlement_coverage"`
-	ConfirmedReclaimBytes              uint64         `json:"confirmed_reclaim_bytes"`
-	RequestedCapacityCreditBytes       uint64         `json:"requested_capacity_credit_bytes"`
-	SettlementEvidenceSHA256           string         `json:"settlement_evidence_sha256"`
-	IndependentReviewSHA256            string         `json:"independent_review_sha256"`
-	DevelopmentCapacityCreditOnly      bool           `json:"development_capacity_credit_only"`
-	CapacityCreditUsableForInstallation bool          `json:"capacity_credit_usable_for_installation"`
-	RuntimeCapacityClaimed             bool           `json:"runtime_capacity_claimed"`
-	ProductionCapacityCreditAuthorized bool           `json:"production_capacity_credit_authorized"`
-	FilesystemMutationAuthorized       bool           `json:"filesystem_mutation_authorized"`
-	DeletionAuthorized                 bool           `json:"deletion_authorized"`
-	ProductionScopeIncluded            bool           `json:"production_scope_included"`
-	Safety                             SafetyBoundary `json:"safety"`
-	EvidenceSHA256                     string         `json:"evidence_sha256"`
-}
-
-type CapacitySettlementAdmission struct {
 	SchemaVersion                       string         `json:"schema_version"`
 	Event                               int            `json:"event"`
 	ParentEvent                         int            `json:"parent_event"`
 	Event146AdmissionDocumentSHA256     string         `json:"event146_admission_document_sha256"`
 	Event146AdmissionSHA256             string         `json:"event146_admission_sha256"`
-	SettlementEvidenceDocumentSHA256    string         `json:"settlement_evidence_document_sha256"`
-	SettlementEvidenceSHA256            string         `json:"settlement_evidence_sha256"`
-	IndependentReviewSHA256             string         `json:"independent_review_sha256"`
-	SettlementUnix                      int64          `json:"settlement_unix"`
 	SettlementAuthorityID               string         `json:"settlement_authority_id"`
 	ReviewerID                          string         `json:"reviewer_id"`
-	ExpectedReclaimBytes                uint64         `json:"expected_reclaim_bytes"`
-	ConfirmedReclaimBytes               uint64         `json:"confirmed_reclaim_bytes"`
-	CapacityCreditBytes                 uint64         `json:"capacity_credit_bytes"`
-	FreshSettlementEvidence             bool           `json:"fresh_settlement_evidence"`
+	SettledAtUnix                       int64          `json:"settled_at_unix"`
+	ExpiresAtUnix                       int64          `json:"expires_at_unix"`
+	Synthetic                           bool           `json:"synthetic"`
+	Revoked                             bool           `json:"revoked"`
+	ReviewComplete                      bool           `json:"review_complete"`
 	ExactAdmissionBinding               bool           `json:"exact_admission_binding"`
 	CompleteSettlementCoverage          bool           `json:"complete_settlement_coverage"`
-	IndependentSettlementReview         bool           `json:"independent_settlement_review"`
-	DevelopmentCapacityCreditRecognized bool           `json:"development_capacity_credit_recognized"`
+	ConfirmedReclaimBytes               uint64         `json:"confirmed_reclaim_bytes"`
+	RequestedCapacityCreditBytes        uint64         `json:"requested_capacity_credit_bytes"`
+	SettlementEvidenceSHA256            string         `json:"settlement_evidence_sha256"`
+	IndependentReviewSHA256             string         `json:"independent_review_sha256"`
+	DevelopmentCapacityCreditOnly       bool           `json:"development_capacity_credit_only"`
 	CapacityCreditUsableForInstallation bool           `json:"capacity_credit_usable_for_installation"`
 	RuntimeCapacityClaimed              bool           `json:"runtime_capacity_claimed"`
 	ProductionCapacityCreditAuthorized  bool           `json:"production_capacity_credit_authorized"`
-	FilesystemObservationPerformedByGate bool          `json:"filesystem_observation_performed_by_gate"`
-	FilesystemMutationAuthorizedByGate  bool           `json:"filesystem_mutation_authorized_by_gate"`
-	DeletionAuthorizedByGate            bool           `json:"deletion_authorized_by_gate"`
-	SeparateCapacityApplicationRequired bool           `json:"separate_capacity_application_required"`
-	DevelopmentEvidenceOnly             bool           `json:"development_evidence_only"`
-	PlanningOnly                        bool           `json:"planning_only"`
+	FilesystemMutationAuthorized        bool           `json:"filesystem_mutation_authorized"`
+	DeletionAuthorized                  bool           `json:"deletion_authorized"`
 	ProductionScopeIncluded             bool           `json:"production_scope_included"`
 	Safety                              SafetyBoundary `json:"safety"`
-	AdmissionSHA256                     string         `json:"admission_sha256"`
+	EvidenceSHA256                      string         `json:"evidence_sha256"`
+}
+
+type CapacitySettlementAdmission struct {
+	SchemaVersion                        string         `json:"schema_version"`
+	Event                                int            `json:"event"`
+	ParentEvent                          int            `json:"parent_event"`
+	Event146AdmissionDocumentSHA256      string         `json:"event146_admission_document_sha256"`
+	Event146AdmissionSHA256              string         `json:"event146_admission_sha256"`
+	SettlementEvidenceDocumentSHA256     string         `json:"settlement_evidence_document_sha256"`
+	SettlementEvidenceSHA256             string         `json:"settlement_evidence_sha256"`
+	IndependentReviewSHA256              string         `json:"independent_review_sha256"`
+	SettlementUnix                       int64          `json:"settlement_unix"`
+	SettlementAuthorityID                string         `json:"settlement_authority_id"`
+	ReviewerID                           string         `json:"reviewer_id"`
+	ExpectedReclaimBytes                 uint64         `json:"expected_reclaim_bytes"`
+	ConfirmedReclaimBytes                uint64         `json:"confirmed_reclaim_bytes"`
+	CapacityCreditBytes                  uint64         `json:"capacity_credit_bytes"`
+	FreshSettlementEvidence              bool           `json:"fresh_settlement_evidence"`
+	ExactAdmissionBinding                bool           `json:"exact_admission_binding"`
+	CompleteSettlementCoverage           bool           `json:"complete_settlement_coverage"`
+	IndependentSettlementReview          bool           `json:"independent_settlement_review"`
+	DevelopmentCapacityCreditRecognized  bool           `json:"development_capacity_credit_recognized"`
+	CapacityCreditUsableForInstallation  bool           `json:"capacity_credit_usable_for_installation"`
+	RuntimeCapacityClaimed               bool           `json:"runtime_capacity_claimed"`
+	ProductionCapacityCreditAuthorized   bool           `json:"production_capacity_credit_authorized"`
+	FilesystemObservationPerformedByGate bool           `json:"filesystem_observation_performed_by_gate"`
+	FilesystemMutationAuthorizedByGate   bool           `json:"filesystem_mutation_authorized_by_gate"`
+	DeletionAuthorizedByGate             bool           `json:"deletion_authorized_by_gate"`
+	SeparateCapacityApplicationRequired  bool           `json:"separate_capacity_application_required"`
+	DevelopmentEvidenceOnly              bool           `json:"development_evidence_only"`
+	PlanningOnly                         bool           `json:"planning_only"`
+	ProductionScopeIncluded              bool           `json:"production_scope_included"`
+	Safety                               SafetyBoundary `json:"safety"`
+	AdmissionSHA256                      string         `json:"admission_sha256"`
 }
 
 // AdmitCapacitySettlement admits only an externally produced, independently
