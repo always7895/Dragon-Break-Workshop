@@ -36,7 +36,7 @@ func TestEvent166RuntimeUsePreflightOptionalReceiptStructure(t *testing.T) {
 		ImplementationTreeSHA                              string `json:"implementation_tree_sha"`
 		RoutingBaseHead                                    string `json:"routing_base_head"`
 		WorkflowTreeSHA                                    string `json:"workflow_tree_sha"`
-		ImplementationValidationRun struct {
+		ImplementationValidationRun                        struct {
 			WorkflowRunID                    int64  `json:"workflow_run_id"`
 			PullRequestNumber                int    `json:"pull_request_number"`
 			ExactHeadQualityJobID            int64  `json:"exact_head_quality_job_id"`
