@@ -18,9 +18,9 @@ const (
 )
 
 type OperationalCapacityUseAuthorizationRequest struct {
-	SchemaVersion                              string         `json:"schema_version"`
-	Event                                      int            `json:"event"`
-	ParentEvent                                int            `json:"parent_event"`
+	SchemaVersion                             string         `json:"schema_version"`
+	Event                                     int            `json:"event"`
+	ParentEvent                               int            `json:"parent_event"`
 	Event156AdmissionDocumentSHA256           string         `json:"event156_admission_document_sha256"`
 	Event156AdmissionSHA256                   string         `json:"event156_admission_sha256"`
 	PolicyDecisionEvidenceDocumentSHA256      string         `json:"policy_decision_evidence_document_sha256"`
@@ -71,9 +71,9 @@ func BuildOperationalCapacityUseAuthorizationRequest(blockadeRaw, changeRequestR
 		return OperationalCapacityUseAuthorizationRequest{}, fmt.Errorf("Event157 request would extend Event156 decision freshness")
 	}
 	result := OperationalCapacityUseAuthorizationRequest{
-		SchemaVersion:                              OperationalCapacityUseAuthorizationRequestSchemaVersion,
-		Event:                                      OperationalCapacityUseAuthorizationRequestEventNumber,
-		ParentEvent:                                OperationalCapacityUseAuthorizationRequestParentEventNumber,
+		SchemaVersion:                             OperationalCapacityUseAuthorizationRequestSchemaVersion,
+		Event:                                     OperationalCapacityUseAuthorizationRequestEventNumber,
+		ParentEvent:                               OperationalCapacityUseAuthorizationRequestParentEventNumber,
 		Event156AdmissionDocumentSHA256:           upperSHA256Bytes(decisionAdmissionRaw),
 		Event156AdmissionSHA256:                   admission.AdmissionSHA256,
 		PolicyDecisionEvidenceDocumentSHA256:      admission.PolicyDecisionEvidenceDocumentSHA256,
