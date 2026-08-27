@@ -46,12 +46,32 @@ func TestEvent150OperationalCapacityAuthorizationOptionalReceiptStructure(t *tes
 			AllRequiredJobs                  string `json:"all_required_jobs"`
 		} `json:"implementation_validation_run"`
 		ValidationLanes struct {
-			WindowsRace              string `json:"windows_race"`
-			WindowsRaceTestsExecuted bool   `json:"windows_race_tests_executed"`
-			WindowsRacePassClaimed   bool   `json:"windows_race_pass_claimed"`
+			ExactHeadCheckout                  string `json:"exact_head_checkout"`
+			FullRepositoryRegression           string `json:"full_repository_regression"`
+			UTF8SecretScan                     string `json:"utf8_secret_scan"`
+			UTF16SecretScan                    string `json:"utf16_secret_scan"`
+			Event150OperationalAuthorization   string `json:"event150_operational_capacity_authorization"`
+			Event149Continuity                 string `json:"event149_continuity"`
+			Event148Continuity                 string `json:"event148_continuity"`
+			Event147Continuity                 string `json:"event147_continuity"`
+			Event146Continuity                 string `json:"event146_continuity"`
+			Event145Continuity                 string `json:"event145_continuity"`
+			Event144Continuity                 string `json:"event144_continuity"`
+			Event143Continuity                 string `json:"event143_continuity"`
+			Event142Continuity                 string `json:"event142_continuity"`
+			Legacy30005000ScaleContinuity      string `json:"legacy_3000_5000_scale_continuity"`
+			GoVet                              string `json:"go_vet"`
+			WindowsRace                        string `json:"windows_race"`
+			WindowsRaceTestsExecuted           bool   `json:"windows_race_tests_executed"`
+			WindowsRacePassClaimed             bool   `json:"windows_race_pass_claimed"`
+			ReproducibleWindowsRuntimeIdentity string `json:"reproducible_windows_runtime_identity"`
+			ReadOnlyHardwareValidation         string `json:"read_only_hardware_validation"`
+			SelfHostedCodeQLSARIF              string `json:"self_hosted_codeql_sarif"`
 		} `json:"validation_lanes"`
 		AuthorizationGate struct {
 			ExactEvent149RequestBinding             bool `json:"exact_event149_request_binding"`
+			ExactEvent148ApplicationReconstruction  bool `json:"exact_event148_application_reconstruction"`
+			UpstreamEvidenceReuseRejected           bool `json:"upstream_request_application_evidence_reuse_rejected"`
 			AuthorizationLogicValidated             bool `json:"authorization_logic_validated"`
 			ExternalAuthorizationEvidenceAdmissible bool `json:"external_authorization_evidence_admissible"`
 			RealExternalAuthorizationAdmitted       bool `json:"real_external_authorization_admitted"`
@@ -64,6 +84,19 @@ func TestEvent150OperationalCapacityAuthorizationOptionalReceiptStructure(t *tes
 		BoundFiles map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
 		} `json:"bound_files"`
+		ReceiptBinding struct {
+			ReceiptPath                              string `json:"receipt_path"`
+			ReceiptMayNotBindItself                  bool   `json:"receipt_may_not_bind_itself"`
+			ImplementationEvidenceBoundToPreReceipt  bool   `json:"implementation_evidence_is_bound_to_pre_receipt_head"`
+			IndependentReceiptHeadValidationRequired bool   `json:"independent_receipt_head_revalidation_required"`
+		} `json:"receipt_binding"`
+		PublicReleaseBoundary struct {
+			PublicSnapshotAuthorized                             bool   `json:"public_snapshot_authorized"`
+			CleanExportWithoutInheritedGitHistoryRequired        bool   `json:"clean_export_without_inherited_git_history_required_before_future_public_snapshot"`
+			RequiredPrivacyCheck                                 string `json:"required_privacy_check"`
+			PrivacyOrSecretFindingFailsClosed                    bool   `json:"privacy_or_secret_finding_fails_closed"`
+			PrivateDevelopmentMetadataIsNotPublicReleaseEvidence bool   `json:"private_development_metadata_is_not_public_release_evidence"`
+		} `json:"public_release_boundary"`
 		SafetyBoundary map[string]bool `json:"safety_boundary"`
 	}
 	if err := json.Unmarshal(raw, &receipt); err != nil {
@@ -76,10 +109,45 @@ func TestEvent150OperationalCapacityAuthorizationOptionalReceiptStructure(t *tes
 		t.Fatal("Event150 validation receipt governance boundary is invalid")
 	}
 	gate := receipt.AuthorizationGate
-	if !gate.ExactEvent149RequestBinding || !gate.AuthorizationLogicValidated || !gate.ExternalAuthorizationEvidenceAdmissible || gate.RealExternalAuthorizationAdmitted || gate.OperationalCapacityUseAuthorized || gate.CapacityUsableForInstallation || gate.RuntimeCapacityClaimAuthorized || gate.ProductionCapacityAuthorized || !gate.SeparateOperationalUseGateRequired {
-		t.Fatal("Event150 validation receipt widened operational authority")
+	if !gate.ExactEvent149RequestBinding ||
+		!gate.ExactEvent148ApplicationReconstruction ||
+		!gate.UpstreamEvidenceReuseRejected ||
+		!gate.AuthorizationLogicValidated ||
+		!gate.ExternalAuthorizationEvidenceAdmissible ||
+		gate.RealExternalAuthorizationAdmitted ||
+		gate.OperationalCapacityUseAuthorized ||
+		gate.CapacityUsableForInstallation ||
+		gate.RuntimeCapacityClaimAuthorized ||
+		gate.ProductionCapacityAuthorized ||
+		!gate.SeparateOperationalUseGateRequired {
+		t.Fatal("Event150 validation receipt widened operational authority or omitted exact upstream binding")
 	}
-	if receipt.ValidationLanes.WindowsRace != "DEFERRED_NO_GCC" || receipt.ValidationLanes.WindowsRaceTestsExecuted || receipt.ValidationLanes.WindowsRacePassClaimed {
+	lanes := receipt.ValidationLanes
+	for name, value := range map[string]string{
+		"exact_head_checkout":                   lanes.ExactHeadCheckout,
+		"full_repository_regression":            lanes.FullRepositoryRegression,
+		"utf8_secret_scan":                      lanes.UTF8SecretScan,
+		"utf16_secret_scan":                     lanes.UTF16SecretScan,
+		"event150_operational_authorization":    lanes.Event150OperationalAuthorization,
+		"event149_continuity":                   lanes.Event149Continuity,
+		"event148_continuity":                   lanes.Event148Continuity,
+		"event147_continuity":                   lanes.Event147Continuity,
+		"event146_continuity":                   lanes.Event146Continuity,
+		"event145_continuity":                   lanes.Event145Continuity,
+		"event144_continuity":                   lanes.Event144Continuity,
+		"event143_continuity":                   lanes.Event143Continuity,
+		"event142_continuity":                   lanes.Event142Continuity,
+		"legacy_3000_5000_scale_continuity":     lanes.Legacy30005000ScaleContinuity,
+		"go_vet":                                lanes.GoVet,
+		"reproducible_windows_runtime_identity": lanes.ReproducibleWindowsRuntimeIdentity,
+		"read_only_hardware_validation":         lanes.ReadOnlyHardwareValidation,
+		"self_hosted_codeql_sarif":              lanes.SelfHostedCodeQLSARIF,
+	} {
+		if value != "PASS" {
+			t.Fatalf("Event150 validation receipt lane %s is %q", name, value)
+		}
+	}
+	if lanes.WindowsRace != "DEFERRED_NO_GCC" || lanes.WindowsRaceTestsExecuted || lanes.WindowsRacePassClaimed {
 		t.Fatal("Event150 validation receipt misstates Windows race evidence")
 	}
 	for name, opened := range receipt.SafetyBoundary {
@@ -87,6 +155,15 @@ func TestEvent150OperationalCapacityAuthorizationOptionalReceiptStructure(t *tes
 			t.Fatalf("Event150 validation receipt opens safety boundary %s", name)
 		}
 	}
+	public := receipt.PublicReleaseBoundary
+	if public.PublicSnapshotAuthorized ||
+		!public.CleanExportWithoutInheritedGitHistoryRequired ||
+		public.RequiredPrivacyCheck != "scripts/check_public_privacy.py" ||
+		!public.PrivacyOrSecretFindingFailsClosed ||
+		!public.PrivateDevelopmentMetadataIsNotPublicReleaseEvidence {
+		t.Fatal("Event150 validation receipt public-release boundary is incomplete")
+	}
+
 	sha40 := regexp.MustCompile(`^[0-9a-f]{40}$`)
 	if !sha40.MatchString(receipt.ImplementationValidationHead) || !sha40.MatchString(receipt.ImplementationTreeSHA) || !sha40.MatchString(receipt.RoutingBaseHead) || !sha40.MatchString(receipt.WorkflowTreeSHA) {
 		t.Fatal("Event150 validation receipt contains invalid Git identities")
@@ -95,8 +172,15 @@ func TestEvent150OperationalCapacityAuthorizationOptionalReceiptStructure(t *tes
 	if run.WorkflowRunID <= 0 || run.PullRequestNumber <= 0 || run.ExactHeadQualityJobID <= 0 || run.ReproducibleWindowsHardwareJobID <= 0 || run.CodeQLSelfHostedJobID <= 0 || run.AllRequiredJobs != "PASS" {
 		t.Fatal("Event150 validation receipt lacks complete implementation validation evidence")
 	}
+	if len(receipt.BoundFiles) < 12 {
+		t.Fatal("Event150 validation receipt bound-file coverage is incomplete")
+	}
 	if _, selfBound := receipt.BoundFiles[receiptRelative]; selfBound {
 		t.Fatal("Event150 validation receipt may not bind itself")
+	}
+	binding := receipt.ReceiptBinding
+	if binding.ReceiptPath != receiptRelative || !binding.ReceiptMayNotBindItself || !binding.ImplementationEvidenceBoundToPreReceipt || !binding.IndependentReceiptHeadValidationRequired {
+		t.Fatal("Event150 validation receipt binding policy is incomplete")
 	}
 
 	gitText := func(args ...string) string {
@@ -133,18 +217,21 @@ func TestEvent150OperationalCapacityAuthorizationOptionalReceiptStructure(t *tes
 	if exec.Command("git", "-C", root, "merge-base", "--is-ancestor", receiptCommit, head).Run() != nil {
 		t.Fatal("Event150 validation receipt commit is not an ancestor of current development head")
 	}
+	if exec.Command("git", "-C", root, "merge-base", "--is-ancestor", receipt.RoutingBaseHead, receiptCommit).Run() != nil {
+		t.Fatal("Event150 validation receipt is not descended from the routing base")
+	}
 	if gitText("rev-parse", receiptCommit+":.github/workflows") != receipt.WorkflowTreeSHA {
 		t.Fatal("Event150 validation receipt workflow-tree binding mismatch")
 	}
 	if gitText("rev-parse", "HEAD:"+receiptRelative) != gitText("rev-parse", receiptCommit+":"+receiptRelative) {
 		t.Fatal("Event150 validation receipt bytes changed after receipt-only commit")
 	}
-	for relative, binding := range receipt.BoundFiles {
+	for relative, fileBinding := range receipt.BoundFiles {
 		clean := filepath.ToSlash(relative)
-		if !sha40.MatchString(binding.GitBlobSHA) || filepath.IsAbs(relative) || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") || strings.Contains(clean, ":") {
+		if !sha40.MatchString(fileBinding.GitBlobSHA) || filepath.IsAbs(relative) || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") || strings.Contains(clean, ":") {
 			t.Fatalf("Event150 validation receipt contains unsafe bound file %q", relative)
 		}
-		if historicalBlob := gitText("rev-parse", receiptCommit+":"+clean); historicalBlob != binding.GitBlobSHA {
+		if historicalBlob := gitText("rev-parse", receiptCommit+":"+clean); historicalBlob != fileBinding.GitBlobSHA {
 			t.Fatalf("Event150 validation receipt historical bound blob mismatch for %s", relative)
 		}
 	}

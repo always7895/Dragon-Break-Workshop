@@ -10,6 +10,8 @@
   "exact_event149_request_binding_required": true,
   "exact_event148_application_identity_binding_required": true,
   "exact_event148_applied_capacity_binding_required": true,
+  "exact_event148_application_reconstruction_required": true,
+  "upstream_request_application_evidence_reuse_rejected": true,
   "full_requested_capacity_authorization_required": true,
   "independent_authorization_review_required": true,
   "synthetic_authorization_evidence_accepted": false,
@@ -29,31 +31,53 @@
   "scheme_b_routing_isolation_inherited": true,
   "validation_receipt_path": "config/event150-operational-capacity-authorization-validation-receipt.json",
   "validation_receipt_required_only_after_implementation_validation": true,
+  "receipt_complete_validation_lane_evidence_required": true,
+  "receipt_routing_base_ancestry_required": true,
+  "receipt_complete_bound_file_coverage_required": true,
   "required_validation_request": "validation/checkpoints/event150-operational-capacity-authorization-v1.json",
+  "required_tests": [
+    "TestAdmitOperationalCapacityAuthorizationRecordsEvidenceWithoutOperationalUseAuthority",
+    "TestAdmitOperationalCapacityAuthorizationIsDeterministic",
+    "TestAdmitOperationalCapacityAuthorizationRejectsSyntheticRevokedPartialExpiredOrNonIndependentEvidence",
+    "TestAdmitOperationalCapacityAuthorizationRejectsRequestDriftOrOperationalAuthority",
+    "TestAdmitOperationalCapacityAuthorizationRejectsSelfConsistentForgedEvent148Chain",
+    "TestAdmitOperationalCapacityAuthorizationRejectsUnknownFieldsEvidenceReuseAndAuthorityFlags",
+    "TestEvent150OperationalCapacityAuthorizationContractBindings",
+    "TestEvent150OperationalCapacityAuthorizationOptionalReceiptStructure"
+  ],
   "bound_files": {
     "config/event150-operational-capacity-authorization-policy.json": {
-      "git_blob_sha": "dc99163842e26b37830d5698c50f480b4ff03999"
+      "git_blob_sha": "a5056cae2e3bd9f749a4a1f39a76d2abe7441f5c"
     },
     "internal/retentionplan/operational_capacity_authorization.go": {
-      "git_blob_sha": "eea0e5ace735b85d930e636bffb281fc84558584"
+      "git_blob_sha": "8fec18d1137de9687213655f13a554b7acc56021"
     },
     "internal/retentionplan/operational_capacity_authorization_test.go": {
-      "git_blob_sha": "9b4bb06d7aeffd8135f43a432e859aa90302f4ff"
+      "git_blob_sha": "05d7797c69885428a6f3519923a167f37b246b8d"
     },
     "internal/retentionplan/operational_capacity_authorization_contract_test.go": {
-      "git_blob_sha": "f0fb4ed236f338726c192aa7fa9c133cc9f5c535"
+      "git_blob_sha": "b6f7eff5f1bf8f7655b17c781a47c69ca85c2120"
     },
     "internal/retentionplan/operational_capacity_authorization_receipt_test.go": {
-      "git_blob_sha": "a9e85b9afbcd5e6a9b89a23078abdfc5a34b3be0"
+      "git_blob_sha": "8528ace234a252c5d31327992ee0b5701fad4b8f"
     },
     "validation/checkpoints/event150-operational-capacity-authorization-v1.json": {
-      "git_blob_sha": "a61300aabf91b3d7f3966069efcc7a71f170756b"
+      "git_blob_sha": "9ccdd1ecff23e0d75af781109f37dbd9ee51c388"
+    },
+    "internal/retentionplan/operational_capacity_request.go": {
+      "git_blob_sha": "babadcffbc99a7940d8eaaefd08b5e50e5a946c3"
     },
     "config/event149-operational-capacity-request-validation-receipt.json": {
       "git_blob_sha": "a638b587ea8f55f5c67e8247b32ab1dbdef12aa5"
     },
     "config/event149-operational-capacity-request-contract.json": {
       "git_blob_sha": "e4d076cb63d0aec13af2e9f8c382cb5faf169667"
+    },
+    "config/event148-capacity-application-validation-receipt.json": {
+      "git_blob_sha": "6e323cb4861eefa2db9eebad00602e95d14454b0"
+    },
+    "config/event148-capacity-application-contract.json": {
+      "git_blob_sha": "42fba9ac31c5125108c4275377e8b0cac78f4020"
     },
     ".github/workflows/pr-event143-predelete-observation-authority-self-hosted-validation.yml": {
       "git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"

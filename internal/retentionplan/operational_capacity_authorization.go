@@ -23,6 +23,7 @@ type OperationalCapacityAuthorizationEvidence struct {
 	ParentEvent                        int            `json:"parent_event"`
 	Event149RequestDocumentSHA256      string         `json:"event149_request_document_sha256"`
 	Event149RequestSHA256              string         `json:"event149_request_sha256"`
+	Event148AdmissionDocumentSHA256    string         `json:"event148_admission_document_sha256"`
 	Event148AdmissionSHA256            string         `json:"event148_admission_sha256"`
 	Event148AppliedCapacityBytes       uint64         `json:"event148_applied_capacity_bytes"`
 	PlanningSubjectSHA256              string         `json:"planning_subject_sha256"`
@@ -58,6 +59,7 @@ type OperationalCapacityAuthorizationAdmission struct {
 	ParentEvent                                int            `json:"parent_event"`
 	Event149RequestDocumentSHA256              string         `json:"event149_request_document_sha256"`
 	Event149RequestSHA256                      string         `json:"event149_request_sha256"`
+	Event148AdmissionDocumentSHA256            string         `json:"event148_admission_document_sha256"`
 	Event148AdmissionSHA256                    string         `json:"event148_admission_sha256"`
 	Event148AppliedCapacityBytes               uint64         `json:"event148_applied_capacity_bytes"`
 	PlanningSubjectSHA256                      string         `json:"planning_subject_sha256"`
@@ -90,10 +92,11 @@ type OperationalCapacityAuthorizationAdmission struct {
 }
 
 // AdmitOperationalCapacityAuthorization validates short-lived, independently
-// reviewed external authorization evidence for the exact Event149 request. A
-// successful admission records development evidence only; it still does not
+// reviewed external authorization evidence for the exact Event149 request. The
+// request must reconstruct from the exact Event148 application admission bytes.
+// A successful admission records development evidence only; it still does not
 // authorize operational use, installation, runtime action, or filesystem work.
-func AdmitOperationalCapacityAuthorization(requestRaw, evidenceRaw []byte, admissionUnix int64) (OperationalCapacityAuthorizationAdmission, error) {
+func AdmitOperationalCapacityAuthorization(applicationRaw, requestRaw, evidenceRaw []byte, admissionUnix int64) (OperationalCapacityAuthorizationAdmission, error) {
 	request, err := DecodeStrictJSONBytes[OperationalCapacityUseRequest](requestRaw)
 	if err != nil {
 		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("decode Event149 operational-capacity request: %w", err)
@@ -104,7 +107,7 @@ func AdmitOperationalCapacityAuthorization(requestRaw, evidenceRaw []byte, admis
 	if !validUpperSHA256(request.RequestSHA256) || request.RequestSHA256 != operationalCapacityUseRequestIdentity(request) {
 		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event149 operational-capacity request semantic identity is invalid")
 	}
-	if !validUpperSHA256(request.PlanningSubjectSHA256) || request.RequestedOperationalCapacityBytes == 0 || !request.ExactApplicationBinding || !request.FullAppliedCapacityRequested || !request.ExternalOperationalAuthorizationRequired || !request.IndependentOperationalReviewRequired {
+	if !validUpperSHA256(request.Event148AdmissionDocumentSHA256) || !validUpperSHA256(request.Event148AdmissionSHA256) || !validUpperSHA256(request.PlanningSubjectSHA256) || request.RequestedOperationalCapacityBytes == 0 || !request.ExactApplicationBinding || !request.FullAppliedCapacityRequested || !request.ExternalOperationalAuthorizationRequired || !request.IndependentOperationalReviewRequired {
 		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event149 operational-capacity request is incomplete")
 	}
 	if request.CapacityUsableForInstallation || request.RuntimeCapacityClaimed || request.ProductionCapacityAuthorized || request.FilesystemObservationPerformedByGate || request.FilesystemMutationAuthorizedByGate || request.RuntimeActionAuthorizedByGate || request.DeletionAuthorizedByGate || request.OperationalCapacityUseAuthorizedByGate || !request.DevelopmentEvidenceOnly || !request.PlanningOnly || request.ProductionScopeIncluded || safetyBoundaryOpened(request.Safety) {
@@ -112,6 +115,18 @@ func AdmitOperationalCapacityAuthorization(requestRaw, evidenceRaw []byte, admis
 	}
 	if request.RequestUnix <= 0 || request.ExpiresAtUnix <= request.RequestUnix || request.RequestUnix > math.MaxInt64-MaxOperationalCapacityUseRequestTTLSeconds || request.ExpiresAtUnix-request.RequestUnix > MaxOperationalCapacityUseRequestTTLSeconds {
 		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event149 operational-capacity request window is invalid")
+	}
+
+	expectedRequest, err := BuildOperationalCapacityUseRequest(applicationRaw, request.RequestUnix, request.ExpiresAtUnix)
+	if err != nil {
+		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("rebuild Event149 operational-capacity request from Event148 application: %w", err)
+	}
+	if request.RequestSHA256 != expectedRequest.RequestSHA256 ||
+		request.Event148AdmissionDocumentSHA256 != expectedRequest.Event148AdmissionDocumentSHA256 ||
+		request.Event148AdmissionSHA256 != expectedRequest.Event148AdmissionSHA256 ||
+		request.PlanningSubjectSHA256 != expectedRequest.PlanningSubjectSHA256 ||
+		request.RequestedOperationalCapacityBytes != expectedRequest.RequestedOperationalCapacityBytes {
+		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event149 operational-capacity request does not reconstruct from the exact Event148 application")
 	}
 
 	evidence, err := DecodeStrictJSONBytes[OperationalCapacityAuthorizationEvidence](evidenceRaw)
@@ -125,7 +140,13 @@ func AdmitOperationalCapacityAuthorization(requestRaw, evidenceRaw []byte, admis
 		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event150 authorization evidence semantic identity is invalid")
 	}
 	requestDocumentSHA256 := upperSHA256Bytes(requestRaw)
-	if evidence.Event149RequestDocumentSHA256 != requestDocumentSHA256 || evidence.Event149RequestSHA256 != request.RequestSHA256 || evidence.Event148AdmissionSHA256 != request.Event148AdmissionSHA256 || evidence.Event148AppliedCapacityBytes != request.RequestedOperationalCapacityBytes || evidence.PlanningSubjectSHA256 != request.PlanningSubjectSHA256 || !evidence.ExactRequestBinding {
+	if evidence.Event149RequestDocumentSHA256 != requestDocumentSHA256 ||
+		evidence.Event149RequestSHA256 != request.RequestSHA256 ||
+		evidence.Event148AdmissionDocumentSHA256 != request.Event148AdmissionDocumentSHA256 ||
+		evidence.Event148AdmissionSHA256 != request.Event148AdmissionSHA256 ||
+		evidence.Event148AppliedCapacityBytes != request.RequestedOperationalCapacityBytes ||
+		evidence.PlanningSubjectSHA256 != request.PlanningSubjectSHA256 ||
+		!evidence.ExactRequestBinding {
 		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event150 authorization evidence is not bound to the exact Event149 request")
 	}
 	if !validOpaqueID(evidence.AuthorizationAuthorityID) || !validOpaqueID(evidence.ReviewerID) || evidence.AuthorizationAuthorityID == evidence.ReviewerID {
@@ -140,8 +161,24 @@ func AdmitOperationalCapacityAuthorization(requestRaw, evidenceRaw []byte, admis
 	if evidence.Synthetic || evidence.Revoked || !evidence.ReviewComplete || !evidence.DevelopmentEvidenceOnly || evidence.OperationalCapacityUseAuthorized || evidence.InstallationUseAuthorized || evidence.RuntimeCapacityClaimed || evidence.ProductionCapacityAuthorized || evidence.FilesystemObservationAuthorized || evidence.FilesystemMutationAuthorized || evidence.RuntimeActionAuthorized || evidence.DeletionAuthorized || evidence.ProductionScopeIncluded || safetyBoundaryOpened(evidence.Safety) {
 		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event150 authorization evidence boundary is invalid")
 	}
-	if !validUpperSHA256(evidence.AuthorizationDecisionSHA256) || !validUpperSHA256(evidence.IndependentReviewSHA256) || evidence.AuthorizationDecisionSHA256 == evidence.IndependentReviewSHA256 || evidence.AuthorizationDecisionSHA256 == request.PlanningSubjectSHA256 || evidence.IndependentReviewSHA256 == request.PlanningSubjectSHA256 {
-		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event150 authorization evidence hashes are invalid or reused")
+
+	protectedEvidence := map[string]struct{}{
+		requestDocumentSHA256:                   {},
+		request.RequestSHA256:                   {},
+		request.Event148AdmissionDocumentSHA256: {},
+		request.Event148AdmissionSHA256:         {},
+		request.PlanningSubjectSHA256:           {},
+	}
+	for _, evidenceSHA := range []string{evidence.AuthorizationDecisionSHA256, evidence.IndependentReviewSHA256} {
+		if !validUpperSHA256(evidenceSHA) {
+			return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event150 authorization evidence contains an invalid evidence identity")
+		}
+		if _, reused := protectedEvidence[evidenceSHA]; reused {
+			return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event150 authorization evidence reuses upstream request or application evidence")
+		}
+	}
+	if evidence.AuthorizationDecisionSHA256 == evidence.IndependentReviewSHA256 {
+		return OperationalCapacityAuthorizationAdmission{}, fmt.Errorf("Event150 authorization decision and independent review evidence are not distinct")
 	}
 
 	result := OperationalCapacityAuthorizationAdmission{
@@ -150,6 +187,7 @@ func AdmitOperationalCapacityAuthorization(requestRaw, evidenceRaw []byte, admis
 		ParentEvent:                                OperationalCapacityAuthorizationParentEventNumber,
 		Event149RequestDocumentSHA256:              requestDocumentSHA256,
 		Event149RequestSHA256:                      request.RequestSHA256,
+		Event148AdmissionDocumentSHA256:            request.Event148AdmissionDocumentSHA256,
 		Event148AdmissionSHA256:                    request.Event148AdmissionSHA256,
 		Event148AppliedCapacityBytes:               request.RequestedOperationalCapacityBytes,
 		PlanningSubjectSHA256:                      request.PlanningSubjectSHA256,

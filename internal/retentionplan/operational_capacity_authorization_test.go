@@ -7,10 +7,11 @@ import (
 )
 
 type operationalCapacityAuthorizationFixture struct {
-	request       OperationalCapacityUseRequest
-	requestRaw    []byte
-	evidence      OperationalCapacityAuthorizationEvidence
-	admissionUnix int64
+	applicationRaw []byte
+	request        OperationalCapacityUseRequest
+	requestRaw     []byte
+	evidence       OperationalCapacityAuthorizationEvidence
+	admissionUnix  int64
 }
 
 func validOperationalCapacityAuthorizationFixture(t *testing.T, authorizedAtUnix int64) operationalCapacityAuthorizationFixture {
@@ -30,6 +31,7 @@ func validOperationalCapacityAuthorizationFixture(t *testing.T, authorizedAtUnix
 		ParentEvent:                        OperationalCapacityAuthorizationParentEventNumber,
 		Event149RequestDocumentSHA256:      upperSHA256Bytes(requestRaw),
 		Event149RequestSHA256:              request.RequestSHA256,
+		Event148AdmissionDocumentSHA256:    request.Event148AdmissionDocumentSHA256,
 		Event148AdmissionSHA256:            request.Event148AdmissionSHA256,
 		Event148AppliedCapacityBytes:       request.RequestedOperationalCapacityBytes,
 		PlanningSubjectSHA256:              request.PlanningSubjectSHA256,
@@ -59,10 +61,11 @@ func validOperationalCapacityAuthorizationFixture(t *testing.T, authorizedAtUnix
 	}
 	evidence.EvidenceSHA256 = operationalCapacityAuthorizationEvidenceIdentity(evidence)
 	return operationalCapacityAuthorizationFixture{
-		request:       request,
-		requestRaw:    requestRaw,
-		evidence:      evidence,
-		admissionUnix: authorizedAtUnix + 1,
+		applicationRaw: requestFixture.applicationRaw,
+		request:        request,
+		requestRaw:     requestRaw,
+		evidence:       evidence,
+		admissionUnix:  authorizedAtUnix + 1,
 	}
 }
 
@@ -78,14 +81,20 @@ func marshalOperationalCapacityAuthorizationEvidence(t *testing.T, evidence Oper
 func TestAdmitOperationalCapacityAuthorizationRecordsEvidenceWithoutOperationalUseAuthority(t *testing.T) {
 	fixture := validOperationalCapacityAuthorizationFixture(t, 1_805_000_000)
 	evidenceRaw := marshalOperationalCapacityAuthorizationEvidence(t, fixture.evidence)
-	result, err := AdmitOperationalCapacityAuthorization(fixture.requestRaw, evidenceRaw, fixture.admissionUnix)
+	result, err := AdmitOperationalCapacityAuthorization(fixture.applicationRaw, fixture.requestRaw, evidenceRaw, fixture.admissionUnix)
 	if err != nil {
 		t.Fatalf("AdmitOperationalCapacityAuthorization: %v", err)
 	}
 	if result.SchemaVersion != OperationalCapacityAuthorizationAdmissionSchemaVersion || result.Event != OperationalCapacityAuthorizationEventNumber || result.ParentEvent != OperationalCapacityAuthorizationParentEventNumber {
 		t.Fatal("unexpected Event150 authorization admission identity")
 	}
-	if result.Event149RequestDocumentSHA256 != upperSHA256Bytes(fixture.requestRaw) || result.Event149RequestSHA256 != fixture.request.RequestSHA256 || result.Event148AdmissionSHA256 != fixture.request.Event148AdmissionSHA256 || result.Event148AppliedCapacityBytes != fixture.request.RequestedOperationalCapacityBytes || result.PlanningSubjectSHA256 != fixture.request.PlanningSubjectSHA256 || result.AuthorizationEvidenceDocumentSHA256 != upperSHA256Bytes(evidenceRaw) {
+	if result.Event149RequestDocumentSHA256 != upperSHA256Bytes(fixture.requestRaw) ||
+		result.Event149RequestSHA256 != fixture.request.RequestSHA256 ||
+		result.Event148AdmissionDocumentSHA256 != fixture.request.Event148AdmissionDocumentSHA256 ||
+		result.Event148AdmissionSHA256 != fixture.request.Event148AdmissionSHA256 ||
+		result.Event148AppliedCapacityBytes != fixture.request.RequestedOperationalCapacityBytes ||
+		result.PlanningSubjectSHA256 != fixture.request.PlanningSubjectSHA256 ||
+		result.AuthorizationEvidenceDocumentSHA256 != upperSHA256Bytes(evidenceRaw) {
 		t.Fatal("Event150 authorization admission lost exact request/upstream/evidence binding")
 	}
 	if result.AuthorizedOperationalCapacityBytes != fixture.request.RequestedOperationalCapacityBytes || !result.FreshAuthorizationEvidence || !result.ExactRequestBinding || !result.FullRequestedCapacityAuthorization || !result.IndependentAuthorizationReview || !result.ExternalAuthorizationEvidenceAdmissible || !result.SeparateOperationalCapacityUseGateRequired {
@@ -105,11 +114,11 @@ func TestAdmitOperationalCapacityAuthorizationRecordsEvidenceWithoutOperationalU
 func TestAdmitOperationalCapacityAuthorizationIsDeterministic(t *testing.T) {
 	fixture := validOperationalCapacityAuthorizationFixture(t, 1_805_000_100)
 	raw := marshalOperationalCapacityAuthorizationEvidence(t, fixture.evidence)
-	first, err := AdmitOperationalCapacityAuthorization(fixture.requestRaw, raw, fixture.admissionUnix)
+	first, err := AdmitOperationalCapacityAuthorization(fixture.applicationRaw, fixture.requestRaw, raw, fixture.admissionUnix)
 	if err != nil {
 		t.Fatalf("first admission: %v", err)
 	}
-	second, err := AdmitOperationalCapacityAuthorization(fixture.requestRaw, raw, fixture.admissionUnix)
+	second, err := AdmitOperationalCapacityAuthorization(fixture.applicationRaw, fixture.requestRaw, raw, fixture.admissionUnix)
 	if err != nil {
 		t.Fatalf("second admission: %v", err)
 	}
@@ -136,7 +145,7 @@ func TestAdmitOperationalCapacityAuthorizationRejectsSyntheticRevokedPartialExpi
 			candidate := fixture.evidence
 			tc.mutate(&candidate)
 			candidate.EvidenceSHA256 = operationalCapacityAuthorizationEvidenceIdentity(candidate)
-			if _, err := AdmitOperationalCapacityAuthorization(fixture.requestRaw, marshalOperationalCapacityAuthorizationEvidence(t, candidate), tc.admissionUnix); err == nil {
+			if _, err := AdmitOperationalCapacityAuthorization(fixture.applicationRaw, fixture.requestRaw, marshalOperationalCapacityAuthorizationEvidence(t, candidate), tc.admissionUnix); err == nil {
 				t.Fatalf("%s Event150 authorization evidence was accepted", tc.name)
 			}
 		})
@@ -166,12 +175,44 @@ func TestAdmitOperationalCapacityAuthorizationRejectsRequestDriftOrOperationalAu
 			evidence := fixture.evidence
 			evidence.Event149RequestDocumentSHA256 = upperSHA256Bytes(raw)
 			evidence.Event149RequestSHA256 = request.RequestSHA256
+			evidence.Event148AdmissionDocumentSHA256 = request.Event148AdmissionDocumentSHA256
+			evidence.Event148AdmissionSHA256 = request.Event148AdmissionSHA256
+			evidence.Event148AppliedCapacityBytes = request.RequestedOperationalCapacityBytes
 			evidence.AuthorizedOperationalCapacityBytes = request.RequestedOperationalCapacityBytes
 			evidence.EvidenceSHA256 = operationalCapacityAuthorizationEvidenceIdentity(evidence)
-			if _, err := AdmitOperationalCapacityAuthorization(raw, marshalOperationalCapacityAuthorizationEvidence(t, evidence), fixture.admissionUnix); err == nil {
+			if _, err := AdmitOperationalCapacityAuthorization(fixture.applicationRaw, raw, marshalOperationalCapacityAuthorizationEvidence(t, evidence), fixture.admissionUnix); err == nil {
 				t.Fatalf("%s Event149 request drift was accepted", tc.name)
 			}
 		})
+	}
+}
+
+func TestAdmitOperationalCapacityAuthorizationRejectsSelfConsistentForgedEvent148Chain(t *testing.T) {
+	fixture := validOperationalCapacityAuthorizationFixture(t, 1_805_000_350)
+
+	forged := fixture.request
+	forged.Event148AdmissionDocumentSHA256 = upperSHA256Bytes([]byte("forged-event148-application-document"))
+	forged.Event148AdmissionSHA256 = upperSHA256Bytes([]byte("forged-event148-application-admission"))
+	forged.PlanningSubjectSHA256 = upperSHA256Bytes([]byte("forged-event148-planning-subject"))
+	forged.RequestedOperationalCapacityBytes++
+	forged.RequestSHA256 = operationalCapacityUseRequestIdentity(forged)
+	forgedRaw, err := json.Marshal(forged)
+	if err != nil {
+		t.Fatalf("marshal forged Event149 request: %v", err)
+	}
+
+	evidence := fixture.evidence
+	evidence.Event149RequestDocumentSHA256 = upperSHA256Bytes(forgedRaw)
+	evidence.Event149RequestSHA256 = forged.RequestSHA256
+	evidence.Event148AdmissionDocumentSHA256 = forged.Event148AdmissionDocumentSHA256
+	evidence.Event148AdmissionSHA256 = forged.Event148AdmissionSHA256
+	evidence.Event148AppliedCapacityBytes = forged.RequestedOperationalCapacityBytes
+	evidence.PlanningSubjectSHA256 = forged.PlanningSubjectSHA256
+	evidence.AuthorizedOperationalCapacityBytes = forged.RequestedOperationalCapacityBytes
+	evidence.EvidenceSHA256 = operationalCapacityAuthorizationEvidenceIdentity(evidence)
+
+	if _, err := AdmitOperationalCapacityAuthorization(fixture.applicationRaw, forgedRaw, marshalOperationalCapacityAuthorizationEvidence(t, evidence), fixture.admissionUnix); err == nil {
+		t.Fatal("Event150 accepted a self-consistent Event149 request that did not reconstruct from the exact Event148 application")
 	}
 }
 
@@ -187,22 +228,29 @@ func TestAdmitOperationalCapacityAuthorizationRejectsUnknownFieldsEvidenceReuseA
 	if err != nil {
 		t.Fatalf("marshal unknown-field Event150 evidence: %v", err)
 	}
-	if _, err := AdmitOperationalCapacityAuthorization(fixture.requestRaw, unknownRaw, fixture.admissionUnix); err == nil {
+	if _, err := AdmitOperationalCapacityAuthorization(fixture.applicationRaw, fixture.requestRaw, unknownRaw, fixture.admissionUnix); err == nil {
 		t.Fatal("Event150 accepted authorization evidence with an unknown field")
 	}
 
 	reused := fixture.evidence
 	reused.IndependentReviewSHA256 = reused.AuthorizationDecisionSHA256
 	reused.EvidenceSHA256 = operationalCapacityAuthorizationEvidenceIdentity(reused)
-	if _, err := AdmitOperationalCapacityAuthorization(fixture.requestRaw, marshalOperationalCapacityAuthorizationEvidence(t, reused), fixture.admissionUnix); err == nil {
+	if _, err := AdmitOperationalCapacityAuthorization(fixture.applicationRaw, fixture.requestRaw, marshalOperationalCapacityAuthorizationEvidence(t, reused), fixture.admissionUnix); err == nil {
 		t.Fatal("Event150 accepted reused authorization/review evidence")
+	}
+
+	upstreamReuse := fixture.evidence
+	upstreamReuse.AuthorizationDecisionSHA256 = fixture.request.RequestSHA256
+	upstreamReuse.EvidenceSHA256 = operationalCapacityAuthorizationEvidenceIdentity(upstreamReuse)
+	if _, err := AdmitOperationalCapacityAuthorization(fixture.applicationRaw, fixture.requestRaw, marshalOperationalCapacityAuthorizationEvidence(t, upstreamReuse), fixture.admissionUnix); err == nil {
+		t.Fatal("Event150 accepted authorization evidence that reused an upstream request identity")
 	}
 
 	overbroad := fixture.evidence
 	overbroad.OperationalCapacityUseAuthorized = true
 	overbroad.RuntimeActionAuthorized = true
 	overbroad.EvidenceSHA256 = operationalCapacityAuthorizationEvidenceIdentity(overbroad)
-	if _, err := AdmitOperationalCapacityAuthorization(fixture.requestRaw, marshalOperationalCapacityAuthorizationEvidence(t, overbroad), fixture.admissionUnix); err == nil {
+	if _, err := AdmitOperationalCapacityAuthorization(fixture.applicationRaw, fixture.requestRaw, marshalOperationalCapacityAuthorizationEvidence(t, overbroad), fixture.admissionUnix); err == nil {
 		t.Fatal("Event150 accepted evidence granting operational/runtime authority")
 	}
 }
