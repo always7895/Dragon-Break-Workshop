@@ -7,9 +7,9 @@ import (
 )
 
 type capacitySettlementFixture struct {
-	admission     PostDeleteEvidenceAdmission
-	admissionRaw  []byte
-	evidence      CapacitySettlementEvidence
+	admission      PostDeleteEvidenceAdmission
+	admissionRaw   []byte
+	evidence       CapacitySettlementEvidence
 	settlementUnix int64
 }
 
@@ -149,7 +149,10 @@ func TestAdmitCapacitySettlementRejectsAdmissionDriftOrAuthorityWidening(t *test
 		name   string
 		mutate func(*PostDeleteEvidenceAdmission)
 	}{
-		{name: "capacity-credit-pregranted", mutate: func(v *PostDeleteEvidenceAdmission) { v.CapacityCreditBytes = 1; v.CapacityCreditAuthorizedByGate = true }},
+		{name: "capacity-credit-pregranted", mutate: func(v *PostDeleteEvidenceAdmission) {
+			v.CapacityCreditBytes = 1
+			v.CapacityCreditAuthorizedByGate = true
+		}},
 		{name: "confirmed-measured-drift", mutate: func(v *PostDeleteEvidenceAdmission) { v.ConfirmedReclaimBytes++ }},
 		{name: "filesystem-authority", mutate: func(v *PostDeleteEvidenceAdmission) { v.FilesystemMutationAuthorizedByGate = true }},
 	}
