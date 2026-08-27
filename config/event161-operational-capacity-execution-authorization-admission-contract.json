@@ -1,0 +1,116 @@
+{
+  "schema_version": "modops.event161-operational-capacity-execution-authorization-admission-contract.v1",
+  "event": 161,
+  "parent_event": 160,
+  "development_only": true,
+  "planning_only": true,
+  "production_scope_included": false,
+  "validated_event160_request_receipt_required": true,
+  "exact_event160_request_reconstruction_required": true,
+  "fresh_external_execution_authorization_evidence_required": true,
+  "independent_execution_authorization_review_required": true,
+  "exact_bounded_capacity_binding_required": true,
+  "max_evidence_ttl_seconds": 5,
+  "separate_operational_execution_gate_required": true,
+  "operational_capacity_use_authorized_by_gate": false,
+  "operational_capacity_use_performed_by_gate": false,
+  "capacity_usable_for_installation": false,
+  "runtime_capacity_claim_authorized": false,
+  "production_capacity_authorized": false,
+  "filesystem_observation_authorized_by_gate": false,
+  "filesystem_mutation_authorized_by_gate": false,
+  "runtime_action_authorized_by_gate": false,
+  "deletion_authorized_by_gate": false,
+  "scheme_b_routing_isolation_required": true,
+  "exact_workflow_allowlist_size": 16,
+  "dedicated_automatic_validator_count": 1,
+  "protected_historical_validator_count": 11,
+  "protected_manual_only_compatibility_workflow_count": 4,
+  "routing_head_workflow_tree_equality_required": true,
+  "validation_head_routing_base_ancestry_required": true,
+  "isolated_event161_delta_required": true,
+  "automatic_push_prohibited": true,
+  "automatic_schedule_prohibited": true,
+  "validation_receipt_path": "config/event161-operational-capacity-execution-authorization-admission-validation-receipt.json",
+  "validation_receipt_required_only_after_implementation_validation": true,
+  "receipt_containing_head_requires_independent_revalidation": true,
+  "receipt_complete_validation_lane_evidence_required": true,
+  "receipt_routing_base_ancestry_required": true,
+  "receipt_complete_bound_file_coverage_required": true,
+  "required_tests": [
+    "TestAdmitOperationalCapacityExecutionAuthorizationRecordsBoundedAuthorizationWithoutOperationalUse",
+    "TestAdmitOperationalCapacityExecutionAuthorizationRejectsInvalidExternalEvidence",
+    "TestAdmitOperationalCapacityExecutionAuthorizationRejectsForgedRequestUnknownFieldsAndEvidenceReuse",
+    "TestEvent161OperationalCapacityExecutionAuthorizationAdmissionContractBindings",
+    "TestEvent161OperationalCapacityExecutionAuthorizationAdmissionOptionalReceiptStructure"
+  ],
+  "bound_files": {
+    ".github/workflows/pr-event161-operational-capacity-execution-authorization-admission-self-hosted-validation.yml": {
+      "git_blob_sha": "f27fbd40759a2afec4daaa3a793d8998c558cc98"
+    },
+    "config/event161-operational-capacity-execution-authorization-admission-policy.json": {
+      "git_blob_sha": "35c68aae07fd50b1cdd180df81f80cee2b47f728"
+    },
+    "internal/retentionplan/operational_capacity_execution_authorization_admission.go": {
+      "git_blob_sha": "298156fad7eae36d4fc10edf1197e5da754927d1"
+    },
+    "internal/retentionplan/operational_capacity_execution_authorization_admission_test.go": {
+      "git_blob_sha": "5af595c45e03be09d878a57efb4e9a1212136999"
+    },
+    "internal/retentionplan/operational_capacity_execution_authorization_admission_contract_test.go": {
+      "git_blob_sha": "ad4477b59ef47cb4760038f5493bab9e85d7d24c"
+    },
+    "internal/retentionplan/operational_capacity_execution_authorization_admission_receipt_test.go": {
+      "git_blob_sha": "1dc11dc49e4f60d84981f68565b94daafb52db31"
+    },
+    "validation/checkpoints/event161-operational-capacity-execution-authorization-admission-v1.json": {
+      "git_blob_sha": "2d21ec6f9f15115d4e3708fb571bec160edcc46a"
+    },
+    "config/event160-operational-capacity-execution-authorization-request-validation-receipt.json": {
+      "git_blob_sha": "af35384690788891bf1f40c4306c1a05ceb974af"
+    },
+    "config/event160-operational-capacity-execution-authorization-request-contract.json": {
+      "git_blob_sha": "000859ccd66120e8a0677d406c1c9ce11d7f56f6"
+    },
+    "internal/retentionplan/operational_capacity_execution_authorization_request.go": {
+      "git_blob_sha": "fa6d5b1806cca1080831592da0206d73ff6fcfc3"
+    },
+    "internal/retentionplan/operational_capacity_execution_authorization_request_test.go": {
+      "git_blob_sha": "3c9202595165f487079bb08bfdc26b99ec9b219a"
+    }
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_facing_output": false,
+    "development_commit_identity_allowed_in_public_facing_output": false,
+    "local_absolute_path_allowed_in_public_facing_output": false,
+    "profile_name_allowed_in_public_facing_output": false,
+    "os_account_name_allowed_in_public_facing_output": false,
+    "installation_identity_allowed_in_public_facing_output": false,
+    "workflow_job_check_artifact_identity_allowed_in_public_facing_output": false
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "production_merge_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  }
+}
