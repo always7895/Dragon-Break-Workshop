@@ -1,0 +1,23 @@
+{
+  "schema_version": "modops.event148-capacity-application-validation-request.v1",
+  "event": 148,
+  "parent_event": 147,
+  "development_only": true,
+  "planning_only": true,
+  "requested_validation": [
+    "exact_event147_settlement_binding",
+    "strict_capacity_application_admission",
+    "full_development_credit_consumption",
+    "identity_independence_and_freshness",
+    "operational_authority_remains_closed",
+    "repository_regression_and_secret_scan_continuity",
+    "reproducible_windows_and_read_only_hardware",
+    "self_hosted_codeql_sarif"
+  ],
+  "real_external_application_evidence_required_for_real_admission": true,
+  "synthetic_fixture_is_real_application_evidence": false,
+  "capacity_usable_for_installation": false,
+  "runtime_capacity_claim_authorized": false,
+  "production_capacity_authorized": false,
+  "separate_future_operational_capacity_gate_required": true
+}
