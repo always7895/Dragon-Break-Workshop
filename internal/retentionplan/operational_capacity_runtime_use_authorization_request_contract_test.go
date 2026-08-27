@@ -25,6 +25,9 @@ func TestEvent164OperationalCapacityRuntimeUseAuthorizationRequestContractBindin
 		ValidatedEvent163ExecutionCommitReceiptRequired      bool     `json:"validated_event163_execution_commit_receipt_required"`
 		ExactEvent163ExecutionCommitReconstructionRequired   bool     `json:"exact_event163_execution_commit_reconstruction_required"`
 		AuthorizationWindowRevalidationRequired              bool     `json:"authorization_window_revalidation_required"`
+		AuthorizationWindowRevalidationScope                 string   `json:"authorization_window_revalidation_scope"`
+		MaxEvent163CommitToRequestDelaySeconds               int64    `json:"max_event163_commit_to_request_delay_seconds"`
+		UpstreamExecutionAuthorizationReusableForRuntimeUse  bool     `json:"upstream_execution_authorization_reusable_for_runtime_use"`
 		ExactBoundedCapacityBindingRequired                  bool     `json:"exact_bounded_capacity_binding_required"`
 		FreshExternalRuntimeUseAuthorizationRequired         bool     `json:"fresh_external_runtime_use_authorization_required"`
 		IndependentRuntimeUseAuthorizationReviewRequired     bool     `json:"independent_runtime_use_authorization_review_required"`
@@ -69,7 +72,7 @@ func TestEvent164OperationalCapacityRuntimeUseAuthorizationRequestContractBindin
 	if contract.SchemaVersion != "modops.event164-operational-capacity-runtime-use-authorization-request-contract.v1" || contract.Event != 164 || contract.ParentEvent != 163 {
 		t.Fatal("unexpected Event164 contract identity")
 	}
-	if !contract.DevelopmentOnly || !contract.PlanningOnly || contract.ProductionScopeIncluded || !contract.ValidatedEvent163ExecutionCommitReceiptRequired || !contract.ExactEvent163ExecutionCommitReconstructionRequired || !contract.AuthorizationWindowRevalidationRequired || !contract.ExactBoundedCapacityBindingRequired || !contract.FreshExternalRuntimeUseAuthorizationRequired || !contract.IndependentRuntimeUseAuthorizationReviewRequired || !contract.SeparateRuntimeUseAuthorizationAdmissionGateRequired || !contract.SeparateRuntimeOperationalUseGateRequired {
+	if !contract.DevelopmentOnly || !contract.PlanningOnly || contract.ProductionScopeIncluded || !contract.ValidatedEvent163ExecutionCommitReceiptRequired || !contract.ExactEvent163ExecutionCommitReconstructionRequired || !contract.AuthorizationWindowRevalidationRequired || contract.AuthorizationWindowRevalidationScope != "EVENT163_COMMIT_TIME_ONLY" || contract.MaxEvent163CommitToRequestDelaySeconds != OperationalCapacityRuntimeUseAuthorizationRequestMaxCommitDelaySeconds || contract.UpstreamExecutionAuthorizationReusableForRuntimeUse || !contract.ExactBoundedCapacityBindingRequired || !contract.FreshExternalRuntimeUseAuthorizationRequired || !contract.IndependentRuntimeUseAuthorizationReviewRequired || !contract.SeparateRuntimeUseAuthorizationAdmissionGateRequired || !contract.SeparateRuntimeOperationalUseGateRequired {
 		t.Fatal("Event164 contract fail-closed prerequisites are incomplete")
 	}
 	if contract.OperationalCapacityUseAuthorizedByGate || contract.OperationalCapacityUsePerformedByGate || contract.CapacityUsableForInstallation || contract.RuntimeCapacityClaimAuthorized || contract.ProductionCapacityAuthorized || contract.FilesystemObservationAuthorizedByGate || contract.FilesystemMutationAuthorizedByGate || contract.RuntimeActionAuthorizedByGate || contract.DeletionAuthorizedByGate {
