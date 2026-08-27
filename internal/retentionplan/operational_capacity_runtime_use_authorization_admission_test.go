@@ -7,21 +7,21 @@ import (
 )
 
 type event165Inputs struct {
-	blockadeRaw              []byte
-	changeRequestRaw         []byte
-	decisionEvidenceRaw      []byte
-	decisionAdmissionRaw     []byte
-	useRequestRaw            []byte
-	useAuthorizationEvidence []byte
+	blockadeRaw               []byte
+	changeRequestRaw          []byte
+	decisionEvidenceRaw       []byte
+	decisionAdmissionRaw      []byte
+	useRequestRaw             []byte
+	useAuthorizationEvidence  []byte
 	useAuthorizationAdmission []byte
-	planRaw                  []byte
-	executionRequestRaw      []byte
-	executionEvidenceRaw     []byte
-	executionAdmissionRaw    []byte
-	preflightRaw             []byte
-	executionCommitRaw       []byte
-	requestRaw               []byte
-	evidenceRaw              []byte
+	planRaw                   []byte
+	executionRequestRaw       []byte
+	executionEvidenceRaw      []byte
+	executionAdmissionRaw     []byte
+	preflightRaw              []byte
+	executionCommitRaw        []byte
+	requestRaw                []byte
+	evidenceRaw               []byte
 }
 
 func event165ValidInputs(t *testing.T) event165Inputs {
