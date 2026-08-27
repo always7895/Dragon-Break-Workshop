@@ -16,22 +16,22 @@ func TestEvent147CapacitySettlementContractBindsExactDevelopmentFiles(t *testing
 		t.Fatalf("read Event147 contract: %v", err)
 	}
 	var contract struct {
-		SchemaVersion                                 string `json:"schema_version"`
-		Event                                         int    `json:"event"`
-		ParentEvent                                   int    `json:"parent_event"`
-		DevelopmentOnly                               bool   `json:"development_only"`
-		PlanningOnly                                  bool   `json:"planning_only"`
-		ValidatedEvent146ReceiptRequired              bool   `json:"validated_event146_post_delete_evidence_admission_receipt_required"`
-		ExactEvent146AdmissionBindingRequired         bool   `json:"exact_event146_admission_binding_required"`
-		StrictRawSettlementAdmissionRequired          bool   `json:"strict_raw_json_settlement_admission_required"`
-		IndependentSettlementReviewRequired           bool   `json:"independent_settlement_authority_reviewer_required"`
-		FullConfirmedReclaimSettlementRequired        bool   `json:"full_confirmed_reclaim_settlement_required"`
-		DevelopmentCapacityCreditMayBeRecorded        bool   `json:"development_capacity_credit_may_be_recorded"`
-		CapacityCreditUsableForInstallation           bool   `json:"capacity_credit_usable_for_installation"`
-		RuntimeCapacityClaimAuthorized                bool   `json:"runtime_capacity_claim_authorized"`
-		ProductionCapacityCreditAuthorized            bool   `json:"production_capacity_credit_authorized"`
-		SeparateCapacityApplicationGateRequired       bool   `json:"separate_capacity_application_gate_required"`
-		BoundFiles                                    map[string]struct {
+		SchemaVersion                           string `json:"schema_version"`
+		Event                                   int    `json:"event"`
+		ParentEvent                             int    `json:"parent_event"`
+		DevelopmentOnly                         bool   `json:"development_only"`
+		PlanningOnly                            bool   `json:"planning_only"`
+		ValidatedEvent146ReceiptRequired        bool   `json:"validated_event146_post_delete_evidence_admission_receipt_required"`
+		ExactEvent146AdmissionBindingRequired   bool   `json:"exact_event146_admission_binding_required"`
+		StrictRawSettlementAdmissionRequired    bool   `json:"strict_raw_json_settlement_admission_required"`
+		IndependentSettlementReviewRequired     bool   `json:"independent_settlement_authority_reviewer_required"`
+		FullConfirmedReclaimSettlementRequired  bool   `json:"full_confirmed_reclaim_settlement_required"`
+		DevelopmentCapacityCreditMayBeRecorded  bool   `json:"development_capacity_credit_may_be_recorded"`
+		CapacityCreditUsableForInstallation     bool   `json:"capacity_credit_usable_for_installation"`
+		RuntimeCapacityClaimAuthorized          bool   `json:"runtime_capacity_claim_authorized"`
+		ProductionCapacityCreditAuthorized      bool   `json:"production_capacity_credit_authorized"`
+		SeparateCapacityApplicationGateRequired bool   `json:"separate_capacity_application_gate_required"`
+		BoundFiles                              map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
 		} `json:"bound_files"`
 		SafetyBoundary map[string]bool `json:"safety_boundary"`
