@@ -33,7 +33,7 @@
       "git_blob_sha": "dc99163842e26b37830d5698c50f480b4ff03999"
     },
     "internal/retentionplan/operational_capacity_authorization.go": {
-      "git_blob_sha": "32da8dba21e7db5bf14454d9d6a93d688edf4f1b"
+      "git_blob_sha": "10d5550bfabda2ec427d7c562b2768fb85357af4"
     },
     "internal/retentionplan/operational_capacity_authorization_test.go": {
       "git_blob_sha": "921b41136658bf3c5e0816267a71adef898a9490"
@@ -42,7 +42,7 @@
       "git_blob_sha": "f0fb4ed236f338726c192aa7fa9c133cc9f5c535"
     },
     "internal/retentionplan/operational_capacity_authorization_receipt_test.go": {
-      "git_blob_sha": "68482e935868b0c3c5ae975d7b81193cc8d5d355"
+      "git_blob_sha": "a9e85b9afbcd5e6a9b89a23078abdfc5a34b3be0"
     },
     "validation/checkpoints/event150-operational-capacity-authorization-v1.json": {
       "git_blob_sha": "a61300aabf91b3d7f3966069efcc7a71f170756b"
