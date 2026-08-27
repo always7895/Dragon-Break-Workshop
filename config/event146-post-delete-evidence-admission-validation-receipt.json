@@ -1,0 +1,137 @@
+{
+  "schema_version": "modops.event146-post-delete-evidence-admission-validation-receipt.v1",
+  "event": 146,
+  "parent_event": 145,
+  "scope": "EXECUTION_NEUTRAL_POST_DELETE_EVIDENCE_ADMISSION_ONLY",
+  "development_only": true,
+  "planning_only": true,
+  "production_scope_included": false,
+  "status": "VALIDATED_IMPLEMENTATION_PENDING_RECEIPT_HEAD_REVALIDATION",
+  "non_self_validating_receipt": true,
+  "implementation_validation_completed_before_receipt_creation": true,
+  "receipt_commit_validates_itself": false,
+  "receipt_containing_head_requires_independent_revalidation": true,
+  "implementation_validation_head": "df6337cc89b52c2d033ef4bfea3bf7f410718506",
+  "implementation_tree_sha": "d6003f18828fdf8f432f1fed7005f891f661dfd8",
+  "routing_base_head": "71abfbd6a15c565aa1d8970494a94840f3c2f961",
+  "workflow_tree_sha": "95b9de472bd96aa2527ad234f0abc953ed4f2384",
+  "implementation_validation_run": {
+    "workflow_run_id": 33043801361,
+    "pull_request_number": 97,
+    "exact_head_quality_job_id": 98423080042,
+    "reproducible_windows_and_hardware_job_id": 98423246884,
+    "codeql_self_hosted_job_id": 98423246735,
+    "all_required_jobs": "PASS"
+  },
+  "validation_lanes": {
+    "exact_head_checkout": "PASS",
+    "full_repository_regression": "PASS",
+    "utf8_secret_scan": "PASS",
+    "utf16_secret_scan": "PASS",
+    "event146_post_delete_evidence_admission": "PASS",
+    "event145_post_delete_evidence_request": "PASS",
+    "event144_deferred_reclaim": "PASS",
+    "event143_continuity": "PASS",
+    "event142_continuity": "PASS",
+    "legacy_3000_5000_scale_continuity": "PASS",
+    "go_vet": "PASS",
+    "windows_race": "DEFERRED_NO_GCC",
+    "windows_race_tests_executed": false,
+    "windows_race_pass_claimed": false,
+    "reproducible_windows_runtime_identity": "PASS",
+    "read_only_hardware_validation": "PASS",
+    "self_hosted_codeql_sarif": "PASS"
+  },
+  "post_delete_evidence_admission_gate": {
+    "exact_event145_request_binding": true,
+    "admission_logic_validated": true,
+    "real_external_evidence_admitted": false,
+    "synthetic_fixture_is_runtime_evidence": false,
+    "confirmed_reclaim_is_development_evidence_only": true,
+    "capacity_credit_bytes": 0,
+    "capacity_credit_authorized_by_gate": false,
+    "deletion_observed_by_gate": false,
+    "filesystem_observation_by_gate": false,
+    "filesystem_mutation_authorized_by_gate": false,
+    "separate_external_evidence_required": true,
+    "separate_capacity_settlement_required": true
+  },
+  "bound_files": {
+    "config/event146-post-delete-evidence-admission-policy.json": {
+      "git_blob_sha": "51d912cab6bed3ee3c49ca5cdfd5af5eb89b08ae"
+    },
+    "config/event146-post-delete-evidence-admission-contract.json": {
+      "git_blob_sha": "5bdba966198e0e89daeea68b847f9f1a1241d9e7"
+    },
+    "internal/retentionplan/postdelete_evidence_admission.go": {
+      "git_blob_sha": "abcd39da16d23ef42ec92e54f7a1a5feddc174ab"
+    },
+    "internal/retentionplan/postdelete_evidence_admission_test.go": {
+      "git_blob_sha": "038582142685bfdb84e027ccfdafd6c7ea26d8e0"
+    },
+    "internal/retentionplan/postdelete_evidence_admission_contract_test.go": {
+      "git_blob_sha": "3ad5b77cc926841126e826776fbcb1a39a1da9f4"
+    },
+    "internal/retentionplan/postdelete_evidence_admission_receipt_test.go": {
+      "git_blob_sha": "6f290251c8664abc9fc92f650e419d0a384f3b9a"
+    },
+    "config/event145-post-delete-evidence-request-validation-receipt.json": {
+      "git_blob_sha": "b51e82a40ec57c9d2a5f30906789660f79769a01"
+    },
+    "config/event145-post-delete-evidence-request-contract.json": {
+      "git_blob_sha": "d824edbb0d0d3244697521ffc03d1b89e8ddd6a1"
+    },
+    "config/event145-post-delete-evidence-request-policy.json": {
+      "git_blob_sha": "4db4f3d8fa4d8ed79ce6b2ab223ee16f596d856e"
+    },
+    "internal/retentionplan/postdelete_evidence_request.go": {
+      "git_blob_sha": "fe89e54da3939488bf8b3eef550820337ad9c50d"
+    },
+    "internal/retentionplan/postdelete_evidence_request_receipt_test.go": {
+      "git_blob_sha": "cb71d76a9b2006b14ff28a5c3d23411a50f6ed21"
+    },
+    "config/event144-deferred-reclaim-contract.json": {
+      "git_blob_sha": "574dd514d2c984cf15be92ff49ce090556f3fa0a"
+    },
+    "internal/retentionplan/deferred_reclaim.go": {
+      "git_blob_sha": "bbaf0a13967f60c1c48431e8a5c06b7d2ef4c504"
+    },
+    ".github/workflows/pr-event143-predelete-observation-authority-self-hosted-validation.yml": {
+      "git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"
+    }
+  },
+  "receipt_binding": {
+    "receipt_path": "config/event146-post-delete-evidence-admission-validation-receipt.json",
+    "receipt_may_not_bind_itself": true,
+    "implementation_evidence_is_bound_to_pre_receipt_head": true,
+    "independent_receipt_head_revalidation_required": true
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "private_development_metadata_is_not_public_release_evidence": true
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "production_merge_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  }
+}
