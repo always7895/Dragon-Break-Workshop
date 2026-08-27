@@ -94,16 +94,16 @@
       "git_blob_sha": "e27fd1d80dc532b24debe74fe0e476530d7fbdfd"
     },
     "internal/retentionplan/operational_capacity_use_plan.go": {
-      "git_blob_sha": "baa71b1372939a7193cf876e9ba4c2b9f780db16"
+      "git_blob_sha": "a412470bd1bd683bd4bc6fc8ffbdd10120172234"
     },
     "internal/retentionplan/operational_capacity_use_plan_test.go": {
       "git_blob_sha": "36032d110b44797a37981394bf7663ebe0d81508"
     },
     "internal/retentionplan/operational_capacity_use_plan_contract_test.go": {
-      "git_blob_sha": "4b83f78175e6ae34b96e1b4a52a3ffffac5c7bb8"
+      "git_blob_sha": "ff56d3452da83e309a22f352bfea40c7e4a8a1e2"
     },
     "internal/retentionplan/operational_capacity_use_plan_receipt_test.go": {
-      "git_blob_sha": "cdc258bed96094d99688fbe6035cefda0f81c8a5"
+      "git_blob_sha": "99d9ea607977a46c96a31418d2362986ec090550"
     },
     "validation/checkpoints/event159-operational-capacity-use-plan-v1.json": {
       "git_blob_sha": "f90dceeb6929332f0182741441f2ad824041562e"
