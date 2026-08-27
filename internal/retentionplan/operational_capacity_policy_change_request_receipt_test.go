@@ -64,19 +64,19 @@ func TestEvent155OperationalCapacityPolicyChangeRequestOptionalReceiptStructure(
 			SelfHostedCodeQLSARIF              string `json:"self_hosted_codeql_sarif"`
 		} `json:"validation_lanes"`
 		PolicyRequestGate struct {
-			ExactEvent154BlockadeBinding                   bool   `json:"exact_event154_blockade_binding"`
-			RequestedPolicyScope                           string `json:"requested_policy_scope"`
-			UpstreamAuthorizationFreshnessExtended         bool   `json:"upstream_authorization_freshness_extended"`
-			ExplicitPolicyDecisionRequired                 bool   `json:"explicit_policy_decision_required"`
+			ExactEvent154BlockadeBinding                  bool   `json:"exact_event154_blockade_binding"`
+			RequestedPolicyScope                          string `json:"requested_policy_scope"`
+			UpstreamAuthorizationFreshnessExtended        bool   `json:"upstream_authorization_freshness_extended"`
+			ExplicitPolicyDecisionRequired                bool   `json:"explicit_policy_decision_required"`
 			FreshOperationalUseAuthorizationStillRequired bool   `json:"fresh_operational_use_authorization_still_required"`
-			IndependentPolicyDecisionRequired              bool   `json:"independent_policy_decision_required"`
-			SeparateOperationalCapacityUseGateRequired     bool   `json:"separate_operational_capacity_use_gate_required"`
-			RequestLogicValidated                          bool   `json:"request_logic_validated"`
-			PolicyChangeGrantedByGate                      bool   `json:"policy_change_granted_by_gate"`
-			OperationalCapacityUseAuthorizedByGate         bool   `json:"operational_capacity_use_authorized_by_gate"`
-			CapacityUsableForInstallation                  bool   `json:"capacity_usable_for_installation"`
-			RuntimeCapacityClaimAuthorized                 bool   `json:"runtime_capacity_claim_authorized"`
-			ProductionCapacityAuthorized                   bool   `json:"production_capacity_authorized"`
+			IndependentPolicyDecisionRequired             bool   `json:"independent_policy_decision_required"`
+			SeparateOperationalCapacityUseGateRequired    bool   `json:"separate_operational_capacity_use_gate_required"`
+			RequestLogicValidated                         bool   `json:"request_logic_validated"`
+			PolicyChangeGrantedByGate                     bool   `json:"policy_change_granted_by_gate"`
+			OperationalCapacityUseAuthorizedByGate        bool   `json:"operational_capacity_use_authorized_by_gate"`
+			CapacityUsableForInstallation                 bool   `json:"capacity_usable_for_installation"`
+			RuntimeCapacityClaimAuthorized                bool   `json:"runtime_capacity_claim_authorized"`
+			ProductionCapacityAuthorized                  bool   `json:"production_capacity_authorized"`
 		} `json:"operational_capacity_policy_change_request_gate"`
 		BoundFiles map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
