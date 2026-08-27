@@ -21,6 +21,10 @@
   "development_evidence_only": true,
   "proposal_only": true,
   "production_scope_included": false,
+  "validation_receipt_path": "config/event143-predelete-deletion-development-closure-validation-receipt.json",
+  "validation_receipt_required_only_after_implementation_validation": true,
+  "non_self_validating_receipt_required": true,
+  "receipt_containing_head_independent_revalidation_required": true,
   "bound_files": {
     "config/event143-predelete-deletion-development-closure-policy.json": {
       "git_blob_sha": "a6715a6aaa7dc779bd177d771c1341210cd25739"
@@ -30,6 +34,9 @@
     },
     "internal/retentionplan/predelete_development_closure_test.go": {
       "git_blob_sha": "a84a9d17fddc5414e38ce68be056600aa4ffcead"
+    },
+    "internal/retentionplan/predelete_development_closure_receipt_test.go": {
+      "git_blob_sha": "c5fe1804a06f6013909ec6fb5fdcd68599b265cd"
     },
     "config/event143-predelete-deletion-final-readiness-contract.json": {
       "git_blob_sha": "8407dabb0eb17db8bef2c23a911c9e7d0bf0d5a5"
