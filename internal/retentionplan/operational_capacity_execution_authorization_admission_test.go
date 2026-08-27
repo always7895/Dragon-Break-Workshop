@@ -80,14 +80,22 @@ func TestAdmitOperationalCapacityExecutionAuthorizationRejectsInvalidExternalEvi
 		t.Fatal(err)
 	}
 	cases := map[string]func(*OperationalCapacityExecutionAuthorizationEvidence){
-		"synthetic":       func(e *OperationalCapacityExecutionAuthorizationEvidence) { e.Synthetic = true },
-		"revoked":         func(e *OperationalCapacityExecutionAuthorizationEvidence) { e.Revoked = true },
-		"partial":         func(e *OperationalCapacityExecutionAuthorizationEvidence) { e.FullRequestedCapacityAuthorization = false },
+		"synthetic": func(e *OperationalCapacityExecutionAuthorizationEvidence) { e.Synthetic = true },
+		"revoked":   func(e *OperationalCapacityExecutionAuthorizationEvidence) { e.Revoked = true },
+		"partial": func(e *OperationalCapacityExecutionAuthorizationEvidence) {
+			e.FullRequestedCapacityAuthorization = false
+		},
 		"review-incomplete": func(e *OperationalCapacityExecutionAuthorizationEvidence) { e.ReviewComplete = false },
-		"non-independent": func(e *OperationalCapacityExecutionAuthorizationEvidence) { e.ReviewerID = e.AuthorizationAuthorityID },
-		"bounded-execution-missing": func(e *OperationalCapacityExecutionAuthorizationEvidence) { e.BoundedOperationalExecutionAuthorized = false },
-		"direct-use": func(e *OperationalCapacityExecutionAuthorizationEvidence) { e.DirectOperationalCapacityUseAuthorized = true },
-		"separate-gate-lost": func(e *OperationalCapacityExecutionAuthorizationEvidence) { e.SeparateOperationalExecutionGateRequired = false },
+		"non-independent":   func(e *OperationalCapacityExecutionAuthorizationEvidence) { e.ReviewerID = e.AuthorizationAuthorityID },
+		"bounded-execution-missing": func(e *OperationalCapacityExecutionAuthorizationEvidence) {
+			e.BoundedOperationalExecutionAuthorized = false
+		},
+		"direct-use": func(e *OperationalCapacityExecutionAuthorizationEvidence) {
+			e.DirectOperationalCapacityUseAuthorized = true
+		},
+		"separate-gate-lost": func(e *OperationalCapacityExecutionAuthorizationEvidence) {
+			e.SeparateOperationalExecutionGateRequired = false
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
