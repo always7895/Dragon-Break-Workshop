@@ -36,6 +36,9 @@
   "validation_receipt_path": "config/event160-operational-capacity-execution-authorization-request-validation-receipt.json",
   "validation_receipt_required_only_after_implementation_validation": true,
   "receipt_containing_head_requires_independent_revalidation": true,
+  "receipt_complete_validation_lane_evidence_required": true,
+  "receipt_routing_base_ancestry_required": true,
+  "receipt_complete_bound_file_coverage_required": true,
   "required_tests": [
     "TestBuildOperationalCapacityExecutionAuthorizationRequestRecordsFreshExecutionNeutralRequest",
     "TestBuildOperationalCapacityExecutionAuthorizationRequestRejectsExpiredOrForgedPlan",
@@ -57,10 +60,10 @@
       "git_blob_sha": "3c9202595165f487079bb08bfdc26b99ec9b219a"
     },
     "internal/retentionplan/operational_capacity_execution_authorization_request_contract_test.go": {
-      "git_blob_sha": "a9250f15f245acb69703d837d31cf7ad5778dda2"
+      "git_blob_sha": "6d7bef8da9da87e64f526889b3a4c2503b3a72b1"
     },
     "internal/retentionplan/operational_capacity_execution_authorization_request_receipt_test.go": {
-      "git_blob_sha": "043a98d82f896056617603a5c386060aef793113"
+      "git_blob_sha": "c27df31d057977943da893dd4a42b9d232dda394"
     },
     "validation/checkpoints/event160-operational-capacity-execution-authorization-request-v1.json": {
       "git_blob_sha": "63e67cf11d7c4ef76847fdc2ca8ef3914adc3ba9"

@@ -87,6 +87,18 @@ func TestEvent160OperationalCapacityExecutionAuthorizationRequestOptionalReceipt
 		BoundFiles map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
 		} `json:"bound_files"`
+		ReceiptBinding struct {
+			ReceiptPath                              string `json:"receipt_path"`
+			ReceiptMayNotBindItself                  bool   `json:"receipt_may_not_bind_itself"`
+			ImplementationEvidenceBoundToPreReceipt  bool   `json:"implementation_evidence_is_bound_to_pre_receipt_head"`
+			IndependentReceiptHeadValidationRequired bool   `json:"independent_receipt_head_revalidation_required"`
+		} `json:"receipt_binding"`
+		PublicReleaseBoundary struct {
+			PublicSnapshotAuthorized                      bool   `json:"public_snapshot_authorized"`
+			CleanExportWithoutInheritedGitHistoryRequired bool   `json:"clean_export_without_inherited_git_history_required_before_future_public_snapshot"`
+			RequiredPrivacyCheck                          string `json:"required_privacy_check"`
+			PrivacyOrSecretFindingFailsClosed             bool   `json:"privacy_or_secret_finding_fails_closed"`
+		} `json:"public_release_boundary"`
 		SafetyBoundary map[string]bool `json:"safety_boundary"`
 	}
 	if err := json.Unmarshal(raw, &receipt); err != nil {
@@ -144,11 +156,38 @@ func TestEvent160OperationalCapacityExecutionAuthorizationRequestOptionalReceipt
 			t.Fatalf("Event160 receipt opens safety boundary %s", name)
 		}
 	}
-	if len(receipt.BoundFiles) < 10 {
-		t.Fatal("Event160 receipt bound-file coverage is incomplete")
+	requiredBoundFiles := map[string]struct{}{
+		"config/event160-operational-capacity-execution-authorization-request-contract.json":                            {},
+		".github/workflows/pr-event160-operational-capacity-execution-authorization-request-self-hosted-validation.yml": {},
+		"config/event160-operational-capacity-execution-authorization-request-policy.json":                              {},
+		"internal/retentionplan/operational_capacity_execution_authorization_request.go":                                {},
+		"internal/retentionplan/operational_capacity_execution_authorization_request_test.go":                           {},
+		"internal/retentionplan/operational_capacity_execution_authorization_request_contract_test.go":                  {},
+		"internal/retentionplan/operational_capacity_execution_authorization_request_receipt_test.go":                   {},
+		"validation/checkpoints/event160-operational-capacity-execution-authorization-request-v1.json":                  {},
+		"config/event159-operational-capacity-use-plan-validation-receipt.json":                                         {},
+		"config/event159-operational-capacity-use-plan-contract.json":                                                   {},
+		"internal/retentionplan/operational_capacity_use_plan.go":                                                       {},
+		"internal/retentionplan/operational_capacity_use_plan_test.go":                                                  {},
+	}
+	if len(receipt.BoundFiles) != len(requiredBoundFiles) {
+		t.Fatal("Event160 receipt bound-file coverage is not exact")
+	}
+	for requiredPath := range requiredBoundFiles {
+		if _, ok := receipt.BoundFiles[requiredPath]; !ok {
+			t.Fatalf("Event160 receipt missing required bound file %s", requiredPath)
+		}
 	}
 	if _, selfBound := receipt.BoundFiles[receiptRelative]; selfBound {
 		t.Fatal("Event160 validation receipt may not bind itself")
+	}
+	binding := receipt.ReceiptBinding
+	if binding.ReceiptPath != receiptRelative || !binding.ReceiptMayNotBindItself || !binding.ImplementationEvidenceBoundToPreReceipt || !binding.IndependentReceiptHeadValidationRequired {
+		t.Fatal("Event160 validation receipt binding policy is incomplete")
+	}
+	publicRelease := receipt.PublicReleaseBoundary
+	if publicRelease.PublicSnapshotAuthorized || !publicRelease.CleanExportWithoutInheritedGitHistoryRequired || publicRelease.RequiredPrivacyCheck != "scripts/check_public_privacy.py" || !publicRelease.PrivacyOrSecretFindingFailsClosed {
+		t.Fatal("Event160 validation receipt public-release boundary is incomplete")
 	}
 
 	gitText := func(args ...string) string {
@@ -190,7 +229,7 @@ func TestEvent160OperationalCapacityExecutionAuthorizationRequestOptionalReceipt
 	}
 	for relative, binding := range receipt.BoundFiles {
 		clean := filepath.ToSlash(relative)
-		if !sha40.MatchString(binding.GitBlobSHA) || filepath.IsAbs(relative) || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") || strings.Contains(clean, ":") {
+		if relative == "" || relative != clean || !sha40.MatchString(binding.GitBlobSHA) || filepath.IsAbs(relative) || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") || strings.Contains(clean, ":") {
 			t.Fatalf("Event160 receipt contains unsafe bound file %q", relative)
 		}
 		if gitText("rev-parse", receiptCommit+":"+clean) != binding.GitBlobSHA {
