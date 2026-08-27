@@ -75,19 +75,20 @@ func TestEvent165OperationalCapacityRuntimeUseAuthorizationAdmissionOptionalRece
 			SelfHostedCodeQLSARIF              string `json:"self_hosted_codeql_sarif"`
 		} `json:"validation_lanes"`
 		AuthorizationGate struct {
-			FreshExternalRuntimeUseAuthorizationEvidence      bool `json:"fresh_external_runtime_use_authorization_evidence"`
-			ExactEvent164RequestBinding                       bool `json:"exact_event164_request_binding"`
-			ExactEvent163ExecutionCommitReconstruction        bool `json:"exact_event163_execution_commit_reconstruction"`
-			FullBoundedCapacityAuthorization                  bool `json:"full_bounded_capacity_authorization"`
-			IndependentRuntimeUseAuthorizationReview          bool `json:"independent_runtime_use_authorization_review"`
-			ExternalRuntimeUseAuthorizationEvidenceAdmissible bool `json:"external_runtime_use_authorization_evidence_admissible"`
-			BoundedRuntimeUseAuthorizationRecorded            bool `json:"bounded_runtime_use_authorization_recorded"`
-			DirectRuntimeOperationalUseAuthorizedByGate       bool `json:"direct_runtime_operational_use_authorized_by_gate"`
-			SeparateRuntimeOperationalUseGateRequired         bool `json:"separate_runtime_operational_use_gate_required"`
-			OperationalCapacityUsePerformedByGate             bool `json:"operational_capacity_use_performed_by_gate"`
-			CapacityUsableForInstallation                     bool `json:"capacity_usable_for_installation"`
-			RuntimeCapacityClaimAuthorized                    bool `json:"runtime_capacity_claim_authorized"`
-			ProductionCapacityAuthorized                      bool `json:"production_capacity_authorized"`
+			FreshExternalRuntimeUseAuthorizationEvidenceRequired             bool `json:"fresh_external_runtime_use_authorization_evidence_required"`
+			RealExternalRuntimeUseAuthorizationEvidenceObtained              bool `json:"real_external_runtime_use_authorization_evidence_obtained"`
+			ExactEvent164RequestBindingRequired                              bool `json:"exact_event164_request_binding_required"`
+			ExactEvent163ExecutionCommitReconstructionRequired               bool `json:"exact_event163_execution_commit_reconstruction_required"`
+			FullBoundedCapacityAuthorizationRequired                         bool `json:"full_bounded_capacity_authorization_required"`
+			IndependentRuntimeUseAuthorizationReviewRequired                 bool `json:"independent_runtime_use_authorization_review_required"`
+			ExternalRuntimeUseAuthorizationAdmissionLogicValidated           bool `json:"external_runtime_use_authorization_admission_logic_validated"`
+			BoundedRuntimeUseAuthorizationMayBeRecordedAsDevelopmentEvidence bool `json:"bounded_runtime_use_authorization_may_be_recorded_as_development_evidence"`
+			DirectRuntimeOperationalUseAuthorizedByGate                      bool `json:"direct_runtime_operational_use_authorized_by_gate"`
+			SeparateRuntimeOperationalUseGateRequired                        bool `json:"separate_runtime_operational_use_gate_required"`
+			OperationalCapacityUsePerformedByGate                            bool `json:"operational_capacity_use_performed_by_gate"`
+			CapacityUsableForInstallation                                    bool `json:"capacity_usable_for_installation"`
+			RuntimeCapacityClaimAuthorized                                   bool `json:"runtime_capacity_claim_authorized"`
+			ProductionCapacityAuthorized                                     bool `json:"production_capacity_authorized"`
 		} `json:"runtime_use_authorization_admission_gate"`
 		BoundFiles map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
@@ -134,7 +135,7 @@ func TestEvent165OperationalCapacityRuntimeUseAuthorizationAdmissionOptionalRece
 		t.Fatal("Event165 validation receipt misstates Windows race evidence")
 	}
 	gate := receipt.AuthorizationGate
-	if !gate.FreshExternalRuntimeUseAuthorizationEvidence || !gate.ExactEvent164RequestBinding || !gate.ExactEvent163ExecutionCommitReconstruction || !gate.FullBoundedCapacityAuthorization || !gate.IndependentRuntimeUseAuthorizationReview || !gate.ExternalRuntimeUseAuthorizationEvidenceAdmissible || !gate.BoundedRuntimeUseAuthorizationRecorded || gate.DirectRuntimeOperationalUseAuthorizedByGate || !gate.SeparateRuntimeOperationalUseGateRequired || gate.OperationalCapacityUsePerformedByGate || gate.CapacityUsableForInstallation || gate.RuntimeCapacityClaimAuthorized || gate.ProductionCapacityAuthorized {
+	if !gate.FreshExternalRuntimeUseAuthorizationEvidenceRequired || gate.RealExternalRuntimeUseAuthorizationEvidenceObtained || !gate.ExactEvent164RequestBindingRequired || !gate.ExactEvent163ExecutionCommitReconstructionRequired || !gate.FullBoundedCapacityAuthorizationRequired || !gate.IndependentRuntimeUseAuthorizationReviewRequired || !gate.ExternalRuntimeUseAuthorizationAdmissionLogicValidated || !gate.BoundedRuntimeUseAuthorizationMayBeRecordedAsDevelopmentEvidence || gate.DirectRuntimeOperationalUseAuthorizedByGate || !gate.SeparateRuntimeOperationalUseGateRequired || gate.OperationalCapacityUsePerformedByGate || gate.CapacityUsableForInstallation || gate.RuntimeCapacityClaimAuthorized || gate.ProductionCapacityAuthorized {
 		t.Fatal("Event165 validation receipt widens operational authority")
 	}
 	for name, opened := range receipt.SafetyBoundary {
