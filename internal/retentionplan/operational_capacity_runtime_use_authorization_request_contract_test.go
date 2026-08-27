@@ -89,7 +89,7 @@ func TestEvent164OperationalCapacityRuntimeUseAuthorizationRequestContractBindin
 	}
 	requiredTests := map[string]bool{
 		"TestBuildOperationalCapacityRuntimeUseAuthorizationRequestRecordsBoundedRequestWithoutOperationalUse": false,
-		"TestBuildOperationalCapacityRuntimeUseAuthorizationRequestRejectsExpiredOrDriftedCommit":               false,
+		"TestBuildOperationalCapacityRuntimeUseAuthorizationRequestRejectsExpiredOrDriftedCommit":              false,
 		"TestBuildOperationalCapacityRuntimeUseAuthorizationRequestRejectsUnknownFieldsAndAuthorityWidening":   false,
 		"TestEvent164OperationalCapacityRuntimeUseAuthorizationRequestContractBindings":                        false,
 		"TestEvent164OperationalCapacityRuntimeUseAuthorizationRequestOptionalReceiptStructure":                false,
