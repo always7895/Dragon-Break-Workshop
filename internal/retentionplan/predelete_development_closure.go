@@ -84,6 +84,10 @@ func BuildPreDeleteDeletionDevelopmentClosure(readiness PreDeleteDeletionFinalRe
 		DevelopmentEvidenceOnly:          true,
 		ProposalOnly:                     true,
 		ProductionScopeIncluded:          false,
+		Safety: SafetyBoundary{
+			DevelopmentOnly: true,
+			PlanningOnly:    true,
+		},
 	}
 	closure.ClosureSHA256 = preDeleteDeletionDevelopmentClosureIdentity(closure)
 	return closure, nil
