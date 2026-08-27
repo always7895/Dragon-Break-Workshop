@@ -49,16 +49,16 @@
       "git_blob_sha": "72028092c07e7cda88ab3574e7cd3a4cd2084e5d"
     },
     "internal/retentionplan/operational_capacity_runtime_use_preflight.go": {
-      "git_blob_sha": "ef97368fe65414e66b522dcb2d532a34b5c2fe2d"
+      "git_blob_sha": "40da8052c9fd5211a1d4b863cd34eaa72ae875d9"
     },
     "internal/retentionplan/operational_capacity_runtime_use_preflight_test.go": {
       "git_blob_sha": "e517edc84186f0f6de791298e7ae4f19fb38976c"
     },
     "internal/retentionplan/operational_capacity_runtime_use_preflight_contract_test.go": {
-      "git_blob_sha": "1ef676ebbd6255645c0c41bcb22010e734907288"
+      "git_blob_sha": "590f9d9ca6f202cfa01f970f6f5a10b3b720ef01"
     },
     "internal/retentionplan/operational_capacity_runtime_use_preflight_receipt_test.go": {
-      "git_blob_sha": "a0a3ef8fda28883b22f6a68e1edaa1ec6f466872"
+      "git_blob_sha": "49a4b9a59a816dc298f58b26ad212a21956403bb"
     },
     "validation/checkpoints/event166-operational-capacity-runtime-use-preflight-v1.json": {
       "git_blob_sha": "b9e2150bfcf413d98ca72d69f016cf63850834df"
