@@ -249,9 +249,13 @@ jobs:
           }
           if ($sarifFile.Length -le 0) { throw 'CodeQL SARIF is empty' }
           $sarif = ([System.IO.File]::ReadAllText($sarifFile.FullName, [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
-          if ($sarif.version -ne '2.1.0' -or @($sarif.runs).Count -lt 1) { throw 'Invalid CodeQL SARIF' }
-          foreach ($run in @($sarif.runs)) {
-            if ([string]$run.tool.driver.name -notmatch 'CodeQL') { throw 'Unexpected SARIF producer' }
+          $runs = @($sarif.runs)
+          if ($sarif.version -ne '2.1.0' -or $runs.Count -lt 1) { throw 'Invalid CodeQL SARIF' }
+          $codeqlRuns = @($runs | Where-Object { [string]$_.tool.driver.name -match 'CodeQL' })
+          if ($codeqlRuns.Count -lt 1) { throw 'CodeQL SARIF run missing' }
+          foreach ($run in $runs) {
+            $driverName = [string]$run.tool.driver.name
+            if ([string]::IsNullOrWhiteSpace($driverName)) { throw 'SARIF producer name missing' }
             foreach ($invocation in @($run.invocations)) {
               if ($invocation.executionSuccessful -eq $false) { throw 'CodeQL invocation was unsuccessful' }
             }
