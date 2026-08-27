@@ -51,10 +51,10 @@
     ".github/workflows/pr-event155-operational-capacity-policy-change-request-self-hosted-validation.yml": {"git_blob_sha": "aac1d56d10a2828f48144aa332c0b25ee9c2613e"},
     "internal/retentionplan/operational_capacity_policy_change_request.go": {"git_blob_sha": "c70f4099428c14dd1eaed1bc79473bed570e7e6f"},
     "internal/retentionplan/operational_capacity_policy_change_request_test.go": {"git_blob_sha": "39491e52fa5cc12177502745ce9d44436a49480f"},
-    "internal/retentionplan/operational_capacity_policy_change_request_contract_test.go": {"git_blob_sha": "dbc227ef8ff27fd89a9f2d5abda6141704cb5e36"},
-    "internal/retentionplan/operational_capacity_policy_change_request_receipt_test.go": {"git_blob_sha": "8d4a8f10dc097e7883a8ffa529b5706a0af75f8b"},
+    "internal/retentionplan/operational_capacity_policy_change_request_contract_test.go": {"git_blob_sha": "267a8752d879ec30a459cff37e530d4dd7aa9530"},
+    "internal/retentionplan/operational_capacity_policy_change_request_receipt_test.go": {"git_blob_sha": "89120cb5ce37d487b5fe961911eb7eeb0a21243a"},
     "config/event155-operational-capacity-policy-change-request-policy.json": {"git_blob_sha": "bf4dd49dfb524335c8c42a98a49a7c1d40697738"},
-    "validation/checkpoints/event155-operational-capacity-policy-change-request-v1.json": {"git_blob_sha": "e94a4b4f094f302aa0f1f5c3c05c2555b7f11983"},
+    "validation/checkpoints/event155-operational-capacity-policy-change-request-v1.json": {"git_blob_sha": "bad90beae9b49358feb328470cefe8377a10bf5a"},
     "config/event154-operational-capacity-use-blockade-validation-receipt.json": {"git_blob_sha": "9f55ed60314490d7d90c0c420637d657d9d830f6"},
     "config/event154-operational-capacity-use-blockade-contract.json": {"git_blob_sha": "73aba1f2be4a2c86bb0877ae033549a5951cb296"},
     "internal/retentionplan/operational_capacity_use_blockade.go": {"git_blob_sha": "fb44dd9265837401242bc8f415a0a544c1f15fe4"}

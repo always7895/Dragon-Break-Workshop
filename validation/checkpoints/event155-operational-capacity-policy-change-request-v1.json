@@ -17,6 +17,7 @@
     "event154_continuity",
     "event153_continuity",
     "event152_continuity",
+    "event151_continuity",
     "legacy_3000_5000_scale_continuity",
     "go_vet",
     "qualified_windows_race",

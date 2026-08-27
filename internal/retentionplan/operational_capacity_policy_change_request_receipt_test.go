@@ -54,6 +54,7 @@ func TestEvent155OperationalCapacityPolicyChangeRequestOptionalReceiptStructure(
 			Event154Continuity                 string `json:"event154_continuity"`
 			Event153Continuity                 string `json:"event153_continuity"`
 			Event152Continuity                 string `json:"event152_continuity"`
+			Event151Continuity                 string `json:"event151_continuity"`
 			Legacy30005000ScaleContinuity      string `json:"legacy_3000_5000_scale_continuity"`
 			GoVet                              string `json:"go_vet"`
 			WindowsRace                        string `json:"windows_race"`
@@ -64,19 +65,21 @@ func TestEvent155OperationalCapacityPolicyChangeRequestOptionalReceiptStructure(
 			SelfHostedCodeQLSARIF              string `json:"self_hosted_codeql_sarif"`
 		} `json:"validation_lanes"`
 		PolicyRequestGate struct {
-			ExactEvent154BlockadeBinding                  bool   `json:"exact_event154_blockade_binding"`
-			RequestedPolicyScope                          string `json:"requested_policy_scope"`
-			UpstreamAuthorizationFreshnessExtended        bool   `json:"upstream_authorization_freshness_extended"`
-			ExplicitPolicyDecisionRequired                bool   `json:"explicit_policy_decision_required"`
-			FreshOperationalUseAuthorizationStillRequired bool   `json:"fresh_operational_use_authorization_still_required"`
-			IndependentPolicyDecisionRequired             bool   `json:"independent_policy_decision_required"`
-			SeparateOperationalCapacityUseGateRequired    bool   `json:"separate_operational_capacity_use_gate_required"`
-			RequestLogicValidated                         bool   `json:"request_logic_validated"`
-			PolicyChangeGrantedByGate                     bool   `json:"policy_change_granted_by_gate"`
-			OperationalCapacityUseAuthorizedByGate        bool   `json:"operational_capacity_use_authorized_by_gate"`
-			CapacityUsableForInstallation                 bool   `json:"capacity_usable_for_installation"`
-			RuntimeCapacityClaimAuthorized                bool   `json:"runtime_capacity_claim_authorized"`
-			ProductionCapacityAuthorized                  bool   `json:"production_capacity_authorized"`
+			ExactEvent154BlockadeBinding                      bool   `json:"exact_event154_blockade_binding"`
+			RequestedPolicyScope                              string `json:"requested_policy_scope"`
+			UpstreamAuthorizationFreshnessExtended            bool   `json:"upstream_authorization_freshness_extended"`
+			ExplicitPolicyDecisionRequired                    bool   `json:"explicit_policy_decision_required"`
+			FreshOperationalUseAuthorizationStillRequired     bool   `json:"fresh_operational_use_authorization_still_required"`
+			IndependentPolicyDecisionRequired                 bool   `json:"independent_policy_decision_required"`
+			IndependentOperationalAuthorizationReviewRequired bool   `json:"independent_operational_authorization_review_required"`
+			SeparateOperationalCapacityUseGateRequired        bool   `json:"separate_operational_capacity_use_gate_required"`
+			RequestLogicValidated                             bool   `json:"request_logic_validated"`
+			RequestAdmissibleAsDevelopmentEvidence            bool   `json:"request_admissible_as_development_evidence"`
+			PolicyChangeGrantedByGate                         bool   `json:"policy_change_granted_by_gate"`
+			OperationalCapacityUseAuthorizedByGate            bool   `json:"operational_capacity_use_authorized_by_gate"`
+			CapacityUsableForInstallation                     bool   `json:"capacity_usable_for_installation"`
+			RuntimeCapacityClaimAuthorized                    bool   `json:"runtime_capacity_claim_authorized"`
+			ProductionCapacityAuthorized                      bool   `json:"production_capacity_authorized"`
 		} `json:"operational_capacity_policy_change_request_gate"`
 		BoundFiles map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
@@ -108,6 +111,9 @@ func TestEvent155OperationalCapacityPolicyChangeRequestOptionalReceiptStructure(
 	if !gate.ExactEvent154BlockadeBinding || gate.RequestedPolicyScope != OperationalCapacityPolicyChangeRequestedScope || gate.UpstreamAuthorizationFreshnessExtended || !gate.ExplicitPolicyDecisionRequired || !gate.FreshOperationalUseAuthorizationStillRequired || !gate.IndependentPolicyDecisionRequired || !gate.SeparateOperationalCapacityUseGateRequired || !gate.RequestLogicValidated || gate.PolicyChangeGrantedByGate || gate.OperationalCapacityUseAuthorizedByGate || gate.CapacityUsableForInstallation || gate.RuntimeCapacityClaimAuthorized || gate.ProductionCapacityAuthorized {
 		t.Fatal("Event155 validation receipt widened operational authority or weakened request semantics")
 	}
+	if !gate.IndependentOperationalAuthorizationReviewRequired || !gate.RequestAdmissibleAsDevelopmentEvidence {
+		t.Fatal("Event155 validation receipt omitted independent authorization review or development-evidence admissibility")
+	}
 	lanes := receipt.ValidationLanes
 	for name, value := range map[string]string{
 		"exact_head_checkout":        lanes.ExactHeadCheckout,
@@ -118,6 +124,7 @@ func TestEvent155OperationalCapacityPolicyChangeRequestOptionalReceiptStructure(
 		"event154_continuity":                   lanes.Event154Continuity,
 		"event153_continuity":                   lanes.Event153Continuity,
 		"event152_continuity":                   lanes.Event152Continuity,
+		"event151_continuity":                   lanes.Event151Continuity,
 		"legacy_3000_5000_scale_continuity":     lanes.Legacy30005000ScaleContinuity,
 		"go_vet":                                lanes.GoVet,
 		"reproducible_windows_runtime_identity": lanes.ReproducibleWindowsRuntimeIdentity,
@@ -149,8 +156,25 @@ func TestEvent155OperationalCapacityPolicyChangeRequestOptionalReceiptStructure(
 	if run.WorkflowRunID <= 0 || run.PullRequestNumber <= 0 || run.ExactHeadQualityJobID <= 0 || run.ReproducibleWindowsHardwareJobID <= 0 || run.CodeQLSelfHostedJobID <= 0 || run.AllRequiredJobs != "PASS" {
 		t.Fatal("Event155 validation receipt lacks complete implementation validation evidence")
 	}
-	if len(receipt.BoundFiles) < 10 {
+	if len(receipt.BoundFiles) < 11 {
 		t.Fatal("Event155 validation receipt bound-file coverage is incomplete")
+	}
+	for _, required := range []string{
+		"config/event155-operational-capacity-policy-change-request-contract.json",
+		".github/workflows/pr-event155-operational-capacity-policy-change-request-self-hosted-validation.yml",
+		"internal/retentionplan/operational_capacity_policy_change_request.go",
+		"internal/retentionplan/operational_capacity_policy_change_request_test.go",
+		"internal/retentionplan/operational_capacity_policy_change_request_contract_test.go",
+		"internal/retentionplan/operational_capacity_policy_change_request_receipt_test.go",
+		"config/event155-operational-capacity-policy-change-request-policy.json",
+		"validation/checkpoints/event155-operational-capacity-policy-change-request-v1.json",
+		"config/event154-operational-capacity-use-blockade-validation-receipt.json",
+		"config/event154-operational-capacity-use-blockade-contract.json",
+		"internal/retentionplan/operational_capacity_use_blockade.go",
+	} {
+		if _, ok := receipt.BoundFiles[required]; !ok {
+			t.Fatalf("Event155 validation receipt missing required bound file %s", required)
+		}
 	}
 	if _, selfBound := receipt.BoundFiles[receiptRelative]; selfBound {
 		t.Fatal("Event155 validation receipt may not bind itself")
