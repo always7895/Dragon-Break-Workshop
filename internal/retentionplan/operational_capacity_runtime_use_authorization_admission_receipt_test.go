@@ -75,27 +75,27 @@ func TestEvent165OperationalCapacityRuntimeUseAuthorizationAdmissionOptionalRece
 			SelfHostedCodeQLSARIF              string `json:"self_hosted_codeql_sarif"`
 		} `json:"validation_lanes"`
 		AuthorizationGate struct {
-			FreshExternalRuntimeUseAuthorizationEvidence       bool `json:"fresh_external_runtime_use_authorization_evidence"`
-			ExactEvent164RequestBinding                        bool `json:"exact_event164_request_binding"`
-			ExactEvent163ExecutionCommitReconstruction         bool `json:"exact_event163_execution_commit_reconstruction"`
-			FullBoundedCapacityAuthorization                   bool `json:"full_bounded_capacity_authorization"`
-			IndependentRuntimeUseAuthorizationReview           bool `json:"independent_runtime_use_authorization_review"`
-			ExternalRuntimeUseAuthorizationEvidenceAdmissible  bool `json:"external_runtime_use_authorization_evidence_admissible"`
-			BoundedRuntimeUseAuthorizationRecorded             bool `json:"bounded_runtime_use_authorization_recorded"`
-			DirectRuntimeOperationalUseAuthorizedByGate        bool `json:"direct_runtime_operational_use_authorized_by_gate"`
-			SeparateRuntimeOperationalUseGateRequired          bool `json:"separate_runtime_operational_use_gate_required"`
-			OperationalCapacityUsePerformedByGate              bool `json:"operational_capacity_use_performed_by_gate"`
-			CapacityUsableForInstallation                      bool `json:"capacity_usable_for_installation"`
-			RuntimeCapacityClaimAuthorized                     bool `json:"runtime_capacity_claim_authorized"`
-			ProductionCapacityAuthorized                       bool `json:"production_capacity_authorized"`
+			FreshExternalRuntimeUseAuthorizationEvidence      bool `json:"fresh_external_runtime_use_authorization_evidence"`
+			ExactEvent164RequestBinding                       bool `json:"exact_event164_request_binding"`
+			ExactEvent163ExecutionCommitReconstruction        bool `json:"exact_event163_execution_commit_reconstruction"`
+			FullBoundedCapacityAuthorization                  bool `json:"full_bounded_capacity_authorization"`
+			IndependentRuntimeUseAuthorizationReview          bool `json:"independent_runtime_use_authorization_review"`
+			ExternalRuntimeUseAuthorizationEvidenceAdmissible bool `json:"external_runtime_use_authorization_evidence_admissible"`
+			BoundedRuntimeUseAuthorizationRecorded            bool `json:"bounded_runtime_use_authorization_recorded"`
+			DirectRuntimeOperationalUseAuthorizedByGate       bool `json:"direct_runtime_operational_use_authorized_by_gate"`
+			SeparateRuntimeOperationalUseGateRequired         bool `json:"separate_runtime_operational_use_gate_required"`
+			OperationalCapacityUsePerformedByGate             bool `json:"operational_capacity_use_performed_by_gate"`
+			CapacityUsableForInstallation                     bool `json:"capacity_usable_for_installation"`
+			RuntimeCapacityClaimAuthorized                    bool `json:"runtime_capacity_claim_authorized"`
+			ProductionCapacityAuthorized                      bool `json:"production_capacity_authorized"`
 		} `json:"runtime_use_authorization_admission_gate"`
 		BoundFiles map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
 		} `json:"bound_files"`
 		ReceiptBinding struct {
-			ReceiptPath                               string `json:"receipt_path"`
-			ReceiptMayNotBindItself                   bool   `json:"receipt_may_not_bind_itself"`
-			ImplementationEvidenceBoundToPreReceipt   bool   `json:"implementation_evidence_is_bound_to_pre_receipt_head"`
+			ReceiptPath                              string `json:"receipt_path"`
+			ReceiptMayNotBindItself                  bool   `json:"receipt_may_not_bind_itself"`
+			ImplementationEvidenceBoundToPreReceipt  bool   `json:"implementation_evidence_is_bound_to_pre_receipt_head"`
 			IndependentReceiptHeadValidationRequired bool   `json:"independent_receipt_head_revalidation_required"`
 		} `json:"receipt_binding"`
 		PublicReleaseBoundary struct {
@@ -147,18 +147,18 @@ func TestEvent165OperationalCapacityRuntimeUseAuthorizationAdmissionOptionalRece
 		t.Fatal("Event165 validation receipt public-release boundary is incomplete")
 	}
 	requiredBoundFiles := map[string]struct{}{
-		"config/event165-operational-capacity-runtime-use-authorization-admission-contract.json": {},
+		"config/event165-operational-capacity-runtime-use-authorization-admission-contract.json":                            {},
 		".github/workflows/pr-event165-operational-capacity-runtime-use-authorization-admission-self-hosted-validation.yml": {},
-		"config/event165-operational-capacity-runtime-use-authorization-admission-policy.json": {},
-		"internal/retentionplan/operational_capacity_runtime_use_authorization_admission.go": {},
-		"internal/retentionplan/operational_capacity_runtime_use_authorization_admission_test.go": {},
-		"internal/retentionplan/operational_capacity_runtime_use_authorization_admission_contract_test.go": {},
-		"internal/retentionplan/operational_capacity_runtime_use_authorization_admission_receipt_test.go": {},
-		"validation/checkpoints/event165-operational-capacity-runtime-use-authorization-admission-v1.json": {},
-		"config/event164-operational-capacity-runtime-use-authorization-request-validation-receipt.json": {},
-		"config/event164-operational-capacity-runtime-use-authorization-request-contract.json": {},
-		"internal/retentionplan/operational_capacity_runtime_use_authorization_request.go": {},
-		"internal/retentionplan/operational_capacity_runtime_use_authorization_request_test.go": {},
+		"config/event165-operational-capacity-runtime-use-authorization-admission-policy.json":                              {},
+		"internal/retentionplan/operational_capacity_runtime_use_authorization_admission.go":                                {},
+		"internal/retentionplan/operational_capacity_runtime_use_authorization_admission_test.go":                           {},
+		"internal/retentionplan/operational_capacity_runtime_use_authorization_admission_contract_test.go":                  {},
+		"internal/retentionplan/operational_capacity_runtime_use_authorization_admission_receipt_test.go":                   {},
+		"validation/checkpoints/event165-operational-capacity-runtime-use-authorization-admission-v1.json":                  {},
+		"config/event164-operational-capacity-runtime-use-authorization-request-validation-receipt.json":                    {},
+		"config/event164-operational-capacity-runtime-use-authorization-request-contract.json":                              {},
+		"internal/retentionplan/operational_capacity_runtime_use_authorization_request.go":                                  {},
+		"internal/retentionplan/operational_capacity_runtime_use_authorization_request_test.go":                             {},
 	}
 	if len(receipt.BoundFiles) != len(requiredBoundFiles) {
 		t.Fatal("Event165 validation receipt bound-file coverage is not exact")
