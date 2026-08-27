@@ -1,0 +1,123 @@
+{
+  "schema_version": "modops.event147-capacity-settlement-validation-receipt.v1",
+  "event": 147,
+  "parent_event": 146,
+  "scope": "DEVELOPMENT_ONLY_CAPACITY_SETTLEMENT_ADMISSION",
+  "development_only": true,
+  "planning_only": true,
+  "production_scope_included": false,
+  "status": "VALIDATED_IMPLEMENTATION_PENDING_RECEIPT_HEAD_REVALIDATION",
+  "non_self_validating_receipt": true,
+  "implementation_validation_completed_before_receipt_creation": true,
+  "receipt_commit_validates_itself": false,
+  "receipt_containing_head_requires_independent_revalidation": true,
+  "implementation_validation_head": "fa86d8cbc91d92f309cfcb5efd1e4dc81714772c",
+  "implementation_tree_sha": "f64a1c5771efc068cf1e28cf1bc62799a83be2f8",
+  "routing_base_head": "71abfbd6a15c565aa1d8970494a94840f3c2f961",
+  "workflow_tree_sha": "95b9de472bd96aa2527ad234f0abc953ed4f2384",
+  "implementation_validation_run": {
+    "workflow_run_id": 33047958561,
+    "pull_request_number": 98,
+    "exact_head_quality_job_id": 98436363314,
+    "reproducible_windows_and_hardware_job_id": 98436552429,
+    "codeql_self_hosted_job_id": 98436552439,
+    "all_required_jobs": "PASS"
+  },
+  "validation_lanes": {
+    "exact_head_checkout": "PASS",
+    "full_repository_regression": "PASS",
+    "utf8_secret_scan": "PASS",
+    "utf16_secret_scan": "PASS",
+    "event147_capacity_settlement": "PASS",
+    "event146_continuity": "PASS",
+    "event145_continuity": "PASS",
+    "event144_continuity": "PASS",
+    "event143_continuity": "PASS",
+    "event142_continuity": "PASS",
+    "legacy_3000_5000_scale_continuity": "PASS",
+    "go_vet": "PASS",
+    "windows_race": "DEFERRED_NO_GCC",
+    "windows_race_tests_executed": false,
+    "windows_race_pass_claimed": false,
+    "reproducible_windows_runtime_identity": "PASS",
+    "read_only_hardware_validation": "PASS",
+    "self_hosted_codeql_sarif": "PASS"
+  },
+  "capacity_settlement_gate": {
+    "exact_event146_admission_binding": true,
+    "settlement_logic_validated": true,
+    "real_external_settlement_admitted": false,
+    "synthetic_fixture_is_settlement_evidence": false,
+    "development_capacity_credit_may_be_recorded": true,
+    "capacity_credit_usable_for_installation": false,
+    "runtime_capacity_claim_authorized": false,
+    "production_capacity_credit_authorized": false,
+    "separate_capacity_application_required": true
+  },
+  "bound_files": {
+    "config/event147-capacity-settlement-policy.json": {
+      "git_blob_sha": "2e5fcddea376fcc71921d7255baecc0539507bf3"
+    },
+    "config/event147-capacity-settlement-contract.json": {
+      "git_blob_sha": "5d6dae2263b46681b43606cf2daad4058c8fabad"
+    },
+    "internal/retentionplan/capacity_settlement.go": {
+      "git_blob_sha": "bf7564a5f111849466b8fe3d199b10a5ad930787"
+    },
+    "internal/retentionplan/capacity_settlement_test.go": {
+      "git_blob_sha": "205b8108c9056613b514474a5a63f8abf806833e"
+    },
+    "internal/retentionplan/capacity_settlement_contract_test.go": {
+      "git_blob_sha": "eb6cc96735376866003a7d8c5ad067137fa7e28e"
+    },
+    "internal/retentionplan/capacity_settlement_receipt_test.go": {
+      "git_blob_sha": "f746b1196accff55454926141587fba5e815e42b"
+    },
+    "validation/checkpoints/event147-capacity-settlement-request-v1.json": {
+      "git_blob_sha": "4f128818f17919a2389619dc113422155b14231e"
+    },
+    "config/event146-post-delete-evidence-admission-validation-receipt.json": {
+      "git_blob_sha": "43f7d01378024847bbf4b5d01e73580ad22a4171"
+    },
+    "config/event146-post-delete-evidence-admission-contract.json": {
+      "git_blob_sha": "5bdba966198e0e89daeea68b847f9f1a1241d9e7"
+    },
+    ".github/workflows/pr-event143-predelete-observation-authority-self-hosted-validation.yml": {
+      "git_blob_sha": "1b27b3a25a79b3b885a3996713f98481157dcca8"
+    }
+  },
+  "receipt_binding": {
+    "receipt_path": "config/event147-capacity-settlement-validation-receipt.json",
+    "receipt_may_not_bind_itself": true,
+    "implementation_evidence_is_bound_to_pre_receipt_head": true,
+    "independent_receipt_head_revalidation_required": true
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "private_development_metadata_is_not_public_release_evidence": true
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "production_merge_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  }
+}
