@@ -50,10 +50,10 @@
   ],
   "bound_files": {
     ".github/workflows/pr-event157-operational-capacity-use-authorization-request-self-hosted-validation.yml": {"git_blob_sha": "aa2821fac57e6d1a12847e1a8b0cd241eaea62b6"},
-    "internal/retentionplan/operational_capacity_use_authorization_request.go": {"git_blob_sha": "0a7c7d855c615e17a1ad6271101a3b7914615ae8"},
+    "internal/retentionplan/operational_capacity_use_authorization_request.go": {"git_blob_sha": "5e75cc9846ff35a0a2380e0d500d70c7e4ebec51"},
     "internal/retentionplan/operational_capacity_use_authorization_request_test.go": {"git_blob_sha": "4185fa4c07a3e700291f4d33b1500a895eefa307"},
-    "internal/retentionplan/operational_capacity_use_authorization_request_contract_test.go": {"git_blob_sha": "f0b461b6e3d1700dc4ae416fd2234d9d077251a8"},
-    "internal/retentionplan/operational_capacity_use_authorization_request_receipt_test.go": {"git_blob_sha": "84bfe18fc47c11b72146cf7ac8d0ba3f0127703e"},
+    "internal/retentionplan/operational_capacity_use_authorization_request_contract_test.go": {"git_blob_sha": "35c1dd4e1a16955cf7c3a04ef30a071ff8c83677"},
+    "internal/retentionplan/operational_capacity_use_authorization_request_receipt_test.go": {"git_blob_sha": "3fd1be85596f3279fa08a72b73821d8e2accd95a"},
     "config/event157-operational-capacity-use-authorization-request-policy.json": {"git_blob_sha": "a19fd271e057f851631e80535977e34dac8ec515"},
     "validation/checkpoints/event157-operational-capacity-use-authorization-request-v1.json": {"git_blob_sha": "be21e53e7554f624020ba03665132d3234210a46"},
     "config/event156-operational-capacity-policy-decision-admission-validation-receipt.json": {"git_blob_sha": "193c99233abf2b5bf5afef16ee220bdd08739c51"},
