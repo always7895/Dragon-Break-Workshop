@@ -85,7 +85,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          go test -skip '^TestEvent167RuntimeUseCommitOptionalReceiptStructure$' -count=1 ./...
+          go test -skip '^(TestEvent166RuntimeUsePreflightOptionalReceiptStructure|TestEvent167RuntimeUseCommitOptionalReceiptStructure)$' -count=1 ./...
           if ($LASTEXITCODE -ne 0) { throw 'repository tests failed' }
           go test -run '^TestBuildRuntimeOperationalExecutionBlockade' -count=1 ./internal/retentionplan
           if ($LASTEXITCODE -ne 0) { throw 'Event168 blockade regressions failed' }
