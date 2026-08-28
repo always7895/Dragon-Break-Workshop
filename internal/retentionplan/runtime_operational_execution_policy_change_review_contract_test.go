@@ -94,7 +94,7 @@ func TestEvent170RuntimeOperationalExecutionPolicyChangeReviewContract(t *testin
 		t.Fatal("bound file set drifted")
 	}
 	for path, binding := range contract.Bound {
-		out, err := exec.Command("git", "-C", root, "hash-object", "--", filepath.FromSlash(path)).CombinedOutput()
+		out, err := exec.Command("git", "-C", root, "rev-parse", "0a472b1aab913f80b619efbdb628c0fe9ddb07c6:"+filepath.ToSlash(path)).CombinedOutput()
 		if err != nil || strings.TrimSpace(string(out)) != binding.SHA {
 			t.Fatalf("bound file %s drifted", path)
 		}

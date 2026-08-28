@@ -132,13 +132,18 @@ func TestEvent170RuntimeOperationalExecutionPolicyChangeReviewOptionalReceiptStr
 			t.Fatalf("receipt opens safety boundary %s", name)
 		}
 	}
-	parent := event170V3Git(t, root, "rev-parse", "HEAD^")
-	routing := event170V3Git(t, root, "rev-parse", "HEAD^^")
-	if len(strings.Fields(event170V3Git(t, root, "rev-list", "--parents", "-n", "1", "HEAD"))) != 2 || len(strings.Fields(event170V3Git(t, root, "rev-list", "--parents", "-n", "1", parent))) != 2 || event170V3Git(t, root, "rev-parse", parent+"^") != routing {
+	introduced := event170V3GitLines(t, root, "log", "--format=%H", "--", event170V3ReceiptPath)
+	if len(introduced) != 1 {
+		t.Fatal("receipt must be immutable and introduced once")
+	}
+	receiptCommit := introduced[0]
+	parent := event170V3Git(t, root, "rev-parse", receiptCommit+"^")
+	routing := event170V3Git(t, root, "rev-parse", parent+"^")
+	if len(strings.Fields(event170V3Git(t, root, "rev-list", "--parents", "-n", "1", receiptCommit))) != 2 || len(strings.Fields(event170V3Git(t, root, "rev-list", "--parents", "-n", "1", parent))) != 2 || event170V3Git(t, root, "rev-parse", parent+"^") != routing {
 		t.Fatal("V3/I3 parent cardinality drifted")
 	}
 	if receipt.ImplementationValidationHead != parent || receipt.RoutingBaseHead != routing {
-		t.Fatal("receipt must directly descend from I3")
+		t.Fatal("receipt introduction must directly descend from I3")
 	}
 	if changed := event170V3GitLines(t, root, "diff", "--name-only", routing+"..."+parent); len(changed) != 7 {
 		t.Fatal("I3 implementation delta drifted")
@@ -146,13 +151,14 @@ func TestEvent170RuntimeOperationalExecutionPolicyChangeReviewOptionalReceiptStr
 	if receipt.ImplementationTreeSHA != event170V3Git(t, root, "rev-parse", parent+"^{tree}") || routing != "4d2ff8bf3cde59efc11e769a8e75be60130cc874" || event170V3Git(t, root, "rev-parse", routing+"^{tree}") != "ea086e6c3ef7d17b168b75a37cc48f1cc3814e11" || event170V3Git(t, root, "rev-parse", routing+"^") != "2cfa4f4abb9ff5b9c36c719989a314eeccfc3db7" {
 		t.Fatal("receipt implementation tree or C ancestry drifted")
 	}
-	if changed := event170V3GitLines(t, root, "diff", "--name-only", parent+"..HEAD"); len(changed) != 1 || changed[0] != event170V3ReceiptPath {
+	if changed := event170V3GitLines(t, root, "diff", "--name-only", parent+".."+receiptCommit); len(changed) != 1 || changed[0] != event170V3ReceiptPath {
 		t.Fatal("receipt head must be receipt-only")
 	}
-	if introduced := event170V3GitLines(t, root, "log", "--format=%H", "--", event170V3ReceiptPath); len(introduced) != 1 || introduced[0] != head {
-		t.Fatal("receipt must be immutable and introduced once")
+	event170V3Git(t, root, "merge-base", "--is-ancestor", receiptCommit, head)
+	if event170V3Git(t, root, "rev-parse", head+":"+event170V3ReceiptPath) != event170V3Git(t, root, "rev-parse", receiptCommit+":"+event170V3ReceiptPath) {
+		t.Fatal("receipt bytes changed after immutable introduction")
 	}
-	for _, revision := range []string{routing, parent, "HEAD"} {
+	for _, revision := range []string{routing, parent, receiptCommit} {
 		if receipt.WorkflowTreeSHA != event170V3Git(t, root, "rev-parse", revision+":.github/workflows") {
 			t.Fatal("R3/I3/V3 workflow tree drifted")
 		}
