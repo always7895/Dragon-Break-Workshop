@@ -37,7 +37,7 @@ func TestEvent172AllocationMutationCandidateReceiptDescendantHardeningV1Contract
 		}
 	}
 	event172AssertBoundaryClosed(t, event172Object(t, contract, "public_release_boundary"), event172Object(t, contract, "safety_boundary"))
-	event172AssertReceiptBinding(t, event172Object(t, contract, "receipt_binding"))
+	event172AssertReceiptHardeningBinding(t, event172Object(t, contract, "receipt_binding"))
 
 	introductions := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event172MutationCandidateReceiptPath))
 	if len(introductions) != 1 || introductions[0] != candidateReceiptCommit {
@@ -83,7 +83,7 @@ func TestEvent172AllocationMutationCandidateReceiptDescendantHardeningV1Contract
 		t.Fatal("Event172 receipt-hardening immutable receipt evidence drifted")
 	}
 	event172AssertBoundaryClosed(t, event172Object(t, receipt, "public_release_boundary"), event172Object(t, receipt, "safety_boundary"))
-	event172AssertReceiptBinding(t, event172Object(t, receipt, "receipt_binding"))
+	event172AssertReceiptHardeningBinding(t, event172Object(t, receipt, "receipt_binding"))
 	lanes := event172Object(t, receipt, "validation_lanes")
 	for _, lane := range []string{"exact_head_checkout", "scheme_b_isolation", "canonical_formatting", "go_mod_verify", "full_repository_regression_without_receipt_test_skips", "utf8_secret_scan", "utf16_secret_scan", "event172_mutation_candidate_receipt_immutability", "event172_registry_unchanged", "legacy_3000_5000_scale_continuity", "go_vet", "reproducible_windows_runtime_identity", "read_only_hardware_validation", "self_hosted_codeql_sarif"} {
 		if event172String(t, lanes, lane) != "PASS" {
@@ -122,5 +122,12 @@ func TestEvent172AllocationMutationCandidateReceiptDescendantHardeningV1Contract
 	}
 	if gitOutput(t, root, "rev-parse", hardeningReceiptCommit+":"+event172MutationCandidateReceiptHardeningReceiptPath) != gitOutput(t, root, "rev-parse", "HEAD:"+event172MutationCandidateReceiptHardeningReceiptPath) {
 		t.Fatal("Event172 receipt-hardening validation receipt bytes changed after introduction")
+	}
+}
+
+func event172AssertReceiptHardeningBinding(t *testing.T, binding map[string]any) {
+	t.Helper()
+	if event172String(t, binding, "receipt_path") != event172MutationCandidateReceiptHardeningReceiptPath || !event172Bool(t, binding, "receipt_may_not_bind_itself") || !event172Bool(t, binding, "implementation_evidence_is_bound_to_pre_receipt_head") || !event172Bool(t, binding, "independent_receipt_head_revalidation_required") {
+		t.Fatal("Event172 mutation-candidate receipt hardening binding policy drifted")
 	}
 }
