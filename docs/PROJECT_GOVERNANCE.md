@@ -4,19 +4,19 @@ This document is a development-only sequencing contract. It grants no production
 
 ## Canonical event identity
 
-- Events 1–168 are occupied historical project identities and may not be reused.
-- The latest independently revalidated development receipt is Event168 at `da1362f750411e70c9edca2c8df7fadbb1d05157`.
-- Event169 is the sole active allocation for `event169-runtime-operational-execution-policy-change-request`; its range is exactly Event169. It is development-only and grants no runtime, installation, filesystem, or production authority.
+- Events 1–169 are occupied historical project identities and may not be reused.
+- The latest independently revalidated development receipt is Event169 at `03a8e320dd0030dc713ca25e72d44d87b1b06fe3`.
+- Event170 is the sole active allocation for `event170-runtime-operational-execution-policy-change-review`; its range is exactly Event170. It is development-only and grants no runtime, installation, filesystem, or production authority.
 - An event identity may be allocated only after its exact predecessor receipt is independently validated, the scope is approved, and the machine-readable registry proves that no range overlaps an existing allocation.
 - Every implementation and receipt checkpoint remains Draft and unmerged unless a later explicit production authorization changes that boundary.
 
-The machine-readable authority is `config/project-event-registry.json`. The repository test in `internal/projectgovernance` enforces strict JSON admission, closure of Events1–168 against reallocation, the sole canonical Event169 allocation, Event170 as the next available identity, canonical input ordering and contiguous allocation ranges, canonical roadmap references, and the development-only safety boundary.
+The machine-readable authority is `config/project-event-registry.json`. The repository test in `internal/projectgovernance` enforces strict JSON admission, closure of Events1–169 against reallocation, the sole canonical Event170 allocation, Event171 as the next available identity, canonical input ordering and contiguous allocation ranges, canonical roadmap references, and the development-only safety boundary.
 
 ## Canonical roadmap records
 
 - Issue #120 is the post-Event168 project-wide gap register.
 - Issue #63 preserves the Creation Kit and isolated runtime-automation requirements as unnumbered phases.
-- Neither issue reserves Event169 or any later event number.
+- Neither issue reserves Event170 or any later event number.
 
 ## Required allocation sequence
 
