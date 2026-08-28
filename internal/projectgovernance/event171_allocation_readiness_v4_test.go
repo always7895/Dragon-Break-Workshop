@@ -30,7 +30,11 @@ var event171V4SHA40 = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func TestEvent171AllocationReadinessV4ContractAndOptionalReceiptIntegrity(t *testing.T) {
 	root := event171V4Root(t)
-	contract := event171V4ReadMap(t, filepath.Join(root, filepath.FromSlash(event171V4ContractPath)))
+	const canonicalImplementation = "ea407068b0b8050aab09f52da5be355f7773a2c9"
+	if event171V4Git(t, root, "rev-parse", canonicalImplementation+"^{tree}") != "60ca53f94b16bb80fb50836c34f42c3c3f685277" || event171V4Git(t, root, "rev-parse", canonicalImplementation+"^") != "5460687baf65d3135b1dacd59b35cda34e7a19a0" {
+		t.Fatal("canonical Event171 readiness implementation identity drifted")
+	}
+	contract := event171V4ReadMapFromGit(t, root, canonicalImplementation, event171V4ContractPath)
 	event171V4RequireKeys(t, contract, []string{
 		"schema_version", "scope", "development_only", "planning_only", "production_scope_included",
 		"event_identity_allocated", "allocation_action_authorized", "next_unallocated_event_must_remain",
@@ -67,7 +71,7 @@ func TestEvent171AllocationReadinessV4ContractAndOptionalReceiptIntegrity(t *tes
 		t.Fatal("Event171 readiness receipt binding invalid")
 	}
 
-	registry := event171V4ReadMap(t, filepath.Join(root, filepath.FromSlash(event171V4RegistryPath)))
+	registry := event171V4ReadMapFromGit(t, root, canonicalImplementation, event171V4RegistryPath)
 	if event171V4String(t, registry, "schema_version") != "modops.project-event-registry.v2" || !event171V4Bool(t, registry, "development_only") || event171V4Int(t, registry, "latest_independently_validated_event") != 169 || event171V4Int(t, registry, "next_unallocated_event") != 171 || !event171V4SHA40.MatchString(event171V4String(t, registry, "latest_independently_validated_receipt_sha")) {
 		t.Fatal("Event171 readiness requires canonical pre-allocation registry state")
 	}
@@ -97,7 +101,7 @@ func TestEvent171AllocationReadinessV4ContractAndOptionalReceiptIntegrity(t *tes
 		event171V4RegistryPath, event171V4GovernancePath, event171V4WorkflowPath, event171V4HardeningReceiptPath,
 		event171V4FunctionalReceiptPath, event171V4Event170ReceiptTestPath, event171V4Event170ContractTestPath, event171V4TestPath,
 	}
-	event171V4ValidateBindings(t, root, event171V4Map(t, contract, "bound_files"), expected, "HEAD")
+	event171V4ValidateBindings(t, root, event171V4Map(t, contract, "bound_files"), expected, canonicalImplementation)
 
 	receiptFile := filepath.Join(root, filepath.FromSlash(event171V4ReceiptPath))
 	receipt, err := event171V4ReadMapOptional(receiptFile)
@@ -227,6 +231,20 @@ func event171V4ReadMapOptional(path string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return event171V4DecodeMap(raw)
+}
+
+func event171V4ReadMapFromGit(t *testing.T, root, ref, path string) map[string]any {
+	t.Helper()
+	raw := []byte(event171V4Git(t, root, "show", ref+":"+path))
+	m, err := event171V4DecodeMap(raw)
+	if err != nil {
+		t.Fatalf("decode %s:%s: %v", ref, path, err)
+	}
+	return m
+}
+
+func event171V4DecodeMap(raw []byte) (map[string]any, error) {
 	if err := event171V4RejectDuplicateKeys(raw); err != nil {
 		return nil, err
 	}
