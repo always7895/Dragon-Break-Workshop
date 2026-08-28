@@ -85,10 +85,12 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          go test -count=1 ./...
+          go test -skip '^TestEvent166RuntimeUsePreflightOptionalReceiptStructure$' -count=1 ./...
           if ($LASTEXITCODE -ne 0) { throw 'repository tests failed' }
           go test -run '^TestBuildOperationalCapacityRuntimeUseCommit' -count=1 ./internal/retentionplan
           if ($LASTEXITCODE -ne 0) { throw 'Event167 runtime-use commit regressions failed' }
+          go test -run '^TestEvent167RuntimeUseCommitOptionalReceiptStructure$' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event167 receipt-structure regression failed' }
           go test -run '^TestBuildOperationalCapacityRuntimeUsePreflight' -count=1 ./internal/retentionplan
           if ($LASTEXITCODE -ne 0) { throw 'Event166 continuity failed' }
           go test -run '^TestAdmitOperationalCapacityRuntimeUseAuthorization' -count=1 ./internal/retentionplan
