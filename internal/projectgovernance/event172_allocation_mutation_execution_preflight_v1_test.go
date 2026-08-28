@@ -37,7 +37,7 @@ func TestEvent172AllocationMutationExecutionPreflightV1ContractAndOptionalReceip
 		}
 	}
 	event172AssertBoundaryClosed(t, event172Object(t, contract, "public_release_boundary"), event172Object(t, contract, "safety_boundary"))
-	event172AssertReceiptBinding(t, event172Object(t, contract, "receipt_binding"))
+	event172AssertPreflightReceiptBinding(t, event172Object(t, contract, "receipt_binding"))
 
 	expectedBindings := map[string]string{
 		registryPath: "4df0c9cee4c20bef9c2271f8c5cc134933b5460a",
@@ -115,7 +115,7 @@ func TestEvent172AllocationMutationExecutionPreflightV1ContractAndOptionalReceip
 		t.Fatal("Event172 mutation-execution preflight receipt Git identity is invalid")
 	}
 	event172AssertBoundaryClosed(t, event172Object(t, receipt, "public_release_boundary"), event172Object(t, receipt, "safety_boundary"))
-	event172AssertReceiptBinding(t, event172Object(t, receipt, "receipt_binding"))
+	event172AssertPreflightReceiptBinding(t, event172Object(t, receipt, "receipt_binding"))
 	lanes := event172Object(t, receipt, "validation_lanes")
 	for _, lane := range []string{"exact_head_checkout", "scheme_b_isolation", "canonical_formatting", "go_mod_verify", "full_repository_regression_without_receipt_test_skips", "utf8_secret_scan", "utf16_secret_scan", "event172_mutation_candidate_hardening_receipt_continuity", "event172_registry_unchanged", "event172_target_registry_preconditions", "legacy_3000_5000_scale_continuity", "go_vet", "reproducible_windows_runtime_identity", "read_only_hardware_validation", "self_hosted_codeql_sarif"} {
 		if event172String(t, lanes, lane) != "PASS" {
@@ -149,5 +149,12 @@ func TestEvent172AllocationMutationExecutionPreflightV1ContractAndOptionalReceip
 	}
 	if gitOutput(t, root, "rev-parse", receiptCommit+":"+event172MutationExecutionPreflightReceiptPath) != gitOutput(t, root, "rev-parse", "HEAD:"+event172MutationExecutionPreflightReceiptPath) {
 		t.Fatal("Event172 mutation-execution preflight receipt bytes changed after introduction")
+	}
+}
+
+func event172AssertPreflightReceiptBinding(t *testing.T, binding map[string]any) {
+	t.Helper()
+	if event172String(t, binding, "receipt_path") != event172MutationExecutionPreflightReceiptPath || !event172Bool(t, binding, "receipt_may_not_bind_itself") || !event172Bool(t, binding, "implementation_evidence_is_bound_to_pre_receipt_head") || !event172Bool(t, binding, "independent_receipt_head_revalidation_required") {
+		t.Fatal("Event172 mutation-execution preflight receipt binding policy drifted")
 	}
 }
