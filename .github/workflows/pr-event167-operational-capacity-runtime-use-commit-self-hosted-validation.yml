@@ -1,0 +1,246 @@
+name: PR Event167 Operational Capacity Runtime Use Commit Validation
+
+on:
+  pull_request:
+    branches:
+      - routing/event167-operational-capacity-runtime-use-commit-20260828
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event.pull_request.head.sha }}
+  ROUTING_SHA: ${{ github.event.pull_request.base.sha }}
+
+concurrency:
+  group: pr-event167-operational-capacity-runtime-use-commit-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  exact-head-quality:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'validation/event167-operational-capacity-runtime-use-commit-20260828'
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 90
+    steps:
+      - name: Runner safety preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Windows x64 self-hosted runner required' }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$' -or $env:ROUTING_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid validation identities' }
+          if (Test-Path Env:NEXUS_API_KEY) { throw 'NEXUS_API_KEY must be absent from read-only validation' }
+          git config --global core.autocrlf false
+      - name: Checkout exact pull-request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up fixed Go toolchain
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify exact checkout Scheme-B routing and isolated Event167 delta
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -ne $env:VALIDATION_SHA) { throw 'Exact-head checkout mismatch' }
+          git merge-base --is-ancestor $env:ROUTING_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Validation head is not descended from routing base' }
+          if ((git rev-parse "$env:ROUTING_SHA`:.github/workflows").Trim() -ne (git rev-parse 'HEAD:.github/workflows').Trim()) { throw 'Routing and validation workflow trees differ' }
+          $workflows = @(Get-ChildItem -LiteralPath '.github/workflows' -File | Where-Object { $_.Extension -in '.yml','.yaml' })
+          if ($workflows.Count -ne 22) { throw 'Unexpected workflow allowlist cardinality' }
+          $allowed = @(
+            'config/event167-operational-capacity-runtime-use-commit-contract.json',
+            'config/event167-operational-capacity-runtime-use-commit-policy.json',
+            'config/event167-operational-capacity-runtime-use-commit-validation-receipt.json',
+            'internal/retentionplan/operational_capacity_runtime_use_commit.go',
+            'internal/retentionplan/operational_capacity_runtime_use_commit_test.go',
+            'internal/retentionplan/operational_capacity_runtime_use_commit_contract_test.go',
+            'internal/retentionplan/operational_capacity_runtime_use_commit_receipt_test.go',
+            'validation/checkpoints/event167-operational-capacity-runtime-use-commit-v1.json'
+          )
+          $changed = @(git diff --name-only "$env:ROUTING_SHA...HEAD")
+          foreach ($path in $changed) { if ($allowed -notcontains $path) { throw "Unexpected Event167 delta path: $path" } }
+          if ($changed.Count -lt 7 -or $changed.Count -gt 8) { throw 'Event167 isolated delta cardinality mismatch' }
+          Write-Host 'EVENT167_SCHEME_B_ISOLATION=PASS'
+      - name: Verify modules formatting credential scans and Event167 contract
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go mod verify
+          if ($LASTEXITCODE -ne 0) { throw 'go mod verify failed' }
+          $unformatted = @(gofmt -l .)
+          if ($unformatted.Count -ne 0) { $unformatted | ForEach-Object { Write-Host $_ }; throw 'gofmt gate failed' }
+          go run ./cmd/modops-secret-scan --root .
+          if ($LASTEXITCODE -ne 0) { throw 'UTF-8 credential scan failed' }
+          go run ./cmd/modops-utf16-secret-scan --root .
+          if ($LASTEXITCODE -ne 0) { throw 'UTF-16 credential scan failed' }
+          go test -run '^TestEvent167RuntimeUseCommitContract$' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event167 contract validation failed' }
+      - name: Full repository Event167 and upstream continuity regressions
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go test -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { throw 'repository tests failed' }
+          go test -run '^TestBuildOperationalCapacityRuntimeUseCommit' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event167 runtime-use commit regressions failed' }
+          go test -run '^TestBuildOperationalCapacityRuntimeUsePreflight' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event166 continuity failed' }
+          go test -run '^TestAdmitOperationalCapacityRuntimeUseAuthorization' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event165 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityRuntimeUseAuthorizationRequest' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event164 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityExecutionCommit' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event163 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityExecutionPreflight' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event162 continuity failed' }
+          go test -run '^TestAdmitOperationalCapacityExecutionAuthorization' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event161 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityExecutionAuthorizationRequest' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event160 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityUsePlan' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event159 continuity failed' }
+          go test -run '^TestAdmitOperationalCapacityUseAuthorization' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event158 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityUseAuthorizationRequest' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event157 continuity failed' }
+          go test -run '^TestAdmitOperationalCapacityPolicyDecision' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event156 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityPolicyChangeRequest' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event155 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityUseBlockade' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event154 continuity failed' }
+          go test -run '^TestAdmitOperationalCapacityRenewalAuthorization' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event153 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityRenewalRequest' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event152 continuity failed' }
+          go test -run '^TestBuildOperationalCapacityDevelopmentClosure' -count=1 ./internal/retentionplan
+          if ($LASTEXITCODE -ne 0) { throw 'Event151 continuity failed' }
+          go test -run '^(TestUserScaleSupports3000EnabledModsWithoutHardCap|TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill)$' -count=1 ./internal/modlistplanner
+          if ($LASTEXITCODE -ne 0) { throw 'legacy scale continuity failed' }
+      - name: Vet qualified Windows race and clean working tree
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { throw 'go vet failed' }
+          if ($null -eq (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            Write-Host 'WINDOWS_RACE=DEFERRED_NO_GCC'
+          } else {
+            $env:CGO_ENABLED = '1'
+            go test -race -count=1 ./internal/retentionplan ./internal/modexpansion ./internal/modlistplanner ./internal/modlifecycle
+            if ($LASTEXITCODE -ne 0) { throw 'Windows race detector failed' }
+            Write-Host 'WINDOWS_RACE=PASS'
+          }
+          if (@(git status --porcelain).Count -ne 0) { throw 'Validation mutated the repository working tree' }
+          Write-Host 'EVENT167_EXACT_HEAD_QUALITY=PASS'
+
+  reproducible-windows-and-hardware:
+    needs: exact-head-quality
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 60
+    steps:
+      - name: Preserve LF bytes
+        shell: powershell
+        run: git config --global core.autocrlf false
+      - name: Checkout exact pull-request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Set up fixed Go toolchain
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify reproducible Windows candidate
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path 'out\a','out\b' | Out-Null
+          $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
+          foreach ($build in 'a','b') {
+            go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o "out\$build\ModOpsSupervisor.exe" ./cmd/modops-supervisor
+            if ($LASTEXITCODE -ne 0) { throw "Supervisor build $build failed" }
+            go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o "out\$build\ModOpsEvent89AuthVerifier.exe" ./cmd/modops-event89-auth-verifier
+            if ($LASTEXITCODE -ne 0) { throw "Verifier build $build failed" }
+          }
+          cmd /c 'fc /b out\a\ModOpsSupervisor.exe out\b\ModOpsSupervisor.exe >nul'
+          if ($LASTEXITCODE -ne 0) { throw 'Supervisor reproducibility mismatch' }
+          cmd /c 'fc /b out\a\ModOpsEvent89AuthVerifier.exe out\b\ModOpsEvent89AuthVerifier.exe >nul'
+          if ($LASTEXITCODE -ne 0) { throw 'Verifier reproducibility mismatch' }
+          Write-Host 'EVENT167_REPRODUCIBLE_WINDOWS=PASS'
+      - name: Read-only local hardware profile
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $json = @(go run -mod=readonly ./cmd/modops-hardware-profile) -join "`r`n"
+          if ($LASTEXITCODE -ne 0) { throw 'Hardware collector failed' }
+          $profile = $json | ConvertFrom-Json
+          if (-not $profile.complete -or -not $profile.collector.read_only -or -not $profile.performance_envelope.max_performance_plan_safe) { throw 'Hardware profile is incomplete or unsafe' }
+          if ($profile.collector.network_calls_made -or $profile.collector.cloud_calls_made -or $profile.collector.credential_material_read -or $profile.collector.game_or_mo2_writes) { throw 'Hardware collector safety boundary mismatch' }
+          Write-Host 'EVENT167_READ_ONLY_HARDWARE=PASS'
+
+  codeql-self-hosted:
+    needs: exact-head-quality
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 60
+    steps:
+      - name: Preserve LF bytes
+        shell: powershell
+        run: git config --global core.autocrlf false
+      - name: Checkout exact pull-request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Set up fixed Go toolchain
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
+        with:
+          languages: go
+          build-mode: autobuild
+          ram: 4096
+          threads: 1
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
+      - name: Analyze and export SARIF
+        uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
+        with:
+          output: codeql-results-${{ github.run_id }}-${{ github.run_attempt }}
+          upload: never
+          upload-database: false
+          ram: 4096
+          threads: 1
+      - name: Validate SARIF
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $directory = Join-Path $env:GITHUB_WORKSPACE "codeql-results-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (-not (Test-Path -LiteralPath $directory -PathType Container)) { throw 'CodeQL output directory missing' }
+          $sarifFiles = @(Get-ChildItem -LiteralPath $directory -Recurse -File -Filter '*.sarif')
+          if ($sarifFiles.Count -lt 1) { throw 'No SARIF file produced' }
+          $producerRuns = 0
+          foreach ($file in $sarifFiles) {
+            $sarif = ([System.IO.File]::ReadAllText($file.FullName, [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
+            if ($sarif.version -ne '2.1.0' -or $null -eq $sarif.runs -or @($sarif.runs).Count -lt 1) { throw "Invalid SARIF structure: $($file.Name)" }
+            foreach ($run in @($sarif.runs)) {
+              if ($null -ne $run.tool -and $null -ne $run.tool.driver -and [string]$run.tool.driver.name -match 'CodeQL') { $producerRuns++ }
+              foreach ($invocation in @($run.invocations)) {
+                if ($null -ne $invocation.executionSuccessful -and -not [bool]$invocation.executionSuccessful) { throw "SARIF reports unsuccessful invocation: $($file.Name)" }
+              }
+            }
+          }
+          if ($producerRuns -lt 1) { throw 'No CodeQL producer run found in SARIF' }
+          Write-Host 'EVENT167_SELF_HOSTED_CODEQL_SARIF=PASS'
