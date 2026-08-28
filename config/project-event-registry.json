@@ -8,8 +8,14 @@
     "last_event": 168,
     "reallocation_prohibited": true
   },
-  "active_allocations": [],
-  "next_unallocated_event": 169,
+  "active_allocations": [
+    {
+      "track_id": "event169-runtime-operational-execution-policy-change-request",
+      "first_event": 169,
+      "last_event": 169
+    }
+  ],
+  "next_unallocated_event": 170,
   "allocation_policy": {
     "exact_predecessor_receipt_required": true,
     "non_overlapping_ranges_required": true,

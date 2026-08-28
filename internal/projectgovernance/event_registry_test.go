@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -23,7 +22,10 @@ const (
 	registryTestPath    = "internal/projectgovernance/event_registry_test.go"
 )
 
-var lowercaseGitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var (
+	lowercaseGitSHA  = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	canonicalTrackID = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+)
 
 type projectEventRegistry struct {
 	SchemaVersion             string               `json:"schema_version"`
@@ -106,6 +108,103 @@ type blobBinding struct {
 	GitBlobSHA string `json:"git_blob_sha"`
 }
 
+type event169AllocationGovernanceArtifact struct {
+	SchemaVersion                 string                 `json:"schema_version"`
+	Event                         int                    `json:"event"`
+	ParentEvent                   int                    `json:"parent_event"`
+	Scope                         string                 `json:"scope"`
+	DevelopmentOnly               bool                   `json:"development_only"`
+	PlanningOnly                  bool                   `json:"planning_only"`
+	ProductionScopeIncluded       bool                   `json:"production_scope_included"`
+	Event168ReceiptSHA            string                 `json:"event168_validated_receipt_sha"`
+	CanonicalSequencingReceiptSHA string                 `json:"canonical_sequencing_receipt_sha"`
+	DescendantHardeningReceiptSHA string                 `json:"descendant_hardening_receipt_sha"`
+	RoutingBaseHead               string                 `json:"routing_base_head"`
+	WorkflowTreeSHA               string                 `json:"workflow_tree_sha"`
+	RegistryPath                  string                 `json:"registry_path"`
+	GovernanceDocumentPath        string                 `json:"governance_document_path"`
+	RegistryTestPath              string                 `json:"registry_test_path"`
+	WorkflowPath                  string                 `json:"workflow_path"`
+	ActiveAllocation              eventAllocation        `json:"active_allocation"`
+	NextUnallocatedEvent          int                    `json:"next_unallocated_event"`
+	StrictUnknownFieldReject      bool                   `json:"strict_unknown_field_rejection_required"`
+	CanonicalInputOrder           bool                   `json:"canonical_input_order_required"`
+	ContiguousRanges              bool                   `json:"contiguous_ranges_required"`
+	FullRepositoryRegression      bool                   `json:"full_repository_regression_required"`
+	Event151Through168            bool                   `json:"event151_through_event168_continuity_required"`
+	Event166Through168Receipt     bool                   `json:"event166_through_event168_receipt_continuity_required"`
+	LegacyScale                   bool                   `json:"legacy_3000_5000_scale_continuity_required"`
+	GoVet                         bool                   `json:"go_vet_required"`
+	ReproducibleWindows           bool                   `json:"reproducible_windows_runtime_identity_required"`
+	ReadOnlyHardware              bool                   `json:"read_only_hardware_validation_required"`
+	SelfHostedCodeQLSARIF         bool                   `json:"self_hosted_codeql_sarif_required"`
+	NonSelfValidatingReceipt      bool                   `json:"non_self_validating_receipt_required_after_implementation_validation"`
+	AllocationActionAuthorized    bool                   `json:"allocation_action_authorized"`
+	BoundFiles                    map[string]blobBinding `json:"bound_files"`
+	SafetyBoundary                safetyBoundary         `json:"safety_boundary"`
+}
+
+type event169AllocationReceipt struct {
+	SchemaVersion                                          string                              `json:"schema_version"`
+	Event                                                  int                                 `json:"event"`
+	ParentEvent                                            int                                 `json:"parent_event"`
+	Scope                                                  string                              `json:"scope"`
+	DevelopmentOnly                                        bool                                `json:"development_only"`
+	PlanningOnly                                           bool                                `json:"planning_only"`
+	ProductionScopeIncluded                                bool                                `json:"production_scope_included"`
+	Status                                                 string                              `json:"status"`
+	NonSelfValidatingReceipt                               bool                                `json:"non_self_validating_receipt"`
+	ImplementationValidationCompletedBeforeReceiptCreation bool                                `json:"implementation_validation_completed_before_receipt_creation"`
+	ReceiptCommitValidatesItself                           bool                                `json:"receipt_commit_validates_itself"`
+	ReceiptHeadRequiresIndependentRevalidation             bool                                `json:"receipt_containing_head_requires_independent_revalidation"`
+	ImplementationValidationHead                           string                              `json:"implementation_validation_head"`
+	ImplementationTreeSHA                                  string                              `json:"implementation_tree_sha"`
+	RoutingBaseHead                                        string                              `json:"routing_base_head"`
+	WorkflowTreeSHA                                        string                              `json:"workflow_tree_sha"`
+	Event168ReceiptSHA                                     string                              `json:"event168_validated_receipt_sha"`
+	CanonicalSequencingReceiptSHA                          string                              `json:"canonical_sequencing_receipt_sha"`
+	DescendantHardeningReceiptSHA                          string                              `json:"descendant_hardening_receipt_sha"`
+	ImplementationValidationRun                            event169ImplementationValidationRun `json:"implementation_validation_run"`
+	ValidationLanes                                        event169ValidationLanes             `json:"validation_lanes"`
+	BoundFiles                                             map[string]blobBinding              `json:"bound_files"`
+	SafetyBoundary                                         safetyBoundary                      `json:"safety_boundary"`
+}
+
+type event169ImplementationValidationRun struct {
+	WorkflowRunID                       int64  `json:"workflow_run_id"`
+	PullRequestNumber                   int64  `json:"pull_request_number"`
+	ExactHeadQualityJobID               int64  `json:"exact_head_quality_job_id"`
+	ReproducibleWindowsAndHardwareJobID int64  `json:"reproducible_windows_and_hardware_job_id"`
+	CodeQLSelfHostedJobID               int64  `json:"codeql_self_hosted_job_id"`
+	AllRequiredJobs                     string `json:"all_required_jobs"`
+}
+
+type event169WindowsRace struct {
+	Classification string `json:"classification"`
+	TestsExecuted  bool   `json:"tests_executed"`
+	PassClaimed    bool   `json:"pass_claimed"`
+}
+
+type event169ValidationLanes struct {
+	ExactHeadCheckout                               string              `json:"exact_head_checkout"`
+	SchemeBIsolation                                string              `json:"scheme_b_isolation"`
+	CanonicalFormatting                             string              `json:"canonical_formatting"`
+	FullRepositoryRegressionWithoutReceiptTestSkips string              `json:"full_repository_regression_without_receipt_test_skips"`
+	UTF8SecretScan                                  string              `json:"utf8_secret_scan"`
+	UTF16SecretScan                                 string              `json:"utf16_secret_scan"`
+	RegistrySemantics                               string              `json:"registry_semantics"`
+	Event166ReceiptContinuity                       string              `json:"event166_receipt_descendant_continuity"`
+	Event167ReceiptContinuity                       string              `json:"event167_receipt_descendant_continuity"`
+	Event168ReceiptContinuity                       string              `json:"event168_receipt_descendant_continuity"`
+	Event151Through168Continuity                    string              `json:"event151_through_event168_continuity"`
+	Legacy30005000ScaleContinuity                   string              `json:"legacy_3000_5000_scale_continuity"`
+	GoVet                                           string              `json:"go_vet"`
+	WindowsRace                                     event169WindowsRace `json:"windows_race"`
+	ReproducibleWindowsRuntimeIdentity              string              `json:"reproducible_windows_runtime_identity"`
+	ReadOnlyHardwareValidation                      string              `json:"read_only_hardware_validation"`
+	SelfHostedCodeQLSARIF                           string              `json:"self_hosted_codeql_sarif"`
+}
+
 func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	root := repositoryRoot(t)
 	var registry projectEventRegistry
@@ -125,11 +224,14 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	if historical.FirstEvent != 1 || historical.LastEvent != registry.LatestValidatedEvent || !historical.ReallocationProhibited {
 		t.Fatalf("historical range is not closed against reallocation: %+v", historical)
 	}
-	if len(registry.ActiveAllocations) != 0 {
-		t.Fatalf("event numbers were preallocated without an approved successor scope: %+v", registry.ActiveAllocations)
+	if len(registry.ActiveAllocations) != 1 {
+		t.Fatalf("active allocation count = %d, want exactly one", len(registry.ActiveAllocations))
 	}
-	if registry.NextUnallocatedEvent != registry.LatestValidatedEvent+1 || registry.NextUnallocatedEvent != 169 {
-		t.Fatalf("next unallocated event = %d, want 169", registry.NextUnallocatedEvent)
+	if allocation := registry.ActiveAllocations[0]; allocation.TrackID != "event169-runtime-operational-execution-policy-change-request" || allocation.FirstEvent != 169 || allocation.LastEvent != 169 {
+		t.Fatalf("unexpected sole Event169 allocation: %+v", allocation)
+	}
+	if err := validateNextUnallocatedEvent(registry); err != nil {
+		t.Fatal(err)
 	}
 
 	policy := registry.AllocationPolicy
@@ -144,7 +246,9 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 		t.Fatal("event registry widened development-only authority")
 	}
 
-	validateAllocations(t, registry.ActiveAllocations, historical.LastEvent)
+	if err := validateAllocations(registry.ActiveAllocations, historical.LastEvent); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestProjectEventRegistryOptionalReceiptIntegrity(t *testing.T) {
@@ -250,25 +354,222 @@ func TestProjectEventRegistryOptionalReceiptIntegrity(t *testing.T) {
 	}
 }
 
-func validateAllocations(t *testing.T, allocations []eventAllocation, historicalLast int) {
-	t.Helper()
-	if len(allocations) == 0 {
-		return
+func TestProjectEventRegistryRejectsFailClosedAllocationDrift(t *testing.T) {
+	base := []eventAllocation{{TrackID: "event169-runtime-operational-execution-policy-change-request", FirstEvent: 169, LastEvent: 169}}
+	cases := []struct {
+		name        string
+		allocations []eventAllocation
+		historical  int
+	}{
+		{"duplicate exact track", append(append([]eventAllocation{}, base...), eventAllocation{TrackID: base[0].TrackID, FirstEvent: 170, LastEvent: 170}), 168},
+		{"trim equivalent track", []eventAllocation{{TrackID: " event169-runtime-operational-execution-policy-change-request", FirstEvent: 169, LastEvent: 169}}, 168},
+		{"case equivalent track", []eventAllocation{{TrackID: "Event169-runtime-operational-execution-policy-change-request", FirstEvent: 169, LastEvent: 169}}, 168},
+		{"invalid track id", []eventAllocation{{TrackID: "event169_runtime_operational_execution_policy_change_request", FirstEvent: 169, LastEvent: 169}}, 168},
+		{"noncanonical input order", []eventAllocation{{TrackID: "event170-runtime-operational-execution-policy-change-request", FirstEvent: 170, LastEvent: 170}, base[0]}, 168},
+		{"overlap", append(append([]eventAllocation{}, base...), eventAllocation{TrackID: "event169-overlap", FirstEvent: 169, LastEvent: 170}), 168},
+		{"historical reuse", []eventAllocation{{TrackID: "event168-reuse", FirstEvent: 168, LastEvent: 168}}, 168},
+		{"noncontiguous gap", append(append([]eventAllocation{}, base...), eventAllocation{TrackID: "event171-gap", FirstEvent: 171, LastEvent: 171}), 168},
 	}
-	copyOf := append([]eventAllocation(nil), allocations...)
-	sort.Slice(copyOf, func(i, j int) bool { return copyOf[i].FirstEvent < copyOf[j].FirstEvent })
-	seenTracks := make(map[string]struct{}, len(copyOf))
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if err := validateAllocations(testCase.allocations, testCase.historical); err == nil {
+				t.Fatal("allocation drift was accepted")
+			}
+		})
+	}
+
+	root := repositoryRoot(t)
+	var registry projectEventRegistry
+	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
+	registry.NextUnallocatedEvent = 171
+	if err := validateNextUnallocatedEvent(registry); err == nil {
+		t.Fatal("wrong next-event value was accepted")
+	}
+
+	for _, raw := range []string{
+		`{"unknown_top_level":true}`,
+		`{"historical_event_range":{"unknown_nested":true}}`,
+		`{"active_allocations":[{"unknown_nested":true}]}`,
+	} {
+		var decoded projectEventRegistry
+		if err := decodeStrictJSON([]byte(raw), &decoded); err == nil {
+			t.Fatalf("unknown field input was accepted: %s", raw)
+		}
+	}
+}
+
+func TestProjectEvent169AllocationGovernanceArtifactsAreStrict(t *testing.T) {
+	root := repositoryRoot(t)
+	artifacts := []struct {
+		path   string
+		schema string
+	}{
+		{"config/event169-allocation-governance-contract.json", "modops.event169-allocation-governance-contract.v1"},
+		{"config/event169-allocation-governance-policy.json", "modops.event169-allocation-governance-policy.v1"},
+		{"validation/checkpoints/event169-allocation-governance-v1.json", "modops.event169-allocation-governance-validation-request.v1"},
+	}
+	for _, artifactSpec := range artifacts {
+		t.Run(artifactSpec.path, func(t *testing.T) {
+			var artifact event169AllocationGovernanceArtifact
+			strictJSONFile(t, filepath.Join(root, filepath.FromSlash(artifactSpec.path)), &artifact)
+			if artifact.SchemaVersion != artifactSpec.schema || artifact.Event != 169 || artifact.ParentEvent != 168 || artifact.Scope != "DEVELOPMENT_ONLY_EVENT169_ALLOCATION_GOVERNANCE" || !artifact.DevelopmentOnly || !artifact.PlanningOnly || artifact.ProductionScopeIncluded {
+				t.Fatalf("unexpected Event169 artifact identity or authority boundary: %+v", artifact)
+			}
+			if artifact.Event168ReceiptSHA != "da1362f750411e70c9edca2c8df7fadbb1d05157" || artifact.CanonicalSequencingReceiptSHA != "97d4b4f4a6b9207fa745017eaea62eaa9c5eef99" || artifact.DescendantHardeningReceiptSHA != "208552c3d990b44a04dbeb36c75ca61fa0a0260f" || artifact.RoutingBaseHead != "598a57fe8418a18c3bf006b1668308943fd37df4" || artifact.WorkflowTreeSHA != "5b627f11652604956208943637cbf1835f4758ec" {
+				t.Fatal("Event169 artifact receipt or routing binding drifted")
+			}
+			if artifact.RegistryPath != registryPath || artifact.GovernanceDocumentPath != governanceDocPath || artifact.RegistryTestPath != registryTestPath || artifact.WorkflowPath != ".github/workflows/pr-event169-allocation-governance-self-hosted-validation.yml" {
+				t.Fatal("Event169 artifact path binding drifted")
+			}
+			if artifact.ActiveAllocation.TrackID != "event169-runtime-operational-execution-policy-change-request" || artifact.ActiveAllocation.FirstEvent != 169 || artifact.ActiveAllocation.LastEvent != 169 || artifact.NextUnallocatedEvent != 170 || !artifact.StrictUnknownFieldReject || !artifact.CanonicalInputOrder || !artifact.ContiguousRanges || !artifact.NonSelfValidatingReceipt || artifact.AllocationActionAuthorized || artifact.SafetyBoundary.anyAuthorized() {
+				t.Fatal("Event169 artifact allocation or safety boundary drifted")
+			}
+			if artifactSpec.schema == "modops.event169-allocation-governance-validation-request.v1" && (!artifact.FullRepositoryRegression || !artifact.Event151Through168 || !artifact.Event166Through168Receipt || !artifact.LegacyScale || !artifact.GoVet || !artifact.ReproducibleWindows || !artifact.ReadOnlyHardware || !artifact.SelfHostedCodeQLSARIF) {
+				t.Fatal("Event169 validation checkpoint is incomplete")
+			}
+			expectedBoundFiles := []string{registryPath, governanceDocPath, registryTestPath, artifact.WorkflowPath}
+			if len(artifact.BoundFiles) != len(expectedBoundFiles) {
+				t.Fatalf("bound file count = %d, want %d", len(artifact.BoundFiles), len(expectedBoundFiles))
+			}
+			for _, path := range expectedBoundFiles {
+				binding, ok := artifact.BoundFiles[path]
+				if !ok || !lowercaseGitSHA.MatchString(binding.GitBlobSHA) {
+					t.Fatalf("missing bound file %s", path)
+				}
+				if actual := gitOutput(t, root, "hash-object", path); actual != binding.GitBlobSHA {
+					t.Fatalf("bound blob %s = %s, want %s", path, binding.GitBlobSHA, actual)
+				}
+			}
+			if tree := gitOutput(t, root, "rev-parse", artifact.RoutingBaseHead+":.github/workflows"); tree != artifact.WorkflowTreeSHA || tree != gitOutput(t, root, "rev-parse", "HEAD:.github/workflows") {
+				t.Fatal("workflow tree binding drifted")
+			}
+		})
+	}
+}
+
+func TestProjectEvent169AllocationGovernanceOptionalReceiptIntegrity(t *testing.T) {
+	const receiptPath = "config/event169-allocation-governance-validation-receipt.json"
+	root := repositoryRoot(t)
+	var receipt event169AllocationReceipt
+	if err := decodeStrictFile(filepath.Join(root, filepath.FromSlash(receiptPath)), &receipt); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		t.Fatalf("decode optional Event169 receipt: %v", err)
+	}
+	if err := decodeStrictJSON([]byte(`{"unknown_receipt_field":true}`), &event169AllocationReceipt{}); err == nil {
+		t.Fatal("Event169 receipt unknown field was accepted")
+	}
+	if receipt.SchemaVersion != "modops.event169-allocation-governance-validation-receipt.v1" || receipt.Event != 169 || receipt.ParentEvent != 168 || receipt.Scope != "DEVELOPMENT_ONLY_EVENT169_ALLOCATION_GOVERNANCE" || !receipt.DevelopmentOnly || !receipt.PlanningOnly || receipt.ProductionScopeIncluded || receipt.Status != "VALIDATED_IMPLEMENTATION_PENDING_RECEIPT_HEAD_REVALIDATION" || !receipt.NonSelfValidatingReceipt || !receipt.ImplementationValidationCompletedBeforeReceiptCreation || receipt.ReceiptCommitValidatesItself || !receipt.ReceiptHeadRequiresIndependentRevalidation {
+		t.Fatal("Event169 receipt identity or flags are invalid")
+	}
+	if !lowercaseGitSHA.MatchString(receipt.ImplementationValidationHead) || !lowercaseGitSHA.MatchString(receipt.ImplementationTreeSHA) || receipt.RoutingBaseHead != "598a57fe8418a18c3bf006b1668308943fd37df4" || receipt.WorkflowTreeSHA != "5b627f11652604956208943637cbf1835f4758ec" || receipt.Event168ReceiptSHA != "da1362f750411e70c9edca2c8df7fadbb1d05157" || receipt.CanonicalSequencingReceiptSHA != "97d4b4f4a6b9207fa745017eaea62eaa9c5eef99" || receipt.DescendantHardeningReceiptSHA != "208552c3d990b44a04dbeb36c75ca61fa0a0260f" {
+		t.Fatal("Event169 receipt Git bindings are invalid")
+	}
+	run := receipt.ImplementationValidationRun
+	if run.WorkflowRunID <= 0 || run.PullRequestNumber <= 0 || run.ExactHeadQualityJobID <= 0 || run.ReproducibleWindowsAndHardwareJobID <= 0 || run.CodeQLSelfHostedJobID <= 0 || run.AllRequiredJobs != "PASS" {
+		t.Fatal("Event169 receipt implementation run is incomplete")
+	}
+	lanes := receipt.ValidationLanes
+	for _, lane := range []string{lanes.ExactHeadCheckout, lanes.SchemeBIsolation, lanes.CanonicalFormatting, lanes.FullRepositoryRegressionWithoutReceiptTestSkips, lanes.UTF8SecretScan, lanes.UTF16SecretScan, lanes.RegistrySemantics, lanes.Event166ReceiptContinuity, lanes.Event167ReceiptContinuity, lanes.Event168ReceiptContinuity, lanes.Event151Through168Continuity, lanes.Legacy30005000ScaleContinuity, lanes.GoVet, lanes.ReproducibleWindowsRuntimeIdentity, lanes.ReadOnlyHardwareValidation, lanes.SelfHostedCodeQLSARIF} {
+		if lane != "PASS" {
+			t.Fatal("Event169 receipt validation lane is not PASS")
+		}
+	}
+	if lanes.WindowsRace.Classification != "DEFERRED_NO_GCC" || lanes.WindowsRace.TestsExecuted || lanes.WindowsRace.PassClaimed {
+		t.Fatal("Event169 receipt Windows race classification is invalid")
+	}
+	expectedFiles := []string{registryPath, governanceDocPath, registryTestPath, "config/event169-allocation-governance-contract.json", "config/event169-allocation-governance-policy.json", "validation/checkpoints/event169-allocation-governance-v1.json", ".github/workflows/pr-event169-allocation-governance-self-hosted-validation.yml"}
+	if len(receipt.BoundFiles) != len(expectedFiles) {
+		t.Fatal("Event169 receipt bound-file cardinality is invalid")
+	}
+	if _, selfBound := receipt.BoundFiles[receiptPath]; selfBound {
+		t.Fatal("Event169 receipt must not bind itself")
+	}
+	for _, path := range expectedFiles {
+		binding, ok := receipt.BoundFiles[path]
+		if !ok || !lowercaseGitSHA.MatchString(binding.GitBlobSHA) || binding.GitBlobSHA != gitOutput(t, root, "rev-parse", receipt.ImplementationValidationHead+":"+path) {
+			t.Fatalf("Event169 receipt bound blob is invalid: %s", path)
+		}
+	}
+	touching := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", receiptPath))
+	if len(touching) != 1 || touching[0] != gitOutput(t, root, "rev-parse", "HEAD") {
+		t.Fatal("Event169 receipt introduction must equal HEAD")
+	}
+	parents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", touching[0]))
+	if len(parents) != 2 || parents[1] != receipt.ImplementationValidationHead {
+		t.Fatal("Event169 receipt parent is not the implementation head")
+	}
+	implementationParents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", receipt.ImplementationValidationHead))
+	if len(implementationParents) != 2 || implementationParents[1] != receipt.RoutingBaseHead {
+		t.Fatal("Event169 implementation parent is not routing head")
+	}
+	if gitOutput(t, root, "rev-parse", receipt.ImplementationValidationHead+"^{tree}") != receipt.ImplementationTreeSHA {
+		t.Fatal("Event169 implementation tree mismatch")
+	}
+	implementationDelta := nonEmptyLines(gitOutput(t, root, "diff", "--name-only", receipt.RoutingBaseHead+".."+receipt.ImplementationValidationHead))
+	if len(implementationDelta) != 6 {
+		t.Fatal("Event169 implementation delta cardinality is invalid")
+	}
+	for _, path := range expectedFiles[:6] {
+		if !contains(implementationDelta, path) {
+			t.Fatalf("Event169 implementation path missing: %s", path)
+		}
+	}
+	receiptDelta := nonEmptyLines(gitOutput(t, root, "diff-tree", "--no-commit-id", "--name-only", "-r", receipt.ImplementationValidationHead, touching[0]))
+	if len(receiptDelta) != 1 || receiptDelta[0] != receiptPath {
+		t.Fatal("Event169 receipt must be receipt-only")
+	}
+	if gitOutput(t, root, "rev-parse", receipt.RoutingBaseHead+":.github/workflows") != receipt.WorkflowTreeSHA || gitOutput(t, root, "rev-parse", receipt.ImplementationValidationHead+":.github/workflows") != receipt.WorkflowTreeSHA || gitOutput(t, root, "rev-parse", "HEAD:.github/workflows") != receipt.WorkflowTreeSHA {
+		t.Fatal("Event169 receipt workflow tree mismatch")
+	}
+	for _, ancestor := range []string{receipt.Event168ReceiptSHA, receipt.CanonicalSequencingReceiptSHA, receipt.DescendantHardeningReceiptSHA, receipt.RoutingBaseHead, receipt.ImplementationValidationHead} {
+		gitOutput(t, root, "merge-base", "--is-ancestor", ancestor, touching[0])
+	}
+	if receipt.SafetyBoundary.anyAuthorized() {
+		t.Fatal("Event169 receipt widened safety authority")
+	}
+}
+
+func contains(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAllocations(allocations []eventAllocation, historicalLast int) error {
+	if len(allocations) == 0 {
+		return errors.New("at least one active allocation is required")
+	}
+	seenTracks := make(map[string]struct{}, len(allocations))
 	previousLast := historicalLast
-	for _, allocation := range copyOf {
-		if strings.TrimSpace(allocation.TrackID) == "" || allocation.FirstEvent <= historicalLast || allocation.LastEvent < allocation.FirstEvent || allocation.FirstEvent <= previousLast {
-			t.Fatalf("invalid or overlapping event allocation: %+v", allocation)
+	for _, allocation := range allocations {
+		if allocation.TrackID != strings.TrimSpace(allocation.TrackID) || !canonicalTrackID.MatchString(allocation.TrackID) {
+			return fmt.Errorf("invalid canonical event track %q", allocation.TrackID)
+		}
+		if allocation.FirstEvent <= historicalLast || allocation.LastEvent < allocation.FirstEvent || allocation.FirstEvent != previousLast+1 {
+			return fmt.Errorf("noncanonical, historical, overlapping, or noncontiguous allocation: %+v", allocation)
 		}
 		if _, exists := seenTracks[allocation.TrackID]; exists {
-			t.Fatalf("duplicate event track %q", allocation.TrackID)
+			return fmt.Errorf("duplicate event track %q", allocation.TrackID)
 		}
 		seenTracks[allocation.TrackID] = struct{}{}
 		previousLast = allocation.LastEvent
 	}
+	return nil
+}
+
+func validateNextUnallocatedEvent(registry projectEventRegistry) error {
+	if len(registry.ActiveAllocations) == 0 {
+		return errors.New("next unallocated event requires an active allocation")
+	}
+	if next := registry.ActiveAllocations[len(registry.ActiveAllocations)-1].LastEvent + 1; registry.NextUnallocatedEvent != next {
+		return fmt.Errorf("next unallocated event = %d, want %d", registry.NextUnallocatedEvent, next)
+	}
+	return nil
 }
 
 func (boundary safetyBoundary) anyAuthorized() bool {
@@ -296,6 +597,10 @@ func decodeStrictFile(path string, destination any) error {
 	if err != nil {
 		return err
 	}
+	return decodeStrictJSON(raw, destination)
+}
+
+func decodeStrictJSON(raw []byte, destination any) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(destination); err != nil {

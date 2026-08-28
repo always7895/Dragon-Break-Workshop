@@ -1,0 +1,49 @@
+{
+  "schema_version": "modops.event169-allocation-governance-policy.v1",
+  "event": 169,
+  "parent_event": 168,
+  "scope": "DEVELOPMENT_ONLY_EVENT169_ALLOCATION_GOVERNANCE",
+  "development_only": true,
+  "planning_only": true,
+  "production_scope_included": false,
+  "event168_validated_receipt_sha": "da1362f750411e70c9edca2c8df7fadbb1d05157",
+  "canonical_sequencing_receipt_sha": "97d4b4f4a6b9207fa745017eaea62eaa9c5eef99",
+  "descendant_hardening_receipt_sha": "208552c3d990b44a04dbeb36c75ca61fa0a0260f",
+  "routing_base_head": "598a57fe8418a18c3bf006b1668308943fd37df4",
+  "workflow_tree_sha": "5b627f11652604956208943637cbf1835f4758ec",
+  "registry_path": "config/project-event-registry.json",
+  "governance_document_path": "docs/PROJECT_GOVERNANCE.md",
+  "registry_test_path": "internal/projectgovernance/event_registry_test.go",
+  "workflow_path": ".github/workflows/pr-event169-allocation-governance-self-hosted-validation.yml",
+  "active_allocation": {
+    "track_id": "event169-runtime-operational-execution-policy-change-request",
+    "first_event": 169,
+    "last_event": 169
+  },
+  "next_unallocated_event": 170,
+  "strict_unknown_field_rejection_required": true,
+  "canonical_input_order_required": true,
+  "contiguous_ranges_required": true,
+  "non_self_validating_receipt_required_after_implementation_validation": true,
+  "allocation_action_authorized": false,
+  "bound_files": {
+    "config/project-event-registry.json": {"git_blob_sha": "85e041e71466936147d08ec74dfd253ab49f1b78"},
+    "docs/PROJECT_GOVERNANCE.md": {"git_blob_sha": "86683b5146deb5674c0ea79f81ff211906856928"},
+    "internal/projectgovernance/event_registry_test.go": {"git_blob_sha": "8efcb2448c520cde0b0e9790a418508eda45c9ec"},
+    ".github/workflows/pr-event169-allocation-governance-self-hosted-validation.yml": {"git_blob_sha": "94a43d7055e4ecc28868a36cb3b329ad6192405e"}
+  },
+  "safety_boundary": {
+    "source_promotion_authorized": false,
+    "production_merge_authorized": false,
+    "runtime_action_authorized": false,
+    "game_or_mo2_access_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "installation_authorized": false,
+    "mod_activation_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "loot_or_load_order_apply_authorized": false,
+    "formal_profile_write_authorized": false,
+    "cloud_automatic_invocation_authorized": false,
+    "public_release_authorized": false
+  }
+}
