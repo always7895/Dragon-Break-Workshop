@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	registrySchema       = "modops.project-event-registry.v2"
+	registrySchema      = "modops.project-event-registry.v2"
 	registryReceiptPath = "config/project-event-registry-validation-receipt.json"
 	registryPath        = "config/project-event-registry.json"
 	governanceDocPath   = "docs/PROJECT_GOVERNANCE.md"
@@ -26,16 +26,16 @@ const (
 var lowercaseGitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type projectEventRegistry struct {
-	SchemaVersion                    string               `json:"schema_version"`
-	DevelopmentOnly                  bool                 `json:"development_only"`
-	LatestValidatedEvent             int                  `json:"latest_independently_validated_event"`
-	LatestValidatedReceiptSHA        string               `json:"latest_independently_validated_receipt_sha"`
-	HistoricalEventRange             historicalEventRange `json:"historical_event_range"`
-	ActiveAllocations                []eventAllocation    `json:"active_allocations"`
-	NextUnallocatedEvent             int                  `json:"next_unallocated_event"`
-	AllocationPolicy                 allocationPolicy     `json:"allocation_policy"`
-	CanonicalRoadmaps                canonicalRoadmaps    `json:"canonical_roadmaps"`
-	SafetyBoundary                   safetyBoundary       `json:"safety_boundary"`
+	SchemaVersion             string               `json:"schema_version"`
+	DevelopmentOnly           bool                 `json:"development_only"`
+	LatestValidatedEvent      int                  `json:"latest_independently_validated_event"`
+	LatestValidatedReceiptSHA string               `json:"latest_independently_validated_receipt_sha"`
+	HistoricalEventRange      historicalEventRange `json:"historical_event_range"`
+	ActiveAllocations         []eventAllocation    `json:"active_allocations"`
+	NextUnallocatedEvent      int                  `json:"next_unallocated_event"`
+	AllocationPolicy          allocationPolicy     `json:"allocation_policy"`
+	CanonicalRoadmaps         canonicalRoadmaps    `json:"canonical_roadmaps"`
+	SafetyBoundary            safetyBoundary       `json:"safety_boundary"`
 }
 
 type historicalEventRange struct {
@@ -97,9 +97,9 @@ type registryValidationReceipt struct {
 }
 
 type registryValidationRun struct {
-	WorkflowRunID    int64  `json:"workflow_run_id"`
-	JobID            int64  `json:"job_id"`
-	AllRequiredJobs  string `json:"all_required_jobs"`
+	WorkflowRunID   int64  `json:"workflow_run_id"`
+	JobID           int64  `json:"job_id"`
+	AllRequiredJobs string `json:"all_required_jobs"`
 }
 
 type blobBinding struct {
