@@ -2,7 +2,6 @@ package retentionplan
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -155,18 +154,37 @@ func TestEvent167RuntimeUseCommitOptionalReceiptStructure(t *testing.T) {
 		t.Fatal("Event167 receipt public-release boundary mismatch")
 	}
 	head := gitText("rev-parse", "HEAD")
-	parents := strings.Fields(gitText("rev-list", "--parents", "-n", "1", "HEAD"))
-	if len(parents) != 2 || parents[0] != head || parents[1] != implementationHead {
-		t.Fatal("Event167 receipt commit lineage mismatch")
+	if gitText("rev-parse", implementationHead+"^{tree}") != implementationTree {
+		t.Fatal("Event167 receipt implementation-tree binding mismatch")
 	}
-	changed := strings.Fields(gitText("diff-tree", "--no-commit-id", "--name-only", "-r", implementationHead, head))
-	if len(changed) != 1 || filepath.ToSlash(changed[0]) != receiptPath {
-		t.Fatal("Event167 receipt commit must change only the receipt")
+	var receiptCommit string
+	for _, candidate := range strings.Fields(gitText("log", "--format=%H", "--", receiptPath)) {
+		parents := strings.Fields(gitText("rev-list", "--parents", "-n", "1", candidate))
+		if len(parents) != 2 || parents[1] != implementationHead {
+			continue
+		}
+		changed := strings.Fields(gitText("diff-tree", "--no-commit-id", "--name-only", "-r", implementationHead, candidate))
+		if len(changed) != 1 || filepath.ToSlash(changed[0]) != receiptPath {
+			continue
+		}
+		if receiptCommit != "" {
+			t.Fatal("Event167 validation receipt lineage is ambiguous")
+		}
+		receiptCommit = candidate
 	}
-	if gitText("rev-parse", implementationHead+"^{tree}") != implementationTree || gitText("rev-parse", "HEAD:.github/workflows") != workflowTree {
-		t.Fatal("Event167 receipt tree binding mismatch")
+	if receiptCommit == "" {
+		t.Fatal("Event167 validation receipt-only commit was not found")
 	}
-	if err := exec.Command("git", "-C", root, "merge-base", "--is-ancestor", routingBase, "HEAD").Run(); err != nil {
-		t.Fatal(fmt.Errorf("Event167 receipt routing ancestry mismatch: %w", err))
+	if exec.Command("git", "-C", root, "merge-base", "--is-ancestor", receiptCommit, head).Run() != nil {
+		t.Fatal("Event167 validation receipt commit is not an ancestor of current development head")
+	}
+	if exec.Command("git", "-C", root, "merge-base", "--is-ancestor", routingBase, receiptCommit).Run() != nil {
+		t.Fatal("Event167 validation receipt is not descended from routing base")
+	}
+	if gitText("rev-parse", receiptCommit+":.github/workflows") != workflowTree {
+		t.Fatal("Event167 validation receipt workflow-tree binding mismatch")
+	}
+	if gitText("rev-parse", "HEAD:"+receiptPath) != gitText("rev-parse", receiptCommit+":"+receiptPath) {
+		t.Fatal("Event167 validation receipt bytes changed after receipt-only commit")
 	}
 }

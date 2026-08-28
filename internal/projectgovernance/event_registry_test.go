@@ -174,7 +174,7 @@ func TestProjectEventRegistryOptionalReceiptIntegrity(t *testing.T) {
 	expectedLanes := []string{
 		"canonical_gofmt",
 		"clean_working_tree",
-		"exact_three_file_delta",
+		"exact_six_file_delta",
 		"full_repository_tests",
 		"go_mod_verify",
 		"go_vet",
@@ -192,7 +192,14 @@ func TestProjectEventRegistryOptionalReceiptIntegrity(t *testing.T) {
 		}
 	}
 
-	expectedFiles := []string{registryPath, governanceDocPath, registryTestPath}
+	expectedFiles := []string{
+		registryPath,
+		governanceDocPath,
+		registryTestPath,
+		"internal/retentionplan/operational_capacity_runtime_use_preflight_receipt_test.go",
+		"internal/retentionplan/operational_capacity_runtime_use_commit_receipt_test.go",
+		"internal/retentionplan/runtime_operational_execution_blockade_receipt_test.go",
+	}
 	if len(receipt.BoundFiles) != len(expectedFiles) {
 		t.Fatalf("registry receipt bound-file count = %d, want %d", len(receipt.BoundFiles), len(expectedFiles))
 	}
