@@ -1,0 +1,112 @@
+{
+  "schema_version": "modops.event168-runtime-operational-execution-blockade-contract.v1",
+  "event": 168,
+  "parent_event": 167,
+  "scope": "DEVELOPMENT_ONLY_RUNTIME_OPERATIONAL_EXECUTION_BLOCKADE",
+  "development_only": true,
+  "planning_only": true,
+  "production_scope_included": false,
+  "validated_event167_runtime_use_commit_receipt_required": true,
+  "exact_event167_commit_semantic_binding_required": true,
+  "upstream_runtime_use_commit_may_be_recorded_as_development_evidence": true,
+  "upstream_authorization_freshness_may_be_extended": false,
+  "standing_event90_development_only_policy_applied": true,
+  "explicit_runtime_execution_policy_change_required": true,
+  "fresh_runtime_use_authorization_required": true,
+  "separate_runtime_operational_execution_gate_required": true,
+  "runtime_operational_execution_authorized_by_gate": false,
+  "runtime_operational_execution_performed_by_gate": false,
+  "operational_capacity_consumption_authorized_by_gate": false,
+  "capacity_usable_for_installation": false,
+  "runtime_capacity_claim_authorized": false,
+  "production_capacity_authorized": false,
+  "filesystem_observation_authorized_by_gate": false,
+  "filesystem_mutation_authorized_by_gate": false,
+  "runtime_action_authorized_by_gate": false,
+  "deletion_authorized_by_gate": false,
+  "scheme_b_routing_isolation_required": true,
+  "exact_workflow_allowlist_size": 23,
+  "dedicated_automatic_validator_count": 1,
+  "protected_historical_validator_count": 18,
+  "protected_manual_only_compatibility_workflow_count": 4,
+  "routing_head_workflow_tree_equality_required": true,
+  "validation_head_routing_base_ancestry_required": true,
+  "isolated_event168_delta_required": true,
+  "automatic_push_prohibited": true,
+  "automatic_schedule_prohibited": true,
+  "automatic_pull_request_target_prohibited": true,
+  "validation_receipt_path": "config/event168-runtime-operational-execution-blockade-validation-receipt.json",
+  "validation_receipt_required_only_after_implementation_validation": true,
+  "non_self_validating_receipt_required": true,
+  "receipt_containing_head_requires_independent_revalidation": true,
+  "required_package": "./internal/retentionplan",
+  "required_tests": [
+    "TestBuildRuntimeOperationalExecutionBlockadeClosesRuntimeUseAtEvent90Boundary",
+    "TestBuildRuntimeOperationalExecutionBlockadeRejectsDriftedOrIncompleteCommit",
+    "TestBuildRuntimeOperationalExecutionBlockadeRejectsUnknownFieldsAndAuthorityWidening",
+    "TestEvent168RuntimeOperationalExecutionBlockadeContract",
+    "TestEvent168RuntimeOperationalExecutionBlockadeOptionalReceiptStructure"
+  ],
+  "bound_files": {
+    ".github/workflows/pr-event168-runtime-operational-execution-blockade-self-hosted-validation.yml": {
+      "git_blob_sha": "21b8a9e4c78aa227c9203de61935dc49d64eb144"
+    },
+    "config/event168-runtime-operational-execution-blockade-policy.json": {
+      "git_blob_sha": "419bda07ef72a50af58247c7dacec299e3bfa356"
+    },
+    "internal/retentionplan/runtime_operational_execution_blockade.go": {
+      "git_blob_sha": "e57dfe84d02e89f81803ccb3ac5d95ccf20a92a4"
+    },
+    "internal/retentionplan/runtime_operational_execution_blockade_test.go": {
+      "git_blob_sha": "a2ccd5dddc47a972e6bc280c685b7e15531b11bc"
+    },
+    "internal/retentionplan/runtime_operational_execution_blockade_contract_test.go": {
+      "git_blob_sha": "f04c0648936b221f47664a9799bbecbf2fab57e9"
+    },
+    "internal/retentionplan/runtime_operational_execution_blockade_receipt_test.go": {
+      "git_blob_sha": "bb7804728ceeeb20c72a1b745bf3428ed29711ce"
+    },
+    "validation/checkpoints/event168-runtime-operational-execution-blockade-v1.json": {
+      "git_blob_sha": "2a546c93f4a3e4f13e9d99d311a936b0b22807a3"
+    },
+    "config/event167-operational-capacity-runtime-use-commit-validation-receipt.json": {
+      "git_blob_sha": "f029d307dd103a51bcebe1293ce5d15d87171b92"
+    },
+    "config/event167-operational-capacity-runtime-use-commit-contract.json": {
+      "git_blob_sha": "cad0b6fc7d7af680327376138a52beb65db87c85"
+    },
+    "internal/retentionplan/operational_capacity_runtime_use_commit.go": {
+      "git_blob_sha": "20dfb60b276700d95e732cc8522d906478cc4913"
+    },
+    "internal/retentionplan/operational_capacity_runtime_use_commit_test.go": {
+      "git_blob_sha": "4e13552c7157497b03cf04f22c9a6c3526db02fc"
+    }
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "production_merge_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  }
+}
