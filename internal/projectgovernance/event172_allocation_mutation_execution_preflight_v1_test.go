@@ -40,12 +40,12 @@ func TestEvent172AllocationMutationExecutionPreflightV1ContractAndOptionalReceip
 	event172AssertReceiptBinding(t, event172Object(t, contract, "receipt_binding"))
 
 	expectedBindings := map[string]string{
-		registryPath:                                      "4df0c9cee4c20bef9c2271f8c5cc134933b5460a",
-		event172MutationCandidateHardeningReceiptPathV1:   "4ea967e535f9cbd6a44efab6c65b0ef6883b8cee",
-		event172MutationCandidateReceiptPath:              "b29b5b267e22fc91ec690e03400eb19c15f57f52",
-		event172MutationCandidateContractPath:             "ffe2f56cc08dd1bdfa835e34c00be38a93c89b30",
-		event171PolicyDecisionReceiptPathV1:               "7820a60d93ef8cdbc8b5b3fe70f37678bd3a611d",
-		event172MutationExecutionPreflightWorkflowPath:    "3c9908abd0b6b3d05a4445042f93768d42d90a01",
+		registryPath: "4df0c9cee4c20bef9c2271f8c5cc134933b5460a",
+		event172MutationCandidateHardeningReceiptPathV1: "4ea967e535f9cbd6a44efab6c65b0ef6883b8cee",
+		event172MutationCandidateReceiptPath:            "b29b5b267e22fc91ec690e03400eb19c15f57f52",
+		event172MutationCandidateContractPath:           "ffe2f56cc08dd1bdfa835e34c00be38a93c89b30",
+		event171PolicyDecisionReceiptPathV1:             "7820a60d93ef8cdbc8b5b3fe70f37678bd3a611d",
+		event172MutationExecutionPreflightWorkflowPath:  "3c9908abd0b6b3d05a4445042f93768d42d90a01",
 	}
 	bindings := event172Object(t, contract, "bound_files")
 	if len(bindings) != len(expectedBindings) {
