@@ -35,7 +35,7 @@
     "config/event172-allocation-readiness-v1-validation-receipt.json": {"git_blob_sha": "fb0a42bb818ba64ab5340ec2afdfc7f2284d11f3"},
     "config/event171-runtime-operational-execution-policy-decision-validation-receipt.json": {"git_blob_sha": "7820a60d93ef8cdbc8b5b3fe70f37678bd3a611d"},
     "config/event171-policy-decision-allocation-v1-validation-receipt.json": {"git_blob_sha": "024261d5fe00c1da511dc035e6248bcd470677cd"},
-    "internal/projectgovernance/event172_authorization_request_allocation_execution_plan_v1_test.go": {"git_blob_sha": "50a6819f6b386db72de3002f2fc6ccc80f34954a"}
+    "internal/projectgovernance/event172_authorization_request_allocation_execution_plan_v1_test.go": {"git_blob_sha": "048c17059fbdc50ae871b9013f1f577673d9157b"}
   },
   "receipt_binding": {
     "receipt_path": "config/event172-authorization-request-allocation-execution-plan-v1-validation-receipt.json",
