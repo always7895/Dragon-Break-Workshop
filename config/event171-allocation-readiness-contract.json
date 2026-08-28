@@ -1,0 +1,62 @@
+{
+  "schema_version": "modops.event171-allocation-readiness-contract.v3",
+  "scope": "DEVELOPMENT_ONLY_EVENT171_ALLOCATION_READINESS",
+  "development_only": true,
+  "planning_only": true,
+  "production_scope_included": false,
+  "event_identity_allocated": false,
+  "allocation_action_authorized": false,
+  "next_unallocated_event_must_remain": 171,
+  "active_allocation_event_must_remain": 170,
+  "active_allocation_track_must_remain": "event170-runtime-operational-execution-policy-change-review",
+  "validated_predecessor_receipt_path": "config/event170-v6-receipt-descendant-hardening-v2-validation-receipt.json",
+  "validated_predecessor_receipt_independently_revalidated": true,
+  "canonical_event170_receipt_path": "config/event170-runtime-operational-execution-policy-change-review-validation-receipt.json",
+  "future_runtime_execution_requires_fresh_authorization": true,
+  "future_runtime_execution_requires_independent_gate": true,
+  "bound_files": {
+    "config/project-event-registry.json": {"git_blob_sha": "1831aba14aa388e75a270c09069d25f297f9f47b"},
+    "docs/PROJECT_GOVERNANCE.md": {"git_blob_sha": "869e3091c4408a0187c97897443577e0de1a21b9"},
+    ".github/workflows/pr-event171-allocation-readiness-v4-self-hosted-validation.yml": {"git_blob_sha": "975d1268a8941407360dc652f0d5484a5b23640f"},
+    "config/event170-v6-receipt-descendant-hardening-v2-validation-receipt.json": {"git_blob_sha": "a451d6eb45b17903d95866a67570bb0a02d4dd0d"},
+    "config/event170-runtime-operational-execution-policy-change-review-validation-receipt.json": {"git_blob_sha": "20ea5a0a2fdefac93b127a02b92adf1263b945c3"},
+    "internal/retentionplan/runtime_operational_execution_policy_change_review_receipt_test.go": {"git_blob_sha": "716e672d08ffdde818fe19603f00984a2e2dbd58"},
+    "internal/retentionplan/runtime_operational_execution_policy_change_review_contract_test.go": {"git_blob_sha": "b23a8d7f3c477c5671d8758cc05256e3f7b35758"},
+    "internal/projectgovernance/event171_allocation_readiness_v4_test.go": {"git_blob_sha": "12c23ad4783c22c99f9de1eb0327e0dbf4f9d5fd"}
+  },
+  "receipt_binding": {
+    "receipt_path": "config/event171-allocation-readiness-v4-validation-receipt.json",
+    "receipt_may_not_bind_itself": true,
+    "implementation_evidence_is_bound_to_pre_receipt_head": true,
+    "independent_receipt_head_revalidation_required": true
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_facing_output": false,
+    "development_commit_identity_allowed_in_public_facing_output": false,
+    "local_absolute_path_allowed_in_public_facing_output": false,
+    "profile_name_allowed_in_public_facing_output": false,
+    "os_account_name_allowed_in_public_facing_output": false,
+    "installation_identity_allowed_in_public_facing_output": false,
+    "workflow_job_check_artifact_identity_allowed_in_public_facing_output": false
+  },
+  "safety_boundary": {
+    "source_promotion_authorized": false,
+    "production_merge_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_operational_execution_authorized": false,
+    "operational_capacity_consumption_authorized": false,
+    "game_or_mo2_access_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "installation_authorized": false,
+    "mod_activation_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "loot_or_load_order_apply_authorized": false,
+    "formal_profile_write_authorized": false,
+    "cloud_automatic_invocation_authorized": false,
+    "public_release_authorized": false
+  }
+}
