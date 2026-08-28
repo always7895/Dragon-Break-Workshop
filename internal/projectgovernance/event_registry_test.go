@@ -210,18 +210,30 @@ func TestProjectEventRegistryOptionalReceiptIntegrity(t *testing.T) {
 		t.Fatal("registry receipt must not bind itself")
 	}
 
-	head := gitOutput(t, root, "rev-parse", "HEAD")
-	parents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", "HEAD"))
-	if len(parents) != 2 || parents[0] != head || parents[1] != receipt.ImplementationValidationHead {
+	touching := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", registryReceiptPath))
+	if len(touching) != 1 {
+		t.Fatalf("registry receipt must have exactly one immutable introduction commit: %v", touching)
+	}
+	receiptCommit := touching[0]
+	parents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", receiptCommit))
+	if len(parents) != 2 || parents[0] != receiptCommit || parents[1] != receipt.ImplementationValidationHead {
 		t.Fatalf("registry receipt must have exactly the validated implementation parent: %v", parents)
 	}
 	if tree := gitOutput(t, root, "rev-parse", receipt.ImplementationValidationHead+"^{tree}"); tree != receipt.ImplementationTreeSHA {
 		t.Fatalf("implementation tree mismatch: got %s want %s", tree, receipt.ImplementationTreeSHA)
 	}
-	changed := nonEmptyLines(gitOutput(t, root, "diff-tree", "--no-commit-id", "--name-only", "-r", receipt.ImplementationValidationHead, head))
+	changed := nonEmptyLines(gitOutput(t, root, "diff-tree", "--no-commit-id", "--name-only", "-r", receipt.ImplementationValidationHead, receiptCommit))
 	if len(changed) != 1 || changed[0] != registryReceiptPath {
 		t.Fatalf("receipt commit must change only %s: %v", registryReceiptPath, changed)
 	}
+	if receiptBlob := gitOutput(t, root, "rev-parse", receiptCommit+":"+registryReceiptPath); receiptBlob != gitOutput(t, root, "rev-parse", "HEAD:"+registryReceiptPath) {
+		t.Fatal("registry receipt bytes changed after immutable introduction")
+	}
+	if implementationWorkflows := gitOutput(t, root, "rev-parse", receipt.ImplementationValidationHead+":.github/workflows"); implementationWorkflows != gitOutput(t, root, "rev-parse", receiptCommit+":.github/workflows") {
+		t.Fatal("registry receipt introduction changed workflow bytes")
+	}
+	gitOutput(t, root, "merge-base", "--is-ancestor", receipt.ValidatedEvent168ReceiptSHA, receiptCommit)
+	gitOutput(t, root, "merge-base", "--is-ancestor", receiptCommit, "HEAD")
 
 	for _, path := range expectedFiles {
 		binding, ok := receipt.BoundFiles[path]
