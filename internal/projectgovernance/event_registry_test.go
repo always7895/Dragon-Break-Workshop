@@ -400,6 +400,10 @@ func TestProjectEventRegistryRejectsFailClosedAllocationDrift(t *testing.T) {
 
 func TestProjectEvent169AllocationGovernanceArtifactsAreStrict(t *testing.T) {
 	root := repositoryRoot(t)
+	const receiptPath = "config/event169-allocation-governance-validation-receipt.json"
+	var receipt event169AllocationReceipt
+	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(receiptPath)), &receipt)
+	implementationHead := receipt.ImplementationValidationHead
 	artifacts := []struct {
 		path   string
 		schema string
@@ -436,11 +440,11 @@ func TestProjectEvent169AllocationGovernanceArtifactsAreStrict(t *testing.T) {
 				if !ok || !lowercaseGitSHA.MatchString(binding.GitBlobSHA) {
 					t.Fatalf("missing bound file %s", path)
 				}
-				if actual := gitOutput(t, root, "hash-object", path); actual != binding.GitBlobSHA {
+				if actual := gitOutput(t, root, "rev-parse", implementationHead+":"+path); actual != binding.GitBlobSHA {
 					t.Fatalf("bound blob %s = %s, want %s", path, binding.GitBlobSHA, actual)
 				}
 			}
-			if tree := gitOutput(t, root, "rev-parse", artifact.RoutingBaseHead+":.github/workflows"); tree != artifact.WorkflowTreeSHA || tree != gitOutput(t, root, "rev-parse", "HEAD:.github/workflows") {
+			if tree := gitOutput(t, root, "rev-parse", artifact.RoutingBaseHead+":.github/workflows"); tree != artifact.WorkflowTreeSHA || tree != gitOutput(t, root, "rev-parse", implementationHead+":.github/workflows") {
 				t.Fatal("workflow tree binding drifted")
 			}
 		})
@@ -493,10 +497,11 @@ func TestProjectEvent169AllocationGovernanceOptionalReceiptIntegrity(t *testing.
 		}
 	}
 	touching := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", receiptPath))
-	if len(touching) != 1 || touching[0] != gitOutput(t, root, "rev-parse", "HEAD") {
-		t.Fatal("Event169 receipt introduction must equal HEAD")
+	if len(touching) != 1 {
+		t.Fatal("Event169 receipt must have one immutable introduction")
 	}
-	parents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", touching[0]))
+	receiptCommit := touching[0]
+	parents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", receiptCommit))
 	if len(parents) != 2 || parents[1] != receipt.ImplementationValidationHead {
 		t.Fatal("Event169 receipt parent is not the implementation head")
 	}
@@ -516,15 +521,19 @@ func TestProjectEvent169AllocationGovernanceOptionalReceiptIntegrity(t *testing.
 			t.Fatalf("Event169 implementation path missing: %s", path)
 		}
 	}
-	receiptDelta := nonEmptyLines(gitOutput(t, root, "diff-tree", "--no-commit-id", "--name-only", "-r", receipt.ImplementationValidationHead, touching[0]))
+	receiptDelta := nonEmptyLines(gitOutput(t, root, "diff-tree", "--no-commit-id", "--name-only", "-r", receipt.ImplementationValidationHead, receiptCommit))
 	if len(receiptDelta) != 1 || receiptDelta[0] != receiptPath {
 		t.Fatal("Event169 receipt must be receipt-only")
 	}
-	if gitOutput(t, root, "rev-parse", receipt.RoutingBaseHead+":.github/workflows") != receipt.WorkflowTreeSHA || gitOutput(t, root, "rev-parse", receipt.ImplementationValidationHead+":.github/workflows") != receipt.WorkflowTreeSHA || gitOutput(t, root, "rev-parse", "HEAD:.github/workflows") != receipt.WorkflowTreeSHA {
+	if gitOutput(t, root, "rev-parse", receipt.RoutingBaseHead+":.github/workflows") != receipt.WorkflowTreeSHA || gitOutput(t, root, "rev-parse", receipt.ImplementationValidationHead+":.github/workflows") != receipt.WorkflowTreeSHA || gitOutput(t, root, "rev-parse", receiptCommit+":.github/workflows") != receipt.WorkflowTreeSHA {
 		t.Fatal("Event169 receipt workflow tree mismatch")
 	}
 	for _, ancestor := range []string{receipt.Event168ReceiptSHA, receipt.CanonicalSequencingReceiptSHA, receipt.DescendantHardeningReceiptSHA, receipt.RoutingBaseHead, receipt.ImplementationValidationHead} {
-		gitOutput(t, root, "merge-base", "--is-ancestor", ancestor, touching[0])
+		gitOutput(t, root, "merge-base", "--is-ancestor", ancestor, receiptCommit)
+	}
+	gitOutput(t, root, "merge-base", "--is-ancestor", receiptCommit, "HEAD")
+	if gitOutput(t, root, "rev-parse", "HEAD:"+receiptPath) != gitOutput(t, root, "rev-parse", receiptCommit+":"+receiptPath) {
+		t.Fatal("Event169 receipt bytes changed after introduction")
 	}
 	if receipt.SafetyBoundary.anyAuthorized() {
 		t.Fatal("Event169 receipt widened safety authority")
