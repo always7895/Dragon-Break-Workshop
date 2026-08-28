@@ -60,7 +60,7 @@
       "git_blob_sha": "5c2f1598505be0a6a06eee7cbe7c04317c44bdc5"
     },
     "internal/retentionplan/operational_capacity_runtime_use_commit_receipt_test.go": {
-      "git_blob_sha": "117cc1d940888cf6111f30cda1740cb6a9ef07fa"
+      "git_blob_sha": "1f54a9b8f50d30ac274936057ae7ace6f969b415"
     },
     "validation/checkpoints/event167-operational-capacity-runtime-use-commit-v1.json": {
       "git_blob_sha": "a6106664f5f6da28bf158ec73e89cfa4f3bb7e8d"
@@ -69,7 +69,7 @@
       "git_blob_sha": "814e257fe0ebf3f6152e2c842436f2e61ab52fff"
     },
     "config/event166-operational-capacity-runtime-use-preflight-contract.json": {
-      "git_blob_sha": "aaa7a83092f56b6247e65b1e73f9c7d797b10000"
+      "git_blob_sha": "e9f0781c6294e3afd6cda17ddc380deac9f64903"
     },
     "internal/retentionplan/operational_capacity_runtime_use_preflight.go": {
       "git_blob_sha": "40da8052c9fd5211a1d4b863cd34eaa72ae875d9"

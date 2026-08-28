@@ -64,7 +64,7 @@
       "git_blob_sha": "f04c0648936b221f47664a9799bbecbf2fab57e9"
     },
     "internal/retentionplan/runtime_operational_execution_blockade_receipt_test.go": {
-      "git_blob_sha": "bb7804728ceeeb20c72a1b745bf3428ed29711ce"
+      "git_blob_sha": "41835a23b4e7dba6ed8f698059a0339cb7cde02d"
     },
     "validation/checkpoints/event168-runtime-operational-execution-blockade-v1.json": {
       "git_blob_sha": "2a546c93f4a3e4f13e9d99d311a936b0b22807a3"
@@ -73,7 +73,7 @@
       "git_blob_sha": "f029d307dd103a51bcebe1293ce5d15d87171b92"
     },
     "config/event167-operational-capacity-runtime-use-commit-contract.json": {
-      "git_blob_sha": "cad0b6fc7d7af680327376138a52beb65db87c85"
+      "git_blob_sha": "9d1edc03afb4ecce6b688d710fbe4004e6a4fafd"
     },
     "internal/retentionplan/operational_capacity_runtime_use_commit.go": {
       "git_blob_sha": "20dfb60b276700d95e732cc8522d906478cc4913"

@@ -58,7 +58,7 @@
       "git_blob_sha": "590f9d9ca6f202cfa01f970f6f5a10b3b720ef01"
     },
     "internal/retentionplan/operational_capacity_runtime_use_preflight_receipt_test.go": {
-      "git_blob_sha": "49a4b9a59a816dc298f58b26ad212a21956403bb"
+      "git_blob_sha": "f3118ffd51ade83aa6e5b54be2839368b0ef22fd"
     },
     "validation/checkpoints/event166-operational-capacity-runtime-use-preflight-v1.json": {
       "git_blob_sha": "b9e2150bfcf413d98ca72d69f016cf63850834df"

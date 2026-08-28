@@ -174,7 +174,7 @@ func TestProjectEventRegistryOptionalReceiptIntegrity(t *testing.T) {
 	expectedLanes := []string{
 		"canonical_gofmt",
 		"clean_working_tree",
-		"exact_six_file_delta",
+		"exact_nine_file_delta",
 		"full_repository_tests",
 		"go_mod_verify",
 		"go_vet",
@@ -196,6 +196,9 @@ func TestProjectEventRegistryOptionalReceiptIntegrity(t *testing.T) {
 		registryPath,
 		governanceDocPath,
 		registryTestPath,
+		"config/event166-operational-capacity-runtime-use-preflight-contract.json",
+		"config/event167-operational-capacity-runtime-use-commit-contract.json",
+		"config/event168-runtime-operational-execution-blockade-contract.json",
 		"internal/retentionplan/operational_capacity_runtime_use_preflight_receipt_test.go",
 		"internal/retentionplan/operational_capacity_runtime_use_commit_receipt_test.go",
 		"internal/retentionplan/runtime_operational_execution_blockade_receipt_test.go",
