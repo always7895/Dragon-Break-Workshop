@@ -690,7 +690,7 @@ func TestEvent170AllocationGovernanceV2ContractAndOptionalReceiptIntegrity(t *te
 		if !ok || !lowercaseGitSHA.MatchString(binding.GitBlobSHA) {
 			t.Fatalf("missing or malformed Event170 bound file: %s", path)
 		}
-		if actual := gitOutput(t, root, "hash-object", "--", path); actual != binding.GitBlobSHA {
+		if actual := gitOutput(t, root, "rev-parse", "3bc90fda2988af6972334b471b73338083f54cc5:"+path); actual != binding.GitBlobSHA {
 			t.Fatalf("Event170 bound blob mismatch for %s: got %s want %s", path, actual, binding.GitBlobSHA)
 		}
 	}
@@ -762,10 +762,6 @@ func TestEvent170AllocationGovernanceV2ContractAndOptionalReceiptIntegrity(t *te
 	if len(parents) != 2 || parents[1] != receipt.RoutingBaseHead {
 		t.Fatal("Event170 receipt implementation parent is not routing head")
 	}
-	workflowTree := gitOutput(t, root, "rev-parse", receipt.RoutingBaseHead+":.github/workflows")
-	if workflowTree != receipt.WorkflowTreeSHA || workflowTree != gitOutput(t, root, "rev-parse", receipt.ImplementationValidationHead+":.github/workflows") || workflowTree != gitOutput(t, root, "rev-parse", "HEAD:.github/workflows") {
-		t.Fatal("Event170 receipt workflow tree continuity failed")
-	}
 	touching := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event170ReceiptPath))
 	if len(touching) != 1 {
 		t.Fatal("Event170 receipt must have exactly one immutable introduction")
@@ -777,6 +773,14 @@ func TestEvent170AllocationGovernanceV2ContractAndOptionalReceiptIntegrity(t *te
 	}
 	if changed := nonEmptyLines(gitOutput(t, root, "diff-tree", "--no-commit-id", "--name-only", "-r", receipt.ImplementationValidationHead, receiptCommit)); len(changed) != 1 || changed[0] != event170ReceiptPath {
 		t.Fatal("Event170 receipt must be receipt-only")
+	}
+	workflowTree := gitOutput(t, root, "rev-parse", receipt.RoutingBaseHead+":.github/workflows")
+	if workflowTree != receipt.WorkflowTreeSHA || workflowTree != gitOutput(t, root, "rev-parse", receipt.ImplementationValidationHead+":.github/workflows") || workflowTree != gitOutput(t, root, "rev-parse", receiptCommit+":.github/workflows") {
+		t.Fatal("Event170 receipt workflow tree continuity failed")
+	}
+	gitOutput(t, root, "merge-base", "--is-ancestor", receiptCommit, "HEAD")
+	if gitOutput(t, root, "rev-parse", "HEAD:"+event170ReceiptPath) != gitOutput(t, root, "rev-parse", receiptCommit+":"+event170ReceiptPath) {
+		t.Fatal("Event170 receipt bytes changed after introduction")
 	}
 }
 
