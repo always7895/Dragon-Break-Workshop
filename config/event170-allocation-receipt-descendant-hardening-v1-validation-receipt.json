@@ -1,0 +1,113 @@
+{
+  "schema_version": "modops.event170-allocation-receipt-descendant-hardening-v1-validation-receipt.v1",
+  "scope": "DEVELOPMENT_ONLY_EVENT170_ALLOCATION_RECEIPT_DESCENDANT_HARDENING",
+  "development_only": true,
+  "planning_only": true,
+  "production_scope_included": false,
+  "status": "VALIDATED_IMPLEMENTATION_PENDING_RECEIPT_HEAD_REVALIDATION",
+  "non_self_validating_receipt": true,
+  "implementation_validation_completed_before_receipt_creation": true,
+  "receipt_commit_validates_itself": false,
+  "receipt_containing_head_requires_independent_revalidation": true,
+  "implementation_validation_head": "ce77580b73dfd9dcce264bb6a1a319cbc1acbda0",
+  "implementation_tree_sha": "81fdeb8537e4ca761e89cab930f21fda716c4e01",
+  "routing_base_head": "2a5c244e00c65e6edac1b2841c7428fea9afc7e8",
+  "workflow_tree_sha": "0aa62ce1fa830056acee8d3a71ad6a18c75b2fc2",
+  "implementation_validation_run": {
+    "workflow_run_id": 33178502168,
+    "pull_request_number": 157,
+    "exact_head_quality_job_id": 98873294725,
+    "reproducible_windows_and_hardware_job_id": 98873641588,
+    "codeql_self_hosted_job_id": 98873641650,
+    "all_required_jobs": "PASS"
+  },
+  "canonical_allocation_receipt_evidence": {
+    "implementation_validation_run": {
+      "workflow_run_id": 33172848637,
+      "pull_request_number": 154,
+      "exact_head_quality_job_id": 98853998970,
+      "reproducible_windows_and_hardware_job_id": 98854326942,
+      "codeql_self_hosted_job_id": 98854326972,
+      "all_required_jobs": "PASS"
+    },
+    "receipt_head_revalidation_run": {
+      "workflow_run_id": 33173398342,
+      "pull_request_number": 154,
+      "exact_head_quality_job_id": 98855823342,
+      "reproducible_windows_and_hardware_job_id": 98856154789,
+      "codeql_self_hosted_job_id": 98856154580,
+      "all_required_jobs": "PASS"
+    }
+  },
+  "validation_lanes": {
+    "exact_head_checkout": "PASS",
+    "scheme_b_isolation": "PASS",
+    "canonical_formatting": "PASS",
+    "go_mod_verify": "PASS",
+    "full_repository_regression_without_receipt_test_skips": "PASS",
+    "utf8_secret_scan": "PASS",
+    "utf16_secret_scan": "PASS",
+    "event170_allocation_receipt_descendant_continuity": "PASS",
+    "go_vet": "PASS",
+    "windows_race": "DEFERRED_NO_GCC",
+    "windows_race_tests_executed": false,
+    "windows_race_pass_claimed": false,
+    "reproducible_windows_runtime_identity": "PASS",
+    "read_only_hardware_validation": "PASS",
+    "self_hosted_codeql_sarif": "PASS"
+  },
+  "hardening_result": {
+    "canonical_receipt_introduction_commit_verified": true,
+    "canonical_receipt_one_parent_receipt_only_lineage_verified": true,
+    "canonical_implementation_and_workflow_binding_verified": true,
+    "canonical_receipt_bytes_required_immutable": true,
+    "current_head_descendant_of_canonical_receipt_required": true,
+    "event170_allocation_receipt_rewritten": false
+  },
+  "bound_files": {
+    "internal/projectgovernance/event_registry_test.go": {
+      "git_blob_sha": "2e4b75b70335e95a4cc978bf2cf443ee8b951097"
+    },
+    "config/event170-allocation-governance-v2-validation-receipt.json": {
+      "git_blob_sha": "f2fa83b7d893327188be695bcf500110f3980903"
+    },
+    ".github/workflows/pr-event170-allocation-receipt-descendant-hardening-v1-self-hosted-validation.yml": {
+      "git_blob_sha": "3513a91f4e74544419e298aa23d1666755a52e63"
+    }
+  },
+  "receipt_binding": {
+    "receipt_path": "config/event170-allocation-receipt-descendant-hardening-v1-validation-receipt.json",
+    "receipt_may_not_bind_itself": true,
+    "implementation_evidence_is_bound_to_pre_receipt_head": true,
+    "independent_receipt_head_revalidation_required": true
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true
+  },
+  "safety_boundary": {
+    "game_mo2_filesystem_read_authorized": false,
+    "filesystem_write_authorized": false,
+    "provider_calls_authorized": false,
+    "network_calls_authorized": false,
+    "process_termination_authorized": false,
+    "installation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "mod_activation_authorized": false,
+    "loot_execution_authorized": false,
+    "load_order_apply_authorized": false,
+    "patch_generation_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_supervisor_integration_authorized": false,
+    "runtime_operational_execution_authorized": false,
+    "operational_capacity_consumption_authorized": false,
+    "cloud_automatic_invocation": false,
+    "source_promotion_to_main_authorized": false,
+    "production_merge_authorized": false,
+    "public_snapshot_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "automatic_replacement_authorized": false
+  }
+}
