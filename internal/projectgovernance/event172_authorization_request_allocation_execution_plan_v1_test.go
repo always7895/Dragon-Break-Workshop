@@ -18,8 +18,8 @@ const (
 	event172ExecutionPlanContractPath = "config/event172-authorization-request-allocation-execution-plan-v1-contract.json"
 	event172ExecutionPlanReceiptPath  = "config/event172-authorization-request-allocation-execution-plan-v1-validation-receipt.json"
 	event172ExecutionPlanWorkflowPath = ".github/workflows/pr-event172-authorization-request-allocation-execution-plan-v1-self-hosted-validation.yml"
-	event172ProposalContractPath      = "config/event172-authorization-request-allocation-proposal-v1-contract.json"
-	event172ProposalReceiptPath       = "config/event172-authorization-request-allocation-proposal-v1-validation-receipt.json"
+	event172PlanProposalContractPath  = "config/event172-authorization-request-allocation-proposal-v1-contract.json"
+	event172PlanProposalReceiptPath   = "config/event172-authorization-request-allocation-proposal-v1-validation-receipt.json"
 )
 
 var event172PlanSHA40 = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -143,7 +143,7 @@ func TestEvent172AuthorizationRequestAllocationExecutionPlanV1ContractAndOptiona
 	if a := plan.TargetActive; a.TrackID != plan.ProposedTrackID || a.FirstEvent != 172 || a.LastEvent != 172 {
 		t.Fatalf("Event172 target allocation invalid: %+v", a)
 	}
-	if plan.ProposalReceiptPath != event172ProposalReceiptPath || !plan.ProposalScopeApproved || !plan.AtomicRegistryMutationRequired || !plan.PostMutationRevalidationRequired || !plan.FreshAuthorizationRequired || !plan.IndependentAuthReviewRequired || !plan.AuthorizationAdmissionRequired || !plan.RuntimeExecutionGateRequired {
+	if plan.ProposalReceiptPath != event172PlanProposalReceiptPath || !plan.ProposalScopeApproved || !plan.AtomicRegistryMutationRequired || !plan.PostMutationRevalidationRequired || !plan.FreshAuthorizationRequired || !plan.IndependentAuthReviewRequired || !plan.AuthorizationAdmissionRequired || !plan.RuntimeExecutionGateRequired {
 		t.Fatal("Event172 execution-plan preconditions or downstream gates weakened")
 	}
 	if plan.ReceiptBinding.ReceiptPath != event172ExecutionPlanReceiptPath || !plan.ReceiptBinding.NoSelf || !plan.ReceiptBinding.BoundToPreReceipt || !plan.ReceiptBinding.IndependentRevalidation {
@@ -160,8 +160,8 @@ func TestEvent172AuthorizationRequestAllocationExecutionPlanV1ContractAndOptiona
 		"config/project-event-registry.json",
 		"docs/PROJECT_GOVERNANCE.md",
 		event172ExecutionPlanWorkflowPath,
-		event172ProposalReceiptPath,
-		event172ProposalContractPath,
+		event172PlanProposalReceiptPath,
+		event172PlanProposalContractPath,
 		"config/event172-allocation-readiness-v1-validation-receipt.json",
 		"config/event171-runtime-operational-execution-policy-decision-validation-receipt.json",
 		"config/event171-policy-decision-allocation-v1-validation-receipt.json",
