@@ -53,7 +53,8 @@ jobs:
           $predecessor = $touching[0].Trim()
           $parents = @((git rev-list --parents -n 1 $env:ROUTING_SHA).Trim() -split '\s+')
           if ($parents.Count -ne 2 -or $parents[1] -eq '') { throw 'Routing base must be a one-parent descendant-hardening route' }
-          if ((git merge-base --is-ancestor $predecessor $env:ROUTING_SHA; $LASTEXITCODE) -ne 0) { throw 'Routing base does not descend from mutation-candidate receipt' }
+          git merge-base --is-ancestor $predecessor $env:ROUTING_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Routing base does not descend from mutation-candidate receipt' }
           $routingChanged = @(git diff --name-only "$predecessor...$env:ROUTING_SHA" | ForEach-Object { $_.Replace('\','/') })
           if ($routingChanged.Count -ne 1 -or $routingChanged[0] -ne $workflowPath) { throw 'Routing lineage must differ from mutation-candidate receipt only by descendant-hardening workflow' }
           if ((git rev-parse "$env:ROUTING_SHA`:.github/workflows").Trim() -ne (git rev-parse 'HEAD:.github/workflows').Trim()) { throw 'Routing and validation workflow trees differ' }
