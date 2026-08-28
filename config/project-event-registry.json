@@ -1,0 +1,39 @@
+{
+  "schema_version": "modops.project-event-registry.v2",
+  "development_only": true,
+  "latest_independently_validated_event": 168,
+  "latest_independently_validated_receipt_sha": "da1362f750411e70c9edca2c8df7fadbb1d05157",
+  "historical_event_range": {
+    "first_event": 1,
+    "last_event": 168,
+    "reallocation_prohibited": true
+  },
+  "active_allocations": [],
+  "next_unallocated_event": 169,
+  "allocation_policy": {
+    "exact_predecessor_receipt_required": true,
+    "non_overlapping_ranges_required": true,
+    "preallocation_without_approved_scope_prohibited": true,
+    "draft_unmerged_validation_required": true,
+    "receipt_head_independent_revalidation_required": true
+  },
+  "canonical_roadmaps": {
+    "runtime_tooling_issue": 63,
+    "gap_register_issue": 120,
+    "runtime_tooling_event_numbers_allocated": false
+  },
+  "safety_boundary": {
+    "source_promotion_authorized": false,
+    "production_merge_authorized": false,
+    "runtime_action_authorized": false,
+    "game_or_mo2_access_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "installation_authorized": false,
+    "mod_activation_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "loot_or_load_order_apply_authorized": false,
+    "formal_profile_write_authorized": false,
+    "cloud_automatic_invocation_authorized": false,
+    "public_release_authorized": false
+  }
+}
