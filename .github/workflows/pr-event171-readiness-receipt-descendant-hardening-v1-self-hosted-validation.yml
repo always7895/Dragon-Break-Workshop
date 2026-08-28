@@ -1,0 +1,193 @@
+name: PR Event171 Readiness Receipt Descendant Hardening V1 Validation
+
+on:
+  pull_request:
+    branches:
+      - routing/event171-readiness-receipt-descendant-hardening-v1-20260829
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event.pull_request.head.sha }}
+  ROUTING_SHA: ${{ github.event.pull_request.base.sha }}
+
+concurrency:
+  group: pr-event171-readiness-receipt-descendant-hardening-v1-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  exact-head-quality:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'validation/event171-readiness-receipt-descendant-hardening-v1-20260829'
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 90
+    steps:
+      - name: Runner safety preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Windows x64 self-hosted runner required' }
+          if ($env:VALIDATION_SHA -notmatch '^[0-9a-f]{40}$' -or $env:ROUTING_SHA -notmatch '^[0-9a-f]{40}$') { throw 'invalid immutable pull-request identities' }
+          if (Test-Path Env:NEXUS_API_KEY) { throw 'NEXUS_API_KEY must be absent' }
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'git configuration failed' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Verify immutable readiness receipt and isolated hardening delta
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $predecessor = 'cc86c29252da88c4e5cd19e586fa6ac87035c489'
+          $predecessorTree = 'e4e858ec566186f9d41fc95a604eb16f67f4f8bc'
+          $predecessorParent = 'ea407068b0b8050aab09f52da5be355f7773a2c9'
+          $predecessorReceipt = 'config/event171-allocation-readiness-v4-validation-receipt.json'
+          $predecessorReceiptBlob = 'a08a9111d87f133c7eb5d590273db8f22cd14975'
+          $workflow = '.github/workflows/pr-event171-readiness-receipt-descendant-hardening-v1-self-hosted-validation.yml'
+          $test = 'internal/projectgovernance/event171_allocation_readiness_v4_test.go'
+          $receipt = 'config/event171-readiness-receipt-descendant-hardening-v1-validation-receipt.json'
+          if ((git rev-parse HEAD).Trim() -ne $env:VALIDATION_SHA) { throw 'exact validation checkout mismatch' }
+          if ((git rev-parse "${predecessor}^{tree}").Trim() -ne $predecessorTree -or (git rev-parse "${predecessor}^" ).Trim() -ne $predecessorParent -or (git rev-parse "${predecessor}:${predecessorReceipt}").Trim() -ne $predecessorReceiptBlob) { throw 'Event171 readiness receipt identity or bytes drifted' }
+          $introductions = @(git log --format=%H -- $predecessorReceipt | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          if ($introductions.Count -ne 1 -or $introductions[0].Trim() -ne $predecessor) { throw 'Event171 readiness receipt must have one exact immutable introduction' }
+          $routingParents = @((git rev-list --parents -n 1 $env:ROUTING_SHA).Trim().Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries))
+          if ($routingParents.Count -ne 2 -or $routingParents[1] -ne $predecessor) { throw 'routing base must directly descend from Event171 readiness receipt' }
+          $routingChanged = @(git diff-tree --no-commit-id --name-only -r $predecessor $env:ROUTING_SHA | ForEach-Object { $_.Replace('\','/') })
+          if ($routingChanged.Count -ne 1 -or $routingChanged[0] -ne $workflow) { throw 'routing delta must be exactly the dedicated hardening workflow' }
+          $receiptMatches = @(git ls-tree -r --name-only $env:VALIDATION_SHA -- $receipt)
+          if ($LASTEXITCODE -ne 0 -or $receiptMatches.Count -gt 1) { throw 'receipt existence probe failed closed' }
+          $receiptPresent = $receiptMatches.Count -eq 1 -and $receiptMatches[0] -eq $receipt
+          if ($receiptPresent) { $implementation = (git rev-parse "$env:VALIDATION_SHA^").Trim() } else { $implementation = $env:VALIDATION_SHA }
+          $implementationParents = @((git rev-list --parents -n 1 $implementation).Trim().Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries))
+          if ($implementationParents.Count -ne 2 -or $implementationParents[1] -ne $env:ROUTING_SHA) { throw 'implementation must directly descend from routing' }
+          $changed = @(git diff --name-only "$env:ROUTING_SHA...$implementation" | ForEach-Object { $_.Replace('\','/') })
+          if ($changed.Count -ne 1 -or $changed[0] -ne $test) { throw 'implementation delta must be exactly the readiness descendant-hardening test' }
+          if ($receiptPresent) {
+            $headParents = @((git rev-list --parents -n 1 $env:VALIDATION_SHA).Trim().Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries))
+            if ($headParents.Count -ne 2 -or $headParents[1] -ne $implementation) { throw 'receipt head must have one exact implementation parent' }
+            $receiptChanged = @(git diff-tree --no-commit-id --name-only -r $implementation $env:VALIDATION_SHA | ForEach-Object { $_.Replace('\','/') })
+            if ($receiptChanged.Count -ne 1 -or $receiptChanged[0] -ne $receipt) { throw 'receipt commit must be receipt-only' }
+            $r = Get-Content -LiteralPath $receipt -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($r.schema_version -ne 'modops.event171-readiness-receipt-descendant-hardening-v1-validation-receipt.v1' -or -not $r.development_only -or -not $r.planning_only -or $r.production_scope_included -or $r.status -ne 'VALIDATED_IMPLEMENTATION_PENDING_RECEIPT_HEAD_REVALIDATION' -or -not $r.non_self_validating_receipt -or -not $r.implementation_validation_completed_before_receipt_creation -or $r.receipt_commit_validates_itself -or -not $r.receipt_containing_head_requires_independent_revalidation) { throw 'hardening receipt governance mismatch' }
+            if ([string]$r.implementation_validation_head -ne $implementation -or [string]$r.routing_base_head -ne $env:ROUTING_SHA -or [string]$r.implementation_tree_sha -ne (git rev-parse "$implementation^{tree}").Trim() -or [string]$r.workflow_tree_sha -ne (git rev-parse "$implementation`:.github/workflows").Trim()) { throw 'hardening receipt Git binding mismatch' }
+            $run = $r.implementation_validation_run
+            foreach ($key in 'workflow_run_id','pull_request_number','exact_head_quality_job_id','reproducible_windows_and_hardware_job_id','codeql_self_hosted_job_id') { if ([int64]$run.$key -le 0) { throw "hardening receipt implementation evidence missing $key" } }
+            if ([string]$run.all_required_jobs -ne 'PASS') { throw 'hardening receipt implementation validation incomplete' }
+            $requiredBound = @($workflow,$test,$predecessorReceipt,'config/event171-allocation-readiness-contract.json')
+            $boundProps = @($r.bound_files.PSObject.Properties)
+            if ($boundProps.Count -ne $requiredBound.Count) { throw 'hardening receipt bound-file coverage mismatch' }
+            foreach ($path in $requiredBound) {
+              $prop = $r.bound_files.PSObject.Properties[$path]
+              if ($null -eq $prop) { throw "hardening receipt missing bound file $path" }
+              $blob = [string]$prop.Value.git_blob_sha
+              if ($blob -notmatch '^[0-9a-f]{40}$' -or [System.IO.Path]::IsPathRooted($path) -or $path.Contains('..') -or $path.Contains(':') -or (git rev-parse "$implementation`:$path").Trim() -ne $blob) { throw "unsafe or mismatched hardening receipt binding $path" }
+            }
+            if ($null -ne $r.bound_files.PSObject.Properties[$receipt]) { throw 'hardening receipt may not bind itself' }
+            $lanes = $r.validation_lanes
+            foreach ($key in 'exact_head_checkout','scheme_b_isolation','canonical_formatting','go_mod_verify','full_repository_regression_without_receipt_test_skips','utf8_secret_scan','utf16_secret_scan','event171_readiness_receipt_descendant_continuity','event170_hardening_predecessor_continuity','legacy_3000_5000_scale_continuity','go_vet','reproducible_windows_runtime_identity','read_only_hardware_validation','self_hosted_codeql_sarif') { if ([string]$lanes.$key -ne 'PASS') { throw "hardening receipt lane $key is not PASS" } }
+            if ([string]$lanes.windows_race -ne 'DEFERRED_NO_GCC' -or [bool]$lanes.windows_race_tests_executed -or [bool]$lanes.windows_race_pass_claimed) { throw 'hardening receipt misstates Windows race evidence' }
+            $binding = $r.receipt_binding
+            if ([string]$binding.receipt_path -ne $receipt -or -not [bool]$binding.receipt_may_not_bind_itself -or -not [bool]$binding.implementation_evidence_is_bound_to_pre_receipt_head -or -not [bool]$binding.independent_receipt_head_revalidation_required) { throw 'hardening receipt binding mismatch' }
+            foreach ($property in @($r.safety_boundary.PSObject.Properties)) { if ([bool]$property.Value) { throw "hardening receipt opens safety boundary $($property.Name)" } }
+          }
+          if ((git rev-parse "$env:ROUTING_SHA`:.github/workflows").Trim() -ne (git rev-parse 'HEAD:.github/workflows').Trim()) { throw 'routing and validation workflow trees differ' }
+          Write-Host 'EVENT171_READINESS_RECEIPT_DESCENDANT_HARDENING_V1_SCHEME_B_ISOLATION=PASS'
+      - name: Validate descendant continuity and full repository
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go mod verify; if ($LASTEXITCODE -ne 0) { throw 'go mod verify failed' }
+          $unformatted = @(gofmt -l .); if ($unformatted.Count -ne 0) { $unformatted | ForEach-Object { Write-Host $_ }; throw 'gofmt failed' }
+          go run ./cmd/modops-secret-scan --root .; if ($LASTEXITCODE -ne 0) { throw 'UTF-8 secret scan failed' }
+          go run ./cmd/modops-utf16-secret-scan --root .; if ($LASTEXITCODE -ne 0) { throw 'UTF-16 secret scan failed' }
+          go test -run '^TestEvent171AllocationReadinessV4ContractAndOptionalReceiptIntegrity$' -count=1 ./internal/projectgovernance; if ($LASTEXITCODE -ne 0) { throw 'Event171 readiness descendant continuity failed' }
+          go test -run '^TestEvent170RuntimeOperationalExecutionPolicyChangeReviewOptionalReceiptStructure$' -count=1 ./internal/retentionplan; if ($LASTEXITCODE -ne 0) { throw 'Event170 hardening predecessor continuity failed' }
+          go test -count=1 ./...; if ($LASTEXITCODE -ne 0) { throw 'full repository tests failed' }
+          go test -run '^(TestUserScaleSupports3000EnabledModsWithoutHardCap|TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill)$' -count=1 ./internal/modlistplanner; if ($LASTEXITCODE -ne 0) { throw '3000/5000 scale continuity failed' }
+          go vet ./...; if ($LASTEXITCODE -ne 0) { throw 'go vet failed' }
+          if ($null -eq (Get-Command gcc -ErrorAction SilentlyContinue)) { Write-Host 'WINDOWS_RACE=DEFERRED_NO_GCC'; Write-Host 'WINDOWS_RACE_TESTS_EXECUTED=false'; Write-Host 'WINDOWS_RACE_PASS_CLAIM=false' } else { $env:CGO_ENABLED = '1'; go test -race -count=1 ./internal/projectgovernance ./internal/retentionplan ./internal/modexpansion ./internal/modlistplanner ./internal/modlifecycle; if ($LASTEXITCODE -ne 0) { throw 'race tests failed' }; Write-Host 'WINDOWS_RACE=PASS'; Write-Host 'WINDOWS_RACE_TESTS_EXECUTED=true'; Write-Host 'WINDOWS_RACE_PASS_CLAIM=true' }
+          if (@(git status --porcelain).Count -ne 0) { throw 'validation mutated repository' }
+          Write-Host 'EVENT171_READINESS_RECEIPT_DESCENDANT_CONTINUITY=PASS'
+          Write-Host 'EVENT170_HARDENING_PREDECESSOR_CONTINUITY=PASS'
+          Write-Host 'EVENT171_READINESS_RECEIPT_DESCENDANT_HARDENING_V1_EXACT_HEAD_QUALITY=PASS'
+
+  reproducible-windows-and-hardware:
+    needs: exact-head-quality
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Reproducible Windows and read-only hardware
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path 'out\a','out\b' | Out-Null
+          $env:CGO_ENABLED='0'; $env:GOOS='windows'; $env:GOARCH='amd64'
+          foreach ($build in 'a','b') {
+            go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o "out\$build\ModOpsSupervisor.exe" ./cmd/modops-supervisor; if ($LASTEXITCODE -ne 0) { throw 'Supervisor build failed' }
+            go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o "out\$build\ModOpsEvent89AuthVerifier.exe" ./cmd/modops-event89-auth-verifier; if ($LASTEXITCODE -ne 0) { throw 'Verifier build failed' }
+          }
+          cmd /c 'fc /b out\a\ModOpsSupervisor.exe out\b\ModOpsSupervisor.exe >nul'; if ($LASTEXITCODE -ne 0) { throw 'Supervisor reproducibility mismatch' }
+          cmd /c 'fc /b out\a\ModOpsEvent89AuthVerifier.exe out\b\ModOpsEvent89AuthVerifier.exe >nul'; if ($LASTEXITCODE -ne 0) { throw 'Verifier reproducibility mismatch' }
+          $json = @(go run -mod=readonly ./cmd/modops-hardware-profile) -join "`r`n"; if ($LASTEXITCODE -ne 0) { throw 'hardware collector failed' }
+          $profile = $json | ConvertFrom-Json
+          if (-not $profile.complete -or -not $profile.collector.read_only -or -not $profile.performance_envelope.max_performance_plan_safe) { throw 'hardware profile unsafe' }
+          if ($profile.collector.network_calls_made -or $profile.collector.cloud_calls_made -or $profile.collector.credential_material_read -or $profile.collector.game_or_mo2_writes) { throw 'hardware collector safety mismatch' }
+          Write-Host 'EVENT171_READINESS_RECEIPT_DESCENDANT_HARDENING_V1_REPRODUCIBLE_WINDOWS=PASS'
+          Write-Host 'EVENT171_READINESS_RECEIPT_DESCENDANT_HARDENING_V1_READ_ONLY_HARDWARE=PASS'
+
+  codeql-self-hosted:
+    needs: exact-head-quality
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - uses: github/codeql-action/init@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
+        with:
+          languages: go
+          build-mode: autobuild
+          ram: 4096
+          threads: 1
+      - uses: github/codeql-action/autobuild@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
+      - uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
+        with:
+          output: codeql-results-${{ github.run_id }}-${{ github.run_attempt }}
+          upload: never
+          upload-database: false
+          ram: 4096
+          threads: 1
+      - name: Validate SARIF
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $directory = Join-Path $env:GITHUB_WORKSPACE "codeql-results-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $files = @(Get-ChildItem -LiteralPath $directory -Recurse -File -Filter '*.sarif')
+          if ($files.Count -lt 1) { throw 'No SARIF file produced' }
+          $producerRuns = 0
+          foreach ($file in $files) { $sarif = ([System.IO.File]::ReadAllText($file.FullName,[System.Text.Encoding]::UTF8) | ConvertFrom-Json); if ($sarif.version -ne '2.1.0' -or @($sarif.runs).Count -lt 1) { throw 'Invalid SARIF' }; foreach ($run in @($sarif.runs)) { if ($null -ne $run.tool.driver -and [string]$run.tool.driver.name -match 'CodeQL') { $producerRuns++ }; foreach ($invocation in @($run.invocations)) { if ($null -ne $invocation.executionSuccessful -and -not [bool]$invocation.executionSuccessful) { throw 'SARIF invocation failed' } } } }
+          if ($producerRuns -lt 1) { throw 'No CodeQL producer run' }
+          Write-Host 'EVENT171_READINESS_RECEIPT_DESCENDANT_HARDENING_V1_SELF_HOSTED_CODEQL_SARIF=PASS'
