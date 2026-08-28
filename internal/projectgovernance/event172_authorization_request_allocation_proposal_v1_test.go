@@ -8,18 +8,16 @@ import (
 	"testing"
 )
 
-const (
-	event172ProposalContractPath = "config/event172-authorization-request-allocation-proposal-v1-contract.json"
-	event172ProposalReceiptPath  = "config/event172-authorization-request-allocation-proposal-v1-validation-receipt.json"
-	event172ProposalTestPath     = "internal/projectgovernance/event172_authorization_request_allocation_proposal_v1_test.go"
-	event172ProposalWorkflowPath = ".github/workflows/pr-event172-authorization-request-allocation-proposal-v1-self-hosted-validation.yml"
-	event172ProposalRegistryPath = "config/project-event-registry.json"
-	event172ProposalGovernance   = "docs/PROJECT_GOVERNANCE.md"
-	event172ProposalReadiness    = "config/event172-allocation-readiness-v1-validation-receipt.json"
-	event172ProposalReadyContract = "config/event172-allocation-readiness-v1-contract.json"
-	event172ProposalPolicyReceipt = "config/event171-runtime-operational-execution-policy-decision-validation-receipt.json"
-	event172ProposalAllocationReceipt = "config/event171-policy-decision-allocation-v1-validation-receipt.json"
-)
+const event172ProposalContractPath = "config/event172-authorization-request-allocation-proposal-v1-contract.json"
+const event172ProposalReceiptPath = "config/event172-authorization-request-allocation-proposal-v1-validation-receipt.json"
+const event172ProposalTestPath = "internal/projectgovernance/event172_authorization_request_allocation_proposal_v1_test.go"
+const event172ProposalWorkflowPath = ".github/workflows/pr-event172-authorization-request-allocation-proposal-v1-self-hosted-validation.yml"
+const event172ProposalRegistryPath = "config/project-event-registry.json"
+const event172ProposalGovernance = "docs/PROJECT_GOVERNANCE.md"
+const event172ProposalReadiness = "config/event172-allocation-readiness-v1-validation-receipt.json"
+const event172ProposalReadyContract = "config/event172-allocation-readiness-v1-contract.json"
+const event172ProposalPolicyReceipt = "config/event171-runtime-operational-execution-policy-decision-validation-receipt.json"
+const event172ProposalAllocationReceipt = "config/event171-policy-decision-allocation-v1-validation-receipt.json"
 
 func TestEvent172AuthorizationRequestAllocationProposalV1ContractAndOptionalReceiptIntegrity(t *testing.T) {
 	root := event171V4Root(t)
