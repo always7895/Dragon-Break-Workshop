@@ -18,84 +18,84 @@ const (
 )
 
 type RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEvidence struct {
-	SchemaVersion                                             string         `json:"schema_version"`
-	Event                                                     int            `json:"event"`
-	ParentEvent                                               int            `json:"parent_event"`
-	Event172RequestDocumentSHA256                             string         `json:"event172_request_document_sha256"`
-	Event172RequestSHA256                                     string         `json:"event172_request_sha256"`
-	Event171PolicyDecisionSHA256                              string         `json:"event171_policy_decision_sha256"`
-	Event170ReviewSHA256                                      string         `json:"event170_review_sha256"`
-	Event169PolicyChangeRequestSHA256                         string         `json:"event169_policy_change_request_sha256"`
-	PlanningSubjectSHA256                                     string         `json:"planning_subject_sha256"`
-	AuthorizedOperationalCapacityBytes                       uint64         `json:"authorized_operational_capacity_bytes"`
-	AuthorizationAuthorityID                                 string         `json:"authorization_authority_id"`
-	ReviewerID                                                string         `json:"reviewer_id"`
-	AuthorizedAtUnix                                          int64          `json:"authorized_at_unix"`
-	ExpiresAtUnix                                             int64          `json:"expires_at_unix"`
-	AuthorizationScope                                       string         `json:"authorization_scope"`
-	Synthetic                                                 bool           `json:"synthetic"`
-	Revoked                                                   bool           `json:"revoked"`
-	ReviewComplete                                            bool           `json:"review_complete"`
-	ExactEvent172RequestBinding                               bool           `json:"exact_event172_request_binding"`
-	FullBoundedCapacityAuthorization                          bool           `json:"full_bounded_capacity_authorization"`
-	RuntimeOperationalExecutionEligibilityAsDevelopmentEvidence bool        `json:"runtime_operational_execution_eligibility_as_development_evidence"`
-	DirectRuntimeOperationalExecutionAuthorized               bool           `json:"direct_runtime_operational_execution_authorized"`
-	AuthorizationDecisionSHA256                               string         `json:"authorization_decision_sha256"`
-	IndependentReviewSHA256                                   string         `json:"independent_review_sha256"`
-	SeparateRuntimeOperationalExecutionGateRequired           bool           `json:"separate_runtime_operational_execution_gate_required"`
-	DevelopmentEvidenceOnly                                   bool           `json:"development_evidence_only"`
-	CapacityUsableForInstallation                             bool           `json:"capacity_usable_for_installation"`
-	RuntimeCapacityClaimed                                    bool           `json:"runtime_capacity_claimed"`
-	ProductionCapacityAuthorized                              bool           `json:"production_capacity_authorized"`
-	FilesystemObservationAuthorized                           bool           `json:"filesystem_observation_authorized"`
-	FilesystemMutationAuthorized                              bool           `json:"filesystem_mutation_authorized"`
-	RuntimeActionAuthorized                                   bool           `json:"runtime_action_authorized"`
-	DeletionAuthorized                                        bool           `json:"deletion_authorized"`
-	ProductionScopeIncluded                                   bool           `json:"production_scope_included"`
-	Safety                                                    SafetyBoundary `json:"safety"`
-	EvidenceSHA256                                            string         `json:"evidence_sha256"`
+	SchemaVersion                                               string         `json:"schema_version"`
+	Event                                                       int            `json:"event"`
+	ParentEvent                                                 int            `json:"parent_event"`
+	Event172RequestDocumentSHA256                               string         `json:"event172_request_document_sha256"`
+	Event172RequestSHA256                                       string         `json:"event172_request_sha256"`
+	Event171PolicyDecisionSHA256                                string         `json:"event171_policy_decision_sha256"`
+	Event170ReviewSHA256                                        string         `json:"event170_review_sha256"`
+	Event169PolicyChangeRequestSHA256                           string         `json:"event169_policy_change_request_sha256"`
+	PlanningSubjectSHA256                                       string         `json:"planning_subject_sha256"`
+	AuthorizedOperationalCapacityBytes                          uint64         `json:"authorized_operational_capacity_bytes"`
+	AuthorizationAuthorityID                                    string         `json:"authorization_authority_id"`
+	ReviewerID                                                  string         `json:"reviewer_id"`
+	AuthorizedAtUnix                                            int64          `json:"authorized_at_unix"`
+	ExpiresAtUnix                                               int64          `json:"expires_at_unix"`
+	AuthorizationScope                                          string         `json:"authorization_scope"`
+	Synthetic                                                   bool           `json:"synthetic"`
+	Revoked                                                     bool           `json:"revoked"`
+	ReviewComplete                                              bool           `json:"review_complete"`
+	ExactEvent172RequestBinding                                 bool           `json:"exact_event172_request_binding"`
+	FullBoundedCapacityAuthorization                            bool           `json:"full_bounded_capacity_authorization"`
+	RuntimeOperationalExecutionEligibilityAsDevelopmentEvidence bool           `json:"runtime_operational_execution_eligibility_as_development_evidence"`
+	DirectRuntimeOperationalExecutionAuthorized                 bool           `json:"direct_runtime_operational_execution_authorized"`
+	AuthorizationDecisionSHA256                                 string         `json:"authorization_decision_sha256"`
+	IndependentReviewSHA256                                     string         `json:"independent_review_sha256"`
+	SeparateRuntimeOperationalExecutionGateRequired             bool           `json:"separate_runtime_operational_execution_gate_required"`
+	DevelopmentEvidenceOnly                                     bool           `json:"development_evidence_only"`
+	CapacityUsableForInstallation                               bool           `json:"capacity_usable_for_installation"`
+	RuntimeCapacityClaimed                                      bool           `json:"runtime_capacity_claimed"`
+	ProductionCapacityAuthorized                                bool           `json:"production_capacity_authorized"`
+	FilesystemObservationAuthorized                             bool           `json:"filesystem_observation_authorized"`
+	FilesystemMutationAuthorized                                bool           `json:"filesystem_mutation_authorized"`
+	RuntimeActionAuthorized                                     bool           `json:"runtime_action_authorized"`
+	DeletionAuthorized                                          bool           `json:"deletion_authorized"`
+	ProductionScopeIncluded                                     bool           `json:"production_scope_included"`
+	Safety                                                      SafetyBoundary `json:"safety"`
+	EvidenceSHA256                                              string         `json:"evidence_sha256"`
 }
 
 type RuntimeOperationalExecutionFreshRuntimeUseAuthorizationAdmission struct {
-	SchemaVersion                                      string         `json:"schema_version"`
-	Event                                              int            `json:"event"`
-	ParentEvent                                        int            `json:"parent_event"`
-	Event172RequestDocumentSHA256                      string         `json:"event172_request_document_sha256"`
-	Event172RequestSHA256                              string         `json:"event172_request_sha256"`
-	Event171PolicyDecisionSHA256                       string         `json:"event171_policy_decision_sha256"`
-	Event170ReviewSHA256                               string         `json:"event170_review_sha256"`
-	Event169PolicyChangeRequestSHA256                  string         `json:"event169_policy_change_request_sha256"`
-	PlanningSubjectSHA256                              string         `json:"planning_subject_sha256"`
-	AuthorizationEvidenceDocumentSHA256                string         `json:"authorization_evidence_document_sha256"`
-	AuthorizationDecisionSHA256                        string         `json:"authorization_decision_sha256"`
-	IndependentReviewSHA256                            string         `json:"independent_review_sha256"`
-	AuthorizationAuthorityID                           string         `json:"authorization_authority_id"`
-	ReviewerID                                         string         `json:"reviewer_id"`
-	AuthorizedOperationalCapacityBytes                 uint64         `json:"authorized_operational_capacity_bytes"`
-	AdmissionUnix                                      int64          `json:"admission_unix"`
-	FreshExternalRuntimeUseAuthorizationEvidence       bool           `json:"fresh_external_runtime_use_authorization_evidence"`
-	ExactEvent172RequestBinding                        bool           `json:"exact_event172_request_binding"`
-	ExactEvent170And171Reconstruction                   bool           `json:"exact_event170_and_171_reconstruction"`
-	FullBoundedCapacityAuthorization                   bool           `json:"full_bounded_capacity_authorization"`
-	IndependentRuntimeUseAuthorizationReview           bool           `json:"independent_runtime_use_authorization_review"`
-	ExternalRuntimeUseAuthorizationEvidenceAdmissible  bool           `json:"external_runtime_use_authorization_evidence_admissible"`
-	RuntimeOperationalExecutionEligibilityRecorded     bool           `json:"runtime_operational_execution_eligibility_recorded"`
-	DirectRuntimeOperationalExecutionAuthorizedByGate  bool           `json:"direct_runtime_operational_execution_authorized_by_gate"`
-	SeparateRuntimeOperationalExecutionGateRequired    bool           `json:"separate_runtime_operational_execution_gate_required"`
-	RuntimeOperationalExecutionPerformedByGate         bool           `json:"runtime_operational_execution_performed_by_gate"`
-	OperationalCapacityConsumedByGate                  bool           `json:"operational_capacity_consumed_by_gate"`
-	CapacityUsableForInstallation                      bool           `json:"capacity_usable_for_installation"`
-	RuntimeCapacityClaimed                             bool           `json:"runtime_capacity_claimed"`
-	ProductionCapacityAuthorized                       bool           `json:"production_capacity_authorized"`
-	FilesystemObservationPerformedByGate               bool           `json:"filesystem_observation_performed_by_gate"`
-	FilesystemMutationAuthorizedByGate                 bool           `json:"filesystem_mutation_authorized_by_gate"`
-	RuntimeActionAuthorizedByGate                      bool           `json:"runtime_action_authorized_by_gate"`
-	DeletionAuthorizedByGate                           bool           `json:"deletion_authorized_by_gate"`
-	DevelopmentEvidenceOnly                            bool           `json:"development_evidence_only"`
-	PlanningOnly                                       bool           `json:"planning_only"`
-	ProductionScopeIncluded                            bool           `json:"production_scope_included"`
-	Safety                                             SafetyBoundary `json:"safety"`
-	AdmissionSHA256                                    string         `json:"admission_sha256"`
+	SchemaVersion                                     string         `json:"schema_version"`
+	Event                                             int            `json:"event"`
+	ParentEvent                                       int            `json:"parent_event"`
+	Event172RequestDocumentSHA256                     string         `json:"event172_request_document_sha256"`
+	Event172RequestSHA256                             string         `json:"event172_request_sha256"`
+	Event171PolicyDecisionSHA256                      string         `json:"event171_policy_decision_sha256"`
+	Event170ReviewSHA256                              string         `json:"event170_review_sha256"`
+	Event169PolicyChangeRequestSHA256                 string         `json:"event169_policy_change_request_sha256"`
+	PlanningSubjectSHA256                             string         `json:"planning_subject_sha256"`
+	AuthorizationEvidenceDocumentSHA256               string         `json:"authorization_evidence_document_sha256"`
+	AuthorizationDecisionSHA256                       string         `json:"authorization_decision_sha256"`
+	IndependentReviewSHA256                           string         `json:"independent_review_sha256"`
+	AuthorizationAuthorityID                          string         `json:"authorization_authority_id"`
+	ReviewerID                                        string         `json:"reviewer_id"`
+	AuthorizedOperationalCapacityBytes                uint64         `json:"authorized_operational_capacity_bytes"`
+	AdmissionUnix                                     int64          `json:"admission_unix"`
+	FreshExternalRuntimeUseAuthorizationEvidence      bool           `json:"fresh_external_runtime_use_authorization_evidence"`
+	ExactEvent172RequestBinding                       bool           `json:"exact_event172_request_binding"`
+	ExactEvent170And171Reconstruction                 bool           `json:"exact_event170_and_171_reconstruction"`
+	FullBoundedCapacityAuthorization                  bool           `json:"full_bounded_capacity_authorization"`
+	IndependentRuntimeUseAuthorizationReview          bool           `json:"independent_runtime_use_authorization_review"`
+	ExternalRuntimeUseAuthorizationEvidenceAdmissible bool           `json:"external_runtime_use_authorization_evidence_admissible"`
+	RuntimeOperationalExecutionEligibilityRecorded    bool           `json:"runtime_operational_execution_eligibility_recorded"`
+	DirectRuntimeOperationalExecutionAuthorizedByGate bool           `json:"direct_runtime_operational_execution_authorized_by_gate"`
+	SeparateRuntimeOperationalExecutionGateRequired   bool           `json:"separate_runtime_operational_execution_gate_required"`
+	RuntimeOperationalExecutionPerformedByGate        bool           `json:"runtime_operational_execution_performed_by_gate"`
+	OperationalCapacityConsumedByGate                 bool           `json:"operational_capacity_consumed_by_gate"`
+	CapacityUsableForInstallation                     bool           `json:"capacity_usable_for_installation"`
+	RuntimeCapacityClaimed                            bool           `json:"runtime_capacity_claimed"`
+	ProductionCapacityAuthorized                      bool           `json:"production_capacity_authorized"`
+	FilesystemObservationPerformedByGate              bool           `json:"filesystem_observation_performed_by_gate"`
+	FilesystemMutationAuthorizedByGate                bool           `json:"filesystem_mutation_authorized_by_gate"`
+	RuntimeActionAuthorizedByGate                     bool           `json:"runtime_action_authorized_by_gate"`
+	DeletionAuthorizedByGate                          bool           `json:"deletion_authorized_by_gate"`
+	DevelopmentEvidenceOnly                           bool           `json:"development_evidence_only"`
+	PlanningOnly                                      bool           `json:"planning_only"`
+	ProductionScopeIncluded                           bool           `json:"production_scope_included"`
+	Safety                                            SafetyBoundary `json:"safety"`
+	AdmissionSHA256                                   string         `json:"admission_sha256"`
 }
 
 // AdmitRuntimeOperationalExecutionFreshRuntimeUseAuthorization validates fresh,
@@ -165,13 +165,13 @@ func AdmitRuntimeOperationalExecutionFreshRuntimeUseAuthorization(policyChangeRe
 	}
 
 	protectedEvidence := map[string]struct{}{
-		requestDocumentSHA256:                     {},
-		request.RequestSHA256:                     {},
+		requestDocumentSHA256:                        {},
+		request.RequestSHA256:                        {},
 		request.Event171PolicyDecisionDocumentSHA256: {},
-		request.Event171PolicyDecisionSHA256:       {},
-		request.Event170ReviewSHA256:               {},
-		request.Event169PolicyChangeRequestSHA256:  {},
-		request.PlanningSubjectSHA256:              {},
+		request.Event171PolicyDecisionSHA256:         {},
+		request.Event170ReviewSHA256:                 {},
+		request.Event169PolicyChangeRequestSHA256:    {},
+		request.PlanningSubjectSHA256:                {},
 	}
 	for _, evidenceSHA := range []string{evidence.AuthorizationDecisionSHA256, evidence.IndependentReviewSHA256} {
 		if !validUpperSHA256(evidenceSHA) {
@@ -204,7 +204,7 @@ func AdmitRuntimeOperationalExecutionFreshRuntimeUseAuthorization(policyChangeRe
 		AdmissionUnix:                                     admissionUnix,
 		FreshExternalRuntimeUseAuthorizationEvidence:      true,
 		ExactEvent172RequestBinding:                       true,
-		ExactEvent170And171Reconstruction:                  true,
+		ExactEvent170And171Reconstruction:                 true,
 		FullBoundedCapacityAuthorization:                  true,
 		IndependentRuntimeUseAuthorizationReview:          true,
 		ExternalRuntimeUseAuthorizationEvidenceAdmissible: true,

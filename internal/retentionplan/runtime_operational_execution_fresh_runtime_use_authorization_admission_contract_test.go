@@ -16,37 +16,37 @@ func TestEvent173FreshRuntimeUseAuthorizationAdmissionImplementationContractBind
 		t.Fatalf("read Event173 admission implementation contract: %v", err)
 	}
 	var contract struct {
-		SchemaVersion                                      string `json:"schema_version"`
-		Event                                              int    `json:"event"`
-		ParentEvent                                        int    `json:"parent_event"`
-		Scope                                              string `json:"scope"`
-		DevelopmentOnly                                    bool   `json:"development_only"`
-		PlanningOnly                                       bool   `json:"planning_only"`
-		ProductionScopeIncluded                            bool   `json:"production_scope_included"`
-		ImplementationOnly                                 bool   `json:"implementation_only"`
-		FunctionalAuthorizationAdmissionCompleted          bool   `json:"functional_authorization_admission_completed"`
-		RealExternalAuthorizationEvidenceObtained          bool   `json:"real_external_runtime_use_authorization_evidence_obtained"`
-		UnitTestFixturesAreNotExternalAuthorization        bool   `json:"unit_test_fixtures_are_not_external_authorization"`
-		ValidatedEvent173AllocationReceiptRequired         bool   `json:"validated_event173_allocation_receipt_required"`
-		ValidatedEvent172RequestReceiptRequired            bool   `json:"validated_event172_request_receipt_required"`
-		ExactEvent172RequestReconstructionRequired         bool   `json:"exact_event172_request_reconstruction_required"`
-		FreshExternalAuthorizationRequired                 bool   `json:"fresh_external_runtime_use_authorization_evidence_required"`
-		IndependentAuthorizationReviewRequired             bool   `json:"independent_runtime_use_authorization_review_required"`
-		FullBoundedCapacityAuthorizationRequired           bool   `json:"full_bounded_capacity_authorization_required"`
-		SeparateRuntimeOperationalExecutionGateRequired    bool   `json:"separate_runtime_operational_execution_gate_required"`
-		DirectRuntimeOperationalExecutionAuthorizedByGate  bool   `json:"direct_runtime_operational_execution_authorized_by_gate"`
-		RuntimeOperationalExecutionPerformedByGate         bool   `json:"runtime_operational_execution_performed_by_gate"`
-		OperationalCapacityConsumedByGate                  bool   `json:"operational_capacity_consumed_by_gate"`
-		CapacityUsableForInstallation                      bool   `json:"capacity_usable_for_installation"`
-		RuntimeCapacityClaimAuthorized                     bool   `json:"runtime_capacity_claim_authorized"`
-		ProductionCapacityAuthorized                       bool   `json:"production_capacity_authorized"`
-		FilesystemObservationAuthorizedByGate              bool   `json:"filesystem_observation_authorized_by_gate"`
-		FilesystemMutationAuthorizedByGate                 bool   `json:"filesystem_mutation_authorized_by_gate"`
-		RuntimeActionAuthorizedByGate                      bool   `json:"runtime_action_authorized_by_gate"`
-		DeletionAuthorizedByGate                           bool   `json:"deletion_authorized_by_gate"`
-		SchemeBRoutingIsolationRequired                    bool   `json:"scheme_b_routing_isolation_required"`
-		ReceiptRequiredAfterImplementationValidation       bool   `json:"implementation_validation_receipt_required_after_implementation_validation"`
-		ReceiptContainingHeadRequiresIndependentValidation bool  `json:"receipt_containing_head_requires_independent_revalidation"`
+		SchemaVersion                                      string   `json:"schema_version"`
+		Event                                              int      `json:"event"`
+		ParentEvent                                        int      `json:"parent_event"`
+		Scope                                              string   `json:"scope"`
+		DevelopmentOnly                                    bool     `json:"development_only"`
+		PlanningOnly                                       bool     `json:"planning_only"`
+		ProductionScopeIncluded                            bool     `json:"production_scope_included"`
+		ImplementationOnly                                 bool     `json:"implementation_only"`
+		FunctionalAuthorizationAdmissionCompleted          bool     `json:"functional_authorization_admission_completed"`
+		RealExternalAuthorizationEvidenceObtained          bool     `json:"real_external_runtime_use_authorization_evidence_obtained"`
+		UnitTestFixturesAreNotExternalAuthorization        bool     `json:"unit_test_fixtures_are_not_external_authorization"`
+		ValidatedEvent173AllocationReceiptRequired         bool     `json:"validated_event173_allocation_receipt_required"`
+		ValidatedEvent172RequestReceiptRequired            bool     `json:"validated_event172_request_receipt_required"`
+		ExactEvent172RequestReconstructionRequired         bool     `json:"exact_event172_request_reconstruction_required"`
+		FreshExternalAuthorizationRequired                 bool     `json:"fresh_external_runtime_use_authorization_evidence_required"`
+		IndependentAuthorizationReviewRequired             bool     `json:"independent_runtime_use_authorization_review_required"`
+		FullBoundedCapacityAuthorizationRequired           bool     `json:"full_bounded_capacity_authorization_required"`
+		SeparateRuntimeOperationalExecutionGateRequired    bool     `json:"separate_runtime_operational_execution_gate_required"`
+		DirectRuntimeOperationalExecutionAuthorizedByGate  bool     `json:"direct_runtime_operational_execution_authorized_by_gate"`
+		RuntimeOperationalExecutionPerformedByGate         bool     `json:"runtime_operational_execution_performed_by_gate"`
+		OperationalCapacityConsumedByGate                  bool     `json:"operational_capacity_consumed_by_gate"`
+		CapacityUsableForInstallation                      bool     `json:"capacity_usable_for_installation"`
+		RuntimeCapacityClaimAuthorized                     bool     `json:"runtime_capacity_claim_authorized"`
+		ProductionCapacityAuthorized                       bool     `json:"production_capacity_authorized"`
+		FilesystemObservationAuthorizedByGate              bool     `json:"filesystem_observation_authorized_by_gate"`
+		FilesystemMutationAuthorizedByGate                 bool     `json:"filesystem_mutation_authorized_by_gate"`
+		RuntimeActionAuthorizedByGate                      bool     `json:"runtime_action_authorized_by_gate"`
+		DeletionAuthorizedByGate                           bool     `json:"deletion_authorized_by_gate"`
+		SchemeBRoutingIsolationRequired                    bool     `json:"scheme_b_routing_isolation_required"`
+		ReceiptRequiredAfterImplementationValidation       bool     `json:"implementation_validation_receipt_required_after_implementation_validation"`
+		ReceiptContainingHeadRequiresIndependentValidation bool     `json:"receipt_containing_head_requires_independent_revalidation"`
 		RequiredTests                                      []string `json:"required_tests"`
 		BoundFiles                                         map[string]struct {
 			GitBlobSHA string `json:"git_blob_sha"`
@@ -84,11 +84,11 @@ func TestEvent173FreshRuntimeUseAuthorizationAdmissionImplementationContractBind
 		t.Fatal("Event173 admission implementation public-release boundary is incomplete")
 	}
 	requiredTests := map[string]struct{}{
-		"TestAdmitRuntimeOperationalExecutionFreshRuntimeUseAuthorizationRecordsOnlyBoundedDevelopmentEligibility":                    {},
+		"TestAdmitRuntimeOperationalExecutionFreshRuntimeUseAuthorizationRecordsOnlyBoundedDevelopmentEligibility":                      {},
 		"TestAdmitRuntimeOperationalExecutionFreshRuntimeUseAuthorizationRejectsSyntheticRevokedPartialExpiredOrNonIndependentEvidence": {},
-		"TestAdmitRuntimeOperationalExecutionFreshRuntimeUseAuthorizationRejectsForgedRequestUnknownFieldsAndEvidenceReuse":           {},
-		"TestEvent173FreshRuntimeUseAuthorizationAdmissionImplementationContractBindings":                                             {},
-		"TestEvent173FreshRuntimeUseAuthorizationAdmissionImplementationOptionalReceiptStructure":                                    {},
+		"TestAdmitRuntimeOperationalExecutionFreshRuntimeUseAuthorizationRejectsForgedRequestUnknownFieldsAndEvidenceReuse":             {},
+		"TestEvent173FreshRuntimeUseAuthorizationAdmissionImplementationContractBindings":                                               {},
+		"TestEvent173FreshRuntimeUseAuthorizationAdmissionImplementationOptionalReceiptStructure":                                       {},
 	}
 	if len(contract.RequiredTests) != len(requiredTests) {
 		t.Fatal("Event173 admission implementation required-test set is not exact")
@@ -103,15 +103,15 @@ func TestEvent173FreshRuntimeUseAuthorizationAdmissionImplementationContractBind
 		t.Fatal("Event173 admission implementation required-test coverage is incomplete")
 	}
 	requiredBoundFiles := map[string]struct{}{
-		".github/workflows/pr-event173-fresh-runtime-use-authorization-admission-implementation-v1-validation.yml":                    {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission.go":                            {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_test.go":                       {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_contract_test.go":              {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_receipt_test.go":               {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request.go":                              {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request_test.go":                         {},
-		"config/event172-runtime-operational-execution-fresh-runtime-use-authorization-request-validation-receipt.json":                {},
-		"config/event173-authorization-admission-allocation-governance-v1-validation-receipt.json":                                    {},
+		".github/workflows/pr-event173-fresh-runtime-use-authorization-admission-implementation-v1-validation.yml":        {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission.go":               {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_test.go":          {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_contract_test.go": {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_receipt_test.go":  {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request.go":                 {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request_test.go":            {},
+		"config/event172-runtime-operational-execution-fresh-runtime-use-authorization-request-validation-receipt.json":   {},
+		"config/event173-authorization-admission-allocation-governance-v1-validation-receipt.json":                        {},
 	}
 	if len(contract.BoundFiles) != len(requiredBoundFiles) {
 		t.Fatal("Event173 admission implementation bound-file set is not exact")

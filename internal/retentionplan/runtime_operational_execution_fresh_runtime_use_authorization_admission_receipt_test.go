@@ -32,7 +32,7 @@ func TestEvent173FreshRuntimeUseAuthorizationAdmissionImplementationOptionalRece
 		NonSelfValidatingReceipt                           bool   `json:"non_self_validating_receipt"`
 		ImplementationValidationCompletedBeforeReceipt     bool   `json:"implementation_validation_completed_before_receipt_creation"`
 		ReceiptCommitValidatesItself                       bool   `json:"receipt_commit_validates_itself"`
-		ReceiptContainingHeadRequiresIndependentValidation bool  `json:"receipt_containing_head_requires_independent_revalidation"`
+		ReceiptContainingHeadRequiresIndependentValidation bool   `json:"receipt_containing_head_requires_independent_revalidation"`
 		FunctionalAuthorizationAdmissionCompleted          bool   `json:"functional_authorization_admission_completed"`
 		RealExternalAuthorizationEvidenceObtained          bool   `json:"real_external_runtime_use_authorization_evidence_obtained"`
 		AdmissionLogicValidated                            bool   `json:"authorization_admission_logic_validated"`
@@ -47,24 +47,24 @@ func TestEvent173FreshRuntimeUseAuthorizationAdmissionImplementationOptionalRece
 			AllRequiredJobs                  string `json:"all_required_jobs"`
 		} `json:"implementation_validation_run"`
 		ValidationLanes struct {
-			ExactHeadCheckout                  string `json:"exact_head_checkout"`
+			ExactHeadCheckout                   string `json:"exact_head_checkout"`
 			SchemeBIsolation                    string `json:"scheme_b_isolation"`
-			CanonicalFormatting                string `json:"canonical_formatting"`
-			GoModVerify                        string `json:"go_mod_verify"`
-			FullRepositoryRegression           string `json:"full_repository_regression"`
-			UTF8SecretScan                     string `json:"utf8_secret_scan"`
-			UTF16SecretScan                    string `json:"utf16_secret_scan"`
-			Event173AdmissionImplementation    string `json:"event173_authorization_admission_implementation"`
+			CanonicalFormatting                 string `json:"canonical_formatting"`
+			GoModVerify                         string `json:"go_mod_verify"`
+			FullRepositoryRegression            string `json:"full_repository_regression"`
+			UTF8SecretScan                      string `json:"utf8_secret_scan"`
+			UTF16SecretScan                     string `json:"utf16_secret_scan"`
+			Event173AdmissionImplementation     string `json:"event173_authorization_admission_implementation"`
 			Event173AllocationReceiptContinuity string `json:"event173_allocation_receipt_continuity"`
-			Event172RequestLineageContinuity   string `json:"event172_request_lineage_continuity"`
-			LegacyScaleContinuity              string `json:"legacy_3000_5000_scale_continuity"`
-			GoVet                              string `json:"go_vet"`
-			WindowsRace                        string `json:"windows_race"`
-			WindowsRaceTestsExecuted           bool   `json:"windows_race_tests_executed"`
-			WindowsRacePassClaimed             bool   `json:"windows_race_pass_claimed"`
-			ReproducibleWindowsRuntimeIdentity string `json:"reproducible_windows_runtime_identity"`
-			ReadOnlyHardwareValidation         string `json:"read_only_hardware_validation"`
-			SelfHostedCodeQLSARIF              string `json:"self_hosted_codeql_sarif"`
+			Event172RequestLineageContinuity    string `json:"event172_request_lineage_continuity"`
+			LegacyScaleContinuity               string `json:"legacy_3000_5000_scale_continuity"`
+			GoVet                               string `json:"go_vet"`
+			WindowsRace                         string `json:"windows_race"`
+			WindowsRaceTestsExecuted            bool   `json:"windows_race_tests_executed"`
+			WindowsRacePassClaimed              bool   `json:"windows_race_pass_claimed"`
+			ReproducibleWindowsRuntimeIdentity  string `json:"reproducible_windows_runtime_identity"`
+			ReadOnlyHardwareValidation          string `json:"read_only_hardware_validation"`
+			SelfHostedCodeQLSARIF               string `json:"self_hosted_codeql_sarif"`
 		} `json:"validation_lanes"`
 		AuthorizationGate struct {
 			FreshExternalAuthorizationRequired                bool `json:"fresh_external_runtime_use_authorization_evidence_required"`
@@ -139,16 +139,16 @@ func TestEvent173FreshRuntimeUseAuthorizationAdmissionImplementationOptionalRece
 		t.Fatal("Event173 admission implementation validation receipt public-release boundary is incomplete")
 	}
 	requiredBoundFiles := map[string]struct{}{
-		"config/event173-runtime-operational-execution-fresh-runtime-use-authorization-admission-implementation-contract.json":          {},
-		".github/workflows/pr-event173-fresh-runtime-use-authorization-admission-implementation-v1-validation.yml":                    {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission.go":                            {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_test.go":                       {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_contract_test.go":              {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_receipt_test.go":               {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request.go":                              {},
-		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request_test.go":                         {},
-		"config/event172-runtime-operational-execution-fresh-runtime-use-authorization-request-validation-receipt.json":                {},
-		"config/event173-authorization-admission-allocation-governance-v1-validation-receipt.json":                                    {},
+		"config/event173-runtime-operational-execution-fresh-runtime-use-authorization-admission-implementation-contract.json": {},
+		".github/workflows/pr-event173-fresh-runtime-use-authorization-admission-implementation-v1-validation.yml":             {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission.go":                    {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_test.go":               {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_contract_test.go":      {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_receipt_test.go":       {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request.go":                      {},
+		"internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request_test.go":                 {},
+		"config/event172-runtime-operational-execution-fresh-runtime-use-authorization-request-validation-receipt.json":        {},
+		"config/event173-authorization-admission-allocation-governance-v1-validation-receipt.json":                             {},
 	}
 	if len(receipt.BoundFiles) != len(requiredBoundFiles) {
 		t.Fatal("Event173 admission implementation validation receipt bound-file coverage is not exact")

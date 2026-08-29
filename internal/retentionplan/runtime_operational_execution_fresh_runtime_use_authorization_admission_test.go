@@ -29,33 +29,33 @@ func event173AuthorizationAdmissionLogicOnlyFixture(t *testing.T) event173Author
 	// would accept genuinely external, non-synthetic evidence, but it is never
 	// stored or asserted as real project authorization evidence.
 	evidence := RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEvidence{
-		SchemaVersion:                                             RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEvidenceSchemaVersion,
-		Event:                                                     RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEventNumber,
-		ParentEvent:                                               RuntimeOperationalExecutionFreshRuntimeUseAuthorizationParentEvent,
-		Event172RequestDocumentSHA256:                             upperSHA256Bytes(requestRaw),
-		Event172RequestSHA256:                                     request.RequestSHA256,
-		Event171PolicyDecisionSHA256:                              request.Event171PolicyDecisionSHA256,
-		Event170ReviewSHA256:                                      request.Event170ReviewSHA256,
-		Event169PolicyChangeRequestSHA256:                         request.Event169PolicyChangeRequestSHA256,
-		PlanningSubjectSHA256:                                     request.PlanningSubjectSHA256,
-		AuthorizedOperationalCapacityBytes:                       request.BoundedOperationalCapacityBytes,
-		AuthorizationAuthorityID:                                 "runtime-authorization-authority",
-		ReviewerID:                                                "runtime-authorization-reviewer",
-		AuthorizedAtUnix:                                          1_800_000_171,
-		ExpiresAtUnix:                                             1_800_000_190,
-		AuthorizationScope:                                       RuntimeOperationalExecutionFreshRuntimeUseAuthorizationBoundedScope,
-		Synthetic:                                                 false,
-		Revoked:                                                   false,
-		ReviewComplete:                                            true,
-		ExactEvent172RequestBinding:                               true,
-		FullBoundedCapacityAuthorization:                          true,
+		SchemaVersion:                      RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEvidenceSchemaVersion,
+		Event:                              RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEventNumber,
+		ParentEvent:                        RuntimeOperationalExecutionFreshRuntimeUseAuthorizationParentEvent,
+		Event172RequestDocumentSHA256:      upperSHA256Bytes(requestRaw),
+		Event172RequestSHA256:              request.RequestSHA256,
+		Event171PolicyDecisionSHA256:       request.Event171PolicyDecisionSHA256,
+		Event170ReviewSHA256:               request.Event170ReviewSHA256,
+		Event169PolicyChangeRequestSHA256:  request.Event169PolicyChangeRequestSHA256,
+		PlanningSubjectSHA256:              request.PlanningSubjectSHA256,
+		AuthorizedOperationalCapacityBytes: request.BoundedOperationalCapacityBytes,
+		AuthorizationAuthorityID:           "runtime-authorization-authority",
+		ReviewerID:                         "runtime-authorization-reviewer",
+		AuthorizedAtUnix:                   1_800_000_171,
+		ExpiresAtUnix:                      1_800_000_190,
+		AuthorizationScope:                 RuntimeOperationalExecutionFreshRuntimeUseAuthorizationBoundedScope,
+		Synthetic:                          false,
+		Revoked:                            false,
+		ReviewComplete:                     true,
+		ExactEvent172RequestBinding:        true,
+		FullBoundedCapacityAuthorization:   true,
 		RuntimeOperationalExecutionEligibilityAsDevelopmentEvidence: true,
-		DirectRuntimeOperationalExecutionAuthorized:               false,
-		AuthorizationDecisionSHA256:                               strings.Repeat("A", 64),
-		IndependentReviewSHA256:                                   strings.Repeat("B", 64),
-		SeparateRuntimeOperationalExecutionGateRequired:           true,
-		DevelopmentEvidenceOnly:                                   true,
-		Safety:                                                    SafetyBoundary{DevelopmentOnly: true, PlanningOnly: true},
+		DirectRuntimeOperationalExecutionAuthorized:                 false,
+		AuthorizationDecisionSHA256:                                 strings.Repeat("A", 64),
+		IndependentReviewSHA256:                                     strings.Repeat("B", 64),
+		SeparateRuntimeOperationalExecutionGateRequired:             true,
+		DevelopmentEvidenceOnly:                                     true,
+		Safety:                                                      SafetyBoundary{DevelopmentOnly: true, PlanningOnly: true},
 	}
 	evidence.EvidenceSHA256 = runtimeOperationalExecutionFreshRuntimeUseAuthorizationEvidenceIdentity(evidence)
 	evidenceRaw, err := json.Marshal(evidence)
@@ -108,8 +108,12 @@ func TestAdmitRuntimeOperationalExecutionFreshRuntimeUseAuthorizationRejectsSynt
 	}{
 		{name: "synthetic", mutate: func(v *RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEvidence) { v.Synthetic = true }, at: 1_800_000_180},
 		{name: "revoked", mutate: func(v *RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEvidence) { v.Revoked = true }, at: 1_800_000_180},
-		{name: "partial", mutate: func(v *RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEvidence) { v.AuthorizedOperationalCapacityBytes-- }, at: 1_800_000_180},
-		{name: "non-independent", mutate: func(v *RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEvidence) { v.ReviewerID = v.AuthorizationAuthorityID }, at: 1_800_000_180},
+		{name: "partial", mutate: func(v *RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEvidence) {
+			v.AuthorizedOperationalCapacityBytes--
+		}, at: 1_800_000_180},
+		{name: "non-independent", mutate: func(v *RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEvidence) {
+			v.ReviewerID = v.AuthorizationAuthorityID
+		}, at: 1_800_000_180},
 		{name: "expired", mutate: func(v *RuntimeOperationalExecutionFreshRuntimeUseAuthorizationEvidence) {}, at: 1_800_000_191},
 	}
 	for _, tc := range cases {
