@@ -16,6 +16,11 @@ const event172MutationCandidateHardeningReceiptPathV1 = "config/event172-allocat
 func TestEvent172AllocationMutationExecutionPreflightV1ContractAndOptionalReceiptIntegrity(t *testing.T) {
 	root := repositoryRoot(t)
 	contract := event172ReadObject(t, filepath.Join(root, filepath.FromSlash(event172MutationExecutionPreflightContractPath)))
+	preflightReceipt := event172ReadObject(t, filepath.Join(root, filepath.FromSlash(event172MutationExecutionPreflightReceiptPath)))
+	historicalBindingRef := event172String(t, preflightReceipt, "implementation_validation_head")
+	if !event172MutationCandidateSHA40.MatchString(historicalBindingRef) {
+		t.Fatal("Event172 mutation-execution preflight historical binding reference is invalid")
+	}
 	if event172String(t, contract, "schema_version") != "modops.event172-allocation-mutation-execution-preflight-v1-contract.v1" || event172String(t, contract, "scope") != "DEVELOPMENT_ONLY_EVENT172_ALLOCATION_MUTATION_EXECUTION_PREFLIGHT" || !event172Bool(t, contract, "development_only") || !event172Bool(t, contract, "planning_only") || event172Bool(t, contract, "production_scope_included") || !event172Bool(t, contract, "preflight_only") || event172Bool(t, contract, "registry_mutation_performed") || event172Bool(t, contract, "allocation_execution_authorized_by_this_preflight") {
 		t.Fatal("Event172 allocation-mutation execution-preflight identity or authority boundary drifted")
 	}
@@ -52,7 +57,11 @@ func TestEvent172AllocationMutationExecutionPreflightV1ContractAndOptionalReceip
 		t.Fatal("Event172 mutation-execution preflight bound-file cardinality drifted")
 	}
 	for path, want := range expectedBindings {
-		if event172String(t, event172Object(t, bindings, path), "git_blob_sha") != want || gitOutput(t, root, "rev-parse", "HEAD:"+path) != want {
+		bindingRef := "HEAD"
+		if path == registryPath {
+			bindingRef = historicalBindingRef
+		}
+		if event172String(t, event172Object(t, bindings, path), "git_blob_sha") != want || gitOutput(t, root, "rev-parse", bindingRef+":"+path) != want {
 			t.Fatalf("Event172 mutation-execution preflight bound blob drifted: %s", path)
 		}
 	}
