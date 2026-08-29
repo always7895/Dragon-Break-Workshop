@@ -45,10 +45,11 @@
   "registry_test_path": "internal/projectgovernance/event_registry_test.go",
   "allocation_test_path": "internal/projectgovernance/event176_creation_kit_papyrus_capability_attestation_allocation_v1_test.go",
   "bound_file_sha256": {
-    ".github/workflows/pr-event176-creation-kit-papyrus-capability-attestation-allocation-v1-self-hosted-validation.yml": "E59015E140618373EC4C6F0C08D78E32A381C7D0BA1512D617D9D90BC4F0C4E5",
+    ".github/workflows/pr-event176-creation-kit-papyrus-capability-attestation-allocation-v1-self-hosted-validation.yml": "68F3769CE2D1E115F3106159102FCBCD7CF9F70B74DA81FFFDA606B4E625E61D",
     "config/event175-local-tool-registry-toolbar-implementation-v1-validation-receipt.json": "FD296CBFF774DB801631BF2ACAA7A35DDD497CA6E6A7AFFFC4DC1ECA4B4BDFCB",
     "config/project-event-registry.json": "B813613828C55B5A79689486B0F7112D2EB0E55E0F17660C47B1377AA85A9009",
-    "internal/projectgovernance/event176_creation_kit_papyrus_capability_attestation_allocation_v1_test.go": "B39A3555369819A8B1B8886EA0AACF837FEC06F0BACDF17C81DD1B4D3CD3BFB7"
+    "internal/projectgovernance/event175_local_tool_registry_toolbar_allocation_v3_test.go": "45D5875EF9BEE8D883199223750FD00EC3BBBEF0CE120E01379C7D32BE63D2C0",
+    "internal/projectgovernance/event176_creation_kit_papyrus_capability_attestation_allocation_v1_test.go": "E0F18FD0D0F7A520A2B1F7E2BF581E58739CCA659873003E7E7D2C8E2235D501"
   },
   "receipt_binding": {
     "receipt_path": "config/event176-creation-kit-papyrus-capability-attestation-allocation-governance-v1-validation-receipt.json",
