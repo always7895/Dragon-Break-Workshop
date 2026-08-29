@@ -167,7 +167,7 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 	}
 	for _, path := range wantBoundPaths {
 		want := contract.BoundFileSHA256[path]
-		if !event175ValidSHA256(want) || event175SHA256(event175ReadFile(t, root, path)) != want {
+		if !event175ValidSHA256(want) || event175SHA256(event176GitFileBytes(t, root, "HEAD", path)) != want {
 			t.Fatalf("Event176 bound SHA-256 mismatch: %s", path)
 		}
 	}
@@ -222,7 +222,7 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 	event176RequireClosedPublicBoundary(t, receipt.PublicReleaseBoundary)
 	event176RequireClosedSafetyBoundary(t, receipt.SafetyBoundary)
 
-	registryTestSHA256 := event175SHA256(event175ReadFile(t, root, registryTestPath))
+	registryTestSHA256 := event175SHA256(event176GitFileBytes(t, root, "HEAD", registryTestPath))
 	if !event175ValidSHA256(registryTestSHA256) {
 		t.Fatal("Event176 registry-test SHA-256 is invalid")
 	}
