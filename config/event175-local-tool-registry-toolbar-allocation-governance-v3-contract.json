@@ -1,0 +1,113 @@
+{
+  "schema_version": "modops.event175-local-tool-registry-toolbar-allocation-governance-contract.v3",
+  "event": 175,
+  "parent_event": 174,
+  "scope": "DEVELOPMENT_ONLY_EVENT175_LOCAL_TOOL_REGISTRY_TOOLBAR_PHASE_A_MACHINE_ALLOCATION",
+  "development_only": true,
+  "planning_only": true,
+  "production_scope_included": false,
+  "track_id": "event175-local-tool-registry-toolbar-phase-a",
+  "first_event": 175,
+  "last_event": 175,
+  "latest_independently_validated_event": 172,
+  "historical_last_event": 172,
+  "next_unallocated_event": 176,
+  "scope_approved_for_development_allocation": true,
+  "canonical_runtime_tooling_issue": 63,
+  "canonical_gap_register_issue": 120,
+  "phase_a_only": true,
+  "typed_private_discovery_registration_only": true,
+  "creation_kit_tool_type": "creation_kit_skyrim_se",
+  "opaque_tool_and_root_identity_required": true,
+  "executable_product_version_required": true,
+  "pe_architecture_required": true,
+  "signer_metadata_when_available": true,
+  "size_sha256_required": true,
+  "runtime_channel_required": true,
+  "compiler_header_identity_required": true,
+  "capability_specific_toolbar_actions_required": true,
+  "drift_invalidates_affected_capabilities": true,
+  "game_or_mo2_execution_authorized": false,
+  "filesystem_mutation_authorized": false,
+  "runtime_operational_execution_authorized": false,
+  "installation_authorized": false,
+  "exact_predecessor_receipt_head": "715c90d9648ba4bc78c1453926ee22585b26f9d9",
+  "canonical_predecessor_receipt_path": "config/event174-runtime-operational-execution-gate-implementation-validation-receipt.json",
+  "historical_event174_allocation_receipt_path": "config/event174-runtime-operational-execution-gate-allocation-governance-v1-validation-receipt.json",
+  "routing_base_head": "de2abd3bbc2e9987070e7d3132007f330952c549",
+  "workflow_path": ".github/workflows/pr-event175-local-tool-registry-toolbar-allocation-v3-self-hosted-validation.yml",
+  "registry_path": "config/project-event-registry.json",
+  "registry_test_path": "internal/projectgovernance/event_registry_test.go",
+  "allocation_test_path": "internal/projectgovernance/event175_local_tool_registry_toolbar_allocation_v3_test.go",
+  "machine_allocation_mutation_performed": true,
+  "strict_unknown_field_rejection_required": true,
+  "duplicate_key_rejection_required": true,
+  "canonical_input_order_required": true,
+  "contiguous_ranges_required": true,
+  "full_repository_regression_required": true,
+  "go_mod_verify_required": true,
+  "go_vet_required": true,
+  "utf8_secret_scan_required": true,
+  "utf16_secret_scan_required": true,
+  "reproducible_windows_runtime_identity_required": true,
+  "read_only_hardware_validation_required": true,
+  "self_hosted_codeql_sarif_required": true,
+  "non_self_validating_receipt_required_after_implementation_validation": true,
+  "windows_race_without_gcc": {
+    "classification": "DEFERRED_NO_GCC",
+    "tests_executed": false,
+    "pass_claimed": false
+  },
+  "bound_files": {
+    ".github/workflows/pr-event175-local-tool-registry-toolbar-allocation-v3-self-hosted-validation.yml": {
+      "git_blob_sha": "9feab2587cd41c6558f467e9f8af55f5b3de3f90"
+    },
+    "config/project-event-registry.json": {
+      "git_blob_sha": "700c3a9740a6cdb000e308f4a78a2923ac5152ba"
+    },
+    "internal/projectgovernance/event_registry_test.go": {
+      "git_blob_sha": "2ecbd4997276133b7d83025ba9bd50a592090222"
+    },
+    "config/event174-runtime-operational-execution-gate-implementation-validation-receipt.json": {
+      "git_blob_sha": "b8a1138d3c4b59e7560a0a627dd76e24ef9a14f5"
+    },
+    "config/event174-runtime-operational-execution-gate-allocation-governance-v1-validation-receipt.json": {
+      "git_blob_sha": "3020254f201dade7734e84648ec0f7cc8407a7a4"
+    }
+  },
+  "receipt_binding": {
+    "receipt_path": "config/event175-local-tool-registry-toolbar-allocation-governance-v3-validation-receipt.json",
+    "receipt_may_not_bind_itself": true,
+    "implementation_evidence_is_bound_to_pre_receipt_head": true,
+    "independent_receipt_head_revalidation_required": true
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_facing_output": false,
+    "development_commit_identity_allowed_in_public_facing_output": false,
+    "local_absolute_path_allowed_in_public_facing_output": false,
+    "profile_name_allowed_in_public_facing_output": false,
+    "os_account_name_allowed_in_public_facing_output": false,
+    "installation_identity_allowed_in_public_facing_output": false,
+    "workflow_job_check_artifact_identity_allowed_in_public_facing_output": false
+  },
+  "safety_boundary": {
+    "source_promotion_authorized": false,
+    "production_merge_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_operational_execution_authorized": false,
+    "operational_capacity_consumption_authorized": false,
+    "game_or_mo2_access_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "installation_authorized": false,
+    "mod_activation_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "loot_or_load_order_apply_authorized": false,
+    "formal_profile_write_authorized": false,
+    "cloud_automatic_invocation_authorized": false,
+    "public_release_authorized": false
+  }
+}
