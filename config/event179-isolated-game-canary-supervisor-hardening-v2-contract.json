@@ -1,0 +1,119 @@
+{
+  "schema_version": "modops.event179-isolated-game-canary-supervisor-hardening-v2-contract.v1",
+  "event": 179,
+  "scope": "DEVELOPMENT_ONLY_EVENT179_PHASE_E_SUPERVISOR_V2_HARDENING",
+  "development_only": true,
+  "model_only": true,
+  "supersedes_phase_e_v1_for_successor_dependency": true,
+  "predecessor_receipt_path": "config/event179-isolated-game-canary-supervisor-model-v1-validation-receipt.json",
+  "predecessor_receipt_sha256": "B81067FAED2C366E5A22A3FC19A9EDCD23C9F0B27BF7DDD30B03F0EA32F504C5",
+  "predecessor_contract_path": "config/event179-isolated-game-canary-supervisor-model-v1-contract.json",
+  "predecessor_contract_sha256": "10534C2098AB121AC4BFAE59EEBB9C2472DA8EB3534A560B96314C9E7D4B54F0",
+  "phase_b_real_local_capability_evidence_status": "OUTSTANDING_NOT_SUBSTITUTED",
+  "phase_e_runtime_evidence_status": "RUNTIME_UNKNOWN",
+  "phase_e_context_evidence_status": "RUNTIME_UNKNOWN",
+  "phase_e_model_scope": "SYNTHETIC_ISOLATED_ONLY",
+  "runtime_or_write_authority_granted": false,
+  "hardening_closes": [
+    "exact_game_runtime_skse_modlist_load_order_config_visual_generator_identity_binding",
+    "fixed_monitor_display_resolution_refresh_dpi_hdr_window_ui_scale_placement_binding",
+    "fixed_keyboard_ime_controller_overlay_accessibility_focus_owner_binding",
+    "uac_or_protected_desktop_and_context_drift_fail_closed",
+    "privacy_redacted_client_area_capture_method_and_scaling_binding",
+    "raw_capture_ephemeral_only_and_no_durable_unredacted_retention",
+    "disposable_save_namespace_ownership_manifest_and_exclusive_create",
+    "skse_cosave_serialization_missing_form_changed_formid_and_script_stabilization_qualification",
+    "bounded_critical_log_crash_persistence_output_cloud_and_save_ownership_signals",
+    "admitted_base_plan_byte_binding_and_recomputed_seal_substitution_resistance"
+  ],
+  "runtime_identity_requirements": {
+    "exact_game_runtime_identity": true,
+    "exact_game_executable_identity": true,
+    "exact_game_data_manifest_identity": true,
+    "exact_skse_loader_and_runtime_identity": true,
+    "exact_modlist_and_load_order_manifest_identity": true,
+    "exact_config_and_visual_stack_manifest_identity": true,
+    "exact_generator_output_and_behavior_graph_manifest_identity": true,
+    "identity_drift_fails_closed": true
+  },
+  "display_input_requirements": {
+    "monitor_topology_and_primary_display_identity_required": true,
+    "resolution_refresh_dpi_hdr_window_mode_ui_scale_and_placement_required": true,
+    "keyboard_layout_and_ime_state_required": true,
+    "controller_state_and_mapping_required": true,
+    "overlay_and_accessibility_overlay_set_required": true,
+    "focus_owner_identity_required": true,
+    "unexpected_overlay_or_context_drift_fails_closed": true,
+    "uac_or_protected_desktop_aborts": true
+  },
+  "capture_requirements": {
+    "game_client_area_only": true,
+    "one_to_one_client_pixel_scaling": true,
+    "capture_implementation_identity_required": true,
+    "redaction_before_durable_retention": true,
+    "raw_capture_ephemeral_only": true,
+    "raw_capture_retention_authorized": false,
+    "redacted_artifact_hash_required": true,
+    "metadata_sidecar_privacy_scan_required": true,
+    "local_path_account_or_credential_persistence_authorized": false,
+    "runtime_capture_authorized": false
+  },
+  "save_cosave_requirements": {
+    "namespace_ownership_manifest_required": true,
+    "exclusive_create_required": true,
+    "existing_save_reuse_allowed": false,
+    "skse_cosave_schema_identity_required": true,
+    "serialization_error_zero_required": true,
+    "missing_form_zero_required": true,
+    "changed_formid_zero_required": true,
+    "post_load_script_stabilization_required": true,
+    "save_reload_persistence_check_required": true,
+    "cloud_absence_signal_required": true
+  },
+  "additional_runtime_pass_signals": [
+    "NO_BOUNDED_CRITICAL_LOG_OR_CRASH_SIGNAL",
+    "EXPECTED_PERSISTENCE_AFTER_RELOAD_SIGNAL",
+    "EXPECTED_OUTPUT_STATE_SIGNAL",
+    "CLOUD_SAVE_ABSENCE_SIGNAL",
+    "DISPOSABLE_SAVE_OWNERSHIP_SIGNAL"
+  ],
+  "workflow_path": ".github/workflows/pr-event179-phase-e-supervisor-v2-hardening-self-hosted-validation.yml",
+  "bound_file_sha256": {
+    "internal/gamecanarysupervisor/hardening_v2.go": "DEB63DFD905EF611438130301059A4ADC00C04A324EAC9EEAA98092CEE90D28C",
+    "internal/gamecanarysupervisor/hardening_v2_test.go": "11BC58F3DC10E9726ADB267A8661CCE78F7A16C770718349C9CEDDC3054FE676",
+    "internal/projectgovernance/event179_isolated_game_canary_supervisor_hardening_v2_test.go": "2C51F05D377A4597BD5BFCC0055BDAA761D45493103784C864F0567C11CD1EAB"
+  },
+  "receipt_binding": {
+    "receipt_path": "config/event179-isolated-game-canary-supervisor-hardening-v2-validation-receipt.json",
+    "algorithm": "SHA-256",
+    "receipt_may_not_bind_itself": true,
+    "implementation_bytes_bound_to_receipt_parent": true,
+    "independent_receipt_head_revalidation_required": true,
+    "commit_or_workflow_ids_persisted_in_receipt": false
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_facing_output": false,
+    "development_commit_identity_allowed_in_public_facing_output": false,
+    "local_absolute_path_allowed_in_public_facing_output": false,
+    "workflow_job_check_artifact_identity_allowed_in_public_facing_output": false
+  },
+  "safety_boundary": {
+    "source_promotion_authorized": false,
+    "production_merge_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_operational_execution_authorized": false,
+    "game_or_mo2_execution_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "installation_authorized": false,
+    "mod_activation_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "loot_or_load_order_apply_authorized": false,
+    "formal_profile_write_authorized": false,
+    "cloud_automatic_invocation_authorized": false,
+    "public_release_authorized": false
+  }
+}
