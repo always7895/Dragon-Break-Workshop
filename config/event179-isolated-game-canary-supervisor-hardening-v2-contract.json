@@ -81,7 +81,7 @@
   "bound_file_sha256": {
     "internal/gamecanarysupervisor/hardening_v2.go": "DEB63DFD905EF611438130301059A4ADC00C04A324EAC9EEAA98092CEE90D28C",
     "internal/gamecanarysupervisor/hardening_v2_test.go": "11BC58F3DC10E9726ADB267A8661CCE78F7A16C770718349C9CEDDC3054FE676",
-    "internal/projectgovernance/event179_isolated_game_canary_supervisor_hardening_v2_test.go": "2C51F05D377A4597BD5BFCC0055BDAA761D45493103784C864F0567C11CD1EAB"
+    "internal/projectgovernance/event179_isolated_game_canary_supervisor_hardening_v2_test.go": "A4E454BA04D56C183B70F92B26CBC826AB50EA63166F95EBD4E476B31BFD29ED"
   },
   "receipt_binding": {
     "receipt_path": "config/event179-isolated-game-canary-supervisor-hardening-v2-validation-receipt.json",
