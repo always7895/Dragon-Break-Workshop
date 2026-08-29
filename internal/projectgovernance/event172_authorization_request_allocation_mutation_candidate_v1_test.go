@@ -42,6 +42,12 @@ func TestEvent172AuthorizationRequestAllocationMutationCandidateV1ContractAndOpt
 	event172AssertBoundaryClosed(t, event172Object(t, contract, "public_release_boundary"), event172Object(t, contract, "safety_boundary"))
 	event172AssertReceiptBinding(t, event172Object(t, contract, "receipt_binding"))
 
+	historicalReceipt := event172ReadObject(t, filepath.Join(root, filepath.FromSlash(event172MutationCandidateReceiptPath)))
+	historicalBindingRef := event172String(t, historicalReceipt, "implementation_validation_head")
+	if !event172MutationCandidateSHA40.MatchString(historicalBindingRef) {
+		t.Fatal("Event172 mutation-candidate historical implementation binding is invalid")
+	}
+
 	expectedBindings := map[string]string{
 		registryPath:                          "4df0c9cee4c20bef9c2271f8c5cc134933b5460a",
 		event172ExecutionPlanReceiptPathV1:    "779e3f6ffe2a1d54140b746c396cf5281ab715db",
@@ -54,8 +60,8 @@ func TestEvent172AuthorizationRequestAllocationMutationCandidateV1ContractAndOpt
 		t.Fatal("Event172 mutation-candidate bound-file cardinality drifted")
 	}
 	for path, want := range expectedBindings {
-		if event172String(t, event172Object(t, bindings, path), "git_blob_sha") != want || gitOutput(t, root, "rev-parse", "HEAD:"+path) != want {
-			t.Fatalf("Event172 mutation-candidate bound blob drifted: %s", path)
+		if event172String(t, event172Object(t, bindings, path), "git_blob_sha") != want || gitOutput(t, root, "rev-parse", historicalBindingRef+":"+path) != want {
+			t.Fatalf("Event172 mutation-candidate historical bound blob drifted: %s", path)
 		}
 	}
 	if introductions := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event172ExecutionPlanReceiptPathV1)); len(introductions) != 1 || introductions[0] != event172String(t, contract, "validated_execution_plan_receipt_commit_sha") {
@@ -77,9 +83,12 @@ func TestEvent172AuthorizationRequestAllocationMutationCandidateV1ContractAndOpt
 	}
 
 	var registry projectEventRegistry
-	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
+	historicalRegistryBytes := []byte(gitOutput(t, root, "show", historicalBindingRef+":"+registryPath))
+	if err := decodeStrictJSON(historicalRegistryBytes, &registry); err != nil {
+		t.Fatalf("decode historical canonical registry: %v", err)
+	}
 	if registry.LatestValidatedEvent != 170 || registry.HistoricalEventRange.LastEvent != 170 || len(registry.ActiveAllocations) != 1 || registry.ActiveAllocations[0].TrackID != "event171-runtime-operational-execution-policy-decision" || registry.ActiveAllocations[0].FirstEvent != 171 || registry.ActiveAllocations[0].LastEvent != 171 || registry.NextUnallocatedEvent != 172 || registry.SafetyBoundary.anyAuthorized() {
-		t.Fatal("canonical registry changed before authorized atomic mutation")
+		t.Fatal("historically bound canonical registry drifted before authorized atomic mutation")
 	}
 	candidate := registry
 	candidate.LatestValidatedEvent = 171

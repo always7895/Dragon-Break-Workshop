@@ -83,12 +83,15 @@ func TestEvent172AllocationMutationExecutionPreflightV1ContractAndOptionalReceip
 		t.Fatal("target registry preflight state drifted")
 	}
 
-	var registry projectEventRegistry
-	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
-	if registry.LatestValidatedEvent != 170 || registry.HistoricalEventRange.LastEvent != 170 || len(registry.ActiveAllocations) != 1 || registry.ActiveAllocations[0].TrackID != "event171-runtime-operational-execution-policy-decision" || registry.ActiveAllocations[0].FirstEvent != 171 || registry.ActiveAllocations[0].LastEvent != 171 || registry.NextUnallocatedEvent != 172 || registry.SafetyBoundary.anyAuthorized() {
-		t.Fatal("canonical registry changed before separately validated atomic mutation")
+	var historicalRegistry projectEventRegistry
+	historicalRegistryBytes := []byte(gitOutput(t, root, "show", historicalBindingRef+":"+registryPath))
+	if err := decodeStrictJSON(historicalRegistryBytes, &historicalRegistry); err != nil {
+		t.Fatalf("decode historical canonical registry: %v", err)
 	}
-	candidate := registry
+	if historicalRegistry.LatestValidatedEvent != 170 || historicalRegistry.HistoricalEventRange.LastEvent != 170 || len(historicalRegistry.ActiveAllocations) != 1 || historicalRegistry.ActiveAllocations[0].TrackID != "event171-runtime-operational-execution-policy-decision" || historicalRegistry.ActiveAllocations[0].FirstEvent != 171 || historicalRegistry.ActiveAllocations[0].LastEvent != 171 || historicalRegistry.NextUnallocatedEvent != 172 || historicalRegistry.SafetyBoundary.anyAuthorized() {
+		t.Fatal("historically bound canonical registry does not match validated pre-mutation state")
+	}
+	candidate := historicalRegistry
 	candidate.LatestValidatedEvent = 171
 	candidate.LatestValidatedReceiptSHA = event172String(t, target, "latest_independently_validated_receipt_sha")
 	candidate.HistoricalEventRange.LastEvent = 171

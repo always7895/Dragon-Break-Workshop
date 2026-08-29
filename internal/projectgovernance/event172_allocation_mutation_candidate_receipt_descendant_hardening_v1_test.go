@@ -39,6 +39,12 @@ func TestEvent172AllocationMutationCandidateReceiptDescendantHardeningV1Contract
 	event172AssertBoundaryClosed(t, event172Object(t, contract, "public_release_boundary"), event172Object(t, contract, "safety_boundary"))
 	event172AssertReceiptHardeningBinding(t, event172Object(t, contract, "receipt_binding"))
 
+	historicalReceipt := event172ReadObject(t, filepath.Join(root, filepath.FromSlash(event172MutationCandidateReceiptHardeningReceiptPath)))
+	historicalBindingRef := event172String(t, historicalReceipt, "implementation_validation_head")
+	if !event172MutationCandidateSHA40.MatchString(historicalBindingRef) {
+		t.Fatal("Event172 mutation-candidate receipt-hardening historical implementation binding is invalid")
+	}
+
 	introductions := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event172MutationCandidateReceiptPath))
 	if len(introductions) != 1 || introductions[0] != candidateReceiptCommit {
 		t.Fatalf("Event172 mutation-candidate receipt introduction drifted: %v", introductions)
@@ -47,8 +53,8 @@ func TestEvent172AllocationMutationCandidateReceiptDescendantHardeningV1Contract
 		t.Fatal("Event172 mutation-candidate receipt bytes changed on descendant")
 	}
 	gitOutput(t, root, "merge-base", "--is-ancestor", candidateReceiptCommit, "HEAD")
-	if gitOutput(t, root, "rev-parse", "HEAD:"+event172MutationCandidateContractPath) != event172String(t, contract, "candidate_contract_blob_sha") || gitOutput(t, root, "rev-parse", "HEAD:internal/projectgovernance/event172_authorization_request_allocation_mutation_candidate_v1_test.go") != event172String(t, contract, "candidate_test_blob_sha") || gitOutput(t, root, "rev-parse", "HEAD:"+registryPath) != event172String(t, contract, "registry_blob_sha") {
-		t.Fatal("Event172 mutation-candidate bound implementation bytes drifted")
+	if gitOutput(t, root, "rev-parse", historicalBindingRef+":"+event172MutationCandidateContractPath) != event172String(t, contract, "candidate_contract_blob_sha") || gitOutput(t, root, "rev-parse", historicalBindingRef+":internal/projectgovernance/event172_authorization_request_allocation_mutation_candidate_v1_test.go") != event172String(t, contract, "candidate_test_blob_sha") || gitOutput(t, root, "rev-parse", historicalBindingRef+":"+registryPath) != event172String(t, contract, "registry_blob_sha") {
+		t.Fatal("Event172 mutation-candidate historical bound implementation bytes drifted")
 	}
 	if gitOutput(t, root, "rev-parse", routingHead+":"+event172MutationCandidateReceiptHardeningWorkflowPath) != workflowBlob || gitOutput(t, root, "rev-parse", "HEAD:"+event172MutationCandidateReceiptHardeningWorkflowPath) != workflowBlob {
 		t.Fatal("Event172 receipt-hardening workflow binding drifted")
@@ -59,9 +65,12 @@ func TestEvent172AllocationMutationCandidateReceiptDescendantHardeningV1Contract
 	}
 
 	var registry projectEventRegistry
-	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
+	historicalRegistryBytes := []byte(gitOutput(t, root, "show", historicalBindingRef+":"+registryPath))
+	if err := decodeStrictJSON(historicalRegistryBytes, &registry); err != nil {
+		t.Fatalf("decode historical canonical registry: %v", err)
+	}
 	if registry.LatestValidatedEvent != 170 || registry.HistoricalEventRange.LastEvent != 170 || len(registry.ActiveAllocations) != 1 || registry.ActiveAllocations[0].TrackID != "event171-runtime-operational-execution-policy-decision" || registry.ActiveAllocations[0].FirstEvent != 171 || registry.ActiveAllocations[0].LastEvent != 171 || registry.NextUnallocatedEvent != 172 || registry.SafetyBoundary.anyAuthorized() {
-		t.Fatal("canonical registry changed during Event172 receipt descendant hardening")
+		t.Fatal("historically bound canonical registry changed during Event172 receipt descendant hardening")
 	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash("scripts/check_public_privacy.py"))); err != nil {
 		t.Fatalf("required future public-snapshot privacy checker is unavailable: %v", err)

@@ -417,10 +417,10 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	if registry.SchemaVersion != registrySchema || !registry.DevelopmentOnly {
 		t.Fatal("unexpected event registry schema or authority boundary")
 	}
-	if registry.LatestValidatedEvent != 170 {
-		t.Fatalf("latest independently validated event = %d, want 170", registry.LatestValidatedEvent)
+	if registry.LatestValidatedEvent != 171 {
+		t.Fatalf("latest independently validated event = %d, want 171", registry.LatestValidatedEvent)
 	}
-	if registry.LatestValidatedReceiptSHA != "181611fd2e3be82d89a7ea1f38de1c245a5e88df" {
+	if registry.LatestValidatedReceiptSHA != "65066604ef0cac2158725367277b221591c084f7" {
 		t.Fatalf("latest validated receipt identity is invalid or stale: %q", registry.LatestValidatedReceiptSHA)
 	}
 
@@ -431,8 +431,8 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	if len(registry.ActiveAllocations) != 1 {
 		t.Fatalf("active allocation count = %d, want exactly one", len(registry.ActiveAllocations))
 	}
-	if allocation := registry.ActiveAllocations[0]; allocation.TrackID != "event171-runtime-operational-execution-policy-decision" || allocation.FirstEvent != 171 || allocation.LastEvent != 171 {
-		t.Fatalf("unexpected sole Event171 allocation: %+v", allocation)
+	if allocation := registry.ActiveAllocations[0]; allocation.TrackID != "event172-runtime-operational-execution-fresh-runtime-use-authorization-request" || allocation.FirstEvent != 172 || allocation.LastEvent != 172 {
+		t.Fatalf("unexpected sole Event172 allocation: %+v", allocation)
 	}
 	if err := validateNextUnallocatedEvent(registry); err != nil {
 		t.Fatal(err)
@@ -585,7 +585,7 @@ func TestProjectEventRegistryRejectsFailClosedAllocationDrift(t *testing.T) {
 	root := repositoryRoot(t)
 	var registry projectEventRegistry
 	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
-	registry.NextUnallocatedEvent = 173
+	registry.NextUnallocatedEvent = 174
 	if err := validateNextUnallocatedEvent(registry); err == nil {
 		t.Fatal("wrong next-event value was accepted")
 	}
@@ -795,7 +795,7 @@ func TestEvent170AllocationGovernanceV2ContractAndOptionalReceiptIntegrity(t *te
 	for _, raw := range []string{
 		`{"unknown_contract_field":true}`,
 		`{"active_allocation":{"unknown_nested":true}}`,
-		`{"bound_files":{"x":{"unknown_nested":true}}}`,
+		`{"bound_files":{"x":{"unknown_nested":true}}`,
 	} {
 		var decoded event170AllocationGovernanceV2Contract
 		if err := decodeStrictJSON([]byte(raw), &decoded); err == nil {

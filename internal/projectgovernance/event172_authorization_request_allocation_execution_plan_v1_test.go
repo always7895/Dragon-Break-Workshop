@@ -156,6 +156,13 @@ func TestEvent172AuthorizationRequestAllocationExecutionPlanV1ContractAndOptiona
 		t.Fatal("Event172 execution plan widened runtime or production authority")
 	}
 
+	var historicalReceipt event172PlanReceipt
+	decodeEvent172PlanStrict(t, filepath.Join(root, filepath.FromSlash(event172ExecutionPlanReceiptPath)), &historicalReceipt)
+	historicalBindingRef := historicalReceipt.ImplementationHead
+	if !event172PlanSHA40.MatchString(historicalBindingRef) {
+		t.Fatal("Event172 execution-plan historical implementation binding is invalid")
+	}
+
 	expected := []string{
 		"config/project-event-registry.json",
 		"docs/PROJECT_GOVERNANCE.md",
@@ -175,8 +182,8 @@ func TestEvent172AuthorizationRequestAllocationExecutionPlanV1ContractAndOptiona
 		if !ok || !event172PlanSHA40.MatchString(binding.GitBlobSHA) {
 			t.Fatalf("missing or invalid execution-plan blob binding: %s", path)
 		}
-		if actual := event172PlanGit(t, root, "rev-parse", "HEAD:"+path); actual != binding.GitBlobSHA {
-			t.Fatalf("Event172 execution-plan blob binding mismatch for %s: got %s want %s", path, actual, binding.GitBlobSHA)
+		if actual := event172PlanGit(t, root, "rev-parse", historicalBindingRef+":"+path); actual != binding.GitBlobSHA {
+			t.Fatalf("Event172 execution-plan historical blob binding mismatch for %s: got %s want %s", path, actual, binding.GitBlobSHA)
 		}
 	}
 
@@ -192,15 +199,12 @@ func TestEvent172AuthorizationRequestAllocationExecutionPlanV1ContractAndOptiona
 		} `json:"active_allocations"`
 		Next int `json:"next_unallocated_event"`
 	}
-	registryRaw, err := os.ReadFile(filepath.Join(root, "config", "project-event-registry.json"))
-	if err != nil {
-		t.Fatalf("read canonical event registry: %v", err)
-	}
+	registryRaw := []byte(event172PlanGit(t, root, "show", historicalBindingRef+":config/project-event-registry.json"))
 	if err := json.Unmarshal(registryRaw, &registry); err != nil {
-		t.Fatalf("decode canonical event registry: %v", err)
+		t.Fatalf("decode historical canonical event registry: %v", err)
 	}
 	if registry.LatestValidatedEvent != 170 || registry.Historical.LastEvent != 170 || registry.Next != 172 || len(registry.Active) != 1 || registry.Active[0].TrackID != "event171-runtime-operational-execution-policy-decision" || registry.Active[0].FirstEvent != 171 || registry.Active[0].LastEvent != 171 {
-		t.Fatal("canonical registry must remain unmodified until the separate allocation mutation checkpoint")
+		t.Fatal("execution-plan historical pre-allocation registry binding drifted")
 	}
 
 	var receipt event172PlanReceipt

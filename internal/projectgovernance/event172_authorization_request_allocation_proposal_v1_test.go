@@ -62,10 +62,15 @@ func TestEvent172AuthorizationRequestAllocationProposalV1ContractAndOptionalRece
 		t.Fatal("Event172 allocation proposal receipt-binding policy invalid")
 	}
 
-	registry := event171V4ReadMap(t, filepath.Join(root, filepath.FromSlash(event172ProposalRegistryPath)))
+	historicalReceipt := event171V4ReadMap(t, filepath.Join(root, filepath.FromSlash(event172ProposalReceiptPath)))
+	historicalBindingRef := event171V4String(t, historicalReceipt, "implementation_validation_head")
+	if !event171V4SHA40.MatchString(historicalBindingRef) {
+		t.Fatal("Event172 allocation proposal historical implementation binding is invalid")
+	}
+	registry := event171V4ReadMapFromGit(t, root, historicalBindingRef, event172ProposalRegistryPath)
 	if event171V4String(t, registry, "schema_version") != "modops.project-event-registry.v2" || !event171V4Bool(t, registry, "development_only") ||
 		event171V4Int(t, registry, "latest_independently_validated_event") != 170 || event171V4Int(t, registry, "next_unallocated_event") != 172 {
-		t.Fatal("Event172 allocation proposal must not mutate the pre-allocation registry")
+		t.Fatal("Event172 allocation proposal historical pre-allocation registry binding drifted")
 	}
 	activeRaw, ok := registry["active_allocations"].([]any)
 	if !ok || len(activeRaw) != 1 {
@@ -73,7 +78,7 @@ func TestEvent172AuthorizationRequestAllocationProposalV1ContractAndOptionalRece
 	}
 	active, ok := activeRaw[0].(map[string]any)
 	if !ok || event171V4String(t, active, "track_id") != "event171-runtime-operational-execution-policy-decision" || event171V4Int(t, active, "first_event") != 171 || event171V4Int(t, active, "last_event") != 171 {
-		t.Fatal("Event172 must remain unallocated while the proposal is validated")
+		t.Fatal("Event172 historical proposal state did not keep Event172 unallocated")
 	}
 
 	readinessCommit := event171V4UniqueIntroduction(t, root, event172ProposalReadiness)
@@ -90,7 +95,7 @@ func TestEvent172AuthorizationRequestAllocationProposalV1ContractAndOptionalRece
 		event172ProposalRegistryPath, event172ProposalGovernance, event172ProposalWorkflowPath,
 		event172ProposalReadiness, event172ProposalReadyContract, event172ProposalPolicyReceipt, event172ProposalAllocationReceipt,
 	}
-	event171V4ValidateBindings(t, root, event171V4Map(t, contract, "bound_files"), expected, "HEAD")
+	event171V4ValidateBindings(t, root, event171V4Map(t, contract, "bound_files"), expected, historicalBindingRef)
 
 	receipt, err := event171V4ReadMapOptional(filepath.Join(root, filepath.FromSlash(event172ProposalReceiptPath)))
 	if err != nil {

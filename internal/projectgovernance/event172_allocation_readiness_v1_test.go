@@ -63,11 +63,16 @@ func TestEvent172AllocationReadinessV1ContractAndOptionalReceiptIntegrity(t *tes
 		t.Fatal("Event172 readiness receipt-binding policy invalid")
 	}
 
-	registry := event171V4ReadMap(t, filepath.Join(root, filepath.FromSlash(event172ReadinessRegistryPath)))
+	historicalReceipt := event171V4ReadMap(t, filepath.Join(root, filepath.FromSlash(event172ReadinessReceiptPath)))
+	historicalBindingRef := event171V4String(t, historicalReceipt, "implementation_validation_head")
+	if !event171V4SHA40.MatchString(historicalBindingRef) {
+		t.Fatal("Event172 readiness historical implementation binding is invalid")
+	}
+	registry := event171V4ReadMapFromGit(t, root, historicalBindingRef, event172ReadinessRegistryPath)
 	if event171V4String(t, registry, "schema_version") != "modops.project-event-registry.v2" || !event171V4Bool(t, registry, "development_only") ||
 		event171V4Int(t, registry, "latest_independently_validated_event") != 170 || event171V4Int(t, registry, "next_unallocated_event") != 172 ||
 		!event171V4SHA40.MatchString(event171V4String(t, registry, "latest_independently_validated_receipt_sha")) {
-		t.Fatal("Event172 readiness requires canonical pre-allocation registry state")
+		t.Fatal("Event172 readiness historical pre-allocation registry binding drifted")
 	}
 	activeRaw, ok := registry["active_allocations"].([]any)
 	if !ok || len(activeRaw) != 1 {
@@ -75,7 +80,7 @@ func TestEvent172AllocationReadinessV1ContractAndOptionalReceiptIntegrity(t *tes
 	}
 	active, ok := activeRaw[0].(map[string]any)
 	if !ok || event171V4String(t, active, "track_id") != "event171-runtime-operational-execution-policy-decision" || event171V4Int(t, active, "first_event") != 171 || event171V4Int(t, active, "last_event") != 171 {
-		t.Fatal("Event172 is not safely unallocated")
+		t.Fatal("Event172 historical readiness state did not keep Event172 unallocated")
 	}
 
 	predecessorCommit := event171V4UniqueIntroduction(t, root, event172PredecessorReceiptPath)

@@ -1,28 +1,29 @@
 # Project governance and event allocation
 
-This document is a development-only sequencing contract. It grants no production, runtime, installation, Game/MO2, destructive-cleanup, merge, or public-release authority.
+This document is a development-only sequencing contract. It grants no production, runtime, installation, Game/MO2, destructive-cleanup, merge, cloud-automatic-invocation, or public-release authority.
 
 ## Canonical event identity
 
-- Events 1–170 are occupied historical project identities and may not be reused.
-- The latest independently revalidated development receipt is Event170 at `181611fd2e3be82d89a7ea1f38de1c245a5e88df` (tree `c2fd8fcc282e6591b4c87331e69ae14ef40cd87f`, receipt blob `20ea5a0a2fdefac93b127a02b92adf1263b945c3`).
-- The independently revalidated Event171 allocation-readiness barrier is `cc86c29252da88c4e5cd19e586fa6ac87035c489` (tree `e4e858ec566186f9d41fc95a604eb16f67f4f8bc`, receipt blob `a08a9111d87f133c7eb5d590273db8f22cd14975`). It does not itself allocate an event identity.
-- Its independently revalidated descendant-hardening receipt is `7796d1e00812a790096d7d942535b8d9ec2923e7` (tree `fc8996188739fcbf62efde39e9489e21825b6896`, receipt blob `719f9ebf9ee276cefc62306f824d7502a88f6d32`). This is the exact routing predecessor for the Event171 allocation and also grants no event allocation or runtime authority.
-- Event171 is the sole active allocation for `event171-runtime-operational-execution-policy-decision`; its range is exactly Event171. It is a development-only policy-decision scope and grants no runtime execution, capacity consumption, installation, filesystem, Game/MO2, production, or release authority.
+- Events 1–171 are occupied historical project identities and may not be reused.
+- Event171 is the latest independently revalidated historical event. Its accepted policy-decision evidence remains immutable and is referenced by the machine-readable registry and development-only validation artifacts rather than reproduced here.
+- Event172 is the sole active allocation for `event172-runtime-operational-execution-fresh-runtime-use-authorization-request`; its range is exactly Event172.
+- The Event172 allocation is request-only. It may support construction and validation of a fresh external runtime-use authorization request, but it does not grant that authorization and does not authorize runtime operational execution, operational-capacity consumption, installation, filesystem access or mutation, Game/MO2 access, MOD activation/deletion, LOOT/load-order application, Formal Profile writes, supervisor authority expansion, cloud automatic invocation, production promotion, or public release.
+- Event173 is the next unallocated project identity.
+- Fresh external runtime-use authorization, independent authorization review, an independent authorization-admission gate, and a separate runtime operational execution gate remain mandatory before any runtime action can become eligible.
 - An event identity may be allocated only after its exact predecessor receipt is independently validated, the scope is approved, and the machine-readable registry proves that no range overlaps an existing allocation.
 - Every implementation and receipt checkpoint remains Draft and unmerged unless a later explicit production authorization changes that boundary.
 
-The machine-readable authority is `config/project-event-registry.json`. The repository test in `internal/projectgovernance` enforces duplicate-key and unknown-field rejection, closure of Events1–170 against reallocation, the sole canonical Event171 allocation, Event172 as the next available identity, canonical input ordering and contiguous allocation ranges, exact Event170 receipt ancestry and bytes, canonical roadmap references, and the development-only safety boundary.
+The machine-readable authority is `config/project-event-registry.json`. Repository tests in `internal/projectgovernance` enforce duplicate-key and unknown-field rejection, closure of Events1–171 against reallocation, the sole canonical Event172 request-only allocation, Event173 as the next available identity, canonical input ordering and contiguous allocation ranges, predecessor evidence continuity, canonical roadmap references, and the development-only safety boundary.
 
 ## Canonical roadmap records
 
 - Issue #120 is the post-Event168 project-wide gap register.
 - Issue #63 preserves the Creation Kit and isolated runtime-automation requirements as unnumbered phases.
-- Neither issue reserves Event172 or any later event number.
+- Neither issue reserves Event173 or any later event number.
 
 ## Required allocation sequence
 
-1. Identify the exact latest independently validated receipt.
+1. Identify the exact latest independently validated receipt in development-only evidence.
 2. Define one bounded successor scope and threat model.
 3. Confirm that no other accepted or active allocation uses the requested number or range.
 4. Update the machine registry on an isolated development branch.
@@ -47,6 +48,16 @@ The following tracks retain requirements but have no event identities until sequ
 - acquisition/progressive-QA residuals;
 - production promotion and public export.
 
+## Public-release privacy boundary
+
+Development evidence may contain private validation identities needed for fail-closed internal continuity, but those identities are not public-release material. Before any future public snapshot:
+
+- export a clean tree without inherited Git history;
+- do not include local absolute paths or profile names, OS account names, development account/owner or private-repository identity, installation identifiers, workflow/job/check-suite/artifact identifiers, or project-internal development commit/head identities in public-facing files or deliverables;
+- do not include API keys, tokens, passwords, private keys, cookies, credentials, or `.env` values;
+- run `scripts/check_public_privacy.py` against the clean export and fail closed on any privacy or secret finding;
+- if public owner anonymity is required, publish only from a separate non-identifying account or organization.
+
 ## Safety boundary
 
 The registry and this document do not authorize:
@@ -57,4 +68,4 @@ The registry and this document do not authorize:
 - automatic branch deletion or destructive cleanup;
 - credential entry, provider publishing, cloud automatic invocation, or public release.
 
-Any later mutation requires a separate exact contract, exclusive ownership, preflight, rollback, post-write verification, replay safety, and independent validation.
+Any later runtime mutation requires a separate exact contract, exclusive ownership, preflight, rollback, post-write verification, replay safety, and independent validation.
