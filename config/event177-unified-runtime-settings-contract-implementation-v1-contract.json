@@ -49,8 +49,8 @@
   "bound_file_sha256": {
     "internal/projectgovernance/event177_unified_runtime_settings_contract_implementation_v1_contract_test.go": "851E9A4D1EED2ABF16FF13F759EA1CF49E9ED6AE460F33C180371F1BEC832FBD",
     "internal/projectgovernance/event177_unified_runtime_settings_contract_implementation_v1_receipt_test.go": "C1AFA4843D12273D76517C93209552B670630C142C010594EF50FF7D24B55109",
-    "internal/runtimesettingscontract/contract.go": "D7EB5E999C5BA067B32E65B885DA308086703DBEC5D9C141EB84C83126EC7A1C",
-    "internal/runtimesettingscontract/contract_test.go": "099ECF7E499904ECA86026D877AFD29DEC80D774346A9FB457392EC05A2300AF"
+    "internal/runtimesettingscontract/contract.go": "E9A8B7C0A6C734DCC676F4D5B7B55884103E90E82BA001CBE116088F5361745F",
+    "internal/runtimesettingscontract/contract_test.go": "B6DC2BE9F2AA1F4A1FC89E1BAA4D19624F522453CE41B4F40801A6728E4823A3"
   },
   "receipt_binding": {
     "receipt_path": "config/event177-unified-runtime-settings-contract-implementation-v1-validation-receipt.json",
