@@ -1,0 +1,60 @@
+{
+  "schema_version": "modops.event175-local-tool-registry-toolbar-implementation-validation-receipt.v1",
+  "event": 175,
+  "parent_event": 174,
+  "scope": "DEVELOPMENT_ONLY_EVENT175_LOCAL_TOOL_REGISTRY_TOOLBAR_PHASE_A_IMPLEMENTATION",
+  "development_only": true,
+  "status": "VALIDATED_IMPLEMENTATION_PENDING_RECEIPT_HEAD_REVALIDATION",
+  "non_self_validating_receipt": true,
+  "implementation_validation_completed_before_receipt_creation": true,
+  "receipt_commit_validates_itself": false,
+  "receipt_containing_head_requires_independent_revalidation": true,
+  "implementation_file_sha256": {
+    ".github/workflows/pr-event175-local-tool-registry-toolbar-implementation-v1-validation.yml": "FD9D6B51094743C9F9E38A72B25AD60EA9FEB16DFB1DE7D853EDE81613F6E6F0",
+    "config/event175-local-tool-registry-toolbar-implementation-v1-contract.json": "4DD877C56641080F103E3CE555895FFC8A1EF4288E44842529B839E36C3AE54C",
+    "internal/localtoolregistry/registry.go": "FB4A74933F25218DDB98D6CB605C3C7E42ABFC1DAC07E3478EF0D54DE37A07C4",
+    "internal/localtoolregistry/registry_test.go": "9F79939FB8FE5EAB7A0F6A4F407AC98E6B3F6DCA04ABA6D3216996667896114C",
+    "internal/projectgovernance/event175_local_tool_registry_toolbar_implementation_v1_contract_test.go": "3B48C198C871739272054A9521330244814F5155A319C098825D32442A211753",
+    "internal/projectgovernance/event175_local_tool_registry_toolbar_implementation_v1_receipt_test.go": "13B775E0273026BF49AEE6A2992633F73BE648643BB09D7E285E2A48BA52686E"
+  },
+  "validation_lanes": {
+    "canonical_formatting": "PASS",
+    "event175_allocation_receipt_continuity": "PASS",
+    "event175_local_tool_registry_toolbar_implementation": "PASS",
+    "exact_head_checkout": "PASS",
+    "full_repository_regression_without_receipt_test_skips": "PASS",
+    "go_mod_verify": "PASS",
+    "go_vet": "PASS",
+    "legacy_3000_5000_scale_continuity": "PASS",
+    "read_only_hardware_validation": "PASS",
+    "reproducible_windows_runtime_identity": "PASS",
+    "scheme_b_isolation": "PASS",
+    "self_hosted_codeql_sarif": "PASS",
+    "utf16_secret_scan": "PASS",
+    "utf8_secret_scan": "PASS",
+    "windows_race": "DEFERRED_NO_GCC",
+    "windows_race_pass_claimed": false,
+    "windows_race_tests_executed": false
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true
+  },
+  "safety_boundary": {
+    "source_promotion_authorized": false,
+    "production_merge_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_operational_execution_authorized": false,
+    "game_or_mo2_execution_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "installation_authorized": false,
+    "mod_activation_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "loot_or_load_order_apply_authorized": false,
+    "formal_profile_write_authorized": false,
+    "cloud_automatic_invocation_authorized": false,
+    "public_release_authorized": false
+  }
+}
