@@ -13,9 +13,14 @@
       "track_id": "event173-runtime-operational-execution-fresh-runtime-use-authorization-admission",
       "first_event": 173,
       "last_event": 173
+    },
+    {
+      "track_id": "event174-runtime-operational-execution-gate",
+      "first_event": 174,
+      "last_event": 174
     }
   ],
-  "next_unallocated_event": 174,
+  "next_unallocated_event": 175,
   "allocation_policy": {
     "exact_predecessor_receipt_required": true,
     "non_overlapping_ranges_required": true,
