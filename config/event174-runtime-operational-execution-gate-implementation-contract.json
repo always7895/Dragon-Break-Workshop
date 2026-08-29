@@ -1,0 +1,110 @@
+{
+  "schema_version": "modops.event174-runtime-operational-execution-gate-implementation-contract.v1",
+  "event": 174,
+  "parent_event": 173,
+  "scope": "DEVELOPMENT_ONLY_EVENT174_RUNTIME_OPERATIONAL_EXECUTION_GATE_IMPLEMENTATION",
+  "development_only": true,
+  "planning_only": true,
+  "production_scope_included": false,
+  "implementation_only": true,
+  "functional_runtime_execution_completed": false,
+  "real_external_authorization_evidence_obtained": false,
+  "unit_test_fixtures_are_not_runtime_authority": true,
+  "validated_event174_allocation_receipt_required": true,
+  "validated_event173_admission_implementation_receipt_required": true,
+  "exact_event173_admission_reconstruction_required": true,
+  "fresh_external_authorization_window_required": true,
+  "exact_bounded_capacity_binding_required": true,
+  "exclusive_runtime_ownership_required": true,
+  "deterministic_preflight_required": true,
+  "rollback_readiness_required": true,
+  "post_write_verification_readiness_required": true,
+  "replay_safety_required": true,
+  "supervisor_safety_invariants_required": true,
+  "runtime_operational_execution_permit_eligibility_logic_validated": true,
+  "direct_runtime_operational_execution_authorized_by_gate": false,
+  "separate_runtime_invoker_required": true,
+  "runtime_operational_execution_performed_by_gate": false,
+  "operational_capacity_consumed_by_gate": false,
+  "capacity_usable_for_installation": false,
+  "runtime_capacity_claim_authorized": false,
+  "production_capacity_authorized": false,
+  "filesystem_observation_authorized_by_gate": false,
+  "filesystem_mutation_authorized_by_gate": false,
+  "runtime_action_authorized_by_gate": false,
+  "deletion_authorized_by_gate": false,
+  "scheme_b_routing_isolation_required": true,
+  "implementation_validation_receipt_required_after_implementation_validation": true,
+  "receipt_containing_head_requires_independent_revalidation": true,
+  "required_tests": [
+    "TestEvaluateRuntimeOperationalExecutionGateRecordsOnlyBoundedDevelopmentPermitEligibility",
+    "TestEvaluateRuntimeOperationalExecutionGateRejectsExpiredDriftedOrUnsafeEvidence",
+    "TestEvaluateRuntimeOperationalExecutionGateRejectsForgedAdmissionUnknownFieldsAndReplayWidening",
+    "TestEvent174RuntimeOperationalExecutionGateImplementationContractBindings",
+    "TestEvent174RuntimeOperationalExecutionGateImplementationOptionalReceiptStructure"
+  ],
+  "bound_files": {
+    ".github/workflows/pr-event174-runtime-operational-execution-gate-implementation-v1-validation.yml": {
+      "git_blob_sha": "cc1d00023296f5a400a063b244e9a939c7bb0d47"
+    },
+    "internal/retentionplan/runtime_operational_execution_gate.go": {
+      "git_blob_sha": "5858e154cf246a0912c2ae7ef9a3f0ca942b1689"
+    },
+    "internal/retentionplan/runtime_operational_execution_gate_test.go": {
+      "git_blob_sha": "91fa888ee0eb82f7cd4645aa31d4abbacf07e57b"
+    },
+    "internal/retentionplan/runtime_operational_execution_gate_contract_test.go": {
+      "git_blob_sha": "94d0fe2b7b401aab5250ebbc7570b80dd9a4196a"
+    },
+    "internal/retentionplan/runtime_operational_execution_gate_receipt_test.go": {
+      "git_blob_sha": "640999c2d82ae36e4159033d8de0f6b8edc00a84"
+    },
+    "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission.go": {
+      "git_blob_sha": "d0b2a39f68523d811ba6820d4134a5509919b955"
+    },
+    "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_test.go": {
+      "git_blob_sha": "e6dc24891b1f4ebbe367ec6bda6b7bd0ea1639c6"
+    },
+    "config/event173-runtime-operational-execution-fresh-runtime-use-authorization-admission-implementation-validation-receipt.json": {
+      "git_blob_sha": "bf9137e9a2a15d4ca8b9fb06bca2593bb41890d8"
+    },
+    "config/event174-runtime-operational-execution-gate-allocation-governance-v1-validation-receipt.json": {
+      "git_blob_sha": "3020254f201dade7734e84648ec0f7cc8407a7a4"
+    }
+  },
+  "receipt_binding": {
+    "receipt_path": "config/event174-runtime-operational-execution-gate-implementation-validation-receipt.json",
+    "receipt_may_not_bind_itself": true,
+    "implementation_evidence_is_bound_to_pre_receipt_head": true,
+    "independent_receipt_head_revalidation_required": true
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_facing_output": false,
+    "development_commit_identity_allowed_in_public_facing_output": false,
+    "local_absolute_path_allowed_in_public_facing_output": false,
+    "profile_name_allowed_in_public_facing_output": false,
+    "os_account_name_allowed_in_public_facing_output": false,
+    "installation_identity_allowed_in_public_facing_output": false,
+    "workflow_job_check_artifact_identity_allowed_in_public_facing_output": false
+  },
+  "safety_boundary": {
+    "source_promotion_authorized": false,
+    "production_merge_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_operational_execution_authorized": false,
+    "operational_capacity_consumption_authorized": false,
+    "game_or_mo2_access_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "installation_authorized": false,
+    "mod_activation_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "loot_or_load_order_apply_authorized": false,
+    "formal_profile_write_authorized": false,
+    "cloud_automatic_invocation_authorized": false,
+    "public_release_authorized": false
+  }
+}
