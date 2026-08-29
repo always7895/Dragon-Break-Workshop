@@ -17,27 +17,27 @@ const (
 )
 
 type event176AllocationHardeningContract struct {
-	SchemaVersion                                      string `json:"schema_version"`
-	Event                                              int    `json:"event"`
-	SuccessorEvent                                     int    `json:"successor_event"`
-	Scope                                              string `json:"scope"`
-	DevelopmentOnly                                    bool   `json:"development_only"`
-	PlanningOnly                                       bool   `json:"planning_only"`
-	ProductionScopeIncluded                            bool   `json:"production_scope_included"`
-	PredecessorNonOverlapReceiptPath                   string `json:"predecessor_non_overlap_receipt_path"`
-	PredecessorNonOverlapReceiptSHA256                 string `json:"predecessor_non_overlap_receipt_sha256"`
-	TargetAllocationReceiptPath                        string `json:"target_allocation_receipt_path"`
-	TargetAllocationReceiptSHA256                      string `json:"target_allocation_receipt_sha256"`
-	HistoricalBindingsAtReceiptParent                  bool   `json:"historical_contract_bindings_validate_at_receipt_parent_when_receipt_exists"`
-	CurrentHeadDescendsFromReceipt                     bool   `json:"current_head_must_descend_from_receipt_introduction"`
-	TargetReceiptBytesImmutable                        bool   `json:"target_receipt_bytes_must_remain_immutable"`
-	Event176AllocationIdentityExact                    bool   `json:"event176_allocation_identity_must_remain_exact"`
-	DescendantAllocationsAllowed                       bool   `json:"descendant_allocations_after_event176_allowed"`
-	NextUnallocatedMayAdvance                          bool   `json:"next_unallocated_event_may_advance_beyond_177"`
-	HistoricalRegistrySnapshotRequired                 bool   `json:"historical_registry_snapshot_required_on_descendant_head"`
-	TestSkipOrReceiptRewriteAllowed                    bool   `json:"test_skip_or_receipt_rewrite_allowed"`
-	PhaseBRuntimeEvidenceStatus                        string `json:"phase_b_runtime_evidence_status"`
-	RuntimeEvidenceSubstitutionAllowed                 bool   `json:"runtime_evidence_substitution_allowed"`
+	SchemaVersion                      string `json:"schema_version"`
+	Event                              int    `json:"event"`
+	SuccessorEvent                     int    `json:"successor_event"`
+	Scope                              string `json:"scope"`
+	DevelopmentOnly                    bool   `json:"development_only"`
+	PlanningOnly                       bool   `json:"planning_only"`
+	ProductionScopeIncluded            bool   `json:"production_scope_included"`
+	PredecessorNonOverlapReceiptPath   string `json:"predecessor_non_overlap_receipt_path"`
+	PredecessorNonOverlapReceiptSHA256 string `json:"predecessor_non_overlap_receipt_sha256"`
+	TargetAllocationReceiptPath        string `json:"target_allocation_receipt_path"`
+	TargetAllocationReceiptSHA256      string `json:"target_allocation_receipt_sha256"`
+	HistoricalBindingsAtReceiptParent  bool   `json:"historical_contract_bindings_validate_at_receipt_parent_when_receipt_exists"`
+	CurrentHeadDescendsFromReceipt     bool   `json:"current_head_must_descend_from_receipt_introduction"`
+	TargetReceiptBytesImmutable        bool   `json:"target_receipt_bytes_must_remain_immutable"`
+	Event176AllocationIdentityExact    bool   `json:"event176_allocation_identity_must_remain_exact"`
+	DescendantAllocationsAllowed       bool   `json:"descendant_allocations_after_event176_allowed"`
+	NextUnallocatedMayAdvance          bool   `json:"next_unallocated_event_may_advance_beyond_177"`
+	HistoricalRegistrySnapshotRequired bool   `json:"historical_registry_snapshot_required_on_descendant_head"`
+	TestSkipOrReceiptRewriteAllowed    bool   `json:"test_skip_or_receipt_rewrite_allowed"`
+	PhaseBRuntimeEvidenceStatus        string `json:"phase_b_runtime_evidence_status"`
+	RuntimeEvidenceSubstitutionAllowed bool   `json:"runtime_evidence_substitution_allowed"`
 }
 
 type event176AllocationHardeningReceipt struct {
