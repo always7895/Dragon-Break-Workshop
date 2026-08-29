@@ -28,9 +28,14 @@
       "track_id": "event176-creation-kit-papyrus-capability-attestation-phase-b",
       "first_event": 176,
       "last_event": 176
+    },
+    {
+      "track_id": "event177-unified-runtime-settings-contract-phase-c",
+      "first_event": 177,
+      "last_event": 177
     }
   ],
-  "next_unallocated_event": 177,
+  "next_unallocated_event": 178,
   "allocation_policy": {
     "exact_predecessor_receipt_required": true,
     "non_overlapping_ranges_required": true,
