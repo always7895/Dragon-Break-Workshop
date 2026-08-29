@@ -6,20 +6,21 @@ This document is a development-only sequencing contract. It grants no production
 
 - Events 1–172 are occupied historical project identities and may not be reused.
 - Event172 is the latest independently revalidated historical event. Its accepted fresh runtime-use authorization request evidence remains immutable and is referenced by the machine-readable registry and development-only validation artifacts rather than reproduced here.
-- Event173 is the sole active allocation for `event173-runtime-operational-execution-fresh-runtime-use-authorization-admission`; its range is exactly Event173.
+- Event173 is an active allocation for `event173-runtime-operational-execution-fresh-runtime-use-authorization-admission`; its range is exactly Event173.
 - The Event173 allocation is authorization-admission-only. It may support validation and admission of separately produced, independently reviewed, fresh external runtime-use authorization evidence that is exactly bound to the validated Event172 request, bounded operational capacity, planning subject, and authorization validity window. It may not mint external authorization, perform runtime operational execution, consume operational capacity, make capacity usable for installation, install or activate MODs, access or mutate Game/MO2 or filesystem state, apply LOOT/load order, write a Formal Profile, expand supervisor authority, invoke cloud automation, promote source, merge production changes, or create a public release.
-- Event174 is the next unallocated project identity.
-- A separate runtime operational execution gate remains mandatory after any Event173 authorization admission and before any runtime action can become eligible.
+- Event174 is an active allocation for `event174-runtime-operational-execution-gate`; its range is exactly Event174.
+- The Event174 allocation is gate-implementation-only until a separately produced real Event173 authorization admission exists. Allocation alone cannot satisfy Event173 functional admission, cannot fabricate external authorization, cannot authorize or perform runtime operational execution, cannot consume operational capacity, and cannot make capacity usable for installation. Any later Event174 functional gate must fail closed unless it validates exact Event173 admission evidence, bounded capacity, freshness, ownership/exclusivity, preflight, rollback, post-write verification, and replay-safety requirements under a separately validated implementation contract.
+- Event175 is the next unallocated project identity.
 - An event identity may be allocated only after its exact predecessor receipt is independently validated, the scope is approved, and the machine-readable registry proves that no range overlaps an existing allocation.
 - Every implementation and receipt checkpoint remains Draft and unmerged unless a later explicit production authorization changes that boundary.
 
-The machine-readable authority is `config/project-event-registry.json`. Repository tests in `internal/projectgovernance` enforce duplicate-key and unknown-field rejection, closure of Events1–172 against reallocation, the sole canonical Event173 authorization-admission allocation, Event174 as the next available identity, canonical input ordering and contiguous allocation ranges, predecessor evidence continuity, canonical roadmap references, and the development-only safety boundary.
+The machine-readable authority is `config/project-event-registry.json`. Repository tests in `internal/projectgovernance` enforce duplicate-key and unknown-field rejection, closure of Events1–172 against reallocation, the canonical contiguous Event173 authorization-admission and Event174 runtime-operational-execution-gate allocations, Event175 as the next available identity, canonical input ordering, predecessor evidence continuity, canonical roadmap references, and the development-only safety boundary.
 
 ## Canonical roadmap records
 
 - Issue #120 is the post-Event168 project-wide gap register.
 - Issue #63 preserves the Creation Kit and isolated runtime-automation requirements as unnumbered phases.
-- Neither issue reserves Event174 or any later event number.
+- Neither issue reserves Event175 or any later event number.
 
 ## Required allocation sequence
 
@@ -32,6 +33,10 @@ The machine-readable authority is `config/project-event-registry.json`. Reposito
 7. Add the receipt as a single-parent, receipt-only commit.
 8. Independently validate the exact receipt-containing head.
 9. Keep the checkpoint Draft and unmerged unless separately authorized.
+
+## Event174 bounded threat model
+
+The Event174 allocation exists only so development can implement and validate a separate runtime-operational-execution gate without weakening Event173 authorization-admission controls. The gate must fail closed against absent, synthetic, revoked, expired, partial, non-independent, widened, drifted, replayed, unknown-field, or evidence-reusing authorization/admission inputs. It must not treat unit-test fixtures as external authorization, must not infer runtime authority from allocation or implementation validation, and must not perform filesystem/Game/MO2 observation or mutation during development qualification. Any later mutation-capable runtime path remains separately evidence-gated and must preserve exclusive ownership, deterministic preflight, rollback, post-write verification, replay safety, and supervisor authority limits.
 
 ## Work intentionally left unallocated
 
