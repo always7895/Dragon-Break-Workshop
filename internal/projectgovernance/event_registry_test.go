@@ -315,7 +315,7 @@ type event171PolicyDecisionAllocationReceipt struct {
 type event169AllocationGovernanceArtifact struct {
 	SchemaVersion                 string                 `json:"schema_version"`
 	Event                         int                    `json:"event"`
-	ParentEvent                    int                    `json:"parent_event"`
+	ParentEvent                   int                    `json:"parent_event"`
 	Scope                         string                 `json:"scope"`
 	DevelopmentOnly               bool                   `json:"development_only"`
 	PlanningOnly                  bool                   `json:"planning_only"`
@@ -393,7 +393,7 @@ type event169ValidationLanes struct {
 	ExactHeadCheckout                               string              `json:"exact_head_checkout"`
 	SchemeBIsolation                                string              `json:"scheme_b_isolation"`
 	CanonicalFormatting                             string              `json:"canonical_formatting"`
-	FullRepositoryRegressionWithoutReceiptSkips     string              `json:"full_repository_regression_without_receipt_test_skips"`
+	FullRepositoryRegressionWithoutReceiptTestSkips string              `json:"full_repository_regression_without_receipt_test_skips"`
 	UTF8SecretScan                                  string              `json:"utf8_secret_scan"`
 	UTF16SecretScan                                 string              `json:"utf16_secret_scan"`
 	RegistrySemantics                               string              `json:"registry_semantics"`
@@ -699,7 +699,7 @@ func TestProjectEvent169AllocationGovernanceOptionalReceiptIntegrity(t *testing.
 		t.Fatal("Event169 receipt implementation run is incomplete")
 	}
 	lanes := receipt.ValidationLanes
-	for _, lane := range []string{lanes.ExactHeadCheckout, lanes.SchemeBIsolation, lanes.CanonicalFormatting, lanes.FullRepositoryRegressionWithoutReceiptSkips, lanes.UTF8SecretScan, lanes.UTF16SecretScan, lanes.RegistrySemantics, lanes.Event166ReceiptContinuity, lanes.Event167ReceiptContinuity, lanes.Event168ReceiptContinuity, lanes.Event151Through168Continuity, lanes.Legacy30005000ScaleContinuity, lanes.GoVet, lanes.ReproducibleWindowsRuntimeIdentity, lanes.ReadOnlyHardwareValidation, lanes.SelfHostedCodeQLSARIF} {
+	for _, lane := range []string{lanes.ExactHeadCheckout, lanes.SchemeBIsolation, lanes.CanonicalFormatting, lanes.FullRepositoryRegressionWithoutReceiptTestSkips, lanes.UTF8SecretScan, lanes.UTF16SecretScan, lanes.RegistrySemantics, lanes.Event166ReceiptContinuity, lanes.Event167ReceiptContinuity, lanes.Event168ReceiptContinuity, lanes.Event151Through168Continuity, lanes.Legacy30005000ScaleContinuity, lanes.GoVet, lanes.ReproducibleWindowsRuntimeIdentity, lanes.ReadOnlyHardwareValidation, lanes.SelfHostedCodeQLSARIF} {
 		if lane != "PASS" {
 			t.Fatal("Event169 receipt validation lane is not PASS")
 		}
