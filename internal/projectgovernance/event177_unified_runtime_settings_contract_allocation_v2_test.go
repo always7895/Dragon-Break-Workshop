@@ -11,14 +11,14 @@ import (
 )
 
 const (
-	event177V2ContractPath       = "config/event177-unified-runtime-settings-contract-allocation-governance-v2-contract.json"
-	event177V2ReceiptPath        = "config/event177-unified-runtime-settings-contract-allocation-governance-v2-validation-receipt.json"
-	event177V2WorkflowPath       = ".github/workflows/pr-event177-unified-runtime-settings-contract-allocation-v2-self-hosted-validation.yml"
-	event177V2TestPath           = "internal/projectgovernance/event177_unified_runtime_settings_contract_allocation_v2_test.go"
-	event177V2PredecessorPath    = "config/event176-allocation-evidence-descendant-hardening-v1-validation-receipt.json"
-	event177V2ScopeReceiptPath   = "config/event176-phase-b-to-phase-c-non-overlap-determination-v1-validation-receipt.json"
-	event177V2TrackID            = "event177-unified-runtime-settings-contract-phase-c"
-	event177V2Scope              = "DEVELOPMENT_ONLY_EVENT177_UNIFIED_RUNTIME_SETTINGS_CONTRACT_PHASE_C_MACHINE_ALLOCATION_V2"
+	event177V2ContractPath     = "config/event177-unified-runtime-settings-contract-allocation-governance-v2-contract.json"
+	event177V2ReceiptPath      = "config/event177-unified-runtime-settings-contract-allocation-governance-v2-validation-receipt.json"
+	event177V2WorkflowPath     = ".github/workflows/pr-event177-unified-runtime-settings-contract-allocation-v2-self-hosted-validation.yml"
+	event177V2TestPath         = "internal/projectgovernance/event177_unified_runtime_settings_contract_allocation_v2_test.go"
+	event177V2PredecessorPath  = "config/event176-allocation-evidence-descendant-hardening-v1-validation-receipt.json"
+	event177V2ScopeReceiptPath = "config/event176-phase-b-to-phase-c-non-overlap-determination-v1-validation-receipt.json"
+	event177V2TrackID          = "event177-unified-runtime-settings-contract-phase-c"
+	event177V2Scope            = "DEVELOPMENT_ONLY_EVENT177_UNIFIED_RUNTIME_SETTINGS_CONTRACT_PHASE_C_MACHINE_ALLOCATION_V2"
 )
 
 type event177V2Contract struct {
@@ -62,18 +62,18 @@ type event177V2Contract struct {
 	RegistryPath                                 string                        `json:"registry_path"`
 	RegistryTestPath                             string                        `json:"registry_test_path"`
 	AllocationTestPath                           string                        `json:"allocation_test_path"`
-	ReceiptBinding                               event177V2ReceiptBinding       `json:"receipt_binding"`
+	ReceiptBinding                               event177V2ReceiptBinding      `json:"receipt_binding"`
 	PublicReleaseBoundary                        event176PublicReleaseBoundary `json:"public_release_boundary"`
 	SafetyBoundary                               event176SafetyBoundary        `json:"safety_boundary"`
 }
 
 type event177V2ReceiptBinding struct {
-	ReceiptPath                                 string `json:"receipt_path"`
-	Algorithm                                   string `json:"algorithm"`
-	ReceiptMayNotBindItself                     bool   `json:"receipt_may_not_bind_itself"`
-	ImplementationBytesBoundToPreReceiptHead    bool   `json:"implementation_bytes_bound_to_pre_receipt_head"`
-	IndependentReceiptHeadRevalidationRequired  bool   `json:"independent_receipt_head_revalidation_required"`
-	CommitOrWorkflowIDsPersistedInReceipt       bool   `json:"commit_or_workflow_ids_persisted_in_receipt"`
+	ReceiptPath                                string `json:"receipt_path"`
+	Algorithm                                  string `json:"algorithm"`
+	ReceiptMayNotBindItself                    bool   `json:"receipt_may_not_bind_itself"`
+	ImplementationBytesBoundToPreReceiptHead   bool   `json:"implementation_bytes_bound_to_pre_receipt_head"`
+	IndependentReceiptHeadRevalidationRequired bool   `json:"independent_receipt_head_revalidation_required"`
+	CommitOrWorkflowIDsPersistedInReceipt      bool   `json:"commit_or_workflow_ids_persisted_in_receipt"`
 }
 
 type event177V2Receipt struct {
