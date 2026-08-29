@@ -93,14 +93,14 @@ func TestEvent177UnifiedRuntimeSettingsContractImplementationV1OptionalReceiptIn
 	}
 
 	wantLanes := map[string]any{
-		"exact_head_checkout":                                      "PASS",
-		"scheme_b_isolation":                                       "PASS",
-		"event177_allocation_receipt_continuity":                   "PASS",
-		"canonical_formatting":                                     "PASS",
-		"go_mod_verify":                                            "PASS",
-		"full_repository_regression_without_receipt_test_skips":    "PASS",
-		"utf8_secret_scan":                                         "PASS",
-		"utf16_secret_scan":                                        "PASS",
+		"exact_head_checkout":                                       "PASS",
+		"scheme_b_isolation":                                        "PASS",
+		"event177_allocation_receipt_continuity":                    "PASS",
+		"canonical_formatting":                                      "PASS",
+		"go_mod_verify":                                             "PASS",
+		"full_repository_regression_without_receipt_test_skips":     "PASS",
+		"utf8_secret_scan":                                          "PASS",
+		"utf16_secret_scan":                                         "PASS",
 		"event177_unified_runtime_settings_contract_implementation": "PASS",
 		"phase_b_real_local_capability_evidence":                    "OUTSTANDING_NOT_SUBSTITUTED",
 		"phase_c_runtime_evidence":                                  "RUNTIME_UNKNOWN",
