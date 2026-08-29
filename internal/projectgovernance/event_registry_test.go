@@ -250,36 +250,36 @@ type event171PolicyDecisionAllocationArtifact struct {
 	WorkflowTreeSHA                         string                 `json:"workflow_tree_sha"`
 	WorkflowGitBlobSHA                      string                 `json:"workflow_git_blob_sha"`
 	RegistryPath                            string                 `json:"registry_path"`
-	GovernanceDocumentPath                 string                 `json:"governance_document_path"`
-	RegistryTestPath                       string                 `json:"registry_test_path"`
-	WorkflowPath                           string                 `json:"workflow_path"`
+	GovernanceDocumentPath                  string                 `json:"governance_document_path"`
+	RegistryTestPath                        string                 `json:"registry_test_path"`
+	WorkflowPath                            string                 `json:"workflow_path"`
 	LatestIndependentlyValidatedEventMustBe int                    `json:"latest_independently_validated_event_must_be"`
-	HistoricalLastEventMustBe              int                    `json:"historical_last_event_must_be"`
-	ActiveAllocation                       eventAllocation        `json:"active_allocation"`
-	NextUnallocatedEvent                   int                    `json:"next_unallocated_event"`
-	DuplicateKeyRejectionRequired          bool                   `json:"duplicate_key_rejection_required"`
-	StrictUnknownFieldRejectionRequired    bool                   `json:"strict_unknown_field_rejection_required"`
-	CanonicalInputOrderRequired            bool                   `json:"canonical_input_order_required"`
-	ContiguousRangesRequired               bool                   `json:"contiguous_ranges_required"`
-	FullRepositoryRegressionRequired       bool                   `json:"full_repository_regression_required"`
-	GoModVerifyRequired                    bool                   `json:"go_mod_verify_required"`
-	GoVetRequired                          bool                   `json:"go_vet_required"`
-	UTF8SecretScanRequired                 bool                   `json:"utf8_secret_scan_required"`
-	UTF16SecretScanRequired                bool                   `json:"utf16_secret_scan_required"`
-	ReproducibleWindowsRequired            bool                   `json:"reproducible_windows_runtime_identity_required"`
-	ReadOnlyHardwareRequired               bool                   `json:"read_only_hardware_validation_required"`
-	SelfHostedCodeQLSARIFRequired          bool                   `json:"self_hosted_codeql_sarif_required"`
-	NonSelfValidatingReceiptRequired       bool                   `json:"non_self_validating_receipt_required_after_implementation_validation"`
-	WindowsRace                            event170WindowsRace     `json:"windows_race_without_gcc"`
-	AllocationActionAuthorized             bool                   `json:"allocation_action_authorized"`
-	BoundFiles                             map[string]blobBinding  `json:"bound_files"`
-	ReceiptBinding                         event171ReceiptBinding  `json:"receipt_binding"`
-	SafetyBoundary                         safetyBoundary          `json:"safety_boundary"`
+	HistoricalLastEventMustBe               int                    `json:"historical_last_event_must_be"`
+	ActiveAllocation                        eventAllocation        `json:"active_allocation"`
+	NextUnallocatedEvent                    int                    `json:"next_unallocated_event"`
+	DuplicateKeyRejectionRequired           bool                   `json:"duplicate_key_rejection_required"`
+	StrictUnknownFieldRejectionRequired     bool                   `json:"strict_unknown_field_rejection_required"`
+	CanonicalInputOrderRequired             bool                   `json:"canonical_input_order_required"`
+	ContiguousRangesRequired                bool                   `json:"contiguous_ranges_required"`
+	FullRepositoryRegressionRequired        bool                   `json:"full_repository_regression_required"`
+	GoModVerifyRequired                     bool                   `json:"go_mod_verify_required"`
+	GoVetRequired                           bool                   `json:"go_vet_required"`
+	UTF8SecretScanRequired                  bool                   `json:"utf8_secret_scan_required"`
+	UTF16SecretScanRequired                 bool                   `json:"utf16_secret_scan_required"`
+	ReproducibleWindowsRequired             bool                   `json:"reproducible_windows_runtime_identity_required"`
+	ReadOnlyHardwareRequired                bool                   `json:"read_only_hardware_validation_required"`
+	SelfHostedCodeQLSARIFRequired           bool                   `json:"self_hosted_codeql_sarif_required"`
+	NonSelfValidatingReceiptRequired        bool                   `json:"non_self_validating_receipt_required_after_implementation_validation"`
+	WindowsRace                             event170WindowsRace     `json:"windows_race_without_gcc"`
+	AllocationActionAuthorized              bool                   `json:"allocation_action_authorized"`
+	BoundFiles                              map[string]blobBinding  `json:"bound_files"`
+	ReceiptBinding                          event171ReceiptBinding  `json:"receipt_binding"`
+	SafetyBoundary                          safetyBoundary          `json:"safety_boundary"`
 }
 
 type event171ReceiptBinding struct {
-	ReceiptPath                                string `json:"receipt_path"`
-	ReceiptMayNotBindItself                    bool   `json:"receipt_may_not_bind_itself"`
+	ReceiptPath                                 string `json:"receipt_path"`
+	ReceiptMayNotBindItself                     bool   `json:"receipt_may_not_bind_itself"`
 	ImplementationEvidenceBoundToPreReceiptHead bool   `json:"implementation_evidence_is_bound_to_pre_receipt_head"`
 	IndependentReceiptHeadRevalidationRequired  bool   `json:"independent_receipt_head_revalidation_required"`
 }
@@ -439,6 +439,9 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	}
 	if allocation := registry.ActiveAllocations[2]; allocation.TrackID != "event175-local-tool-registry-toolbar-phase-a" || allocation.FirstEvent != 175 || allocation.LastEvent != 175 {
 		t.Fatalf("unexpected Event175 allocation: %+v", allocation)
+	}
+	if allocation := registry.ActiveAllocations[3]; allocation.TrackID != "event176-creation-kit-papyrus-capability-attestation-phase-b" || allocation.FirstEvent != 176 || allocation.LastEvent != 176 {
+		t.Fatalf("unexpected Event176 allocation: %+v", allocation)
 	}
 	if err := validateNextUnallocatedEvent(registry); err != nil {
 		t.Fatal(err)
