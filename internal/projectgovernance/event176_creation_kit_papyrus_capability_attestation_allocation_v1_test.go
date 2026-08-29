@@ -166,10 +166,23 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 	if got := event175SortedKeys(contract.BoundFileSHA256); !reflect.DeepEqual(got, wantBoundPaths) {
 		t.Fatalf("Event176 bound file set = %#v, want %#v", got, wantBoundPaths)
 	}
+	contractBindingRef := "HEAD"
+	allocationReceiptIntroductions := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event176AllocationReceiptPath))
+	if len(allocationReceiptIntroductions) > 1 {
+		t.Fatalf("Event176 allocation receipt introductions: %v", allocationReceiptIntroductions)
+	}
+	if len(allocationReceiptIntroductions) == 1 {
+		receiptParents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", allocationReceiptIntroductions[0]))
+		if len(receiptParents) != 2 {
+			t.Fatal("Event176 allocation receipt must have exactly one parent")
+		}
+		contractBindingRef = receiptParents[1]
+		gitOutput(t, root, "merge-base", "--is-ancestor", allocationReceiptIntroductions[0], "HEAD")
+	}
 	for _, path := range wantBoundPaths {
 		want := contract.BoundFileSHA256[path]
-		if !event175ValidSHA256(want) || event175SHA256(event176GitFileBytes(t, root, "HEAD", path)) != want {
-			t.Fatalf("Event176 bound SHA-256 mismatch: %s", path)
+		if !event175ValidSHA256(want) || event175SHA256(event176GitFileBytes(t, root, contractBindingRef, path)) != want {
+			t.Fatalf("Event176 historical bound SHA-256 mismatch: %s", path)
 		}
 	}
 	if contract.ReceiptBinding.ReceiptPath != event176AllocationReceiptPath || contract.ReceiptBinding.Algorithm != "SHA-256" || !contract.ReceiptBinding.ReceiptMayNotBindItself || !contract.ReceiptBinding.ImplementationBytesBoundToReceiptParent || !contract.ReceiptBinding.IndependentReceiptHeadRevalidationRequired || contract.ReceiptBinding.CommitOrWorkflowIDsPersistedInReceipt {
@@ -199,8 +212,8 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 
 	var registry projectEventRegistry
 	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
-	if registry.LatestValidatedEvent != 172 || registry.HistoricalEventRange.LastEvent != 172 || len(registry.ActiveAllocations) != 4 || registry.NextUnallocatedEvent != 177 || registry.SafetyBoundary.anyAuthorized() {
-		t.Fatal("Event176 registry allocation state drifted")
+	if registry.LatestValidatedEvent != 172 || registry.HistoricalEventRange.LastEvent != 172 || len(registry.ActiveAllocations) < 4 || registry.NextUnallocatedEvent < 177 || registry.SafetyBoundary.anyAuthorized() {
+		t.Fatal("Event176 registry allocation history drifted")
 	}
 	allocation := registry.ActiveAllocations[3]
 	if allocation.TrackID != track || allocation.FirstEvent != 176 || allocation.LastEvent != 176 {
@@ -228,7 +241,7 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 	if !event175ValidSHA256(registryTestSHA256) {
 		t.Fatal("Event176 registry-test SHA-256 is invalid")
 	}
-	t.Logf("Event176 registry-test sha256=%s", registryTestSHA256)
+	t.Logf("Event176 current registry-test sha256=%s", registryTestSHA256)
 
 	wantReceiptPaths := append([]string(nil), wantBoundPaths...)
 	wantReceiptPaths = append(wantReceiptPaths, event176AllocationContractPath, registryTestPath)
@@ -248,7 +261,7 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 		t.Fatal("Event176 Windows race evidence is untruthful")
 	}
 
-	introductions := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event176AllocationReceiptPath))
+	introductions := allocationReceiptIntroductions
 	if len(introductions) != 1 {
 		t.Fatalf("Event176 allocation receipt introductions: %v", introductions)
 	}
