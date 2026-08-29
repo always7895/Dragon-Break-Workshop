@@ -43,9 +43,14 @@
       "track_id": "event179-isolated-game-canary-supervisor-phase-e",
       "first_event": 179,
       "last_event": 179
+    },
+    {
+      "track_id": "event180-action-animation-scenario-runner-phase-f",
+      "first_event": 180,
+      "last_event": 180
     }
   ],
-  "next_unallocated_event": 180,
+  "next_unallocated_event": 181,
   "allocation_policy": {
     "exact_predecessor_receipt_required": true,
     "non_overlapping_ranges_required": true,
