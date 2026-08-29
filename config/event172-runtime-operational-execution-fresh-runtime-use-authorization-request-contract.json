@@ -59,7 +59,7 @@
     "internal/retentionplan/runtime_operational_execution_policy_change_request.go": {"git_blob_sha": "c668901b51f141a46c37d087fc876f1691f561a5"},
     "config/event172-runtime-operational-execution-fresh-runtime-use-authorization-request-policy.json": {"git_blob_sha": "4263a2718044f8938e3073c7e12e75e2b742b441"},
     "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request.go": {"git_blob_sha": "fd456153e8e4bce381eee7bfe1cd9b223582d60d"},
-    "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request_test.go": {"git_blob_sha": "d51761055fccbb6a96d770f7e3cb6ca32829ef64"},
+    "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request_test.go": {"git_blob_sha": "d09417929a3d0ad8d062a33eabe8a24d7e4c6add"},
     "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request_contract_test.go": {"git_blob_sha": "4d60dcfdf82efdb47a96e4a64666cf4249c86674"},
     "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request_receipt_test.go": {"git_blob_sha": "5380c22570d49338de196ea932154aea19c2f156"},
     "validation/checkpoints/event172-runtime-operational-execution-fresh-runtime-use-authorization-request-v1.json": {"git_blob_sha": "48f629fe25b0efd427d9b30b3b6579826aea959b"}
