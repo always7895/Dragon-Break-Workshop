@@ -428,8 +428,8 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	if historical.FirstEvent != 1 || historical.LastEvent != registry.LatestValidatedEvent || !historical.ReallocationProhibited {
 		t.Fatalf("historical range is not closed against reallocation: %+v", historical)
 	}
-	if len(registry.ActiveAllocations) != 4 {
-		t.Fatalf("active allocation count = %d, want exactly four", len(registry.ActiveAllocations))
+	if len(registry.ActiveAllocations) != 5 {
+		t.Fatalf("active allocation count = %d, want exactly five", len(registry.ActiveAllocations))
 	}
 	if allocation := registry.ActiveAllocations[0]; allocation.TrackID != "event173-runtime-operational-execution-fresh-runtime-use-authorization-admission" || allocation.FirstEvent != 173 || allocation.LastEvent != 173 {
 		t.Fatalf("unexpected Event173 allocation: %+v", allocation)
@@ -439,6 +439,12 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	}
 	if allocation := registry.ActiveAllocations[2]; allocation.TrackID != "event175-local-tool-registry-toolbar-phase-a" || allocation.FirstEvent != 175 || allocation.LastEvent != 175 {
 		t.Fatalf("unexpected Event175 allocation: %+v", allocation)
+	}
+	if allocation := registry.ActiveAllocations[3]; allocation.TrackID != "event176-creation-kit-papyrus-capability-attestation-phase-b" || allocation.FirstEvent != 176 || allocation.LastEvent != 176 {
+		t.Fatalf("unexpected Event176 allocation: %+v", allocation)
+	}
+	if allocation := registry.ActiveAllocations[4]; allocation.TrackID != "event177-unified-runtime-settings-contract-phase-c" || allocation.FirstEvent != 177 || allocation.LastEvent != 177 {
+		t.Fatalf("unexpected Event177 allocation: %+v", allocation)
 	}
 	if err := validateNextUnallocatedEvent(registry); err != nil {
 		t.Fatal(err)
@@ -690,7 +696,7 @@ func TestProjectEvent169AllocationGovernanceOptionalReceiptIntegrity(t *testing.
 		t.Fatal("Event169 receipt implementation run is incomplete")
 	}
 	lanes := receipt.ValidationLanes
-	for _, lane := range []string{lanes.ExactHeadCheckout, lanes.SchemeBIsolation, lanes.CanonicalFormatting, lanes.FullRepositoryRegressionWithoutReceiptTestSkips, lanes.UTF8SecretScan, lanes.UTF16SecretScan, lanes.RegistrySemantics, lanes.Event166ReceiptContinuity, lanes.Event167ReceiptContinuity, lanes.Event168ReceiptContinuity, lanes.Event151Through168Continuity, lanes.Legacy30005000ScaleContinuity, lanes.GoVet, lanes.ReproducibleWindowsRuntimeIdentity, lanes.ReadOnlyHardwareValidation, lanes.SelfHostedCodeQLSARIF} {
+	for _, lane := range []string{lanes.ExactHeadCheckout, lanes.SchemeBIsolation, lanes.CanonicalFormatting, lanes.FullRepositoryRegressionWithoutReceiptSkips, lanes.UTF8SecretScan, lanes.UTF16SecretScan, lanes.RegistrySemantics, lanes.Event166ReceiptContinuity, lanes.Event167ReceiptContinuity, lanes.Event168ReceiptContinuity, lanes.Event151Through168Continuity, lanes.Legacy30005000ScaleContinuity, lanes.GoVet, lanes.ReproducibleWindowsRuntimeIdentity, lanes.ReadOnlyHardwareValidation, lanes.SelfHostedCodeQLSARIF} {
 		if lane != "PASS" {
 			t.Fatal("Event169 receipt validation lane is not PASS")
 		}
@@ -720,12 +726,12 @@ func TestProjectEvent169AllocationGovernanceOptionalReceiptIntegrity(t *testing.
 	if len(parents) != 2 || parents[1] != receipt.ImplementationValidationHead {
 		t.Fatal("Event169 receipt parent is not the implementation head")
 	}
+	if gitOutput(t, root, "rev-parse", receipt.ImplementationValidationHead+"^{tree}") != receipt.ImplementationTreeSHA {
+		t.Fatal("Event169 receipt implementation tree mismatch")
+	}
 	implementationParents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", receipt.ImplementationValidationHead))
 	if len(implementationParents) != 2 || implementationParents[1] != receipt.RoutingBaseHead {
 		t.Fatal("Event169 implementation parent is not routing head")
-	}
-	if gitOutput(t, root, "rev-parse", receipt.ImplementationValidationHead+"^{tree}") != receipt.ImplementationTreeSHA {
-		t.Fatal("Event169 implementation tree mismatch")
 	}
 	implementationDelta := nonEmptyLines(gitOutput(t, root, "diff", "--name-only", receipt.RoutingBaseHead+".."+receipt.ImplementationValidationHead))
 	if len(implementationDelta) != 6 {
