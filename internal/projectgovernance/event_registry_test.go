@@ -786,7 +786,7 @@ func TestEvent170AllocationGovernanceV2ContractAndOptionalReceiptIntegrity(t *te
 			t.Fatalf("missing or malformed Event170 bound file: %s", path)
 		}
 		if actual := gitOutput(t, root, "rev-parse", "3bc90fda2988af6972334b471b73338083f54cc5:"+path); actual != binding.GitBlobSHA {
-			t.Fatalf("Event170 bound blob mismatch for %s: got %s want %s", path, actual, binding.GitBlobSHA)
+			t.Fatalf("Event170 bound blob mismatch for %s: got %s want %s", path, binding.GitBlobSHA, actual)
 		}
 	}
 	if contract.WorkflowGitBlobSHA != contract.BoundFiles[event170WorkflowPath].GitBlobSHA {
@@ -882,14 +882,15 @@ func TestEvent170AllocationGovernanceV2ContractAndOptionalReceiptIntegrity(t *te
 func TestEvent171PolicyDecisionAllocationContractPolicyCheckpointAndOptionalReceiptIntegrity(t *testing.T) {
 	root := repositoryRoot(t)
 	const (
-		predecessor     = "7796d1e00812a790096d7d942535b8d9ec2923e7"
-		predecessorTree = "fc8996188739fcbf62efde39e9489e21825b6896"
-		predecessorBlob = "719f9ebf9ee276cefc62306f824d7502a88f6d32"
-		predecessorHash = "79daf2691fa2dce5de80ef99dcfe5551b61ea2e956d72ad20108f0c7f306154e"
-		routingHead     = "d9534fad5297dd1d33c454318fbad71d132d8ac7"
-		workflowTree    = "935973f32d6a60f7f6e9a8f597298fcaef7d0af1"
-		workflowBlob    = "7d4af2762effe4850cc7ca295eddf70afc5ca13f"
-		scope           = "DEVELOPMENT_ONLY_EVENT171_POLICY_DECISION_ALLOCATION_V1"
+		predecessor              = "7796d1e00812a790096d7d942535b8d9ec2923e7"
+		predecessorTree          = "fc8996188739fcbf62efde39e9489e21825b6896"
+		predecessorBlob          = "719f9ebf9ee276cefc62306f824d7502a88f6d32"
+		predecessorHash          = "79daf2691fa2dce5de80ef99dcfe5551b61ea2e956d72ad20108f0c7f306154e"
+		routingHead              = "d9534fad5297dd1d33c454318fbad71d132d8ac7"
+		workflowTree             = "935973f32d6a60f7f6e9a8f597298fcaef7d0af1"
+		workflowBlob             = "7d4af2762effe4850cc7ca295eddf70afc5ca13f"
+		allocationImplementation = "e06539328cd6609989913be61be69c98aa9cafd5"
+		scope                    = "DEVELOPMENT_ONLY_EVENT171_POLICY_DECISION_ALLOCATION_V1"
 	)
 	artifactSpecs := []struct {
 		path   string
@@ -932,8 +933,8 @@ func TestEvent171PolicyDecisionAllocationContractPolicyCheckpointAndOptionalRece
 			}
 			for _, path := range expectedBindings {
 				bound, ok := artifact.BoundFiles[path]
-				if !ok || !lowercaseGitSHA.MatchString(bound.GitBlobSHA) || gitOutput(t, root, "rev-parse", "HEAD:"+path) != bound.GitBlobSHA {
-					t.Fatalf("Event171 allocation bound blob drifted: %s", path)
+				if !ok || !lowercaseGitSHA.MatchString(bound.GitBlobSHA) || gitOutput(t, root, "rev-parse", allocationImplementation+":"+path) != bound.GitBlobSHA {
+					t.Fatalf("Event171 allocation historical bound blob drifted: %s", path)
 				}
 			}
 		})
@@ -983,7 +984,7 @@ func TestEvent171PolicyDecisionAllocationContractPolicyCheckpointAndOptionalRece
 	if receipt.RoutingBaseHead != routingHead || receipt.WorkflowTreeSHA != workflowTree || receipt.WorkflowGitBlobSHA != workflowBlob || receipt.CanonicalPredecessorReceiptSHA != predecessor || receipt.CanonicalPredecessorTreeSHA != predecessorTree || receipt.CanonicalPredecessorReceiptBlobSHA != predecessorBlob || receipt.SafetyBoundary.anyAuthorized() {
 		t.Fatal("Event171 allocation receipt immutable evidence drifted")
 	}
-	if !lowercaseGitSHA.MatchString(receipt.ImplementationValidationHead) || !lowercaseGitSHA.MatchString(receipt.ImplementationTreeSHA) || receipt.ValidationRun.WorkflowRunID <= 0 || receipt.ValidationRun.PullRequestNumber <= 0 || receipt.ValidationRun.ExactHeadQualityJobID <= 0 || receipt.ValidationRun.ReproducibleWindowsAndHardwareJobID <= 0 || receipt.ValidationRun.CodeQLSelfHostedJobID <= 0 || receipt.ValidationRun.AllRequiredJobs != "PASS" {
+	if receipt.ImplementationValidationHead != allocationImplementation || !lowercaseGitSHA.MatchString(receipt.ImplementationTreeSHA) || receipt.ValidationRun.WorkflowRunID <= 0 || receipt.ValidationRun.PullRequestNumber <= 0 || receipt.ValidationRun.ExactHeadQualityJobID <= 0 || receipt.ValidationRun.ReproducibleWindowsAndHardwareJobID <= 0 || receipt.ValidationRun.CodeQLSelfHostedJobID <= 0 || receipt.ValidationRun.AllRequiredJobs != "PASS" {
 		t.Fatal("Event171 allocation receipt run or Git evidence incomplete")
 	}
 	passLanes := []string{"exact_head_checkout", "scheme_b_isolation", "event170_v6_receipt_continuity", "event171_readiness_receipt_continuity", "canonical_formatting", "go_mod_verify", "full_repository_regression_without_receipt_test_skips", "utf8_secret_scan", "utf16_secret_scan", "event171_machine_allocation_semantics", "event166_receipt_descendant_continuity", "event167_receipt_descendant_continuity", "event168_receipt_descendant_continuity", "event169_receipt_descendant_continuity", "event170_receipt_descendant_continuity", "legacy_3000_5000_scale_continuity", "go_vet", "reproducible_windows_runtime_identity", "read_only_hardware_validation", "self_hosted_codeql_sarif"}
@@ -1033,6 +1034,7 @@ func TestEvent171PolicyDecisionAllocationContractPolicyCheckpointAndOptionalRece
 	if delta := nonEmptyLines(gitOutput(t, root, "diff-tree", "--no-commit-id", "--name-only", "-r", receipt.ImplementationValidationHead, receiptCommit)); len(delta) != 1 || delta[0] != event171ReceiptPath {
 		t.Fatalf("Event171 allocation receipt is not receipt-only: %v", delta)
 	}
+	gitOutput(t, root, "merge-base", "--is-ancestor", receiptCommit, "HEAD")
 	if gitOutput(t, root, "rev-parse", receiptCommit+":"+event171ReceiptPath) != gitOutput(t, root, "rev-parse", "HEAD:"+event171ReceiptPath) {
 		t.Fatal("Event171 allocation receipt bytes changed after introduction")
 	}
