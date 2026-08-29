@@ -157,7 +157,7 @@ func TestEvaluateRuntimeOperationalExecutionGateRejectsForgedAdmissionUnknownFie
 	if err := json.Unmarshal(in.gateEvidenceRaw, &gate); err != nil {
 		t.Fatal(err)
 	}
-	gate.DeterministicPreflightSHA256 = admission.AdmissionSHA256
+	gate.DeterministicPreflightSHA256 = gate.Event173AdmissionSHA256
 	gate.EvidenceSHA256 = runtimeOperationalExecutionGateEvidenceIdentity(gate)
 	reusedRaw, _ := json.Marshal(gate)
 	if _, err := evaluateEvent174ExecutionGate(in, in.admissionRaw, reusedRaw, 1_800_000_181); err == nil {
