@@ -28,13 +28,13 @@ type event177SettingsImplementationContract struct {
 	ReversibilityRequired               bool              `json:"reversibility_required"`
 	ReadbackRequired                    bool              `json:"readback_required"`
 	ExactBeforeAfterByteBindingRequired bool              `json:"exact_before_after_byte_binding_required"`
-	RollbackBindsExactBeforeBytes        bool              `json:"rollback_binds_exact_before_bytes"`
+	RollbackBindsExactBeforeBytes       bool              `json:"rollback_binds_exact_before_bytes"`
 	PostWriteSealRequired               bool              `json:"post_write_seal_required"`
 	StrictUnknownFieldRejectionRequired bool              `json:"strict_unknown_field_rejection_required"`
 	DuplicateJSONKeyRejectionRequired   bool              `json:"duplicate_json_key_rejection_required"`
 	RuntimeEvidenceDefault              string            `json:"runtime_evidence_default"`
 	RuntimeEvidenceSubstitutionAllowed  bool              `json:"runtime_evidence_substitution_allowed"`
-	PhaseBRealLocalEvidenceStatus        string            `json:"phase_b_real_local_evidence_status"`
+	PhaseBRealLocalEvidenceStatus       string            `json:"phase_b_real_local_evidence_status"`
 	SeparateRuntimeGateRequired         bool              `json:"separate_runtime_gate_required"`
 	RuntimeOrWriteAuthorityGranted      bool              `json:"runtime_or_write_authority_granted"`
 	WorkflowPath                        string            `json:"workflow_path"`
@@ -89,18 +89,18 @@ func TestEvent177UnifiedRuntimeSettingsContractImplementationV1Contract(t *testi
 		t.Fatal("Event177 typed schema surface drifted")
 	}
 	for name, required := range map[string]bool{
-		"dependency DAG":             contract.DependencyDAGRequired,
-		"canonical ordering":         contract.CanonicalOrderingRequired,
-		"contiguous setting order":   contract.ContiguousSettingOrderRequired,
-		"range constraints":          contract.ValueRangeConstraintsRequired,
-		"reversibility":              contract.ReversibilityRequired,
-		"readback":                   contract.ReadbackRequired,
-		"before/after byte binding":  contract.ExactBeforeAfterByteBindingRequired,
-		"rollback":                   contract.RollbackBindsExactBeforeBytes,
-		"post-write seal":            contract.PostWriteSealRequired,
-		"strict unknown fields":      contract.StrictUnknownFieldRejectionRequired,
-		"duplicate JSON keys":        contract.DuplicateJSONKeyRejectionRequired,
-		"separate runtime gate":      contract.SeparateRuntimeGateRequired,
+		"dependency DAG":            contract.DependencyDAGRequired,
+		"canonical ordering":        contract.CanonicalOrderingRequired,
+		"contiguous setting order":  contract.ContiguousSettingOrderRequired,
+		"range constraints":         contract.ValueRangeConstraintsRequired,
+		"reversibility":             contract.ReversibilityRequired,
+		"readback":                  contract.ReadbackRequired,
+		"before/after byte binding": contract.ExactBeforeAfterByteBindingRequired,
+		"rollback":                  contract.RollbackBindsExactBeforeBytes,
+		"post-write seal":           contract.PostWriteSealRequired,
+		"strict unknown fields":     contract.StrictUnknownFieldRejectionRequired,
+		"duplicate JSON keys":       contract.DuplicateJSONKeyRejectionRequired,
+		"separate runtime gate":     contract.SeparateRuntimeGateRequired,
 	} {
 		if !required {
 			t.Fatalf("Event177 required contract property is false: %s", name)
