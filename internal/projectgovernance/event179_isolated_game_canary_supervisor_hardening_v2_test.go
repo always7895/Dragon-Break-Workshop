@@ -13,8 +13,8 @@ const (
 	event179HardeningCodePath           = "internal/gamecanarysupervisor/hardening_v2.go"
 	event179HardeningModelTestPath      = "internal/gamecanarysupervisor/hardening_v2_test.go"
 	event179HardeningGovernanceTestPath = "internal/projectgovernance/event179_isolated_game_canary_supervisor_hardening_v2_test.go"
-	event179V1ReceiptPath               = "config/event179-isolated-game-canary-supervisor-model-v1-validation-receipt.json"
-	event179V1ContractPath              = "config/event179-isolated-game-canary-supervisor-model-v1-contract.json"
+	event179HardeningV1ReceiptPath      = "config/event179-isolated-game-canary-supervisor-model-v1-validation-receipt.json"
+	event179HardeningV1ContractPath     = "config/event179-isolated-game-canary-supervisor-model-v1-contract.json"
 )
 
 func TestEvent179IsolatedGameCanarySupervisorHardeningV2ContractAndOptionalReceiptIntegrity(t *testing.T) {
@@ -31,15 +31,15 @@ func TestEvent179IsolatedGameCanarySupervisorHardeningV2ContractAndOptionalRecei
 		t.Fatal("Event179 V2 hardening contract identity is invalid")
 	}
 
-	if event176NonOverlapString(t, m, "predecessor_receipt_path") != event179V1ReceiptPath ||
+	if event176NonOverlapString(t, m, "predecessor_receipt_path") != event179HardeningV1ReceiptPath ||
 		event176NonOverlapString(t, m, "predecessor_receipt_sha256") != "B81067FAED2C366E5A22A3FC19A9EDCD23C9F0B27BF7DDD30B03F0EA32F504C5" ||
-		event176NonOverlapString(t, m, "predecessor_contract_path") != event179V1ContractPath ||
+		event176NonOverlapString(t, m, "predecessor_contract_path") != event179HardeningV1ContractPath ||
 		event176NonOverlapString(t, m, "predecessor_contract_sha256") != "10534C2098AB121AC4BFAE59EEBB9C2472DA8EB3534A560B96314C9E7D4B54F0" {
 		t.Fatal("Event179 V1 predecessor byte binding is invalid")
 	}
 	for p, k := range map[string]string{
-		event179V1ReceiptPath:  "predecessor_receipt_sha256",
-		event179V1ContractPath: "predecessor_contract_sha256",
+		event179HardeningV1ReceiptPath:  "predecessor_receipt_sha256",
+		event179HardeningV1ContractPath: "predecessor_contract_sha256",
 	} {
 		if event176CapabilitySHA256(event176CapabilityReadFile(t, root, p)) != event176NonOverlapString(t, m, k) {
 			t.Fatalf("predecessor bytes drifted: %s", p)
@@ -125,8 +125,8 @@ func TestEvent179IsolatedGameCanarySupervisorHardeningV2ContractAndOptionalRecei
 	files := event176NonOverlapMap(t, r, "implementation_file_sha256")
 	wantFiles := []string{
 		event179HardeningWorkflowPath,
-		event179V1ReceiptPath,
-		event179V1ContractPath,
+		event179HardeningV1ReceiptPath,
+		event179HardeningV1ContractPath,
 		event179HardeningContractPath,
 		event179HardeningCodePath,
 		event179HardeningModelTestPath,
