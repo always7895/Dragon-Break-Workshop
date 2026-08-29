@@ -1,0 +1,130 @@
+{
+  "schema_version": "modops.event173-runtime-operational-execution-fresh-runtime-use-authorization-admission-implementation-validation-receipt.v1",
+  "event": 173,
+  "parent_event": 172,
+  "scope": "DEVELOPMENT_ONLY_EVENT173_FRESH_RUNTIME_USE_AUTHORIZATION_ADMISSION_IMPLEMENTATION",
+  "development_only": true,
+  "planning_only": true,
+  "production_scope_included": false,
+  "status": "VALIDATED_IMPLEMENTATION_PENDING_RECEIPT_HEAD_REVALIDATION",
+  "non_self_validating_receipt": true,
+  "implementation_validation_completed_before_receipt_creation": true,
+  "receipt_commit_validates_itself": false,
+  "receipt_containing_head_requires_independent_revalidation": true,
+  "functional_authorization_admission_completed": false,
+  "real_external_runtime_use_authorization_evidence_obtained": false,
+  "authorization_admission_logic_validated": true,
+  "implementation_validation_head": "c7286a12ff3adef7710941fd32f942e256a1afc3",
+  "routing_base_head": "d6b6c9b5019061aeb37b665651e8b7c34f10024b",
+  "implementation_validation_run": {
+    "workflow_run_id": 33233699030,
+    "pull_request_number": 190,
+    "exact_head_quality_job_id": 99050850748,
+    "reproducible_windows_and_hardware_job_id": 99051000745,
+    "codeql_self_hosted_job_id": 99051000767,
+    "all_required_jobs": "PASS"
+  },
+  "validation_lanes": {
+    "exact_head_checkout": "PASS",
+    "scheme_b_isolation": "PASS",
+    "canonical_formatting": "PASS",
+    "go_mod_verify": "PASS",
+    "full_repository_regression": "PASS",
+    "utf8_secret_scan": "PASS",
+    "utf16_secret_scan": "PASS",
+    "event173_authorization_admission_implementation": "PASS",
+    "event173_allocation_receipt_continuity": "PASS",
+    "event172_request_lineage_continuity": "PASS",
+    "legacy_3000_5000_scale_continuity": "PASS",
+    "go_vet": "PASS",
+    "windows_race": "DEFERRED_NO_GCC",
+    "windows_race_tests_executed": false,
+    "windows_race_pass_claimed": false,
+    "reproducible_windows_runtime_identity": "PASS",
+    "read_only_hardware_validation": "PASS",
+    "self_hosted_codeql_sarif": "PASS"
+  },
+  "authorization_admission_gate": {
+    "fresh_external_runtime_use_authorization_evidence_required": true,
+    "real_external_runtime_use_authorization_evidence_obtained": false,
+    "exact_event172_request_binding_required": true,
+    "independent_runtime_use_authorization_review_required": true,
+    "full_bounded_capacity_authorization_required": true,
+    "authorization_admission_logic_validated": true,
+    "functional_authorization_admission_completed": false,
+    "direct_runtime_operational_execution_authorized_by_gate": false,
+    "separate_runtime_operational_execution_gate_required": true,
+    "runtime_operational_execution_performed_by_gate": false,
+    "operational_capacity_consumed_by_gate": false,
+    "capacity_usable_for_installation": false,
+    "production_capacity_authorized": false
+  },
+  "bound_files": {
+    "config/event173-runtime-operational-execution-fresh-runtime-use-authorization-admission-implementation-contract.json": {
+      "git_blob_sha": "2cca2ff0c3f7f41e98e6c3a221c8d43248ded021"
+    },
+    ".github/workflows/pr-event173-fresh-runtime-use-authorization-admission-implementation-v1-validation.yml": {
+      "git_blob_sha": "79ab6dcb117fbf923a7ae248320dfe8482045187"
+    },
+    "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission.go": {
+      "git_blob_sha": "d0b2a39f68523d811ba6820d4134a5509919b955"
+    },
+    "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_test.go": {
+      "git_blob_sha": "e6dc24891b1f4ebbe367ec6bda6b7bd0ea1639c6"
+    },
+    "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_contract_test.go": {
+      "git_blob_sha": "0f0822d7ac0d74a8d196955abbca39d1ff589a9f"
+    },
+    "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_admission_receipt_test.go": {
+      "git_blob_sha": "088b447c126a5ba2870216b4a5b43b159c2d2fc2"
+    },
+    "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request.go": {
+      "git_blob_sha": "fd456153e8e4bce381eee7bfe1cd9b223582d60d"
+    },
+    "internal/retentionplan/runtime_operational_execution_fresh_runtime_use_authorization_request_test.go": {
+      "git_blob_sha": "d09417929a3d0ad8d062a33eabe8a24d7e4c6add"
+    },
+    "config/event172-runtime-operational-execution-fresh-runtime-use-authorization-request-validation-receipt.json": {
+      "git_blob_sha": "34ca0b35ac7f1f56a30385c57f4682e4dff7ddb4"
+    },
+    "config/event173-authorization-admission-allocation-governance-v1-validation-receipt.json": {
+      "git_blob_sha": "ad3333e13354fb863704f6965a122c7ab68dacf6"
+    }
+  },
+  "receipt_binding": {
+    "receipt_path": "config/event173-runtime-operational-execution-fresh-runtime-use-authorization-admission-implementation-validation-receipt.json",
+    "receipt_may_not_bind_itself": true,
+    "implementation_evidence_is_bound_to_pre_receipt_head": true,
+    "independent_receipt_head_revalidation_required": true
+  },
+  "public_release_boundary": {
+    "public_snapshot_authorized": false,
+    "clean_export_without_inherited_git_history_required_before_future_public_snapshot": true,
+    "required_privacy_check": "scripts/check_public_privacy.py",
+    "privacy_or_secret_finding_fails_closed": true,
+    "development_repository_identity_allowed_in_public_facing_output": false,
+    "development_commit_identity_allowed_in_public_facing_output": false,
+    "local_absolute_path_allowed_in_public_facing_output": false,
+    "profile_name_allowed_in_public_facing_output": false,
+    "os_account_name_allowed_in_public_facing_output": false,
+    "installation_identity_allowed_in_public_facing_output": false,
+    "workflow_job_check_artifact_identity_allowed_in_public_facing_output": false
+  },
+  "safety_boundary": {
+    "source_promotion_authorized": false,
+    "production_merge_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_operational_execution_authorized": false,
+    "operational_capacity_consumption_authorized": false,
+    "game_or_mo2_access_authorized": false,
+    "filesystem_observation_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "installation_authorized": false,
+    "mod_activation_authorized": false,
+    "automatic_mod_deletion_authorized": false,
+    "loot_or_load_order_apply_authorized": false,
+    "formal_profile_write_authorized": false,
+    "cloud_automatic_invocation_authorized": false,
+    "public_release_authorized": false
+  }
+}
