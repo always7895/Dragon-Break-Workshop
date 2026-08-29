@@ -48,7 +48,7 @@
     ".github/workflows/pr-event176-creation-kit-papyrus-capability-attestation-allocation-v1-self-hosted-validation.yml": "e59015e140618373ec4c6f0c08d78e32a381c7d0ba1512d617d9d90bc4f0c4e5",
     "config/event175-local-tool-registry-toolbar-implementation-v1-validation-receipt.json": "fd296cbff774db801631bf2acaa7a35ddd497ca6e6a7afffc4dc1eca4b4bdfcb",
     "config/project-event-registry.json": "b813613828c55b5a79689486b0f7112d2eb0e55e0f17660c47b1377aa85a9009",
-    "internal/projectgovernance/event176_creation_kit_papyrus_capability_attestation_allocation_v1_test.go": "b92dc7214e29bdaa750aee3d67977e2ce17660d42ff413fa40d13315dd88b781"
+    "internal/projectgovernance/event176_creation_kit_papyrus_capability_attestation_allocation_v1_test.go": "e25a345e91607f10c861aa529c76ffab50228347f1b93915b69a1868b9b6b39c"
   },
   "receipt_binding": {
     "receipt_path": "config/event176-creation-kit-papyrus-capability-attestation-allocation-governance-v1-validation-receipt.json",
