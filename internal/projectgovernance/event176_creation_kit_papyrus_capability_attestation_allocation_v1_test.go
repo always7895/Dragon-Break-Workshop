@@ -20,44 +20,44 @@ const (
 )
 
 type event176AllocationContract struct {
-	SchemaVersion                          string                         `json:"schema_version"`
-	Event                                  int                            `json:"event"`
-	ParentEvent                            int                            `json:"parent_event"`
-	Scope                                  string                         `json:"scope"`
-	DevelopmentOnly                        bool                           `json:"development_only"`
-	PlanningOnly                           bool                           `json:"planning_only"`
-	ProductionScopeIncluded                bool                           `json:"production_scope_included"`
-	TrackID                                string                         `json:"track_id"`
-	FirstEvent                             int                            `json:"first_event"`
-	LastEvent                              int                            `json:"last_event"`
-	NextUnallocatedEvent                   int                            `json:"next_unallocated_event"`
-	ScopeApprovedForDevelopmentAllocation  bool                           `json:"scope_approved_for_development_allocation"`
-	PhaseBOnly                             bool                           `json:"phase_b_only"`
-	AttestationStates                      []string                       `json:"attestation_states"`
-	CapabilitySubstitutionAllowed          bool                           `json:"capability_substitution_allowed"`
-	PapyrusIncludeOrderRequired            bool                           `json:"papyrus_include_order_required"`
-	CompilerHeaderIdentityRequired         bool                           `json:"compiler_header_identity_required"`
-	PluginValidationNoSaveOrDisposableCopy bool                           `json:"plugin_validation_no_save_or_disposable_copy_required"`
-	IsolatedOutputCapabilities             []string                       `json:"isolated_output_capabilities"`
-	StrictUnknownFieldRejectionRequired    bool                           `json:"strict_unknown_field_rejection_required"`
-	DuplicateKeyRejectionRequired          bool                           `json:"duplicate_key_rejection_required"`
-	CanonicalInputOrderRequired            bool                           `json:"canonical_input_order_required"`
-	ContiguousRangesRequired               bool                           `json:"contiguous_ranges_required"`
-	FullRepositoryRegressionRequired       bool                           `json:"full_repository_regression_required"`
-	GoModVerifyRequired                    bool                           `json:"go_mod_verify_required"`
-	GoVetRequired                          bool                           `json:"go_vet_required"`
-	UTF8SecretScanRequired                 bool                           `json:"utf8_secret_scan_required"`
-	UTF16SecretScanRequired                bool                           `json:"utf16_secret_scan_required"`
-	ReproducibleWindowsRequired            bool                           `json:"reproducible_windows_runtime_identity_required"`
-	ReadOnlyHardwareRequired               bool                           `json:"read_only_hardware_validation_required"`
-	SelfHostedCodeQLSARIFRequired          bool                           `json:"self_hosted_codeql_sarif_required"`
-	PredecessorReceiptPath                 string                         `json:"predecessor_receipt_path"`
-	WorkflowPath                           string                         `json:"workflow_path"`
-	RegistryPath                           string                         `json:"registry_path"`
-	RegistryTestPath                       string                         `json:"registry_test_path"`
-	AllocationTestPath                     string                         `json:"allocation_test_path"`
-	BoundFileSHA256                        map[string]string              `json:"bound_file_sha256"`
-	ReceiptBinding                         event176ReceiptBinding         `json:"receipt_binding"`
+	SchemaVersion                          string                        `json:"schema_version"`
+	Event                                  int                           `json:"event"`
+	ParentEvent                            int                           `json:"parent_event"`
+	Scope                                  string                        `json:"scope"`
+	DevelopmentOnly                        bool                          `json:"development_only"`
+	PlanningOnly                           bool                          `json:"planning_only"`
+	ProductionScopeIncluded                bool                          `json:"production_scope_included"`
+	TrackID                                string                        `json:"track_id"`
+	FirstEvent                             int                           `json:"first_event"`
+	LastEvent                              int                           `json:"last_event"`
+	NextUnallocatedEvent                   int                           `json:"next_unallocated_event"`
+	ScopeApprovedForDevelopmentAllocation  bool                          `json:"scope_approved_for_development_allocation"`
+	PhaseBOnly                             bool                          `json:"phase_b_only"`
+	AttestationStates                      []string                      `json:"attestation_states"`
+	CapabilitySubstitutionAllowed          bool                          `json:"capability_substitution_allowed"`
+	PapyrusIncludeOrderRequired            bool                          `json:"papyrus_include_order_required"`
+	CompilerHeaderIdentityRequired         bool                          `json:"compiler_header_identity_required"`
+	PluginValidationNoSaveOrDisposableCopy bool                          `json:"plugin_validation_no_save_or_disposable_copy_required"`
+	IsolatedOutputCapabilities             []string                      `json:"isolated_output_capabilities"`
+	StrictUnknownFieldRejectionRequired    bool                          `json:"strict_unknown_field_rejection_required"`
+	DuplicateKeyRejectionRequired          bool                          `json:"duplicate_key_rejection_required"`
+	CanonicalInputOrderRequired            bool                          `json:"canonical_input_order_required"`
+	ContiguousRangesRequired               bool                          `json:"contiguous_ranges_required"`
+	FullRepositoryRegressionRequired       bool                          `json:"full_repository_regression_required"`
+	GoModVerifyRequired                    bool                          `json:"go_mod_verify_required"`
+	GoVetRequired                          bool                          `json:"go_vet_required"`
+	UTF8SecretScanRequired                 bool                          `json:"utf8_secret_scan_required"`
+	UTF16SecretScanRequired                bool                          `json:"utf16_secret_scan_required"`
+	ReproducibleWindowsRequired            bool                          `json:"reproducible_windows_runtime_identity_required"`
+	ReadOnlyHardwareRequired               bool                          `json:"read_only_hardware_validation_required"`
+	SelfHostedCodeQLSARIFRequired          bool                          `json:"self_hosted_codeql_sarif_required"`
+	PredecessorReceiptPath                 string                        `json:"predecessor_receipt_path"`
+	WorkflowPath                           string                        `json:"workflow_path"`
+	RegistryPath                           string                        `json:"registry_path"`
+	RegistryTestPath                       string                        `json:"registry_test_path"`
+	AllocationTestPath                     string                        `json:"allocation_test_path"`
+	BoundFileSHA256                        map[string]string             `json:"bound_file_sha256"`
+	ReceiptBinding                         event176ReceiptBinding        `json:"receipt_binding"`
 	PublicReleaseBoundary                  event176PublicReleaseBoundary `json:"public_release_boundary"`
 	SafetyBoundary                         event176SafetyBoundary        `json:"safety_boundary"`
 }
@@ -160,7 +160,7 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 		t.Fatal("Event176 path binding drifted")
 	}
 
-	wantBoundPaths := []string{event176AllocationWorkflowPath, event175ImplementationReceipt, registryPath, registryTestPath, event176AllocationTestPath}
+	wantBoundPaths := []string{event176AllocationWorkflowPath, event175ImplementationReceipt, registryPath, event176AllocationTestPath}
 	sort.Strings(wantBoundPaths)
 	if got := event175SortedKeys(contract.BoundFileSHA256); !reflect.DeepEqual(got, wantBoundPaths) {
 		t.Fatalf("Event176 bound file set = %#v, want %#v", got, wantBoundPaths)
@@ -222,8 +222,14 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 	event176RequireClosedPublicBoundary(t, receipt.PublicReleaseBoundary)
 	event176RequireClosedSafetyBoundary(t, receipt.SafetyBoundary)
 
+	registryTestSHA256 := event175SHA256(event175ReadFile(t, root, registryTestPath))
+	if !event175ValidSHA256(registryTestSHA256) {
+		t.Fatal("Event176 registry-test SHA-256 is invalid")
+	}
+	t.Logf("Event176 registry-test sha256=%s", registryTestSHA256)
+
 	wantReceiptPaths := append([]string(nil), wantBoundPaths...)
-	wantReceiptPaths = append(wantReceiptPaths, event176AllocationContractPath)
+	wantReceiptPaths = append(wantReceiptPaths, event176AllocationContractPath, registryTestPath)
 	sort.Strings(wantReceiptPaths)
 	if got := event175SortedKeys(receipt.ImplementationFileSHA256); !reflect.DeepEqual(got, wantReceiptPaths) {
 		t.Fatalf("Event176 receipt file set = %#v, want %#v", got, wantReceiptPaths)
