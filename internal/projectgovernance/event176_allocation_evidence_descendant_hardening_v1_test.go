@@ -16,6 +16,7 @@ import (
 const (
 	event176AllocationHardeningContractPath = "config/event176-allocation-evidence-descendant-hardening-v1-contract.json"
 	event176AllocationHardeningReceiptPath  = "config/event176-allocation-evidence-descendant-hardening-v1-validation-receipt.json"
+	event176AllocationHardeningWorkflowPath = ".github/workflows/pr-event176-allocation-evidence-descendant-hardening-v1-self-hosted-validation.yml"
 )
 
 type event176AllocationHardeningContract struct {
