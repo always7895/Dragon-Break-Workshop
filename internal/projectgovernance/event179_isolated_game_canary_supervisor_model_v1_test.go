@@ -115,7 +115,7 @@ func TestEvent179IsolatedGameCanarySupervisorModelV1ContractAndOptionalReceiptIn
 	}
 
 	rb := event176NonOverlapMap(t, m, "receipt_binding")
-	event178AssertExactObjectKeys(t, rb, []string{
+	event176NonOverlapKeys(t, rb, []string{
 		"receipt_path", "algorithm", "receipt_may_not_bind_itself", "receipt_single_parent_required",
 		"implementation_bytes_bound_to_receipt_parent", "independent_receipt_head_revalidation_required",
 		"commit_or_workflow_ids_persisted_in_receipt", "validation_run_and_required_job_ids_persisted_in_receipt",
