@@ -428,11 +428,14 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	if historical.FirstEvent != 1 || historical.LastEvent != registry.LatestValidatedEvent || !historical.ReallocationProhibited {
 		t.Fatalf("historical range is not closed against reallocation: %+v", historical)
 	}
-	if len(registry.ActiveAllocations) != 1 {
-		t.Fatalf("active allocation count = %d, want exactly one", len(registry.ActiveAllocations))
+	if len(registry.ActiveAllocations) != 2 {
+		t.Fatalf("active allocation count = %d, want exactly two", len(registry.ActiveAllocations))
 	}
 	if allocation := registry.ActiveAllocations[0]; allocation.TrackID != "event173-runtime-operational-execution-fresh-runtime-use-authorization-admission" || allocation.FirstEvent != 173 || allocation.LastEvent != 173 {
-		t.Fatalf("unexpected sole Event173 allocation: %+v", allocation)
+		t.Fatalf("unexpected Event173 allocation: %+v", allocation)
+	}
+	if allocation := registry.ActiveAllocations[1]; allocation.TrackID != "event174-runtime-operational-execution-gate" || allocation.FirstEvent != 174 || allocation.LastEvent != 174 {
+		t.Fatalf("unexpected Event174 allocation: %+v", allocation)
 	}
 	if err := validateNextUnallocatedEvent(registry); err != nil {
 		t.Fatal(err)
@@ -585,7 +588,7 @@ func TestProjectEventRegistryRejectsFailClosedAllocationDrift(t *testing.T) {
 	root := repositoryRoot(t)
 	var registry projectEventRegistry
 	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
-	registry.NextUnallocatedEvent = 173
+	registry.NextUnallocatedEvent = 174
 	if err := validateNextUnallocatedEvent(registry); err == nil {
 		t.Fatal("wrong next-event value was accepted")
 	}
