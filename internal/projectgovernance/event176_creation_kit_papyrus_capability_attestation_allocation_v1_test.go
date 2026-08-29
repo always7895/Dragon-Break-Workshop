@@ -17,6 +17,7 @@ const (
 	event176AllocationWorkflowPath               = ".github/workflows/pr-event176-creation-kit-papyrus-capability-attestation-allocation-v1-self-hosted-validation.yml"
 	event176AllocationTestPath                   = "internal/projectgovernance/event176_creation_kit_papyrus_capability_attestation_allocation_v1_test.go"
 	event176PredecessorImplementationReceiptPath = "config/event175-local-tool-registry-toolbar-implementation-v1-validation-receipt.json"
+	event176Event175AllocationTestPath           = "internal/projectgovernance/event175_local_tool_registry_toolbar_allocation_v3_test.go"
 )
 
 type event176AllocationContract struct {
@@ -160,7 +161,7 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 		t.Fatal("Event176 path binding drifted")
 	}
 
-	wantBoundPaths := []string{event176AllocationWorkflowPath, event176PredecessorImplementationReceiptPath, registryPath, event176AllocationTestPath}
+	wantBoundPaths := []string{event176AllocationWorkflowPath, event176PredecessorImplementationReceiptPath, registryPath, event176AllocationTestPath, event176Event175AllocationTestPath}
 	sort.Strings(wantBoundPaths)
 	if got := event175SortedKeys(contract.BoundFileSHA256); !reflect.DeepEqual(got, wantBoundPaths) {
 		t.Fatalf("Event176 bound file set = %#v, want %#v", got, wantBoundPaths)
@@ -182,18 +183,19 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 		t.Fatalf("Event175 implementation receipt introduction is not unique: %v", predecessorCommits)
 	}
 	routingCommits := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event176AllocationWorkflowPath))
-	if len(routingCommits) != 1 {
-		t.Fatalf("Event176 routing workflow introduction is not unique: %v", routingCommits)
+	if len(routingCommits) < 2 {
+		t.Fatalf("Event176 routing workflow lineage is incomplete: %v", routingCommits)
 	}
-	routingParents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", routingCommits[0]))
+	routingIntroduction := routingCommits[len(routingCommits)-1]
+	routingParents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", routingIntroduction))
 	if len(routingParents) != 2 || routingParents[1] != predecessorCommits[0] {
-		t.Fatal("Event176 routing is not a direct child of the Event175 implementation receipt")
+		t.Fatal("Event176 original routing is not a direct child of the Event175 implementation receipt")
 	}
-	routingDelta := nonEmptyLines(gitOutput(t, root, "diff-tree", "--no-commit-id", "--name-only", "-r", predecessorCommits[0], routingCommits[0]))
+	routingDelta := nonEmptyLines(gitOutput(t, root, "diff-tree", "--no-commit-id", "--name-only", "-r", predecessorCommits[0], routingIntroduction))
 	if len(routingDelta) != 1 || routingDelta[0] != event176AllocationWorkflowPath {
-		t.Fatalf("Event176 routing is not workflow-only: %v", routingDelta)
+		t.Fatalf("Event176 original routing is not workflow-only: %v", routingDelta)
 	}
-	gitOutput(t, root, "merge-base", "--is-ancestor", routingCommits[0], "HEAD")
+	gitOutput(t, root, "merge-base", "--is-ancestor", routingIntroduction, "HEAD")
 
 	var registry projectEventRegistry
 	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
