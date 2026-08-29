@@ -197,7 +197,7 @@ func TestEvent179AllocationEvidenceDescendantHardeningV1ContractAndOptionalRecei
 	raceState := event176NonOverlapString(t, lanes, "windows_race")
 	raceExecuted := event176NonOverlapBool(t, lanes, "windows_race_tests_executed")
 	racePassClaimed := event176NonOverlapBool(t, lanes, "windows_race_pass_claimed")
-	if (traceState == "DEFERRED_NO_GCC" && (raceExecuted || racePassClaimed)) || (traceState == "PASS" && (!raceExecuted || !racePassClaimed)) || (traceState != "DEFERRED_NO_GCC" && traceState != "PASS") {
+	if (raceState == "DEFERRED_NO_GCC" && (raceExecuted || racePassClaimed)) || (raceState == "PASS" && (!raceExecuted || !racePassClaimed)) || (raceState != "DEFERRED_NO_GCC" && raceState != "PASS") {
 		t.Fatal("Event179 hardening Windows race classification is untruthful")
 	}
 }
