@@ -417,10 +417,10 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	if registry.SchemaVersion != registrySchema || !registry.DevelopmentOnly {
 		t.Fatal("unexpected event registry schema or authority boundary")
 	}
-	if registry.LatestValidatedEvent != 171 {
-		t.Fatalf("latest independently validated event = %d, want 171", registry.LatestValidatedEvent)
+	if registry.LatestValidatedEvent != 172 {
+		t.Fatalf("latest independently validated event = %d, want 172", registry.LatestValidatedEvent)
 	}
-	if registry.LatestValidatedReceiptSHA != "65066604ef0cac2158725367277b221591c084f7" {
+	if registry.LatestValidatedReceiptSHA != "5b05b733bb1cde201679d5593aaed114cbef8b80" {
 		t.Fatalf("latest validated receipt identity is invalid or stale: %q", registry.LatestValidatedReceiptSHA)
 	}
 
@@ -431,8 +431,8 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	if len(registry.ActiveAllocations) != 1 {
 		t.Fatalf("active allocation count = %d, want exactly one", len(registry.ActiveAllocations))
 	}
-	if allocation := registry.ActiveAllocations[0]; allocation.TrackID != "event172-runtime-operational-execution-fresh-runtime-use-authorization-request" || allocation.FirstEvent != 172 || allocation.LastEvent != 172 {
-		t.Fatalf("unexpected sole Event172 allocation: %+v", allocation)
+	if allocation := registry.ActiveAllocations[0]; allocation.TrackID != "event173-runtime-operational-execution-fresh-runtime-use-authorization-admission" || allocation.FirstEvent != 173 || allocation.LastEvent != 173 {
+		t.Fatalf("unexpected sole Event173 allocation: %+v", allocation)
 	}
 	if err := validateNextUnallocatedEvent(registry); err != nil {
 		t.Fatal(err)
@@ -585,7 +585,7 @@ func TestProjectEventRegistryRejectsFailClosedAllocationDrift(t *testing.T) {
 	root := repositoryRoot(t)
 	var registry projectEventRegistry
 	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
-	registry.NextUnallocatedEvent = 174
+	registry.NextUnallocatedEvent = 173
 	if err := validateNextUnallocatedEvent(registry); err == nil {
 		t.Fatal("wrong next-event value was accepted")
 	}

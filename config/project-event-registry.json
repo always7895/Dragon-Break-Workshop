@@ -1,21 +1,21 @@
 {
   "schema_version": "modops.project-event-registry.v2",
   "development_only": true,
-  "latest_independently_validated_event": 171,
-  "latest_independently_validated_receipt_sha": "65066604ef0cac2158725367277b221591c084f7",
+  "latest_independently_validated_event": 172,
+  "latest_independently_validated_receipt_sha": "5b05b733bb1cde201679d5593aaed114cbef8b80",
   "historical_event_range": {
     "first_event": 1,
-    "last_event": 171,
+    "last_event": 172,
     "reallocation_prohibited": true
   },
   "active_allocations": [
     {
-      "track_id": "event172-runtime-operational-execution-fresh-runtime-use-authorization-request",
-      "first_event": 172,
-      "last_event": 172
+      "track_id": "event173-runtime-operational-execution-fresh-runtime-use-authorization-admission",
+      "first_event": 173,
+      "last_event": 173
     }
   ],
-  "next_unallocated_event": 173,
+  "next_unallocated_event": 174,
   "allocation_policy": {
     "exact_predecessor_receipt_required": true,
     "non_overlapping_ranges_required": true,

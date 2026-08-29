@@ -78,12 +78,6 @@ func TestEvent172AuthorizationRequestAllocationGovernanceV3ContractAndOptionalRe
 		t.Fatal("Event172 allocation governance v3 receipt binding policy drifted")
 	}
 
-	var registry projectEventRegistry
-	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
-	if registry.LatestValidatedEvent != 171 || registry.LatestValidatedReceiptSHA != event172V3String(t, contract, "canonical_event171_receipt_sha") || registry.HistoricalEventRange.FirstEvent != 1 || registry.HistoricalEventRange.LastEvent != 171 || !registry.HistoricalEventRange.ReallocationProhibited || len(registry.ActiveAllocations) != 1 || registry.ActiveAllocations[0].TrackID != track || registry.ActiveAllocations[0].FirstEvent != 172 || registry.ActiveAllocations[0].LastEvent != 172 || registry.NextUnallocatedEvent != 173 || registry.SafetyBoundary.anyAuthorized() {
-		t.Fatal("Event172 allocation governance v3 canonical registry mutation is not exact")
-	}
-
 	contractBindings := event172V3Object(t, contract, "bound_files")
 	expectedContractBindings := []string{
 		event172AllocationGovernanceV3WorkflowPath,
@@ -108,6 +102,9 @@ func TestEvent172AuthorizationRequestAllocationGovernanceV3ContractAndOptionalRe
 		if !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
+		var registry projectEventRegistry
+		strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
+		event172V3RequireRegistryState(t, registry, contract, track)
 		for _, path := range expectedContractBindings {
 			if event172V3BlobSHA(t, contractBindings, path) != gitOutput(t, root, "rev-parse", "HEAD:"+path) {
 				t.Fatalf("Event172 allocation governance v3 implementation binding mismatch: %s", path)
@@ -124,6 +121,16 @@ func TestEvent172AuthorizationRequestAllocationGovernanceV3ContractAndOptionalRe
 	if !lowercaseGitSHA.MatchString(implementationHead) || event172V3String(t, receipt, "routing_base_head") != event172V3String(t, contract, "routing_base_head") || event172V3String(t, receipt, "track_id") != track || event172V3Int(t, receipt, "first_event") != 172 || event172V3Int(t, receipt, "last_event") != 172 || event172V3Int(t, receipt, "next_unallocated_event") != 173 || event172V3String(t, receipt, "canonical_event171_receipt_sha") != event172V3String(t, contract, "canonical_event171_receipt_sha") || event172V3String(t, receipt, "exact_predecessor_head") != event172V3String(t, contract, "exact_predecessor_head") {
 		t.Fatal("Event172 allocation governance v3 receipt immutable evidence drifted")
 	}
+	registryRaw := []byte(gitOutput(t, root, "show", implementationHead+":"+registryPath))
+	if err := rejectDuplicateJSONKeys(registryRaw); err != nil {
+		t.Fatal(err)
+	}
+	var registry projectEventRegistry
+	if err := json.Unmarshal(registryRaw, &registry); err != nil {
+		t.Fatal(err)
+	}
+	event172V3RequireRegistryState(t, registry, contract, track)
+
 	run := event172V3Object(t, receipt, "implementation_validation_run")
 	event172V3RequireKeys(t, run, []string{"workflow_run_id", "pull_request_number", "exact_head_quality_job_id", "reproducible_windows_and_hardware_job_id", "codeql_self_hosted_job_id", "all_required_jobs"})
 	for _, field := range []string{"workflow_run_id", "pull_request_number", "exact_head_quality_job_id", "reproducible_windows_and_hardware_job_id", "codeql_self_hosted_job_id"} {
@@ -172,6 +179,13 @@ func TestEvent172AuthorizationRequestAllocationGovernanceV3ContractAndOptionalRe
 	}
 	if event172V3BlobSHA(t, receiptBindings, event172AllocationGovernanceV3ContractPath) != gitOutput(t, root, "rev-parse", implementationHead+":"+event172AllocationGovernanceV3ContractPath) {
 		t.Fatal("Event172 allocation governance v3 receipt contract binding mismatch")
+	}
+}
+
+func event172V3RequireRegistryState(t *testing.T, registry projectEventRegistry, contract map[string]any, track string) {
+	t.Helper()
+	if registry.LatestValidatedEvent != 171 || registry.LatestValidatedReceiptSHA != event172V3String(t, contract, "canonical_event171_receipt_sha") || registry.HistoricalEventRange.FirstEvent != 1 || registry.HistoricalEventRange.LastEvent != 171 || !registry.HistoricalEventRange.ReallocationProhibited || len(registry.ActiveAllocations) != 1 || registry.ActiveAllocations[0].TrackID != track || registry.ActiveAllocations[0].FirstEvent != 172 || registry.ActiveAllocations[0].LastEvent != 172 || registry.NextUnallocatedEvent != 173 || registry.SafetyBoundary.anyAuthorized() {
+		t.Fatal("Event172 allocation governance v3 canonical registry mutation is not exact")
 	}
 }
 
