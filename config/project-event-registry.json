@@ -23,9 +23,14 @@
       "track_id": "event175-local-tool-registry-toolbar-phase-a",
       "first_event": 175,
       "last_event": 175
+    },
+    {
+      "track_id": "event176-creation-kit-papyrus-capability-attestation-phase-b",
+      "first_event": 176,
+      "last_event": 176
     }
   ],
-  "next_unallocated_event": 176,
+  "next_unallocated_event": 177,
   "allocation_policy": {
     "exact_predecessor_receipt_required": true,
     "non_overlapping_ranges_required": true,
