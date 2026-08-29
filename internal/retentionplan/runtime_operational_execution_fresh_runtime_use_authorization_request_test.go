@@ -8,7 +8,7 @@ import (
 
 func event172ValidLineage(t *testing.T) ([]byte, []byte, []byte) {
 	t.Helper()
-	policyChangeRequestRaw := event170ValidRequestRaw(t)
+	policyChangeRequestRaw := event170V3CanonicalRequest(t)
 	review, err := BuildRuntimeOperationalExecutionPolicyChangeReview(policyChangeRequestRaw, 1_800_000_130)
 	if err != nil {
 		t.Fatalf("build Event170 review fixture: %v", err)
