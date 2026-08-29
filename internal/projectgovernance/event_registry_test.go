@@ -428,14 +428,17 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	if historical.FirstEvent != 1 || historical.LastEvent != registry.LatestValidatedEvent || !historical.ReallocationProhibited {
 		t.Fatalf("historical range is not closed against reallocation: %+v", historical)
 	}
-	if len(registry.ActiveAllocations) != 2 {
-		t.Fatalf("active allocation count = %d, want exactly two", len(registry.ActiveAllocations))
+	if len(registry.ActiveAllocations) != 3 {
+		t.Fatalf("active allocation count = %d, want exactly three", len(registry.ActiveAllocations))
 	}
 	if allocation := registry.ActiveAllocations[0]; allocation.TrackID != "event173-runtime-operational-execution-fresh-runtime-use-authorization-admission" || allocation.FirstEvent != 173 || allocation.LastEvent != 173 {
 		t.Fatalf("unexpected Event173 allocation: %+v", allocation)
 	}
 	if allocation := registry.ActiveAllocations[1]; allocation.TrackID != "event174-runtime-operational-execution-gate" || allocation.FirstEvent != 174 || allocation.LastEvent != 174 {
 		t.Fatalf("unexpected Event174 allocation: %+v", allocation)
+	}
+	if allocation := registry.ActiveAllocations[2]; allocation.TrackID != "event175-local-tool-registry-toolbar-phase-a" || allocation.FirstEvent != 175 || allocation.LastEvent != 175 {
+		t.Fatalf("unexpected Event175 allocation: %+v", allocation)
 	}
 	if err := validateNextUnallocatedEvent(registry); err != nil {
 		t.Fatal(err)
@@ -446,7 +449,7 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 		t.Fatalf("allocation policy is incomplete: %+v", policy)
 	}
 	roadmaps := registry.CanonicalRoadmaps
-	if roadmaps.RuntimeToolingIssue != 63 || roadmaps.GapRegisterIssue != 120 || roadmaps.RuntimeToolingEventNumbersBooked {
+	if roadmaps.RuntimeToolingIssue != 63 || roadmaps.GapRegisterIssue != 120 || !roadmaps.RuntimeToolingEventNumbersBooked {
 		t.Fatalf("canonical roadmap references or allocation state drifted: %+v", roadmaps)
 	}
 	if registry.SafetyBoundary.anyAuthorized() {
@@ -672,6 +675,9 @@ func TestProjectEvent169AllocationGovernanceOptionalReceiptIntegrity(t *testing.
 	}
 	if err := decodeStrictJSON([]byte(`{"unknown_receipt_field":true}`), &event169AllocationReceipt{}); err == nil {
 		t.Fatal("Event169 receipt unknown field was accepted")
+	}
+	if err := decodeStrictJSON([]byte(`{"validation_lanes":{"windows_race":{"unknown_nested":true}}}`), &event169AllocationReceipt{}); err == nil {
+		t.Fatal("Event169 receipt nested validation-lane unknown field was accepted")
 	}
 	if receipt.SchemaVersion != "modops.event169-allocation-governance-validation-receipt.v1" || receipt.Event != 169 || receipt.ParentEvent != 168 || receipt.Scope != "DEVELOPMENT_ONLY_EVENT169_ALLOCATION_GOVERNANCE" || !receipt.DevelopmentOnly || !receipt.PlanningOnly || receipt.ProductionScopeIncluded || receipt.Status != "VALIDATED_IMPLEMENTATION_PENDING_RECEIPT_HEAD_REVALIDATION" || !receipt.NonSelfValidatingReceipt || !receipt.ImplementationValidationCompletedBeforeReceiptCreation || receipt.ReceiptCommitValidatesItself || !receipt.ReceiptHeadRequiresIndependentRevalidation {
 		t.Fatal("Event169 receipt identity or flags are invalid")
