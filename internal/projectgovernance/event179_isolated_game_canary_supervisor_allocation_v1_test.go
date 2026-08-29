@@ -91,8 +91,8 @@ func TestEvent179IsolatedGameCanarySupervisorAllocationV1ContractAndOptionalRece
 
 	var registry projectEventRegistry
 	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
-	if len(registry.ActiveAllocations) != 7 || registry.NextUnallocatedEvent != 180 || registry.SafetyBoundary.anyAuthorized() {
-		t.Fatal("Event179 canonical registry allocation state drifted")
+	if len(registry.ActiveAllocations) < 7 || registry.NextUnallocatedEvent < 180 || registry.SafetyBoundary.anyAuthorized() {
+		t.Fatal("Event179 descendant registry continuity drifted")
 	}
 	a := registry.ActiveAllocations[6]
 	if a.TrackID != event179V1TrackID || a.FirstEvent != 179 || a.LastEvent != 179 {
@@ -132,6 +132,17 @@ func TestEvent179IsolatedGameCanarySupervisorAllocationV1ContractAndOptionalRece
 			t.Fatalf("Event179 receipt is not receipt-only: %v", delta)
 		}
 	}
+
+	var historicalRegistry projectEventRegistry
+	event175DecodeStrictJSON(t, event176GitFileBytes(t, root, bindingRef, registryPath), &historicalRegistry)
+	if len(historicalRegistry.ActiveAllocations) != 7 || historicalRegistry.NextUnallocatedEvent != 180 || historicalRegistry.SafetyBoundary.anyAuthorized() {
+		t.Fatal("Event179 historical implementation registry allocation state drifted")
+	}
+	historicalAllocation := historicalRegistry.ActiveAllocations[6]
+	if historicalAllocation.TrackID != event179V1TrackID || historicalAllocation.FirstEvent != 179 || historicalAllocation.LastEvent != 179 {
+		t.Fatal("Event179 historical registry allocation identity drifted")
+	}
+
 	parents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", bindingRef))
 	if len(parents) != 2 || parents[1] != routingCommit {
 		t.Fatal("Event179 implementation is not direct child of routing")
@@ -168,7 +179,7 @@ func TestEvent179IsolatedGameCanarySupervisorAllocationV1ContractAndOptionalRece
 	event176NonOverlapKeys(t, files, wantFiles)
 	for _, p := range wantFiles {
 		want := event176NonOverlapString(t, files, p)
-		if !event176CapabilityValidSHA256(want) || event176CapabilitySHA256(event176CapabilityReadFile(t, root, p)) != want {
+		if !event176CapabilityValidSHA256(want) || event176CapabilitySHA256(event176GitFileBytes(t, root, bindingRef, p)) != want {
 			t.Fatalf("Event179 receipt byte binding mismatch: %s", p)
 		}
 	}
