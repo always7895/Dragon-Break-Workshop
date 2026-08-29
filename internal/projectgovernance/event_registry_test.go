@@ -428,8 +428,8 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	if historical.FirstEvent != 1 || historical.LastEvent != registry.LatestValidatedEvent || !historical.ReallocationProhibited {
 		t.Fatalf("historical range is not closed against reallocation: %+v", historical)
 	}
-	if len(registry.ActiveAllocations) != 6 {
-		t.Fatalf("active allocation count = %d, want exactly six", len(registry.ActiveAllocations))
+	if len(registry.ActiveAllocations) != 7 {
+		t.Fatalf("active allocation count = %d, want exactly seven", len(registry.ActiveAllocations))
 	}
 	if allocation := registry.ActiveAllocations[0]; allocation.TrackID != "event173-runtime-operational-execution-fresh-runtime-use-authorization-admission" || allocation.FirstEvent != 173 || allocation.LastEvent != 173 {
 		t.Fatalf("unexpected Event173 allocation: %+v", allocation)
@@ -448,6 +448,9 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	}
 	if allocation := registry.ActiveAllocations[5]; allocation.TrackID != "event178-mcm-config-adapter-engine-phase-d" || allocation.FirstEvent != 178 || allocation.LastEvent != 178 {
 		t.Fatalf("unexpected Event178 allocation: %+v", allocation)
+	}
+	if allocation := registry.ActiveAllocations[6]; allocation.TrackID != "event179-isolated-game-canary-supervisor-phase-e" || allocation.FirstEvent != 179 || allocation.LastEvent != 179 {
+		t.Fatalf("unexpected Event179 allocation: %+v", allocation)
 	}
 	if err := validateNextUnallocatedEvent(registry); err != nil {
 		t.Fatal(err)

@@ -38,9 +38,14 @@
       "track_id": "event178-mcm-config-adapter-engine-phase-d",
       "first_event": 178,
       "last_event": 178
+    },
+    {
+      "track_id": "event179-isolated-game-canary-supervisor-phase-e",
+      "first_event": 179,
+      "last_event": 179
     }
   ],
-  "next_unallocated_event": 179,
+  "next_unallocated_event": 180,
   "allocation_policy": {
     "exact_predecessor_receipt_required": true,
     "non_overlapping_ranges_required": true,
