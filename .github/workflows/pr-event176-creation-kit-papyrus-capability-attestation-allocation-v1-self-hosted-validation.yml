@@ -75,6 +75,7 @@ jobs:
           Write-Host ('EVENT176_BOUND_WORKFLOW_SHA256=' + (Get-FileHash -Algorithm SHA256 -LiteralPath $workflow).Hash)
           Write-Host ('EVENT176_BOUND_ALLOCATION_TEST_SHA256=' + (Get-FileHash -Algorithm SHA256 -LiteralPath 'internal/projectgovernance/event176_creation_kit_papyrus_capability_attestation_allocation_v1_test.go').Hash)
           Write-Host ('EVENT176_BOUND_EVENT175_TEST_SHA256=' + (Get-FileHash -Algorithm SHA256 -LiteralPath $event175AllocationTest).Hash)
+          Write-Host ('EVENT176_BOUND_REGISTRY_TEST_SHA256=' + (Get-FileHash -Algorithm SHA256 -LiteralPath 'internal/projectgovernance/event_registry_test.go').Hash)
           Write-Host 'EVENT176_PHASE_B_SCHEME_B_ISOLATION=PASS'
       - name: Governance, secrets, regressions
         shell: powershell
