@@ -12,11 +12,11 @@ import (
 )
 
 const (
-	event176AllocationContractPath    = "config/event176-creation-kit-papyrus-capability-attestation-allocation-governance-v1-contract.json"
-	event176AllocationReceiptPath     = "config/event176-creation-kit-papyrus-capability-attestation-allocation-governance-v1-validation-receipt.json"
-	event176AllocationWorkflowPath    = ".github/workflows/pr-event176-creation-kit-papyrus-capability-attestation-allocation-v1-self-hosted-validation.yml"
-	event176AllocationTestPath        = "internal/projectgovernance/event176_creation_kit_papyrus_capability_attestation_allocation_v1_test.go"
-	event175ImplementationReceiptPath = "config/event175-local-tool-registry-toolbar-implementation-v1-validation-receipt.json"
+	event176AllocationContractPath               = "config/event176-creation-kit-papyrus-capability-attestation-allocation-governance-v1-contract.json"
+	event176AllocationReceiptPath                = "config/event176-creation-kit-papyrus-capability-attestation-allocation-governance-v1-validation-receipt.json"
+	event176AllocationWorkflowPath               = ".github/workflows/pr-event176-creation-kit-papyrus-capability-attestation-allocation-v1-self-hosted-validation.yml"
+	event176AllocationTestPath                   = "internal/projectgovernance/event176_creation_kit_papyrus_capability_attestation_allocation_v1_test.go"
+	event176PredecessorImplementationReceiptPath = "config/event175-local-tool-registry-toolbar-implementation-v1-validation-receipt.json"
 )
 
 type event176AllocationContract struct {
@@ -156,11 +156,11 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 			t.Fatalf("Event176 required validation property is false: %s", name)
 		}
 	}
-	if contract.PredecessorReceiptPath != event175ImplementationReceiptPath || contract.WorkflowPath != event176AllocationWorkflowPath || contract.RegistryPath != registryPath || contract.RegistryTestPath != registryTestPath || contract.AllocationTestPath != event176AllocationTestPath {
+	if contract.PredecessorReceiptPath != event176PredecessorImplementationReceiptPath || contract.WorkflowPath != event176AllocationWorkflowPath || contract.RegistryPath != registryPath || contract.RegistryTestPath != registryTestPath || contract.AllocationTestPath != event176AllocationTestPath {
 		t.Fatal("Event176 path binding drifted")
 	}
 
-	wantBoundPaths := []string{event176AllocationWorkflowPath, event175ImplementationReceiptPath, registryPath, event176AllocationTestPath}
+	wantBoundPaths := []string{event176AllocationWorkflowPath, event176PredecessorImplementationReceiptPath, registryPath, event176AllocationTestPath}
 	sort.Strings(wantBoundPaths)
 	if got := event175SortedKeys(contract.BoundFileSHA256); !reflect.DeepEqual(got, wantBoundPaths) {
 		t.Fatalf("Event176 bound file set = %#v, want %#v", got, wantBoundPaths)
@@ -177,7 +177,7 @@ func TestEvent176CreationKitPapyrusCapabilityAttestationAllocationV1ContractAndO
 	event176RequireClosedPublicBoundary(t, contract.PublicReleaseBoundary)
 	event176RequireClosedSafetyBoundary(t, contract.SafetyBoundary)
 
-	predecessorCommits := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event175ImplementationReceiptPath))
+	predecessorCommits := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event176PredecessorImplementationReceiptPath))
 	if len(predecessorCommits) != 1 {
 		t.Fatalf("Event175 implementation receipt introduction is not unique: %v", predecessorCommits)
 	}
