@@ -18,9 +18,14 @@
       "track_id": "event174-runtime-operational-execution-gate",
       "first_event": 174,
       "last_event": 174
+    },
+    {
+      "track_id": "event175-local-tool-registry-toolbar-phase-a",
+      "first_event": 175,
+      "last_event": 175
     }
   ],
-  "next_unallocated_event": 175,
+  "next_unallocated_event": 176,
   "allocation_policy": {
     "exact_predecessor_receipt_required": true,
     "non_overlapping_ranges_required": true,
@@ -31,7 +36,7 @@
   "canonical_roadmaps": {
     "runtime_tooling_issue": 63,
     "gap_register_issue": 120,
-    "runtime_tooling_event_numbers_allocated": false
+    "runtime_tooling_event_numbers_allocated": true
   },
   "safety_boundary": {
     "source_promotion_authorized": false,
