@@ -172,6 +172,9 @@ func validatePressurePlanForCanary(plan PressureBoundExpansionPlan) error {
 	if plan.SchemaVersion != PressureBoundExpansionPlanSchemaVersion || plan.ExpansionPlan.SchemaVersion != ExpansionPlanSchemaVersion {
 		return fmt.Errorf("unexpected schema")
 	}
+	if err := validateEmbeddedExpansionPlanForCanary(plan.ExpansionPlan); err != nil {
+		return err
+	}
 	if !plan.ProposalOnly || !plan.EvidenceComplete || !plan.SceneResidencyModelComplete || !plan.ShaderCacheCostModelComplete || !plan.VisualProfileVRAMCostModelComplete {
 		return fmt.Errorf("pressure-bound proposal is incomplete")
 	}
@@ -192,6 +195,38 @@ func validatePressurePlanForCanary(plan PressureBoundExpansionPlan) error {
 	}
 	if plan.PlanSHA256 != pressureBoundExpansionPlanIdentity(plan) {
 		return fmt.Errorf("pressure-bound plan identity drift")
+	}
+	return nil
+}
+
+func validateEmbeddedExpansionPlanForCanary(plan ExpansionPlan) error {
+	if !validUpperSHA256(plan.SemanticInputSHA256) || !validUpperSHA256(plan.PlanSHA256) || plan.PlanSHA256 != expansionPlanIdentity(plan) {
+		return fmt.Errorf("embedded expansion plan identity drift")
+	}
+	solver := plan.Solver
+	if solver == nil {
+		return fmt.Errorf("embedded expansion solver evidence is missing")
+	}
+	if solver.SchemaVersion != ExpansionSolverSchemaVersion || solver.Algorithm != ExpansionSolverAlgorithm {
+		return fmt.Errorf("embedded expansion solver schema or algorithm drift")
+	}
+	if solver.EvaluationBudget <= 0 || solver.RepairAttemptBudget <= 0 || solver.ExclusionReferenceBudget <= 0 || solver.ExclusionByteBudget <= 0 {
+		return fmt.Errorf("embedded expansion solver has invalid resource budgets")
+	}
+	if solver.EvaluationsUsed <= 0 || solver.EvaluationsUsed > solver.EvaluationBudget ||
+		solver.RepairAttemptsUsed <= 0 || solver.RepairAttemptsUsed > solver.RepairAttemptBudget ||
+		solver.ExclusionReferencesUsed < 0 || solver.ExclusionReferencesUsed > solver.ExclusionReferenceBudget ||
+		solver.ExclusionBytesUsed < 0 || solver.ExclusionBytesUsed > solver.ExclusionByteBudget {
+		return fmt.Errorf("embedded expansion solver usage is outside its bounded budget")
+	}
+	if solver.BudgetExhausted || !solver.SearchCompleted || !solver.FeasibleSolutionFound {
+		return fmt.Errorf("embedded expansion solver did not complete with a feasible bounded result")
+	}
+	if !plan.CompleteCandidateAccounting || !solver.CompleteCandidateAccounting {
+		return fmt.Errorf("embedded expansion solver candidate accounting is incomplete")
+	}
+	if solver.GlobalOptimalityProven || solver.GlobalOptimalityClaimed || solver.RealRuntimeQualificationClaimed || solver.SyntheticCapacityQualificationClaimed {
+		return fmt.Errorf("embedded expansion solver opens an unproven optimization or qualification boundary")
 	}
 	return nil
 }

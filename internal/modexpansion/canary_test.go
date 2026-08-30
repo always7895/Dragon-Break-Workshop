@@ -146,6 +146,7 @@ func TestCanaryRollbackCleanupProposalRejectsPerformedRuntimeOrMutationActivity(
 func TestCanaryRollbackCleanupProposalRejectsUpstreamExecutionAuthorityDrift(t *testing.T) {
 	pressurePlan, bundle := testCanaryProposalFixture(t)
 	pressurePlan.ExpansionPlan.ModActivationAuthorized = true
+	pressurePlan.ExpansionPlan.PlanSHA256 = expansionPlanIdentity(pressurePlan.ExpansionPlan)
 	pressurePlan.PlanSHA256 = pressureBoundExpansionPlanIdentity(pressurePlan)
 	bundle.PressureBoundExpansionPlanSHA256 = pressurePlan.PlanSHA256
 	bundle.BundleSHA256 = canaryReviewBundleIdentity(bundle)
@@ -154,6 +155,111 @@ func TestCanaryRollbackCleanupProposalRejectsUpstreamExecutionAuthorityDrift(t *
 	if err == nil || !strings.Contains(err.Error(), "unauthorized execution boundary") {
 		t.Fatalf("expected upstream authority drift rejection, got %v", err)
 	}
+}
+
+func TestPressurePlanForCanaryRejectsEmbeddedPlanIdentityDrift(t *testing.T) {
+	pressurePlan, bundle := testCanaryProposalFixture(t)
+	pressurePlan.ExpansionPlan.SemanticInputSHA256 = strings.Repeat("A", 64)
+	pressurePlan.PlanSHA256 = pressureBoundExpansionPlanIdentity(pressurePlan)
+	bundle.PressureBoundExpansionPlanSHA256 = pressurePlan.PlanSHA256
+	bundle.BundleSHA256 = canaryReviewBundleIdentity(bundle)
+
+	_, err := BuildCanaryRollbackCleanupProposal(pressurePlan, bundle)
+	if err == nil || !strings.Contains(err.Error(), "embedded expansion plan identity drift") {
+		t.Fatalf("expected embedded-plan identity rejection, got %v", err)
+	}
+}
+
+func TestPressurePlanForCanaryRejectsIncompleteSolverEvidence(t *testing.T) {
+	pressurePlan, bundle := testCanaryProposalFixture(t)
+	pressurePlan.ExpansionPlan.Solver = nil
+	pressurePlan.ExpansionPlan.PlanSHA256 = expansionPlanIdentity(pressurePlan.ExpansionPlan)
+	pressurePlan.PlanSHA256 = pressureBoundExpansionPlanIdentity(pressurePlan)
+	bundle.PressureBoundExpansionPlanSHA256 = pressurePlan.PlanSHA256
+	bundle.BundleSHA256 = canaryReviewBundleIdentity(bundle)
+
+	_, err := BuildCanaryRollbackCleanupProposal(pressurePlan, bundle)
+	if err == nil || !strings.Contains(err.Error(), "solver evidence is missing") {
+		t.Fatalf("expected missing solver-evidence rejection, got %v", err)
+	}
+}
+
+func TestPressurePlanForCanaryRejectsSolverBudgetExhaustion(t *testing.T) {
+	pressurePlan, bundle := testCanaryProposalFixture(t)
+	pressurePlan.ExpansionPlan.Solver.BudgetExhausted = true
+	pressurePlan.ExpansionPlan.Solver.SearchCompleted = false
+	pressurePlan.ExpansionPlan.Solver.FeasibleSolutionFound = false
+	pressurePlan.ExpansionPlan.PlanSHA256 = expansionPlanIdentity(pressurePlan.ExpansionPlan)
+	pressurePlan.PlanSHA256 = pressureBoundExpansionPlanIdentity(pressurePlan)
+	bundle.PressureBoundExpansionPlanSHA256 = pressurePlan.PlanSHA256
+	bundle.BundleSHA256 = canaryReviewBundleIdentity(bundle)
+
+	_, err := BuildCanaryRollbackCleanupProposal(pressurePlan, bundle)
+	if err == nil || !strings.Contains(err.Error(), "solver did not complete with a feasible bounded result") {
+		t.Fatalf("expected exhausted-solver rejection, got %v", err)
+	}
+}
+
+func TestPressurePlanForCanaryRejectsSolverSchemaOrAlgorithmDrift(t *testing.T) {
+	for _, mutate := range []func(*ExpansionSolverEvidence){
+		func(solver *ExpansionSolverEvidence) { solver.SchemaVersion = "unknown" },
+		func(solver *ExpansionSolverEvidence) { solver.Algorithm = "unknown" },
+	} {
+		pressurePlan, bundle := testCanaryProposalFixture(t)
+		mutate(pressurePlan.ExpansionPlan.Solver)
+		rebindPressurePlanForCanaryTest(&pressurePlan, &bundle)
+
+		_, err := BuildCanaryRollbackCleanupProposal(pressurePlan, bundle)
+		if err == nil || !strings.Contains(err.Error(), "solver schema or algorithm drift") {
+			t.Fatalf("expected solver schema/algorithm rejection, got %v", err)
+		}
+	}
+}
+
+func TestPressurePlanForCanaryRejectsSolverUsageOutsideBudget(t *testing.T) {
+	pressurePlan, bundle := testCanaryProposalFixture(t)
+	pressurePlan.ExpansionPlan.Solver.EvaluationsUsed = pressurePlan.ExpansionPlan.Solver.EvaluationBudget + 1
+	rebindPressurePlanForCanaryTest(&pressurePlan, &bundle)
+
+	_, err := BuildCanaryRollbackCleanupProposal(pressurePlan, bundle)
+	if err == nil || !strings.Contains(err.Error(), "usage is outside its bounded budget") {
+		t.Fatalf("expected solver usage rejection, got %v", err)
+	}
+}
+
+func TestPressurePlanForCanaryRejectsIncompleteCandidateAccounting(t *testing.T) {
+	pressurePlan, bundle := testCanaryProposalFixture(t)
+	pressurePlan.ExpansionPlan.Solver.CompleteCandidateAccounting = false
+	rebindPressurePlanForCanaryTest(&pressurePlan, &bundle)
+
+	_, err := BuildCanaryRollbackCleanupProposal(pressurePlan, bundle)
+	if err == nil || !strings.Contains(err.Error(), "candidate accounting is incomplete") {
+		t.Fatalf("expected candidate-accounting rejection, got %v", err)
+	}
+}
+
+func TestPressurePlanForCanaryRejectsSolverQualificationClaims(t *testing.T) {
+	for _, mutate := range []func(*ExpansionSolverEvidence){
+		func(solver *ExpansionSolverEvidence) { solver.GlobalOptimalityClaimed = true },
+		func(solver *ExpansionSolverEvidence) { solver.RealRuntimeQualificationClaimed = true },
+		func(solver *ExpansionSolverEvidence) { solver.SyntheticCapacityQualificationClaimed = true },
+	} {
+		pressurePlan, bundle := testCanaryProposalFixture(t)
+		mutate(pressurePlan.ExpansionPlan.Solver)
+		rebindPressurePlanForCanaryTest(&pressurePlan, &bundle)
+
+		_, err := BuildCanaryRollbackCleanupProposal(pressurePlan, bundle)
+		if err == nil || !strings.Contains(err.Error(), "unproven optimization or qualification boundary") {
+			t.Fatalf("expected solver qualification rejection, got %v", err)
+		}
+	}
+}
+
+func rebindPressurePlanForCanaryTest(pressurePlan *PressureBoundExpansionPlan, bundle *CanaryReviewBundle) {
+	pressurePlan.ExpansionPlan.PlanSHA256 = expansionPlanIdentity(pressurePlan.ExpansionPlan)
+	pressurePlan.PlanSHA256 = pressureBoundExpansionPlanIdentity(*pressurePlan)
+	bundle.PressureBoundExpansionPlanSHA256 = pressurePlan.PlanSHA256
+	bundle.BundleSHA256 = canaryReviewBundleIdentity(*bundle)
 }
 
 func TestCanaryRollbackCleanupProposalIsDeterministicAcrossReviewOrder(t *testing.T) {
