@@ -17,6 +17,19 @@ The machine-readable allocation authority is `config/project-event-registry.json
 - Event180 is allocated to Action and Animation Scenario Runner Phase F.
 - Event181 is the next unallocated product identity.
 
+<!-- BEGIN MACHINE-READABLE EVENT REGISTRY MIRROR -->
+latest_independently_validated_event=172
+active_allocation=173..173:event173-runtime-operational-execution-fresh-runtime-use-authorization-admission
+active_allocation=174..174:event174-runtime-operational-execution-gate
+active_allocation=175..175:event175-local-tool-registry-toolbar-phase-a
+active_allocation=176..176:event176-creation-kit-papyrus-capability-attestation-phase-b
+active_allocation=177..177:event177-unified-runtime-settings-contract-phase-c
+active_allocation=178..178:event178-mcm-config-adapter-engine-phase-d
+active_allocation=179..179:event179-isolated-game-canary-supervisor-phase-e
+active_allocation=180..180:event180-action-animation-scenario-runner-phase-f
+next_unallocated_event=181
+<!-- END MACHINE-READABLE EVENT REGISTRY MIRROR -->
+
 Allocation alone never means product completion, runtime qualification, production authority, or public-release authority.
 
 ## Current accepted transition state

@@ -73,10 +73,15 @@ func TestEvent180SourceOfTruthGovernanceSyncV1ContractGuidanceAndTopology(t *tes
 		event180GovSyncTestPath,
 	}
 	event176NonOverlapKeys(t, bound, wantBound)
+	contractIntroductions := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event180GovSyncContractPath))
+	if len(contractIntroductions) != 1 {
+		t.Fatalf("governance-sync contract introductions: %v", contractIntroductions)
+	}
+	contractBindingRef := contractIntroductions[0]
 	for _, p := range wantBound {
 		want := event176NonOverlapString(t, bound, p)
 		if !event176CapabilityValidSHA256(want) ||
-			event176CapabilitySHA256(event176CapabilityReadFile(t, root, p)) != want {
+			event176CapabilitySHA256(event176GitFileBytes(t, root, contractBindingRef, p)) != want {
 			t.Fatalf("governance-sync byte binding mismatch: %s", p)
 		}
 	}
