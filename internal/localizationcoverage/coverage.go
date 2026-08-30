@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"skyrimmodops/supervisor/internal/jsonx"
 )
@@ -95,6 +96,28 @@ type Report struct {
 
 func decodeStrict(data []byte, dst any) error {
 	return jsonx.DecodeOneUnique(data, dst, true, true)
+}
+
+func localizationIDKey(id string) (string, error) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return "", fmt.Errorf("id is empty")
+	}
+	if id != trimmed {
+		return "", fmt.Errorf("id %q has non-canonical surrounding whitespace", id)
+	}
+
+	var key strings.Builder
+	for _, r := range id {
+		canonical := r
+		for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
+			if folded < canonical {
+				canonical = folded
+			}
+		}
+		key.WriteRune(canonical)
+	}
+	return key.String(), nil
 }
 
 func setFrom(values []string, label string) (map[string]struct{}, error) {
@@ -278,10 +301,19 @@ func Validate(policyBytes, inventoryBytes, coverageBytes []byte) (Report, error)
 	seenOrigins := make(map[string]bool, len(requiredOrigins))
 	seenSurfaces := make(map[string]bool, len(requiredSurfaces))
 	sourceByID := make(map[string]SourceEntry, len(inventory.Entries))
+	sourceIDByFold := make(map[string]string, len(inventory.Entries))
 	for index, entry := range inventory.Entries {
-		if strings.TrimSpace(entry.ID) == "" {
-			return Report{}, fmt.Errorf("inventory entry %d has empty id", index)
+		foldKey, err := localizationIDKey(entry.ID)
+		if err != nil {
+			return Report{}, fmt.Errorf("inventory entry %d %w", index, err)
 		}
+		if previous, exists := sourceIDByFold[foldKey]; exists {
+			if previous == entry.ID {
+				return Report{}, fmt.Errorf("duplicate inventory id %q", entry.ID)
+			}
+			return Report{}, fmt.Errorf("case-fold-equivalent inventory ids %q and %q", previous, entry.ID)
+		}
+		sourceIDByFold[foldKey] = entry.ID
 		if _, exists := sourceByID[entry.ID]; exists {
 			return Report{}, fmt.Errorf("duplicate inventory id %q", entry.ID)
 		}
@@ -329,8 +361,20 @@ func Validate(policyBytes, inventoryBytes, coverageBytes []byte) (Report, error)
 	}
 
 	seenCoverage := make(map[string]bool, len(coverage.Entries))
+	seenCoverageFold := make(map[string]string, len(coverage.Entries))
 	report := Report{Total: len(inventory.Entries)}
 	for index, entry := range coverage.Entries {
+		foldKey, err := localizationIDKey(entry.ID)
+		if err != nil {
+			return Report{}, fmt.Errorf("coverage entry %d %w", index, err)
+		}
+		if previous, exists := seenCoverageFold[foldKey]; exists {
+			if previous == entry.ID {
+				return Report{}, fmt.Errorf("duplicate coverage id %q", entry.ID)
+			}
+			return Report{}, fmt.Errorf("case-fold-equivalent coverage ids %q and %q", previous, entry.ID)
+		}
+		seenCoverageFold[foldKey] = entry.ID
 		source, exists := sourceByID[entry.ID]
 		if !exists {
 			return Report{}, fmt.Errorf("coverage entry %d references unknown id %q", index, entry.ID)
