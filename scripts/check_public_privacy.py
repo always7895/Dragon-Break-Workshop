@@ -5,15 +5,21 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import os
 import re
 import stat
 import sys
-from pathlib import Path
+import zipfile
+from pathlib import Path, PurePosixPath
 from typing import List, Optional, Set, Tuple
 
 DEFAULT_MAX_FILE_BYTES = 64 << 20
+DEFAULT_MAX_ARCHIVE_ENTRIES = 4096
+DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 256 << 20
 FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+ARCHIVE_SUFFIXES = (".zip",)
+NESTED_ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".tar", ".tgz", ".gz", ".bz2", ".xz")
 
 TEXT_RULES = (
     ("windows_absolute_path", re.compile(r"(?i)(?<![A-Za-z0-9])[A-Z]:[\\/][^\r\n\"']+")),
@@ -50,6 +56,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--forbid-repository", default="", help="private development repository identity to reject")
     parser.add_argument("--forbid-term", action="append", default=[], help="additional private identity term to reject; may be repeated")
     parser.add_argument("--max-file-bytes", type=int, default=DEFAULT_MAX_FILE_BYTES)
+    parser.add_argument("--max-archive-entries", type=int, default=DEFAULT_MAX_ARCHIVE_ENTRIES)
+    parser.add_argument(
+        "--max-archive-uncompressed-bytes",
+        type=int,
+        default=DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+    )
     return parser.parse_args()
 
 
@@ -152,10 +164,100 @@ def read_stable_regular_file(path: Path, max_file_bytes: int) -> Tuple[Optional[
     return data, None
 
 
-def scan(root: Path, forbidden_terms: List[str], max_file_bytes: int) -> List[Tuple[str, str]]:
+def scan_zip_archive(
+    data: bytes,
+    archive_rel: str,
+    forbidden_terms: List[str],
+    max_file_bytes: int,
+    max_archive_entries: int,
+    max_archive_uncompressed_bytes: int,
+) -> List[Tuple[str, str]]:
     findings: List[Tuple[str, str]] = []
-    if max_file_bytes <= 0:
-        raise ValueError("max file bytes must be positive")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except (OSError, zipfile.BadZipFile):
+        return [(archive_rel, "invalid_zip_archive")]
+    with archive:
+        infos = archive.infolist()
+        if len(infos) > max_archive_entries:
+            return [(archive_rel, "archive_entry_limit_exceeded")]
+        total_uncompressed = 0
+        seen_members: dict[str, str] = {}
+        readable: List[Tuple[zipfile.ZipInfo, str, str]] = []
+        for info in infos:
+            raw_name = info.filename
+            normalized = raw_name.replace("\\", "/")
+            member_path = PurePosixPath(normalized)
+            member_rel = "{}!/{}".format(archive_rel, normalized)
+            if (
+                not normalized
+                or "\x00" in normalized
+                or normalized.startswith("/")
+                or re.match(r"(?i)^[a-z]:", normalized)
+                or any(part in ("", ".", "..") for part in normalized.rstrip("/").split("/"))
+            ):
+                findings.append((member_rel, "archive_member_path_unsafe"))
+                continue
+            folded = member_path.as_posix().casefold()
+            prior = seen_members.get(folded)
+            if prior is not None:
+                findings.append((member_rel, "casefold_archive_member_collision"))
+                continue
+            seen_members[folded] = member_path.as_posix()
+            for code in sorted(scan_text(member_path.as_posix(), forbidden_terms)):
+                findings.append((member_rel, code))
+            if info.flag_bits & 0x1:
+                findings.append((member_rel, "encrypted_archive_member_not_allowed"))
+                continue
+            mode = (info.external_attr >> 16) & 0xFFFF
+            if mode and stat.S_ISLNK(mode):
+                findings.append((member_rel, "archive_symlink_member_not_allowed"))
+                continue
+            if info.is_dir():
+                continue
+            if member_path.suffix.casefold() in NESTED_ARCHIVE_SUFFIXES:
+                findings.append((member_rel, "nested_archive_not_allowed"))
+                continue
+            if info.file_size < 0 or info.file_size > max_file_bytes:
+                findings.append((member_rel, "archive_member_oversize"))
+                continue
+            total_uncompressed += info.file_size
+            if total_uncompressed > max_archive_uncompressed_bytes:
+                findings.append((archive_rel, "archive_uncompressed_limit_exceeded"))
+                break
+            readable.append((info, member_path.as_posix(), member_rel))
+        else:
+            for info, _normalized, member_rel in readable:
+                try:
+                    with archive.open(info, "r") as member:
+                        member_data = member.read(max_file_bytes + 1)
+                except (OSError, RuntimeError, zipfile.BadZipFile):
+                    findings.append((member_rel, "archive_member_read_failed"))
+                    continue
+                if len(member_data) > max_file_bytes:
+                    findings.append((member_rel, "archive_member_oversize"))
+                    continue
+                if len(member_data) != info.file_size:
+                    findings.append((member_rel, "archive_member_size_mismatch"))
+                    continue
+                codes: Set[str] = set()
+                for view in decode_views(member_data):
+                    codes.update(scan_text(view, forbidden_terms))
+                for code in sorted(codes):
+                    findings.append((member_rel, code))
+    return findings
+
+
+def scan(
+    root: Path,
+    forbidden_terms: List[str],
+    max_file_bytes: int,
+    max_archive_entries: int = DEFAULT_MAX_ARCHIVE_ENTRIES,
+    max_archive_uncompressed_bytes: int = DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+) -> List[Tuple[str, str]]:
+    findings: List[Tuple[str, str]] = []
+    if max_file_bytes <= 0 or max_archive_entries <= 0 or max_archive_uncompressed_bytes <= 0:
+        raise ValueError("scan limits must be positive")
     try:
         root_info = root.lstat()
     except OSError as exc:
@@ -236,7 +338,15 @@ def scan(root: Path, forbidden_terms: List[str], max_file_bytes: int) -> List[Tu
                 findings.append((rel, "reparse_point_not_allowed"))
                 continue
             if stat.S_ISDIR(info.st_mode):
-                child_directories.append((Path(entry.path), relative_path, info))
+                try:
+                    child_info = Path(entry.path).lstat()
+                except OSError:
+                    findings.append((rel, "directory_stat_failed"))
+                    continue
+                if stat.S_ISLNK(child_info.st_mode) or is_reparse_point(child_info) or not stat.S_ISDIR(child_info.st_mode):
+                    findings.append((rel, "directory_identity_or_type_changed_before_scan"))
+                    continue
+                child_directories.append((Path(entry.path), relative_path, child_info))
                 continue
             data, error_code = read_stable_regular_file(Path(entry.path), max_file_bytes)
             if error_code is not None:
@@ -250,6 +360,17 @@ def scan(root: Path, forbidden_terms: List[str], max_file_bytes: int) -> List[Tu
                 codes.update(scan_text(view, forbidden_terms))
             for code in sorted(codes):
                 findings.append((rel, code))
+            if Path(entry.name).suffix.casefold() in ARCHIVE_SUFFIXES:
+                findings.extend(
+                    scan_zip_archive(
+                        data,
+                        rel,
+                        forbidden_terms,
+                        max_file_bytes,
+                        max_archive_entries,
+                        max_archive_uncompressed_bytes,
+                    )
+                )
         for child in reversed(child_directories):
             pending.append(child)
 
@@ -267,7 +388,13 @@ def main() -> int:
         owner = resolved_required_identity(args.forbid_owner, "GITHUB_REPOSITORY_OWNER", "private owner")
         repository = resolved_required_identity(args.forbid_repository, "GITHUB_REPOSITORY", "private repository")
         forbidden_terms = normalized_forbidden_terms(owner, repository, args.forbid_term)
-        findings = scan(root, forbidden_terms, args.max_file_bytes)
+        findings = scan(
+            root,
+            forbidden_terms,
+            args.max_file_bytes,
+            args.max_archive_entries,
+            args.max_archive_uncompressed_bytes,
+        )
     except Exception as exc:
         print("PUBLIC_PRIVACY_SCAN=ERROR type={}".format(type(exc).__name__), file=sys.stderr)
         return 3
