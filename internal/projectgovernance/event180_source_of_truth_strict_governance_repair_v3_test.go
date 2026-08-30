@@ -105,8 +105,23 @@ func TestEvent180SourceOfTruthStrictGovernanceRepairV3ContractAndOptionalReceipt
 	if err := strictRepairExactKeys(bound, wantBound); err != nil {
 		t.Fatal(err)
 	}
+	bindingRef := "HEAD"
+	receiptTouch := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", strictRepairReceipt))
+	if len(receiptTouch) > 1 {
+		t.Fatal("strict repair receipt introduction is not unique")
+	}
+	if len(receiptTouch) == 1 {
+		receiptParents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", receiptTouch[0]))
+		if len(receiptParents) != 2 {
+			t.Fatal("strict repair receipt must have one parent")
+		}
+		bindingRef = receiptParents[1]
+	}
 	for _, path := range wantBound {
-		assertStrictRepairHash(t, root, strictRepairString(bound, path), path)
+		want := strictRepairString(bound, path)
+		if !event176CapabilityValidSHA256(want) || event176CapabilitySHA256(event176GitFileBytes(t, root, bindingRef, path)) != want {
+			t.Fatalf("strict repair implementation-parent SHA-256 mismatch: %s", path)
+		}
 	}
 
 	workflowTouch := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", strictRepairWorkflow))
@@ -123,11 +138,6 @@ func TestEvent180SourceOfTruthStrictGovernanceRepairV3ContractAndOptionalReceipt
 		t.Fatalf("strict repair routing delta: %v", delta)
 	}
 
-	bindingRef := "HEAD"
-	receiptTouch := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", strictRepairReceipt))
-	if len(receiptTouch) > 1 {
-		t.Fatal("strict repair receipt introduction is not unique")
-	}
 	if len(receiptTouch) == 1 {
 		parents = strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", receiptTouch[0]))
 		if len(parents) != 2 {
