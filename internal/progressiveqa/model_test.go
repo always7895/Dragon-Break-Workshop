@@ -45,6 +45,10 @@ func TestRuntimePASSRequiresAuthoritySignalsAndNonSyntheticEvidence(t *testing.T
 	mutations := []func(*Evidence){
 		func(e *Evidence) { e.RuntimeAuthorized = false },
 		func(e *Evidence) { e.IndependentRuntimeSignals = 1 },
+		func(e *Evidence) { e.RuntimeSignals = nil },
+		func(e *Evidence) { e.RuntimeSignals[1].SourceSHA256 = e.RuntimeSignals[0].SourceSHA256 },
+		func(e *Evidence) { e.RuntimeSignals[1].EvidenceSHA256 = e.RuntimeSignals[0].EvidenceSHA256 },
+		func(e *Evidence) { e.RuntimeSignals[0].EvidenceSHA256 = "invalid" },
 		func(e *Evidence) { e.SyntheticOnly = true },
 	}
 	for _, mutate := range mutations {
@@ -116,6 +120,10 @@ func validRequest(target Lane) Request {
 			record.Status = AutomatedRuntimePass
 			record.RuntimeAuthorized = true
 			record.IndependentRuntimeSignals = 2
+			record.RuntimeSignals = []RuntimeSignal{
+				{SourceSHA256: strings.Repeat("1", 64), EvidenceSHA256: strings.Repeat("3", 64)},
+				{SourceSHA256: strings.Repeat("2", 64), EvidenceSHA256: strings.Repeat("4", 64)},
+			}
 			record.SyntheticOnly = false
 		}
 		records = append(records, record)

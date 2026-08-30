@@ -38,15 +38,21 @@ type Identity struct {
 	OutputSHA256  string `json:"output_sha256"`
 }
 
+type RuntimeSignal struct {
+	SourceSHA256   string `json:"source_sha256"`
+	EvidenceSHA256 string `json:"evidence_sha256"`
+}
+
 type Evidence struct {
-	Lane                      Lane      `json:"lane"`
-	Status                    Status    `json:"status"`
-	Identity                  Identity  `json:"identity"`
-	CompletedAt               time.Time `json:"completed_at"`
-	ReusableUntil             time.Time `json:"reusable_until"`
-	RuntimeAuthorized         bool      `json:"runtime_authorized"`
-	IndependentRuntimeSignals int       `json:"independent_runtime_signals"`
-	SyntheticOnly             bool      `json:"synthetic_only"`
+	Lane                      Lane            `json:"lane"`
+	Status                    Status          `json:"status"`
+	Identity                  Identity        `json:"identity"`
+	CompletedAt               time.Time       `json:"completed_at"`
+	ReusableUntil             time.Time       `json:"reusable_until"`
+	RuntimeAuthorized         bool            `json:"runtime_authorized"`
+	IndependentRuntimeSignals int             `json:"independent_runtime_signals"`
+	RuntimeSignals            []RuntimeSignal `json:"runtime_signals,omitempty"`
+	SyntheticOnly             bool            `json:"synthetic_only"`
 }
 
 type Request struct {
@@ -96,16 +102,40 @@ func Evaluate(req Request) Decision {
 			return rejectWith(reused, "evidence is future-dated, expired, or has an invalid reuse interval", expectedLane)
 		}
 		if i < 2 {
-			if record.Status != StaticPass || record.RuntimeAuthorized || record.IndependentRuntimeSignals != 0 {
+			if record.Status != StaticPass || record.RuntimeAuthorized || record.IndependentRuntimeSignals != 0 || len(record.RuntimeSignals) != 0 {
 				return rejectWith(reused, "static lane does not contain an admissible static PASS", expectedLane)
 			}
 		} else if record.Status != AutomatedRuntimePass || !record.RuntimeAuthorized ||
-			record.IndependentRuntimeSignals < 2 || record.SyntheticOnly {
+			record.SyntheticOnly || !validIndependentRuntimeSignals(record) {
 			return rejectWith(reused, "runtime lane lacks authorized non-synthetic multi-signal runtime PASS", expectedLane)
 		}
 		reused = append(reused, expectedLane)
 	}
 	return Decision{Admitted: true, ReusedLanes: reused, Reason: "exact progressive QA evidence remains reusable"}
+}
+
+func validIndependentRuntimeSignals(record Evidence) bool {
+	if record.IndependentRuntimeSignals < 2 || record.IndependentRuntimeSignals != len(record.RuntimeSignals) || len(record.RuntimeSignals) > 16 {
+		return false
+	}
+	sources := make(map[string]struct{}, len(record.RuntimeSignals))
+	evidence := make(map[string]struct{}, len(record.RuntimeSignals))
+	for _, signal := range record.RuntimeSignals {
+		source := strings.ToUpper(signal.SourceSHA256)
+		identity := strings.ToUpper(signal.EvidenceSHA256)
+		if !sha256Pattern.MatchString(source) || !sha256Pattern.MatchString(identity) {
+			return false
+		}
+		if _, exists := sources[source]; exists {
+			return false
+		}
+		if _, exists := evidence[identity]; exists {
+			return false
+		}
+		sources[source] = struct{}{}
+		evidence[identity] = struct{}{}
+	}
+	return true
 }
 
 func laneIndex(lane Lane) int {
