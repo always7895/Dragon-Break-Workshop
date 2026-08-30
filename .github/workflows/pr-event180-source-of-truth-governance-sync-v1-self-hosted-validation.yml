@@ -1,0 +1,239 @@
+name: PR Event180 Source of Truth Governance Sync V1 Validation
+
+on:
+  pull_request:
+    branches:
+      - routing/event180-source-of-truth-governance-sync-v1-20260830
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  GOTOOLCHAIN: local
+  VALIDATION_SHA: ${{ github.event.pull_request.head.sha }}
+  ROUTING_SHA: ${{ github.event.pull_request.base.sha }}
+
+concurrency:
+  group: event180-source-of-truth-governance-sync-v1-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  exact-head-quality:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'validation/event180-source-of-truth-governance-sync-v1-20260830'
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 120
+    steps:
+      - name: Runner safety preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Windows x64 runner required' }
+          if (Test-Path Env:NEXUS_API_KEY) { throw 'NEXUS_API_KEY must be absent from read-only validation' }
+          git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Exact topology and governance-sync delta
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD).Trim() -ne $env:VALIDATION_SHA) { throw 'Exact-head mismatch' }
+
+          $workflow='.github/workflows/pr-event180-source-of-truth-governance-sync-v1-self-hosted-validation.yml'
+          $predReceipt='config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json'
+          $predWorkflow='.github/workflows/pr-event180-phase-f-to-phase-g-non-overlap-determination-v3-self-hosted-validation.yml'
+
+          $predTouch=@(git log --format=%H -- $predReceipt | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          if ($predTouch.Count -ne 1) { throw 'Accepted predecessor receipt introduction is not unique' }
+          $pred=$predTouch[0].Trim()
+          $predParents=@((git rev-list --parents -n 1 $pred).Trim() -split '\s+')
+          if ($predParents.Count -ne 2) { throw 'Accepted predecessor receipt is not single-parent' }
+          $predImpl=$predParents[1]
+          $predReceiptDelta=@(git diff-tree --no-commit-id --name-only -r $predImpl $pred)
+          if ($predReceiptDelta.Count -ne 1 -or $predReceiptDelta[0].Replace('\','/') -ne $predReceipt) { throw 'Accepted predecessor receipt is not receipt-only' }
+
+          $predWorkflowTouch=@(git log --format=%H -- $predWorkflow | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          if ($predWorkflowTouch.Count -ne 1) { throw 'Accepted predecessor workflow introduction is not unique' }
+          $predRouting=$predWorkflowTouch[0].Trim()
+          $predImplParents=@((git rev-list --parents -n 1 $predImpl).Trim() -split '\s+')
+          if ($predImplParents.Count -ne 2 -or $predImplParents[1] -ne $predRouting) { throw 'Accepted predecessor implementation is not one direct routing child' }
+          $predWorkflowTree=(git rev-parse "$predRouting`:.github/workflows").Trim()
+          if ((git rev-parse "$predImpl`:.github/workflows").Trim() -ne $predWorkflowTree -or
+              (git rev-parse "$pred`:.github/workflows").Trim() -ne $predWorkflowTree) { throw 'Accepted predecessor workflow tree drifted' }
+          if ((git rev-parse "$pred`:$predReceipt").Trim() -ne (git rev-parse "HEAD:$predReceipt").Trim()) { throw 'Accepted predecessor receipt bytes drifted' }
+
+          $rp=@((git rev-list --parents -n 1 $env:ROUTING_SHA).Trim() -split '\s+')
+          if ($rp.Count -ne 2 -or $rp[1] -ne $pred) { throw 'Governance routing is not direct accepted-predecessor child' }
+          $routeDelta=@(git diff-tree --no-commit-id --name-only -r $pred $env:ROUTING_SHA)
+          if ($routeDelta.Count -ne 1 -or $routeDelta[0].Replace('\','/') -ne $workflow) { throw 'Governance routing is not workflow-only' }
+
+          $required=@(
+            'AGENTS.md',
+            'docs/PROJECT_GOVERNANCE.md',
+            '.codex/AGENTS.md',
+            'config/event180-source-of-truth-governance-sync-v1-contract.json',
+            'internal/projectgovernance/event180_source_of_truth_governance_sync_v1_test.go'
+          )
+          $receipt='config/event180-source-of-truth-governance-sync-v1-validation-receipt.json'
+          $changed=@(git diff --name-only "$env:ROUTING_SHA...HEAD" | ForEach-Object { $_.Replace('\','/') })
+          foreach($p in $changed){ if (($required + $receipt) -notcontains $p) { throw "Unexpected governance-sync delta: $p" } }
+          foreach($p in $required){ if ($changed -notcontains $p) { throw "Missing governance-sync delta: $p" } }
+          $want=$required.Count; if($changed -contains $receipt){$want++}
+          if($changed.Count -ne $want){throw 'Governance-sync delta cardinality mismatch'}
+
+          if (Test-Path -LiteralPath $receipt) {
+            $receiptTouch=@(git log --format=%H -- $receipt | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            if ($receiptTouch.Count -ne 1 -or $receiptTouch[0].Trim() -ne $env:VALIDATION_SHA) { throw 'Governance receipt must be uniquely introduced at exact validation head' }
+            $hp=@((git rev-list --parents -n 1 $env:VALIDATION_SHA).Trim() -split '\s+')
+            if($hp.Count -ne 2){throw 'Governance receipt head must have exactly one parent'}
+            $impl=$hp[1]
+            $receiptDelta=@(git diff-tree --no-commit-id --name-only -r $impl $env:VALIDATION_SHA)
+            if($receiptDelta.Count -ne 1 -or $receiptDelta[0].Replace('\','/') -ne $receipt){throw 'Governance receipt head is not receipt-only'}
+          } else {
+            $impl=$env:VALIDATION_SHA
+          }
+          $ip=@((git rev-list --parents -n 1 $impl).Trim() -split '\s+')
+          if($ip.Count -ne 2 -or $ip[1] -ne $env:ROUTING_SHA){throw 'Governance implementation is not a direct routing child'}
+          $implDelta=@(git diff-tree --no-commit-id --name-only -r $env:ROUTING_SHA $impl | ForEach-Object { $_.Replace('\','/') })
+          if($implDelta.Count -ne 5){throw 'Governance implementation must contain exactly five files'}
+          foreach($p in $required){if($implDelta -notcontains $p){throw "Governance implementation missing required file: $p"}}
+          $workflowTree=(git rev-parse "$env:ROUTING_SHA`:.github/workflows").Trim()
+          if ((git rev-parse "$impl`:.github/workflows").Trim() -ne $workflowTree -or
+              (git rev-parse 'HEAD:.github/workflows').Trim() -ne $workflowTree) { throw 'Governance workflow tree drifted after routing' }
+
+          foreach($p in @($workflow,$predReceipt)+$required){ Write-Host ('EVENT180_GOVERNANCE_SYNC_BOUND_SHA256 ' + $p + '=' + (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash) }
+          git diff --check "$($env:ROUTING_SHA)...HEAD"; if($LASTEXITCODE){throw 'Governance-sync diff check failed'}
+
+          function Assert-ThreeJobSuccess([string]$sha, [string]$workflowName) {
+            $headers=@{ Authorization="Bearer $env:GH_TOKEN"; Accept='application/vnd.github+json'; 'X-GitHub-Api-Version'='2022-11-28' }
+            $runs=Invoke-RestMethod -Headers $headers -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs?head_sha=$sha&event=pull_request&per_page=100"
+            $ok=@($runs.workflow_runs | Where-Object { $_.name -eq $workflowName -and $_.status -eq 'completed' -and $_.conclusion -eq 'success' } | Sort-Object created_at)
+            if($ok.Count -lt 1){throw 'No successful accepted-predecessor workflow run for required head'}
+            $run=$ok[-1]
+            $jobs=Invoke-RestMethod -Headers $headers -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$($run.id)/jobs?per_page=100"
+            $js=@($jobs.jobs)
+            if($js.Count -ne 3){throw 'Accepted-predecessor workflow did not contain exactly three jobs'}
+            if(@($js | Where-Object { $_.status -ne 'completed' -or $_.conclusion -ne 'success' }).Count){throw 'Accepted-predecessor workflow contains a non-success job'}
+            return [DateTimeOffset]::Parse($run.created_at)
+          }
+          $implTime=Assert-ThreeJobSuccess $predImpl 'PR Event180 Phase F to Phase G Non-Overlap Determination V3 Validation'
+          $receiptTime=Assert-ThreeJobSuccess $pred 'PR Event180 Phase F to Phase G Non-Overlap Determination V3 Validation'
+          if($implTime -ge $receiptTime){throw 'Accepted-predecessor implementation/receipt Actions chronology is invalid'}
+
+          Write-Host 'EVENT180_SOURCE_OF_TRUTH_GOVERNANCE_SYNC_V1_SCHEME_B_ISOLATION=PASS'
+          Write-Host 'EVENT180_GOVERNANCE_SYNC_PREDECESSOR_ACTIONS_CHRONOLOGY=PASS'
+      - name: Governance, privacy, secrets, regressions, race classification
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          go mod verify; if($LASTEXITCODE){throw 'go mod verify failed'}
+          $u=@(gofmt -l .); if($u.Count){$u|ForEach-Object{Write-Host $_};throw 'gofmt failed'}
+          go run ./cmd/modops-secret-scan --root .; if($LASTEXITCODE){throw 'UTF-8 secret scan failed'}
+          go run ./cmd/modops-utf16-secret-scan --root .; if($LASTEXITCODE){throw 'UTF-16 secret scan failed'}
+          go test -run '^(TestEvent180SourceOfTruthGovernanceSyncV1ContractGuidanceAndTopology|TestEvent180PhaseFToPhaseGNonOverlapDeterminationV3ContractAndTopology)$' -count=1 ./internal/projectgovernance; if($LASTEXITCODE){throw 'governance-sync continuity failed'}
+          go test -count=1 ./...; if($LASTEXITCODE){throw 'repository regressions failed'}
+          go test -run '^(TestUserScaleSupports3000EnabledModsWithoutHardCap|TestAdaptiveScaleSupports5000EnabledModsWithoutForceFill)$' -count=1 ./internal/modlistplanner; if($LASTEXITCODE){throw 'scale continuity failed'}
+          go vet ./...; if($LASTEXITCODE){throw 'go vet failed'}
+          if($null -eq (Get-Command gcc -ErrorAction SilentlyContinue)){
+            Write-Host 'WINDOWS_RACE=DEFERRED_NO_GCC'; Write-Host 'WINDOWS_RACE_TESTS_EXECUTED=false'; Write-Host 'WINDOWS_RACE_PASS_CLAIM=false'
+          } else {
+            $env:CGO_ENABLED='1'; go test -race -count=1 ./internal/actionanimationscenariorunner ./internal/gamecanarysupervisor ./internal/mcmconfigadapter ./internal/runtimesettingscontract ./internal/localtoolattestation ./internal/localtoolregistry; if($LASTEXITCODE){throw 'Windows race failed'}
+            Write-Host 'WINDOWS_RACE=PASS'; Write-Host 'WINDOWS_RACE_TESTS_EXECUTED=true'; Write-Host 'WINDOWS_RACE_PASS_CLAIM=true'
+          }
+          if(@(git status --porcelain).Count){throw 'validation mutated repository'}
+          Write-Host 'EVENT180_SOURCE_OF_TRUTH_GOVERNANCE_SYNC_V1=PASS'
+          Write-Host 'EVENT176_PHASE_B_REAL_LOCAL_CAPABILITY_EVIDENCE=OUTSTANDING_NOT_SUBSTITUTED'
+          Write-Host 'EVENT179_PHASE_E_RUNTIME_EVIDENCE=RUNTIME_UNKNOWN'
+          Write-Host 'EVENT180_PHASE_F_RUNTIME_EVIDENCE=RUNTIME_UNKNOWN'
+          Write-Host 'EVENT181_PHASE_G_RUNTIME_EVIDENCE=RUNTIME_UNKNOWN'
+          Write-Host 'EVENT181_PHASE_G_MODEL_SCOPE=SYNTHETIC_ISOLATED_ONLY'
+          Write-Host 'EVENT181_MODEL_ONLY_ALLOCATION_ELIGIBLE_AFTER_GOVERNANCE_RECEIPT_HEAD_REVALIDATION=true'
+          Write-Host 'RUNTIME_OR_PRODUCTION_AUTHORITY_GRANTED=false'
+
+  reproducible-windows-and-hardware:
+    needs: exact-head-quality
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 90
+    steps:
+      - shell: powershell
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Reproducible Windows and read-only hardware
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force -Path 'out\a','out\b'|Out-Null
+          $env:CGO_ENABLED='0';$env:GOOS='windows';$env:GOARCH='amd64'
+          foreach($b in 'a','b'){
+            go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o "out\$b\ModOpsSupervisor.exe" ./cmd/modops-supervisor; if($LASTEXITCODE){throw 'supervisor build failed'}
+            go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o "out\$b\ModOpsEvent89AuthVerifier.exe" ./cmd/modops-event89-auth-verifier; if($LASTEXITCODE){throw 'verifier build failed'}
+          }
+          cmd /c 'fc /b out\a\ModOpsSupervisor.exe out\b\ModOpsSupervisor.exe >nul'; if($LASTEXITCODE){throw 'supervisor reproducibility mismatch'}
+          cmd /c 'fc /b out\a\ModOpsEvent89AuthVerifier.exe out\b\ModOpsEvent89AuthVerifier.exe >nul'; if($LASTEXITCODE){throw 'verifier reproducibility mismatch'}
+          $json=@(go run -mod=readonly ./cmd/modops-hardware-profile)-join "`r`n"; if($LASTEXITCODE){throw 'hardware collector failed'}
+          $p=$json|ConvertFrom-Json
+          if(-not $p.complete -or -not $p.collector.read_only -or -not $p.performance_envelope.max_performance_plan_safe){throw 'hardware profile unsafe'}
+          if($p.collector.network_calls_made -or $p.collector.cloud_calls_made -or $p.collector.credential_material_read -or $p.collector.game_or_mo2_writes){throw 'hardware collector safety mismatch'}
+          Remove-Item -LiteralPath 'out' -Recurse -Force
+          if(@(git status --porcelain).Count){throw 'reproducibility/hardware lane left a dirty tree'}
+          Write-Host 'EVENT180_GOVERNANCE_SYNC_REPRODUCIBLE_WINDOWS=PASS'; Write-Host 'EVENT180_GOVERNANCE_SYNC_READ_ONLY_HARDWARE=PASS'
+
+  codeql-self-hosted:
+    needs: exact-head-quality
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 90
+    steps:
+      - shell: powershell
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.VALIDATION_SHA }}
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - uses: github/codeql-action/init@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
+        with:
+          languages: go
+          build-mode: autobuild
+          ram: 4096
+          threads: 1
+      - uses: github/codeql-action/autobuild@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
+      - uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
+        with:
+          output: codeql-results-${{ github.run_id }}-${{ github.run_attempt }}
+          upload: never
+          upload-database: false
+          ram: 4096
+          threads: 1
+      - name: Validate SARIF and clean tree
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $d=Join-Path $env:GITHUB_WORKSPACE "codeql-results-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $files=@(Get-ChildItem -LiteralPath $d -Recurse -File -Filter '*.sarif'); if($files.Count -lt 1){throw 'No SARIF produced'}
+          $producers=0
+          foreach($f in $files){$s=([IO.File]::ReadAllText($f.FullName,[Text.Encoding]::UTF8)|ConvertFrom-Json);if($s.version -ne '2.1.0' -or @($s.runs).Count -lt 1){throw 'Invalid SARIF'};foreach($r in @($s.runs)){if($null -ne $r.tool.driver -and [string]$r.tool.driver.name -match 'CodeQL'){$producers++};foreach($i in @($r.invocations)){if($null -ne $i.executionSuccessful -and -not [bool]$i.executionSuccessful){throw 'SARIF invocation failed'}}}}
+          if($producers -lt 1){throw 'No CodeQL producer run'}
+          Remove-Item -LiteralPath $d -Recurse -Force
+          if(@(git status --porcelain).Count){throw 'CodeQL lane left a dirty tree'}
+          Write-Host 'EVENT180_GOVERNANCE_SYNC_CODEQL_SARIF=PASS'
