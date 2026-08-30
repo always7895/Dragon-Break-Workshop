@@ -1,51 +1,53 @@
-# Event 90 — Autonomous Development Agent Contract
+# Skyrim ModOps development agent contract
 
-Event 89 is formally accepted as `PASS_HUMAN_AUTHORIZATION_ARTIFACT_ACCEPTED_NO_PRODUCTION_AUTH`.
+This repository is governed by the standing Event90 development-only policy. Development work may continue without per-gate human confirmation while all fail-closed evidence, privacy, and runtime-safety invariants remain satisfied.
 
-The standing Event90 development policy permits development orchestration to continue without a separate per-gate human confirmation. Development orchestration includes branch creation, source changes, fail-closed repairs, tests/static analysis, CI, reproducible builds, evidence packaging, and draft PR staging.
+## Current validated development state
 
-## Development orchestration
+- Event180 Phase F Action and Animation Scenario Runner has an independently revalidated model-only receipt.
+- The corrected Event180 Phase F to Phase G non-overlap determination has an independently revalidated non-self-validating receipt.
+- The canonical accepted determination receipt is `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`.
+- Event181 is the next unallocated product event and is reserved only for a later bounded Phase G Visual and Lighting Configuration/QA Harness model checkpoint.
+- Phase B real local Creation Kit/Papyrus capability evidence remains `OUTSTANDING_NOT_SUBSTITUTED`.
+- Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`.
+- Phase E, Phase F, and any future Phase G development model remain `SYNTHETIC_ISOLATED_ONLY` until separately authorized real runtime evidence exists.
+- Superseded or diagnostic determination/allocation checkpoints are not accepted predecessors and may not be used to bypass the canonical receipt chain.
 
-1. Do not stop solely to request another per-gate development confirmation.
-2. Continue development automatically while evidence and safety invariants remain satisfied.
-3. On source/CI/test failures, diagnose and apply the narrowest fail-closed development repair, then rerun the relevant validation.
-4. Keep development changes on development branches / draft PRs unless a separate production-source-promotion instruction exists.
-5. Runtime supervisor safety invariants remain unchanged; do not weaken `pipeline_not_autorun`, `live_write_prohibited`, or background AI invocation restrictions merely to make development automation easier.
+## Required development sequencing
+
+1. Keep routing, implementation, receipt, and receipt-head validation separated.
+2. Routing must be a workflow-only direct child of the exact accepted predecessor receipt.
+3. Implementation must be exactly one direct child of routing and contain only the bounded checkpoint delta.
+4. Validate the exact implementation head before creating a receipt.
+5. Create a non-self-validating, single-parent, receipt-only child that binds implementation-parent bytes and never binds itself.
+6. Independently validate the exact receipt-containing head.
+7. Keep the checkpoint Draft and unmerged.
+8. Never treat allocation, static tests, synthetic fixtures, skipped jobs, startup failures, zero-step jobs, or unassigned-runner jobs as runtime evidence or PASS.
+
+The next product checkpoint after successful independent validation of the dedicated source-of-truth governance sync is Event181 Phase G bounded model-only allocation. That allocation may not claim runtime authorization, runtime evidence, Game/MO2 access, or operational capacity.
 
 ## Local executor / subagent role
 
-Local executors remain test, validation, real-machine verification, and evidence-reporting agents. They must not independently mutate protected production state or guess uninspected source changes.
+Local executors are validation and evidence-reporting agents. They may run approved read-only validation entry points and collect bounded evidence, but they must not independently mutate protected production state, guess uninspected source changes, enter credentials, or widen runtime authority.
 
-Allowed local actions include executing official validation entry points, collecting exact hashes/logs/receipts, and returning PASS/FAIL evidence. Source changes and fail-closed development repairs are performed through the controlled development/GitHub workflow.
+Source changes and fail-closed repairs are performed only through the controlled development workflow. On source, CI, or test failure, apply the narrowest development repair and rerun the affected validation plus required regressions.
 
-## Production boundary
+## Runtime supervisor invariants
 
-The Event90 standing development policy does not itself authorize:
+Do not weaken `pipeline_not_autorun`, `live_write_prohibited`, authorization freshness, exclusive ownership, rollback, replay safety, post-write verification, or background/cloud invocation restrictions.
 
-- production source promotion to `main`;
-- Formal Profile production writes;
-- production MOD activation;
-- LOOT candidate sort/apply;
-- load-order apply;
-- cloud automatic invocation.
+Development validation does not authorize Game, MO2, or SKSE launch; runtime input injection; runtime screenshot/video/log/GPU-trace capture; filesystem/config/driver/save mutation; process termination; installation; MOD activation/deletion; LOOT or load-order apply; Formal Profile writes; or operational capacity consumption.
 
-Current accepted state:
+## Production and public-release boundary
 
-`EVENT89_FINAL_ACCEPTANCE=PASS_HUMAN_AUTHORIZATION_ARTIFACT_ACCEPTED_NO_PRODUCTION_AUTH`,
-`HUMAN_AUTHORIZATION_ARTIFACT_ACCEPTED=true`,
-`PRODUCTION_COMMIT_COMMAND_AVAILABLE=false`,
-`PRODUCTION_AUTHORIZATION_GATE_AUTHORIZED=false`,
-`PRODUCTION_FORMAL_PROFILE_WRITE_AUTHORIZED=false`,
-`MOD_ACTIVATION=false`,
-`PRODUCTION_MOD_ACTIVATION_AUTHORIZED=false`,
-`LOOT_CANDIDATE_SORT_AUTHORIZED=false`,
-`LOAD_ORDER_APPLY_AUTHORIZED=false`, and
-`CLOUD_AUTOMATIC_INVOCATION=false`.
+The Event90 policy does not authorize source promotion to `main`, production merge, production writes, public release, or cloud automatic invocation.
 
-Event90 policy binding:
+Before any future public snapshot:
 
-- Event89 DEV5 final head: `1985cc2dacbc55f7b178664f4aed8c97fa7be445`
-- Event89 Windows evidence ZIP SHA-256: `117E352EDD29843A7E73B43512B4A2D236B22D674CF2831FF7800AAB24D79202`
-- Event90 development policy SHA-256: `4810E978AC810706332F7F4EDC61679093723D73D2136ADDB775C1CC12A8E7DE`
+- create a clean export without inherited Git history;
+- exclude local absolute paths/profile names, OS account names, development account/owner identity, private repository identity, installation identifiers, workflow/job/check-suite/artifact identifiers, and project-internal development commit/head identities;
+- exclude API keys, tokens, passwords, private keys, cookies, credentials, and `.env` values;
+- run `scripts/check_public_privacy.py` on the clean export and fail closed on any privacy or secret finding;
+- use a separate non-identifying public account or organization if public-owner anonymity is required.
 
-Next behavior: `CONTINUE_DEVELOPMENT_AUTOMATICALLY_WITH_FAIL_CLOSED_PRODUCTION_BOUNDARIES`.
+Next behavior: `CONTINUE_DEVELOPMENT_AUTOMATICALLY_WITH_FAIL_CLOSED_PRODUCTION_AND_RUNTIME_BOUNDARIES`.
