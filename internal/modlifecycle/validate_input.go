@@ -73,6 +73,9 @@ func validateInput(input Input) error {
 			return errors.New("companion_ids may not repeat current or candidate identity")
 		}
 	}
+	if err := validateCompanionFeatureCoverage(input); err != nil {
+		return err
+	}
 	switch input.Migration.SaveCompatibility {
 	case "compatible", "incompatible", "unknown", "new_game_required", "not_applicable":
 	default:
@@ -83,6 +86,48 @@ func validateInput(input Input) error {
 	}
 	if err := validateQualificationEvidence(input.Migration); err != nil {
 		return err
+	}
+	return nil
+}
+
+func validateCompanionFeatureCoverage(input Input) error {
+	coverage := input.Migration.CompanionFeatureCoverage
+	if !input.Migration.CompanionCoverageComplete {
+		if len(coverage) != 0 {
+			return errors.New("companion feature coverage cannot be present without a complete coverage claim")
+		}
+		return nil
+	}
+
+	missing := missingFeatures(input.Current.Features, input.Candidate.Features, input.Migration.ReviewedRemovedFeatures)
+	if len(missing) == 0 {
+		return errors.New("complete companion feature coverage requires at least one missing feature")
+	}
+	if len(coverage) != len(missing) {
+		return fmt.Errorf("companion feature coverage count %d does not match missing feature count %d", len(coverage), len(missing))
+	}
+
+	companions := make(map[string]bool, len(input.Migration.CompanionIDs))
+	usedCompanions := make(map[string]bool, len(input.Migration.CompanionIDs))
+	for _, companionID := range input.Migration.CompanionIDs {
+		companions[companionID] = true
+	}
+	for index, assignment := range coverage {
+		if !validCanonicalIdentity(assignment.Feature) || !validCanonicalIdentity(assignment.CompanionID) {
+			return fmt.Errorf("companion feature coverage entry %d is non-canonical", index)
+		}
+		if assignment.Feature != missing[index] {
+			return fmt.Errorf("companion feature coverage must exactly and canonically cover missing feature %q", missing[index])
+		}
+		if !companions[assignment.CompanionID] {
+			return fmt.Errorf("companion feature coverage for %q references unlisted companion %q", assignment.Feature, assignment.CompanionID)
+		}
+		usedCompanions[assignment.CompanionID] = true
+	}
+	for _, companionID := range input.Migration.CompanionIDs {
+		if !usedCompanions[companionID] {
+			return fmt.Errorf("companion %q is not bound to any missing feature", companionID)
+		}
 	}
 	return nil
 }

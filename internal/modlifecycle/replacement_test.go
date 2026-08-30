@@ -53,6 +53,7 @@ func TestPartialReplacementRequiresCompanionCoverage(t *testing.T) {
 	}
 	input.Candidate.Features = []string{"feature-a"}
 	input.Migration.CompanionIDs = []string{"companion-feature-b"}
+	input.Migration.CompanionFeatureCoverage = []CompanionFeatureCoverage{{Feature: "feature-b", CompanionID: "companion-feature-b"}}
 	input.Migration.CompanionCoverageComplete = true
 	decision, err := Evaluate(input)
 	if err != nil {

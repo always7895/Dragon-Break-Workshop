@@ -25,6 +25,10 @@ func inputIdentity(input Input) string {
 	)
 	parts = appendList(parts, "reviewed_removed_features", migration.ReviewedRemovedFeatures)
 	parts = appendList(parts, "companion_ids", migration.CompanionIDs)
+	parts = append(parts, "companion_feature_coverage", strconv.Itoa(len(migration.CompanionFeatureCoverage)))
+	for _, assignment := range migration.CompanionFeatureCoverage {
+		parts = append(parts, assignment.Feature, assignment.CompanionID)
+	}
 	parts = append(parts,
 		strconv.FormatBool(migration.CompanionCoverageComplete),
 		strconv.FormatBool(migration.DependencyClosureComplete),
