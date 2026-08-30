@@ -48,9 +48,14 @@
       "track_id": "event180-action-animation-scenario-runner-phase-f",
       "first_event": 180,
       "last_event": 180
+    },
+    {
+      "track_id": "event181-visual-lighting-qa-harness-phase-g",
+      "first_event": 181,
+      "last_event": 181
     }
   ],
-  "next_unallocated_event": 181,
+  "next_unallocated_event": 182,
   "allocation_policy": {
     "exact_predecessor_receipt_required": true,
     "non_overlapping_ranges_required": true,

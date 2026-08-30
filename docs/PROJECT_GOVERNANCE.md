@@ -15,7 +15,8 @@ The machine-readable allocation authority is `config/project-event-registry.json
 - Event178 is allocated to MCM and Config Adapter Engine Phase D.
 - Event179 is allocated to Isolated Game Canary Supervisor Phase E.
 - Event180 is allocated to Action and Animation Scenario Runner Phase F.
-- Event181 is the next unallocated product identity.
+- Event181 is allocated to the model-only Visual and Lighting Configuration/QA Harness Phase G.
+- Event182 is the next unallocated product identity; this state grants no Event182 authority.
 
 <!-- BEGIN MACHINE-READABLE EVENT REGISTRY MIRROR -->
 latest_independently_validated_event=172
@@ -27,16 +28,17 @@ active_allocation=177..177:event177-unified-runtime-settings-contract-phase-c
 active_allocation=178..178:event178-mcm-config-adapter-engine-phase-d
 active_allocation=179..179:event179-isolated-game-canary-supervisor-phase-e
 active_allocation=180..180:event180-action-animation-scenario-runner-phase-f
-next_unallocated_event=181
+active_allocation=181..181:event181-visual-lighting-qa-harness-phase-g
+next_unallocated_event=182
 <!-- END MACHINE-READABLE EVENT REGISTRY MIRROR -->
 
 Allocation alone never means product completion, runtime qualification, production authority, or public-release authority.
 
 ## Current accepted transition state
 
-Event180 Phase F has an independently revalidated model-only receipt. The corrected Phase F to Phase G non-overlap determination also has an independently revalidated non-self-validating receipt at `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`.
+Event180 Phase F has an independently revalidated model-only receipt. The historical corrected non-overlap determination remains recorded at `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`, but it is not the current allocation predecessor. The source-of-truth strict-governance repair remains recorded at `config/event180-source-of-truth-strict-governance-repair-v3-validation-receipt.json`; the independently revalidated successor-binding repair at `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json` is the current allocation predecessor.
 
-The corrected determination is the only accepted predecessor class for the next Phase G allocation. Superseded, diagnostic, topology-invalid, or allocation-only checkpoints may not be used as alternate predecessors.
+That successor-binding V4 receipt is the only accepted predecessor for the bounded Event181 Phase G allocation. Superseded, diagnostic, topology-invalid, or allocation-only checkpoints may not be used as alternate predecessors.
 
 The following evidence states remain fail-closed:
 
@@ -52,7 +54,7 @@ Static, synthetic, generic-hardware, or CI evidence may not promote any missing 
 
 This governance checkpoint is intentionally separate from the Phase G product allocation. It synchronizes repository guidance only and consumes no event identity.
 
-After its implementation and later receipt-containing head are independently validated, the next legal product checkpoint is a bounded Event181 Phase G Visual and Lighting Configuration/QA Harness allocation. Event181 must remain model-only and synthetic/isolated. It may not grant runtime launch, capture, input, filesystem/config/driver/save writes, shader/postprocess injection, operational capacity, production promotion, or public release.
+The source-of-truth governance and successor-binding checkpoints have completed independent receipt-head validation. The current legal product checkpoint is the bounded Event181 Phase G Visual and Lighting Configuration/QA Harness allocation. Event181 must remain model-only and synthetic/isolated. It may not grant Game/MO2 access, runtime launch or execution, capture, input, filesystem/config/driver/save writes, shader/postprocess injection, operational capacity consumption, production promotion, or public release. Event182 remains unauthorized.
 
 ## Required checkpoint topology
 
@@ -71,7 +73,7 @@ Historical predecessor receipt bytes and workflow-tree identity must remain immu
 
 ## Phase G bounded model requirements
 
-A later Event181 Phase G model checkpoint must fail closed around:
+The Event181 Phase G model checkpoint must fail closed around:
 
 - exact renderer, shader, weather, lighting, postprocess, PBR, display, HDR, DPI/UI-scale, resolution, refresh, and window-context identity;
 - deterministic reference scenes, weather, time-of-day, interior/exterior, camera fixtures, and configuration/asset byte bindings;
@@ -86,7 +88,7 @@ No synthetic visual difference may be promoted to an aesthetic or runtime PASS.
 
 ## Repository engineering backlog
 
-Development may continue on non-overlapping governance/release-engineering work, but it must not bypass the Event181 sequencing boundary. Outstanding tracks include Windows race qualification, stable CI/ruleset planning, branch-retention governance, coverage/static-analysis baselines, dependency/SBOM/license/provenance/signing attestation, evidence trust/freshness, replacement-set/feature-ontology work, progressive QA, localization completeness, and clean public-export qualification.
+Development may continue on non-overlapping governance/release-engineering work, but it must not treat `next_unallocated_event=182` as Event182 authorization or bypass the Event181 validation and receipt sequence. Outstanding tracks include Windows race qualification, stable CI/ruleset planning, branch-retention governance, coverage/static-analysis baselines, dependency/SBOM/license/provenance/signing attestation, evidence trust/freshness, replacement-set/feature-ontology work, progressive QA, localization completeness, and clean public-export qualification.
 
 Windows race evidence remains `DEFERRED_NO_GCC` until a separately qualified compatible Windows C toolchain is pinned and attested. No deferred race lane may be described as PASS.
 

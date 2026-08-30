@@ -428,8 +428,8 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	if historical.FirstEvent != 1 || historical.LastEvent != registry.LatestValidatedEvent || !historical.ReallocationProhibited {
 		t.Fatalf("historical range is not closed against reallocation: %+v", historical)
 	}
-	if len(registry.ActiveAllocations) != 8 {
-		t.Fatalf("active allocation count = %d, want exactly eight", len(registry.ActiveAllocations))
+	if len(registry.ActiveAllocations) != 9 {
+		t.Fatalf("active allocation count = %d, want exactly nine", len(registry.ActiveAllocations))
 	}
 	if allocation := registry.ActiveAllocations[0]; allocation.TrackID != "event173-runtime-operational-execution-fresh-runtime-use-authorization-admission" || allocation.FirstEvent != 173 || allocation.LastEvent != 173 {
 		t.Fatalf("unexpected Event173 allocation: %+v", allocation)
@@ -454,6 +454,9 @@ func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	}
 	if allocation := registry.ActiveAllocations[7]; allocation.TrackID != "event180-action-animation-scenario-runner-phase-f" || allocation.FirstEvent != 180 || allocation.LastEvent != 180 {
 		t.Fatalf("unexpected Event180 allocation: %+v", allocation)
+	}
+	if allocation := registry.ActiveAllocations[8]; allocation.TrackID != "event181-visual-lighting-qa-harness-phase-g" || allocation.FirstEvent != 181 || allocation.LastEvent != 181 {
+		t.Fatalf("unexpected Event181 allocation: %+v", allocation)
 	}
 	if err := validateNextUnallocatedEvent(registry); err != nil {
 		t.Fatal(err)
