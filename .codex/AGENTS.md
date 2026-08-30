@@ -4,15 +4,15 @@ Use the standing Event90 development-only policy and the repository root `AGENTS
 
 ## Current progression
 
-Event181 is allocated to Phase G Visual and Lighting Configuration/QA Harness planning/model scope through the independently revalidated allocation receipt at `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`.
+Event181 remains allocated only to Phase G Visual and Lighting Configuration/QA Harness planning/model scope. Event182 remains unallocated and unauthorized.
 
-Event180 Phase F and the corrected non-overlap evidence at `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json` remain preserved historical continuity evidence.
+Preserve Event180 and Event181 historical continuity markers at `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`, `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json`, and `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`. These identify immutable historical checkpoints, not the dynamically resolved current predecessor.
 
-The accepted allocation predecessor is the independently revalidated successor-binding receipt at `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json`. Event182 is the next unallocated product identity and is not authorized.
+Post-Event181 governance/quality development has advanced beyond the original Event181 allocation sequence through multiple independently revalidated non-event checkpoints. Do not hardcode a historical checkpoint as the current predecessor. Resolve the latest accepted development predecessor from canonical private evidence: it must be the most recent receipt-containing state whose implementation passed first, whose receipt is non-self-validating and receipt-only, and whose receipt-containing head then independently passed all required validation lanes.
 
-After the dedicated canonical post-allocation source-of-truth governance sync independently revalidates, continue with an Event181 Phase G synthetic/isolated model implementation; do not allocate Event182 as a shortcut.
+Phase B real local Creation Kit/Papyrus evidence remains `OUTSTANDING_NOT_SUBSTITUTED`. Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`; accepted phase models remain `SYNTHETIC_ISOLATED_ONLY`.
 
-Phase B real local Creation Kit/Papyrus evidence remains `OUTSTANDING_NOT_SUBSTITUTED`. Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`. Phase G remains `SYNTHETIC_ISOLATED_ONLY`.
+Windows race remains `BLOCKED_NO_PINNED_ATTESTED_WINDOWS_C_TOOLCHAIN`; race tests were not executed and no race PASS may be claimed.
 
 ## Development behavior
 
@@ -21,10 +21,11 @@ Phase B real local Creation Kit/Papyrus evidence remains `OUTSTANDING_NOT_SUBSTI
 - Keep Draft checkpoints unmerged.
 - On source, CI, or test failure, make the narrowest fail-closed development repair and rerun validation.
 - Replace a failed direct implementation with a corrected sibling direct child when the topology contract requires one implementation child; do not stack a repair commit that falsifies topology.
-- Do not reuse superseded, diagnostic, topology-invalid, or pre-governance checkpoints as accepted predecessors.
+- Do not reuse superseded, diagnostic, topology-invalid, stale-lineage, failed-receipt, or pre-governance checkpoints as accepted predecessors.
 - Do not substitute static or synthetic evidence for missing real runtime evidence.
-- Do not treat skipped, startup-failed, zero-step, or unassigned-runner jobs as PASS.
+- Do not treat skipped, startup-failed, zero-step, partially successful, or unassigned-runner jobs as PASS.
 - Preserve exact byte/evidence bindings and immutable historical receipt bytes.
+- Keep exact private repository, development commit/head, workflow/job/check-suite/artifact, and installation identities in private evidence only; do not copy them into public-facing guidance or deliverables.
 
 ## Prohibited authority widening
 
@@ -36,4 +37,4 @@ Do not independently enter credentials or reveal secret material.
 
 Do not introduce local absolute paths/profile names, OS account names, development account/owner identity, private repository identity, installation identifiers, workflow/job/check-suite/artifact identifiers, or project-internal development commit/head identities into public-facing files or deliverables.
 
-Before any future public snapshot, require a clean export without inherited Git history and run `scripts/check_public_privacy.py`; fail closed on every privacy or secret finding.
+Before any future public snapshot, require a clean export without inherited Git history and run `scripts/check_public_privacy.py`; fail closed on every privacy or secret finding. If public owner anonymity is required, publish only from a separate non-identifying account or organization.

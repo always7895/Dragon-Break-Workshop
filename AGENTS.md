@@ -5,16 +5,16 @@ This repository is governed by the standing Event90 development-only policy. Dev
 ## Current validated development state
 
 - Event180 Phase F Action and Animation Scenario Runner has independently revalidated model-only evidence.
-- The accepted Event180 Phase F to Phase G non-overlap evidence is retained at `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`.
-- The accepted Event180 source-of-truth successor-binding repair is retained at `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json`.
-- Event181 is allocated only to Phase G Visual and Lighting Configuration/QA Harness planning/model scope; the accepted allocation-governance evidence is retained at `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`, and the corrected Phase G model source-of-truth implementation has independently revalidated.
-- The Phase G to Phase H non-overlap determination has independently revalidated. It establishes sequencing evidence only; it does not allocate Event182 or grant runtime authority.
-- Event182 remains unallocated and unauthorized. The prior Event182 allocation staging was closed and is not an accepted predecessor.
-- Post-Event181 branch-evidence retention governance, coverage/static-analysis baseline, dependency/SBOM/license/artifact-attestation blockade, and clean-public-export qualification blockade have independently revalidated.
-- The latest accepted development predecessor for further non-event governance work is `config/post-event181-clean-public-export-qualification-blockade-v1-validation-receipt.json`.
+- Historical Event180 Phase F to Phase G continuity remains bound to `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`.
+- Historical Event180 source-of-truth successor binding remains bound to `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json`.
+- Event181 is allocated only to Phase G Visual and Lighting Configuration/QA Harness planning/model scope; the corrected Phase G model source-of-truth and Phase G to Phase H non-overlap evidence have independently revalidated.
+- Historical Event181 allocation continuity remains bound to `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`.
+- Event182 remains unallocated and unauthorized. No non-event governance checkpoint may be interpreted as Event182 allocation or runtime authority.
+- Post-Event181 development has advanced through independently revalidated governance/quality checkpoints covering evidence retention, coverage/static analysis, dependency/SBOM/license/attestation blockades, clean-public-export qualification, progressive-QA trust/freshness, lifecycle/replacement/canary/pressure/resource/admission/enrichment/acquisition/link-resolution evidence trust, and adaptive-proposal downstream trust.
+- The latest accepted development predecessor is determined dynamically: it is the most recent receipt-containing development state whose non-self-validating receipt was created only after implementation-first qualification and whose receipt-containing head then independently passed the required validation lanes. Exact private development identities belong only in canonical private evidence, not public-facing guidance or deliverables.
 - Phase B real local Creation Kit/Papyrus capability evidence remains `OUTSTANDING_NOT_SUBSTITUTED`.
 - Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`; accepted phase models remain `SYNTHETIC_ISOLATED_ONLY`.
-- Windows race remains `DEFERRED_NO_GCC`; race tests were not executed and no race PASS may be claimed.
+- Windows race remains `BLOCKED_NO_PINNED_ATTESTED_WINDOWS_C_TOOLCHAIN`; race tests were not executed and no race PASS may be claimed.
 - The current development source tree remains `PUBLIC_SNAPSHOT_BLOCKED` / `EXPECTED_FAIL_CLOSED` for public privacy qualification.
 - Superseded, diagnostic, topology-invalid, stale-lineage, failed-receipt, or pre-governance checkpoints are not accepted predecessors.
 
@@ -31,7 +31,7 @@ This repository is governed by the standing Event90 development-only policy. Dev
 9. Never treat allocation, static tests, synthetic fixtures, skipped jobs, startup failures, zero-step jobs, unassigned-runner jobs, or stale lineage as runtime evidence or PASS.
 10. On a fail-closed validation failure, preserve historical evidence and rebuild the narrowest valid sibling lineage rather than rewriting an accepted receipt or weakening a regression.
 
-The next development work must remain bounded, non-event governance/quality engineering unless a separate future authorization explicitly permits Event182 allocation. Do not infer Event182 authority from the accepted Phase G to Phase H non-overlap determination.
+The next development work must remain bounded, non-event governance/quality engineering unless a separate future authorization explicitly permits Event182 allocation. Do not infer Event182 authority from Phase G to Phase H non-overlap or from any later governance receipt.
 
 ## Phase G model boundary
 
