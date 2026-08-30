@@ -41,6 +41,15 @@ func TestMigrationInvalidationGraphRequiresNotApplicableForEmptyClass(t *testing
 	}
 }
 
+func TestMigrationInvalidationGraphRejectsDispositionDrift(t *testing.T) {
+	bundle, graph := testMigrationInvalidationGraph(t)
+	graph.Entries[0].Disposition = "retain_exact"
+	graph.GraphSHA256 = replacementInvalidationGraphIdentity(graph)
+	if err := ValidateReplacementInvalidationGraph(graph, bundle); err == nil || !strings.Contains(err.Error(), "does not match class") {
+		t.Fatalf("expected class/entry disposition mismatch failure, got %v", err)
+	}
+}
+
 func TestMigrationInvalidationGraphIsDeterministicAcrossInputOrder(t *testing.T) {
 	bundle, want := testMigrationInvalidationGraph(t)
 	input := want

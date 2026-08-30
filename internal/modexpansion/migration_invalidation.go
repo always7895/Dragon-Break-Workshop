@@ -97,6 +97,9 @@ func ValidateReplacementInvalidationGraph(graph ReplacementInvalidationGraph, bu
 		if entry.Disposition == "not_applicable" || !supportedInvalidationDisposition(entry.Disposition) {
 			return fmt.Errorf("affected artifact %q has invalid concrete disposition %q", artifactSHA, entry.Disposition)
 		}
+		if entry.Disposition != classSummary[entry.Class] {
+			return fmt.Errorf("affected artifact %q disposition %q does not match class %q summary %q", artifactSHA, entry.Disposition, entry.Class, classSummary[entry.Class])
+		}
 		if !validUpperSHA256(entry.EvidenceSHA256) {
 			return fmt.Errorf("affected artifact %q has invalid evidence identity", artifactSHA)
 		}
