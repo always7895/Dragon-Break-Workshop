@@ -185,12 +185,24 @@ func TestEvent181VisualLightingQAHarnessAllocationV2ContractAndOptionalReceiptIn
 		event176NonOverlapString(t, m, "governance_document_path") != event181V2GovernancePath {
 		t.Fatal("Event181 V2 path binding drifted")
 	}
+	allocationBindingRef := "HEAD"
+	receiptIntroductionsForBinding := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event181V2ReceiptPath))
+	if len(receiptIntroductionsForBinding) > 1 {
+		t.Fatalf("Event181 V2 receipt introductions: %v", receiptIntroductionsForBinding)
+	}
+	if len(receiptIntroductionsForBinding) == 1 {
+		parents := strings.Fields(gitOutput(t, root, "rev-list", "--parents", "-n", "1", receiptIntroductionsForBinding[0]))
+		if len(parents) != 2 {
+			t.Fatal("Event181 V2 receipt must have exactly one parent")
+		}
+		allocationBindingRef = parents[1]
+	}
 	bound := event176NonOverlapMap(t, m, "bound_file_sha256")
 	wantBound := []string{event181V2WorkflowPath, event181V2LatestPredecessorPath, registryPath, event181V2GovernancePath, event181V2TestPath, registryTestPath}
 	event176NonOverlapKeys(t, bound, wantBound)
 	for _, p := range wantBound {
 		want := event176NonOverlapString(t, bound, p)
-		if !event176CapabilityValidSHA256(want) || event176CapabilitySHA256(event176CapabilityReadFile(t, root, p)) != want {
+		if !event176CapabilityValidSHA256(want) || event176CapabilitySHA256(event176GitFileBytes(t, root, allocationBindingRef, p)) != want {
 			t.Fatalf("Event181 V2 contract byte binding mismatch: %s", p)
 		}
 	}
@@ -231,8 +243,8 @@ func TestEvent181VisualLightingQAHarnessAllocationV2ContractAndOptionalReceiptIn
 		t.Fatalf("Event181 V2 routing is not workflow-only: %v", routingDelta)
 	}
 
-	bindingRef := "HEAD"
-	receiptIntroductions := nonEmptyLines(gitOutput(t, root, "log", "--format=%H", "--", event181V2ReceiptPath))
+	bindingRef := allocationBindingRef
+	receiptIntroductions := receiptIntroductionsForBinding
 	if len(receiptIntroductions) > 1 {
 		t.Fatalf("Event181 V2 receipt introductions: %v", receiptIntroductions)
 	}
