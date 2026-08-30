@@ -5,34 +5,47 @@ This repository is governed by the standing Event90 development-only policy. Dev
 ## Current validated development state
 
 - Event180 Phase F Action and Animation Scenario Runner has independently revalidated model-only evidence.
-- The corrected Phase F-to-G non-overlap evidence remains preserved at `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`.
-- The strict source-of-truth governance and successor-binding repairs are independently revalidated.
-- Event181 is allocated to the Phase G Visual and Lighting Configuration/QA Harness planning/model scope through the independently revalidated non-self-validating receipt at `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`.
-- The accepted allocation predecessor is `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json`.
-- Event182 is the next unallocated product identity and is not authorized by Event181 allocation or governance synchronization.
+- The accepted Event180 Phase F to Phase G non-overlap evidence is retained at `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`.
+- The accepted Event180 source-of-truth successor-binding repair is retained at `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json`.
+- Event181 is allocated only to Phase G Visual and Lighting Configuration/QA Harness planning/model scope; the accepted allocation-governance evidence is retained at `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`, and the corrected Phase G model source-of-truth implementation has independently revalidated.
+- The Phase G to Phase H non-overlap determination has independently revalidated. It establishes sequencing evidence only; it does not allocate Event182 or grant runtime authority.
+- Event182 remains unallocated and unauthorized. The prior Event182 allocation staging was closed and is not an accepted predecessor.
+- Post-Event181 branch-evidence retention governance, coverage/static-analysis baseline, dependency/SBOM/license/artifact-attestation blockade, and clean-public-export qualification blockade have independently revalidated.
+- The latest accepted development predecessor for further non-event governance work is `config/post-event181-clean-public-export-qualification-blockade-v1-validation-receipt.json`.
 - Phase B real local Creation Kit/Papyrus capability evidence remains `OUTSTANDING_NOT_SUBSTITUTED`.
-- Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`.
-- Phase E, Phase F, and Phase G development models remain `SYNTHETIC_ISOLATED_ONLY` until separately authorized real runtime evidence exists.
-- Superseded, diagnostic, topology-invalid, or pre-governance checkpoints are not accepted predecessors.
+- Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`; accepted phase models remain `SYNTHETIC_ISOLATED_ONLY`.
+- Windows race remains `DEFERRED_NO_GCC`; race tests were not executed and no race PASS may be claimed.
+- The current development source tree remains `PUBLIC_SNAPSHOT_BLOCKED` / `EXPECTED_FAIL_CLOSED` for public privacy qualification.
+- Superseded, diagnostic, topology-invalid, stale-lineage, failed-receipt, or pre-governance checkpoints are not accepted predecessors.
 
 ## Required development sequencing
 
-1. Keep routing, implementation, receipt, and receipt-head validation separated.
-2. Routing must be a workflow-only direct child of the exact independently revalidated predecessor receipt.
-3. Implementation must be exactly one direct child of routing and contain only the bounded checkpoint delta.
-4. Validate the exact implementation head before creating a receipt.
-5. Create a non-self-validating, single-parent, receipt-only child that binds implementation-parent bytes and never binds itself.
-6. Independently validate the exact receipt-containing head.
-7. Keep checkpoints Draft and unmerged.
-8. Never treat allocation, static tests, synthetic fixtures, skipped jobs, startup failures, zero-step jobs, or unassigned-runner jobs as runtime evidence or PASS.
+1. Root each new checkpoint at the latest independently revalidated accepted predecessor that contains all canonical evidence needed by the checkpoint.
+2. Keep routing, implementation, receipt, and receipt-head validation separated.
+3. Routing must be a workflow-only direct child of the exact accepted predecessor receipt.
+4. Implementation must be exactly one direct child of routing and contain only the bounded checkpoint delta.
+5. Validate the exact implementation head before creating a receipt.
+6. Create a non-self-validating, single-parent, receipt-only child that binds implementation-parent bytes and never binds itself.
+7. Independently validate the exact receipt-containing head.
+8. Keep checkpoints Draft and unmerged.
+9. Never treat allocation, static tests, synthetic fixtures, skipped jobs, startup failures, zero-step jobs, unassigned-runner jobs, or stale lineage as runtime evidence or PASS.
+10. On a fail-closed validation failure, preserve historical evidence and rebuild the narrowest valid sibling lineage rather than rewriting an accepted receipt or weakening a regression.
 
-After the dedicated canonical post-allocation source-of-truth governance sync is independently revalidated, the next product-development checkpoint is an Event181 Phase G synthetic/isolated model implementation. Do not allocate Event182 merely because Event181 allocation is complete. Event182 requires a separate future non-overlap and allocation decision.
+The next development work must remain bounded, non-event governance/quality engineering unless a separate future authorization explicitly permits Event182 allocation. Do not infer Event182 authority from the accepted Phase G to Phase H non-overlap determination.
 
 ## Phase G model boundary
 
-The Event181 model may describe deterministic renderer/shader/weather/lighting/postprocess/PBR identity, display/HDR/DPI/window context, reference scenes and camera fixtures, visual anomaly classification, repeated-sample tolerance/confidence policy, shader warm-up versus steady-state measurement, bounded frame-time/FPS/VRAM/RAM/draw-call budgets, compatibility graphs, privacy-redacted evidence plans, readback/byte-binding plans, and replay/no-drift semantics.
+The accepted Event181 Phase G model may describe deterministic renderer/shader/weather/lighting/postprocess/PBR identity, display/HDR/DPI/window context, reference scenes and camera fixtures, visual anomaly classification, repeated-sample tolerance/confidence policy, shader warm-up versus steady-state measurement, bounded frame-time/FPS/VRAM/RAM/draw-call budgets, compatibility graphs, privacy-redacted evidence plans, readback/byte-binding plans, and replay/no-drift semantics.
 
 It remains planning/model-only and `SYNTHETIC_ISOLATED_ONLY`. It does not authorize Game/MO2/SKSE access or launch, runtime execution, input, screenshot/video/log/GPU-trace capture, config/driver/save/filesystem mutation, shader/postprocess injection, shader/cache cleanup, process termination, or automatic aesthetic PASS. Ambiguous visual quality remains reviewed and fail closed.
+
+## Post-Event181 release-engineering boundary
+
+- Branch-retention classification is evidence/governance only; a deletion candidate is not deletion authority.
+- Coverage/static-analysis evidence is a development non-regression baseline, not release authority.
+- Dependency/SBOM/license/provenance evidence remains fail closed where license, vulnerability-scanner, advisory-database, signing, or attestation requirements are unresolved.
+- The current development tree is not a publishable snapshot. A future public snapshot must come from a clean export without inherited Git history and must pass `scripts/check_public_privacy.py`.
+- Any privacy or secret finding blocks publication.
 
 ## Local executor behavior
 
@@ -56,4 +69,4 @@ Before any future public snapshot:
 - run `scripts/check_public_privacy.py` on the clean export and fail closed on any privacy or secret finding;
 - use a separate non-identifying public account or organization if public-owner anonymity is required.
 
-Next behavior: `CONTINUE_EVENT181_PHASE_G_MODEL_DEVELOPMENT_ONLY_AFTER_CANONICAL_POST_ALLOCATION_GOVERNANCE_RECEIPT_REVALIDATION`.
+Next behavior: `CONTINUE_BOUNDED_NON_EVENT_GOVERNANCE_AND_QUALITY_ENGINEERING_ONLY_EVENT182_UNAUTHORIZED`.
