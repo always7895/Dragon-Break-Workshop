@@ -101,8 +101,28 @@ func sameIdentity(a, b Identity) bool {
 // sameIdentity(), which is used to prove that one concrete source file did not
 // change during a single preflight/transaction.
 func SameContentIdentity(a, b Identity) bool {
-	return strings.EqualFold(a.Filename, b.Filename) && a.SizeBytes == b.SizeBytes &&
+	return validContentIdentity(a) && validContentIdentity(b) &&
+		strings.EqualFold(a.Filename, b.Filename) && a.SizeBytes == b.SizeBytes &&
 		strings.EqualFold(a.SHA256, b.SHA256) && a.Stable && b.Stable
+}
+
+var archiveContentSHA256RE = regexp.MustCompile(`\A[0-9A-Fa-f]{64}\z`)
+
+func validContentIdentity(id Identity) bool {
+	if !id.Stable || id.SizeBytes <= 0 || id.Filename == "" || strings.TrimSpace(id.Filename) != id.Filename {
+		return false
+	}
+	if strings.Contains(id.Filename, "/") {
+		return false
+	}
+	if clean, err := filex.ValidatePortableRelative(id.Filename); err != nil || clean != id.Filename {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(id.Filename))
+	if ext != ".zip" && ext != ".7z" {
+		return false
+	}
+	return archiveContentSHA256RE.MatchString(id.SHA256)
 }
 
 // SameInstallPlan binds the accepted content bytes to the exact deterministic
