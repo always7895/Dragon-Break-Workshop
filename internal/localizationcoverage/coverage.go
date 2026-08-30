@@ -1,14 +1,13 @@
 package localizationcoverage
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"io"
 	"regexp"
 	"strings"
+
+	"skyrimmodops/supervisor/internal/jsonx"
 )
 
 const (
@@ -95,18 +94,7 @@ type Report struct {
 }
 
 func decodeStrict(data []byte, dst any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(dst); err != nil {
-		return err
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("multiple JSON values")
-		}
-		return err
-	}
-	return nil
+	return jsonx.DecodeOneUnique(data, dst, true, true)
 }
 
 func setFrom(values []string, label string) (map[string]struct{}, error) {

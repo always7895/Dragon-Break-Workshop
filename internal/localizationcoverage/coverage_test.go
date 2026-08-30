@@ -140,6 +140,42 @@ func TestValidateCompleteCoverage(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsDuplicateOrCaseFoldEquivalentJSONKeys(t *testing.T) {
+	policyBytes, inventoryBytes, coverageBytes, _, _ := validInputs(t)
+	tests := []struct {
+		name      string
+		policy    []byte
+		inventory []byte
+		coverage  []byte
+	}{
+		{
+			name:      "case-fold-equivalent policy authority",
+			policy:    []byte(strings.Replace(string(policyBytes), `"game_language_setting_mutation_authorized":`, `"Game_Language_Setting_Mutation_Authorized":true,"game_language_setting_mutation_authorized":`, 1)),
+			inventory: inventoryBytes,
+			coverage:  coverageBytes,
+		},
+		{
+			name:      "exact nested inventory key",
+			policy:    policyBytes,
+			inventory: []byte(strings.Replace(string(inventoryBytes), `"id":`, `"id":"shadow","id":`, 1)),
+			coverage:  coverageBytes,
+		},
+		{
+			name:      "case-fold-equivalent nested coverage review",
+			policy:    policyBytes,
+			inventory: inventoryBytes,
+			coverage:  []byte(strings.Replace(string(coverageBytes), `"zh_tw_reviewed":`, `"ZH_TW_REVIEWED":false,"zh_tw_reviewed":`, 1)),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := Validate(test.policy, test.inventory, test.coverage); err == nil || !strings.Contains(err.Error(), "duplicate JSON object key") {
+				t.Fatalf("expected duplicate-key rejection, got %v", err)
+			}
+		})
+	}
+}
+
 func TestValidateRejectsMissingCoverage(t *testing.T) {
 	policyBytes, inventoryBytes, _, _, coverage := validInputs(t)
 	coverage.Entries = coverage.Entries[:len(coverage.Entries)-1]
