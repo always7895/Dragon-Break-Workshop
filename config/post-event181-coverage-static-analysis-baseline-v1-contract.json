@@ -1,0 +1,1931 @@
+{
+  "schema_version": "modops.post-event181-coverage-static-analysis-baseline-contract.v1",
+  "scope": "DEVELOPMENT_ONLY_POST_EVENT181_COVERAGE_STATIC_ANALYSIS_BASELINE_V1",
+  "development_only": true,
+  "planning_only": true,
+  "read_only": true,
+  "consumes_event_identity": false,
+  "canonical_gap_register_issue": 120,
+  "gap_item": "COVERAGE_AND_STATIC_ANALYSIS_BASELINE",
+  "toolchain": "go1.26.5",
+  "coverage_mode": "set",
+  "coverage_floor_policy": "NONZERO_PACKAGE_FLOOR",
+  "static_analysis": {
+    "go_vet_required": true,
+    "codeql_action": "github/codeql-action@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd"
+  },
+  "packages": [
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-acquisition-manifest",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 23,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/acquisitionmanifest"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-batch-install-plan",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 60,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/batchinstallplanner"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-canary-rollback-cleanup-plan",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 22,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-candidate-intake",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 37,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/candidateintake",
+        "skyrimmodops/supervisor/internal/nexusdiscovery"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-capability-attestation",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 55,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/capabilityattestation"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-content-disposition",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 23,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/contentdisposition"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-control-plane-kernel",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 29,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/controlplanekernel"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-coverage-baseline",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 32,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/coveragebaseline"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-destination-preflight",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 22,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/destinationadmission"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-download-plan",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 23,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/downloadplan"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-end-to-end-development-qualification",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 62,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/e2equalification"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-development-bundle",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 26,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-local-runtime-evidence-qualify",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 46,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-manual-local-evidence-capture-bundle",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 42,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-manual-local-evidence-feasibility",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 38,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-manual-local-runtime-gate-request",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 46,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-master-strict-plan",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 57,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion",
+        "skyrimmodops/supervisor/internal/modlistplanner"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-runtime-evidence-capture-authorization",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 34,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-runtime-evidence-capture-request",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 26,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-runtime-evidence-collector-contract",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 22,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-runtime-evidence-development-closure",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 54,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-runtime-evidence-handoff",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 22,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-runtime-evidence-packet-admission",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 22,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event142-runtime-evidence-qualification-blockade",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 50,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-event89-auth-verifier",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 30,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/atomicx",
+        "skyrimmodops/supervisor/internal/v450event89auth"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-evidence-bound-retention-plan",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 31,
+      "total_statements": 43,
+      "direct_test_files": 2,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/retentionplan",
+        "skyrimmodops/supervisor/internal/workproductindex"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-exclusive-materialize",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 34,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/materializeexec"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-execution-preflight",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 29,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/executionpreflight"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-execution-transcript",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 27,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/executiontranscript"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-expansion-delta-plan",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 49,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion",
+        "skyrimmodops/supervisor/internal/modlistplanner"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-external-master-dependency-frontier",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 26,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/externalmasterdependencyfrontier"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-external-master-requirements",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 20,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/externalmasterrequirements"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-external-master-review",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 27,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/externalmasterreview"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-external-master-source-binding",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 28,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/externalmastersourcebinding"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-external-master-source-verify",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 23,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/externalmastersourceverify"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-hardware-profile",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 11,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hardwareprofile"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-installer-generator-contracts",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 61,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/installcontractplanner"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-layout-preflight",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 22,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/layoutpreflight"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-load-order-candidate-patch-plan",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 60,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/loadorderplan"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-localization-coverage-validate",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 24,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/localizationcoverage"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-materialization-plan",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 21,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/materializationplan"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-materialization-verify",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 34,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/materializationverify"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-materialized-runtime-audit",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 29,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/materializedaudit"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-modlist-plan",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 41,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hardwareprofile",
+        "skyrimmodops/supervisor/internal/modlistplanner"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-nexus-discover",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 27,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/nexusdiscovery"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-nexus-resolve",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 22,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/nexusresolver"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-payload-admission",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 18,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/payloadadmission"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-plugin-asset-conflict-surface",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 58,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/conflictsurface"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-plugin-dependency-audit",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 24,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/plugindependency"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-pressure-bound-expansion-plan",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 57,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion",
+        "skyrimmodops/supervisor/internal/modlistplanner"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-proposal-pipeline",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 27,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/proposalpipeline"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-quarantine-download",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 31,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/quarantinedownload"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-quarantine-extract",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 26,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/quarantineextract"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-quarantine-verify",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 26,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/quarantineverify"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-replacement-migration-admission",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 15,
+      "total_statements": 36,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modexpansion"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-secret-scan",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 14,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/secretscan"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-staged-content-inventory",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 22,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/stagedcontent"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-staging-verify",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 22,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/stagingverify"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-static-layout-manifest",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 23,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/staticlayout"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-static-layout-resolve",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 23,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/layoutresolution"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-supervisor",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 207,
+      "total_statements": 2368,
+      "direct_test_files": 6,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/activation",
+        "skyrimmodops/supervisor/internal/adapter",
+        "skyrimmodops/supervisor/internal/atomicx",
+        "skyrimmodops/supervisor/internal/buildinfo",
+        "skyrimmodops/supervisor/internal/discovery",
+        "skyrimmodops/supervisor/internal/entrycontract",
+        "skyrimmodops/supervisor/internal/githubcontract",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx",
+        "skyrimmodops/supervisor/internal/modarchive",
+        "skyrimmodops/supervisor/internal/modelattest",
+        "skyrimmodops/supervisor/internal/outputx",
+        "skyrimmodops/supervisor/internal/packageverify",
+        "skyrimmodops/supervisor/internal/parentlock",
+        "skyrimmodops/supervisor/internal/policysync",
+        "skyrimmodops/supervisor/internal/qualification",
+        "skyrimmodops/supervisor/internal/rc1acceptance",
+        "skyrimmodops/supervisor/internal/rc2acceptance",
+        "skyrimmodops/supervisor/internal/rc3regression",
+        "skyrimmodops/supervisor/internal/rc4acceptance",
+        "skyrimmodops/supervisor/internal/rc5acceptance",
+        "skyrimmodops/supervisor/internal/regression",
+        "skyrimmodops/supervisor/internal/supervisor",
+        "skyrimmodops/supervisor/internal/v440finalacceptance",
+        "skyrimmodops/supervisor/internal/v450rc10acceptance",
+        "skyrimmodops/supervisor/internal/v450rc111event62",
+        "skyrimmodops/supervisor/internal/v450rc111pending",
+        "skyrimmodops/supervisor/internal/v450rc111seal",
+        "skyrimmodops/supervisor/internal/v450rc11failure",
+        "skyrimmodops/supervisor/internal/v450rc1failure",
+        "skyrimmodops/supervisor/internal/v450rc2failure",
+        "skyrimmodops/supervisor/internal/v450rc3acceptance",
+        "skyrimmodops/supervisor/internal/v450rc4acceptance",
+        "skyrimmodops/supervisor/internal/v450rc5acceptance",
+        "skyrimmodops/supervisor/internal/v450rc6acceptance",
+        "skyrimmodops/supervisor/internal/v450rc7failure",
+        "skyrimmodops/supervisor/internal/v450rc8acceptance",
+        "skyrimmodops/supervisor/internal/v450rc9failure"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-transaction-replay-preflight",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 25,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/transactionpreflight"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-transitive-master-requirements",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 20,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/transitivemasterrequirements"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-transitive-master-review",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 27,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/transitivemasterreview"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-transitive-master-source-binding",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 28,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/transitivemastersourcebinding"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-transitive-master-source-verify",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 23,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/transitivemastersourceverify"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-utf16-secret-scan",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 12,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/utf16secretscan"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-verified-master-source-set",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 31,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/verifiedmastersourceset"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/cmd/modops-work-product-evidence-index",
+      "classification": "COMMAND_DELEGATES_TO_INTERNAL",
+      "covered_statements": 0,
+      "total_statements": 56,
+      "direct_test_files": 0,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/workproductindex"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/acquisitionmanifest",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 60,
+      "total_statements": 82,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/proposalpipeline"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/actionanimationscenariorunner",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 203,
+      "total_statements": 300,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/gamecanarysupervisor"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/activation",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 248,
+      "total_statements": 2007,
+      "direct_test_files": 8,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/atomicx",
+        "skyrimmodops/supervisor/internal/buildinfo",
+        "skyrimmodops/supervisor/internal/discovery",
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx",
+        "skyrimmodops/supervisor/internal/modarchive"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/adapter",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 68,
+      "total_statements": 116,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/atomicx",
+        "skyrimmodops/supervisor/internal/jsonx",
+        "skyrimmodops/supervisor/internal/outputx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/atomicx",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 18,
+      "total_statements": 84,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/filex"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/batchinstallplanner",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 571,
+      "total_statements": 795,
+      "direct_test_files": 2,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/workproductindex"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/branchretention",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 164,
+      "total_statements": 204,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/buildinfo",
+      "classification": "NO_DIRECT_TESTS",
+      "covered_statements": 0,
+      "total_statements": 0,
+      "direct_test_files": 0,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/candidateintake",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 141,
+      "total_statements": 164,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modlistplanner",
+        "skyrimmodops/supervisor/internal/nexusdiscovery"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/capabilityattestation",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 419,
+      "total_statements": 560,
+      "direct_test_files": 2,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/conflictsurface",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 85,
+      "total_statements": 379,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/installcontractplanner"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/contentdisposition",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 106,
+      "total_statements": 141,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/stagedcontent"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/controlplanekernel",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 168,
+      "total_statements": 204,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/coveragebaseline",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 164,
+      "total_statements": 197,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/destinationadmission",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 152,
+      "total_statements": 190,
+      "direct_test_files": 2,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/materializationplan",
+        "skyrimmodops/supervisor/internal/staticlayout"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/discovery",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 670,
+      "total_statements": 1001,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/adapter",
+        "skyrimmodops/supervisor/internal/atomicx",
+        "skyrimmodops/supervisor/internal/buildinfo",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx",
+        "skyrimmodops/supervisor/internal/netx",
+        "skyrimmodops/supervisor/internal/outputx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/downloadplan",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 92,
+      "total_statements": 127,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/acquisitionmanifest",
+        "skyrimmodops/supervisor/internal/nexusresolver"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/e2equalification",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 91,
+      "total_statements": 135,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/loadorderplan"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/entrycontract",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 29,
+      "total_statements": 42,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/executionpreflight",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 115,
+      "total_statements": 145,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/destinationadmission",
+        "skyrimmodops/supervisor/internal/materializationplan"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/executiontranscript",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 182,
+      "total_statements": 227,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/executionpreflight",
+        "skyrimmodops/supervisor/internal/materializationplan",
+        "skyrimmodops/supervisor/internal/staticlayout"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/externalmasterdependencyfrontier",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 243,
+      "total_statements": 316,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/externalmastersourceverify"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/externalmasterrequirements",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 133,
+      "total_statements": 163,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/externalmasterreview",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 202,
+      "total_statements": 252,
+      "direct_test_files": 3,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/plugindependency"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/externalmastersourcebinding",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 185,
+      "total_statements": 224,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/externalmasterrequirements"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/externalmastersourceverify",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 224,
+      "total_statements": 283,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/externalmasterrequirements",
+        "skyrimmodops/supervisor/internal/externalmastersourcebinding"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/filex",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 76,
+      "total_statements": 155,
+      "direct_test_files": 2,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/gamecanarysupervisor",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 255,
+      "total_statements": 359,
+      "direct_test_files": 2,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/mcmconfigadapter"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/githubcontract",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 45,
+      "total_statements": 55,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/hardwareprofile",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 125,
+      "total_statements": 162,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/hashx",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 31,
+      "total_statements": 50,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/installcontractplanner",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 333,
+      "total_statements": 488,
+      "direct_test_files": 3,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/installercontract",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 10,
+      "total_statements": 13,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/jsonx",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 51,
+      "total_statements": 101,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/utf8x"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/layoutpreflight",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 154,
+      "total_statements": 249,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/layoutresolution",
+        "skyrimmodops/supervisor/internal/staticlayout"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/layoutresolution",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 256,
+      "total_statements": 320,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/payloadadmission",
+        "skyrimmodops/supervisor/internal/stagedcontent",
+        "skyrimmodops/supervisor/internal/staticlayout"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/loadorderplan",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 161,
+      "total_statements": 285,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/conflictsurface"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/localizationcoverage",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 116,
+      "total_statements": 175,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/localtoolattestation",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 129,
+      "total_statements": 155,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/localtoolregistry"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/localtoolregistry",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 120,
+      "total_statements": 139,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/materializationplan",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 112,
+      "total_statements": 138,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/layoutpreflight",
+        "skyrimmodops/supervisor/internal/staticlayout"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/materializationverify",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 308,
+      "total_statements": 403,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/executiontranscript",
+        "skyrimmodops/supervisor/internal/materializeexec",
+        "skyrimmodops/supervisor/internal/staticlayout",
+        "skyrimmodops/supervisor/internal/transactionpreflight"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/materializedaudit",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 241,
+      "total_statements": 327,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/executiontranscript",
+        "skyrimmodops/supervisor/internal/materializationverify",
+        "skyrimmodops/supervisor/internal/payloadadmission",
+        "skyrimmodops/supervisor/internal/stagedcontent"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/materializeexec",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 173,
+      "total_statements": 233,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/executiontranscript",
+        "skyrimmodops/supervisor/internal/transactionpreflight"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/mcmconfigadapter",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 260,
+      "total_statements": 317,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/runtimesettingscontract"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/modarchive",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 925,
+      "total_statements": 2270,
+      "direct_test_files": 6,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/atomicx",
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/procctl"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/modelattest",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 115,
+      "total_statements": 152,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx",
+        "skyrimmodops/supervisor/internal/netx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/modexpansion",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 2323,
+      "total_statements": 2996,
+      "direct_test_files": 39,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/modlistplanner"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/modlifecycle",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 193,
+      "total_statements": 233,
+      "direct_test_files": 4,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/modlistplanner",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 840,
+      "total_statements": 1013,
+      "direct_test_files": 16,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hardwareprofile"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/netx",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 20,
+      "total_statements": 25,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/nexusdiscovery",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 119,
+      "total_statements": 147,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/nexusresolver",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 118,
+      "total_statements": 158,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/acquisitionmanifest"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/outputx",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 174,
+      "total_statements": 267,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/atomicx",
+        "skyrimmodops/supervisor/internal/buildinfo",
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/packageverify",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 59,
+      "total_statements": 109,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/buildinfo",
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/parentlock",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 0,
+      "total_statements": 39,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/payloadadmission",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 116,
+      "total_statements": 131,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/contentdisposition",
+        "skyrimmodops/supervisor/internal/stagedcontent"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/plugindependency",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 246,
+      "total_statements": 320,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/materializedaudit",
+        "skyrimmodops/supervisor/internal/payloadadmission",
+        "skyrimmodops/supervisor/internal/stagedcontent"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/policysync",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 31,
+      "total_statements": 37,
+      "direct_test_files": 2,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/buildinfo",
+        "skyrimmodops/supervisor/internal/jsonx",
+        "skyrimmodops/supervisor/internal/supervisor"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/procctl",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 107,
+      "total_statements": 140,
+      "direct_test_files": 2,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/projectgovernance",
+      "classification": "TEST_ONLY",
+      "covered_statements": 0,
+      "total_statements": 0,
+      "direct_test_files": 44,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/proposalpipeline",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 34,
+      "total_statements": 50,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/candidateintake",
+        "skyrimmodops/supervisor/internal/hardwareprofile",
+        "skyrimmodops/supervisor/internal/modlistplanner"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/qualification",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 52,
+      "total_statements": 292,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/adapter",
+        "skyrimmodops/supervisor/internal/atomicx",
+        "skyrimmodops/supervisor/internal/buildinfo",
+        "skyrimmodops/supervisor/internal/discovery",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/outputx",
+        "skyrimmodops/supervisor/internal/supervisor"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/quarantinedownload",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 146,
+      "total_statements": 206,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/acquisitionmanifest",
+        "skyrimmodops/supervisor/internal/downloadplan",
+        "skyrimmodops/supervisor/internal/nexusresolver"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/quarantineextract",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 207,
+      "total_statements": 290,
+      "direct_test_files": 3,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/quarantineverify"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/quarantineverify",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 99,
+      "total_statements": 138,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/downloadplan",
+        "skyrimmodops/supervisor/internal/quarantinedownload"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/rc1acceptance",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 0,
+      "total_statements": 102,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/rc2acceptance",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 0,
+      "total_statements": 88,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/modarchive"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/rc3regression",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 0,
+      "total_statements": 85,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/modarchive"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/rc4acceptance",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 0,
+      "total_statements": 99,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/modarchive"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/rc5acceptance",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 0,
+      "total_statements": 160,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/modarchive"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/regression",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 325,
+      "total_statements": 514,
+      "direct_test_files": 5,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/retentionplan",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 2147,
+      "total_statements": 2734,
+      "direct_test_files": 113,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/workproductindex"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/runtimesettingscontract",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 186,
+      "total_statements": 263,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/secretscan",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 40,
+      "total_statements": 51,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/stagedcontent",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 195,
+      "total_statements": 252,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/stagingverify"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/stagingverify",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 137,
+      "total_statements": 178,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/quarantineextract"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/staticlayout",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 217,
+      "total_statements": 262,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/contentdisposition",
+        "skyrimmodops/supervisor/internal/payloadadmission",
+        "skyrimmodops/supervisor/internal/stagedcontent"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/supervisor",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 754,
+      "total_statements": 2172,
+      "direct_test_files": 8,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/atomicx",
+        "skyrimmodops/supervisor/internal/buildinfo",
+        "skyrimmodops/supervisor/internal/filex",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx",
+        "skyrimmodops/supervisor/internal/modelattest",
+        "skyrimmodops/supervisor/internal/netx",
+        "skyrimmodops/supervisor/internal/outputx",
+        "skyrimmodops/supervisor/internal/procctl"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/transactionpreflight",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 224,
+      "total_statements": 296,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/executiontranscript",
+        "skyrimmodops/supervisor/internal/staticlayout"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/transitivemasterrequirements",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 118,
+      "total_statements": 142,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/transitivemasterreview"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/transitivemasterreview",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 198,
+      "total_statements": 255,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/externalmasterdependencyfrontier"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/transitivemastersourcebinding",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 179,
+      "total_statements": 226,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/transitivemasterrequirements"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/transitivemastersourceverify",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 223,
+      "total_statements": 284,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/transitivemasterrequirements",
+        "skyrimmodops/supervisor/internal/transitivemastersourcebinding"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/utf16secretscan",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 49,
+      "total_statements": 63,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/utf8x",
+      "classification": "NO_DIRECT_TESTS",
+      "covered_statements": 0,
+      "total_statements": 26,
+      "direct_test_files": 0,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v440finalacceptance",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 65,
+      "total_statements": 88,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450event89auth",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 39,
+      "total_statements": 55,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/buildinfo",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx",
+        "skyrimmodops/supervisor/internal/v450rc111seal"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc10acceptance",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 42,
+      "total_statements": 55,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc111event62",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 114,
+      "total_statements": 159,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc111pending",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 11,
+      "total_statements": 13,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc111seal",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 44,
+      "total_statements": 66,
+      "direct_test_files": 2,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/jsonx",
+        "skyrimmodops/supervisor/internal/v450rc111event62"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc11failure",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 18,
+      "total_statements": 30,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc1failure",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 40,
+      "total_statements": 60,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc2failure",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 54,
+      "total_statements": 81,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc3acceptance",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 0,
+      "total_statements": 85,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/activation",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc4acceptance",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 12,
+      "total_statements": 110,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/activation",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc5acceptance",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 106,
+      "total_statements": 159,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/activation",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc6acceptance",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 101,
+      "total_statements": 141,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/activation",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc7failure",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 50,
+      "total_statements": 75,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc8acceptance",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 83,
+      "total_statements": 121,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/activation",
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/v450rc9failure",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 52,
+      "total_statements": 79,
+      "direct_test_files": 1,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/hashx",
+        "skyrimmodops/supervisor/internal/jsonx"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/verifiedmastersourceset",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 404,
+      "total_statements": 488,
+      "direct_test_files": 2,
+      "internal_dependencies": [
+        "skyrimmodops/supervisor/internal/externalmasterdependencyfrontier",
+        "skyrimmodops/supervisor/internal/externalmasterrequirements",
+        "skyrimmodops/supervisor/internal/externalmastersourceverify",
+        "skyrimmodops/supervisor/internal/transitivemasterrequirements",
+        "skyrimmodops/supervisor/internal/transitivemastersourceverify"
+      ]
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/visuallightingqaharness",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 266,
+      "total_statements": 331,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    },
+    {
+      "import_path": "skyrimmodops/supervisor/internal/workproductindex",
+      "classification": "DIRECT_TESTS",
+      "covered_statements": 220,
+      "total_statements": 279,
+      "direct_test_files": 1,
+      "internal_dependencies": []
+    }
+  ],
+  "summary": {
+    "package_count": 174,
+    "direct_tests_count": 105,
+    "command_delegates_to_internal_count": 66,
+    "no_direct_tests_count": 2,
+    "test_only_count": 1,
+    "covered_statements": 20579,
+    "total_statements": 36760
+  },
+  "duplicate_key_rejection_required": true,
+  "strict_unknown_field_rejection_required": true,
+  "exact_contract_top_level_fields_required": true,
+  "exact_receipt_top_level_fields_required": true,
+  "exact_validation_lanes_required": true,
+  "exact_safety_boundary_required": true,
+  "full_repository_regression_required": true,
+  "go_mod_verify_required": true,
+  "go_vet_required": true,
+  "utf8_secret_scan_required": true,
+  "utf16_secret_scan_required": true,
+  "reproducible_windows_runtime_identity_required": true,
+  "read_only_hardware_validation_required": true,
+  "self_hosted_codeql_sarif_required": true,
+  "receipt_only_child_required": true,
+  "receipt_head_revalidation_required": true,
+  "operational_capacity_consumption_authorized": false,
+  "game_or_mo2_access_authorized": false,
+  "execution_authority_granted": false,
+  "capture_authority_granted": false,
+  "mutation_authority_granted": false,
+  "event182_authorized": false,
+  "production_merge_authorized": false,
+  "public_release_authorized": false,
+  "source_promotion_authorized": false,
+  "predecessor_receipt_path": "config/post-event181-branch-evidence-retention-governance-v2-validation-receipt.json",
+  "predecessor_receipt_sha256": "105B5E81796A0AD86B672D3DB66C81B3B32AF45A5A3378D444224A16623B9021",
+  "workflow_path": ".github/workflows/pr-post-event181-coverage-static-analysis-baseline-v1-self-hosted-validation.yml",
+  "command_path": "cmd/modops-coverage-baseline/main.go",
+  "source_path": "internal/coveragebaseline/model.go",
+  "unit_test_path": "internal/coveragebaseline/model_test.go",
+  "governance_test_path": "internal/projectgovernance/post_event181_coverage_static_analysis_baseline_v1_test.go",
+  "bound_file_sha256": {
+    "config/post-event181-branch-evidence-retention-governance-v2-validation-receipt.json": "105B5E81796A0AD86B672D3DB66C81B3B32AF45A5A3378D444224A16623B9021",
+    ".github/workflows/pr-post-event181-coverage-static-analysis-baseline-v1-self-hosted-validation.yml": "6CD41DA027C5C8F7CBBC7934654818EB3E142C2AC71BC8C7E9BD0924E7207106",
+    "cmd/modops-coverage-baseline/main.go": "DD97202BBF74A708BAF4AB604FB0CC7E4E8BFEB4DD84B2826A9B0E802D0D8482",
+    "internal/coveragebaseline/model.go": "AB54B099AA976EAC53D46E9B38C1804F066297F24894D3398FD7C8B2A8D6EE84",
+    "internal/coveragebaseline/model_test.go": "BB2F320D5442FFF1F856183C4FAB7B82C78731B662EACD13FAE8AB4F6CA35206",
+    "internal/projectgovernance/post_event181_coverage_static_analysis_baseline_v1_test.go": "F975D0AF5C3E69E531AECCDAFC5BBFA0AC86F8BD1673B364D66248FB89A0E1DC"
+  },
+  "safety_boundary": {
+    "automatic_mod_deletion_authorized": false,
+    "cloud_automatic_invocation_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "game_or_mo2_execution_authorized": false,
+    "installation_authorized": false,
+    "loot_or_load_order_apply_authorized": false,
+    "mod_activation_authorized": false,
+    "production_merge_authorized": false,
+    "public_release_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_operational_execution_authorized": false,
+    "source_promotion_authorized": false
+  },
+  "public_release_boundary": {
+    "production_merge_authorized": false,
+    "public_release_authorized": false,
+    "source_promotion_authorized": false
+  }
+}
