@@ -12,7 +12,7 @@ Post-Event181 governance/quality development has advanced beyond the original Ev
 
 Phase B real local Creation Kit/Papyrus evidence remains `OUTSTANDING_NOT_SUBSTITUTED`. Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`; accepted phase models remain `SYNTHETIC_ISOLATED_ONLY`.
 
-Windows race remains `BLOCKED_NO_PINNED_ATTESTED_WINDOWS_C_TOOLCHAIN`; race tests were not executed and no race PASS may be claimed.
+Windows race qualification is `QUALIFIED_PINNED_ATTESTED_UCRT64`. The canonical non-self-validating receipt is `config/post-event181-windows-race-qualification-v3-validation-receipt.json`; it was created only after the exact implementation head passed all three required jobs, and its receipt-containing head then independently passed the same three jobs with real successful steps. The historical no-toolchain blockade and failed diagnostic attempts remain failure evidence and may not be reclassified as PASS. This qualification grants no Event182, runtime, Game/MO2, mutation, operational-capacity, merge, or release authority.
 
 ## Development behavior
 

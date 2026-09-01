@@ -56,7 +56,7 @@ Post-Event181 development has independently revalidated fail-closed, selection-t
 
 Those checkpoints close development trust-propagation gaps only. They do not claim that operational inventory, solver, audit, qualification, export, runtime, mutation, production, or release actions occurred, and they grant no authority to perform them.
 
-The remaining progression gates require authority or external state that this repository does not currently provide: separately authorized private Phase B real-local capability evidence and separately authorized repository administration for permanent branch/ruleset protection. A pinned and attested isolated UCRT64 toolchain now exists for Windows race qualification, but its local result is not an accepted PASS by itself. No event allocation or runtime checkpoint follows automatically from this document.
+The remaining progression gates require authority or external state that this repository does not currently provide: separately authorized private Phase B real-local capability evidence and separately authorized repository administration for permanent branch/ruleset protection. A pinned and attested isolated UCRT64 toolchain now exists, and Windows race qualification V3 has independently revalidated both its implementation head and its later receipt-containing head. The accepted status is `QUALIFIED_PINNED_ATTESTED_UCRT64`; local execution by itself remains insufficient, and no event allocation or runtime checkpoint follows automatically from this status.
 
 ## Required checkpoint topology
 
@@ -99,9 +99,9 @@ The bounded non-event governance/quality tracks listed above have development re
 
 ## Windows race qualification state
 
-Post-Event181 Windows race qualification V3 is the only accepted successor to the historical `BLOCKED_NO_PINNED_ATTESTED_WINDOWS_C_TOOLCHAIN` blockade. The isolated MSYS2 UCRT64 closure is pinned and attested, and the PID-reuse-safe local candidate completed exact `go test -race -count=1 ./...` with non-zero package and test results. This local execution is diagnostic implementation evidence, not a required-jobs PASS and not receipt authority.
+Post-Event181 Windows race qualification V3 is the accepted successor to the historical `BLOCKED_NO_PINNED_ATTESTED_WINDOWS_C_TOOLCHAIN` blockade. The isolated MSYS2 UCRT64 closure is pinned and attested, and the PID-reuse-safe implementation completed exact `go test -race -count=1 ./...` with non-zero package and test results. The exact implementation head then completed all three required self-hosted jobs before its single-parent receipt-only child was created; the receipt-containing head independently completed the same three required jobs.
 
-The state becomes `QUALIFIED_PINNED_ATTESTED_UCRT64` only after the exact V3 implementation head passes all three required self-hosted jobs, a single-parent receipt-only child is created, and that exact receipt-containing head independently passes the same three jobs. Skipped steps, startup failures, zero-step jobs, stale heads, failed jobs, or an isolated package-only run never qualify the lane. Historical blockade and receipt bytes remain immutable.
+The accepted state is therefore `QUALIFIED_PINNED_ATTESTED_UCRT64`, bound to `config/post-event181-windows-race-qualification-v3-validation-receipt.json`. Skipped steps, startup failures, zero-step jobs, stale heads, failed jobs, or an isolated package-only run never qualify the lane. Historical blockade, failed diagnostic attempts, and receipt bytes remain immutable and retain their original classifications.
 
 Permanent branch/ruleset protection remains a repository-administration action outside development receipt authority. Phase B real-local Creation Kit/Papyrus evidence remains separately authorized and private. Event182 remains unallocated and unauthorized.
 
