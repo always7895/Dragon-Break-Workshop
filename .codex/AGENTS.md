@@ -4,13 +4,13 @@ Use the standing Event90 development-only policy and the repository root `AGENTS
 
 ## Current progression
 
-Event181 remains allocated only to Phase G Visual and Lighting Configuration/QA Harness planning/model scope. Event182 remains unallocated and unauthorized.
+Event181 remains allocated only to Phase G Visual and Lighting Configuration/QA Harness planning/model scope. Event182 remains unallocated, but the latest explicit user instruction authorizes its later allocation and Phase H after prerequisite gates are satisfied.
 
 Preserve Event180 and Event181 historical continuity markers at `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`, `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json`, and `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`. These identify immutable historical checkpoints, not the dynamically resolved current predecessor.
 
 Post-Event181 governance/quality development has advanced beyond the original Event181 allocation sequence through multiple independently revalidated non-event checkpoints. Do not hardcode a historical checkpoint as the current predecessor. Resolve the latest accepted development predecessor from canonical private evidence: it must be the most recent receipt-containing state whose implementation passed first, whose receipt is non-self-validating and receipt-only, and whose receipt-containing head then independently passed all required validation lanes.
 
-Phase B real local Creation Kit/Papyrus evidence remains `OUTSTANDING_NOT_SUBSTITUTED`. Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`; accepted phase models remain `SYNTHETIC_ISOLATED_ONLY`.
+Phase B's historical predecessor status remains `OUTSTANDING_NOT_SUBSTITUTED`, with the later mixed real-local qualification preserved separately. Phase E now has private real-runtime evidence classified `PASS_WITH_DISCLOSED_BASELINE_LOG_FAULTS`; Phase F is fail closed at `INPUT_LOCK`; Phase G real-runtime evidence remains `RUNTIME_UNKNOWN`. Accepted event models remain historical `SYNTHETIC_ISOLATED_ONLY` evidence and cannot substitute for runtime results.
 
 Windows race qualification is `QUALIFIED_PINNED_ATTESTED_UCRT64`. The canonical non-self-validating receipt is `config/post-event181-windows-race-qualification-v3-validation-receipt.json`; it was created only after the exact implementation head passed all three required jobs, and its receipt-containing head then independently passed the same three jobs with real successful steps. The historical no-toolchain blockade and failed diagnostic attempts remain failure evidence and may not be reclassified as PASS. This qualification grants no Event182, runtime, Game/MO2, mutation, operational-capacity, merge, or release authority.
 
@@ -27,9 +27,11 @@ Windows race qualification is `QUALIFIED_PINNED_ATTESTED_UCRT64`. The canonical 
 - Preserve exact byte/evidence bindings and immutable historical receipt bytes.
 - Keep exact private repository, development commit/head, workflow/job/check-suite/artifact, and installation identities in private evidence only; do not copy them into public-facing guidance or deliverables.
 
-## Prohibited authority widening
+## Current bounded runtime authority
 
-Do not authorize or perform Game/MO2/SKSE access or launch, runtime execution, input injection, runtime screenshot/video/log/GPU-trace capture, filesystem/config/driver/save mutation, shader/postprocess injection, shader/cache cleanup, process termination, installation, MOD activation/deletion, LOOT/load-order apply, Formal Profile write, operational-capacity consumption, source promotion, production merge, cloud automatic invocation, Event182 allocation, or public release.
+The latest explicit user instruction authorizes ongoing Phase E/F/G runtime work, Event182 and Phase H after prerequisites, Game/MO2/SKSE/CK/Papyrus access and launch, isolated profiles/saves, bounded automated input, runtime capture/logging, dependency installation, operational-capacity use, process termination, and reversible test-only filesystem/config/plugin/load-order/shader mutations. Prefer isolation, retain rollback evidence, and fail closed when action acknowledgement is ambiguous.
+
+Do not extend that authority to source promotion or modification of `main`, production merge, protected production or Formal Profile writes, automatic production MOD deletion, unrelated cloud-provider invocation, credential entry, destructive branch cleanup, or public release.
 
 Do not independently enter credentials or reveal secret material.
 

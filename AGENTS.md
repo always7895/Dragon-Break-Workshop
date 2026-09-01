@@ -9,11 +9,11 @@ This repository is governed by the standing Event90 development-only policy. Dev
 - Historical Event180 source-of-truth successor binding remains bound to `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json`.
 - Event181 is allocated only to Phase G Visual and Lighting Configuration/QA Harness planning/model scope; the corrected Phase G model source-of-truth and Phase G to Phase H non-overlap evidence have independently revalidated.
 - Historical Event181 allocation continuity remains bound to `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`.
-- Event182 remains unallocated and unauthorized. No non-event governance checkpoint may be interpreted as Event182 allocation or runtime authority.
+- Event182 remains unallocated, but the latest explicit user instruction authorizes its future allocation and Phase H after prerequisite runtime and checkpoint gates are satisfied. Authorization is not allocation or completion.
 - Post-Event181 development has advanced through independently revalidated governance/quality checkpoints covering evidence retention, coverage/static analysis, dependency/SBOM/license/attestation blockades, clean-public-export qualification, progressive-QA trust/freshness, lifecycle/replacement/canary/pressure/resource/admission/enrichment/acquisition/link-resolution evidence trust, and adaptive-proposal downstream trust.
 - The latest accepted development predecessor is determined dynamically: it is the most recent receipt-containing development state whose non-self-validating receipt was created only after implementation-first qualification and whose receipt-containing head then independently passed the required validation lanes. Exact private development identities belong only in canonical private evidence, not public-facing guidance or deliverables.
 - Phase B's historical predecessor status `OUTSTANDING_NOT_SUBSTITUTED` remains immutable. A mixed, non-substituting real-local qualification candidate now records `papyrus_compile` and `archive_packaging` as `SUPPORTED`; `plugin_load_validate`, `plugin_authoring`, `quest_dialogue_authoring`, `navmesh_authoring`, and `facegen_generation` remain `UNKNOWN`. The candidate is accepted only from its own non-self-validating receipt-containing head after independent revalidation; local probe success alone is not an accepted predecessor and grants no ongoing access, execution, capture, mutation, capacity, promotion, merge, release, or Event182 authority.
-- Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`; accepted phase models remain `SYNTHETIC_ISOLATED_ONLY`.
+- Phase E now has private real-runtime evidence classified `PASS_WITH_DISCLOSED_BASELINE_LOG_FAULTS`. Phase F remains fail closed at `INPUT_LOCK` because the attempted desktop key channel did not produce unambiguous menu, console, interaction, or weapon-state acknowledgements. Phase G real-runtime evidence remains `RUNTIME_UNKNOWN`; accepted Event179–181 models remain historical synthetic/model evidence and do not substitute for these runtime results.
 - Windows race qualification V3 is `QUALIFIED_PINNED_ATTESTED_UCRT64`. Its canonical non-self-validating receipt is `config/post-event181-windows-race-qualification-v3-validation-receipt.json`; the receipt was created only after the exact implementation head completed all three required jobs, and the later receipt-containing head independently completed the same three jobs with no skipped, startup-failed, zero-step, stale-head, or non-success result. Historical no-toolchain and failed diagnostic attempts remain failure evidence and are not accepted PASS states.
 - The current development source tree remains `PUBLIC_SNAPSHOT_BLOCKED` / `EXPECTED_FAIL_CLOSED` for public privacy qualification.
 - Superseded, diagnostic, topology-invalid, stale-lineage, failed-receipt, or pre-governance checkpoints are not accepted predecessors.
@@ -31,7 +31,7 @@ This repository is governed by the standing Event90 development-only policy. Dev
 9. Never treat allocation, static tests, synthetic fixtures, skipped jobs, startup failures, zero-step jobs, unassigned-runner jobs, or stale lineage as runtime evidence or PASS.
 10. On a fail-closed validation failure, preserve historical evidence and rebuild the narrowest valid sibling lineage rather than rewriting an accepted receipt or weakening a regression.
 
-The next development work must remain bounded, non-event governance/quality engineering unless a separate future authorization explicitly permits Event182 allocation. Do not infer Event182 authority from Phase G to Phase H non-overlap or from any later governance receipt.
+The current user instruction separately authorizes continuing Phase E/F/G runtime work, Event182 allocation, Phase H, and the bounded operational actions listed below. First independently revalidate the continuing-runtime-authority receipt; then satisfy each prerequisite and evidence gate. Do not infer completion or a runtime PASS from authorization alone.
 
 ## Phase G model boundary
 
@@ -49,7 +49,7 @@ It remains planning/model-only and `SYNTHETIC_ISOLATED_ONLY`. It does not author
 
 ## Local executor behavior
 
-Local executors may run approved read-only validation entry points and collect bounded evidence. They must not mutate protected production state, guess uninspected source changes, enter credentials, widen authority, or substitute synthetic evidence for missing runtime evidence.
+Local executors may launch and operate Skyrim, MO2, SKSE, Creation Kit, Papyrus, and required tools; create isolated profiles/saves; inject bounded test input; capture runtime evidence; install missing dependencies; and perform reversible test-only filesystem/config/load-order/plugin mutations. Preserve rollback evidence and protected source profiles. They must not mutate protected production state, guess uninspected source changes, enter credentials, widen authority beyond the latest user instruction, or substitute synthetic evidence for missing runtime evidence.
 
 On source, CI, or test failure, apply the narrowest fail-closed development repair and rerun the affected validation plus required regressions. Preserve historical receipt bytes and topology; rebuild a sibling direct implementation child when needed rather than stacking a repair that invalidates a one-child checkpoint contract.
 
@@ -59,7 +59,7 @@ Do not weaken `pipeline_not_autorun`, `live_write_prohibited`, authorization fre
 
 ## Production and public-release boundary
 
-The Event90 policy does not authorize operational-capacity consumption, source promotion to `main`, production merge, production writes, Formal Profile writes, MOD activation/deletion, LOOT/load-order apply, cloud automatic invocation, or public release.
+The latest user instruction authorizes bounded operational-capacity use and isolated, reversible runtime/profile/MOD/load-order testing. It does not authorize source promotion to `main`, production merge, protected production writes, Formal Profile writes, automatic production MOD deletion, unrelated cloud-provider invocation, credential entry, or public release.
 
 Before any future public snapshot:
 
@@ -69,4 +69,4 @@ Before any future public snapshot:
 - run `scripts/check_public_privacy.py` on the clean export and fail closed on any privacy or secret finding;
 - use a separate non-identifying public account or organization if public-owner anonymity is required.
 
-Next behavior: `CONTINUE_BOUNDED_NON_EVENT_GOVERNANCE_AND_QUALITY_ENGINEERING_ONLY_EVENT182_UNAUTHORIZED`.
+Next behavior: `CONTINUE_AUTHORIZED_ISOLATED_RUNTIME_QUALIFICATION_FAIL_CLOSED_THEN_ALLOCATE_EVENT182_AFTER_PREREQUISITES`.

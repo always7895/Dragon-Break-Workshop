@@ -1,6 +1,6 @@
 # Project governance and event allocation
 
-This document is the repository-level development sequencing source of truth under the standing Event90 development-only policy. It grants no production, runtime, installation, Game/MO2, destructive-cleanup, merge, cloud-automatic-invocation, or public-release authority.
+This document is the repository-level development sequencing source of truth under the standing Event90 development-only policy. It records the latest separately granted bounded runtime authority, while granting no source promotion to `main`, production merge, protected production/Formal Profile write, credential entry, unrelated cloud-provider invocation, destructive branch cleanup, or public-release authority.
 
 ## Canonical event allocation state
 
@@ -16,7 +16,7 @@ The machine-readable allocation authority is `config/project-event-registry.json
 - Event179 is allocated to Isolated Game Canary Supervisor Phase E.
 - Event180 is allocated to Action and Animation Scenario Runner Phase F.
 - Event181 is allocated to Visual and Lighting Configuration/QA Harness Phase G planning/model scope.
-- Event182 is the next unallocated product identity; this state grants no Event182 authority.
+- Event182 is the next unallocated product identity. The latest explicit user instruction authorizes its later allocation and Phase H after prerequisite gates; it is not yet allocated or complete.
 
 <!-- BEGIN MACHINE-READABLE EVENT REGISTRY MIRROR -->
 latest_independently_validated_event=172
@@ -61,15 +61,36 @@ safety_boundary=source_promotion_authorized:false
 
 Allocation alone never means product completion, runtime qualification, production authority, successor-event authority, or public-release authority.
 
+<!-- BEGIN MACHINE-READABLE CONTINUING USER AUTHORITY MIRROR -->
+authority=ongoing_until_explicitly_revoked:true
+authority=phase_e_runtime:true
+authority=phase_f_runtime:true
+authority=phase_g_runtime:true
+authority=event182:true
+authority=phase_h:true
+authority=game_mo2_skse_ck_papyrus_access_and_launch:true
+authority=isolated_profile_and_save:true
+authority=automated_input:true
+authority=runtime_capture_and_logs:true
+authority=reversible_mutation:true
+authority=dependency_installation:true
+authority=process_termination:true
+authority=operational_capacity_consumption:true
+authority=repository_branch_commit_pr_workflow_actions:true
+authority=main_modification:false
+authority=production_merge:false
+authority=public_release:false
+<!-- END MACHINE-READABLE CONTINUING USER AUTHORITY MIRROR -->
+
 ## Current accepted transition state
 
 Event180 Phase F has independently revalidated model-only evidence. The corrected historical non-overlap receipt remains preserved at `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`. The strict source-of-truth governance repair at `config/event180-source-of-truth-strict-governance-repair-v3-validation-receipt.json` and successor-binding repair at `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json` have independently revalidated receipt-containing heads.
 
 Event181 allocation, its corrected Phase G synthetic/isolated model source of truth, and the Phase G to Phase H non-overlap determination have independently revalidated implementation and receipt-containing heads. The canonical allocation receipt remains `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`; superseded, stale-lineage, failed, or non-ancestral checkpoints are diagnostic evidence only and are not accepted predecessors.
 
-Event181 remains `SYNTHETIC_ISOLATED_ONLY`. Phase B's historical predecessor status `OUTSTANDING_NOT_SUBSTITUTED` remains immutable. Phase B now has a real-local mixed qualification candidate: `papyrus_compile` and `archive_packaging` are `SUPPORTED`, while `plugin_load_validate`, `plugin_authoring`, `quest_dialogue_authoring`, `navmesh_authoring`, and `facegen_generation` remain `UNKNOWN`. This candidate is accepted only after its implementation-first jobs and its later receipt-containing head independently complete all required lanes. Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`. Static, synthetic, generic-hardware, or CI evidence may not promote missing real runtime evidence to supported.
+Event181's committed model remains `SYNTHETIC_ISOLATED_ONLY`. Phase B's historical predecessor status `OUTSTANDING_NOT_SUBSTITUTED` remains immutable. Phase B now has a real-local mixed qualification candidate: `papyrus_compile` and `archive_packaging` are `SUPPORTED`, while `plugin_load_validate`, `plugin_authoring`, `quest_dialogue_authoring`, `navmesh_authoring`, and `facegen_generation` remain `UNKNOWN`. Phase E now has private real-runtime evidence classified `PASS_WITH_DISCLOSED_BASELINE_LOG_FAULTS`. Phase F is `FAIL_CLOSED_INPUT_LOCK`: live rendering and camera movement were observed, but the attempted desktop key channel produced no unambiguous console, TAB-menu, ESC-menu, interaction-menu, or weapon-state acknowledgement, so no Phase F category was credited. Phase G real-runtime evidence remains `RUNTIME_UNKNOWN`. Static, synthetic, generic-hardware, or CI evidence may not promote missing real runtime evidence to supported.
 
-Event182 is not authorized. No completed non-event governance/quality checkpoint, Phase G to Phase H non-overlap determination, roadmap text, or machine-registry next identity grants Event182 allocation or runtime authority.
+Event182 and Phase H are separately authorized by the latest explicit user instruction, but Event182 remains unallocated until the continuing-runtime-authority checkpoint and applicable prerequisites independently revalidate. Authorization alone grants neither allocation nor PASS.
 
 ## Post-Event181 development closure state
 
@@ -83,7 +104,7 @@ Post-Event181 development has independently revalidated fail-closed, selection-t
 
 Those checkpoints close development trust-propagation gaps only. They do not claim that operational inventory, solver, audit, qualification, export, runtime, mutation, production, or release actions occurred, and they grant no authority to perform them.
 
-Permanent branch/ruleset protection still requires separately authorized repository administration and may remain unavailable under the repository plan. Phase B real-local qualification was separately authorized and executed, but the resulting mixed candidate remains subject to its own non-self-validating receipt and receipt-head revalidation. A pinned and attested isolated UCRT64 toolchain exists, and Windows race qualification V3 has independently revalidated both its implementation head and its later receipt-containing head. Local execution by itself remains insufficient, and no event allocation or runtime checkpoint follows automatically from either qualification.
+Permanent branch/ruleset protection may remain unavailable under the repository plan and is not a blocker for the authorized local qualification. Phase B real-local qualification was separately authorized and executed, but the resulting mixed candidate remains subject to its own non-self-validating receipt and receipt-head revalidation. A pinned and attested isolated UCRT64 toolchain exists, and Windows race qualification V3 has independently revalidated both its implementation head and its later receipt-containing head. Local execution by itself remains insufficient, and no event allocation or runtime PASS follows automatically from either qualification.
 
 ## Phase B real-local mixed qualification
 
@@ -91,7 +112,7 @@ The private evidence set records an Authenticode-valid Creation Kit 1.7.99.0 too
 
 The isolated Creation Kit main window was reached and responsive. Missing-model warnings caused by the intentionally minimal shadow root are retained as evidence. No plugin load/save, plugin authoring, quest/dialogue authoring, navmesh authoring, or FaceGen generation was completed, so those five capabilities remain `UNKNOWN`. A native-root diagnostic attempt overwrote one pre-existing noncritical preloader log; preferences and new logs were moved to private evidence, the game Data contents remained unchanged, and the Data directory timestamp was restored. This side effect is retained rather than hidden.
 
-Private paths, account identifiers, diagnostic logs, and raw local evidence remain outside the repository. The committed attestation binds their canonical evidence index by SHA-256 and contains only sanitized identities. The attestation does not grant ongoing CK, game, MO2, filesystem, runtime, installation, capacity, production, release, or Event182 authority.
+Private paths, account identifiers, diagnostic logs, and raw local evidence remain outside the repository. The historical Phase B attestation binds its canonical evidence index by SHA-256 and contains only sanitized identities; that historical attestation itself grants no ongoing authority. The newer continuing-runtime-authority checkpoint separately records the latest explicit user authorization and binds its own private evidence index without rewriting historical bytes.
 
 ## Required checkpoint topology
 
@@ -138,7 +159,7 @@ Post-Event181 Windows race qualification V3 is the accepted successor to the his
 
 The accepted state is therefore `QUALIFIED_PINNED_ATTESTED_UCRT64`, bound to `config/post-event181-windows-race-qualification-v3-validation-receipt.json`. Skipped steps, startup failures, zero-step jobs, stale heads, failed jobs, or an isolated package-only run never qualify the lane. Historical blockade, failed diagnostic attempts, and receipt bytes remain immutable and retain their original classifications.
 
-Permanent branch/ruleset protection remains a repository-administration action outside development receipt authority. Phase B raw real-local Creation Kit/Papyrus evidence remains private; only its sanitized mixed attestation and evidence-index binding may enter repository history. Event182 remains unallocated and unauthorized.
+Permanent branch/ruleset protection remains a repository-administration action outside development receipt authority. Phase B and runtime raw local evidence remains private; only sanitized attestations and evidence-index bindings may enter repository history. Event182 remains unallocated but separately authorized after prerequisites.
 
 ## Public-release privacy boundary
 
@@ -152,6 +173,6 @@ No public snapshot is authorized. Before any future public snapshot:
 
 ## Safety boundary
 
-Neither the registry nor this document authorizes operational-capacity consumption, source promotion, production merge, Game/MO2/SKSE access or execution, Formal Profile or real-save access, installation, activation, deletion, LOOT/load-order application, patch application, runtime input/capture, config/driver/filesystem/save mutation, shader/postprocess injection, shader/cache cleanup, process termination, credential entry, provider publishing, cloud automatic invocation, destructive branch cleanup, Event182 allocation, or public release.
+The latest explicit user instruction authorizes ongoing bounded operational-capacity use; Game/MO2/SKSE/CK/Papyrus access and execution; isolated profiles/saves; test input and runtime capture; dependency installation; process termination; and reversible test-only filesystem/config/plugin/load-order/shader mutations. Each mutation-capable path still requires an exact scope, exclusive ownership where applicable, preflight, rollback, post-write verification, replay safety, privacy controls, and independent evidence. Ambiguous acknowledgement fails closed.
 
-Any later mutation-capable runtime path requires a separate exact contract, exclusive ownership, preflight, rollback, post-write verification, replay safety, privacy controls, and independent validation.
+The authority does not extend to source promotion or modification of `main`, production merge, protected production or Formal Profile writes, automatic production MOD deletion, credential entry, unrelated provider publishing or cloud invocation, destructive branch cleanup, or public release. Event182 is authorized but remains unallocated until its own exact checkpoint.
