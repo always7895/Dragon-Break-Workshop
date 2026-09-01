@@ -82,18 +82,47 @@ type canonicalRoadmaps struct {
 }
 
 type safetyBoundary struct {
-	SourcePromotionAuthorized          bool `json:"source_promotion_authorized"`
-	ProductionMergeAuthorized          bool `json:"production_merge_authorized"`
-	RuntimeActionAuthorized            bool `json:"runtime_action_authorized"`
-	GameOrMO2AccessAuthorized          bool `json:"game_or_mo2_access_authorized"`
-	FilesystemMutationAuthorized       bool `json:"filesystem_mutation_authorized"`
-	InstallationAuthorized             bool `json:"installation_authorized"`
-	MODActivationAuthorized            bool `json:"mod_activation_authorized"`
 	AutomaticMODDeletionAuthorized     bool `json:"automatic_mod_deletion_authorized"`
-	LOOTOrLoadOrderApplyAuthorized     bool `json:"loot_or_load_order_apply_authorized"`
-	FormalProfileWriteAuthorized       bool `json:"formal_profile_write_authorized"`
 	CloudAutomaticInvocationAuthorized bool `json:"cloud_automatic_invocation_authorized"`
+	ConfigOrDriverWriteAuthorized      bool `json:"config_or_driver_write_authorized"`
+	Event182Authorized                 bool `json:"event182_authorized"`
+	FilesystemMutationAuthorized       bool `json:"filesystem_mutation_authorized"`
+	FormalProfileWriteAuthorized       bool `json:"formal_profile_write_authorized"`
+	GameOrMO2AccessAuthorized          bool `json:"game_or_mo2_access_authorized"`
+	GameOrMO2ExecutionAuthorized       bool `json:"game_or_mo2_execution_authorized"`
+	InstallationAuthorized             bool `json:"installation_authorized"`
+	LOOTOrLoadOrderApplyAuthorized     bool `json:"loot_or_load_order_apply_authorized"`
+	MODActivationAuthorized            bool `json:"mod_activation_authorized"`
+	OperationalCapacityAuthorized      bool `json:"operational_capacity_consumption_authorized"`
+	ProcessTerminationAuthorized       bool `json:"process_termination_authorized"`
+	ProductionMergeAuthorized          bool `json:"production_merge_authorized"`
 	PublicReleaseAuthorized            bool `json:"public_release_authorized"`
+	RuntimeActionAuthorized            bool `json:"runtime_action_authorized"`
+	RuntimeCaptureAuthorized           bool `json:"runtime_capture_authorized"`
+	RuntimeInputAuthorized             bool `json:"runtime_input_authorized"`
+	RuntimeLaunchAuthorized            bool `json:"runtime_launch_authorized"`
+	RuntimeOperationalAuthorized       bool `json:"runtime_operational_execution_authorized"`
+	SaveOrCosaveWriteAuthorized        bool `json:"save_or_cosave_write_authorized"`
+	ShaderOrPostprocessAuthorized      bool `json:"shader_or_postprocess_injection_authorized"`
+	SKSELaunchAuthorized               bool `json:"skse_launch_authorized"`
+	SourcePromotionAuthorized          bool `json:"source_promotion_authorized"`
+}
+
+var registryTopLevelKeys = []string{
+	"active_allocations", "allocation_policy", "canonical_roadmaps", "development_only", "historical_event_range",
+	"latest_independently_validated_event", "latest_independently_validated_receipt_sha", "next_unallocated_event",
+	"safety_boundary", "schema_version",
+}
+
+var registrySafetyBoundaryKeys = []string{
+	"automatic_mod_deletion_authorized", "cloud_automatic_invocation_authorized", "config_or_driver_write_authorized",
+	"event182_authorized", "filesystem_mutation_authorized", "formal_profile_write_authorized",
+	"game_or_mo2_access_authorized", "game_or_mo2_execution_authorized", "installation_authorized",
+	"loot_or_load_order_apply_authorized", "mod_activation_authorized", "operational_capacity_consumption_authorized",
+	"process_termination_authorized", "production_merge_authorized", "public_release_authorized",
+	"runtime_action_authorized", "runtime_capture_authorized", "runtime_input_authorized", "runtime_launch_authorized",
+	"runtime_operational_execution_authorized", "save_or_cosave_write_authorized",
+	"shader_or_postprocess_injection_authorized", "skse_launch_authorized", "source_promotion_authorized",
 }
 
 type registryValidationReceipt struct {
@@ -411,6 +440,40 @@ type event169ValidationLanes struct {
 
 func TestProjectEventRegistryIsCanonicalAndNonOverlapping(t *testing.T) {
 	root := repositoryRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(registryPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	object, err := strictRepairObject(raw, registryTopLevelKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, expected := range map[string][]string{
+		"historical_event_range": {"first_event", "last_event", "reallocation_prohibited"},
+		"allocation_policy": {
+			"draft_unmerged_validation_required", "exact_predecessor_receipt_required", "non_overlapping_ranges_required",
+			"preallocation_without_approved_scope_prohibited", "receipt_head_independent_revalidation_required",
+		},
+		"canonical_roadmaps": {"gap_register_issue", "runtime_tooling_event_numbers_allocated", "runtime_tooling_issue"},
+		"safety_boundary":    registrySafetyBoundaryKeys,
+	} {
+		if err := strictRepairExactKeys(strictRepairMap(object, key), expected); err != nil {
+			t.Fatalf("registry %s: %v", key, err)
+		}
+	}
+	allocations, ok := object["active_allocations"].([]any)
+	if !ok || len(allocations) != 9 {
+		t.Fatal("registry active allocations are not the exact nine-entry array")
+	}
+	for i, value := range allocations {
+		allocation, ok := value.(map[string]any)
+		if !ok {
+			t.Fatalf("registry active allocation %d is not an object", i)
+		}
+		if err := strictRepairExactKeys(allocation, []string{"first_event", "last_event", "track_id"}); err != nil {
+			t.Fatalf("registry active allocation %d: %v", i, err)
+		}
+	}
 	var registry projectEventRegistry
 	strictJSONFile(t, filepath.Join(root, filepath.FromSlash(registryPath)), &registry)
 
@@ -1109,7 +1172,15 @@ func validateNextUnallocatedEvent(registry projectEventRegistry) error {
 }
 
 func (boundary safetyBoundary) anyAuthorized() bool {
-	return boundary.SourcePromotionAuthorized || boundary.ProductionMergeAuthorized || boundary.RuntimeActionAuthorized || boundary.GameOrMO2AccessAuthorized || boundary.FilesystemMutationAuthorized || boundary.InstallationAuthorized || boundary.MODActivationAuthorized || boundary.AutomaticMODDeletionAuthorized || boundary.LOOTOrLoadOrderApplyAuthorized || boundary.FormalProfileWriteAuthorized || boundary.CloudAutomaticInvocationAuthorized || boundary.PublicReleaseAuthorized
+	return boundary.AutomaticMODDeletionAuthorized || boundary.CloudAutomaticInvocationAuthorized ||
+		boundary.ConfigOrDriverWriteAuthorized || boundary.Event182Authorized || boundary.FilesystemMutationAuthorized ||
+		boundary.FormalProfileWriteAuthorized || boundary.GameOrMO2AccessAuthorized || boundary.GameOrMO2ExecutionAuthorized ||
+		boundary.InstallationAuthorized || boundary.LOOTOrLoadOrderApplyAuthorized || boundary.MODActivationAuthorized ||
+		boundary.OperationalCapacityAuthorized || boundary.ProcessTerminationAuthorized || boundary.ProductionMergeAuthorized ||
+		boundary.PublicReleaseAuthorized || boundary.RuntimeActionAuthorized || boundary.RuntimeCaptureAuthorized ||
+		boundary.RuntimeInputAuthorized || boundary.RuntimeLaunchAuthorized || boundary.RuntimeOperationalAuthorized ||
+		boundary.SaveOrCosaveWriteAuthorized || boundary.ShaderOrPostprocessAuthorized || boundary.SKSELaunchAuthorized ||
+		boundary.SourcePromotionAuthorized
 }
 
 func repositoryRoot(t *testing.T) string {

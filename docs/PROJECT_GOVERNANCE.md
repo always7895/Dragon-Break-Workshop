@@ -32,6 +32,33 @@ active_allocation=181..181:event181-visual-lighting-qa-harness-phase-g
 next_unallocated_event=182
 <!-- END MACHINE-READABLE EVENT REGISTRY MIRROR -->
 
+<!-- BEGIN MACHINE-READABLE SAFETY BOUNDARY MIRROR -->
+safety_boundary=automatic_mod_deletion_authorized:false
+safety_boundary=cloud_automatic_invocation_authorized:false
+safety_boundary=config_or_driver_write_authorized:false
+safety_boundary=event182_authorized:false
+safety_boundary=filesystem_mutation_authorized:false
+safety_boundary=formal_profile_write_authorized:false
+safety_boundary=game_or_mo2_access_authorized:false
+safety_boundary=game_or_mo2_execution_authorized:false
+safety_boundary=installation_authorized:false
+safety_boundary=loot_or_load_order_apply_authorized:false
+safety_boundary=mod_activation_authorized:false
+safety_boundary=operational_capacity_consumption_authorized:false
+safety_boundary=process_termination_authorized:false
+safety_boundary=production_merge_authorized:false
+safety_boundary=public_release_authorized:false
+safety_boundary=runtime_action_authorized:false
+safety_boundary=runtime_capture_authorized:false
+safety_boundary=runtime_input_authorized:false
+safety_boundary=runtime_launch_authorized:false
+safety_boundary=runtime_operational_execution_authorized:false
+safety_boundary=save_or_cosave_write_authorized:false
+safety_boundary=shader_or_postprocess_injection_authorized:false
+safety_boundary=skse_launch_authorized:false
+safety_boundary=source_promotion_authorized:false
+<!-- END MACHINE-READABLE SAFETY BOUNDARY MIRROR -->
+
 Allocation alone never means product completion, runtime qualification, production authority, successor-event authority, or public-release authority.
 
 ## Current accepted transition state
