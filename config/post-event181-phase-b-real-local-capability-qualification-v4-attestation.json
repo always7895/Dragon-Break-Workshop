@@ -1,0 +1,260 @@
+{
+  "archive_independent_reopen_observed": true,
+  "attestation_set": {
+    "schema_version": "modops.event176-capability-attestation-set.v1",
+    "registration_sha256": "0A27451D374977BD985389AE5792245C0803515B9B01B8EB0AA7305FAE127664",
+    "attestations": [
+      {
+        "schema_version": "modops.event176-capability-attestation.v1",
+        "capability": "papyrus_compile",
+        "state": "SUPPORTED",
+        "reason_code": "VERIFIED",
+        "registration_sha256": "0A27451D374977BD985389AE5792245C0803515B9B01B8EB0AA7305FAE127664",
+        "evidence_id": "phaseb1-papyrus-full-header-probe",
+        "evidence_sha256": "F5B818129078176832A8357E8C42904A9F623115093D5697A6039112302A5D41",
+        "observed_launch_mode": "isolated_workspace",
+        "papyrus": {
+          "compiler": {
+            "compiler_id": "papyrus-compiler-build24601472",
+            "version": "1.0.0.0",
+            "pe_architecture": "amd64",
+            "executable_size": 24416,
+            "executable_sha256": "32281080FD8C8382CED212CD9A3D0DEBCA811954D8929CDF1A971D06B1D861A3"
+          },
+          "headers": {
+            "header_set_id": "papyrus-headers-build24601472",
+            "manifest_sha256": "0A21E63F58CD4F98F4FED2C66B3B0373C85715A05336FDBFCEDCB0BAF18DA9EC"
+          },
+          "include_order": [
+            {
+              "include_set_id": "phaseb1-probe-source-include",
+              "manifest_sha256": "AAD2FD02DEEBB8E77CE6A0DEC63FAD680155459AFE3DA9B229E0CA55A8044F3D"
+            },
+            {
+              "include_set_id": "phaseb1-official-header-include",
+              "manifest_sha256": "0A21E63F58CD4F98F4FED2C66B3B0373C85715A05336FDBFCEDCB0BAF18DA9EC"
+            }
+          ],
+          "compile_probe_source_sha256": "AAD2FD02DEEBB8E77CE6A0DEC63FAD680155459AFE3DA9B229E0CA55A8044F3D",
+          "compile_probe_output_sha256": "770F4AE14986C061C24683D94951B17EB6A69F5BF5F4AD5237D21B15F363BD46",
+          "warnings_as_errors": true,
+          "external_probe_only": true,
+          "runtime_authority_from_probe": false
+        },
+        "capability_substitution": false,
+        "runtime_execution_authorized": false,
+        "game_or_mo2_execution_authorized": false,
+        "filesystem_mutation_authorized": false,
+        "attestation_sha256": "F934C1EF1E5782D868D485F5B5958A07C64A670B1BCAD56922D6599CB1E399A6"
+      },
+      {
+        "schema_version": "modops.event176-capability-attestation.v1",
+        "capability": "plugin_load_validate",
+        "state": "UNKNOWN",
+        "reason_code": "NOT_RUN",
+        "registration_sha256": "0A27451D374977BD985389AE5792245C0803515B9B01B8EB0AA7305FAE127664",
+        "evidence_id": "phaseb1-plugin-load-not-run",
+        "evidence_sha256": "F5B818129078176832A8357E8C42904A9F623115093D5697A6039112302A5D41",
+        "capability_substitution": false,
+        "runtime_execution_authorized": false,
+        "game_or_mo2_execution_authorized": false,
+        "filesystem_mutation_authorized": false,
+        "attestation_sha256": "087A1E2B69407AAFEB97C7B572FC4B4514564E9C9B92157E653BC52E43D95729"
+      },
+      {
+        "schema_version": "modops.event176-capability-attestation.v1",
+        "capability": "plugin_authoring",
+        "state": "UNKNOWN",
+        "reason_code": "NOT_RUN",
+        "registration_sha256": "0A27451D374977BD985389AE5792245C0803515B9B01B8EB0AA7305FAE127664",
+        "evidence_id": "phaseb1-plugin-authoring-not-run",
+        "evidence_sha256": "F5B818129078176832A8357E8C42904A9F623115093D5697A6039112302A5D41",
+        "capability_substitution": false,
+        "runtime_execution_authorized": false,
+        "game_or_mo2_execution_authorized": false,
+        "filesystem_mutation_authorized": false,
+        "attestation_sha256": "81CEE60CDB5AE4BE8FC07CFAC3C070AAF68114C33C45A9CF52C439F5AB60547D"
+      },
+      {
+        "schema_version": "modops.event176-capability-attestation.v1",
+        "capability": "quest_dialogue_authoring",
+        "state": "UNKNOWN",
+        "reason_code": "NOT_RUN",
+        "registration_sha256": "0A27451D374977BD985389AE5792245C0803515B9B01B8EB0AA7305FAE127664",
+        "evidence_id": "phaseb1-quest-dialogue-not-run",
+        "evidence_sha256": "F5B818129078176832A8357E8C42904A9F623115093D5697A6039112302A5D41",
+        "capability_substitution": false,
+        "runtime_execution_authorized": false,
+        "game_or_mo2_execution_authorized": false,
+        "filesystem_mutation_authorized": false,
+        "attestation_sha256": "CFF6E4877B484277226AFF692625ECD4C7F72E2681666E075B68E7EF001BB9F2"
+      },
+      {
+        "schema_version": "modops.event176-capability-attestation.v1",
+        "capability": "navmesh_authoring",
+        "state": "UNKNOWN",
+        "reason_code": "NOT_RUN",
+        "registration_sha256": "0A27451D374977BD985389AE5792245C0803515B9B01B8EB0AA7305FAE127664",
+        "evidence_id": "phaseb1-navmesh-not-run",
+        "evidence_sha256": "F5B818129078176832A8357E8C42904A9F623115093D5697A6039112302A5D41",
+        "capability_substitution": false,
+        "runtime_execution_authorized": false,
+        "game_or_mo2_execution_authorized": false,
+        "filesystem_mutation_authorized": false,
+        "attestation_sha256": "E54D840E909002FE5644C19712E3F1EC364DB8A4530FE838BA12FAC5BCD723C4"
+      },
+      {
+        "schema_version": "modops.event176-capability-attestation.v1",
+        "capability": "facegen_generation",
+        "state": "UNKNOWN",
+        "reason_code": "NOT_RUN",
+        "registration_sha256": "0A27451D374977BD985389AE5792245C0803515B9B01B8EB0AA7305FAE127664",
+        "evidence_id": "phaseb1-facegen-not-run",
+        "evidence_sha256": "F5B818129078176832A8357E8C42904A9F623115093D5697A6039112302A5D41",
+        "capability_substitution": false,
+        "runtime_execution_authorized": false,
+        "game_or_mo2_execution_authorized": false,
+        "filesystem_mutation_authorized": false,
+        "attestation_sha256": "A898013867B2108B4AE9CC32E5FBD715964A6EFB3E5658B908E20111054F0527"
+      },
+      {
+        "schema_version": "modops.event176-capability-attestation.v1",
+        "capability": "archive_packaging",
+        "state": "SUPPORTED",
+        "reason_code": "VERIFIED",
+        "registration_sha256": "0A27451D374977BD985389AE5792245C0803515B9B01B8EB0AA7305FAE127664",
+        "evidence_id": "phaseb1-archive-independent-reopen",
+        "evidence_sha256": "F5B818129078176832A8357E8C42904A9F623115093D5697A6039112302A5D41",
+        "observed_launch_mode": "isolated_workspace",
+        "isolated_output": {
+          "output_kind": "archive_packaging",
+          "workspace_id": "phaseb1-archive-shadow-workspace",
+          "output_manifest_sha256": "51334EA3183CD6A62155DC9FA57F935EFD7B001AB65948FF7D2239EEA6AF2F3A",
+          "disposable_workspace": true,
+          "source_mutation_observed": false,
+          "game_data_write_observed": false,
+          "promotion_required": true,
+          "external_probe_only": true,
+          "runtime_authority_granted": false
+        },
+        "capability_substitution": false,
+        "runtime_execution_authorized": false,
+        "game_or_mo2_execution_authorized": false,
+        "filesystem_mutation_authorized": false,
+        "attestation_sha256": "80955C2EBE1493AF248CDAADF85C3CDE0CB6DDCBA01A28B02BEE2EB4A27BEB8B"
+      }
+    ],
+    "capability_substitution_allowed": false,
+    "runtime_execution_authorized": false,
+    "game_or_mo2_execution_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "set_sha256": "FB061A8657A96DD43320675339EE528AACC913AC30DC2275978A758B318DCB25"
+  },
+  "capability_results": {
+    "archive_packaging": "SUPPORTED",
+    "facegen_generation": "UNKNOWN",
+    "navmesh_authoring": "UNKNOWN",
+    "papyrus_compile": "SUPPORTED",
+    "plugin_authoring": "UNKNOWN",
+    "plugin_load_validate": "UNKNOWN",
+    "quest_dialogue_authoring": "UNKNOWN"
+  },
+  "capability_substitution_allowed": false,
+  "ck_isolated_main_window_observed": true,
+  "consumes_event_identity": false,
+  "development_only": true,
+  "event182_authorized": false,
+  "ongoing_capture_authority_granted": false,
+  "ongoing_execution_authority_granted": false,
+  "ongoing_game_or_mo2_access_authorized": false,
+  "ongoing_mutation_authority_granted": false,
+  "ongoing_operational_capacity_consumption_authorized": false,
+  "papyrus_output_reproducible": false,
+  "phase_b_only": true,
+  "private_evidence_index_entry_count": 24,
+  "private_evidence_index_sha256": "F5B818129078176832A8357E8C42904A9F623115093D5697A6039112302A5D41",
+  "private_evidence_retained_outside_repository": true,
+  "production_merge_authorized": false,
+  "public_release_authorized": false,
+  "qualification_access_was_user_authorized": true,
+  "qualification_completed": true,
+  "qualification_execution_was_user_authorized": true,
+  "qualification_local_filesystem_mutation_was_authorized": true,
+  "registration": {
+    "schema_version": "modops.event175-local-tool-registration.v1",
+    "tool_type": "creation_kit_skyrim_se",
+    "tool_id": "ck-skyrim-se-build24601472",
+    "root_id": "steam-app1946180-qualified-root",
+    "executable_version": "1.7.99.0",
+    "product_version": "1.7.99.0",
+    "pe_architecture": "amd64",
+    "executable_size": 48685408,
+    "executable_sha256": "F64A37D623DDF624453C269CF82CB8D7ADA8A48213D17D2B62A7D9DAC87D66C8",
+    "runtime_channel": "steam-app-1946180-build-24601472",
+    "signer_evidence_sha256": "1EFCC0028CD5F9E9DC3396225C90DA731431E80E8454DE32362062F6B1DC76EB",
+    "signer_available": true,
+    "compiler": {
+      "compiler_id": "papyrus-compiler-build24601472",
+      "version": "1.0.0.0",
+      "pe_architecture": "amd64",
+      "executable_size": 24416,
+      "executable_sha256": "32281080FD8C8382CED212CD9A3D0DEBCA811954D8929CDF1A971D06B1D861A3"
+    },
+    "headers": {
+      "header_set_id": "papyrus-headers-build24601472",
+      "manifest_sha256": "0A21E63F58CD4F98F4FED2C66B3B0373C85715A05336FDBFCEDCB0BAF18DA9EC"
+    },
+    "launch_contexts": [
+      {
+        "mode": "isolated_workspace",
+        "context_id": "phaseb1-isolated-shadow-context",
+        "available": true
+      },
+      {
+        "mode": "mo2_vfs",
+        "context_id": "phaseb1-mo2-vfs-unavailable",
+        "available": false
+      },
+      {
+        "mode": "native",
+        "context_id": "phaseb1-native-probe-context",
+        "available": true
+      }
+    ],
+    "capability_state": "UNATTESTED",
+    "runtime_execution_authorized": false,
+    "game_or_mo2_execution_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "registration_sha256": "0A27451D374977BD985389AE5792245C0803515B9B01B8EB0AA7305FAE127664"
+  },
+  "safety_boundary": {
+    "automatic_mod_deletion_authorized": false,
+    "cloud_automatic_invocation_authorized": false,
+    "config_or_driver_write_authorized": false,
+    "event182_authorized": false,
+    "filesystem_mutation_authorized": false,
+    "formal_profile_write_authorized": false,
+    "game_or_mo2_access_authorized": false,
+    "game_or_mo2_execution_authorized": false,
+    "installation_authorized": false,
+    "loot_or_load_order_apply_authorized": false,
+    "mod_activation_authorized": false,
+    "operational_capacity_consumption_authorized": false,
+    "process_termination_authorized": false,
+    "production_merge_authorized": false,
+    "public_release_authorized": false,
+    "runtime_action_authorized": false,
+    "runtime_capture_authorized": false,
+    "runtime_input_authorized": false,
+    "runtime_launch_authorized": false,
+    "runtime_operational_execution_authorized": false,
+    "save_or_cosave_write_authorized": false,
+    "shader_or_postprocess_injection_authorized": false,
+    "skse_launch_authorized": false,
+    "source_promotion_authorized": false
+  },
+  "schema_version": "modops.post-event181-phase-b-real-local-capability-qualification-attestation.v1",
+  "scope": "DEVELOPMENT_ONLY_POST_EVENT181_PHASE_B_REAL_LOCAL_CAPABILITY_QUALIFICATION_V4",
+  "source_promotion_authorized": false,
+  "status": "REAL_LOCAL_MIXED_ATTESTATION_PAPYRUS_AND_ARCHIVE_SUPPORTED_REMAINING_UNKNOWN"
+}
