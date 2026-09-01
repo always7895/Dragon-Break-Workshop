@@ -40,6 +40,8 @@ type processEntry32 struct {
 
 func prepare(cmd *exec.Cmd) {}
 
+func processTreeBaseline() (map[int]int, error) { return snapshotParents() }
+
 // terminateTree first asks Windows to terminate the complete current tree, then
 // kills the root through its retained process handle so it cannot create more
 // descendants. It keeps a lineage set across process-table snapshots and
@@ -118,7 +120,7 @@ func knownProcessesAlive(known map[int]bool, parents map[int]int) []int {
 // processTreeClean independently enumerates the Windows process table and
 // walks ParentProcessID chains. This is deliberately separate from taskkill so
 // a successful taskkill invocation alone can never be treated as cleanup proof.
-func processTreeClean(rootPID int) (bool, []int, error) {
+func processTreeClean(rootPID int, baseline map[int]int) (bool, []int, error) {
 	parents, err := snapshotParents()
 	if err != nil {
 		return false, nil, err
@@ -128,7 +130,7 @@ func processTreeClean(rootPID int) (bool, []int, error) {
 		if pid == rootPID {
 			continue
 		}
-		if hasAncestor(pid, rootPID, parents) {
+		if hasAncestorCreatedAfterBaseline(pid, rootPID, parents, baseline) {
 			residualSet[pid] = true
 		}
 	}
@@ -140,13 +142,16 @@ func processTreeClean(rootPID int) (bool, []int, error) {
 	return len(residual) == 0, residual, nil
 }
 
-func hasAncestor(pid, rootPID int, parents map[int]int) bool {
+func hasAncestorCreatedAfterBaseline(pid, rootPID int, parents, baseline map[int]int) bool {
 	seen := map[int]bool{}
 	cur := pid
 	for cur > 0 && !seen[cur] {
 		seen[cur] = true
 		parent, ok := parents[cur]
 		if !ok || parent <= 0 || parent == cur {
+			return false
+		}
+		if baselineParent, existed := baseline[cur]; existed && baselineParent == parent {
 			return false
 		}
 		if parent == rootPID {

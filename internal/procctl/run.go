@@ -40,6 +40,13 @@ func RunWithReport(ctx context.Context, cmd *exec.Cmd) (RunReport, error) {
 	var report RunReport
 	prepare(cmd)
 	report.StartedAt = time.Now().UTC()
+	baseline, err := processTreeBaseline()
+	if err != nil {
+		report.EndedAt = time.Now().UTC()
+		report.DurationMillis = report.EndedAt.Sub(report.StartedAt).Milliseconds()
+		report.TreeProbeError = err.Error()
+		return report, err
+	}
 	if err := cmd.Start(); err != nil {
 		report.EndedAt = time.Now().UTC()
 		report.DurationMillis = report.EndedAt.Sub(report.StartedAt).Milliseconds()
@@ -85,7 +92,7 @@ func RunWithReport(ctx context.Context, cmd *exec.Cmd) (RunReport, error) {
 		report.WaitError = waitErr.Error()
 	}
 
-	clean, residual, probeErr := waitForProcessTreeClean(report.PID, 3*time.Second)
+	clean, residual, probeErr := waitForProcessTreeClean(report.PID, baseline, 3*time.Second)
 	report.ProcessTreeClean = clean
 	report.ResidualPIDs = residual
 	if probeErr != nil {
@@ -100,11 +107,11 @@ func RunWithReport(ctx context.Context, cmd *exec.Cmd) (RunReport, error) {
 	return report, waitErr
 }
 
-func waitForProcessTreeClean(rootPID int, timeout time.Duration) (bool, []int, error) {
+func waitForProcessTreeClean(rootPID int, baseline map[int]int, timeout time.Duration) (bool, []int, error) {
 	deadline := time.Now().Add(timeout)
 	var last []int
 	for {
-		clean, residual, err := processTreeClean(rootPID)
+		clean, residual, err := processTreeClean(rootPID, baseline)
 		if err != nil {
 			return false, residual, err
 		}

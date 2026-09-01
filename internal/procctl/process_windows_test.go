@@ -34,3 +34,31 @@ func TestKnownProcessesAliveUsesRetainedLineageSet(t *testing.T) {
 		t.Fatalf("unexpected known-live process set: %v", alive)
 	}
 }
+
+func TestHasAncestorCreatedAfterBaselineRejectsStalePIDReuseLineage(t *testing.T) {
+	rootPID := 23260
+	parents := map[int]int{
+		17548: rootPID,
+		17624: 17548,
+		17644: 17624,
+	}
+	baseline := map[int]int{
+		17548: rootPID,
+		17624: 17548,
+		17644: 17624,
+	}
+	if hasAncestorCreatedAfterBaseline(17644, rootPID, parents, baseline) {
+		t.Fatal("stale pre-launch parent lineage was accepted after root PID reuse")
+	}
+}
+
+func TestHasAncestorCreatedAfterBaselineAcceptsFreshLineage(t *testing.T) {
+	rootPID := 100
+	parents := map[int]int{
+		200: rootPID,
+		300: 200,
+	}
+	if !hasAncestorCreatedAfterBaseline(300, rootPID, parents, map[int]int{}) {
+		t.Fatal("fresh post-launch descendant lineage was rejected")
+	}
+}

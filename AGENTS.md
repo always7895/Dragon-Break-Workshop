@@ -14,7 +14,7 @@ This repository is governed by the standing Event90 development-only policy. Dev
 - The latest accepted development predecessor is determined dynamically: it is the most recent receipt-containing development state whose non-self-validating receipt was created only after implementation-first qualification and whose receipt-containing head then independently passed the required validation lanes. Exact private development identities belong only in canonical private evidence, not public-facing guidance or deliverables.
 - Phase B real local Creation Kit/Papyrus capability evidence remains `OUTSTANDING_NOT_SUBSTITUTED`.
 - Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`; accepted phase models remain `SYNTHETIC_ISOLATED_ONLY`.
-- Windows race remains `BLOCKED_NO_PINNED_ATTESTED_WINDOWS_C_TOOLCHAIN`; race tests were not executed and no race PASS may be claimed.
+- Windows race qualification V3 is the only accepted path out of `BLOCKED_NO_PINNED_ATTESTED_WINDOWS_C_TOOLCHAIN`. Its pinned UCRT64 local candidate passed the exact full-repository race command, but local evidence alone is not an accepted PASS. The status becomes `QUALIFIED_PINNED_ATTESTED_UCRT64` only after the V3 implementation head and its later receipt-containing head independently complete all three required jobs with no skipped, startup-failed, zero-step, stale-head, or non-success result.
 - The current development source tree remains `PUBLIC_SNAPSHOT_BLOCKED` / `EXPECTED_FAIL_CLOSED` for public privacy qualification.
 - Superseded, diagnostic, topology-invalid, stale-lineage, failed-receipt, or pre-governance checkpoints are not accepted predecessors.
 
