@@ -38,17 +38,25 @@ Allocation alone never means product completion, runtime qualification, producti
 
 Event180 Phase F has independently revalidated model-only evidence. The corrected historical non-overlap receipt remains preserved at `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`. The strict source-of-truth governance repair at `config/event180-source-of-truth-strict-governance-repair-v3-validation-receipt.json` and successor-binding repair at `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json` have independently revalidated receipt-containing heads.
 
-Event181 allocation has independently revalidated implementation and receipt-containing heads. Its canonical allocation receipt is `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`; superseded or non-ancestral allocations are diagnostic evidence only and are not accepted predecessors.
+Event181 allocation, its corrected Phase G synthetic/isolated model source of truth, and the Phase G to Phase H non-overlap determination have independently revalidated implementation and receipt-containing heads. The canonical allocation receipt remains `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`; superseded, stale-lineage, failed, or non-ancestral checkpoints are diagnostic evidence only and are not accepted predecessors.
 
 Event181 remains `SYNTHETIC_ISOLATED_ONLY`. Phase B real local Creation Kit/Papyrus capability evidence remains `OUTSTANDING_NOT_SUBSTITUTED`; Phase E, Phase F, and Phase G runtime evidence remains `RUNTIME_UNKNOWN`. Static, synthetic, generic-hardware, or CI evidence may not promote missing real runtime evidence to supported.
 
-Event182 is not authorized. The next development checkpoint after this dedicated canonical post-allocation governance sync is independently revalidated is an Event181 Phase G synthetic/isolated model implementation, not an Event182 allocation.
+Event182 is not authorized. No completed non-event governance/quality checkpoint, Phase G to Phase H non-overlap determination, roadmap text, or machine-registry next identity grants Event182 allocation or runtime authority.
 
-## Dedicated canonical post-allocation source-of-truth governance sync
+## Post-Event181 development closure state
 
-This checkpoint synchronizes repository guidance with the independently revalidated canonical Event181 allocation. It consumes no event identity, does not alter `config/project-event-registry.json`, and grants no product, runtime, mutation, capacity, production, or release authority.
+The latest accepted development predecessor is resolved dynamically from canonical private evidence. It must be the most recent receipt-containing state whose bounded implementation passed first, whose single-parent receipt-only child is non-self-validating, and whose receipt-containing head then independently passed every required validation lane with nonzero, non-skipped successful steps.
 
-The sync is complete only after exact implementation-head validation, creation of a non-self-validating receipt-only child, and independent validation of the receipt-containing head. Until then, Event181 Phase G model implementation eligibility remains fail closed.
+Post-Event181 development has independently revalidated fail-closed, selection-trusted governance/quality boundaries for:
+
+- branch/evidence retention planning, coverage/static-analysis baselines, dependency/SBOM/license/artifact-attestation qualification, and clean-public-export qualification;
+- lifecycle, replacement, canary, pressure/resource, adaptive proposal, acquisition, link-resolution, layout/materialization, and dependency/master-source trust propagation;
+- replacement-set/feature ontology, typed evidence trust/freshness, scene-residency and bounded-solver evidence, deterministic archive identity, progressive QA, localization completeness, durable-PASS invalidation, and mod-set completeness audits.
+
+Those checkpoints close development trust-propagation gaps only. They do not claim that operational inventory, solver, audit, qualification, export, runtime, mutation, production, or release actions occurred, and they grant no authority to perform them.
+
+The remaining progression gates require authority or external state that this repository does not currently provide: separately authorized private Phase B real-local capability evidence; a separately provisioned, pinned, and attested compatible Windows C toolchain for race qualification; and separately authorized repository administration for permanent branch/ruleset protection. No event allocation or runtime checkpoint follows automatically from this document.
 
 ## Required checkpoint topology
 
@@ -85,11 +93,13 @@ The Event181 Phase G model must fail closed around:
 
 A single screenshot, single FPS sample, visual difference, or synthetic fixture result never constitutes automatic aesthetic or runtime PASS.
 
-## Repository engineering backlog
+## Repository engineering stop boundary
 
-Development may continue on non-overlapping governance/release-engineering work, but it must not bypass Event181 model sequencing or allocate Event182 prematurely. Outstanding tracks include Windows race qualification, stable CI/ruleset planning, branch-retention governance, coverage/static-analysis baselines, dependency/SBOM/license/provenance/signing attestation, evidence trust/freshness, replacement-set/feature-ontology work, progressive QA, localization completeness, and clean public-export qualification.
+The bounded non-event governance/quality tracks listed above have development receipts, but their receipts are not operational or release qualification. Further repository mutation must address a newly evidenced, non-overlapping governance defect and must use the required checkpoint topology; it may not manufacture another checkpoint solely to advance lineage.
 
-Windows race evidence remains `DEFERRED_NO_GCC` until a separately qualified compatible Windows C toolchain is pinned and attested. No deferred race lane may be described as PASS.
+Windows race remains `BLOCKED_NO_PINNED_ATTESTED_WINDOWS_C_TOOLCHAIN` until a separately qualified compatible Windows C toolchain is provisioned, pinned, and attested. Race tests were not executed and no blocked or deferred race lane may be described as PASS.
+
+Permanent branch/ruleset protection remains a repository-administration action outside development receipt authority. Phase B real-local Creation Kit/Papyrus evidence remains separately authorized and private. Event182 remains unallocated and unauthorized.
 
 ## Public-release privacy boundary
 
