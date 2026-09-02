@@ -1,10 +1,10 @@
 # Project governance and event allocation
 
-This document is the repository-level development sequencing source of truth under the standing Event90 development-only policy. It records the latest separately granted bounded runtime authority, while granting no source promotion to `main`, production merge, protected production/Formal Profile write, credential entry, unrelated cloud-provider invocation, destructive branch cleanup, or public-release authority.
+This document is the repository-level development sequencing source of truth under the standing Event90 development-only policy. Historical runtime authorization and capability records remain immutable evidence, while current executable runtime authority is controlled only by the effective-authority ceiling described below.
 
 ## Canonical event allocation state
 
-The machine-readable allocation authority is `config/project-event-registry.json`.
+The machine-readable allocation and active runtime-policy authority is `config/project-event-registry.json`.
 
 - Events 1–172 are closed historical identities and may not be reused.
 - Event173 is allocated to fresh runtime-use authorization admission.
@@ -16,7 +16,7 @@ The machine-readable allocation authority is `config/project-event-registry.json
 - Event179 is allocated to Isolated Game Canary Supervisor Phase E.
 - Event180 is allocated to Action and Animation Scenario Runner Phase F.
 - Event181 is allocated to Visual and Lighting Configuration/QA Harness Phase G planning/model scope.
-- Event182 is the next unallocated product identity. The latest explicit user instruction authorizes its later allocation and Phase H after prerequisite gates; it is not yet allocated or complete.
+- Event182 is the next unallocated product identity. Historical evidence recorded a later authorization state, but the current active policy ceiling does not authorize Event182 allocation, execution, or Phase H runtime action.
 
 <!-- BEGIN MACHINE-READABLE EVENT REGISTRY MIRROR -->
 latest_independently_validated_event=172
@@ -59,9 +59,20 @@ safety_boundary=skse_launch_authorized:false
 safety_boundary=source_promotion_authorized:false
 <!-- END MACHINE-READABLE SAFETY BOUNDARY MIRROR -->
 
+## Effective runtime authority ceiling (controlling)
+
+Effective Runtime Authority = Historical Capability ∩ Active Policy Ceiling.
+
+The active policy ceiling is exactly `config/project-event-registry.json` `safety_boundary`. Historical capability evidence is not current executable authority. Missing, malformed, duplicate-key, unknown-action, stale, or unbound active policy fails closed. No historical receipt, attestation, runtime PASS, model, prose instruction, or former authorization state can widen the active policy ceiling.
+
+`CURRENT_EFFECTIVE_RUNTIME_AUTHORITY=ALL_FALSE`. Every current safety-boundary bit is false, including Event182, Game/MO2 access/execution, SKSE/runtime launch, input/capture, installation, MOD activation/deletion, LOOT/load-order apply, filesystem/config/save/shader mutation, process termination, operational-capacity consumption, production merge, source promotion, cloud automatic invocation, Formal Profile write, and public release.
+
+Event90 development-only repository actions—bounded source edits, branches, Draft PRs, workflows, tests, validation, and receipts—are outside the runtime safety-boundary action set and remain authorized by the standing development policy.
+
 Allocation alone never means product completion, runtime qualification, production authority, successor-event authority, or public-release authority.
 
 <!-- BEGIN MACHINE-READABLE CONTINUING USER AUTHORITY MIRROR -->
+# HISTORICAL_NON_AUTHORITATIVE_CAPABILITY_AND_AUTHORIZATION_EVIDENCE
 authority=ongoing_until_explicitly_revoked:true
 authority=phase_e_runtime:true
 authority=phase_f_runtime:true
@@ -90,7 +101,7 @@ Event181 allocation, its corrected Phase G synthetic/isolated model source of tr
 
 Event181's committed model remains `SYNTHETIC_ISOLATED_ONLY`. Phase B's historical predecessor status `OUTSTANDING_NOT_SUBSTITUTED` remains immutable. Phase B now has a real-local mixed qualification candidate: `papyrus_compile` and `archive_packaging` are `SUPPORTED`, while `plugin_load_validate`, `plugin_authoring`, `quest_dialogue_authoring`, `navmesh_authoring`, and `facegen_generation` remain `UNKNOWN`. Phase E now has private real-runtime evidence classified `PASS_WITH_DISCLOSED_BASELINE_LOG_FAULTS`. Phase F now has private real-runtime evidence classified `PASS_WITH_DISCLOSED_BASELINE_LOG_FAULTS`: the isolated V4 harness observed exact locomotion, dodge, sprint, BFCO framework, combat, bounded healing, reversible interaction, camera, control-release, ghost-release, health-restoration, and final-position signals. The pre-existing third-party Papyrus baseline still reports 45 errors and 58 warnings, so a clean-log claim is prohibited. Phase G is `PARTIAL_PASS_FAIL_CLOSED_BUDGET_INSTRUMENTATION_GAP`: the observed four-scene sequence, frame/FPS, VRAM/RAM, renderer, and anomaly signals pass, while auditable draw-call and non-proxy shader-compilation-time measurements remain outstanding. Historical receipts that recorded `RUNTIME_UNKNOWN` remain immutable evidence of their own earlier state. Static, synthetic, generic-hardware, or CI evidence may not promote missing real runtime evidence to supported.
 
-Event182 and Phase H are separately authorized by the latest explicit user instruction, but Event182 remains unallocated until the continuing-runtime-authority checkpoint and applicable prerequisites independently revalidate. Authorization alone grants neither allocation nor PASS.
+Historical Event182/Phase H authorization evidence remains preserved but is not current executable authority. Event182 remains unallocated and unauthorized by the active policy ceiling.
 
 ## Post-Event181 development closure state
 
@@ -102,9 +113,9 @@ Post-Event181 development has independently revalidated fail-closed, selection-t
 - lifecycle, replacement, canary, pressure/resource, adaptive proposal, acquisition, link-resolution, layout/materialization, and dependency/master-source trust propagation;
 - replacement-set/feature ontology, typed evidence trust/freshness, scene-residency and bounded-solver evidence, deterministic archive identity, progressive QA, localization completeness, durable-PASS invalidation, and mod-set completeness audits.
 
-Those checkpoints close development trust-propagation gaps only. They do not claim that operational inventory, solver, audit, qualification, export, runtime, mutation, production, or release actions occurred, and they grant no authority to perform them.
+Those checkpoints close development trust-propagation gaps only. They do not claim that operational inventory, solver, audit, qualification, export, runtime, mutation, production, or release actions occurred, and they grant no current authority to perform them.
 
-Permanent branch/ruleset protection may remain unavailable under the repository plan and is not a blocker for the authorized local qualification. Phase B real-local qualification was separately authorized and executed, but the resulting mixed candidate remains subject to its own non-self-validating receipt and receipt-head revalidation. A pinned and attested isolated UCRT64 toolchain exists, and Windows race qualification V3 has independently revalidated both its implementation head and its later receipt-containing head. Local execution by itself remains insufficient, and no event allocation or runtime PASS follows automatically from either qualification.
+Permanent branch/ruleset protection may remain unavailable under the repository plan and is not a blocker for development validation. Phase B real-local qualification was separately executed historically, and the resulting mixed evidence remains bound to its own receipt. A pinned and attested isolated UCRT64 toolchain exists, and Windows race qualification V3 has independently revalidated both its implementation head and its later receipt-containing head. Local execution evidence by itself remains insufficient to grant current runtime authority.
 
 ## Phase B real-local mixed qualification
 
@@ -112,7 +123,7 @@ The private evidence set records an Authenticode-valid Creation Kit 1.7.99.0 too
 
 The isolated Creation Kit main window was reached and responsive. Missing-model warnings caused by the intentionally minimal shadow root are retained as evidence. No plugin load/save, plugin authoring, quest/dialogue authoring, navmesh authoring, or FaceGen generation was completed, so those five capabilities remain `UNKNOWN`. A native-root diagnostic attempt overwrote one pre-existing noncritical preloader log; preferences and new logs were moved to private evidence, the game Data contents remained unchanged, and the Data directory timestamp was restored. This side effect is retained rather than hidden.
 
-Private paths, account identifiers, diagnostic logs, and raw local evidence remain outside the repository. The historical Phase B attestation binds its canonical evidence index by SHA-256 and contains only sanitized identities; that historical attestation itself grants no ongoing authority. The newer continuing-runtime-authority checkpoint separately records the latest explicit user authorization and binds its own private evidence index without rewriting historical bytes.
+Private paths, account identifiers, diagnostic logs, and raw local evidence remain outside the repository. Historical Phase B and continuing-runtime attestations bind sanitized evidence identities and retain their original classifications; neither is a substitute for the current active policy ceiling.
 
 ## Required checkpoint topology
 
@@ -159,7 +170,7 @@ Post-Event181 Windows race qualification V3 is the accepted successor to the his
 
 The accepted state is therefore `QUALIFIED_PINNED_ATTESTED_UCRT64`, bound to `config/post-event181-windows-race-qualification-v3-validation-receipt.json`. Skipped steps, startup failures, zero-step jobs, stale heads, failed jobs, or an isolated package-only run never qualify the lane. Historical blockade, failed diagnostic attempts, and receipt bytes remain immutable and retain their original classifications.
 
-Permanent branch/ruleset protection remains a repository-administration action outside development receipt authority. Phase B and runtime raw local evidence remains private; only sanitized attestations and evidence-index bindings may enter repository history. Event182 remains unallocated but separately authorized after prerequisites.
+Permanent branch/ruleset protection remains a repository-administration action outside development receipt authority. Phase B and runtime raw local evidence remains private; only sanitized attestations and evidence-index bindings may enter repository history. Event182 remains unallocated and currently unauthorized by the active policy ceiling.
 
 ## Public-release privacy boundary
 
@@ -173,6 +184,6 @@ No public snapshot is authorized. Before any future public snapshot:
 
 ## Safety boundary
 
-The latest explicit user instruction authorizes ongoing bounded operational-capacity use; Game/MO2/SKSE/CK/Papyrus access and execution; isolated profiles/saves; test input and runtime capture; dependency installation; process termination; and reversible test-only filesystem/config/plugin/load-order/shader mutations. Each mutation-capable path still requires an exact scope, exclusive ownership where applicable, preflight, rollback, post-write verification, replay safety, privacy controls, and independent evidence. Ambiguous acknowledgement fails closed.
+The controlling safety boundary is the all-false active registry policy. Historical evidence of broader runtime capability or authorization remains non-authoritative for current execution. Every future mutation-capable path requires a separately active policy bit plus exact scope, exclusive ownership where applicable, preflight, rollback, post-write verification, replay safety, privacy controls, and independent evidence.
 
-The authority does not extend to source promotion or modification of `main`, production merge, protected production or Formal Profile writes, automatic production MOD deletion, credential entry, unrelated provider publishing or cloud invocation, destructive branch cleanup, or public release. Event182 is authorized but remains unallocated until its own exact checkpoint.
+Current active policy grants no source promotion or modification of `main`, production merge, protected production or Formal Profile writes, automatic production MOD deletion, credential entry, unrelated provider publishing/cloud invocation, destructive branch cleanup, Event182 execution, runtime action, or public release.
