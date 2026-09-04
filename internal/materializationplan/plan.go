@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"skyrimmodops/supervisor/internal/jsonx"
 	"skyrimmodops/supervisor/internal/layoutpreflight"
 	"skyrimmodops/supervisor/internal/staticlayout"
 )
@@ -257,13 +257,7 @@ func planSHA256(documentSHA256, sourcePreflightSHA256, targetRoot string, operat
 }
 
 func decodeStrict(data []byte, out any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(out); err != nil {
-		return ErrInvalidPreflight
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+	if err := jsonx.DecodeOneUnique(data, out, true, true); err != nil {
 		return ErrInvalidPreflight
 	}
 	return nil

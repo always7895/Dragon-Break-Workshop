@@ -63,7 +63,7 @@ func TestRejectsDevelopmentPushCoverageDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bad := strings.Replace(string(b), `branches: ["main", "develop", "develop/**", "release/**"]`, `branches: ["main", "develop", "release/**"]`, 1)
+	bad := strings.Replace(string(b), `branches: ["main", "develop", "develop/**", "release/**", "routing/**", "validation/**"]`, `branches: ["main", "develop", "release/**", "routing/**", "validation/**"]`, 1)
 	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -85,5 +85,37 @@ func TestRejectsMissingWindowsPowerShellContractExecution(t *testing.T) {
 	}
 	if err := Validate(root); err == nil {
 		t.Fatal("expected missing Windows PowerShell compatibility execution rejection")
+	}
+}
+
+func TestRejectsCommentOnlyTriggerClaims(t *testing.T) {
+	root := copyGitHubFixture(t)
+	p := filepath.Join(root, ".github", "workflows", "ci.yml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := strings.Replace(string(b), "  push:\n", "  # push:\n", 1)
+	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate(root); err == nil {
+		t.Fatal("expected comment-only push trigger to be rejected")
+	}
+}
+
+func TestRejectsLogOnlyPowerShellContractClaim(t *testing.T) {
+	root := copyGitHubFixture(t)
+	p := filepath.Join(root, ".github", "workflows", "ci.yml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := strings.Replace(string(b), `run: '& .\scripts\Test-PowerShell-Compatibility-DEV5.ps1'`, `run: Write-Host 'scripts/Test-PowerShell-Compatibility-DEV5.ps1'`, 1)
+	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate(root); err == nil {
+		t.Fatal("expected log-only compatibility claim to be rejected")
 	}
 }

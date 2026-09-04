@@ -1,21 +1,45 @@
 name: CodeQL
 
-# Development routing isolation: hosted CodeQL parity is manual-only.
-# hosted-parity-branch-contract: branches: ["main", "develop", "develop/**", "release/**"]
 on:
+  push:
+    branches: ["main", "develop", "develop/**", "release/**", "routing/**", "validation/**"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
+  security-events: write
 
 jobs:
-  hosted-codeql-parity-manual:
+  analyze:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - name: Checkout exact requested ref
+      - name: Checkout exact ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Explain routing boundary
-        run: echo 'Hosted CodeQL parity is manual on development routing branches.'
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          languages: go
+      - name: Build
+        run: go build ./...
+      - name: Analyze without unavailable server upload
+        uses: github/codeql-action/analyze@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          output: codeql-results
+          upload: never
+      - name: Preserve SARIF evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: codeql-sarif-${{ github.run_id }}-${{ github.run_attempt }}
+          path: codeql-results/*.sarif
+          if-no-files-found: error
+          retention-days: 30

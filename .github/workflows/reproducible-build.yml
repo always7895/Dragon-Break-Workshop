@@ -1,20 +1,41 @@
 name: Reproducible Windows Build
 
-# Development routing isolation: hosted reproducibility parity is manual-only.
 on:
+  push:
+    branches: ["main", "develop", "develop/**", "release/**", "routing/**", "validation/**"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  hosted-reproducibility-parity-manual:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  reproducible-build:
+    runs-on: windows-latest
+    timeout-minutes: 30
     steps:
-      - name: Checkout exact requested ref
+      - name: Checkout exact ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Explain routing boundary
-        run: echo 'Hosted reproducible-build parity is manual on development routing branches.'
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build twice and compare bytes
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path out\a, out\b | Out-Null
+          $env:CGO_ENABLED = '0'
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          foreach ($output in @('out\a\ModOpsSupervisor.exe', 'out\b\ModOpsSupervisor.exe')) {
+            go build -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o $output ./cmd/modops-supervisor
+            if ($LASTEXITCODE -ne 0) { throw "Build failed: $output" }
+          }
+          $first = (Get-FileHash -Algorithm SHA256 -LiteralPath 'out\a\ModOpsSupervisor.exe').Hash
+          $second = (Get-FileHash -Algorithm SHA256 -LiteralPath 'out\b\ModOpsSupervisor.exe').Hash
+          if ($first -ne $second) { throw 'Reproducible build mismatch' }
+          Write-Host "REPRODUCIBLE_BUILD_SHA256=$first"

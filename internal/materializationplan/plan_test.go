@@ -88,6 +88,19 @@ func TestBuildFailsClosedOnPlanningLimits(t *testing.T) {
 	}
 }
 
+func TestBuildRejectsDuplicateAndCaseFoldedDuplicateKeys(t *testing.T) {
+	data := string(mustJSON(t, validPreflight()))
+	for _, duplicate := range []string{
+		strings.Replace(data, `"schema_version":`, `"schema_version":"tampered","schema_version":`, 1),
+		strings.Replace(data, `"schema_version":`, `"Schema_Version":"tampered","schema_version":`, 1),
+	} {
+		_, err := Build([]byte(duplicate), Options{MaxOperationCount: 10, MaxFileBytes: 1024, MaxTotalBytes: 4096})
+		if !errors.Is(err, ErrInvalidPreflight) {
+			t.Fatalf("expected duplicate key to fail with ErrInvalidPreflight, got %v", err)
+		}
+	}
+}
+
 func TestBuildRejectsUnknownInputField(t *testing.T) {
 	source := validPreflight()
 	var document map[string]any

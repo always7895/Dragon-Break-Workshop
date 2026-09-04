@@ -90,6 +90,19 @@ func TestInspectRejectsDestinationIdentityShape(t *testing.T) {
 	}
 }
 
+func TestInspectRejectsDuplicateAndCaseFoldedDuplicateKeys(t *testing.T) {
+	fixture := newFixture(t)
+	plan := string(fixture.planBytes)
+	for _, duplicate := range []string{
+		strings.Replace(plan, `"schema_version":`, `"schema_version":"tampered","schema_version":`, 1),
+		strings.Replace(plan, `"schema_version":`, `"Schema_Version":"tampered","schema_version":`, 1),
+	} {
+		if _, err := Inspect([]byte(duplicate), fixture.admissionBytes, fixture.options); err == nil {
+			t.Fatal("expected duplicate plan key to fail closed")
+		}
+	}
+}
+
 type fixture struct {
 	stagingRoot       string
 	destinationParent string

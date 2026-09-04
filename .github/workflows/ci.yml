@@ -1,22 +1,44 @@
 name: CI
 
-# Development routing isolation: hosted parity is manual-only.
-# hosted-parity-branch-contract: branches: ["main", "develop", "develop/**", "release/**"]
 on:
+  push:
+    branches: ["main", "develop", "develop/**", "release/**", "routing/**", "validation/**"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  hosted-parity-manual:
+  test:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - name: Checkout exact requested ref
+      - name: Checkout exact ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Preserve DEV5 compatibility contract reference
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: PowerShell 5.1 compatibility
         shell: powershell
-        run: Write-Host 'Manual hosted parity retains scripts/Test-PowerShell-Compatibility-DEV5.ps1'
+        run: '& .\scripts\Test-PowerShell-Compatibility-DEV5.ps1'
+      - name: Public privacy regression tests
+        shell: powershell
+        run: python -B .\scripts\test_check_public_privacy.py
+      - name: Go module verification
+        shell: powershell
+        run: go mod verify
+      - name: Go tests
+        shell: powershell
+        run: go test -count=1 ./...
+      - name: Go vet
+        shell: powershell
+        run: go vet ./...
+      - name: Diff hygiene
+        shell: powershell
+        run: git show --check --format= HEAD

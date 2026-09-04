@@ -1,0 +1,6 @@
+# Local validation and build outputs
+scripts/__pycache__/
+*.py[cod]
+out/
+codeql-results/
+tools/phaseg-synthetic-d3d11-target/bin/

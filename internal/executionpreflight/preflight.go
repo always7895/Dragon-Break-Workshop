@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +15,7 @@ import (
 	"strings"
 
 	"skyrimmodops/supervisor/internal/destinationadmission"
+	"skyrimmodops/supervisor/internal/jsonx"
 	"skyrimmodops/supervisor/internal/materializationplan"
 )
 
@@ -324,13 +324,7 @@ func writeHashField(writer io.Writer, value string) {
 }
 
 func decodeStrict(data []byte, out any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(out); err != nil {
-		return ErrInvalidInput
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+	if err := jsonx.DecodeOneUnique(data, out, true, true); err != nil {
 		return ErrInvalidInput
 	}
 	return nil

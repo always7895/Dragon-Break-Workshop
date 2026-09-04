@@ -3,10 +3,21 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Write-Host '=== Skyrim ModOps TW v4.5.0 RC12 DEV3 PowerShell 5.1 Self-Test ===' -ForegroundColor Cyan
-$psFiles = @(Get-ChildItem -LiteralPath $Root -Filter '*.ps1' -File -Recurse)
+# Pi-managed dependencies are local tooling, not repository PowerShell sources.
+$psFiles = @(Get-ChildItem -LiteralPath $Root -Filter '*.ps1' -File -Recurse | Where-Object { $_.FullName -notlike "$Root\.pi\*" -and $_.FullName -notlike "$Root\.git\*" })
+$asciiOnlyWithoutBOM = @(
+    (Join-Path $Root '.github\workflows\scripts\phaseg-toolchain-resolver.ps1'),
+    (Join-Path $Root 'scripts\Test-Event143PreDeleteObservationAuthorityGovernance.ps1'),
+    (Join-Path $Root 'scripts\development\phase_g_dx11_argument_acceptance_probe_v1.ps1'),
+    (Join-Path $Root 'tools\phaseg-synthetic-d3d11-target\build.ps1')
+)
 foreach ($file in $psFiles) {
     $bytes = [IO.File]::ReadAllBytes($file.FullName)
-    if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { throw "UTF-8 BOM missing: $($file.FullName)" }
+    $hasUTF8BOM = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+    if (-not $hasUTF8BOM) {
+        if ($asciiOnlyWithoutBOM -notcontains $file.FullName) { throw "UTF-8 BOM missing: $($file.FullName)" }
+        if (@($bytes | Where-Object { $_ -gt 0x7F }).Count -ne 0) { throw "Non-ASCII byte in BOM-exempt script: $($file.FullName)" }
+    }
     $tokens=$null; $errors=$null
     [void][Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$errors)
     if (@($errors).Count -ne 0) { throw "PowerShell AST errors: $($file.FullName)" }

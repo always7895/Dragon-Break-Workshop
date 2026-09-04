@@ -30,12 +30,21 @@ func Validate(root string) error {
 	if err != nil {
 		return err
 	}
-	for name, text := range map[string]string{"ci.yml": string(ci), "codeql.yml": string(codeql)} {
-		if !strings.Contains(text, `branches: ["main", "develop", "develop/**", "release/**"]`) {
-			return fmt.Errorf("%s does not cover develop/** push branches", name)
+	reproducible, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "reproducible-build.yml"))
+	if err != nil {
+		return err
+	}
+	for name, text := range map[string]string{"ci.yml": string(ci), "codeql.yml": string(codeql), "reproducible-build.yml": string(reproducible)} {
+		for _, trigger := range []string{"push", "pull_request", "workflow_dispatch"} {
+			if !workflowHasTrigger(text, trigger) {
+				return fmt.Errorf("%s does not declare the %s trigger", name, trigger)
+			}
+		}
+		if !workflowHasActiveLine(text, `branches: ["main", "develop", "develop/**", "release/**", "routing/**", "validation/**"]`) {
+			return fmt.Errorf("%s does not cover development routing push branches", name)
 		}
 	}
-	if !strings.Contains(string(ci), `Test-PowerShell-Compatibility-DEV5.ps1`) {
+	if !workflowRunsPowerShellContract(string(ci)) {
 		return errors.New("ci.yml does not execute the DEV5 Windows PowerShell compatibility contract")
 	}
 	dependabot := filepath.Join(root, ".github", "dependabot.yml")
@@ -43,6 +52,61 @@ func Validate(root string) error {
 		return errors.New(".github/dependabot.yml is missing or not a regular file")
 	}
 	return nil
+}
+
+func workflowHasActiveLine(text, expected string) bool {
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		if line == expected {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowHasTrigger(text, trigger string) bool {
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	inOn := false
+	for scanner.Scan() {
+		raw := strings.TrimRight(scanner.Text(), " \t\r")
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
+		if indent == 0 {
+			inOn = trimmed == "on:"
+			continue
+		}
+		if inOn && indent == 2 && trimmed == trigger+":" {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowRunsPowerShellContract(text string) bool {
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "#") || !strings.Contains(line, `Test-PowerShell-Compatibility-DEV5.ps1`) {
+			continue
+		}
+		if !strings.HasPrefix(line, "run:") {
+			continue
+		}
+		command := strings.TrimSpace(strings.TrimPrefix(line, "run:"))
+		lowerCommand := strings.ToLower(strings.Trim(command, "'\""))
+		if strings.Contains(command, `& .\scripts\Test-PowerShell-Compatibility-DEV5.ps1`) ||
+			(strings.HasPrefix(lowerCommand, "powershell ") && strings.Contains(lowerCommand, "test-powershell-compatibility-dev5.ps1")) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateWorkflow(path string) error {
