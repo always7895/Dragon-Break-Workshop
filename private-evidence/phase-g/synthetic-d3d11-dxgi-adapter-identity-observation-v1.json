@@ -1,0 +1,39 @@
+{
+  "schema_version": "modops.phase-g-synthetic-d3d11-dxgi-adapter-identity-observation.v1",
+  "scope": "PRIVATE_DEVELOPMENT_ONLY_READ_ONLY_DXGI_ADAPTER_IDENTITY",
+  "status": "DXGI_TARGET_ADAPTER_IDENTITY_BOUND",
+  "observation_method": "IN_PROCESS_READ_ONLY_CREATE_DXGI_FACTORY_ENUM_ADAPTERS_NO_D3D_DEVICE",
+  "target_adapter": {
+    "description": "NVIDIA GeForce RTX 5090",
+    "vendor_id": "10DE",
+    "device_id": "2B85",
+    "subsystem_id": "416F1458",
+    "revision_id": "A1",
+    "dedicated_video_memory_bytes": 33750515712,
+    "adapter_luid": "00000000:0000CCFC",
+    "dxgi_adapter_flags": 0,
+    "matching_adapter_count": 1,
+    "target_adapter_selection_qualified": true
+  },
+  "controls": {
+    "dxgi_factory_created_for_read_only_enumeration": true,
+    "d3d_device_created": false,
+    "swap_chain_created": false,
+    "window_created": false,
+    "target_executed": false,
+    "trace_tool_invoked": false,
+    "runtime_capture_performed": false,
+    "runtime_measurement_performed": false,
+    "network_operation_performed": false,
+    "persistent_configuration_changed": false,
+    "process_termination_attempted": false,
+    "skyrim_mo2_skse_or_loot_accessed": false,
+    "mod_load_order_or_formal_profile_accessed": false,
+    "event182_allocated": false
+  },
+  "d3d_device_created": false,
+  "target_executed": false,
+  "trace_tool_invoked": false,
+  "runtime_capture_performed": false,
+  "current_effective_runtime_authority": "ALL_FALSE"
+}
