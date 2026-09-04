@@ -1,0 +1,167 @@
+name: PR Post-Event181 Takeover Revalidation Hardening V1 Retry4 Validation
+
+on:
+  pull_request:
+    branches:
+      - routing/post-event181-takeover-revalidation-hardening-v1-retry4-20260905
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+env:
+  VALIDATION_SHA: ${{ github.event.pull_request.head.sha }}
+  ROUTING_SHA: ${{ github.event.pull_request.base.sha }}
+  PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  PREDECESSOR_SHA: deadb0c4b4b76da58547a5352d9a48fa48408d42
+
+concurrency:
+  group: post-event181-takeover-revalidation-hardening-v1-retry4-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  takeover-revalidation-hardening:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact requested head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Exact predecessor routing implementation and receipt topology
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workflow = '.github/workflows/pr-post-event181-takeover-revalidation-hardening-v1-retry4-validation.yml'
+          $receipt = 'config/post-event181-takeover-revalidation-hardening-v1-retry4-validation-receipt.json'
+          $implementationPaths = @(
+            '.gitattributes',
+            '.gitignore',
+            '.github/workflows/ci.yml',
+            '.github/workflows/codeql.yml',
+            '.github/workflows/pr-post-event181-phase-g-synthetic-d3d11-dxgi-adapter-identity-admission-v1-validation.yml',
+            '.github/workflows/reproducible-build.yml',
+            'Run-TakeoverPipeline.ps1',
+            'internal/executionpreflight/preflight.go',
+            'internal/executionpreflight/preflight_test.go',
+            'internal/githubcontract/githubcontract.go',
+            'internal/githubcontract/githubcontract_test.go',
+            'internal/materializationplan/plan.go',
+            'internal/materializationplan/plan_test.go',
+            'internal/projectgovernance/takeover_revalidation_hardening_test.go',
+            'scripts/Test-PowerShell-Compatibility.ps1'
+          )
+          $head = (git rev-parse HEAD).Trim()
+          if ($head -ne $env:VALIDATION_SHA -or $env:ROUTING_SHA -ne $env:PR_BASE_SHA) { throw 'Exact head or PR base mismatch' }
+          $route = @((git rev-list --parents -n 1 $env:ROUTING_SHA).Trim() -split '\s+')
+          if ($route.Count -ne 2 -or $route[1] -ne $env:PREDECESSOR_SHA) { throw 'Routing predecessor mismatch' }
+          $routeDelta = @(git diff-tree --no-commit-id --name-status -r $env:PREDECESSOR_SHA $env:ROUTING_SHA)
+          if ($routeDelta.Count -ne 1 -or $routeDelta[0] -ne "A`t$workflow") { throw 'Routing is not workflow-only' }
+          $headRecord = @((git rev-list --parents -n 1 $head).Trim() -split '\s+')
+          if ($headRecord.Count -ne 2) { throw 'Validation head is not single-parent' }
+          $receiptMode = $false
+          if ($headRecord[1] -eq $env:ROUTING_SHA) {
+            $implementation = $head
+            if (Test-Path -LiteralPath $receipt) { throw 'Implementation contains receipt' }
+          } else {
+            $receiptMode = $true
+            $implementation = $headRecord[1]
+            if ((git rev-parse "$implementation^").Trim() -ne $env:ROUTING_SHA) { throw 'Receipt parent topology mismatch' }
+            $receiptDelta = @(git diff-tree --no-commit-id --name-status -r $implementation $head)
+            if ($receiptDelta.Count -ne 1 -or $receiptDelta[0] -ne "A`t$receipt") { throw 'Receipt delta is not receipt-only' }
+          }
+          $expected = @($implementationPaths | ForEach-Object { "A`t$_"; "M`t$_" } | Sort-Object)
+          $actual = @(git diff-tree --no-commit-id --name-status -r $env:ROUTING_SHA $implementation | Sort-Object)
+          foreach ($entry in $actual) {
+            if ($expected -notcontains $entry) { throw "Implementation changed unapproved path: $entry" }
+          }
+          if ($actual.Count -ne $implementationPaths.Count) { throw 'Implementation path cardinality mismatch' }
+          foreach ($path in $implementationPaths) {
+            if (-not ($actual -contains "A`t$path") -and -not ($actual -contains "M`t$path")) { throw "Required implementation path missing: $path" }
+          }
+          "IMPLEMENTATION_HEAD=$implementation" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "RECEIPT_MODE=$($receiptMode.ToString().ToLowerInvariant())" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host 'GIT_TOPOLOGY=PASS'
+          Write-Host 'BOUNDED_IMPLEMENTATION_DELTA=PASS'
+
+      - name: Fail-closed runtime authority boundary
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $registry = Get-Content -LiteralPath 'config/project-event-registry.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+          foreach ($property in @($registry.safety_boundary.PSObject.Properties)) {
+            if ($property.Value -ne $false) { throw "Active runtime authority opened: $($property.Name)" }
+          }
+          if ((git diff --unified=0 $env:ROUTING_SHA $env:IMPLEMENTATION_HEAD -- config/project-event-registry.json).Length -ne 0) { throw 'Active registry changed' }
+          Write-Host 'CURRENT_EFFECTIVE_RUNTIME_AUTHORITY=ALL_FALSE'
+          Write-Host 'RUNTIME_ACTIONS_EXECUTED=false'
+          Write-Host 'TARGET_OR_TRACE_EXECUTED=false'
+
+      - name: Formatting module and focused governance validation
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $goFiles = @(git diff --name-only $env:ROUTING_SHA $env:IMPLEMENTATION_HEAD -- '*.go')
+          if ($goFiles.Count -gt 0) {
+            $bad = @(gofmt -l $goFiles)
+            if ($bad.Count -ne 0) { throw "gofmt required: $($bad -join ', ')" }
+          }
+          go mod verify
+          if ($LASTEXITCODE -ne 0) { throw 'go mod verify failed' }
+          go test -count=1 ./internal/githubcontract ./internal/materializationplan ./internal/executionpreflight ./internal/projectgovernance
+          if ($LASTEXITCODE -ne 0) { throw 'Focused Go governance tests failed' }
+          powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-PowerShell-Compatibility-DEV5.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'PowerShell compatibility failed' }
+          python -B .\scripts\test_check_public_privacy.py
+          if ($LASTEXITCODE -ne 0) { throw 'Public privacy regressions failed' }
+
+      - name: Repository-wide non-regression
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go test -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Repository Go tests failed' }
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Go vet failed' }
+          git diff --check $env:ROUTING_SHA $env:IMPLEMENTATION_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Diff hygiene failed' }
+
+      - name: Receipt binding when present
+        if: env.RECEIPT_MODE == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = 'config/post-event181-takeover-revalidation-hardening-v1-retry4-validation-receipt.json'
+          $receipt = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($receipt.status -ne 'VALIDATED_DEVELOPMENT_HARDENING_RUNTIME_BLOCKED' -or
+              $receipt.predecessor_receipt_head -ne $env:PREDECESSOR_SHA -or
+              $receipt.routing_head -ne $env:ROUTING_SHA -or
+              $receipt.implementation_validation_head -ne $env:IMPLEMENTATION_HEAD -or
+              $receipt.implementation_tree_git_sha1 -ne (git rev-parse "$env:IMPLEMENTATION_HEAD^{tree}").Trim() -or
+              -not $receipt.non_self_validating_receipt -or
+              $receipt.receipt_commit_validates_itself -or
+              $receipt.current_effective_runtime_authority -ne 'ALL_FALSE' -or
+              $receipt.runtime_action_authorized -or
+              $receipt.runtime_capture_authorized -or
+              $receipt.runtime_launch_authorized -or
+              $receipt.event182_authorized -or
+              $receipt.final_acceptance) { throw 'Receipt binding or closed-authority status mismatch' }
+          Write-Host 'RECEIPT_BINDING=PASS'
+          Write-Host 'FINAL_ACCEPTANCE=false'
+
+      - name: Clean exact-head stop boundary
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (@(git status --porcelain).Count -ne 0) { throw 'Validation checkout is dirty' }
+          Write-Host 'TAKEOVER_DEVELOPMENT_REVALIDATION=PASS'
+          Write-Host 'FINAL_ACCEPTANCE=FAIL_BLOCKED_BY_MACHINE_AUTHORITY'
