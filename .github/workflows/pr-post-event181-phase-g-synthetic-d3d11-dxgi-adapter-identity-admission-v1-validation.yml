@@ -1,0 +1,132 @@
+name: PR Post-Event181 Phase G Synthetic D3D11 DXGI Adapter Identity Admission V1 Validation
+
+on:
+  pull_request:
+    branches:
+      - routing/post-event181-phase-g-synthetic-d3d11-dxgi-adapter-identity-admission-v1-20260904
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+env:
+  VALIDATION_SHA: ${{ github.event.pull_request.head.sha }}
+  ROUTING_SHA: ${{ github.event.pull_request.base.sha }}
+  PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  PREDECESSOR_SHA: 76652feebe4f9d94a317abdde691f12c524946eb
+
+concurrency:
+  group: post-event181-phase-g-synthetic-d3d11-dxgi-adapter-identity-admission-v1-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dxgi-adapter-identity-static-validation:
+    runs-on: [self-hosted, windows, x64, skyrim-modops-dev]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Exact receipt predecessor topology and bounded delta
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $workflow='.github/workflows/pr-post-event181-phase-g-synthetic-d3d11-dxgi-adapter-identity-admission-v1-validation.yml'
+          $receipt='config/post-event181-phase-g-synthetic-d3d11-dxgi-adapter-identity-admission-v1-validation-receipt.json'
+          $required=@(
+            'config/post-event181-phase-g-synthetic-d3d11-dxgi-adapter-identity-admission-v1-contract.json',
+            'config/post-event181-phase-g-synthetic-d3d11-runtime-authorization-prerequisite-state-v2.json',
+            'docs/PHASE_G_SYNTHETIC_D3D11_DXGI_ADAPTER_IDENTITY_ADMISSION.md',
+            'private-evidence/phase-g/synthetic-d3d11-dxgi-adapter-identity-observation-v1.json'
+          )
+          $head=(git rev-parse HEAD).Trim()
+          if($head -ne $env:VALIDATION_SHA -or $env:ROUTING_SHA -ne $env:PR_BASE_SHA){throw 'Exact head or PR base mismatch'}
+          $route=@((git rev-list --parents -n 1 $env:ROUTING_SHA).Trim() -split '\s+')
+          if($route.Count -ne 2 -or $route[1] -ne $env:PREDECESSOR_SHA){throw 'Routing predecessor mismatch'}
+          if((git rev-parse "$env:PREDECESSOR_SHA^{tree}").Trim() -ne '6e7b88f0fad16d7a39133e18b7c5f02e9a2c8af2'){throw 'Predecessor receipt tree mismatch'}
+          $routeDelta=@(git diff-tree --no-commit-id --name-status -r $env:PREDECESSOR_SHA $env:ROUTING_SHA)
+          if($routeDelta.Count -ne 1 -or $routeDelta[0] -ne "A`t$workflow"){throw 'Routing is not workflow-only'}
+          $headRecord=@((git rev-list --parents -n 1 $head).Trim() -split '\s+')
+          if($headRecord.Count -ne 2){throw 'Head is not single-parent'}
+          $receiptMode=$false
+          if($headRecord[1] -eq $env:ROUTING_SHA){$implementation=$head;if(Test-Path $receipt){throw 'Implementation contains receipt'}}else{$receiptMode=$true;$implementation=$headRecord[1];if((git rev-parse "$implementation^").Trim() -ne $env:ROUTING_SHA){throw 'Receipt parent topology mismatch'};$d=@(git diff-tree --no-commit-id --name-status -r $implementation $head);if($d.Count -ne 1 -or $d[0] -ne "A`t$receipt"){throw 'Receipt delta is not receipt-only'}}
+          $expected=@($required|ForEach-Object{"A`t$_"}|Sort-Object);$actual=@(git diff-tree --no-commit-id --name-status -r $env:ROUTING_SHA $implementation|Sort-Object)
+          if($actual.Count -ne $expected.Count -or (Compare-Object $expected $actual).Count){throw 'Implementation delta mismatch'}
+          "IMPLEMENTATION_HEAD=$implementation"|Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "RECEIPT_MODE=$($receiptMode.ToString().ToLowerInvariant())"|Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "IMPLEMENTATION_HEAD=$implementation"
+          Write-Host "ROUTING_HEAD=$env:ROUTING_SHA"
+          Write-Host "PREDECESSOR=$env:PREDECESSOR_SHA"
+          Write-Host 'GIT_TOPOLOGY=PASS'
+          Write-Host 'BOUNDED_DELTA=PASS'
+
+      - name: Strict identity evidence and blocker-set validation
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          function Read-StrictJson([string]$Path){
+            [byte[]]$b=[IO.File]::ReadAllBytes($Path);if($b.Length-ge 3-and$b[0]-eq 0xEF-and$b[1]-eq 0xBB-and$b[2]-eq 0xBF){throw "BOM prohibited: $Path"};$t=[Text.UTF8Encoding]::new($false,$true).GetString($b);$null=$t|ConvertFrom-Json;$s=New-Object Collections.Stack;foreach($l in($t-split"`r?`n")){$x=$l.Trim();if($x-eq''){continue};if($x-eq'{'-or$x-eq'{,'){$s.Push((New-Object 'System.Collections.Generic.HashSet[string]'));continue};if($x-match'^"([^"\\]+)"\s*:'){if($s.Count-eq 0){throw 'Property outside object'};$k=$Matches[1];if(-not$s.Peek().Add($k)){throw "Duplicate key $k"};if($x-match',\s*"(?:\\.|[^"])*"\s*:'){throw 'Multiple properties on line'};if($x-match':\s*\{\s*,?$'){$s.Push((New-Object 'System.Collections.Generic.HashSet[string]'))};continue};if($x-eq'}'-or$x-eq'},'){if($s.Count-eq 0){throw 'Unbalanced object'};$null=$s.Pop()}};if($s.Count){throw 'Unbalanced scope'};return($t|ConvertFrom-Json)
+          }
+          $evidencePath='private-evidence/phase-g/synthetic-d3d11-dxgi-adapter-identity-observation-v1.json'
+          $contract=Read-StrictJson 'config/post-event181-phase-g-synthetic-d3d11-dxgi-adapter-identity-admission-v1-contract.json'
+          $state=Read-StrictJson 'config/post-event181-phase-g-synthetic-d3d11-runtime-authorization-prerequisite-state-v2.json'
+          $evidence=Read-StrictJson $evidencePath
+          $registry=Read-StrictJson 'config/project-event-registry.json'
+          if($contract.predecessor_receipt_head-ne$env:PREDECESSOR_SHA-or$contract.routing_head-ne$env:ROUTING_SHA-or$state.predecessor_receipt_head-ne$env:PREDECESSOR_SHA-or$state.routing_head-ne$env:ROUTING_SHA){throw 'Lineage mismatch'}
+          $hash=(Get-FileHash -Algorithm SHA256 $evidencePath).Hash;$bytes=(Get-Item $evidencePath).Length
+          if($contract.private_evidence.sha256-ne$hash-or$contract.private_evidence.bytes-ne$bytes-or$state.dxgi_evidence_sha256-ne$hash-or$state.dxgi_evidence_bytes-ne$bytes){throw 'Evidence byte binding mismatch'}
+          if($evidence.target_adapter.adapter_luid-ne'00000000:0000CCFC'-or$evidence.target_adapter.vendor_id-ne'10DE'-or$evidence.target_adapter.device_id-ne'2B85'-or-not$evidence.target_adapter.target_adapter_selection_qualified){throw 'DXGI target identity mismatch'}
+          if($evidence.d3d_device_created-or$evidence.target_executed-or$evidence.trace_tool_invoked-or$evidence.runtime_capture_performed){throw 'DXGI observation crossed runtime boundary'}
+          $expected=@('ACTIVE_POLICY_ALL_FALSE','DISTINCT_AUTHORITY_DECISIONS_NOT_ADMITTED','FILESYSTEM_MUTATION_AUTHORITY_FALSE','OUTPUT_ALLOWLIST_NOT_MATERIALIZED_OR_OWNED','RUNTIME_NO_NETWORK_POSTFLIGHT_NOT_AVAILABLE','TRACE_TOOL_D3D11_CAPABILITY_UNPROVEN')
+          if(@($state.blockers).Count-ne$expected.Count-or(Compare-Object $expected @($state.blockers)).Count){throw 'Remaining blocker set mismatch'}
+          if($state.status-ne'BLOCKED_BY_MACHINE_AUTHORITY'-or-not$state.dxgi_target_adapter_luid_resolved-or$state.execution_preflight_qualified-or$state.runtime_authorization_admitted){throw 'Blocker state promoted or LUID unresolved'}
+          foreach($p in @($registry.safety_boundary.PSObject.Properties)){if($p.Value-ne$false){throw "Active policy opened: $($p.Name)"}}
+          foreach($d in @($contract,$state)){if($d.current_effective_runtime_authority-ne'ALL_FALSE'-or$d.target_execution_authorized-or$d.synthetic_trace_authorized-or$d.runtime_measurement_authorized-or$d.event182_authorized){throw 'Authority widened'}}
+          if($env:RECEIPT_MODE-eq'true'){$r=Read-StrictJson 'config/post-event181-phase-g-synthetic-d3d11-dxgi-adapter-identity-admission-v1-validation-receipt.json';if($r.status-ne'VALIDATED_IDENTITY_ADMITTED_RUNTIME_BLOCKED'-or$r.implementation_validation_head-ne$env:IMPLEMENTATION_HEAD-or$r.implementation_tree_git_sha1-ne(git rev-parse "$env:IMPLEMENTATION_HEAD^{tree}").Trim()-or$r.implementation_validation_run.workflow_run_id-le 0-or$r.runtime_authorization_admitted-or$r.target_executed-or$r.trace_tool_invoked){throw 'Receipt binding mismatch'}}
+          Write-Host "DXGI_ADAPTER_LUID=$($evidence.target_adapter.adapter_luid)"
+          Write-Host 'DXGI_IDENTITY_BINDING=PASS'
+          Write-Host 'REMAINING_BLOCKERS=6'
+          Write-Host 'AUTHORITY_CLOSED=PASS'
+
+      - name: Fresh read-only DXGI enumeration
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $code=@'
+          using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+          public static class ModOpsDxgiIdentity {
+            [StructLayout(LayoutKind.Sequential)] public struct LUID { public uint LowPart; public int HighPart; }
+            [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] public struct DESC { [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string Description; public uint VendorId,DeviceId,SubSysId,Revision; public UIntPtr DedicatedVideoMemory,DedicatedSystemMemory,SharedSystemMemory; public LUID AdapterLuid; public uint Flags; }
+            [DllImport("dxgi.dll",ExactSpelling=true)] static extern int CreateDXGIFactory1(ref Guid iid,out IntPtr factory);
+            [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int Enum1(IntPtr self,uint index,out IntPtr adapter);
+            [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int GetDesc1(IntPtr self,out DESC desc);
+            static T M<T>(IntPtr o,int slot) where T:class { var v=Marshal.ReadIntPtr(o);var f=Marshal.ReadIntPtr(v,slot*IntPtr.Size);return Marshal.GetDelegateForFunctionPointer(f,typeof(T)) as T; }
+            public static DESC[] All(){var iid=new Guid("770AAE78-F26F-4DBA-A829-253C83D1B387");IntPtr factory;int hr=CreateDXGIFactory1(ref iid,out factory);if(hr<0)Marshal.ThrowExceptionForHR(hr);var a=new List<DESC>();try{var e=M<Enum1>(factory,12);for(uint i=0;;i++){IntPtr p;hr=e(factory,i,out p);if(hr!=0)break;try{var g=M<GetDesc1>(p,10);DESC d;hr=g(p,out d);if(hr<0)Marshal.ThrowExceptionForHR(hr);a.Add(d);}finally{Marshal.Release(p);}}}finally{Marshal.Release(factory);}return a.ToArray();}
+          }
+          '@
+          Add-Type -TypeDefinition $code -Language CSharp
+          $match=@([ModOpsDxgiIdentity]::All()|Where-Object{$_.VendorId-eq 0x10DE-and$_.DeviceId-eq 0x2B85-and$_.SubSysId-eq 0x416F1458-and$_.Revision-eq 0xA1})
+          if($match.Count-ne 1){throw 'Exact DXGI target adapter cardinality mismatch'}
+          $luid=('{0:X8}:{1:X8}'-f([uint32]$match[0].AdapterLuid.HighPart),$match[0].AdapterLuid.LowPart)
+          if($luid-ne'00000000:0000CCFC'-or$match[0].DedicatedVideoMemory.ToUInt64()-ne 33750515712){throw 'Fresh DXGI adapter identity mismatch'}
+          Write-Host "FRESH_DXGI_ADAPTER_LUID=$luid"
+          Write-Host 'D3D_DEVICE_CREATED=false'
+          Write-Host 'TARGET_OR_TRACE_EXECUTED=false'
+
+      - name: Static stop boundary
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop';git diff --check $env:ROUTING_SHA $env:IMPLEMENTATION_HEAD;if($LASTEXITCODE){throw 'Diff check failed'};if(@(git status --porcelain).Count){throw 'Dirty validation tree'}
+          Write-Host 'STATIC_VALIDATION=PASS'
+          Write-Host 'DXGI_TARGET_ADAPTER_LUID_RESOLVED=true'
+          Write-Host 'EXECUTION_PREFLIGHT_QUALIFIED=false'
+          Write-Host 'RUNTIME_AUTHORIZATION_ADMITTED=false'
+          Write-Host 'CURRENT_EFFECTIVE_RUNTIME_AUTHORITY=ALL_FALSE'
+          Write-Host 'TARGET_EXECUTION_AUTHORIZED=false'
+          Write-Host 'SYNTHETIC_TRACE_AUTHORIZED=false'
+          Write-Host 'RUNTIME_MEASUREMENT_AUTHORIZED=false'
+          Write-Host 'EVENT182_AUTHORIZED=false'
+          Write-Host 'NEXT_ACTION=BLOCKED_BY_MACHINE_AUTHORITY'
