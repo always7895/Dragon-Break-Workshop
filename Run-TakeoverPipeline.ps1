@@ -27,22 +27,26 @@ function Resolve-GoExecutable {
         if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw 'Configured Go executable is missing' }
         return $candidate
     }
-    $command = Get-Command go -CommandType Application -ErrorAction SilentlyContinue
-    if ($null -eq $command) { throw 'Go is required; set MODOPS_GO_EXECUTABLE or add go to PATH' }
-    return $command.Source
+    $commands = @(Get-Command go -CommandType Application -ErrorAction SilentlyContinue)
+    if ($commands.Count -eq 0) { throw 'Go is required; set MODOPS_GO_EXECUTABLE or add go to PATH' }
+    return [string]$commands[0].Source
 }
 
 function Read-JSONNoDuplicateKeys {
     param([Parameter(Mandatory = $true)][string]$Path)
-    $python = Get-Command python -CommandType Application -ErrorAction Stop
+    $pythonCommands = @(Get-Command python -CommandType Application -ErrorAction Stop)
+    if ($pythonCommands.Count -eq 0) { throw 'Python is required for strict JSON validation' }
     $program = @'
 import json, pathlib, sys
 
 def strict_pairs(pairs):
     result = {}
+    folded = set()
     for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON key: " + key)
+        normalized = key.casefold()
+        if normalized in folded:
+            raise ValueError("duplicate or case-folded duplicate JSON key: " + key)
+        folded.add(normalized)
         result[key] = value
     return result
 
@@ -50,7 +54,7 @@ path = pathlib.Path(sys.argv[1])
 with path.open("r", encoding="utf-8-sig") as stream:
     json.load(stream, object_pairs_hook=strict_pairs)
 '@
-    & $python.Source -B -c $program $Path
+    & ([string]$pythonCommands[0].Source) -B -c $program $Path
     if ($LASTEXITCODE -ne 0) { throw "Strict JSON validation failed: $Path" }
     return Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
 }
@@ -100,9 +104,9 @@ if ($receiptDelta.Count -ne 1 -or $receiptDelta[0].Replace('\', '/') -ne $Receip
 if (-not $receipt.non_self_validating_receipt -or $receipt.receipt_commit_validates_itself) { throw 'Receipt self-validation boundary drifted' }
 Write-Host 'RECEIPT_TOPOLOGY=PASS'
 
-$gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue
-if ($null -eq $gh) { throw 'GitHub CLI is required to verify receipt-head acceptance' }
-$runs = @(& $gh.Source run list --commit $receiptHead --limit 20 --json conclusion,headSha,databaseId,workflowName | ConvertFrom-Json)
+$ghCommands = @(Get-Command gh -CommandType Application -ErrorAction SilentlyContinue)
+if ($ghCommands.Count -eq 0) { throw 'GitHub CLI is required to verify receipt-head acceptance' }
+$runs = @(& ([string]$ghCommands[0].Source) run list --commit $receiptHead --limit 20 --json conclusion,headSha,databaseId,workflowName | ConvertFrom-Json)
 $acceptedRuns = @($runs | Where-Object { $_.headSha -eq $receiptHead -and $_.conclusion -eq 'success' })
 if ($acceptedRuns.Count -lt 1) { throw 'No successful exact receipt-head workflow run was found' }
 Write-Host 'RECEIPT_HEAD_INDEPENDENT_REVALIDATION=PASS'

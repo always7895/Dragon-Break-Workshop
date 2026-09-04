@@ -29,6 +29,36 @@ func TestDXGIEnumerationFailsClosedOnUnexpectedHRESULT(t *testing.T) {
 	}
 }
 
+func TestTakeoverPipelineResolvesOneApplicationWhenPATHHasMultipleMatches(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", ".."))
+	data, err := os.ReadFile(filepath.Join(root, "Run-TakeoverPipeline.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, marker := range []string{
+		"$commands = @(Get-Command go",
+		"$pythonCommands = @(Get-Command python",
+		"$ghCommands = @(Get-Command gh",
+		"$commands[0].Source",
+		"$pythonCommands[0].Source",
+		"$ghCommands[0].Source",
+		"duplicate or case-folded duplicate JSON key",
+	} {
+		if !strings.Contains(text, marker) {
+			t.Fatalf("single-application or strict-JSON marker missing: %s", marker)
+		}
+	}
+	for _, prohibited := range []string{
+		"& $python.Source",
+		"& $gh.Source",
+	} {
+		if strings.Contains(text, prohibited) {
+			t.Fatalf("ambiguous application invocation remains: %s", prohibited)
+		}
+	}
+}
+
 func TestTakeoverPipelineCannotInvokeRuntimeProbeOrBuildTarget(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", ".."))
 	data, err := os.ReadFile(filepath.Join(root, "Run-TakeoverPipeline.ps1"))
