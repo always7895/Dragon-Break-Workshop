@@ -1,0 +1,97 @@
+{
+  "schema_version": "modops.post-event181-phase-g-synthetic-d3d11-runtime-authorization-request.v2",
+  "scope": "DEVELOPMENT_ONLY_PHASE_G_BENIGN_SYNTHETIC_D3D11_RUNTIME_AUTHORIZATION_REQUEST_V2",
+  "status": "PREPARED_BLOCKED_NOT_SUBMITTED",
+  "development_only": true,
+  "planning_only": true,
+  "predecessor_receipt_head": "3bccb0c43b9e3651d4538bf7c667a7513007ca5e",
+  "routing_head": "944b79ebd65328e8759ba6100b591c2ae05b256e",
+  "supersedes_unvalidated_content_draft_head": "45eafb3aae1f724f789f563dcab7fa8087d27ffa",
+  "supersession_reason": "Correct Nsight Systems and 15000 ms accepted trace semantics; preserve receipt-root topology.",
+  "trace_tool_family": "NSIGHT_SYSTEMS",
+  "trace_selector": "dx11",
+  "expected_trace_output_extension": ".nsys-rep",
+  "authority_decisions": {
+    "target_execution": {
+      "decision_class": "TARGET_EXECUTION_AUTHORIZED",
+      "request_state": "NOT_SUBMITTED",
+      "admitted": false,
+      "authorized": false,
+      "required_registry_actions": [
+        "runtime_action_authorized",
+        "runtime_launch_authorized"
+      ],
+      "independent_decision_required": true
+    },
+    "synthetic_trace": {
+      "decision_class": "SYNTHETIC_TRACE_AUTHORIZED",
+      "request_state": "NOT_SUBMITTED",
+      "admitted": false,
+      "authorized": false,
+      "required_registry_actions": [
+        "runtime_action_authorized",
+        "runtime_launch_authorized",
+        "runtime_capture_authorized"
+      ],
+      "independent_decision_required": true
+    },
+    "runtime_measurement": {
+      "decision_class": "RUNTIME_MEASUREMENT_AUTHORIZED",
+      "request_state": "NOT_SUBMITTED",
+      "admitted": false,
+      "authorized": false,
+      "required_registry_actions": [
+        "runtime_action_authorized",
+        "runtime_capture_authorized"
+      ],
+      "independent_decision_required": true
+    },
+    "event182": {
+      "decision_class": "EVENT182_AUTHORIZED",
+      "request_state": "NOT_SUBMITTED",
+      "admitted": false,
+      "authorized": false,
+      "allocated": false,
+      "required_registry_actions": [
+        "event182_authorized"
+      ],
+      "independent_decision_required": true
+    }
+  },
+  "authority_independence": {
+    "bundled_decision_allowed": false,
+    "transitive_authority_allowed": false,
+    "blanket_approval_is_machine_authority": false,
+    "historical_runtime_evidence_is_current_authority": false,
+    "unknown_missing_stale_or_ambiguous_decision_fails_closed": true
+  },
+  "request_prerequisites": {
+    "target_identity_bound": true,
+    "fresh_ucrt64_identity_bound": true,
+    "trace_tool_identity_bound": true,
+    "trace_tool_d3d11_capability_proven": false,
+    "gpu_and_driver_identity_bound": true,
+    "target_gpu_selection_luid_bound": false,
+    "standard_user_observed": true,
+    "static_target_no_network_requirement": true,
+    "runtime_no_network_postflight_available": false,
+    "output_allowlist_path_selected": true,
+    "output_allowlist_materialized_and_owned": false,
+    "cleanup_and_rollback_plan_complete": true,
+    "active_policy_contains_required_true_actions": false
+  },
+  "submission_blocked": true,
+  "blocker_classification": "BLOCKED_BY_MACHINE_AUTHORITY",
+  "current_effective_runtime_authority": "ALL_FALSE",
+  "target_execution_authorized": false,
+  "synthetic_trace_authorized": false,
+  "runtime_measurement_authorized": false,
+  "event182_authorized": false,
+  "event182_allocated": false,
+  "runtime_action_authorized": false,
+  "runtime_capture_authorized": false,
+  "runtime_launch_authorized": false,
+  "process_termination_authorized": false,
+  "runtime_receipt_created": false,
+  "next_action": "AUTO_PREPARE_AND_VALIDATE_RUNTIME_AUTHORIZATION_BLOCKED_BY_MACHINE_AUTHORITY"
+}
