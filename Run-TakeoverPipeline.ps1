@@ -6,6 +6,9 @@ param(
     [switch]$SkipFullGoTest
 )
 
+throw 'SUPERSEDED_USE_TAKEOVER_V2_EXPLICIT_POLICY'
+
+# Historical implementation retained as unreachable reference, not acceptance authority.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
