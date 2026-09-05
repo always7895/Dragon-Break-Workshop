@@ -112,9 +112,13 @@ func DecodeStrict(data []byte) (Boundary, error) {
 		}
 		seen[key] = struct{}{}
 
-		var value bool
-		if err := dec.Decode(&value); err != nil {
-			return Boundary{}, fmt.Errorf("authority action %q must be boolean: %w", key, err)
+		valueToken, err := dec.Token()
+		if err != nil {
+			return Boundary{}, fmt.Errorf("decode authority action %q: %w", key, err)
+		}
+		value, ok := valueToken.(bool)
+		if !ok {
+			return Boundary{}, fmt.Errorf("authority action %q must be boolean", key)
 		}
 		set(&out, key, value)
 	}
