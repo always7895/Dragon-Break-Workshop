@@ -1,0 +1,57 @@
+{
+  "schema_version": "modops.post-event181-phase-g-synthetic-d3d11-trace-execution-authorization-package-gap-audit.v2",
+  "assessment": "PLANNING_ONLY",
+  "accepted_predecessor_receipt_head": "04fb4c4983634560d4940aee3e14cc4794025a8c",
+  "routing_head": "68af2da6010606fdd49a81a71a0107e329a5751a",
+  "runtime_authority_status": "ALL_FALSE",
+  "resolved_gaps": [
+    {
+      "id": "DXGI_TARGET_ADAPTER_LUID",
+      "status": "RESOLVED",
+      "resolution": "Admitted at 00000000:0000CCFC in PR 494"
+    },
+    {
+      "id": "DISTINCT_AUTHORITY_DECISIONS_STRUCTURE",
+      "status": "RESOLVED",
+      "resolution": "Four independent classes defined and admitted in PR 505"
+    },
+    {
+      "id": "EXECUTION_PREFLIGHT_INTEGRATION",
+      "status": "RESOLVED",
+      "resolution": "Integrated in Execution Preflight V3 Retry1 in PR 506"
+    },
+    {
+      "id": "NO_NETWORK_ISOLATION_POSTFLIGHT_PLAN",
+      "status": "RESOLVED",
+      "resolution": "Admitted in No-Network Postflight Plan V1 in PR 507"
+    },
+    {
+      "id": "TAKEOVER_PIPELINE_GENERALIZATION",
+      "status": "RESOLVED",
+      "resolution": "Implemented and validated in Takeover Pipeline V3 Retry1 in PR 509"
+    }
+  ],
+  "remaining_gaps": [
+    {
+      "id": "EXPLICIT_RUNTIME_AUTHORITY",
+      "status": "BLOCKED",
+      "reason": "Active policy ceiling contains no runtime authorization bit; safety boundary all false."
+    },
+    {
+      "id": "FILESYSTEM_MUTATION_AUTHORITY",
+      "status": "BLOCKED",
+      "reason": "Active policy filesystem_mutation_authorized is false."
+    },
+    {
+      "id": "OUTPUT_ALLOWLIST_MATERIALIZATION",
+      "status": "BLOCKED",
+      "reason": "Private output path selected but cannot be created or owned without filesystem mutation authority."
+    },
+    {
+      "id": "TRACE_TOOL_D3D11_CAPABILITY",
+      "status": "UNPROVEN",
+      "reason": "Requires authorized synthetic trace run against benign target to prove D3D11 capture capability."
+    }
+  ],
+  "next_action": "WAIT_FOR_EXPLICIT_RUNTIME_AUTHORIZATION"
+}
