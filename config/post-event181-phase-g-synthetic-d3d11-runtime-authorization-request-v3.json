@@ -1,0 +1,91 @@
+{
+  "schema_version": "modops.post-event181-phase-g-synthetic-d3d11-runtime-authorization-request.v3",
+  "scope": "DEVELOPMENT_ONLY_PHASE_G_BENIGN_SYNTHETIC_D3D11_RUNTIME_AUTHORIZATION_REQUEST_V3",
+  "status": "PREPARED_BLOCKED_NOT_SUBMITTED",
+  "development_only": true,
+  "planning_only": true,
+  "predecessor_receipt_head": "324b31c98bd7206c9c706f3339a09e087918a56b",
+  "routing_head": "d2389c8f3e86aef14aed616c38f32c8b0839360a",
+  "trace_tool_family": "NSIGHT_SYSTEMS",
+  "trace_selector": "dx11",
+  "expected_trace_output_extension": ".nsys-rep",
+  "authority_decisions": {
+    "target_execution": {
+      "decision_class": "TARGET_EXECUTION_AUTHORIZED",
+      "request_state": "NOT_SUBMITTED",
+      "admitted": false,
+      "authorized": false,
+      "required_registry_actions": [
+        "runtime_action_authorized",
+        "runtime_launch_authorized"
+      ],
+      "independent_decision_required": true
+    },
+    "synthetic_trace": {
+      "decision_class": "SYNTHETIC_TRACE_AUTHORIZED",
+      "request_state": "NOT_SUBMITTED",
+      "admitted": false,
+      "authorized": false,
+      "required_registry_actions": [
+        "runtime_action_authorized",
+        "runtime_launch_authorized",
+        "runtime_capture_authorized"
+      ],
+      "independent_decision_required": true
+    },
+    "runtime_measurement": {
+      "decision_class": "RUNTIME_MEASUREMENT_AUTHORIZED",
+      "request_state": "NOT_SUBMITTED",
+      "admitted": false,
+      "authorized": false,
+      "required_registry_actions": [
+        "runtime_action_authorized",
+        "runtime_capture_authorized"
+      ],
+      "independent_decision_required": true
+    },
+    "event182": {
+      "decision_class": "EVENT182_AUTHORIZED",
+      "request_state": "NOT_SUBMITTED",
+      "admitted": false,
+      "authorized": false,
+      "allocated": false,
+      "required_registry_actions": [
+        "event182_authorized"
+      ],
+      "independent_decision_required": true
+    }
+  },
+  "rules": {
+    "bundled_approval_prohibited": true,
+    "transitive_authority_prohibited": true,
+    "historical_evidence_grants_current_authority": false,
+    "partial_approval_grants_unapproved_authority": false,
+    "missing_or_ambiguous_decision_fails_closed": true
+  },
+  "target_adapter_identity": {
+    "dxgi_adapter_luid": "00000000:0000CCFC",
+    "vendor_id": "10DE",
+    "device_id": "2B85",
+    "target_adapter_selection_qualified": true
+  },
+  "blockers": [
+    "ACTIVE_POLICY_ALL_FALSE",
+    "FILESYSTEM_MUTATION_AUTHORITY_FALSE",
+    "OUTPUT_ALLOWLIST_NOT_MATERIALIZED_OR_OWNED",
+    "RUNTIME_NO_NETWORK_POSTFLIGHT_NOT_AVAILABLE",
+    "TRACE_TOOL_D3D11_CAPABILITY_UNPROVEN"
+  ],
+  "current_effective_runtime_authority": "ALL_FALSE",
+  "target_execution_authorized": false,
+  "synthetic_trace_authorized": false,
+  "runtime_measurement_authorized": false,
+  "event182_authorized": false,
+  "event182_allocated": false,
+  "runtime_action_authorized": false,
+  "runtime_capture_authorized": false,
+  "runtime_launch_authorized": false,
+  "process_termination_authorized": false,
+  "receipt_created": false,
+  "next_action": "BLOCKED_BY_MACHINE_AUTHORITY"
+}
