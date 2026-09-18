@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"skyrimmodops/supervisor/internal/downloadplan"
+	"skyrimmodops/supervisor/internal/hashx"
 	"skyrimmodops/supervisor/internal/quarantinedownload"
 )
 
@@ -311,9 +312,5 @@ func sha256Upper(data []byte) string {
 }
 
 func validSHA256(value string) bool {
-	if len(value) != 64 || value != strings.ToUpper(value) {
-		return false
-	}
-	_, err := hex.DecodeString(value)
-	return err == nil
+	return hashx.ValidSHA256Upper(value)
 }

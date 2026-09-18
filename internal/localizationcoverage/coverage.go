@@ -23,6 +23,10 @@ var (
 )
 
 type Policy struct {
+	// Descriptive metadata does not alter coverage requirements or runtime authority.
+	TargetLanguageName                             string          `json:"target_language_name,omitempty"`
+	PlayerVisibleScope                             []string        `json:"player_visible_scope,omitempty"`
+	NonPlayerVisibleExemptions                     []string        `json:"non_player_visible_exemptions,omitempty"`
 	SchemaVersion                                  string          `json:"schema_version"`
 	Event                                          int             `json:"event"`
 	ParentEvent                                    int             `json:"parent_event"`
@@ -245,10 +249,10 @@ func ValidatePolicy(policy Policy) error {
 	}, "high_risk_terminology_review"); err != nil {
 		return err
 	}
-	if _, err := setFrom(policy.RequiredOrigins, "required_origins"); err != nil {
+	if err := exactSet(policy.RequiredOrigins, []string{"base_game", "official_content", "mods"}, "required_origins"); err != nil {
 		return err
 	}
-	if _, err := setFrom(policy.RequiredSurfaces, "required_surfaces"); err != nil {
+	if err := exactSet(policy.RequiredSurfaces, []string{"ui_hud_menus", "dialogue_subtitles", "quests_objectives", "items_equipment", "spells_perks_effects", "locations_map_markers", "books_notes_journals", "loading_screens_tips", "notifications_prompts", "mcm_and_mod_configuration"}, "required_surfaces"); err != nil {
 		return err
 	}
 	if !policy.RuntimeSafetyContractUnchanged || !policy.DevelopmentOnly || policy.ProductionScopeIncluded {
@@ -392,11 +396,20 @@ func Validate(policyBytes, inventoryBytes, coverageBytes []byte) (Report, error)
 		}
 		switch entry.TranslationStatus {
 		case "translated":
-			if entry.TargetText == source.SourceText {
+			if target == strings.TrimSpace(source.SourceText) {
 				return Report{}, fmt.Errorf("coverage id %q uses unchanged English source as translated target", entry.ID)
 			}
 			if strings.TrimSpace(entry.PreserveReason) != "" {
 				return Report{}, fmt.Errorf("coverage id %q has preserve_reason but is translated", entry.ID)
+			}
+			// Structural content presence only, not glyph/language QA.
+			if strings.IndexFunc(entry.TargetText, func(r rune) bool {
+				return !unicode.IsSpace(r) && !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r)
+			}) < 0 {
+				return Report{}, fmt.Errorf("coverage id %q translated target contains only whitespace/control/format characters", entry.ID)
+			}
+			if !preservesAliasGlobalTokens(source.SourceText, entry.TargetText) {
+				return Report{}, fmt.Errorf("coverage id %q has Alias/Global token mismatch", entry.ID)
 			}
 			report.Translated++
 		case "approved-preserve":

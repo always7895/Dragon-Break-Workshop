@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"skyrimmodops/supervisor/internal/jsonx"
 	"skyrimmodops/supervisor/internal/transitivemastersourcebinding"
 )
 
@@ -24,12 +25,12 @@ func main() {
 		os.Exit(2)
 	}
 
-	requirementsBytes, err := os.ReadFile(*requirementsPath)
+	requirementsBytes, err := jsonx.ReadFileBytes(*requirementsPath, 16<<20)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "read Event129 transitive master requirements")
 		os.Exit(1)
 	}
-	reviewBytes, err := os.ReadFile(*reviewPath)
+	reviewBytes, err := jsonx.ReadFileBytes(*reviewPath, 16<<20)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "read Event130 transitive master source review")
 		os.Exit(1)

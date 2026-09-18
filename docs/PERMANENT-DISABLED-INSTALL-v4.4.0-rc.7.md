@@ -1,5 +1,7 @@
 # v4.4.0 RC7 — Permanent Disabled-MOD Install Engine
 
+> **Historical capability reference, not a current execution procedure.** The [active registry](../config/project-event-registry.json) and [agent contract](../AGENTS.md) govern `CURRENT_EFFECTIVE_RUNTIME_AUTHORITY=ALL_FALSE`. Disabled-MOD installation, real-target qualification/failure injection, uninstall and recovery below are historical capabilities, not current access, mutation, installation or deletion permission.
+
 ## Scope
 
 RC7 completes the v4.4.0 archive-install vertical slice at the **MO2 mods repository** boundary. A successful production install persists a new MOD directory, but deliberately does not activate it in any formal Profile.

@@ -9,6 +9,7 @@ import (
 
 	"skyrimmodops/supervisor/internal/externalmasterrequirements"
 	"skyrimmodops/supervisor/internal/externalmastersourcebinding"
+	"skyrimmodops/supervisor/internal/jsonx"
 )
 
 const SchemaVersion = "modops.event126-external-master-source-verification.v1"
@@ -142,6 +143,9 @@ func Verify(bindingBytes []byte, options Options) (Document, error) {
 }
 
 func decodeStrict(data []byte, target any) error {
+	if err := jsonx.ValidateUniqueObjectKeys(data, true); err != nil {
+		return ErrInvalidInput
+	}
 	decoder := jsonDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {

@@ -1,49 +1,16 @@
-# Windows self-hosted runner for development continuity
+# Windows development runner
 
-This runner is development infrastructure only. It does not authorize Formal Profile writes, MOD activation, LOOT/load-order application, source promotion to `main`, or cloud automatic invocation.
+Follow [AGENTS.md](../AGENTS.md), [governance](PROJECT_GOVERNANCE.md) and the [active registry](../config/project-event-registry.json). Event90 permits bounded repository development; `CURRENT_EFFECTIVE_RUNTIME_AUTHORITY=ALL_FALSE` grants no installation, game/profile, promotion or release authority.
 
-## Repository runner setup
+## Before a development job
 
-1. Open the repository on GitHub and go to `Settings > Actions > Runners > New self-hosted runner`.
-2. Select `Windows` and `x64`.
-3. On the Windows development machine, open **Windows PowerShell as Administrator**.
-4. Use the exact download/extract commands shown by GitHub. Install the runner under `C:\actions-runner`.
-5. When running the GitHub-provided `config.cmd --url ... --token ...` command, add the custom label:
+- Use only an already provisioned, owned, independently verified runner with the checkpoint's exact labels and pinned tools. Labels alone do not establish trust. Keep the owner-retained external runner in place; do not stop, move or reconfigure services under a documentation task.
+- Enforce same-repository PR isolation and reviewed branch conditions before assignment. Never run fork PR code on a trusted runner. Revalidate source head, directory, executable identities and ownership.
+- Verify available free capacity and USD0 controls before triggering CI. Exhaustion is a blocker, not permission to pay, expose the private repository or replace required lanes.
+- Use bounded execution; preserve original results, privacy controls and exact artifact bindings. Skipped, zero-step, startup-failed or stale-head jobs are not PASS. Required platform/race/format/test/vet/secret/quality lanes remain mandatory; Windows success alone does not establish Ubuntu parity or release qualification.
 
-   `--labels skyrim-modops-dev`
+## Historical context
 
-   A recommended runner name is `Skyrim-ModOps-Dev-Windows`.
-6. Configure the runner as a Windows service so it can accept development jobs after reboot.
-7. Confirm GitHub shows the runner as `Idle`/online with the labels `self-hosted`, `windows`, `x64`, and `skyrim-modops-dev`.
+The [Event97 contract](../config/event97-self-hosted-continuity-contract.json) retains historical labels, workflow/document identities and artifact requirements. Its workflow is absent from the accepted source tree; prior objects remain in Git history. This page neither recreates nor authorizes it.
 
-The registration token displayed by GitHub is short-lived. Do not commit it, store it in repository files, or paste it into issue/PR/chat history.
-
-## Security boundary
-
-The ModOps self-hosted workflow is triggered by pushes to internal `develop/**` branches, explicit `workflow_dispatch`, and pull requests. Pull-request jobs are allowed to reach the self-hosted runner only when the PR head repository is exactly the same `always7895/Skyrim-ModOps` repository and the head branch is under `develop/`. A fork PR is skipped before runner assignment.
-
-Jobs require the custom `skyrim-modops-dev` label so unrelated self-hosted machines cannot accept them accidentally.
-
-The development workflow is allowed to:
-
-- checkout repository source;
-- install/use the pinned Go toolchain through GitHub Actions;
-- run formatting, unit tests, vet, deterministic secret scans, Event95/Event96/Event97 development gates, and CodeQL export;
-- build development Win64 binaries and compare them to the accepted Event89 byte identities;
-- run the Event96 hardware collector, which is required to remain read-only, make no network/cloud calls, read no credential material, and perform no Skyrim/MO2 writes;
-- upload development evidence artifacts to the workflow run.
-
-The development workflow is not allowed to:
-
-- write a Formal Profile;
-- enable or disable Skyrim MODs;
-- mutate `plugins.txt`, `modlist.txt`, `loadorder.txt`, `ModOrganizer.ini`, LOOT state, or `_ModOpsBackup` production state;
-- apply LOOT or load-order changes;
-- invoke cloud AI automatically;
-- merge or promote source to `main`.
-
-## Validation status model
-
-A successful self-hosted Windows suite is sufficient for **development continuity** while GitHub-hosted runner execution is unavailable. It is not a replacement for the hosted Ubuntu/race/platform-parity evidence required before any future source promotion or release decision.
-
-The self-hosted suite also provides real Windows hardware evidence for Event96/Event97 planning. This allows the planner to derive the machine-specific CPU/GPU/VRAM/RAM/display/storage performance envelope without a separate manually downloaded acceptance package.
+Preserve Event89 runtime bytes and Event95–97 evidence. Old download, registration, service/toolchain setup and hardware-collection instructions are not current procedures. Event96's no-network/cloud/credential-read/Skyrim-or-MO2-write restrictions remain constraints, not permission. Never put registration credentials in files, chats or logs. Historical continuity exceptions cannot replace today's required validation lanes.

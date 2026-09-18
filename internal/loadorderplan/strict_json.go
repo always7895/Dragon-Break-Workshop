@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"unicode/utf8"
 )
 
 var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -25,6 +26,9 @@ func decodeStrict[T any](raw []byte, label string) (decodedDocument[T], error) {
 	}
 	if len(raw) > MaxControlDocumentBytes {
 		return decodedDocument[T]{}, fmt.Errorf("%s exceeds byte limit", label)
+	}
+	if !utf8.Valid(raw) {
+		return decodedDocument[T]{}, fmt.Errorf("%s contains invalid UTF-8", label)
 	}
 	if err := rejectDuplicateJSONKeys(raw); err != nil {
 		return decodedDocument[T]{}, fmt.Errorf("%s: %w", label, err)

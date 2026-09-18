@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"skyrimmodops/supervisor/internal/jsonx"
 	"skyrimmodops/supervisor/internal/transitivemastersourceverify"
 )
 
@@ -22,7 +23,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "binding, staging-root, and all verification limits are required")
 		os.Exit(2)
 	}
-	bindingBytes, err := os.ReadFile(*bindingPath)
+	bindingBytes, err := jsonx.ReadFileBytes(*bindingPath, 16<<20)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "read Event130 transitive master source binding")
 		os.Exit(1)

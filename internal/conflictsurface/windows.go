@@ -42,6 +42,7 @@ func normalizeRelativePath(v string) (string, error) {
 		if i := strings.IndexByte(base, '.'); i >= 0 {
 			base = base[:i]
 		}
+		base = strings.TrimRight(base, " ")
 		if _, reserved := reservedDeviceNames[base]; reserved {
 			return "", fmt.Errorf("reserved Windows device name")
 		}

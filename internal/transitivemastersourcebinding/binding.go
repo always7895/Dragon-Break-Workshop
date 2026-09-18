@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"skyrimmodops/supervisor/internal/jsonx"
 	"skyrimmodops/supervisor/internal/transitivemasterrequirements"
 )
 
@@ -402,6 +403,9 @@ func sourceBindingSHA256(sourceDocumentSHA, sourceRequirementsSHA, reviewDocumen
 }
 
 func decodeStrict(data []byte, target any) error {
+	if err := jsonx.ValidateUniqueObjectKeys(data, true); err != nil {
+		return ErrInvalidInput
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
@@ -517,9 +521,13 @@ func safeSegment(value string) bool {
 			return false
 		}
 	}
-	base := strings.ToUpper(strings.TrimSuffix(value, path.Ext(value)))
+	base := strings.ToUpper(value)
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	base = strings.TrimRight(base, " ")
 	switch base {
-	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³":
 		return false
 	}
 	return true

@@ -1,84 +1,89 @@
-# Skyrim ModOps development agent contract
+# Skyrim ModOps full runtime agent contract
 
-This repository is governed by the standing Event90 development-only policy. Development may continue without per-gate human confirmation while fail-closed evidence, privacy, topology, and runtime-safety invariants remain satisfied.
+This repository operates under OWNER_FULL_SKYRIM_AUTHORIZED policy.
 
-## Current validated development state
+Historical Event90/Event180/Event181 governance, receipts and evidence remain preserved as historical evidence only and do not restrict current owner-authorized Skyrim runtime execution.
 
-- Event180 Phase F Action and Animation Scenario Runner has independently revalidated model-only evidence.
-- Historical Event180 Phase F to Phase G continuity remains bound to `config/event180-phase-f-to-phase-g-non-overlap-determination-v3-validation-receipt.json`.
-- Historical Event180 source-of-truth successor binding remains bound to `config/event180-source-of-truth-successor-binding-repair-v4-validation-receipt.json`.
-- Event181 is allocated only to Phase G Visual and Lighting Configuration/QA Harness planning/model scope; the corrected Phase G model source-of-truth and Phase G to Phase H non-overlap evidence have independently revalidated.
-- Historical Event181 allocation continuity remains bound to `config/event181-visual-lighting-qa-harness-allocation-governance-v2-validation-receipt.json`.
-- Event182 remains unallocated. Historical continuing-runtime evidence recorded a broader authorization state, but current executable authority is controlled by the active policy ceiling and is presently closed.
-- Post-Event181 development has advanced through independently revalidated governance/quality checkpoints covering evidence retention, coverage/static analysis, dependency/SBOM/license/attestation blockades, clean-public-export qualification, progressive-QA trust/freshness, lifecycle/replacement/canary/pressure/resource/admission/enrichment/acquisition/link-resolution evidence trust, and adaptive-proposal downstream trust.
-- The latest accepted development predecessor is determined dynamically: it is the most recent receipt-containing development state whose non-self-validating receipt was created only after implementation-first qualification and whose receipt-containing head then independently passed the required validation lanes. Exact private development identities belong only in canonical private evidence, not public-facing guidance or deliverables.
-- Phase B's historical predecessor status `OUTSTANDING_NOT_SUBSTITUTED` remains immutable. A mixed, non-substituting real-local qualification candidate now records `papyrus_compile` and `archive_packaging` as `SUPPORTED`; `plugin_load_validate`, `plugin_authoring`, `quest_dialogue_authoring`, `navmesh_authoring`, and `facegen_generation` remain `UNKNOWN`. The candidate is accepted only from its own non-self-validating receipt-containing head after independent revalidation; local probe success alone is not an accepted predecessor and grants no ongoing access, execution, capture, mutation, capacity, promotion, merge, release, or Event182 authority.
-- Phase E now has private real-runtime evidence classified `PASS_WITH_DISCLOSED_BASELINE_LOG_FAULTS`. Phase F now has private real-runtime evidence classified `PASS_WITH_DISCLOSED_BASELINE_LOG_FAULTS`: the isolated V4 harness observed exact locomotion, dodge, sprint, BFCO framework, combat, bounded healing, reversible interaction, camera, release, and final-state acknowledgements; 45 errors and 58 warnings from the pre-existing third-party Papyrus baseline remain disclosed and are not called clean. Phase G is `PARTIAL_PASS_FAIL_CLOSED_BUDGET_INSTRUMENTATION_GAP`: four scene classes, PresentMon frame/FPS, VRAM/RAM telemetry, renderer logs, and visual anomaly review passed their observed bounds, but auditable draw-call and non-proxy shader-compilation-time measurements remain outstanding. Accepted Event179–181 models remain historical synthetic/model evidence and do not substitute for these runtime results. Historical receipts that recorded `RUNTIME_UNKNOWN` remain immutable evidence of their own earlier state.
-- Windows race qualification V3 is `QUALIFIED_PINNED_ATTESTED_UCRT64`. Its canonical non-self-validating receipt is `config/post-event181-windows-race-qualification-v3-validation-receipt.json`; the receipt was created only after the exact implementation head completed all three required jobs, and the later receipt-containing head independently completed the same three jobs with no skipped, startup-failed, zero-step, stale-head, or non-success result. Historical no-toolchain and failed diagnostic attempts remain failure evidence and are not accepted PASS states.
-- The current development source tree remains `PUBLIC_SNAPSHOT_BLOCKED` / `EXPECTED_FAIL_CLOSED` for public privacy qualification.
-- Superseded, diagnostic, topology-invalid, stale-lineage, failed-receipt, or pre-governance checkpoints are not accepted predecessors.
+Current owner authorization explicitly permits Skyrim/MO2/SKSE access, profile and MOD mutation, installation/update/removal, load-order changes, generators, patches, game launch and runtime QA within the Skyrim-ModOps project scope.
 
-## Effective runtime authority ceiling (controlling)
+## Maintenance delivery discipline
 
-Effective Runtime Authority = Historical Capability ∩ Active Policy Ceiling.
+Current owner execution policy: `MULTI_AGENT_COLLABORATION=ENABLED`, `PRIMARY_ORCHESTRATOR=GEMINI_SUPERVISOR`, `TASK_COORDINATOR=HERDR`, `DEFAULT_EXECUTOR=QWEN_3_8_27B`. Gemini is the supervisor, planner, architect, task decomposer, acceptance and safety gate; HERDR coordinates task, state, queue, and cross-project locks; local Qwen (Qwen3.8-27B-EXL3-SC5-H6-V6 [tabby-local]) is the default executor for explicit, verifiable, low-ambiguity implementation, tests, localization, patches, generators, and repetitive work. Astra dependency is completely removed. Qwen cannot delegate, spawn subagents or use cloud/provider/CLI substitutes. Follow [.pi/MODEL_ROUTING.md](.pi/MODEL_ROUTING.md) for dispatch and readiness gates. Required independent checkpoint evidence is not waived or replaced by either agent's review.
 
-The active policy ceiling is the exact `safety_boundary` in `config/project-event-registry.json`. Historical capability evidence is not current executable authority. Missing, malformed, duplicate-key, unknown-action, stale, or unbound active-policy input fails closed. Never infer current runtime authority from an older receipt, attestation, runtime PASS, model, or prose instruction preserved as history.
+During project modernization, prioritize the actual working guidance, project-owned skills, user documentation, and workspace entry points. Do not expand an unadopted helper or test framework unless a concrete failure blocks the next deliverable. Use the smallest relevant deterministic checks and one focused review where needed; preserve failures without turning them into an unrelated development programme.
 
-`CURRENT_EFFECTIVE_RUNTIME_AUTHORITY=ALL_FALSE` because every current registry safety-boundary bit is false. Event182 allocation/execution, Skyrim/MO2/SKSE/CK/Papyrus access or launch, runtime input/capture, installation, filesystem/config/save/shader mutation, process termination, MOD activation/deletion, LOOT/load-order apply, operational-capacity consumption, source promotion, production merge, Formal Profile write, cloud automatic invocation, and public release are therefore not currently executable-authorized.
+Report local working-copy updates separately from independently accepted checkpoints. Keep the checkpoint sequence below intact: an uncommitted documentation edit is not canonical acceptance. Unify the workspace entry, not the physical Git topology; preserve linked worktrees and unique evidence until each move or removal is proven safe.
 
-Event90 development-only repository actions—bounded source edits, branches, Draft PRs, workflows, tests, receipts, and validation—are outside this runtime safety-boundary action set and remain authorized by the standing development policy.
+## Adaptive selection strategy
 
-## Required development sequencing
+Use [ADAPTIVE_BEST_AVAILABLE_POLICY](docs/development/adaptive-best-available-policy.md) at each stage. PBR, BFCO, named animation/material/UI systems and any existing MOD are replaceable candidates, never permanent requirements. Reassess current mature options for the whole modlist using the documented quality → stability → compatibility → performance → maintenance → patch complexity → Traditional Chinese → visual/gameplay coherence order. Prefer demonstrably better integrated solutions over historical brand preferences, after dependency/conflict/save-risk/compatibility and snapshot/rollback assessment. Under OWNER_FULL_SKYRIM_AUTHORIZED, approved replacement may proceed through snapshot/rollback assessment, installation, activation, removal, patching and runtime validation. Preserve historical receipts and required regressions.
 
-1. Root each new checkpoint at the latest independently revalidated accepted predecessor that contains all canonical evidence needed by the checkpoint.
-2. Keep routing, implementation, receipt, and receipt-head validation separated.
-3. Routing must be a workflow-only direct child of the exact accepted predecessor receipt.
-4. Implementation must be exactly one direct child of routing and contain only the bounded checkpoint delta.
-5. Validate the exact implementation head before creating a receipt.
-6. Create a non-self-validating, single-parent, receipt-only child that binds implementation-parent bytes and never binds itself.
-7. Independently validate the exact receipt-containing head.
-8. Keep checkpoints Draft and unmerged.
-9. Never treat allocation, static tests, synthetic fixtures, skipped jobs, startup failures, zero-step jobs, unassigned-runner jobs, or stale lineage as runtime evidence or PASS.
-10. On a fail-closed validation failure, preserve historical evidence and rebuild the narrowest valid sibling lineage rather than rewriting an accepted receipt or weakening a regression.
+## Controlling authority
 
-Historical record, non-authoritative for current executable authority: a prior explicit instruction separately authorized continuing Phase E/F/G runtime work, future Event182 allocation, Phase H, and bounded operational actions after prerequisites. That record remains immutable evidence of its own earlier state but cannot override the active policy ceiling.
+**Effective Runtime Authority = Active Owner Authorization ∩ Active safety_boundary**
 
-## Phase G model boundary
+Current controlling owner policy:
 
-The accepted Event181 Phase G model may describe deterministic renderer/shader/weather/lighting/postprocess/PBR identity, display/HDR/DPI/window context, reference scenes and camera fixtures, visual anomaly classification, repeated-sample tolerance/confidence policy, shader warm-up versus steady-state measurement, bounded frame-time/FPS/VRAM/RAM/draw-call budgets, compatibility graphs, privacy-redacted evidence plans, readback/byte-binding plans, and replay/no-drift semantics.
+CURRENT_EFFECTIVE_RUNTIME_AUTHORITY=OWNER_FULL_SKYRIM_AUTHORIZED
+OWNER_AUTHORIZATION_SCOPE=SKYRIM_MODOPS_ONLY
 
-It remains planning/model-only and `SYNTHETIC_ISOLATED_ONLY`. It does not authorize Game/MO2/SKSE access or launch, runtime execution, input, screenshot/video/log/GPU-trace capture, config/driver/save/filesystem mutation, shader/postprocess injection, shader/cache cleanup, process termination, or automatic aesthetic PASS. Ambiguous visual quality remains reviewed and fail closed.
+SKYRIM_ACCESS=true
+MO2_ACCESS=true
+SKSE_ACCESS=true
+PROFILE_MUTATION=true
+MOD_MUTATION=true
+GENERATOR_EXECUTION=true
+PATCH_WRITE=true
+GAME_LAUNCH=true
+RUNTIME_QA=true
 
-## Post-Event181 release-engineering boundary
+The owner explicitly authorizes Skyrim-ModOps runtime execution.
 
-- Branch-retention classification is evidence/governance only; a deletion candidate is not deletion authority.
-- Coverage/static-analysis evidence is a development non-regression baseline, not release authority.
-- Dependency/SBOM/license/provenance evidence remains fail closed where license, vulnerability-scanner, advisory-database, signing, or attestation requirements are unresolved.
-- The current development tree is not a publishable snapshot. A future public snapshot must come from a clean export without inherited Git history and must pass `scripts/check_public_privacy.py`.
-- Any privacy or secret finding blocks publication.
+Permitted actions include:
+- Skyrim / SkyrimSE.exe access and launch
+- MO2 read/write operation
+- SKSE and SKSE plugin inspection and operation
+- current profile read/write
+- MOD install/update/replace/remove
+- MOD enable/disable
+- plugin/load-order modification
+- configuration edits required by the modlist
+- xEdit/patcher/generator execution
+- animation/behavior generation
+- LOD/shader/cache/generated-output generation
+- Traditional Chinese localization deployment
+- font/UI/MCM modification
+- runtime logging and crash analysis
+- performance/stability/visual QA
+- snapshot, rollback and restore
 
-## Local executor behavior
+Historical Event90 development-only restrictions are SUPERSEDED for current Skyrim-ModOps execution.
 
-Current local executors are limited to Event90 development-only repository actions and read-only validation that does not cross the all-false runtime authority ceiling. Any future runtime or mutation action requires a separately active policy bit and all applicable preflight, ownership, rollback, replay, post-write, privacy, and evidence gates.
+Historical receipts remain immutable evidence but are not current operational restrictions.
 
-Historical capability evidence, non-authoritative for current execution: local executors previously operated Skyrim, MO2, SKSE, Creation Kit, Papyrus, isolated profiles/saves, bounded test input, runtime capture, dependency installation, and reversible test-only filesystem/config/load-order/plugin mutations. Those observations remain evidence and do not grant current authority.
+Runtime work must preserve rollback, post-write verification, evidence, and project scope boundaries.
 
-On source, CI, or test failure, apply the narrowest fail-closed development repair and rerun the affected validation plus required regressions. Preserve historical receipt bytes and topology; rebuild a sibling direct implementation child when needed rather than stacking a repair that invalidates a one-child checkpoint contract.
+CURRENT_RUNTIME_BEHAVIOR=CONTINUE_SKYRIM_MODOPS_FULL_AUTOPILOT
+## Required checkpoint sequence
 
-## Runtime supervisor invariants
+1. Root at the exact accepted predecessor receipt; create a workflow-only routing direct child.
+2. Create one bounded implementation direct child only.
+3. Qualify the exact implementation **before** receipt creation.
+4. Create one single-parent, receipt-only child binding implementation-parent bytes—never itself.
+5. Independently validate the receipt-containing head; retain Draft/unmerged status.
 
-Do not weaken `pipeline_not_autorun`, `live_write_prohibited`, authorization freshness, exclusive ownership, rollback, replay safety, post-write verification, or background/cloud invocation restrictions.
+Skips, startup failures, zero-step or unassigned-runner jobs, and stale evidence are not PASS. Static tests and synthetic fixtures can pass only their declared development scope; neither those results nor allocation establish runtime evidence or runtime PASS. On failure preserve history and make the narrowest sibling repair; never rewrite accepted receipts or weaken regressions.
 
-## Production and public-release boundary
+## Runtime and model safeguards
 
-Current active policy authorizes none of the runtime, mutation, production, or release safety-boundary actions. Historical evidence of bounded operational-capacity use or isolated runtime/profile/MOD/load-order testing is not current authority.
+Retain `pipeline_not_autorun`, `live_write_prohibited`, authorization freshness, exclusive ownership, rollback, replay safety, post-write verification, and background/cloud restrictions. Formal Profile and real saves remain protected.
 
-Before any future public snapshot:
+Phase G models remain planning/model-only `SYNTHETIC_ISOLATED_ONLY`, not operational permission or automatic aesthetic PASS. Ambiguous visual quality fails closed. OWNER_FULL_SKYRIM_AUTHORIZED permits Skyrim-ModOps runtime access, execution, configuration/filesystem mutation, shader/generator operations and runtime QA when required for the project.
 
-- create a clean export without inherited Git history;
-- exclude local absolute paths/profile names, OS account names, development account/owner identity, private repository identity, installation identifiers, workflow/job/check-suite/artifact identifiers, and project-internal development commit/head identities;
-- exclude API keys, tokens, passwords, private keys, cookies, credentials, and `.env` values;
-- run `scripts/check_public_privacy.py` on the clean export and fail closed on any privacy or secret finding;
-- use a separate non-identifying public account or organization if public-owner anonymity is required.
+High-risk or irreversible changes require snapshot/rollback protection and verification. process termination, or visual-quality promotion.
 
-Next behavior: `CONTINUE_EVENT90_DEVELOPMENT_ONLY_WITH_EFFECTIVE_RUNTIME_AUTHORITY_ALL_FALSE`.
+## Release and privacy
+
+Historical branch, dependency, and coverage evidence is not deletion or release permission. Unresolved supply-chain, license, scanner, or signing gates fail closed. Never simplify away historical failures, frozen evidence, or canaries.
+
+Any future public snapshot requires a clean export without inherited Git history; exclude private absolute paths, profile/OS-account/development-owner/private repository/install/workflow/job/check-suite/artifact/internal-head identities and all secrets or `.env` values. Run `scripts/check_public_privacy.py`; any finding blocks publication. Use a separate non-identifying public owner when anonymity is required.

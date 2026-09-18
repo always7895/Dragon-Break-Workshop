@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"skyrimmodops/supervisor/internal/externalmastersourcebinding"
+	"skyrimmodops/supervisor/internal/jsonx"
 )
 
 func main() {
@@ -24,12 +25,12 @@ func main() {
 		os.Exit(2)
 	}
 
-	requirementsBytes, err := os.ReadFile(*requirementsPath)
+	requirementsBytes, err := jsonx.ReadFileBytes(*requirementsPath, 16<<20)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "read Event124 external master requirements")
 		os.Exit(1)
 	}
-	reviewBytes, err := os.ReadFile(*reviewPath)
+	reviewBytes, err := jsonx.ReadFileBytes(*reviewPath, 16<<20)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "read Event125 external master source review")
 		os.Exit(1)

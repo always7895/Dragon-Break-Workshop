@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -18,10 +19,16 @@ const (
 var windowsReservedNames = func() map[string]bool {
 	m := map[string]bool{
 		"CON": true, "PRN": true, "AUX": true, "NUL": true, "CLOCK$": true,
+		"CONIN$": true, "CONOUT$": true,
 	}
 	for i := 1; i <= 9; i++ {
 		m[fmt.Sprintf("COM%d", i)] = true
 		m[fmt.Sprintf("LPT%d", i)] = true
+	}
+	// Windows also recognizes these superscript digits in device names.
+	for _, digit := range []string{"¹", "²", "³"} {
+		m["COM"+digit] = true
+		m["LPT"+digit] = true
 	}
 	return m
 }()
@@ -36,6 +43,12 @@ func ValidatePortableRelative(raw string) (string, error) {
 	}
 	if len(raw) > MaxPortablePath {
 		return "", fmt.Errorf("portable path exceeds %d bytes: %q", MaxPortablePath, raw)
+	}
+	if !utf8.ValidString(raw) {
+		return "", fmt.Errorf("portable path is not valid UTF-8")
+	}
+	if strings.ContainsRune(raw, utf8.RuneError) {
+		return "", fmt.Errorf("portable path contains Unicode replacement character U+FFFD")
 	}
 	if strings.ContainsRune(raw, 0) || strings.Contains(raw, "\\") {
 		return "", fmt.Errorf("portable path contains NUL or backslash: %q", raw)
@@ -70,6 +83,9 @@ func ValidatePortableRelative(raw string) (string, error) {
 		if idx := strings.IndexByte(base, '.'); idx >= 0 {
 			base = base[:idx]
 		}
+		// Device recognition ignores ASCII spaces before an extension. Keep
+		// rejecting extensions portably, even on hosts that permit some of them.
+		base = strings.TrimRight(base, " ")
 		if windowsReservedNames[strings.ToUpper(base)] {
 			return "", fmt.Errorf("portable path uses a Windows-reserved name: %q", part)
 		}

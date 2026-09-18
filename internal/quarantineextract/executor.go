@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"skyrimmodops/supervisor/internal/hashx"
 	"skyrimmodops/supervisor/internal/quarantineverify"
 )
 
@@ -207,9 +208,5 @@ func sha256Upper(data []byte) string {
 }
 
 func validSHA256(value string) bool {
-	if len(value) != 64 || value != strings.ToUpper(value) {
-		return false
-	}
-	decoded, err := hex.DecodeString(value)
-	return err == nil && len(decoded) == sha256.Size
+	return hashx.ValidSHA256Upper(value)
 }

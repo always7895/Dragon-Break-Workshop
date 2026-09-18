@@ -16,6 +16,7 @@ import (
 	"skyrimmodops/supervisor/internal/buildinfo"
 	"skyrimmodops/supervisor/internal/discovery"
 	"skyrimmodops/supervisor/internal/entrycontract"
+	"skyrimmodops/supervisor/internal/filex"
 	"skyrimmodops/supervisor/internal/githubcontract"
 	"skyrimmodops/supervisor/internal/hashx"
 	"skyrimmodops/supervisor/internal/jsonx"
@@ -1750,6 +1751,10 @@ func verifyLedger(root string) (int, error) {
 			return 0, fmt.Errorf("invalid SHA256SUMS entry: %s", line)
 		}
 		rel := filepath.ToSlash(strings.TrimSpace(parts[1]))
+		// Reject traversal and aliases before Join can clean away evidence.
+		if _, err := filex.ValidatePortableRelative(rel); err != nil {
+			return 0, fmt.Errorf("unsafe SHA256SUMS path: %s: %w", rel, err)
+		}
 		if rel == "SHA256SUMS.txt" || seen[strings.ToLower(rel)] {
 			return 0, fmt.Errorf("invalid/duplicate SHA256SUMS path: %s", rel)
 		}
@@ -1759,6 +1764,9 @@ func verifyLedger(root string) (int, error) {
 			return 0, fmt.Errorf("SHA256SUMS mismatch: %s", rel)
 		}
 		count++
+	}
+	if count == 0 {
+		return 0, errors.New("SHA256SUMS contains no entries")
 	}
 	return count, nil
 }

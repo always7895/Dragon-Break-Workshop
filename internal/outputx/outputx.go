@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -25,6 +26,9 @@ const (
 	ManifestSchema  = "modops.artifact-manifest.v4.2.0"
 	DefaultMaxBytes = int64(256 * 1024 * 1024)
 )
+
+// Apply the same raw-byte manifest limit to directory and ZIP verification.
+const maxManifestBytes = int64(4 * 1024 * 1024)
 
 type Entry struct {
 	Path   string `json:"path"`
@@ -111,8 +115,21 @@ func (t *Transaction) Abort() {
 	t.closed = true
 }
 
-func (t *Transaction) Commit() (Published, error) {
-	var published Published
+func (t *Transaction) Commit() (published Published, resultErr error) {
+	return t.commitWithRename(os.Rename)
+}
+
+// commitWithRename provides a per-call test seam, not a mutable global hook.
+// Production still uses os.Rename; this does not add no-replace semantics.
+func (t *Transaction) commitWithRename(rename func(string, string) error) (published Published, resultErr error) {
+	phase, publication, cleanup := "ADMISSION", "UNKNOWN", "NOT_ATTEMPTED"
+	// Registered first so diagnostics are captured after the existing abort
+	// defer. Ignored cleanup errors cannot be called verified or absent.
+	defer func() {
+		if resultErr != nil {
+			resultErr = newTransactionFailure(phase, publication, cleanup, resultErr)
+		}
+	}()
 	if t == nil || t.closed {
 		return published, errors.New("artifact transaction is closed")
 	}
@@ -121,6 +138,18 @@ func (t *Transaction) Commit() (Published, error) {
 			t.Abort()
 		}
 	}()
+	publication, cleanup = "NOT_PUBLISHED", "UNPROVEN"
+	// Refresh Begin's absence checks before preparing output. These checks
+	// do not make the later renames atomic or protect against later races.
+	for _, destination := range []string{t.FinalDir, t.FinalDir + ".zip"} {
+		if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+			if err != nil {
+				return published, err
+			}
+			return published, fmt.Errorf("artifact destination already exists at commit: %s", destination)
+		}
+	}
+	phase = "PREPARE"
 	files, err := filex.WalkRegularFiles(t.WorkDir)
 	if err != nil {
 		return published, err
@@ -144,11 +173,12 @@ func (t *Transaction) Commit() (Published, error) {
 		return published, fmt.Errorf("pre-ZIP artifact verification failed: %w", err)
 	}
 
+	phase = "ZIP_CREATE"
 	tmpZIP := t.FinalDir + ".zip.partial"
-	_ = os.Remove(tmpZIP)
 	if err := writeDeterministicZIP(t.WorkDir, tmpZIP); err != nil {
 		return published, err
 	}
+	phase = "ZIP_AUDIT"
 	audit, err := AuditZIP(tmpZIP, DefaultMaxBytes)
 	if err != nil {
 		_ = os.Remove(tmpZIP)
@@ -158,13 +188,21 @@ func (t *Transaction) Commit() (Published, error) {
 		_ = os.Remove(tmpZIP)
 		return published, fmt.Errorf("artifact ZIP audit failed: %v", audit.Problems)
 	}
-	if err := os.Rename(t.WorkDir, t.FinalDir); err != nil {
+	phase, publication = "MOVE_DIRECTORY", "UNKNOWN"
+	if err := rename(t.WorkDir, t.FinalDir); err != nil {
 		_ = os.Remove(tmpZIP)
 		return published, err
 	}
-	if err := os.Rename(tmpZIP, t.FinalDir+".zip"); err != nil {
-		_ = os.RemoveAll(t.FinalDir)
-		_ = os.Remove(tmpZIP)
+	// Records only the successful first transition, not current path identity
+	// or the outcome of any later move/rollback attempt.
+	phase, publication = "MOVE_ZIP", "DIRECTORY_TRANSITION_RECORDED"
+	if err := rename(tmpZIP, t.FinalDir+".zip"); err != nil {
+		// A successful first move does not prove current pathname ownership.
+		// Retain evidence instead of deleting the final/partial paths or
+		// allowing deferred Abort to follow a redirected public WorkDir.
+		// This closes only this handle, not copies or a shared lifecycle.
+		cleanup = "RETAINED"
+		t.closed = true
 		return published, err
 	}
 	t.closed = true
@@ -207,8 +245,13 @@ func VerifyExtracted(root string) error {
 		return err
 	}
 	manifestPath := filepath.Join(rootAbs, ManifestName)
+	manifestData, err := jsonx.ReadFileBytes(manifestPath, maxManifestBytes)
+	if err != nil {
+		return fmt.Errorf("read artifact manifest: %w", err)
+	}
 	var manifest Manifest
-	if err := jsonx.ReadFile(manifestPath, 4*1024*1024, &manifest, true); err != nil {
+	// Reject repeated fields, including case-folded decoder aliases.
+	if err := jsonx.DecodeOneUnique(manifestData, &manifest, true, true); err != nil {
 		return fmt.Errorf("read artifact manifest: %w", err)
 	}
 	if manifest.SchemaVersion != ManifestSchema || manifest.Product != buildinfo.Product || manifest.Version != buildinfo.Version || strings.TrimSpace(manifest.Kind) == "" {
@@ -279,8 +322,14 @@ func VerifyExtracted(root string) error {
 	return nil
 }
 
+// AuditZIP checks an artifact archive within a positive uncompressed-byte limit.
+// Failed member reads still consume their admitted declared-byte budget.
+// Invalid limits are rejected before filesystem access.
 func AuditZIP(zipPath string, maxBytes int64) (Audit, error) {
 	a := Audit{ZIPPath: zipPath}
+	if maxBytes <= 0 {
+		return a, errors.New("ZIP expansion limit must be positive")
+	}
 	abs, _, err := filex.RequireRegular(zipPath)
 	if err != nil {
 		return a, err
@@ -300,8 +349,11 @@ func AuditZIP(zipPath string, maxBytes int64) (Audit, error) {
 	seen := map[string]string{}
 	payload := map[string]Entry{}
 	var manifestData []byte
+	var declaredReadBytes int64
 	for _, f := range zr.File {
-		name, err := filex.ValidatePortableRelative(strings.ReplaceAll(f.Name, "\\", "/"))
+		// Validate original header bytes; normalization would change the
+		// manifest identity before the portable-path guard can reject it.
+		name, err := filex.ValidatePortableRelative(f.Name)
 		if err != nil {
 			a.Problems = append(a.Problems, err.Error())
 			continue
@@ -311,15 +363,35 @@ func AuditZIP(zipPath string, maxBytes int64) (Audit, error) {
 			a.Problems = append(a.Problems, "duplicate/case-colliding ZIP paths: "+prior+" and "+name)
 		}
 		seen[key] = name
+		// Artifact ZIPs must be unencrypted. The reader does not enforce
+		// encryption, strong-encryption or masked-header flag semantics.
+		if f.Flags&(1<<0|1<<6|1<<13) != 0 {
+			a.Problems = append(a.Problems, "encrypted ZIP entry is not supported: "+name)
+			continue
+		}
+		// Support compression-option, descriptor, and UTF-8 flags only.
+		// Do not silently interpret other format flags as ordinary data.
+		if f.Flags&^uint16(1<<1|1<<2|1<<3|1<<11) != 0 {
+			a.Problems = append(a.Problems, "unsupported ZIP entry flags: "+name)
+			continue
+		}
 		mode := f.Mode()
 		if f.FileInfo().IsDir() || mode&os.ModeSymlink != 0 || !mode.IsRegular() {
 			a.Problems = append(a.Problems, "non-regular ZIP entry: "+name)
 			continue
 		}
-		if f.UncompressedSize64 > uint64(maxBytes) || a.TotalBytes > maxBytes-int64(f.UncompressedSize64) {
+		if f.UncompressedSize64 > uint64(maxBytes) || declaredReadBytes > maxBytes-int64(f.UncompressedSize64) {
 			a.Problems = append(a.Problems, "ZIP expansion limit exceeded")
 			continue
 		}
+		// Match the raw manifest-byte budget used by directory verification.
+		if name == ManifestName && f.UncompressedSize64 > uint64(maxManifestBytes) {
+			a.Problems = append(a.Problems, fmt.Sprintf("artifact manifest exceeds %d bytes", maxManifestBytes))
+			continue
+		}
+		// Reserve declared bytes before opening; failure must not refund the
+		// read budget. Audit totals continue to count only verified members.
+		declaredReadBytes += int64(f.UncompressedSize64)
 		r, err := f.Open()
 		if err != nil {
 			a.Problems = append(a.Problems, name+": "+err.Error())
@@ -327,7 +399,9 @@ func AuditZIP(zipPath string, maxBytes int64) (Audit, error) {
 		}
 		data, readErr := io.ReadAll(io.LimitReader(r, int64(f.UncompressedSize64)+1))
 		closeErr := r.Close()
-		if readErr != nil || closeErr != nil || uint64(len(data)) != f.UncompressedSize64 {
+		// archive/zip may treat a zero CRC without a data descriptor as
+		// unspecified. Artifact entries must match even a zero checksum.
+		if readErr != nil || closeErr != nil || uint64(len(data)) != f.UncompressedSize64 || (f.CRC32 == 0 && crc32.ChecksumIEEE(data) != 0) {
 			a.Problems = append(a.Problems, name+": CRC/read/size verification failed")
 			continue
 		}
@@ -339,11 +413,26 @@ func AuditZIP(zipPath string, maxBytes int64) (Audit, error) {
 			payload[name] = Entry{Path: name, SHA256: hashx.Bytes(data), Size: int64(len(data))}
 		}
 	}
+	// Artifact entries must be files, never implicit directories for other
+	// entries. Check the complete name set so archive order cannot hide a
+	// conflict, and retain the existing lowercase comparison policy.
+	for key, name := range seen {
+		for parent := key; ; {
+			slash := strings.LastIndexByte(parent, '/')
+			if slash < 0 {
+				break
+			}
+			parent = parent[:slash]
+			if prior, ok := seen[parent]; ok {
+				a.Problems = append(a.Problems, "ZIP file/directory path conflict: "+prior+" and "+name)
+			}
+		}
+	}
 	if len(manifestData) == 0 {
 		a.Problems = append(a.Problems, "artifact manifest missing from ZIP")
 	} else {
 		var manifest Manifest
-		if err := jsonx.DecodeOne(manifestData, &manifest, true); err != nil {
+		if err := jsonx.DecodeOneUnique(manifestData, &manifest, true, true); err != nil {
 			a.Problems = append(a.Problems, "invalid artifact manifest: "+err.Error())
 		} else {
 			if manifest.SchemaVersion != ManifestSchema || manifest.Product != buildinfo.Product || manifest.Version != buildinfo.Version || strings.TrimSpace(manifest.Kind) == "" {

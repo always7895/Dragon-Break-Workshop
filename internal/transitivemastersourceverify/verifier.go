@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"skyrimmodops/supervisor/internal/jsonx"
 	"skyrimmodops/supervisor/internal/transitivemasterrequirements"
 	"skyrimmodops/supervisor/internal/transitivemastersourcebinding"
 )
@@ -127,6 +128,9 @@ func Verify(bindingBytes []byte, options Options) (Document, error) {
 }
 
 func decodeStrict(data []byte, target any) error {
+	if err := jsonx.ValidateUniqueObjectKeys(data, true); err != nil {
+		return ErrInvalidInput
+	}
 	decoder := jsonDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {

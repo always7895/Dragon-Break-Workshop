@@ -249,6 +249,10 @@ func BuildFromRaw(event135Raw, event136InputRaw, event136Raw, event137InputRaw, 
 				return OutputDocument{}, fmt.Errorf("duplicate plugin record key for %s", surface.ModID)
 			}
 			seenRecords[record.Key] = struct{}{}
+			if record.Deleted && record.Navmesh {
+				risks = append(risks, Risk{ModID: surface.ModID, Target: norm, Code: "deleted_navmesh_present"})
+				addBlocker(blocked, surface.ModID, "deleted_navmesh_present")
+			}
 			recordMembers[record.Key] = append(recordMembers[record.Key], PluginRecordMember{ModID: surface.ModID, PluginTarget: norm, RecordSHA256: record.RecordSHA256, Deleted: record.Deleted, Navmesh: record.Navmesh})
 		}
 	}

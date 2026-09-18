@@ -1,42 +1,17 @@
-# v4.4.0 RC1 Supervisor Pipeline
+# v4.4.0 RC1 supervisor pipeline reference
 
-```text
-Deterministic core
-→ Executor
-→ Automated tests
-→ Optional sequential local advisory council
-→ Read-only reviewer
-→ PASS / FAIL
-```
+**Versioned product design, not a current run procedure.** Follow the [active registry](../config/project-event-registry.json) and [agent contract](../AGENTS.md): `CURRENT_EFFECTIVE_RUNTIME_AUTHORITY=ALL_FALSE`. This page does not configure the coding-agent harness. Current task ownership follows the [model-routing policy](../.pi/MODEL_ROUTING.md): Astra alone plans, reviews and accepts; explicitly admitted local Qwen executes bounded tasks. Historical product councils below do not grant coding-agent delegation or runtime authority.
 
-The deterministic core remains authoritative. AI output is advisory and cannot override executable-pin failures, test failures, protected-state drift, timeout, process residue, policy violations, or any other deterministic hard failure.
+Historical pipeline: deterministic core → executor → tests → optional sequential local advisory council → read-only reviewer → PASS/FAIL. AI output cannot override pin/test failures, protected-state drift, timeout, process residue or policy violations.
 
-## Evidence-bound receipts
+## Evidence and identity
 
-Every advisory receipt uses `modops.agent-receipt.v2` and is bound to:
+Each `modops.agent-receipt.v2` advisory receipt binds job ID, agent/provider/model/role, deterministic evidence-context and prompt SHA-256, deterministic request ID, read-only and no-formal-write assertions. Reject another job/context/prompt/role/model's receipt even if its JSON shape is valid.
 
-- job ID;
-- agent/provider/model/role identity;
-- deterministic evidence-context SHA-256;
-- prompt SHA-256;
-- deterministic request ID;
-- fixed read-only and no-formal-write assertions.
+Local OpenAI-compatible inference attests the catalog before and after each bounded request. The requested model must be present and not failed. A reported response model must match; absent response metadata is only catalog-attested, not directly echoed.
 
-A receipt from another job, context, prompt, role, or model is rejected even when its JSON shape is otherwise valid.
+## Historical quorum and invocation
 
-## Model attestation
+Quorum counts unique canonical models, not routes or repeated prompts. Three models require three advisory receipts and a two-of-three majority. Legacy totals include the deterministic core: four receipts, three agreeing votes. One model in multiple roles is still one advisory identity; missing quorum cannot fall back to deterministic PASS.
 
-Local OpenAI-compatible inference performs model-catalog attestation before and after each bounded request. The requested model must be present and not failed. If the response reports a model identity, it must match the requested canonical identity. Missing response-model metadata is recorded as catalog-attested rather than silently claimed as directly echoed.
-
-## Council quorum
-
-Council quorum counts unique canonical model identities, not routes or repeated prompts. Three unique local models require three advisory receipts and a two-of-three advisory majority. Legacy total bounds include the deterministic core, so the equivalent total is four receipts and three agreeing votes.
-
-A single model may perform several roles sequentially, but it remains one independent advisory identity. Required advisory quorum may not silently fall back to deterministic PASS.
-
-## Invocation policy
-
-- background local invocation: disabled;
-- explicitly launched, loopback-only local qualification: allowed;
-- automatic cloud invocation: disabled;
-- exception arbitration: manual, provider-neutral, and unable to override hard failures.
+The interface disabled background local and automatic cloud invocation and offered explicitly launched loopback-only qualification. These are historical capabilities, **not current permission**. Manual provider-neutral arbitration cannot override hard failures. Neither an explicit launch nor advisory quorum grants runtime authority or independent checkpoint acceptance.

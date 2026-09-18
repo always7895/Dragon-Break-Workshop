@@ -1,5 +1,5 @@
-# v4.5.0 RC6 packaging
+# Historical RC6 packaging scope
 
-Desktop-test Delivery installs the exact RC6 Win64 runtime and never autoruns the Formal Profile Activation Preflight. The installed target is `C:\Users\moon9\Desktop\test\ModOps-v450-RC6`.
+The RC6 desktop-test delivery used an exact Win64 runtime in a local test directory and did not automatically run Formal Profile Activation Preflight. Its Windows target gate was read-only and required the exact RC5 Windows acceptance parent.
 
-The Windows target gate is read-only and requires the exact RC5 Windows acceptance parent.
+This is a historical packaging description, not a current installation instruction or authorization. No local account or absolute installation path is needed here. Follow the [active policy](../config/project-event-registry.json) and [project governance](../docs/PROJECT_GOVERNANCE.md) for current restrictions.

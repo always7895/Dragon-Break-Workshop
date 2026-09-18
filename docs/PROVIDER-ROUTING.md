@@ -1,25 +1,17 @@
-# v4.4.0 RC1 Provider and Model Routing
+# v4.4.0 RC1 provider routing reference
 
-Discovery separates `discovery_url`, `inference_base_url`, and `chat_completions_url`. Model records are canonicalized and deduplicated while preserving every source reference.
+**Versioned interface, not execution permission.** The [active registry](../config/project-event-registry.json) and [agent contract](../AGENTS.md) control authority: `CURRENT_EFFECTIVE_RUNTIME_AUTHORITY=ALL_FALSE`. Coding-agent routing is separate; this page neither selects providers nor prohibits all development-model use.
 
-## Provider readiness
+## Discovery and readiness
 
-Provider inventory distinguishes catalogued, installed, reachable, authentication-context-present, adapter-validated, explicitly-enabled, and final readiness state. Credential values are never read or emitted.
+Discovery separates `discovery_url`, `inference_base_url` and `chat_completions_url`. Models are canonicalized and deduplicated without losing source references. Readiness distinguishes catalogued, installed, reachable, authentication-context-present, adapter-validated and explicitly-enabled states. Credential values are never read or emitted.
 
-## Local invocation permissions
+Catalog requests accept documented shapes only, use no proxy and remain loopback-only. DNS must resolve exclusively to loopback at dial time; redirects cannot leave that origin. Attest requested model identity before and after inference; reject a non-empty response model that differs from the requested canonical identity.
 
-- `live_invocation_enabled=false`: background/production invocation is disabled.
-- `live_qualification_enabled=true` only for `local-llama-cpp`: bounded local inference is permitted only after the user explicitly launches a qualification or advisory-enabled plan.
+## Capability is not authorization
 
-## Catalog and identity controls
+- `live_invocation_enabled=false` disables background/production invocation.
+- The historical `live_qualification_enabled=true` flag for `local-llama-cpp` describes an explicit-launch interface, not current permission to invoke it.
+- Cloud providers are inventory/mock-contract interfaces by default. The historical hybrid interface requires an explicitly launched plan, pinned adapters and strict read-only receipts; none authorizes cloud calls without active policy permission. Discovery, installation, self-test, local attestation and default qualification make no cloud calls; listing them here does not authorize running them.
 
-- model discovery accepts only documented catalog shapes;
-- model catalog requests are loopback-only and proxy-free;
-- DNS must resolve exclusively to loopback addresses at dial time;
-- redirects cannot leave the original loopback origin;
-- requested model identity is attested before and after inference;
-- a non-empty response model that differs from the requested canonical identity is rejected.
-
-## Cloud interfaces
-
-Cloud providers remain inventory/mock-contract interfaces unless an explicit hybrid plan is launched with pinned adapters and strict read-only receipts. Discovery, installation, self-test, local attestation, and the default qualification path make no cloud calls.
+An explicit launch or readiness flag cannot override active policy. See the [pipeline reference](SUPERVISOR-PIPELINE.md) and [historical corrections](history/README.md).

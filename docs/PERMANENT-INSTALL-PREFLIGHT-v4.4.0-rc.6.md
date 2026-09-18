@@ -1,5 +1,7 @@
 # v4.4.0 RC6 — Permanent MOD Install Preflight
 
+> **Historical capability reference, not a current execution procedure.** The [active registry](../config/project-event-registry.json) and [agent contract](../AGENTS.md) govern `CURRENT_EFFECTIVE_RUNTIME_AUTHORITY=ALL_FALSE`. The read-only target qualification below still accesses real MO2/Profile state and is not authorized under the current ceiling. Its historical plan PASS grants neither current execution nor write authority.
+
 RC6 is a **read-only target qualification** stage. It does not install a MOD and
 does not write the formal MO2 Profile.
 
