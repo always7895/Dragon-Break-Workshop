@@ -6,6 +6,7 @@ Subcommands:
   install        install an archive (zip/7z/rar, FOMOD aware) as an MO2 mod and add it to profiles
   install-list   install every downloaded entry of a Nexus/GitHub download list, replacing the old mods
   reconcile      set enabled state and plugins of replaced mods from a reference snapshot, repoint MO2 executables
+  carry-over     copy files only the old version had into the new one, for same-lineage replacements
   fetch-github   download one GitHub release asset, verified against its published digest or a pinned SHA256
   plugins-check  find active plugins with missing or later-loading masters, and plugins missing from plugins.txt
   overrides      list files of a mod that higher-priority enabled mods override (stale overlays after an update)
@@ -263,11 +264,22 @@ def _executables(value, key):
     return value
 
 
+def _replacements(value, key):
+    if not isinstance(value, list):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be a list")
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"old_glob", "new_glob", "relation"} or item["relation"] not in ("same", "different"):
+            raise ModopsError("RULES_INVALID", f"rules: {key} entries need exactly old_glob, new_glob and relation same|different: {item}")
+        _globs([item["old_glob"], item["new_glob"]], key)
+    return value
+
+
 RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
                 "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install,
-                "keep_disabled": _keep_disabled, "executables": _executables}
+                "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
-                  "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {}}
+                  "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {},
+                  "replacements": [], "never_carry": []}
 
 
 def load_rules(path=None) -> dict:
@@ -2087,6 +2099,228 @@ def cmd_reconcile(args):
                               "ModOrganizer.ini was put back")
 
 
+# ---------------------------------------------------------------- carry-over
+
+NEVER_CARRY_EXT = (".dll", ".pdb", ".exe", ".log", ".bak")
+NEVER_CARRY_NAMES = ("readme", "license", "licence", "changelog", "changes", "credits", "third_party", "thirdparty", "notice",
+                     "copying", "authors")
+GENERIC_DIRS = {"", ".", "plugins", "skse", "config", "configs", "settings", "mcm", "interface", "data"}
+
+
+def mod_files(mod_dir: Path) -> dict[str, str]:
+    """{lower-case relative path: relative path as spelled on disk} for every file of a mod except meta.ini."""
+    if not mod_dir.is_dir():
+        return {}
+    rels = (p.relative_to(mod_dir).as_posix() for p in mod_dir.rglob("*") if p.is_file())
+    return {r.lower(): r for r in sorted(rels) if r.lower() != "meta.ini"}
+
+
+def is_carry_config(low: str) -> bool:
+    return is_config_file(low) or low.startswith(("mcm/config/", "mcm/settings/"))
+
+
+def carry_class(low: str, never_globs) -> str:
+    """NEVER (binaries, logs, installer and documentation files, rules.never_carry), CONFIG, or OTHER."""
+    parts = low.split("/")
+    if (low.endswith(NEVER_CARRY_EXT) or parts[0] == "fomod" or any(p in ("doc", "docs", "documentation") for p in parts[:-1])
+            or parts[-1].startswith(NEVER_CARRY_NAMES) or any(fnmatch.fnmatch(low, g.lower()) for g in never_globs)):
+        return "NEVER"
+    return "CONFIG" if is_carry_config(low) else "OTHER"
+
+
+def config_route(low: str, new_files: dict[str, str]) -> list[str]:
+    """New config files that look like a renamed copy of this old config (config.toml -> YesImSure.toml): same stem as
+    the old file, or named after the old file's own folder (SKSE/Plugins/YesImSure/config.toml)."""
+    p = Path(low)
+    keys = {p.stem} | ({p.parent.name} if p.parent.name not in GENERIC_DIRS else set())
+    return sorted(r for r in new_files if is_carry_config(r) and r != low and Path(r).stem in keys)
+
+
+def identity(files: dict[str, str]) -> set[str]:
+    """What names a mod regardless of its Nexus id: its SKSE plugin DLLs, root plugins and Nemesis patch codes."""
+    ids = set()
+    for low in files:
+        parts = low.split("/")
+        if len(parts) == 3 and parts[:2] == ["skse", "plugins"] and low.endswith(".dll"):
+            ids.add("dll:" + parts[2])
+        elif len(parts) == 1 and low.endswith((".esp", ".esm", ".esl")):
+            ids.add("plugin:" + low)
+        elif len(parts) > 3 and parts[:2] == ["nemesis_engine", "mod"]:
+            ids.add("nemesis:" + parts[2])
+    return ids
+
+
+def lineage(mo2: Path, old: str, new: str, rules: dict, explicit: str | None = None) -> tuple[str, str]:
+    """(same | different, why). First match wins: an explicit lineage in the list entry, rules.replacements (matched in
+    either direction), equal Nexus mod ids, a shared identity file; otherwise different."""
+    if explicit in ("same", "different"):
+        return explicit, "list entry"
+    for r in rules.get("replacements", []):
+        if ((name_matches(old, [r["old_glob"]]) and name_matches(new, [r["new_glob"]]))
+                or (name_matches(new, [r["old_glob"]]) and name_matches(old, [r["new_glob"]]))):
+            return r["relation"], f"rules.replacements {r['old_glob']} -> {r['new_glob']}"
+    a, b = (read_meta(mo2 / "mods" / m).get("modid", "").strip() for m in (old, new))
+    if a.isdigit() and int(a) > 0 and a == b:
+        return "same", f"Nexus mod id {a}"
+    shared = identity(mod_files(mo2 / "mods" / old)) & identity(mod_files(mo2 / "mods" / new))
+    if shared:
+        return "same", "shares " + ", ".join(sorted(shared)[:3])
+    return "different", "no shared id, DLL, plugin or Nemesis patch"
+
+
+def stock_hashes(mo2: Path, mod: str) -> dict[str, str] | None:
+    """{lower-case relative path: sha256} from the stock record install wrote, or None for mods installed before it."""
+    path = mo2 / "modops" / "stock" / mod / "manifest.json"
+    if not path.is_file():
+        return None
+    try:
+        files = json.loads(path.read_bytes().decode("utf-8")).get("files")
+    except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+        raise ModopsError("STOCK_INVALID", f"unreadable stock record: {path}") from None
+    if not isinstance(files, dict):
+        raise ModopsError("STOCK_INVALID", f"stock record without files: {path}")
+    return {k.lower(): v for k, v in files.items()}
+
+
+def carry_plan(mo2: Path, old: str, new: str, rules: dict, explicit: str | None = None) -> dict:
+    """What carry-over would do for one replaced pair (it writes nothing)."""
+    relation, why = lineage(mo2, old, new, rules, explicit)
+    olds, news = mod_files(mo2 / "mods" / old), mod_files(mo2 / "mods" / new)
+    plan = {"old": old, "new": new, "lineage": relation, "lineage_rule": why, "carry": [], "routed": [], "review": [], "never": [],
+            "not_carried": [], "config_changed": []}
+    old_only = [low for low in olds if low not in news]
+    if relation == "different":
+        stock = stock_hashes(mo2, old)
+        plan["not_carried"] = [olds[low] for low in old_only]
+        for low in old_only:
+            if is_carry_config(low) and (stock is None or stock.get(low) != sha256_file(mo2 / "mods" / old / olds[low])):
+                plan["config_changed"].append((olds[low], "no stock record" if stock is None else "differs from its stock copy"))
+        return plan
+    # A partial update ships only files the old mod had, plus SKSE plugins: a DLL-only port under another Nexus id.
+    # Its own documentation and debug files (never carried either way) do not make it a full update.
+    never = rules.get("never_carry", [])
+    partial = all(low in olds or low.startswith("skse/plugins/") or carry_class(low, never) == "NEVER" for low in news)
+    for low in old_only:
+        cls = carry_class(low, never)
+        if cls == "NEVER":
+            plan["never"].append(olds[low])
+        elif cls == "CONFIG":
+            route = config_route(low, news)
+            if route:
+                plan["routed"].append((olds[low], [news[r] for r in route]))
+            else:
+                plan["carry"].append((olds[low], cls, "config"))
+        elif partial:
+            plan["carry"].append((olds[low], cls, "partial update"))
+        else:
+            plan["review"].append(olds[low])
+    return plan
+
+
+def apply_carry(mo2: Path, plans: list[dict]) -> list[Path]:
+    """Copy every planned file without overwriting, verified by SHA256; an existing destination stops it before any write."""
+    jobs = [(mo2 / "mods" / p["old"] / rel, mo2 / "mods" / p["new"] / rel, p, rel, cls, rule)
+            for p in plans for rel, cls, rule in p["carry"]]
+    conflicts = [str(dst.relative_to(mo2 / "mods")) for _, dst, *_ in jobs if dst.exists() or find_ci(dst.parents[0], dst.name)]
+    if conflicts:
+        raise ModopsError("CARRY_CONFLICT", f"destination already exists, nothing was copied: {conflicts[:10]}")
+    copied: list[Path] = []
+    logs: dict[str, list] = {}
+    try:
+        for src, dst, p, rel, cls, rule in jobs:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            copied.append(dst)
+            digest = sha256_file(src)
+            if sha256_file(dst) != digest:
+                raise ModopsError("CARRY_VERIFY", f"copy of {rel} does not match its source")
+            logs.setdefault(p["new"], []).append({"file": rel, "class": cls, "rule": rule, "old": p["old"], "sha256": digest,
+                                                  "at": utc_now()})
+    except BaseException:
+        for dst in copied:
+            dst.unlink(missing_ok=True)
+        raise
+    for new, rows in logs.items():
+        path = mo2 / "modops" / "carry" / new / "carry-log.json"
+        data = json.loads(path.read_bytes().decode("utf-8")) if path.is_file() else {"schema": "modops.carry-log.v1", "mod": new,
+                                                                                      "entries": []}
+        data["entries"] += rows
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, data)
+    return copied
+
+
+def replaced_pairs(mo2: Path, args) -> list[tuple[str, str, str | None]]:
+    """(old, new, explicit lineage) from --old/--new or from an install report, old folders spelled as on disk."""
+    folders = [d.name for d in (mo2 / "mods").iterdir() if d.is_dir()]
+    if args.install_report:
+        if args.old or args.new:
+            raise ModopsError("USAGE", "give either --install-report or --old and --new")
+        pairs = []
+        for e in load_install_report(Path(args.install_report)):
+            names = set((e.get("replaced") or {}).values()) | {(e.get("entry") or {}).get("old") or ""}
+            for old in sorted({lookup_ci(folders, n) for n in names if n} - {None}):
+                if old.lower() != e["folder"].lower() and (old, e["folder"]) not in [(a, b) for a, b, _ in pairs]:
+                    pairs.append((old, e["folder"], (e.get("entry") or {}).get("lineage")))
+        return pairs
+    if not (args.old and args.new):
+        raise ModopsError("USAGE", "give --old and --new, or --install-report")
+    old, new = lookup_ci(folders, args.old), lookup_ci(folders, args.new)
+    if not old or not new:
+        raise ModopsError("MOD_NOT_FOUND", f"not in mods/: {args.old if not old else args.new}")
+    return [(old, new, None)]
+
+
+def cmd_carry_over(args):
+    """Copy files only the old version had into the new one, for same-lineage replacements. Writes only with --apply."""
+    mo2 = Path(args.mo2)
+    rules = load_rules(args.rules)
+    plans = []
+    for old, new, explicit in replaced_pairs(mo2, args):
+        plan = carry_plan(mo2, old, new, rules, explicit)
+        plans.append(plan)
+        pair = f"{old} -> {new}"
+        report().add("LINEAGE", "info", pair, plan["lineage"], rule=plan["lineage_rule"])
+        print(f"{pair}: {plan['lineage']} ({plan['lineage_rule']})")
+        if plan["lineage"] == "different":
+            if plan["not_carried"]:
+                report().add("OLD_ONLY_NOT_CARRIED", "info", pair, f"{len(plan['not_carried'])} files of a different mod are not carried")
+            for rel, why in plan["config_changed"]:
+                report().add("CONFIG_NOT_CARRIED", "warn", f"{old}/{rel}", f"owner config of the replaced mod is not carried ({why})")
+            continue
+        for rel, cls, rule in plan["carry"]:
+            report().add("CARRY", "info", f"{new}/{rel}", cls, rule=rule)
+            print(f"  carry {rel}  [{cls}]")
+        for rel, targets in plan["routed"]:
+            report().add("CONFIG_ROUTED", "info", f"{old}/{rel}", f"renamed to {', '.join(targets)}; config-merge handles it")
+        for rel in plan["never"]:
+            report().add("NOT_CARRIED", "info", f"{old}/{rel}", "binary, log, installer or documentation file")
+        if plan["review"]:
+            report().human("CARRY_REVIEW", f"{pair}: a full update dropped {len(plan['review'])} files the old version had; copy the ones "
+                           f"still needed or list them in rules.never_carry: {plan['review'][:20]}")
+    ready = [p for p in plans if p["lineage"] == "same" and not p["review"] and p["carry"]]
+    if not args.apply or not ready:
+        return
+    require_tools_closed()
+    copied = apply_carry(mo2, ready)
+    print(f"carried {len(copied)} files")
+    plugins = [(p["new"], rel) for p in ready for rel, _, _ in p["carry"] if "/" not in rel and rel.lower().endswith((".esp", ".esm", ".esl"))]
+    if not plugins:
+        return
+    if not (args.reference and args.profile):
+        report().add("PLUGIN_STATE_UNCHANGED", "warn", detail=f"carried plugins {[r for _, r in plugins]} were not listed; pass --reference "
+                     "and --profile to set them from the reference")
+        return
+    refs = reference_lists(Path(args.reference), mo2, args.profile)
+    report().rollback = {"snapshot": str(auto_snapshot(mo2, "carry-over", args.profile))}
+    for profile in args.profile:
+        active = {l[1:].lower() for l in list_lines(refs[profile].get("plugins.txt")) if l.startswith("*")}
+        on = states_from_lines(read_modlist(mo2 / "profiles" / profile)[1])
+        states = {rel: bool(on.get(new)) and rel.lower() in active for new, rel in plugins}
+        edit_plugins(mo2, profile, states, rules["lod_last"])
+        print(f"{profile}: " + ", ".join(f"{'*' if a else ''}{p}" for p, a in states.items()))
+
+
 # ---------------------------------------------------------------- set-state / probe-profile
 
 def cmd_set_state(args):
@@ -2288,6 +2522,10 @@ def main(argv=None):
     p = sub.add_parser("reconcile"); p.add_argument("--profile", nargs="+", required=True); p.add_argument("--reference")
     p.add_argument("--install-report", required=True); p.add_argument("--scan", help="skse-scan --json output for the new mods' verdicts")
     p.add_argument("--apply", action="store_true"); p.add_argument("--snapshot", help="where to snapshot before writing"); p.set_defaults(func=cmd_reconcile)
+    p = sub.add_parser("carry-over"); p.add_argument("--old"); p.add_argument("--new"); p.add_argument("--install-report")
+    p.add_argument("--reference", help="snapshot taken before the install; carried plugins get their reference state")
+    p.add_argument("--profile", nargs="*", default=[], help="profiles whose plugins.txt lists carried plugins")
+    p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_carry_over)
     p = sub.add_parser("fetch-github"); p.add_argument("--repo", required=True); p.add_argument("--asset", required=True, help="asset name glob")
     p.add_argument("--tag", default="latest"); p.add_argument("--out", required=True); p.add_argument("--sha256"); p.set_defaults(func=cmd_fetch_github)
     p = sub.add_parser("plugins-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.set_defaults(func=cmd_plugins_check)
