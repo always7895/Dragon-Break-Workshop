@@ -5249,7 +5249,23 @@ def auto_snapshot(mo2: Path, stage: str, profiles, ini=False, out=None, extra=()
     while path.exists():
         n += 1
         path = base.with_name(f"{base.name}-{n}")
-    return take_snapshot(mo2, profiles, path, ini, extra, created)
+    snap = take_snapshot(mo2, profiles, path, ini, extra, created)
+    prune_snapshots(base.parent, stage)
+    return snap
+
+
+SNAPSHOTS_KEPT = 2  # per stage: the new one plus the previous one as a second rollback point
+
+
+def prune_snapshots(folder: Path, stage: str, keep: int = SNAPSHOTS_KEPT) -> list[str]:
+    """Owner rule: leftovers go once an action is done. Keep the newest `keep` automatic snapshots of this stage."""
+    pattern = re.compile(re.escape(stage) + r"-\d{8}T\d{6}Z(?:-\d+)?")
+    snaps = sorted((p for p in folder.iterdir() if p.is_dir() and pattern.fullmatch(p.name)), key=lambda p: p.name)
+    removed = []
+    for old in snaps[:-keep] if keep > 0 else snaps:
+        shutil.rmtree(old, ignore_errors=True)
+        removed.append(old.name)
+    return removed
 
 
 def cmd_snapshot(args):

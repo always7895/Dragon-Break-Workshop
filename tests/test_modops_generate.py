@@ -418,3 +418,17 @@ class PlaceAfterMastersTests(unittest.TestCase):
             self.assertEqual((prof / "plugins.txt").read_bytes(), b"# h\r\n*A.esp\r\n*B.esp\r\n*PG_1.esp\r\n*DynDOLOD.esp\r\n")
             self.assertEqual((prof / "loadorder.txt").read_bytes(), b"A.esp\nB.esp\nPG_1.esp\nDynDOLOD.esp\n")
             self.assertEqual(modops.place_after_masters(mo2, "QA", {"PG_1.esp": pg}, ["DynDOLOD.esp"]), [])
+
+
+class PruneSnapshotsTests(unittest.TestCase):
+    def test_keeps_the_newest_per_stage_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in ("generate-pandora-20260925T170000Z", "generate-pandora-20260925T171000Z", "generate-pandora-20260925T171000Z-2",
+                         "generate-pandora-20260925T172000Z", "profile-sync-20260925T170000Z", "generate-pandora-notes"):
+                (folder / name).mkdir()
+            removed = modops.prune_snapshots(folder, "generate-pandora", keep=2)
+            self.assertEqual(removed, ["generate-pandora-20260925T170000Z", "generate-pandora-20260925T171000Z"])
+            self.assertEqual(sorted(p.name for p in folder.iterdir()),
+                             ["generate-pandora-20260925T171000Z-2", "generate-pandora-20260925T172000Z", "generate-pandora-notes",
+                              "profile-sync-20260925T170000Z"])

@@ -14,7 +14,8 @@ param(
   [string]$Frames,
   [string]$Scene,
   [switch]$KeepRunning,
-  [switch]$NoVision
+  [switch]$NoVision,
+  [switch]$KeepLogs
 )
 $ErrorActionPreference = 'Stop'
 # powershell -File passes an array parameter as one string, so '|' also separates entries (update-cycle uses this).
@@ -133,5 +134,12 @@ $ErrorActionPreference = 'Stop'
 $result.verdict = if (Test-Path -LiteralPath $verdictPath) { (Get-Content -LiteralPath $verdictPath -Raw -Encoding utf8 | ConvertFrom-Json).status } else { "MISSING (qa-verdict exit $verdictExit)" }
 $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultPath -Encoding utf8
 "verdict=$($result.verdict) exited=$([bool]$result.Contains('exited_after_s')) dialogs=$($result.dialogs.Count) crash_logs=$($result.crash_logs.Count) pilots=$($pilotFiles.Count) formal_after=$(if ($result.Contains('formal_saves_after')) { $result.formal_saves_after.pass } else { 'n/a' })"
+# Owner rule: delete leftovers once an action is done. After a PASS keep only what the verdict rests on (result, verdict,
+# vision, skse64.log, crash logs, pilot logs and frames); after anything else keep every copied log for diagnosis.
+if ($result.verdict -eq 'PASS' -and -not $KeepLogs) {
+  Get-ChildItem -LiteralPath $OutDir -File -Filter '*.log' | Where-Object { $_.Name -ne 'skse64.log' -and $_.Name -notlike 'crash-*' -and $_.Name -notlike 'pilot-*' } | ForEach-Object { [IO.File]::Delete($_.FullName) }
+  $stray = Join-Path $OutDir 'stray-save-files'
+  if (Test-Path -LiteralPath $stray) { [IO.Directory]::Delete($stray, $true) }
+}
 if (-not (Test-Path -LiteralPath $verdictPath)) { exit 1 }
 exit $verdictExit
