@@ -240,9 +240,15 @@ RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last":
 
 
 def load_rules(path=None) -> dict:
-    """Owner decisions as data (mod names and globs only). Unknown keys, bad types or bad patterns fail closed."""
-    path = Path(path or RULES_FILE)
+    """Owner decisions as data (mod names and globs only). Unknown keys, bad types or bad patterns fail closed.
+
+    Only the default tracked file may be absent (defaults apply); a file named by --rules or MODOPS_RULES must exist.
+    """
+    explicit = path or os.environ.get("MODOPS_RULES")
+    path = Path(explicit or RULES_FILE)
     if not path.is_file():
+        if explicit:
+            raise ModopsError("RULES_MISSING", f"rules file not found: {path}")
         return dict(RULES_DEFAULTS)
     try:
         data = json.loads(path.read_bytes().decode("utf-8"))
@@ -1662,10 +1668,14 @@ def cmd_restore(args):
         manifest = json.loads((snap / "manifest.json").read_bytes().decode("utf-8"))
         if manifest.get("schema") != "modops.snapshot.v1" or not isinstance(manifest.get("files"), list):
             raise ValueError("not a modops.snapshot.v1 manifest")
+        for f in manifest["files"]:
+            if not (isinstance(f, dict) and isinstance(f.get("src"), str) and isinstance(f.get("copy"), str)
+                    and isinstance(f.get("sha256"), str) and isinstance(f.get("bytes"), int)):
+                raise ValueError(f"bad file entry {f!r}")
     except (OSError, ValueError) as exc:
         raise ModopsError("SNAPSHOT_INVALID", f"{snap}: {exc}") from None
-    if manifest.get("mo2") and Path(manifest["mo2"]) != mo2.resolve():
-        raise ModopsError("SNAPSHOT_OTHER_INSTANCE", f"snapshot was taken from {manifest['mo2']}, not {mo2.resolve()}")
+    if not isinstance(manifest.get("mo2"), str) or Path(manifest["mo2"]) != mo2.resolve():
+        raise ModopsError("SNAPSHOT_OTHER_INSTANCE", f"snapshot was taken from {manifest.get('mo2')}, not {mo2.resolve()}")
     report().rollback = {"snapshot": str(snap)}
     chosen = [f for f in manifest["files"] if not args.only or any(fnmatch.fnmatch(f["src"].lower(), g.lower()) for g in args.only)]
     blobs = []
@@ -1733,8 +1743,8 @@ def main(argv=None):
     except ModopsError as exc:
         print(str(exc), file=sys.stderr)
         stage.record_error(exc)
-    except Exception as exc:
-        stage.add("UNHANDLED", "error", detail=f"{type(exc).__name__}: {exc}")
+    except BaseException as exc:  # a crash or Ctrl-C must never leave a PASS report behind
+        stage.add("UNHANDLED" if isinstance(exc, Exception) else "INTERRUPTED", "error", detail=f"{type(exc).__name__}: {exc}")
         raise
     finally:
         _REPORTS.remove(stage)

@@ -56,6 +56,20 @@ class MainMappingTests(unittest.TestCase):
                 with mock.patch.object(modops, "cmd_activate", boom):
                     self.assertEqual(run(["--mo2", str(mo2), "activate", "A.esp", "--profile", "QA"]), code, status)
 
+    def test_interrupted_run_never_reports_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mo2 = make_mo2(tmp)
+            out = Path(tmp) / "report.json"
+
+            def interrupted(args):
+                raise KeyboardInterrupt
+
+            with mock.patch.object(modops, "cmd_snapshot", interrupted):
+                with self.assertRaises(KeyboardInterrupt):
+                    modops.main(["--mo2", str(mo2), "--report", str(out), "snapshot", "--profile", "QA", "--out", str(Path(tmp) / "s")])
+            rep = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual((rep["status"], rep["findings"][0]["code"]), ("FAIL", "INTERRUPTED"))
+
     def test_usage_error_is_2(self):
         self.assertEqual(run(["no-such-command"]), 2)
 
@@ -156,6 +170,20 @@ class SnapshotTests(unittest.TestCase):
         with mock.patch.object(modops, "sha256_file", return_value="0" * 64):
             self.assertEqual(run(["--mo2", str(self.mo2), "restore", str(self.snap)]), 5)
 
+    def test_restore_refuses_manifest_without_instance_or_with_bad_entries(self):
+        run(["--mo2", str(self.mo2), "snapshot", "--profile", "QA", "--out", str(self.snap)])
+        (self.mo2 / "profiles" / "QA" / "modlist.txt").write_bytes(b"+Changed\n")
+        before = tree_hashes(self.mo2)
+        path =self.snap / "manifest.json"
+        good = json.loads(path.read_text(encoding="utf-8"))
+        for manifest in ({k: v for k, v in good.items() if k != "mo2"},
+                         good | {"files": good["files"] + [{"src": "profiles/QA/modlist.txt"}]}):
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            out = self.tmp / "restore.json"
+            self.assertEqual(run(["--mo2", str(self.mo2), "--report", str(out), "restore", str(self.snap)]), 1)
+            self.assertIn(json.loads(out.read_text(encoding="utf-8"))["findings"][0]["code"], ("SNAPSHOT_OTHER_INSTANCE", "SNAPSHOT_INVALID"))
+            self.assertEqual(tree_hashes(self.mo2), before)
+
     def test_snapshot_refuses_to_overwrite_and_paths_outside_root(self):
         self.assertEqual(run(["--mo2", str(self.mo2), "snapshot", "--profile", "QA", "--out", str(self.snap)]), 0)
         self.assertEqual(run(["--mo2", str(self.mo2), "snapshot", "--profile", "QA", "--out", str(self.snap)]), 1)
@@ -182,6 +210,15 @@ class RulesTests(unittest.TestCase):
                 with self.assertRaises(modops.ModopsError, msg=data) as ctx:
                     modops.load_rules(self.write(tmp, data))
                 self.assertEqual(ctx.exception.code, "RULES_INVALID")
+
+    def test_named_rules_file_must_exist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(modops.ModopsError) as ctx:
+                modops.load_rules(Path(tmp) / "typo.json")
+            self.assertEqual(ctx.exception.code, "RULES_MISSING")
+            with mock.patch.dict(modops.os.environ, {"MODOPS_RULES": str(Path(tmp) / "typo.json")}):
+                with self.assertRaises(modops.ModopsError):
+                    modops.load_rules()
 
     def test_lod_last_rule_drives_activate(self):
         with tempfile.TemporaryDirectory() as tmp:
