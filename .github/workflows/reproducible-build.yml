@@ -9,19 +9,27 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: reproducible-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   reproducible-build:
-    runs-on: windows-latest
+    if: github.actor != 'dependabot[bot]'
+    runs-on: [self-hosted, Windows, X64, skyrim-modops-dev]
     timeout-minutes: 30
     steps:
+      - name: Confirm the authorized development runner
+        shell: powershell
+        run: if ($env:RUNNER_NAME -cne 'Skyrim-ModOps-Dev-Windows') { throw "Unexpected runner: $env:RUNNER_NAME" }
       - name: Checkout exact ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Set up Go from go.mod
+      - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version-file: go.mod
+          go-version: '1.26.5'
           cache: false
       - name: Build twice and compare bytes
         shell: powershell
