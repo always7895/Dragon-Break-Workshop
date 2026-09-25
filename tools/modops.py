@@ -858,11 +858,23 @@ def swap_in(new: Path, final: Path) -> Path | None:
         os.rename(final, aside)
     try:
         os.rename(new, final)
-    except BaseException:
+    except BaseException as exc:
         if aside:
-            os.rename(aside, final)
+            try:
+                os.rename(aside, final)
+            except OSError as undo:
+                raise ModopsError("ROLLBACK_FAILED", f"{final.name}: swap failed ({exc}) and the old folder could not be put back "
+                                  f"from {aside.name}: {undo}", "ROLLBACK_FAILED") from exc
         raise
     return aside
+
+
+def check_mod_name(name: str) -> str:
+    """A mod name must be one plain folder name inside mods/ (no separators, no '..', no leading dot, no Windows trailing dot)."""
+    if (not name or name != name.strip() or name.endswith(".") or name.startswith(".")
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)):
+        raise ModopsError("BAD_MOD_NAME", f"not a usable mod folder name: {name!r}")
+    return name
 
 
 def assemble(extracted: Path, staging: Path, choose, prefs) -> FomodPlan | None:
@@ -905,7 +917,7 @@ def write_install_meta(mod_dir: Path, args, archive: Path, archive_sha: str, pla
 def cmd_install(args):
     mo2 = Path(args.mo2)
     archive = Path(args.archive)
-    target = mo2 / "mods" / args.name
+    target = mo2 / "mods" / check_mod_name(args.name)
     if target.exists() and not args.force:
         raise ModopsError("MOD_EXISTS", f"mod folder already exists: {target} (use --force to replace its contents)")
     rules = load_rules(getattr(args, "rules", None))
@@ -987,22 +999,30 @@ def commit_install(mo2: Path, args, archive: Path, archive_sha: str, staging: Pa
                 keep(mo2 / "profiles" / profile / "plugins.txt")
                 keep(mo2 / "profiles" / profile / "loadorder.txt")
             activate_plugins(mo2, args.profile, plugins, rules["lod_last"])
-    except BaseException:
+    except BaseException as exc:
+        undo = []  # every step is tried; any that fails makes this a ROLLBACK_FAILED instead of a plain failure
         for path, data in lists.items():
-            if data is None:
-                path.unlink(missing_ok=True)
-            else:
-                atomic_write(path, data)
+            undo.append((f"restore {path.name}", (lambda p=path: p.unlink(missing_ok=True)) if data is None else
+                         (lambda p=path, d=data: atomic_write(p, d))))
         if stocked:
-            shutil.rmtree(stock_final, ignore_errors=True)
+            undo.append(("remove new stock record", lambda: shutil.rmtree(stock_final)))
         if old_stock:
-            os.rename(old_stock, stock_final)
+            undo.append(("put back old stock record", lambda: os.rename(old_stock, stock_final)))
         if stock_tmp:
-            shutil.rmtree(stock_tmp, ignore_errors=True)
+            undo.append(("remove stock staging", lambda: shutil.rmtree(stock_tmp, ignore_errors=True)))
         if placed:
-            shutil.rmtree(target, ignore_errors=True)
+            undo.append((f"remove mods/{args.name}", lambda: shutil.rmtree(target)))
         if old_mod:
-            os.rename(old_mod, target)
+            undo.append((f"put back old mods/{args.name}", lambda: os.rename(old_mod, target)))
+        failed = []
+        for what, step in undo:
+            try:
+                step()
+            except OSError as err:
+                failed.append(f"{what}: {err}")
+        if failed:
+            raise ModopsError("ROLLBACK_FAILED", f"install of {args.name} failed ({type(exc).__name__}: {exc}) and the rollback "
+                              f"did not complete: {'; '.join(failed)}", "ROLLBACK_FAILED") from exc
         raise
     for aside in (old_mod, old_stock):
         if aside:

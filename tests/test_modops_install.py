@@ -185,6 +185,29 @@ class InstallTests(unittest.TestCase):
         self.assertEqual((old / "SKSE" / "Plugins" / "Look.ini").read_bytes(), b"color=blue\r\n")
         self.assertEqual(self.leftovers(), [])
 
+    def test_rollback_that_cannot_put_the_old_folder_back_is_rollback_failed(self):
+        real_rename = modops.os.rename
+
+        def rename(src, dst):
+            if Path(src).name.startswith(".modops-old-"):
+                raise PermissionError("locked by another process")
+            return real_rename(src, dst)
+
+        out = self.tmp / "report.json"
+        with mock.patch.object(modops, "capture_stock", side_effect=OSError("disk full")), mock.patch.object(modops.os, "rename", rename):
+            code = run(["--mo2", str(self.mo2), "--report", str(out), "--rules", str(self.rules), "install", str(self.archive),
+                        "--name", "Old Look", "--modid", "10", "--fileid", "20", "--force"])
+        self.assertEqual(code, 5)
+        rep = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual((rep["status"], rep["findings"][-1]["code"]), ("ROLLBACK_FAILED", "ROLLBACK_FAILED"))
+        self.assertIn("put back old mods/Old Look", rep["findings"][-1]["detail"])
+
+    def test_mod_name_must_be_one_plain_folder(self):
+        for name in ("../Escaped", "a/b", "a\\b", ".hidden", "Trailing.", " Space", "C:x"):
+            self.assertEqual(self.install("--modid", "10", "--fileid", "20", name=name), 1, name)
+        self.assertEqual(sorted(p.name for p in (self.mo2 / "mods").iterdir()), ["Old Look"])
+        self.assertFalse((self.tmp / "Escaped").exists())
+
     def test_dry_run_writes_nothing(self):
         self.assertEqual(self.install("--modid", "10", "--fileid", "20", "--dry-run", "--profile", "QA"), 0)
         self.assertFalse((self.mo2 / "mods" / "Look 2.0").exists())
