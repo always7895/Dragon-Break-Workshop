@@ -13,6 +13,7 @@ Subcommands:
   overrides      list files of a mod that higher-priority enabled mods override (stale overlays after an update)
   zhtw-check     report interface translation strings still in English or with Simplified-only characters
   retranslate    rebuild a translated plugin from the updated original, copying only its text fields
+  overlay-sync   hide, retranslate or merge translation-overlay files that shadow an updated mod
   activate       add plugins to plugins.txt and loadorder.txt as active (LOD plugins stay last)
   set-state      enable or disable mods in profile modlist.txt files
   probe-profile  copy a profile and enable one variant of every disabled SKSE-DLL mod for a load probe
@@ -1439,9 +1440,403 @@ def cmd_retranslate(args):
     merged, stats = retranslate(Path(args.new).read_bytes(), Path(args.translated).read_bytes())
     report().input(Path(args.new))
     report().input(Path(args.translated))
+    snap = snapshot_existing(Path(args.mo2), "retranslate", Path(args.out))
+    if snap:
+        print(f"previous {Path(args.out).name} kept in snapshot {snap[1]} (undo: --mo2 \"{snap[0]}\" restore \"{snap[1]}\")")
     atomic_write(Path(args.out), merged)
     print(f"{args.out}: {stats['records']} records, {stats['matched']} matched, {stats['text_copied']} text fields translated, "
           f"{stats['untranslated_new_records']} new records without a translation")
+
+
+def snapshot_existing(mo2: Path, stage: str, path: Path) -> tuple[Path, Path] | None:
+    """(snapshot root, snapshot) of an existing file before it is overwritten, or None when there is nothing to keep.
+
+    A file inside the MO2 root is snapshotted there; any other file is snapshotted relative to its own folder, so
+    `--mo2 <that folder> restore <snapshot>` puts it back. No .bak file is left next to it."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    try:
+        root, rel = mo2, path.resolve().relative_to(mo2.resolve()).as_posix()
+    except ValueError:
+        root, rel = path.resolve().parent, path.name
+    snap = auto_snapshot(root, stage, [], extra=[rel])
+    report().rollback = {"snapshot": str(snap), "snapshot_root": str(root)}
+    return root, snap
+
+
+# ---------------------------------------------------------------- overlay-sync
+
+CJK_CHARS = re.compile(r"[㐀-鿿豈-﫿]")
+PEX_MAGIC = 0xFA57C0DE
+
+
+def has_cjk(text: str) -> bool:
+    return bool(CJK_CHARS.search(text or ""))
+
+
+def raw_cjk(data: bytes) -> bool:
+    """CJK in a plugin or script string, which translators store as UTF-8 or, in older overlays, as Big5 (cp950)."""
+    data = data.rstrip(b"\0")
+    try:
+        return has_cjk(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return has_cjk(data.decode("cp950", "ignore"))
+
+
+def good_zhtw(value: str) -> bool:
+    """Traditional Chinese text: it has CJK and no Simplified-only character."""
+    return has_cjk(value) and not SIMPLIFIED_ONLY & set(value)
+
+
+def is_localized(data: bytes) -> bool:
+    return len(data) >= 12 and data[:4] == b"TES4" and bool(struct.unpack_from("<I", data, 8)[0] & 0x80)
+
+
+def text_tags(record_type: str) -> set[bytes]:
+    return {t.encode() for t in TEXT_SUBRECORDS["*"] | TEXT_SUBRECORDS.get(record_type, set())}
+
+
+def cjk_share(data: bytes) -> float:
+    """Share of FULL subrecords with CJK text (all text subrecords when the plugin has no FULL at all)."""
+    full, text = [0, 0], [0, 0]
+    for node in walk_records(parse_plugin(data)):
+        key = record_key(node)
+        if key[0] == "TES4":
+            continue
+        tags = text_tags(key[0])
+        for tag, sub in split_subrecords(node[2]):
+            if tag in tags:
+                hit = raw_cjk(sub)
+                text[0] += hit
+                text[1] += 1
+                if tag == b"FULL":
+                    full[0] += hit
+                    full[1] += 1
+    pick = full if full[1] else text
+    return pick[0] / pick[1] if pick[1] else 0.0
+
+
+def plugin_masters_of(nodes) -> list[bytes]:
+    tes4 = next((n for n in walk_records(nodes) if n[1][:4] == b"TES4"), None)
+    return [] if tes4 is None else [d for t, d in split_subrecords(tes4[2]) if t == b"MAST"]
+
+
+def grup_headers(nodes) -> list[bytes]:
+    out = []
+    for node in nodes:
+        if node[0] == "GRUP":
+            out.append(node[1][:4] + node[1][8:])
+            out += grup_headers(node[2])
+    return out
+
+
+def plugin_nontext_diff(new: bytes, merged: bytes) -> list[str]:
+    """Differences other than text: record keys and order, record headers, non-text subrecords (bytes and order),
+    the sequence of subrecord tags, GRUP headers and TES4 masters. Empty means only text changed."""
+    try:
+        a, b = parse_plugin(new), parse_plugin(merged)
+    except (struct.error, zlib.error, ValueError) as exc:
+        return [f"unparseable: {exc}"]
+    problems = []
+    if plugin_masters_of(a) != plugin_masters_of(b):
+        problems.append("TES4 masters differ")
+    if grup_headers(a) != grup_headers(b):
+        problems.append("GRUP headers differ")
+    ra, rb = list(walk_records(a)), list(walk_records(b))
+    if [record_key(n) for n in ra] != [record_key(n) for n in rb]:
+        return problems + ["record keys or order differ"]
+    for x, y in zip(ra, rb):
+        key = record_key(x)
+        if x[1][:4] + x[1][8:] != y[1][:4] + y[1][8:] or x[3] != y[3]:
+            problems.append(f"{key[0]}:{key[1]:08X} header differs")
+            continue
+        tags = set() if key[0] == "TES4" else text_tags(key[0])
+        sx, sy = split_subrecords(x[2]), split_subrecords(y[2])
+        if [t for t, _ in sx] != [t for t, _ in sy]:
+            problems.append(f"{key[0]}:{key[1]:08X} subrecord order differs")
+        elif [s for s in sx if s[0] not in tags] != [s for s in sy if s[0] not in tags]:
+            problems.append(f"{key[0]}:{key[1]:08X} non-text data differs")
+    return problems
+
+
+def text_counts(data: bytes) -> dict:
+    out = {}
+    for node in walk_records(parse_plugin(data)):
+        key = record_key(node)
+        if key[0] != "TES4":
+            tags, counts = text_tags(key[0]), {}
+            for tag, _ in split_subrecords(node[2]):
+                if tag in tags:
+                    counts[tag] = counts.get(tag, 0) + 1
+            out[key] = counts
+    return out
+
+
+def text_count_changes(new: bytes, overlay: bytes) -> list[str]:
+    """Records present in both whose number of text subrecords per tag differs (retranslate pairs them by order)."""
+    a, b = text_counts(new), text_counts(overlay)
+    return [f"{k[0]}:{k[1]:08X}" for k in a if k in b and a[k] != b[k]]
+
+
+def pex_strings(data: bytes) -> list[bytes]:
+    """String table of a Skyrim .pex (big-endian, magic 0xFA57C0DE, version 3.1/3.2, game 1); anything else fails closed."""
+    def u16(pos):
+        if pos + 2 > len(data):
+            raise ValueError("truncated pex header")
+        return struct.unpack_from(">H", data, pos)[0]
+
+    if len(data) < 16 or struct.unpack_from(">I", data, 0)[0] != PEX_MAGIC:
+        raise ValueError("not a Skyrim pex file")
+    major, minor, game = struct.unpack_from(">BBH", data, 4)
+    if major != 3 or minor not in (1, 2) or game != 1:
+        raise ValueError(f"unknown pex version {major}.{minor} game {game}")
+    pos = 16  # magic, version, game id, compilation time
+    for _ in range(3):  # source file name, user name, machine name
+        pos += 2 + u16(pos)
+    count, pos, strings = u16(pos), pos + 2, []
+    for _ in range(count):
+        n = u16(pos)
+        if pos + 2 + n > len(data):
+            raise ValueError("truncated pex string table")
+        strings.append(data[pos + 2:pos + 2 + n])
+        pos += 2 + n
+    return strings
+
+
+def is_translation_file(low: str) -> bool:
+    return low.startswith("interface/translations/") and low.endswith("_english.txt")
+
+
+def translation_bytes(rows) -> bytes:
+    """An Interface/Translations file as the game reads it: UTF-16 LE with BOM, CRLF, key<TAB>value."""
+    return b"\xff\xfe" + "".join(f"{k}\t{v}\r\n" for k, v in rows).encode("utf-16-le")
+
+
+def merge_translation(new_rows, overlay_rows, chinese_rows) -> tuple[list, dict]:
+    """The new file's keys in its own order: the overlay's value when it is Traditional Chinese, else the mod's own
+    *_chinese.txt value under the same test (the CNO rule), else the English value (queued for translation)."""
+    overlay, chinese = {}, {}
+    for k, v in overlay_rows:
+        overlay.setdefault(k, v)
+    for k, v in chinese_rows:
+        chinese.setdefault(k, v)
+    rows, seen = [], set()
+    stats = {"overlay": 0, "chinese": 0, "queued": [], "simplified": [], "dropped": []}
+    for k, v in new_rows:
+        if k in seen:
+            continue
+        seen.add(k)
+        if k in overlay and good_zhtw(overlay[k]):
+            rows.append((k, overlay[k]))
+            stats["overlay"] += 1
+            continue
+        if k in overlay and has_cjk(overlay[k]):
+            stats["simplified"].append(k)
+        if k in chinese and good_zhtw(chinese[k]):
+            rows.append((k, chinese[k]))
+            stats["chinese"] += 1
+            continue
+        rows.append((k, v))
+        if not good_zhtw(v):
+            stats["queued"].append((k, v))
+    stats["dropped"] = [k for k in overlay if k not in seen]
+    return rows, stats
+
+
+def overlay_plan(mo2: Path, profile: str, new: str, old: str | None, rules: dict, lines: list[str]) -> list[dict]:
+    """What overlay-sync would do for every file of `new` that a translation overlay wins (it writes nothing)."""
+    overlays, tmod = rules["translation_overlays"], rules["translation_mod"]
+    order = [l[1:] for l in lines if l[:1] in ("+", "-") and not l.endswith("_separator")]
+    enabled = {l[1:] for l in lines if l.startswith("+") and not l.endswith("_separator")}
+    old_dir = mo2 / "mods" / old if old and (mo2 / "mods" / old).is_dir() else None
+    actions = []
+    for winner, rels in file_overrides(mo2, profile, new).items():
+        if not (name_matches(winner, overlays) or (tmod and winner.lower() == tmod.lower())):
+            report().add("OVERRIDDEN_NOT_OVERLAY", "info", new, f"{len(rels)} files won by {winner}, which is not a translation overlay")
+            continue
+        for low in (r.replace("\\", "/") for r in rels):
+            new_path, over_path = find_ci(mo2 / "mods" / new, low), find_ci(mo2 / "mods" / winner, low)
+            rel = new_path.relative_to(mo2 / "mods" / new).as_posix()
+            act = {"mod": new, "file": rel, "winner": winner,
+                   "path": f"mods/{winner}/{over_path.relative_to(mo2 / 'mods' / winner).as_posix()}"}
+            actions.append(act)
+            nb, ob = new_path.read_bytes(), over_path.read_bytes()
+            old_path = find_ci(old_dir, low) if old_dir else None
+            if old_path is not None and old_path.is_file() and old_path.read_bytes() == nb:
+                act.update(action="KEEP", code="UNCHANGED_BY_UPDATE", detail=f"{old} had the same file; the overlay still fits")
+                continue
+            if nb == ob:
+                act.update(action="KEEP", code="SAME_AS_NEW", detail="the overlay copy equals the new file")
+                continue
+            ext = Path(low).suffix
+            if ext in (".esp", ".esm", ".esl"):
+                if is_localized(nb) or is_localized(ob):
+                    act.update(action="NEEDS_HUMAN", code="LOCALIZED_PLUGIN", detail="localized plugin: its text is in STRINGS files")
+                    continue
+                try:
+                    share_new, share_over = cjk_share(nb), cjk_share(ob)
+                    changed = text_count_changes(nb, ob)
+                except (struct.error, zlib.error, ValueError) as exc:
+                    act.update(action="NEEDS_HUMAN", code="PLUGIN_UNREADABLE", detail=str(exc))
+                    continue
+                if share_new >= share_over:
+                    act.update(action="HIDE", code="NEW_ALREADY_TRANSLATED", detail=f"CJK share new {share_new:.2f} >= overlay {share_over:.2f}")
+                elif changed:
+                    act.update(action="NEEDS_HUMAN", code="TEXT_COUNT_CHANGED", detail=f"text subrecord count changed in {changed[:5]}")
+                else:
+                    act.update(action="RETRANSLATE", code="RETRANSLATE", detail=f"CJK share new {share_new:.2f} < overlay {share_over:.2f}")
+            elif ext == ".pex":
+                try:
+                    lost = {s for s in pex_strings(ob) if raw_cjk(s)} - set(pex_strings(nb))
+                except ValueError as exc:
+                    act.update(action="NEEDS_HUMAN", code="PEX_UNREADABLE", detail=str(exc))
+                    continue
+                if lost:
+                    act.update(action="NEEDS_HUMAN", code="PEX_TRANSLATED_LITERALS", detail=f"{len(lost)} translated string literals "
+                               "that the new script does not have; retranslate the script by hand")
+                else:
+                    act.update(action="HIDE", code="PEX_STALE", detail="stale script without translated literals")
+            elif is_translation_file(low):
+                chinese = find_ci(mo2 / "mods" / new, low[:-len("_english.txt")] + "_chinese.txt")
+                rows, stats = merge_translation(read_translation(new_path), read_translation(over_path),
+                                                read_translation(chinese) if chinese is not None and chinese.is_file() else [])
+                t_name = lookup_ci(order, tmod) if tmod else None
+                act.update(stats={k: (v if isinstance(v, int) else len(v)) for k, v in stats.items()},
+                           queue=[{"file": low, "mod": t_name or winner, "key": k, "source": v, "current": v} for k, v in stats["queued"]],
+                           dropped=stats["dropped"], simplified=stats["simplified"])
+                if not tmod:
+                    act.update(action="NEEDS_HUMAN", code="NO_TRANSLATION_MOD", detail="rules.translation_mod is not set")
+                    continue
+                if t_name is None or t_name not in enabled or order.index(t_name) > order.index(winner):
+                    act.update(action="NEEDS_HUMAN", code="TRANSLATION_MOD_NOT_ABOVE", detail=f"{tmod} must be enabled at or above {winner}")
+                    continue
+                existing = find_ci(mo2 / "mods" / t_name, low)
+                target = existing if existing is not None else mo2 / "mods" / t_name / rel
+                data = translation_bytes(rows)
+                act.update(target=f"mods/{t_name}/{target.relative_to(mo2 / 'mods' / t_name).as_posix()}", data=data)
+                if existing is not None and existing.read_bytes() == data:
+                    act.update(action="KEEP", code="TRANSLATION_CURRENT", detail="the translation mod already holds this merge")
+                else:
+                    act.update(action="MERGE", code="TRANSLATION_MERGED", detail=f"{stats['overlay']} from the overlay, {stats['chinese']} "
+                               f"from the mod's own Chinese file, {len(stats['queued'])} queued, {len(stats['dropped'])} overlay-only keys dropped")
+            else:
+                act.update(action="NEEDS_HUMAN", code="OVERLAY_BINARY_STALE", detail=f"{winner} overrides this {ext or 'file'} with an older copy")
+            if act["action"] == "HIDE" and over_path.with_name(over_path.name + ".mohidden").exists():
+                act.update(action="NEEDS_HUMAN", code="HIDDEN_COPY_EXISTS", detail=f"{over_path.name}.mohidden already exists")
+    return actions
+
+
+def apply_overlay(mo2: Path, work: list[dict], snap: Path) -> list[dict]:
+    """Hide, retranslate or merge; every change is logged with its SHA256. A retranslation that fails the non-text
+    check after the write is put back from the stage snapshot and reported as an error."""
+    done = []
+    for act in work:
+        entry = {"mod": act["mod"], "file": act["file"], "winner": act["winner"], "action": act["action"], "at": utc_now()}
+        if act["action"] == "HIDE":
+            src = mo2 / act["path"]
+            entry.update(path=act["path"], sha256=sha256_file(src), hidden=act["path"] + ".mohidden")
+            os.rename(src, src.with_name(src.name + ".mohidden"))
+        elif act["action"] == "RETRANSLATE":
+            path, new_bytes = mo2 / act["path"], (mo2 / "mods" / act["mod"] / act["file"]).read_bytes()
+            before = sha256_file(path)
+            merged, stats = retranslate(new_bytes, path.read_bytes())
+            atomic_write(path, merged)
+            diff = plugin_nontext_diff(new_bytes, path.read_bytes())
+            if diff:
+                for src, data, _ in read_snapshot(snap, mo2, [act["path"]]):
+                    atomic_write(mo2 / src, data)
+                report().add("RETRANSLATE_VERIFY", "error", act["path"], "put back from the snapshot: " + "; ".join(diff[:5]))
+                continue
+            entry.update(path=act["path"], sha256_before=before, sha256=sha256_file(path), stats=stats)
+        else:
+            target = mo2 / act["target"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            before = sha256_file(target) if target.is_file() else None
+            atomic_write(target, act["data"])
+            entry.update(path=act["target"], sha256_before=before, sha256=sha256_file(target), stats=act["stats"])
+        done.append(entry)
+    return done
+
+
+def overlay_sync(mo2: Path, profile: str, pairs, rules: dict, apply: bool, log_path=None) -> dict:
+    """Plan (and with apply, carry out) the overlay actions for (new mod, old mod or None) pairs; returns the overlay log."""
+    _, lines, _ = read_modlist(mo2 / "profiles" / profile)
+    actions = [a for new, old in pairs for a in overlay_plan(mo2, profile, new, old, rules, lines)]
+    for act in actions:
+        subject = f"{act['mod']}/{act['file']}"
+        print(f"  {act['action']:11} {act['code']:24} {subject}  <- {act['winner']}")
+        if act["action"] == "NEEDS_HUMAN":
+            report().human(act["code"], f"{subject} (won by {act['winner']}): {act['detail']}")
+        else:
+            report().add(act["code"], "info", subject, act["detail"])
+        if act.get("queue"):
+            report().add("ZHTW_QUEUED", "warn", subject, f"{len(act['queue'])} strings left in English for zhtw-queue")
+        if act.get("simplified"):
+            report().add("SIMPLIFIED_REJECTED", "warn", subject, f"overlay values with Simplified characters were not kept: {act['simplified'][:10]}")
+        if act.get("dropped"):
+            report().add("OVERLAY_KEYS_DROPPED", "info", subject, f"keys the new version no longer has: {act['dropped'][:10]}")
+    work = [a for a in actions if a["action"] in ("HIDE", "RETRANSLATE", "MERGE")]
+    log = {"schema": "modops.overlay-log.v1", "created": utc_now(), "profile": profile, "applied": False, "snapshot": None,
+           "actions": [{k: v for k, v in a.items() if k not in ("data", "queue")} for a in actions],
+           "queue": [q for a in actions for q in a.get("queue", [])], "done": []}
+    if not apply:
+        for act in work:
+            if act["action"] == "RETRANSLATE":
+                new_bytes = (mo2 / "mods" / act["mod"] / act["file"]).read_bytes()
+                diff = plugin_nontext_diff(new_bytes, retranslate(new_bytes, (mo2 / act["path"]).read_bytes())[0])
+                if diff:
+                    report().add("RETRANSLATE_VERIFY", "error", act["path"], "; ".join(diff[:5]))
+    elif work:
+        require_tools_closed()
+        merges = [a for a in work if a["action"] == "MERGE"]
+        extra = [a["path"] for a in work if a["action"] != "MERGE"] + [a["target"] for a in merges if (mo2 / a["target"]).is_file()]
+        created = [a["path"] + ".mohidden" for a in work if a["action"] == "HIDE"] + [a["target"] for a in merges if not (mo2 / a["target"]).exists()]
+        snap = auto_snapshot(mo2, "overlay-sync", [], extra=extra, created=created)
+        report().rollback = {"snapshot": str(snap)}
+        log.update(applied=True, snapshot=str(snap), done=apply_overlay(mo2, work, snap))
+        for mod in dict.fromkeys(a["mod"] for a in actions):
+            path = mo2 / "modops" / "overlay" / mod / "overlay-log.json"
+            data = (json.loads(path.read_bytes().decode("utf-8")) if path.is_file() else
+                    {"schema": "modops.overlay-log.v1", "mod": mod, "entries": [], "queue": []})
+            files = {q["file"] for a in actions if a["mod"] == mod for q in a.get("queue", [])}
+            data["entries"] += [e | {"snapshot": str(snap)} for e in log["done"] if e["mod"] == mod]
+            data["queue"] = [q for q in data["queue"] if q["file"] not in files] + [q for a in actions if a["mod"] == mod for q in a.get("queue", [])]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_json(path, data)
+    if log_path:
+        Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+        write_json(Path(log_path), log)
+    return log
+
+
+def cmd_overlay_sync(args):
+    """Detect and repair translation-overlay files that shadow an updated mod. Writes only with --apply."""
+    mo2 = Path(args.mo2)
+    rules = load_rules(args.rules)
+    folders = [d.name for d in (mo2 / "mods").iterdir() if d.is_dir()]
+    if args.install_report:
+        if args.mod or args.old:
+            raise ModopsError("USAGE", "give either --install-report or --mod")
+        pairs = []
+        for e in load_install_report(Path(args.install_report)):
+            names = set((e.get("replaced") or {}).values()) | {(e.get("entry") or {}).get("old") or ""}
+            olds = sorted(o for o in {lookup_ci(folders, n) for n in names if n} if o and o.lower() != e["folder"].lower())
+            if lookup_ci(folders, e["folder"]):
+                pairs.append((lookup_ci(folders, e["folder"]), olds[0] if olds else None))
+    elif args.mod:
+        new, old = lookup_ci(folders, args.mod), lookup_ci(folders, args.old) if args.old else None
+        if not new or (args.old and not old):
+            raise ModopsError("MOD_NOT_FOUND", f"not in mods/: {args.mod if not new else args.old}")
+        pairs = [(new, old)]
+    else:
+        raise ModopsError("USAGE", "give --install-report or --mod")
+    log = overlay_sync(mo2, args.profile, pairs, rules, args.apply, args.log)
+    counts = {}
+    for a in log["actions"]:
+        counts[a["action"]] = counts.get(a["action"], 0) + 1
+    print("overlay-sync: " + (", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no overlay files") +
+          f"; {len(log['queue'])} strings queued")
 
 
 def plain_version(text: str) -> str:
@@ -2875,8 +3270,11 @@ def safe_rel(rel: str) -> str:
     return "/".join(parts)
 
 
-def take_snapshot(mo2: Path, profiles, out: Path, ini=False, extra=()) -> Path:
-    """Copy profile lists (plus ModOrganizer.ini and extra MO2-relative files or folders) with a SHA256 manifest."""
+def take_snapshot(mo2: Path, profiles, out: Path, ini=False, extra=(), created=()) -> Path:
+    """Copy profile lists (plus ModOrganizer.ini and extra MO2-relative files or folders) with a SHA256 manifest.
+
+    `created` names MO2-relative files the stage is about to create (a hidden .mohidden copy, a new translation file);
+    restore deletes them again, so undoing a stage also removes what it added."""
     if (out / "manifest.json").exists():
         raise ModopsError("SNAPSHOT_EXISTS", f"snapshot already exists: {out}")
     rels = [f"profiles/{profile}/{name}" for profile in profiles for name in PROFILE_LISTS
@@ -2901,34 +3299,49 @@ def take_snapshot(mo2: Path, profiles, out: Path, ini=False, extra=()) -> Path:
         (out / rel).parent.mkdir(parents=True, exist_ok=True)
         (out / rel).write_bytes(data)
         files.append({"src": rel, "copy": rel, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
-    write_json(out / "manifest.json", {"schema": "modops.snapshot.v1", "created": utc_now(), "mo2": str(mo2.resolve()), "files": files})
+    added = [r for r in dict.fromkeys(safe_rel(c) for c in created) if not (mo2 / r).exists()]
+    write_json(out / "manifest.json", {"schema": "modops.snapshot.v1", "created": utc_now(), "mo2": str(mo2.resolve()), "files": files}
+               | ({"remove_on_restore": added} if added else {}))
     report().rollback = {"snapshot": str(out)}
     print(f"{len(files)} files -> {out}")
     return out
 
 
-def auto_snapshot(mo2: Path, stage: str, profiles, ini=False, out=None, extra=()) -> Path:
+def auto_snapshot(mo2: Path, stage: str, profiles, ini=False, out=None, extra=(), created=()) -> Path:
     """A snapshot before a stage writes: `out`, or modops/snapshots/<stage>-<UTC time> inside the instance."""
     if out:
-        return take_snapshot(mo2, profiles, Path(out), ini, extra)
+        return take_snapshot(mo2, profiles, Path(out), ini, extra, created)
     base = mo2 / "modops" / "snapshots" / f"{stage}-{datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')}"
     path, n = base, 1
     while path.exists():
         n += 1
         path = base.with_name(f"{base.name}-{n}")
-    return take_snapshot(mo2, profiles, path, ini, extra)
+    return take_snapshot(mo2, profiles, path, ini, extra, created)
 
 
 def cmd_snapshot(args):
     take_snapshot(Path(args.mo2), args.profile, Path(args.out), args.ini, args.file or [])
 
 
-def read_snapshot(snap: Path, mo2: Path, only=None) -> list[tuple[str, bytes, str]]:
-    """[(MO2-relative source, bytes, sha256)] of a snapshot, every copy verified against the manifest first."""
+def snapshot_manifest(snap: Path) -> dict:
     try:
         manifest = json.loads((snap / "manifest.json").read_bytes().decode("utf-8"))
-        if manifest.get("schema") != "modops.snapshot.v1" or not isinstance(manifest.get("files"), list):
+        if not isinstance(manifest, dict) or manifest.get("schema") != "modops.snapshot.v1" or not isinstance(manifest.get("files"), list):
             raise ValueError("not a modops.snapshot.v1 manifest")
+        removes = manifest.get("remove_on_restore", [])
+        if not isinstance(removes, list) or not all(isinstance(r, str) for r in removes):
+            raise ValueError("remove_on_restore must be a list of paths")
+        for r in removes:
+            safe_rel(r)
+    except (OSError, ValueError, ModopsError) as exc:
+        raise ModopsError("SNAPSHOT_INVALID", f"{snap}: {exc}") from None
+    return manifest
+
+
+def read_snapshot(snap: Path, mo2: Path, only=None) -> list[tuple[str, bytes, str]]:
+    """[(MO2-relative source, bytes, sha256)] of a snapshot, every copy verified against the manifest first."""
+    manifest = snapshot_manifest(snap)
+    try:
         for f in manifest["files"]:
             if not (isinstance(f, dict) and isinstance(f.get("src"), str) and isinstance(f.get("copy"), str)
                     and isinstance(f.get("sha256"), str) and isinstance(f.get("bytes"), int)):
@@ -2975,12 +3388,17 @@ def cmd_restore(args):
         for dest, data, _ in blobs:
             dest.parent.mkdir(parents=True, exist_ok=True)
             atomic_write(dest, data)
+        removes = [mo2 / safe_rel(r) for r in snapshot_manifest(snap).get("remove_on_restore", [])
+                   if not args.only or any(fnmatch.fnmatch(r.lower(), g.lower()) for g in args.only)]
+        for path in removes:
+            if path.is_file():
+                path.unlink()
     except OSError as exc:
         raise ModopsError("RESTORE_WRITE_FAILED", f"restore stopped part way: {exc}", "ROLLBACK_FAILED") from None
-    bad = [str(dest) for dest, _, digest in blobs if sha256_file(dest) != digest]
+    bad = [str(dest) for dest, _, digest in blobs if sha256_file(dest) != digest] + [str(p) for p in removes if p.exists()]
     if bad:
         raise ModopsError("RESTORE_VERIFY_MISMATCH", f"restored files do not match the snapshot: {bad}", "ROLLBACK_FAILED")
-    print(f"restored {len(blobs)} files from {snap}")
+    print(f"restored {len(blobs)} files from {snap}" + (f", removed {len(removes)} files the stage had added" if removes else ""))
 
 
 def main(argv=None):
@@ -3024,6 +3442,10 @@ def main(argv=None):
     p.set_defaults(func=cmd_zhtw_check)
     p = sub.add_parser("retranslate"); p.add_argument("new"); p.add_argument("translated"); p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_retranslate)
+    p = sub.add_parser("overlay-sync"); p.add_argument("--profile", required=True); p.add_argument("--install-report")
+    p.add_argument("--mod", help="the updated mod"); p.add_argument("--old", help="the replaced old mod, still in mods/")
+    p.add_argument("--log", help="also write the modops.overlay-log.v1 JSON here (dry runs too)")
+    p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_overlay_sync)
     p = sub.add_parser("overrides"); p.add_argument("mods", nargs="+"); p.add_argument("--profile", required=True)
     p.add_argument("--show", type=int, default=15, help="files listed per winning mod"); p.set_defaults(func=cmd_overrides)
     p = sub.add_parser("activate"); p.add_argument("plugins", nargs="+"); p.add_argument("--profile", nargs="+", required=True); p.set_defaults(func=cmd_activate)
