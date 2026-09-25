@@ -1,6 +1,8 @@
 """profile-sync bound to a QA PASS verdict, and reference-safe cleanup-mods (M11). Synthetic MO2 instances only."""
+import datetime
 import json
 import os
+import stat
 import tempfile
 import time
 import unittest
@@ -189,6 +191,17 @@ class CleanupTests(unittest.TestCase):
         deleted = [f for f in rep["findings"] if f["code"] == "DELETED"]
         self.assertEqual([(f["subject"], f["detail"]) for f in deleted], [("Old A 1.0", "1 files, 10 bytes")])
 
+    def test_read_only_files_are_deleted(self):
+        ro = self.mo2 / "mods" / "Old A 1.0" / "sub" / "readonly.dds"
+        ro.parent.mkdir()
+        ro.write_bytes(b"dds")
+        os.chmod(ro, stat.S_IREAD)
+        self.addCleanup(lambda: ro.exists() and os.chmod(ro, stat.S_IWRITE))
+        report = Path(self.tmp.name) / "r.json"
+        self.assertEqual(self.cleanup("--sync-report", str(self.sync), "--apply", report=report), 0)
+        self.assertFalse((self.mo2 / "mods" / "Old A 1.0").exists())
+        self.assertNotIn(b"Old A 1.0", (self.mo2 / "profiles" / "QA" / "modlist.txt").read_bytes())
+
     def test_rollbacks_and_never_delete(self):
         rules = Path(self.tmp.name) / "rules.json"
         rules.write_text(json.dumps({"schema": "modops.rules.v1", "never_delete": ["Old A*"], "generators": {"pandora": {
@@ -204,7 +217,9 @@ class CleanupTests(unittest.TestCase):
     def test_nothing_is_deleted_without_a_pass_sync_report(self):
         before = tree_hashes(self.mo2)
         self.assertEqual(self.cleanup("--apply"), 1)
-        for status, synced, started in (("FAIL", True, None), ("PASS", False, None), ("PASS", True, "2020-01-01T00:00:00+00:00")):
+        naive = datetime.datetime.now().isoformat(timespec="seconds")  # no UTC offset: refused, not a crash
+        for status, synced, started in (("FAIL", True, None), ("PASS", False, None), ("PASS", True, "2020-01-01T00:00:00+00:00"),
+                                        ("PASS", True, naive)):
             self.write_sync(status, synced, started)
             self.assertEqual(self.cleanup("--sync-report", str(self.sync), "--apply"), 1, (status, synced, started))
         self.write_sync("PASS")

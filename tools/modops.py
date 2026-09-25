@@ -51,6 +51,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -4508,12 +4509,28 @@ def sync_passed(path: Path, install_report: Path) -> str | None:
         return f"{path}: profile-sync did not PASS with --apply (status {rep.get('status')})"
     try:
         started = datetime.datetime.fromisoformat(rep.get("started") or "")
-    except ValueError:
+    except (TypeError, ValueError):
         return f"{path}: no readable start time"
+    if started.tzinfo is None:
+        return f"{path}: its start time has no UTC offset"
     written = datetime.datetime.fromtimestamp(install_report.stat().st_mtime, datetime.UTC).replace(microsecond=0)
     if started < written:
         return f"{path} started {started.isoformat()}, before the install report was written ({written.isoformat()})"
     return None
+
+
+def remove_tree(path: Path):
+    """rmtree that also removes read-only files (archives often extract with the read-only attribute on Windows)."""
+    def retry(func, target, _exc):
+        try:
+            os.chmod(target, stat.S_IWRITE)
+            func(target)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=retry)
+    else:
+        shutil.rmtree(path, onerror=retry)
 
 
 def cmd_cleanup_mods(args):
@@ -4573,7 +4590,7 @@ def cmd_cleanup_mods(args):
         path = mo2 / "mods" / mod
         files = [p for p in path.rglob("*") if p.is_file()]
         size = sum(p.stat().st_size for p in files)
-        shutil.rmtree(path, ignore_errors=True)
+        remove_tree(path)
         if path.exists():
             report().add("DELETE_FAILED", "error", mod, "the folder is still there; close whatever holds its files")
             continue
@@ -4582,7 +4599,8 @@ def cmd_cleanup_mods(args):
             kept = [l for l in lines if not (l[:1] == "-" and l[1:].lower() == mod.lower())]
             if kept != lines:
                 write_modlist(mpath, kept, nl)
-        shutil.rmtree(mo2 / "modops" / "stock" / mod, ignore_errors=True)
+        if (mo2 / "modops" / "stock" / mod).is_dir():
+            remove_tree(mo2 / "modops" / "stock" / mod)
         freed += size
         report().add("DELETED", "info", mod, f"{len(files)} files, {size} bytes")
         print(f"deleted {mod}: {len(files)} files, {size} bytes")
