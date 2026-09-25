@@ -2,6 +2,7 @@
 import configparser
 import contextlib
 import hashlib
+import struct
 import sys
 from pathlib import Path
 
@@ -64,6 +65,54 @@ def fake_tasklist(csv_text=""):
         yield
     finally:
         modops.tasklist_csv = saved
+
+
+OLD_BUILD, NEW_BUILD = 1700000000, 1790000000  # inside and after SKSE 2.3.1's "must be recompiled" window
+
+
+def _pe(exports: dict, timestamp: int) -> bytes:
+    """A minimal PE32+ image with one section holding a named export table (enough for modops.PEFile)."""
+    names = sorted(exports)
+    n, rva = len(names), 0x1000
+    afuncs, anames, aords = 40, 40 + 4 * n, 40 + 8 * n
+    pos, name_at, data_at = aords + 2 * n, [], []
+    for name in names:
+        name_at.append(pos)
+        pos += len(name) + 1
+    for name in names:
+        data_at.append(pos)
+        pos += len(exports[name])
+    sec = bytearray(pos)
+    struct.pack_into("<IIIII", sec, 20, n, n, rva + afuncs, rva + anames, rva + aords)
+    for i, name in enumerate(names):
+        struct.pack_into("<I", sec, afuncs + 4 * i, rva + data_at[i])
+        struct.pack_into("<I", sec, anames + 4 * i, rva + name_at[i])
+        struct.pack_into("<H", sec, aords + 2 * i, i)
+        sec[name_at[i]:name_at[i] + len(name)] = name.encode()
+        sec[data_at[i]:data_at[i] + len(exports[name])] = exports[name]
+    head = bytearray(0x200)
+    head[0:2] = b"MZ"
+    struct.pack_into("<I", head, 0x3C, 0x40)
+    head[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", head, 0x44, 0x8664, 1, timestamp, 0, 0, 240, 0x2022)
+    struct.pack_into("<H", head, 0x58, 0x20B)
+    struct.pack_into("<II", head, 0x58 + 112, rva, 40)
+    struct.pack_into("<8sIIII", head, 0x58 + 240, b".edata", len(sec), rva, len(sec), 0x200)
+    return bytes(head) + bytes(sec)
+
+
+def skse_dll(verdict: str, name: str = "Plugin") -> bytes:
+    """DLL bytes that modops.skse_plugin_info judges as `verdict` (LOADS, LOADS_UNVERIFIED, REJECT or LEGACY_SE_ONLY)."""
+    if verdict == "LEGACY_SE_ONLY":
+        return _pe({"SKSEPlugin_Query": b"\xc3"}, NEW_BUILD)
+    al, s629, v5 = modops.AL_POST_AE, modops.STRUCTS_POST_629, modops.EX_ADDRESS_LIBRARY_V5
+    ind, ind_ex, build = {"LOADS": (al | s629, v5, NEW_BUILD), "LOADS_UNVERIFIED": (al | s629, 0, NEW_BUILD),
+                          "REJECT": (al | s629, 0, OLD_BUILD)}[verdict]
+    data = bytearray(848)
+    struct.pack_into("<II", data, 0, 1, 1 << 24)
+    data[8:8 + len(name)] = name.encode()
+    struct.pack_into("<II", data, 772, ind_ex, ind)
+    return _pe({"SKSEPlugin_Version": bytes(data)}, build)
 
 
 def run(argv) -> int:

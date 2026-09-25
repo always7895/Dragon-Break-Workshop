@@ -5,6 +5,7 @@ Subcommands:
   nexus-check    list newer Nexus files (and 1.7.x support notes) for installed mods, via the public API
   install        install an archive (zip/7z/rar, FOMOD aware) as an MO2 mod and add it to profiles
   install-list   install every downloaded entry of a Nexus/GitHub download list, replacing the old mods
+  reconcile      set enabled state and plugins of replaced mods from a reference snapshot, repoint MO2 executables
   fetch-github   download one GitHub release asset, verified against its published digest or a pinned SHA256
   plugins-check  find active plugins with missing or later-loading masters, and plugins missing from plugins.txt
   overrides      list files of a mod that higher-priority enabled mods override (stale overlays after an update)
@@ -236,10 +237,37 @@ def _post_install(value, key):
     return value
 
 
+def _keep_disabled(value, key):
+    if not isinstance(value, list):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be a list")
+    for item in value:
+        if (not isinstance(item, dict) or set(item) - {"mod_glob", "dll", "reason", "evidence"}
+                or ("mod_glob" in item) == ("dll" in item)):
+            raise ModopsError("RULES_INVALID", f"rules: {key} entries need one of mod_glob or dll, a reason and an optional evidence: {item}")
+        _globs([item.get("mod_glob") or item.get("dll")], key)
+        if "dll" in item and re.search(r"[\\/]", item["dll"]):
+            raise ModopsError("RULES_INVALID", f"rules: {key}: dll is a file name, not a path: {item['dll']}")
+        _text(item.get("reason"), key)
+        if "evidence" in item:
+            _text(item["evidence"], key)
+    return value
+
+
+def _executables(value, key):
+    if not isinstance(value, dict):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be an object of executable title -> arguments template")
+    for title, template in value.items():
+        _globs([title], key)
+        if not isinstance(template, str):
+            raise ModopsError("RULES_INVALID", f"rules: {key}[{title}] must be a string")
+    return value
+
+
 RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
-                "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install}
+                "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install,
+                "keep_disabled": _keep_disabled, "executables": _executables}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
-                  "fomod_preferences": [], "fomod_choices": {}, "post_install": {}}
+                  "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {}}
 
 
 def load_rules(path=None) -> dict:
@@ -426,9 +454,22 @@ def write_modlist(path: Path, lines, newline):
     atomic_write(path, newline.join(lines).encode("utf-8"))
 
 
+def states_from_lines(lines) -> dict[str, bool]:
+    return {l[1:]: l[0] == "+" for l in lines if l[:1] in ("+", "-") and not l.endswith("_separator")}
+
+
 def mod_states(profile_dir: Path) -> dict[str, bool]:
     _, lines, _ = read_modlist(profile_dir)
-    return {l[1:]: l[0] == "+" for l in lines if l[:1] in ("+", "-") and not l.endswith("_separator")}
+    return states_from_lines(lines)
+
+
+def lookup_ci(names, name):
+    """The spelling of `name` among `names` (mod folder names are case-insensitive on Windows), or None."""
+    return next((n for n in names if n.lower() == name.lower()), None) if name else None
+
+
+def root_plugins(mod_dir: Path) -> list[str]:
+    return sorted(f.name for f in mod_dir.iterdir() if f.is_file() and f.suffix.lower() in (".esp", ".esm", ".esl")) if mod_dir.is_dir() else []
 
 
 def read_meta(mod_dir: Path) -> dict:
@@ -445,6 +486,67 @@ def skse_dlls(mod_dir: Path):
         r = Path(root)
         if r.name.lower() == "plugins" and r.parent.name.lower() == "skse":
             yield from (r / f for f in sorted(files) if f.lower().endswith(".dll"))
+
+
+# ---------------------------------------------------------------- enabled state of new and replacing mods
+
+LOADING = ("LOADS", "LOADS_LISTED", "LOADS_UNVERIFIED")
+REFUSED = ("REJECT", "LEGACY_SE_ONLY")
+
+
+def keep_disabled_hit(mo2: Path, mod: str, rules: dict) -> dict | None:
+    """The rules.keep_disabled entry that names this mod, or one of its SKSE DLLs, or None."""
+    dlls = None
+    for rule in rules.get("keep_disabled", []):
+        if "mod_glob" in rule:
+            if name_matches(mod, [rule["mod_glob"]]):
+                return rule
+            continue
+        if dlls is None:
+            dlls = [p.name for p in skse_dlls(mo2 / "mods" / mod)] if (mo2 / "mods" / mod).is_dir() else []
+        if any(name_matches(d, [rule["dll"]]) for d in dlls):
+            return rule
+    return None
+
+
+def dll_verdicts(mod_dir: Path, scan: dict | None = None) -> list[str]:
+    """Predicted loader verdicts of a mod's SKSE plugins (helper DLLs that are not plugins are left out)."""
+    if scan is not None and mod_dir.name in scan:
+        return scan[mod_dir.name]
+    if not mod_dir.is_dir():
+        return []
+    return [v for v in (skse_plugin_info(p)["verdict"] for p in skse_dlls(mod_dir)) if v != "NOT_A_PLUGIN"]
+
+
+def decide_state(mo2: Path, rules: dict, new: str, old: str | None, ref_states: dict, entry_state: str = "inherit",
+                 scan: dict | None = None) -> tuple[bool, str, str]:
+    """(enabled, rule, detail) for a new or replacing mod in one profile, judged against that profile's reference list.
+
+    First match wins: a rules.keep_disabled entry; an explicit entry state of disable; no old mod in the reference
+    (the entry state, default enable) or an explicit enable; the old mod was enabled; the old mod was disabled only
+    because SKSE refuses every one of its DLLs on this runtime while every new DLL loads; otherwise the old mod's
+    disabled state is kept (OLD_DISABLED_KEPT, non-blocking).
+    """
+    hit = keep_disabled_hit(mo2, new, rules)
+    if hit:
+        return False, "KEEP_DISABLED", hit["reason"]
+    if entry_state == "disable":
+        return False, "ENTRY_STATE", "the entry asks for disable"
+    ref_old = lookup_ci(ref_states, old)
+    if ref_old is None or entry_state == "enable":
+        return True, "ENTRY_STATE", "no old mod in the reference" if ref_old is None else "the entry asks for enable"
+    if ref_states[ref_old]:
+        return True, "OLD_ENABLED", f"{ref_old} was enabled"
+    old_dir = mo2 / "mods" / (lookup_ci([d.name for d in (mo2 / "mods").iterdir()], ref_old) or ref_old)
+    old_v, new_v = dll_verdicts(old_dir), dll_verdicts(mo2 / "mods" / new, scan)
+    if old_v and all(v in REFUSED for v in old_v) and new_v and all(v in LOADING for v in new_v):
+        return True, "DISABLED_ONLY_FOR_RUNTIME", f"{ref_old} was disabled because SKSE refuses it ({', '.join(old_v)}); the new DLLs load"
+    return False, "OLD_DISABLED_KEPT", f"{ref_old} was disabled with no recorded runtime reason; the new version stays disabled"
+
+
+def note_state(mod: str, profile: str, enabled: bool, rule: str, detail: str):
+    report().add(rule if rule != "ENTRY_STATE" else "STATE_FROM_ENTRY", "warn" if rule == "OLD_DISABLED_KEPT" else "info",
+                 f"{profile}/{mod}", f"{'enable' if enabled else 'disable'}: {detail}", rule=rule)
 
 
 # ---------------------------------------------------------------- skse-scan
@@ -924,6 +1026,9 @@ def cmd_install(args):
     if target.exists() and not args.force:
         raise ModopsError("MOD_EXISTS", f"mod folder already exists: {target} (use --force to replace its contents)")
     rules = load_rules(getattr(args, "rules", None))
+    if getattr(args, "reference", None):
+        refs = reference_lists(Path(args.reference), mo2, args.profile or [])
+        args.reference_states = {p: states_from_lines(list_lines(lists["modlist.txt"])) for p, lists in refs.items()}
     if not args.dry_run:
         require_tools_closed()
     report().input(archive)
@@ -980,11 +1085,21 @@ def commit_install(mo2: Path, args, archive: Path, archive_sha: str, staging: Pa
         report().output(target / "meta.ini")
         report().output(stock_final / "manifest.json")
         per_profile = getattr(args, "replace_by_profile", None) or {}
+        state = "disable" if args.disabled else (getattr(args, "state", None) or "enable")
+        reference = getattr(args, "reference_states", None)
+        enabled_in = []
         for profile in args.profile or []:
             path, lines, nl = read_modlist(mo2 / "profiles" / profile)
-            lines = [l for l in lines if l[1:] != args.name]
-            entry = ("-" if args.disabled else "+") + args.name
             old = per_profile.get(profile, args.replace)
+            # The lists as they are before this edit are the reference unless a snapshot was named.
+            ref_states = reference[profile] if reference is not None else states_from_lines(lines)
+            enabled, rule, detail = decide_state(mo2, rules, args.name, old, ref_states, state)
+            if rule != "ENTRY_STATE" or not enabled:
+                note_state(args.name, profile, enabled, rule, detail)
+            if enabled:
+                enabled_in.append(profile)
+            lines = [l for l in lines if l[1:] != args.name]
+            entry = ("+" if enabled else "-") + args.name
             if old:
                 idx = next((i for i, l in enumerate(lines) if l[1:] == old), None)
                 if idx is None:
@@ -997,11 +1112,11 @@ def commit_install(mo2: Path, args, archive: Path, archive_sha: str, staging: Pa
             write_modlist(path, lines, nl)
             print(f"{profile}: {entry}" + (f" (replacing {old})" if old else " (highest priority)"))
         plugins = sorted(f.name for f in target.iterdir() if f.suffix.lower() in (".esp", ".esm", ".esl"))
-        if args.activate_plugins and plugins and args.profile and not args.disabled:
-            for profile in args.profile:
+        if args.activate_plugins and plugins and enabled_in:
+            for profile in enabled_in:
                 keep(mo2 / "profiles" / profile / "plugins.txt")
                 keep(mo2 / "profiles" / profile / "loadorder.txt")
-            activate_plugins(mo2, args.profile, plugins, rules["lod_last"])
+            activate_plugins(mo2, enabled_in, plugins, rules["lod_last"])
     except BaseException as exc:
         undo = []  # every step is tried; any that fails makes this a ROLLBACK_FAILED instead of a plain failure
         for path, data in lists.items():
@@ -1112,6 +1227,14 @@ def cmd_plugins_check(args):
     for name, src in sorted(providers.items()):
         if name not in listed and src.parent.name != "Data":
             problems.append(("NOT_IN_PLUGINS_TXT", src.name, src.parent.name))
+    lod_last = load_rules(args.rules)["lod_last"]
+    for list_name in ("plugins.txt", "loadorder.txt"):
+        path = profile / list_name
+        names = [l.lstrip("*") for l in path.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")] if path.is_file() else []
+        others = [i for i, n in enumerate(names) if not name_matches(n, lod_last)]
+        for i, n in enumerate(names):
+            if others and name_matches(n, lod_last) and i < others[-1]:
+                problems.append(("LOD_NOT_LAST", n, f"{names[others[-1]]} loads after it ({list_name})"))
     for kind, plugin, detail in problems:
         report().add(kind, "error", plugin, detail)
         print(f"{kind:20} {plugin:50} {detail}")
@@ -1344,7 +1467,7 @@ def content_version(item: dict) -> tuple[str, bool]:
 
 
 LIST_KEYS = {"old", "name", "mod_id", "file_id", "version", "note", "content_version", "source", "repo", "asset", "tag", "sha256",
-             "lineage", "choose"}
+             "lineage", "choose", "state"}
 
 
 def validate_list(items) -> list[dict]:
@@ -1382,7 +1505,12 @@ def validate_list(items) -> list[dict]:
             bad(i, "lineage must be same or different")
         if "choose" in item and not (isinstance(item["choose"], list) and all(isinstance(c, str) and c for c in item["choose"])):
             bad(i, "choose must be a list of strings")
+        if item.get("state", "inherit") not in STATES:
+            bad(i, f"state must be one of {', '.join(STATES)}")
     return items
+
+
+STATES = ("inherit", "enable", "disable")
 
 
 def nexus_file_url(mod_id, file_id=None) -> str:
@@ -1456,7 +1584,8 @@ def cmd_install_list(args):
             first = len(report().findings)
             ns = argparse.Namespace(mo2=args.mo2, rules=getattr(args, "rules", None), archive=str(archive), name=name,
                                     choose=item.get("choose") or DEFAULT_CHOOSE, profile=args.profile, replace=None, replace_by_profile=replace,
-                                    disabled=False, modid=item.get("mod_id") or 0, fileid=item.get("file_id"), version=version,
+                                    disabled=False, state=item.get("state") or args.state, reference=args.reference,
+                                    modid=item.get("mod_id") or 0, fileid=item.get("file_id"), version=version,
                                     file_version=str(item["version"]), force=False, dry_run=args.dry_run, activate_plugins=False,
                                     allow_rejected=False,
                                     url=f"https://github.com/{item['repo']}" if source == "github" else nexus_file_url(item["mod_id"]).split("?")[0])
@@ -1590,33 +1719,385 @@ LOAD_LAST = ("DynDOLOD.esp", "Occlusion.esp")  # generated LOD plugins must stay
 
 
 def activate_plugins(mo2: Path, profiles, plugins, load_last=LOAD_LAST):
-    def is_last(line):
-        return name_matches(line.lstrip("*"), load_last)
-
     for profile in profiles:
-        pdir = mo2 / "profiles" / profile
-        for name, marker in (("plugins.txt", "*"), ("loadorder.txt", "")):
-            path = pdir / name
-            text = path.read_bytes().decode("utf-8") if path.exists() else ""
-            nl = "\r\n" if "\r\n" in text else "\n"
-            lines = [l for l in text.split(nl) if l]
-            for plugin in plugins:
-                idx = next((i for i, l in enumerate(lines) if l.lstrip("*").lower() == plugin.lower()), None)
-                if idx is None:
-                    lines.append(marker + plugin)
-                elif marker:
-                    lines[idx] = marker + lines[idx].lstrip("*")
-            last = [l for l in lines if is_last(l)]
-            lines = [l for l in lines if not is_last(l)] + last
-            atomic_write(path, (nl.join(lines) + nl).encode("utf-8"))
+        edit_plugins(mo2, profile, {p: True for p in plugins}, load_last, always_write=True)
         print(f"{profile}: active {', '.join(plugins)}")
+
+
+def plugin_lists(mo2: Path, profile: str, states: dict, load_last) -> dict[Path, tuple[bytes, bytes]]:
+    """{path: (old bytes, new bytes)} for plugins.txt and loadorder.txt after applying `states`.
+
+    states maps a plugin name to True (active), False (listed but inactive) or None (only reorder). A plugin that is
+    not listed yet is appended; the rules.lod_last plugins are then moved to the end, keeping their own order.
+    """
+    out = {}
+    for name, marker in (("plugins.txt", "*"), ("loadorder.txt", "")):
+        path = mo2 / "profiles" / profile / name
+        data = path.read_bytes() if path.exists() else b""
+        text = data.decode("utf-8")
+        nl = "\r\n" if "\r\n" in text else "\n"
+        lines = [l for l in text.split(nl) if l]
+        for plugin, active in states.items():
+            idx = next((i for i, l in enumerate(lines) if l.lstrip("*").lower() == plugin.lower()), None)
+            if idx is None:
+                if active is not None:
+                    lines.append((marker if active else "") + plugin)
+            elif marker and active is not None:
+                lines[idx] = (marker if active else "") + lines[idx].lstrip("*")
+        last = [l for l in lines if not l.startswith("#") and name_matches(l.lstrip("*"), load_last)]
+        lines = [l for l in lines if l not in last] + last
+        out[path] = (data, (nl.join(lines) + nl).encode("utf-8") if lines or data else b"")
+    return out
+
+
+def edit_plugins(mo2: Path, profile: str, states: dict, load_last, always_write=False) -> bool:
+    changed = False
+    for path, (old, new) in plugin_lists(mo2, profile, states, load_last).items():
+        if new != old or always_write:
+            atomic_write(path, new)
+            changed = changed or new != old
+    return changed
+
+
+# ---------------------------------------------------------------- ModOrganizer.ini [customExecutables]
+
+QT_ESCAPES = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", '"': '"', "?": "?", "'": "'", "\\": "\\"}
+QT_WRITE = {"\a": "\\a", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\v": "\\v", '"': '\\"', "\\": "\\\\"}
+
+
+def qt_unescape(raw: str) -> tuple[str | None, str]:
+    """(text, kind) of one QSettings INI value, kind 'str' or 'bytes' (@ByteArray). Text is None for a string list,
+    a line continuation or another variant this reader does not model, so the caller leaves such a value alone."""
+    out, i, n, quoted, was_quoted = [], 0, len(raw), False, False
+    while i < n and raw[i] in " \t":
+        i += 1
+    while i < n:
+        ch = raw[i]
+        i += 1
+        if ch == "\\":
+            if i >= n:
+                break
+            ch = raw[i]
+            i += 1
+            if ch in QT_ESCAPES:
+                out.append(QT_ESCAPES[ch])
+            elif ch == "x":
+                digits = re.match(r"[0-9a-fA-F]*", raw[i:]).group(0)
+                if digits:
+                    out.append(chr(int(digits, 16)))
+                    i += len(digits)
+            elif ch in "01234567":
+                digits = re.match(r"[0-7]*", raw[i:]).group(0)
+                out.append(chr(int(ch + digits, 8)))
+                i += len(digits)
+            else:
+                return None, "str"
+        elif ch == '"':
+            quoted, was_quoted = not quoted, True
+        elif ch == "," and not quoted:
+            return None, "str"
+        else:
+            out.append(ch)
+    text = "".join(out)
+    if not was_quoted:
+        text = text.rstrip(" \t")
+    if text.startswith("@@"):
+        return text[1:], "str"
+    if text.startswith("@ByteArray(") and text.endswith(")"):
+        return text[11:-1], "bytes"
+    if text.startswith("@"):
+        return None, "str"
+    return text, "str"
+
+
+def qt_escape(value: str, kind: str = "str") -> str:
+    """QSettings::iniEscapedString (Qt 6: UTF-8 text is written as is; a @ByteArray escapes non-ASCII as \\x)."""
+    text = f"@ByteArray({value})" if kind == "bytes" else ("@" + value if value.startswith("@") else value)
+    codec = kind != "bytes"
+    out, quotes, hex_next = [], False, False
+    for ch in text:
+        o = ord(ch)
+        quotes = quotes or ch in ";,="
+        if hex_next and ch in "0123456789abcdefABCDEF":
+            out.append(f"\\x{o:x}")
+            continue
+        hex_next = False
+        if ch == "\0":
+            out.append("\\0")
+            hex_next = True
+        elif ch in QT_WRITE:
+            out.append(QT_WRITE[ch])
+        elif o <= 0x1F or (o >= 0x7F and not codec):
+            out.append(f"\\x{o:x}")
+            hex_next = True
+        else:
+            out.append(ch)
+    result = "".join(out)
+    if quotes or result[:1] == " " or result[-1:] == " ":
+        result = f'"{result}"'
+    return result
+
+
+class Executables:
+    """Line-based view of [customExecutables]: only edited lines change, every other byte is kept."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+        text = data.decode("utf-8")
+        self.nl = "\r\n" if "\r\n" in text else "\n"
+        self.lines = text.split(self.nl)
+        self.fields: dict[int, dict[str, int]] = {}
+        start = next((i for i, l in enumerate(self.lines) if l.strip() == "[customExecutables]"), None)
+        for i in range(start + 1, len(self.lines)) if start is not None else []:
+            if self.lines[i].startswith("["):
+                break
+            m = re.match(r"(\d+)\\(\w+)=", self.lines[i])
+            if m:
+                self.fields.setdefault(int(m.group(1)), {})[m.group(2)] = i
+
+    def get(self, n: int, key: str) -> tuple[str | None, str]:
+        i = self.fields.get(n, {}).get(key)
+        return qt_unescape(self.lines[i].split("=", 1)[1]) if i is not None else (None, "str")
+
+    def set(self, n: int, key: str, value: str):
+        i = self.fields[n][key]
+        self.lines[i] = f"{n}\\{key}=" + qt_escape(value, self.get(n, key)[1])
+
+    def to_bytes(self) -> bytes:
+        return self.nl.join(self.lines).encode("utf-8")
+
+
+def under_mods(mo2: Path, value: str):
+    """(prefix length, mod folder, path inside it) when `value` points into <mo2>/mods, else None."""
+    norm = value.replace("\\", "/")
+    for root in {str(mo2 / "mods"), str(mo2.resolve() / "mods")}:
+        prefix = root.replace("\\", "/").rstrip("/").lower() + "/"
+        if norm.lower().startswith(prefix):
+            mod, _, rel = norm[len(prefix):].partition("/")
+            return len(prefix), mod, rel
+    return None
+
+
+def repoint(value: str, plen: int, mod: str, rel: str) -> str:
+    sep = "\\" if "\\" in value else "/"
+    return value[:plen] + mod + (sep + rel.replace("/", sep) if rel else "")
+
+
+def find_file_named(mo2: Path, mods, basename: str) -> list[tuple[str, str]]:
+    hits = []
+    for mod in sorted(mods):
+        for root, _, files in os.walk(mo2 / "mods" / mod):
+            hits += [(mod, (Path(root) / f).relative_to(mo2 / "mods" / mod).as_posix()) for f in files if f.lower() == basename.lower()]
+    return hits
+
+
+def plan_executables(mo2: Path, exes: Executables, replaced: dict[str, str], new_mods, enabled_mods, templates) -> set[int]:
+    """Repoint executables whose binary sits in a missing or replaced mod folder and apply rules.executables arguments.
+
+    Returns the entry numbers it changed. A binary it cannot resolve to exactly one file is a NEEDS_HUMAN EXE_UNRESOLVED.
+    """
+    touched = set()
+    folders = {d.name.lower() for d in (mo2 / "mods").iterdir() if d.is_dir()}
+    for n in sorted(exes.fields):
+        title = exes.get(n, "title")[0] or f"#{n}"
+        binary = exes.get(n, "binary")[0]
+        loc = under_mods(mo2, binary) if binary else None
+        if loc and (loc[1].lower() in replaced or loc[1].lower() not in folders):
+            plen, mod, rel = loc
+            first = [replaced[mod.lower()]] if mod.lower() in replaced else []
+            hits = [(m, find_ci(mo2 / "mods" / m, rel)) for m in first]
+            hits = [(m, p) for m, p in hits if p and p.is_file()]
+            if not hits:
+                hits = [(m, p) for m in new_mods for p in [find_ci(mo2 / "mods" / m, rel)] if p and p.is_file()]
+            found = [(m, p.relative_to(mo2 / "mods" / m).as_posix()) for m, p in hits]
+            if len(found) != 1:
+                old_sides = set(replaced) | {mod.lower()}
+                found = find_file_named(mo2, [m for m in enabled_mods if m.lower() not in old_sides], Path(rel).name)
+            if len(found) != 1:
+                report().human("EXE_UNRESOLVED", f"executable '{title}': {binary} is in a missing or replaced mod and "
+                               f"{len(found)} enabled mods hold {Path(rel).name}: {found[:5]}; set its binary in MO2")
+                continue
+            new_mod, new_rel = found[0]
+            exes.set(n, "binary", repoint(binary, plen, new_mod, new_rel))
+            wd = exes.get(n, "workingDirectory")[0]
+            wloc = under_mods(mo2, wd) if wd else None
+            if wloc and wloc[1].lower() == mod.lower():
+                d = find_ci(mo2 / "mods" / new_mod, wloc[2]) if wloc[2] else mo2 / "mods" / new_mod
+                wrel = d.relative_to(mo2 / "mods" / new_mod).as_posix() if d and d.is_dir() else Path(new_rel).parent.as_posix()
+                exes.set(n, "workingDirectory", repoint(wd, wloc[0], new_mod, "" if wrel == "." else wrel))
+            touched.add(n)
+            report().add("EXE_REPOINTED", "info", title, f"{mod}/{rel} -> {new_mod}/{new_rel}")
+        elif binary and not Path(binary).is_file():
+            report().add("EXE_MISSING", "warn", title, f"{binary} does not exist (not caused by this run)")
+        for pattern, template in templates.items():
+            if name_matches(title, [pattern]) and "arguments" in exes.fields.get(n, {}):
+                wanted = template.replace("{mods}", str(mo2 / "mods"))
+                if exes.get(n, "arguments")[0] != wanted:
+                    exes.set(n, "arguments", wanted)
+                    touched.add(n)
+                    report().add("EXE_ARGUMENTS", "info", title, wanted, rule=pattern)
+    return touched
+
+
+def verify_executables(mo2: Path, data: bytes, touched: set[int], before: Executables) -> list[str]:
+    """Binaries missing after the write that were either changed by it or present before it."""
+    after = Executables(data)
+    bad = []
+    for n in sorted(after.fields):
+        binary = after.get(n, "binary")[0]
+        if binary and not Path(binary).is_file():
+            old = before.get(n, "binary")[0]
+            if n in touched or (old and Path(old).is_file()):
+                bad.append(f"{after.get(n, 'title')[0]}: {binary}")
+    return bad
+
+
+# ---------------------------------------------------------------- reconcile
+
+def load_install_report(path: Path) -> list[dict]:
+    """Entries of a modops.install-report.v1 that put a mod folder in place (PASS, or SKIPPED as already installed)."""
+    try:
+        data = json.loads(Path(path).read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ModopsError("INSTALL_REPORT_INVALID", f"{path}: {exc}") from None
+    if not isinstance(data, dict) or data.get("schema") != "modops.install-report.v1" or not isinstance(data.get("entries"), list):
+        raise ModopsError("INSTALL_REPORT_INVALID", f"{path}: not a modops.install-report.v1")
+    if data.get("dry_run"):
+        raise ModopsError("INSTALL_REPORT_DRY_RUN", f"{path} is a dry-run report; nothing was installed")
+    report().input(Path(path))
+    return [e for e in data["entries"] if isinstance(e, dict) and e.get("status") in ("PASS", "SKIPPED") and e.get("folder")]
+
+
+def old_for(entry: dict, profile: str, names) -> str | None:
+    """The old mod an entry replaced in one profile, spelled as in `names` (that profile's reference list)."""
+    old = (entry.get("replaced") or {}).get(profile) or (entry.get("entry") or {}).get("old")
+    return lookup_ci(names, old)
+
+
+def set_mod_line(lines: list[str], name: str, enabled: bool, above: str | None = None):
+    sign = "+" if enabled else "-"
+    idx = next((i for i, l in enumerate(lines) if l[:1] in ("+", "-") and l[1:] == name), None)
+    if idx is not None:
+        lines[idx] = sign + name
+        return
+    pos = next((i for i, l in enumerate(lines) if l[:1] in ("+", "-") and l[1:] == above), None) if above else None
+    lines.insert(pos if pos is not None else (1 if lines and lines[0].startswith("#") else 0), sign + name)
+
+
+def load_scan(path) -> dict | None:
+    if not path:
+        return None
+    rows = json.loads(Path(path).read_bytes().decode("utf-8"))
+    report().input(Path(path))
+    return {r["mod"]: [d["verdict"] for d in r.get("dlls", []) if d.get("verdict") != "NOT_A_PLUGIN"] for r in rows}
+
+
+def cmd_reconcile(args):
+    """Set the enabled state and plugins of installed and replaced mods from a reference snapshot, keep LOD plugins
+    last and repoint MO2 executables that still point into replaced mods. Writes only with --apply."""
+    mo2 = Path(args.mo2)
+    if args.apply and not args.reference:
+        raise ModopsError("REFERENCE_REQUIRED", "reconcile --apply needs --reference <snapshot taken before the install>: after the "
+                          "install the live lists no longer show which old mods were enabled")
+    rules = load_rules(args.rules)
+    entries = [e for e in load_install_report(Path(args.install_report)) if (mo2 / "mods" / e["folder"]).is_dir()]
+    scan = load_scan(args.scan)
+    if args.reference:
+        refs = reference_lists(Path(args.reference), mo2, args.profile)
+    else:
+        report().add("REFERENCE_IS_LIVE", "warn", detail="no --reference: the live lists stand in for it (dry run only)")
+        refs = {p: {n: (mo2 / "profiles" / p / n).read_bytes() for n in PROFILE_LISTS if (mo2 / "profiles" / p / n).is_file()}
+                for p in args.profile}
+    writes: dict[Path, tuple[bytes, bytes]] = {}
+    replaced: dict[str, str] = {}
+    enabled_mods: set[str] = set()
+    for profile in args.profile:
+        ref_states = states_from_lines(list_lines(refs[profile]["modlist.txt"]))
+        ref_plugins = list_lines(refs[profile].get("plugins.txt"))
+        ref_active = {l[1:].lower() for l in ref_plugins if l.startswith("*")}
+        path, lines, nl = read_modlist(mo2 / "profiles" / profile)
+        before = nl.join(lines).encode("utf-8")
+        decisions = []
+        for e in entries:
+            new = e["folder"]
+            old = old_for(e, profile, ref_states)
+            enabled, rule, detail = decide_state(mo2, rules, new, old, ref_states, (e.get("entry") or {}).get("state", "inherit"), scan)
+            note_state(new, profile, enabled, rule, detail)
+            live_old = lookup_ci(states_from_lines(lines), old)
+            if live_old and live_old.lower() == new.lower():
+                live_old = None  # reinstalled in place: there is no separate old folder to disable
+            set_mod_line(lines, new, enabled, above=live_old)
+            if live_old:
+                set_mod_line(lines, live_old, False)
+                replaced[live_old.lower()] = new
+            decisions.append((new, old, enabled))
+            print(f"{profile}: {'+' if enabled else '-'}{new}  [{rule}]" + (f"  (old {old} -> disabled)" if old else ""))
+        after = nl.join(lines).encode("utf-8")
+        if after != before:
+            writes[path] = (before, after)
+        now = states_from_lines(lines)
+        enabled_mods |= {m for m, on in now.items() if on}
+        # Plugins: a new mod's plugin is active iff it was active in the reference, or the mod is new and enabled.
+        providers: dict[str, set[str]] = {}
+        for mod, on in now.items():
+            if on:
+                for p in root_plugins(mo2 / "mods" / mod):
+                    providers.setdefault(p.lower(), set()).add(mod)
+        plugins_txt = mo2 / "profiles" / profile / "plugins.txt"
+        listed_now = {l.lstrip("*").lower() for l in list_lines(plugins_txt.read_bytes() if plugins_txt.is_file() else b"")}
+        ref_listed = {l.lstrip("*").lower() for l in ref_plugins}
+        plugin_states = {}
+        for new, old, enabled in decisions:
+            new_plugins = {p.lower() for p in root_plugins(mo2 / "mods" / new)}
+            mine = {new} | ({lookup_ci(now, old)} if old else set())
+            for p in root_plugins(mo2 / "mods" / new) + (root_plugins(mo2 / "mods" / old) if old else []):
+                if providers.get(p.lower(), set()) - mine:
+                    continue  # another enabled mod also provides it; leave it as it is
+                if enabled and p.lower() in new_plugins:
+                    plugin_states[p] = p.lower() in ref_active or old is None
+                    if not plugin_states[p] and p.lower() not in ref_listed:
+                        report().add("PLUGIN_NEW_INACTIVE", "warn", f"{profile}/{p}", f"{new} adds {p}, which the reference did not "
+                                     "list; it is listed inactive")
+                else:  # a plugin of a disabled mod
+                    plugin_states[p] = False if p.lower() in listed_now else None
+        for p, (old_b, new_b) in plugin_lists(mo2, profile, plugin_states, rules["lod_last"]).items():
+            if new_b != old_b:
+                writes[p] = (old_b, new_b)
+    ini = mo2 / "ModOrganizer.ini"
+    touched = set()
+    if ini.is_file():
+        before_ini = Executables(ini.read_bytes())
+        exes = Executables(before_ini.data)
+        touched = plan_executables(mo2, exes, replaced, [e["folder"] for e in entries], enabled_mods, rules["executables"])
+        if exes.to_bytes() != before_ini.data:
+            writes[ini] = (before_ini.data, exes.to_bytes())
+    for path in writes:
+        print(f"{'write' if args.apply else 'would write'} {path.relative_to(mo2).as_posix()}")
+    if not args.apply or not writes:
+        return
+    require_tools_closed()
+    report().rollback = {"snapshot": str(auto_snapshot(mo2, "reconcile", args.profile, ini.is_file(), args.snapshot))}
+    for path, (_, data) in writes.items():
+        atomic_write(path, data)
+    if ini in writes:
+        bad = verify_executables(mo2, ini.read_bytes(), touched, before_ini)
+        if bad:
+            atomic_write(ini, writes[ini][0])
+            raise ModopsError("EXE_MISSING_AFTER_WRITE", f"after the write these executables point at missing files: {bad}; "
+                              "ModOrganizer.ini was put back")
 
 
 # ---------------------------------------------------------------- set-state / probe-profile
 
 def cmd_set_state(args):
-    require_tools_closed()
     names = [n.strip() for n in args.mods] + ([l.strip() for l in Path(args.from_file).read_text(encoding="utf-8").splitlines() if l.strip()] if args.from_file else [])
+    if args.state == "enable":
+        rules = load_rules(args.rules)
+        held = [f"{n} ({hit['reason']})" for n in names for hit in [keep_disabled_hit(Path(args.mo2), n, rules)] if hit]
+        if held:
+            raise ModopsError("KEEP_DISABLED", f"rules.keep_disabled holds these mods disabled: {'; '.join(held)}. Nothing was changed; "
+                              "remove the rule first if the owner has cleared them.", "NEEDS_HUMAN")
+    require_tools_closed()
     for profile in args.profile:
         path, lines, nl = read_modlist(Path(args.mo2) / "profiles" / profile)
         changed = 0
@@ -1672,18 +2153,18 @@ def safe_rel(rel: str) -> str:
     return "/".join(parts)
 
 
-def cmd_snapshot(args):
-    mo2, out = Path(args.mo2), Path(args.out)
+def take_snapshot(mo2: Path, profiles, out: Path, ini=False, extra=()) -> Path:
+    """Copy profile lists (plus ModOrganizer.ini and extra MO2-relative files or folders) with a SHA256 manifest."""
     if (out / "manifest.json").exists():
         raise ModopsError("SNAPSHOT_EXISTS", f"snapshot already exists: {out}")
-    rels = [f"profiles/{profile}/{name}" for profile in args.profile for name in PROFILE_LISTS
+    rels = [f"profiles/{profile}/{name}" for profile in profiles for name in PROFILE_LISTS
             if (mo2 / "profiles" / profile / name).is_file()]
-    for profile in args.profile:
+    for profile in profiles:
         if not (mo2 / "profiles" / profile / "modlist.txt").is_file():
             raise ModopsError("PROFILE_MISSING", f"profile has no modlist.txt: {profile}")
-    if args.ini:
+    if ini:
         rels.append("ModOrganizer.ini")
-    for rel in args.file or []:
+    for rel in extra:
         rel = safe_rel(rel)
         src = mo2 / rel
         if src.is_dir():
@@ -1701,10 +2182,27 @@ def cmd_snapshot(args):
     write_json(out / "manifest.json", {"schema": "modops.snapshot.v1", "created": utc_now(), "mo2": str(mo2.resolve()), "files": files})
     report().rollback = {"snapshot": str(out)}
     print(f"{len(files)} files -> {out}")
+    return out
 
 
-def cmd_restore(args):
-    snap, mo2 = Path(args.snapshot), Path(args.mo2)
+def auto_snapshot(mo2: Path, stage: str, profiles, ini=False, out=None) -> Path:
+    """A snapshot before a stage writes: `out`, or modops/snapshots/<stage>-<UTC time> inside the instance."""
+    if out:
+        return take_snapshot(mo2, profiles, Path(out), ini)
+    base = mo2 / "modops" / "snapshots" / f"{stage}-{datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')}"
+    path, n = base, 1
+    while path.exists():
+        n += 1
+        path = base.with_name(f"{base.name}-{n}")
+    return take_snapshot(mo2, profiles, path, ini)
+
+
+def cmd_snapshot(args):
+    take_snapshot(Path(args.mo2), args.profile, Path(args.out), args.ini, args.file or [])
+
+
+def read_snapshot(snap: Path, mo2: Path, only=None) -> list[tuple[str, bytes, str]]:
+    """[(MO2-relative source, bytes, sha256)] of a snapshot, every copy verified against the manifest first."""
     try:
         manifest = json.loads((snap / "manifest.json").read_bytes().decode("utf-8"))
         if manifest.get("schema") != "modops.snapshot.v1" or not isinstance(manifest.get("files"), list):
@@ -1717,15 +2215,39 @@ def cmd_restore(args):
         raise ModopsError("SNAPSHOT_INVALID", f"{snap}: {exc}") from None
     if not isinstance(manifest.get("mo2"), str) or Path(manifest["mo2"]) != mo2.resolve():
         raise ModopsError("SNAPSHOT_OTHER_INSTANCE", f"snapshot was taken from {manifest.get('mo2')}, not {mo2.resolve()}")
-    report().rollback = {"snapshot": str(snap)}
-    chosen = [f for f in manifest["files"] if not args.only or any(fnmatch.fnmatch(f["src"].lower(), g.lower()) for g in args.only)]
+    chosen = [f for f in manifest["files"] if not only or any(fnmatch.fnmatch(f["src"].lower(), g.lower()) for g in only)]
     blobs = []
-    for f in chosen:  # verify every copy before writing anything
+    for f in chosen:  # verify every copy before anything uses it
         src, copy = safe_rel(f["src"]), snap / safe_rel(f["copy"])
         data = copy.read_bytes() if copy.is_file() else None
         if data is None or len(data) != f["bytes"] or hashlib.sha256(data).hexdigest() != f["sha256"]:
             raise ModopsError("SNAPSHOT_TAMPERED", f"snapshot copy missing or changed: {f['copy']}; nothing restored")
-        blobs.append((mo2 / src, data, f["sha256"]))
+        blobs.append((src, data, f["sha256"]))
+    return blobs
+
+
+def reference_lists(snap: Path, mo2: Path, profiles) -> dict[str, dict[str, bytes]]:
+    """{profile: {list file name: bytes}} from a verified M01 snapshot; every profile needs its modlist.txt there."""
+    blobs = {src: data for src, data, _ in read_snapshot(Path(snap), mo2)}
+    out = {}
+    for profile in profiles:
+        lists = {name: blobs[f"profiles/{profile}/{name}"] for name in PROFILE_LISTS if f"profiles/{profile}/{name}" in blobs}
+        if "modlist.txt" not in lists:
+            raise ModopsError("REFERENCE_PROFILE_MISSING", f"the reference snapshot {snap} has no modlist.txt for profile {profile}")
+        out[profile] = lists
+    report().input(Path(snap) / "manifest.json")
+    return out
+
+
+def list_lines(data: bytes | None) -> list[str]:
+    text = (data or b"").decode("utf-8")
+    return text.split("\r\n" if "\r\n" in text else "\n")
+
+
+def cmd_restore(args):
+    snap, mo2 = Path(args.snapshot), Path(args.mo2)
+    blobs = [(mo2 / src, data, digest) for src, data, digest in read_snapshot(snap, mo2, args.only)]
+    report().rollback = {"snapshot": str(snap)}
     require_tools_closed()
     try:
         for dest, data, _ in blobs:
@@ -1754,10 +2276,18 @@ def main(argv=None):
     p.add_argument("--fileid", type=int, help="Nexus file id (recorded in meta.ini; keys recorded FOMOD answers)")
     p.add_argument("--file-version", help="the Nexus file's own version field, recorded as nexusFileVersion")
     p.add_argument("--activate-plugins", action="store_true", help="add the mod's plugins to plugins.txt and loadorder.txt as active")
-    p.add_argument("--allow-rejected", action="store_true", help="install even if SKSE would refuse a bundled DLL"); p.set_defaults(func=cmd_install)
+    p.add_argument("--allow-rejected", action="store_true", help="install even if SKSE would refuse a bundled DLL")
+    p.add_argument("--state", choices=STATES, help="enabled state of the new mod (default enable; inherit judges it from the old mod)")
+    p.add_argument("--reference", help="snapshot taken before the install; --state inherit reads the old mods' states from it")
+    p.set_defaults(func=cmd_install)
     p = sub.add_parser("install-list"); p.add_argument("list"); p.add_argument("--profile", nargs="+", required=True)
     p.add_argument("--dry-run", action="store_true"); p.add_argument("--install-report", help="write modops.install-report.v1 JSON here")
+    p.add_argument("--state", choices=STATES, default="inherit", help="default state of new mods (an entry's own state wins)")
+    p.add_argument("--reference", help="snapshot taken before the run; old mods' states are read from it")
     p.add_argument("--downloads", nargs="+", default=[str(Path.home() / "Downloads"), str(Path(DEFAULT_MO2) / "downloads")]); p.set_defaults(func=cmd_install_list)
+    p = sub.add_parser("reconcile"); p.add_argument("--profile", nargs="+", required=True); p.add_argument("--reference")
+    p.add_argument("--install-report", required=True); p.add_argument("--scan", help="skse-scan --json output for the new mods' verdicts")
+    p.add_argument("--apply", action="store_true"); p.add_argument("--snapshot", help="where to snapshot before writing"); p.set_defaults(func=cmd_reconcile)
     p = sub.add_parser("fetch-github"); p.add_argument("--repo", required=True); p.add_argument("--asset", required=True, help="asset name glob")
     p.add_argument("--tag", default="latest"); p.add_argument("--out", required=True); p.add_argument("--sha256"); p.set_defaults(func=cmd_fetch_github)
     p = sub.add_parser("plugins-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.set_defaults(func=cmd_plugins_check)

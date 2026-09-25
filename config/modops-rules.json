@@ -5,5 +5,7 @@
  "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
  "fomod_preferences": [{"mod_glob": "*CBPC*", "group": "Body Shape", "option_substring": "CBBE Curvy"}],
  "fomod_choices": {},
- "post_install": {"delete_archive": true, "clear_paths": [{"mod_glob": "Community Shaders*", "path": "overwrite/ShaderCache"}]}
+ "post_install": {"delete_archive": true, "clear_paths": [{"mod_glob": "Community Shaders*", "path": "overwrite/ShaderCache"}]},
+ "keep_disabled": [{"dll": "po3_StartOnSave.dll", "reason": "auto-loads saves; crashed", "evidence": "2026-09-25 runtime QA: Start On Save 2.8.0 auto-loaded a save and crashed"}],
+ "executables": {"Pandora": "--auto_run --auto_close -o \"{mods}\u005cPandora Output\"", "PGPatcher": "--autostart"}
 }
