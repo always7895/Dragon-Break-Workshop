@@ -191,8 +191,33 @@ def _text(value, key):
     return value
 
 
-RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs}
-RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"]}
+def _fomod_preferences(value, key):
+    if not isinstance(value, list):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be a list")
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"mod_glob", "group", "option_substring"}:
+            raise ModopsError("RULES_INVALID", f"rules: {key} entries need exactly mod_glob, group, option_substring: {item}")
+        _globs([item["mod_glob"]], key)
+        _text(item["group"], key)
+        _text(item["option_substring"], key)
+    return value
+
+
+def _fomod_choices(value, key):
+    if not isinstance(value, dict):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be an object")
+    for ident, picks in value.items():
+        if not re.fullmatch(r"\d+:\d+", ident):
+            raise ModopsError("RULES_INVALID", f"rules: {key} keys are '<mod id>:<file id>', not {ident!r}")
+        if not isinstance(picks, list) or not all(isinstance(x, str) and x.count(" / ") >= 2 for x in picks):
+            raise ModopsError("RULES_INVALID", f"rules: {key}[{ident}] must list 'Step / Group / Option' strings")
+    return value
+
+
+RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
+                "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices}
+RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
+                  "fomod_preferences": [], "fomod_choices": {}}
 
 
 def load_rules(path=None) -> dict:
@@ -612,12 +637,39 @@ def fomod_root(root: Path) -> Path | None:
     return None
 
 
-def fomod_plan(root: Path, choose: list[str]):
+class FomodPlan(tuple):
+    """(picked, copies) as before, plus `.picks`: [{"pick": "Step / Group / Option", "rule": why it was picked}]."""
+    picks: list
+
+
+def fomod_prefs(rules: dict, mod_name: str, modid=None, fileid=None) -> dict:
+    """The owner's recorded FOMOD answers and group preferences that apply to one install."""
+    key = f"{modid}:{fileid}" if modid and fileid else None
+    return {"key": key, "recorded": list(rules.get("fomod_choices", {}).get(key, [])) if key else [],
+            "preferences": [p for p in rules.get("fomod_preferences", []) if name_matches(mod_name, [p["mod_glob"]])]}
+
+
+def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
+    """Plan a FOMOD install, failing closed.
+
+    Per group, in this order: a recorded answer (rules fomod_choices, keyed '<mod id>:<file id>'), a group preference
+    (rules fomod_preferences), the --choose patterns in priority order (the first pattern that matches any option wins),
+    then Required and Recommended options. A single-choice group that none of these settles, or that two options match
+    equally, raises FOMOD_AMBIGUOUS (NEEDS_HUMAN) instead of guessing. Conditions on installed files, the game version
+    or the FOMM version are not modelled; when one decides a step, an option type or a conditional install, that is
+    ambiguous too.
+    """
     cfg = find_ci(root, "fomod/ModuleConfig.xml")
     if not cfg:
         return None
     tree = ET.fromstring(cfg.read_bytes())
-    flags, picked, copies = {}, [], []
+    prefs = prefs or {}
+    recorded = list(prefs.get("recorded") or [])
+    flags, picked, picks, copies = {}, [], [], []
+
+    def ambiguous(what):
+        raise ModopsError("FOMOD_AMBIGUOUS", f"FOMOD needs an owner choice: {what}. Record the answer in the rules file "
+                          f"(fomod_choices '{prefs.get('key') or '<mod id>:<file id>'}' or fomod_preferences).", "NEEDS_HUMAN")
 
     def add_files(node):
         if node is None:
@@ -626,52 +678,198 @@ def fomod_plan(root: Path, choose: list[str]):
             if f.tag in ("file", "folder"):
                 copies.append((f.tag, f.get("source", ""), f.get("destination", f.get("source", "") if f.tag == "file" else "")))
 
-    def deps_ok(dep):
+    def deps(dep):
+        """True, False, or None when the result depends on something not modelled (files, game or FOMM version)."""
         if dep is None:
             return True
         results = []
         for d in dep:
             if d.tag == "flagDependency":
-                results.append(flags.get(d.get("flag")) == d.get("value"))
+                results.append(flags.get(d.get("flag"), "") == (d.get("value") or ""))
             elif d.tag == "dependencies":
-                results.append(deps_ok(d))
-            else:  # file/game/fomm dependencies are not modelled; treat as unmet
-                results.append(False)
-        return all(results) if dep.get("operator", "And") == "And" else any(results)
+                results.append(deps(d))
+            else:
+                results.append(None)
+        if dep.get("operator", "And") == "And":
+            return False if False in results else (None if None in results else True)
+        return True if True in results else (None if None in results else False)
+
+    def holds(dep, what):
+        result = deps(dep)
+        if result is None:
+            ambiguous(f"{what} depends on installed files or the game version")
+        return result
+
+    def ptype(p):
+        td = p.find("typeDescriptor")
+        t = td.find("type") if td is not None else None
+        if t is not None:
+            return t.get("name", "Optional")
+        dt = td.find("dependencyType") if td is not None else None
+        if dt is None:
+            return "Optional"
+        for pat in dt.iter("pattern"):
+            if holds(pat.find("dependencies"), f"the type of option {p.get('name')}"):
+                t = pat.find("type")
+                return t.get("name", "Optional") if t is not None else "Optional"
+        d = dt.find("defaultType")
+        return d.get("name", "Optional") if d is not None else "Optional"
+
+    def select(where, gtype, plugins, gname):
+        single = gtype in ("SelectExactlyOne", "SelectAtMostOne")
+        names = [p.get("name", "") for p in plugins]
+        if gtype == "SelectAll":
+            return plugins, "select-all"
+        mine = [r[len(where) + 3:] for r in recorded if r.startswith(where + " / ")]
+        if mine:
+            missing = [m for m in mine if m not in names]
+            if missing or (single and len(mine) > 1):
+                raise ModopsError("FOMOD_CHOICE_STALE", f"recorded FOMOD answer no longer fits {where}: {mine}; options now: {names}")
+            return [p for p in plugins if p.get("name", "") in mine], f"recorded:{prefs.get('key')}"
+        usable = [p for p in plugins if ptype(p) != "NotUsable"]
+        for pref in prefs.get("preferences") or []:
+            if pref["group"].lower() != gname.lower():
+                continue
+            hit = [p for p in usable if pref["option_substring"].lower() in p.get("name", "").lower()]
+            if single and len(hit) > 1:
+                ambiguous(f"{where}: preference '{pref['option_substring']}' matches {[p.get('name') for p in hit]}")
+            if hit:
+                return hit, f"preference:{pref['group']}={pref['option_substring']}"
+        required = [p for p in usable if ptype(p) == "Required"]
+        patterns = [c.lower() for c in choose]
+        if single:
+            for pat in patterns:
+                hit = [p for p in usable if pat in p.get("name", "").lower()]
+                if len(hit) > 1:
+                    ambiguous(f"{where}: pattern '{pat}' matches {[p.get('name') for p in hit]}")
+                if hit:
+                    return hit, f"choose:{pat}"
+        else:
+            hit = [p for p in usable if any(pat in p.get("name", "").lower() for pat in patterns)]
+            if hit:
+                return required + [p for p in hit if p not in required], "choose"
+        sel = required + [p for p in usable if ptype(p) == "Recommended" and p not in required]
+        rule = "required" if required else "recommended"
+        if single or gtype == "SelectAtLeastOne":
+            if len(sel) > 1 and single:
+                ambiguous(f"{where}: several options are Required or Recommended: {[p.get('name') for p in sel]}")
+            if not sel:
+                if len(usable) > 1:
+                    ambiguous(f"{where}: options {[p.get('name') for p in usable]}")
+                if gtype == "SelectAtMostOne":
+                    return [], "none"
+                if not usable:
+                    ambiguous(f"{where}: no usable option")
+                return usable, "only-usable"
+        return sel, rule
 
     add_files(tree.find("requiredInstallFiles"))
-    patterns = [c.lower() for c in choose]
+    known = set()
     for step in tree.iter("installStep"):
-        if not deps_ok(step.find("visible")):
+        known.update(f"{step.get('name', '')} / {g.get('name', '')}" for g in step.iter("group"))
+    stale = [r for r in recorded if not any(r.startswith(w + " / ") for w in known)]
+    if stale:
+        raise ModopsError("FOMOD_CHOICE_STALE", f"recorded FOMOD answers name groups this installer no longer has: {stale}")
+    for step in tree.iter("installStep"):
+        if not holds(step.find("visible"), f"step {step.get('name')}"):
             continue
         for group in step.iter("group"):
-            gtype = group.get("type", "SelectAny")
-            plugins = list(group.iter("plugin"))
-            def ptype(p):
-                t = p.find("typeDescriptor/type")
-                return t.get("name") if t is not None else (p.find("typeDescriptor/dependencyType/defaultType").get("name") if p.find("typeDescriptor/dependencyType/defaultType") is not None else "Optional")
-            matched = [p for p in plugins if any(pat in p.get("name", "").lower() for pat in patterns)]
-            required = [p for p in plugins if ptype(p) == "Required"]
-            if gtype == "SelectAll":
-                sel = plugins
-            elif matched:
-                sel = matched[:1] if gtype in ("SelectExactlyOne", "SelectAtMostOne") else matched
-            else:
-                recommended = [p for p in plugins if ptype(p) == "Recommended"]
-                sel = required + [p for p in recommended if p not in required]
-                if gtype == "SelectExactlyOne" and not sel:
-                    sel = [next(p for p in plugins if ptype(p) != "NotUsable")] if plugins else []
-                if gtype == "SelectAtLeastOne" and not sel and plugins:
-                    sel = plugins[:1]
+            where = f"{step.get('name', '')} / {group.get('name', '')}"
+            sel, rule = select(where, group.get("type", "SelectAny"), list(group.iter("plugin")), group.get("name", ""))
             for p in sel:
-                picked.append(f"{step.get('name')} / {group.get('name')} / {p.get('name')}")
+                picked.append(f"{where} / {p.get('name')}")
+                picks.append({"pick": picked[-1], "rule": rule})
                 add_files(p.find("files"))
                 for fl in p.iter("flag"):
                     flags[fl.get("name")] = (fl.text or "").strip()
-    for pattern in tree.iter("pattern"):
-        if pattern.find("dependencies") is not None and deps_ok(pattern.find("dependencies")):
+    cfi = tree.find("conditionalFileInstalls")
+    for pattern in cfi.iter("pattern") if cfi is not None else []:
+        if pattern.find("dependencies") is not None and holds(pattern.find("dependencies"), "a conditional file install"):
             add_files(pattern.find("files"))
-    return picked, copies
+    plan = FomodPlan((picked, copies))
+    plan.picks = picks
+    return plan
+
+
+# Config-class files whose installed ("stock") bytes are kept, so a later update can merge owner-tuned values.
+CONFIG_DIRS = ("skse/plugins/", "mcm/config/", "mcm/settings/")
+
+
+def is_config_file(rel: str) -> bool:
+    low = rel.lower()
+    return low.endswith(".ini") or (low.endswith((".toml", ".json", ".txt")) and low.startswith(CONFIG_DIRS))
+
+
+def capture_stock(mo2: Path, name: str, archive: Path, archive_sha: str, mod_dir: Path) -> Path:
+    """Hash every installed file and copy the config-class ones into modops/stock/.tmp-<name> (swapped in by the caller)."""
+    tmp = mo2 / "modops" / "stock" / f".tmp-{name}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    files = {}
+    for p in sorted(mod_dir.rglob("*")):
+        rel = p.relative_to(mod_dir).as_posix()
+        if not p.is_file() or rel.lower() == "meta.ini":
+            continue
+        files[rel] = sha256_file(p)
+        if is_config_file(rel):
+            (tmp / "files" / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, tmp / "files" / rel)
+    write_json(tmp / "manifest.json", {"schema": "modops.stock.v1", "mod": name, "archive": archive.name, "archive_sha256": archive_sha,
+                                       "files": files})
+    return tmp
+
+
+def swap_in(new: Path, final: Path) -> Path | None:
+    """Rename `new` to `final`. An existing `final` is renamed aside first and returned, for the caller to delete or restore."""
+    aside = None
+    if final.exists():
+        aside = final.with_name(f".modops-old-{final.name}")
+        shutil.rmtree(aside, ignore_errors=True)
+        os.rename(final, aside)
+    try:
+        os.rename(new, final)
+    except BaseException:
+        if aside:
+            os.rename(aside, final)
+        raise
+    return aside
+
+
+def assemble(extracted: Path, staging: Path, choose, prefs) -> FomodPlan | None:
+    """Copy the files an install would place into `staging`, following the FOMOD plan when there is one."""
+    base = fomod_root(extracted)
+    plan = fomod_plan(base, choose, prefs) if base else None
+    if plan:
+        picked, copies = plan
+        print("FOMOD selections:\n  " + "\n  ".join(picked or ["(none)"]))
+        for pick in plan.picks:
+            report().add("FOMOD_PICK", "info", pick["pick"], rule=pick["rule"])
+        for kind, src, dst in copies:
+            source = find_ci(base, src)
+            if source is None:
+                raise ModopsError("FOMOD_SOURCE_MISSING", f"FOMOD source not found in archive: {src}")
+            out = staging / Path(*[p for p in re.split(r"[\\/]+", dst) if p])
+            if kind == "folder":
+                shutil.copytree(source, out, dirs_exist_ok=True)
+            else:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, out)
+    else:
+        for child in data_root(extracted).iterdir():
+            (shutil.copytree if child.is_dir() else shutil.copy2)(child, staging / child.name)
+    return plan
+
+
+def write_install_meta(mod_dir: Path, args, archive: Path, archive_sha: str, plan):
+    meta = configparser.ConfigParser(interpolation=None)
+    meta.optionxform = str
+    meta["General"] = {"gameName": "SkyrimSE", "modid": str(args.modid or 0), "version": args.version or "", "installationFile": archive.name,
+                       "url": args.url or "", "repository": "Nexus" if args.modid else "", "comments": "installed by tools/modops.py",
+                       "fileid": str(args.fileid or ""), "nexusFileVersion": args.file_version or "", "archiveSha256": archive_sha}
+    if plan:
+        meta["modops"] = {"fomod": ";".join(plan[0])}
+    with open(mod_dir / "meta.ini", "w", encoding="utf-8", newline="\n") as fh:
+        meta.write(fh, space_around_delimiters=False)
 
 
 def cmd_install(args):
@@ -680,75 +878,106 @@ def cmd_install(args):
     target = mo2 / "mods" / args.name
     if target.exists() and not args.force:
         raise ModopsError("MOD_EXISTS", f"mod folder already exists: {target} (use --force to replace its contents)")
-    if not args.dry_run and args.profile:
+    rules = load_rules(getattr(args, "rules", None))
+    if not args.dry_run:
         require_tools_closed()
+    report().input(archive)
+    archive_sha = report().inputs[str(archive)]
+    prefs = fomod_prefs(rules, args.name, args.modid, getattr(args, "fileid", None))
     with tempfile.TemporaryDirectory(prefix="modops-install-") as tmp:
         tmp = Path(tmp)
-        extract(archive, tmp)
-        base = fomod_root(tmp)
-        plan = fomod_plan(base, args.choose) if base else None
-        staging = tmp / "__staging__"
-        staging.mkdir()
-        if plan:
-            picked, copies = plan
-            print("FOMOD selections:\n  " + "\n  ".join(picked or ["(none)"]))
-            for kind, src, dst in copies:
-                source = find_ci(base, src)
-                if source is None:
-                    raise ModopsError("FOMOD_SOURCE_MISSING", f"FOMOD source not found in archive: {src}")
-                out = staging / Path(*[p for p in re.split(r"[\\/]+", dst) if p])
-                if kind == "folder":
-                    shutil.copytree(source, out, dirs_exist_ok=True)
-                else:
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, out)
-        else:
-            root = data_root(tmp)
-            for child in root.iterdir():
-                if child.name == "__staging__":
-                    continue
-                (shutil.copytree if child.is_dir() else shutil.copy2)(child, staging / child.name)
-        # Gate: never install an SKSE plugin that SKSE 2.3.1 would refuse on this runtime.
-        rejected = [(p.name, info["detail"]) for p in staging.rglob("*.dll") if p.parent.name.lower() == "plugins"
-                    for info in [skse_plugin_info(p)] if info["verdict"] in ("REJECT", "LEGACY_SE_ONLY")]
-        if rejected and not args.allow_rejected:
-            raise ModopsError("SKSE_REJECT", "SKSE would refuse: " + "; ".join(f"{n} ({d or 'legacy SE-only plugin'})" for n, d in rejected) + " — nothing installed")
-        files = [p.relative_to(staging) for p in staging.rglob("*") if p.is_file()]
-        print(f"{len(files)} files -> {target}")
-        for p in files[:40]:
-            print(f"  {p}")
-        if len(files) > 40:
-            print(f"  ... {len(files) - 40} more")
-        if not files:
-            raise ModopsError("EMPTY_INSTALL", "nothing to install")
-        if args.dry_run:
-            return
-        if target.exists():
-            shutil.rmtree(target)
-        shutil.copytree(staging, target)
-    meta = configparser.ConfigParser(interpolation=None)
-    meta.optionxform = str
-    meta["General"] = {"gameName": "SkyrimSE", "modid": str(args.modid or 0), "version": args.version or "", "installationFile": archive.name,
-                       "url": args.url or "", "repository": "Nexus" if args.modid else "", "comments": "installed by tools/modops.py"}
-    with open(target / "meta.ini", "w", encoding="utf-8") as fh:
-        meta.write(fh, space_around_delimiters=False)
-    for profile in args.profile or []:
-        path, lines, nl = read_modlist(mo2 / "profiles" / profile)
-        lines = [l for l in lines if l[1:] != args.name]
-        entry = ("-" if args.disabled else "+") + args.name
-        if args.replace:
-            idx = next((i for i, l in enumerate(lines) if l[1:] == args.replace), None)
-            if idx is None:
-                raise ModopsError("REPLACE_TARGET_MISSING", f"{profile}: mod to replace not found: {args.replace}")
-            lines[idx] = "-" + args.replace
-            lines.insert(idx, entry)
-        else:
-            lines.insert(1 if lines and lines[0].startswith("#") else 0, entry)
-        write_modlist(path, lines, nl)
-        print(f"{profile}: {entry}" + (f" (replacing {args.replace})" if args.replace else " (highest priority)"))
-    plugins = sorted(f.name for f in target.iterdir() if f.suffix.lower() in (".esp", ".esm", ".esl"))
-    if args.activate_plugins and plugins and args.profile and not args.disabled:
-        activate_plugins(mo2, args.profile, plugins, load_rules(getattr(args, "rules", None))["lod_last"])
+        extract(archive, tmp / "x")
+        # Staging sits under mods/ so the final rename stays on one volume; a leftover from a killed run is discarded.
+        staging = tmp / "staging" if args.dry_run else mo2 / "mods" / f".modops-staging-{args.name}"
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        try:
+            plan = assemble(tmp / "x", staging, args.choose, prefs)
+            # Gate: never install an SKSE plugin that SKSE 2.3.1 would refuse on this runtime.
+            rejected = [(p.name, info.get("detail", "")) for p in staging.rglob("*.dll") if p.parent.name.lower() == "plugins"
+                        for info in [skse_plugin_info(p)] if info["verdict"] in ("REJECT", "LEGACY_SE_ONLY")]
+            if rejected and not args.allow_rejected:
+                raise ModopsError("SKSE_REJECT", "SKSE would refuse: " + "; ".join(f"{n} ({d or 'legacy SE-only plugin'})" for n, d in rejected)
+                                  + " — nothing installed")
+            files = [p.relative_to(staging) for p in staging.rglob("*") if p.is_file()]
+            print(f"{len(files)} files -> {target}")
+            for p in files[:40]:
+                print(f"  {p}")
+            if len(files) > 40:
+                print(f"  ... {len(files) - 40} more")
+            if not files:
+                raise ModopsError("EMPTY_INSTALL", "nothing to install")
+            if args.dry_run:
+                return
+            write_install_meta(staging, args, archive, archive_sha, plan)
+            commit_install(mo2, args, archive, archive_sha, staging, target, rules)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def commit_install(mo2: Path, args, archive: Path, archive_sha: str, staging: Path, target: Path, rules: dict):
+    """Swap the staged folder and its stock record into place and edit the profiles; undo all of it on any failure."""
+    stock_final = mo2 / "modops" / "stock" / args.name
+    placed = stocked = False
+    old_mod = old_stock = stock_tmp = None
+    lists: dict[Path, bytes | None] = {}
+
+    def keep(path: Path):
+        if path not in lists:
+            lists[path] = path.read_bytes() if path.exists() else None
+
+    try:
+        old_mod = swap_in(staging, target)
+        placed = True
+        stock_tmp = capture_stock(mo2, args.name, archive, archive_sha, target)
+        old_stock = swap_in(stock_tmp, stock_final)
+        stocked = True
+        report().output(target / "meta.ini")
+        report().output(stock_final / "manifest.json")
+        for profile in args.profile or []:
+            path, lines, nl = read_modlist(mo2 / "profiles" / profile)
+            lines = [l for l in lines if l[1:] != args.name]
+            entry = ("-" if args.disabled else "+") + args.name
+            if args.replace:
+                idx = next((i for i, l in enumerate(lines) if l[1:] == args.replace), None)
+                if idx is None:
+                    raise ModopsError("REPLACE_TARGET_MISSING", f"{profile}: mod to replace not found: {args.replace}")
+                lines[idx] = "-" + args.replace
+                lines.insert(idx, entry)
+            else:
+                lines.insert(1 if lines and lines[0].startswith("#") else 0, entry)
+            keep(path)
+            write_modlist(path, lines, nl)
+            print(f"{profile}: {entry}" + (f" (replacing {args.replace})" if args.replace else " (highest priority)"))
+        plugins = sorted(f.name for f in target.iterdir() if f.suffix.lower() in (".esp", ".esm", ".esl"))
+        if args.activate_plugins and plugins and args.profile and not args.disabled:
+            for profile in args.profile:
+                keep(mo2 / "profiles" / profile / "plugins.txt")
+                keep(mo2 / "profiles" / profile / "loadorder.txt")
+            activate_plugins(mo2, args.profile, plugins, rules["lod_last"])
+    except BaseException:
+        for path, data in lists.items():
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                atomic_write(path, data)
+        if stocked:
+            shutil.rmtree(stock_final, ignore_errors=True)
+        if old_stock:
+            os.rename(old_stock, stock_final)
+        if stock_tmp:
+            shutil.rmtree(stock_tmp, ignore_errors=True)
+        if placed:
+            shutil.rmtree(target, ignore_errors=True)
+        if old_mod:
+            os.rename(old_mod, target)
+        raise
+    for aside in (old_mod, old_stock):
+        if aside:
+            shutil.rmtree(aside, ignore_errors=True)
+            if aside.exists():
+                report().add("ASIDE_NOT_DELETED", "warn", str(aside), "delete it after closing whatever holds its files")
+    report().add("INSTALLED", "info", args.name, f"{archive.name} sha256 {archive_sha}")
 
 
 # ---------------------------------------------------------------- plugins-check
@@ -1245,6 +1474,8 @@ def main(argv=None):
     p = sub.add_parser("install"); p.add_argument("archive"); p.add_argument("--name", required=True); p.add_argument("--choose", nargs="*", default=[])
     p.add_argument("--profile", nargs="*"); p.add_argument("--replace"); p.add_argument("--disabled", action="store_true"); p.add_argument("--modid", type=int)
     p.add_argument("--version"); p.add_argument("--url"); p.add_argument("--force", action="store_true"); p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--fileid", type=int, help="Nexus file id (recorded in meta.ini; keys recorded FOMOD answers)")
+    p.add_argument("--file-version", help="the Nexus file's own version field, recorded as nexusFileVersion")
     p.add_argument("--activate-plugins", action="store_true", help="add the mod's plugins to plugins.txt and loadorder.txt as active")
     p.add_argument("--allow-rejected", action="store_true", help="install even if SKSE would refuse a bundled DLL"); p.set_defaults(func=cmd_install)
     p = sub.add_parser("install-list"); p.add_argument("list"); p.add_argument("--profile", nargs="+", required=True)

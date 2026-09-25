@@ -29,7 +29,9 @@ Tools: `python tools/modops.py <command>` (standard library only) and `scripts/r
 ## 3. Install
 
 - Single archive: `modops.py install <archive> --name "<Mod> <version>" --choose 1.7.99 --replace "<old mod>" --profile <profile> --activate-plugins`.
-  - `--choose` picks FOMOD options by substring. The installer stops before writing anything if a bundled DLL would be refused by SKSE.
+  - `--choose` picks FOMOD options by substring; the first pattern that matches any option of a group wins. The installer stops before writing anything if a bundled DLL would be refused by SKSE.
+  - A single-choice group that no recorded answer, preference, pattern or Required/Recommended option settles stops with `FOMOD_AMBIGUOUS` (exit 3, nothing written). Record the answer in `config/modops-rules.json`: `fomod_choices` keyed `"<mod id>:<file id>"` with `"Step / Group / Option"` strings (pass `--modid` and `--fileid`), or a `fomod_preferences` entry for a group across versions.
+  - The install is staged under `mods/.modops-staging-<name>` and renamed into place; any failure (including `--force`) restores the previous state. `meta.ini` records `fileid`, `nexusFileVersion` and `archiveSha256`, and `<MO2>/modops/stock/<name>/` keeps the file hashes and the original config files for later merges.
   - `--replace` puts the new mod at the old one's priority and disables the old one.
 - Batch from a Nexus list: `modops.py install-list <list.json> --profile <profile>`. It matches downloads by mod id **and** version, so older archives of the same mod are never picked up.
 - Check the result with `modops.py plugins-check --profile <profile>`. It reports:

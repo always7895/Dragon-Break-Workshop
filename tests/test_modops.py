@@ -107,13 +107,16 @@ class FomodTests(unittest.TestCase):
             self.assertIn(("file", "readme.txt", "docs\\readme.txt"), copies)
             self.assertNotIn(("folder", "SE", ""), copies)
 
-    def test_without_choice_select_exactly_one_takes_first_usable(self):
+    def test_without_choice_select_exactly_one_is_ambiguous(self):
+        # Contract tightening (plan M02, owner decision 9): an unsettled single-choice group is no longer
+        # resolved to its first usable option; it needs an owner answer.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "FOMOD").mkdir()
             (root / "FOMOD" / "moduleconfig.xml").write_text(FOMOD, encoding="utf-8")
-            picked, _ = modops.fomod_plan(root, [])
-            self.assertEqual(picked, ["Game / Runtime / SE 1.5.97"])
+            with self.assertRaises(modops.ModopsError) as ctx:
+                modops.fomod_plan(root, [])
+            self.assertEqual((ctx.exception.code, ctx.exception.status), ("FOMOD_AMBIGUOUS", "NEEDS_HUMAN"))
 
 
 class LayoutTests(unittest.TestCase):
