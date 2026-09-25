@@ -365,7 +365,9 @@ def cmd_nexus_check(args):
 
 # ---------------------------------------------------------------- install
 
-DATA_MARKERS = {"skse", "meshes", "textures", "interface", "scripts", "sound", "seq", "strings", "music", "shadersfx", "calientetools", "netscriptframework", "fomod"}
+DATA_MARKERS = {"skse", "meshes", "textures", "interface", "scripts", "sound", "seq", "strings", "music", "shadersfx", "calientetools",
+                "netscriptframework", "fomod", "nemesis_engine", "pandora_engine", "mcm", "grass", "lightplacer", "lodsettings",
+                "distantlod", "facegendata", "video", "shaders", "dialogueviews", "materials"}
 PLUGIN_EXT = (".esp", ".esm", ".esl", ".bsa", ".ba2")
 
 

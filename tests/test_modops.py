@@ -123,6 +123,12 @@ class LayoutTests(unittest.TestCase):
             (root / "ModName v2" / "SKSE" / "Plugins").mkdir(parents=True)
             self.assertEqual(modops.data_root(root), root / "ModName v2")
 
+    def test_data_root_unwraps_behavior_patch_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Pandora XPMSE Behavior Patch" / "Nemesis_Engine" / "mod" / "xpmse").mkdir(parents=True)
+            self.assertEqual(modops.data_root(root), root / "Pandora XPMSE Behavior Patch")
+
     def test_find_ci_resolves_case_and_backslashes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
