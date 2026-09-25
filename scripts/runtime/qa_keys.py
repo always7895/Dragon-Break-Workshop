@@ -2,7 +2,8 @@
 
     python scripts/runtime/qa_keys.py --out shot.png I wait:2 Esc "W:1500" click:left
 Tokens: key names from qa_pilot.SCAN (optionally NAME:hold_ms), wait:<seconds>, click:left|right[:hold_ms],
-mouse:<dx>,<dy>. Runs with any Python that has Pillow (the decider venv has it).
+mouse:<dx>,<dy>, console (toggle the ~ console), "type:<text>" (letters, digits, space, dot, underscore).
+Example for disposable QA saves only: console "type:coc riverwood" Enter wait:20 console Runs with any Python that has Pillow (the decider venv has it).
 """
 import argparse
 import sys
@@ -11,6 +12,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qa_pilot as qp  # noqa: E402
+
+
+# US-layout scan codes for typing console commands, e.g. type:coc riverwood
+TYPE_SCAN = {**{c: s for c, s in zip("1234567890", range(0x02, 0x0C))},
+             **{c: s for c, s in zip("qwertyuiop", range(0x10, 0x1A))},
+             **{c: s for c, s in zip("asdfghjkl", range(0x1E, 0x27))},
+             **{c: s for c, s in zip("zxcvbnm", range(0x2C, 0x33))}, " ": 0x39, ".": 0x34, "_": 0x0C}
+
+
+def type_text(text):
+    for ch in text.lower():
+        code = TYPE_SCAN[ch]
+        for up in (0, 0x2):
+            qp.send(qp.INPUT(type=1, ki=qp.KEYBDINPUT(0, code, 0x8 | up, 0, 0)))
+            time.sleep(0.03)
 
 
 def main():
@@ -25,6 +41,11 @@ def main():
         name, _, arg = tok.partition(":")
         if name == "wait":
             time.sleep(float(arg))
+        elif name == "type":
+            type_text(arg)
+        elif name == "console":  # the ~ key (scan 0x29) toggles the console
+            qp.send(qp.INPUT(type=1, ki=qp.KEYBDINPUT(0, 0x29, 0x8, 0, 0)))
+            qp.send(qp.INPUT(type=1, ki=qp.KEYBDINPUT(0, 0x29, 0xA, 0, 0)))
         elif name == "click":
             button, _, hold = arg.partition(":")
             qp.click(button, int(hold or 80))

@@ -68,7 +68,9 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
   `PresentMon-2.6.0-x64.exe --process_name SkyrimSE.exe --output_file frames.csv --timed 180 --terminate_after_timed --no_console_stats --stop_existing_session`
   together with `qa_pilot.py scenarios/t6-stability.json --duration 150`.
 - Drop the first 30 s (menu and load). From `MsBetweenPresents` report the average FPS, 1 % low, p99 and the count of frames over 50 ms. Compare `MsCPUBusy` with `MsGPUBusy` to find the bottleneck.
-- Baseline (2026-09-25, interior, 4K 240 Hz borderless, RTX 5090 with VRAM free): 240 FPS average, 1 % low about 172, p99 4.8 ms, CPU-bound (CPU 4.0 ms against GPU 2.8 ms).
+- Baseline (2026-09-25, 4K 240 Hz borderless, RTX 5090 with VRAM free):
+  - Interior: 240 FPS average, 1 % low about 172, p99 4.8 ms, CPU-bound (CPU 4.0 ms against GPU 2.8 ms).
+  - Exterior (Riverwood, reached with `qa_keys.py console "type:coc riverwood" Enter` on a QA save): 234 FPS average, 1 % low 122, p99 6.4 ms, no frames over 50 ms, 11 GB VRAM.
 - SSE Display Tweaks is disabled until its 1.7 build is installed. Until then, `skyrim.ini` `[HAVOK] fMaxTime=0.0041667` (1/240) keeps physics in step with the 240 FPS frame rate. Remove it once Display Tweaks (FramerateLimit=144, havok fix) is back.
 
 ## Known pitfalls
