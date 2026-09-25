@@ -2157,7 +2157,13 @@ def config_route(low: str, new_files: dict[str, str]) -> list[str]:
     the old file, or named after the old file's own folder (SKSE/Plugins/YesImSure/config.toml)."""
     p = Path(low)
     keys = {p.stem} | ({p.parent.name} if p.parent.name not in GENERIC_DIRS else set())
-    return sorted(r for r in new_files if is_carry_config(r) and r != low and Path(r).stem in keys)
+    return sorted(r for r in new_files if is_carry_config(r) and r != low and Path(r).stem in keys and config_area(r) == config_area(low))
+
+
+def config_area(low: str) -> str:
+    """Where a config is read from: SKSE/Plugins, MCM/Config or MCM/Settings (any depth), otherwise its own folder.
+    A rename stays inside one area; MCM/Settings/Foo.ini is not a renamed SKSE/Plugins/Foo.ini."""
+    return next((a for a in CONFIG_DIRS if low.startswith(a)), Path(low).parent.as_posix())
 
 
 def identity(files: dict[str, str]) -> set[str]:

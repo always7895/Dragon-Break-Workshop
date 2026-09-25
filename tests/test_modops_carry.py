@@ -143,6 +143,16 @@ class CarryTests(unittest.TestCase):
         self.assertEqual((routed[0]["subject"], routed[0]["detail"]), ("Yes Im Sure/SKSE/Plugins/YesImSure/config.toml",
                                                                         "renamed to SKSE/Plugins/YesImSure.toml; config-merge handles it"))
 
+    def test_a_config_in_another_area_is_carried_not_routed(self):
+        mo2 = self.mo2({"Foo 1.0": {"SKSE/Plugins/Foo.dll": "a", "SKSE/Plugins/Foo.ini": "[General]\nbEnabled=1\n",
+                                    "MCM/Settings/Foo.ini": "[General]\nbEnabled=0\n"},
+                        "Foo 2.0": {"SKSE/Plugins/Foo.dll": "b", "SKSE/Plugins/Foo.ini": "[General]\nbEnabled=1\n"}})
+        plan = self.plan(mo2, "Foo 1.0", "Foo 2.0")
+        self.assertEqual((plan["routed"], plan["carry"]), ([], [("MCM/Settings/Foo.ini", "CONFIG", "config")]))
+        self.assertEqual(modops.config_route("skse/plugins/yesimsure/config.toml", {"skse/plugins/yesimsure.toml": "x",
+                                                                                    "mcm/config/yesimsure/config.toml": "y"}),
+                         ["skse/plugins/yesimsure.toml"])
+
     def test_existing_destination_fails_and_writes_nothing(self):
         mo2 = self.mo2({"SmoothCam 1.0": SMOOTHCAM_OLD, "SmoothCam Unofficial Patch 1": SMOOTHCAM_NEW})
         plan = self.plan(mo2, "SmoothCam 1.0", "SmoothCam Unofficial Patch 1")
