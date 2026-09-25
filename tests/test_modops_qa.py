@@ -1,5 +1,6 @@
 """qa-verdict, crash-triage, ini-effective, stray-saves and the qa_pilot idle gate (M10). Synthetic files only."""
 import json
+import os
 import sys
 import tempfile
 import time
@@ -298,6 +299,22 @@ class PilotIdleGateTests(unittest.TestCase):
             self.assertEqual(stop.exception.code, 4)
             pilot = json.loads((Path(tmp) / "out" / "pilot.json").read_text(encoding="utf-8"))
             self.assertEqual((pilot["result"], pilot["scenario"]), ("OWNER_ACTIVE", "t6-stability"))
+
+    def test_later_scenarios_skip_the_idle_gate(self):
+        # A scenario's own SendInput keys reset GetLastInputInfo, so Invoke-QaLaunch checks the gate before the first
+        # scenario only and runs the rest with MODOPS_QA_IDLE_S=0 (restored afterwards).
+        import importlib
+        import qa_pilot
+        with mock.patch.dict(os.environ, {"MODOPS_QA_IDLE_S": "0"}):
+            reloaded = importlib.reload(qa_pilot)
+            self.assertEqual(reloaded.start_gate(lambda: 0.0), (True, 0.0))
+        importlib.reload(qa_pilot)
+        text = (ROOT / "scripts" / "runtime" / "Invoke-QaLaunch.ps1").read_text(encoding="utf-8-sig")
+        call = text.index("qa_pilot.py")
+        defer = text.index("if ($pilotExit -eq 4) { break }", call)
+        zero = text.index("$env:MODOPS_QA_IDLE_S = '0'", defer)
+        self.assertLess(zero, text.index("Stop-QaGame", call))
+        self.assertIn("$env:MODOPS_QA_IDLE_S = $idleSetting", text[zero:text.index("Stop-QaGame", call)])
 
 
 if __name__ == "__main__":

@@ -62,20 +62,29 @@ while ($true) {
   if ($elapsed -ge $ObserveSec) { break }
 }
 # Scenarios run while the game is up. qa_pilot takes the foreground only after the owner has been idle (exit 4 otherwise).
+# The idle gate is checked before the first scenario only: a scenario's own SendInput keys reset GetLastInputInfo, so a
+# second check would always see an active owner. Later scenarios run with MODOPS_QA_IDLE_S=0; their focus guard still stops
+# them (FOCUS_LOST) when the owner takes the foreground back.
 $pilotFiles = @()
-if (-not $result.Contains('exited_after_s')) {
-  foreach ($scenario in $Pilot) {
-    $pilotDir = Join-Path $OutDir ('pilot-' + [IO.Path]::GetFileNameWithoutExtension($scenario))
-    $pilotFiles += (Join-Path $pilotDir 'pilot.json')
-    if (-not (Test-Path -LiteralPath $deciderPython)) { continue }  # a missing pilot.json fails the verdict
-    $ErrorActionPreference = 'Continue'  # PowerShell 5.1 turns native stderr (model-loading progress) into errors
-    & $deciderPython -B (Join-Path $PSScriptRoot 'qa_pilot.py') $scenario --out $pilotDir 2>&1 | Out-File -LiteralPath "$pilotDir.log" -Encoding utf8
-    $pilotExit = $LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    if ($pilotExit -eq 4) { break }  # the owner is at the PC: the verdict becomes DEFER
-    $game.Refresh()
-    if ($game.HasExited) { $result.exited_after_s = [int]((Get-Date) - $game.StartTime).TotalSeconds; $result.exit_code = $game.ExitCode; break }
+$idleSetting = $env:MODOPS_QA_IDLE_S
+try {
+  if (-not $result.Contains('exited_after_s')) {
+    foreach ($scenario in $Pilot) {
+      $pilotDir = Join-Path $OutDir ('pilot-' + [IO.Path]::GetFileNameWithoutExtension($scenario))
+      $pilotFiles += (Join-Path $pilotDir 'pilot.json')
+      if (-not (Test-Path -LiteralPath $deciderPython)) { continue }  # a missing pilot.json fails the verdict
+      $ErrorActionPreference = 'Continue'  # PowerShell 5.1 turns native stderr (model-loading progress) into errors
+      & $deciderPython -B (Join-Path $PSScriptRoot 'qa_pilot.py') $scenario --out $pilotDir 2>&1 | Out-File -LiteralPath "$pilotDir.log" -Encoding utf8
+      $pilotExit = $LASTEXITCODE
+      $ErrorActionPreference = 'Stop'
+      if ($pilotExit -eq 4) { break }  # the owner is at the PC: the verdict becomes DEFER
+      $env:MODOPS_QA_IDLE_S = '0'  # the owner was away when the first scenario started
+      $game.Refresh()
+      if ($game.HasExited) { $result.exited_after_s = [int]((Get-Date) - $game.StartTime).TotalSeconds; $result.exit_code = $game.ExitCode; break }
+    }
   }
+} finally {
+  $env:MODOPS_QA_IDLE_S = $idleSetting
 }
 if (-not $KeepRunning) { $result.remaining = @(Stop-QaGame $game) }
 Start-Sleep -Seconds 2
