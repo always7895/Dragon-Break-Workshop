@@ -13,11 +13,12 @@ This file is the single project contract for every coding agent (Claude Code, Co
 
 | Path | Contents |
 |---|---|
-| `tools/modops.py` | Modlist CLI (Python standard library only): SKSE loader prediction, Nexus update check, FOMOD-aware installer, plugin and master check |
+| `tools/modops.py` | Modlist CLI (Python standard library only): SKSE loader prediction, Nexus update check, FOMOD-aware installer, plugin and master check, snapshot/restore; every command can write a `--report` stage report |
+| `config/modops-rules.json` | Owner decisions as data (mod names and globs only), read by `modops.py` |
 | `scripts/runtime/` | MO2/Skyrim QA: `SkyrimQa.ps1` (library), `Invoke-QaLaunch.ps1` (observed launch), `qa_pilot.py` + `scenarios/` (System-One scenario driver), `qa_vision.py` (visual verdicts), `Probe-Mo2Vfs.ps1` |
 | `scripts/development/` | `Bounded-Native.ps1` runs native commands with limits, plus its test |
 | `scripts/check_public_privacy.py` | Privacy gate for public exports, plus its regression test |
-| `tests/` | `test_modops.py` |
+| `tests/` | `test_modops*.py` and the synthetic MO2 builder `mo2fixture.py` |
 | `docs/` | Mod source and best-available selection policies |
 | `localization/candidates/` | Staged Traditional Chinese localization candidates |
 | `.claude/skills/` | Project skills, also loaded by Pi: `project-maintenance`, `skyrim-runtime-qa`, `skyrim-mod-update` |
@@ -27,7 +28,7 @@ The Go supervisor, contracts, schemas, fixtures and receipts were retired on 202
 ## Build and test
 
 ```powershell
-python -B -m unittest discover -s tests -p "test_modops.py"
+python -B -m unittest discover -s tests -p "test_modops*.py"
 python -B scripts/test_check_public_privacy.py
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/development/Test-Bounded-Native.ps1
 ```

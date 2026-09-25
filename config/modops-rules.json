@@ -1,0 +1,6 @@
+{
+ "schema": "modops.rules.v1",
+ "translation_overlays": ["zz - FastLean V8 Unified Taiwan CHT Overlay", "CHT - *"],
+ "translation_mod": "CHT - Updated Mod Translations 20260925",
+ "lod_last": ["DynDOLOD.esp", "Occlusion.esp"]
+}

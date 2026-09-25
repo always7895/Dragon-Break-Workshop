@@ -14,6 +14,7 @@ Private tooling for the owner's Skyrim Special Edition modlist, run through Mod 
 | `python tools/modops.py plugins-check` | Find missing or late masters and plugins missing from `plugins.txt` |
 | `python tools/modops.py overrides` / `retranslate` | Find stale overlay files after an update; rebuild a translated plugin on the new version, keeping only its text |
 | `python tools/modops.py zhtw-check` | Report interface strings still in English or with Simplified-only characters |
+| `python tools/modops.py snapshot` / `restore` | Copy profile lists, `ModOrganizer.ini` or mod files with a SHA256 manifest; restore only after the copies verify |
 | `scripts/runtime/Invoke-QaLaunch.ps1` | One observed game launch: dialogs, SKSE logs, crash logs, formal-save check |
 | `scripts/runtime/qa_pilot.py` | Drive the game from a pre-authored scenario with a local System-One vision model |
 

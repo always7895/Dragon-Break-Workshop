@@ -12,15 +12,23 @@ Subcommands:
   activate       add plugins to plugins.txt and loadorder.txt as active (LOD plugins stay last)
   set-state      enable or disable mods in profile modlist.txt files
   probe-profile  copy a profile and enable one variant of every disabled SKSE-DLL mod for a load probe
+  snapshot       copy profile lists (and optionally ModOrganizer.ini or mod files) with a SHA256 manifest
+  restore        verify a snapshot against its manifest, then write it back and re-hash the destinations
 
-MO2 must not be running for commands that write profiles or mods.
+MO2, the game and the generators must not be running for commands that write profiles or mods.
+
+--report FILE writes a modops.stage-report.v1 JSON report. Exit codes: 0 PASS or SKIPPED, 1 FAIL,
+2 usage error, 3 NEEDS_HUMAN, 4 DEFER, 5 ROLLBACK_FAILED.
 """
 from __future__ import annotations
 
 import argparse
 import configparser
+import csv
 import datetime
 import fnmatch
+import hashlib
+import io
 import json
 import os
 import re
@@ -39,6 +47,173 @@ DEFAULT_MO2 = os.environ.get("MODOPS_MO2_ROOT", r"E:\Modding\Skyrim\MO2")
 SEVEN_ZIP = os.environ.get("MODOPS_7Z", r"C:\Program Files\7-Zip\7z.exe")
 NEXUS_API = "https://api.nexusmods.com/v2/graphql"
 NEXUS_GAME_ID = 1704  # skyrimspecialedition
+RULES_FILE = os.environ.get("MODOPS_RULES", str(Path(__file__).resolve().parents[1] / "config" / "modops-rules.json"))
+
+
+# ---------------------------------------------------------------- stage reports and errors
+
+class ModopsError(Exception):
+    """A refusal or failure with a stable code; main() maps `status` to the exit code."""
+
+    def __init__(self, code: str, msg: str, status: str = "FAIL"):
+        super().__init__(msg)
+        self.code, self.status = code, status
+
+
+EXIT_CODES = {"PASS": 0, "SKIPPED": 0, "FAIL": 1, "NEEDS_HUMAN": 3, "DEFER": 4, "ROLLBACK_FAILED": 5}
+
+
+def utc_now() -> str:
+    return datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+class StageReport:
+    """modops.stage-report.v1. The status is derived from the findings, never set by hand:
+    a finding escalated to ROLLBACK_FAILED wins, then any error (FAIL), then a finding escalated to DEFER,
+    then any human action (NEEDS_HUMAN), then an explicit skip (SKIPPED), otherwise PASS."""
+
+    def __init__(self, stage: str):
+        self.stage, self.started, self.finished = stage, utc_now(), None
+        self.inputs, self.outputs, self.findings, self.human_actions, self.rollback = {}, {}, [], [], {}
+        self.skipped = False
+
+    def add(self, code, severity="info", subject="", detail="", rule=None, escalate=None):
+        if severity not in ("info", "warn", "error") or escalate not in (None, "DEFER", "ROLLBACK_FAILED"):
+            raise ValueError(f"bad finding {code}: {severity}/{escalate}")
+        finding = {"code": code, "severity": severity, "subject": subject, "detail": detail, "rule": rule}
+        if escalate:
+            finding["escalate"] = escalate
+        self.findings.append(finding)
+        return finding
+
+    def human(self, code, text, url=None):
+        self.human_actions.append({"code": code, "text": text} | ({"url": url} if url else {}))
+
+    @staticmethod
+    def _hash(table, path):
+        path = Path(path)
+        table[str(path)] = sha256_file(path) if path.is_file() else None
+
+    def input(self, path):
+        self._hash(self.inputs, path)
+
+    def output(self, path):
+        self._hash(self.outputs, path)
+
+    @property
+    def status(self) -> str:
+        escalated = {f.get("escalate") for f in self.findings}
+        if "ROLLBACK_FAILED" in escalated:
+            return "ROLLBACK_FAILED"
+        if any(f["severity"] == "error" for f in self.findings):
+            return "FAIL"
+        if "DEFER" in escalated:
+            return "DEFER"
+        if self.human_actions:
+            return "NEEDS_HUMAN"
+        return "SKIPPED" if self.skipped else "PASS"
+
+    def record_error(self, exc: ModopsError):
+        if exc.status == "NEEDS_HUMAN":
+            self.human(exc.code, str(exc))
+        elif exc.status == "DEFER":
+            self.add(exc.code, "warn", detail=str(exc), escalate="DEFER")
+        else:
+            self.add(exc.code, "error", detail=str(exc), escalate="ROLLBACK_FAILED" if exc.status == "ROLLBACK_FAILED" else None)
+
+    def to_json(self) -> dict:
+        return {"schema": "modops.stage-report.v1", "stage": self.stage, "status": self.status, "started": self.started,
+                "finished": self.finished or utc_now(), "inputs": self.inputs, "outputs": self.outputs, "findings": self.findings,
+                "human_actions": self.human_actions, "rollback": self.rollback}
+
+
+_REPORTS: list[StageReport] = []
+
+
+def report() -> StageReport:
+    """The report of the running subcommand; library calls outside main() get a throwaway one."""
+    return _REPORTS[-1] if _REPORTS else StageReport("adhoc")
+
+
+def atomic_write(path: Path, data: bytes):
+    """Write <file>.modops-tmp, then os.replace it over the file, so an interruption leaves the original intact."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".modops-tmp")
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    report().output(path)
+
+
+def write_json(path, data):
+    atomic_write(Path(path), (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+
+
+# ---------------------------------------------------------------- owner rules (config/modops-rules.json)
+
+def name_pattern(pattern: str) -> re.Pattern:
+    """A rules name pattern: a case-insensitive glob, or a regular expression when prefixed with 're:'."""
+    return re.compile(pattern[3:] if pattern.startswith("re:") else fnmatch.translate(pattern), re.I)
+
+
+def name_matches(name: str, patterns) -> bool:
+    return any(name_pattern(p).fullmatch(name) for p in patterns)
+
+
+def _globs(value, key):
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be a list of non-empty strings")
+    for v in value:
+        try:
+            name_pattern(v)
+        except re.error as exc:
+            raise ModopsError("RULES_INVALID", f"rules: {key}: bad pattern {v!r}: {exc}") from None
+    return value
+
+
+def _text(value, key):
+    if not isinstance(value, str) or not value:
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be a non-empty string")
+    return value
+
+
+RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs}
+RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"]}
+
+
+def load_rules(path=None) -> dict:
+    """Owner decisions as data (mod names and globs only). Unknown keys, bad types or bad patterns fail closed."""
+    path = Path(path or RULES_FILE)
+    if not path.is_file():
+        return dict(RULES_DEFAULTS)
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ModopsError("RULES_INVALID", f"rules: {path.name}: {exc}") from None
+    if not isinstance(data, dict) or data.get("schema") != "modops.rules.v1":
+        raise ModopsError("RULES_INVALID", f"rules: {path.name}: schema must be modops.rules.v1")
+    unknown = sorted(set(data) - set(RULES_SCHEMA))
+    if unknown:
+        raise ModopsError("RULES_INVALID", f"rules: unknown keys {unknown}")
+    rules = dict(RULES_DEFAULTS)
+    for key, value in data.items():
+        rules[key] = RULES_SCHEMA[key](value, key)
+    report().input(path)
+    return rules
 
 
 def exe_version(major, minor, build, sub=0):
@@ -163,14 +338,28 @@ def skse_verdict(ind, ind_ex, compat, se_required, build_time, runtime=RUNTIME_1
 
 # ---------------------------------------------------------------- MO2 helpers
 
-def mo2_running() -> bool:
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq ModOrganizer.exe", "/NH"], capture_output=True, text=True).stdout
-    return "ModOrganizer.exe" in out
+# Processes that read or write the MO2 instance, its profiles or the game's Data view.
+GUARDED_TOOLS = ("ModOrganizer.exe", "SkyrimSE.exe", "skse64_loader.exe", "Pandora Behaviour Engine+.exe", "PGPatcher.exe",
+                 "SSEEdit*.exe", "DynDOLOD*.exe", "TexGen*.exe")
 
 
-def require_mo2_closed():
-    if mo2_running():
-        sys.exit("MO2 is running; close it first")
+def tasklist_csv() -> str:
+    """One `tasklist /FO CSV /NH` call (tests replace this function)."""
+    try:
+        return subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ModopsError("PROCESS_CHECK_FAILED", f"cannot list running processes: {exc}") from None
+
+
+def running_tools(csv_text: str) -> list[str]:
+    images = {row[0] for row in csv.reader(io.StringIO(csv_text)) if row}
+    return sorted(i for i in images if any(fnmatch.fnmatch(i.lower(), pat.lower()) for pat in GUARDED_TOOLS))
+
+
+def require_tools_closed():
+    found = running_tools(tasklist_csv())
+    if found:
+        raise ModopsError("TOOLS_RUNNING", f"close these first: {', '.join(found)}")
 
 
 def read_modlist(profile_dir: Path):
@@ -181,7 +370,7 @@ def read_modlist(profile_dir: Path):
 
 
 def write_modlist(path: Path, lines, newline):
-    path.write_text(newline.join(lines), encoding="utf-8", newline="")
+    atomic_write(path, newline.join(lines).encode("utf-8"))
 
 
 def mod_states(profile_dir: Path) -> dict[str, bool]:
@@ -233,7 +422,7 @@ def file_overrides(mo2: Path, profile: str, mod: str) -> dict[str, list[str]]:
     _, lines, _ = read_modlist(mo2 / "profiles" / profile)
     names = [l[1:] for l in lines if l[:1] in ("+", "-") and not l.endswith("_separator")]
     if mod not in names:
-        sys.exit(f"{profile}: mod not in modlist: {mod}")
+        raise ModopsError("MOD_NOT_IN_MODLIST", f"{profile}: mod not in modlist: {mod}")
     target = mo2 / "mods" / mod
     mine = {str(p.relative_to(target)).lower() for p in target.rglob("*") if p.is_file() and p.name.lower() != "meta.ini"}
     result: dict[str, list[str]] = {}
@@ -257,6 +446,7 @@ def cmd_overrides(args):
     for mod in args.mods:
         for winner, files in file_overrides(mo2, args.profile, mod).items():
             found += len(files)
+            report().add("OVERRIDDEN_FILES", "error", mod, f"{len(files)} files won by {winner}")
             print(f"{mod}: {len(files)} files won by {winner}")
             for rel in files[:args.show]:
                 print(f"    {rel}")
@@ -285,13 +475,15 @@ def cmd_skse_scan(args):
             if winner and d["verdict"] != "NOT_A_PLUGIN":
                 d["verdict"], d["detail"] = "OVERRIDDEN", f"file provided by higher-priority mod {winner}"
     if args.json:
-        Path(args.json).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+        write_json(args.json, rows)
     counts = {}
     for r in rows:
         for d in r["dlls"]:
             if d["verdict"] == "NOT_A_PLUGIN":
                 continue
             counts[d["verdict"]] = counts.get(d["verdict"], 0) + 1
+            if d["verdict"] in ("REJECT", "LEGACY_SE_ONLY") and r["enabled"]:
+                report().add("SKSE_" + d["verdict"], "warn", f"{r['mod']}/{d['rel']}", d.get("detail", ""))
             if args.only and d["verdict"] not in args.only:
                 continue
             state = {True: "+", False: "-", None: " "}[r["enabled"]]
@@ -353,8 +545,10 @@ def cmd_nexus_check(args):
                          "url": f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}?tab=files"})
         time.sleep(0.5)
     if args.json:
-        Path(args.json).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+        write_json(args.json, rows)
     for r in rows:
+        if r["newer"]:
+            report().add("NEXUS_NEWER", "info", r["mod"], f"{r['installed']} -> {r['latest']['version']}")
         if args.newer_only and not r["newer"]:
             continue
         flag = "1.7" if r["runtime_17_files"] else "   "
@@ -379,7 +573,7 @@ def extract(archive: Path, dest: Path):
         return
     result = subprocess.run([SEVEN_ZIP, "x", str(archive), f"-o{dest}", "-y"], capture_output=True, text=True)
     if result.returncode != 0:
-        sys.exit(f"7-Zip failed ({result.returncode}): {result.stderr.strip() or result.stdout[-400:]}")
+        raise ModopsError("EXTRACT_FAILED", f"7-Zip failed ({result.returncode}): {result.stderr.strip() or result.stdout[-400:]}")
 
 
 def find_ci(root: Path, rel: str) -> Path | None:
@@ -485,9 +679,9 @@ def cmd_install(args):
     archive = Path(args.archive)
     target = mo2 / "mods" / args.name
     if target.exists() and not args.force:
-        sys.exit(f"mod folder already exists: {target} (use --force to replace its contents)")
+        raise ModopsError("MOD_EXISTS", f"mod folder already exists: {target} (use --force to replace its contents)")
     if not args.dry_run and args.profile:
-        require_mo2_closed()
+        require_tools_closed()
     with tempfile.TemporaryDirectory(prefix="modops-install-") as tmp:
         tmp = Path(tmp)
         extract(archive, tmp)
@@ -501,7 +695,7 @@ def cmd_install(args):
             for kind, src, dst in copies:
                 source = find_ci(base, src)
                 if source is None:
-                    sys.exit(f"FOMOD source not found in archive: {src}")
+                    raise ModopsError("FOMOD_SOURCE_MISSING", f"FOMOD source not found in archive: {src}")
                 out = staging / Path(*[p for p in re.split(r"[\\/]+", dst) if p])
                 if kind == "folder":
                     shutil.copytree(source, out, dirs_exist_ok=True)
@@ -518,7 +712,7 @@ def cmd_install(args):
         rejected = [(p.name, info["detail"]) for p in staging.rglob("*.dll") if p.parent.name.lower() == "plugins"
                     for info in [skse_plugin_info(p)] if info["verdict"] in ("REJECT", "LEGACY_SE_ONLY")]
         if rejected and not args.allow_rejected:
-            sys.exit("SKSE would refuse: " + "; ".join(f"{n} ({d or 'legacy SE-only plugin'})" for n, d in rejected) + " — nothing installed")
+            raise ModopsError("SKSE_REJECT", "SKSE would refuse: " + "; ".join(f"{n} ({d or 'legacy SE-only plugin'})" for n, d in rejected) + " — nothing installed")
         files = [p.relative_to(staging) for p in staging.rglob("*") if p.is_file()]
         print(f"{len(files)} files -> {target}")
         for p in files[:40]:
@@ -526,7 +720,7 @@ def cmd_install(args):
         if len(files) > 40:
             print(f"  ... {len(files) - 40} more")
         if not files:
-            sys.exit("nothing to install")
+            raise ModopsError("EMPTY_INSTALL", "nothing to install")
         if args.dry_run:
             return
         if target.exists():
@@ -545,7 +739,7 @@ def cmd_install(args):
         if args.replace:
             idx = next((i for i, l in enumerate(lines) if l[1:] == args.replace), None)
             if idx is None:
-                sys.exit(f"{profile}: mod to replace not found: {args.replace}")
+                raise ModopsError("REPLACE_TARGET_MISSING", f"{profile}: mod to replace not found: {args.replace}")
             lines[idx] = "-" + args.replace
             lines.insert(idx, entry)
         else:
@@ -554,7 +748,7 @@ def cmd_install(args):
         print(f"{profile}: {entry}" + (f" (replacing {args.replace})" if args.replace else " (highest priority)"))
     plugins = sorted(f.name for f in target.iterdir() if f.suffix.lower() in (".esp", ".esm", ".esl"))
     if args.activate_plugins and plugins and args.profile and not args.disabled:
-        activate_plugins(mo2, args.profile, plugins)
+        activate_plugins(mo2, args.profile, plugins, load_rules(getattr(args, "rules", None))["lod_last"])
 
 
 # ---------------------------------------------------------------- plugins-check
@@ -635,10 +829,11 @@ def cmd_plugins_check(args):
         if name not in listed and src.parent.name != "Data":
             problems.append(("NOT_IN_PLUGINS_TXT", src.name, src.parent.name))
     for kind, plugin, detail in problems:
+        report().add(kind, "error", plugin, detail)
         print(f"{kind:20} {plugin:50} {detail}")
     print(f"{len(load)} active plugins checked; {len(problems)} problems")
     if args.json:
-        Path(args.json).write_text(json.dumps([dict(kind=k, plugin=p, detail=d) for k, p, d in problems], ensure_ascii=False, indent=1), encoding="utf-8")
+        write_json(args.json, [dict(kind=k, plugin=p, detail=d) for k, p, d in problems])
     return 1 if problems else 0
 
 
@@ -673,21 +868,22 @@ def cmd_zhtw_check(args):
             # the game's own UI strings (interface/translate_english.txt) and each mod's interface/translations/*_english.txt
             if p.is_file() and (rel == "interface/translate_english.txt" or (rel.startswith("interface/translations/") and rel.endswith("_english.txt"))):
                 winners.setdefault(rel, p)
-    report, total_left = [], 0
+    files, total_left = [], 0
     for name, path in sorted(winners.items()):
         rows = read_translation(path)
         english = [k for k, v in rows if re.search(r"[A-Za-z]{3}", v) and not re.search(r"[㐀-鿿]", v)]
         simplified = [k for k, v in rows if SIMPLIFIED_ONLY & set(v)]
         total_left += len(english)
-        report.append({"file": name, "mod": path.parts[len((mo2 / "mods").parts)], "strings": len(rows),
+        files.append({"file": name, "mod": path.parts[len((mo2 / "mods").parts)], "strings": len(rows),
                        "english": len(english), "simplified": len(simplified), "examples": (english + simplified)[:args.show]})
-    for r in report:
+    for r in files:
         if r["english"] or r["simplified"]:
+            report().add("ZHTW_UNTRANSLATED", "warn", r["file"], f"{r['english']} English, {r['simplified']} Simplified of {r['strings']} ({r['mod']})")
             print(f"{r['english']:4} EN {r['simplified']:3} SC /{r['strings']:4}  {r['file']}  ({r['mod']})  {r['examples']}")
-    print(f"{len(report)} translation files, {sum(1 for r in report if not r['english'] and not r['simplified'])} fully Chinese, "
+    print(f"{len(files)} translation files, {sum(1 for r in files if not r['english'] and not r['simplified'])} fully Chinese, "
           f"{total_left} English strings left")
     if args.json:
-        Path(args.json).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+        write_json(args.json, files)
 
 
 # ---------------------------------------------------------------- retranslate
@@ -806,7 +1002,9 @@ def retranslate(new: bytes, translated: bytes) -> tuple[bytes, dict]:
 
 def cmd_retranslate(args):
     merged, stats = retranslate(Path(args.new).read_bytes(), Path(args.translated).read_bytes())
-    Path(args.out).write_bytes(merged)
+    report().input(Path(args.new))
+    report().input(Path(args.translated))
+    atomic_write(Path(args.out), merged)
     print(f"{args.out}: {stats['records']} records, {stats['matched']} matched, {stats['text_copied']} text fields translated, "
           f"{stats['untranslated_new_records']} new records without a translation")
 
@@ -841,7 +1039,7 @@ def find_download(folders: list[Path], mod_id: int, version: str) -> Path | None
 
 def cmd_install_list(args):
     """Install every downloaded item of a nexus-download-list.json, replacing the old mod when it is still listed."""
-    require_mo2_closed()
+    require_tools_closed()
     mo2 = Path(args.mo2)
     folders = [Path(f) for f in args.downloads]
     items = json.loads(Path(args.list).read_text(encoding="utf-8"))
@@ -882,14 +1080,17 @@ def cmd_install_list(args):
 
 def cmd_activate(args):
     """Append plugins to the end of plugins.txt (active) and loadorder.txt, or activate them where already listed."""
-    require_mo2_closed()
-    activate_plugins(Path(args.mo2), args.profile, args.plugins)
+    require_tools_closed()
+    activate_plugins(Path(args.mo2), args.profile, args.plugins, load_rules(args.rules)["lod_last"])
 
 
-LOAD_LAST = ("dyndolod.esp", "occlusion.esp")  # generated LOD plugins must stay at the end of the load order
+LOAD_LAST = ("DynDOLOD.esp", "Occlusion.esp")  # generated LOD plugins must stay at the end of the load order
 
 
-def activate_plugins(mo2: Path, profiles, plugins):
+def activate_plugins(mo2: Path, profiles, plugins, load_last=LOAD_LAST):
+    def is_last(line):
+        return name_matches(line.lstrip("*"), load_last)
+
     for profile in profiles:
         pdir = mo2 / "profiles" / profile
         for name, marker in (("plugins.txt", "*"), ("loadorder.txt", "")):
@@ -903,16 +1104,16 @@ def activate_plugins(mo2: Path, profiles, plugins):
                     lines.append(marker + plugin)
                 elif marker:
                     lines[idx] = marker + lines[idx].lstrip("*")
-            last = [l for l in lines if l.lstrip("*").lower() in LOAD_LAST]
-            lines = [l for l in lines if l.lstrip("*").lower() not in LOAD_LAST] + last
-            path.write_text(nl.join(lines) + nl, encoding="utf-8", newline="")
+            last = [l for l in lines if is_last(l)]
+            lines = [l for l in lines if not is_last(l)] + last
+            atomic_write(path, (nl.join(lines) + nl).encode("utf-8"))
         print(f"{profile}: active {', '.join(plugins)}")
 
 
 # ---------------------------------------------------------------- set-state / probe-profile
 
 def cmd_set_state(args):
-    require_mo2_closed()
+    require_tools_closed()
     names = [n.strip() for n in args.mods] + ([l.strip() for l in Path(args.from_file).read_text(encoding="utf-8").splitlines() if l.strip()] if args.from_file else [])
     for profile in args.profile:
         path, lines, nl = read_modlist(Path(args.mo2) / "profiles" / profile)
@@ -928,7 +1129,7 @@ def cmd_set_state(args):
 
 
 def cmd_probe_profile(args):
-    require_mo2_closed()
+    require_tools_closed()
     mo2 = Path(args.mo2)
     source, dest = mo2 / "profiles" / args.source, mo2 / "profiles" / args.name
     states = mod_states(source)
@@ -956,9 +1157,87 @@ def cmd_probe_profile(args):
     print(f"{args.name}: enabled {len(chosen)} disabled SKSE-DLL mods for probing")
 
 
+# ---------------------------------------------------------------- snapshot / restore
+
+PROFILE_LISTS = ("modlist.txt", "plugins.txt", "loadorder.txt", "archives.txt")
+
+
+def safe_rel(rel: str) -> str:
+    """A relative path inside the MO2 root, as posix text; absolute paths and '..' fail closed."""
+    parts = [p for p in re.split(r"[\\/]+", rel) if p and p != "."]
+    if not parts or ".." in parts or re.match(r"^[A-Za-z]:", rel) or rel[:1] in ("/", "\\"):
+        raise ModopsError("BAD_PATH", f"not a path inside the MO2 root: {rel}")
+    return "/".join(parts)
+
+
+def cmd_snapshot(args):
+    mo2, out = Path(args.mo2), Path(args.out)
+    if (out / "manifest.json").exists():
+        raise ModopsError("SNAPSHOT_EXISTS", f"snapshot already exists: {out}")
+    rels = [f"profiles/{profile}/{name}" for profile in args.profile for name in PROFILE_LISTS
+            if (mo2 / "profiles" / profile / name).is_file()]
+    for profile in args.profile:
+        if not (mo2 / "profiles" / profile / "modlist.txt").is_file():
+            raise ModopsError("PROFILE_MISSING", f"profile has no modlist.txt: {profile}")
+    if args.ini:
+        rels.append("ModOrganizer.ini")
+    for rel in args.file or []:
+        rel = safe_rel(rel)
+        src = mo2 / rel
+        if src.is_dir():
+            rels += [p.relative_to(mo2).as_posix() for p in sorted(src.rglob("*")) if p.is_file()]
+        elif src.is_file():
+            rels.append(rel)
+        else:
+            raise ModopsError("SNAPSHOT_SOURCE_MISSING", f"not found: {rel}")
+    files = []
+    for rel in dict.fromkeys(rels):
+        data = (mo2 / rel).read_bytes()
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        (out / rel).write_bytes(data)
+        files.append({"src": rel, "copy": rel, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
+    write_json(out / "manifest.json", {"schema": "modops.snapshot.v1", "created": utc_now(), "mo2": str(mo2.resolve()), "files": files})
+    report().rollback = {"snapshot": str(out)}
+    print(f"{len(files)} files -> {out}")
+
+
+def cmd_restore(args):
+    snap, mo2 = Path(args.snapshot), Path(args.mo2)
+    try:
+        manifest = json.loads((snap / "manifest.json").read_bytes().decode("utf-8"))
+        if manifest.get("schema") != "modops.snapshot.v1" or not isinstance(manifest.get("files"), list):
+            raise ValueError("not a modops.snapshot.v1 manifest")
+    except (OSError, ValueError) as exc:
+        raise ModopsError("SNAPSHOT_INVALID", f"{snap}: {exc}") from None
+    if manifest.get("mo2") and Path(manifest["mo2"]) != mo2.resolve():
+        raise ModopsError("SNAPSHOT_OTHER_INSTANCE", f"snapshot was taken from {manifest['mo2']}, not {mo2.resolve()}")
+    report().rollback = {"snapshot": str(snap)}
+    chosen = [f for f in manifest["files"] if not args.only or any(fnmatch.fnmatch(f["src"].lower(), g.lower()) for g in args.only)]
+    blobs = []
+    for f in chosen:  # verify every copy before writing anything
+        src, copy = safe_rel(f["src"]), snap / safe_rel(f["copy"])
+        data = copy.read_bytes() if copy.is_file() else None
+        if data is None or len(data) != f["bytes"] or hashlib.sha256(data).hexdigest() != f["sha256"]:
+            raise ModopsError("SNAPSHOT_TAMPERED", f"snapshot copy missing or changed: {f['copy']}; nothing restored")
+        blobs.append((mo2 / src, data, f["sha256"]))
+    require_tools_closed()
+    try:
+        for dest, data, _ in blobs:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(dest, data)
+    except OSError as exc:
+        raise ModopsError("RESTORE_WRITE_FAILED", f"restore stopped part way: {exc}", "ROLLBACK_FAILED") from None
+    bad = [str(dest) for dest, _, digest in blobs if sha256_file(dest) != digest]
+    if bad:
+        raise ModopsError("RESTORE_VERIFY_MISMATCH", f"restored files do not match the snapshot: {bad}", "ROLLBACK_FAILED")
+    print(f"restored {len(blobs)} files from {snap}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mo2", default=DEFAULT_MO2, help="MO2 instance root (default %(default)s or MODOPS_MO2_ROOT)")
+    ap.add_argument("--report", help="write a modops.stage-report.v1 JSON report to this file")
+    ap.add_argument("--rules", default=None, help="owner rules file (default config/modops-rules.json or MODOPS_RULES)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("skse-scan"); p.add_argument("--profile"); p.add_argument("--json"); p.add_argument("--only", nargs="*"); p.set_defaults(func=cmd_skse_scan)
     p = sub.add_parser("nexus-check"); p.add_argument("--profile"); p.add_argument("--json"); p.add_argument("--dll-only", action="store_true")
@@ -981,8 +1260,30 @@ def main(argv=None):
     p = sub.add_parser("set-state"); p.add_argument("state", choices=["enable", "disable"]); p.add_argument("mods", nargs="*"); p.add_argument("--from-file")
     p.add_argument("--profile", nargs="+", required=True); p.set_defaults(func=cmd_set_state)
     p = sub.add_parser("probe-profile"); p.add_argument("--source", required=True); p.add_argument("--name", required=True); p.add_argument("--exclude", nargs="*", default=[]); p.set_defaults(func=cmd_probe_profile)
+    p = sub.add_parser("snapshot"); p.add_argument("--profile", nargs="+", required=True); p.add_argument("--ini", action="store_true")
+    p.add_argument("--file", nargs="*", help="extra MO2-relative files or folders"); p.add_argument("--out", required=True); p.set_defaults(func=cmd_snapshot)
+    p = sub.add_parser("restore"); p.add_argument("snapshot"); p.add_argument("--only", nargs="*", help="restore only sources matching these globs")
+    p.set_defaults(func=cmd_restore)
     args = ap.parse_args(argv)
-    sys.exit(args.func(args) or 0)
+    stage = StageReport(args.cmd)
+    _REPORTS.append(stage)
+    legacy = 0
+    try:
+        legacy = args.func(args) or 0
+    except ModopsError as exc:
+        print(str(exc), file=sys.stderr)
+        stage.record_error(exc)
+    except Exception as exc:
+        stage.add("UNHANDLED", "error", detail=f"{type(exc).__name__}: {exc}")
+        raise
+    finally:
+        _REPORTS.remove(stage)
+        stage.finished = utc_now()
+        if args.report:
+            Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.report).write_text(json.dumps(stage.to_json(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    code = EXIT_CODES[stage.status]
+    sys.exit(code or legacy)
 
 
 if __name__ == "__main__":
