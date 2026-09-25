@@ -1,6 +1,6 @@
 # v4.4.0 RC1 supervisor pipeline reference
 
-**Versioned product design, not a current run procedure.** Follow the [active registry](../config/project-event-registry.json) and [agent contract](../AGENTS.md): `CURRENT_EFFECTIVE_RUNTIME_AUTHORITY=ALL_FALSE`. This page does not configure the coding-agent harness. Current task ownership follows the [model-routing policy](../.pi/MODEL_ROUTING.md): Astra alone plans, reviews and accepts; explicitly admitted local Qwen executes bounded tasks. Historical product councils below do not grant coding-agent delegation or runtime authority.
+**Versioned product design, not a current run procedure.** Follow the [active registry](../config/project-event-registry.json) intersected with the [agent contract](../AGENTS.md) for runtime authority. This page does not configure the coding-agent harness. Current task ownership follows the single [model-routing contract](../.pi/MODEL_ROUTING.md): Astra controls architecture/integration/final acceptance; Herdr dispatches Luna for routine work, Terra for bounded implementation and Sol for difficult/high-risk review. Historical product councils below do not grant current delegation or runtime authority.
 
 Historical pipeline: deterministic core → executor → tests → optional sequential local advisory council → read-only reviewer → PASS/FAIL. AI output cannot override pin/test failures, protected-state drift, timeout, process residue or policy violations.
 

@@ -1,0 +1,50 @@
+{
+  "schema_version": "modops.modlist-candidate-catalog.v1",
+  "candidates": [
+    {
+      "id": "forum:synthetic-core",
+      "name": "Synthetic community forum core (not a real MOD)",
+      "category": "synthetic-example",
+      "dependencies": [],
+      "conflicts": [],
+      "quality_score": 500,
+      "vram_bytes": 1024,
+      "ram_bytes": 1024,
+      "install_bytes": 4096,
+      "cpu_load_weight": 1,
+      "plugin_class": "none",
+      "player_visible_text": false,
+      "zh_tw_ready": false
+    },
+    {
+      "id": "author-site:synthetic-addon",
+      "name": "Synthetic author-site addon (not a real MOD)",
+      "category": "synthetic-example",
+      "dependencies": ["forum:synthetic-core"],
+      "conflicts": [],
+      "quality_score": 480,
+      "vram_bytes": 1024,
+      "ram_bytes": 1024,
+      "install_bytes": 4096,
+      "cpu_load_weight": 1,
+      "plugin_class": "full",
+      "player_visible_text": true,
+      "zh_tw_ready": true
+    },
+    {
+      "id": "chat-community:synthetic-translation",
+      "name": "Synthetic chat-community translation (not a real MOD)",
+      "category": "synthetic-example",
+      "dependencies": ["author-site:synthetic-addon"],
+      "conflicts": [],
+      "quality_score": 460,
+      "vram_bytes": 1024,
+      "ram_bytes": 1024,
+      "install_bytes": 4096,
+      "cpu_load_weight": 1,
+      "plugin_class": "light",
+      "player_visible_text": true,
+      "zh_tw_ready": true
+    }
+  ]
+}

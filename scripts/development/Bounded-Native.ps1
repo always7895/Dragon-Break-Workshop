@@ -13,9 +13,11 @@ using Microsoft.Win32.SafeHandles;
 namespace ModOps.Development {
  public sealed class NativeResult {
   public string Reason="START_FAILED", Stdout="", Stderr="";
-  public int ExitCode=-1;
+  // These records are intentionally phase-specific: final cleanup never proves natural post-exit quiescence.
+  public string PostExitAccounting="NOT_OBSERVED", FinalCleanupAccounting="NOT_OBSERVED";
+  public int ExitCode=-1, RootProcessId=-1;
   public long ElapsedMilliseconds;
-  public bool ProcessTreeClean, StdoutUTF8Valid, StderrUTF8Valid;
+  public bool RootProcessExited, ProcessTreeClean, StdoutUTF8Valid, StderrUTF8Valid;
  }
  public static class BoundedNative {
   [StructLayout(LayoutKind.Sequential)] struct SA { public int Length; public IntPtr Descriptor; public int Inherit; }
@@ -73,7 +75,9 @@ namespace ModOps.Development {
     catch(DecoderFallbackException) { valid=false; return ""; }
    } }
   }
-  static bool Empty(IntPtr job) { Accounting a; return QueryInformationJobObject(job,1,out a,Marshal.SizeOf(typeof(Accounting)),IntPtr.Zero) && a.Active==0; }
+  enum JobAccountingState { QueryFailed, Empty, Active }
+  static JobAccountingState AccountingState(IntPtr job) { Accounting a; if(!QueryInformationJobObject(job,1,out a,Marshal.SizeOf(typeof(Accounting)),IntPtr.Zero))return JobAccountingState.QueryFailed; return a.Active==0?JobAccountingState.Empty:JobAccountingState.Active; }
+  static string AccountingLabel(string phase,JobAccountingState state) { return phase+"_"+(state==JobAccountingState.Empty?"EMPTY":state==JobAccountingState.Active?"ACTIVE":"QUERY_FAILED"); }
   public static NativeResult Run(string file,string[] args,string directory,int seconds,int limit) {
    NativeResult r=new NativeResult(); Stopwatch clock=Stopwatch.StartNew();
    IntPtr job=IntPtr.Zero,or=IntPtr.Zero,ow=IntPtr.Zero,er=IntPtr.Zero,ew=IntPtr.Zero,input=IntPtr.Zero,attributes=IntPtr.Zero,handles=IntPtr.Zero;
@@ -94,6 +98,7 @@ namespace ModOps.Development {
     StringBuilder command=new StringBuilder(Quote(file));foreach(string arg in args) { if(arg==null||arg.IndexOf('\0')>=0)return r;command.Append(' ').Append(Quote(arg)); }
     if(clock.ElapsedMilliseconds>=seconds*1000L) {r.Reason="DEADLINE_EXCEEDED";return r;}
     if(!CreateProcess(file,command,IntPtr.Zero,IntPtr.Zero,true,0x4|0x80000|0x08000000,IntPtr.Zero,directory,ref startup,out pi))return r;
+    r.RootProcessId=pi.ProcessID;
     if(!AssignProcessToJobObject(job,pi.Process)){r.Reason="CLEANUP_UNPROVEN";return r;} assigned=true;
     Close(ref ow);Close(ref ew);
     stdout=new FileStream(new SafeFileHandle(or,true),FileAccess.Read,8192,false);or=IntPtr.Zero;
@@ -105,20 +110,28 @@ namespace ModOps.Development {
      if(clock.ElapsedMilliseconds>=seconds*1000L){r.Reason="DEADLINE_EXCEEDED";break;}
      if(so.Overflow){r.Reason="STDOUT_LIMIT";break;}if(se.Overflow){r.Reason="STDERR_LIMIT";break;}
      uint wait=WaitForSingleObject(pi.Process,10);
-     if(wait==0){uint code;if(!GetExitCodeProcess(pi.Process,out code)){r.Reason="CLEANUP_UNPROVEN";}else{r.ExitCode=unchecked((int)code);if(code!=0)r.Reason="NONZERO_EXIT";}break;}
+     if(wait==0){uint code;if(!GetExitCodeProcess(pi.Process,out code)){r.Reason="CLEANUP_UNPROVEN";}else{r.RootProcessExited=true;r.ExitCode=unchecked((int)code);if(code!=0)r.Reason="NONZERO_EXIT";}break;}
      if(wait!=258){r.Reason="CLEANUP_UNPROVEN";break;}
     }
-    // Signaled root handles can precede job accounting convergence briefly.
-    Stopwatch settle=Stopwatch.StartNew();
-    while(r.Reason=="PASS"&&!Empty(job)&&settle.ElapsedMilliseconds<200)System.Threading.Thread.Sleep(10);
-    if(r.Reason=="PASS"&&!Empty(job))r.Reason="CLEANUP_UNPROVEN";
+    // Signaled root handles can precede job accounting convergence briefly. Record this natural observation separately from forced final cleanup.
+    if(r.Reason=="PASS") {
+     Stopwatch settle=Stopwatch.StartNew(); JobAccountingState postExit;
+     do { postExit=AccountingState(job); if(postExit==JobAccountingState.Active&&settle.ElapsedMilliseconds<200)System.Threading.Thread.Sleep(10); }
+     while(postExit==JobAccountingState.Active&&settle.ElapsedMilliseconds<200);
+     r.PostExitAccounting=AccountingLabel("POST_EXIT",postExit);
+     if(postExit!=JobAccountingState.Empty)r.Reason="CLEANUP_UNPROVEN";
+    }
    } catch { r.Reason="START_FAILED"; }
    finally {
     if(pi.Process!=IntPtr.Zero) {
      if(assigned)TerminateJobObject(job,1);else TerminateProcess(pi.Process,1);
-     Stopwatch cleanup=Stopwatch.StartNew();
-     while(assigned&&!Empty(job)&&cleanup.ElapsedMilliseconds<2000)System.Threading.Thread.Sleep(10);
-     r.ProcessTreeClean=assigned&&Empty(job);
+     Stopwatch cleanup=Stopwatch.StartNew(); JobAccountingState finalState=JobAccountingState.QueryFailed;
+     if(assigned) {
+      do { finalState=AccountingState(job); if(finalState==JobAccountingState.Active&&cleanup.ElapsedMilliseconds<2000)System.Threading.Thread.Sleep(10); }
+      while(finalState==JobAccountingState.Active&&cleanup.ElapsedMilliseconds<2000);
+      r.FinalCleanupAccounting=AccountingLabel("FINAL_CLEANUP",finalState);
+     }
+     r.ProcessTreeClean=assigned&&finalState==JobAccountingState.Empty;
      if(assigned&&!r.ProcessTreeClean)r.Reason="CLEANUP_UNPROVEN";
     }
     Close(ref ow);Close(ref ew);
@@ -164,6 +177,6 @@ function Invoke-BoundedNative {
   [string]$WorkingDirectory = $pwd.Path
  )
  try { $application = Resolve-BoundedApplication -FilePath $FilePath }
- catch { return [pscustomobject]@{Reason='START_FAILED';ExitCode=-1;Stdout='';Stderr='';ElapsedMilliseconds=0;ProcessTreeClean=$false;StdoutUTF8Valid=$false;StderrUTF8Valid=$false} }
+ catch { return [pscustomobject]@{Reason='START_FAILED';ExitCode=-1;RootProcessId=-1;RootProcessExited=$false;PostExitAccounting='NOT_STARTED';FinalCleanupAccounting='NOT_OBSERVED';Stdout='';Stderr='';ElapsedMilliseconds=0;ProcessTreeClean=$false;StdoutUTF8Valid=$false;StderrUTF8Valid=$false} }
  return [ModOps.Development.BoundedNative]::Run($application,$ArgumentList,$WorkingDirectory,$TimeoutSeconds,$MaxOutputBytes)
 }

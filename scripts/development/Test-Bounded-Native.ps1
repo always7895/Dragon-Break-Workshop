@@ -3,6 +3,17 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Bounded-Native.ps1')
 function Assert([bool]$condition,[string]$reason) { if (-not $condition) { throw "BOUNDED_NATIVE_TEST_FAILED:$reason" } }
+$observations = New-Object 'System.Collections.Generic.List[object]'
+function Record-Result([string]$name,$result) { [void]$observations.Add([pscustomobject]@{Name=$name;Result=$result}) }
+function Test-FreshOwnedResult($result,[string]$token) {
+ if ($result.Reason -cne 'PASS' -or -not $result.RootProcessExited -or $result.RootProcessId -le 0 -or -not $result.ProcessTreeClean -or $result.PostExitAccounting -cne 'POST_EXIT_EMPTY' -or $result.FinalCleanupAccounting -cne 'FINAL_CLEANUP_EMPTY') { return $false }
+ $pattern = '^INVOCATION=' + [regex]::Escape($token) + ';ROOT_PID=' + [regex]::Escape([string]$result.RootProcessId) + ';ROOT_START_UTC_TICKS=([0-9]+)\r?$'
+ return [regex]::IsMatch([string]$result.Stdout,$pattern,[Text.RegularExpressions.RegexOptions]::Multiline)
+}
+function Assert-ProcessAbsent([int]$processId,[Int64]$startUtcTicks,[string]$name) {
+ $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
+ Assert ($null -eq $process) ("OWNED_PROCESS_STILL_PRESENT:" + $name + ':' + $processId + ':' + $startUtcTicks)
+}
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('modops-owned-child-' + [Guid]::NewGuid().ToString('N'))
 $priorPath = $env:PATH
 $sentinel = $null
@@ -38,7 +49,8 @@ class SyntheticOwnedChild {
    case "stdout":for(int i=0;i<10000;i++)Console.Write(new string('x',1024));return 0;
    case "stderr":for(int i=0;i<10000;i++)Console.Error.Write(new string('y',1024));return 0;
    case "both":Task a=Task.Run(()=>{for(int i=0;i<10000;i++)Console.Write(new string('x',1024));});Task b=Task.Run(()=>{for(int i=0;i<10000;i++)Console.Error.Write(new string('y',1024));});Task.WaitAll(a,b);return 0;
-   case "descendant":ProcessStartInfo p=new ProcessStartInfo(typeof(SyntheticOwnedChild).Assembly.Location,"sleep");p.UseShellExecute=false;Process.Start(p);return 0;
+   case "identity":using(Process root=Process.GetCurrentProcess()){Console.WriteLine("INVOCATION="+args[1]+";ROOT_PID="+root.Id+";ROOT_START_UTC_TICKS="+root.StartTime.ToUniversalTime().Ticks);return 0;}
+   case "descendant":using(Process root=Process.GetCurrentProcess()){ProcessStartInfo p=new ProcessStartInfo(typeof(SyntheticOwnedChild).Assembly.Location,"sleep");p.UseShellExecute=false;using(Process child=Process.Start(p)){Console.WriteLine("ROOT_PID="+root.Id+";ROOT_START_UTC_TICKS="+root.StartTime.ToUniversalTime().Ticks+";DESCENDANT_PID="+child.Id+";DESCENDANT_START_UTC_TICKS="+child.StartTime.ToUniversalTime().Ticks);}return 0;}
   }
   return 8;
  }
@@ -53,7 +65,8 @@ class SyntheticOwnedChild {
  $arguments = @('echo','','with spaces','a"b','tail\','two\\"quotes',([string][char]0x65e5 + [char]0x672c))
  foreach ($application in @('synthetic-child.exe',$override)) {
   $r = Invoke-BoundedNative -FilePath $application -ArgumentList $arguments -TimeoutSeconds 10 -MaxOutputBytes 4096
-  Assert ($r.Reason -eq 'PASS' -and $r.ExitCode -eq 0 -and $r.ProcessTreeClean) ("NORMAL:" + ($r | ConvertTo-Json -Compress))
+  Record-Result ('normal_' + [IO.Path]::GetFileName($application)) $r
+  Assert ($r.Reason -eq 'PASS' -and $r.ExitCode -eq 0 -and $r.RootProcessExited -and $r.PostExitAccounting -ceq 'POST_EXIT_EMPTY' -and $r.FinalCleanupAccounting -ceq 'FINAL_CLEANUP_EMPTY' -and $r.ProcessTreeClean) ("NORMAL:" + ($r | ConvertTo-Json -Compress))
   Assert ($r.Stderr -ceq 'diagnostic') 'STDERR_SEPARATE'
   $lines = @($r.Stdout.TrimEnd([char[]]"`r`n") -split "`r?`n")
   $decoded = @($lines | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) })
@@ -63,16 +76,33 @@ class SyntheticOwnedChild {
   Assert ($decoded.Count -eq $arguments.Count) 'ARGUMENT_COUNT'
   for ($i=1; $i -lt $arguments.Count; $i++) { Assert ($decoded[$i] -ceq $arguments[$i]) "ARGUMENT_$i" }
  }
- foreach ($case in @(@('nonzero','NONZERO_EXIT'),@('sleep','DEADLINE_EXCEEDED'),@('stdout','STDOUT_LIMIT'),@('stderr','STDERR_LIMIT'),@('descendant','CLEANUP_UNPROVEN'))) {
+ foreach ($case in @(@('nonzero','NONZERO_EXIT'),@('sleep','DEADLINE_EXCEEDED'),@('stdout','STDOUT_LIMIT'),@('stderr','STDERR_LIMIT'))) {
   $r = Invoke-BoundedNative -FilePath $executable -ArgumentList @($case[0]) -TimeoutSeconds 1 -MaxOutputBytes 1024
+  Record-Result $case[0] $r
   Assert ($r.Reason -ceq $case[1]) $case[0]
   Assert ($r.ProcessTreeClean -and $r.ElapsedMilliseconds -lt 5000) 'BOUNDED_OWNED_CLEANUP'
   Assert ([Text.Encoding]::UTF8.GetByteCount($r.Stdout) -le 1024 -and [Text.Encoding]::UTF8.GetByteCount($r.Stderr) -le 1024) 'RETAINED_BYTE_LIMIT'
  }
+ $token = [Guid]::NewGuid().ToString('N')
+ $r = Invoke-BoundedNative -FilePath $executable -ArgumentList @('identity',$token) -TimeoutSeconds 10 -MaxOutputBytes 1024
+ Record-Result 'fresh_normal' $r
+ Assert (Test-FreshOwnedResult $r $token) 'FRESH_NORMAL_INVOCATION_AND_NATURAL_CLEANUP'
+ Assert (-not (Test-FreshOwnedResult $r ('stale-' + $token))) 'STALE_OR_MISMATCHED_RESULT_NOT_FRESH'
+ $normalMatch = [regex]::Match([string]$r.Stdout,'ROOT_START_UTC_TICKS=([0-9]+)')
+ Assert $normalMatch.Success 'FRESH_NORMAL_START_EVIDENCE'
+ Assert-ProcessAbsent $r.RootProcessId ([Int64]$normalMatch.Groups[1].Value) 'fresh_normal_root'
+ $r = Invoke-BoundedNative -FilePath $executable -ArgumentList @('descendant') -TimeoutSeconds 10 -MaxOutputBytes 1024
+ Record-Result 'descendant' $r
+ Assert ($r.Reason -ceq 'CLEANUP_UNPROVEN' -and $r.RootProcessExited -and $r.PostExitAccounting -ceq 'POST_EXIT_ACTIVE' -and $r.FinalCleanupAccounting -ceq 'FINAL_CLEANUP_EMPTY' -and $r.ProcessTreeClean) ('DESCENDANT_NONPASS_WITH_FINAL_CLEANUP:' + ($r | ConvertTo-Json -Compress))
+ $descendantMatch = [regex]::Match([string]$r.Stdout,'ROOT_PID=([0-9]+);ROOT_START_UTC_TICKS=([0-9]+);DESCENDANT_PID=([0-9]+);DESCENDANT_START_UTC_TICKS=([0-9]+)')
+ Assert ($descendantMatch.Success -and [Int32]$descendantMatch.Groups[1].Value -eq $r.RootProcessId) 'DESCENDANT_PID_START_EVIDENCE'
+ Assert-ProcessAbsent ([Int32]$descendantMatch.Groups[1].Value) ([Int64]$descendantMatch.Groups[2].Value) 'descendant_root'
+ Assert-ProcessAbsent ([Int32]$descendantMatch.Groups[3].Value) ([Int64]$descendantMatch.Groups[4].Value) 'descendant_child'
  $unicode = 'A' + [char]0x20ac + [char]0x65e5 + [char]0x672c + [char]0x8a9e + [char]0xd83d + [char]0xde00
  foreach ($stream in @('stdout','stderr')) {
   foreach ($case in @(@('raw-invalid',1,($stream.ToUpper()+'_INVALID_UTF8'),'', $false),@('raw-split',2,($stream.ToUpper()+'_LIMIT'),'', $false),@('raw-unicode',([Text.Encoding]::UTF8.GetByteCount($unicode)),'PASS',$unicode,$true),@('raw-invalid-nonzero',1,'NONZERO_EXIT','',$false))) {
    $r = Invoke-BoundedNative -FilePath $executable -ArgumentList @($case[0],$stream) -TimeoutSeconds 10 -MaxOutputBytes $case[1]
+   Record-Result ('utf8_' + $stream + '_' + $case[0]) $r
    $validField = $stream + 'UTF8Valid'
    $other = 'stderr'; if ($stream -eq 'stderr') { $other = 'stdout' }
    Assert ($r.Reason -ceq $case[2] -and $r.$stream -ceq $case[3] -and $r.$validField -eq $case[4]) ('UTF8_CONTRACT_'+$stream+'_'+$case[0])
@@ -84,17 +114,22 @@ class SyntheticOwnedChild {
   }
  }
  $r = Invoke-BoundedNative -FilePath $executable -ArgumentList @('both') -TimeoutSeconds 2 -MaxOutputBytes 1024
+ Record-Result 'both' $r
  Assert ($r.Reason -in @('STDOUT_LIMIT','STDERR_LIMIT')) 'CONCURRENT_STREAM_LIMIT'
  Assert ($r.ProcessTreeClean -and $r.ElapsedMilliseconds -lt 5000) 'CONCURRENT_CLEANUP'
  $r = Invoke-BoundedNative -FilePath (Join-Path $temporary 'missing.exe') -ArgumentList @() -TimeoutSeconds 1
- Assert ($r.Reason -eq 'START_FAILED') 'MISSING_EXECUTABLE'
+ Record-Result 'missing' $r
+ Assert ($r.Reason -eq 'START_FAILED' -and $r.RootProcessId -eq -1 -and -not $r.RootProcessExited -and $r.PostExitAccounting -ceq 'NOT_STARTED' -and $r.FinalCleanupAccounting -ceq 'NOT_OBSERVED' -and -not (Test-FreshOwnedResult $r 'missing')) 'MISSING_EXECUTABLE_NOT_FRESH'
  $info = New-Object Diagnostics.ProcessStartInfo
  $info.FileName = $executable
  $info.Arguments = 'sleep'
  $info.UseShellExecute = $false
  $sentinel = [Diagnostics.Process]::Start($info)
+ $sentinelStartUtcTicks = $sentinel.StartTime.ToUniversalTime().Ticks
  $r = Invoke-BoundedNative -FilePath $executable -ArgumentList @('sleep') -TimeoutSeconds 1 -MaxOutputBytes 1024
+ Record-Result 'owned_timeout_with_unrelated_sentinel' $r
  Assert ($r.Reason -eq 'DEADLINE_EXCEEDED' -and -not $sentinel.HasExited) 'ONLY_OWNED_CHILD_TERMINATED'
+ Record-Result 'unrelated_sentinel' ([pscustomobject]@{ProcessId=$sentinel.Id;StartUtcTicks=$sentinelStartUtcTicks;ExitedBeforeExplicitCleanup=$sentinel.HasExited})
  $sentinel.Kill()
  Assert ($sentinel.WaitForExit(2000)) 'SENTINEL_CLEANUP'
  $sentinel.Dispose()
@@ -107,4 +142,5 @@ class SyntheticOwnedChild {
  Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction Stop
 }
 Assert (-not (Test-Path -LiteralPath $temporary)) 'TEMPORARY_CLEANUP'
+Write-Host ('BOUNDED_NATIVE_RESULTS=' + ($observations | ConvertTo-Json -Compress -Depth 5))
 Write-Host 'BOUNDED_NATIVE_SYNTHETIC_BEHAVIOR=PASS'
