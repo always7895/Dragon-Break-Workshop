@@ -134,6 +134,20 @@ class CycleTests(unittest.TestCase):
         self.assertEqual((st["runtime"], st["profile-sync"], st["cleanup-mods"]), ("NOT_RUN", "NOT_RUN", "NOT_RUN"))
         self.assertNotIn("runtime", runner.names())
 
+    def test_needs_human_without_a_stated_action_still_stops(self):
+        # A blocking stage that ends NEEDS_HUMAN but names no human action must not let the chain run on to runtime,
+        # and next must not exit 0 with nothing printed.
+        runner = FakeRunner({"carry-over": {"status": "NEEDS_HUMAN"}})
+        code, cy = self.go(runner, self.cycle_argv())
+        st = self.statuses(cy)
+        self.assertEqual((code, cy["overall"], st["config-merge"], st["runtime"], st["cleanup-mods"]),
+                         (3, "NEEDS_HUMAN", "NOT_RUN", "NOT_RUN", "NOT_RUN"))
+        self.assertNotIn("runtime", runner.names())
+        code, lines = self.next_cmd()
+        self.assertEqual(code, 3)
+        self.assertTrue(lines and lines[0].startswith("HUMAN CYCLE_NEEDS_HUMAN: carry-over is NEEDS_HUMAN"), lines)
+        self.assertIn("update-cycle --resume", lines[0])
+
     def test_runtime_fail_gives_no_sync(self):
         runner = FakeRunner({"runtime": {"status": "FAIL", "crash": True,
                                          "findings": [{"code": "CRASH_LOG", "severity": "error", "subject": "crash", "detail": "x"}]}})

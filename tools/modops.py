@@ -4920,8 +4920,8 @@ def cmd_update_cycle(args):
         print(f"   {status}" + "".join(f"\n   {p['code']}: {p['detail']}" for p in e["problems"][:5]))
         if status in ("FAIL", "ROLLBACK_FAILED", "DEFER"):
             stopped = stage
-        elif status == "NEEDS_HUMAN" and stage not in NON_BLOCKING_STAGES and any(
-                h.get("code") not in NON_BLOCKING_HUMAN for h in e["human_actions"]):
+        elif status == "NEEDS_HUMAN" and stage not in NON_BLOCKING_STAGES and (not e["human_actions"] or any(
+                h.get("code") not in NON_BLOCKING_HUMAN for h in e["human_actions"])):  # no stated action: fail closed
             stopped = stage
         write_json(cycle_path, cycle_report(run, "RUNNING"))
     overall = worst("PASS", *[e["status"] for e in run.entries.values()])
@@ -4932,6 +4932,8 @@ def cmd_update_cycle(args):
     rep = report()
     for h in result["human_actions"]:
         rep.human(h.get("code", "HUMAN"), f"{h.get('stage')}: {h.get('text')}", h.get("url"))
+    if overall == "NEEDS_HUMAN" and not result["human_actions"]:  # the exit code must say so even when no stage named an action
+        rep.human("CYCLE_NEEDS_HUMAN", f"{stopped or 'a stage'} needs a human but recorded no action; read its reports")
     if overall in ("FAIL", "ROLLBACK_FAILED"):
         rep.add("CYCLE_" + overall, "error", stopped or "", f"stopped at {stopped}", escalate="ROLLBACK_FAILED" if overall == "ROLLBACK_FAILED" else None)
     elif overall == "DEFER":
@@ -4983,6 +4985,11 @@ def cmd_next(args):
     else:
         for h in cy.get("human_actions") or []:
             report().human(h.get("code", "HUMAN"), f"{h.get('stage')}: {h.get('text')}. Then run: {resume}", h.get("url"))
+    if not report().human_actions:  # never exit 0 with nothing printed for an unfinished cycle
+        stuck = next((s for s in stages if s.get("status") not in ("PASS", "SKIPPED")), {})
+        detail = "; ".join(f"{p.get('code')}: {p.get('detail')}" for p in (stuck.get("problems") or [])[:3])
+        report().human("CYCLE_" + str(overall), f"{stuck.get('stage')} is {stuck.get('status')} with no recorded human action"
+                       f"{': ' + detail if detail else ''}. Reports: {stuck.get('reports')}. Then run: {resume}")
     for h in report().human_actions:
         print(f"HUMAN {h['code']}: {h['text']}" + (f" {h['url']}" if h.get("url") else ""))
 
