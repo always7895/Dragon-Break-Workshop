@@ -34,7 +34,7 @@ $script:SolPiRoot = Join-Path $script:Root '.pi/git/github.com/NVlabs/SoL-Pi'
 $script:SolPiExtension = Join-Path $script:SolPiRoot 'src/sol-pi/index.ts'
 $script:SkillPaths = @(
     (Join-Path $HOME '.agents/skills/herdr/SKILL.md'),
-    (Join-Path $script:Root '.pi/skills/project-maintenance/SKILL.md')
+    (Join-Path $script:Root '.claude/skills/project-maintenance/SKILL.md')
 )
 $script:McpSkill = Join-Path $script:Root '.pi/npm/node_modules/pi-mcp-adapter/skills/mcp-scripting/SKILL.md'
 $script:ExtensionCandidates = [ordered]@{
@@ -683,7 +683,7 @@ function Invoke-LauncherRepairTests {
     $script:TypesafeEntry=Join-Path $script:Root '.pi/npm/node_modules/pi-typesafe/dist/index.js'
     $script:HerdrExtension=Join-Path $HOME '.pi/agent/extensions/herdr-agent-state.ts'
     $script:AttestationExtension=Join-Path $script:Root 'private-evidence/project-final/evidence/luna-launcher-bootstrap-25/launcher-startup-attestation.ts'
-    $script:SkillPaths=@((Join-Path $HOME '.agents/skills/herdr/SKILL.md'),(Join-Path $script:Root '.pi/skills/project-maintenance/SKILL.md'))
+    $script:SkillPaths=@((Join-Path $HOME '.agents/skills/herdr/SKILL.md'),(Join-Path $script:Root '.claude/skills/project-maintenance/SKILL.md'))
     function New-TestSignature([string]$Role,[bool]$Gui,[bool]$HighRisk,[bool]$FinalReview) {
         [pscustomobject][ordered]@{TASK_ID='fixture';TASK_ROLE=$Role;TASK_SUMMARY='Key-free local routing fixture';READ_ONLY=$FinalReview;IMPLEMENTATION_REQUIRED=(-not $FinalReview);GUI_REQUIRED=$Gui;WEB_REQUIRED=$false;MCP_REQUIRED=$false;GITHUB_REQUIRED=$false;BULK_ANALYSIS=$false;HIGH_RISK=$HighRisk;FINAL_REVIEW=$FinalReview;EXPECTED_OUTPUT='Bounded fixture result';WRITE_SCOPE=$(if($FinalReview){@()}else{@('private-evidence/project-final/evidence/luna-launcher-bootstrap-25/fixture')});EXTERNAL_WRITE_SCOPE=@()}
     }

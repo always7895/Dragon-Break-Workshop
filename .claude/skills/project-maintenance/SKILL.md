@@ -1,0 +1,64 @@
+---
+name: project-maintenance
+description: Maintains Skyrim-ModOps guidance, documentation and workspace layout, and retires or reorganizes files with minimal sufficient validation while preserving evidence, runtime boundaries and Git topology. Use when editing AGENTS.md, project skills, docs or the handoff, cleaning up or retiring files, reorganizing the workspace, or handing work to another session.
+---
+
+# Project maintenance
+
+AGENTS.md is the contract; this skill is the procedure. It grants no runtime, release or deletion permission of its own.
+
+## Where guidance lives
+
+Keep each fact in one place and link to it everywhere else.
+
+| Topic | Single source |
+|---|---|
+| Policy, authority, roles, commands, delivery rules | `AGENTS.md` |
+| Procedures for agents | `.claude/skills/<name>/SKILL.md` (Pi loads the same directory) |
+| Current state, blockers, next action | `.pi/HANDOFF.md` (local) |
+| Pi, Herdr and JEV routing details | `.pi/MODEL_ROUTING.md` (local) |
+| Documentation index | `docs/README.md` |
+| Workspace navigation | `../README.md` and `../WORKSPACE.json` at the workspace root |
+
+Don't copy live numbers (test counts, HEAD SHAs, spend totals, predecessor hashes) into several files. Tool-specific entry files such as `.codex/AGENTS.md` only point to `AGENTS.md`.
+
+## Workflow
+
+1. Name the deliverable and the exact files. Prefer updating current docs, skills and entry points over creating another framework.
+2. Inspect before changing: tracked or untracked, ignored, third-party, or immutable evidence. Preserve other people's uncommitted work; commit it on a branch first if it would otherwise be at risk.
+3. Back up local-only files you will replace into `.pi/handoffs/<task>/preimages/`. Tracked files need no copy; Git history is the backup.
+4. Edit on a topic branch (`develop/<task>-<yyyymmdd>`). A local edit is not an accepted checkpoint.
+5. Run the smallest checks that can fail for the change:
+   - Markdown: relative links resolve and each policy fact exists in one place.
+   - Go or contract changes: the affected package tests, then `go test -count=1 ./...` and `go vet ./...`.
+   - Workflow changes: `go test ./internal/githubcontract/`.
+   - Skills: frontmatter `name` matches the directory, uses lowercase and hyphens, at most 64 characters; the description is at most 1024 characters and says what the skill does and when to use it.
+6. Commit with an agent identity, push, and wait for CI on runner21. Report changed paths, observed results, remaining blockers and the next deliverable.
+
+## Retiring or moving files
+
+Identical bytes, age, clean `git status` or a missing text reference alone never prove a file is safe to remove.
+
+1. Tag the current state first, push the tag and confirm the remote tag SHA.
+2. Build the candidate list from code references, not names: a file is still needed if any kept `.go`, `.ps1`, `.py`, `.cmd`, workflow or JSON consumer mentions its path or unique basename. Manifests, docs and indexes don't count as consumers. Repeat until the kept set stops growing.
+3. Remove the candidates, then run the full Go suite, go vet, the PowerShell compatibility test and the privacy tests. Restore whatever a failure points to.
+4. Never remove linked worktrees, the shared `.git`, `private-evidence/` or unique evidence with filesystem commands. Prune a worktree only with `git worktree remove` after confirming its branch is pushed and clean.
+5. Large deletions need the owner's go-ahead in this session. List what goes, what stays and why, and how to restore it.
+
+## Handoff
+
+Rewrite `.pi/HANDOFF.md` instead of appending to it. Keep it under about 60 lines:
+
+- current branch, pushed SHA and CI result
+- what is done, what is running, what is blocked (with evidence paths)
+- the single next action and its prerequisites
+- open owner decisions
+
+Link to detailed evidence instead of pasting it. Earlier handoffs stay in `.pi/handoffs/` as history.
+
+## Scope drift
+
+- Before another helper or test iteration, name the deliverable it unblocks; if there is none, defer it and keep its evidence.
+- Repeated helper failures call for a smaller approach, not relaxed safety or a growing test matrix.
+- Local updates, checkpoint qualification, physical consolidation and release are separate states. A PASS in one never implies another.
+- The latest explicit owner instruction wins over old handoffs or reviewer suggestions.

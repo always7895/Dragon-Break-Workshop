@@ -2,7 +2,7 @@
 
 [專案簡介](../README-zh-TW.md) · [English overview](../README.md)
 
-本索引只協助導航，不新增權限。現行執行限制以[登錄檔](../config/project-event-registry.json)及 [AGENTS.md](../AGENTS.md) 為準；開發檢查、歷史 PASS 與產品介面都不是 runtime 或發布授權。
+本索引只協助導航，不新增權限。現行權限、角色與交付規則只以 [AGENTS.md](../AGENTS.md) 為準；歷史 PASS、舊登錄檔與產品介面都不是發布授權。完整的汰舊前狀態保存在 tag `archive/pre-renewal-20260925`。
 
 ## 依任務閱讀
 
@@ -12,8 +12,8 @@
 | 理解繁中覆蓋檢查 | [Localization validation](development/localization-validation.md) | 必要輸入、字串規則與 PASS 的限制；不代表實際翻譯 QA 完成 |
 | 理解衝突盤點（非修補） | [Conflict surface](development/conflict-surface-validation.md) | 六份 JSON 輸入、64 MiB／檔及 admissible 的界線；不選 winner、不產生 patch |
 | 理解載入順序候選（非套用） | [Load-order planning](development/load-order-planning.md) | 八份 JSON 輸入、完整候選與可接受計畫的區別；patch 需求不是修補檔 |
-| 確認政策與 checkpoint | [AGENTS](../AGENTS.md)、[Governance](PROJECT_GOVERNANCE.md) | 契約；治理保留機器鏡像及證據脈絡 |
-| 編碼代理入口 | [Coding-agent entry](../.codex/AGENTS.md) | 引用根契約，不另設一套政策 |
+| 確認政策與 checkpoint | [AGENTS](../AGENTS.md) | 唯一現行契約；[Governance](PROJECT_GOVERNANCE.md) 為歷史機器鏡像與證據脈絡 |
+| 代理作業程序 | [project-maintenance skill](../.claude/skills/project-maintenance/SKILL.md) | 文件、技能、交接與汰舊流程；Claude Code 與 Pi 共用 |
 | 通報安全問題 | [Security](../SECURITY.md) | 私下通報及發布限制 |
 | 理解精簡策略 | [Maintenance rationale](development/documentation-maintenance.md) | 最新來源、覆核範圍與未採用項目 |
 | 選擇／替換 MOD 與框架 | [自適應最佳可用方案](development/adaptive-best-available-policy.md) | 每階段重新比較，不固定 PBR／BFCO／品牌；重大替換須風險評估及 snapshot／rollback，權限不擴張 |

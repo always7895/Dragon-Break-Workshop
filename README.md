@@ -2,21 +2,21 @@
 
 [繁體中文](README-zh-TW.md) · [Documentation](docs/README.md)
 
-Development tooling for planning Skyrim mod operations, checking inputs and collecting validation evidence. This checkout is **not a qualified production release** or an installation package.
+Private tooling for planning, validating and running Skyrim Special Edition modlist operations through Mod Organizer 2, including Traditional Chinese localization and runtime QA. This checkout is **not a qualified production release** or an installation package.
 
 ## Current boundary
 
-The [active registry](config/project-event-registry.json) controls authority: its runtime safety-boundary flags are currently all false. Historical capabilities, old instructions and passing development tests do not authorize game/profile operations or release.
+[AGENTS.md](AGENTS.md) is the single project contract. The owner authorizes Skyrim-ModOps runtime work (`OWNER_FULL_SKYRIM_AUTHORIZED`) under snapshot, rollback and post-write verification rules. Native DLL changes stay locked, formal saves stay protected, and final acceptance, merging and public release belong to the owner. Historical receipts and older instructions are evidence, not current procedure.
 
 ## MOD sources
 
-Candidates may originate from **any community or author**, not only Nexus Mods or GitHub. The [source policy](docs/MOD-SOURCE-POLICY.md) separates open eligibility from provenance, permission, compatibility and safety checks. Source-neutral offline planning does not imply an implemented downloader or execution authorization.
+Candidates may come from **any community or author**, not only Nexus Mods or GitHub. The [source policy](docs/MOD-SOURCE-POLICY.md) keeps open eligibility separate from provenance, permission, compatibility and safety checks.
 
 ## Start here
 
-- [Contributing](CONTRIBUTING.md): bounded development and required checks.
-- [Agent contract](AGENTS.md) and [governance](docs/PROJECT_GOVERNANCE.md): policy and checkpoint requirements.
+- [Agent contract](AGENTS.md): authority, roles, build and test commands, delivery rules.
+- [Contributing](CONTRIBUTING.md): change and validation workflow.
 - [Security](SECURITY.md): private reporting and export restrictions.
-- [Historical notes and corrections](docs/history/README.md): evidence, not current procedures.
+- [Historical notes](docs/history/README.md): evidence, not current procedure. The full pre-renewal state is tagged `archive/pre-renewal-20260925`.
 
-The Go module declares no third-party module dependencies; this is not a claim that the whole workspace is dependency-free. See the [maintenance rationale](docs/development/documentation-maintenance.md). Public delivery requires separate clean-export, privacy and release qualification.
+The Go module has no third-party module dependencies. Public delivery needs a separate clean export, privacy check and release qualification.
