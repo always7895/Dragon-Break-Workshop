@@ -16,10 +16,10 @@ This file is the single project contract for every coding agent (Claude Code, Co
 | `cmd/modops-*` | CLI entry points: planners, verifiers, supervisor |
 | `internal/` | Go packages and their tests |
 | `config/`, `schemas/`, `fixtures/`, `validation/` | Contracts, schemas, fixtures and historical receipts |
-| `scripts/` | PowerShell and Python helpers; `scripts/development/Bounded-Native.ps1` runs native commands with limits |
+| `scripts/` | PowerShell and Python helpers; `scripts/development/Bounded-Native.ps1` runs native commands with limits; `scripts/runtime/SkyrimQa.ps1` drives MO2/Skyrim QA sessions |
 | `Run-*.cmd`, `Start-Here-*.cmd`, `packaging/` | RC-era supervisor launchers checked by `internal/entrycontract`; keep them in place |
 | `docs/` | Documentation; start at `docs/README.md` |
-| `.claude/skills/` | Project skills, also loaded by Pi |
+| `.claude/skills/` | Project skills, also loaded by Pi: `project-maintenance`, `skyrim-runtime-qa` |
 
 ## Build and test
 

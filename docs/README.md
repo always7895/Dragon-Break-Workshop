@@ -14,6 +14,7 @@
 | 理解載入順序候選（非套用） | [Load-order planning](development/load-order-planning.md) | 八份 JSON 輸入、完整候選與可接受計畫的區別；patch 需求不是修補檔 |
 | 確認政策與 checkpoint | [AGENTS](../AGENTS.md) | 唯一現行契約；[Governance](PROJECT_GOVERNANCE.md) 為歷史機器鏡像與證據脈絡 |
 | 代理作業程序 | [project-maintenance skill](../.claude/skills/project-maintenance/SKILL.md) | 文件、技能、交接與汰舊流程；Claude Code 與 Pi 共用 |
+| 執行遊戲 QA | [skyrim-runtime-qa skill](../.claude/skills/skyrim-runtime-qa/SKILL.md) | 透過 MO2 啟動 QA profile、鍵盤操作、存讀檔、截圖與正式存檔保護檢查 |
 | 通報安全問題 | [Security](../SECURITY.md) | 私下通報及發布限制 |
 | 理解精簡策略 | [Maintenance rationale](development/documentation-maintenance.md) | 最新來源、覆核範圍與未採用項目 |
 | 選擇／替換 MOD 與框架 | [自適應最佳可用方案](development/adaptive-best-available-policy.md) | 每階段重新比較，不固定 PBR／BFCO／品牌；重大替換須風險評估及 snapshot／rollback，權限不擴張 |

@@ -1,0 +1,148 @@
+﻿# Dot-source library for Skyrim runtime QA sessions launched through MO2.
+# Proven on 2026-09-25 (private-evidence/project-final/evidence/claude-oar-canary-01 and claude-t2t3-01).
+# Paths default to the owner's instance; override with MODOPS_MO2_ROOT and MODOPS_FORMAL_SAVES_BASELINE.
+Set-StrictMode -Version Latest
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+
+$script:Mo2Root = if ($env:MODOPS_MO2_ROOT) { $env:MODOPS_MO2_ROOT } else { 'E:\Modding\Skyrim\MO2' }
+$script:ScanCodes = @{ W = 0x11; A = 0x1E; S = 0x1F; D = 0x20; E = 0x12; R = 0x13; Enter = 0x1C; Esc = 0x01; Tab = 0x0F; Space = 0x39; F5 = 0x3F; F9 = 0x43; Tilde = 0x29; Up = 0xC8; Down = 0xD0 }
+
+if (-not ('ModOps.SkyrimQaNative' -as [type])) {
+  Add-Type -Namespace ModOps -Name SkyrimQaNative -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public System.IntPtr dwExtraInfo; }
+[StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public System.IntPtr dwExtraInfo; }
+[StructLayout(LayoutKind.Explicit)] public struct INPUT { [FieldOffset(0)] public uint type; [FieldOffset(8)] public MOUSEINPUT mi; [FieldOffset(8)] public KEYBDINPUT ki; }
+[DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int cmd);
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);
+public static uint ScanKey(ushort scan, bool up) {
+  // DirectInput codes above 0x7F are extended keys: send the base scan code with KEYEVENTF_EXTENDEDKEY.
+  bool extended = scan > 0x7F;
+  INPUT[] i = new INPUT[1]; i[0].type = 1; i[0].ki.wScan = (ushort)(extended ? scan - 0x80 : scan);
+  i[0].ki.dwFlags = 0x0008u | (up ? 0x0002u : 0u) | (extended ? 0x0001u : 0u);
+  return SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+}
+public static uint MouseMove(int dx, int dy) {
+  INPUT[] i = new INPUT[1]; i[0].type = 0; i[0].mi.dx = dx; i[0].mi.dy = dy; i[0].mi.dwFlags = 0x0001u;
+  return SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+}
+'@
+}
+# Screen capture must use physical pixels: a DPI-unaware process copies only the top-left logical area of a scaled screen.
+[void][ModOps.SkyrimQaNative]::SetProcessDPIAware()
+
+function Save-QaScreen([string]$Path, [int]$Width = 1280) {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen(0, 0, 0, 0, $b.Size)
+  $small = New-Object System.Drawing.Bitmap $bmp, (New-Object System.Drawing.Size $Width, ([int]($Width * $b.Height / $b.Width)))
+  $small.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+  $g.Dispose(); $bmp.Dispose(); $small.Dispose()
+  $Path
+}
+
+# Mean absolute per-channel difference (0-255) sampled on an 8-pixel grid. Idle noise is about 1; walking a few metres is 40+.
+function Get-QaImageDifference([string]$A, [string]$B) {
+  $x = New-Object System.Drawing.Bitmap $A; $y = New-Object System.Drawing.Bitmap $B
+  $sum = 0.0; $n = 0
+  for ($j = 0; $j -lt $x.Height; $j += 8) {
+    for ($i = 0; $i -lt $x.Width; $i += 8) {
+      $p = $x.GetPixel($i, $j); $q = $y.GetPixel($i, $j)
+      $sum += [math]::Abs($p.R - $q.R) + [math]::Abs($p.G - $q.G) + [math]::Abs($p.B - $q.B); $n += 3
+    }
+  }
+  $x.Dispose(); $y.Dispose()
+  [math]::Round($sum / $n, 2)
+}
+
+# A process started in the background cannot take the foreground; an Alt tap lifts that restriction.
+function Set-QaForeground($Process) {
+  $h = $Process.MainWindowHandle
+  if ($h -eq [IntPtr]::Zero) { return $false }
+  [ModOps.SkyrimQaNative]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+  [ModOps.SkyrimQaNative]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+  [void][ModOps.SkyrimQaNative]::ShowWindow($h, 9)
+  [void][ModOps.SkyrimQaNative]::SetForegroundWindow($h)
+  Start-Sleep -Milliseconds 400
+  [ModOps.SkyrimQaNative]::GetForegroundWindow() -eq $h
+}
+
+# Skyrim reads the keyboard through DirectInput, which ignores virtual-key input; send hardware scan codes.
+function Send-QaKey([string]$Name, [int]$HoldMs = 80) {
+  if (-not $script:ScanCodes.ContainsKey($Name)) { throw "unknown key $Name" }
+  $sc = [uint16]$script:ScanCodes[$Name]
+  [void][ModOps.SkyrimQaNative]::ScanKey($sc, $false)
+  Start-Sleep -Milliseconds $HoldMs
+  [void][ModOps.SkyrimQaNative]::ScanKey($sc, $true)
+}
+
+# Relative mouse movement (camera turn). Absolute positioning does not move Skyrim's DirectInput cursor.
+function Send-QaMouseMove([int]$Dx, [int]$Dy, [int]$Steps = 10) {
+  for ($k = 0; $k -lt $Steps; $k++) { [void][ModOps.SkyrimQaNative]::MouseMove([int]($Dx / $Steps), [int]($Dy / $Steps)); Start-Sleep -Milliseconds 15 }
+}
+
+# Starts a configured MO2 executable (for example 'SKSE') on a profile and returns the SkyrimSE process.
+function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$TimeoutSec = 90) {
+  if (@(Get-Process -Name ModOrganizer, SkyrimSE, skse64_loader -ErrorAction SilentlyContinue).Count) { throw 'MO2 or the game is already running' }
+  Start-Process -FilePath (Join-Path $script:Mo2Root 'ModOrganizer.exe') -ArgumentList @('-p', "`"$ProfileName`"", 'run', '-e', "`"$Executable`"") | Out-Null
+  $deadline = (Get-Date).AddSeconds($TimeoutSec)
+  while ((Get-Date) -lt $deadline) {
+    $g = Get-Process -Name SkyrimSE -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($g) { return $g }
+    Start-Sleep -Milliseconds 500
+  }
+  throw "SkyrimSE did not start within $TimeoutSec s"
+}
+
+# Closes the recorded game through its window, then waits for MO2 to exit on its own.
+function Stop-QaGame($Process, [int]$TimeoutSec = 45) {
+  if ($Process -and -not $Process.HasExited) {
+    [void]$Process.CloseMainWindow()
+    if (-not $Process.WaitForExit($TimeoutSec * 1000)) {
+      $still = Get-Process -Id $Process.Id -ErrorAction SilentlyContinue
+      if ($still -and $still.StartTime -eq $Process.StartTime) { Stop-Process -Id $Process.Id -Force }
+    }
+  }
+  $deadline = (Get-Date).AddSeconds(60)
+  while (@(Get-Process -Name ModOrganizer -ErrorAction SilentlyContinue).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+  @(Get-Process -Name SkyrimSE, ModOrganizer, skse64_loader -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName):$($_.Id)" })
+}
+
+# Re-hashes every file under the formal save roots and compares with the baseline JSON (roots, count, files[path, sha256]).
+function Test-QaFormalSaves([string]$Baseline = $env:MODOPS_FORMAL_SAVES_BASELINE) {
+  if (-not $Baseline) { throw 'pass -Baseline or set MODOPS_FORMAL_SAVES_BASELINE' }
+  $base = Get-Content -LiteralPath $Baseline -Raw | ConvertFrom-Json
+  $expected = @{}; foreach ($f in $base.files) { $expected[$f.path.ToLowerInvariant()] = $f.sha256 }
+  $current = @{}
+  foreach ($root in $base.roots) {
+    if (Test-Path -LiteralPath $root) {
+      Get-ChildItem -LiteralPath $root -File -Recurse -Force | ForEach-Object { $current[$_.FullName.ToLowerInvariant()] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+    }
+  }
+  $added = @($current.Keys | Where-Object { -not $expected.ContainsKey($_) })
+  $removed = @($expected.Keys | Where-Object { -not $current.ContainsKey($_) })
+  $changed = @($expected.Keys | Where-Object { $current.ContainsKey($_) -and $current[$_] -ne $expected[$_] })
+  New-Object PSObject -Property ([ordered]@{ Pass = (-not ($added.Count + $removed.Count + $changed.Count)); Current = $current.Count; Added = $added; Removed = $removed; Changed = $changed })
+}
+
+# Runs Probe-Mo2Vfs.ps1 inside MO2's virtual file system and returns the parsed result.
+# Under usvfs PowerShell 7 exits silently and module autoloading fails, so the probe runs in Windows PowerShell 5.1 with .NET hashing.
+function Invoke-QaVfsProbe([string]$ProfileName, [string[]]$DataPaths, [string]$OutFile, [int]$TimeoutSec = 150) {
+  if (@(Get-Process -Name ModOrganizer, SkyrimSE -ErrorAction SilentlyContinue).Count) { throw 'MO2 or the game is already running' }
+  $probe = Join-Path $PSScriptRoot 'Probe-Mo2Vfs.ps1'
+  if ("$probe$OutFile$($DataPaths -join '')" -match '\s') { throw 'probe, output and Data paths must not contain spaces' }
+  $shell = [IO.Path]::Combine($env:WINDIR, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  $probeArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File $probe -Out $OutFile -Paths $($DataPaths -join '|')"
+  Start-Process -FilePath (Join-Path $script:Mo2Root 'ModOrganizer.exe') -ArgumentList @('-p', "`"$ProfileName`"", 'run', "`"$shell`"", '-a', "`"$probeArgs`"") | Out-Null
+  $deadline = (Get-Date).AddSeconds($TimeoutSec)
+  while (-not (Test-Path -LiteralPath $OutFile) -and -not (Test-Path -LiteralPath "$OutFile.error") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+  $closeDeadline = (Get-Date).AddSeconds(60)
+  while (@(Get-Process -Name ModOrganizer -ErrorAction SilentlyContinue).Count -and (Get-Date) -lt $closeDeadline) { Start-Sleep -Milliseconds 500 }
+  if (Test-Path -LiteralPath "$OutFile.error") { throw ("VFS probe failed: " + (Get-Content -LiteralPath "$OutFile.error" -Raw)) }
+  if (-not (Test-Path -LiteralPath $OutFile)) { throw 'VFS probe produced no output' }
+  Get-Content -LiteralPath $OutFile -Raw | ConvertFrom-Json
+}
