@@ -642,7 +642,8 @@ def cmd_plugins_check(args):
 
 # ---------------------------------------------------------------- zhtw-check
 
-SIMPLIFIED_ONLY = set("这们个为时来说对发会过没还进开关选择设显称装备级务战斗击伤药书门马龙剑与从众听读写记译让话语认识钱银铁钢锁链宝图帮军护杀给经结绿红蓝黄练")
+# Characters that exist only in Simplified Chinese; ambiguous ones (斗 as in 斗篷, 于, 后, 里, 面) are left out.
+SIMPLIFIED_ONLY = set("这们个为时来说对发会过没还进开关选择设显称装备级务战击伤药书门马龙剑与从众听读写记译让话语认识钱银铁钢锁链宝图帮军护杀给经结绿红蓝黄练")
 
 
 def read_translation(path: Path) -> list[tuple[str, str]]:

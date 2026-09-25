@@ -141,8 +141,20 @@ def main():
     started = time.time()
     if not focus_game():
         sys.exit("Skyrim window not found")
+    in_world_since = None
     while time.time() - started < sc.get("timeout_s", 300):
         st = sc["states"][state]
+        # "duration_s": once the scenario has spent this long in states marked "timed", run "on_duration" and stop.
+        if st.get("timed"):
+            in_world_since = in_world_since or time.time()
+            if time.time() - in_world_since >= sc.get("duration_s", 600):
+                log = {"t": round(time.time() - started, 1), "state": state, "infer_ms": 0, "answers": []}
+                run_action(sc.get("on_duration", {}), log)
+                decisions.append(log)
+                state = sc.get("on_duration", {}).get("goto", state)
+                in_world_since = None
+                sc["duration_s"] = float("inf")
+                continue
         ticks += 1
         t0 = time.time()
         frame = ImageGrab.grab()

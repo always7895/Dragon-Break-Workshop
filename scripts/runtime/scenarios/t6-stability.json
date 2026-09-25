@@ -1,0 +1,41 @@
+{
+ "name": "t6-stability",
+ "description": "T6: continue the latest save, then walk and turn in the world for duration_s seconds (pausing whenever the HUD is gone), quicksave and confirm control returns.",
+ "timeout_s": 1200,
+ "duration_s": 600,
+ "min_confidence": 0.75,
+ "start": "menu",
+ "on_duration": {"keys": ["F5"], "wait_s": 4, "goto": "saved"},
+ "states": {
+  "menu": {
+   "rules": [
+    {"ask": "Is a red health bar visible near the bottom-left corner of the screen?", "yes": {"wait_s": 2, "goto": "walk"}},
+    {"ask": "Is a small confirmation box with an 'Enter' key prompt visible near the bottom of the screen?", "yes": {"keys": ["Enter"], "wait_s": 5}},
+    {"ask": "Is a vertical list of menu text options visible on the right side of the screen?", "yes": {"keys": ["Enter"], "wait_s": 2}}
+   ],
+   "otherwise": {"wait_s": 2}
+  },
+  "walk": {
+   "timed": true,
+   "rules": [
+    {"ask": "Is a vertical list of menu text options visible on the right side of the screen?", "yes": {"keys": ["Esc"], "wait_s": 1}},
+    {"ask": "Is a red health bar visible near the bottom-left corner of the screen?", "yes": {"keys": [["W", 2500]], "goto": "turn"}}
+   ],
+   "otherwise": {"wait_s": 2}
+  },
+  "turn": {
+   "timed": true,
+   "rules": [
+    {"ask": "Is a red health bar visible near the bottom-left corner of the screen?", "yes": {"mouse": [900, 0], "chord": [["W", "LAlt"], 1500], "goto": "walk"}}
+   ],
+   "otherwise": {"wait_s": 2}
+  },
+  "saved": {
+   "rules": [
+    {"ask": "Is a red health bar visible near the bottom-left corner of the screen?", "yes": {"done": "PASS"}}
+   ],
+   "max_ticks": 8,
+   "on_max": {"done": "FAIL_NO_HUD_AFTER_SAVE"}
+  }
+ }
+}
