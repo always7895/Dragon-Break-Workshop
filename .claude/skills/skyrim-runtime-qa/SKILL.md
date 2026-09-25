@@ -61,6 +61,16 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
    - Diff the QA and formal profiles against the snapshot. MO2 rewrites `plugins.txt` (header and line endings) on every launch; that's expected.
    - Anything touching the formal profile or formal saves is a stop-and-restore event.
 
+## Performance
+
+- Frame times come from Intel PresentMon 2.6.0 at `E:\Modding\Skyrim\Tools\PresentMon\PresentMon-2.6.0-x64.exe`. It is MIT-licensed; SHA256 `b2a706bc…88f1af` is from the GitHub release digest.
+- Run it next to a pilot scenario:
+  `PresentMon-2.6.0-x64.exe --process_name SkyrimSE.exe --output_file frames.csv --timed 180 --terminate_after_timed --no_console_stats --stop_existing_session`
+  together with `qa_pilot.py scenarios/t6-stability.json --duration 150`.
+- Drop the first 30 s (menu and load). From `MsBetweenPresents` report the average FPS, 1 % low, p99 and the count of frames over 50 ms. Compare `MsCPUBusy` with `MsGPUBusy` to find the bottleneck.
+- Baseline (2026-09-25, interior, 4K 240 Hz borderless, RTX 5090 with VRAM free): 240 FPS average, 1 % low about 172, p99 4.8 ms, CPU-bound (CPU 4.0 ms against GPU 2.8 ms).
+- SSE Display Tweaks is disabled until its 1.7 build is installed. Until then, `skyrim.ini` `[HAVOK] fMaxTime=0.0041667` (1/240) keeps physics in step with the 240 FPS frame rate. Remove it once Display Tweaks (FramerateLimit=144, havok fix) is back.
+
 ## Known pitfalls
 
 - **Screenshots:** a DPI-unaware process captures only the top-left 2560×1440 of the 150 %-scaled 4K screen, so menus look missing. `SkyrimQa.ps1` calls `SetProcessDPIAware` for this reason.

@@ -121,6 +121,7 @@ def main():
     ap.add_argument("--model", default=MODEL)
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--save-frames", action="store_true", help="keep every frame, not only the ones where an action fired")
+    ap.add_argument("--duration", type=float, help="override the scenario's duration_s")
     args = ap.parse_args()
 
     import torch
@@ -130,6 +131,8 @@ def main():
     from decider.vision import VisionDecisionModel
 
     sc = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
+    if args.duration:
+        sc["duration_s"] = args.duration
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     device = "cuda" if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 5 * 2**30 else "cpu"
     sys.path.insert(0, str(Path(__file__).resolve().parent))
