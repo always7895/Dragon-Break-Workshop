@@ -6,7 +6,10 @@ Subcommands:
   install        install an archive (zip/7z/rar, FOMOD aware) as an MO2 mod and add it to profiles
   install-list   install every downloaded entry of a Nexus download list, replacing the old mods
   plugins-check  find active plugins with missing or later-loading masters, and plugins missing from plugins.txt
-  activate       add plugins to the end of plugins.txt and loadorder.txt as active
+  overrides      list files of a mod that higher-priority enabled mods override (stale overlays after an update)
+  zhtw-check     report interface translation strings still in English or with Simplified-only characters
+  retranslate    rebuild a translated plugin from the updated original, copying only its text fields
+  activate       add plugins to plugins.txt and loadorder.txt as active (LOD plugins stay last)
   set-state      enable or disable mods in profile modlist.txt files
   probe-profile  copy a profile and enable one variant of every disabled SKSE-DLL mod for a load probe
 
@@ -29,6 +32,7 @@ import tempfile
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 
 DEFAULT_MO2 = os.environ.get("MODOPS_MO2_ROOT", r"E:\Modding\Skyrim\MO2")
@@ -218,6 +222,48 @@ def overridden_files(mo2: Path, profile: str) -> dict[tuple[str, str], str]:
             elif line[0] == "+":
                 winners[rel] = line[1:]
     return shadowed
+
+
+def file_overrides(mo2: Path, profile: str, mod: str) -> dict[str, list[str]]:
+    """Winning higher-priority enabled mod -> the loose files of `mod` it overrides (lower-case relative paths).
+
+    A freshly updated mod whose scripts or translations are overridden by an older overlay shows a version mismatch
+    in game (for example an MCM reporting the old script version next to the new DLL), so check this after updates.
+    """
+    _, lines, _ = read_modlist(mo2 / "profiles" / profile)
+    names = [l[1:] for l in lines if l[:1] in ("+", "-") and not l.endswith("_separator")]
+    if mod not in names:
+        sys.exit(f"{profile}: mod not in modlist: {mod}")
+    target = mo2 / "mods" / mod
+    mine = {str(p.relative_to(target)).lower() for p in target.rglob("*") if p.is_file() and p.name.lower() != "meta.ini"}
+    result: dict[str, list[str]] = {}
+    for line in lines[:lines.index(next(l for l in lines if l[1:] == mod))]:  # entries above = higher priority
+        if not line.startswith("+") or line.endswith("_separator"):
+            continue
+        other = mo2 / "mods" / line[1:]
+        if not other.is_dir():
+            continue
+        hits = sorted(rel for rel in (str(p.relative_to(other)).lower() for p in other.rglob("*") if p.is_file()) if rel in mine)
+        for rel in hits:
+            mine.discard(rel)
+        if hits:
+            result[line[1:]] = hits
+    return result
+
+
+def cmd_overrides(args):
+    mo2 = Path(args.mo2)
+    found = 0
+    for mod in args.mods:
+        for winner, files in file_overrides(mo2, args.profile, mod).items():
+            found += len(files)
+            print(f"{mod}: {len(files)} files won by {winner}")
+            for rel in files[:args.show]:
+                print(f"    {rel}")
+            if len(files) > args.show:
+                print(f"    ... {len(files) - args.show} more")
+    print(f"{found} overridden files")
+    return 1 if found else 0
 
 
 def cmd_skse_scan(args):
@@ -594,6 +640,174 @@ def cmd_plugins_check(args):
     return 1 if problems else 0
 
 
+# ---------------------------------------------------------------- zhtw-check
+
+SIMPLIFIED_ONLY = set("这们个为时来说对发会过没还进开关选择设显称装备级务战斗击伤药书门马龙剑与从众听读写记译让话语认识钱银铁钢锁链宝图帮军护杀给经结绿红蓝黄练")
+
+
+def read_translation(path: Path) -> list[tuple[str, str]]:
+    data = path.read_bytes()
+    text = data.decode("utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else data.decode("utf-8-sig", "replace")
+    return [tuple(line.split("\t", 1)) for line in text.splitlines() if "\t" in line]
+
+
+def cmd_zhtw_check(args):
+    """Winning Interface/Translations/*_english.txt files: values still in English, or with Simplified-only characters.
+
+    The game runs in English language mode with Traditional Chinese text, so every *_ENGLISH.txt that wins in the
+    VFS is what players read.
+    """
+    mo2 = Path(args.mo2)
+    _, lines, _ = read_modlist(mo2 / "profiles" / args.profile)
+    winners: dict[str, Path] = {}
+    for line in lines:
+        if not line.startswith("+") or line.endswith("_separator"):
+            continue
+        root = mo2 / "mods" / line[1:]
+        folder = next((c for c in root.glob("*") if c.name.lower() == "interface"), None) if root.is_dir() else None
+        for p in folder.rglob("*") if folder else []:
+            rel = p.relative_to(root).as_posix().lower()
+            # the game's own UI strings (interface/translate_english.txt) and each mod's interface/translations/*_english.txt
+            if p.is_file() and (rel == "interface/translate_english.txt" or (rel.startswith("interface/translations/") and rel.endswith("_english.txt"))):
+                winners.setdefault(rel, p)
+    report, total_left = [], 0
+    for name, path in sorted(winners.items()):
+        rows = read_translation(path)
+        english = [k for k, v in rows if re.search(r"[A-Za-z]{3}", v) and not re.search(r"[㐀-鿿]", v)]
+        simplified = [k for k, v in rows if SIMPLIFIED_ONLY & set(v)]
+        total_left += len(english)
+        report.append({"file": name, "mod": path.parts[len((mo2 / "mods").parts)], "strings": len(rows),
+                       "english": len(english), "simplified": len(simplified), "examples": (english + simplified)[:args.show]})
+    for r in report:
+        if r["english"] or r["simplified"]:
+            print(f"{r['english']:4} EN {r['simplified']:3} SC /{r['strings']:4}  {r['file']}  ({r['mod']})  {r['examples']}")
+    print(f"{len(report)} translation files, {sum(1 for r in report if not r['english'] and not r['simplified'])} fully Chinese, "
+          f"{total_left} English strings left")
+    if args.json:
+        Path(args.json).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+# ---------------------------------------------------------------- retranslate
+
+# Subrecords that carry player-visible text, per record type ("*" = every type).
+TEXT_SUBRECORDS = {"*": {"FULL", "DESC"}, "NPC_": {"SHRT"}, "MGEF": {"DNAM"}, "MESG": {"ITXT"}, "QUST": {"CNAM", "NNAM"},
+                   "BOOK": {"CNAM"}, "INFO": {"NAM1", "RNAM"}, "ACTI": {"RNAM"}, "FLOR": {"RNAM"}, "WOOP": {"TNAM"}}
+
+
+def split_subrecords(body: bytes) -> list[list]:
+    subs, pos, big = [], 0, None
+    while pos + 6 <= len(body):
+        tag, length = body[pos:pos + 4], struct.unpack_from("<H", body, pos + 4)[0]
+        if tag == b"XXXX":
+            big = struct.unpack_from("<I", body, pos + 6)[0]
+            pos += 10
+            continue
+        if big is not None:
+            length, big = big, None
+        subs.append([tag, body[pos + 6:pos + 6 + length]])
+        pos += 6 + length
+    return subs
+
+
+def join_subrecords(subs) -> bytes:
+    out = bytearray()
+    for tag, data in subs:
+        if len(data) > 0xFFFF:
+            out += b"XXXX" + struct.pack("<HI", 4, len(data)) + tag + struct.pack("<H", 0)
+        else:
+            out += tag + struct.pack("<H", len(data))
+        out += data
+    return bytes(out)
+
+
+def parse_plugin(data: bytes, pos: int = 0, end: int | None = None) -> list:
+    """Nodes: ["GRUP", header, children] or ["REC", header, body, compressed]; bodies are decompressed."""
+    end = len(data) if end is None else end
+    nodes = []
+    while pos + 24 <= end:
+        tag, size, flags = struct.unpack_from("<4sII", data, pos)
+        header = data[pos:pos + 24]
+        if tag == b"GRUP":
+            nodes.append(["GRUP", header, parse_plugin(data, pos + 24, pos + size)])
+            pos += size
+            continue
+        raw = data[pos + 24:pos + 24 + size]
+        compressed = bool(flags & 0x00040000)
+        nodes.append(["REC", header, zlib.decompress(raw[4:]) if compressed else raw, compressed])
+        pos += 24 + size
+    return nodes
+
+
+def build_plugin(nodes) -> bytes:
+    out = bytearray()
+    for node in nodes:
+        if node[0] == "GRUP":
+            children = build_plugin(node[2])
+            out += node[1][:4] + struct.pack("<I", 24 + len(children)) + node[1][8:] + children
+        else:
+            _, header, body, compressed = node
+            raw = struct.pack("<I", len(body)) + zlib.compress(body) if compressed else body
+            out += header[:4] + struct.pack("<I", len(raw)) + header[8:] + raw
+    return bytes(out)
+
+
+def walk_records(nodes):
+    for node in nodes:
+        if node[0] == "GRUP":
+            yield from walk_records(node[2])
+        else:
+            yield node
+
+
+def record_key(node):
+    tag, _, _, form_id = struct.unpack_from("<4sIII", node[1])
+    return tag.decode("latin-1"), form_id
+
+
+def retranslate(new: bytes, translated: bytes) -> tuple[bytes, dict]:
+    """Take every record of `new` and copy only the text subrecords of the same record from `translated`.
+
+    Used when a mod updates but the Traditional Chinese overlay still ships a translated copy of the old plugin:
+    the old copy would silently revert the update's data changes (AI packages, scripts, stats).
+    """
+    for data in (new, translated):
+        if struct.unpack_from("<I", data, 8)[0] & 0x80:
+            raise ValueError("localized plugins keep text in STRINGS files; retranslate those files instead")
+    tnodes = {record_key(n): n for n in walk_records(parse_plugin(translated)) if n[1][:4] != b"TES4"}
+    nodes = parse_plugin(new)
+    stats = {"records": 0, "matched": 0, "text_copied": 0, "untranslated_new_records": 0}
+    for node in walk_records(nodes):
+        key = record_key(node)
+        if key[0] == "TES4":
+            continue
+        stats["records"] += 1
+        source = tnodes.get(key)
+        if source is None:
+            stats["untranslated_new_records"] += 1
+            continue
+        stats["matched"] += 1
+        text_tags = {t.encode() for t in TEXT_SUBRECORDS["*"] | TEXT_SUBRECORDS.get(key[0], set())}
+        pool: dict[bytes, list[bytes]] = {}
+        for tag, data in split_subrecords(source[2]):
+            if tag in text_tags:
+                pool.setdefault(tag, []).append(data)
+        subs = split_subrecords(node[2])
+        for sub in subs:
+            if sub[0] in pool and pool[sub[0]]:
+                replacement = pool[sub[0]].pop(0)
+                stats["text_copied"] += replacement != sub[1]
+                sub[1] = replacement
+        node[2] = join_subrecords(subs)
+    return build_plugin(nodes), stats
+
+
+def cmd_retranslate(args):
+    merged, stats = retranslate(Path(args.new).read_bytes(), Path(args.translated).read_bytes())
+    Path(args.out).write_bytes(merged)
+    print(f"{args.out}: {stats['records']} records, {stats['matched']} matched, {stats['text_copied']} text fields translated, "
+          f"{stats['untranslated_new_records']} new records without a translation")
+
+
 def plain_version(text: str) -> str:
     match = re.search(r"\d+(?:\.\d+)*[a-z]?", text or "")
     return match.group(0) if match else ""
@@ -754,6 +968,12 @@ def main(argv=None):
     p = sub.add_parser("install-list"); p.add_argument("list"); p.add_argument("--profile", nargs="+", required=True)
     p.add_argument("--downloads", nargs="+", default=[str(Path.home() / "Downloads"), str(Path(DEFAULT_MO2) / "downloads")]); p.set_defaults(func=cmd_install_list)
     p = sub.add_parser("plugins-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.set_defaults(func=cmd_plugins_check)
+    p = sub.add_parser("zhtw-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.add_argument("--show", type=int, default=3)
+    p.set_defaults(func=cmd_zhtw_check)
+    p = sub.add_parser("retranslate"); p.add_argument("new"); p.add_argument("translated"); p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_retranslate)
+    p = sub.add_parser("overrides"); p.add_argument("mods", nargs="+"); p.add_argument("--profile", required=True)
+    p.add_argument("--show", type=int, default=15, help="files listed per winning mod"); p.set_defaults(func=cmd_overrides)
     p = sub.add_parser("activate"); p.add_argument("plugins", nargs="+"); p.add_argument("--profile", nargs="+", required=True); p.set_defaults(func=cmd_activate)
     p = sub.add_parser("set-state"); p.add_argument("state", choices=["enable", "disable"]); p.add_argument("mods", nargs="*"); p.add_argument("--from-file")
     p.add_argument("--profile", nargs="+", required=True); p.set_defaults(func=cmd_set_state)

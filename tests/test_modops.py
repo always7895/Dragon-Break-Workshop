@@ -184,5 +184,46 @@ class ModlistTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"# header\r\n+A\r\n-B\r\n")
 
 
+def _sub(tag, data):
+    import struct
+    return tag + struct.pack("<H", len(data)) + data
+
+
+def _rec(tag, form_id, body, compressed=False):
+    import struct
+    import zlib
+    raw = struct.pack("<I", len(body)) + zlib.compress(body) if compressed else body
+    return tag + struct.pack("<III", len(raw), 0x40000 if compressed else 0, form_id) + b"\0" * 8 + raw
+
+
+def _plugin(records):
+    import struct
+    grup_body = b"".join(records)
+    tes4 = _rec(b"TES4", 0, _sub(b"HEDR", b"\0" * 12) + _sub(b"MAST", b"Skyrim.esm\0"))
+    return tes4 + b"GRUP" + struct.pack("<I", 24 + len(grup_body)) + b"MISC" + b"\0" * 12 + grup_body
+
+
+class RetranslateTests(unittest.TestCase):
+    def test_keeps_new_data_and_copies_only_text(self):
+        new = _plugin([_rec(b"MISC", 0x800, _sub(b"FULL", b"Gold\0") + _sub(b"DATA", b"NEW!"), compressed=True),
+                       _rec(b"MISC", 0x801, _sub(b"FULL", b"Brand new\0") + _sub(b"DATA", b"xxxx"))])
+        old_cht = _plugin([_rec(b"MISC", 0x800, _sub(b"FULL", "金幣\0".encode()) + _sub(b"DATA", b"OLD!"))])
+        merged, stats = modops.retranslate(new, old_cht)
+        recs = {modops.record_key(n): n for n in modops.walk_records(modops.parse_plugin(merged))}
+        first = dict((t, d) for t, d in modops.split_subrecords(recs[("MISC", 0x800)][2]))
+        self.assertEqual(first[b"FULL"], "金幣\0".encode())
+        self.assertEqual(first[b"DATA"], b"NEW!")
+        self.assertTrue(recs[("MISC", 0x800)][3])  # stays compressed
+        self.assertEqual(stats, {"records": 2, "matched": 1, "text_copied": 1, "untranslated_new_records": 1})
+        self.assertEqual(modops.build_plugin(modops.parse_plugin(merged)), merged)  # GRUP sizes are consistent
+
+    def test_rejects_localized_plugins(self):
+        import struct
+        loc = bytearray(_plugin([]))
+        struct.pack_into("<I", loc, 8, 0x80)
+        with self.assertRaises(ValueError):
+            modops.retranslate(bytes(loc), bytes(loc))
+
+
 if __name__ == "__main__":
     unittest.main()

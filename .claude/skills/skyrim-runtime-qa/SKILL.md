@@ -36,7 +36,11 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
    - `continue-walk-save.json` goes from main menu to Continue, the world, F5 and the HUD check in about 17 s. The old way took about 130 s.
    - The model reads screen state reliably (menus, confirmation boxes, HUD). It is weak at 3D judgments such as "is a wall ahead", so script movement and let the model gate it.
    - Pass/fail still comes from logs, crash logs and save hashes.
+   - `t4-animation-combat.json` runs idle, walk, run, sprint, jump, draw, light attacks, power attack, block and sheathe, and checks the HUD before each step (about 40 s).
 6. **Drive the game with the keyboard** when you need manual steps.
+   - `qa_keys.py <tokens> --out shot.png` (decider venv Python) sends keys, clicks (`click:left`) or relative mouse moves (`mouse:dx,dy`), then saves one screenshot.
+   - Menus take relative mouse input at about 1 unit per pixel of a 1280-wide screenshot. The cursor starts at the screen center; nudge, screenshot, then click.
+   - In the journal, reach the System tab and MCM (模組配置) by clicking.
    - Skyrim reads DirectInput, so use `Send-QaKey` (hardware scan codes).
    - Main menu: `Enter` selects the highlighted `繼續`; a second `Enter` confirms `從最近的存檔繼續遊戲嗎？`. Loading a save takes about 60 s.
    - Movement: `Send-QaKey W 2000` walks forward for 2 s. `F5` quicksaves.

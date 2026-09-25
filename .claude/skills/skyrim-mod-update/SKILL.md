@@ -39,7 +39,17 @@ Tools: `python tools/modops.py <command>` (standard library only) and `scripts/r
 
   Fix list gaps with `modops.py activate <Plugin.esp> --profile <profile>`.
 
-## 4. Verify and clean up
+## 4. Keep the Traditional Chinese layer in step
+
+The zh-TW overlays (`zz - FastLean V8 Unified Taiwan CHT Overlay`, `CHT - *`) ship translated copies of plugins, scripts and translation files. After an update those old copies silently win.
+
+- `modops.py overrides "<new mod>" --profile <profile>` lists every file of the new mod that a higher-priority mod overrides.
+- **Translated plugin (`.esp`):** run `modops.py retranslate <new.esp> <overlay.esp> --out <overlay.esp>` (back up first). It keeps every record of the new version and copies only the text fields (FULL, DESC and the other text subrecords). Afterwards, check that no non-text differences remain.
+- **Old script (`.pex`) in an overlay:** hide it (`.mohidden`) so the new version runs. A mismatch shows in game, for example an MCM reporting the old script version next to the new DLL.
+- **Translation file (`*_ENGLISH.txt`, UTF-16):** merge by the new file's keys. Keep the existing Chinese and translate the new keys.
+- `modops.py zhtw-check --profile <profile>` reports winning interface strings still in English or containing Simplified-only characters. New translations go into `CHT - Updated Mod Translations <date>` at top priority, so the older overlays stay untouched.
+
+## 5. Verify and clean up
 
 - Run `scripts/runtime/Invoke-QaLaunch.ps1 -ProfileName <profile> -OutDir <evidence> -FormalSavesBaseline <FORMAL-SAVES.json>`. Require no error dialogs, the new DLLs under `loaded` in `result.json`, no `crash-*.log`, and formal saves unchanged. Then load a save with the `skyrim-runtime-qa` skill.
 - Delete replaced or dead mod folders once the new version is verified. Git history and the Nexus/GitHub source are the only record needed.

@@ -7,7 +7,8 @@ The scenario is a small state machine written in advance. Each tick the pilot gr
 the current state in a single forward pass, and runs the action of the first rule answered with enough confidence:
   {"ask": "<yes/no question>", "yes": <action>}                  fires when the model answers "yes"
   {"choose": "<question>", "options": {"<option>": <action>}}    runs the chosen option's action
-An action may hold: "keys" (names, or [name, hold_ms]), "mouse" [dx, dy], "wait_s", "goto" <state>, "done" <result>.
+An action may hold: "keys" (names, or [name, hold_ms]), "chord" [[names], hold_ms], "click" (["left"|"right", hold_ms]),
+"mouse" [dx, dy], "wait_s", "goto" <state>, "done" <result>.
 Nothing confident -> the state's "otherwise" action (default: wait 1 s). A state may cap its ticks with "max_ticks" and
 "on_max". The whole run stops at "timeout_s" with result TIMEOUT. Every decision is logged with its probabilities.
 The model only picks among these pre-written options; pass/fail still comes from SKSE logs, crash logs and save hashes.
@@ -24,7 +25,9 @@ from pathlib import Path
 MODEL = os.environ.get("MODOPS_DECIDER_VISION", r"D:\AI\system-one\decider-2b-vision\model")
 SCAN = {"Esc": 0x01, "Enter": 0x1C, "Tab": 0x0F, "Space": 0x39, "W": 0x11, "A": 0x1E, "S": 0x1F, "D": 0x20,
         "E": 0x12, "R": 0x13, "I": 0x17, "J": 0x24, "M": 0x32, "F5": 0x3F, "F9": 0x43, "Up": 0xC8, "Down": 0xD0,
-        "Left": 0xCB, "Right": 0xCD}
+        "Left": 0xCB, "Right": 0xCD, "LShift": 0x2A, "LAlt": 0x38, "LCtrl": 0x1D, "CapsLock": 0x3A, "C": 0x2E,
+        "Q": 0x10, "Z": 0x2C, "1": 0x02, "2": 0x03}
+BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10)}  # MOUSEEVENTF down/up flags
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.SetProcessDPIAware()  # capture the whole 4K screen, not the scaled 2560x1440 corner
@@ -67,6 +70,24 @@ def mouse(dx, dy, steps=10):
         time.sleep(0.01)
 
 
+def click(button="left", hold_ms=80):
+    down, up = BUTTONS[button]
+    send(INPUT(type=0, mi=MOUSEINPUT(0, 0, 0, down, 0, 0)))
+    time.sleep(hold_ms / 1000)
+    send(INPUT(type=0, mi=MOUSEINPUT(0, 0, 0, up, 0, 0)))
+
+
+def chord(keys, hold_ms):
+    """Hold several keys together, e.g. ["W", "LAlt"] to sprint forward."""
+    for name in keys:
+        code = SCAN[name]
+        send(INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, 0x8 | (0x1 if code > 0x7F else 0), 0, 0)))
+    time.sleep(hold_ms / 1000)
+    for name in reversed(keys):
+        code = SCAN[name]
+        send(INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, 0xA | (0x1 if code > 0x7F else 0), 0, 0)))
+
+
 def focus_game():
     hwnd = user32.FindWindowW(None, "Skyrim Special Edition")
     if not hwnd:
@@ -81,6 +102,12 @@ def run_action(action, log):
         name, hold = (k, 80) if isinstance(k, str) else k
         key(name, hold)
         time.sleep(0.15)
+    if "chord" in action:
+        chord(action["chord"][0], action["chord"][1])
+    for c in action.get("click", []):
+        button, hold = (c, 80) if isinstance(c, str) else c
+        click(button, hold)
+        time.sleep(0.3)
     if "mouse" in action:
         mouse(*action["mouse"])
     time.sleep(action.get("wait_s", 0))
