@@ -27,6 +27,8 @@ Subcommands:
   profile-sync   copy the QA profile's lists to the formal profile, bound to a QA PASS verdict on exactly those lists
   cleanup-mods   delete replaced old mod folders that no profile enables and no executable uses, after a profile-sync PASS
   update-cycle   run every update stage in rules.update_cycle order with gating, rollback on FAIL and resume
+  hardware       detect GPU/VRAM, CPU, RAM, display and free disk space, and derive the planning tier and frame cap
+  settings-check compare effective SSE Display Tweaks values with the hardware; --apply writes them only when the owner has none
   status         at most 2 KB of JSON: guarded processes, list hashes, the open cycle, the last verdict, helpers
   next           print the one next command of an update cycle, or its open human actions
   snapshot       copy profile lists (and optionally ModOrganizer.ini or mod files) with a SHA256 manifest
@@ -5095,6 +5097,176 @@ def llm_state() -> str:
         return "down"
 
 
+# ---------------------------------------------------------------- hardware detection and tiers
+
+GPU_CLASS_KEY = r"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+# (minimum dedicated VRAM in GiB, tier): texture resolution and effect budget for modlist planning.
+VRAM_TIERS = ((20, "ultra"), (12, "high"), (8, "medium"), (0, "low"))
+
+
+def read_gpus() -> list[dict]:
+    """Display adapters from the registry. HardwareInformation.qwMemorySize is a 64-bit byte count for every vendor,
+    unlike Win32_VideoController.AdapterRAM, which is 32-bit and stops at 4 GiB."""
+    import winreg
+    gpus = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, GPU_CLASS_KEY)
+    except OSError:
+        return gpus
+    with root:
+        for i in range(64):
+            try:
+                sub = winreg.EnumKey(root, i)
+            except OSError:
+                break
+            if not re.fullmatch(r"\d{4}", sub):
+                continue
+            try:
+                with winreg.OpenKey(root, sub) as key:
+                    name = winreg.QueryValueEx(key, "DriverDesc")[0]
+                    try:
+                        vram = int(winreg.QueryValueEx(key, "HardwareInformation.qwMemorySize")[0])
+                    except OSError:
+                        vram = 0
+            except OSError:
+                continue
+            gpus.append({"name": str(name).strip(), "vram_bytes": vram})
+    return sorted(gpus, key=lambda g: -g["vram_bytes"])
+
+
+def read_display() -> dict:
+    """Current mode of the primary display (EnumDisplaySettingsW, ENUM_CURRENT_SETTINGS)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class DEVMODEW(ctypes.Structure):
+        _fields_ = [("dmDeviceName", wintypes.WCHAR * 32), ("dmSpecVersion", wintypes.WORD), ("dmDriverVersion", wintypes.WORD),
+                    ("dmSize", wintypes.WORD), ("dmDriverExtra", wintypes.WORD), ("dmFields", wintypes.DWORD),
+                    ("dmPosition", ctypes.c_long * 2), ("dmDisplayOrientation", wintypes.DWORD), ("dmDisplayFixedOutput", wintypes.DWORD),
+                    ("dmColor", ctypes.c_short), ("dmDuplex", ctypes.c_short), ("dmYResolution", ctypes.c_short),
+                    ("dmTTOption", ctypes.c_short), ("dmCollate", ctypes.c_short), ("dmFormName", wintypes.WCHAR * 32),
+                    ("dmLogPixels", wintypes.WORD), ("dmBitsPerPel", wintypes.DWORD), ("dmPelsWidth", wintypes.DWORD),
+                    ("dmPelsHeight", wintypes.DWORD), ("dmDisplayFlags", wintypes.DWORD), ("dmDisplayFrequency", wintypes.DWORD)]
+    mode = DEVMODEW()
+    mode.dmSize = ctypes.sizeof(DEVMODEW)
+    if not ctypes.windll.user32.EnumDisplaySettingsW(None, -1, ctypes.byref(mode)):
+        return {}
+    return {"width": mode.dmPelsWidth, "height": mode.dmPelsHeight, "refresh_hz": mode.dmDisplayFrequency}
+
+
+def read_memory_bytes() -> int:
+    import ctypes
+
+    class MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong), ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+    status = MEMORYSTATUSEX()
+    status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+    return status.ullTotalPhys if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else 0
+
+
+def read_cpu() -> dict:
+    import winreg
+    name = ""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+            name = str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+    except OSError:
+        pass
+    return {"name": name, "logical_cores": os.cpu_count() or 0}
+
+
+def hardware_profile(gpus: list[dict], display: dict, memory_bytes: int, cpu: dict, disks: dict) -> dict:
+    """Deterministic tier and derived settings. Pure function so the rules are unit-tested without the machine."""
+    gib = 1024 ** 3
+    gpu = gpus[0] if gpus else {"name": "", "vram_bytes": 0}
+    vram = gpu["vram_bytes"] / gib
+    ram = memory_bytes / gib
+    tier = next(t for floor, t in VRAM_TIERS if vram >= floor)
+    notes = []
+    if ram < 16 and tier in ("ultra", "high"):
+        tier, _ = "medium", notes.append("system RAM under 16 GiB caps the tier at medium")
+    refresh = int(display.get("refresh_hz") or 60)
+    # High-refresh (VRR) displays: cap 3 below refresh so frames stay inside the VRR window; otherwise VSync at refresh.
+    frame_cap = refresh - 3 if refresh >= 100 else refresh
+    texture = {"ultra": "4K", "high": "2K-4K", "medium": "2K", "low": "1K-2K"}[tier]
+    return {"schema": "modops.hardware.v1", "gpu": {"name": gpu["name"], "vram_gib": round(vram, 1)}, "other_gpus": [g["name"] for g in gpus[1:]],
+            "cpu": cpu, "ram_gib": round(ram, 1), "display": display, "disks_free_gib": disks,
+            "tier": tier, "recommended": {"texture_resolution": texture, "frame_cap": frame_cap, "max_refresh": refresh,
+                                          "vsync": True, "borderless": True}, "notes": notes}
+
+
+def cmd_hardware(args):
+    """Detect GPU/VRAM, CPU, RAM, display and free disk space, and derive the tier used for planning and settings."""
+    mo2 = Path(args.mo2)
+    disks = {}
+    for label, path in (("mo2", mo2), ("game", Path(GAME_DATA))):
+        try:
+            disks[label] = round(shutil.disk_usage(path).free / 1024 ** 3, 1)
+        except OSError:
+            disks[label] = None
+    info = hardware_profile(read_gpus(), read_display(), read_memory_bytes(), read_cpu(), disks)
+    text = json.dumps(info, ensure_ascii=False, indent=1)
+    if args.json:
+        atomic_write(Path(args.json), (text + "\n").encode("utf-8"))
+    print(text)
+
+
+DT_BASE, DT_CUSTOM = "SKSE/Plugins/SSEDisplayTweaks.ini", "SKSE/Plugins/SSEDisplayTweaks_Custom.ini"
+GENERATED_SETTINGS_MOD = "ModOps Generated Settings"
+
+
+def settings_expectations(hw: dict) -> list[tuple[str, str, str]]:
+    """(section, key, expected value) the hardware implies for SSE Display Tweaks."""
+    rec = hw["recommended"]
+    return [("Render", "FramerateLimit", str(rec["frame_cap"])), ("Render", "MaximumRefreshRate", str(rec["max_refresh"])),
+            ("Render", "EnableVSync", "true" if rec["vsync"] else "false"), ("Render", "Borderless", "true" if rec["borderless"] else "false")]
+
+
+def cmd_settings_check(args):
+    """Compare the effective SSE Display Tweaks values with what the detected hardware implies. The owner's own
+    SSEDisplayTweaks_Custom.ini always wins and is never rewritten; --apply only creates one when no mod provides it."""
+    mo2 = Path(args.mo2)
+    hw = json.loads(Path(args.hardware).read_bytes().decode("utf-8")) if args.hardware else hardware_profile(
+        read_gpus(), read_display(), read_memory_bytes(), read_cpu(), {})
+    _, lines, _ = read_modlist(mo2 / "profiles" / args.profile)
+    base, custom = vfs_winner(mo2, lines, safe_rel(DT_BASE)), vfs_winner(mo2, lines, safe_rel(DT_CUSTOM))
+    if not base:
+        report().add("DISPLAY_TWEAKS_MISSING", "warn", DT_BASE, "no enabled mod provides SSE Display Tweaks' INI")
+        print("SSE Display Tweaks is not installed; nothing to check")
+        return
+    rows = []
+    for section, key, want in settings_expectations(hw):
+        value, source = None, None
+        for win in (base, custom):
+            found = ini_value(win[1].read_bytes(), section, key) if win else None
+            if found is not None:
+                value, source = found.split("#")[0].strip(), win[0]
+        same = (value or "").lower() == want.lower()
+        rows.append((key, value, want, source, same))
+        report().add("SETTING_MATCH" if same else "SETTING_DIFFERS", "info" if same else "warn", key,
+                     f"effective {value!r} from {source}; hardware implies {want!r}")
+        print(f"{'OK  ' if same else 'DIFF'} {section}:{key} = {value} ({source}); hardware implies {want}")
+    if not args.apply or all(r[4] for r in rows):
+        return
+    if custom and custom[0] != GENERATED_SETTINGS_MOD:
+        report().add("OWNER_SETTINGS_KEPT", "info", custom[0], "the owner's SSEDisplayTweaks_Custom.ini is kept as is")
+        print(f"kept: {custom[0]} provides SSEDisplayTweaks_Custom.ini (owner choice)")
+        return
+    require_tools_closed()
+    target = mo2 / "mods" / GENERATED_SETTINGS_MOD / Path(DT_CUSTOM)
+    body = "[Render]\r\n" + "".join(f"{k}={w}\r\n" for s, k, w in settings_expectations(hw))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(target, body.encode("utf-8"))
+    path, mod_lines, nl = read_modlist(mo2 / "profiles" / args.profile)
+    if not any(l[1:] == GENERATED_SETTINGS_MOD for l in mod_lines):
+        mod_lines.insert(1 if mod_lines and mod_lines[0].startswith("#") else 0, "+" + GENERATED_SETTINGS_MOD)
+        write_modlist(path, mod_lines, nl)
+    report().add("SETTINGS_WRITTEN", "info", GENERATED_SETTINGS_MOD, str(target))
+    print(f"wrote {target}")
+
+
 def cmd_status(args):
     """At most 2 KB of JSON for a local agent: processes, list hashes, the open cycle, the last verdict, helpers."""
     mo2 = Path(args.mo2)
@@ -5455,6 +5627,9 @@ def main(argv=None):
     p.add_argument("--pilot", nargs="*", help=f"qa_pilot scenarios for the runtime stage (default {' '.join(CYCLE_PILOTS)})")
     p.add_argument("--downloads", nargs="*", help="folders install-list searches for Nexus archives")
     p.add_argument("--min-free-gb", type=float, default=10.0); p.set_defaults(func=cmd_update_cycle)
+    p = sub.add_parser("hardware"); p.add_argument("--json", help="also write the result here"); p.set_defaults(func=cmd_hardware)
+    p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
+    p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
     p = sub.add_parser("status"); p.add_argument("--cycle", help="cycle.json of the open update cycle")
     p.add_argument("--qa-profile"); p.add_argument("--formal-profile"); p.set_defaults(func=cmd_status)
     p = sub.add_parser("next"); p.add_argument("--cycle", help="cycle.json of the open update cycle"); p.set_defaults(func=cmd_next)
