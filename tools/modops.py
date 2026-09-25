@@ -27,6 +27,9 @@ Subcommands:
   profile-sync   copy the QA profile's lists to the formal profile, bound to a QA PASS verdict on exactly those lists
   cleanup-mods   delete replaced old mod folders that no profile enables and no executable uses, after a profile-sync PASS
   update-cycle   run every update stage in rules.update_cycle order with gating, rollback on FAIL and resume
+  catalog-export write the profile's modlist as a reproducible catalog (order, kind, Nexus ids, archive, plugins)
+  catalog-enrich resolve each Nexus entry's installed file and its 1K/2K/4K variants through the public API
+  plan-modlist   plan a download list that rebuilds the catalog for the detected hardware tier
   hardware       detect GPU/VRAM, CPU, RAM, display and free disk space, and derive the planning tier and frame cap
   settings-check compare effective SSE Display Tweaks values with the hardware; --apply writes them only when the owner has none
   status         at most 2 KB of JSON: guarded processes, list hashes, the open cycle, the last verdict, helpers
@@ -5097,6 +5100,172 @@ def llm_state() -> str:
         return "down"
 
 
+# ---------------------------------------------------------------- modlist catalog and planning
+
+RESOLUTION = re.compile(r"(?<![0-9A-Za-z])([1248])\s?K(?![A-Za-z0-9])", re.I)
+TIER_RESOLUTIONS = {"ultra": ["4K", "2K", "8K", "1K"], "high": ["2K", "4K", "1K"], "medium": ["2K", "1K", "4K"], "low": ["1K", "2K", "4K"]}
+GENERATED_GLOBS = ["DynDOLOD Output*", "TexGen Output*", "xLODGen*", "BodySlide Output*", "Nemesis Output*", "FNIS Output*",
+                   "Synthesis Output*", "Occlusion*", "ModOps Generated Settings"]
+
+
+def resolution_of(text: str) -> str | None:
+    m = RESOLUTION.search(text or "")
+    return f"{m.group(1)}K" if m else None
+
+
+def archive_upload(archive: str) -> tuple[str, int | str] | None:
+    """The Nexus upload stamp in an MO2 archive name: old style 'Name-123-1-0-1700000000.7z' (epoch) or new style
+    'Name 123 1.0 2026-08-31T10-00Z abc.7z' (UTC minute)."""
+    stem = Path(archive or "").stem
+    m = re.search(r"-(\d{9,10})$", stem)
+    if m:
+        return ("epoch", int(m.group(1)))
+    m = re.search(r"\s(\d{4}-\d\d-\d\dT\d\d-\d\d)Z\b", stem)
+    return ("minute", m.group(1)) if m else None
+
+
+def match_nexus_file(files: list[dict], archive: str, version: str) -> dict | None:
+    """The Nexus file an installed archive came from: by upload stamp first (exact), then by a unique version match."""
+    stamp = archive_upload(archive)
+    if stamp:
+        kind, value = stamp
+        for f in files:
+            date = int(f.get("date") or 0)
+            if (kind == "epoch" and date == value) or (kind == "minute" and date and
+                                                        datetime.datetime.fromtimestamp(date, datetime.UTC).strftime("%Y-%m-%dT%H-%M") == value):
+                return f
+    same = [f for f in files if version and (f.get("version") or "").strip() == version.strip()]
+    main = [f for f in same if f.get("category") == "MAIN"]
+    # one file of that version, or one MAIN file among several (main plus optional or update files of the same version)
+    return same[0] if len(same) == 1 else (main[0] if len(main) == 1 else None)
+
+
+def resolution_variants(files: list[dict], chosen: dict | None, resolution: str | None = None) -> dict:
+    """{resolution: fileId} among the MAIN/OPTIONAL files whose names differ only by the resolution token.
+
+    The group is the chosen file's own name shape; when the chosen file has no token (a later FIX or update file), it is
+    the one group that offers the mod's installed `resolution` (taken from the mod name)."""
+    groups: dict[str, dict] = {}
+    for f in sorted(files, key=lambda f: f.get("date") or 0):
+        res = resolution_of(f.get("name", ""))
+        if res and f.get("category") in ("MAIN", "OPTIONAL"):
+            groups.setdefault(RESOLUTION.sub("#K", f["name"]).lower(), {})[res] = f["fileId"]
+    if chosen and resolution_of(chosen.get("name", "")):
+        return groups.get(RESOLUTION.sub("#K", chosen["name"]).lower(), {})
+    offering = [g for g in groups.values() if resolution and resolution in g and len(g) > 1]
+    return offering[0] if len(offering) == 1 else {}
+
+
+def catalog_kind(name: str, meta: dict, rules: dict) -> str:
+    gen_outputs = [g["output_mod"] for g in rules["generators"].values()]
+    if name_matches(name, GENERATED_GLOBS + gen_outputs):
+        return "generated"
+    if name_matches(name, rules["translation_overlays"]) or (rules["translation_mod"] and name == rules["translation_mod"]):
+        return "translation"
+    mid = (meta.get("modid") or "").strip()
+    return "nexus" if mid.isdigit() and int(mid) > 0 else "local"
+
+
+def cmd_catalog_export(args):
+    """Write the profile's modlist as a reproducible catalog: priority order, kind, Nexus ids, archive, plugins."""
+    mo2 = Path(args.mo2)
+    rules = load_rules(args.rules)
+    profile = args.profile or rules["qa_profile"]
+    _, lines, _ = read_modlist(mo2 / "profiles" / profile)
+    entries = []
+    for priority, line in enumerate(l for l in lines if l[:1] in ("+", "-") and not l.endswith("_separator")):
+        name, folder = line[1:], mo2 / "mods" / line[1:]
+        meta = read_meta(folder) if folder.is_dir() else {}
+        entries.append({"name": name, "enabled": line[0] == "+", "priority": priority, "kind": catalog_kind(name, meta, rules),
+                        "modid": int(meta["modid"]) if (meta.get("modid") or "").strip().isdigit() else 0,
+                        "version": meta.get("version", ""), "archive": meta.get("installationFile", ""),
+                        "fileid": int(meta["fileid"]) if (meta.get("fileid") or "").strip().isdigit() else None,
+                        "resolution": resolution_of(name),
+                        "plugins": sorted(f.name for f in folder.iterdir() if f.suffix.lower() in (".esp", ".esm", ".esl")) if folder.is_dir() else []})
+    data = {"schema": "modops.modlist-catalog.v1", "profile": profile, "entries": entries}
+    atomic_write(Path(args.out), (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    kinds = {}
+    for e in entries:
+        kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
+    report().add("CATALOG_WRITTEN", "info", args.out, json.dumps(kinds))
+    print(f"{args.out}: {len(entries)} mods {kinds}")
+
+
+def cmd_catalog_enrich(args):
+    """Resolve each Nexus entry's installed fileId (upload stamp, then version) and its resolution variants."""
+    path = Path(args.catalog)
+    data = read_json_file(path, "CATALOG_INVALID")
+    todo = [e for e in data["entries"] if e["kind"] == "nexus" and (args.all or not e.get("fileid") or "variants" not in e)]
+    unresolved = 0
+    for i in range(0, len(todo), 20):
+        chunk = todo[i:i + 20]
+        parts = [f"m{j}: modFiles(modId: {e['modid']}, gameId: {NEXUS_GAME_ID}) {{ fileId name version date category }}" for j, e in enumerate(chunk)]
+        answer = nexus_query("query { " + " ".join(parts) + " }")
+        for j, e in enumerate(chunk):
+            files = answer.get(f"m{j}") or []
+            mine = next((f for f in files if e.get("fileid") and f["fileId"] == e["fileid"]), None) or match_nexus_file(files, e["archive"], e["version"])
+            if mine:
+                e["fileid"] = mine["fileId"]
+                e["file_name"] = mine["name"]
+                e["resolution"] = e.get("resolution") or resolution_of(mine["name"])
+            else:
+                unresolved += 1
+            e["variants"] = resolution_variants(files, mine, e.get("resolution"))
+        time.sleep(0.5)
+    atomic_write(path, (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    if unresolved:
+        report().add("FILEID_UNRESOLVED", "warn", str(path), f"{unresolved} Nexus entries could not be matched to a file")
+    print(f"{path}: enriched {len(todo)} Nexus entries, {unresolved} unresolved, "
+          f"{sum(1 for e in data['entries'] if e.get('variants'))} with resolution variants")
+
+
+def plan_entries(catalog: dict, tier: str) -> tuple[list[dict], dict]:
+    """(download-list v2 entries, summary) for rebuilding the catalog's enabled mods on a machine of `tier`."""
+    prefs = TIER_RESOLUTIONS[tier]
+    out, summary = [], {"nexus": 0, "variant_changes": [], "local": [], "generated": [], "translation": [], "unresolved": []}
+    for e in sorted(catalog["entries"], key=lambda e: e["priority"]):
+        if not e["enabled"]:
+            continue
+        if e["kind"] != "nexus":
+            summary[e["kind"]].append(e["name"])
+            continue
+        fileid, res = e.get("fileid"), e.get("resolution")
+        variants = e.get("variants") or {}
+        if variants:
+            want = next((r for r in prefs if r in variants), None)
+            if want and want != res:
+                summary["variant_changes"].append(f"{e['name']}: {res} -> {want}")
+                fileid, res = variants[want], want
+        if not fileid:
+            summary["unresolved"].append(e["name"])
+        summary["nexus"] += 1
+        out.append({"old": e["name"], "name": e["name"] if not res or resolution_of(e["name"]) == res else RESOLUTION.sub(res, e["name"], 1),
+                    "source": "nexus", "mod_id": e["modid"], "file_id": fileid, "version": e["version"] or "",
+                    "note": f"planned for tier {tier}" + (f", {res}" if res else "")})
+    return out, summary
+
+
+def cmd_plan_modlist(args):
+    """Plan a download list that rebuilds the catalog's enabled mods for the detected (or given) hardware tier."""
+    catalog = read_json_file(Path(args.catalog), "CATALOG_INVALID")
+    if args.hardware:
+        hw = read_json_file(Path(args.hardware), "HARDWARE_INVALID")
+    else:
+        hw = hardware_profile(read_gpus(), read_display(), read_memory_bytes(), read_cpu(), {})
+    tier = args.tier or hw["tier"]
+    entries, summary = plan_entries(catalog, tier)
+    atomic_write(Path(args.out), (json.dumps(entries, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    for name in summary["local"]:
+        report().add("LOCAL_MOD", "warn", name, "not on Nexus: restore it from the owner's own backup")
+    if summary["unresolved"]:
+        report().add("FILEID_UNRESOLVED", "warn", "plan", f"{len(summary['unresolved'])} Nexus mods have no resolved file; run catalog-enrich")
+    for c in summary["variant_changes"]:
+        report().add("VARIANT_CHANGE", "info", "plan", c)
+    print(f"{args.out}: tier {tier}, {summary['nexus']} Nexus downloads, {len(summary['variant_changes'])} resolution changes, "
+          f"{len(summary['local'])} local, {len(summary['generated'])} generated (rebuilt by the generate stage), "
+          f"{len(summary['translation'])} translation mods")
+
+
 # ---------------------------------------------------------------- hardware detection and tiers
 
 GPU_CLASS_KEY = r"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
@@ -5627,6 +5796,12 @@ def main(argv=None):
     p.add_argument("--pilot", nargs="*", help=f"qa_pilot scenarios for the runtime stage (default {' '.join(CYCLE_PILOTS)})")
     p.add_argument("--downloads", nargs="*", help="folders install-list searches for Nexus archives")
     p.add_argument("--min-free-gb", type=float, default=10.0); p.set_defaults(func=cmd_update_cycle)
+    p = sub.add_parser("catalog-export"); p.add_argument("--profile"); p.add_argument("--out", required=True); p.set_defaults(func=cmd_catalog_export)
+    p = sub.add_parser("catalog-enrich"); p.add_argument("catalog"); p.add_argument("--all", action="store_true", help="re-resolve every entry")
+    p.set_defaults(func=cmd_catalog_enrich)
+    p = sub.add_parser("plan-modlist"); p.add_argument("--catalog", required=True); p.add_argument("--out", required=True)
+    p.add_argument("--hardware", help="hardware JSON (default: detect now)"); p.add_argument("--tier", choices=list(TIER_RESOLUTIONS))
+    p.set_defaults(func=cmd_plan_modlist)
     p = sub.add_parser("hardware"); p.add_argument("--json", help="also write the result here"); p.set_defaults(func=cmd_hardware)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
