@@ -162,6 +162,18 @@ class CarryTests(unittest.TestCase):
         self.assertEqual(modops.lineage(mo2, "Rumble 1.0.1", "Modern Haptics 2", rules)[0], "different")
         self.assertEqual(modops.lineage(mo2, "Modern Haptics 2", "Rumble 1.0.1", rules)[0], "different")
 
+    def test_install_report_folder_outside_mods_is_refused(self):
+        mo2 = self.mo2({"Old": {"SKSE/Plugins/x.dll": "a", "Scripts/a.pex": "p"}, "New": {"SKSE/Plugins/x.dll": "b"}})
+        (mo2 / "escape").mkdir()
+        report = self.tmp / "install-report.json"
+        report.write_text(json.dumps({"schema": "modops.install-report.v1", "dry_run": False, "entries": [
+            {"entry": {"name": "New", "version": "1", "old": "Old"}, "folder": "../escape", "status": "PASS", "replaced": {}}]}),
+            encoding="utf-8")
+        before = tree_hashes(mo2)
+        code, stage = self.carry(mo2, "--install-report", str(report), "--apply")
+        self.assertEqual((code, stage["findings"][0]["code"]), (1, "INSTALL_REPORT_INVALID"))
+        self.assertEqual(tree_hashes(mo2), before)
+
     def test_carry_requires_a_pair(self):
         mo2 = self.mo2({"A": {"a.txt": "x"}})
         self.assertEqual(self.carry(mo2, "--old", "A")[0], 1)

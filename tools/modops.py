@@ -1991,7 +1991,13 @@ def load_install_report(path: Path) -> list[dict]:
     if data.get("dry_run"):
         raise ModopsError("INSTALL_REPORT_DRY_RUN", f"{path} is a dry-run report; nothing was installed")
     report().input(Path(path))
-    return [e for e in data["entries"] if isinstance(e, dict) and e.get("status") in ("PASS", "SKIPPED") and e.get("folder")]
+    entries = [e for e in data["entries"] if isinstance(e, dict) and e.get("status") in ("PASS", "SKIPPED") and e.get("folder")]
+    for e in entries:  # folders become write targets under mods/; a path such as ..\profiles must never get that far
+        try:
+            check_mod_name(e["folder"] if isinstance(e["folder"], str) else "")
+        except ModopsError:
+            raise ModopsError("INSTALL_REPORT_INVALID", f"{path}: not a mod folder name: {e['folder']!r}") from None
+    return entries
 
 
 def old_for(entry: dict, profile: str, names) -> str | None:
