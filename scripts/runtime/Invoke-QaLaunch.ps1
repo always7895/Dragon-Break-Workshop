@@ -1,24 +1,41 @@
-﻿# One observed game launch through MO2: formal-save check, launch, periodic screenshots, error-dialog capture,
-# SKSE/plugin log collection and a clean close of the processes it started. Writes result.json into -OutDir.
+﻿# One observed game launch through MO2: formal-save check, launch, periodic screenshots, error-dialog capture, optional
+# qa_pilot scenarios while the game runs, SKSE/plugin log collection, a clean close of the processes it started, the
+# narrow stray-save move and a deterministic verdict (tools/modops.py qa-verdict). Writes result.json and verdict.json
+# into -OutDir and exits with the verdict's exit code (0 PASS, 1 FAIL, 3 NEEDS_HUMAN, 4 DEFER).
 param(
   [Parameter(Mandatory = $true)][string]$ProfileName,
   [Parameter(Mandatory = $true)][string]$OutDir,
   [int]$ObserveSec = 120,
   [int]$ShotEverySec = 30,
   [string]$FormalSavesBaseline = $env:MODOPS_FORMAL_SAVES_BASELINE,
+  [string[]]$Pilot = @(),
+  [string[]]$ExpectLoaded = @(),
+  [string]$InstallReport,
+  [string]$Frames,
+  [string]$Scene,
   [switch]$KeepRunning,
   [switch]$NoVision
 )
 $ErrorActionPreference = 'Stop'
+if (-not $FormalSavesBaseline) { throw 'pass -FormalSavesBaseline or set MODOPS_FORMAL_SAVES_BASELINE: the formal-save check is mandatory' }
 . (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $skse = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'My Games\Skyrim Special Edition\SKSE'
-$result = [ordered]@{ skipped_screenshots_unfocused = 0; profile = $ProfileName; started = (Get-Date).ToUniversalTime().ToString('o'); dialogs = @(); screenshots = @() }
-if ($FormalSavesBaseline) {
-  $pre = Test-QaFormalSaves -Baseline $FormalSavesBaseline
-  $result.formal_saves_before = [ordered]@{ pass = $pre.Pass; count = $pre.Current }
-  if (-not $pre.Pass) { throw 'formal saves differ from the baseline before launch' }
+$python = if ($env:MODOPS_PYTHON) { $env:MODOPS_PYTHON } else { 'python' }
+$modops = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\tools\modops.py'))
+$deciderPython = if ($env:MODOPS_DECIDER_PYTHON) { $env:MODOPS_DECIDER_PYTHON } else { 'D:\AI\system-one\decider-2b-vision\.venv\Scripts\python.exe' }
+$profileDir = Join-Path $script:Mo2Root "profiles\$ProfileName"
+$result = [ordered]@{ skipped_screenshots_unfocused = 0; profile = $ProfileName; started = (Get-Date).ToUniversalTime().ToString('o'); keep_running = [bool]$KeepRunning; dialogs = @(); screenshots = @() }
+$pre = Test-QaFormalSaves -Baseline $FormalSavesBaseline
+$result.formal_saves_before = [ordered]@{ pass = $pre.Pass; count = $pre.Current }
+if (-not $pre.Pass) { throw 'formal saves differ from the baseline before launch' }
+# The lists this launch tests; profile-sync later refuses a verdict whose lists no longer match QA's.
+$lists = [ordered]@{}
+foreach ($name in 'modlist.txt', 'plugins.txt', 'loadorder.txt', 'archives.txt') {
+  $file = Join-Path $profileDir $name
+  if (Test-Path -LiteralPath $file) { $lists[$name] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() }
 }
+$result.profile_lists_sha256 = $lists
 $start = Get-Date
 $game = Start-QaGame -ProfileName $ProfileName
 $result.pid = $game.Id
@@ -41,36 +58,68 @@ while ($true) {
   }
   if ($elapsed -ge $ObserveSec) { break }
 }
+# Scenarios run while the game is up. qa_pilot takes the foreground only after the owner has been idle (exit 4 otherwise).
+$pilotFiles = @()
+if (-not $result.Contains('exited_after_s')) {
+  foreach ($scenario in $Pilot) {
+    $pilotDir = Join-Path $OutDir ('pilot-' + [IO.Path]::GetFileNameWithoutExtension($scenario))
+    $pilotFiles += (Join-Path $pilotDir 'pilot.json')
+    if (-not (Test-Path -LiteralPath $deciderPython)) { continue }  # a missing pilot.json fails the verdict
+    $ErrorActionPreference = 'Continue'  # PowerShell 5.1 turns native stderr (model-loading progress) into errors
+    & $deciderPython -B (Join-Path $PSScriptRoot 'qa_pilot.py') $scenario --out $pilotDir 2>&1 | Out-File -LiteralPath "$pilotDir.log" -Encoding utf8
+    $pilotExit = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($pilotExit -eq 4) { break }  # the owner is at the PC: the verdict becomes DEFER
+    $game.Refresh()
+    if ($game.HasExited) { $result.exited_after_s = [int]((Get-Date) - $game.StartTime).TotalSeconds; $result.exit_code = $game.ExitCode; break }
+  }
+}
 if (-not $KeepRunning) { $result.remaining = @(Stop-QaGame $game) }
 Start-Sleep -Seconds 2
 Get-ChildItem -LiteralPath $skse -File | Where-Object LastWriteTime -gt $start | Copy-Item -Destination $OutDir
-$log = Join-Path $OutDir 'skse64.log'
-if (Test-Path -LiteralPath $log) {
-  $result.loaded = @(Select-String -LiteralPath $log -Pattern '^plugin (.+?) \(.*loaded correctly' | ForEach-Object { $_.Matches[0].Groups[1].Value })
-  $result.rejected = @(Select-String -LiteralPath $log -Pattern '^plugin (.+?) \(.*\) (disabled|must be recompiled|couldn''t load).*' | ForEach-Object { $_.Line })
-}
 $result.crash_logs = @(Get-ChildItem -LiteralPath $OutDir -Filter 'crash-*.log' | ForEach-Object Name)
-if ($FormalSavesBaseline -and -not $KeepRunning) {
-  $result.stray_save_files_moved = @(Move-QaStraySaveFiles -Since $start -Destination (Join-Path $OutDir 'stray-save-files') -Baseline $FormalSavesBaseline)
+if (-not $KeepRunning) {
+  $stray = Move-QaStraySaveFiles -Since $start -Destination (Join-Path $OutDir 'stray-save-files') -QaSaves (Join-Path $profileDir 'saves') -Baseline $FormalSavesBaseline
+  $result.stray_save_files_moved = @($stray.moved)
+  $result.formal_root_new_files = @($stray.left)
   $post = Test-QaFormalSaves -Baseline $FormalSavesBaseline
   $result.formal_saves_after = [ordered]@{ pass = $post.Pass; count = $post.Current; added = $post.Added; removed = $post.Removed; changed = $post.Changed }
 }
 # Visual verdicts from the System-One sidecar decider-2b-vision (run after the game closes, so it never competes for VRAM).
-$deciderPython = if ($env:MODOPS_DECIDER_PYTHON) { $env:MODOPS_DECIDER_PYTHON } else { 'D:\AI\system-one\decider-2b-vision\.venv\Scripts\python.exe' }
 # Frames from the first 20 s show the black startup screen and only add UNSURE noise.
 $visionShots = @($result.screenshots | Where-Object { $_ -match 'screen-(\d+)s\.png$' -and [int]$Matches[1] -ge 20 })
-if (-not $NoVision -and $visionShots.Count -and (Test-Path -LiteralPath $deciderPython)) {
+if ($NoVision -or -not (Test-Path -LiteralPath $deciderPython)) {
+  $result.vision = 'UNAVAILABLE'  # fails the verdict closed
+} elseif (-not $visionShots.Count) {
+  $result.vision = 'NO_FRAMES'
+} else {
   $visionJson = Join-Path $OutDir 'vision.json'
-  $ErrorActionPreference = 'Continue'  # PowerShell 5.1 turns native stderr (model-loading progress) into errors
+  $ErrorActionPreference = 'Continue'
   & $deciderPython -B (Join-Path $PSScriptRoot 'qa_vision.py') $visionShots --json $visionJson 2>&1 | Out-Null
   $ErrorActionPreference = 'Stop'
   if (Test-Path -LiteralPath $visionJson) {
     $vision = Get-Content -LiteralPath $visionJson -Raw -Encoding utf8 | ConvertFrom-Json
     $result.vision = @($vision.results | ForEach-Object { [ordered]@{ image = $_.image; health_bar = $_.health_bar.answer; compass = $_.compass.answer; menu_list = $_.menu_list.answer; white_textures = $_.white_textures.answer } })
-    # UNSURE fails closed: the caller treats it like "yes" until a human or a later frame settles it.
+    # UNSURE fails closed: the verdict treats it like "yes".
     $result.white_textures_seen = @($vision.results | Where-Object { $_.white_textures.answer -ne 'no' }).Count
   } else { $result.vision = 'decider-2b-vision failed' }
 }
 $result.finished = (Get-Date).ToUniversalTime().ToString('o')
-$result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutDir 'result.json') -Encoding utf8
-"exited=$([bool]$result.Contains('exited_after_s')) dialogs=$($result.dialogs.Count) loaded=$(@($result.loaded).Count) rejected=$(@($result.rejected).Count) crash_logs=$($result.crash_logs.Count) white_textures_seen=$(if ($result.Contains('white_textures_seen')) { $result.white_textures_seen } else { 'n/a' }) formal_after=$(if ($result.Contains('formal_saves_after')) { $result.formal_saves_after.pass } else { 'n/a' })"
+$resultPath = Join-Path $OutDir 'result.json'
+$result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultPath -Encoding utf8
+$verdictPath = Join-Path $OutDir 'verdict.json'
+$verdictArgs = @('-B', $modops, '--mo2', $script:Mo2Root, 'qa-verdict', '--launch', $resultPath, '--profile', $ProfileName, '--out', $verdictPath)
+if ($pilotFiles.Count) { $verdictArgs += '--pilot'; $verdictArgs += $pilotFiles }
+if ($ExpectLoaded.Count) { $verdictArgs += '--expect-loaded'; $verdictArgs += $ExpectLoaded }
+if ($InstallReport) { $verdictArgs += @('--install-report', $InstallReport) }
+if ($Frames) { $verdictArgs += @('--frames', $Frames) }
+if ($Scene) { $verdictArgs += @('--scene', $Scene) }
+$ErrorActionPreference = 'Continue'
+& $python @verdictArgs 2>&1 | ForEach-Object { "$_" }
+$verdictExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+$result.verdict = if (Test-Path -LiteralPath $verdictPath) { (Get-Content -LiteralPath $verdictPath -Raw -Encoding utf8 | ConvertFrom-Json).status } else { "MISSING (qa-verdict exit $verdictExit)" }
+$result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultPath -Encoding utf8
+"verdict=$($result.verdict) exited=$([bool]$result.Contains('exited_after_s')) dialogs=$($result.dialogs.Count) crash_logs=$($result.crash_logs.Count) pilots=$($pilotFiles.Count) formal_after=$(if ($result.Contains('formal_saves_after')) { $result.formal_saves_after.pass } else { 'n/a' })"
+if (-not (Test-Path -LiteralPath $verdictPath)) { exit 1 }
+exit $verdictExit

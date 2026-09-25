@@ -17,6 +17,9 @@
   {"mod_glob": "*Yes*Im*Sure*", "file_glob": "skse/plugins/yesimsure*", "keys": ["EnchantmentLearned", "EnchantmentCrafted"]}],
  "glossary": {},
  "untranslatable": ["\\$\\w+", "[\\W\\d_]*", "[A-Z0-9_]{1,5}"],
+ "known_rejected": [],
+ "performance": {"min_ratio": 0.9, "baseline": {"interior": {"one_percent_low_fps": 172, "frames_over_50ms": 0},
+  "exterior": {"one_percent_low_fps": 122, "frames_over_50ms": 0}}},
  "generators": {
   "pandora": {"executable": "Pandora", "output_mod": "Pandora Output", "log": "{output}/Engine.log", "verify": "pandora_log",
    "timeout_s": 900, "triggers": ["Nemesis_Engine/**", "Pandora_Engine/**", "meshes/actors/**/behaviors/**", "meshes/**/animations/**"]},

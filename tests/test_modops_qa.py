@@ -1,0 +1,304 @@
+"""qa-verdict, crash-triage, ini-effective, stray-saves and the qa_pilot idle gate (M10). Synthetic files only."""
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from mo2fixture import make_mo2, modops, run
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "runtime"))
+
+SKSE_LOG = """SKSE runtime: initialize (version = 2.3.1 01070680 01DC2F7C8E0E3E9A, os = 6.2 (9200))
+plugin _SplashScreen.dll (00000001 _SplashScreen 01000010) loaded correctly (handle 1)
+plugin po3_Tweaks.dll (00000001 powerofthree's Tweaks 01010000) loaded correctly (handle 2)
+plugin OldThing.dll (00000001 Old Thing 00000001) disabled, address library needs to be updated
+plugin Legacy.dll (00000001 Legacy 00000001) must be recompiled for this version of the runtime
+"""
+
+# Abridged from a CrashLoggerSSE 1.25 log recorded on 2026-09-25 (po3 Start On Save crashed while loading a save).
+CRASH_LOG = """CRASH TIME: 2026-09-25 18:56:49
+Skyrim SSE v1.7.104
+CrashLoggerSSE v1-25-0-0 Aug 21 2026 09:19:20
+
+Unhandled exception "EXCEPTION_ACCESS_VIOLATION" at 0x7FF63B24CCA4 SkyrimSE.exe+07BCCA4\tlock inc [rax+0x28]
+Exception Flags: 0x00000000 (Continuable)
+
+CALL STACK ([P]robable / [S]tack scan):
+\t[ 0][P] 0x7FF63B24CCA4        SkyrimSE.exe+07BCCA4 -> 42603+0xE4\tlock inc [rax+0x28]
+\t[ 1][P] 0x7FF63B24C26B        SkyrimSE.exe+07BC26B -> 42593+0x6B\tmovzx r8d, byte ptr [rsp+0x58]
+\t[ 9][P] 0x7FF63B0EC060        SkyrimSE.exe+065C060 -> 36604+0x60\tmov rcx, [0x00007FF63CC336E0]
+\t[10][P] 0x7FFE23271BA9 po3_StartOnSave.dll+0001BA9\tmovzx edi, byte ptr [0x00007FFE233446D8] |  Hooks.cpp:94
+\t[11][P] 0x7FF63BBFD628        SkyrimSE.exe+116D628 -> 82142+0x188\tmov r11d, eax
+\t[16][P] 0x7FF887D6CD87        KERNEL32.DLL+002CD87
+\t[17][P] 0x7FF8889ECAEC           ntdll.dll+00ACAEC
+\t[19][S] 0x7FFE65076600     EngineFixes.dll+0096600\tcmp edx, eax
+\t[28][S] 0x7FFE8434A904  skse64_1_7_104.dll+003A904
+
+REGISTERS:
+\tRAX 0xA9DDB            (size_t) [695771]
+"""
+SYSTEM_ONLY = CRASH_LOG.replace("\t[10][P] 0x7FFE23271BA9 po3_StartOnSave.dll+0001BA9\tmovzx edi, byte ptr [0x00007FFE233446D8] |  Hooks.cpp:94\n", "")
+
+
+def launch_result(**over):
+    base = {"profile": "QA", "dialogs": [], "screenshots": ["screen-0030s.png"], "keep_running": False, "remaining": [],
+            "loaded": ["A.dll", "B.dll"], "rejected": [], "crash_logs": [],
+            "formal_saves_before": {"pass": True, "count": 3}, "formal_saves_after": {"pass": True, "count": 3, "added": [], "removed": [], "changed": []},
+            "vision": [{"image": "screen-0030s.png", "white_textures": "no"}], "white_textures_seen": 0,
+            "stray_save_files_moved": [], "formal_root_new_files": [],
+            "profile_lists_sha256": {"modlist.txt": "00" * 32}}
+    base.update(over)
+    return base
+
+
+class VerdictTests(unittest.TestCase):
+    def verdict(self, launch, pilots=(), expect=(), frames=None, scene=None, rules=None):
+        rep = modops.StageReport("qa-verdict")
+        rules = rules or dict(modops.RULES_DEFAULTS, known_rejected=["Legacy.dll"])
+        modops.judge_launch(rep, launch, None, list(pilots), frames, expect, rules, scene)
+        return rep.status, [f["code"] for f in rep.findings if f["severity"] != "info"] + [h["code"] for h in rep.human_actions]
+
+    def test_truth_table(self):
+        passed = ("p", {"result": "PASS", "scenario": "t6"})
+        cases = [
+            ("clean", launch_result(), [passed], (), "PASS"),
+            ("dialog", launch_result(dialogs=[{"at_s": 12, "text": "Skyrim|failed to open address library"}]), [], (), "FAIL"),
+            ("missing expected DLL", launch_result(), [], ("C.dll",), "FAIL"),
+            ("expected DLL present", launch_result(), [], ("a.DLL",), "PASS"),
+            ("vision unsure", launch_result(vision=[{"white_textures": "unsure"}], white_textures_seen=1), [], (), "FAIL"),
+            ("vision unavailable", launch_result(vision="UNAVAILABLE"), [], (), "FAIL"),
+            ("vision missing", {k: v for k, v in launch_result().items() if k not in ("vision", "white_textures_seen")}, [], (), "FAIL"),
+            ("focus lost", launch_result(), [("p", {"result": "FOCUS_LOST"})], (), "DEFER"),
+            ("owner active", launch_result(), [("p", {"result": "OWNER_ACTIVE"})], (), "DEFER"),
+            ("stuck pilot", launch_result(), [("p", {"result": "STUCK"})], (), "FAIL"),
+            ("timeout pilot", launch_result(), [("p", {"result": "TIMEOUT"})], (), "FAIL"),
+            ("missing pilot.json", launch_result(), [("p", None)], (), "FAIL"),
+            ("no formal after", {k: v for k, v in launch_result().items() if k != "formal_saves_after"}, [], (), "FAIL"),
+            ("formal after changed", launch_result(formal_saves_after={"pass": False, "changed": ["saves\\a.ess"]}), [], (), "FAIL"),
+            ("known rejected", launch_result(rejected=["plugin Legacy.dll (00000001 Legacy 1) must be recompiled"]), [], (), "PASS"),
+            ("unknown rejected", launch_result(rejected=["plugin Other.dll (00000001 Other 1) disabled, bad"]), [], (), "FAIL"),
+            ("crash log", launch_result(crash_logs=["crash-1.log"]), [], (), "FAIL"),
+            ("exited on its own", launch_result(exited_after_s=40, exit_code=0), [], (), "FAIL"),
+            ("processes left", launch_result(remaining=["SkyrimSE:12"]), [], (), "FAIL"),
+            ("no skse log", {k: v for k, v in launch_result().items() if k != "loaded"}, [], (), "FAIL"),
+            ("owner file left", launch_result(formal_root_new_files=["Saves\\mine.ess"],
+                                              formal_saves_after={"pass": False, "added": ["saves\\mine.ess"], "removed": [], "changed": []}),
+             [], (), "NEEDS_HUMAN"),
+            ("owner file left plus a change", launch_result(formal_root_new_files=["Saves\\mine.ess"],
+                                                            formal_saves_after={"pass": False, "added": ["saves\\mine.ess"],
+                                                                                "removed": [], "changed": ["saves\\x.ess"]}), [], (), "FAIL"),
+            ("defer loses to fail", launch_result(dialogs=[{"at_s": 1, "text": "x"}]), [("p", {"result": "FOCUS_LOST"})], (), "FAIL"),
+        ]
+        for label, launch, pilots, expect, status in cases:
+            self.assertEqual(self.verdict(launch, pilots, expect)[0], status, label)
+
+    def test_performance_regression_is_a_warning(self):
+        rules = dict(modops.RULES_DEFAULTS, performance={"min_ratio": 0.9, "baseline": {"interior": {"one_percent_low_fps": 172, "frames_over_50ms": 0}}})
+        slow = {"one_percent_low_fps": 120.0, "frames_over_50ms": 2}
+        status, codes = self.verdict(launch_result(), frames=slow, scene="interior", rules=rules)
+        self.assertEqual((status, codes), ("PASS", ["PERF_REGRESSION", "PERF_REGRESSION"]))
+        self.assertEqual(self.verdict(launch_result(), frames={"one_percent_low_fps": 170.0, "frames_over_50ms": 0}, scene="interior",
+                                      rules=rules), ("PASS", []))
+        self.assertEqual(self.verdict(launch_result(), frames=slow, scene="cave", rules=rules), ("PASS", []))
+
+    def test_skse_log_parser(self):
+        loaded, rejected = modops.parse_skse_log(SKSE_LOG)
+        self.assertEqual(loaded, ["_SplashScreen.dll", "po3_Tweaks.dll"])
+        self.assertEqual([modops.refused_dll(r) for r in rejected], ["OldThing.dll", "Legacy.dll"])
+
+    def test_command_writes_verdict_bound_to_lists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mo2 = make_mo2(tmp, profiles={"QA": {"modlist": "+A\r\n", "plugins": "*A.esp\r\n"}})
+            out = Path(tmp) / "launch"
+            out.mkdir()
+            hashes = modops.list_hashes(mo2 / "profiles" / "QA")
+            launch = launch_result(profile_lists_sha256=hashes)
+            del launch["loaded"]
+            (out / "result.json").write_bytes(b"\xef\xbb\xbf" + json.dumps(launch).encode())
+            (out / "skse64.log").write_text(SKSE_LOG, encoding="utf-8")
+            (out / "pilot-t6").mkdir()
+            (out / "pilot-t6" / "pilot.json").write_text(json.dumps({"scenario": "t6", "result": "PASS"}), encoding="utf-8")
+            code = run(["--mo2", str(mo2), "--rules", str(ROOT / "config" / "modops-rules.json"), "qa-verdict", "--launch", str(out / "result.json"),
+                        "--pilot", str(out / "pilot-t6" / "pilot.json"), "--expect-loaded", "po3_Tweaks.dll"])
+            verdict = json.loads((out / "verdict.json").read_text(encoding="utf-8"))
+            # OldThing.dll is refused and not in known_rejected; Legacy.dll neither.
+            self.assertEqual((code, verdict["status"]), (1, "FAIL"))
+            self.assertEqual(verdict["lists_sha256"], hashes)
+            rules = Path(tmp) / "rules.json"
+            rules.write_text(json.dumps({"schema": "modops.rules.v1", "known_rejected": ["OldThing.dll", "Legacy.dll"]}), encoding="utf-8")
+            self.assertEqual(run(["--mo2", str(mo2), "--rules", str(rules), "qa-verdict", "--launch", str(out / "result.json"),
+                                  "--pilot", str(out / "pilot-t6" / "pilot.json"), "--profile", "QA"]), 0)
+            self.assertEqual(json.loads((out / "verdict.json").read_text(encoding="utf-8"))["status"], "PASS")
+            self.assertEqual(run(["--mo2", str(mo2), "--rules", str(rules), "qa-verdict", "--launch", str(out / "result.json"),
+                                  "--profile", "Formal"]), 1)  # a launch of another profile
+
+    def test_rules_performance_validation(self):
+        good = {"min_ratio": 0.9, "baseline": {"interior": {"one_percent_low_fps": 172, "frames_over_50ms": 0}}}
+        self.assertEqual(modops._performance(good, "performance"), good)
+        for bad in ({"min_ratio": 0}, {"min_ratio": 1.5}, {"baseline": {"x": {"fps": 1}}}, {"baseline": {"x": {"frames_over_50ms": 0.5}}},
+                    {"other": 1}, {"baseline": {"x": {}}}):
+            with self.assertRaises(modops.ModopsError, msg=bad):
+                modops._performance(bad, "performance")
+        tracked = modops.load_rules(str(ROOT / "config" / "modops-rules.json"))["performance"]["baseline"]
+        self.assertEqual((tracked["interior"]["one_percent_low_fps"], tracked["exterior"]["one_percent_low_fps"]), (172, 122))
+
+
+class FrameStatsTests(unittest.TestCase):
+    def test_stats_drop_the_first_30_seconds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frames.csv"
+            rows = ["Application,ProcessID,TimeInSeconds,MsBetweenPresents"]
+            t = 0.0
+            for i in range(40 * 250):  # 40 s at 4 ms; the first 30 s hold a 100 ms hitch that must be dropped
+                ms = 100.0 if i == 10 else 4.0
+                t += ms / 1000
+                rows.append(f"SkyrimSE.exe,1,{t:.4f},{ms}")
+            rows += [f"SkyrimSE.exe,1,{t + 0.004 * k:.4f},{v}" for k, v in enumerate([60.0, 8.0] * 1, 1)]
+            rows.append("explorer.exe,2,45.0,500.0")
+            path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+            stats = modops.frame_stats(path)
+            self.assertEqual(stats["frames_over_50ms"], 1)
+            self.assertEqual(stats["max_ms"], 60.0)
+            self.assertAlmostEqual(stats["seconds"], 10.1, delta=0.2)
+            self.assertLess(stats["one_percent_low_fps"], 250)
+            self.assertEqual(stats["p99_ms"], 4.0)
+
+    def test_running_sum_without_time_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frames.csv"
+            path.write_text("MsBetweenPresents\n" + "10\n" * 4000, encoding="utf-8")  # 40 s at 10 ms
+            stats = modops.frame_stats(path)
+            self.assertEqual((stats["avg_fps"], stats["one_percent_low_fps"]), (100.0, 100.0))
+            self.assertAlmostEqual(stats["frames"], 1000, delta=2)
+            path.write_text("Other\n1\n", encoding="utf-8")
+            with self.assertRaises(modops.ModopsError):
+                modops.frame_stats(path)
+
+
+class CrashTriageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.mo2 = make_mo2(self.tmp.name, mods={"Start On Save 2.8.0": {"SKSE/Plugins/po3_StartOnSave.dll": b"MZ"},
+                                                 "Engine Fixes": {"SKSE/Plugins/EngineFixes.dll": b"MZ"}},
+                            profiles={"QA": {"modlist": "+Start On Save 2.8.0\r\n+Engine Fixes\r\n"}})
+        self.rules = Path(self.tmp.name) / "rules.json"
+        self.rules.write_text(json.dumps({"schema": "modops.rules.v1"}), encoding="utf-8")
+
+    def triage(self, text, *extra):
+        log = Path(self.tmp.name) / "crash-2026-09-25-18-56-49.log"
+        log.write_text(text, encoding="utf-8")
+        out = Path(self.tmp.name) / "triage.json"
+        out.unlink(missing_ok=True)
+        report = Path(self.tmp.name) / "report.json"
+        code = run(["--mo2", str(self.mo2), "--rules", str(self.rules), "--report", str(report), "crash-triage", str(log), "--profile", "QA",
+                    "--json", str(out), *extra])
+        return code, (json.loads(out.read_text(encoding="utf-8")) if out.is_file() else None), json.loads(report.read_text(encoding="utf-8"))
+
+    def test_parser(self):
+        parsed = modops.parse_crash_log(CRASH_LOG)
+        self.assertIn("EXCEPTION_ACCESS_VIOLATION", parsed["exception"])
+        self.assertEqual(parsed["probable"][3], "po3_StartOnSave.dll")
+        self.assertNotIn("EngineFixes.dll", parsed["probable"])  # stack-scan frames are not probable
+        self.assertIsNone(modops.parse_crash_log("CRASH TIME: x\nno stack here\n"))
+
+    def test_start_on_save_maps_to_its_mod(self):
+        code, result, rep = self.triage(CRASH_LOG)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["suspect"], {"module": "po3_StartOnSave.dll", "mod": "Start On Save 2.8.0"})
+        self.assertIsNone(result["proposed_rule"])
+
+    def test_changed_mod_gets_a_proposed_rule_but_is_never_disabled(self):
+        report = Path(self.tmp.name) / "install.json"
+        report.write_text(json.dumps({"schema": "modops.install-report.v1", "entries": [
+            {"folder": "Start On Save 2.8.0", "status": "PASS"}]}), encoding="utf-8")
+        before = (self.mo2 / "profiles" / "QA" / "modlist.txt").read_bytes()
+        code, result, rep = self.triage(CRASH_LOG, "--install-report", str(report))
+        self.assertEqual((code, rep["status"]), (3, "NEEDS_HUMAN"))
+        self.assertEqual(result["proposed_rule"]["dll"], "po3_StartOnSave.dll")
+        self.assertEqual(rep["human_actions"][0]["code"], "KEEP_DISABLED_PROPOSED")
+        self.assertEqual((self.mo2 / "profiles" / "QA" / "modlist.txt").read_bytes(), before)
+
+    def test_system_only_stack_and_unreadable_log_need_a_human(self):
+        code, result, rep = self.triage(SYSTEM_ONLY)
+        self.assertEqual((code, result["suspect"], rep["human_actions"][0]["code"]), (3, None, "SYSTEM_ONLY_STACK"))
+        code, result, rep = self.triage("CRASH TIME: x\n")
+        self.assertEqual((code, result, rep["human_actions"][0]["code"]), (3, None, "CRASH_LOG_UNPARSED"))
+
+
+class IniEffectiveTests(unittest.TestCase):
+    def test_custom_overrides_base_and_log_is_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = "[Render]\r\nFramerateLimit=0 ; 0 = off\r\n"
+            mo2 = make_mo2(tmp, mods={"Display Tweaks": {"SKSE/Plugins/SSEDisplayTweaks.ini": base},
+                                      "Owner Custom": {"SKSE/Plugins/SSEDisplayTweaks_Custom.ini": "[Render]\nFramerateLimit = 237\n"},
+                                      "Old Custom": {"SKSE/Plugins/SSEDisplayTweaks_Custom.ini": "[Render]\nFramerateLimit=60\n"}},
+                           profiles={"QA": {"modlist": "+Owner Custom\r\n-Old Custom\r\n+Display Tweaks\r\n"}})
+            log = Path(tmp) / "SSEDisplayTweaks.log"
+            log.write_text("[Render] Framerate limit (game): 237\n[Render] Framerate limit (UI): 120\n", encoding="utf-8")
+            argv = ["--mo2", str(mo2), "ini-effective", "--profile", "QA", "--file", "SKSE/Plugins/SSEDisplayTweaks.ini",
+                    "--overlay", "SKSE/Plugins/SSEDisplayTweaks_Custom.ini", "--key", "Render:FramerateLimit",
+                    "--log", str(log), "--log-pattern", r"Framerate limit \(game\): (\d+)"]
+            with mock.patch.object(modops, "GAME_DATA", str(Path(tmp) / "Data")):
+                self.assertEqual(run(argv), 0)
+                self.assertEqual(run(argv[:7] + argv[9:]), 1)  # without the overlay the base 0 is effective and the log shows 237
+                log.write_text("[Render] Framerate limit (game): 60\n", encoding="utf-8")
+                self.assertEqual(run(argv), 1)
+                self.assertEqual(run(argv[:9] + ["--key", "Render:Missing"]), 1)
+
+    def test_ini_value(self):
+        data = b"\xef\xbb\xbf; c\n[General]\nA=1\n[render]\nframeratelimit=5 # x\nFramerateLimit=7\n"
+        self.assertEqual(modops.ini_value(data, "Render", "FramerateLimit"), "7")
+        self.assertIsNone(modops.ini_value(data, "General", "FramerateLimit"))
+
+
+class StraySavesTests(unittest.TestCase):
+    def test_moves_only_files_named_after_a_qa_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            formal, qa, dest = tmp / "Saves", tmp / "QA" / "saves", tmp / "evidence" / "stray"
+            formal.mkdir()
+            qa.mkdir(parents=True)
+            (formal / "Save1_Owner.ess").write_bytes(b"owner")
+            baseline = tmp / "baseline.json"
+            baseline.write_text(json.dumps({"roots": [str(formal)], "files": [{"path": str(formal / "Save1_Owner.ess"), "sha256": "x"}]}),
+                                encoding="utf-8")
+            since = time.time() - 1
+            (qa / "Save7_QaRun_Riverwood.ess").write_bytes(b"qa")
+            (formal / "DialogueHistory").mkdir()
+            (formal / "DialogueHistory" / "Save7_QaRun_Riverwood.json").write_text("{}", encoding="utf-8")
+            (formal / "Save2_OwnerPlaying.ess").write_bytes(b"owner is playing")
+            argv = ["stray-saves", "--baseline", str(baseline), "--qa-saves", str(qa), "--since", str(since), "--dest", str(dest),
+                    "--json", str(tmp / "stray.json")]
+            self.assertEqual(run(argv), 3)  # dry run: the owner's new save needs a human
+            self.assertTrue((formal / "DialogueHistory" / "Save7_QaRun_Riverwood.json").exists())
+            self.assertEqual(run(argv + ["--apply"]), 3)
+            result = json.loads((tmp / "stray.json").read_text(encoding="utf-8"))
+            self.assertEqual([Path(p).name for p in result["moved"]], ["Save7_QaRun_Riverwood.json"])
+            self.assertEqual([Path(p).name for p in result["left"]], ["Save2_OwnerPlaying.ess"])
+            self.assertTrue((dest / "DialogueHistory-Save7_QaRun_Riverwood.json").is_file())
+            self.assertTrue((formal / "Save2_OwnerPlaying.ess").is_file() and (formal / "Save1_Owner.ess").is_file())
+
+
+class PilotIdleGateTests(unittest.TestCase):
+    def test_owner_active_writes_pilot_json_and_exits_4(self):
+        import qa_pilot
+        self.assertEqual(qa_pilot.start_gate(lambda: 601.0, 600), (True, 601.0))
+        self.assertEqual(qa_pilot.start_gate(lambda: 12.0, 600), (False, 12.0))
+        with tempfile.TemporaryDirectory() as tmp:
+            scenario = Path(tmp) / "s.json"
+            scenario.write_text(json.dumps({"name": "t6-stability", "start": "menu", "states": {}}), encoding="utf-8")
+            with mock.patch.object(qa_pilot, "focus_game", side_effect=AssertionError("must not take the foreground")):
+                with self.assertRaises(SystemExit) as stop:
+                    qa_pilot.main([str(scenario), "--out", str(Path(tmp) / "out")], idle_fn=lambda: 5.0)
+            self.assertEqual(stop.exception.code, 4)
+            pilot = json.loads((Path(tmp) / "out" / "pilot.json").read_text(encoding="utf-8"))
+            self.assertEqual((pilot["result"], pilot["scenario"]), ("OWNER_ACTIVE", "t6-stability"))
+
+
+if __name__ == "__main__":
+    unittest.main()

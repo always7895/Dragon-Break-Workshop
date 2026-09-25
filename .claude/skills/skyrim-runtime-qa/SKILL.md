@@ -56,7 +56,7 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
    - SKSE and plugin logs are in `Documents\My Games\Skyrim Special Edition\SKSE`. `skse64.log` lists `loaded correctly` per plugin. Crashes write `crash-*.log` there (CrashLogger).
 8. **Close.** `Stop-QaGame` closes the recorded game window, waits for MO2 to exit, and returns any process still running (it should return nothing).
 9. **Postflight.**
-   - Run `Move-QaStraySaveFiles -Since <run start> -Destination <evidence>`. po3 Dialogue History and ConversationHistory write a JSON per QA save into the global `Saves` folder, ignoring MO2 local saves. `Invoke-QaLaunch` does this itself.
+   - Run `Move-QaStraySaveFiles -Since <run start> -Destination <evidence> -QaSaves <QA profile>/saves`. po3 Dialogue History and ConversationHistory write a JSON per QA save into the global `Saves` folder, ignoring MO2 local saves. Only files named after a save the run wrote are moved; any other new file is left in place and reported (NEEDS_HUMAN), because the owner may be playing. `Invoke-QaLaunch` does this itself.
    - Re-run `Test-QaFormalSaves`.
    - Diff the QA and formal profiles against the snapshot. MO2 rewrites `plugins.txt` (header and line endings) on every launch; that's expected.
    - Anything touching the formal profile or formal saves is a stop-and-restore event.

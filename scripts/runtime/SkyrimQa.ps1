@@ -180,20 +180,20 @@ function Test-QaFormalSaves([string]$Baseline = $env:MODOPS_FORMAL_SAVES_BASELIN
 }
 
 # Some SKSE plugins (po3 Dialogue History, ConversationHistory) ignore MO2's local saves and write a JSON per QA save into
-# the global Saves folder, a formal save root. Move only files created after the QA run started into the evidence folder.
-function Move-QaStraySaveFiles([datetime]$Since, [string]$Destination, [string]$Baseline = $env:MODOPS_FORMAL_SAVES_BASELINE) {
-  $base = Get-Content -LiteralPath $Baseline -Raw | ConvertFrom-Json
-  $known = @{}; foreach ($f in $base.files) { $known[$f.path.ToLowerInvariant()] = $true }
-  $moved = @()
-  foreach ($root in $base.roots) {
-    if (-not (Test-Path -LiteralPath $root)) { continue }
-    Get-ChildItem -LiteralPath $root -File -Recurse -Force | Where-Object { $_.CreationTime -ge $Since -and -not $known.ContainsKey($_.FullName.ToLowerInvariant()) } | ForEach-Object {
-      New-Item -ItemType Directory -Force -Path $Destination | Out-Null
-      Move-Item -LiteralPath $_.FullName -Destination (Join-Path $Destination ($_.Directory.Name + '-' + $_.Name))
-      $moved += $_.FullName
-    }
-  }
-  $moved
+# the global Saves folder, a formal save root. `tools/modops.py stray-saves` moves only files created after -Since whose
+# names contain the stem of a save the run wrote into the QA profile's saves folder (-QaSaves). Any other new file is left
+# in place and reported, because the owner may be playing. Returns the parsed result: moved and left paths.
+function Move-QaStraySaveFiles([datetime]$Since, [string]$Destination, [string]$QaSaves, [string]$Baseline = $env:MODOPS_FORMAL_SAVES_BASELINE) {
+  if (-not $Baseline) { throw 'pass -Baseline or set MODOPS_FORMAL_SAVES_BASELINE' }
+  if (-not $QaSaves) { throw "pass -QaSaves, the QA profile's saves folder" }
+  $python = if ($env:MODOPS_PYTHON) { $env:MODOPS_PYTHON } else { 'python' }
+  $modops = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\tools\modops.py'))
+  New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+  $json = Join-Path $Destination 'stray-saves.json'
+  $sinceText = (([DateTimeOffset]$Since).ToUnixTimeMilliseconds() / 1000).ToString([Globalization.CultureInfo]::InvariantCulture)
+  & $python -B $modops --mo2 $script:Mo2Root stray-saves --baseline $Baseline --qa-saves $QaSaves --since $sinceText --dest $Destination --json $json --apply | Out-Null
+  if (-not (Test-Path -LiteralPath $json)) { throw "stray-saves failed (exit $LASTEXITCODE)" }
+  Get-Content -LiteralPath $json -Raw -Encoding utf8 | ConvertFrom-Json
 }
 
 # Runs Probe-Mo2Vfs.ps1 inside MO2's virtual file system and returns the parsed result.

@@ -20,6 +20,10 @@ Subcommands:
   set-state      enable or disable mods in profile modlist.txt files
   probe-profile  copy a profile and enable one variant of every disabled SKSE-DLL mod for a load probe
   generate       rerun Pandora or PGPatcher (rules.generators) through MO2, verify the output, roll back on failure
+  qa-verdict     judge one observed launch (result.json), its pilot runs and frame times: PASS, FAIL, DEFER or NEEDS_HUMAN
+  crash-triage   name the first non-system module of a crash log's call stack and the mod that provides it
+  ini-effective  the value the game sees for an INI key (VFS winner, overlay beats base), optionally checked against a log
+  stray-saves    move files a QA run wrote into the formal save roots, only when named after one of the run's saves
   snapshot       copy profile lists (and optionally ModOrganizer.ini or mod files) with a SHA256 manifest
   restore        verify a snapshot against its manifest, then write it back and re-hash the destinations
 
@@ -350,15 +354,34 @@ def _generators(value, key):
     return value
 
 
+def _performance(value, key):
+    """{"min_ratio": 0 < r <= 1, "baseline": {scene: {"one_percent_low_fps": number, "frames_over_50ms": count}}}."""
+    if not isinstance(value, dict) or set(value) - {"min_ratio", "baseline"}:
+        raise ModopsError("RULES_INVALID", f"rules: {key} takes only min_ratio and baseline")
+    ratio = value.get("min_ratio", 0.9)
+    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0 < ratio <= 1:
+        raise ModopsError("RULES_INVALID", f"rules: {key}.min_ratio must be a number in (0, 1]")
+    baseline = value.get("baseline", {})
+    if not isinstance(baseline, dict):
+        raise ModopsError("RULES_INVALID", f"rules: {key}.baseline must be an object of scene -> numbers")
+    for scene, nums in baseline.items():
+        if not isinstance(nums, dict) or not nums or set(nums) - {"one_percent_low_fps", "frames_over_50ms"}:
+            raise ModopsError("RULES_INVALID", f"rules: {key}.baseline.{scene} takes one_percent_low_fps and frames_over_50ms")
+        for k, v in nums.items():
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or (k == "frames_over_50ms" and not isinstance(v, int)):
+                raise ModopsError("RULES_INVALID", f"rules: {key}.baseline.{scene}.{k} must be a non-negative number")
+    return value
+
+
 RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
                 "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install,
                 "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs,
                 "owner_wins": _key_rules, "preserve_keys": _key_rules, "glossary": _glossary, "untranslatable": _regexes,
-                "generators": _generators}
+                "generators": _generators, "known_rejected": _globs, "performance": _performance}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
                   "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {},
                   "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": [], "glossary": {},
-                  "untranslatable": [], "generators": {}}
+                  "untranslatable": [], "generators": {}, "known_rejected": [], "performance": {}}
 
 
 def load_rules(path=None) -> dict:
@@ -3933,6 +3956,380 @@ def cmd_generate(args):
     print(f"{args.name}: PASS")
 
 
+# ---------------------------------------------------------------- runtime QA: qa-verdict, crash-triage, ini-effective, stray-saves
+
+SKSE_LOADED = re.compile(r"^plugin (.+?) \(.*loaded correctly")
+SKSE_REFUSED = re.compile(r"^plugin (.+?) \(.*\) (disabled|must be recompiled|couldn't load)")
+
+
+def parse_skse_log(text: str) -> tuple[list[str], list[str]]:
+    """(loaded plugin DLL names, refusal lines) of a skse64.log."""
+    loaded, rejected = [], []
+    for line in text.splitlines():
+        m = SKSE_LOADED.match(line)
+        if m:
+            loaded.append(m.group(1))
+        elif SKSE_REFUSED.match(line):
+            rejected.append(line.strip())
+    return loaded, rejected
+
+
+def refused_dll(line: str) -> str:
+    m = re.match(r"^plugin (.+?) \(", line)
+    return m.group(1) if m else line
+
+
+def frame_stats(path: Path, skip_s: float = 30.0) -> dict:
+    """Frame-time statistics of a PresentMon CSV (MsBetweenPresents) after dropping the first `skip_s` seconds.
+
+    The time axis is TimeInSeconds when present, otherwise the running sum of the frame times. When an Application
+    column lists SkyrimSE.exe, only its rows count. 1% low is 1000 / the mean of the slowest 1% of frame times."""
+    try:
+        with open(path, newline="", encoding="utf-8-sig", errors="replace") as fh:
+            rows = list(csv.DictReader(fh))
+    except OSError as exc:
+        raise ModopsError("FRAMES_INVALID", f"{path}: {exc}") from None
+    if not rows or "MsBetweenPresents" not in rows[0]:
+        raise ModopsError("FRAMES_INVALID", f"{path}: not a PresentMon CSV with MsBetweenPresents")
+    if any((r.get("Application") or "").lower() == "skyrimse.exe" for r in rows):
+        rows = [r for r in rows if (r.get("Application") or "").lower() == "skyrimse.exe"]
+    timed = "TimeInSeconds" in rows[0]
+    clock, start, frames = 0.0, None, []
+    for r in rows:
+        try:
+            ms = float(r["MsBetweenPresents"])
+            t = float(r["TimeInSeconds"]) if timed else clock + ms / 1000
+        except (TypeError, ValueError):
+            continue
+        clock = t
+        start = t if start is None else start
+        if ms > 0 and t - start >= skip_s:
+            frames.append(ms)
+    if not frames:
+        raise ModopsError("FRAMES_INVALID", f"{path}: no frames after the first {skip_s:g} s")
+    ordered = sorted(frames)
+    worst = ordered[-max(1, len(ordered) // 100):]
+    total = sum(frames)
+    return {"frames": len(frames), "seconds": round(total / 1000, 1), "avg_fps": round(1000 * len(frames) / total, 1),
+            "p99_ms": round(ordered[min(len(ordered) - 1, -(-99 * len(ordered) // 100) - 1)], 2),
+            "one_percent_low_fps": round(1000 / (sum(worst) / len(worst)), 1),
+            "frames_over_50ms": sum(1 for ms in frames if ms > 50), "max_ms": round(ordered[-1], 2)}
+
+
+def read_json_file(path: Path, code: str):
+    try:
+        return json.loads(Path(path).read_bytes().decode("utf-8-sig"))  # PowerShell 5.1 writes a BOM
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ModopsError(code, f"{path}: {exc}") from None
+
+
+def list_hashes(profile_dir: Path) -> dict[str, str]:
+    return {name: sha256_file(profile_dir / name) for name in PROFILE_LISTS if (profile_dir / name).is_file()}
+
+
+PILOT_DEFER = ("FOCUS_LOST", "OWNER_ACTIVE")
+
+
+def judge_launch(rep: StageReport, launch: dict, skse_log: str | None, pilots: list, frames: dict | None, expect, rules: dict,
+                 scene: str | None):
+    """Add the qa-verdict findings for one observed launch to `rep`; its derived status is the verdict."""
+    if "exited_after_s" in launch:
+        rep.add("GAME_EXITED", "error", "launch", f"the game exited on its own after {launch['exited_after_s']} s "
+                f"(exit code {launch.get('exit_code')})")
+    elif launch.get("keep_running"):
+        rep.add("GAME_LEFT_RUNNING", "warn", "launch", "KeepRunning: the game was not closed by Stop-QaGame")
+    if launch.get("remaining"):
+        rep.add("PROCESSES_REMAINING", "error", "launch", f"still running after Stop-QaGame: {launch['remaining']}")
+    for d in launch.get("dialogs") or []:
+        rep.add("DIALOG", "error", f"{d.get('at_s')} s" if isinstance(d, dict) else "", d.get("text") if isinstance(d, dict) else str(d))
+    if skse_log is not None:
+        loaded, rejected = parse_skse_log(skse_log)
+    elif isinstance(launch.get("loaded"), list):
+        loaded, rejected = launch["loaded"], launch.get("rejected") or []
+    else:
+        loaded, rejected = [], []
+        rep.add("SKSE_LOG_MISSING", "error", "launch", "no skse64.log from this launch; SKSE may not have run")
+    for line in rejected:
+        dll = refused_dll(line)
+        if name_matches(dll, rules["known_rejected"]):
+            rep.add("KNOWN_REJECTED", "info", dll, line, rule="known_rejected")
+        else:
+            rep.add("SKSE_REJECTED", "error", dll, line)
+    have = {d.lower() for d in loaded}
+    for dll in expect:
+        if dll.lower() not in have:
+            rep.add("EXPECTED_DLL_NOT_LOADED", "error", dll, "SKSE did not report it as loaded")
+    for log in launch.get("crash_logs") or []:
+        rep.add("CRASH_LOG", "error", str(log), "run crash-triage on it")
+    left = {os.path.normcase(os.path.normpath(str(p))) for p in launch.get("formal_root_new_files") or []}
+    for key in ("formal_saves_before", "formal_saves_after"):
+        value = launch.get(key)
+        # New files left in place on purpose (the owner may be playing) are a human action below, not a failure.
+        only_left = (isinstance(value, dict) and key == "formal_saves_after" and left and not value.get("removed") and not value.get("changed")
+                     and {os.path.normcase(os.path.normpath(str(p))) for p in value.get("added") or []} <= left)
+        if not isinstance(value, dict) or (value.get("pass") is not True and not only_left):
+            rep.add("FORMAL_SAVES_UNVERIFIED" if not isinstance(value, dict) else "FORMAL_SAVES_CHANGED", "error", key, json.dumps(value))
+    vision, seen = launch.get("vision"), launch.get("white_textures_seen")
+    if not isinstance(vision, list) or not vision or not isinstance(seen, int) or isinstance(seen, bool):
+        rep.add("VISION_UNAVAILABLE", "error", "vision", f"no vision verdicts ({vision!r}); visual quality fails closed")
+    else:
+        unsure = sum(1 for v in vision if not isinstance(v, dict) or v.get("white_textures") != "no")
+        if max(seen, unsure):
+            rep.add("WHITE_TEXTURES", "error", "vision", f"{max(seen, unsure)} frames not answered 'no' for white textures")
+    for path in launch.get("formal_root_new_files") or []:
+        rep.human("FORMAL_ROOT_NEW_FILE", f"a new file appeared in a formal save root during the run and matches no QA save; "
+                  f"the owner may be playing, so it was left in place: {path}")
+    for moved in launch.get("stray_save_files_moved") or []:
+        rep.add("STRAY_SAVE_FILE_MOVED", "info", str(moved), "moved out of a formal save root")
+    for name, pilot in pilots:
+        result = pilot.get("result") if isinstance(pilot, dict) else None
+        if result == "PASS":
+            rep.add("PILOT_PASS", "info", name, f"{pilot.get('scenario')} in {pilot.get('seconds')} s")
+        elif result in PILOT_DEFER:
+            rep.add("PILOT_" + result, "warn", name, "the run needs the owner away from the PC; retry later", escalate="DEFER")
+        else:
+            rep.add("PILOT_FAILED" if pilot is not None else "PILOT_MISSING", "error", name, f"result {result!r}")
+    if frames is not None:
+        rep.add("FRAME_STATS", "info", scene or "", json.dumps(frames))
+        perf = rules["performance"]
+        base = (perf.get("baseline") or {}).get(scene) if scene else None
+        if base is None:
+            rep.add("PERF_NO_BASELINE", "info", scene or "", "no rules.performance baseline for this scene; numbers are informational")
+        else:
+            # Owner decision: a regression is a non-blocking warning, never a FAIL.
+            ratio = perf.get("min_ratio", 0.9)
+            low, over = base.get("one_percent_low_fps"), base.get("frames_over_50ms")
+            if low is not None and frames["one_percent_low_fps"] < low * ratio:
+                rep.add("PERF_REGRESSION", "warn", scene, f"1% low {frames['one_percent_low_fps']} FPS < {ratio:g} x baseline {low}")
+            if over is not None and frames["frames_over_50ms"] > over:
+                rep.add("PERF_REGRESSION", "warn", scene, f"{frames['frames_over_50ms']} frames over 50 ms > baseline {over}")
+
+
+def expected_dlls(mo2: Path, report_path: Path, profile: str | None) -> list[str]:
+    """SKSE plugins an install report put in place with a loading verdict, in mods enabled in `profile`."""
+    states = mod_states(mo2 / "profiles" / profile) if profile else None
+    out = []
+    for e in load_install_report(report_path):
+        if e.get("status") != "PASS" or (states is not None and not states.get(lookup_ci(states, e["folder"]) or "", False)):
+            continue
+        out += [Path(str(g["dll"]).replace("\\", "/")).name for g in e.get("gate") or []
+                if isinstance(g, dict) and g.get("verdict") in LOADING]
+    return out
+
+
+def cmd_qa_verdict(args):
+    """PASS/FAIL/DEFER/NEEDS_HUMAN for one observed launch (Invoke-QaLaunch result.json) and its pilot runs."""
+    mo2, rules, rep = Path(args.mo2), load_rules(args.rules), report()
+    launch_path = Path(args.launch)
+    launch = read_json_file(launch_path, "LAUNCH_RESULT_INVALID")
+    if not isinstance(launch, dict):
+        raise ModopsError("LAUNCH_RESULT_INVALID", f"{launch_path}: not an object")
+    rep.input(launch_path)
+    profile = launch.get("profile")
+    if args.profile and profile and args.profile != profile:
+        raise ModopsError("PROFILE_MISMATCH", f"{launch_path} is a launch of {profile!r}, not {args.profile!r}")
+    profile = args.profile or profile
+    log_path = launch_path.parent / "skse64.log"
+    skse_log = log_path.read_bytes().decode("utf-8", "replace") if log_path.is_file() else None
+    pilots = [(Path(p).parent.name or p, read_json_file(Path(p), "PILOT_INVALID") if Path(p).is_file() else None) for p in args.pilot or []]
+    frames = frame_stats(Path(args.frames), args.skip_s) if args.frames else None
+    expect = list(args.expect_loaded or [])
+    if args.install_report:
+        expect += expected_dlls(mo2, Path(args.install_report), profile)
+    judge_launch(rep, launch, skse_log, pilots, frames, dict.fromkeys(expect), rules, args.scene)
+    lists = launch.get("profile_lists_sha256") if isinstance(launch.get("profile_lists_sha256"), dict) else None
+    current = list_hashes(mo2 / "profiles" / profile) if profile and (mo2 / "profiles" / profile / "modlist.txt").is_file() else None
+    if lists is None:
+        lists = current or {}
+        rep.add("LISTS_HASHED_AFTER_LAUNCH", "warn", profile or "", "the launch did not record its list hashes; the current lists are bound")
+    elif current is not None and {k.lower(): str(v).lower() for k, v in lists.items()} != current:
+        rep.add("LISTS_CHANGED_SINCE_LAUNCH", "warn", profile, "the profile lists differ from the ones the launch recorded")
+    verdict = {"schema": "modops.qa-verdict.v1", "status": rep.status, "profile": profile, "created": utc_now(),
+               "lists_sha256": {k.lower(): str(v).lower() for k, v in lists.items()}, "launch": str(launch_path),
+               "pilots": [n for n, _ in pilots], "frames": frames, "findings": rep.findings, "human_actions": rep.human_actions}
+    write_json(Path(args.out) if args.out else launch_path.parent / "verdict.json", verdict)
+    print(f"qa-verdict: {rep.status}")
+    for f in rep.findings:
+        if f["severity"] != "info":
+            print(f"  {f['severity']:5} {f['code']} {f['subject']}: {f['detail']}")
+
+
+# Modules that are the game, the script extender, Windows, the C runtime, graphics drivers or Steam: never the suspect.
+SYSTEM_MODULES = ("SkyrimSE.exe", "skse64_*", "ntdll*", "KERNEL*", "ucrtbase*", "msvcp*", "vcruntime*", "d3d*", "dxgi*", "nv*", "amd*",
+                  "steam*", "win32u*", "user32*", "combase*")
+CRASH_FRAME = re.compile(r"^\s*\[\s*\d+\]\[([PS])\]\s+0x[0-9A-Fa-f]+\s+(.+?)\+[0-9A-Fa-f]+(?:\s|$)")
+
+
+def parse_crash_log(text: str) -> dict | None:
+    """{exception, probable: [module, ...]} from a CrashLoggerSSE log, or None when it has no readable CALL STACK."""
+    lines = text.splitlines()
+    start = next((i for i, l in enumerate(lines) if l.startswith("CALL STACK")), None)
+    if start is None:
+        return None
+    probable = []
+    for line in lines[start + 1:]:
+        if not line.strip():
+            break
+        m = CRASH_FRAME.match(line)
+        if m and m.group(1) == "P":
+            probable.append(m.group(2).strip())
+    if not probable:
+        return None
+    exception = next((l.strip() for l in lines[:start] if l.startswith("Unhandled exception")), "")
+    return {"exception": exception, "probable": probable}
+
+
+def plugin_provider(mo2: Path, lines: list[str], module: str) -> str | None:
+    """The enabled mod whose SKSE/Plugins/<module> wins in MO2's VFS (modlist.txt lists the highest priority first)."""
+    for line in lines:
+        if line.startswith("+") and not line.endswith("_separator"):
+            hit = find_ci(mo2 / "mods" / line[1:], f"SKSE/Plugins/{module}")
+            if hit is not None and hit.is_file():
+                return line[1:]
+    return None
+
+
+def cmd_crash_triage(args):
+    """Name the first non-system module on a crash log's probable call stack and the mod that provides it. Never disables."""
+    mo2, rules = Path(args.mo2), load_rules(args.rules)
+    log = Path(args.log)
+    report().input(log)
+    parsed = parse_crash_log(log.read_bytes().decode("utf-8", "replace"))
+    if parsed is None:
+        raise ModopsError("CRASH_LOG_UNPARSED", f"{log.name}: no CALL STACK frames to read; read the log by hand", "NEEDS_HUMAN")
+    _, lines, _ = read_modlist(mo2 / "profiles" / args.profile)
+    modules = list(dict.fromkeys(m for m in parsed["probable"] if not name_matches(m, SYSTEM_MODULES)))
+    mapped = [{"module": m, "mod": plugin_provider(mo2, lines, m)} for m in modules]
+    changed = {e["folder"].lower() for e in load_install_report(Path(args.install_report))} if args.install_report else set()
+    result = {"log": log.name, "exception": parsed["exception"], "suspect": mapped[0] if mapped else None, "others": mapped[1:],
+              "proposed_rule": None}
+    report().add("CRASH_EXCEPTION", "info", log.name, parsed["exception"])
+    if not mapped:
+        report().human("SYSTEM_ONLY_STACK", f"{log.name}: every probable frame is in the game, SKSE, Windows or a driver; "
+                       "no mod can be named from the stack")
+    else:
+        suspect = mapped[0]
+        report().add("CRASH_SUSPECT", "warn", suspect["module"], f"provided by {suspect['mod'] or 'no enabled mod (a game or tool DLL?)'}")
+        for other in mapped[1:]:
+            report().add("CRASH_OTHER_MODULE", "info", other["module"], f"provided by {other['mod']}")
+        held = keep_disabled_hit(mo2, suspect["mod"], rules) if suspect["mod"] else None
+        if suspect["mod"] and (held or suspect["mod"].lower() in changed):
+            rule = {"dll": suspect["module"], "reason": "crashed in runtime QA",
+                    "evidence": f"crash-triage {log.name}: first probable non-system frame, mod {suspect['mod']}"}
+            result["proposed_rule"] = rule
+            why = "is already held by rules.keep_disabled but loaded" if held else "was changed in this update cycle"
+            report().human("KEEP_DISABLED_PROPOSED", f"{suspect['mod']} {why}; review the crash and, if confirmed, add to "
+                           f"rules.keep_disabled: {json.dumps(rule, ensure_ascii=False)}")
+    if args.json:
+        write_json(args.json, result)
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+
+
+def ini_value(data: bytes, section: str, key: str) -> str | None:
+    """The last `key` in `[section]` of an INI (names case-insensitive; a ' ;' or ' #' comment after the value is dropped)."""
+    current, value = None, None
+    for line in data.decode("utf-8-sig", "replace").splitlines():
+        s = line.strip()
+        if not s or s[0] in ";#":
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            current = s[1:-1].strip().lower()
+        elif current == section.lower() and "=" in s:
+            k, v = s.split("=", 1)
+            if k.strip().lower() == key.lower():
+                value = re.split(r"\s+[;#]", v.strip(), maxsplit=1)[0].strip()
+    return value
+
+
+def vfs_winner(mo2: Path, lines: list[str], rel: str) -> tuple[str, Path] | None:
+    """(provider, file) that wins a Data-relative path: overwrite/, then enabled mods by priority, then the game's Data."""
+    candidates = [("overwrite", mo2 / "overwrite")] + [(l[1:], mo2 / "mods" / l[1:]) for l in lines
+                                                        if l.startswith("+") and not l.endswith("_separator")]
+    for label, root in candidates + [("Data", Path(GAME_DATA))]:
+        hit = find_ci(root, rel) if root.is_dir() else None
+        if hit is not None and hit.is_file():
+            return label, hit
+    return None
+
+
+def cmd_ini_effective(args):
+    """The value the game sees for one INI key: the VFS winner of --file, overridden by the --overlay file's winner."""
+    mo2 = Path(args.mo2)
+    section, sep, key = args.key.partition(":")
+    if not sep or not section or not key:
+        raise ModopsError("BAD_KEY", f"--key is Section:Key, not {args.key!r}")
+    _, lines, _ = read_modlist(mo2 / "profiles" / args.profile)
+    value, source = None, None
+    for rel in [args.file] + ([args.overlay] if args.overlay else []):
+        win = vfs_winner(mo2, lines, safe_rel(rel))
+        found = ini_value(win[1].read_bytes(), section, key) if win else None
+        if found is not None:
+            value, source = found, f"{win[0]}/{safe_rel(rel)}"
+    if value is None:
+        raise ModopsError("KEY_NOT_FOUND", f"[{section}] {key} is set in neither {args.file} nor {args.overlay or '(no overlay)'}")
+    report().add("INI_EFFECTIVE", "info", args.key, f"{value} from {source}")
+    print(f"[{section}] {key} = {value}  ({source})")
+    if args.log:
+        text = Path(args.log).read_bytes().decode("utf-8", "replace")
+        m = re.search(args.log_pattern or re.escape(key) + r"\s*[=:]\s*(\S+)", text, re.M)
+        seen = (m.group(1) if m.groups() else m.group(0)).strip() if m else None
+        name = Path(args.log).name
+        if seen is None:
+            report().add("LOG_NO_MATCH", "error", name, f"no line matches {args.log_pattern!r}")
+        elif seen != value:
+            report().add("LOG_MISMATCH", "error", name, f"the log shows {seen}, the INI files give {value}")
+        else:
+            report().add("LOG_MATCH", "info", name, seen)
+        print(f"log: {seen!r} -> {'match' if seen == value else 'MISMATCH'}")
+
+
+def created_time(path: Path) -> float:
+    st = path.stat()
+    return getattr(st, "st_birthtime", st.st_ctime)  # on Windows both are the creation time
+
+
+def stray_save_plan(baseline: dict, qa_saves: Path, since: float) -> tuple[list[Path], list[Path]]:
+    """(files to move, files to leave) among files created in the formal save roots since `since` that the baseline does
+    not list. Only a file whose name contains the stem of a save the QA run wrote into its own saves folder is moved."""
+    def key(p):
+        return os.path.normcase(os.path.normpath(str(p)))
+    known = {key(f["path"]) for f in baseline.get("files") or [] if isinstance(f, dict) and isinstance(f.get("path"), str)}
+    stems = set()
+    for p in sorted(qa_saves.iterdir()) if qa_saves.is_dir() else []:
+        if p.is_file() and p.suffix.lower() in (".ess", ".skse") and max(created_time(p), p.stat().st_mtime) >= since and len(p.stem) >= 6:
+            stems.add(p.stem.lower())
+    move, leave = [], []
+    for root in baseline.get("roots") or []:
+        root = Path(root)
+        for p in sorted(root.rglob("*")) if root.is_dir() else []:
+            if p.is_file() and created_time(p) >= since and key(p) not in known:
+                (move if any(s in p.name.lower() for s in stems) else leave).append(p)
+    return move, leave
+
+
+def cmd_stray_saves(args):
+    """Move files a QA run's SKSE plugins wrote into the formal save roots (named after one of its saves) to evidence."""
+    baseline = read_json_file(Path(args.baseline), "BASELINE_INVALID")
+    if not isinstance(baseline, dict) or not isinstance(baseline.get("roots"), list):
+        raise ModopsError("BASELINE_INVALID", f"{args.baseline}: needs roots and files")
+    move, leave = stray_save_plan(baseline, Path(args.qa_saves), args.since)
+    for p in move:
+        if args.apply:
+            dest = Path(args.dest) / f"{p.parent.name}-{p.name}"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                raise ModopsError("STRAY_DEST_EXISTS", f"{dest} exists; nothing more was moved")
+            shutil.move(str(p), str(dest))
+        report().add("STRAY_SAVE_FILE_MOVED" if args.apply else "STRAY_SAVE_FILE", "info", str(p), "named after a QA save")
+    for p in leave:
+        report().human("FORMAL_ROOT_NEW_FILE", f"left in place (matches no QA save; the owner may be playing): {p}")
+    result = {"moved": [str(p) for p in move] if args.apply else [], "would_move": [] if args.apply else [str(p) for p in move],
+              "left": [str(p) for p in leave]}
+    if args.json:
+        write_json(args.json, result)
+    print(json.dumps(result, ensure_ascii=False))
+
+
 # ---------------------------------------------------------------- set-state / probe-profile
 
 def cmd_set_state(args):
@@ -4202,6 +4599,25 @@ def main(argv=None):
     p = sub.add_parser("generate"); p.add_argument("name", help="a rules.generators entry, e.g. pandora or pgpatcher")
     p.add_argument("--profile", required=True); p.add_argument("--changed-from", help="install report; skip when no changed file triggers it")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_generate)
+    p = sub.add_parser("qa-verdict"); p.add_argument("--launch", required=True, help="Invoke-QaLaunch result.json")
+    p.add_argument("--pilot", nargs="*", help="qa_pilot pilot.json files"); p.add_argument("--frames", help="PresentMon CSV")
+    p.add_argument("--scene", help="rules.performance.baseline scene, e.g. interior or exterior")
+    p.add_argument("--skip-s", type=float, default=30.0, help="seconds of frames dropped at the start")
+    p.add_argument("--expect-loaded", nargs="*", help="SKSE plugin DLLs that must be loaded")
+    p.add_argument("--install-report", help="expect every loading DLL this install report put in an enabled mod")
+    p.add_argument("--profile"); p.add_argument("--out", help="verdict JSON (default verdict.json beside result.json)")
+    p.set_defaults(func=cmd_qa_verdict)
+    p = sub.add_parser("crash-triage"); p.add_argument("log", help="a CrashLoggerSSE crash-*.log"); p.add_argument("--profile", required=True)
+    p.add_argument("--install-report", help="mods changed in this cycle"); p.add_argument("--json"); p.set_defaults(func=cmd_crash_triage)
+    p = sub.add_parser("ini-effective"); p.add_argument("--profile", required=True); p.add_argument("--file", required=True, help="Data-relative INI")
+    p.add_argument("--overlay", help="Data-relative INI whose keys beat --file"); p.add_argument("--key", required=True, help="Section:Key")
+    p.add_argument("--log"); p.add_argument("--log-pattern", help="regular expression whose group 1 is the value the game used")
+    p.set_defaults(func=cmd_ini_effective)
+    p = sub.add_parser("stray-saves"); p.add_argument("--baseline", required=True, help="formal saves baseline JSON (roots, files)")
+    p.add_argument("--qa-saves", required=True, help="the QA profile's saves folder"); p.add_argument("--since", type=float, required=True,
+                                                                                                      help="run start, Unix seconds")
+    p.add_argument("--dest", required=True); p.add_argument("--json"); p.add_argument("--apply", action="store_true")
+    p.set_defaults(func=cmd_stray_saves)
     p = sub.add_parser("snapshot"); p.add_argument("--profile", nargs="+", required=True); p.add_argument("--ini", action="store_true")
     p.add_argument("--file", nargs="*", help="extra MO2-relative files or folders"); p.add_argument("--out", required=True); p.set_defaults(func=cmd_snapshot)
     p = sub.add_parser("restore"); p.add_argument("snapshot"); p.add_argument("--only", nargs="*", help="restore only sources matching these globs")

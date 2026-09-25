@@ -12,6 +12,9 @@ An action may hold: "keys" (names, or [name, hold_ms]), "chord" [[names], hold_m
 Nothing confident -> the state's "otherwise" action (default: wait 1 s). A state may cap its ticks with "max_ticks" and
 "on_max". The whole run stops at "timeout_s" with result TIMEOUT. Every decision is logged with its probabilities.
 The model only picks among these pre-written options; pass/fail still comes from SKSE logs, crash logs and save hashes.
+
+The pilot takes the foreground only when the owner has not touched keyboard or mouse for MODOPS_QA_IDLE_S seconds
+(default 600, checked once before starting); otherwise it writes pilot.json with result OWNER_ACTIVE and exits 4.
 """
 import argparse
 import ctypes
@@ -28,9 +31,29 @@ SCAN = {"Esc": 0x01, "Enter": 0x1C, "Tab": 0x0F, "Space": 0x39, "W": 0x11, "A": 
         "Left": 0xCB, "Right": 0xCD, "LShift": 0x2A, "LAlt": 0x38, "LCtrl": 0x1D, "CapsLock": 0x3A, "C": 0x2E,
         "Q": 0x10, "Z": 0x2C, "1": 0x02, "2": 0x03}
 BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10)}  # MOUSEEVENTF down/up flags
+IDLE_S = float(os.environ.get("MODOPS_QA_IDLE_S", "600"))
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
-user32.SetProcessDPIAware()  # capture the whole 4K screen, not the scaled 2560x1440 corner
+kernel32 = ctypes.WinDLL("kernel32")
+kernel32.GetTickCount.restype = wintypes.DWORD
+
+
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+def owner_idle_seconds():
+    """Seconds since the last keyboard or mouse input in this session (GetLastInputInfo); 0 when it cannot be read."""
+    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+    if not user32.GetLastInputInfo(ctypes.byref(info)):
+        return 0.0
+    return ((kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000
+
+
+def start_gate(idle_fn=None, threshold=None):
+    """(may start, idle seconds): the pilot pulls the game to the front only when the owner has been away long enough."""
+    idle = (idle_fn or owner_idle_seconds)()
+    return idle >= (IDLE_S if threshold is None else threshold), idle
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -129,7 +152,7 @@ def run_action(action, log):
     log["action"] = {k: v for k, v in action.items()}
 
 
-def main():
+def main(argv=None, idle_fn=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("scenario")
     ap.add_argument("--out", required=True)
@@ -137,7 +160,17 @@ def main():
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--save-frames", action="store_true", help="keep every frame, not only the ones where an action fired")
     ap.add_argument("--duration", type=float, help="override the scenario's duration_s")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    sc = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
+    out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
+    may_start, idle = start_gate(idle_fn)
+    if not may_start:
+        summary = {"scenario": sc["name"], "model": "Mapika/decider-2b-vision", "result": "OWNER_ACTIVE", "idle_s": round(idle, 1),
+                   "required_idle_s": IDLE_S, "seconds": 0, "decisions": []}
+        (out / "pilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"RESULT OWNER_ACTIVE: last input {idle:.0f} s ago, {IDLE_S:.0f} s needed; the game was not touched")
+        sys.exit(4)
+    user32.SetProcessDPIAware()  # capture the whole 4K screen, not the scaled 2560x1440 corner
 
     import torch
     from PIL import ImageGrab
@@ -145,10 +178,8 @@ def main():
     from decider.infer import Example, Q
     from decider.vision import VisionDecisionModel
 
-    sc = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
     if args.duration:
         sc["duration_s"] = args.duration
-    out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     device = "cuda" if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 5 * 2**30 else "cpu"
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from qa_vision import speed_up
