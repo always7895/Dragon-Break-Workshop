@@ -35,7 +35,12 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
    - Movement: `Send-QaKey W 2000` walks forward for 2 s. `F5` quicksaves.
    - `Send-QaMouseMove` turns the camera. Absolute mouse clicks don't reach the game's cursor.
 6. **Observe.**
-   - Take a screenshot with `Save-QaScreen` after every step and look at it.
+   - Take a screenshot with `Save-QaScreen` after every step.
+   - Owner requirement: visual judgments use the System-One sidecar **decider-2b-vision**. Run `scripts/runtime/qa_vision.py` with `D:\AI\system-one\decider-2b-vision\.venv\Scripts\python.exe`; `Invoke-QaLaunch.ps1` already does this after closing the game and writes `vision.json`.
+     - It answers four yes/no questions per frame: health bar, compass, menu list and white textures.
+     - An answer below 0.75 confidence is `UNSURE`, and `UNSURE` fails closed.
+     - The model is English-only and weak at open "what screen is this" questions. Keep its questions concrete.
+     - It never authorizes save or DLL changes, pushes or acceptance. It moves to the CPU when less than 5 GB of VRAM is free.
    - `Get-QaImageDifference` returns about 1 for an idle scene and over 40 after walking a few metres.
    - SKSE and plugin logs are in `Documents\My Games\Skyrim Special Edition\SKSE`. `skse64.log` lists `loaded correctly` per plugin. Crashes write `crash-*.log` there (CrashLogger).
 7. **Close.** `Stop-QaGame` closes the recorded game window, waits for MO2 to exit, and returns any process still running (it should return nothing).
@@ -53,6 +58,7 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
 - **VRAM:** a local LLM server can hold 28–31 GB of the 32 GB. This is TabbyAPI or another `python start.py`, and it is not part of this project. Check the `\GPU Process Memory(*)\Dedicated Usage` counter before judging performance, and leave the owner's services running.
 - **Error dialogs:** a CommonLib failure opens a modal dialog titled with the DLL's name. `Get-QaDialogs` reads it and `Close-QaDialogs` dismisses it.
 - **Credentials:** never automate Nexus login or CAPTCHA pages.
+- **Start On Save (po3):** it auto-loads the last save while the main menu is still opening. With the current modlist this crashed in AI package code (`claude-updates-02/launch1`), so keep it disabled; the same save loads fine through Continue.
 
 ## Status (2026-09-25)
 

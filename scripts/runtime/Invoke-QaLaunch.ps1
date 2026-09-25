@@ -6,7 +6,8 @@ param(
   [int]$ObserveSec = 120,
   [int]$ShotEverySec = 30,
   [string]$FormalSavesBaseline = $env:MODOPS_FORMAL_SAVES_BASELINE,
-  [switch]$KeepRunning
+  [switch]$KeepRunning,
+  [switch]$NoVision
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
@@ -54,6 +55,22 @@ if ($FormalSavesBaseline -and -not $KeepRunning) {
   $post = Test-QaFormalSaves -Baseline $FormalSavesBaseline
   $result.formal_saves_after = [ordered]@{ pass = $post.Pass; count = $post.Current; added = $post.Added; removed = $post.Removed; changed = $post.Changed }
 }
+# Visual verdicts from the System-One sidecar decider-2b-vision (run after the game closes, so it never competes for VRAM).
+$deciderPython = if ($env:MODOPS_DECIDER_PYTHON) { $env:MODOPS_DECIDER_PYTHON } else { 'D:\AI\system-one\decider-2b-vision\.venv\Scripts\python.exe' }
+# Frames from the first 20 s show the black startup screen and only add UNSURE noise.
+$visionShots = @($result.screenshots | Where-Object { $_ -match 'screen-(\d+)s\.png$' -and [int]$Matches[1] -ge 20 })
+if (-not $NoVision -and $visionShots.Count -and (Test-Path -LiteralPath $deciderPython)) {
+  $visionJson = Join-Path $OutDir 'vision.json'
+  $ErrorActionPreference = 'Continue'  # PowerShell 5.1 turns native stderr (model-loading progress) into errors
+  & $deciderPython -B (Join-Path $PSScriptRoot 'qa_vision.py') $visionShots --json $visionJson 2>&1 | Out-Null
+  $ErrorActionPreference = 'Stop'
+  if (Test-Path -LiteralPath $visionJson) {
+    $vision = Get-Content -LiteralPath $visionJson -Raw -Encoding utf8 | ConvertFrom-Json
+    $result.vision = @($vision.results | ForEach-Object { [ordered]@{ image = $_.image; health_bar = $_.health_bar.answer; compass = $_.compass.answer; menu_list = $_.menu_list.answer; white_textures = $_.white_textures.answer } })
+    # UNSURE fails closed: the caller treats it like "yes" until a human or a later frame settles it.
+    $result.white_textures_seen = @($vision.results | Where-Object { $_.white_textures.answer -ne 'no' }).Count
+  } else { $result.vision = 'decider-2b-vision failed' }
+}
 $result.finished = (Get-Date).ToUniversalTime().ToString('o')
 $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutDir 'result.json') -Encoding utf8
-"exited=$([bool]$result.Contains('exited_after_s')) dialogs=$($result.dialogs.Count) loaded=$(@($result.loaded).Count) rejected=$(@($result.rejected).Count) crash_logs=$($result.crash_logs.Count) formal_after=$(if ($result.Contains('formal_saves_after')) { $result.formal_saves_after.pass } else { 'n/a' })"
+"exited=$([bool]$result.Contains('exited_after_s')) dialogs=$($result.dialogs.Count) loaded=$(@($result.loaded).Count) rejected=$(@($result.rejected).Count) crash_logs=$($result.crash_logs.Count) white_textures_seen=$(if ($result.Contains('white_textures_seen')) { $result.white_textures_seen } else { 'n/a' }) formal_after=$(if ($result.Contains('formal_saves_after')) { $result.formal_saves_after.pass } else { 'n/a' })"
