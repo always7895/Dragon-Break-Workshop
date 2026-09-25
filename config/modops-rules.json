@@ -18,6 +18,8 @@
  "glossary": {},
  "untranslatable": ["\\$\\w+", "[\\W\\d_]*", "[A-Z0-9_]{1,5}"],
  "known_rejected": [],
+ "formal_only": [],
+ "never_delete": [],
  "performance": {"min_ratio": 0.9, "baseline": {"interior": {"one_percent_low_fps": 172, "frames_over_50ms": 0},
   "exterior": {"one_percent_low_fps": 122, "frames_over_50ms": 0}}},
  "generators": {

@@ -24,6 +24,8 @@ Subcommands:
   crash-triage   name the first non-system module of a crash log's call stack and the mod that provides it
   ini-effective  the value the game sees for an INI key (VFS winner, overlay beats base), optionally checked against a log
   stray-saves    move files a QA run wrote into the formal save roots, only when named after one of the run's saves
+  profile-sync   copy the QA profile's lists to the formal profile, bound to a QA PASS verdict on exactly those lists
+  cleanup-mods   delete replaced old mod folders that no profile enables and no executable uses, after a profile-sync PASS
   snapshot       copy profile lists (and optionally ModOrganizer.ini or mod files) with a SHA256 manifest
   restore        verify a snapshot against its manifest, then write it back and re-hash the destinations
 
@@ -377,11 +379,13 @@ RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "trans
                 "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install,
                 "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs,
                 "owner_wins": _key_rules, "preserve_keys": _key_rules, "glossary": _glossary, "untranslatable": _regexes,
-                "generators": _generators, "known_rejected": _globs, "performance": _performance}
+                "generators": _generators, "known_rejected": _globs, "performance": _performance,
+                "formal_only": _globs, "never_delete": _globs}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
                   "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {},
                   "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": [], "glossary": {},
-                  "untranslatable": [], "generators": {}, "known_rejected": [], "performance": {}}
+                  "untranslatable": [], "generators": {}, "known_rejected": [], "performance": {}, "formal_only": [],
+                  "never_delete": []}
 
 
 def load_rules(path=None) -> dict:
@@ -4330,6 +4334,239 @@ def cmd_stray_saves(args):
     print(json.dumps(result, ensure_ascii=False))
 
 
+# ---------------------------------------------------------------- profile-sync / cleanup-mods
+
+PROFILE_INIS = ("Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini")
+
+
+def listing_hash(root: Path) -> str | None:
+    """SHA256 over (relative path, size, mtime) of every file under root, or None when root does not exist."""
+    if not root.is_dir():
+        return None
+    h = hashlib.sha256()
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            st = p.stat()
+            h.update(f"{p.relative_to(root).as_posix()}\0{st.st_size}\0{st.st_mtime_ns}\n".encode("utf-8"))
+    return h.hexdigest()
+
+
+def load_verdict(path: Path, profile: str) -> dict:
+    """A modops.qa-verdict.v1 of `profile` whose status is PASS and whose list hashes equal the profile's lists now."""
+    verdict = read_json_file(path, "VERDICT_INVALID")
+    if not isinstance(verdict, dict) or verdict.get("schema") != "modops.qa-verdict.v1" or not isinstance(verdict.get("lists_sha256"), dict):
+        raise ModopsError("VERDICT_INVALID", f"{path}: not a modops.qa-verdict.v1")
+    report().input(path)
+    if verdict.get("profile") != profile:
+        raise ModopsError("VERDICT_OTHER_PROFILE", f"{path} judges {verdict.get('profile')!r}, not {profile!r}")
+    if verdict.get("status") != "PASS":
+        raise ModopsError("VERDICT_NOT_PASS", f"{path}: the QA verdict is {verdict.get('status')}; only a PASS may reach the formal profile")
+    recorded = {str(k).lower(): str(v).lower() for k, v in verdict["lists_sha256"].items()}
+    missing = [n for n in ("modlist.txt", "plugins.txt", "loadorder.txt") if n not in recorded]
+    if missing:
+        raise ModopsError("VERDICT_UNBOUND", f"{path} records no hash for {missing}; rerun qa-verdict")
+    return verdict | {"lists_sha256": recorded}
+
+
+def sync_plan(mo2: Path, src: str, dst: str, rules: dict, with_ini: bool) -> tuple[dict[str, bytes], list[str]]:
+    """({file name in the target profile: new bytes}, file names expected to equal the source byte for byte)."""
+    sdir, ddir = mo2 / "profiles" / src, mo2 / "profiles" / dst
+    files = {name: (sdir / name).read_bytes() for name in PROFILE_LISTS if (sdir / name).is_file()}
+    if with_ini:
+        files |= {name: (sdir / name).read_bytes() for name in PROFILE_INIS if (sdir / name).is_file()}
+    exact = set(files)
+    text = files["modlist.txt"].decode("utf-8")
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split(nl)
+    target = mod_states(ddir)
+    for i, line in enumerate(lines):
+        if line[:1] not in ("+", "-") or line.endswith("_separator"):
+            continue
+        name = line[1:]
+        if name_matches(name, rules["formal_only"]) and lookup_ci(target, name) is not None:
+            keep = target[lookup_ci(target, name)]
+            if keep != (line[0] == "+"):
+                lines[i] = ("+" if keep else "-") + name
+                report().add("FORMAL_ONLY_KEPT", "info", name, f"keeps its {dst} state", rule="formal_only")
+        if lines[i].startswith("+"):
+            hit = keep_disabled_hit(mo2, name, rules)
+            if hit:
+                lines[i] = "-" + name
+                report().add("KEEP_DISABLED", "info", name, hit["reason"], rule="keep_disabled")
+    have = {l[1:].lower() for l in lines if l[:1] in ("+", "-")}
+    extra = [("+" if on else "-") + m for m, on in target.items() if name_matches(m, rules["formal_only"]) and m.lower() not in have]
+    if extra:  # formal-only mods QA never listed stay at the lowest priority with their own state
+        lines = lines[:-1] + extra + lines[-1:] if lines and lines[-1] == "" else lines + extra
+    new = nl.join(lines).encode("utf-8")
+    if new != files["modlist.txt"]:
+        files["modlist.txt"] = new
+        exact.discard("modlist.txt")
+    return files, sorted(exact)
+
+
+def cmd_profile_sync(args):
+    """Copy the QA profile's lists to the formal profile, bound to a QA PASS verdict on exactly those lists."""
+    mo2, rules = Path(args.mo2), load_rules(args.rules)
+    src, dst = args.from_profile, args.to
+    if src.lower() == dst.lower():
+        raise ModopsError("SAME_PROFILE", "--from and --to name the same profile")
+    for name in (src, dst):
+        if not (mo2 / "profiles" / name / "modlist.txt").is_file():
+            raise ModopsError("PROFILE_MISSING", f"profile has no modlist.txt: {name}")
+    verdict = load_verdict(Path(args.verdict), src)
+    current = list_hashes(mo2 / "profiles" / src)
+    if verdict["lists_sha256"] != current:
+        changed = sorted(n for n in set(current) | set(verdict["lists_sha256"]) if current.get(n) != verdict["lists_sha256"].get(n))
+        raise ModopsError("VERDICT_STALE", f"{src} lists changed since the QA verdict ({changed}); run QA again before syncing")
+    report().add("VERDICT_BOUND", "info", src, json.dumps(current))
+    folders = {d.name.lower() for d in (mo2 / "mods").iterdir() if d.is_dir()}
+    missing = [m for m, on in mod_states(mo2 / "profiles" / src).items() if on and m.lower() not in folders]
+    if missing:
+        raise ModopsError("MOD_MISSING", f"{src} enables mods that are not in mods/: {missing}")
+    files, exact = sync_plan(mo2, src, dst, rules, args.with_ini)
+    ddir = mo2 / "profiles" / dst
+    for name, data in files.items():
+        old = (ddir / name).read_bytes() if (ddir / name).is_file() else None
+        print(f"{dst}/{name}: {'unchanged' if old == data else 'new' if old is None else 'replaced'}")
+    if not args.apply:
+        print("dry run; pass --apply to write")
+        return
+    require_tools_closed()
+    saves_before = listing_hash(ddir / "saves")
+    snap = auto_snapshot(mo2, "profile-sync", [dst], extra=[f"profiles/{dst}/{n}" for n in PROFILE_INIS if args.with_ini and (ddir / n).is_file()],
+                         created=[f"profiles/{dst}/{n}" for n in files if not (ddir / n).exists()])
+    report().rollback = {"snapshot": str(snap)}
+
+    def undo(why: str):
+        try:
+            for rel, data, _ in read_snapshot(snap, mo2):
+                atomic_write(mo2 / rel, data)
+            for rel in snapshot_manifest(snap).get("remove_on_restore", []):
+                (mo2 / safe_rel(rel)).unlink(missing_ok=True)
+        except (OSError, ModopsError) as exc:
+            raise ModopsError("ROLLBACK_FAILED", f"profile-sync failed ({why}) and restoring {snap} failed: {exc}", "ROLLBACK_FAILED") from None
+
+    problems = []
+    try:
+        for name, data in files.items():
+            atomic_write(ddir / name, data)
+        edit_plugins(mo2, dst, {}, rules["lod_last"])  # generated LOD plugins stay last
+        exact = [n for n in exact if n not in ("plugins.txt", "loadorder.txt") or files[n] == (ddir / n).read_bytes()]
+        problems += [f"{dst}/{n} differs from {src}/{n} after the copy" for n in exact if (ddir / n).read_bytes() != files[n]]
+        try:
+            before, after = plugin_problems(mo2, src, rules["lod_last"])[0], plugin_problems(mo2, dst, rules["lod_last"])[0]
+            if len(after) > len(before):
+                problems.append(f"plugins-check: {dst} has {len(after)} problems, {src} {len(before)}: "
+                                f"{sorted(set(after) - set(before))[:5]}")
+        except (OSError, ValueError) as exc:
+            problems.append(f"plugins-check could not run: {exc}")
+        if listing_hash(ddir / "saves") != saves_before:
+            problems.append(f"{dst}/saves changed during the sync")
+    except BaseException as exc:
+        undo(f"{type(exc).__name__}: {exc}")
+        raise
+    if problems:
+        undo("verification failed")
+        for p in problems:
+            report().add("SYNC_VERIFY", "error", dst, p)
+        print("profile-sync: FAIL, restored:\n  " + "\n  ".join(problems))
+        return
+    report().add("SAVES_UNTOUCHED", "info", f"{dst}/saves", f"listing hash {saves_before}")
+    report().add("PROFILE_SYNCED", "info", dst, f"{sorted(files)} from {src}; rollback: restore {snap}")
+    print(f"profile-sync: PASS ({len(files)} files; rollback: restore {snap})")
+
+
+def sync_passed(path: Path, install_report: Path) -> str | None:
+    """None when `path` is a PASS profile-sync report that applied a sync after the install report was written,
+    else the reason it is not."""
+    rep = read_json_file(path, "SYNC_REPORT_INVALID")
+    if not isinstance(rep, dict) or rep.get("schema") != "modops.stage-report.v1" or rep.get("stage") != "profile-sync":
+        return f"{path} is not a profile-sync stage report"
+    if rep.get("status") != "PASS" or not any(isinstance(f, dict) and f.get("code") == "PROFILE_SYNCED" for f in rep.get("findings") or []):
+        return f"{path}: profile-sync did not PASS with --apply (status {rep.get('status')})"
+    try:
+        started = datetime.datetime.fromisoformat(rep.get("started") or "")
+    except ValueError:
+        return f"{path}: no readable start time"
+    written = datetime.datetime.fromtimestamp(install_report.stat().st_mtime, datetime.UTC).replace(microsecond=0)
+    if started < written:
+        return f"{path} started {started.isoformat()}, before the install report was written ({written.isoformat()})"
+    return None
+
+
+def cmd_cleanup_mods(args):
+    """Delete replaced old mod folders (and verified generator rollbacks) that nothing references any more."""
+    mo2, rules = Path(args.mo2), load_rules(args.rules)
+    install_report = Path(args.install_report)
+    entries = load_install_report(install_report)
+    folders = [d.name for d in (mo2 / "mods").iterdir() if d.is_dir()]
+    new = {e["folder"].lower() for e in entries}
+    candidates: dict[str, str] = {}
+    for e in entries:
+        for old in set((e.get("replaced") or {}).values()) | {(e.get("entry") or {}).get("old") or ""}:
+            m = lookup_ci(folders, old) if old else None
+            if m and m.lower() not in new:
+                candidates.setdefault(m, f"replaced by {e['folder']}")
+    if args.include_rollbacks:
+        for gen in rules["generators"].values():
+            out = gen["output_mod"]
+            for d in folders:
+                if d.lower().startswith(out.lower() + " rollback ") and lookup_ci(folders, out):
+                    candidates.setdefault(d, f"rollback of {out}")
+    profiles = sorted(p.name for p in (mo2 / "profiles").iterdir() if (p / "modlist.txt").is_file())
+    states = {p: mod_states(mo2 / "profiles" / p) for p in profiles}
+    ini = mo2 / "ModOrganizer.ini"
+    exes = Executables(ini.read_bytes()) if ini.is_file() else Executables(b"")
+    used = {}
+    for n in exes.fields:
+        for key in ("binary", "workingDirectory"):
+            loc = under_mods(mo2, exes.get(n, key)[0] or "")
+            if loc:
+                used.setdefault(loc[1].lower(), exes.get(n, "title")[0] or f"#{n}")
+    blocked = sync_passed(Path(args.sync_report), install_report) if args.sync_report else "no --sync-report given"
+    deletable = []
+    for mod, why in sorted(candidates.items()):
+        keep = [f"ENABLED_IN:{p}" for p in profiles if states[p].get(lookup_ci(states[p], mod) or "", False)]
+        if mod.lower() in used:
+            keep.append(f"EXECUTABLE:{used[mod.lower()]}")
+        if name_matches(mod, rules["never_delete"]):
+            keep.append("NEVER_DELETE")
+        if keep:
+            report().add("KEPT", "info", mod, ", ".join(keep))
+            print(f"keep   {mod}: {', '.join(keep)}")
+        else:
+            deletable.append(mod)
+            print(f"delete {mod} ({why})")
+    if blocked:
+        report().add("CLEANUP_BLOCKED", "warn" if not args.apply else "error", "profile-sync", blocked)
+        print(f"nothing deleted: {blocked}")
+        return
+    if not args.apply or not deletable:
+        print("dry run; pass --apply to delete" if deletable else "nothing to delete")
+        return
+    require_tools_closed()
+    auto_snapshot(mo2, "cleanup-mods", profiles)
+    freed = 0
+    for mod in deletable:
+        path = mo2 / "mods" / mod
+        files = [p for p in path.rglob("*") if p.is_file()]
+        size = sum(p.stat().st_size for p in files)
+        shutil.rmtree(path, ignore_errors=True)
+        if path.exists():
+            report().add("DELETE_FAILED", "error", mod, "the folder is still there; close whatever holds its files")
+            continue
+        for profile in profiles:
+            mpath, lines, nl = read_modlist(mo2 / "profiles" / profile)
+            kept = [l for l in lines if not (l[:1] == "-" and l[1:].lower() == mod.lower())]
+            if kept != lines:
+                write_modlist(mpath, kept, nl)
+        shutil.rmtree(mo2 / "modops" / "stock" / mod, ignore_errors=True)
+        freed += size
+        report().add("DELETED", "info", mod, f"{len(files)} files, {size} bytes")
+        print(f"deleted {mod}: {len(files)} files, {size} bytes")
+    print(f"cleanup-mods: {freed} bytes freed")
+
+
 # ---------------------------------------------------------------- set-state / probe-profile
 
 def cmd_set_state(args):
@@ -4618,6 +4855,14 @@ def main(argv=None):
                                                                                                       help="run start, Unix seconds")
     p.add_argument("--dest", required=True); p.add_argument("--json"); p.add_argument("--apply", action="store_true")
     p.set_defaults(func=cmd_stray_saves)
+    p = sub.add_parser("profile-sync"); p.add_argument("--from", dest="from_profile", required=True, help="the QA profile")
+    p.add_argument("--to", required=True, help="the formal profile"); p.add_argument("--verdict", required=True, help="qa-verdict JSON (PASS)")
+    p.add_argument("--with-ini", action="store_true", help="also copy the profile INIs"); p.add_argument("--apply", action="store_true")
+    p.set_defaults(func=cmd_profile_sync)
+    p = sub.add_parser("cleanup-mods"); p.add_argument("--install-report", required=True)
+    p.add_argument("--sync-report", help="the profile-sync --apply stage report (PASS, newer than the install report)")
+    p.add_argument("--include-rollbacks", action="store_true", help="also delete leftover generator rollback folders")
+    p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_cleanup_mods)
     p = sub.add_parser("snapshot"); p.add_argument("--profile", nargs="+", required=True); p.add_argument("--ini", action="store_true")
     p.add_argument("--file", nargs="*", help="extra MO2-relative files or folders"); p.add_argument("--out", required=True); p.set_defaults(func=cmd_snapshot)
     p = sub.add_parser("restore"); p.add_argument("snapshot"); p.add_argument("--only", nargs="*", help="restore only sources matching these globs")
