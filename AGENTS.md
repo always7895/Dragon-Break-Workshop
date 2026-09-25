@@ -13,8 +13,8 @@ This file is the single project contract for every coding agent (Claude Code, Co
 
 | Path | Contents |
 |---|---|
-| `tools/modops.py` | Modlist CLI (Python standard library only): SKSE loader prediction, Nexus update check, FOMOD-aware installer, plugin and master check, snapshot/restore; every command can write a `--report` stage report |
-| `config/modops-rules.json` | Owner decisions as data (mod names and globs only), read by `modops.py` |
+| `tools/modops.py` | Modlist CLI (Python standard library only): SKSE loader prediction, Nexus update check, FOMOD-aware installer, reconcile, carry-over, config merge, zh-TW overlays and queue, generators, runtime verdict, profile sync, cleanup, snapshot/restore, and the `update-cycle` / `next` / `status` orchestrator; every command can write a `--report` stage report |
+| `config/modops-rules.json` | Owner decisions as data (mod names, globs and choices only, tracked in Git), read by `modops.py`: FOMOD answers, keep-disabled mods, preserved keys, generators, performance baseline, `update_cycle` stage order |
 | `scripts/runtime/` | MO2/Skyrim QA: `SkyrimQa.ps1` (library), `Invoke-QaLaunch.ps1` (observed launch), `qa_pilot.py` + `scenarios/` (System-One scenario driver), `qa_vision.py` (visual verdicts), `Probe-Mo2Vfs.ps1` |
 | `scripts/development/` | `Bounded-Native.ps1` runs native commands with limits, plus its test |
 | `scripts/check_public_privacy.py` | Privacy gate for public exports, plus its regression test |
@@ -37,6 +37,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/development/Test-Bou
 - The System-One scripts (`qa_pilot.py`, `qa_vision.py`) run with the decider's own environment, `D:\AI\system-one\decider-2b-vision\.venv\Scripts\python.exe`; everything else needs only the standard library.
 - Run native tools (xEdit, generators, game helpers) through `Bounded-Native.ps1` or MO2's `run` command. Keep the original argv and results before asserting, and check exit code, process cleanup and postflight errors.
 - Use deterministic tools, never model judgment, for SHA256, byte equality, file counts, Git ancestry, exit status, CI status and remote SHA equality.
+
+## Local model
+
+- A local agent or the owner drives an update by running `python tools/modops.py next --cycle <evidence>/cycle.json`, executing the one command it prints and stopping on exit 3 (NEEDS_HUMAN), 4 (DEFER) or 5 (ROLLBACK_FAILED). Every verdict comes from code; no planning judgment is needed.
+- The local text model only translates. Set `MODOPS_LLM_BASE_URL` and `MODOPS_LLM_MODEL` to any OpenAI-compatible server on loopback (a LAN or remote endpoint needs `--allow-remote`). Qwen-family and Terra model names are refused, translation waits while SkyrimSE runs, and every returned string must pass the deterministic validator before it is imported.
 
 ## Conventions
 

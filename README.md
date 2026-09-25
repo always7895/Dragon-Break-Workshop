@@ -8,15 +8,22 @@ Private tooling for the owner's Skyrim Special Edition modlist, run through Mod 
 
 | Tool | Use |
 |---|---|
+| `python tools/modops.py update-cycle` / `next` / `status` | Run a whole update (install, reconcile, carry-over, config merge, overlays, zh-TW, generators, runtime QA, profile sync, cleanup) with gating, rollback and resume; `next` prints the one next command |
 | `python tools/modops.py skse-scan` | Predict which SKSE plugin DLLs the loader refuses on the installed runtime |
 | `python tools/modops.py nexus-check` | List newer Nexus files through the public API |
 | `python tools/modops.py install` / `install-list` / `fetch-github` | Install archives into MO2 with fail-closed FOMOD selection, an SKSE gate and rollback; fetch digest-verified GitHub release assets |
 | `python tools/modops.py plugins-check` | Find missing or late masters and plugins missing from `plugins.txt` |
 | `python tools/modops.py overrides` / `retranslate` | Find stale overlay files after an update; rebuild a translated plugin on the new version, keeping only its text |
-| `python tools/modops.py zhtw-check` | Report interface strings still in English or with Simplified-only characters |
+| `python tools/modops.py reconcile` / `carry-over` / `config-merge` / `overlay-sync` | After an install: enabled state, executables and LOD order; old-only files; owner-tuned config values; stale zh-TW overlays |
+| `python tools/modops.py zhtw-check` / `zhtw-queue` / `zhtw-translate` | Report untranslated strings; queue them, translate with a local model and import only validated rows |
+| `python tools/modops.py generate` | Rerun Pandora or PGPatcher through MO2, verify the output and roll back on failure |
+| `python tools/modops.py qa-verdict` / `crash-triage` / `ini-effective` | Deterministic runtime verdict (with frame times); name the mod behind a crash; show the INI value the game sees |
+| `python tools/modops.py profile-sync` / `cleanup-mods` | Copy QA lists to the formal profile after a QA PASS; delete replaced mod folders nothing references |
 | `python tools/modops.py snapshot` / `restore` | Copy profile lists, `ModOrganizer.ini` or mod files with a SHA256 manifest; restore only after the copies verify |
-| `scripts/runtime/Invoke-QaLaunch.ps1` | One observed game launch: dialogs, SKSE logs, crash logs, formal-save check |
-| `scripts/runtime/qa_pilot.py` | Drive the game from a pre-authored scenario with a local System-One vision model |
+| `scripts/runtime/Invoke-QaLaunch.ps1` | One observed game launch: dialogs, SKSE logs, crash logs, pilot scenarios, formal-save check, then `qa-verdict` |
+| `scripts/runtime/qa_pilot.py` | Drive the game from a pre-authored scenario with a local System-One vision model, only after the owner has been idle |
+
+Owner decisions (FOMOD answers, keep-disabled mods, preserved config keys, generators, performance baseline, stage order) are data in `config/modops-rules.json`.
 
 Procedures: `.claude/skills/skyrim-mod-update` and `.claude/skills/skyrim-runtime-qa`.
 

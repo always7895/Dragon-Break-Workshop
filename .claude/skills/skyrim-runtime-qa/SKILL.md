@@ -8,7 +8,8 @@ description: Runs Skyrim runtime QA through MO2 on the disposable QA profile —
 Runtime work follows `AGENTS.md`. The owner pre-approves mod, DLL and profile changes; formal saves are never modified.
 
 - `scripts/runtime/SkyrimQa.ps1` holds the functions.
-- `scripts/runtime/Invoke-QaLaunch.ps1` runs one observed launch: formal-save check, error-dialog capture, screenshots, logs and a clean close.
+- `scripts/runtime/Invoke-QaLaunch.ps1` runs one observed launch: formal-save check (the baseline is mandatory), error-dialog capture, screenshots, optional `-Pilot` scenarios while the game runs, logs, a clean close, the stray-save move and `python tools/modops.py qa-verdict`. It writes `result.json` and `verdict.json` and exits with the verdict's code (0 PASS, 1 FAIL, 3 NEEDS_HUMAN, 4 DEFER). The `runtime` stage of `python tools/modops.py update-cycle` calls it with the three scenarios below.
+- Verdicts come from code, never from a model: dialogs, SKSE refusals outside `rules.known_rejected`, missing expected DLLs, crash logs, formal saves, missing or unsure vision and failed pilots all fail closed; FOCUS_LOST or OWNER_ACTIVE defers.
 - Mod updates follow the `skyrim-mod-update` skill.
 
 ## Targets
@@ -31,7 +32,7 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
 4. **Launch.** Use `Start-QaGame -ProfileName <QA profile>`, which runs MO2's `run -e SKSE`, then call `Set-QaForeground` before any input. The main menu appears roughly 45–65 s after start.
 5. **Drive the game with a System-One scenario** (the owner's preferred fast path).
    - Write the scenario ahead of time as a JSON state machine in `scripts/runtime/scenarios/`. Each rule is a yes/no question or a lettered choice, mapped to keys, a mouse move, a wait, a state change or a result.
-   - Run `qa_pilot.py <scenario> --out <evidence>` with the decider venv's Python. It asks each state's questions in one forward pass (about 80 ms idle, about 200 ms while the game runs) and logs every decision to `pilot.json`.
+   - Run `qa_pilot.py <scenario> --out <evidence>` with the decider venv's Python. It takes the foreground only when the owner has not used keyboard or mouse for `MODOPS_QA_IDLE_S` seconds (default 600, checked once at start); otherwise it writes `pilot.json` with `OWNER_ACTIVE` and exits 4 without touching the game. It asks each state's questions in one forward pass (about 80 ms idle, about 200 ms while the game runs) and logs every decision to `pilot.json`.
    - An answer below the scenario's `min_confidence` waits instead of acting.
    - `continue-walk-save.json` goes from main menu to Continue, the world, F5 and the HUD check in about 17 s. The old way took about 130 s.
    - The model reads screen state reliably (menus, confirmation boxes, HUD). It is weak at 3D judgments such as "is a wall ahead", so script movement and let the model gate it.
@@ -54,6 +55,7 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
      - It never authorizes save or DLL changes, pushes or acceptance. It moves to the CPU when less than 5 GB of VRAM is free.
    - `Get-QaImageDifference` returns about 1 for an idle scene and over 40 after walking a few metres.
    - SKSE and plugin logs are in `Documents\My Games\Skyrim Special Edition\SKSE`. `skse64.log` lists `loaded correctly` per plugin. Crashes write `crash-*.log` there (CrashLogger).
+   - `python tools/modops.py crash-triage <crash-*.log> --profile <QA> [--install-report install-report.json]` names the first non-system module of the probable call stack and the mod that provides it. It never disables anything; for a mod changed in this cycle it proposes a `rules.keep_disabled` entry as a human action.
 8. **Close.** `Stop-QaGame` closes the recorded game window, waits for MO2 to exit, and returns any process still running (it should return nothing).
 9. **Postflight.**
    - Run `Move-QaStraySaveFiles -Since <run start> -Destination <evidence> -QaSaves <QA profile>/saves`. po3 Dialogue History and ConversationHistory write a JSON per QA save into the global `Saves` folder, ignoring MO2 local saves. Only files named after a save the run wrote are moved; any other new file is left in place and reported (NEEDS_HUMAN), because the owner may be playing. `Invoke-QaLaunch` does this itself.
@@ -67,14 +69,14 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
 - Run it next to a pilot scenario:
   `PresentMon-2.6.0-x64.exe --process_name SkyrimSE.exe --output_file frames.csv --timed 180 --terminate_after_timed --no_console_stats --stop_existing_session`
   together with `qa_pilot.py scenarios/t6-stability.json --duration 150`.
-- Drop the first 30 s (menu and load). From `MsBetweenPresents` report the average FPS, 1 % low, p99 and the count of frames over 50 ms. Compare `MsCPUBusy` with `MsGPUBusy` to find the bottleneck.
+- `python tools/modops.py qa-verdict --launch result.json --frames frames.csv --scene interior|exterior` drops the first 30 s and reports average FPS, 1 % low, p99 and frames over 50 ms from `MsBetweenPresents`. Against `rules.performance` (baseline below, `min_ratio` 0.9) a regression is a non-blocking `PERF_REGRESSION` warning. Compare `MsCPUBusy` with `MsGPUBusy` to find the bottleneck.
 - Baseline (2026-09-25, 4K 240 Hz borderless, RTX 5090 with VRAM free):
   - Interior: 240 FPS average, 1 % low about 172, p99 4.8 ms, CPU-bound (CPU 4.0 ms against GPU 2.8 ms).
   - Exterior (Riverwood, reached with `qa_keys.py console "type:coc riverwood" Enter` on a QA save): 234 FPS average, 1 % low 122, p99 6.4 ms, no frames over 50 ms, 11 GB VRAM.
 - Frame cap: the owner's monitor runs at 240 Hz. `322URX - Display and HDR Settings` ships `SSEDisplayTweaks_Custom.ini` (MaximumRefreshRate=240, FramerateLimit=237, VSync, borderless), and that file overrides the base `SSEDisplayTweaks.ini`. The base file is aligned to the same values.
   - Don't lower the cap.
   - The Display Tweaks HAVOK fix adjusts `fMaxTime` dynamically (log: Max FPS = 240), so `skyrim.ini` needs no `[HAVOK]` override.
-  - Check the effective values in `Documents\My Games\Skyrim Special Edition\SKSE\SSEDisplayTweaks.log`.
+  - Check the effective values in `Documents\My Games\Skyrim Special Edition\SKSE\SSEDisplayTweaks.log`, or in one step: `python tools/modops.py ini-effective --profile <QA> --file SKSE/Plugins/SSEDisplayTweaks.ini --overlay SKSE/Plugins/SSEDisplayTweaks_Custom.ini --key Render:FramerateLimit --log <SSEDisplayTweaks.log> --log-pattern "Framerate limit \(game\): (\d+)"`.
 
 ## Known pitfalls
 

@@ -17,6 +17,9 @@ param(
   [switch]$NoVision
 )
 $ErrorActionPreference = 'Stop'
+# powershell -File passes an array parameter as one string, so '|' also separates entries (update-cycle uses this).
+$Pilot = @($Pilot | ForEach-Object { $_ -split '\|' } | Where-Object { $_ })
+$ExpectLoaded = @($ExpectLoaded | ForEach-Object { $_ -split '\|' } | Where-Object { $_ })
 if (-not $FormalSavesBaseline) { throw 'pass -FormalSavesBaseline or set MODOPS_FORMAL_SAVES_BASELINE: the formal-save check is mandatory' }
 . (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

@@ -5,7 +5,23 @@ description: Finds and installs Skyrim mod updates for the current game runtime 
 
 # Skyrim mod update
 
-Tools: `python tools/modops.py <command>` (standard library only) and `scripts/runtime/*.ps1`. MO2 must be closed for anything that writes profiles or mods. Owner policy in `AGENTS.md` allows installs, replacements and deletions without asking; formal saves are never touched.
+Tools: `python tools/modops.py <command>` (standard library only) and `scripts/runtime/*.ps1`. MO2 must be closed for anything that writes profiles or mods. Owner policy in `AGENTS.md` allows installs, replacements and deletions without asking; formal saves are never touched. Owner decisions live as data in `config/modops-rules.json`.
+
+## 0. The update cycle (default path)
+
+Once the download list exists (section 2), one command runs every stage in `rules.update_cycle` order, each with `--report`:
+
+```text
+python tools/modops.py update-cycle --list <list.json> --qa-profile <QA> --formal-profile <Formal> --evidence <dir> [--formal-baseline <FORMAL-SAVES.json>] [--no-runtime]
+```
+
+Stages: preflight (tool guard, formal saves, free disk) → snapshot → install-list → reconcile → carry-over → config-merge → overlay-sync → zhtw → generate-pandora → generate-pgpatcher → runtime (Invoke-QaLaunch with the pilot scenarios, then qa-verdict) → profile-sync → cleanup-mods.
+
+- FAIL stops the chain and restores the snapshot the failing stage recorded. ROLLBACK_FAILED (exit 5) needs a person.
+- NEEDS_HUMAN from a missing Nexus download or the zhtw queue continues; any other NEEDS_HUMAN (FOMOD ambiguity, config conflict, carry review, overlay binary, unresolved executable) stops before runtime.
+- DEFER (owner at the PC, `--no-runtime`, rate limit) parks the cycle. `update-cycle --resume <dir>/cycle.json` keeps PASS stages whose recorded inputs are unchanged and reruns the rest.
+- profile-sync runs only after a runtime PASS and cleanup-mods only after a profile-sync PASS.
+- Driving it: run `python tools/modops.py next --cycle <dir>/cycle.json`, execute the one command it prints, and stop on exit 3, 4 or 5. `python tools/modops.py status --cycle <dir>/cycle.json` prints a short JSON summary. The sections below describe what each stage does and how to run it alone.
 
 ## 1. Find what is broken
 
@@ -52,13 +68,16 @@ The zh-TW overlays (`zz - FastLean V8 Unified Taiwan CHT Overlay`, `CHT - *`) sh
 - **Translated plugin (`.esp`):** run `modops.py retranslate <new.esp> <overlay.esp> --out <overlay.esp>` (back up first). It keeps every record of the new version and copies only the text fields (FULL, DESC and the other text subrecords). Afterwards, check that no non-text differences remain.
 - **Old script (`.pex`) in an overlay:** hide it (`.mohidden`) so the new version runs. A mismatch shows in game, for example an MCM reporting the old script version next to the new DLL.
 - **Translation file (`*_ENGLISH.txt`, UTF-16):** merge by the new file's keys. Keep the existing Chinese and translate the new keys.
+- `modops.py overlay-sync --profile <QA> --install-report install-report.json --apply` does the three steps above for every updated mod; binary conflicts it cannot merge stop as NEEDS_HUMAN.
+- `modops.py zhtw-queue export --profile <QA> --out queue.jsonl`, then `modops.py zhtw-translate --in queue.jsonl --out done.jsonl` (only with `MODOPS_LLM_BASE_URL` and `MODOPS_LLM_MODEL` set to a local OpenAI-compatible server) and `modops.py zhtw-queue import --profile <QA> --in done.jsonl --apply`. Every string passes the deterministic validator first.
 - `modops.py zhtw-check --profile <profile>` reports winning interface strings still in English or containing Simplified-only characters. New translations go into `CHT - Updated Mod Translations <date>` at top priority, so the older overlays stay untouched.
 
-## 5. Verify and clean up
+## 5. Verify, sync and clean up
 
-- Run `scripts/runtime/Invoke-QaLaunch.ps1 -ProfileName <profile> -OutDir <evidence> -FormalSavesBaseline <FORMAL-SAVES.json>`. Require no error dialogs, the new DLLs under `loaded` in `result.json`, no `crash-*.log`, and formal saves unchanged. Then load a save with the `skyrim-runtime-qa` skill.
-- Delete replaced or dead mod folders once the new version is verified. Git history and the Nexus/GitHub source are the only record needed.
-- Community Shaders changes need an empty shader cache: delete `MO2\overwrite\ShaderCache` before the next launch.
+- Run `scripts/runtime/Invoke-QaLaunch.ps1 -ProfileName <QA> -OutDir <evidence> -FormalSavesBaseline <FORMAL-SAVES.json> -InstallReport install-report.json -Pilot <scenario.json>`. It ends with `python tools/modops.py qa-verdict`, writes `verdict.json` and exits with its code. PASS needs no error dialogs, every new loading DLL under SKSE's loaded plugins, no refusal outside `rules.known_rejected`, no `crash-*.log`, formal saves unchanged before and after, vision verdicts present with no white textures, and every pilot PASS. A crash log goes to `python tools/modops.py crash-triage <crash-*.log> --profile <QA> --install-report install-report.json`, which names the suspect mod and at most proposes a `keep_disabled` rule.
+- `python tools/modops.py profile-sync --from <QA> --to <Formal> --verdict verdict.json --apply` copies the QA lists to the formal profile only for a PASS verdict whose recorded list hashes still match QA. It snapshots the formal lists first (`restore` undoes it) and never touches saves.
+- `python tools/modops.py cleanup-mods --install-report install-report.json --sync-report <profile-sync report> --apply` deletes the replaced old folders that no profile enables and no MO2 executable uses (`rules.never_delete` protects others).
+- Community Shaders changes need an empty shader cache: `post_install.clear_paths` in the rules file clears `overwrite/ShaderCache` after a CS install.
 
 ## Known state (2026-09-25)
 

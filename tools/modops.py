@@ -26,6 +26,9 @@ Subcommands:
   stray-saves    move files a QA run wrote into the formal save roots, only when named after one of the run's saves
   profile-sync   copy the QA profile's lists to the formal profile, bound to a QA PASS verdict on exactly those lists
   cleanup-mods   delete replaced old mod folders that no profile enables and no executable uses, after a profile-sync PASS
+  update-cycle   run every update stage in rules.update_cycle order with gating, rollback on FAIL and resume
+  status         at most 2 KB of JSON: guarded processes, list hashes, the open cycle, the last verdict, helpers
+  next           print the one next command of an update cycle, or its open human actions
   snapshot       copy profile lists (and optionally ModOrganizer.ini or mod files) with a SHA256 manifest
   restore        verify a snapshot against its manifest, then write it back and re-hash the destinations
 
@@ -375,17 +378,36 @@ def _performance(value, key):
     return value
 
 
+CYCLE_STAGES = ("preflight", "snapshot", "install-list", "reconcile", "carry-over", "config-merge", "overlay-sync", "zhtw",
+                "generate-pandora", "generate-pgpatcher", "runtime", "profile-sync", "cleanup-mods")
+RUNTIME_STAGES = ("runtime", "profile-sync", "cleanup-mods")
+
+
+def _update_cycle(value, key):
+    """The stage order: preflight first, the runtime stages last and in order, each stage at most once."""
+    if (not isinstance(value, list) or not value or not all(isinstance(v, str) for v in value) or len(set(value)) != len(value)
+            or value[0] != "preflight"):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be a list of distinct stages starting with preflight")
+    for v in value:
+        if (v not in CYCLE_STAGES and not re.fullmatch(r"generate-[a-z0-9][a-z0-9_-]*", v)):
+            raise ModopsError("RULES_INVALID", f"rules: {key}: unknown stage {v!r}; known: {list(CYCLE_STAGES)} or generate-<name>")
+    tail = [v for v in value if v in RUNTIME_STAGES]
+    if value[len(value) - len(tail):] != tail or tail != list(RUNTIME_STAGES[:len(tail)]):
+        raise ModopsError("RULES_INVALID", f"rules: {key}: runtime, profile-sync and cleanup-mods come last, in that order, each needing the one before")
+    return value
+
+
 RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
                 "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install,
                 "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs,
                 "owner_wins": _key_rules, "preserve_keys": _key_rules, "glossary": _glossary, "untranslatable": _regexes,
                 "generators": _generators, "known_rejected": _globs, "performance": _performance,
-                "formal_only": _globs, "never_delete": _globs}
+                "formal_only": _globs, "never_delete": _globs, "update_cycle": _update_cycle}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
                   "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {},
                   "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": [], "glossary": {},
                   "untranslatable": [], "generators": {}, "known_rejected": [], "performance": {}, "formal_only": [],
-                  "never_delete": []}
+                  "never_delete": [], "update_cycle": list(CYCLE_STAGES)}
 
 
 def load_rules(path=None) -> dict:
@@ -4567,6 +4589,435 @@ def cmd_cleanup_mods(args):
     print(f"cleanup-mods: {freed} bytes freed")
 
 
+# ---------------------------------------------------------------- update-cycle / status / next
+
+NON_BLOCKING_STAGES = ("zhtw",)  # its human actions (untranslated strings) never hold back runtime QA
+NON_BLOCKING_HUMAN = ("NEXUS_DOWNLOAD",)  # a missing download skips that entry; the rest of the update still gets tested
+STATUS_RANK = {"NOT_RUN": -1, "SKIPPED": 0, "PASS": 1, "NEEDS_HUMAN": 2, "DEFER": 3, "FAIL": 4, "ROLLBACK_FAILED": 5}
+CYCLE_PILOTS = ("continue-walk-save.json", "t4-animation-combat.json", "t6-stability.json")
+REPO_ROOT = Path(__file__).resolve().parents[1]
+POWERSHELL = str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+
+
+def worst(*statuses) -> str:
+    return max(statuses, key=lambda s: STATUS_RANK[s])
+
+
+def run_command(argv: list[str], log: Path, env=None) -> int:
+    """Run one stage command, appending its argv and output to the cycle log (tests replace `cycle_runner`)."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "ab") as fh:
+        fh.write(("$ " + subprocess.list2cmdline(argv) + "\n").encode("utf-8"))
+        fh.flush()
+        try:
+            return subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, env=env).returncode
+        except OSError as exc:
+            fh.write(f"cannot start: {exc}\n".encode("utf-8"))
+            return 127
+
+
+cycle_runner = run_command
+
+
+def hash_or_none(path) -> str | None:
+    return sha256_file(Path(path)) if Path(path).is_file() else None
+
+
+def git_head() -> str | None:
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, check=True).stdout.strip() or None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+class CycleRun:
+    """One update-cycle run: the stored options, the stage entries and the runner calls."""
+
+    def __init__(self, opts: dict, previous: dict | None):
+        self.opts = opts
+        self.mo2 = Path(opts["mo2"])
+        self.evidence = Path(opts["evidence"])
+        self.log = self.evidence / "cycle.log"
+        self.env = dict(os.environ, MODOPS_MO2_ROOT=str(self.mo2))
+        self.previous = {s["stage"]: s for s in (previous or {}).get("stages", []) if isinstance(s, dict)}
+        self.entries: dict[str, dict] = {}
+        self.install_report = self.evidence / "install-report.json"
+
+    def entry(self, stage: str) -> dict:
+        return {"stage": stage, "status": "SKIPPED", "started": utc_now(), "finished": None, "commands": [], "reports": [],
+                "inputs": {}, "outputs": {}, "rollbacks": [], "human_actions": [], "problems": []}
+
+    def problem(self, e: dict, code: str, detail: str, status: str = "FAIL"):
+        e["problems"].append({"code": code, "subject": e["stage"], "detail": detail})
+        e["status"] = worst(e["status"], status)
+
+    def run(self, e: dict, argv: list[str]) -> int:
+        e["commands"].append(argv)
+        return cycle_runner(argv, self.log, self.env)
+
+    def step(self, e: dict, name: str, cmd: list[str]) -> dict | None:
+        """Run one modops subcommand with --report and fold its stage report into the entry."""
+        rp = self.evidence / "reports" / f"{name}.json"
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.unlink(missing_ok=True)
+        argv = [sys.executable, "-B", str(Path(__file__).resolve()), "--mo2", str(self.mo2)]
+        argv += (["--rules", self.opts["rules"]] if self.opts.get("rules") else []) + ["--report", str(rp)] + cmd
+        code = self.run(e, argv)
+        try:
+            rep = json.loads(rp.read_bytes().decode("utf-8")) if rp.is_file() else None
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            rep = None
+        if not isinstance(rep, dict) or rep.get("status") not in STATUS_RANK:
+            self.problem(e, "STAGE_REPORT_MISSING", f"{name} exited {code} without a readable stage report")
+            return None
+        e["reports"].append(str(rp))
+        e["inputs"].update({k: v for k, v in (rep.get("inputs") or {}).items() if isinstance(k, str)})
+        if isinstance(rep.get("rollback"), dict) and rep["rollback"].get("snapshot"):
+            e["rollbacks"].append(rep["rollback"]["snapshot"])
+        e["human_actions"] += [h | {"stage": e["stage"]} for h in rep.get("human_actions") or [] if isinstance(h, dict)]
+        e["problems"] += [{"code": f.get("code"), "subject": f.get("subject"), "detail": str(f.get("detail"))[:300]}
+                          for f in rep.get("findings") or [] if isinstance(f, dict) and f.get("severity") == "error"][:10]
+        e["status"] = worst(e["status"], rep["status"])
+        if EXIT_CODES.get(rep["status"], 1) != code:
+            self.problem(e, "STAGE_EXIT_MISMATCH", f"{name} reported {rep['status']} but exited {code}")
+        return rep
+
+    # ---- stages
+
+    def stage_preflight(self, e):
+        e["status"] = "PASS"
+        found = running_tools(tasklist_csv())
+        if found:
+            self.problem(e, "TOOLS_RUNNING", f"close these first: {', '.join(found)}")
+        for profile in (self.opts["qa_profile"], self.opts["formal_profile"]):
+            if not (self.mo2 / "profiles" / profile / "modlist.txt").is_file():
+                self.problem(e, "PROFILE_MISSING", f"profile has no modlist.txt: {profile}")
+        free = shutil.disk_usage(self.mo2).free if self.mo2.is_dir() else 0
+        if free < self.opts["min_free_gb"] * 2**30:
+            self.problem(e, "DISK_SPACE", f"{free / 2**30:.1f} GiB free on the MO2 volume; {self.opts['min_free_gb']} GiB needed")
+        if self.opts["no_runtime"] or "runtime" not in self.opts["order"]:
+            return
+        baseline = self.opts.get("formal_baseline")
+        if not baseline:
+            self.problem(e, "FORMAL_BASELINE_MISSING", "pass --formal-baseline or set MODOPS_FORMAL_SAVES_BASELINE; runtime QA needs it")
+            return
+        lib = str(REPO_ROOT / "scripts" / "runtime" / "SkyrimQa.ps1").replace("'", "''")
+        check = f". '{lib}'; if ((Test-QaFormalSaves -Baseline '{baseline.replace(chr(39), chr(39) * 2)}').Pass) {{ exit 0 }} else {{ exit 1 }}"
+        if self.run(e, [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", check]) != 0:
+            self.problem(e, "FORMAL_SAVES_CHANGED", "Test-QaFormalSaves did not pass before the cycle")
+
+    def stage_snapshot(self, e):
+        out = self.evidence / f"snapshot-{self.opts['run_id']}"
+        e["outputs"]["snapshot"] = str(out)
+        ini = ["--ini"] if (self.mo2 / "ModOrganizer.ini").is_file() else []
+        self.step(e, "snapshot", ["snapshot", "--profile", self.opts["qa_profile"], self.opts["formal_profile"], *ini, "--out", str(out)])
+
+    def snapshot(self) -> str:
+        return (self.entries.get("snapshot") or {}).get("outputs", {}).get("snapshot") or ""
+
+    def stage_install_list(self, e):
+        cmd = ["install-list", self.opts["list"], "--profile", self.opts["qa_profile"], "--install-report", str(self.install_report)]
+        cmd += ["--reference", self.snapshot()] if self.snapshot() else []
+        cmd += ["--downloads", *self.opts["downloads"]] if self.opts.get("downloads") else []
+        self.step(e, "install-list", cmd)
+        e["outputs"]["install_report"] = str(self.install_report)
+        if e["status"] in ("PASS", "NEEDS_HUMAN") and not self.install_report.is_file():
+            self.problem(e, "INSTALL_REPORT_MISSING", f"install-list wrote no {self.install_report.name}")
+
+    def stage_reconcile(self, e):
+        self.step(e, "reconcile", ["reconcile", "--profile", self.opts["qa_profile"], "--install-report", str(self.install_report), "--apply"]
+                  + (["--reference", self.snapshot()] if self.snapshot() else []))
+
+    def stage_carry_over(self, e):
+        self.step(e, "carry-over", ["carry-over", "--install-report", str(self.install_report), "--profile", self.opts["qa_profile"], "--apply"]
+                  + (["--reference", self.snapshot()] if self.snapshot() else []))
+
+    def stage_config_merge(self, e):
+        self.step(e, "config-merge", ["config-merge", "--install-report", str(self.install_report), "--log",
+                                      str(self.evidence / "merge-log.json"), "--apply"])
+
+    def stage_overlay_sync(self, e):
+        log = self.evidence / "overlay-log.json"
+        e["outputs"]["overlay_log"] = str(log)
+        self.step(e, "overlay-sync", ["overlay-sync", "--profile", self.opts["qa_profile"], "--install-report", str(self.install_report),
+                                      "--log", str(log), "--apply"])
+
+    def stage_zhtw(self, e):
+        queue, done = self.evidence / "zhtw-queue.jsonl", self.evidence / "zhtw-translated.jsonl"
+        log = self.evidence / "overlay-log.json"
+        self.step(e, "zhtw-export", ["zhtw-queue", "export", "--profile", self.opts["qa_profile"], "--out", str(queue)]
+                  + (["--from", str(log)] if log.is_file() else []))
+        if e["status"] != "PASS":
+            return
+        rows = len([l for l in queue.read_bytes().splitlines() if l.strip()]) if queue.is_file() else 0
+        if not rows:
+            return
+        if not (os.environ.get("MODOPS_LLM_BASE_URL") and os.environ.get("MODOPS_LLM_MODEL")):
+            e["human_actions"].append({"code": "ZHTW_QUEUE_PENDING", "stage": "zhtw", "text": f"{rows} strings wait in {queue}; set "
+                                       "MODOPS_LLM_BASE_URL and MODOPS_LLM_MODEL for a local translator, or translate them by hand"})
+            e["status"] = worst(e["status"], "NEEDS_HUMAN")
+            return
+        self.step(e, "zhtw-translate", ["zhtw-translate", "--in", str(queue), "--out", str(done)])
+        if e["status"] in ("PASS", "NEEDS_HUMAN") and done.is_file():
+            self.step(e, "zhtw-import", ["zhtw-queue", "import", "--profile", self.opts["qa_profile"], "--in", str(done), "--apply"])
+
+    def stage_generate(self, e, name):
+        self.step(e, e["stage"], ["generate", name, "--profile", self.opts["qa_profile"], "--changed-from", str(self.install_report), "--apply"])
+
+    def stage_runtime(self, e):
+        qa = self.mo2 / "profiles" / self.opts["qa_profile"]
+        e["inputs"] = {str(qa / n): sha256_file(qa / n) for n in PROFILE_LISTS if (qa / n).is_file()}
+        n = 1 + sum(1 for p in self.evidence.glob("runtime-*") if p.is_dir())
+        out = self.evidence / f"runtime-{n}"
+        verdict = out / "verdict.json"
+        e["outputs"] |= {"launch_dir": str(out), "verdict": str(verdict)}
+        pilots = [str(REPO_ROOT / "scripts" / "runtime" / "scenarios" / p) if not Path(p).is_absolute() else p for p in self.opts["pilots"]]
+        argv = [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                str(REPO_ROOT / "scripts" / "runtime" / "Invoke-QaLaunch.ps1"), "-ProfileName", self.opts["qa_profile"], "-OutDir", str(out),
+                "-FormalSavesBaseline", self.opts.get("formal_baseline") or ""]
+        argv += ["-InstallReport", str(self.install_report)] if self.install_report.is_file() else []
+        argv += ["-Pilot", "|".join(pilots)] if pilots else []
+        code = self.run(e, argv)
+        try:
+            v = json.loads(verdict.read_bytes().decode("utf-8-sig")) if verdict.is_file() else None
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            v = None
+        if not isinstance(v, dict) or v.get("status") not in STATUS_RANK:
+            self.problem(e, "VERDICT_MISSING", f"Invoke-QaLaunch exited {code} without a readable {verdict}")
+            return
+        e["status"] = worst(e["status"], v["status"])
+        e["human_actions"] += [h | {"stage": "runtime"} for h in v.get("human_actions") or [] if isinstance(h, dict)]
+        e["problems"] += [{"code": f.get("code"), "subject": f.get("subject"), "detail": str(f.get("detail"))[:300]}
+                          for f in v.get("findings") or [] if isinstance(f, dict) and f.get("severity") != "info"][:10]
+
+    def stage_profile_sync(self, e):
+        runtime = self.entries.get("runtime") or {}
+        rp = self.evidence / "reports" / "profile-sync.json"
+        e["outputs"]["sync_report"] = str(rp)
+        self.step(e, "profile-sync", ["profile-sync", "--from", self.opts["qa_profile"], "--to", self.opts["formal_profile"], "--verdict",
+                                      runtime["outputs"]["verdict"], "--apply"])
+
+    def stage_cleanup_mods(self, e):
+        sync = self.entries["profile-sync"]["outputs"]["sync_report"]
+        gens = any(s.startswith("generate-") and (self.entries.get(s) or {}).get("status") == "PASS" for s in self.entries)
+        self.step(e, "cleanup-mods", ["cleanup-mods", "--install-report", str(self.install_report), "--sync-report", sync, "--apply"]
+                  + (["--include-rollbacks"] if gens else []))
+
+    def dispatch(self, e):
+        stage = e["stage"]
+        if stage.startswith("generate-"):
+            return self.stage_generate(e, stage[len("generate-"):])
+        return getattr(self, "stage_" + stage.replace("-", "_"))(e)
+
+    def rollback(self, e):
+        """Undo a failed stage with the snapshots its commands recorded, newest first."""
+        for i, snap in enumerate(reversed(e["rollbacks"]), 1):
+            undo = self.entry(e["stage"] + "-restore")
+            self.step(undo, f"{e['stage']}-restore-{i}", ["restore", snap])
+            e["commands"] += undo["commands"]
+            if undo["status"] != "PASS":
+                self.problem(e, "ROLLBACK_FAILED", f"restore {snap}: {undo['problems'][:2]}", "ROLLBACK_FAILED")
+                return
+            e["outputs"].setdefault("restored", []).append(snap)
+
+    def reusable(self, stage: str) -> dict | None:
+        prev = self.previous.get(stage)
+        if not prev or prev.get("status") not in ("PASS", "SKIPPED") or stage == "preflight":
+            return None
+        if any(hash_or_none(path) != digest for path, digest in (prev.get("inputs") or {}).items()):
+            return None
+        return prev | {"resumed": True}
+
+
+def cycle_report(run: CycleRun, overall: str) -> dict:
+    stages = [run.entries.get(s) or {"stage": s, "status": "NOT_RUN"} for s in run.opts["order"]]
+    return {"schema": "modops.update-cycle.v1", "run_id": run.opts["run_id"], "git_head": run.opts["git_head"], "updated": utc_now(),
+            "args": run.opts, "inputs": {p: hash_or_none(p) for p in [run.opts["list"], run.opts.get("rules") or RULES_FILE] if p},
+            "stages": stages, "human_actions": [h for s in stages for h in s.get("human_actions") or []], "overall": overall}
+
+
+def cmd_update_cycle(args):
+    """Run the update stages in rules.update_cycle order with gating, rollback on FAIL and resume."""
+    rules = load_rules(args.rules)
+    previous = None
+    if args.resume:
+        previous = read_json_file(Path(args.resume), "CYCLE_INVALID")
+        if not isinstance(previous, dict) or previous.get("schema") != "modops.update-cycle.v1" or not isinstance(previous.get("args"), dict):
+            raise ModopsError("CYCLE_INVALID", f"{args.resume}: not a modops.update-cycle.v1 report")
+        opts = dict(previous["args"])
+        opts["no_runtime"] = args.no_runtime
+    else:
+        missing = [f"--{k.replace('_', '-')}" for k in ("list", "qa_profile", "formal_profile", "evidence") if not getattr(args, k)]
+        if missing:
+            raise ModopsError("USAGE", f"update-cycle needs {', '.join(missing)} (or --resume cycle.json)")
+        opts = {"mo2": str(Path(args.mo2)), "rules": args.rules, "list": str(Path(args.list)), "qa_profile": args.qa_profile,
+                "formal_profile": args.formal_profile, "evidence": str(Path(args.evidence)), "no_runtime": args.no_runtime,
+                "formal_baseline": args.formal_baseline or os.environ.get("MODOPS_FORMAL_SAVES_BASELINE") or "",
+                "pilots": list(args.pilot if args.pilot is not None else CYCLE_PILOTS), "downloads": args.downloads or [],
+                "min_free_gb": args.min_free_gb, "run_id": datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")}
+    opts["order"] = list(rules["update_cycle"])
+    unknown = sorted(set(args.stages or []) - set(opts["order"]))
+    if unknown:
+        raise ModopsError("USAGE", f"--stages: {unknown} are not in rules.update_cycle {opts['order']}")
+    opts["git_head"] = git_head()
+    run = CycleRun(opts, previous)
+    run.evidence.mkdir(parents=True, exist_ok=True)
+    cycle_path = run.evidence / "cycle.json"
+    reuse, stopped, parked = True, None, []
+    for stage in opts["order"]:
+        if stopped:
+            continue
+        if stage in RUNTIME_STAGES and opts["no_runtime"]:
+            parked.append(stage)
+            continue
+        if args.stages and stage not in args.stages and stage != "preflight":
+            if stage in run.previous:  # not selected: the earlier result stands as it is
+                run.entries[stage] = run.previous[stage]
+            else:
+                parked.append(stage)
+            continue
+        need = {"profile-sync": "runtime", "cleanup-mods": "profile-sync"}.get(stage)
+        prev = run.reusable(stage) if reuse else None
+        if prev is not None:
+            run.entries[stage] = prev
+            print(f"== {stage}: {prev['status']} (unchanged, kept from the earlier run)")
+            continue
+        if stage != "preflight":
+            reuse = False
+        if need and (run.entries.get(need) or {}).get("status") != "PASS":
+            parked.append(stage)
+            print(f"== {stage}: not run; {need} did not PASS")
+            continue
+        e = run.entry(stage)
+        run.entries[stage] = e
+        print(f"== {stage}")
+        try:
+            run.dispatch(e)
+        except ModopsError as exc:
+            run.problem(e, exc.code, str(exc), exc.status if exc.status in STATUS_RANK else "FAIL")
+        if e["status"] == "FAIL":
+            run.rollback(e)
+        e["finished"] = utc_now()
+        status = e["status"]
+        print(f"   {status}" + "".join(f"\n   {p['code']}: {p['detail']}" for p in e["problems"][:5]))
+        if status in ("FAIL", "ROLLBACK_FAILED", "DEFER"):
+            stopped = stage
+        elif status == "NEEDS_HUMAN" and stage not in NON_BLOCKING_STAGES and any(
+                h.get("code") not in NON_BLOCKING_HUMAN for h in e["human_actions"]):
+            stopped = stage
+        write_json(cycle_path, cycle_report(run, "RUNNING"))
+    overall = worst("PASS", *[e["status"] for e in run.entries.values()])
+    if not stopped and (parked or len(run.entries) < len(opts["order"])):
+        overall = worst(overall, "DEFER")
+    result = cycle_report(run, overall)
+    write_json(cycle_path, result)
+    rep = report()
+    for h in result["human_actions"]:
+        rep.human(h.get("code", "HUMAN"), f"{h.get('stage')}: {h.get('text')}", h.get("url"))
+    if overall in ("FAIL", "ROLLBACK_FAILED"):
+        rep.add("CYCLE_" + overall, "error", stopped or "", f"stopped at {stopped}", escalate="ROLLBACK_FAILED" if overall == "ROLLBACK_FAILED" else None)
+    elif overall == "DEFER":
+        rep.add("CYCLE_PARKED", "warn", stopped or ", ".join(parked), "resume with update-cycle --resume", escalate="DEFER")
+    print(f"update-cycle: {overall} -> {cycle_path}")
+
+
+def read_cycle(path) -> dict:
+    cy = read_json_file(Path(path), "CYCLE_INVALID")
+    if not isinstance(cy, dict) or cy.get("schema") != "modops.update-cycle.v1" or not isinstance(cy.get("stages"), list):
+        raise ModopsError("CYCLE_INVALID", f"{path}: not a modops.update-cycle.v1 report")
+    return cy
+
+
+def modops_cmd(mo2, *cmd) -> str:
+    return subprocess.list2cmdline(["python", "tools/modops.py", "--mo2", str(mo2), *[str(c) for c in cmd]])
+
+
+def cmd_next(args):
+    """Print exactly one deterministic next command, or the open human actions (exit 3)."""
+    if not args.cycle:
+        print(modops_cmd(args.mo2, "update-cycle", "--list", "<download-list.json>", "--qa-profile", "<QA profile>",
+                         "--formal-profile", "<formal profile>", "--evidence", "<evidence dir>"))
+        return
+    cy = read_cycle(args.cycle)
+    mo2 = cy.get("args", {}).get("mo2") or args.mo2
+    overall = cy.get("overall")
+    resume = modops_cmd(mo2, "update-cycle", "--resume", args.cycle)
+    stages = [s for s in cy["stages"] if isinstance(s, dict)]
+    if overall in ("PASS", "SKIPPED"):
+        print("DONE")
+        return
+    if overall in ("DEFER", "RUNNING"):
+        print(resume)
+        return
+    bad = next((s for s in stages if s.get("status") == overall), None) or {}
+    if overall == "ROLLBACK_FAILED" and bad.get("rollbacks"):
+        print(modops_cmd(mo2, "restore", bad["rollbacks"][-1]))
+        return
+    if overall == "FAIL" and bad.get("stage") == "runtime":
+        logs = sorted(Path(bad.get("outputs", {}).get("launch_dir", "")).glob("crash-*.log")) if bad.get("outputs", {}).get("launch_dir") else []
+        if logs:
+            print(modops_cmd(mo2, "crash-triage", logs[0], "--profile", cy["args"]["qa_profile"], "--install-report",
+                             Path(cy["args"]["evidence"]) / "install-report.json"))
+            return
+    if overall in ("FAIL", "ROLLBACK_FAILED"):
+        detail = "; ".join(f"{p.get('code')}: {p.get('detail')}" for p in (bad.get("problems") or [])[:3])
+        report().human("STAGE_FAILED", f"{bad.get('stage')} {overall}: {detail}. Reports: {bad.get('reports')}. Fix the cause, then run: {resume}")
+    else:
+        for h in cy.get("human_actions") or []:
+            report().human(h.get("code", "HUMAN"), f"{h.get('stage')}: {h.get('text')}. Then run: {resume}", h.get("url"))
+    for h in report().human_actions:
+        print(f"HUMAN {h['code']}: {h['text']}" + (f" {h['url']}" if h.get("url") else ""))
+
+
+def llm_state() -> str:
+    base = os.environ.get("MODOPS_LLM_BASE_URL", "")
+    if not base:
+        return "unset"
+    try:
+        with urllib.request.urlopen(base.rstrip("/") + "/models", timeout=2) as resp:
+            return "ok" if resp.status == 200 else "down"
+    except (OSError, ValueError):
+        return "down"
+
+
+def cmd_status(args):
+    """At most 2 KB of JSON for a local agent: processes, list hashes, the open cycle, the last verdict, helpers."""
+    mo2 = Path(args.mo2)
+    cy = read_cycle(args.cycle) if args.cycle else None
+    qa = args.qa_profile or (cy or {}).get("args", {}).get("qa_profile")
+    formal = args.formal_profile or (cy or {}).get("args", {}).get("formal_profile")
+    lists = {}
+    for p in (qa, formal):
+        if p and (mo2 / "profiles" / p / "modlist.txt").is_file():
+            lists[p] = {n.split(".")[0]: h[:12] for n, h in list_hashes(mo2 / "profiles" / p).items()}
+    try:
+        processes = running_tools(tasklist_csv())
+    except ModopsError:
+        processes = ["UNKNOWN"]
+    decider = Path(os.environ.get("MODOPS_DECIDER_PYTHON", r"D:\AI\system-one\decider-2b-vision\.venv\Scripts\python.exe"))
+    out = {"processes": processes, "lists": lists, "lists_equal": len(lists) == 2 and len({json.dumps(v, sort_keys=True) for v in lists.values()}) == 1,
+           "llm": llm_state(), "decider": "present" if decider.is_file() else "missing"}
+    if cy:
+        runtime = next((s for s in cy["stages"] if isinstance(s, dict) and s.get("stage") == "runtime"), {})
+        verdict = Path(runtime.get("outputs", {}).get("verdict", "")) if runtime.get("outputs", {}).get("verdict") else None
+        try:
+            last = read_json_file(verdict, "VERDICT_INVALID").get("status") if verdict and verdict.is_file() else None
+        except (ModopsError, AttributeError):
+            last = "UNREADABLE"
+        out["cycle"] = {"run_id": cy.get("run_id"), "overall": cy.get("overall"),
+                        "at": next((s.get("stage") for s in cy["stages"] if isinstance(s, dict) and s.get("status") not in ("PASS", "SKIPPED")), None),
+                        "human_actions": [f"{h.get('code')}: {str(h.get('text'))[:120]}" for h in cy.get("human_actions") or []]}
+        out["last_verdict"] = last
+    text = json.dumps(out, ensure_ascii=False, separators=(",", ":"))
+    while len(text.encode("utf-8")) > 2048 and out.get("cycle", {}).get("human_actions"):
+        out["cycle"]["human_actions"].pop()
+        out["cycle"]["human_actions_truncated"] = True
+        text = json.dumps(out, ensure_ascii=False, separators=(",", ":"))
+    if len(text.encode("utf-8")) > 2048:
+        text = json.dumps({"error": "status too large", "overall": (cy or {}).get("overall")})
+    print(text)
+
+
 # ---------------------------------------------------------------- set-state / probe-profile
 
 def cmd_set_state(args):
@@ -4863,6 +5314,18 @@ def main(argv=None):
     p.add_argument("--sync-report", help="the profile-sync --apply stage report (PASS, newer than the install report)")
     p.add_argument("--include-rollbacks", action="store_true", help="also delete leftover generator rollback folders")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_cleanup_mods)
+    p = sub.add_parser("update-cycle"); p.add_argument("--list", help="download list for install-list")
+    p.add_argument("--qa-profile"); p.add_argument("--formal-profile"); p.add_argument("--evidence", help="folder for cycle.json, reports and logs")
+    p.add_argument("--resume", help="an earlier cycle.json: keep its unchanged PASS stages and continue")
+    p.add_argument("--stages", nargs="*", help="run only these stages (preflight always runs)")
+    p.add_argument("--no-runtime", action="store_true", help="stop before runtime QA; the cycle is parked (DEFER)")
+    p.add_argument("--formal-baseline", help="formal saves baseline JSON (default MODOPS_FORMAL_SAVES_BASELINE)")
+    p.add_argument("--pilot", nargs="*", help=f"qa_pilot scenarios for the runtime stage (default {' '.join(CYCLE_PILOTS)})")
+    p.add_argument("--downloads", nargs="*", help="folders install-list searches for Nexus archives")
+    p.add_argument("--min-free-gb", type=float, default=10.0); p.set_defaults(func=cmd_update_cycle)
+    p = sub.add_parser("status"); p.add_argument("--cycle", help="cycle.json of the open update cycle")
+    p.add_argument("--qa-profile"); p.add_argument("--formal-profile"); p.set_defaults(func=cmd_status)
+    p = sub.add_parser("next"); p.add_argument("--cycle", help="cycle.json of the open update cycle"); p.set_defaults(func=cmd_next)
     p = sub.add_parser("snapshot"); p.add_argument("--profile", nargs="+", required=True); p.add_argument("--ini", action="store_true")
     p.add_argument("--file", nargs="*", help="extra MO2-relative files or folders"); p.add_argument("--out", required=True); p.set_defaults(func=cmd_snapshot)
     p = sub.add_parser("restore"); p.add_argument("snapshot"); p.add_argument("--only", nargs="*", help="restore only sources matching these globs")
