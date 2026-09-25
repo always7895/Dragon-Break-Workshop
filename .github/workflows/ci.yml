@@ -22,7 +22,8 @@ jobs:
     steps:
       - name: Confirm the authorized development runner
         shell: powershell
-        run: if ($env:RUNNER_NAME -cne 'Skyrim-ModOps-Dev-Windows') { throw "Unexpected runner: $env:RUNNER_NAME" }
+        run: |
+          if ($env:RUNNER_NAME -cne 'Skyrim-ModOps-Dev-Windows') { throw "Unexpected runner: $env:RUNNER_NAME" }
       - name: Checkout exact ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
