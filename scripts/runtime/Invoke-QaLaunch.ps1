@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $skse = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'My Games\Skyrim Special Edition\SKSE'
-$result = [ordered]@{ profile = $ProfileName; started = (Get-Date).ToUniversalTime().ToString('o'); dialogs = @(); screenshots = @() }
+$result = [ordered]@{ skipped_screenshots_unfocused = 0; profile = $ProfileName; started = (Get-Date).ToUniversalTime().ToString('o'); dialogs = @(); screenshots = @() }
 if ($FormalSavesBaseline) {
   $pre = Test-QaFormalSaves -Baseline $FormalSavesBaseline
   $result.formal_saves_before = [ordered]@{ pass = $pre.Pass; count = $pre.Current }
@@ -30,14 +30,13 @@ while ($true) {
   if ($game.HasExited) { $result.exited_after_s = $elapsed; $result.exit_code = $game.ExitCode; break }
   $dialogs = Get-QaDialogs $game
   if ($dialogs.Count) {
-    $shot = Save-QaScreen (Join-Path $OutDir ("dialog-{0:D4}s.png" -f $elapsed))
-    $result.dialogs += [ordered]@{ at_s = $elapsed; text = ($dialogs -join ' || '); screenshot = $shot }
+    $result.dialogs += [ordered]@{ at_s = $elapsed; text = ($dialogs -join ' || ') }  # text comes from the window API; no screenshot
     [void](Close-QaDialogs $game)
     continue
   }
   if ($elapsed -ge $nextShot) {
-    [void](Set-QaForeground $game)
-    $result.screenshots += Save-QaScreen (Join-Path $OutDir ("screen-{0:D4}s.png" -f $elapsed))
+    # Never pull the game to the front or capture the desktop: shoot only while the game already has focus.
+    if (Test-QaGameFocused) { $result.screenshots += Save-QaScreen (Join-Path $OutDir ("screen-{0:D4}s.png" -f $elapsed)) } else { $result.skipped_screenshots_unfocused++ }
     $nextShot += $ShotEverySec
   }
   if ($elapsed -ge $ObserveSec) { break }

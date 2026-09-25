@@ -71,7 +71,10 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
 - Baseline (2026-09-25, 4K 240 Hz borderless, RTX 5090 with VRAM free):
   - Interior: 240 FPS average, 1 % low about 172, p99 4.8 ms, CPU-bound (CPU 4.0 ms against GPU 2.8 ms).
   - Exterior (Riverwood, reached with `qa_keys.py console "type:coc riverwood" Enter` on a QA save): 234 FPS average, 1 % low 122, p99 6.4 ms, no frames over 50 ms, 11 GB VRAM.
-- SSE Display Tweaks is disabled until its 1.7 build is installed. Until then, `skyrim.ini` `[HAVOK] fMaxTime=0.0041667` (1/240) keeps physics in step with the 240 FPS frame rate. Remove it once Display Tweaks (FramerateLimit=144, havok fix) is back.
+- Frame cap: the owner's monitor runs at 240 Hz. `322URX - Display and HDR Settings` ships `SSEDisplayTweaks_Custom.ini` (MaximumRefreshRate=240, FramerateLimit=237, VSync, borderless), and that file overrides the base `SSEDisplayTweaks.ini`. The base file is aligned to the same values.
+  - Don't lower the cap.
+  - The Display Tweaks HAVOK fix adjusts `fMaxTime` dynamically (log: Max FPS = 240), so `skyrim.ini` needs no `[HAVOK]` override.
+  - Check the effective values in `Documents\My Games\Skyrim Special Edition\SKSE\SSEDisplayTweaks.log`.
 
 ## Known pitfalls
 

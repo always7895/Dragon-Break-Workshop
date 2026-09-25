@@ -39,6 +39,11 @@ def main():
     time.sleep(0.3)
     for tok in args.tokens:
         name, _, arg = tok.partition(":")
+        if name != "wait":
+            try:
+                qp.require_game_focus()  # never type into another window
+            except qp.FocusLost:
+                sys.exit("FOCUS_LOST: Skyrim is not the foreground window; stopped before sending " + tok)
         if name == "wait":
             time.sleep(float(arg))
         elif name == "type":
@@ -56,6 +61,10 @@ def main():
             qp.key(name, int(arg or 80))
         time.sleep(0.25)
     if args.out:
+        try:
+            qp.require_game_focus()
+        except qp.FocusLost:
+            sys.exit("FOCUS_LOST: not saving a screenshot of another window")
         from PIL import ImageGrab
         frame = ImageGrab.grab()
         frame.resize((1280, round(frame.height * 1280 / frame.width))).save(args.out)

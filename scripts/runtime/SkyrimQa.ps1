@@ -114,7 +114,14 @@ function Set-QaForeground($Process) {
 }
 
 # Skyrim reads the keyboard through DirectInput, which ignores virtual-key input; send hardware scan codes.
+# Input is only ever sent to the game: if another window is in front (the owner may be using the desktop), stop.
+function Test-QaGameFocused {
+  $game = Get-Process SkyrimSE -ErrorAction SilentlyContinue | Select-Object -First 1
+  $game -and $game.MainWindowHandle -ne [IntPtr]::Zero -and [ModOps.SkyrimQaNative]::GetForegroundWindow() -eq $game.MainWindowHandle
+}
+function Assert-QaGameFocused { if (-not (Test-QaGameFocused)) { throw 'FOCUS_LOST: Skyrim is not the foreground window; no input sent' } }
 function Send-QaKey([string]$Name, [int]$HoldMs = 80) {
+  Assert-QaGameFocused
   if (-not $script:ScanCodes.ContainsKey($Name)) { throw "unknown key $Name" }
   $sc = [uint16]$script:ScanCodes[$Name]
   [void][ModOps.SkyrimQaNative]::ScanKey($sc, $false)
@@ -124,6 +131,7 @@ function Send-QaKey([string]$Name, [int]$HoldMs = 80) {
 
 # Relative mouse movement (camera turn). Absolute positioning does not move Skyrim's DirectInput cursor.
 function Send-QaMouseMove([int]$Dx, [int]$Dy, [int]$Steps = 10) {
+  Assert-QaGameFocused
   for ($k = 0; $k -lt $Steps; $k++) { [void][ModOps.SkyrimQaNative]::MouseMove([int]($Dx / $Steps), [int]($Dy / $Steps)); Start-Sleep -Milliseconds 15 }
 }
 

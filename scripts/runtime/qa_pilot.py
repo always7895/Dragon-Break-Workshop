@@ -97,14 +97,29 @@ def focus_game():
     return True
 
 
+class FocusLost(Exception):
+    pass
+
+
+def require_game_focus():
+    """Never inject input into another window: the owner may be using the desktop while a test runs."""
+    hwnd = user32.FindWindowW(None, "Skyrim Special Edition")
+    if not hwnd or user32.GetForegroundWindow() != hwnd:
+        raise FocusLost()
+
+
 def run_action(action, log):
+    if any(k in action for k in ("keys", "chord", "click", "mouse")):
+        require_game_focus()
     for k in action.get("keys", []):
+        require_game_focus()
         name, hold = (k, 80) if isinstance(k, str) else k
         key(name, hold)
         time.sleep(0.15)
     if "chord" in action:
         chord(action["chord"][0], action["chord"][1])
     for c in action.get("click", []):
+        require_game_focus()
         button, hold = (c, 80) if isinstance(c, str) else c
         click(button, hold)
         time.sleep(0.3)
@@ -152,7 +167,11 @@ def main():
             in_world_since = in_world_since or time.time()
             if time.time() - in_world_since >= sc.get("duration_s", 600):
                 log = {"t": round(time.time() - started, 1), "state": state, "infer_ms": 0, "answers": []}
-                run_action(sc.get("on_duration", {}), log)
+                try:
+                    run_action(sc.get("on_duration", {}), log)
+                except FocusLost:
+                    result = "FOCUS_LOST"
+                    break
                 decisions.append(log)
                 state = sc.get("on_duration", {}).get("goto", state)
                 in_world_since = None
@@ -160,6 +179,11 @@ def main():
                 continue
         ticks += 1
         t0 = time.time()
+        try:
+            require_game_focus()  # also keeps screenshots from capturing the owner's desktop
+        except FocusLost:
+            result = "FOCUS_LOST"
+            break
         frame = ImageGrab.grab()
         small = frame.resize((args.width, round(frame.height * args.width / frame.width)))
         qs = [Q(r["ask"], ["no", "yes"], 0) if "ask" in r else Q(r["choose"], list(r["options"]), 0) for r in st["rules"]]
@@ -181,7 +205,11 @@ def main():
         action = chosen or st.get("otherwise", {"wait_s": 1})
         if chosen or args.save_frames:
             frame.resize((1280, round(frame.height * 1280 / frame.width))).save(out / f"pilot-{len(decisions):03d}-{state}.png")
-        run_action(action, log)
+        try:
+            run_action(action, log)
+        except FocusLost:
+            result = "FOCUS_LOST"
+            break
         decisions.append(log)
         print(json.dumps(log, ensure_ascii=False), flush=True)
         if "goto" in action:
