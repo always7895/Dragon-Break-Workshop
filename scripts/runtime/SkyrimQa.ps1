@@ -171,6 +171,23 @@ function Test-QaFormalSaves([string]$Baseline = $env:MODOPS_FORMAL_SAVES_BASELIN
   New-Object PSObject -Property ([ordered]@{ Pass = (-not ($added.Count + $removed.Count + $changed.Count)); Current = $current.Count; Added = $added; Removed = $removed; Changed = $changed })
 }
 
+# Some SKSE plugins (po3 Dialogue History, ConversationHistory) ignore MO2's local saves and write a JSON per QA save into
+# the global Saves folder, a formal save root. Move only files created after the QA run started into the evidence folder.
+function Move-QaStraySaveFiles([datetime]$Since, [string]$Destination, [string]$Baseline = $env:MODOPS_FORMAL_SAVES_BASELINE) {
+  $base = Get-Content -LiteralPath $Baseline -Raw | ConvertFrom-Json
+  $known = @{}; foreach ($f in $base.files) { $known[$f.path.ToLowerInvariant()] = $true }
+  $moved = @()
+  foreach ($root in $base.roots) {
+    if (-not (Test-Path -LiteralPath $root)) { continue }
+    Get-ChildItem -LiteralPath $root -File -Recurse -Force | Where-Object { $_.CreationTime -ge $Since -and -not $known.ContainsKey($_.FullName.ToLowerInvariant()) } | ForEach-Object {
+      New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+      Move-Item -LiteralPath $_.FullName -Destination (Join-Path $Destination ($_.Directory.Name + '-' + $_.Name))
+      $moved += $_.FullName
+    }
+  }
+  $moved
+}
+
 # Runs Probe-Mo2Vfs.ps1 inside MO2's virtual file system and returns the parsed result.
 # Under usvfs PowerShell 7 exits silently and module autoloading fails, so the probe runs in Windows PowerShell 5.1 with .NET hashing.
 function Invoke-QaVfsProbe([string]$ProfileName, [string[]]$DataPaths, [string]$OutFile, [int]$TimeoutSec = 150) {

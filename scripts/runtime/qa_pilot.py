@@ -1,0 +1,158 @@
+"""Drive Skyrim quickly with a System-One vision model and a pre-authored scenario.
+
+    D:\\AI\\system-one\\decider-2b-vision\\.venv\\Scripts\\python.exe scripts/runtime/qa_pilot.py \\
+        scripts/runtime/scenarios/continue-walk-save.json --out <evidence dir>
+
+The scenario is a small state machine written in advance. Each tick the pilot grabs one frame, asks every question of
+the current state in a single forward pass, and runs the action of the first rule answered with enough confidence:
+  {"ask": "<yes/no question>", "yes": <action>}                  fires when the model answers "yes"
+  {"choose": "<question>", "options": {"<option>": <action>}}    runs the chosen option's action
+An action may hold: "keys" (names, or [name, hold_ms]), "mouse" [dx, dy], "wait_s", "goto" <state>, "done" <result>.
+Nothing confident -> the state's "otherwise" action (default: wait 1 s). A state may cap its ticks with "max_ticks" and
+"on_max". The whole run stops at "timeout_s" with result TIMEOUT. Every decision is logged with its probabilities.
+The model only picks among these pre-written options; pass/fail still comes from SKSE logs, crash logs and save hashes.
+"""
+import argparse
+import ctypes
+import json
+import os
+import sys
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+MODEL = os.environ.get("MODOPS_DECIDER_VISION", r"D:\AI\system-one\decider-2b-vision\model")
+SCAN = {"Esc": 0x01, "Enter": 0x1C, "Tab": 0x0F, "Space": 0x39, "W": 0x11, "A": 0x1E, "S": 0x1F, "D": 0x20,
+        "E": 0x12, "R": 0x13, "I": 0x17, "J": 0x24, "M": 0x32, "F5": 0x3F, "F9": 0x43, "Up": 0xC8, "Down": 0xD0,
+        "Left": 0xCB, "Right": 0xCD}
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32.SetProcessDPIAware()  # capture the whole 4K screen, not the scaled 2560x1440 corner
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class INPUT(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("pad", ctypes.c_byte * 32)]
+    _anonymous_ = ("u",)
+    _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+
+def send(inp):
+    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+def key(name, hold_ms=80):
+    # Skyrim reads DirectInput, so send hardware scan codes; codes above 0x7F are extended keys.
+    code = SCAN[name]
+    ext = 0x1 if code > 0x7F else 0
+    for up in (0, 0x2):
+        send(INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, 0x8 | ext | up, 0, 0)))
+        if not up:
+            time.sleep(hold_ms / 1000)
+
+
+def mouse(dx, dy, steps=10):
+    for _ in range(steps):
+        send(INPUT(type=0, mi=MOUSEINPUT(dx // steps, dy // steps, 0, 0x1, 0, 0)))
+        time.sleep(0.01)
+
+
+def focus_game():
+    hwnd = user32.FindWindowW(None, "Skyrim Special Edition")
+    if not hwnd:
+        return False
+    user32.keybd_event(0x12, 0, 0, 0); user32.keybd_event(0x12, 0, 2, 0)  # Alt tap lets SetForegroundWindow succeed
+    user32.SetForegroundWindow(hwnd)
+    return True
+
+
+def run_action(action, log):
+    for k in action.get("keys", []):
+        name, hold = (k, 80) if isinstance(k, str) else k
+        key(name, hold)
+        time.sleep(0.15)
+    if "mouse" in action:
+        mouse(*action["mouse"])
+    time.sleep(action.get("wait_s", 0))
+    log["action"] = {k: v for k, v in action.items()}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("scenario")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--model", default=MODEL)
+    ap.add_argument("--width", type=int, default=640)
+    ap.add_argument("--save-frames", action="store_true", help="keep every frame, not only the ones where an action fired")
+    args = ap.parse_args()
+
+    import torch
+    from PIL import ImageGrab
+    sys.path.insert(0, args.model)
+    from decider.infer import Example, Q
+    from decider.vision import VisionDecisionModel
+
+    sc = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
+    out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
+    device = "cuda" if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 5 * 2**30 else "cpu"
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from qa_vision import speed_up
+    model = speed_up(VisionDecisionModel(args.model, grad_ckpt=False).to(device).eval())
+    context = sc.get("context", "This is a screenshot from the video game The Elder Scrolls V: Skyrim Special Edition.")
+    threshold = sc.get("min_confidence", 0.75)
+    state, ticks, result, decisions = sc["start"], 0, "TIMEOUT", []
+    started = time.time()
+    if not focus_game():
+        sys.exit("Skyrim window not found")
+    while time.time() - started < sc.get("timeout_s", 300):
+        st = sc["states"][state]
+        ticks += 1
+        t0 = time.time()
+        frame = ImageGrab.grab()
+        small = frame.resize((args.width, round(frame.height * args.width / frame.width)))
+        qs = [Q(r["ask"], ["no", "yes"], 0) if "ask" in r else Q(r["choose"], list(r["options"]), 0) for r in st["rules"]]
+        with torch.no_grad():
+            logits = model.slot_logits(model.prepare([(small, Example(st.get("context", context), qs))]))
+        log = {"t": round(time.time() - started, 1), "state": state, "infer_ms": int((time.time() - t0) * 1000), "answers": []}
+        chosen = None
+        for rule, q, lg in zip(st["rules"], qs, logits):
+            probs = torch.softmax(lg, -1)[:len(q.options)].tolist()
+            best = max(range(len(probs)), key=probs.__getitem__)
+            log["answers"].append({"q": q.text, "answer": q.options[best], "p": round(probs[best], 3)})
+            if chosen is None and probs[best] >= threshold:
+                if "ask" in rule and q.options[best] == "yes":
+                    chosen = rule["yes"]
+                elif "choose" in rule:
+                    chosen = rule["options"][q.options[best]]
+        if chosen is None and st.get("max_ticks") and ticks >= st["max_ticks"]:
+            chosen = st.get("on_max", {"done": "STUCK"})
+        action = chosen or st.get("otherwise", {"wait_s": 1})
+        if chosen or args.save_frames:
+            frame.resize((1280, round(frame.height * 1280 / frame.width))).save(out / f"pilot-{len(decisions):03d}-{state}.png")
+        run_action(action, log)
+        decisions.append(log)
+        print(json.dumps(log, ensure_ascii=False), flush=True)
+        if "goto" in action:
+            state, ticks = action["goto"], 0
+        if "done" in action:
+            result = action["done"]
+            break
+    summary = {"scenario": sc["name"], "model": "Mapika/decider-2b-vision", "device": device, "result": result,
+               "seconds": round(time.time() - started, 1), "decisions": decisions}
+    (out / "pilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"RESULT {result} in {summary['seconds']} s, {len(decisions)} ticks on {device}")
+    sys.exit(0 if result == "PASS" else 1)
+
+
+if __name__ == "__main__":
+    main()

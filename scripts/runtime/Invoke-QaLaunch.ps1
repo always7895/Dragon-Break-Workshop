@@ -52,6 +52,7 @@ if (Test-Path -LiteralPath $log) {
 }
 $result.crash_logs = @(Get-ChildItem -LiteralPath $OutDir -Filter 'crash-*.log' | ForEach-Object Name)
 if ($FormalSavesBaseline -and -not $KeepRunning) {
+  $result.stray_save_files_moved = @(Move-QaStraySaveFiles -Since $start -Destination (Join-Path $OutDir 'stray-save-files') -Baseline $FormalSavesBaseline)
   $post = Test-QaFormalSaves -Baseline $FormalSavesBaseline
   $result.formal_saves_after = [ordered]@{ pass = $post.Pass; count = $post.Current; added = $post.Added; removed = $post.Removed; changed = $post.Changed }
 }

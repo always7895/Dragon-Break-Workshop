@@ -27,6 +27,27 @@ QUESTIONS = {
 CONTEXT = "This is a screenshot from the video game The Elder Scrolls V: Skyrim Special Edition, taken during testing."
 
 
+def speed_up(model):
+    """Replace patch-embedding Conv3d layers whose kernel equals their stride with the equivalent matrix multiply.
+
+    On this PyTorch/GPU combination the bf16 Conv3d falls back to aten::slow_conv_dilated3d, which took ~7 s per frame;
+    for non-overlapping patches the convolution is exactly one linear layer over the flattened patch.
+    """
+    import torch.nn as nn
+    import torch.nn.functional as F
+    for conv in model.modules():
+        if isinstance(conv, nn.Conv3d) and conv.kernel_size == conv.stride and conv.padding == (0, 0, 0) and conv.groups == 1:
+            original = conv.forward
+
+            def forward(x, conv=conv, original=original):
+                if tuple(x.shape[2:]) != conv.kernel_size:
+                    return original(x)
+                w = conv.weight.reshape(conv.out_channels, -1)
+                return F.linear(x.reshape(x.shape[0], -1), w, conv.bias).reshape(x.shape[0], -1, 1, 1, 1)
+            conv.forward = forward
+    return model
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("images", nargs="+")
@@ -46,7 +67,7 @@ def main():
     device = args.device
     if device == "auto":  # the 4.4 GB model must not evict the game or the owner's other GPU work
         device = "cuda" if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 5 * 2**30 else "cpu"
-    model = VisionDecisionModel(args.model, grad_ckpt=False).to(device).eval()
+    model = speed_up(VisionDecisionModel(args.model, grad_ckpt=False).to(device).eval())
     print(f"decider-2b-vision on {device}")
     keys = list(QUESTIONS)
     example = Example(CONTEXT, [Q(QUESTIONS[k][0], QUESTIONS[k][1], 0) for k in keys])

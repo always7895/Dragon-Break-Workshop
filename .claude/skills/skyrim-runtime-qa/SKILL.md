@@ -29,12 +29,19 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
 2. **Snapshot before writes.** Copy the QA profile, the formal profile and `ModOrganizer.ini` into the batch folder with a SHA256 manifest. Record hashes of any mod file you'll change, and confirm new mod folders don't exist yet.
 3. **Prove the effective files.** MO2 priority is the reverse of the UI: the first `modlist.txt` entry wins. Prove winners with `Invoke-QaVfsProbe` instead of inferring them from order.
 4. **Launch.** Use `Start-QaGame -ProfileName <QA profile>`, which runs MO2's `run -e SKSE`, then call `Set-QaForeground` before any input. The main menu appears roughly 45–65 s after start.
-5. **Drive the game with the keyboard.**
+5. **Drive the game with a System-One scenario** (the owner's preferred fast path).
+   - Write the scenario ahead of time as a JSON state machine in `scripts/runtime/scenarios/`. Each rule is a yes/no question or a lettered choice, mapped to keys, a mouse move, a wait, a state change or a result.
+   - Run `qa_pilot.py <scenario> --out <evidence>` with the decider venv's Python. It asks each state's questions in one forward pass (about 80 ms idle, about 200 ms while the game runs) and logs every decision to `pilot.json`.
+   - An answer below the scenario's `min_confidence` waits instead of acting.
+   - `continue-walk-save.json` goes from main menu to Continue, the world, F5 and the HUD check in about 17 s. The old way took about 130 s.
+   - The model reads screen state reliably (menus, confirmation boxes, HUD). It is weak at 3D judgments such as "is a wall ahead", so script movement and let the model gate it.
+   - Pass/fail still comes from logs, crash logs and save hashes.
+6. **Drive the game with the keyboard** when you need manual steps.
    - Skyrim reads DirectInput, so use `Send-QaKey` (hardware scan codes).
    - Main menu: `Enter` selects the highlighted `繼續`; a second `Enter` confirms `從最近的存檔繼續遊戲嗎？`. Loading a save takes about 60 s.
    - Movement: `Send-QaKey W 2000` walks forward for 2 s. `F5` quicksaves.
    - `Send-QaMouseMove` turns the camera. Absolute mouse clicks don't reach the game's cursor.
-6. **Observe.**
+7. **Observe.**
    - Take a screenshot with `Save-QaScreen` after every step.
    - Owner requirement: visual judgments use the System-One sidecar **decider-2b-vision**. Run `scripts/runtime/qa_vision.py` with `D:\AI\system-one\decider-2b-vision\.venv\Scripts\python.exe`; `Invoke-QaLaunch.ps1` already does this after closing the game and writes `vision.json`.
      - It answers four yes/no questions per frame: health bar, compass, menu list and white textures.
@@ -43,8 +50,9 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
      - It never authorizes save or DLL changes, pushes or acceptance. It moves to the CPU when less than 5 GB of VRAM is free.
    - `Get-QaImageDifference` returns about 1 for an idle scene and over 40 after walking a few metres.
    - SKSE and plugin logs are in `Documents\My Games\Skyrim Special Edition\SKSE`. `skse64.log` lists `loaded correctly` per plugin. Crashes write `crash-*.log` there (CrashLogger).
-7. **Close.** `Stop-QaGame` closes the recorded game window, waits for MO2 to exit, and returns any process still running (it should return nothing).
-8. **Postflight.**
+8. **Close.** `Stop-QaGame` closes the recorded game window, waits for MO2 to exit, and returns any process still running (it should return nothing).
+9. **Postflight.**
+   - Run `Move-QaStraySaveFiles -Since <run start> -Destination <evidence>`. po3 Dialogue History and ConversationHistory write a JSON per QA save into the global `Saves` folder, ignoring MO2 local saves. `Invoke-QaLaunch` does this itself.
    - Re-run `Test-QaFormalSaves`.
    - Diff the QA and formal profiles against the snapshot. MO2 rewrites `plugins.txt` (header and line endings) on every launch; that's expected.
    - Anything touching the formal profile or formal saves is a stop-and-restore event.
