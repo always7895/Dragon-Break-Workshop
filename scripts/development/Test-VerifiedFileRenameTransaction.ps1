@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 [CmdletBinding()]param([string]$EvidenceRoot='D:\Skyrim-ModOps-Codex-Workspace\w\private-evidence\astra-p1-20260919-01\protection-clean-r32\aba-repair\assigned-suite')
 Set-StrictMode -Version Latest; $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Invoke-VerifiedFileRenameTransaction.ps1')
