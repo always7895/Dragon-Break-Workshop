@@ -18,7 +18,7 @@ jobs:
     # Only the owner's authorized development runner; GitHub-hosted minutes are not authorized.
     if: github.actor != 'dependabot[bot]'
     runs-on: [self-hosted, Windows, X64, skyrim-modops-dev]
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - name: Confirm the authorized development runner
         shell: powershell
@@ -29,11 +29,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        with:
-          go-version: '1.26.5'
-          cache: false
       - name: Provision pinned portable Python
         shell: powershell
         # The runner service account cannot install Python, so use the official embeddable build.
@@ -51,33 +46,34 @@ jobs:
           & (Join-Path $dir 'python.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'portable Python does not start' }
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir
-      - name: PowerShell 5.1 compatibility
+      - name: PowerShell 5.1 syntax and UTF-8 BOM
         shell: powershell
-        run: '& .\scripts\Test-PowerShell-Compatibility-DEV5.ps1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $failed = @()
+          foreach ($file in git ls-files '*.ps1') {
+            $bytes = [IO.File]::ReadAllBytes($file)
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { $failed += "BOM missing: $file" }
+            $errors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { $failed += "${file}:$($e.Extent.StartLineNumber): $($e.Message)" }
+            if ((Get-Content -LiteralPath $file -Raw) -match 'Invoke-Expression|\biex\b') { $failed += "Invoke-Expression used: $file" }
+          }
+          if ($failed) { $failed; throw "$($failed.Count) PowerShell problems" }
+      - name: Bounded native runner tests
+        shell: powershell
+        run: '& .\scripts\development\Test-Bounded-Native.ps1'
       - name: Public privacy regression tests
         shell: powershell
         run: python -B .\scripts\test_check_public_privacy.py
-      - name: M00 export helper tests
-        shell: powershell
-        # The real-symlink test needs a symlink privilege the runner may lack; run it locally.
-        run: |
-          $ErrorActionPreference = 'Stop'
-          foreach ($test in Get-ChildItem -LiteralPath tests -Filter 'test_prepare_m00_exports_*.py' | Where-Object Name -ne 'test_prepare_m00_exports_real_link.py') {
-            python -B $test.FullName
-            if ($LASTEXITCODE -ne 0) { throw "$($test.Name) failed with exit $LASTEXITCODE" }
-          }
       - name: Modlist tool tests
         shell: powershell
         run: python -B -m unittest discover -s tests -p "test_modops.py"
-      - name: Go module verification
+      - name: Python syntax
         shell: powershell
-        run: go mod verify
-      - name: Go tests
-        shell: powershell
-        run: go test -count=1 ./...
-      - name: Go vet
-        shell: powershell
-        run: go vet ./...
+        run: |
+          python -B -m py_compile (git ls-files '*.py')
+          if ($LASTEXITCODE -ne 0) { throw 'Python syntax error' }
       - name: Diff hygiene
         shell: powershell
         run: git show --check --format= HEAD

@@ -1,22 +1,24 @@
 # Skyrim ModOps
 
-[繁體中文](README-zh-TW.md) · [Documentation](docs/README.md)
+Private tooling for the owner's Skyrim Special Edition modlist, run through Mod Organizer 2 (MO2). It covers mod updates for the current game runtime, Traditional Chinese localization, and runtime QA. This is not a release or an installation package.
 
-Private tooling for planning, validating and running Skyrim Special Edition modlist operations through Mod Organizer 2, including Traditional Chinese localization and runtime QA. This checkout is **not a qualified production release** or an installation package.
+[AGENTS.md](AGENTS.md) is the project contract: authority, roles, commands and delivery rules.
 
-## Current boundary
+## Tools
 
-[AGENTS.md](AGENTS.md) is the single project contract. The owner authorizes Skyrim-ModOps runtime work (`OWNER_FULL_SKYRIM_AUTHORIZED`) under snapshot, rollback and post-write verification rules. Native DLL changes stay locked, formal saves stay protected, and final acceptance, merging and public release belong to the owner. Historical receipts and older instructions are evidence, not current procedure.
+| Tool | Use |
+|---|---|
+| `python tools/modops.py skse-scan` | Predict which SKSE plugin DLLs the loader refuses on the installed runtime |
+| `python tools/modops.py nexus-check` | List newer Nexus files through the public API |
+| `python tools/modops.py install` / `install-list` | Install archives into MO2 with FOMOD option selection and an SKSE gate |
+| `python tools/modops.py plugins-check` | Find missing or late masters and plugins missing from `plugins.txt` |
+| `scripts/runtime/Invoke-QaLaunch.ps1` | One observed game launch: dialogs, SKSE logs, crash logs, formal-save check |
+| `scripts/runtime/qa_pilot.py` | Drive the game from a pre-authored scenario with a local System-One vision model |
 
-## MOD sources
+Procedures: `.claude/skills/skyrim-mod-update` and `.claude/skills/skyrim-runtime-qa`.
 
-Candidates may come from **any community or author**, not only Nexus Mods or GitHub. The [source policy](docs/MOD-SOURCE-POLICY.md) keeps open eligibility separate from provenance, permission, compatibility and safety checks.
+## Mod sources
 
-## Start here
+Candidates may come from any community or author. [The source policy](docs/MOD-SOURCE-POLICY.md) keeps eligibility separate from provenance, permission, compatibility and safety checks.
 
-- [Agent contract](AGENTS.md): authority, roles, build and test commands, delivery rules.
-- [Contributing](CONTRIBUTING.md): change and validation workflow.
-- [Security](SECURITY.md): private reporting and export restrictions.
-- [Historical notes](docs/history/README.md): evidence, not current procedure. The full pre-renewal state is tagged `archive/pre-renewal-20260925`.
-
-The Go module has no third-party module dependencies. Public delivery needs a separate clean export, privacy check and release qualification.
+The full pre-renewal state (Go supervisor, contracts, receipts) is tagged `archive/pre-renewal-20260925`. Public delivery needs a clean export and `python scripts/check_public_privacy.py`.

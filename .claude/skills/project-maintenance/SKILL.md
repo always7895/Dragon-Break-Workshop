@@ -17,7 +17,7 @@ Keep each fact in one place and link to it everywhere else.
 | Procedures for agents | `.claude/skills/<name>/SKILL.md` (Pi loads the same directory) |
 | Current state, blockers, next action | `.pi/HANDOFF.md` (local) |
 | Pi, Herdr and JEV routing details | `.pi/MODEL_ROUTING.md` (local) |
-| Documentation index | `docs/README.md` |
+| Mod source and selection policy | `docs/` |
 | Workspace navigation | `../README.md` and `../WORKSPACE.json` at the workspace root |
 
 Don't copy live numbers (test counts, HEAD SHAs, spend totals, predecessor hashes) into several files. Tool-specific entry files such as `.codex/AGENTS.md` only point to `AGENTS.md`.
@@ -30,8 +30,8 @@ Don't copy live numbers (test counts, HEAD SHAs, spend totals, predecessor hashe
 4. Edit on a topic branch (`develop/<task>-<yyyymmdd>`). A local edit is not an accepted checkpoint.
 5. Run the smallest checks that can fail for the change:
    - Markdown: relative links resolve and each policy fact exists in one place.
-   - Go or contract changes: the affected package tests, then `go test -count=1 ./...` and `go vet ./...`.
-   - Workflow changes: `go test ./internal/githubcontract/`.
+   - Python or PowerShell changes: the commands under "Build and test" in `AGENTS.md`.
+   - Workflow changes: actions pinned to full commit SHAs, `runs-on` limited to runner21, then a CI run.
    - Skills: frontmatter `name` matches the directory, uses lowercase and hyphens, at most 64 characters; the description is at most 1024 characters and says what the skill does and when to use it.
 6. Commit with an agent identity, push, and wait for CI on runner21. Report changed paths, observed results, remaining blockers and the next deliverable.
 
@@ -40,10 +40,10 @@ Don't copy live numbers (test counts, HEAD SHAs, spend totals, predecessor hashe
 Identical bytes, age, clean `git status` or a missing text reference alone never prove a file is safe to remove.
 
 1. Tag the current state first, push the tag and confirm the remote tag SHA.
-2. Build the candidate list from code references, not names: a file is still needed if any kept `.go`, `.ps1`, `.py`, `.cmd`, workflow or JSON consumer mentions its path or unique basename. Manifests, docs and indexes don't count as consumers. Repeat until the kept set stops growing.
-3. Remove the candidates, then run the full Go suite, go vet, the PowerShell compatibility test and the privacy tests. Restore whatever a failure points to.
+2. Build the candidate list from code references, not names: a file is still needed if any kept `.ps1`, `.py`, `.cmd`, workflow or JSON consumer mentions its path or unique basename. Manifests, docs and indexes don't count as consumers. Repeat until the kept set stops growing.
+3. Remove the candidates, then run the checks under "Build and test" in `AGENTS.md`. Restore whatever a failure points to.
 4. Never remove linked worktrees, the shared `.git`, `private-evidence/` or unique evidence with filesystem commands. Prune a worktree only with `git worktree remove` after confirming its branch is pushed and clean.
-5. Large deletions need the owner's go-ahead in this session. List what goes, what stays and why, and how to restore it.
+5. The owner pre-approves deleting unneeded files (AGENTS.md standing grant). Still list what went, what stayed and why, and how to restore it.
 
 ## Handoff
 

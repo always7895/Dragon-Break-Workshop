@@ -1,6 +1,6 @@
 # Skyrim-ModOps agent guide
 
-Skyrim-ModOps is the owner's private Go and PowerShell toolkit for planning, validating and running Skyrim Special Edition modlist operations through Mod Organizer 2 (MO2). The project also covers work on the owner's modlist itself: installation, patching, generators, Traditional Chinese localization and runtime QA.
+Skyrim-ModOps is the owner's private Python and PowerShell toolkit for planning, validating and running Skyrim Special Edition modlist operations through Mod Organizer 2 (MO2). The project also covers work on the owner's modlist itself: installation, patching, generators, Traditional Chinese localization and runtime QA.
 
 This file is the single project contract for every coding agent (Claude Code, Codex, Pi). Tool-specific files may add detail but never contradict it. Historical Event90/Event180/Event181 governance, receipts, failures and routing decisions are immutable evidence only. They restrict current work only where an active safety boundary or acceptance gate says so.
 
@@ -13,37 +13,33 @@ This file is the single project contract for every coding agent (Claude Code, Co
 
 | Path | Contents |
 |---|---|
-| `cmd/modops-*` | CLI entry points: planners, verifiers, supervisor |
-| `internal/` | Go packages and their tests |
-| `config/`, `schemas/`, `fixtures/`, `validation/` | Contracts, schemas, fixtures and historical receipts |
 | `tools/modops.py` | Modlist CLI (Python standard library only): SKSE loader prediction, Nexus update check, FOMOD-aware installer, plugin and master check |
-| `scripts/` | PowerShell and Python helpers; `scripts/runtime/SkyrimQa.ps1` and `Invoke-QaLaunch.ps1` drive MO2/Skyrim QA sessions; `scripts/development/Bounded-Native.ps1` runs native commands with limits |
-| `Run-*.cmd`, `Start-Here-*.cmd`, `packaging/` | RC-era supervisor launchers checked by `internal/entrycontract`; keep them in place |
-| `docs/` | Documentation; start at `docs/README.md` |
+| `scripts/runtime/` | MO2/Skyrim QA: `SkyrimQa.ps1` (library), `Invoke-QaLaunch.ps1` (observed launch), `qa_pilot.py` + `scenarios/` (System-One scenario driver), `qa_vision.py` (visual verdicts), `Probe-Mo2Vfs.ps1` |
+| `scripts/development/` | `Bounded-Native.ps1` runs native commands with limits, plus its test |
+| `scripts/check_public_privacy.py` | Privacy gate for public exports, plus its regression test |
+| `tests/` | `test_modops.py` |
+| `docs/` | Mod source and best-available selection policies |
+| `localization/candidates/` | Staged Traditional Chinese localization candidates |
 | `.claude/skills/` | Project skills, also loaded by Pi: `project-maintenance`, `skyrim-runtime-qa`, `skyrim-mod-update` |
+
+The Go supervisor, contracts, schemas, fixtures and receipts were retired on 2026-09-25; they remain in Git history and under the archive tag.
 
 ## Build and test
 
-Go 1.26.5 is not on PATH. Use the runner tool cache:
-
 ```powershell
-$env:PATH = 'D:\actions-runner-win-x64-2.336.0\_work\_tool\go\1.26.5\x64\bin;' + $env:PATH
-go build ./...
-go vet ./...
-go test -count=1 ./...
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-PowerShell-Compatibility-DEV5.ps1
-python -B scripts/test_check_public_privacy.py
 python -B -m unittest discover -s tests -p "test_modops.py"
+python -B scripts/test_check_public_privacy.py
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/development/Test-Bounded-Native.ps1
 ```
 
-- Run the affected package tests while iterating and the full suite before each commit.
-- `tests/test_prepare_m00_exports_*.py` are standalone scripts: run each with `python -B <file>`. Exit 77 means DEFER, which is not PASS.
-- Run native tools (xEdit, generators, game helpers) through `Bounded-Native.ps1`. Keep the original argv and results before asserting, and check exit code, process cleanup, UTF-8 validity and postflight errors.
+- CI (`.github/workflows/ci.yml`, runner21 only) also parses every tracked `.ps1` with the PowerShell 5.1 parser, requires its UTF-8 BOM, rejects `Invoke-Expression`, and byte-compiles every `.py`.
+- The System-One scripts (`qa_pilot.py`, `qa_vision.py`) run with the decider's own environment, `D:\AI\system-one\decider-2b-vision\.venv\Scripts\python.exe`; everything else needs only the standard library.
+- Run native tools (xEdit, generators, game helpers) through `Bounded-Native.ps1` or MO2's `run` command. Keep the original argv and results before asserting, and check exit code, process cleanup and postflight errors.
 - Use deterministic tools, never model judgment, for SHA256, byte equality, file counts, Git ancestry, exit status, CI status and remote SHA equality.
 
 ## Conventions
 
-- Go: gofmt, standard library only (no third-party modules), strict fail-closed JSON decoding through `internal/jsonx`.
+- Python: standard library only for `tools/` and tests; fail closed on malformed input.
 - PowerShell: stay 5.1-compatible, keep the UTF-8 BOM on shipped `.ps1` launchers, never use `Invoke-Expression`.
 - Text files use LF (`.gitattributes`). Pin every GitHub Action to a full 40-character commit SHA.
 - Add new receipts or evidence rather than editing historical ones. Never weaken an existing regression to make a change pass.
@@ -127,7 +123,7 @@ Follow `docs/development/adaptive-best-available-policy.md`. PBR, BFCO and any n
 - Work on a topic branch under `develop/`, `routing/` or `validation/`, which trigger CI. Never commit to `main`, force-push, or rewrite pushed or accepted commits.
 - Commit with an explicit agent identity, for example `git -c user.name="Claude Code" -c user.email="claude-code@local.invalid" commit`.
 - Push each verified change so GitHub stays current, either with `git -c credential.helper= -c "credential.helper=!gh auth git-credential" push origin <branch>` or through the GitHub MCP server in `.mcp.json`, which reads its token from `GITHUB_PAT`.
-- `ci.yml`, `reproducible-build.yml` and `codeql.yml` run only on runner21 and cover every development branch, so a task needs no workflow of its own. Skipped, zero-step, unassigned, stale or unfinished jobs are not PASS. Confirm that the remote SHA equals the tested SHA.
+- `ci.yml` runs only on runner21 and cover every development branch, so a task needs no workflow of its own. Skipped, zero-step, unassigned, stale or unfinished jobs are not PASS. Confirm that the remote SHA equals the tested SHA.
 - Keep branches and pull requests Draft and unmerged unless the owner authorizes a merge.
 
 When a delivery needs an accepted checkpoint: start from the exact accepted predecessor, make one bounded implementation commit, qualify it with CI PASS, then add one receipt-only child commit that binds the implementation bytes (never itself), get CI PASS on the receipt head and verify the remote SHA. Don't create empty commits. On failure keep the history and make the narrowest sibling repair. Report working-copy changes separately from accepted checkpoints.
