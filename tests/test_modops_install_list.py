@@ -40,6 +40,25 @@ class ContentVersionTests(unittest.TestCase):
                 modops.validate_list(bad)
         modops.validate_list([AMR, ALF, {"old": "", "name": "Tool 2.0", "version": "2.0", "source": "github", "repo": "o/r", "asset": "*.7z"}])
 
+    def test_content_version_cannot_leave_the_mods_folder(self):
+        for bad in ("..\\..\\evil", "../x", "1.0/..", ".1", "1..2", "1.0 "):
+            with self.assertRaises(modops.ModopsError, msg=bad):
+                modops.validate_list([ALF | {"content_version": bad}])
+        modops.validate_list([ALF | {"content_version": "9.1.0-beta+2"}])
+
+
+class RulesPostInstallTests(unittest.TestCase):
+    def test_clear_paths_only_inside_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rules.json"
+            for bad in ("mods", "profiles/QA", "overwrite", "../overwrite/x"):
+                path.write_text(json.dumps({"schema": "modops.rules.v1", "post_install": {"clear_paths": [
+                    {"mod_glob": "Community Shaders*", "path": bad}]}}), encoding="utf-8")
+                with self.assertRaises(modops.ModopsError, msg=bad) as ctx:
+                    modops.load_rules(path)
+                self.assertEqual(ctx.exception.code, "RULES_INVALID")
+        self.assertEqual(modops.load_rules()["post_install"]["clear_paths"][0]["path"], "overwrite/ShaderCache")
+
 
 class InstallListTests(unittest.TestCase):
     def setUp(self):
@@ -124,6 +143,25 @@ class InstallListTests(unittest.TestCase):
         self.assertEqual(tree_hashes(self.mo2), before)
         self.assertTrue(self.amr.exists())
 
+    def test_github_rate_limit_defers_the_list(self):
+        tool = {"old": "", "name": "Tool 2.0", "version": "2.0", "source": "github", "repo": "owner/tool", "asset": "tool-*.7z"}
+        with mock.patch.object(modops, "http_open", FakeHttp({}, rate_limited=True)):
+            code, rep, stage = self.run_list([tool, AMR])
+        self.assertEqual((code, stage["status"]), (4, "DEFER"))
+        self.assertEqual([e["status"] for e in rep["entries"]], ["DEFER", "PASS"])
+        self.assertEqual([f["code"] for f in stage["findings"] if f.get("escalate")], ["RATE_LIMIT"])
+
+    def test_rollback_failure_stops_the_list(self):
+        def broken(ns):
+            raise modops.ModopsError("ROLLBACK_FAILED", "old folder could not be put back", "ROLLBACK_FAILED")
+
+        zip_archive(self.downloads / "TrueHUD-62775-1-1-10-1788000000.zip", {"TrueHUD.esp": "new"})
+        with mock.patch.object(modops, "cmd_install", broken):
+            code, rep, stage = self.run_list([AMR, TRUEHUD])
+        self.assertEqual((code, stage["status"]), (5, "ROLLBACK_FAILED"))
+        self.assertEqual([e["status"] for e in rep["entries"]], ["ROLLBACK_FAILED", "NOT_ATTEMPTED"])
+        self.assertTrue(self.amr.exists())
+
     def test_clear_paths_runs_only_for_the_changed_mod(self):
         cache = self.mo2 / "overwrite" / "ShaderCache"
         cache.mkdir(parents=True)
@@ -185,6 +223,20 @@ class FetchGithubTests(unittest.TestCase):
 
     def test_rate_limit_defers(self):
         self.assertEqual(self.fetch({}, rate_limited=True), (4, []))
+
+    def test_token_goes_only_to_the_api_host(self):
+        fake = FakeHttp({"tool-2.7z": (self.DATA, "sha256:" + self.GOOD)})
+        sent = []
+
+        def recording(request, timeout=None):
+            sent.append((request.full_url, request.get_header("Authorization")))
+            return fake(request, timeout)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(modops, "http_open", recording), \
+                mock.patch.dict(modops.os.environ, {"GITHUB_TOKEN": "test-token"}):
+            self.assertEqual(run(["fetch-github", "--repo", "owner/tool", "--asset", "tool-*.7z", "--out", tmp]), 0)
+        self.assertEqual(sent, [("https://api.github.com/repos/owner/tool/releases/latest", "Bearer test-token"),
+                                ("https://dl.example/tool-2.7z", None)])
 
 
 class NexusCheckTests(unittest.TestCase):

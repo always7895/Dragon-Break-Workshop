@@ -227,9 +227,12 @@ def _post_install(value, key):
             raise ModopsError("RULES_INVALID", f"rules: {key}.clear_paths entries need exactly mod_glob and path: {item}")
         _globs([item["mod_glob"]], key)
         try:
-            safe_rel(item["path"])
+            rel = safe_rel(item["path"])
         except ModopsError as exc:
             raise ModopsError("RULES_INVALID", f"rules: {key}: {exc}") from None
+        # Generated caches live in overwrite/; a typo such as "mods" or "profiles" must never become a delete of the instance.
+        if not rel.lower().startswith("overwrite/"):
+            raise ModopsError("RULES_INVALID", f"rules: {key}.clear_paths may only name folders inside overwrite/: {item['path']}")
     return value
 
 
@@ -1371,6 +1374,8 @@ def validate_list(items) -> list[dict]:
             bad(i, f"unknown source {source!r}")
         if "file_id" in item and (not isinstance(item["file_id"], int) or item["file_id"] <= 0):
             bad(i, "file_id must be a positive integer")
+        if "content_version" in item and not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z_+-]*(\.[0-9A-Za-z_+-]+)*", str(item["content_version"])):
+            bad(i, "content_version must be a plain version such as 1.5.4 (it becomes part of the folder name)")
         if "sha256" in item and not re.fullmatch(r"[0-9a-fA-F]{64}", str(item["sha256"])):
             bad(i, "sha256 must be 64 hex digits")
         if item.get("lineage", "same") not in ("same", "different"):
@@ -1463,13 +1468,22 @@ def cmd_install_list(args):
             print(f"   {exc.status}: {exc}")
             if exc.status == "NEEDS_HUMAN":
                 human(exc.code, str(exc))
+                continue
+            row["status"], row["detail"] = exc.status, f"{exc.code}: {exc}"
+            if exc.status == "DEFER":  # e.g. a GitHub rate limit: retry later, not a failure
+                report().add(exc.code, "warn", name, str(exc), escalate="DEFER")
+            elif exc.status == "ROLLBACK_FAILED":  # the instance is in an unknown state; installing more would bury it
+                report().add(exc.code, "error", name, str(exc), escalate="ROLLBACK_FAILED")
+                print("   stopping: the rollback failed, the remaining entries were not attempted")
+                break
             else:
-                row["status"], row["detail"] = "FAIL", f"{exc.code}: {exc}"
                 report().add(exc.code, "error", name, str(exc))
         except Exception as exc:  # the install rolled itself back; keep going with the other entries
             print(f"   FAILED: {exc}")
             row["status"], row["detail"] = "FAIL", f"{type(exc).__name__}: {exc}"
             report().add("INSTALL_FAILED", "error", name, row["detail"])
+    for item in items[len(entries):]:  # left over after a rollback failure
+        entries.append({"entry": item, "status": "NOT_ATTEMPTED", "detail": "an earlier entry's rollback failed"})
     counts = {}
     for row in entries:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
@@ -1501,7 +1515,9 @@ http_open = urllib.request.urlopen  # tests replace this
 
 def github_get(url: str):
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "skyrim-modops/1"}
-    if os.environ.get("GITHUB_TOKEN"):
+    # The token is for API rate limits only. urllib forwards every header on redirects, and asset downloads redirect
+    # to another host, so it is never attached to a download URL.
+    if os.environ.get("GITHUB_TOKEN") and urllib.parse.urlsplit(url).hostname == "api.github.com":
         headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
     try:
         return http_open(urllib.request.Request(url, headers=headers), timeout=60)
