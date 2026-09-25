@@ -162,6 +162,19 @@ class CarryTests(unittest.TestCase):
         self.assertEqual(modops.lineage(mo2, "Rumble 1.0.1", "Modern Haptics 2", rules)[0], "different")
         self.assertEqual(modops.lineage(mo2, "Modern Haptics 2", "Rumble 1.0.1", rules)[0], "different")
 
+    def test_documentation_names_match_only_document_files(self):
+        never = ["readme.txt", "readme_cn.txt", "license", "LICENSE.md", "CHANGES-1.7.104-PATCH.md", "third_party_notices.txt",
+                 "docs/x.pex", "SKSE/Plugins/readme.txt", "fomod/info.xml"]
+        game = ["Scripts/NoticeBoardScript.pex", "Scripts/CreditsRoll.pex", "Interface/ChangesMenu.swf", "AuthorsNPC.esp",
+                "Scripts/CopyingQuest.pex"]
+        for rel in never:
+            self.assertEqual(modops.carry_class(rel.lower(), []), "NEVER", rel)
+        for rel in game:
+            self.assertEqual(modops.carry_class(rel.lower(), []), "OTHER", rel)
+        mo2 = self.mo2({"SmoothCam 1.0": SMOOTHCAM_OLD | {"Scripts/NoticeBoardScript.pex": "n"}, "SmoothCam Unofficial Patch 1": SMOOTHCAM_NEW})
+        plan = self.plan(mo2, "SmoothCam 1.0", "SmoothCam Unofficial Patch 1")
+        self.assertIn(("Scripts/NoticeBoardScript.pex", "OTHER", "partial update"), plan["carry"])
+
     def test_install_report_folder_outside_mods_is_refused(self):
         mo2 = self.mo2({"Old": {"SKSE/Plugins/x.dll": "a", "Scripts/a.pex": "p"}, "New": {"SKSE/Plugins/x.dll": "b"}})
         (mo2 / "escape").mkdir()

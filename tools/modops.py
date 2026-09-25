@@ -2124,6 +2124,7 @@ def cmd_reconcile(args):
 NEVER_CARRY_EXT = (".dll", ".pdb", ".exe", ".log", ".bak")
 NEVER_CARRY_NAMES = ("readme", "license", "licence", "changelog", "changes", "credits", "third_party", "thirdparty", "notice",
                      "copying", "authors")
+DOC_EXT = ("", ".txt", ".md", ".markdown", ".pdf", ".htm", ".html", ".rtf", ".doc", ".docx", ".odt", ".url")
 GENERIC_DIRS = {"", ".", "plugins", "skse", "config", "configs", "settings", "mcm", "interface", "data"}
 
 
@@ -2142,8 +2143,11 @@ def is_carry_config(low: str) -> bool:
 def carry_class(low: str, never_globs) -> str:
     """NEVER (binaries, logs, installer and documentation files, rules.never_carry), CONFIG, or OTHER."""
     parts = low.split("/")
+    name = Path(parts[-1])
+    # Documentation by name only for document-like files: a script such as NoticeBoardScript.pex is game content.
+    doc_named = name.suffix in DOC_EXT and re.match(r"(%s)(?![a-z])" % "|".join(NEVER_CARRY_NAMES), name.name) is not None
     if (low.endswith(NEVER_CARRY_EXT) or parts[0] == "fomod" or any(p in ("doc", "docs", "documentation") for p in parts[:-1])
-            or parts[-1].startswith(NEVER_CARRY_NAMES) or any(fnmatch.fnmatch(low, g.lower()) for g in never_globs)):
+            or doc_named or any(fnmatch.fnmatch(low, g.lower()) for g in never_globs)):
         return "NEVER"
     return "CONFIG" if is_carry_config(low) else "OTHER"
 
