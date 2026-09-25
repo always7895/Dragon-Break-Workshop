@@ -41,7 +41,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/development/Test-Bou
 ## Local model
 
 - A local agent or the owner drives an update by running `python tools/modops.py next --cycle <evidence>/cycle.json`, executing the one command it prints and stopping on exit 3 (NEEDS_HUMAN), 4 (DEFER) or 5 (ROLLBACK_FAILED). Every verdict comes from code; no planning judgment is needed.
-- The local text model only translates. Set `MODOPS_LLM_BASE_URL` and `MODOPS_LLM_MODEL` to any OpenAI-compatible server on loopback (a LAN or remote endpoint needs `--allow-remote`). Qwen-family and Terra model names are refused, translation waits while SkyrimSE runs, and every returned string must pass the deterministic validator before it is imported.
+- The local text model only translates. Set `MODOPS_LLM_BASE_URL` and `MODOPS_LLM_MODEL` to any OpenAI-compatible server on loopback (a LAN or remote endpoint needs `--allow-remote`). Any model may be used; translation waits while SkyrimSE runs, and every returned string must pass the deterministic validator before it is imported.
 
 ## Conventions
 
@@ -82,8 +82,6 @@ Within Skyrim-ModOps the owner authorizes: launching SkyrimSE.exe; MO2 read/writ
 
 ```text
 CONTROLLER=CLAUDE_CODE
-QWEN_SKYRIM_ALLOWED=false
-TERRA_ALLOWED=false
 LEGACY_DECIDER_RESTORE_ALLOWED=false
 ```
 
@@ -94,7 +92,7 @@ Claude Code is the controller. It plans, implements, runs checks, performs runti
 - **JEV** (`pi-typesafe@0.7.1 -> typesafe_evaluate -> jev-latest`): compact governance critique returning `JEV_VERDICT=PROCEED|HOLD|REPAIR`. Treat a HOLD or REPAIR from a call you made as a stop signal. Don't repeat unchanged questions, and record request count, token usage and estimated cost.
 - **System-One sidecar** `Mapika/decider-2b-vision` in `D:\AI\system-one\decider-2b-vision` (fallback: Von 1.2, CPU-first; one sidecar at a time): bounded visual micro-decisions only. It never authorizes save or DLL mutation, Git push or merge, scope expansion, credential or payment actions, release, `FINAL_ACCEPT`, or overriding JEV or Sol.
 
-Qwen-family models and Terra are not permitted for any Skyrim-ModOps work. Don't restore the deleted legacy Decider stack: decider-v8, old Decider services or configs, the TabbyAPI Decider integration, or `system_one_decide` routing.
+Any model, local or cloud, may be used; the owner lifted the earlier Qwen/Terra ban on 2026-09-26. Cloud models are the owner's explicit choice and may cost money. Don't restore the deleted legacy Decider stack: decider-v8, old Decider services or configs, the TabbyAPI Decider integration, or `system_one_decide` routing.
 
 Keep one controller session and at most one active engineering or review worker. Close workers after capturing their evidence, and don't run several models over the same evidence. Pi-specific routing lives in `.pi/MODEL_ROUTING.md`.
 

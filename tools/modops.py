@@ -1647,16 +1647,14 @@ def cmd_zhtw_queue(args):
         atomic_write(path, data)
 
 
-LLM_FORBIDDEN = re.compile(r"qwen|qwq|terra", re.I)
 llm_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open  # never through a proxy; tests may replace
 
 
 def check_local_model(base_url: str, model: str, allow_remote: bool = False):
-    """Refuse Qwen-family and Terra models, and any endpoint that is not on this machine unless --allow-remote."""
+    """Any model the owner picks is allowed (the owner lifted the Qwen/Terra ban on 2026-09-26); an endpoint that is not
+    on this machine needs --allow-remote, because a cloud model is the owner's explicit choice and may cost money."""
     if not model:
         raise ModopsError("MODEL_MISSING", "name the model with --model or MODOPS_LLM_MODEL")
-    if LLM_FORBIDDEN.search(model):
-        raise ModopsError("MODEL_FORBIDDEN", f"model {model!r} is not permitted for Skyrim-ModOps (Qwen-family and Terra models are refused)")
     parts = urllib.parse.urlsplit(base_url or "")
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ModopsError("BAD_ENDPOINT", f"not an http(s) endpoint: {base_url!r}; set --endpoint or MODOPS_LLM_BASE_URL")

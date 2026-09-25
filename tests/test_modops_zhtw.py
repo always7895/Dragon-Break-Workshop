@@ -216,9 +216,11 @@ class TranslateTests(unittest.TestCase):
         self.assertEqual((code, stage["status"], len(Stub.seen)), (3, "NEEDS_HUMAN", 2))
         self.assertEqual(self.result(), ([], [("$A", ["NO_ANSWER", "NO_ANSWER_ON_RETRY"]), ("$B", ["NO_ANSWER", "NO_ANSWER_ON_RETRY"])]))
 
-    def test_forbidden_model_remote_host_and_endpoint_down(self):
-        self.assertEqual(self.translate(model="Qwen2.5-7B-Instruct")[1]["findings"][0]["code"], "MODEL_FORBIDDEN")
-        self.assertEqual(self.translate(model="terra-mini")[0], 1)
+    def test_any_model_allowed_remote_host_and_endpoint_down(self):
+        # the owner lifted the Qwen/Terra ban (2026-09-26): model names are never refused
+        for model in ("Qwen2.5-7B-Instruct", "terra-mini"):
+            self.assertNotIn("MODEL_FORBIDDEN", [f["code"] for f in self.translate(model=model)[1]["findings"]])
+        Stub.seen.clear()  # the refused remote hosts below must not reach any endpoint
         code, stage = self.translate(url="http://203.0.113.5:5000/v1")
         self.assertEqual((code, stage["findings"][0]["code"]), (1, "ENDPOINT_NOT_LOCAL"))
         self.assertEqual(self.translate(url="http://192.168.1.20:5000/v1")[1]["findings"][0]["code"], "ENDPOINT_NOT_LOCAL")
