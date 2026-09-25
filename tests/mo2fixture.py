@@ -2,6 +2,7 @@
 import configparser
 import contextlib
 import hashlib
+import os
 import struct
 import sys
 from pathlib import Path
@@ -14,6 +15,10 @@ LISTS = {"modlist": "modlist.txt", "plugins": "plugins.txt", "loadorder": "loado
 
 def _bytes(value) -> bytes:
     return value if isinstance(value, bytes) else value.encode("utf-8")
+
+
+# Tests never read the owner's real model picker choice (%APPDATA%\SkyrimModOps\model.json).
+os.environ["MODOPS_NO_MODEL_CONFIG"] = "1"
 
 
 def make_mo2(tmp, mods=None, meta=None, profiles=None, ini=None) -> Path:

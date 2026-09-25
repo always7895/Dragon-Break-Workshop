@@ -12,3 +12,6 @@ __pycache__/
 /SKSE/
 /*.dll
 /node_modules/
+
+# model picker build output
+tools/ModelPicker/bin/

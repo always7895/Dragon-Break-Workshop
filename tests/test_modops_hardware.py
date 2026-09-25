@@ -67,3 +67,60 @@ class SettingsCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModelConfigTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        self.saved = {k: os.environ.get(k) for k in ("MODOPS_LLM_BASE_URL", "MODOPS_LLM_MODEL", "MODOPS_LLM_API_KEY",
+                                                     "MODOPS_LLM_ALLOW_REMOTE", "MODOPS_NO_MODEL_CONFIG")}
+        for k in self.saved:
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        import os
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    @staticmethod
+    def protect(data: bytes) -> bytes:
+        import ctypes
+        from ctypes import wintypes
+
+        class BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+        src = BLOB(len(data), ctypes.cast(ctypes.create_string_buffer(data, len(data)), ctypes.POINTER(ctypes.c_char)))
+        out = BLOB()
+        assert ctypes.windll.crypt32.CryptProtectData(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(out))
+        try:
+            return ctypes.string_at(out.pbData, out.cbData)
+        finally:
+            ctypes.windll.kernel32.LocalFree(out.pbData)
+
+    @unittest.skipUnless(sys.platform == "win32", "DPAPI is Windows only")
+    def test_cloud_choice_fills_environment_with_decrypted_key(self):
+        import base64
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp, "model.json")
+            cfg.write_text(json.dumps({"base_url": "https://api.example.com/v1", "model": "some-model", "remote": True,
+                                       "api_key_dpapi": base64.b64encode(self.protect(b"sk-test")).decode()}))
+            modops.apply_model_config(cfg)
+        self.assertEqual((os.environ["MODOPS_LLM_BASE_URL"], os.environ["MODOPS_LLM_MODEL"], os.environ["MODOPS_LLM_API_KEY"],
+                          os.environ["MODOPS_LLM_ALLOW_REMOTE"]), ("https://api.example.com/v1", "some-model", "sk-test", "1"))
+
+    def test_environment_wins_and_opt_out_is_honoured(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp, "model.json")
+            cfg.write_text(json.dumps({"base_url": "http://127.0.0.1:5000/v1", "model": "local"}))
+            os.environ["MODOPS_NO_MODEL_CONFIG"] = "1"
+            modops.apply_model_config(cfg)
+            self.assertNotIn("MODOPS_LLM_BASE_URL", os.environ)
+            os.environ.pop("MODOPS_NO_MODEL_CONFIG")
+            os.environ["MODOPS_LLM_BASE_URL"] = "http://127.0.0.1:1234/v1"
+            modops.apply_model_config(cfg)
+            self.assertEqual(os.environ["MODOPS_LLM_BASE_URL"], "http://127.0.0.1:1234/v1")

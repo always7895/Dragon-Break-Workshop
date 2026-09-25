@@ -18,7 +18,7 @@
  "preserve_keys": [{"mod_glob": "*Display Tweaks*", "file_glob": "skse/plugins/ssedisplaytweaks.ini", "keys": ["*"]},
   {"mod_glob": "*Yes*Im*Sure*", "file_glob": "skse/plugins/yesimsure*", "keys": ["EnchantmentLearned", "EnchantmentCrafted"]}],
  "glossary": {},
- "untranslatable": ["\\$\\w+", "[\\W\\d_]*", "[A-Z0-9_]{1,5}"],
+ "untranslatable": ["\\$\\w+", "[\\W\\d_]*", "[A-Z0-9_]{1,5}", "(?i)creation club", "Kinect", "CBBE 3BA", "(?i)xbox|playstation"],
  "known_rejected": [],
  "formal_only": [],
  "never_delete": [],

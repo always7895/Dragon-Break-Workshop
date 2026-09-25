@@ -1655,6 +1655,47 @@ def cmd_zhtw_queue(args):
 llm_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open  # never through a proxy; tests may replace
 
 
+MODEL_CONFIG = Path(os.environ.get("APPDATA", str(Path.home()))) / "SkyrimModOps" / "model.json"
+
+
+def dpapi_unprotect(blob: bytes) -> bytes:
+    """Decrypt a CryptProtectData blob written by the model picker for this Windows user."""
+    import ctypes
+    from ctypes import wintypes
+
+    class BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    src = BLOB(len(blob), ctypes.cast(ctypes.create_string_buffer(blob, len(blob)), ctypes.POINTER(ctypes.c_char)))
+    out = BLOB()
+    if not ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(out)):
+        raise ModopsError("MODEL_KEY_UNREADABLE", "the saved API key cannot be decrypted by this Windows user")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+def apply_model_config(path: Path = None):
+    """Fill MODOPS_LLM_* from the model picker's model.json when the environment does not set them. A cloud choice
+    made there is the owner's explicit opt-in, so it also allows a remote endpoint."""
+    path = Path(path or MODEL_CONFIG)
+    if os.environ.get("MODOPS_LLM_BASE_URL") or os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1" or not path.is_file():
+        return
+    try:
+        cfg = json.loads(path.read_bytes().decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return
+    if not isinstance(cfg, dict) or not cfg.get("base_url") or not cfg.get("model"):
+        return
+    os.environ["MODOPS_LLM_BASE_URL"] = str(cfg["base_url"])
+    os.environ["MODOPS_LLM_MODEL"] = str(cfg["model"])
+    if cfg.get("api_key_dpapi") and not os.environ.get("MODOPS_LLM_API_KEY"):
+        import base64
+        os.environ["MODOPS_LLM_API_KEY"] = dpapi_unprotect(base64.b64decode(cfg["api_key_dpapi"])).decode("utf-8")
+    if cfg.get("remote"):
+        os.environ["MODOPS_LLM_ALLOW_REMOTE"] = "1"
+
+
 def check_local_model(base_url: str, model: str, allow_remote: bool = False):
     """Any model the owner picks is allowed (the owner lifted the Qwen/Terra ban on 2026-09-26); an endpoint that is not
     on this machine needs --allow-remote, because a cloud model is the owner's explicit choice and may cost money."""
@@ -1668,7 +1709,7 @@ def check_local_model(base_url: str, model: str, allow_remote: bool = False):
         local = ipaddress.ip_address(host).is_loopback
     except ValueError:
         local = host.lower() == "localhost"
-    if not local and not allow_remote:
+    if not local and not (allow_remote or os.environ.get("MODOPS_LLM_ALLOW_REMOTE") == "1"):
         raise ModopsError("ENDPOINT_NOT_LOCAL", f"{host} is not a loopback address; pass --allow-remote to use it")
 
 
@@ -5695,6 +5736,7 @@ def cmd_restore(args):
 
 
 def main(argv=None):
+    apply_model_config()  # the model picker's choice, unless the environment names a model
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mo2", default=DEFAULT_MO2, help="MO2 instance root (default %(default)s or MODOPS_MO2_ROOT)")
     ap.add_argument("--report", help="write a modops.stage-report.v1 JSON report to this file")
