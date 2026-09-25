@@ -320,7 +320,7 @@ def _regexes(value, key):
 
 
 GENERATOR_REQUIRED = {"executable", "output_mod", "log", "timeout_s", "verify", "triggers"}
-GENERATOR_OPTIONAL = {"args", "disable_during_run", "deactivate_plugins", "done_pattern", "close_on_done", "success_dialog", "tool_image"}
+GENERATOR_OPTIONAL = {"args", "disable_during_run", "deactivate_plugins", "done_pattern", "close_on_done", "success_dialog", "ignore_dialog", "tool_image"}
 
 
 def _generators(value, key):
@@ -346,6 +346,7 @@ def _generators(value, key):
         for k in ("disable_during_run", "deactivate_plugins"):
             _globs(gen.get(k, []), where + "." + k)
         _regexes(gen.get("success_dialog", []), where + ".success_dialog")
+        _regexes(gen.get("ignore_dialog", []), where + ".ignore_dialog")
         if "done_pattern" in gen:
             _regexes([gen["done_pattern"]], where + ".done_pattern")
         if "tool_image" in gen:
@@ -403,12 +404,13 @@ RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "trans
                 "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs,
                 "owner_wins": _key_rules, "preserve_keys": _key_rules, "glossary": _glossary, "untranslatable": _regexes,
                 "generators": _generators, "known_rejected": _globs, "performance": _performance,
-                "formal_only": _globs, "never_delete": _globs, "update_cycle": _update_cycle}
+                "formal_only": _globs, "never_delete": _globs, "update_cycle": _update_cycle, "qa_profile": _text,
+                "formal_profile": _text}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
                   "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {},
                   "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": [], "glossary": {},
                   "untranslatable": [], "generators": {}, "known_rejected": [], "performance": {}, "formal_only": [],
-                  "never_delete": [], "update_cycle": list(CYCLE_STAGES)}
+                  "never_delete": [], "update_cycle": list(CYCLE_STAGES), "qa_profile": "", "formal_profile": ""}
 
 
 def load_rules(path=None) -> dict:
@@ -3769,7 +3771,24 @@ def verify_pandora_log(text: str, expected: list[str]) -> tuple[list[str], list[
     return problems, [n for n in names if n not in expected]
 
 
-def verify_pg_output(output: Path, log_text: str | None) -> list[str]:
+def lines_since(log_text: str, started: float | None) -> list[str]:
+    """Log lines written at or after `started` (spdlog '[YYYY-MM-DD HH:MM:SS.mmm]' local time); PGPatcher appends every run
+    to the same file. Lines without a timestamp follow the last stamped line's decision."""
+    if started is None:
+        return log_text.splitlines()
+    keep, out = True, []
+    for line in log_text.splitlines():
+        m = re.match(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)(?:\.\d+)?\]", line)
+        if m:
+            keep = datetime.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp() >= started - 2
+        if keep:
+            out.append(line)
+    return out
+
+
+def verify_pg_output(output: Path, log_text: str | None, started: float | None = None) -> list[str]:
+    """Fail on a missing or malformed PG plugin, a missing log or a [critical] log line. PGPatcher's [error] lines
+    ('Failed to copy model record', missing masters of outputs disabled for the run) do not stop it: they become warnings."""
     plugins = sorted(p for p in output.iterdir() if p.is_file() and re.fullmatch(r"(?i)PG_.*\.esp", p.name)) if output.is_dir() else []
     problems = [] if plugins else ["no PG_*.esp in the output"]
     for p in plugins:
@@ -3779,8 +3798,16 @@ def verify_pg_output(output: Path, log_text: str | None) -> list[str]:
             problems.append(f"{p.name}: {exc}")
     if log_text is None:
         problems.append("the log was not written")
-    else:
-        problems += [f"log: {l.strip()[:200]}" for l in log_text.splitlines() if "[error]" in l.lower()]
+        return problems
+    lines = lines_since(log_text, started)
+    problems += [f"log: {l.strip()[:200]}" for l in lines if "[critical]" in l.lower()]
+    kinds: dict[str, int] = {}
+    for l in lines:
+        if "[error]" in l.lower():
+            kind = re.sub(r"[0-9A-F]{6,8}\b|\S+\.es[pml]\b", "*", l.split("]", 2)[-1].strip())[:120]
+            kinds[kind] = kinds.get(kind, 0) + 1
+    for kind, count in sorted(kinds.items(), key=lambda kv: -kv[1]):
+        report().add("GENERATOR_LOG_ERROR", "warn", "pgpatcher", f"{count} x {kind}")
     return problems
 
 
@@ -3801,6 +3828,8 @@ def run_mo2_tool(mo2: Path, profile: str, executable: str, arguments: str | None
         argv.append("-CloseOnDone")
     if gen.get("success_dialog"):
         argv += ["-SuccessDialog", "|".join(f"(?:{p})" for p in gen["success_dialog"])]
+    if gen.get("ignore_dialog"):
+        argv += ["-IgnoreDialog", "|".join(f"(?:{p})" for p in gen["ignore_dialog"])]
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=gen["timeout_s"] + 600)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -3813,6 +3842,56 @@ def run_mo2_tool(mo2: Path, profile: str, executable: str, arguments: str | None
 
 
 tool_runner = run_mo2_tool  # tests replace this
+
+
+def reclaim_stray_log(log: Path, started: float) -> bool:
+    """Move a generator log that the tool wrote into the real game Data folder back to where the rules expect it.
+
+    Pandora 4.4 writes Engine.log to its working directory (the game's Data folder through MO2's VFS) when the output
+    folder has none yet (observed 2026-09-26); the stray file would also be left behind in the game folder.
+    """
+    stray = Path(GAME_DATA) / log.name
+    if (log.is_file() and log.stat().st_mtime >= started - 2) or not stray.is_file() or stray.stat().st_mtime < started - 2:
+        return False
+    log.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(stray), str(log))
+    report().add("LOG_RECLAIMED", "info", str(stray), f"moved into {log}")
+    return True
+
+
+def place_after_masters(mo2: Path, profile: str, plugins: dict, lod_last) -> list[str]:
+    """Move each listed non-ESM plugin (name -> effective file) to just after its last master in plugins.txt and
+    loadorder.txt, never past the load-last LOD plugins. PGPatcher output can gain masters that load later than its old
+    slot (observed 2026-09-26: PG_1.esp after Thaumaturgy.esp and five others)."""
+    moved = []
+    for list_name in ("plugins.txt", "loadorder.txt"):
+        path = mo2 / "profiles" / profile / list_name
+        if not path.is_file():
+            continue
+        raw = path.read_bytes().decode("utf-8")
+        nl = "\r\n" if "\r\n" in raw else "\n"
+        lines = [l for l in raw.split(nl) if l]
+        changed = False
+        for name, file in plugins.items():
+            data = Path(file).read_bytes()[:12]
+            if len(data) < 12 or struct.unpack_from("<I", data, 8)[0] & 0x1:
+                continue  # ESM-flagged: the engine loads it with the masters regardless of its line
+            masters = {m.lower() for m in plugin_masters(Path(file))}
+            key = lambda l: l.lstrip("*").lower()
+            idx = next((i for i, l in enumerate(lines) if key(l) == name.lower()), None)
+            later = [i for i, l in enumerate(lines) if key(l) in masters]
+            if idx is None or not later or max(later) < idx:
+                continue
+            line = lines.pop(idx)
+            target = max(i for i, l in enumerate(lines) if key(l) in masters) + 1
+            lod = [i for i, l in enumerate(lines) if name_matches(l.lstrip("*"), lod_last)]
+            lines.insert(min([target] + lod), line)
+            changed = True
+            if list_name == "plugins.txt":
+                moved.append(name)
+        if changed:
+            atomic_write(path, (nl.join(lines) + nl).encode("utf-8"))
+    return moved
 
 
 def run_problems(run: dict, gen: dict) -> list[str]:
@@ -3940,6 +4019,7 @@ def cmd_generate(args):
                                                                                             "done_seen", "dialogs", "remaining_processes")}))
         restore_lists()
         problems = run_problems(run, gen)
+        reclaim_stray_log(log, started)
         log_text = log.read_bytes().decode("utf-8", "replace") if log.is_file() and log.stat().st_mtime >= started - 2 else None
         if gen["verify"] == "pandora_log":
             if log_text is None:
@@ -3952,7 +4032,7 @@ def cmd_generate(args):
             if not any(p.suffix.lower() == ".hkx" and p.stat().st_mtime >= started - 2 for p in output.rglob("*") if p.is_file()):
                 problems.append("no .hkx file was written by this run")
         else:
-            problems += verify_pg_output(output, log_text)
+            problems += verify_pg_output(output, log_text, started)
             if not problems:
                 listed = {l.lstrip("*").lower() for l in list_lines(plugins_txt.read_bytes() if plugins_txt.is_file() else b"")}
                 new = [p.name for p in sorted(output.iterdir()) if p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")
@@ -3974,6 +4054,14 @@ def cmd_generate(args):
     report().add("GENERATED", "info", args.name, f"{gen['output_mod']} rebuilt in {round(time.time() - started)} s")
     if gen["verify"] == "pg_plugins":
         overlay_sync(mo2, args.profile, [(gen["output_mod"], rollback_dir.name if state["renamed"] else None)], rules, True)
+        # Only now do the output plugins win over any stale translated copy, so place and check them again.
+        outputs = {f.name: f for f in output.iterdir() if f.is_file() and re.fullmatch(r"(?i)PG_.*\.esp", f.name)}
+        moved = place_after_masters(mo2, args.profile, outputs, lod_last)
+        if moved:
+            report().add("PLUGIN_MOVED", "info", args.name, f"placed after their masters: {moved}")
+        final = [(k, p, d) for k, p, d in plugin_problems(mo2, args.profile, lod_last)[0] if (k, p) not in baseline]
+        for k, p, d in final:
+            report().add("GENERATOR_VERIFY", "error", args.name, f"after overlay-sync, plugins-check {k} {p}: {d}")
         report().add("LOD_REGEN_SUGGESTED", "warn", args.name, "DynDOLOD/TexGen outputs were built from the previous textures; "
                      "regenerate them by hand when LOD matters")
     if state["renamed"]:
@@ -4865,6 +4953,9 @@ def cmd_update_cycle(args):
         opts = dict(previous["args"])
         opts["no_runtime"] = args.no_runtime
     else:
+        # the rules file names the owner's QA and formal profiles, so a local agent does not have to
+        args.qa_profile = args.qa_profile or rules["qa_profile"]
+        args.formal_profile = args.formal_profile or rules["formal_profile"]
         missing = [f"--{k.replace('_', '-')}" for k in ("list", "qa_profile", "formal_profile", "evidence") if not getattr(args, k)]
         if missing:
             raise ModopsError("USAGE", f"update-cycle needs {', '.join(missing)} (or --resume cycle.json)")
@@ -4955,8 +5046,9 @@ def modops_cmd(mo2, *cmd) -> str:
 def cmd_next(args):
     """Print exactly one deterministic next command, or the open human actions (exit 3)."""
     if not args.cycle:
-        print(modops_cmd(args.mo2, "update-cycle", "--list", "<download-list.json>", "--qa-profile", "<QA profile>",
-                         "--formal-profile", "<formal profile>", "--evidence", "<evidence dir>"))
+        rules = load_rules(args.rules)
+        print(modops_cmd(args.mo2, "update-cycle", "--list", "<download-list.json>", "--qa-profile", rules["qa_profile"] or "<QA profile>",
+                         "--formal-profile", rules["formal_profile"] or "<formal profile>", "--evidence", "<evidence dir>"))
         return
     cy = read_cycle(args.cycle)
     mo2 = cy.get("args", {}).get("mo2") or args.mo2
@@ -5009,8 +5101,9 @@ def cmd_status(args):
     """At most 2 KB of JSON for a local agent: processes, list hashes, the open cycle, the last verdict, helpers."""
     mo2 = Path(args.mo2)
     cy = read_cycle(args.cycle) if args.cycle else None
-    qa = args.qa_profile or (cy or {}).get("args", {}).get("qa_profile")
-    formal = args.formal_profile or (cy or {}).get("args", {}).get("formal_profile")
+    rules = load_rules(args.rules)
+    qa = args.qa_profile or (cy or {}).get("args", {}).get("qa_profile") or rules["qa_profile"]
+    formal = args.formal_profile or (cy or {}).get("args", {}).get("formal_profile") or rules["formal_profile"]
     lists = {}
     for p in (qa, formal):
         if p and (mo2 / "profiles" / p / "modlist.txt").is_file():

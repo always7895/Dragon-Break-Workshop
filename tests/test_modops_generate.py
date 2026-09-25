@@ -103,6 +103,52 @@ class PartsTests(unittest.TestCase):
                                   capture_output=True, text=True, timeout=120)
         self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "DONE=True"), proc.stderr)
 
+    @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell 5.1 is not available")
+    def test_invoke_script_ignores_the_previous_runs_done_line(self):
+        # PGPatcher appends to its old log: the previous run's done line must not count, only text written after the start.
+        script = (ROOT / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1").as_posix()
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp, "PGPatcher.log")
+            log.write_bytes(b"[info] PGPatcher took 63 seconds to complete\n")
+            probe = Path(tmp, "probe.ps1")
+            probe.write_bytes(("﻿$ErrorActionPreference = 'Stop'\n"
+                               "$ast = [Management.Automation.Language.Parser]::ParseFile('" + script + "', [ref]$null, [ref]$null)\n"
+                               "foreach ($f in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and "
+                               "$n.Name -in 'Read-SharedText', 'Test-DoneLine' }, $true)) { . ([scriptblock]::Create($f.Extent.Text)) }\n"
+                               "$LogPath = '" + log.as_posix() + "'; $DonePattern = 'PGPatcher took (\\d+) seconds'\n"
+                               "$start = (Get-Date).AddMinutes(-1); $result = [ordered]@{ done_seen = $false }\n"
+                               "$bytes = [IO.File]::ReadAllBytes($LogPath); $script:logOffset = $bytes.Length\n"
+                               "$script:logHead = $bytes[0..([Math]::Min(255, $bytes.Length - 1))]\n"
+                               "Add-Content -LiteralPath $LogPath -Value '[info] Mesh Patcher Starting...'\n"
+                               "Test-DoneLine; $first = $result.done_seen\n"
+                               "Add-Content -LiteralPath $LogPath -Value '[info] PGPatcher took 12 seconds to complete'\n"
+                               "Test-DoneLine; 'OLD=' + $first + ' NEW=' + $result.done_seen\n").encode("utf-8"))
+            proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
+                                  capture_output=True, text=True, timeout=120)
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "OLD=False NEW=True"), proc.stderr)
+
+    @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell 5.1 is not available")
+    def test_invoke_script_reads_a_recreated_log_from_the_start(self):
+        # PGPatcher recreates its log each run at about the old size: skipping the old length would miss the new done line.
+        script = (ROOT / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1").as_posix()
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp, "PGPatcher.log")
+            log.write_bytes(b"[2026-09-26 01:00:00.000] [info] Welcome to PGPatcher\n" + b"x" * 200 + b"\n[info] PGPatcher took 40 seconds\n")
+            probe = Path(tmp, "probe.ps1")
+            probe.write_bytes(("﻿$ErrorActionPreference = 'Stop'\n"
+                               "$ast = [Management.Automation.Language.Parser]::ParseFile('" + script + "', [ref]$null, [ref]$null)\n"
+                               "foreach ($f in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and "
+                               "$n.Name -in 'Read-SharedText', 'Test-DoneLine' }, $true)) { . ([scriptblock]::Create($f.Extent.Text)) }\n"
+                               "$LogPath = '" + log.as_posix() + "'; $DonePattern = 'PGPatcher took (\\d+) seconds'\n"
+                               "$start = (Get-Date).AddMinutes(-1); $result = [ordered]@{ done_seen = $false }\n"
+                               "$bytes = [IO.File]::ReadAllBytes($LogPath); $script:logOffset = $bytes.Length\n"
+                               "$script:logHead = $bytes[0..([Math]::Min(255, $bytes.Length - 1))]\n"
+                               "[IO.File]::WriteAllText($LogPath, \"[2026-09-26 01:30:00.000] [info] Welcome to PGPatcher`n\" + ('y' * 180) + \"`n[info] PGPatcher took 46 seconds`n\")\n"
+                               "Test-DoneLine; 'DONE=' + $result.done_seen\n").encode("utf-8"))
+            proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
+                                  capture_output=True, text=True, timeout=120)
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "DONE=True"), proc.stderr)
+
     def test_invoke_script_has_bom_and_no_invoke_expression(self):
         data = (ROOT / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1").read_bytes()
         self.assertTrue(data.startswith(b"\xef\xbb\xbf"))
@@ -246,7 +292,8 @@ class GenerateTests(unittest.TestCase):
         self.assertIn("-DynDOLOD Output - E115", during["modlist"])
         self.assertIn("-PGPatcher Output", during["modlist"])
         self.assertIn("\nDynDOLOD.esp", during["plugins"])
-        self.assertEqual(during["args"]["log"], str(self.mo2 / "mods" / "PGPatcher 2" / "PGPatcher" / "log" / "PGPatcher.log"))
+        # MO2 runs the tool from its Data path, so usvfs puts the new log in overwrite (observed 2026-09-25)
+        self.assertEqual(during["args"]["log"], str(self.mo2 / "overwrite" / "PGPatcher" / "log" / "PGPatcher.log"))
         self.assertEqual(self.lists_now()["modlist.txt"], self.lists["modlist.txt"])
         self.assertEqual((self.mo2 / "profiles" / "QA" / "plugins.txt").read_bytes(), b"# p\r\n*PG_1.esp\r\n*PG_2.esp\r\n*DynDOLOD.esp\r\n")
         self.assertFalse((self.mo2 / "mods" / "PGPatcher Output" / "textures" / "old.dds").exists())
@@ -275,3 +322,99 @@ class GenerateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReclaimStrayLogTests(unittest.TestCase):
+    def test_moves_a_fresh_log_out_of_game_data_only(self):
+        import os
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            data, out = Path(tmp, "Data"), Path(tmp, "Pandora Output")
+            data.mkdir(); out.mkdir()
+            saved = modops.GAME_DATA
+            modops.GAME_DATA = str(data)
+            try:
+                started = time.time()
+                (data / "Engine.log").write_text("INFO : Pandora Mod 1 : X\n")
+                self.assertTrue(modops.reclaim_stray_log(out / "Engine.log", started))
+                self.assertFalse((data / "Engine.log").exists())
+                self.assertIn("Pandora Mod 1", (out / "Engine.log").read_text())
+                # the output already has this run's log: a newer stray copy is left alone
+                (data / "Engine.log").write_text("other\n")
+                self.assertFalse(modops.reclaim_stray_log(out / "Engine.log", started))
+                # an old stray log (before the run) is never taken for this run's
+                (out / "Engine.log").unlink()
+                os.utime(data / "Engine.log", (started - 60, started - 60))
+                self.assertFalse(modops.reclaim_stray_log(out / "Engine.log", started))
+            finally:
+                modops.GAME_DATA = saved
+
+
+class DialogRulesTests(unittest.TestCase):
+    def test_ignore_dialog_is_validated_and_declared(self):
+        gen = {"executable": "PGPatcher", "output_mod": "PGPatcher Output", "log": "overwrite/PGPatcher/log/PGPatcher.log",
+               "timeout_s": 60, "verify": "pg_plugins", "triggers": ["meshes/**"], "ignore_dialog": ["^PGPatcher Generation Progress"]}
+        self.assertEqual(modops._generators({"pgpatcher": gen}, "generators")["pgpatcher"]["ignore_dialog"], gen["ignore_dialog"])
+        with self.assertRaises(modops.ModopsError):
+            modops._generators({"pgpatcher": gen | {"ignore_dialog": ["(unclosed"]}}, "generators")
+        script = (ROOT / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("[string]$IgnoreDialog", script)
+        # progress windows are filtered before the unknown-dialog check, and a dialog after the done line is not an error
+        self.assertLess(script.index("$_ -notmatch $IgnoreDialog"), script.index("Stop-Tool 'DIALOG_UNKNOWN'"))
+        self.assertIn("-not $result.done_seen -and", script)
+
+
+class PgLogVerifyTests(unittest.TestCase):
+    def _output(self, tmp):
+        out = Path(tmp, "PGPatcher Output")
+        out.mkdir()
+        tes4 = b"TES4" + (0).to_bytes(4, "little") + b"\0" * 16
+        (out / "PG_1.esp").write_bytes(tes4)
+        return out
+
+    def test_errors_warn_and_only_this_runs_critical_fails(self):
+        import datetime
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._output(tmp)
+            started = time.time()
+            stamp = lambda t: datetime.datetime.fromtimestamp(t).strftime("[%Y-%m-%d %H:%M:%S.000]")
+            old = f"{stamp(started - 3600)} [critical] Output directory cannot be the same directory as your data folder.\n"
+            new = (f"{stamp(started + 5)} [error] Failed to copy model record: Skyrim.esm / 10D08C\n"
+                   f"{stamp(started + 6)} [error] Failed to copy model record: Skyrim.esm / 0ECA5B\n"
+                   f"{stamp(started + 7)} [info] PGPatcher took 49 seconds to complete\n")
+            rep = modops.StageReport("t")
+            modops._REPORTS.append(rep)
+            try:
+                self.assertEqual(modops.verify_pg_output(out, old + new, started), [])
+            finally:
+                modops._REPORTS.remove(rep)
+            warns = [f for f in rep.findings if f["code"] == "GENERATOR_LOG_ERROR"]
+            self.assertEqual(len(warns), 1)
+            self.assertTrue(warns[0]["detail"].startswith("2 x Failed to copy model record"))
+            crit = f"{stamp(started + 8)} [critical] Failed to create output directory\n"
+            self.assertEqual(len(modops.verify_pg_output(out, old + new + crit, started)), 1)
+
+
+class PlaceAfterMastersTests(unittest.TestCase):
+    @staticmethod
+    def plugin(path, masters, esm=False):
+        import struct
+        body = b"".join(b"MAST" + struct.pack("<H", len(m) + 1) + m.encode() + b"\0" + b"DATA" + struct.pack("<H", 8) + b"\0" * 8 for m in masters)
+        path.write_bytes(b"TES4" + struct.pack("<III", len(body), 1 if esm else 0, 0) + b"\0" * 8 + body)
+        return path
+
+    def test_moves_after_last_master_but_before_lod(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mo2 = Path(tmp)
+            prof = mo2 / "profiles" / "QA"
+            prof.mkdir(parents=True)
+            (prof / "plugins.txt").write_bytes(b"# h\r\n*PG_1.esp\r\n*A.esp\r\n*B.esp\r\n*DynDOLOD.esp\r\n")
+            (prof / "loadorder.txt").write_bytes(b"PG_1.esp\nA.esp\nB.esp\nDynDOLOD.esp\n")
+            pg = self.plugin(Path(tmp, "PG_1.esp"), ["Skyrim.esm", "B.esp"])
+            esm = self.plugin(Path(tmp, "PGPatcher.esp"), ["B.esp"], esm=True)
+            moved = modops.place_after_masters(mo2, "QA", {"PG_1.esp": pg, "PGPatcher.esp": esm}, ["DynDOLOD.esp"])
+            self.assertEqual(moved, ["PG_1.esp"])
+            self.assertEqual((prof / "plugins.txt").read_bytes(), b"# h\r\n*A.esp\r\n*B.esp\r\n*PG_1.esp\r\n*DynDOLOD.esp\r\n")
+            self.assertEqual((prof / "loadorder.txt").read_bytes(), b"A.esp\nB.esp\nPG_1.esp\nDynDOLOD.esp\n")
+            self.assertEqual(modops.place_after_masters(mo2, "QA", {"PG_1.esp": pg}, ["DynDOLOD.esp"]), [])

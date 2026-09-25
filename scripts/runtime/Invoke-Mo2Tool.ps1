@@ -12,6 +12,7 @@ param(
   [string]$DonePattern = '',
   [switch]$CloseOnDone,
   [string]$SuccessDialog = '',
+  [string]$IgnoreDialog = '',
   [int]$TimeoutSec = 900,
   [string]$Mo2Root = ''
 )
@@ -28,6 +29,13 @@ $result = [ordered]@{
 }
 $code = 1
 $start = Get-Date
+$script:logOffset = 0; $script:logHead = $null
+if ($LogPath -and (Test-Path -LiteralPath $LogPath)) {
+  $script:logOffset = (Get-Item -LiteralPath $LogPath).Length
+  $bytes = [IO.File]::ReadAllBytes($LogPath)
+  $script:logHead = $bytes[0..([Math]::Min(255, $bytes.Length - 1))]
+  if ($bytes.Length -eq 0) { $script:logHead = $null }
+}
 $tool = $null
 $mo2 = $null
 
@@ -39,15 +47,25 @@ function Write-RunJson {
 }
 
 # The tool keeps its log open for writing, so File.ReadAllText (FileShare.Read) fails with a sharing violation.
-function Read-SharedText([string]$Path) {
+function Read-SharedText([string]$Path, [long]$Offset = 0) {
   $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-  try { $reader = New-Object IO.StreamReader($stream, $true); $reader.ReadToEnd() } finally { $stream.Dispose() }
+  try {
+    # Only read what this run wrote. A tool may append to the old log (skip the old bytes) or recreate it, as PGPatcher does:
+    # then the file no longer starts with the old first bytes and is read from the beginning.
+    if ($Offset -gt 0 -and $Offset -le $stream.Length -and $script:logHead) {
+      $head = New-Object byte[] $script:logHead.Length
+      $n = $stream.Read($head, 0, $head.Length)
+      if ($n -eq $head.Length -and [Convert]::ToBase64String($head) -eq [Convert]::ToBase64String($script:logHead)) { [void]$stream.Seek($Offset, [IO.SeekOrigin]::Begin) }
+      else { [void]$stream.Seek(0, [IO.SeekOrigin]::Begin) }
+    }
+    $reader = New-Object IO.StreamReader($stream, $true); $reader.ReadToEnd()
+  } finally { $stream.Dispose() }
 }
 
 function Test-DoneLine {
   if ($result.done_seen -or -not $DonePattern -or -not $LogPath -or -not (Test-Path -LiteralPath $LogPath)) { return }
   if ((Get-Item -LiteralPath $LogPath).LastWriteTime -lt $start.AddSeconds(-2)) { return }
-  if ((Read-SharedText $LogPath) -match $DonePattern) { $result.done_seen = $true; $script:doneAt = Get-Date }
+  if ((Read-SharedText $LogPath $script:logOffset) -match $DonePattern) { $result.done_seen = $true; $script:doneAt = Get-Date }
 }
 
 function Stop-Tool([string]$Why) {
@@ -75,9 +93,11 @@ try {
     if ($tool) {
       if ($tool.HasExited) { break }
       if ($CloseOnDone) { Test-DoneLine }
-      $found = @(Get-QaDialogs $tool)
+      # Progress windows the tool shows while it works (IgnoreDialog) are neither dismissed nor treated as errors.
+      $found = @(Get-QaDialogs $tool | Where-Object { -not $IgnoreDialog -or $_ -notmatch $IgnoreDialog })
       if ($found.Count) {
-        $unknown = @($found | Where-Object { -not $SuccessDialog -or $_ -notmatch $SuccessDialog })
+        # After the done line any dialog is the tool's completion notice: dismiss it instead of failing the run.
+        $unknown = @($found | Where-Object { -not $result.done_seen -and (-not $SuccessDialog -or $_ -notmatch $SuccessDialog) })
         if ($unknown.Count) {
           $result.dialogs += @($found | ForEach-Object { [ordered]@{ text = $_; action = 'unknown' } })
           Stop-Tool 'DIALOG_UNKNOWN'
