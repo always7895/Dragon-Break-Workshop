@@ -1055,6 +1055,8 @@ def cmd_install(args):
     if getattr(args, "reference", None):
         refs = reference_lists(Path(args.reference), mo2, args.profile or [])
         args.reference_states = {p: states_from_lines(list_lines(lists["modlist.txt"])) for p, lists in refs.items()}
+        per_profile = getattr(args, "replace_by_profile", None) or {}
+        reference_mismatch(args.reference, [(p, per_profile.get(p, args.replace)) for p in args.profile or []], args.reference_states)
     if not args.dry_run:
         require_tools_closed()
     report().input(archive)
@@ -2007,6 +2009,15 @@ def old_for(entry: dict, profile: str, names) -> str | None:
     return lookup_ci(names, old)
 
 
+def reference_mismatch(snap, pairs, ref_states: dict[str, dict[str, bool]]):
+    """Refuse a reference that does not list a mod the install replaced in that profile: it was not taken just before
+    the install, and judging the new mod as having no old version would enable it whatever the old mod's state was."""
+    missing = [f"{profile}: {old}" for profile, old in pairs if old and lookup_ci(ref_states[profile], old) is None]
+    if missing:
+        raise ModopsError("REFERENCE_MISMATCH", f"the reference {snap} does not list the replaced mods {sorted(set(missing))}; "
+                          "pass the snapshot taken before the install. Nothing was changed.", "NEEDS_HUMAN")
+
+
 def set_mod_line(lines: list[str], name: str, enabled: bool, above: str | None = None):
     sign = "+" if enabled else "-"
     idx = next((i for i, l in enumerate(lines) if l[:1] in ("+", "-") and l[1:] == name), None)
@@ -2041,6 +2052,9 @@ def cmd_reconcile(args):
         report().add("REFERENCE_IS_LIVE", "warn", detail="no --reference: the live lists stand in for it (dry run only)")
         refs = {p: {n: (mo2 / "profiles" / p / n).read_bytes() for n in PROFILE_LISTS if (mo2 / "profiles" / p / n).is_file()}
                 for p in args.profile}
+    if args.reference:
+        reference_mismatch(args.reference, [(p, (e.get("replaced") or {}).get(p)) for e in entries for p in args.profile],
+                           {p: states_from_lines(list_lines(refs[p]["modlist.txt"])) for p in args.profile})
     writes: dict[Path, tuple[bytes, bytes]] = {}
     replaced: dict[str, str] = {}
     enabled_mods: set[str] = set()

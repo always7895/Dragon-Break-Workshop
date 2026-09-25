@@ -160,6 +160,13 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual((code, stage["findings"][0]["code"]), (1, "SNAPSHOT_TAMPERED"))
         self.assertEqual(tree_hashes(self.mo2), before)
 
+    def test_reference_without_the_replaced_mod_is_refused(self):
+        write_report(self.report, [entry("Plain New", "Ghost Old")])  # the reference never listed Ghost Old
+        before = tree_hashes(self.mo2)
+        code, stage = self.reconcile("--apply")
+        self.assertEqual((code, stage["human_actions"][0]["code"]), (3, "REFERENCE_MISMATCH"))
+        self.assertEqual(tree_hashes(self.mo2), before)
+
     def test_set_state_enable_refuses_a_denylisted_mod(self):
         before = tree_hashes(self.mo2)
         code = run(["--mo2", str(self.mo2), "--rules", str(self.rules), "set-state", "enable", "Start On Save 2.8.0", "Plain New",
@@ -193,6 +200,16 @@ class InstallStateTests(unittest.TestCase):
                                          "--reference", str(ref)]), 0)
             self.assertEqual((mo2 / "profiles" / "QA" / "modlist.txt").read_bytes(),
                              b"-Start On Save 2.8.0\r\n-Start On Save 2.7\r\n-Mod B 2.0\r\n-Mod B 1.0\r\n")
+            # A reference that does not list the mod being replaced was not taken before this install: refused, nothing written.
+            (mo2 / "profiles" / "QA" / "modlist.txt").write_bytes(b"-Mod B 1.0\r\n")
+            ref2 = modops.take_snapshot(mo2, ["QA"], tmp / "ref2")
+            (mo2 / "profiles" / "QA" / "modlist.txt").write_bytes(b"-Mod B 1.0\r\n+Mod C 1.0\r\n")
+            (mo2 / "mods" / "Mod C 1.0").mkdir()
+            before = tree_hashes(mo2)
+            self.assertEqual(run(base + [str(b), "--name", "Mod C 2.0", "--profile", "QA", "--replace", "Mod C 1.0", "--state", "inherit",
+                                         "--reference", str(ref2)]), 3)
+            self.assertEqual(tree_hashes(mo2), before)
+            self.assertFalse((mo2 / "mods" / "Mod C 2.0").exists())
 
 
 def exe_key(n, name):
