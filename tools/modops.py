@@ -1,0 +1,761 @@
+"""Skyrim-ModOps command-line toolkit (Python standard library only).
+
+Subcommands:
+  skse-scan      predict the SKSE loader verdict for every SKSE plugin DLL in the MO2 mods folder
+  nexus-check    list newer Nexus files (and 1.7.x support notes) for installed mods, via the public API
+  install        install an archive (zip/7z/rar, FOMOD aware) as an MO2 mod and add it to profiles
+  install-list   install every downloaded entry of a Nexus download list, replacing the old mods
+  plugins-check  find active plugins with missing or later-loading masters, and plugins missing from plugins.txt
+  activate       add plugins to the end of plugins.txt and loadorder.txt as active
+  set-state      enable or disable mods in profile modlist.txt files
+  probe-profile  copy a profile and enable one variant of every disabled SKSE-DLL mod for a load probe
+
+MO2 must not be running for commands that write profiles or mods.
+"""
+from __future__ import annotations
+
+import argparse
+import configparser
+import datetime
+import fnmatch
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+DEFAULT_MO2 = os.environ.get("MODOPS_MO2_ROOT", r"E:\Modding\Skyrim\MO2")
+SEVEN_ZIP = os.environ.get("MODOPS_7Z", r"C:\Program Files\7-Zip\7z.exe")
+NEXUS_API = "https://api.nexusmods.com/v2/graphql"
+NEXUS_GAME_ID = 1704  # skyrimspecialedition
+
+
+def exe_version(major, minor, build, sub=0):
+    return (major << 24) | (minor << 16) | (build << 4) | sub
+
+
+def version_text(v):
+    return f"{v >> 24}.{(v >> 16) & 0xFF}.{(v >> 4) & 0xFFF}" if v else ""
+
+
+RUNTIME_1_7_104 = exe_version(1, 7, 104)
+RUNTIME_1_6_629 = exe_version(1, 6, 629)
+SKSE_2_3_1 = exe_version(2, 3, 1)
+
+# SKSEPluginVersionData flags (skse64/PluginAPI.h)
+AL_POST_AE, SIGNATURES, STRUCTS_POST_629 = 1 << 0, 1 << 1, 1 << 2
+EX_NO_STRUCT_USE, EX_ADDRESS_LIBRARY_V5 = 1 << 0, 1 << 1
+# SKSE 2.3.1 rejects Address Library plugins without the V5 flag that were built in this window (PluginManager.cpp).
+OLD_BUILD_WINDOW = (520128000, 1748217600)
+
+
+# ---------------------------------------------------------------- PE parsing
+
+class PEFile:
+    """Minimal PE32/PE32+ reader: build timestamp, sections and named exports."""
+
+    def __init__(self, data: bytes):
+        if data[:2] != b"MZ":
+            raise ValueError("not an MZ executable")
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[pe:pe + 4] != b"PE\0\0":
+            raise ValueError("missing PE signature")
+        self.data = data
+        _, nsections, self.timestamp = struct.unpack_from("<HHI", data, pe + 4)
+        opt_size = struct.unpack_from("<H", data, pe + 20)[0]
+        opt = pe + 24
+        magic = struct.unpack_from("<H", data, opt)[0]
+        dirs = opt + (112 if magic == 0x20B else 96)
+        self.export_rva, self.export_size = struct.unpack_from("<II", data, dirs)
+        self.sections = []
+        sec = opt + opt_size
+        for i in range(nsections):
+            vsize, vaddr, rawsize, rawptr = struct.unpack_from("<IIII", data, sec + i * 40 + 8)
+            self.sections.append((vaddr, max(vsize, rawsize), rawptr))
+
+    def offset(self, rva: int) -> int:
+        for vaddr, size, rawptr in self.sections:
+            if vaddr <= rva < vaddr + size:
+                return rawptr + rva - vaddr
+        raise ValueError(f"RVA {rva:#x} outside sections")
+
+    def exports(self) -> dict[str, int]:
+        if not self.export_rva:
+            return {}
+        d = self.data
+        base = self.offset(self.export_rva)
+        nfuncs, nnames, afuncs, anames, aords = struct.unpack_from("<IIIII", d, base + 20)
+        out = {}
+        for i in range(nnames):
+            name_rva = struct.unpack_from("<I", d, self.offset(anames) + 4 * i)[0]
+            ordinal = struct.unpack_from("<H", d, self.offset(aords) + 2 * i)[0]
+            func_rva = struct.unpack_from("<I", d, self.offset(afuncs) + 4 * ordinal)[0]
+            start = self.offset(name_rva)
+            out[d[start:d.index(b"\0", start)].decode("latin1")] = func_rva
+        return out
+
+
+def skse_plugin_info(path: Path) -> dict:
+    """SKSEPlugin_Version data plus the verdict SKSE 2.3.1 would give on Skyrim 1.7.104."""
+    info = {"file": path.name, "bytes": path.stat().st_size}
+    try:
+        pe = PEFile(path.read_bytes())
+        exports = pe.exports()
+    except (ValueError, struct.error) as exc:
+        return info | {"verdict": "NOT_A_PLUGIN", "detail": str(exc)}
+    info["build_time"] = datetime.datetime.fromtimestamp(pe.timestamp, datetime.UTC).isoformat()
+    if "SKSEPlugin_Version" not in exports:
+        verdict = "LEGACY_SE_ONLY" if "SKSEPlugin_Query" in exports else "NOT_A_PLUGIN"
+        return info | {"verdict": verdict}
+    raw = pe.data[pe.offset(exports["SKSEPlugin_Version"]):][:848]
+    data_version, plugin_version = struct.unpack_from("<II", raw, 0)
+    ind_ex, ind = struct.unpack_from("<II", raw, 772)
+    compat = [v for v in struct.unpack_from("<16I", raw, 780)]
+    se_required = struct.unpack_from("<I", raw, 844)[0]
+    info.update({
+        "name": raw[8:264].split(b"\0")[0].decode("utf-8", "replace"),
+        "author": raw[264:520].split(b"\0")[0].decode("utf-8", "replace"),
+        "plugin_version": ".".join(str(x) for x in (plugin_version >> 24, (plugin_version >> 16) & 0xFF, (plugin_version >> 4) & 0xFFF, plugin_version & 0xF)),
+        "flags": {"address_library": bool(ind & AL_POST_AE), "signatures": bool(ind & SIGNATURES), "structs_post_629": bool(ind & STRUCTS_POST_629),
+                  "no_struct_use": bool(ind_ex & EX_NO_STRUCT_USE), "address_library_v5": bool(ind_ex & EX_ADDRESS_LIBRARY_V5)},
+        "compatible_versions": [version_text(v) for v in compat if v],
+    })
+    info["verdict"], info["detail"] = skse_verdict(ind, ind_ex, compat, se_required, pe.timestamp)
+    return info
+
+
+def skse_verdict(ind, ind_ex, compat, se_required, build_time, runtime=RUNTIME_1_7_104):
+    """Mirror of SKSE 2.3.1 PluginManager::CheckPluginCompatibility for the version checks."""
+    if ind & ~(AL_POST_AE | SIGNATURES | STRUCTS_POST_629):
+        return "REJECT", "disabled, unsupported version independence method"
+    independent = bool(ind & (AL_POST_AE | SIGNATURES))
+    error = "disabled, incompatible with current version of the game"
+    if ind & AL_POST_AE and not ind_ex & EX_ADDRESS_LIBRARY_V5 and OLD_BUILD_WINDOW[0] <= build_time < OLD_BUILD_WINDOW[1]:
+        error, independent = "must be recompiled for new address library", False
+    if independent and runtime >= RUNTIME_1_6_629 and not ind & STRUCTS_POST_629 and not ind_ex & EX_NO_STRUCT_USE:
+        return "REJECT", "disabled, only compatible with versions earlier than 1.6.629"
+    if not independent:
+        listed = []
+        for v in compat:
+            if not v:
+                break
+            listed.append(v)
+        if runtime not in listed:
+            return "REJECT", error
+        return "LOADS_LISTED", "runtime listed explicitly"
+    if se_required > SKSE_2_3_1:
+        return "REJECT", "disabled, requires newer script extender"
+    if ind & AL_POST_AE and not ind_ex & EX_ADDRESS_LIBRARY_V5:
+        return "LOADS_UNVERIFIED", "passes the loader; built after 2025-05-26 without the V5 flag, so its Address Library reader may still fail at startup"
+    return "LOADS", "version independent"
+
+
+# ---------------------------------------------------------------- MO2 helpers
+
+def mo2_running() -> bool:
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq ModOrganizer.exe", "/NH"], capture_output=True, text=True).stdout
+    return "ModOrganizer.exe" in out
+
+
+def require_mo2_closed():
+    if mo2_running():
+        sys.exit("MO2 is running; close it first")
+
+
+def read_modlist(profile_dir: Path):
+    path = profile_dir / "modlist.txt"
+    text = path.read_text(encoding="utf-8")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    return path, text.split(newline), newline
+
+
+def write_modlist(path: Path, lines, newline):
+    path.write_text(newline.join(lines), encoding="utf-8", newline="")
+
+
+def mod_states(profile_dir: Path) -> dict[str, bool]:
+    _, lines, _ = read_modlist(profile_dir)
+    return {l[1:]: l[0] == "+" for l in lines if l[:1] in ("+", "-") and not l.endswith("_separator")}
+
+
+def read_meta(mod_dir: Path) -> dict:
+    meta = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        meta.read(mod_dir / "meta.ini", encoding="utf-8")
+    except (configparser.Error, UnicodeDecodeError):
+        return {}
+    return dict(meta["General"]) if meta.has_section("General") else {}
+
+
+def skse_dlls(mod_dir: Path):
+    for root, _, files in os.walk(mod_dir):
+        r = Path(root)
+        if r.name.lower() == "plugins" and r.parent.name.lower() == "skse":
+            yield from (r / f for f in sorted(files) if f.lower().endswith(".dll"))
+
+
+# ---------------------------------------------------------------- skse-scan
+
+def overridden_files(mo2: Path, profile: str) -> dict[tuple[str, str], str]:
+    """(mod, lower-case relative path) -> the higher-priority enabled mod that wins that file in MO2's VFS."""
+    _, lines, _ = read_modlist(mo2 / "profiles" / profile)
+    winners, shadowed = {}, {}
+    for line in lines:  # first entry has the highest priority
+        if line[:1] not in ("+", "-") or line.endswith("_separator"):
+            continue
+        mod_dir = mo2 / "mods" / line[1:]
+        for dll in skse_dlls(mod_dir) if mod_dir.is_dir() else []:
+            rel = str(dll.relative_to(mod_dir)).lower()
+            if rel in winners:
+                shadowed[(line[1:], rel)] = winners[rel]
+            elif line[0] == "+":
+                winners[rel] = line[1:]
+    return shadowed
+
+
+def cmd_skse_scan(args):
+    mo2 = Path(args.mo2)
+    states = mod_states(mo2 / "profiles" / args.profile) if args.profile else {}
+    shadowed = overridden_files(mo2, args.profile) if args.profile else {}
+    rows = []
+    for mod_dir in sorted((mo2 / "mods").iterdir()):
+        if not mod_dir.is_dir():
+            continue
+        dlls = list(skse_dlls(mod_dir))
+        if not dlls:
+            continue
+        meta = read_meta(mod_dir)
+        rows.append({"mod": mod_dir.name, "enabled": states.get(mod_dir.name), "nexus_id": meta.get("modid"), "version": meta.get("version"),
+                     "dlls": [skse_plugin_info(p) | {"rel": str(p.relative_to(mod_dir))} for p in dlls]})
+        for d in rows[-1]["dlls"]:
+            winner = shadowed.get((mod_dir.name, d["rel"].lower()))
+            if winner and d["verdict"] != "NOT_A_PLUGIN":
+                d["verdict"], d["detail"] = "OVERRIDDEN", f"file provided by higher-priority mod {winner}"
+    if args.json:
+        Path(args.json).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    counts = {}
+    for r in rows:
+        for d in r["dlls"]:
+            if d["verdict"] == "NOT_A_PLUGIN":
+                continue
+            counts[d["verdict"]] = counts.get(d["verdict"], 0) + 1
+            if args.only and d["verdict"] not in args.only:
+                continue
+            state = {True: "+", False: "-", None: " "}[r["enabled"]]
+            print(f"{state} {d['verdict']:16} {r['mod'][:44]:44} {d['file'][:32]:32} {d.get('plugin_version', ''):12} {d.get('build_time', '')[:10]}")
+    print(json.dumps(counts))
+
+
+# ---------------------------------------------------------------- nexus-check
+
+def nexus_query(query: str) -> dict:
+    req = urllib.request.Request(NEXUS_API, data=json.dumps({"query": query}).encode(), headers={"Content-Type": "application/json", "User-Agent": "skyrim-modops/1"})
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                body = json.load(r)
+            if body.get("errors") and not body.get("data"):
+                raise RuntimeError(body["errors"])
+            return body.get("data") or {}
+        except Exception:  # transient network or rate limit
+            if attempt == 3:
+                raise
+            time.sleep(3 + attempt * 5)
+    return {}
+
+
+RUNTIME_NOTE = re.compile(r"1\.7\.(99|1\d\d)|1\.7\.x|\b1\.7\b|1\.7\+", re.I)
+
+
+def version_key(text):
+    # Numbers sort above words at the same position, so "1.0" < "1.0.1" and "1.0b" < "1.0.1".
+    return [(1, int(p), "") if p.isdigit() else (0, 0, p) for p in re.findall(r"\d+|[a-z]+", (text or "").lower())]
+
+
+def cmd_nexus_check(args):
+    mo2 = Path(args.mo2)
+    states = mod_states(mo2 / "profiles" / args.profile) if args.profile else {}
+    mods = []
+    for mod_dir in sorted((mo2 / "mods").iterdir()):
+        meta = read_meta(mod_dir) if mod_dir.is_dir() else {}
+        mid = (meta.get("modid") or "").strip()
+        if mid.isdigit() and int(mid) > 0 and (not args.enabled_only or states.get(mod_dir.name)):
+            if args.dll_only and not any(skse_dlls(mod_dir)):
+                continue
+            mods.append((mod_dir.name, int(mid), meta.get("version", "")))
+    rows = []
+    for i in range(0, len(mods), 20):
+        chunk = mods[i:i + 20]
+        parts = [f"m{j}: modFiles(modId: {mid}, gameId: {NEXUS_GAME_ID}) {{ fileId name version date category description }}" for j, (_, mid, _) in enumerate(chunk)]
+        data = nexus_query("query { " + " ".join(parts) + " }")
+        for j, (name, mid, installed) in enumerate(chunk):
+            files = [f for f in (data.get(f"m{j}") or []) if f["category"] in ("MAIN", "UPDATE", "OPTIONAL")]
+            files.sort(key=lambda f: f["date"])
+            latest = files[-1] if files else None
+            runtime_files = [f for f in files if RUNTIME_NOTE.search(f"{f['name']} {f['version']} {f.get('description') or ''}")]
+            newer = bool(latest and version_key(latest["version"]) > version_key(installed))
+            rows.append({"mod": name, "enabled": states.get(name), "nexus_id": mid, "installed": installed,
+                         "latest": latest and {k: latest[k] for k in ("fileId", "name", "version", "category")} | {"date": datetime.date.fromtimestamp(latest["date"]).isoformat()},
+                         "newer": newer, "runtime_17_files": [{"fileId": f["fileId"], "name": f["name"], "version": f["version"]} for f in runtime_files],
+                         "url": f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}?tab=files"})
+        time.sleep(0.5)
+    if args.json:
+        Path(args.json).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    for r in rows:
+        if args.newer_only and not r["newer"]:
+            continue
+        flag = "1.7" if r["runtime_17_files"] else "   "
+        latest = r["latest"] or {}
+        print(f"{'NEW' if r['newer'] else '   '} {flag} {r['mod'][:46]:46} {r['installed'][:12]:12} -> {latest.get('version', '')[:12]:12} {latest.get('date', '')} {r['url']}")
+    print(f"{len(rows)} mods checked, {sum(r['newer'] for r in rows)} with newer files")
+
+
+# ---------------------------------------------------------------- install
+
+DATA_MARKERS = {"skse", "meshes", "textures", "interface", "scripts", "sound", "seq", "strings", "music", "shadersfx", "calientetools", "netscriptframework", "fomod"}
+PLUGIN_EXT = (".esp", ".esm", ".esl", ".bsa", ".ba2")
+
+
+def extract(archive: Path, dest: Path):
+    if archive.suffix.lower() == ".zip":
+        import zipfile
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(dest)
+        return
+    result = subprocess.run([SEVEN_ZIP, "x", str(archive), f"-o{dest}", "-y"], capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit(f"7-Zip failed ({result.returncode}): {result.stderr.strip() or result.stdout[-400:]}")
+
+
+def find_ci(root: Path, rel: str) -> Path | None:
+    """Resolve a relative path case-insensitively (FOMOD sources use arbitrary case and backslashes)."""
+    cur = root
+    for part in [p for p in re.split(r"[\\/]+", rel) if p and p != "."]:
+        if not cur.is_dir():
+            return None
+        match = next((c for c in cur.iterdir() if c.name.lower() == part.lower()), None)
+        if match is None:
+            return None
+        cur = match
+    return cur
+
+
+def data_root(root: Path) -> Path:
+    """The shallowest folder that looks like a Data directory."""
+    queue = [root]
+    while queue:
+        cur = queue.pop(0)
+        children = list(cur.iterdir())
+        if any(c.is_dir() and c.name.lower() in DATA_MARKERS for c in children) or any(c.suffix.lower() in PLUGIN_EXT for c in children):
+            return cur
+        queue.extend(c for c in children if c.is_dir())
+    return root
+
+
+def fomod_root(root: Path) -> Path | None:
+    """The shallowest folder that contains fomod/ModuleConfig.xml (installers are often wrapped in a folder)."""
+    queue = [root]
+    while queue:
+        cur = queue.pop(0)
+        if find_ci(cur, "fomod/ModuleConfig.xml"):
+            return cur
+        queue.extend(sorted(c for c in cur.iterdir() if c.is_dir()))
+    return None
+
+
+def fomod_plan(root: Path, choose: list[str]):
+    cfg = find_ci(root, "fomod/ModuleConfig.xml")
+    if not cfg:
+        return None
+    tree = ET.fromstring(cfg.read_bytes())
+    flags, picked, copies = {}, [], []
+
+    def add_files(node):
+        if node is None:
+            return
+        for f in node:
+            if f.tag in ("file", "folder"):
+                copies.append((f.tag, f.get("source", ""), f.get("destination", f.get("source", "") if f.tag == "file" else "")))
+
+    def deps_ok(dep):
+        if dep is None:
+            return True
+        results = []
+        for d in dep:
+            if d.tag == "flagDependency":
+                results.append(flags.get(d.get("flag")) == d.get("value"))
+            elif d.tag == "dependencies":
+                results.append(deps_ok(d))
+            else:  # file/game/fomm dependencies are not modelled; treat as unmet
+                results.append(False)
+        return all(results) if dep.get("operator", "And") == "And" else any(results)
+
+    add_files(tree.find("requiredInstallFiles"))
+    patterns = [c.lower() for c in choose]
+    for step in tree.iter("installStep"):
+        if not deps_ok(step.find("visible")):
+            continue
+        for group in step.iter("group"):
+            gtype = group.get("type", "SelectAny")
+            plugins = list(group.iter("plugin"))
+            def ptype(p):
+                t = p.find("typeDescriptor/type")
+                return t.get("name") if t is not None else (p.find("typeDescriptor/dependencyType/defaultType").get("name") if p.find("typeDescriptor/dependencyType/defaultType") is not None else "Optional")
+            matched = [p for p in plugins if any(pat in p.get("name", "").lower() for pat in patterns)]
+            required = [p for p in plugins if ptype(p) == "Required"]
+            if gtype == "SelectAll":
+                sel = plugins
+            elif matched:
+                sel = matched[:1] if gtype in ("SelectExactlyOne", "SelectAtMostOne") else matched
+            else:
+                recommended = [p for p in plugins if ptype(p) == "Recommended"]
+                sel = required + [p for p in recommended if p not in required]
+                if gtype == "SelectExactlyOne" and not sel:
+                    sel = [next(p for p in plugins if ptype(p) != "NotUsable")] if plugins else []
+                if gtype == "SelectAtLeastOne" and not sel and plugins:
+                    sel = plugins[:1]
+            for p in sel:
+                picked.append(f"{step.get('name')} / {group.get('name')} / {p.get('name')}")
+                add_files(p.find("files"))
+                for fl in p.iter("flag"):
+                    flags[fl.get("name")] = (fl.text or "").strip()
+    for pattern in tree.iter("pattern"):
+        if pattern.find("dependencies") is not None and deps_ok(pattern.find("dependencies")):
+            add_files(pattern.find("files"))
+    return picked, copies
+
+
+def cmd_install(args):
+    mo2 = Path(args.mo2)
+    archive = Path(args.archive)
+    target = mo2 / "mods" / args.name
+    if target.exists() and not args.force:
+        sys.exit(f"mod folder already exists: {target} (use --force to replace its contents)")
+    if not args.dry_run and args.profile:
+        require_mo2_closed()
+    with tempfile.TemporaryDirectory(prefix="modops-install-") as tmp:
+        tmp = Path(tmp)
+        extract(archive, tmp)
+        base = fomod_root(tmp)
+        plan = fomod_plan(base, args.choose) if base else None
+        staging = tmp / "__staging__"
+        staging.mkdir()
+        if plan:
+            picked, copies = plan
+            print("FOMOD selections:\n  " + "\n  ".join(picked or ["(none)"]))
+            for kind, src, dst in copies:
+                source = find_ci(base, src)
+                if source is None:
+                    sys.exit(f"FOMOD source not found in archive: {src}")
+                out = staging / Path(*[p for p in re.split(r"[\\/]+", dst) if p])
+                if kind == "folder":
+                    shutil.copytree(source, out, dirs_exist_ok=True)
+                else:
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, out)
+        else:
+            root = data_root(tmp)
+            for child in root.iterdir():
+                if child.name == "__staging__":
+                    continue
+                (shutil.copytree if child.is_dir() else shutil.copy2)(child, staging / child.name)
+        # Gate: never install an SKSE plugin that SKSE 2.3.1 would refuse on this runtime.
+        rejected = [(p.name, info["detail"]) for p in staging.rglob("*.dll") if p.parent.name.lower() == "plugins"
+                    for info in [skse_plugin_info(p)] if info["verdict"] in ("REJECT", "LEGACY_SE_ONLY")]
+        if rejected and not args.allow_rejected:
+            sys.exit("SKSE would refuse: " + "; ".join(f"{n} ({d or 'legacy SE-only plugin'})" for n, d in rejected) + " — nothing installed")
+        files = [p.relative_to(staging) for p in staging.rglob("*") if p.is_file()]
+        print(f"{len(files)} files -> {target}")
+        for p in files[:40]:
+            print(f"  {p}")
+        if len(files) > 40:
+            print(f"  ... {len(files) - 40} more")
+        if not files:
+            sys.exit("nothing to install")
+        if args.dry_run:
+            return
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(staging, target)
+    meta = configparser.ConfigParser(interpolation=None)
+    meta.optionxform = str
+    meta["General"] = {"gameName": "SkyrimSE", "modid": str(args.modid or 0), "version": args.version or "", "installationFile": archive.name,
+                       "url": args.url or "", "repository": "Nexus" if args.modid else "", "comments": "installed by tools/modops.py"}
+    with open(target / "meta.ini", "w", encoding="utf-8") as fh:
+        meta.write(fh, space_around_delimiters=False)
+    for profile in args.profile or []:
+        path, lines, nl = read_modlist(mo2 / "profiles" / profile)
+        lines = [l for l in lines if l[1:] != args.name]
+        entry = ("-" if args.disabled else "+") + args.name
+        if args.replace:
+            idx = next((i for i, l in enumerate(lines) if l[1:] == args.replace), None)
+            if idx is None:
+                sys.exit(f"{profile}: mod to replace not found: {args.replace}")
+            lines[idx] = "-" + args.replace
+            lines.insert(idx, entry)
+        else:
+            lines.insert(1 if lines and lines[0].startswith("#") else 0, entry)
+        write_modlist(path, lines, nl)
+        print(f"{profile}: {entry}" + (f" (replacing {args.replace})" if args.replace else " (highest priority)"))
+    plugins = sorted(f.name for f in target.iterdir() if f.suffix.lower() in (".esp", ".esm", ".esl"))
+    if args.activate_plugins and plugins and args.profile and not args.disabled:
+        activate_plugins(mo2, args.profile, plugins)
+
+
+# ---------------------------------------------------------------- plugins-check
+
+GAME_DATA = os.environ.get("MODOPS_GAME_DATA", r"E:\SteamLibrary\steamapps\common\Skyrim Special Edition\Data")
+
+
+def plugin_masters(path: Path) -> list[str]:
+    """MAST entries from a plugin's TES4 header; raises ValueError when the header is malformed."""
+    with open(path, "rb") as fh:
+        head = fh.read(24)
+        if len(head) < 24 or head[:4] != b"TES4":
+            raise ValueError("not a TES4 plugin")
+        size = struct.unpack_from("<I", head, 4)[0]
+        body = fh.read(size)
+    if len(body) != size:
+        raise ValueError(f"TES4 header truncated ({len(body)} of {size} bytes)")
+    masters, pos, big = [], 0, None
+    while pos + 6 <= len(body):
+        kind, length = body[pos:pos + 4], struct.unpack_from("<H", body, pos + 4)[0]
+        if kind == b"XXXX":  # carries the next subrecord's real size (over 65535 bytes, e.g. USSEP's ONAM)
+            big = struct.unpack_from("<I", body, pos + 6)[0]
+            pos += 10
+            continue
+        if big is not None:
+            length, big = big, None
+        data = body[pos + 6:pos + 6 + length]
+        if len(data) != length:
+            raise ValueError(f"subrecord {kind!r} truncated")
+        if kind == b"MAST":
+            masters.append(data.rstrip(b"\0").decode("cp1252"))
+        pos += 6 + length
+    return masters
+
+
+def cmd_plugins_check(args):
+    mo2 = Path(args.mo2)
+    profile = mo2 / "profiles" / args.profile
+    _, lines, _ = read_modlist(profile)
+    # modlist.txt lists the highest priority first; the winner of a file is the first enabled mod that has it.
+    providers = {}
+    for line in lines:
+        if line.startswith("+") and not line.endswith("_separator"):
+            mod_dir = mo2 / "mods" / line[1:]
+            if mod_dir.is_dir():
+                for f in mod_dir.iterdir():
+                    if f.suffix.lower() in (".esp", ".esm", ".esl"):
+                        providers.setdefault(f.name.lower(), f)
+    for f in Path(GAME_DATA).iterdir():
+        if f.suffix.lower() in (".esp", ".esm", ".esl"):
+            providers.setdefault(f.name.lower(), f)
+    order = [l.lstrip("*") for l in (profile / "plugins.txt").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")]
+    active = [l[1:] for l in (profile / "plugins.txt").read_text(encoding="utf-8").splitlines() if l.startswith("*")]
+    implicit = ["Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"]
+    ccc = Path(GAME_DATA).parent / "Skyrim.ccc"  # Creation Club plugins the game loads implicitly
+    if ccc.is_file():
+        implicit += [l.strip() for l in ccc.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip() and l.strip().lower() in providers]
+    load = [p for p in implicit if p.lower() in providers] + [p for p in active if p.lower() not in {i.lower() for i in implicit}]
+    position = {p.lower(): i for i, p in enumerate(load)}
+    problems = []
+    for p in load:
+        src = providers.get(p.lower())
+        if src is None:
+            problems.append(("ACTIVE_BUT_MISSING", p, "no enabled mod or Data file provides it"))
+            continue
+        try:
+            masters = plugin_masters(src)
+        except (ValueError, OSError) as exc:
+            problems.append(("MALFORMED", p, f"{exc} ({src.parent.name})"))
+            continue
+        for m in masters:
+            if m.lower() not in position:
+                problems.append(("MISSING_MASTER", p, m + (" (present but inactive)" if m.lower() in providers else "")))
+            elif position[m.lower()] > position[p.lower()]:
+                problems.append(("MASTER_LOADS_LATER", p, m))
+    listed = {o.lower() for o in order} | {i.lower() for i in implicit}
+    for name, src in sorted(providers.items()):
+        if name not in listed and src.parent.name != "Data":
+            problems.append(("NOT_IN_PLUGINS_TXT", src.name, src.parent.name))
+    for kind, plugin, detail in problems:
+        print(f"{kind:20} {plugin:50} {detail}")
+    print(f"{len(load)} active plugins checked; {len(problems)} problems")
+    if args.json:
+        Path(args.json).write_text(json.dumps([dict(kind=k, plugin=p, detail=d) for k, p, d in problems], ensure_ascii=False, indent=1), encoding="utf-8")
+    return 1 if problems else 0
+
+
+def plain_version(text: str) -> str:
+    match = re.search(r"\d+(?:\.\d+)*[a-z]?", text or "")
+    return match.group(0) if match else ""
+
+
+def display_name(text: str) -> str:
+    """Strip research annotations such as "(MAIN, Nexus file 123, ...)" and characters Windows folders cannot hold."""
+    text = re.sub(r"\s*\((MAIN|Nexus|Styyx|v?\d)[^)]*\)?", "", text)
+    text = re.sub(r",?\s*(expected|fileId|uploaded|uri|archive)\b.*$", "", text)
+    return re.sub(r"[<>:\"/\\|?*]", "", text).strip(" ,.")[:80]
+
+
+def find_download(folders: list[Path], mod_id: int, version: str) -> Path | None:
+    """Newest archive named for this exact mod id and version.
+
+    Nexus names archives "Name-123-1-0-2-1700000000.7z" (old) or "Name 123 1.0.2 2026-08-31T10-00Z abc.7z" (new).
+    Matching the version as well keeps an older download of the same mod from being installed.
+    """
+    ver = plain_version(version)
+    if not ver:
+        return None
+    dashed = ver.replace(".", "-")
+    pattern = re.compile(rf"(?:^|[-\s]){mod_id}(?:-{re.escape(dashed)}(?:-|$)|\s+v?{re.escape(ver)}(?:\s|$))", re.I)
+    hits = [p for folder in folders if folder.is_dir() for p in folder.iterdir()
+            if p.suffix.lower() in (".7z", ".zip", ".rar") and pattern.search(p.stem)]
+    return max(hits, key=lambda p: p.stat().st_mtime) if hits else None
+
+
+def cmd_install_list(args):
+    """Install every downloaded item of a nexus-download-list.json, replacing the old mod when it is still listed."""
+    require_mo2_closed()
+    mo2 = Path(args.mo2)
+    folders = [Path(f) for f in args.downloads]
+    items = json.loads(Path(args.list).read_text(encoding="utf-8"))
+    states = mod_states(mo2 / "profiles" / args.profile[0])
+    done, missing = [], []
+    for item in items:
+        version = plain_version(str(item["version"]))
+        archive = find_download(folders, int(item["mod_id"]), version)
+        base = display_name(item["name"])
+        name = base if base.endswith(version) else f"{base} {version}".strip()
+        if archive is None:
+            missing.append(name)
+            continue
+        if (mo2 / "mods" / name).exists():
+            print(f"== {name}: already installed, skipped")
+            continue
+        cmd = ["install", str(archive), "--name", name, "--choose", "1.7.104", "1.7.99", "1.7", "--modid", str(item["mod_id"]),
+               "--version", version, "--url", f"https://www.nexusmods.com/skyrimspecialedition/mods/{item['mod_id']}",
+               "--profile", *args.profile, "--activate-plugins"]
+        if item["old"] in states:
+            cmd += ["--replace", item["old"]]
+        print(f"== {name}  <- {archive.name}")
+        try:
+            main(["--mo2", args.mo2] + cmd)
+        except SystemExit as exc:
+            if exc.code not in (0, None):
+                print(f"   FAILED: {exc.code}")
+                continue
+        except Exception as exc:  # keep going; a partial folder is removed so the next run starts clean
+            print(f"   FAILED: {exc}")
+            shutil.rmtree(mo2 / "mods" / name, ignore_errors=True)
+            continue
+        done.append(name)
+    print(f"installed {len(done)}; not downloaded yet: {len(missing)}")
+    for m in missing:
+        print(f"   missing: {m}")
+
+
+def cmd_activate(args):
+    """Append plugins to the end of plugins.txt (active) and loadorder.txt, or activate them where already listed."""
+    require_mo2_closed()
+    activate_plugins(Path(args.mo2), args.profile, args.plugins)
+
+
+def activate_plugins(mo2: Path, profiles, plugins):
+    for profile in profiles:
+        pdir = mo2 / "profiles" / profile
+        for name, marker in (("plugins.txt", "*"), ("loadorder.txt", "")):
+            path = pdir / name
+            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            nl = "\r\n" if "\r\n" in text else "\n"
+            lines = [l for l in text.split(nl) if l]
+            for plugin in plugins:
+                idx = next((i for i, l in enumerate(lines) if l.lstrip("*").lower() == plugin.lower()), None)
+                if idx is None:
+                    lines.append(marker + plugin)
+                elif marker:
+                    lines[idx] = marker + lines[idx].lstrip("*")
+            path.write_text(nl.join(lines) + nl, encoding="utf-8", newline="")
+        print(f"{profile}: active {', '.join(plugins)}")
+
+
+# ---------------------------------------------------------------- set-state / probe-profile
+
+def cmd_set_state(args):
+    require_mo2_closed()
+    names = [n.strip() for n in args.mods] + ([l.strip() for l in Path(args.from_file).read_text(encoding="utf-8").splitlines() if l.strip()] if args.from_file else [])
+    for profile in args.profile:
+        path, lines, nl = read_modlist(Path(args.mo2) / "profiles" / profile)
+        changed = 0
+        for i, l in enumerate(lines):
+            if l[:1] in ("+", "-") and l[1:] in names:
+                new = ("+" if args.state == "enable" else "-") + l[1:]
+                changed += new != l
+                lines[i] = new
+        missing = [n for n in names if not any(l[1:] == n for l in lines)]
+        write_modlist(path, lines, nl)
+        print(f"{profile}: {changed} changed" + (f"; not in modlist: {missing}" if missing else ""))
+
+
+def cmd_probe_profile(args):
+    require_mo2_closed()
+    mo2 = Path(args.mo2)
+    source, dest = mo2 / "profiles" / args.source, mo2 / "profiles" / args.name
+    states = mod_states(source)
+    enabled_dlls = set()
+    candidates = {}
+    for mod, on in states.items():
+        mod_dir = mo2 / "mods" / mod
+        if not mod_dir.is_dir():
+            continue
+        dlls = tuple(sorted(p.name.lower() for p in skse_dlls(mod_dir)))
+        if not dlls:
+            continue
+        if on:
+            enabled_dlls.update(dlls)
+        elif mod not in args.exclude:
+            candidates.setdefault(dlls, []).append(mod)
+    chosen = sorted(mods[0] for key, mods in candidates.items() if not set(key) & enabled_dlls)
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(source, dest, ignore=shutil.ignore_patterns("saves"))
+    (dest / "saves").mkdir()
+    path, lines, nl = read_modlist(dest)
+    lines = [("+" + l[1:]) if l[:1] == "-" and l[1:] in chosen else l for l in lines]
+    write_modlist(path, lines, nl)
+    print(f"{args.name}: enabled {len(chosen)} disabled SKSE-DLL mods for probing")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--mo2", default=DEFAULT_MO2, help="MO2 instance root (default %(default)s or MODOPS_MO2_ROOT)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("skse-scan"); p.add_argument("--profile"); p.add_argument("--json"); p.add_argument("--only", nargs="*"); p.set_defaults(func=cmd_skse_scan)
+    p = sub.add_parser("nexus-check"); p.add_argument("--profile"); p.add_argument("--json"); p.add_argument("--dll-only", action="store_true")
+    p.add_argument("--enabled-only", action="store_true"); p.add_argument("--newer-only", action="store_true"); p.set_defaults(func=cmd_nexus_check)
+    p = sub.add_parser("install"); p.add_argument("archive"); p.add_argument("--name", required=True); p.add_argument("--choose", nargs="*", default=[])
+    p.add_argument("--profile", nargs="*"); p.add_argument("--replace"); p.add_argument("--disabled", action="store_true"); p.add_argument("--modid", type=int)
+    p.add_argument("--version"); p.add_argument("--url"); p.add_argument("--force", action="store_true"); p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--activate-plugins", action="store_true", help="add the mod's plugins to plugins.txt and loadorder.txt as active")
+    p.add_argument("--allow-rejected", action="store_true", help="install even if SKSE would refuse a bundled DLL"); p.set_defaults(func=cmd_install)
+    p = sub.add_parser("install-list"); p.add_argument("list"); p.add_argument("--profile", nargs="+", required=True)
+    p.add_argument("--downloads", nargs="+", default=[str(Path.home() / "Downloads"), str(Path(DEFAULT_MO2) / "downloads")]); p.set_defaults(func=cmd_install_list)
+    p = sub.add_parser("plugins-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.set_defaults(func=cmd_plugins_check)
+    p = sub.add_parser("activate"); p.add_argument("plugins", nargs="+"); p.add_argument("--profile", nargs="+", required=True); p.set_defaults(func=cmd_activate)
+    p = sub.add_parser("set-state"); p.add_argument("state", choices=["enable", "disable"]); p.add_argument("mods", nargs="*"); p.add_argument("--from-file")
+    p.add_argument("--profile", nargs="+", required=True); p.set_defaults(func=cmd_set_state)
+    p = sub.add_parser("probe-profile"); p.add_argument("--source", required=True); p.add_argument("--name", required=True); p.add_argument("--exclude", nargs="*", default=[]); p.set_defaults(func=cmd_probe_profile)
+    args = ap.parse_args(argv)
+    sys.exit(args.func(args) or 0)
+
+
+if __name__ == "__main__":
+    main()

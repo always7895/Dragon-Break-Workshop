@@ -66,6 +66,9 @@ jobs:
             python -B $test.FullName
             if ($LASTEXITCODE -ne 0) { throw "$($test.Name) failed with exit $LASTEXITCODE" }
           }
+      - name: Modlist tool tests
+        shell: powershell
+        run: python -B -m unittest discover -s tests -p "test_modops.py"
       - name: Go module verification
         shell: powershell
         run: go mod verify

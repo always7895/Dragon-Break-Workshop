@@ -5,7 +5,11 @@ description: Runs Skyrim runtime QA through MO2 on the disposable QA profile —
 
 # Skyrim runtime QA
 
-Runtime work follows the authority and safety rules in `AGENTS.md`. Native DLL changes need the owner's release of `DLL_LOCK` for that change. This skill is the procedure; `scripts/runtime/SkyrimQa.ps1` holds the tools.
+Runtime work follows `AGENTS.md`. The owner pre-approves mod, DLL and profile changes; formal saves are never modified.
+
+- `scripts/runtime/SkyrimQa.ps1` holds the functions.
+- `scripts/runtime/Invoke-QaLaunch.ps1` runs one observed launch: formal-save check, error-dialog capture, screenshots, logs and a clean close.
+- Mod updates follow the `skyrim-mod-update` skill.
 
 ## Targets
 
@@ -46,12 +50,13 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
 - **Scripts under MO2's usvfs:**
   - PowerShell 7 exits silently.
   - Windows PowerShell 5.1 can't autoload modules, so `Get-FileHash` is missing there. `Probe-Mo2Vfs.ps1` therefore uses .NET SHA256.
-- **VRAM:** TabbyAPI (`D:\tabbyAPI`, not part of this project) holds about 31.5 GB of the 32 GB. The game still reaches the world, but textures can render white and the GPU sits at 100 %, so visual and performance results are not meaningful. Stopping TabbyAPI needs the owner's consent.
-- **Malformed plugin:** MO2 logs `zzz - Magic School CHT.esp: record incomplete`.
+- **VRAM:** a local LLM server can hold 28–31 GB of the 32 GB. This is TabbyAPI or another `python start.py`, and it is not part of this project. Check the `\GPU Process Memory(*)\Dedicated Usage` counter before judging performance, and leave the owner's services running.
+- **Error dialogs:** a CommonLib failure opens a modal dialog titled with the DLL's name. `Get-QaDialogs` reads it and `Close-QaDialogs` dismisses it.
 - **Credentials:** never automate Nexus login or CAPTCHA pages.
 
 ## Status (2026-09-25)
 
-- OAR 3.2.1 QA canary: PASS at the main menu (`claude-oar-canary-01`).
-- T1, T2 and T3: PASS. T5 and T6: partial. T4: blocked, because BDI and the animation consumers are disabled (`claude-t2t3-01`).
-- Next: free VRAM with the owner's consent before visual or performance QA. Qualify BDI and the animation stack for T4. Check MCM and zh-TW string coverage for T5.
+- OAR 3.2.1 (now named `Open Animation Replacer 3.2.1`), Community Shaders 1.9.1 and Engine Fixes 7.0.21 load on 1.7.104, and the white textures are fixed (`claude-oar-canary-01`, `claude-cs191-01`).
+- T1, T2 and T3: PASS. T5 and T6: partial.
+- T4: BDI is enabled again, but the animation mods still wait for Nexus-only updates (Precision, TrueHUD, TDM, AMR, PAI).
+- Next: install the Nexus downloads, rerun Pandora and PGPatcher, then copy the QA profile's lists to the formal profile.

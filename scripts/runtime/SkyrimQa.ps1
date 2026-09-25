@@ -1,7 +1,6 @@
 ﻿# Dot-source library for Skyrim runtime QA sessions launched through MO2.
 # Proven on 2026-09-25 (private-evidence/project-final/evidence/claude-oar-canary-01 and claude-t2t3-01).
 # Paths default to the owner's instance; override with MODOPS_MO2_ROOT and MODOPS_FORMAL_SAVES_BASELINE.
-Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 
 $script:Mo2Root = if ($env:MODOPS_MO2_ROOT) { $env:MODOPS_MO2_ROOT } else { 'E:\Modding\Skyrim\MO2' }
@@ -31,6 +30,49 @@ public static uint MouseMove(int dx, int dy) {
 }
 '@
 }
+if (-not ('ModOps.SkyrimQaWindows' -as [type])) {
+  Add-Type -Namespace ModOps -Name SkyrimQaWindows -MemberDefinition @'
+public delegate bool EnumProc(System.IntPtr h, System.IntPtr l);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, System.IntPtr l);
+[DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr parent, EnumProc cb, System.IntPtr l);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, uint msg, System.IntPtr w, System.IntPtr l);
+public static string Text(System.IntPtr h) { var b = new System.Text.StringBuilder(1024); GetWindowText(h, b, 1024); return b.ToString(); }
+public static string Class(System.IntPtr h) { var b = new System.Text.StringBuilder(256); GetClassName(h, b, 256); return b.ToString(); }
+// Visible standard dialogs (#32770) owned by a process: "title|text" per dialog.
+public static System.Collections.Generic.List<string> Dialogs(uint pid) {
+  var found = new System.Collections.Generic.List<string>();
+  EnumWindows((h, l) => {
+    uint p; GetWindowThreadProcessId(h, out p);
+    if (p == pid && IsWindowVisible(h) && Class(h) == "#32770") {
+      var body = new System.Text.StringBuilder();
+      EnumChildWindows(h, (c, l2) => { if (Class(c) == "Static") body.Append(Text(c)).Append(' '); return true; }, System.IntPtr.Zero);
+      found.Add(Text(h) + "|" + body.ToString().Trim());
+    }
+    return true;
+  }, System.IntPtr.Zero);
+  return found;
+}
+// Presses the default button of each visible dialog owned by pid (WM_COMMAND IDOK).
+public static int DismissDialogs(uint pid) {
+  int n = 0;
+  EnumWindows((h, l) => {
+    uint p; GetWindowThreadProcessId(h, out p);
+    if (p == pid && IsWindowVisible(h) && Class(h) == "#32770") { SendMessage(h, 0x0111, (System.IntPtr)1, System.IntPtr.Zero); n++; }
+    return true;
+  }, System.IntPtr.Zero);
+  return n;
+}
+'@
+}
+
+# Error dialogs (for example CommonLib "failed to open address library file") shown by the game process.
+function Get-QaDialogs($Process) { @([ModOps.SkyrimQaWindows]::Dialogs([uint32]$Process.Id)) }
+function Close-QaDialogs($Process) { [ModOps.SkyrimQaWindows]::DismissDialogs([uint32]$Process.Id) }
+
 # Screen capture must use physical pixels: a DPI-unaware process copies only the top-left logical area of a scaled screen.
 [void][ModOps.SkyrimQaNative]::SetProcessDPIAware()
 

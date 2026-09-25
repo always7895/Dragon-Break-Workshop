@@ -16,10 +16,11 @@ This file is the single project contract for every coding agent (Claude Code, Co
 | `cmd/modops-*` | CLI entry points: planners, verifiers, supervisor |
 | `internal/` | Go packages and their tests |
 | `config/`, `schemas/`, `fixtures/`, `validation/` | Contracts, schemas, fixtures and historical receipts |
-| `scripts/` | PowerShell and Python helpers; `scripts/development/Bounded-Native.ps1` runs native commands with limits; `scripts/runtime/SkyrimQa.ps1` drives MO2/Skyrim QA sessions |
+| `tools/modops.py` | Modlist CLI (Python standard library only): SKSE loader prediction, Nexus update check, FOMOD-aware installer, plugin and master check |
+| `scripts/` | PowerShell and Python helpers; `scripts/runtime/SkyrimQa.ps1` and `Invoke-QaLaunch.ps1` drive MO2/Skyrim QA sessions; `scripts/development/Bounded-Native.ps1` runs native commands with limits |
 | `Run-*.cmd`, `Start-Here-*.cmd`, `packaging/` | RC-era supervisor launchers checked by `internal/entrycontract`; keep them in place |
 | `docs/` | Documentation; start at `docs/README.md` |
-| `.claude/skills/` | Project skills, also loaded by Pi: `project-maintenance`, `skyrim-runtime-qa` |
+| `.claude/skills/` | Project skills, also loaded by Pi: `project-maintenance`, `skyrim-runtime-qa`, `skyrim-mod-update` |
 
 ## Build and test
 
@@ -32,6 +33,7 @@ go vet ./...
 go test -count=1 ./...
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-PowerShell-Compatibility-DEV5.ps1
 python -B scripts/test_check_public_privacy.py
+python -B -m unittest discover -s tests -p "test_modops.py"
 ```
 
 - Run the affected package tests while iterating and the full suite before each commit.
@@ -62,14 +64,16 @@ GAME_LAUNCH=true
 RUNTIME_QA=true
 CURRENT_RUNTIME_BEHAVIOR=CONTINUE_SKYRIM_MODOPS_FULL_AUTOPILOT
 AUTO_CONTINUE=true
-DLL_LOCK=true
+OWNER_CONFIRMATION_REQUIRED=false
+DLL_LOCK=false
 FINAL_ACCEPT=false
 ```
 
-Within Skyrim-ModOps the owner authorizes: launching SkyrimSE.exe; MO2 read/write; SKSE and SKSE plugin inspection; current-profile read/write; mod install, update, replace, remove, enable and disable; plugin and load-order changes; modlist configuration edits; xEdit, patchers and generators (animation, behavior, LOD, shader, cache); Traditional Chinese localization, fonts, UI and MCM; runtime logging and crash analysis; performance, stability and visual QA; snapshot, rollback and restore.
+Within Skyrim-ModOps the owner authorizes: launching SkyrimSE.exe; MO2 read/write; SKSE and SKSE plugin inspection; profile read/write; mod install, update, replace, remove, enable and disable; native DLL and SKSE plugin changes; plugin and load-order changes; modlist configuration edits; xEdit, patchers and generators (animation, behavior, LOD, shader, cache, textures); Traditional Chinese localization, fonts, UI and MCM; runtime logging and crash analysis; performance, stability and visual QA; snapshot, rollback and restore; deleting unneeded or corrupt files.
 
-- `DLL_LOCK=true`: native DLLs, SKSE plugins included, stay unchanged unless the owner releases the lock for that specific change; even then snapshot and rollback come first.
-- Formal saves and the formal profile stay read-only unless the task explicitly includes an owner-authorized operation with snapshot and rollback. QA saves are disposable.
+- Standing owner grant (2026-09-25): don't ask before deletions, mod or DLL changes, generator runs or profile edits. Act, verify, then report.
+- Snapshot what you change when it is cheap (profile lists, INIs, replaced files) so a bad change can be undone; corrupt generated files may be deleted or regenerated without a backup.
+- Formal saves (baseline `private-evidence/project-final/runtime-preflight/FORMAL-SAVES.json`) are never modified or deleted; re-hash them before and after each runtime session. QA saves are disposable.
 - `FINAL_ACCEPT`, merging to `main` and public release belong to the owner.
 
 ## Roles
