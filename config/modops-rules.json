@@ -14,5 +14,7 @@
  "never_carry": [],
  "owner_wins": [],
  "preserve_keys": [{"mod_glob": "*Display Tweaks*", "file_glob": "skse/plugins/ssedisplaytweaks.ini", "keys": ["*"]},
-  {"mod_glob": "*Yes*Im*Sure*", "file_glob": "skse/plugins/yesimsure*", "keys": ["EnchantmentLearned", "EnchantmentCrafted"]}]
+  {"mod_glob": "*Yes*Im*Sure*", "file_glob": "skse/plugins/yesimsure*", "keys": ["EnchantmentLearned", "EnchantmentCrafted"]}],
+ "glossary": {},
+ "untranslatable": ["\\$\\w+", "[\\W\\d_]*","[A-Z0-9_]{1,5}"]
 }

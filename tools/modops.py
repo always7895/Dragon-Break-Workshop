@@ -12,6 +12,8 @@ Subcommands:
   plugins-check  find active plugins with missing or later-loading masters, and plugins missing from plugins.txt
   overrides      list files of a mod that higher-priority enabled mods override (stale overlays after an update)
   zhtw-check     report interface translation strings still in English or with Simplified-only characters
+  zhtw-queue     export untranslated strings as a queue; import validated translations into the translation mod
+  zhtw-translate translate a queue with a local OpenAI-compatible model (loopback only); output is validated
   retranslate    rebuild a translated plugin from the updated original, copying only its text fields
   overlay-sync   hide, retranslate or merge translation-overlay files that shadow an updated mod
   activate       add plugins to plugins.txt and loadorder.txt as active (LOD plugins stay last)
@@ -34,6 +36,7 @@ import datetime
 import fnmatch
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import re
@@ -288,13 +291,31 @@ def _key_rules(value, key):
     return value
 
 
+def _glossary(value, key):
+    if not isinstance(value, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip() for k, v in value.items()):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must map English terms to non-empty zh-TW terms")
+    return value
+
+
+def _regexes(value, key):
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be a list of regular expressions")
+    for v in value:
+        try:
+            re.compile(v)
+        except re.error as exc:
+            raise ModopsError("RULES_INVALID", f"rules: {key}: bad regular expression {v!r}: {exc}") from None
+    return value
+
+
 RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
                 "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install,
                 "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs,
-                "owner_wins": _key_rules, "preserve_keys": _key_rules}
+                "owner_wins": _key_rules, "preserve_keys": _key_rules, "glossary": _glossary, "untranslatable": _regexes}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
                   "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {},
-                  "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": []}
+                  "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": [], "glossary": {},
+                  "untranslatable": []}
 
 
 def load_rules(path=None) -> dict:
@@ -1277,6 +1298,16 @@ def cmd_plugins_check(args):
 
 # Characters that exist only in Simplified Chinese; ambiguous ones (斗 as in 斗篷, 于, 后, 里, 面) are left out.
 SIMPLIFIED_ONLY = set("这们个为时来说对发会过没还进开关选择设显称装备级务战击伤药书门马龙剑与从众听读写记译让话语认识钱银铁钢锁链宝图帮军护杀给经结绿红蓝黄练")
+# Conservative extension: common Simplified forms that Big5 (cp950) cannot encode, so Traditional text never has them.
+SIMPLIFIED_ONLY |= set("见现当无专业东丝两严丢乐习乡买乱亏产亲亿仅仓侠侦债储兴养兽冲决况冻净减则刚创删别办动劳势区医华单卖卫历压厅县变号吗"
+                       "启员响围国场块坚处头夺奖妈实将尔尘层属岁币师带帐应废库弹张归录彻忆态总恋恶惯户执扩扫扬抢报担拥拦拨挡挥损换掷携摄"
+                       "摆敌数斩断旧晋暂术权条杨枪标栏树样桥梦检楼欢欧毕汇汉汤沟泪泽浅测济浑润涨渐湾温满滚灭灯灵灾炉点热烧爱爷牵犹狮独猎"
+                       "献环琐疗监盖盘着矫码砖础碍积稳穷窃竖笔签简粮紧纠约纪纯纲纳纵线组细织终绑绕络绝统继续维绵综缓编缘缚罚罗罢义职联聪"
+                       "肃肠肤肿胁脑脚脸节芜苍苏荣获莱营萨虑虚虾补衬袭观规视览觉计订讨训议讯讲许论访证评诉诊词试诗诚诞询该详误请诸谁调谈"
+                       "谋谓谜谢谣谨谱贝负贡财责贤败货质贩贪贫购贯贵贸费贺资赋赌赎赏赐赔赖赚赛赞赠赢赵趋跃践踪躯车轨轩转轮软轰轻载轿较辅"
+                       "辆辈辉辑输辖辞辩边达迁迈运远违连迟迹逊递逻遗邓邮邻郑酱酿释鉴针钉钓钟钥钦钻铃铜铠铲铸销锄锅锋错锦键锻镇镜长闪闭问"
+                       "闯闲间闷闸闹闻阅队阳阴阵阶际陆陈险随隐难雾静顶项顺须顽顾顿颁预领频题颜额风飞饥饭饮饰饱饼馆驱驾驻驼验骑骗髅鱼鲁鲜"
+                       "鸟鸣鸭鸿鹰齐齿龟")
 
 
 def read_translation(path: Path) -> list[tuple[str, str]]:
@@ -1292,18 +1323,7 @@ def cmd_zhtw_check(args):
     VFS is what players read.
     """
     mo2 = Path(args.mo2)
-    _, lines, _ = read_modlist(mo2 / "profiles" / args.profile)
-    winners: dict[str, Path] = {}
-    for line in lines:
-        if not line.startswith("+") or line.endswith("_separator"):
-            continue
-        root = mo2 / "mods" / line[1:]
-        folder = next((c for c in root.glob("*") if c.name.lower() == "interface"), None) if root.is_dir() else None
-        for p in folder.rglob("*") if folder else []:
-            rel = p.relative_to(root).as_posix().lower()
-            # the game's own UI strings (interface/translate_english.txt) and each mod's interface/translations/*_english.txt
-            if p.is_file() and (rel == "interface/translate_english.txt" or (rel.startswith("interface/translations/") and rel.endswith("_english.txt"))):
-                winners.setdefault(rel, p)
+    winners = {rel: path for rel, (_, path) in translation_winners(mo2, args.profile).items()}
     files, total_left = [], 0
     for name, path in sorted(winners.items()):
         rows = read_translation(path)
@@ -1320,6 +1340,348 @@ def cmd_zhtw_check(args):
           f"{total_left} English strings left")
     if args.json:
         write_json(args.json, files)
+
+
+# ---------------------------------------------------------------- zhtw-queue / zhtw-translate
+
+# Format tokens a translation must carry over unchanged: printf and {n}/{name} fields, <tags>, $TOKENS, [PageBreak]
+# and escaped \n / \t. A bare "%" (as in "50% damage") is not a token.
+PLACEHOLDER = re.compile(r"%(?:\d+\$)?[-+#0]*\d*(?:\.\d+)?[sdifuxXeEgGc]|%%|\{\d*\}|\{[A-Za-z_]\w*\}|<[^<>]*>|\$[A-Za-z_]\w*"
+                         r"|\[PageBreak\]|\\[nt]")
+
+
+def is_untranslatable(text: str, rules: dict) -> bool:
+    return any(re.fullmatch(p, text or "") for p in rules.get("untranslatable", []))
+
+
+def validate_translation(source: str, target, rules: dict) -> list[str]:
+    """Error codes for a proposed zh-TW string; empty means it passes. Deterministic: no model judges its own output."""
+    if not isinstance(target, str) or not target.strip():
+        return ["EMPTY"]
+    errors, keep = [], is_untranslatable(source, rules)
+    if not has_cjk(target) and not keep:
+        errors.append("NO_CJK")
+    if SIMPLIFIED_ONLY & set(target):
+        errors.append("SIMPLIFIED")
+    if sorted(PLACEHOLDER.findall(source)) != sorted(PLACEHOLDER.findall(target)):
+        errors.append("PLACEHOLDER")
+    ws = lambda s: (s[:len(s) - len(s.lstrip())], s[len(s.rstrip()):])
+    if ws(source) != ws(target):
+        errors.append("WHITESPACE")
+    if re.search(r"[\t\r\n]", target):
+        errors.append("RAW_CONTROL")
+    if source.strip() and not keep and not 0.15 <= len(target) / len(source) <= 3.0:
+        errors.append("LENGTH_RATIO")
+    for term, zh in rules.get("glossary", {}).items():
+        if re.search(r"(?<![A-Za-z])" + re.escape(term) + r"(?![A-Za-z])", source, re.I) and zh not in target:
+            errors.append("GLOSSARY:" + term)
+    return errors
+
+
+def queue_id(file: str, key: str) -> str:
+    return hashlib.sha1(f"{file.lower()}|{key}".encode("utf-8")).hexdigest()
+
+
+def translation_winners(mo2: Path, profile: str) -> dict[str, tuple[str, Path]]:
+    """{lower-case rel: (winning mod, path)} for interface/translate_english.txt and interface/translations/*_english.txt."""
+    _, lines, _ = read_modlist(mo2 / "profiles" / profile)
+    winners: dict[str, tuple[str, Path]] = {}
+    for line in lines:
+        if not line.startswith("+") or line.endswith("_separator"):
+            continue
+        root = mo2 / "mods" / line[1:]
+        folder = next((c for c in root.glob("*") if c.name.lower() == "interface"), None) if root.is_dir() else None
+        for p in sorted(folder.rglob("*")) if folder else []:
+            rel = p.relative_to(root).as_posix().lower()
+            if p.is_file() and (rel == "interface/translate_english.txt" or is_translation_file(rel)):
+                winners.setdefault(rel, (line[1:], p))
+    return winners
+
+
+def read_jsonl(path: Path) -> list:
+    rows = []
+    for n, line in enumerate(Path(path).read_bytes().decode("utf-8").splitlines(), 1):
+        if line.strip():
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                raise ModopsError("JSONL_INVALID", f"{path}:{n}: {exc}") from None
+    report().input(Path(path))
+    return rows
+
+
+def write_jsonl(path: Path, rows):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(Path(path), "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode("utf-8"))
+
+
+def export_queue(mo2: Path, profile: str, rules: dict, overlay_logs=()) -> tuple[list[dict], int]:
+    """(queue rows, excluded count): winning translation keys still in English or with Simplified characters, plus
+    the keys overlay-sync left in English. Keys or texts matching rules.untranslatable are left out."""
+    rows, seen, excluded = [], set(), 0
+
+    def add(file, mod, key, source, current):
+        nonlocal excluded
+        ident = queue_id(file, key)
+        if ident in seen:
+            return
+        seen.add(ident)
+        if is_untranslatable(source, rules):  # matched on the text: every MCM key itself starts with '$'
+            excluded += 1
+            return
+        rows.append({"id": ident, "file": file.lower(), "mod": mod, "key": key, "source": source, "current": current})
+
+    for rel, (mod, path) in sorted(translation_winners(mo2, profile).items()):
+        for key, value in read_translation(path):
+            if (re.search(r"[A-Za-z]{3}", value) and not has_cjk(value)) or SIMPLIFIED_ONLY & set(value):
+                add(rel, mod, key, value, value)
+    for log in overlay_logs:
+        data = json.loads(Path(log).read_bytes().decode("utf-8"))
+        report().input(Path(log))
+        if not isinstance(data, dict) or data.get("schema") != "modops.overlay-log.v1":
+            raise ModopsError("OVERLAY_LOG_INVALID", f"{log}: not a modops.overlay-log.v1")
+        for q in data.get("queue", []):
+            add(q["file"], q["mod"], q["key"], q["source"], q.get("current", q["source"]))
+    return rows, excluded
+
+
+def merge_translation_keys(base: bytes, updates: dict[str, str]) -> bytes:
+    """Replace the values of `updates` keys in a translation file and append the missing ones; every other line keeps
+    its text. Written as UTF-16 LE with BOM and CRLF."""
+    text = base.decode("utf-16") if base[:2] in (b"\xff\xfe", b"\xfe\xff") else base.decode("utf-8-sig")
+    lines = re.split(r"\r?\n", text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    done = set()
+    for i, line in enumerate(lines):
+        key = line.split("\t", 1)[0] if "\t" in line else None
+        if key in updates and key not in done:
+            lines[i] = f"{key}\t{updates[key]}"
+            done.add(key)
+    lines += [f"{k}\t{v}" for k, v in updates.items() if k not in done]
+    return b"\xff\xfe" + "".join(l + "\r\n" for l in lines).encode("utf-16-le")
+
+
+QUEUE_FIELDS = ("id", "file", "key", "source")
+
+
+def check_row(row, rules) -> list[str]:
+    if not isinstance(row, dict) or not all(isinstance(row.get(f), str) for f in QUEUE_FIELDS):
+        return ["BAD_ROW"]
+    if row["id"] != queue_id(row["file"], row["key"]):
+        return ["BAD_ID"]
+    try:
+        safe_rel(row["file"])
+    except ModopsError:
+        return ["BAD_FILE"]
+    if not is_translation_file(row["file"].lower()) and row["file"].lower() != "interface/translate_english.txt":
+        return ["BAD_FILE"]
+    return validate_translation(row["source"], row.get("target"), rules)
+
+
+def cmd_zhtw_queue(args):
+    """export: write the translation queue; import: merge validated translations into rules.translation_mod."""
+    mo2 = Path(args.mo2)
+    rules = load_rules(args.rules)
+    if args.action == "export":
+        if not args.out:
+            raise ModopsError("USAGE", "zhtw-queue export needs --out")
+        rows, excluded = export_queue(mo2, args.profile, rules, args.from_log or [])
+        write_jsonl(Path(args.out), rows)
+        report().add("ZHTW_QUEUE_EXPORTED", "info", str(args.out), f"{len(rows)} strings queued, {excluded} untranslatable left out")
+        print(f"{len(rows)} strings -> {args.out}; {excluded} untranslatable names or codes left out")
+        return
+    if not args.in_file:
+        raise ModopsError("USAGE", "zhtw-queue import needs --in")
+    tmod = rules["translation_mod"]
+    if not tmod:
+        raise ModopsError("NO_TRANSLATION_MOD", "rules.translation_mod is not set")
+    _, lines, _ = read_modlist(mo2 / "profiles" / args.profile)
+    t_name = lookup_ci([l[1:] for l in lines if l[:1] in ("+", "-")], tmod)
+    if t_name is None or ("+" + t_name) not in lines:
+        raise ModopsError("TRANSLATION_MOD_DISABLED", f"{tmod} is not enabled in {args.profile}", "NEEDS_HUMAN")
+    winners = translation_winners(mo2, args.profile)
+    order = [l[1:] for l in lines if l[:1] in ("+", "-")]
+    valid: dict[str, dict[str, str]] = {}
+    remaining = []
+    for row in read_jsonl(Path(args.in_file)):
+        errors = check_row(row, rules)
+        if not errors and row["file"].lower() not in winners and find_ci(mo2 / "mods" / t_name, row["file"]) is None:
+            errors = ["BASE_MISSING"]  # neither the translation mod nor any enabled mod has this file
+        if errors:
+            remaining.append((row if isinstance(row, dict) else {"row": row}) | {"errors": errors})
+        else:
+            valid.setdefault(row["file"].lower(), {})[row["key"]] = row["target"]
+    writes = {}
+    for file, updates in sorted(valid.items()):
+        winner = winners.get(file, (t_name, None))[0]
+        if winner != t_name and order.index(t_name) > order.index(winner):
+            remaining += [{"id": queue_id(file, k), "file": file, "key": k, "target": v, "errors": ["TRANSLATION_MOD_BELOW"]}
+                          for k, v in updates.items()]
+            continue
+        existing = find_ci(mo2 / "mods" / t_name, file)
+        if existing is not None and existing.is_file():  # merge into the translation mod's own copy
+            base, target = existing.read_bytes(), existing
+        else:  # start from the whole winning file: the new copy replaces it in the game's view
+            path = winners[file][1]
+            base, target = path.read_bytes(), mo2 / "mods" / t_name / path.relative_to(mo2 / "mods" / winner)
+        writes[target] = merge_translation_keys(base, updates)
+        report().add("ZHTW_IMPORTED", "info", target.relative_to(mo2).as_posix(), f"{len(updates)} strings")
+        print(f"{'write' if args.apply else 'would write'} {target.relative_to(mo2).as_posix()}: {len(updates)} strings")
+    remaining_path = Path(args.remaining) if args.remaining else Path(args.in_file).with_name(Path(args.in_file).stem + ".remaining.jsonl")
+    write_jsonl(remaining_path, remaining)
+    if remaining:
+        report().human("ZHTW_INVALID_ROWS", f"{len(remaining)} translations failed validation and stay in {remaining_path}")
+    report().add("VALIDATED_NOT_REVIEWED", "info", tmod, f"{sum(len(u) for u in valid.values())} strings passed the validator; "
+                 "validated, not reviewed")
+    print(f"{sum(len(u) for u in valid.values())} valid, {len(remaining)} left in {remaining_path}")
+    if not args.apply or not writes:
+        return
+    require_tools_closed()
+    rels = {p: p.relative_to(mo2).as_posix() for p in writes}
+    snap = auto_snapshot(mo2, "zhtw-import", [], extra=[r for p, r in rels.items() if p.is_file()],
+                         created=[r for p, r in rels.items() if not p.exists()])
+    report().rollback = {"snapshot": str(snap)}
+    for path, data in writes.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, data)
+
+
+LLM_FORBIDDEN = re.compile(r"qwen|qwq|terra", re.I)
+llm_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open  # never through a proxy; tests may replace
+
+
+def check_local_model(base_url: str, model: str, allow_remote: bool = False):
+    """Refuse Qwen-family and Terra models, and any endpoint that is not on this machine unless --allow-remote."""
+    if not model:
+        raise ModopsError("MODEL_MISSING", "name the model with --model or MODOPS_LLM_MODEL")
+    if LLM_FORBIDDEN.search(model):
+        raise ModopsError("MODEL_FORBIDDEN", f"model {model!r} is not permitted for Skyrim-ModOps (Qwen-family and Terra models are refused)")
+    parts = urllib.parse.urlsplit(base_url or "")
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ModopsError("BAD_ENDPOINT", f"not an http(s) endpoint: {base_url!r}; set --endpoint or MODOPS_LLM_BASE_URL")
+    host = parts.hostname
+    try:
+        local = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local = host.lower() == "localhost"
+    if not local and not allow_remote:
+        raise ModopsError("ENDPOINT_NOT_LOCAL", f"{host} is not a loopback address; pass --allow-remote to use it")
+
+
+LLM_SYSTEM = ("You translate Skyrim mod interface strings from English into Traditional Chinese as used in Taiwan (zh-TW). "
+              "Never use Simplified Chinese characters. Keep every placeholder exactly: %s %d %.1f {0} {name} <tags> $TOKENS "
+              "[PageBreak] and the escaped \\n and \\t sequences, and keep leading and trailing spaces. Do not add explanations. "
+              "Reply with only a JSON array of objects {\"id\": ..., \"target\": ...}, one per input row.")
+
+
+def first_json_array(text: str):
+    """The first balanced JSON array in `text` that parses, or None."""
+    for start in (i for i, ch in enumerate(text or "") if ch == "["):
+        depth, in_str, esc = 0, False, False
+        for end in range(start, len(text)):
+            ch = text[end]
+            if in_str:
+                esc, in_str = (False, in_str) if esc else (ch == "\\", ch != '"')
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        value = json.loads(text[start:end + 1])
+                    except json.JSONDecodeError:
+                        break
+                    if isinstance(value, list):
+                        return value
+                    break
+    return None
+
+
+def llm_chat(base_url: str, model: str, messages: list, timeout: float, usage: dict) -> str | None:
+    """One chat/completions request; the reply text, or None when the reply is not the expected JSON shape."""
+    headers = {"Content-Type": "application/json"}
+    if os.environ.get("MODOPS_LLM_API_KEY"):
+        headers["Authorization"] = "Bearer " + os.environ["MODOPS_LLM_API_KEY"]
+    body = json.dumps({"model": model, "temperature": 0, "messages": messages}).encode("utf-8")
+    req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=body, headers=headers)
+    started = time.monotonic()
+    usage["requests"] += 1
+    try:
+        with llm_open(req, timeout=timeout) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as exc:
+        raise ModopsError("LLM_HTTP", f"{base_url}: HTTP {exc.code}") from None
+    except (urllib.error.URLError, OSError) as exc:
+        raise ModopsError("ENDPOINT_UNREACHABLE", f"{base_url}: {exc}") from None
+    finally:
+        usage["seconds"] = round(usage["seconds"] + time.monotonic() - started, 3)
+    try:
+        reply = json.loads(raw.decode("utf-8"))
+        for k in ("prompt_tokens", "completion_tokens"):
+            usage[k] += int((reply.get("usage") or {}).get(k) or 0)
+        return reply["choices"][0]["message"]["content"]
+    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError, ValueError):
+        return None
+
+
+def translate_batch(args, rows: list[dict], rules: dict, usage: dict, retry_errors: dict | None = None) -> dict[str, str]:
+    glossary = rules.get("glossary", {})
+    payload = [{"id": r["id"], "text": r["source"]} | ({"previous_errors": retry_errors[r["id"]]} if retry_errors else {}) for r in rows]
+    system = LLM_SYSTEM + (" Use these fixed terms: " + json.dumps(glossary, ensure_ascii=False) if glossary else "")
+    if retry_errors:
+        system += (" Your previous answer for these rows failed validation; previous_errors lists the codes "
+                   "(PLACEHOLDER, SIMPLIFIED, NO_CJK, WHITESPACE, LENGTH_RATIO, RAW_CONTROL, GLOSSARY:<term>).")
+    content = llm_chat(args.endpoint, args.model, [{"role": "system", "content": system},
+                                                   {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}], args.timeout, usage)
+    answer = first_json_array(content) if content is not None else None
+    if answer is None:
+        return {}
+    return {a["id"]: a["target"] for a in answer if isinstance(a, dict) and isinstance(a.get("id"), str) and isinstance(a.get("target"), str)}
+
+
+def cmd_zhtw_translate(args):
+    """Translate queue rows with a local OpenAI-compatible model; only rows that pass the validator are written."""
+    check_local_model(args.endpoint, args.model, args.allow_remote)
+    if "skyrimse.exe" in [i.lower() for i in running_tools(tasklist_csv())]:
+        raise ModopsError("GAME_RUNNING", "SkyrimSE is running; translation waits so the model never competes with the game for VRAM",
+                          "DEFER")
+    rules = load_rules(args.rules)
+    rows = [r for r in read_jsonl(Path(args.in_file)) if isinstance(r, dict)]
+    bad = [r for r in rows if check_row(r | {"target": "字"}, rules) in (["BAD_ROW"], ["BAD_ID"], ["BAD_FILE"])]
+    if bad:
+        raise ModopsError("QUEUE_INVALID", f"{len(bad)} queue rows lack id/file/key/source or have a wrong id: {bad[:3]}")
+    usage = {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0, "cost_usd": 0}
+    done, remaining = [], []
+    for i in range(0, len(rows), args.batch):
+        batch = rows[i:i + args.batch]
+        answers = translate_batch(args, batch, rules, usage)
+        errors = {r["id"]: (validate_translation(r["source"], answers[r["id"]], rules) if r["id"] in answers else ["NO_ANSWER"]) for r in batch}
+        failed = [r for r in batch if errors[r["id"]]]
+        if failed:  # one retry with the error codes, then the row stays queued
+            again = translate_batch(args, failed, rules, usage, {r["id"]: errors[r["id"]] for r in failed})
+            for r in failed:
+                if r["id"] in again:
+                    answers[r["id"]] = again[r["id"]]
+                    errors[r["id"]] = validate_translation(r["source"], again[r["id"]], rules)
+                else:
+                    errors[r["id"]] = errors[r["id"]] + ["NO_ANSWER_ON_RETRY"]
+        for r in batch:
+            if errors[r["id"]]:
+                remaining.append(r | {"errors": errors[r["id"]]} | ({"proposed": answers[r["id"]]} if r["id"] in answers else {}))
+            else:
+                done.append(r | {"target": answers[r["id"]]})
+    write_jsonl(Path(args.out), done)
+    remaining_path = Path(args.remaining) if args.remaining else Path(args.out).with_name(Path(args.out).stem + ".remaining.jsonl")
+    write_jsonl(remaining_path, remaining)
+    report().add("LLM_USAGE", "info", args.model, json.dumps(usage))
+    if remaining:
+        report().human("ZHTW_UNTRANSLATED", f"{len(remaining)} rows did not pass the validator and stay in {remaining_path}")
+    print(f"{len(done)} validated (not reviewed) -> {args.out}; {len(remaining)} left in {remaining_path}; "
+          f"{usage['requests']} requests, {usage['prompt_tokens']}+{usage['completion_tokens']} tokens, {usage['seconds']} s, cost 0")
 
 
 # ---------------------------------------------------------------- retranslate
@@ -3300,6 +3662,7 @@ def take_snapshot(mo2: Path, profiles, out: Path, ini=False, extra=(), created=(
         (out / rel).write_bytes(data)
         files.append({"src": rel, "copy": rel, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
     added = [r for r in dict.fromkeys(safe_rel(c) for c in created) if not (mo2 / r).exists()]
+    out.mkdir(parents=True, exist_ok=True)
     write_json(out / "manifest.json", {"schema": "modops.snapshot.v1", "created": utc_now(), "mo2": str(mo2.resolve()), "files": files}
                | ({"remove_on_restore": added} if added else {}))
     report().rollback = {"snapshot": str(out)}
@@ -3440,6 +3803,18 @@ def main(argv=None):
     p = sub.add_parser("plugins-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.set_defaults(func=cmd_plugins_check)
     p = sub.add_parser("zhtw-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.add_argument("--show", type=int, default=3)
     p.set_defaults(func=cmd_zhtw_check)
+    p = sub.add_parser("zhtw-queue"); p.add_argument("action", choices=["export", "import"]); p.add_argument("--profile", required=True)
+    p.add_argument("--from", dest="from_log", nargs="*", help="overlay-log.json files whose queued keys are added (export)")
+    p.add_argument("--out", help="queue JSONL to write (export)"); p.add_argument("--in", dest="in_file", help="translated JSONL (import)")
+    p.add_argument("--remaining", help="where rows that fail validation go (default <in>.remaining.jsonl)")
+    p.add_argument("--apply", action="store_true", help="write the translation mod (import)"); p.set_defaults(func=cmd_zhtw_queue)
+    p = sub.add_parser("zhtw-translate"); p.add_argument("--in", dest="in_file", required=True); p.add_argument("--out", required=True)
+    p.add_argument("--endpoint", default=os.environ.get("MODOPS_LLM_BASE_URL", ""), help="OpenAI-compatible base URL (MODOPS_LLM_BASE_URL)")
+    p.add_argument("--model", default=os.environ.get("MODOPS_LLM_MODEL", ""), help="model id (MODOPS_LLM_MODEL)")
+    p.add_argument("--allow-remote", action="store_true", help="allow a non-loopback endpoint")
+    p.add_argument("--batch", type=int, default=30); p.add_argument("--timeout", type=float, default=300)
+    p.add_argument("--remaining", help="where rows that fail validation go (default <out>.remaining.jsonl)")
+    p.set_defaults(func=cmd_zhtw_translate)
     p = sub.add_parser("retranslate"); p.add_argument("new"); p.add_argument("translated"); p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_retranslate)
     p = sub.add_parser("overlay-sync"); p.add_argument("--profile", required=True); p.add_argument("--install-report")
