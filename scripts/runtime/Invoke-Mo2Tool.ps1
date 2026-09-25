@@ -38,6 +38,18 @@ function Write-RunJson {
   [IO.File]::WriteAllText($Out, ($result | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
 }
 
+# The tool keeps its log open for writing, so File.ReadAllText (FileShare.Read) fails with a sharing violation.
+function Read-SharedText([string]$Path) {
+  $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+  try { $reader = New-Object IO.StreamReader($stream, $true); $reader.ReadToEnd() } finally { $stream.Dispose() }
+}
+
+function Test-DoneLine {
+  if ($result.done_seen -or -not $DonePattern -or -not $LogPath -or -not (Test-Path -LiteralPath $LogPath)) { return }
+  if ((Get-Item -LiteralPath $LogPath).LastWriteTime -lt $start.AddSeconds(-2)) { return }
+  if ((Read-SharedText $LogPath) -match $DonePattern) { $result.done_seen = $true; $script:doneAt = Get-Date }
+}
+
 function Stop-Tool([string]$Why) {
   if ($tool -and -not $tool.HasExited) {
     Stop-Process -Id $tool.Id -Force -ErrorAction SilentlyContinue
@@ -53,7 +65,7 @@ try {
   }
   $mo2 = Start-Process -FilePath (Join-Path $script:Mo2Root 'ModOrganizer.exe') -ArgumentList $argLine -PassThru
   $deadline = $start.AddSeconds($TimeoutSec)
-  $doneAt = $null
+  $script:doneAt = $null
   while ((Get-Date) -lt $deadline) {
     if (-not $tool) {
       $tool = Get-Process -Name $image -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -ge $start.AddSeconds(-2) } | Select-Object -First 1
@@ -62,13 +74,7 @@ try {
     }
     if ($tool) {
       if ($tool.HasExited) { break }
-      if ($CloseOnDone -and -not $result.done_seen -and $LogPath -and (Test-Path -LiteralPath $LogPath)) {
-        $log = Get-Item -LiteralPath $LogPath
-        if ($log.LastWriteTime -ge $start.AddSeconds(-2)) {
-          $text = [IO.File]::ReadAllText($LogPath)
-          if ($DonePattern -and $text -match $DonePattern) { $result.done_seen = $true; $doneAt = Get-Date }
-        }
-      }
+      if ($CloseOnDone) { Test-DoneLine }
       $found = @(Get-QaDialogs $tool)
       if ($found.Count) {
         $unknown = @($found | Where-Object { -not $SuccessDialog -or $_ -notmatch $SuccessDialog })
@@ -82,7 +88,7 @@ try {
         $result.dialogs += @($found | ForEach-Object { [ordered]@{ text = $_; action = 'dismissed' } })
       }
       # The done line was logged but the tool stays open with no dialog: ask its window to close, then stop it.
-      if ($doneAt -and ((Get-Date) - $doneAt).TotalSeconds -gt 60) {
+      if ($script:doneAt -and ((Get-Date) - $script:doneAt).TotalSeconds -gt 60) {
         [void]$tool.CloseMainWindow()
         if (-not $tool.WaitForExit(30000)) { Stop-Tool 'closed after the done line' ; $result.error = $null }
         break
@@ -97,6 +103,8 @@ try {
     $code = 4
     throw 'TIMEOUT'
   }
+  # The tool may write the done line and exit between two polls.
+  if ($CloseOnDone) { Test-DoneLine }
   $result.exit_code = $tool.ExitCode
   $code = 0
 } catch {

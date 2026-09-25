@@ -1,6 +1,8 @@
 """generate: rules-driven Pandora and PGPatcher runs with a stubbed MO2 tool runner, log checks and rollback (M09)."""
 import json
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -80,6 +82,26 @@ class PartsTests(unittest.TestCase):
                     good | {"triggers": ["a/{b"]}, {k: v for k, v in good.items() if k != "log"}):
             with self.assertRaises(modops.ModopsError):
                 modops._generators({"pandora": bad}, "generators")
+
+    @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell 5.1 is not available")
+    def test_invoke_script_reads_a_log_the_tool_holds_open(self):
+        # PGPatcher keeps its log open for writing; the done-line check must still read it (and not raise).
+        script = (ROOT / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1").as_posix()
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp, "PGPatcher.log")
+            probe = Path(tmp, "probe.ps1")
+            probe.write_bytes(("﻿$ErrorActionPreference = 'Stop'\n"
+                               "$ast = [Management.Automation.Language.Parser]::ParseFile('" + script + "', [ref]$null, [ref]$null)\n"
+                               "foreach ($f in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and "
+                               "$n.Name -in 'Read-SharedText', 'Test-DoneLine' }, $true)) { . ([scriptblock]::Create($f.Extent.Text)) }\n"
+                               "$LogPath = '" + log.as_posix() + "'; $DonePattern = 'PGPatcher took (\d+) seconds'\n"
+                               "$start = (Get-Date).AddMinutes(-1); $result = [ordered]@{ done_seen = $false }\n"
+                               "$w = [IO.File]::Open($LogPath, 'Create', 'Write', 'ReadWrite')\n"
+                               "$b = [Text.Encoding]::UTF8.GetBytes(\"[info] PGPatcher took 63 seconds to complete`n\"); $w.Write($b, 0, $b.Length); $w.Flush()\n"
+                               "try { Test-DoneLine; 'DONE=' + $result.done_seen } finally { $w.Dispose() }\n").encode("utf-8"))
+            proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
+                                  capture_output=True, text=True, timeout=120)
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "DONE=True"), proc.stderr)
 
     def test_invoke_script_has_bom_and_no_invoke_expression(self):
         data = (ROOT / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1").read_bytes()
