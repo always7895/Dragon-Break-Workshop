@@ -16,5 +16,13 @@
  "preserve_keys": [{"mod_glob": "*Display Tweaks*", "file_glob": "skse/plugins/ssedisplaytweaks.ini", "keys": ["*"]},
   {"mod_glob": "*Yes*Im*Sure*", "file_glob": "skse/plugins/yesimsure*", "keys": ["EnchantmentLearned", "EnchantmentCrafted"]}],
  "glossary": {},
- "untranslatable": ["\\$\\w+", "[\\W\\d_]*","[A-Z0-9_]{1,5}"]
+ "untranslatable": ["\\$\\w+", "[\\W\\d_]*", "[A-Z0-9_]{1,5}"],
+ "generators": {
+  "pandora": {"executable": "Pandora", "output_mod": "Pandora Output", "log": "{output}/Engine.log", "verify": "pandora_log",
+   "timeout_s": 900, "triggers": ["Nemesis_Engine/**", "Pandora_Engine/**", "meshes/actors/**/behaviors/**", "meshes/**/animations/**"]},
+  "pgpatcher": {"executable": "PGPatcher", "args": "--autostart", "output_mod": "PGPatcher Output", "log": "{exe_dir}/log/PGPatcher.log",
+   "verify": "pg_plugins", "timeout_s": 3600, "done_pattern": "PGPatcher took (\\d+) seconds", "close_on_done": true,
+   "disable_during_run": ["DynDOLOD Output*", "TexGen Output*", "PGPatcher Output*"], "deactivate_plugins": ["DynDOLOD.esp", "Occlusion.esp"],
+   "triggers": ["textures/**/*_{p,m,rmaos,n,g}.dds", "textures/pbr/**", "meshes/**/*.nif"]}
+ }
 }

@@ -19,6 +19,7 @@ Subcommands:
   activate       add plugins to plugins.txt and loadorder.txt as active (LOD plugins stay last)
   set-state      enable or disable mods in profile modlist.txt files
   probe-profile  copy a profile and enable one variant of every disabled SKSE-DLL mod for a load probe
+  generate       rerun Pandora or PGPatcher (rules.generators) through MO2, verify the output, roll back on failure
   snapshot       copy profile lists (and optionally ModOrganizer.ini or mod files) with a SHA256 manifest
   restore        verify a snapshot against its manifest, then write it back and re-hash the destinations
 
@@ -308,14 +309,56 @@ def _regexes(value, key):
     return value
 
 
+GENERATOR_REQUIRED = {"executable", "output_mod", "log", "timeout_s", "verify", "triggers"}
+GENERATOR_OPTIONAL = {"args", "disable_during_run", "deactivate_plugins", "done_pattern", "close_on_done", "success_dialog", "tool_image"}
+
+
+def _generators(value, key):
+    if not isinstance(value, dict):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be an object of generator name -> settings")
+    for name, gen in value.items():
+        where = f"{key}.{name}"
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or not isinstance(gen, dict):
+            raise ModopsError("RULES_INVALID", f"rules: {where}: lower-case name and an object required")
+        if GENERATOR_REQUIRED - set(gen) or set(gen) - GENERATOR_REQUIRED - GENERATOR_OPTIONAL:
+            raise ModopsError("RULES_INVALID", f"rules: {where} needs {sorted(GENERATOR_REQUIRED)} and may add {sorted(GENERATOR_OPTIONAL)}")
+        for k in ("executable", "output_mod", "log"):
+            _text(gen[k], where + "." + k)
+        check_mod_name(gen["output_mod"])
+        if gen["verify"] not in ("pandora_log", "pg_plugins"):
+            raise ModopsError("RULES_INVALID", f"rules: {where}.verify is pandora_log or pg_plugins")
+        if not isinstance(gen["timeout_s"], int) or isinstance(gen["timeout_s"], bool) or gen["timeout_s"] <= 0:
+            raise ModopsError("RULES_INVALID", f"rules: {where}.timeout_s must be a positive integer")
+        if not isinstance(gen.get("close_on_done", False), bool) or not isinstance(gen.get("args", ""), str):
+            raise ModopsError("RULES_INVALID", f"rules: {where}: close_on_done is true/false and args a string")
+        if gen.get("close_on_done") and not gen.get("done_pattern"):
+            raise ModopsError("RULES_INVALID", f"rules: {where}: close_on_done needs a done_pattern")
+        for k in ("disable_during_run", "deactivate_plugins"):
+            _globs(gen.get(k, []), where + "." + k)
+        _regexes(gen.get("success_dialog", []), where + ".success_dialog")
+        if "done_pattern" in gen:
+            _regexes([gen["done_pattern"]], where + ".done_pattern")
+        if "tool_image" in gen:
+            _text(gen["tool_image"], where + ".tool_image")
+        if not isinstance(gen["triggers"], list) or not gen["triggers"] or not all(isinstance(t, str) and t for t in gen["triggers"]):
+            raise ModopsError("RULES_INVALID", f"rules: {where}.triggers must be a non-empty list of path globs")
+        for t in gen["triggers"]:
+            try:
+                path_glob(t)
+            except re.error as exc:
+                raise ModopsError("RULES_INVALID", f"rules: {where}.triggers: {exc}") from None
+    return value
+
+
 RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
                 "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install,
                 "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs,
-                "owner_wins": _key_rules, "preserve_keys": _key_rules, "glossary": _glossary, "untranslatable": _regexes}
+                "owner_wins": _key_rules, "preserve_keys": _key_rules, "glossary": _glossary, "untranslatable": _regexes,
+                "generators": _generators}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
                   "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {},
                   "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": [], "glossary": {},
-                  "untranslatable": []}
+                  "untranslatable": [], "generators": {}}
 
 
 def load_rules(path=None) -> dict:
@@ -1233,9 +1276,9 @@ def plugin_masters(path: Path) -> list[str]:
     return masters
 
 
-def cmd_plugins_check(args):
-    mo2 = Path(args.mo2)
-    profile = mo2 / "profiles" / args.profile
+def plugin_problems(mo2: Path, profile_name: str, lod_last) -> tuple[list[tuple[str, str, str]], int]:
+    """(problems as (kind, plugin, detail), number of active plugins checked) for one profile."""
+    profile = mo2 / "profiles" / profile_name
     _, lines, _ = read_modlist(profile)
     # modlist.txt lists the highest priority first; the winner of a file is the first enabled mod that has it.
     providers = {}
@@ -1277,7 +1320,6 @@ def cmd_plugins_check(args):
     for name, src in sorted(providers.items()):
         if name not in listed and src.parent.name != "Data":
             problems.append(("NOT_IN_PLUGINS_TXT", src.name, src.parent.name))
-    lod_last = load_rules(args.rules)["lod_last"]
     for list_name in ("plugins.txt", "loadorder.txt"):
         path = profile / list_name
         names = [l.lstrip("*") for l in path.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")] if path.is_file() else []
@@ -1285,10 +1327,16 @@ def cmd_plugins_check(args):
         for i, n in enumerate(names):
             if others and name_matches(n, lod_last) and i < others[-1]:
                 problems.append(("LOD_NOT_LAST", n, f"{names[others[-1]]} loads after it ({list_name})"))
+    return problems, len(load)
+
+
+def cmd_plugins_check(args):
+    mo2 = Path(args.mo2)
+    problems, checked = plugin_problems(mo2, args.profile, load_rules(args.rules)["lod_last"])
     for kind, plugin, detail in problems:
         report().add(kind, "error", plugin, detail)
         print(f"{kind:20} {plugin:50} {detail}")
-    print(f"{len(load)} active plugins checked; {len(problems)} problems")
+    print(f"{checked} active plugins checked; {len(problems)} problems")
     if args.json:
         write_json(args.json, [dict(kind=k, plugin=p, detail=d) for k, p, d in problems])
     return 1 if problems else 0
@@ -3566,6 +3614,322 @@ def cmd_config_merge(args):
         write_json(path, {**log, "pairs": [pair]})
 
 
+# ---------------------------------------------------------------- generate (Pandora, PGPatcher)
+
+def path_glob(pattern: str) -> re.Pattern:
+    """A case-insensitive path glob: '**/' spans folders (or none), '*' and '?' stay inside one folder, {a,b} alternates."""
+    out, i = [], 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+            continue
+        if pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+            continue
+        if ch == "*":
+            out.append("[^/]*")
+        elif ch == "?":
+            out.append("[^/]")
+        elif ch == "{":
+            end = pattern.find("}", i)
+            if end < 0:
+                raise re.error(f"unclosed brace in {pattern!r}")
+            out.append("(?:" + "|".join(re.escape(p) for p in pattern[i + 1:end].split(",")) + ")")
+            i = end + 1
+            continue
+        else:
+            out.append(re.escape(ch))
+        i += 1
+    return re.compile("".join(out), re.I)
+
+
+def triggered_by(gen: dict, changed: dict[str, list[str]]) -> list[str]:
+    """'mod/path' of changed files that match the generator's trigger globs."""
+    pats = [path_glob(t) for t in gen["triggers"]]
+    return [f"{mod}/{rel}" for mod, rels in changed.items() for rel in rels if any(p.fullmatch(rel) for p in pats)]
+
+
+def changed_mods(mo2: Path, entries) -> dict[str, list[str]]:
+    """Files of the installed mods and of the old mods they replaced (still in mods/), as lower-case posix paths."""
+    folders = [d.name for d in (mo2 / "mods").iterdir() if d.is_dir()]
+    names = []
+    for e in entries:
+        names.append(e["folder"])
+        names += [n for n in set((e.get("replaced") or {}).values()) | {(e.get("entry") or {}).get("old") or ""} if n]
+    return {m: sorted(mod_files(mo2 / "mods" / m)) for m in dict.fromkeys(lookup_ci(folders, n) for n in names) if m}
+
+
+def ini_values(path: Path) -> dict[str, str]:
+    """key=value lines of a sectionless ini (Nemesis/Pandora info.ini)."""
+    out = {}
+    for line in path.read_bytes().decode("utf-8-sig", "replace").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out.setdefault(k.strip().lower(), v.strip())
+    return out
+
+
+def pandora_codes(mo2: Path, lines: list[str], output_mod: str) -> list[tuple[str, str]]:
+    """(code, name) of every Nemesis_Engine/mod/<code>/info.ini in enabled mods, in modlist order (first provider wins)."""
+    found: dict[str, str] = {}
+    for line in lines:
+        if not line.startswith("+") or line.endswith("_separator") or line[1:].lower() == output_mod.lower():
+            continue
+        base = find_ci(mo2 / "mods" / line[1:], "Nemesis_Engine/mod")
+        for code_dir in sorted(base.iterdir()) if base is not None and base.is_dir() else []:
+            info = find_ci(code_dir, "info.ini")
+            if code_dir.is_dir() and info is not None and info.is_file() and code_dir.name.lower() not in found:
+                found[code_dir.name.lower()] = (code_dir.name, ini_values(info).get("name", code_dir.name))
+    return list(found.values())
+
+
+def active_mods(previous, codes: list[tuple[str, str]]) -> tuple[list[dict], list[str]]:
+    """(ActiveMods.json rows, removed codes): the previous order and active flags are kept, codes no enabled mod
+    provides any more are dropped, new codes are appended in modlist order, priorities are renumbered 1..n."""
+    have = {c.lower(): c for c, _ in codes}
+    prev = [(str(r.get("code", "")), r.get("active", True) is not False) for r in previous or [] if isinstance(r, dict)]
+    rows, seen = [], set()
+    for code, active in prev:
+        if code.lower() in have and code.lower() not in seen:
+            rows.append((have[code.lower()], active))
+            seen.add(code.lower())
+    rows += [(c, True) for c, _ in codes if c.lower() not in seen]
+    removed = [c for c, _ in prev if c.lower() not in have]
+    return [{"code": c, "active": a, "priority": i} for i, (c, a) in enumerate(rows, 1)], removed
+
+
+PANDORA_MOD_LINE = re.compile(r"^\s*\w+\s*:\s*Pandora Mod \d+ : (.+?)\s*$")
+
+
+def verify_pandora_log(text: str, expected: list[str]) -> tuple[list[str], list[str]]:
+    """(problems, extra names): exactly one 'Pandora Mod N : <name>' line per expected name and no ERROR/FATAL line.
+    Names the engine adds by itself (Pandora Base) are extra, not problems. No mod line at all fails closed."""
+    names = [re.sub(r"\s+-\s+v\.[\w.\-]+$", "", m.group(1)) for m in map(PANDORA_MOD_LINE.match, text.splitlines()) if m]
+    problems = [] if names else ["no 'Pandora Mod N : <name>' line in the log"]
+    for name in expected:
+        if names.count(name) != 1:
+            problems.append(f"{names.count(name)} lines for {name!r}")
+    problems += [f"log: {l.strip()[:200]}" for l in text.splitlines() if re.match(r"^\s*(ERROR|FATAL)\b", l)]
+    return problems, [n for n in names if n not in expected]
+
+
+def verify_pg_output(output: Path, log_text: str | None) -> list[str]:
+    plugins = sorted(p for p in output.iterdir() if p.is_file() and re.fullmatch(r"(?i)PG_.*\.esp", p.name)) if output.is_dir() else []
+    problems = [] if plugins else ["no PG_*.esp in the output"]
+    for p in plugins:
+        try:
+            plugin_masters(p)
+        except (ValueError, OSError) as exc:
+            problems.append(f"{p.name}: {exc}")
+    if log_text is None:
+        problems.append("the log was not written")
+    else:
+        problems += [f"log: {l.strip()[:200]}" for l in log_text.splitlines() if "[error]" in l.lower()]
+    return problems
+
+
+def run_mo2_tool(mo2: Path, profile: str, executable: str, arguments: str | None, log: Path | None, gen: dict, image: str,
+                 out_json: Path) -> dict:
+    """Run a configured MO2 executable through scripts/runtime/Invoke-Mo2Tool.ps1 and return its run.json."""
+    script = Path(__file__).resolve().parents[1] / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1"
+    shell = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    argv = [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Mo2Root", str(mo2),
+            "-ProfileName", profile, "-Executable", executable, "-ToolImage", image, "-TimeoutSec", str(gen["timeout_s"]), "-Out", str(out_json)]
+    if arguments:
+        argv += ["-Arguments", arguments]
+    if log is not None:
+        argv += ["-LogPath", str(log)]
+    if gen.get("done_pattern"):
+        argv += ["-DonePattern", gen["done_pattern"]]
+    if gen.get("close_on_done"):
+        argv.append("-CloseOnDone")
+    if gen.get("success_dialog"):
+        argv += ["-SuccessDialog", "|".join(f"(?:{p})" for p in gen["success_dialog"])]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=gen["timeout_s"] + 600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"script_exit": None, "error": f"{type(exc).__name__}: {exc}"}
+    try:
+        data = json.loads(out_json.read_bytes().decode("utf-8-sig")) if out_json.is_file() else {}
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        data = {"error": f"run.json unreadable: {exc}"}
+    return (data if isinstance(data, dict) else {}) | {"script_exit": proc.returncode, "stderr": proc.stderr[-2000:]}
+
+
+tool_runner = run_mo2_tool  # tests replace this
+
+
+def run_problems(run: dict, gen: dict) -> list[str]:
+    if run.get("script_exit") == 3:
+        return [f"DIALOG_UNKNOWN: {run.get('dialogs')}"]
+    if run.get("script_exit") != 0:
+        return [f"the tool run failed (script exit {run.get('script_exit')}): {run.get('error') or run.get('stderr') or ''}".strip()]
+    if gen.get("close_on_done"):
+        return [] if run.get("done_seen") else ["the done line never appeared in the log"]
+    return [] if run.get("exit_code") == 0 else [f"the tool exited with {run.get('exit_code')}"]
+
+
+def dir_bytes(path: Path) -> int:
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file()) if path.is_dir() else 0
+
+
+def cmd_generate(args):
+    """Rerun a generator (rules.generators) with its inputs set up, verify the output, and roll back on failure."""
+    mo2 = Path(args.mo2)
+    rules = load_rules(args.rules)
+    gen = rules["generators"].get(args.name)
+    if gen is None:
+        raise ModopsError("GENERATOR_UNKNOWN", f"no rules.generators.{args.name}; known: {sorted(rules['generators'])}")
+    if args.changed_from:
+        hits = triggered_by(gen, changed_mods(mo2, load_install_report(Path(args.changed_from))))
+        if not hits:
+            report().skipped = True
+            report().add("NOT_TRIGGERED", "info", args.name, "no changed file matches the generator's triggers")
+            print(f"{args.name}: not triggered by the changed mods; skipped")
+            return
+        report().add("TRIGGERED", "info", args.name, f"{len(hits)} changed files, e.g. {hits[:3]}")
+    profile_dir = mo2 / "profiles" / args.profile
+    _, lines, _ = read_modlist(profile_dir)
+    output = mo2 / "mods" / gen["output_mod"]
+    disable = [l[1:] for l in lines if l.startswith("+") and not l.endswith("_separator") and name_matches(l[1:], gen.get("disable_during_run", []))]
+    plugins_txt = profile_dir / "plugins.txt"
+    active = [l[1:] for l in list_lines(plugins_txt.read_bytes() if plugins_txt.is_file() else b"") if l.startswith("*")]
+    deactivate = [p for p in active if name_matches(p, gen.get("deactivate_plugins", []))]
+    ini = mo2 / "ModOrganizer.ini"
+    exes = Executables(ini.read_bytes()) if ini.is_file() else Executables(b"")
+    entry = next((n for n in sorted(exes.fields) if (exes.get(n, "title")[0] or "").lower() == gen["executable"].lower()), None)
+    if entry is None:
+        raise ModopsError("EXECUTABLE_UNKNOWN", f"ModOrganizer.ini has no executable titled {gen['executable']!r}")
+    binary = exes.get(entry, "binary")[0] or ""
+    if not binary:
+        raise ModopsError("EXECUTABLE_UNKNOWN", f"the {gen['executable']!r} executable in ModOrganizer.ini has no readable binary")
+    image = gen.get("tool_image") or Path(binary.replace("\\", "/")).name
+    arguments = gen["args"] if "args" in gen else rules["executables"].get(gen["executable"], exes.get(entry, "arguments")[0] or "")
+    arguments = (arguments or "").replace("{mods}", str(mo2 / "mods"))
+    log = Path(gen["log"].replace("{output}", str(output)).replace("{mods}", str(mo2 / "mods"))
+               .replace("{exe_dir}", str(Path(binary.replace("\\", "/")).parent)))
+    log = log if log.is_absolute() else mo2 / log  # a relative log path is read inside the instance, never the working folder
+    print(f"{args.name}: run '{gen['executable']}' ({image}) {arguments}\n  disable during the run: {disable}\n  deactivate: {deactivate}\n"
+          f"  output {gen['output_mod']} (kept as rollback until verified)\n  log {log}")
+    if not args.apply:
+        return
+    require_tools_closed()
+    free, need = shutil.disk_usage(mo2 / "mods").free, 2 * dir_bytes(output)
+    if free < need:
+        raise ModopsError("DISK_SPACE", f"{free} bytes free on the mods volume; the run needs at least {need} (2x the old output)")
+    lod_last = rules["lod_last"]
+    baseline = None
+    if gen["verify"] == "pg_plugins":
+        try:
+            baseline = {(k, p) for k, p, _ in plugin_problems(mo2, args.profile, lod_last)[0]}
+        except OSError as exc:
+            raise ModopsError("PLUGINS_CHECK_UNAVAILABLE", f"plugins-check cannot run before the generator: {exc}") from None
+    snap = auto_snapshot(mo2, f"generate-{args.name}", [args.profile], ini=ini.is_file())
+    report().rollback = {"snapshot": str(snap)}
+    rollback_dir = output.with_name(f"{gen['output_mod']} rollback {datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')}")
+    state = {"renamed": False, "created": False}
+
+    def restore_lists():
+        for src, data, _ in read_snapshot(snap, mo2, [f"profiles/{args.profile}/*"]):
+            atomic_write(mo2 / src, data)
+
+    def undo(why: str):
+        failed = []
+        steps = [("put back the profile lists", restore_lists)]
+        if state["created"]:
+            steps.append((f"remove the new {output.name}", lambda: shutil.rmtree(output) if output.exists() else None))
+        if state["renamed"]:
+            steps.append((f"rename {rollback_dir.name} back", lambda: os.rename(rollback_dir, output)))
+        for what, step in steps:
+            try:
+                step()
+            except (OSError, ModopsError) as err:
+                failed.append(f"{what}: {err}")
+        if failed:
+            raise ModopsError("ROLLBACK_FAILED", f"{args.name} failed ({why}) and the rollback did not complete: {'; '.join(failed)}",
+                              "ROLLBACK_FAILED")
+
+    started = time.time()
+    try:
+        path, lines, nl = read_modlist(profile_dir)
+        write_modlist(path, [("-" + l[1:]) if l[:1] == "+" and l[1:] in disable else l for l in lines], nl)
+        if deactivate:
+            edit_plugins(mo2, args.profile, {p: False for p in deactivate}, lod_last)
+        if output.exists():
+            os.rename(output, rollback_dir)
+            state["renamed"] = True
+        output.mkdir()
+        state["created"] = True
+        if state["renamed"] and (rollback_dir / "meta.ini").is_file():
+            shutil.copy2(rollback_dir / "meta.ini", output / "meta.ini")
+        expected = []
+        if gen["verify"] == "pandora_log":
+            previous_file = find_ci(rollback_dir, "Pandora_Engine/ActiveMods.json") if state["renamed"] else None
+            try:
+                previous = json.loads(previous_file.read_bytes().decode("utf-8-sig")) if previous_file is not None else None
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                previous = None
+                report().add("ACTIVE_MODS_UNREADABLE", "warn", str(previous_file), "the previous ActiveMods.json could not be read; "
+                             "codes are listed in modlist order")
+            codes = pandora_codes(mo2, lines, gen["output_mod"])
+            rows, removed = active_mods(previous, codes)
+            for code in removed:
+                report().add("CODE_REMOVED", "info", code, "no enabled mod provides this Pandora patch any more")
+            names = {c.lower(): n for c, n in codes}
+            expected = [names[r["code"].lower()] for r in rows if r["active"]]
+            (output / "Pandora_Engine").mkdir()
+            atomic_write(output / "Pandora_Engine" / "ActiveMods.json", json.dumps(rows, indent=2).replace("\n", "\r\n").encode("utf-8"))
+        run = tool_runner(mo2, args.profile, gen["executable"], arguments or None, log, gen, image, snap / "run.json")
+        report().add("TOOL_RUN", "info", gen["executable"], json.dumps({k: run.get(k) for k in ("script_exit", "exit_code", "seconds",
+                                                                                            "done_seen", "dialogs", "remaining_processes")}))
+        restore_lists()
+        problems = run_problems(run, gen)
+        log_text = log.read_bytes().decode("utf-8", "replace") if log.is_file() and log.stat().st_mtime >= started - 2 else None
+        if gen["verify"] == "pandora_log":
+            if log_text is None:
+                problems.append(f"the log {log} was not written by this run")
+            else:
+                found, extra = verify_pandora_log(log_text, expected)
+                problems += found
+                if extra:
+                    report().add("PANDORA_EXTRA_MODS", "info", args.name, f"engine-provided entries: {extra}")
+            if not any(p.suffix.lower() == ".hkx" and p.stat().st_mtime >= started - 2 for p in output.rglob("*") if p.is_file()):
+                problems.append("no .hkx file was written by this run")
+        else:
+            problems += verify_pg_output(output, log_text)
+            if not problems:
+                listed = {l.lstrip("*").lower() for l in list_lines(plugins_txt.read_bytes() if plugins_txt.is_file() else b"")}
+                new = [p.name for p in sorted(output.iterdir()) if p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")
+                       and p.name.lower() not in listed]
+                if new:
+                    edit_plugins(mo2, args.profile, {p: True for p in new}, lod_last)
+                    report().add("PLUGIN_ACTIVATED", "info", args.name, f"new output plugins listed active: {new}")
+                after = {(k, p): d for k, p, d in plugin_problems(mo2, args.profile, lod_last)[0]}
+                problems += [f"plugins-check {k} {p}: {d}" for (k, p), d in after.items() if (k, p) not in baseline]
+    except BaseException as exc:
+        undo(f"{type(exc).__name__}: {exc}")
+        raise
+    if problems:
+        undo("verification failed")
+        for p in problems:
+            report().add("GENERATOR_VERIFY", "error", args.name, p)
+        print(f"{args.name}: FAIL, rolled back:\n  " + "\n  ".join(problems))
+        return
+    report().add("GENERATED", "info", args.name, f"{gen['output_mod']} rebuilt in {round(time.time() - started)} s")
+    if gen["verify"] == "pg_plugins":
+        overlay_sync(mo2, args.profile, [(gen["output_mod"], rollback_dir.name if state["renamed"] else None)], rules, True)
+        report().add("LOD_REGEN_SUGGESTED", "warn", args.name, "DynDOLOD/TexGen outputs were built from the previous textures; "
+                     "regenerate them by hand when LOD matters")
+    if state["renamed"]:
+        shutil.rmtree(rollback_dir, ignore_errors=True)
+        if rollback_dir.exists():
+            report().add("ROLLBACK_NOT_DELETED", "warn", rollback_dir.name, "delete it after closing whatever holds its files")
+    print(f"{args.name}: PASS")
+
+
 # ---------------------------------------------------------------- set-state / probe-profile
 
 def cmd_set_state(args):
@@ -3827,6 +4191,9 @@ def main(argv=None):
     p = sub.add_parser("set-state"); p.add_argument("state", choices=["enable", "disable"]); p.add_argument("mods", nargs="*"); p.add_argument("--from-file")
     p.add_argument("--profile", nargs="+", required=True); p.set_defaults(func=cmd_set_state)
     p = sub.add_parser("probe-profile"); p.add_argument("--source", required=True); p.add_argument("--name", required=True); p.add_argument("--exclude", nargs="*", default=[]); p.set_defaults(func=cmd_probe_profile)
+    p = sub.add_parser("generate"); p.add_argument("name", help="a rules.generators entry, e.g. pandora or pgpatcher")
+    p.add_argument("--profile", required=True); p.add_argument("--changed-from", help="install report; skip when no changed file triggers it")
+    p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_generate)
     p = sub.add_parser("snapshot"); p.add_argument("--profile", nargs="+", required=True); p.add_argument("--ini", action="store_true")
     p.add_argument("--file", nargs="*", help="extra MO2-relative files or folders"); p.add_argument("--out", required=True); p.set_defaults(func=cmd_snapshot)
     p = sub.add_parser("restore"); p.add_argument("snapshot"); p.add_argument("--only", nargs="*", help="restore only sources matching these globs")
