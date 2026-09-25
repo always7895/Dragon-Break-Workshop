@@ -232,6 +232,16 @@ class GenerateTests(unittest.TestCase):
         self.assertIn("PLUGIN_ACTIVATED", codes)
         self.assertIn("LOD_REGEN_SUGGESTED", codes)
 
+    def test_profile_name_with_glob_characters_is_restored(self):
+        # A profile such as "QA [v2]" must not be read as a glob when the lists are put back after the run.
+        (self.mo2 / "profiles" / "QA").rename(self.mo2 / "profiles" / "QA [v2]")
+        out = self.tmp / "stage.json"
+        with mock.patch.object(modops, "tool_runner", lambda *a: {"script_exit": 1}), mock.patch.object(modops, "GAME_DATA", str(self.data)):
+            code = run(["--mo2", str(self.mo2), "--rules", str(self.rules), "--report", str(out), "generate", "pgpatcher",
+                        "--profile", "QA [v2]", "--apply"])
+        self.assertEqual((code, json.loads(out.read_text(encoding="utf-8"))["status"]), (1, "FAIL"))
+        self.assertEqual({n: (self.mo2 / "profiles" / "QA [v2]" / n).read_bytes() for n in self.lists}, self.lists)
+
     def test_dry_run_changes_nothing(self):
         before = tree_hashes(self.mo2)
         out = self.tmp / "stage.json"

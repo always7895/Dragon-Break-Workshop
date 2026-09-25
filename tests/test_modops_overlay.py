@@ -164,6 +164,19 @@ class OverlaySyncTests(unittest.TestCase):
         self.assertIn("RETRANSLATE_VERIFY", [f["code"] for f in stage["findings"]])
         self.assertEqual((mo2 / "mods" / OVERLAY / "Mod.esp").read_bytes(), overlay)
 
+    def test_tampered_retranslation_is_restored_when_the_overlay_name_has_brackets(self):
+        # "[" in a mod name must not turn the snapshot lookup into a glob that matches nothing.
+        name = "zz - [v2] CHT Overlay"
+        overlay = _plugin([misc(0x800, "金幣", b"OLD!"), misc(0x801, "長劍")])
+        mo2 = make_mo2(self.tmp, mods={"Mod 2.0": {"Mod.esp": _plugin([misc(0x800, "Gold", b"NEW!"), misc(0x801, "Sword")])},
+                                       name: {"Mod.esp": overlay}},
+                       profiles={"QA": {"modlist": f"# header\r\n+{name}\r\n+Mod 2.0\r\n"}})
+        real = modops.retranslate
+        with mock.patch.object(modops, "retranslate", lambda n, t: (real(n, t)[0].replace(b"NEW!", b"BAD!"), {})):
+            code, stage, _ = self.sync(mo2)
+        self.assertEqual((code, stage["status"]), (1, "FAIL"))
+        self.assertEqual((mo2 / "mods" / name / "Mod.esp").read_bytes(), overlay)
+
     def test_localized_plugin_and_changed_text_count_need_a_human(self):
         mo2 = self.instance({"Loc.esp": localized(_plugin([misc(0x800, "Gold")])), "Count.esp": _plugin([misc(0x800, "Gold", extra_full="Two")])},
                             {"Loc.esp": localized(_plugin([misc(0x800, "金幣")])), "Count.esp": _plugin([misc(0x800, "金幣")])})

@@ -2154,7 +2154,10 @@ def apply_overlay(mo2: Path, work: list[dict], snap: Path) -> list[dict]:
             atomic_write(path, merged)
             diff = plugin_nontext_diff(new_bytes, path.read_bytes())
             if diff:
-                for src, data, _ in read_snapshot(snap, mo2, [act["path"]]):
+                blobs = read_snapshot(snap, mo2, [glob_literal(act["path"])])
+                if not blobs:
+                    raise ModopsError("ROLLBACK_FAILED", f"{act['path']} failed verification and is not in {snap}", "ROLLBACK_FAILED")
+                for src, data, _ in blobs:
                     atomic_write(mo2 / src, data)
                 report().add("RETRANSLATE_VERIFY", "error", act["path"], "put back from the snapshot: " + "; ".join(diff[:5]))
                 continue
@@ -3833,7 +3836,7 @@ def cmd_generate(args):
     state = {"renamed": False, "created": False}
 
     def restore_lists():
-        for src, data, _ in read_snapshot(snap, mo2, [f"profiles/{args.profile}/*"]):
+        for src, data, _ in read_snapshot(snap, mo2, [glob_literal(f"profiles/{args.profile}/") + "*"]):
             atomic_write(mo2 / src, data)
 
     def undo(why: str):
@@ -4063,6 +4066,11 @@ def snapshot_manifest(snap: Path) -> dict:
     except (OSError, ValueError, ModopsError) as exc:
         raise ModopsError("SNAPSHOT_INVALID", f"{snap}: {exc}") from None
     return manifest
+
+
+def glob_literal(text: str) -> str:
+    """`text` as an fnmatch pattern that matches only itself: mod and profile names may contain [ ] * ?."""
+    return "".join("[" + ch + "]" if ch in "*?[" else ch for ch in text)
 
 
 def read_snapshot(snap: Path, mo2: Path, only=None) -> list[tuple[str, bytes, str]]:
