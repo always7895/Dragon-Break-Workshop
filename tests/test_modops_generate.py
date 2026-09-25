@@ -90,11 +90,11 @@ class PartsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp, "PGPatcher.log")
             probe = Path(tmp, "probe.ps1")
-            probe.write_bytes(("﻿$ErrorActionPreference = 'Stop'\n"
+            probe.write_bytes(("\ufeff$ErrorActionPreference = 'Stop'\n"
                                "$ast = [Management.Automation.Language.Parser]::ParseFile('" + script + "', [ref]$null, [ref]$null)\n"
                                "foreach ($f in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and "
                                "$n.Name -in 'Read-SharedText', 'Test-DoneLine' }, $true)) { . ([scriptblock]::Create($f.Extent.Text)) }\n"
-                               "$LogPath = '" + log.as_posix() + "'; $DonePattern = 'PGPatcher took (\d+) seconds'\n"
+                               "$LogPath = '" + log.as_posix() + "'; $DonePattern = 'PGPatcher took (\\d+) seconds'\n"
                                "$start = (Get-Date).AddMinutes(-1); $result = [ordered]@{ done_seen = $false }\n"
                                "$w = [IO.File]::Open($LogPath, 'Create', 'Write', 'ReadWrite')\n"
                                "$b = [Text.Encoding]::UTF8.GetBytes(\"[info] PGPatcher took 63 seconds to complete`n\"); $w.Write($b, 0, $b.Length); $w.Flush()\n"
