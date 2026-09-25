@@ -7,6 +7,7 @@ Subcommands:
   install-list   install every downloaded entry of a Nexus/GitHub download list, replacing the old mods
   reconcile      set enabled state and plugins of replaced mods from a reference snapshot, repoint MO2 executables
   carry-over     copy files only the old version had into the new one, for same-lineage replacements
+  config-merge   keep owner-tuned INI/TOML/JSON values in the new version, using the stock copies captured at install
   fetch-github   download one GitHub release asset, verified against its published digest or a pinned SHA256
   plugins-check  find active plugins with missing or later-loading masters, and plugins missing from plugins.txt
   overrides      list files of a mod that higher-priority enabled mods override (stale overlays after an update)
@@ -41,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -274,12 +276,24 @@ def _replacements(value, key):
     return value
 
 
+def _key_rules(value, key):
+    if not isinstance(value, list):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be a list")
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"mod_glob", "file_glob", "keys"}:
+            raise ModopsError("RULES_INVALID", f"rules: {key} entries need exactly mod_glob, file_glob and keys: {item}")
+        _globs([item["mod_glob"], item["file_glob"]], key)
+        _globs(item["keys"], key)
+    return value
+
+
 RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
                 "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install,
-                "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs}
+                "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs,
+                "owner_wins": _key_rules, "preserve_keys": _key_rules}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
                   "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {},
-                  "replacements": [], "never_carry": []}
+                  "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": []}
 
 
 def load_rules(path=None) -> dict:
@@ -2321,6 +2335,450 @@ def cmd_carry_over(args):
         print(f"{profile}: " + ", ".join(f"{'*' if a else ''}{p}" for p, a in states.items()))
 
 
+# ---------------------------------------------------------------- config-merge
+
+UTF8_BOM = b"\xef\xbb\xbf"
+
+
+class ConfigUnparseable(Exception):
+    pass
+
+
+def split_text(data: bytes) -> tuple[bytes, str, str]:
+    """(BOM, text without it, newline style) of a UTF-8 config file."""
+    bom = UTF8_BOM if data.startswith(UTF8_BOM) else b""
+    try:
+        text = data[len(bom):].decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigUnparseable(str(exc)) from None
+    return bom, text, "\r\n" if "\r\n" in text else "\n"
+
+
+def text_type(value: str) -> str:
+    low = value.strip().lower()
+    if low in ("true", "false"):
+        return "bool"
+    return "number" if re.fullmatch(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", low) else "string"
+
+
+def py_type(value) -> str:
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, (int, float)):
+        return "number"
+    return {str: "string", list: "array", dict: "table"}.get(type(value), "other")
+
+
+class IniDoc:
+    """Line-based INI: case-insensitive keys, the first duplicate wins; only a key's value text is ever rewritten."""
+    kind = "ini"
+
+    def __init__(self, data: bytes):
+        self.bom, text, self.nl = split_text(data)
+        self.lines = text.split(self.nl)
+        self.index, self.names, section = {}, {}, ""
+        for i, line in enumerate(self.lines):
+            s = line.strip()
+            if not s or s[0] in ";#":
+                continue
+            if s.startswith("[") and s.endswith("]"):
+                section = s[1:-1].strip()
+                continue
+            m = re.match(r"^\s*([^=]+?)\s*=[ \t]*(.*?)[ \t]*$", line)
+            if not m:
+                raise ConfigUnparseable(f"line {i + 1} is not key=value")
+            key = (section.lower(), m.group(1).lower())
+            if key not in self.index:
+                self.index[key] = [i, m.start(2), m.end(2)]
+                self.names[key] = f"{section}.{m.group(1)}" if section else m.group(1)
+        self.values = {k: self.lines[i][a:b] for k, (i, a, b) in self.index.items()}
+
+    def leaf(self, key):
+        return key[1]
+
+    def typeof(self, key):
+        return text_type(self.values[key])
+
+    def token(self, key):
+        return self.values[key]
+
+    def set(self, key, token):
+        i, a, b = self.index[key]
+        self.lines[i] = self.lines[i][:a] + token + self.lines[i][b:]
+        self.index[key][2] = a + len(token)
+        self.values[key] = token
+
+    def to_bytes(self):
+        return self.bom + self.nl.join(self.lines).encode("utf-8")
+
+
+class TomlDoc:
+    """TOML read with tomllib; the writer replaces only the value text on a key's own line and refuses anything else
+    (multi-line values, dotted or inline-table keys, arrays of tables) with NEEDS_HUMAN."""
+    kind = "toml"
+
+    def __init__(self, data: bytes):
+        self.bom, text, self.nl = split_text(data)
+        try:
+            parsed = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigUnparseable(str(exc)) from None
+        self.values = {}
+
+        def flatten(prefix, table):  # an array of tables stays one value, which the writer refuses to edit
+            for k, v in table.items():
+                if isinstance(v, dict):
+                    flatten(prefix + (k,), v)
+                else:
+                    self.values[prefix + (k,)] = v
+
+        flatten((), parsed)
+        self.names = {k: ".".join(k) for k in self.values}
+        self.lines = text.split(self.nl)
+        self.index, table = {}, ()
+        for i, line in enumerate(self.lines):
+            if line.lstrip().startswith("[["):
+                table = None  # inside an array of tables: never written
+                continue
+            m = re.match(r"^\s*\[\s*([^\[\]]+?)\s*\]\s*(#.*)?$", line)
+            if m:
+                table = tuple(p.strip().strip("\"'") for p in m.group(1).split("."))
+                continue
+            m = re.match(r"^\s*([A-Za-z0-9_-]+|\"[^\"\\]*\"|'[^']*')\s*=[ \t]*", line)
+            if m and table is not None:
+                key = table + (m.group(1).strip("\"'"),)
+                end = self._token_end(line[m.end():], self.values.get(key, self))
+                if end is not None and key not in self.index:
+                    self.index[key] = [i, m.end(), m.end() + end]
+
+    @staticmethod
+    def _token_end(rest: str, expected):
+        """Length of the value token at the start of `rest`: it must parse alone to `expected`, followed only by a comment."""
+        cuts = sorted({i for i, ch in enumerate(rest) if ch == "#"} | {len(rest)})
+        for cut in cuts:
+            token = rest[:cut].rstrip()
+            if not token or not re.fullmatch(r"\s*(#.*)?", rest[len(token):]):
+                continue
+            try:
+                if tomllib.loads("x = " + token)["x"] == expected:
+                    return len(token)
+            except tomllib.TOMLDecodeError:
+                continue
+        return None
+
+    def leaf(self, key):
+        return key[-1]
+
+    def typeof(self, key):
+        return py_type(self.values[key])
+
+    def token(self, key):
+        if key not in self.index:
+            return None
+        i, a, b = self.index[key]
+        return self.lines[i][a:b]
+
+    def set(self, key, token):
+        if key not in self.index:
+            raise ModopsError("TOML_UNSUPPORTED", f"{self.names.get(key, key)} is not a single-line key = value this writer can edit",
+                              "NEEDS_HUMAN")
+        i, a, b = self.index[key]
+        self.lines[i] = self.lines[i][:a] + token + self.lines[i][b:]
+        self.index[key][2] = a + len(token)
+        self.values[key] = tomllib.loads("x = " + token)["x"]
+
+    def to_bytes(self):
+        return self.bom + self.nl.join(self.lines).encode("utf-8")
+
+
+class JsonDoc:
+    """JSON with flattened object paths; written back with the original indent, BOM and newline style."""
+    kind = "json"
+
+    def __init__(self, data: bytes):
+        self.bom, self.text, self.nl = split_text(data)
+        try:
+            self.obj = json.loads(self.text)
+        except json.JSONDecodeError as exc:
+            raise ConfigUnparseable(str(exc)) from None
+        self.values = {}
+
+        def flatten(prefix, node):
+            for k, v in node.items():
+                if isinstance(v, dict) and v:
+                    flatten(prefix + (k,), v)
+                else:
+                    self.values[prefix + (k,)] = v
+
+        if not isinstance(self.obj, dict):
+            raise ConfigUnparseable("top level is not an object")
+        flatten((), self.obj)
+        self.names = {k: ".".join(k) for k in self.values}
+        self.changed = False
+
+    def leaf(self, key):
+        return key[-1]
+
+    def typeof(self, key):
+        return py_type(self.values[key])
+
+    def token(self, key):
+        return self.values[key]
+
+    def set(self, key, value):
+        node = self.obj
+        for k in key[:-1]:
+            node = node[k]
+        node[key[-1]] = value
+        self.values[key] = value
+        self.changed = True
+
+    def to_bytes(self):
+        if not self.changed:
+            return self.bom + self.text.encode("utf-8")
+        m = re.search(r"\n([ \t]+)\S", self.text)
+        indent = m.group(1) if m else None
+        sep = (",", ": ") if re.search(r"\":\s", self.text) or indent else (",", ":")
+        out = json.dumps(self.obj, indent=indent, separators=sep, ensure_ascii="\\u" in self.text)
+        if self.text.endswith(("\n", "\r\n")):
+            out += "\n"
+        return self.bom + out.replace("\n", self.nl).encode("utf-8")
+
+
+CONFIG_KINDS = {".ini": IniDoc, ".toml": TomlDoc, ".json": JsonDoc}
+
+
+def parse_config(rel: str, data: bytes | None):
+    """A key-level document for rel's kind, or None when the file is read as bytes (unknown kind or unparseable)."""
+    kind = CONFIG_KINDS.get(Path(rel).suffix.lower())
+    if kind is None or data is None:
+        return None
+    try:
+        return kind(data)
+    except ConfigUnparseable:
+        return None
+
+
+def key_rule(rules: dict, name: str, mod_names, rel: str, doc, key) -> dict | None:
+    """The first rules entry ({mod_glob, file_glob, keys}) that covers this key of this file."""
+    for item in rules:
+        if (any(name_matches(m, [item["mod_glob"]]) for m in mod_names) and fnmatch.fnmatch(rel.lower(), item["file_glob"].lower())
+                and ("*" in item["keys"] if doc is None else
+                     any(fnmatch.fnmatch(str(t).lower(), k.lower()) for k in item["keys"] for t in (doc.names[key], doc.leaf(key))))):
+            return item
+    return None
+
+
+class _Missing:
+    def __repr__(self):
+        return "<missing>"
+
+
+MISSING = _Missing()
+
+
+def jsonable(value):
+    if value is MISSING:
+        return None
+    return value if isinstance(value, (str, int, float, bool, type(None), list, dict)) else str(value)
+
+
+class MergeState:
+    """The target files of one pair: stock bytes for decisions, current documents for writing."""
+
+    def __init__(self, mo2: Path, new: str):
+        self.mo2, self.new = mo2, new
+        self.files = mod_files(mo2 / "mods" / new)
+        self.stock = stock_hashes(mo2, new)
+        self.docs: dict[str, tuple] = {}
+
+    def stock_bytes(self, low: str) -> bytes | None:
+        rel = self.files[low]
+        copy = self.mo2 / "modops" / "stock" / self.new / "files" / rel
+        if self.stock is not None and low in self.stock and copy.is_file():
+            return copy.read_bytes()
+        return (self.mo2 / "mods" / self.new / rel).read_bytes()  # no stock copy (installed before stock capture, or carried)
+
+    def doc(self, low: str):
+        """(stock document, current document, current bytes) for a file of the new mod."""
+        if low not in self.docs:
+            current = (self.mo2 / "mods" / self.new / self.files[low]).read_bytes()
+            self.docs[low] = (parse_config(low, self.stock_bytes(low)), parse_config(low, current), current)
+        return self.docs[low]
+
+
+def merge_pair(mo2: Path, old: str, new: str, rules: dict) -> tuple[list[dict], dict[str, bytes]]:
+    """(merge-log rows, {new file relative path: bytes to write}) for one replaced pair."""
+    olds = mod_files(mo2 / "mods" / old)
+    old_stock = stock_hashes(mo2, old)
+    state = MergeState(mo2, new)
+    rows, whole = [], {}
+    mods = (old, new)
+
+    def row(file, target, key, s, o, n, result, rule=None, human=None):
+        rows.append({"file": file, "target": target, "key": key, "old_stock": jsonable(s), "old_owner": jsonable(o),
+                     "new_stock": jsonable(n), "result": result, "rule": rule})
+        subject = f"{new}/{target or file}" + (f" {key}" if key else "")
+        if human:
+            report().human(result, f"{subject}: {human}")
+        elif result not in ("NOT_TUNED", "SAME", "UNTOUCHED", "ALREADY_OWNER"):
+            report().add(result, "info", subject, f"{jsonable(o)!r}", rule=rule)
+
+    def moved_candidates(low, odoc, key, exclude):
+        hits = []
+        for other in sorted(state.files):
+            if other == exclude or not is_carry_config(other) or Path(other).suffix.lower() != Path(low).suffix.lower():
+                continue
+            sdoc, cdoc, _ = state.doc(other)
+            if sdoc is None or cdoc is None:
+                continue
+            leaf = odoc.leaf(key)
+            hits += [(other, k) for k in sdoc.values
+                     if (sdoc.leaf(k).lower() == leaf.lower() if sdoc.kind == "ini" else sdoc.leaf(k) == leaf) and sdoc.typeof(k) == odoc.typeof(key)]
+        return hits
+
+    def apply(low, target, key, odoc, okey, s, o, why, moved=False):
+        """Write the owner's value into target[key], unless new stock changed it too."""
+        sdoc, cdoc, _ = state.doc(target)
+        n = sdoc.values.get(key, MISSING) if sdoc else MISSING
+        name = odoc.names[okey]
+        if cdoc is None or key not in cdoc.values:
+            return row(low, target, name, s, o, n, "KEY_NOT_IN_TARGET", why, "the new file no longer has this key where it can be written")
+        if cdoc.values[key] == o:
+            return row(low, target, name, s, o, n, "ALREADY_OWNER", why)
+        if s is not MISSING and n is not MISSING and n != s and n != o:
+            item = key_rule(rules.get("owner_wins", []), name, mods, low, odoc, okey)
+            if not item:
+                return row(low, target, name, s, o, n, "CONFLICT", why, f"owner set {o!r}, the new version changed {s!r} to {n!r}; "
+                           "pick one, or list the key in rules.owner_wins")
+            why = "owner_wins"
+        token = odoc.token(okey)
+        if token is None:
+            return row(low, target, name, s, o, n, "TOML_UNSUPPORTED", why, "the owner's value is not a single-line value")
+        try:
+            cdoc.set(key, token)
+        except ModopsError as exc:
+            return row(low, target, name, s, o, n, exc.code, why, str(exc))
+        row(low, target, name, s, o, n, "KEY_MOVED" if moved else "OWNER_VALUE_KEPT", why if target == low or moved else why + ", renamed file")
+
+    for low, rel in olds.items():
+        if not is_carry_config(low):
+            continue
+        owner = (mo2 / "mods" / old / rel).read_bytes()
+        stock_copy = mo2 / "modops" / "stock" / old / "files" / rel
+        if old_stock is not None and old_stock.get(low) == hashlib.sha256(owner).hexdigest():
+            continue  # untouched by the owner: the new version's file stands
+        s_bytes = stock_copy.read_bytes() if old_stock is not None and stock_copy.is_file() else None
+        routes = config_route(low, state.files) if low not in state.files else []
+        target = low if low in state.files else (routes[0] if len(routes) == 1 else None)
+        odoc, sdoc = parse_config(low, owner), parse_config(low, s_bytes)
+        if odoc is None or (s_bytes is not None and sdoc is None):  # read as bytes
+            if target is None:
+                continue  # carry-over's business
+            n_bytes = state.stock_bytes(target)
+            digest = lambda b: hashlib.sha256(b).hexdigest() if b is not None else None
+            s, o, n = digest(s_bytes), digest(owner), digest(n_bytes)
+            if o == n:
+                row(low, target, None, s, o, n, "SAME")
+            elif s_bytes is not None and s == o:
+                row(low, target, None, s, o, n, "NOT_TUNED")
+            elif s_bytes is not None and n == s:
+                whole[state.files[target]] = owner
+                row(low, target, None, s, o, n, "OWNER_FILE_KEPT", "byte rule")
+            elif s_bytes is None and key_rule(rules.get("preserve_keys", []), None, mods, low, None, None):
+                whole[state.files[target]] = owner
+                row(low, target, None, s, o, n, "OWNER_FILE_KEPT", "preserve_keys")
+            else:
+                row(low, target, None, s, o, n, "BYTES_CONFLICT" if s_bytes is not None else "BYTES_NO_STOCK", "byte rule",
+                    "both the owner and the new version changed this file" if s_bytes is not None else
+                    "no stock copy of the old version; compare by hand")
+            continue
+        tdoc = state.doc(target)[0] if target else None
+        if target and tdoc is None:
+            row(low, target, None, None, None, None, "TARGET_UNPARSEABLE", None, "the new file cannot be read as " + odoc.kind)
+            continue
+        for key in sorted(set(odoc.values) | set(sdoc.values if sdoc else ()), key=str):
+            o = odoc.values.get(key, MISSING)
+            name = (odoc.names.get(key) or sdoc.names.get(key))
+            if sdoc is not None:
+                s = sdoc.values.get(key, MISSING)
+                if o == s:
+                    row(low, target, name, s, o, (tdoc.values.get(key, MISSING) if tdoc else MISSING), "NOT_TUNED")
+                    continue
+                if o is MISSING:
+                    row(low, target, name, s, o, MISSING, "OWNER_REMOVED_KEY", None, "the owner removed this key; decide by hand")
+                    continue
+                why = "tuned"
+            else:
+                s = MISSING
+                n = tdoc.values.get(key, MISSING) if tdoc else MISSING
+                if o == n:
+                    row(low, target, name, s, o, n, "SAME")
+                    continue
+                if not key_rule(rules.get("preserve_keys", []), name, mods, low, odoc, key):
+                    if target is not None:
+                        row(low, target, name, s, o, n, "NO_STOCK_DIFF", None, "no stock copy of the old version, so it is unknown "
+                            "whether the owner tuned this; decide by hand or add rules.preserve_keys")
+                    continue
+                why = "preserve_keys"
+            if tdoc is not None and key in tdoc.values:
+                apply(low, target, key, odoc, key, s, o, why)
+                continue
+            hits = moved_candidates(low, odoc, key, target)
+            if len(hits) != 1:
+                row(low, target, name, s, o, MISSING, "KEY_DROPPED", why, f"{len(hits)} same-name keys in the new version's "
+                    f"configs: {[f'{f}:{k}' for f, k in hits][:5]}")
+                continue
+            apply(low, hits[0][0], hits[0][1], odoc, key, s, o, why, moved=True)
+    writes = {rel: data for rel, data in whole.items() if (mo2 / "mods" / new / rel).read_bytes() != data}
+    for low, (sdoc, cdoc, current) in state.docs.items():
+        if cdoc is None:
+            continue
+        data = cdoc.to_bytes()
+        if data == current:
+            continue
+        check = parse_config(low, data)  # the edit must parse back to exactly the intended values
+        if check is None or check.values != cdoc.values:
+            raise ModopsError("MERGE_VERIFY", f"{new}/{state.files[low]}: the edited file does not parse back to the intended values")
+        writes[state.files[low]] = data
+    return rows, writes
+
+
+def cmd_config_merge(args):
+    """Keep owner-tuned config values in the new version, using the stock copies captured at install. Writes only with --apply."""
+    mo2 = Path(args.mo2)
+    rules = load_rules(args.rules)
+    log = {"schema": "modops.merge-log.v1", "created": utc_now(), "pairs": []}
+    writes: dict[Path, bytes] = {}
+    for old, new, explicit in replaced_pairs(mo2, args):
+        relation, why = lineage(mo2, old, new, rules, explicit)
+        if relation == "different":
+            report().add("LINEAGE_DIFFERENT", "info", f"{old} -> {new}", f"not merged: {why}")
+            continue
+        rows, files = merge_pair(mo2, old, new, rules)
+        log["pairs"].append({"old": old, "new": new, "rows": rows})
+        for rel, data in files.items():
+            writes[mo2 / "mods" / new / rel] = data
+        print(f"{old} -> {new}: {len([r for r in rows if r['result'] not in ('NOT_TUNED', 'SAME')])} keys to look at, {len(files)} files to write")
+        for r in rows:
+            if r["result"] not in ("NOT_TUNED", "SAME"):
+                print(f"  {r['result']:18} {r['target'] or r['file']} {r['key'] or ''}")
+    if args.log:
+        Path(args.log).parent.mkdir(parents=True, exist_ok=True)
+        write_json(Path(args.log), log)
+    if not args.apply or not writes:
+        return
+    require_tools_closed()
+    snap = auto_snapshot(mo2, "config-merge", [], extra=[p.relative_to(mo2).as_posix() for p in writes])
+    report().rollback = {"snapshot": str(snap)}
+    for path, data in writes.items():
+        atomic_write(path, data)
+    for pair in log["pairs"]:
+        path = mo2 / "modops" / "merge" / pair["new"] / "merge-log.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {**log, "pairs": [pair]})
+
+
 # ---------------------------------------------------------------- set-state / probe-profile
 
 def cmd_set_state(args):
@@ -2419,16 +2877,16 @@ def take_snapshot(mo2: Path, profiles, out: Path, ini=False, extra=()) -> Path:
     return out
 
 
-def auto_snapshot(mo2: Path, stage: str, profiles, ini=False, out=None) -> Path:
+def auto_snapshot(mo2: Path, stage: str, profiles, ini=False, out=None, extra=()) -> Path:
     """A snapshot before a stage writes: `out`, or modops/snapshots/<stage>-<UTC time> inside the instance."""
     if out:
-        return take_snapshot(mo2, profiles, Path(out), ini)
+        return take_snapshot(mo2, profiles, Path(out), ini, extra)
     base = mo2 / "modops" / "snapshots" / f"{stage}-{datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')}"
     path, n = base, 1
     while path.exists():
         n += 1
         path = base.with_name(f"{base.name}-{n}")
-    return take_snapshot(mo2, profiles, path, ini)
+    return take_snapshot(mo2, profiles, path, ini, extra)
 
 
 def cmd_snapshot(args):
@@ -2526,6 +2984,9 @@ def main(argv=None):
     p.add_argument("--reference", help="snapshot taken before the install; carried plugins get their reference state")
     p.add_argument("--profile", nargs="*", default=[], help="profiles whose plugins.txt lists carried plugins")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_carry_over)
+    p = sub.add_parser("config-merge"); p.add_argument("--old"); p.add_argument("--new"); p.add_argument("--install-report")
+    p.add_argument("--log", help="also write the modops.merge-log.v1 JSON here (dry runs too)")
+    p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_config_merge)
     p = sub.add_parser("fetch-github"); p.add_argument("--repo", required=True); p.add_argument("--asset", required=True, help="asset name glob")
     p.add_argument("--tag", default="latest"); p.add_argument("--out", required=True); p.add_argument("--sha256"); p.set_defaults(func=cmd_fetch_github)
     p = sub.add_parser("plugins-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.set_defaults(func=cmd_plugins_check)

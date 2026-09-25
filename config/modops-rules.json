@@ -11,5 +11,8 @@
  "replacements": [{"old_glob": "*Rumble*", "new_glob": "*Modern Haptics*", "relation": "different"},
   {"old_glob": "Fuz Ro D*", "new_glob": "Silent Dialogue Universal*", "relation": "different"},
   {"old_glob": "Scrambled Bugs*", "new_glob": "Scrambled Updates*", "relation": "different"}],
- "never_carry": []
+ "never_carry": [],
+ "owner_wins": [],
+ "preserve_keys": [{"mod_glob": "*Display Tweaks*", "file_glob": "skse/plugins/ssedisplaytweaks.ini", "keys": ["*"]},
+  {"mod_glob": "*Yes*Im*Sure*", "file_glob": "skse/plugins/yesimsure*", "keys": ["EnchantmentLearned", "EnchantmentCrafted"]}]
 }
