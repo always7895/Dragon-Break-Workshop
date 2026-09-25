@@ -297,6 +297,15 @@ class ExecutablesTests(unittest.TestCase):
         self.assertIn(exe_key(10, "binary") + "=" + (self.mo2 / "mods" / self.OLD).as_posix(),
                       (self.mo2 / "ModOrganizer.ini").read_bytes().decode())
 
+    def test_arguments_of_an_already_missing_binary_do_not_fail_the_run(self):
+        (self.mo2 / "mods" / "PGPatcher 2.1.1" / "PGPatcher" / "PGPatcher.exe").unlink()
+        code, stage = self.reconcile()
+        self.assertEqual((code, stage["status"]), (0, "PASS"))
+        self.assertIn(("EXE_MISSING", "PGPatcher"), [(f["code"], f["subject"]) for f in stage["findings"]])
+        after = (self.mo2 / "ModOrganizer.ini").read_bytes().decode().split("\r\n")
+        self.assertIn("9\\arguments=--autostart", after)
+        self.assertIn(exe_key(10, "binary") + "=" + (self.mo2 / "mods" / self.NEW / "Pandora Behaviour Engine+.exe").as_posix(), after)
+
     def test_missing_binary_after_write_fails_and_puts_the_ini_back(self):
         original = (self.mo2 / "ModOrganizer.ini").read_bytes()
         real_write = modops.atomic_write

@@ -1965,15 +1965,16 @@ def plan_executables(mo2: Path, exes: Executables, replaced: dict[str, str], new
     return touched
 
 
-def verify_executables(mo2: Path, data: bytes, touched: set[int], before: Executables) -> list[str]:
-    """Binaries missing after the write that were either changed by it or present before it."""
+def verify_executables(mo2: Path, data: bytes, before: Executables) -> list[str]:
+    """Binaries missing in `data` that were either repointed by this run or present before it. A binary that was
+    already missing and was not repointed (only its arguments changed, say) is not this run's doing."""
     after = Executables(data)
     bad = []
     for n in sorted(after.fields):
         binary = after.get(n, "binary")[0]
         if binary and not Path(binary).is_file():
             old = before.get(n, "binary")[0]
-            if n in touched or (old and Path(old).is_file()):
+            if binary != old or (old and Path(old).is_file()):
                 bad.append(f"{after.get(n, 'title')[0]}: {binary}")
     return bad
 
@@ -2096,11 +2097,10 @@ def cmd_reconcile(args):
             if new_b != old_b:
                 writes[p] = (old_b, new_b)
     ini = mo2 / "ModOrganizer.ini"
-    touched = set()
     if ini.is_file():
         before_ini = Executables(ini.read_bytes())
         exes = Executables(before_ini.data)
-        touched = plan_executables(mo2, exes, replaced, [e["folder"] for e in entries], enabled_mods, rules["executables"])
+        plan_executables(mo2, exes, replaced, [e["folder"] for e in entries], enabled_mods, rules["executables"])
         if exes.to_bytes() != before_ini.data:
             writes[ini] = (before_ini.data, exes.to_bytes())
     for path in writes:
@@ -2112,7 +2112,7 @@ def cmd_reconcile(args):
     for path, (_, data) in writes.items():
         atomic_write(path, data)
     if ini in writes:
-        bad = verify_executables(mo2, ini.read_bytes(), touched, before_ini)
+        bad = verify_executables(mo2, ini.read_bytes(), before_ini)
         if bad:
             atomic_write(ini, writes[ini][0])
             raise ModopsError("EXE_MISSING_AFTER_WRITE", f"after the write these executables point at missing files: {bad}; "
