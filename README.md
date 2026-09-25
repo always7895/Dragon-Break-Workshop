@@ -10,7 +10,7 @@ Private tooling for the owner's Skyrim Special Edition modlist, run through Mod 
 |---|---|
 | `python tools/modops.py skse-scan` | Predict which SKSE plugin DLLs the loader refuses on the installed runtime |
 | `python tools/modops.py nexus-check` | List newer Nexus files through the public API |
-| `python tools/modops.py install` / `install-list` | Install archives into MO2 with FOMOD option selection and an SKSE gate |
+| `python tools/modops.py install` / `install-list` / `fetch-github` | Install archives into MO2 with fail-closed FOMOD selection, an SKSE gate and rollback; fetch digest-verified GitHub release assets |
 | `python tools/modops.py plugins-check` | Find missing or late masters and plugins missing from `plugins.txt` |
 | `python tools/modops.py overrides` / `retranslate` | Find stale overlay files after an update; rebuild a translated plugin on the new version, keeping only its text |
 | `python tools/modops.py zhtw-check` | Report interface strings still in English or with Simplified-only characters |

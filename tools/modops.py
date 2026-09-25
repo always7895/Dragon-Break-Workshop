@@ -4,7 +4,8 @@ Subcommands:
   skse-scan      predict the SKSE loader verdict for every SKSE plugin DLL in the MO2 mods folder
   nexus-check    list newer Nexus files (and 1.7.x support notes) for installed mods, via the public API
   install        install an archive (zip/7z/rar, FOMOD aware) as an MO2 mod and add it to profiles
-  install-list   install every downloaded entry of a Nexus download list, replacing the old mods
+  install-list   install every downloaded entry of a Nexus/GitHub download list, replacing the old mods
+  fetch-github   download one GitHub release asset, verified against its published digest or a pinned SHA256
   plugins-check  find active plugins with missing or later-loading masters, and plugins missing from plugins.txt
   overrides      list files of a mod that higher-priority enabled mods override (stale overlays after an update)
   zhtw-check     report interface translation strings still in English or with Simplified-only characters
@@ -38,6 +39,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
@@ -214,10 +217,26 @@ def _fomod_choices(value, key):
     return value
 
 
+def _post_install(value, key):
+    if not isinstance(value, dict) or set(value) - {"delete_archive", "clear_paths"}:
+        raise ModopsError("RULES_INVALID", f"rules: {key} takes only delete_archive and clear_paths")
+    if not isinstance(value.get("delete_archive", False), bool) or not isinstance(value.get("clear_paths", []), list):
+        raise ModopsError("RULES_INVALID", f"rules: {key}: delete_archive is true/false and clear_paths a list")
+    for item in value.get("clear_paths", []):
+        if not isinstance(item, dict) or set(item) != {"mod_glob", "path"} or not isinstance(item["path"], str):
+            raise ModopsError("RULES_INVALID", f"rules: {key}.clear_paths entries need exactly mod_glob and path: {item}")
+        _globs([item["mod_glob"]], key)
+        try:
+            safe_rel(item["path"])
+        except ModopsError as exc:
+            raise ModopsError("RULES_INVALID", f"rules: {key}: {exc}") from None
+    return value
+
+
 RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
-                "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices}
+                "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
-                  "fomod_preferences": [], "fomod_choices": {}}
+                  "fomod_preferences": [], "fomod_choices": {}, "post_install": {}}
 
 
 def load_rules(path=None) -> dict:
@@ -552,19 +571,24 @@ def cmd_nexus_check(args):
         if mid.isdigit() and int(mid) > 0 and (not args.enabled_only or states.get(mod_dir.name)):
             if args.dll_only and not any(skse_dlls(mod_dir)):
                 continue
-            mods.append((mod_dir.name, int(mid), meta.get("version", "")))
+            mods.append((mod_dir.name, int(mid), meta.get("version", ""), (meta.get("fileid") or "").strip()))
     rows = []
     for i in range(0, len(mods), 20):
         chunk = mods[i:i + 20]
-        parts = [f"m{j}: modFiles(modId: {mid}, gameId: {NEXUS_GAME_ID}) {{ fileId name version date category description }}" for j, (_, mid, _) in enumerate(chunk)]
+        parts = [f"m{j}: modFiles(modId: {mid}, gameId: {NEXUS_GAME_ID}) {{ fileId name version date category description }}" for j, (_, mid, _, _) in enumerate(chunk)]
         data = nexus_query("query { " + " ".join(parts) + " }")
-        for j, (name, mid, installed) in enumerate(chunk):
-            files = [f for f in (data.get(f"m{j}") or []) if f["category"] in ("MAIN", "UPDATE", "OPTIONAL")]
-            files.sort(key=lambda f: f["date"])
+        for j, (name, mid, installed, fileid) in enumerate(chunk):
+            every = data.get(f"m{j}") or []
+            files = sorted((f for f in every if f["category"] in ("MAIN", "UPDATE", "OPTIONAL")), key=lambda f: f["date"])
             latest = files[-1] if files else None
             runtime_files = [f for f in files if RUNTIME_NOTE.search(f"{f['name']} {f['version']} {f.get('description') or ''}")]
-            newer = bool(latest and version_key(latest["version"]) > version_key(installed))
-            rows.append({"mod": name, "enabled": states.get(name), "nexus_id": mid, "installed": installed,
+            mine = next((f for f in every if str(f["fileId"]) == fileid), None) if fileid else None
+            # The installed file's upload date decides; Nexus version fields are free text ("1" for content 1.5.4).
+            if mine:
+                newer, basis = bool(latest and latest["date"] > mine["date"]), "fileid"
+            else:
+                newer, basis = bool(latest and version_key(latest["version"]) > version_key(installed)), "version"
+            rows.append({"mod": name, "enabled": states.get(name), "nexus_id": mid, "installed": installed, "installed_fileid": fileid or None, "basis": basis,
                          "latest": latest and {k: latest[k] for k in ("fileId", "name", "version", "category")} | {"date": datetime.date.fromtimestamp(latest["date"]).isoformat()},
                          "newer": newer, "runtime_17_files": [{"fileId": f["fileId"], "name": f["name"], "version": f["version"]} for f in runtime_files],
                          "url": f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}?tab=files"})
@@ -934,21 +958,23 @@ def commit_install(mo2: Path, args, archive: Path, archive_sha: str, staging: Pa
         stocked = True
         report().output(target / "meta.ini")
         report().output(stock_final / "manifest.json")
+        per_profile = getattr(args, "replace_by_profile", None) or {}
         for profile in args.profile or []:
             path, lines, nl = read_modlist(mo2 / "profiles" / profile)
             lines = [l for l in lines if l[1:] != args.name]
             entry = ("-" if args.disabled else "+") + args.name
-            if args.replace:
-                idx = next((i for i, l in enumerate(lines) if l[1:] == args.replace), None)
+            old = per_profile.get(profile, args.replace)
+            if old:
+                idx = next((i for i, l in enumerate(lines) if l[1:] == old), None)
                 if idx is None:
-                    raise ModopsError("REPLACE_TARGET_MISSING", f"{profile}: mod to replace not found: {args.replace}")
-                lines[idx] = "-" + args.replace
+                    raise ModopsError("REPLACE_TARGET_MISSING", f"{profile}: mod to replace not found: {old}")
+                lines[idx] = "-" + old
                 lines.insert(idx, entry)
             else:
                 lines.insert(1 if lines and lines[0].startswith("#") else 0, entry)
             keep(path)
             write_modlist(path, lines, nl)
-            print(f"{profile}: {entry}" + (f" (replacing {args.replace})" if args.replace else " (highest priority)"))
+            print(f"{profile}: {entry}" + (f" (replacing {old})" if old else " (highest priority)"))
         plugins = sorted(f.name for f in target.iterdir() if f.suffix.lower() in (".esp", ".esm", ".esl"))
         if args.activate_plugins and plugins and args.profile and not args.disabled:
             for profile in args.profile:
@@ -1266,45 +1292,245 @@ def find_download(folders: list[Path], mod_id: int, version: str) -> Path | None
     return max(hits, key=lambda p: p.stat().st_mtime) if hits else None
 
 
+# Skyrim SE/AE runtime builds (1.5.97, 1.6.317-1.6.1170, 1.7.99, 1.7.104) named in list titles; never a content version.
+# The plan's ^1\.(5|6|7)\.\d+ would also swallow real content versions such as AMR 1.5.4.
+RUNTIME_LIKE = re.compile(r"^1\.(5\.97|6\.\d{3,4}|7\.(99|1\d\d))(\.\d+)*$")
+
+
+def content_version(item: dict) -> tuple[str, bool]:
+    """(version for folder, meta and log; True when it differs from the Nexus version field).
+
+    An explicit content_version wins. A Nexus version field without a dot ('1', '9') is replaced by the first dotted,
+    non-runtime version in the display name, so 'Animation Motion Revolution 1.5.4 (1.7.104)' with version '1' gives
+    1.5.4, while 'Actor Limit Fix Anniversary (1.7.99.0 And Later)' with version '9' keeps 9.
+    """
+    raw = plain_version(str(item["version"]))
+    if item.get("content_version"):
+        return str(item["content_version"]), str(item["content_version"]) != raw
+    if "." not in raw:
+        for m in re.finditer(r"\d+(?:\.\d+)+[a-z]?", display_name(item["name"])):
+            if not RUNTIME_LIKE.match(m.group(0)):
+                return m.group(0), True
+    return raw, False
+
+
+LIST_KEYS = {"old", "name", "mod_id", "file_id", "version", "note", "content_version", "source", "repo", "asset", "tag", "sha256",
+             "lineage", "choose"}
+
+
+def validate_list(items) -> list[dict]:
+    """Download-list entries (v1 fields plus the optional v2 ones); anything malformed fails the whole list."""
+    def bad(i, why):
+        raise ModopsError("LIST_INVALID", f"list entry {i}: {why}")
+
+    if not isinstance(items, list):
+        raise ModopsError("LIST_INVALID", "the download list must be a JSON array")
+    for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            bad(i, "not an object")
+        if set(item) - LIST_KEYS:
+            bad(i, f"unknown keys {sorted(set(item) - LIST_KEYS)}")
+        if not isinstance(item.get("name"), str) or not item["name"].strip() or not str(item.get("version", "")).strip():
+            bad(i, "name and version are required")
+        if not isinstance(item.get("old", ""), str):
+            bad(i, "old must be a mod name")
+        source = item.get("source", "nexus")
+        if source == "nexus":
+            if not isinstance(item.get("mod_id"), int) or item["mod_id"] <= 0:
+                bad(i, "a Nexus entry needs a positive mod_id")
+        elif source == "github":
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", str(item.get("repo", ""))) or not item.get("asset"):
+                bad(i, "a GitHub entry needs repo 'owner/name' and an asset glob")
+        else:
+            bad(i, f"unknown source {source!r}")
+        if "file_id" in item and (not isinstance(item["file_id"], int) or item["file_id"] <= 0):
+            bad(i, "file_id must be a positive integer")
+        if "sha256" in item and not re.fullmatch(r"[0-9a-fA-F]{64}", str(item["sha256"])):
+            bad(i, "sha256 must be 64 hex digits")
+        if item.get("lineage", "same") not in ("same", "different"):
+            bad(i, "lineage must be same or different")
+        if "choose" in item and not (isinstance(item["choose"], list) and all(isinstance(c, str) and c for c in item["choose"])):
+            bad(i, "choose must be a list of strings")
+    return items
+
+
+def nexus_file_url(mod_id, file_id=None) -> str:
+    return f"https://www.nexusmods.com/skyrimspecialedition/mods/{mod_id}?tab=files" + (f"&file_id={file_id}" if file_id else "")
+
+
+DEFAULT_CHOOSE = ["1.7.104", "1.7.99", "1.7"]
+
+
 def cmd_install_list(args):
-    """Install every downloaded item of a nexus-download-list.json, replacing the old mod when it is still listed."""
-    require_tools_closed()
+    """Install every downloaded entry of a download list, replacing the old mod in each profile that still lists it."""
     mo2 = Path(args.mo2)
+    report().input(Path(args.list))
+    items = validate_list(json.loads(Path(args.list).read_bytes().decode("utf-8")))
+    rules = load_rules(getattr(args, "rules", None))
+    if not args.dry_run:
+        require_tools_closed()
     folders = [Path(f) for f in args.downloads]
-    items = json.loads(Path(args.list).read_text(encoding="utf-8"))
-    states = mod_states(mo2 / "profiles" / args.profile[0])
-    done, missing = [], []
+    states = {profile: mod_states(mo2 / "profiles" / profile) for profile in args.profile}
+    post = rules["post_install"]
+    entries = []
     for item in items:
-        version = plain_version(str(item["version"]))
-        archive = find_download(folders, int(item["mod_id"]), version)
+        source = item.get("source", "nexus")
+        version, overridden = content_version(item)
         base = display_name(item["name"])
         name = base if base.endswith(version) else f"{base} {version}".strip()
-        if archive is None:
-            missing.append(name)
-            continue
-        if (mo2 / "mods" / name).exists():
-            print(f"== {name}: already installed, skipped")
-            continue
-        cmd = ["install", str(archive), "--name", name, "--choose", "1.7.104", "1.7.99", "1.7", "--modid", str(item["mod_id"]),
-               "--version", version, "--url", f"https://www.nexusmods.com/skyrimspecialedition/mods/{item['mod_id']}",
-               "--profile", *args.profile, "--activate-plugins"]
-        if item["old"] in states:
-            cmd += ["--replace", item["old"]]
-        print(f"== {name}  <- {archive.name}")
+        target = mo2 / "mods" / name
+        row = {"entry": item, "folder": name, "content_version": version, "archive": None, "archive_sha256": None, "fomod_picks": [],
+               "replaced": {}, "lineage": item.get("lineage", "same"), "gate": [], "status": None, "detail": ""}
+        entries.append(row)
+        if overridden:
+            report().add("VERSION_FIELD_OVERRIDDEN", "info", name, f"Nexus version field {item['version']!r}, content version {version}")
+
+        def human(code, text, url=None):
+            row["status"], row["detail"] = "NEEDS_HUMAN", text
+            report().human(code, f"{name}: {text}", url)
+            print(f"== {name}: {text}" + (f" {url}" if url else ""))
+
         try:
-            main(["--mo2", args.mo2] + cmd)
-        except SystemExit as exc:
-            if exc.code not in (0, None):
-                print(f"   FAILED: {exc.code}")
+            if source == "github":
+                if args.dry_run:
+                    row["status"], row["detail"] = "SKIPPED", f"dry run: would fetch {item['repo']} {item['asset']}"
+                    print(f"== {name}: {row['detail']}")
+                    continue
+                archive = fetch_github(item["repo"], item["asset"], item.get("tag", "latest"), folders[0], item.get("sha256"))
+            else:
+                archive = find_download(folders, int(item["mod_id"]), plain_version(str(item["version"])))
+            if archive is None:
+                if target.exists():
+                    row["status"], row["detail"] = "SKIPPED", "installed; archive already removed"
+                    print(f"== {name}: already installed, skipped")
+                    continue
+                human("NEXUS_DOWNLOAD", "download this file by hand", nexus_file_url(item["mod_id"], item.get("file_id")))
                 continue
-        except Exception as exc:  # keep going; a partial folder is removed so the next run starts clean
+            row["archive"], row["archive_sha256"] = str(archive), sha256_file(archive)
+            if target.exists():
+                if (read_meta(target).get("archivesha256") or "").lower() == row["archive_sha256"]:
+                    row["status"], row["detail"] = "SKIPPED", "installed from this archive"
+                    print(f"== {name}: already installed, skipped")
+                else:
+                    human("INSTALLED_DIFFERENT", f"mods/{name} exists but was not installed from {archive.name}; compare and remove one")
+                continue
+            replace = {profile: item["old"] for profile in args.profile if item.get("old") and item["old"] in states[profile]}
+            row["replaced"] = replace
+            print(f"== {name}  <- {archive.name}")
+            first = len(report().findings)
+            ns = argparse.Namespace(mo2=args.mo2, rules=getattr(args, "rules", None), archive=str(archive), name=name,
+                                    choose=item.get("choose") or DEFAULT_CHOOSE, profile=args.profile, replace=None, replace_by_profile=replace,
+                                    disabled=False, modid=item.get("mod_id") or 0, fileid=item.get("file_id"), version=version,
+                                    file_version=str(item["version"]), force=False, dry_run=args.dry_run, activate_plugins=False,
+                                    allow_rejected=False,
+                                    url=f"https://github.com/{item['repo']}" if source == "github" else nexus_file_url(item["mod_id"]).split("?")[0])
+            cmd_install(ns)
+            row["fomod_picks"] = [{"pick": f["subject"], "rule": f["rule"]} for f in report().findings[first:] if f["code"] == "FOMOD_PICK"]
+            if args.dry_run:
+                row["status"] = "SKIPPED"
+                row["detail"] = "dry run"
+                continue
+            row["gate"] = [{"dll": str(p.relative_to(target)), "verdict": skse_plugin_info(p)["verdict"]} for p in skse_dlls(target)]
+            row["status"] = "PASS"
+            post_install(mo2, post, name, archive)
+        except ModopsError as exc:
+            print(f"   {exc.status}: {exc}")
+            if exc.status == "NEEDS_HUMAN":
+                human(exc.code, str(exc))
+            else:
+                row["status"], row["detail"] = "FAIL", f"{exc.code}: {exc}"
+                report().add(exc.code, "error", name, str(exc))
+        except Exception as exc:  # the install rolled itself back; keep going with the other entries
             print(f"   FAILED: {exc}")
-            shutil.rmtree(mo2 / "mods" / name, ignore_errors=True)
-            continue
-        done.append(name)
-    print(f"installed {len(done)}; not downloaded yet: {len(missing)}")
-    for m in missing:
-        print(f"   missing: {m}")
+            row["status"], row["detail"] = "FAIL", f"{type(exc).__name__}: {exc}"
+            report().add("INSTALL_FAILED", "error", name, row["detail"])
+    counts = {}
+    for row in entries:
+        counts[row["status"]] = counts.get(row["status"], 0) + 1
+    print("install-list: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    if args.install_report:
+        write_json(args.install_report, {"schema": "modops.install-report.v1", "list": str(Path(args.list)), "dry_run": args.dry_run,
+                                         "entries": entries})
+
+
+def post_install(mo2: Path, post: dict, name: str, archive: Path):
+    """Owner leftovers rule, run only after an install PASS (the stock record already holds the archive's hash)."""
+    for rule in post.get("clear_paths", []):
+        if name_matches(name, [rule["mod_glob"]]):
+            path = mo2 / safe_rel(rule["path"])
+            if path.is_dir():
+                shutil.rmtree(path)
+            elif path.exists():
+                path.unlink()
+            report().add("CLEARED_PATH", "info", rule["path"], f"cleared after installing {name}", rule=rule["mod_glob"])
+    if post.get("delete_archive"):
+        archive.unlink()
+        report().add("ARCHIVE_DELETED", "info", archive.name, f"used archive of {name} deleted")
+
+
+# ---------------------------------------------------------------- fetch-github
+
+http_open = urllib.request.urlopen  # tests replace this
+
+
+def github_get(url: str):
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "skyrim-modops/1"}
+    if os.environ.get("GITHUB_TOKEN"):
+        headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
+    try:
+        return http_open(urllib.request.Request(url, headers=headers), timeout=60)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429 or (exc.code == 403 and exc.headers.get("X-RateLimit-Remaining") == "0"):
+            raise ModopsError("RATE_LIMIT", "GitHub API rate limit reached; set GITHUB_TOKEN or retry later", "DEFER") from None
+        raise ModopsError("GITHUB_HTTP", f"{url}: HTTP {exc.code}") from None
+
+
+def fetch_github(repo: str, asset_glob: str, tag: str, out_dir: Path, sha256: str | None = None) -> Path:
+    """Download exactly one release asset, verified against GitHub's asset digest or a pinned SHA256."""
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise ModopsError("BAD_REPO", f"not an owner/name repository: {repo}")
+    rel = "latest" if tag in (None, "", "latest") else "tags/" + urllib.parse.quote(tag, safe="")
+    with github_get(f"https://api.github.com/repos/{repo}/releases/{rel}") as r:
+        release = json.loads(r.read().decode("utf-8"))
+    assets = [a for a in release.get("assets", []) if fnmatch.fnmatch(a.get("name", "").lower(), asset_glob.lower())]
+    if len(assets) != 1:
+        raise ModopsError("ASSET_MATCH", f"{repo} {release.get('tag_name')}: {len(assets)} assets match {asset_glob!r}: {[a.get('name') for a in assets]}")
+    asset = assets[0]
+    digest = (asset.get("digest") or "").lower()
+    published = digest[7:] if digest.startswith("sha256:") else None
+    pinned = sha256.lower() if sha256 else None
+    if published and pinned and published != pinned:
+        raise ModopsError("DIGEST_MISMATCH", f"{asset['name']}: GitHub digest {published} differs from the pinned {pinned}")
+    expected = pinned or published
+    if not expected:
+        raise ModopsError("GITHUB_UNPINNED", f"{repo} {asset['name']} has no published digest; pin its SHA256 with --sha256 or the list's sha256",
+                          "NEEDS_HUMAN")
+    if not re.fullmatch(r"[\w .+()-]+", asset["name"]):
+        raise ModopsError("BAD_ASSET_NAME", f"unsafe asset name: {asset['name']!r}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir / asset["name"]
+    if final.is_file() and sha256_file(final) == expected:
+        return final
+    part = final.with_name(final.name + ".part")
+    h = hashlib.sha256()
+    try:
+        with github_get(asset["browser_download_url"]) as r, open(part, "wb") as fh:
+            for block in iter(lambda: r.read(1 << 20), b""):
+                h.update(block)
+                fh.write(block)
+        if h.hexdigest() != expected:
+            raise ModopsError("DIGEST_MISMATCH", f"{asset['name']}: downloaded SHA256 {h.hexdigest()} is not {expected}")
+        os.replace(part, final)
+    finally:
+        part.unlink(missing_ok=True)
+    report().add("GITHUB_FETCHED", "info", asset["name"], f"{repo} {release.get('tag_name')} sha256 {expected}")
+    report().output(final)
+    return final
+
+
+def cmd_fetch_github(args):
+    path = fetch_github(args.repo, args.asset, args.tag, Path(args.out), args.sha256)
+    print(path)
 
 
 def cmd_activate(args):
@@ -1479,7 +1705,10 @@ def main(argv=None):
     p.add_argument("--activate-plugins", action="store_true", help="add the mod's plugins to plugins.txt and loadorder.txt as active")
     p.add_argument("--allow-rejected", action="store_true", help="install even if SKSE would refuse a bundled DLL"); p.set_defaults(func=cmd_install)
     p = sub.add_parser("install-list"); p.add_argument("list"); p.add_argument("--profile", nargs="+", required=True)
+    p.add_argument("--dry-run", action="store_true"); p.add_argument("--install-report", help="write modops.install-report.v1 JSON here")
     p.add_argument("--downloads", nargs="+", default=[str(Path.home() / "Downloads"), str(Path(DEFAULT_MO2) / "downloads")]); p.set_defaults(func=cmd_install_list)
+    p = sub.add_parser("fetch-github"); p.add_argument("--repo", required=True); p.add_argument("--asset", required=True, help="asset name glob")
+    p.add_argument("--tag", default="latest"); p.add_argument("--out", required=True); p.add_argument("--sha256"); p.set_defaults(func=cmd_fetch_github)
     p = sub.add_parser("plugins-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.set_defaults(func=cmd_plugins_check)
     p = sub.add_parser("zhtw-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.add_argument("--show", type=int, default=3)
     p.set_defaults(func=cmd_zhtw_check)

@@ -4,5 +4,6 @@
  "translation_mod": "CHT - Updated Mod Translations 20260925",
  "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
  "fomod_preferences": [{"mod_glob": "*CBPC*", "group": "Body Shape", "option_substring": "CBBE Curvy"}],
- "fomod_choices": {}
+ "fomod_choices": {},
+ "post_install": {"delete_archive": true, "clear_paths": [{"mod_glob": "Community Shaders*", "path": "overwrite/ShaderCache"}]}
 }

@@ -1,0 +1,216 @@
+"""install-list v2, fetch-github and fileId-based nexus-check (M03)."""
+import hashlib
+import io
+import json
+import tempfile
+import unittest
+import urllib.error
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+from mo2fixture import fake_tasklist, make_mo2, modops, run, tree_hashes
+
+AMR = {"old": "Animation Motion Revolution", "name": "Animation Motion Revolution 1.5.4 (1.7.104)", "mod_id": 191697,
+       "file_id": 805238, "version": "1", "note": "unofficial port"}
+ALF = {"old": "Actor Limit Fix", "name": "Actor Limit Fix Anniversary (1.7.99.0 And Later)", "mod_id": 32349, "file_id": 795423,
+       "version": "9", "note": ""}
+TRUEHUD = {"old": "TrueHUD", "name": "TrueHUD 1.1.10 (MAIN, Nexus file 1)", "mod_id": 62775, "file_id": 111, "version": "1.1.10", "note": ""}
+
+
+def zip_archive(path, files):
+    with zipfile.ZipFile(path, "w") as z:
+        for rel, data in files.items():
+            z.writestr(rel, data)
+    return path
+
+
+class ContentVersionTests(unittest.TestCase):
+    def test_content_version_rules(self):
+        self.assertEqual(modops.content_version(AMR), ("1.5.4", True))
+        self.assertEqual(modops.content_version(ALF), ("9", False))
+        self.assertEqual(modops.content_version(TRUEHUD), ("1.1.10", False))
+        self.assertEqual(modops.content_version({"name": "SmoothCam Unofficial 1.7.104.0 Patch", "version": "1"}), ("1", False))
+        self.assertEqual(modops.content_version(ALF | {"content_version": "9.1"}), ("9.1", True))
+
+    def test_list_validation_fails_closed(self):
+        for bad in ([AMR | {"surprise": 1}], [AMR | {"source": "ftp"}], [{"name": "x", "version": "1"}], [AMR | {"lineage": "maybe"}],
+                    [{"name": "x", "version": "1", "source": "github", "repo": "not a repo", "asset": "*.zip"}], {"not": "a list"}):
+            with self.assertRaises(modops.ModopsError, msg=bad):
+                modops.validate_list(bad)
+        modops.validate_list([AMR, ALF, {"old": "", "name": "Tool 2.0", "version": "2.0", "source": "github", "repo": "o/r", "asset": "*.7z"}])
+
+
+class InstallListTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.mo2 = make_mo2(self.tmp, mods={"Animation Motion Revolution": {"SKSE/Plugins/AMR.ini": "old"}, "TrueHUD": {"TrueHUD.esp": "old"}},
+                            profiles={"QA": {"modlist": "# h\n+Animation Motion Revolution\n+TrueHUD\n", "plugins": "", "loadorder": ""},
+                                      "Formal": {"modlist": "# h\n+TrueHUD\n", "plugins": "", "loadorder": ""}})
+        self.downloads = self.tmp / "downloads"
+        self.downloads.mkdir()
+        self.amr = zip_archive(self.downloads / "AnimationMotionRevolution 1.5.4 Skyrim 1.7.104 191697 1 2026-09-20T10-00Z.zip",
+                               {"SKSE/Plugins/AMR.ini": "new"})
+        self.list = self.tmp / "list.json"
+        self.rules = self.tmp / "rules.json"
+        self.set_rules({})
+        self.guard = fake_tasklist("")
+        self.guard.__enter__()
+
+    def tearDown(self):
+        self.guard.__exit__(None, None, None)
+        self._tmp.cleanup()
+
+    def set_rules(self, post):
+        self.rules.write_text(json.dumps({"schema": "modops.rules.v1", "post_install": post}), encoding="utf-8")
+
+    def run_list(self, items, *extra):
+        self.list.write_text(json.dumps(items), encoding="utf-8")
+        out = self.tmp / "install-report.json"
+        code = run(["--mo2", str(self.mo2), "--rules", str(self.rules), "--report", str(self.tmp / "stage.json"), "install-list", str(self.list),
+                    "--profile", "QA", "Formal", "--downloads", str(self.downloads), "--install-report", str(out), *extra])
+        return code, json.loads(out.read_text(encoding="utf-8")), json.loads((self.tmp / "stage.json").read_text(encoding="utf-8"))
+
+    def test_amr_uses_content_version_and_replaces_per_profile(self):
+        code, rep, stage = self.run_list([AMR])
+        self.assertEqual(code, 0)
+        entry = rep["entries"][0]
+        self.assertEqual((entry["folder"], entry["status"], entry["replaced"]), ("Animation Motion Revolution 1.5.4", "PASS",
+                                                                                 {"QA": "Animation Motion Revolution"}))
+        self.assertEqual(entry["archive_sha256"], hashlib.sha256(self.amr.read_bytes()).hexdigest())
+        self.assertEqual(modops.read_meta(self.mo2 / "mods" / "Animation Motion Revolution 1.5.4")["version"], "1.5.4")
+        self.assertEqual(modops.read_meta(self.mo2 / "mods" / "Animation Motion Revolution 1.5.4")["nexusfileversion"], "1")
+        self.assertIn("VERSION_FIELD_OVERRIDDEN", [f["code"] for f in stage["findings"]])
+        self.assertEqual((self.mo2 / "profiles" / "QA" / "modlist.txt").read_text(encoding="utf-8"),
+                         "# h\n+Animation Motion Revolution 1.5.4\n-Animation Motion Revolution\n+TrueHUD\n")
+        self.assertEqual((self.mo2 / "profiles" / "Formal" / "modlist.txt").read_text(encoding="utf-8"),
+                         "# h\n+Animation Motion Revolution 1.5.4\n+TrueHUD\n")
+        self.assertEqual((self.mo2 / "profiles" / "QA" / "plugins.txt").read_text(encoding="utf-8"), "")  # plugins are not forced active
+
+    def test_missing_archive_needs_human_and_others_install(self):
+        code, rep, stage = self.run_list([ALF, AMR])
+        self.assertEqual(code, 3)
+        self.assertEqual([e["status"] for e in rep["entries"]], ["NEEDS_HUMAN", "PASS"])
+        self.assertEqual(stage["human_actions"][0]["url"],
+                         "https://www.nexusmods.com/skyrimspecialedition/mods/32349?tab=files&file_id=795423")
+        self.assertEqual(stage["status"], "NEEDS_HUMAN")
+
+    def test_partial_failure_exits_nonzero_and_keeps_failed_archive(self):
+        zip_archive(self.downloads / "TrueHUD-62775-1-1-10-1788000000.zip", {"readme/": ""})  # nothing to install
+        self.set_rules({"delete_archive": True})
+        code, rep, _ = self.run_list([TRUEHUD, AMR])
+        self.assertEqual(code, 1)
+        self.assertEqual([e["status"] for e in rep["entries"]], ["FAIL", "PASS"])
+        self.assertFalse(self.amr.exists())  # deleted after its install PASS
+        self.assertTrue((self.downloads / "TrueHUD-62775-1-1-10-1788000000.zip").exists())
+
+    def test_rerun_writes_nothing_and_foreign_folder_needs_human(self):
+        self.assertEqual(self.run_list([AMR])[0], 0)
+        before = tree_hashes(self.mo2)
+        code, rep, _ = self.run_list([AMR])
+        self.assertEqual((code, rep["entries"][0]["status"]), (0, "SKIPPED"))
+        self.assertEqual(tree_hashes(self.mo2), before)
+        zip_archive(self.amr, {"SKSE/Plugins/AMR.ini": "rebuilt"})
+        code, rep, stage = self.run_list([AMR])
+        self.assertEqual((code, rep["entries"][0]["status"], stage["human_actions"][0]["code"]), (3, "NEEDS_HUMAN", "INSTALLED_DIFFERENT"))
+        self.assertEqual(tree_hashes(self.mo2), before)
+
+    def test_dry_run_leaves_tree_unchanged(self):
+        before = tree_hashes(self.mo2)
+        with fake_tasklist('"ModOrganizer.exe","1","Console","1","1 K"\r\n'):  # dry runs do not need the tools closed
+            code, rep, _ = self.run_list([AMR], "--dry-run")
+        self.assertEqual((code, rep["entries"][0]["status"]), (0, "SKIPPED"))
+        self.assertEqual(tree_hashes(self.mo2), before)
+        self.assertTrue(self.amr.exists())
+
+    def test_clear_paths_runs_only_for_the_changed_mod(self):
+        cache = self.mo2 / "overwrite" / "ShaderCache"
+        cache.mkdir(parents=True)
+        (cache / "a.bin").write_bytes(b"x")
+        self.set_rules({"clear_paths": [{"mod_glob": "Community Shaders*", "path": "overwrite/ShaderCache"}]})
+        self.run_list([AMR])
+        self.assertTrue(cache.exists())
+        zip_archive(self.downloads / "Community Shaders 86492 1.9.1 2026-09-20T10-00Z.zip", {"SKSE/Plugins/cs.ini": "x"})
+        code, rep, _ = self.run_list([{"old": "", "name": "Community Shaders 1.9.1", "mod_id": 86492, "version": "1.9.1"}])
+        self.assertEqual((code, rep["entries"][0]["status"]), (0, "PASS"))
+        self.assertFalse(cache.exists())
+
+
+class FakeHttp:
+    """Serves a GitHub release JSON and asset bytes; records requested URLs."""
+
+    def __init__(self, assets, rate_limited=False):
+        self.assets, self.rate_limited, self.urls = assets, rate_limited, []
+
+    def __call__(self, request, timeout=None):
+        url = request.full_url
+        self.urls.append(url)
+        if self.rate_limited:
+            raise urllib.error.HTTPError(url, 403, "rate limited", {"X-RateLimit-Remaining": "0"}, io.BytesIO())
+        if url.startswith("https://api.github.com/"):
+            return io.BytesIO(json.dumps({"tag_name": "v2", "assets": [
+                {"name": n, "browser_download_url": f"https://dl.example/{n}"} | ({"digest": d} if d else {})
+                for n, (_, d) in self.assets.items()]}).encode())
+        return io.BytesIO(self.assets[url.rsplit("/", 1)[1]][0])
+
+
+class FetchGithubTests(unittest.TestCase):
+    DATA = b"release bytes"
+    GOOD = hashlib.sha256(DATA).hexdigest()
+
+    def fetch(self, assets, sha=None, rate_limited=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name)
+        with mock.patch.object(modops, "http_open", FakeHttp(assets, rate_limited)):
+            code = run(["fetch-github", "--repo", "owner/tool", "--asset", "tool-*.7z", "--out", str(out)] + (["--sha256", sha] if sha else []))
+        return code, sorted(p.name for p in out.iterdir())
+
+    def test_digest_match(self):
+        self.assertEqual(self.fetch({"tool-2.7z": (self.DATA, "sha256:" + self.GOOD), "notes.txt": (b"", None)}), (0, ["tool-2.7z"]))
+
+    def test_digest_mismatch_leaves_no_file(self):
+        self.assertEqual(self.fetch({"tool-2.7z": (b"tampered", "sha256:" + self.GOOD)}), (1, []))
+
+    def test_no_digest_and_no_pin_needs_human(self):
+        self.assertEqual(self.fetch({"tool-2.7z": (self.DATA, None)}), (3, []))
+
+    def test_pin_match_and_pin_disagreeing_with_digest(self):
+        self.assertEqual(self.fetch({"tool-2.7z": (self.DATA, None)}, sha=self.GOOD), (0, ["tool-2.7z"]))
+        self.assertEqual(self.fetch({"tool-2.7z": (self.DATA, "sha256:" + "0" * 64)}, sha=self.GOOD), (1, []))
+
+    def test_two_matching_assets_fail(self):
+        self.assertEqual(self.fetch({"tool-2.7z": (self.DATA, None), "tool-2-debug.7z": (self.DATA, None)}, sha=self.GOOD), (1, []))
+
+    def test_rate_limit_defers(self):
+        self.assertEqual(self.fetch({}, rate_limited=True), (4, []))
+
+
+class NexusCheckTests(unittest.TestCase):
+    def test_newer_is_decided_by_installed_file_date(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mo2 = make_mo2(tmp, meta={"AMR 1.5.4": {"modid": 191697, "version": "1.5.4", "fileid": 100},
+                                      "Old Style": {"modid": 5, "version": "1.0"}})
+            files = {191697: [{"fileId": 100, "name": "AMR", "version": "1", "date": 1000, "category": "MAIN", "description": ""},
+                              {"fileId": 101, "name": "AMR", "version": "1", "date": 2000, "category": "MAIN", "description": ""}],
+                     5: [{"fileId": 7, "name": "Old", "version": "1.1", "date": 5, "category": "MAIN", "description": ""}]}
+
+            def fake_query(query):
+                ids = [int(x) for x in __import__("re").findall(r"modId: (\d+)", query)]
+                return {f"m{j}": files[mid] for j, mid in enumerate(ids)}
+
+            out = Path(tmp) / "rows.json"
+            with mock.patch.object(modops, "nexus_query", fake_query), mock.patch.object(modops.time, "sleep"):
+                self.assertEqual(run(["--mo2", str(mo2), "nexus-check", "--json", str(out)]), 0)
+            rows = {r["mod"]: r for r in json.loads(out.read_text(encoding="utf-8"))}
+            self.assertEqual((rows["AMR 1.5.4"]["newer"], rows["AMR 1.5.4"]["basis"]), (True, "fileid"))  # "1" < "1.5.4" by version text
+            self.assertEqual((rows["Old Style"]["newer"], rows["Old Style"]["basis"]), (True, "version"))
+            files[191697].pop()
+            with mock.patch.object(modops, "nexus_query", fake_query), mock.patch.object(modops.time, "sleep"):
+                run(["--mo2", str(mo2), "nexus-check", "--json", str(out)])
+            self.assertFalse({r["mod"]: r for r in json.loads(out.read_text(encoding="utf-8"))}["AMR 1.5.4"]["newer"])
+
+
+if __name__ == "__main__":
+    unittest.main()
