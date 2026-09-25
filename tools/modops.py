@@ -171,7 +171,7 @@ def require_mo2_closed():
 
 def read_modlist(profile_dir: Path):
     path = profile_dir / "modlist.txt"
-    text = path.read_text(encoding="utf-8")
+    text = path.read_bytes().decode("utf-8")  # bytes, so the file's own newline style is detected and kept
     newline = "\r\n" if "\r\n" in text else "\n"
     return path, text.split(newline), newline
 
@@ -669,12 +669,15 @@ def cmd_activate(args):
     activate_plugins(Path(args.mo2), args.profile, args.plugins)
 
 
+LOAD_LAST = ("dyndolod.esp", "occlusion.esp")  # generated LOD plugins must stay at the end of the load order
+
+
 def activate_plugins(mo2: Path, profiles, plugins):
     for profile in profiles:
         pdir = mo2 / "profiles" / profile
         for name, marker in (("plugins.txt", "*"), ("loadorder.txt", "")):
             path = pdir / name
-            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            text = path.read_bytes().decode("utf-8") if path.exists() else ""
             nl = "\r\n" if "\r\n" in text else "\n"
             lines = [l for l in text.split(nl) if l]
             for plugin in plugins:
@@ -683,6 +686,8 @@ def activate_plugins(mo2: Path, profiles, plugins):
                     lines.append(marker + plugin)
                 elif marker:
                     lines[idx] = marker + lines[idx].lstrip("*")
+            last = [l for l in lines if l.lstrip("*").lower() in LOAD_LAST]
+            lines = [l for l in lines if l.lstrip("*").lower() not in LOAD_LAST] + last
             path.write_text(nl.join(lines) + nl, encoding="utf-8", newline="")
         print(f"{profile}: active {', '.join(plugins)}")
 

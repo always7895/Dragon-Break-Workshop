@@ -161,6 +161,28 @@ class ModlistTests(unittest.TestCase):
             (profile / "modlist.txt").write_text("# header\n+On\n-Off\n+Group_separator\n\n", encoding="utf-8")
             self.assertEqual(modops.mod_states(profile), {"On": True, "Off": False})
 
+    def test_activate_keeps_lod_plugins_last(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mo2 = Path(tmp)
+            profile = mo2 / "profiles" / "QA"
+            profile.mkdir(parents=True)
+            (profile / "plugins.txt").write_bytes(b"# header\r\n*A.esp\r\n*DynDOLOD.esp\r\n*Occlusion.esp\r\nB.esp\r\n")
+            (profile / "loadorder.txt").write_bytes(b"A.esp\nDynDOLOD.esp\nOcclusion.esp\n")
+            modops.activate_plugins(mo2, ["QA"], ["New.esp", "B.esp"])
+            self.assertEqual((profile / "plugins.txt").read_bytes().decode(),
+                             "# header\r\n*A.esp\r\n*B.esp\r\n*New.esp\r\n*DynDOLOD.esp\r\n*Occlusion.esp\r\n")
+            self.assertEqual((profile / "loadorder.txt").read_bytes().decode(),
+                             "A.esp\nNew.esp\nB.esp\nDynDOLOD.esp\nOcclusion.esp\n")
+
+    def test_modlist_keeps_crlf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp)
+            (profile / "modlist.txt").write_bytes(b"# header\r\n+A\r\n-B\r\n")
+            path, lines, nl = modops.read_modlist(profile)
+            self.assertEqual((lines, nl), (["# header", "+A", "-B", ""], "\r\n"))
+            modops.write_modlist(path, lines, nl)
+            self.assertEqual(path.read_bytes(), b"# header\r\n+A\r\n-B\r\n")
+
 
 if __name__ == "__main__":
     unittest.main()
