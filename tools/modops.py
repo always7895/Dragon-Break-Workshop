@@ -1445,7 +1445,12 @@ def cmd_install_list(args):
                 else:
                     human("INSTALLED_DIFFERENT", f"mods/{name} exists but was not installed from {archive.name}; compare and remove one")
                 continue
-            replace = {profile: item["old"] for profile in args.profile if item.get("old") and item["old"] in states[profile]}
+            # Mod folder names are case-insensitive on Windows; use each profile's own spelling of the old mod.
+            replace = {profile: old for profile in args.profile if item.get("old")
+                       for old in [next((m for m in states[profile] if m.lower() == item["old"].lower()), None)] if old}
+            if item.get("old") and not replace:
+                report().add("OLD_MOD_NOT_FOUND", "warn", name, f"{item['old']!r} is in none of the profiles; the new mod is added "
+                             "at the highest priority without disabling anything")
             row["replaced"] = replace
             print(f"== {name}  <- {archive.name}")
             first = len(report().findings)

@@ -107,6 +107,17 @@ class InstallListTests(unittest.TestCase):
                          "# h\n+Animation Motion Revolution 1.5.4\n+TrueHUD\n")
         self.assertEqual((self.mo2 / "profiles" / "QA" / "plugins.txt").read_text(encoding="utf-8"), "")  # plugins are not forced active
 
+    def test_old_mod_lookup_ignores_case_and_warns_when_absent(self):
+        code, rep, stage = self.run_list([AMR | {"old": "animation motion REVOLUTION"}])
+        self.assertEqual((code, rep["entries"][0]["replaced"]), (0, {"QA": "Animation Motion Revolution"}))
+        self.assertEqual((self.mo2 / "profiles" / "QA" / "modlist.txt").read_text(encoding="utf-8"),
+                         "# h\n+Animation Motion Revolution 1.5.4\n-Animation Motion Revolution\n+TrueHUD\n")
+        self.assertNotIn("OLD_MOD_NOT_FOUND", [f["code"] for f in stage["findings"]])
+        zip_archive(self.downloads / "TrueHUD-62775-1-1-10-1788000000.zip", {"TrueHUD.esp": "new"})
+        code, rep, stage = self.run_list([TRUEHUD | {"old": "TrueHUD Typo"}])
+        self.assertEqual((code, rep["entries"][0]["replaced"]), (0, {}))
+        self.assertIn("OLD_MOD_NOT_FOUND", [f["code"] for f in stage["findings"]])
+
     def test_missing_archive_needs_human_and_others_install(self):
         code, rep, stage = self.run_list([ALF, AMR])
         self.assertEqual(code, 3)
