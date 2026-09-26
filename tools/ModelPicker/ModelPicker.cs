@@ -164,7 +164,7 @@ namespace SkyrimModOps
             Button auto = new Button { Text = "全自動更新", Size = new Size(130, 32) };
             auto.Click += delegate {
                 if (MessageBox.Show(this, "偵測硬體、檢查 Nexus 更新並執行完整更新流程（安裝、修補、生成、實機測試）。\n需要手動下載的檔案會列出連結，下載後再按一次即可接續。\n\n開始？",
-                                    "全自動更新", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK) { RunModops("auto"); }
+                                    "全自動更新", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK) { RunModops("auto", AfterAuto); }
             };
             buttons.Controls.AddRange(new Control[] { test, save, status, next, hardware, auto });
 
@@ -332,7 +332,23 @@ namespace SkyrimModOps
             return Environment.GetEnvironmentVariable("MODOPS_REPO");
         }
 
+        void AfterAuto(int exitCode)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action<int>(AfterAuto), exitCode); return; }
+            // exit 3: the cycle waits for a person, usually Nexus files that only the website hands out without Premium
+            if (exitCode == 3 && MessageBox.Show(this, "有檔案需要從 Nexus 網站手動下載。\n要在瀏覽器開啟這些檔案的頁面嗎？\n下載到「下載」資料夾後，再按一次「全自動更新」即可接續。",
+                                                 "需要下載", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+            {
+                RunModops("open-downloads");
+            }
+        }
+
         void RunModops(string command)
+        {
+            RunModops(command, null);
+        }
+
+        void RunModops(string command, Action<int> onExit)
         {
             string root = RepoRoot();
             if (root == null) { Log("找不到 tools\\modops.py（請把本程式放在專案資料夾內，或設定 MODOPS_REPO）。"); return; }
@@ -355,6 +371,7 @@ namespace SkyrimModOps
                         p.BeginErrorReadLine();
                         p.WaitForExit();
                         Log("（結束代碼 " + p.ExitCode + "：" + ExitMeaning(p.ExitCode) + "）");
+                        if (onExit != null) { onExit(p.ExitCode); }
                     }
                 }
                 catch (Exception ex) { Log("執行失敗：" + ex.Message); }

@@ -152,6 +152,21 @@ class AutoTests(unittest.TestCase):
         self.auto([])
         self.assertEqual(len(self.cycles), 2)  # finished run: a fresh check, which found nothing
 
+    def test_open_downloads_opens_each_nexus_page_once(self):
+        run_dir = self.root / "20260926T000000Z"
+        run_dir.mkdir(parents=True)
+        url = "https://www.nexusmods.com/skyrimspecialedition/mods/1?tab=files&file_id=2"
+        human = [{"code": "NEXUS_DOWNLOAD", "url": url}, {"code": "NEXUS_DOWNLOAD", "url": url},
+                 {"code": "NEXUS_DOWNLOAD", "url": "https://example.invalid/x"}, {"code": "CONFIG_CONFLICT", "text": "x"}]
+        (run_dir / "cycle.json").write_text(json.dumps({"schema": "modops.update-cycle.v1", "overall": "NEEDS_HUMAN", "stages": [],
+                                                        "args": {}, "human_actions": human}), encoding="utf-8")
+        import webbrowser
+        with mock.patch.object(webbrowser, "open") as opened, mock.patch.object(modops.time, "sleep"), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(run(["open-downloads", "--evidence", str(self.root)]), 0)
+        self.assertEqual([c.args[0] for c in opened.call_args_list], [url])  # never a non-Nexus address
+        self.assertIn("1 download pages opened", out.getvalue())
+
     def test_next_without_cycle_points_to_auto(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             run(["next"])

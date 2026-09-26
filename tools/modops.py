@@ -5191,6 +5191,26 @@ def read_cycle(path) -> dict:
     return cy
 
 
+def cmd_open_downloads(args):
+    """Open the Nexus file page of every download the open cycle waits for, so the owner only clicks each one. Nexus
+    serves files to accounts without Premium only through its website; nothing here logs in or clicks for them."""
+    path = Path(args.cycle) if args.cycle else open_auto_cycle(Path(args.evidence))
+    if path is None:
+        print("no open auto cycle")
+        return
+    urls = list(dict.fromkeys(h["url"] for h in read_cycle(path).get("human_actions") or []
+                              if isinstance(h, dict) and h.get("code") == "NEXUS_DOWNLOAD" and str(h.get("url", "")).startswith(
+                                  "https://www.nexusmods.com/")))
+    for url in urls:
+        print(url)
+        if not args.print_only:
+            import webbrowser
+            webbrowser.open(url)
+            time.sleep(0.3)  # keep the tabs in list order
+    print(f"{len(urls)} download pages" + ("" if args.print_only else " opened") + f"; save the files to Downloads, then run: "
+          + modops_cmd(args.mo2, "auto"))
+
+
 def modops_cmd(mo2, *cmd) -> str:
     return subprocess.list2cmdline(["python", "tools/modops.py", "--mo2", str(mo2), *[str(c) for c in cmd]])
 
@@ -6256,6 +6276,9 @@ def main(argv=None):
     p = sub.add_parser("hardware"); p.add_argument("--json", help="also write the result here"); p.set_defaults(func=cmd_hardware)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
+    p = sub.add_parser("open-downloads"); p.add_argument("--cycle", help="cycle.json (default: the open auto cycle)")
+    p.add_argument("--evidence", default=str(AUTO_EVIDENCE)); p.add_argument("--print-only", action="store_true")
+    p.set_defaults(func=cmd_open_downloads)
     p = sub.add_parser("status"); p.add_argument("--cycle", help="cycle.json of the open update cycle")
     p.add_argument("--qa-profile"); p.add_argument("--formal-profile"); p.set_defaults(func=cmd_status)
     p = sub.add_parser("next"); p.add_argument("--cycle", help="cycle.json of the open update cycle"); p.set_defaults(func=cmd_next)
