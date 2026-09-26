@@ -7,6 +7,7 @@ param(
   [Parameter(Mandatory = $true)][string]$OutDir,
   [int]$ObserveSec = 120,
   [int]$ShotEverySec = 30,
+  [int]$DialogLimitSec = 20,
   [string]$FormalSavesBaseline = $env:MODOPS_FORMAL_SAVES_BASELINE,
   [string[]]$Pilot = @(),
   [string[]]$ExpectLoaded = @(),
@@ -46,6 +47,7 @@ foreach ($name in 'modlist.txt', 'plugins.txt', 'loadorder.txt', 'archives.txt')
 }
 $result.profile_lists_sha256 = $lists
 $start = Get-Date
+$dialogSince = $null
 $game = Start-QaGame -ProfileName $ProfileName
 $result.pid = $game.Id
 $nextShot = 0
@@ -56,10 +58,16 @@ while ($true) {
   if ($game.HasExited) { $result.exited_after_s = $elapsed; $result.exit_code = $game.ExitCode; break }
   $dialogs = Get-QaDialogs $game
   if ($dialogs.Count) {
-    $result.dialogs += [ordered]@{ at_s = $elapsed; text = ($dialogs -join ' || ') }  # text comes from the window API; no screenshot
+    $text = $dialogs -join ' || '  # from the window API; no screenshot
+    if (-not @($result.dialogs | Where-Object { $_.text -eq $text }).Count) { $result.dialogs += [ordered]@{ at_s = $elapsed; text = $text } }
     [void](Close-QaDialogs $game)
+    # A dialog that cannot be closed (a Yes/No box has no OK) blocks the game for good: on 2026-09-27 SKSE's Yes/No box about
+    # ScrambledBugs.dll held a launch for an hour. After $DialogLimitSec the launch ends and the verdict fails on the dialog.
+    if ($null -eq $dialogSince) { $dialogSince = Get-Date }
+    if (((Get-Date) - $dialogSince).TotalSeconds -ge $DialogLimitSec) { $result.dialog_blocked_s = $elapsed; break }
     continue
   }
+  $dialogSince = $null
   if ($elapsed -ge $nextShot) {
     # Never pull the game to the front or capture the desktop: shoot only while the game already has focus.
     if (Test-QaGameFocused) { $result.screenshots += Save-QaScreen (Join-Path $OutDir ("screen-{0:D4}s.png" -f $elapsed)) } else { $result.skipped_screenshots_unfocused++ }
@@ -74,7 +82,7 @@ while ($true) {
 $pilotFiles = @()
 $idleSetting = $env:MODOPS_QA_IDLE_S
 try {
-  if (-not $result.Contains('exited_after_s')) {
+  if (-not $result.Contains('exited_after_s') -and -not $result.Contains('dialog_blocked_s')) {
     foreach ($scenario in $Pilot) {
       $pilotDir = Join-Path $OutDir ('pilot-' + [IO.Path]::GetFileNameWithoutExtension($scenario))
       $pilotFiles += (Join-Path $pilotDir 'pilot.json')

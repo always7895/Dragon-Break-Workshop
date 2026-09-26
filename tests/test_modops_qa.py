@@ -316,6 +316,17 @@ class PilotIdleGateTests(unittest.TestCase):
         self.assertLess(zero, text.index("Stop-QaGame", call))
         self.assertIn("$env:MODOPS_QA_IDLE_S = $idleSetting", text[zero:text.index("Stop-QaGame", call)])
 
+    def test_a_dialog_that_cannot_be_closed_ends_the_launch(self):
+        # 2026-09-27: SKSE's Yes/No box about ScrambledBugs.dll has no OK button; DismissDialogs sends IDOK, so the observe
+        # loop saw it every second and never reached its end, for an hour. A lasting dialog now ends the launch.
+        text = (ROOT / "scripts" / "runtime" / "Invoke-QaLaunch.ps1").read_text(encoding="utf-8-sig")
+        loop = text[text.index("while ($true) {"):text.index("# Scenarios run while the game is up")]
+        dialog = loop[loop.index("if ($dialogs.Count) {"):loop.index("$dialogSince = $null", loop.index("if ($dialogs.Count) {"))]
+        self.assertLess(dialog.index("DialogLimitSec) { $result.dialog_blocked_s = $elapsed; break }"), dialog.index("continue"))
+        self.assertIn("Where-Object { $_.text -eq $text }", dialog)  # one record per distinct dialog
+        self.assertIn("-not $result.Contains('dialog_blocked_s')", text[text.index("foreach ($scenario in $Pilot)") - 200:])
+        self.assertIn("[int]$DialogLimitSec = 20", text)  # qa-verdict fails any launch with a dialog (see the dialog case above)
+
 
 HUD_QUESTION = "Is a red health bar visible near the bottom-left corner of the screen?"
 
