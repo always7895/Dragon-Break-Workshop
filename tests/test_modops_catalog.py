@@ -67,6 +67,16 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([(e["name"], e["file_id"]) for e in low], [("Clouds - 1K", 101)])
         self.assertEqual((s_low["local"], s_low["generated"], s_ultra["variant_changes"]), (["My Patch"], ["Pandora Output"], []))
 
+    def test_plan_is_always_a_valid_list(self):
+        catalog = {"entries": [
+            {"name": "No File", "enabled": True, "priority": 0, "kind": "nexus", "modid": 7, "version": "1.0", "fileid": None},
+            {"name": "Meta Blank", "enabled": True, "priority": 1, "kind": "nexus", "modid": 8, "version": "", "fileid": 5, "file_version": "2.1"},
+            {"name": "No Version", "enabled": True, "priority": 2, "kind": "nexus", "modid": 9, "version": "", "fileid": None}]}
+        plan, summary = modops.plan_entries(catalog, "high")
+        modops.validate_list(plan)
+        self.assertEqual([(i["old"], i.get("file_id"), i["version"]) for i in plan], [("No File", None, "1.0"), ("Meta Blank", 5, "2.1")])
+        self.assertEqual((summary["unresolved"], summary["no_version"]), (["No File", "No Version"], ["No Version"]))
+
 
 class ExportAndIdentifyTests(unittest.TestCase):
     def setUp(self):

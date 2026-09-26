@@ -26,7 +26,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Open Animation Replacer",
-   "variants": {}
+   "variants": {},
+   "file_version": "3.2.1"
   },
   {
    "name": "TK Dodge RE Addon v3.3.0",
@@ -42,7 +43,8 @@
     "TKDodgeAddon.esp"
    ],
    "file_name": "TK Dodge RE Addon",
-   "variants": {}
+   "variants": {},
+   "file_version": "3.3.0"
   },
   {
    "name": "Cleaned Vanilla Masters - E115",
@@ -112,7 +114,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Adamant - A Perk Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "6.0.4"
   },
   {
    "name": "Fury - an Adamant Addon 2.0",
@@ -128,7 +131,8 @@
     "Fury - an Adamant Addon.esp"
    ],
    "file_name": "Fury - an Adamant Addon",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.0"
   },
   {
    "name": "Adamant 6.0.4",
@@ -144,7 +148,8 @@
     "Adamant.esp"
    ],
    "file_name": "Adamant - A Perk Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "6.0.4"
   },
   {
    "name": "Mysticism 2.5.0",
@@ -160,7 +165,8 @@
     "MysticismMagic.esp"
    ],
    "file_name": "Mysticism - A Magic Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.5.0"
   },
   {
    "name": "Seeking Magic 1.1.1",
@@ -176,7 +182,8 @@
     "Seeking Magic.esp"
    ],
    "file_name": "Seeking Magic",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.1"
   },
   {
    "name": "Less Active Seekers 1.1.2",
@@ -190,7 +197,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Less Active Seekers",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.2"
   },
   {
    "name": "Mundus 1.15.1",
@@ -207,7 +215,8 @@
     "MundusUSSEP.esp"
    ],
    "file_name": "Mundus - A Standing Stone Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.15.1"
   },
   {
    "name": "__FastTrack_Canary_SpellTome_Runtime_Delta_001",
@@ -719,7 +728,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "TrueHUD Curated Bosses",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2"
   },
   {
    "name": "Nordic UI - TrueHUD Bars With Numbers Style 2 Patch 1.1",
@@ -733,7 +743,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Nordic UI -TrueHUD bars with numbers Style 2 Patch",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1"
   },
   {
    "name": "Nordic UI - TrueHUD Patch Style 2 1.2",
@@ -747,7 +758,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Nordic UI - TrueHUD Patch Style 2",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2"
   },
   {
    "name": "TrueHUD Bars With Numbers Fixed 1.2.2",
@@ -761,7 +773,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "TrueHUD Bars With Numbers   Fixed",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2.2"
   },
   {
    "name": "Nordic-Ish TrueHUD Recent Item Widget 1.0",
@@ -775,7 +788,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Nordic-Ish TrueHUD Recent Item Widget (Made by SwitchbackModding)",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "Nordic-ish - A TrueHUD Preset 1.1.1",
@@ -789,7 +803,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Nordic-ish - A Preset for TrueHUD based on Nordic UI",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.1"
   },
   {
    "name": "NORDIC UI - Compass Markers Restored 1.5.0",
@@ -803,7 +818,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "NORDIC UI - Compass Markers Restored",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.5.0"
   },
   {
    "name": "Completionist - Skyrim Completion Tracker NG 5.0.0.3",
@@ -819,7 +835,8 @@
     "Completionist.esp"
    ],
    "file_name": "Completionist   Skyrim Completion Tracker",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.0.0.3"
   },
   {
    "name": "Quest Journal Limit Bug Fixer 0.2.1",
@@ -835,7 +852,8 @@
     "Quest Journal Limit Bug Fixer.esp"
    ],
    "file_name": "Quest Journal Limit Bug Fixer",
-   "variants": {}
+   "variants": {},
+   "file_version": "0.2.1"
   },
   {
    "name": "Atlas Map Markers Overhaul 1.4",
@@ -851,7 +869,8 @@
     "atlas map markers overhaul.esp"
    ],
    "file_name": "Atlas Map Markers Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.4"
   },
   {
    "name": "Atlas Map Markers 3.0.4",
@@ -867,7 +886,8 @@
     "atlas map markers.esp"
    ],
    "file_name": "Atlas Map Markers",
-   "variants": {}
+   "variants": {},
+   "file_version": "3.0.4"
   },
   {
    "name": "MapMarkerFramework 2.2.2 (CoMAP DLL)",
@@ -894,7 +914,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "CoMAP",
-   "variants": {}
+   "variants": {},
+   "file_version": "4.4.0"
   },
   {
    "name": "NORDIC UI - QuickLoot IE 3.3 Patch-1.1",
@@ -936,7 +957,8 @@
     "AHZmoreHUDInventory.esl"
    ],
    "file_name": "moreHUD Inventory Edition - AE and SE",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.2.3.0"
   },
   {
    "name": "moreHUD Light Master - SE and AE 5.4.5.0",
@@ -952,7 +974,8 @@
     "AHZmoreHUD.esl"
    ],
    "file_name": "moreHUD for SE and AE",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.4.5.0"
   },
   {
    "name": "QuickLoot IE 4.1.3",
@@ -968,7 +991,8 @@
     "QuickLootIE.esp"
    ],
    "file_name": "QuickLoot IE",
-   "variants": {}
+   "variants": {},
+   "file_version": "4.1.3"
   },
   {
    "name": "Compass Navigation Overhaul - Nordic UI Skin-2.1",
@@ -996,7 +1020,8 @@
     "CompassNavigationOverhaul.esp"
    ],
    "file_name": "CompassNavigationOverhaul V2.2.0 MCM AE 1.7.104.0",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.5"
   },
   {
    "name": "Infinity UI 2.1.2 1",
@@ -1010,7 +1035,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Infinity UI 2.1.2 FOMOD",
-   "variants": {}
+   "variants": {},
+   "file_version": "1"
   },
   {
    "name": "Loading Menu Overhaul - NORDIC UI Reskin 1.2",
@@ -1048,7 +1074,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Nordic UI - Clean Start Menu - AE 1170",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1"
   },
   {
    "name": "NORDIC UI - Interface Overhaul",
@@ -1062,7 +1089,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "NORDIC UI",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.4.1"
   },
   {
    "name": "Loading Menu Overhaul 1.0",
@@ -1126,7 +1154,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Widescreen Scale Removed",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.0"
   },
   {
    "name": "SkyHUD",
@@ -1142,7 +1171,8 @@
     "SkyHUD.esp"
    ],
    "file_name": "SkyHUD v090B v4",
-   "variants": {}
+   "variants": {},
+   "file_version": "0.90B"
   },
   {
    "name": "SmoothCam Unofficial 1.7.104.0 Patch 1",
@@ -1158,7 +1188,8 @@
     "SmoothCam.esl"
    ],
    "file_name": "SmoothCam Unofficial 1.7.104.0 Patch",
-   "variants": {}
+   "variants": {},
+   "file_version": "1"
   },
   {
    "name": "Enhanced Death Camera 2.1.3 1.7.99+",
@@ -1186,7 +1217,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Immersive Equipment Displays for 1.6.629 and newer",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.7.4"
   },
   {
    "name": "A Quality World Map 9.0.1VF",
@@ -1202,7 +1234,8 @@
     "IcePenguinWorldMap.esp"
    ],
    "file_name": "9.0.1 A Quality World Map - Vivid with Flat Roads",
-   "variants": {}
+   "variants": {},
+   "file_version": "9.0.1VF"
   },
   {
    "name": "Blended Roads 1.7",
@@ -1218,7 +1251,8 @@
     "BlendedRoads.esp"
    ],
    "file_name": "Blended Roads",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.7"
   },
   {
    "name": "Extended Encounters 1.7.1 ESL",
@@ -1234,7 +1268,8 @@
     "Extended Encounters.esp"
    ],
    "file_name": "Extended Encounters ESL",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.7.1"
   },
   {
    "name": "Extended Guard Dialogue 1.0.5",
@@ -1250,7 +1285,8 @@
     "Extended Guard Dialogue.esp"
    ],
    "file_name": "Extended Guard Dialogue",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.5"
   },
   {
    "name": "EasierRider's Dungeon Pack 1.5 ESM",
@@ -1266,7 +1302,8 @@
     "EasierRidersDungeonPackSSE.esm.esp"
    ],
    "file_name": "EasierRider's Dungeon Pack SSE v1.5 ESM",
-   "variants": {}
+   "variants": {},
+   "file_version": "v1.5SSE"
   },
   {
    "name": "The Vault of Maraf 2.0",
@@ -1282,7 +1319,8 @@
     "Maraf.esp"
    ],
    "file_name": "Vault Of Maraf - SE",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.0"
   },
   {
    "name": "Hammet's Dungeon Pack 1 SE 3.03",
@@ -1298,7 +1336,8 @@
     "HammetDungeon01.esm"
    ],
    "file_name": "Hammet Dungeon Pack 1 SE esm version",
-   "variants": {}
+   "variants": {},
+   "file_version": "3.03"
   },
   {
    "name": "Harpies - Mihail Monsters and Animals 2",
@@ -1314,7 +1353,8 @@
     "mihailharpy.esp"
    ],
    "file_name": "harpies (se-ae) v2",
-   "variants": {}
+   "variants": {},
+   "file_version": "2"
   },
   {
    "name": "High Poly Project 5.3 Custom",
@@ -1328,7 +1368,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "High Poly Project",
-   "variants": {}
+   "variants": {},
+   "file_version": "v5.3"
   },
   {
    "name": "Missives 2.03",
@@ -1344,7 +1385,8 @@
     "Missives.esp"
    ],
    "file_name": "Missives 2.03 SSE",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.03"
   },
   {
    "name": "Missives - Voice and Quest Expansion 1.6.3",
@@ -1375,7 +1417,8 @@
     "Headhunter - Bounties Redone.esp"
    ],
    "file_name": "Headhunter - Bounties Redone",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.61"
   },
   {
    "name": "Ruins Clutter Improved SE 3.2c",
@@ -1389,7 +1432,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Ruins_Clutter_Improved SE",
-   "variants": {}
+   "variants": {},
+   "file_version": "3.2c"
   },
   {
    "name": "The Forgotten City 1.8",
@@ -1405,7 +1449,8 @@
     "ForgottenCity.esp"
    ],
    "file_name": "The Forgotten City",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.8"
   },
   {
    "name": "Gildergreen Regrown 2.0.4",
@@ -1422,7 +1467,8 @@
    ],
    "file_name": "Gildergreen Regrown",
    "identified_by": "archive",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.0.4"
   },
   {
    "name": "Barenziah Quest Markers SSE 1.3.1",
@@ -1453,7 +1499,8 @@
    ],
    "file_name": "Deadly Spell Impacts v1.9",
    "identified_by": "archive",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.9.0"
   },
   {
    "name": "RUSTIC Clothing SE 2K-1K 3.0",
@@ -1471,7 +1518,8 @@
    "variants": {
     "2K": 154782,
     "4K": 154783
-   }
+   },
+   "file_version": "3.0"
   },
   {
    "name": "RUSTIC Daedra SSE 2K 2.0",
@@ -1498,7 +1546,8 @@
    "plugins": [],
    "file_name": "JS Purses and Septims SE - FOMOD",
    "identified_by": "archive",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2"
   },
   {
    "name": "JS Helm of Yngol SE 2K Minimal",
@@ -1516,7 +1565,8 @@
    "variants": {
     "2K": 544239,
     "4K": 544240
-   }
+   },
+   "file_version": "1.1"
   },
   {
    "name": "JS Solitude Sewer Cover SE 2K 1.2",
@@ -1535,7 +1585,8 @@
     "1K": 446079,
     "2K": 446081,
     "4K": 446084
-   }
+   },
+   "file_version": "1.2"
   },
   {
    "name": "JS Essence and Ash Extractors 2K 1.3",
@@ -1553,7 +1604,8 @@
    "variants": {
     "2K": 549271,
     "4K": 549275
-   }
+   },
+   "file_version": "1.3"
   },
   {
    "name": "JS Embalming Tools SE 2K 1.0",
@@ -1572,7 +1624,8 @@
     "4K": 441035,
     "2K": 441036,
     "1K": 441037
-   }
+   },
+   "file_version": "1.0"
   },
   {
    "name": "Better Pelts and Hides 1.0",
@@ -1587,7 +1640,8 @@
    "plugins": [],
    "file_name": "1. Better Pelts and Hides.",
    "identified_by": "archive",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "RUSTIC DRAGON CORPSE SSE 2K 1.0",
@@ -1616,7 +1670,8 @@
    "identified_by": "archive",
    "variants": {
     "2K": 103108
-   }
+   },
+   "file_version": "1.0"
   },
   {
    "name": "RUSTIC FROSTBITE SPIDER SSE 2K 1.0",
@@ -1667,7 +1722,8 @@
    "plugins": [],
    "file_name": "RUSTIC AMULETS SE",
    "identified_by": "archive",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.0"
   },
   {
    "name": "RUSTIC ELDERSCROLL SSE 2K 1.0",
@@ -1816,7 +1872,8 @@
    "identified_by": "archive",
    "variants": {
     "2K": 115410
-   }
+   },
+   "file_version": "1.0"
   },
   {
    "name": "ElSopa HD Meridias Beacon 2K 1.0",
@@ -1835,7 +1892,8 @@
     "4K": 75863,
     "2K": 75864,
     "1K": 75866
-   }
+   },
+   "file_version": "1.0"
   },
   {
    "name": "V68 T0 - Mine Drawbridge Improved",
@@ -2068,7 +2126,8 @@
    "variants": {
     "2K": 288677,
     "4K": 288679
-   }
+   },
+   "file_version": "1.03"
   },
   {
    "name": "V68 T0 - Folded Rag2K",
@@ -2094,7 +2153,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Simple Dual Sheath for 1.6.629 and newer",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.5.9"
   },
   {
    "name": "Pandora Output",
@@ -2132,7 +2192,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Precision - Attack Collision Fixes",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.18"
   },
   {
    "name": "Precision 2.0.6",
@@ -2148,7 +2209,8 @@
     "Precision.esp"
    ],
    "file_name": "Precision",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.0.6"
   },
   {
    "name": "Accurate Projectile Collision 2.0.0",
@@ -2162,7 +2224,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Accurate Projectile Collision - Version 2.0.0",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.0.0"
   },
   {
    "name": "BFCO - Vanilla Attack - NPC",
@@ -2202,7 +2265,8 @@
     "SCSI-ACTbfco-Main.esp"
    ],
    "file_name": "BFCO - Attack Behavior Framework",
-   "variants": {}
+   "variants": {},
+   "file_version": "3.100.5"
   },
   {
    "name": "DtryKeyUtil 1.7.99 Compatibility Patch 1",
@@ -2216,7 +2280,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "DtryKeyUtil 1.7.99 Compatibility Patch",
-   "variants": {}
+   "variants": {},
+   "file_version": "1"
   },
   {
    "name": "True Directional Movement 2.3.1",
@@ -2232,7 +2297,8 @@
     "TrueDirectionalMovement.esp"
    ],
    "file_name": "True Directional Movement",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.3.1"
   },
   {
    "name": "TrueHUD 1.1.10",
@@ -2248,7 +2314,8 @@
     "TrueHUD.esl"
    ],
    "file_name": "TrueHUD",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.10"
   },
   {
    "name": "Pandora Behaviour Engine v4.4.0-beta",
@@ -2276,7 +2343,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Pandora XPMSE Behavior Patch",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.0"
   },
   {
    "name": "Skeleton Auto Patch",
@@ -2290,7 +2358,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Skeleton Auto Patch",
-   "variants": {}
+   "variants": {},
+   "file_version": "v1.0.4"
   },
   {
    "name": "PayloadInterpreter 1.7.104 Update 2",
@@ -2304,7 +2373,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "PayloadInterpreter 1.7.104 Update",
-   "variants": {}
+   "variants": {},
+   "file_version": "2"
   },
   {
    "name": "Behavior Data Injector Universal Support 0.13.0.4 AE1170",
@@ -2318,7 +2388,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Behavior Data Injector Universal Support",
-   "variants": {}
+   "variants": {},
+   "file_version": "v0.13.0.4"
   },
   {
    "name": "Project Combat Event Fixes 2.0",
@@ -2332,7 +2403,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Project Combat Event Fixes",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.0"
   },
   {
    "name": "Animation Motion Revolution 1.5.4 1",
@@ -2346,7 +2418,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "AnimationMotionRevolution 1.5.4 Skyrim 1.7.104",
-   "variants": {}
+   "variants": {},
+   "file_version": "1"
   },
   {
    "name": "Paired Animation Improvements 1.0.3",
@@ -2360,7 +2433,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Paired Animation Improvements",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.3"
   },
   {
    "name": "NPC Animation Remix OAR 2.3.0",
@@ -2374,7 +2448,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "NPC Animation Remix (OAR) - main archive",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.3.0"
   },
   {
    "name": "Leaps of Faith 1.05",
@@ -2390,7 +2465,8 @@
     "LeapsOfFaith.esp"
    ],
    "file_name": "Leaps of Faith",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.05"
   },
   {
    "name": "Aetherius 2.15.1",
@@ -2406,7 +2482,8 @@
     "Aetherius.esp"
    ],
    "file_name": "Aetherius   A Race Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.15.1"
   },
   {
    "name": "Mundus 1.14.2",
@@ -2423,7 +2500,8 @@
     "MundusUSSEP.esp"
    ],
    "file_name": "Mundus - A Standing Stone Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.14.2"
   },
   {
    "name": "Arena 1.2.0",
@@ -2439,7 +2517,8 @@
     "Arena.esp"
    ],
    "file_name": "Arena - An Encounter Zone Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2.0"
   },
   {
    "name": "Mysticism 2.4.2",
@@ -2455,7 +2534,8 @@
     "MysticismMagic.esp"
    ],
    "file_name": "Mysticism - A Magic Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.4.2"
   },
   {
    "name": "Adamant 5.9.2",
@@ -2471,7 +2551,8 @@
     "Adamant.esp"
    ],
    "file_name": "Adamant - A Perk Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.9.2"
   },
   {
    "name": "Muffle Perk for Adamant 1",
@@ -2487,7 +2568,8 @@
     "AdamantMufflePerk.esp"
    ],
    "file_name": "Muffle Perk for Adamant",
-   "variants": {}
+   "variants": {},
+   "file_version": "1"
   },
   {
    "name": "Apothecary 1.3.9",
@@ -2503,7 +2585,8 @@
     "Apothecary.esp"
    ],
    "file_name": "Apothecary - An Alchemy Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.3.9"
   },
   {
    "name": "Apothecary - Fishing Patch 1.4.1",
@@ -2519,7 +2602,8 @@
     "Apothecary - Fishing Patch.esp"
    ],
    "file_name": "Apothecary - Fishing Patch",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.4.1"
   },
   {
    "name": "Acquired Tolerance Add-on Option 02 1.0",
@@ -2529,12 +2613,14 @@
    "modid": 189060,
    "version": "1.0",
    "archive": "Acquired Tolerance AddOn Option 02-189060-1.0-792620.rar",
-   "fileid": null,
+   "fileid": 792620,
    "resolution": null,
    "plugins": [
     "dvh_Acquired_Tolerance_AddOn_Option_02.esp"
    ],
-   "variants": {}
+   "variants": {},
+   "file_name": "Acquired Tolerance AddOn Option 02",
+   "file_version": "1.0"
   },
   {
    "name": "Slaughterfish Scale 4K 1.0",
@@ -2551,7 +2637,8 @@
    "variants": {
     "2K": 569752,
     "4K": 569753
-   }
+   },
+   "file_version": "1.0"
   },
   {
    "name": "Thaumaturgy 1.4.5",
@@ -2567,7 +2654,8 @@
     "Thaumaturgy.esp"
    ],
    "file_name": "Thaumaturgy - An Enchanting Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.4.5"
   },
   {
    "name": "Artificer 1.0.11",
@@ -2583,7 +2671,8 @@
     "Artificer.esp"
    ],
    "file_name": "Artificer - An Artifact Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.11"
   },
   {
    "name": "Artificer USSEP Patch 1.0.2",
@@ -2599,7 +2688,8 @@
     "Artificer - USSEP.esp"
    ],
    "file_name": "Artificer - USSEP",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.2"
   },
   {
    "name": "Chapter II - Jeremy Soule Inspired Music v4 ESL",
@@ -2615,7 +2705,8 @@
     "Chapter II - Soundtrack mod by Dreyma Music.esp"
    ],
    "file_name": "Chapter II v4 - ESL",
-   "variants": {}
+   "variants": {},
+   "file_version": "4"
   },
   {
    "name": "Regional Sounds Expansion 2.1.0",
@@ -2631,7 +2722,8 @@
     "Regional Sounds Expansion.esp"
    ],
    "file_name": "Regional Sounds Expansion (2.1.0)",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.1.0"
   },
   {
    "name": "Audio Overhaul for Skyrim 4.1.3",
@@ -2647,7 +2739,8 @@
     "Audio Overhaul Skyrim.esp"
    ],
    "file_name": "Audio Overhaul for Skyrim (4.1.3)",
-   "variants": {}
+   "variants": {},
+   "file_version": "4.1.3"
   },
   {
    "name": "Level Up Jingles 1.0",
@@ -2663,7 +2756,8 @@
     "Level Up Jingles.esp"
    ],
    "file_name": "Level Up Jingles V1.0",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "Sound Record Distributor 1.5.4",
@@ -2677,7 +2771,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Sound Record Distributor",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.5.4"
   },
   {
    "name": "Dynamic String Distributor 1.4.3",
@@ -2691,7 +2786,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Dynamic String Distributor",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.4.3"
   },
   {
    "name": "FormList Manipulator 1.7.0.1",
@@ -2705,7 +2801,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "FormListManipulator - Community Patch",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.7.0.1"
   },
   {
    "name": "DynDOLOD DLL NG and Scripts Alpha-42",
@@ -2791,7 +2888,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Horkers of Skyrim - With Parallax(Author's Choice)",
-   "variants": {}
+   "variants": {},
+   "file_version": "2"
   },
   {
    "name": "Market Stalls Animated 1.2",
@@ -2807,7 +2905,8 @@
     "Vanilla Market Stalls - Animated.esp"
    ],
    "file_name": "Vanilla Market Stalls - Animated",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2"
   },
   {
    "name": "PGPatcher Output",
@@ -2908,7 +3007,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "HD Saerek Skull Key",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "Interesting NPCs SE (3DNPC) 4.54 Update",
@@ -2924,7 +3024,8 @@
     "3DNPC.esp"
    ],
    "file_name": "Interesting NPCs - 4.5 to 4.54 Update",
-   "variants": {}
+   "variants": {},
+   "file_version": "4.54"
   },
   {
    "name": "Interesting NPCs SE (3DNPC) 4.5",
@@ -2942,7 +3043,8 @@
     "3DNPC1.esp"
    ],
    "file_name": "Interesting NPCs 3DNPC",
-   "variants": {}
+   "variants": {},
+   "file_version": "4.5"
   },
   {
    "name": "More to Say 9.0.2",
@@ -2972,7 +3074,8 @@
     "secretofrorikstead.esp"
    ],
    "file_name": "More to Say",
-   "variants": {}
+   "variants": {},
+   "file_version": "9.0.2"
   },
   {
    "name": "EasyNPC Output",
@@ -3039,7 +3142,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Patch for Xander's Missing Hair Textures",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1"
   },
   {
    "name": "Lux - Patch Hub",
@@ -3097,7 +3201,8 @@
     "Northbourne NPCs of Hjaalmarch.esp"
    ],
    "file_name": "Northbourne NPCs of Hjaalmarch",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "Northbourne NPCs of Haafingar",
@@ -3113,7 +3218,8 @@
     "Northbourne NPCs of Haafingar .esp"
    ],
    "file_name": "Northbourne NPCs of Haafingar",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "Northbourne NPCs of Winterhold",
@@ -3129,7 +3235,8 @@
     "Northbourne NPCs of Winterhold.esp"
    ],
    "file_name": "Northbourne NPCs of Winterhold Full Version",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1"
   },
   {
    "name": "Northbourne NPCs of the Rift",
@@ -3145,7 +3252,8 @@
     "Northbourne NPCs of the Rift.esp"
    ],
    "file_name": "Northbourne NPCs of The Rift - Full Version",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.3"
   },
   {
    "name": "Northbourne NPCs of Falkreath Hold",
@@ -3161,7 +3269,8 @@
     "Northbourne NPCs of Falkreath Hold.esp"
    ],
    "file_name": "Northbourne NPCs of Falkreath Hold - Full Version",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.3"
   },
   {
    "name": "Northbourne NPCs of Whiterun Hold",
@@ -3177,7 +3286,8 @@
     "Northbourne NPCs of Whiterun Hold.esp"
    ],
    "file_name": "Northbourne NPCs of Whiterun Hold - Full Version",
-   "variants": {}
+   "variants": {},
+   "file_version": "3.9.2"
   },
   {
    "name": "Northbourne NPCs Resources",
@@ -3193,7 +3303,8 @@
     "Northbourne NPCs Resources.esp"
    ],
    "file_name": "Northbourne NPCs Resources",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.3"
   },
   {
    "name": "Kalilies NPCs",
@@ -3209,7 +3320,8 @@
     "KaliliesNPCs.esp"
    ],
    "file_name": "Kalilies NPCs",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.4"
   },
   {
    "name": "Pandorables NPCs",
@@ -3225,7 +3337,8 @@
     "PAN_NPCs.esp"
    ],
    "file_name": "PAN_NPCs",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.4"
   },
   {
    "name": "Bijin NPCs SE",
@@ -3241,7 +3354,8 @@
     "Bijin NPCs.esp"
    ],
    "file_name": "Bijin NPCs SE 1.2.1",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2.1"
   },
   {
    "name": "Bijin Warmaidens SE",
@@ -3257,7 +3371,8 @@
     "Bijin Warmaidens.esp"
    ],
    "file_name": "Bijin Warmaidens SE v3.1.3",
-   "variants": {}
+   "variants": {},
+   "file_version": "3.1.3"
   },
   {
    "name": "Bijin Wives SE",
@@ -3273,7 +3388,8 @@
     "Bijin Wives.esp"
    ],
    "file_name": "Bijin Wives SE 1.1.2",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.2"
   },
   {
    "name": "Nordic Faces - FaceGen BSA",
@@ -3291,7 +3407,8 @@
     "Nordic Faces - FaceTint0.esp"
    ],
    "file_name": "Nordic Faces - FaceGen - BSA",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.0"
   },
   {
    "name": "Nordic Faces - Head Parts Beast and Child Textures",
@@ -3307,7 +3424,8 @@
     "Nordic Faces - WoodElfFemale Fix.esp"
    ],
    "file_name": "Nordic Faces - Textures and Body Meshes",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.0"
   },
   {
    "name": "KS Hairdos SSE",
@@ -3323,7 +3441,8 @@
     "KS Hairdo's.esp"
    ],
    "file_name": "KS Hairdos SSE",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.10"
   },
   {
    "name": "Vanilla Hair Remake SMP",
@@ -3337,7 +3456,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Vanilla hair remake SMP",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.3"
   },
   {
    "name": "The Eyes of Beauty SSE - Elves",
@@ -3353,7 +3473,8 @@
     "The Eyes Of Beauty - Elves Edition.esp"
    ],
    "file_name": "The Eyes of Beauty SSE - Elves Edition",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2"
   },
   {
    "name": "The Eyes of Beauty SSE",
@@ -3369,7 +3490,8 @@
     "TheEyesOfBeauty.esp"
    ],
    "file_name": "The Eyes of Beauty SSE",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2.1"
   },
   {
    "name": "Hvergelmir Brows 4.1 2K",
@@ -3385,7 +3507,8 @@
     "Brows.esp"
    ],
    "file_name": "Hvergelmir's Aesthetics - Brows 4.1",
-   "variants": {}
+   "variants": {},
+   "file_version": "4.1"
   },
   {
    "name": "Expressive Facial Animation - Male Edition",
@@ -3399,7 +3522,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Expressive Facial Animation - Male Edition",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.21"
   },
   {
    "name": "Expressive Facial Animation - Female Edition",
@@ -3413,7 +3537,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Expressive Facial Animation - Female Edition",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.7"
   },
   {
    "name": "Expressive Facegen Morphs SE",
@@ -3429,7 +3554,8 @@
     "Expressive Facegen Morphs.esl"
    ],
    "file_name": "Expressive Facegen Morphs SE",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "Vanilla Hair Remake SMP - Wigs",
@@ -3445,7 +3571,8 @@
     "Vanilla hair remake SMP.esp"
    ],
    "file_name": "Vanilla hair remake SMP - Wigs",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.3"
   },
   {
    "name": "HIMBO Creation Club Refits",
@@ -3459,7 +3586,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "03) HIMBO V5 - CC Refits",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.7"
   },
   {
    "name": "HIMBO BG-DG-DB Refits",
@@ -3473,7 +3601,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "02) HIMBO V5 - BG-DG-DB Refits",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.8a"
   },
   {
    "name": "BnP Female Skin 2.1 Update",
@@ -3487,7 +3616,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "BnP female small update",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.1"
   },
   {
    "name": "BnP Female Skin 4K CBBE",
@@ -3506,7 +3636,8 @@
    "variants": {
     "4K": 405621,
     "2K": 405623
-   }
+   },
+   "file_version": "2.0"
   },
   {
    "name": "BnP Male Skin 2.2 Fix",
@@ -3520,7 +3651,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Schlong and elder body normal fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.2"
   },
   {
    "name": "BnP Male Skin 4K",
@@ -3537,7 +3669,8 @@
    "variants": {
     "4K": 456740,
     "2K": 456747
-   }
+   },
+   "file_version": "2.1"
   },
   {
    "name": "HIMBO Physics Addon",
@@ -3551,7 +3684,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "04) HIMBO V5 - Physics Addon",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.8"
   },
   {
    "name": "HIMBO",
@@ -3568,7 +3702,8 @@
     "RaceMenuMorphsHIMBO.esp"
    ],
    "file_name": "04) HIMBO V5 - Physics Addon",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.8"
   },
   {
    "name": "XP32 Maximum Skeleton Special Extended - XPMSSE",
@@ -3584,7 +3719,8 @@
     "XPMSE.esp"
    ],
    "file_name": "XP32 Maximum Skeleton Special Extended",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.06"
   },
   {
    "name": "Faster HDT-SMP",
@@ -3612,7 +3748,8 @@
     "ksws04.esp"
    ],
    "file_name": "Bodyslide for HIMBO V5",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2"
   },
   {
    "name": "CBPC - Fomod installer - MAIN FILE 1.7.2",
@@ -3626,7 +3763,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "CBPC - Fomod installer - MAIN FILE",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.7.2"
   },
   {
    "name": "CBBE 3BA",
@@ -3644,7 +3782,8 @@
     "SOSPhysicsManager.esp"
    ],
    "file_name": "CBBE 3BA (3BBB)",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.48"
   },
   {
    "name": "Caliente's Beautiful Bodies Enhancer -CBBE-",
@@ -3660,7 +3799,8 @@
     "CBBE.esp"
    ],
    "file_name": "Caliente's Beautiful Bodies Enhancer CBBE - v2.0.3",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.0.3"
   },
   {
    "name": "Embers XD",
@@ -3692,7 +3832,8 @@
     "TerrainHelper.esp"
    ],
    "file_name": "Community Shaders",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.9.1"
   },
   {
    "name": "Azurite Weathers III",
@@ -3722,7 +3863,8 @@
     "MoonsAndStars.esp"
    ],
    "file_name": "Moons And Stars - Sky Overhaul SKSE",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.1.0"
   },
   {
    "name": "ETHEREAL CLOUDS SE - 4K",
@@ -3740,7 +3882,8 @@
     "1K": 166493,
     "2K": 166494,
     "4K": 166495
-   }
+   },
+   "file_version": "3.0"
   },
   {
    "name": "Lux - Resources",
@@ -3830,7 +3973,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Emissive Gemstones",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "PBR Flora Overhaul",
@@ -3846,7 +3990,8 @@
     "Diverse Glowing Mushroom by Mari.esp"
    ],
    "file_name": "PBR Flora Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.8.3"
   },
   {
    "name": "Tomato's PBR Vanilla Trees",
@@ -3860,7 +4005,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Tomato's PBR Vanilla Trees - Ultimate",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.5.PBR"
   },
   {
    "name": "Faultier's PBR Armors and Clothes",
@@ -3874,7 +4020,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Faultier's PBR Armors and Clothes - USSEP patch",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "Faultier's PBR Armors and Clothes - 4K Main",
@@ -3891,7 +4038,8 @@
    "variants": {
     "4K": 735165,
     "2K": 735168
-   }
+   },
+   "file_version": "1.0"
   },
   {
    "name": "Sloppy Vanilla Landscapes - Parallax and PBR",
@@ -3907,7 +4055,8 @@
     "Icfur Exist PBR landscapes.esp"
    ],
    "file_name": "ICFur Exist Landscapes Mashup PBR",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.6"
   },
   {
    "name": "Vanilla PBR AIO",
@@ -3923,7 +4072,8 @@
     "Vanilla PBR.esp"
    ],
    "file_name": "Vanilla PBR",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.32"
   },
   {
    "name": "Rally's Fishing Poles",
@@ -4049,7 +4199,8 @@
     "Static Journal Fixed - BOS.esp"
    ],
    "file_name": "Static Journals Fix - BOS",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1"
   },
   {
    "name": "Rally Horn Chandelier and Candle Overhaul",
@@ -4091,7 +4242,8 @@
     "4K": 435351,
     "2K": 435352,
     "1K": 435353
-   }
+   },
+   "file_version": "1.0"
   },
   {
    "name": "ElSopa Training Dummies Redone Fix 1.1",
@@ -4105,7 +4257,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "ElSopa - Training Dummies Redone FIX",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1"
   },
   {
    "name": "RaceMenu",
@@ -4122,7 +4275,8 @@
     "RaceMenuPlugin.esp"
    ],
    "file_name": "RaceMenu Anniversary Edition v0-4-20-0",
-   "variants": {}
+   "variants": {},
+   "file_version": "0.4.20.0"
   },
   {
    "name": "SkyUI",
@@ -4138,7 +4292,8 @@
     "SkyUI_SE.esp"
    ],
    "file_name": "SkyUI",
-   "variants": {}
+   "variants": {},
+   "file_version": "6.11"
   },
   {
    "name": "Rumble 1.0.1",
@@ -4152,7 +4307,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Rumble",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.1"
   },
   {
    "name": "BodySlide and Outfit Studio",
@@ -4166,7 +4322,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "BodySlide and Outfit Studio - v5.8.2",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.8.2"
   },
   {
    "name": "PGPatcher 2.1.1",
@@ -4194,7 +4351,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "PGPatcher",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2.0"
   },
   {
    "name": "Address Library for SKSE Plugins",
@@ -4208,7 +4366,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Address Library All in One (1.7.104.0) v13",
-   "variants": {}
+   "variants": {},
+   "file_version": "13"
   },
   {
    "name": "Seamless Saving 1.0.6",
@@ -4235,7 +4394,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "PlayerPayCrimeGold Tweak",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.8"
   },
   {
    "name": "PPCGT No Crime Teleport RE Config 1.0.5",
@@ -4262,7 +4422,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "ParticleWind NG",
-   "variants": {}
+   "variants": {},
+   "file_version": "4.1.1"
   },
   {
    "name": "GC Bug Fix 1.0.1 AE1170",
@@ -4276,7 +4437,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "GC Bug Fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.1"
   },
   {
    "name": "Sprint Sneak Movement Speed Fix 1.1.3",
@@ -4290,7 +4452,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Sprint Sneak Movement Speed Fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.3"
   },
   {
    "name": "Sprint Sneak Movement Speed Fix 1.1.2",
@@ -4304,7 +4467,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Sprint Sneak Movement Speed Fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.2"
   },
   {
    "name": "Stagger Effect Fix 1.0.4",
@@ -4318,7 +4482,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Stagger Effect Fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.4"
   },
   {
    "name": "Stagger Effect Fix 1.0.3",
@@ -4332,7 +4497,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Stagger Effect Fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.3"
   },
   {
    "name": "RemoveAllItems Freeze Fix 1.1.1",
@@ -4346,7 +4512,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "RemoveAllItems Freeze Fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.1"
   },
   {
    "name": "Bound Weapon Fix 1.0.0 AE1130Plus",
@@ -4360,7 +4527,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Bound Weapon Fix 1130",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.0"
   },
   {
    "name": "Whose Quest Is It Anyway NG 1.6 AE1170",
@@ -4374,7 +4542,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Whose Quest Is It Anyway",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.6"
   },
   {
    "name": "Scaleform Translation Plus Plus NG 1.10 AE1170",
@@ -4388,7 +4557,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "ScaleformTranslationPP",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.10"
   },
   {
    "name": "LeveledList Crash Fix 2.0.0",
@@ -4402,7 +4572,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Leveled List Crash Fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.0.0"
   },
   {
    "name": "Equip Enchantment Fix for 1.6.629 and newer 1.3.7",
@@ -4416,7 +4587,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Equip Enchantment Fix for 1.5.39 - 1.6.353",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.3.7"
   },
   {
    "name": "Equip Enchantment Fix 1.3.6 AE1170",
@@ -4430,7 +4602,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Equip Enchantment Fix for 1.6.629 and newer",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.3.6"
   },
   {
    "name": "Barter Limit Fix 1.0.2",
@@ -4444,7 +4617,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Barter Limit Fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.2"
   },
   {
    "name": "Console Plus Plus 1.5.1 1.7.99+",
@@ -4472,7 +4646,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Dialogue Movement Enabler (Anniversary Edition)",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.2.1"
   },
   {
    "name": "To Your Face AE 1.0v",
@@ -4486,7 +4661,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "To Your Face AE",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0v"
   },
   {
    "name": "Combat Music Fix NG Updated 1.2.0",
@@ -4500,7 +4676,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Combat Music Fix NG",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2.0"
   },
   {
    "name": "Better Jumping NG 1.9.3",
@@ -4514,7 +4691,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Better Jumping NG",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.9.3"
   },
   {
    "name": "Animated Forge Water 0.9 - Embers XD",
@@ -4528,7 +4706,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Animated Forge Water",
-   "variants": {}
+   "variants": {},
+   "file_version": "0.9"
   },
   {
    "name": "Animated Static Reload Fix NG 1.0.4",
@@ -4542,7 +4721,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Animated Static Reload Fix - NG",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.4"
   },
   {
    "name": "Mannequin Fix 1.1.0 AE1170",
@@ -4571,7 +4751,8 @@
    "variants": {
     "2K": 485654,
     "4K": 485831
-   }
+   },
+   "file_version": "2"
   },
   {
    "name": "Saving on Steed 0.2.1 AE1170",
@@ -4585,7 +4766,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Saving on Steed - Horse Save Load Fix SKSE",
-   "variants": {}
+   "variants": {},
+   "file_version": "0.2.1"
   },
   {
    "name": "I'm walkin' here v1.8",
@@ -4599,7 +4781,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "I'm walkin' here",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.8"
   },
   {
    "name": "I'm Talkin' Here 2.0",
@@ -4615,7 +4798,8 @@
     "ImTalkinHere.esp"
    ],
    "file_name": "I'm Talkin Here",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.0"
   },
   {
    "name": "Animation Queue Fix 1.0.2",
@@ -4629,7 +4813,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Animation Queue Fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.2"
   },
   {
    "name": "Sound Fix for Large Sector Drives 4",
@@ -4643,7 +4828,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Sound Fix for Large Sector Drives",
-   "variants": {}
+   "variants": {},
+   "file_version": "4"
   },
   {
    "name": "Security Overhaul SKSE - Lock Variations 4.1.0 1.7.99+",
@@ -4683,7 +4869,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Media Keys Fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.2"
   },
   {
    "name": "Vampires Cast No Shadow 1.2.3 1.7.99+",
@@ -4711,7 +4898,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Menu Zoom",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.3"
   },
   {
    "name": "Grab And Throw 3.0.0 1.7.99+",
@@ -4771,7 +4959,8 @@
     "StaffEnchanting.esp"
    ],
    "file_name": "Staff Enchanting Plus",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.3"
   },
   {
    "name": "Auto Input Switch 1.3.1",
@@ -4785,7 +4974,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Auto Input Switch",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.3.1"
   },
   {
    "name": "Face Discoloration Fix SE 1.0.4",
@@ -4799,7 +4989,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Face Discoloration Fix SE",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.4"
   },
   {
    "name": "Face Discoloration Fix 1.0.3",
@@ -4893,7 +5084,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Wash That Blood Off 2",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.1.1"
   },
   {
    "name": "Simple Activate SKSE 1.5.0 1.7.99+",
@@ -4921,7 +5113,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Simple Activate SKSE",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.4.2"
   },
   {
    "name": "Dual Casting Fix 1.0.1 1.7.99+",
@@ -4949,7 +5142,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "powerofthree's Tweaks",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.17.1"
   },
   {
    "name": "Enhanced Invisibility 1.4.2 1.7.99+",
@@ -5061,7 +5255,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Enemy Friendly Fire",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.3.2"
   },
   {
    "name": "Essential Favorites 2.4.2 1.7.99+",
@@ -5103,7 +5298,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Papyrus Extender",
-   "variants": {}
+   "variants": {},
+   "file_version": "6.5.1"
   },
   {
    "name": "Sidequests of Skyrim 0.8.3",
@@ -5119,7 +5315,8 @@
     "Sidequests of Skyrim.esp"
    ],
    "file_name": "Sidequests of Skyrim",
-   "variants": {}
+   "variants": {},
+   "file_version": "0.8.3"
   },
   {
    "name": "Frozen Electrocuted Combustion 6.1.3 1.7.99+",
@@ -5149,7 +5346,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "ConsoleUtilSSE NG",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.6.1"
   },
   {
    "name": "PapyrusUtil AE SE - Scripting Utility Functions 4.8",
@@ -5163,7 +5361,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "PapyrusUtil AE SE - Scripting Utility Functions",
-   "variants": {}
+   "variants": {},
+   "file_version": "4.8"
   },
   {
    "name": "MCM Helper 1.6.3",
@@ -5179,7 +5378,8 @@
     "MCMHelper.esp"
    ],
    "file_name": "MCM Helper",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.6.3"
   },
   {
    "name": "Dialogue History 2.5.0 1.7.99+",
@@ -5221,7 +5421,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "SkyrimSaveManager-Balanced",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.1"
   },
   {
    "name": "My Minimalistic AutoSave Mod - 10 Minute Addon",
@@ -5237,7 +5438,8 @@
     "AutoSave_10_min.esp"
    ],
    "file_name": "10 min. between saves",
-   "variants": {}
+   "variants": {},
+   "file_version": "ANY"
   },
   {
    "name": "My Minimalistic AutoSave Mod 5.1",
@@ -5253,7 +5455,8 @@
     "AutoSave_Minimalistic.esp"
    ],
    "file_name": "Minimalistic AutoSave",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.1"
   },
   {
    "name": "SSE Engine Fixes 7.0.21",
@@ -5292,7 +5495,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "SKSE Menu Framework",
-   "variants": {}
+   "variants": {},
+   "file_version": "3.14.1"
   },
   {
    "name": "Follower Equip Control SKSE 2.1.0 AE1170",
@@ -5306,7 +5510,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Follower Equip Control SKSE",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.1.0"
   },
   {
    "name": "Save and Load Accelerator for SKSE Cosaves 1.3.2 AE1170",
@@ -5332,7 +5537,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "CrashLogger",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.25.0"
   },
   {
    "name": "SSE Display Tweaks 0.5.25",
@@ -5346,7 +5552,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "SSE Display Tweaks",
-   "variants": {}
+   "variants": {},
+   "file_version": "0.5.25"
   },
   {
    "name": "Scrambled Updates 1.1.0",
@@ -5360,7 +5567,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Scrambled Updates",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.0"
   },
   {
    "name": "Papyrus Tweaks NG 4.2.1",
@@ -5374,7 +5582,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Papyrus Tweaks 4.2.1",
-   "variants": {}
+   "variants": {},
+   "file_version": "4.2.1"
   },
   {
    "name": "Actor Limit Fix Anniversary 9",
@@ -5388,7 +5597,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Actor Limit Fix Anniversary (1.7.99.0 And Later)",
-   "variants": {}
+   "variants": {},
+   "file_version": "9"
   },
   {
    "name": "Actor Limit Fix",
@@ -5416,7 +5626,8 @@
     "Bijin AIO.esp"
    ],
    "file_name": "Bijin AIO SE for USSEP",
-   "variants": {}
+   "variants": {},
+   "file_version": "AIOSE"
   },
   {
    "name": "Silent Dialogue Universal 1.1.4",
@@ -5430,7 +5641,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "SilentDialogueUniversal SE AE",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.4"
   },
   {
    "name": "JContainers SE 4.3.2 1.7.104",
@@ -5444,7 +5656,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "JContainers SE",
-   "variants": {}
+   "variants": {},
+   "file_version": "4.3.2"
   },
   {
    "name": "NPC AI Process Position Fix - Alternate Perspective Patch 1.4.7.2",
@@ -5458,7 +5671,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Modding My Business (M.M.B)",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.4.7.2"
   },
   {
    "name": "NPC AI Process Position Fix - NG 1.1.3",
@@ -5472,7 +5686,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "NPC AI Process Position Fix - NG",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1.3"
   },
   {
    "name": "Alternate Perspective - Alternate Start",
@@ -5488,7 +5703,8 @@
     "AlternatePerspective.esp"
    ],
    "file_name": "Alternate Perspective",
-   "variants": {}
+   "variants": {},
+   "file_version": "4.1.0"
   },
   {
    "name": "Alternate Perspective - Assorted Fixes and Patches",
@@ -5505,7 +5721,8 @@
     "AP Solstheim Fix.esp"
    ],
    "file_name": "Alternate Perspective Fixes and Patches - FOMOD",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.3.2"
   },
   {
    "name": "Alternate Perspective - TrueHUD Compatibility Fix",
@@ -5519,7 +5736,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Alternate Perspective - TrueHud Fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "Pilgrim 1.3.1",
@@ -5535,7 +5753,8 @@
     "Pilgrim.esp"
    ],
    "file_name": "Pilgrim - A Religion Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.3.1"
   },
   {
    "name": "Scion 2.2.2",
@@ -5551,7 +5770,8 @@
     "Scion.esp"
    ],
    "file_name": "Scion - A Vampire Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.2.2"
   },
   {
    "name": "Manbeast 2.1.1",
@@ -5567,7 +5787,8 @@
     "Manbeast.esp"
    ],
    "file_name": "Manbeast - A Werewolf Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.1.1"
   },
   {
    "name": "Holy Cows - 4K",
@@ -5665,7 +5886,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "YesImSure NG",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.8"
   },
   {
    "name": "Yes Im Sure",
@@ -5691,7 +5913,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Remember Lockpick Angle",
-   "variants": {}
+   "variants": {},
+   "file_version": "5.0.2"
   },
   {
    "name": "Skyrim Souls RE - Unpaused Menus",
@@ -5717,7 +5940,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Stay At System Page",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.7"
   },
   {
    "name": "CHT - Atlas Retching Netch Marker Runtime Recovery",
@@ -5749,7 +5973,8 @@
     "Cloaks.esp"
    ],
    "file_name": "Cloaks of Skyrim SSE - v1.2.1",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2.1"
   },
   {
    "name": "RUSTIC SOULGEMS SE 1.0 - 2K Unsorted ESL",
@@ -5765,7 +5990,8 @@
     "RUSTIC SOULGEMS - Unsorted - ESL.esp"
    ],
    "file_name": "RUSTIC SOULGEMS - Special Edition - FOMOD - English Only",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "Shadow's Upscale Revolution - Clutter 1.2.1",
@@ -5779,7 +6005,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Shadow's Upscale Revolution - Clutter",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2.1"
   },
   {
    "name": "Spell Perk Item Distributor 7.3.3",
@@ -5793,7 +6020,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Spell Perk Item Distributor",
-   "variants": {}
+   "variants": {},
+   "file_version": "7.3.3"
   },
   {
    "name": "Afterlife - Resurrected 2.0.1 1.7.99+",
@@ -5837,7 +6065,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Base Object Swapper",
-   "variants": {}
+   "variants": {},
+   "file_version": "3.5.0"
   },
   {
    "name": "SkyPatcher 7.0.3 AE1170",
@@ -5851,7 +6080,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "SkyPatcher - AE",
-   "variants": {}
+   "variants": {},
+   "file_version": "7.0.3"
   },
   {
    "name": "Simplicity of Sea 0.8 - 4K No Flow",
@@ -5867,7 +6097,8 @@
     "water mod.esp"
    ],
    "file_name": "Water Mod",
-   "variants": {}
+   "variants": {},
+   "file_version": "0.8"
   },
   {
    "name": "Spaghetti's Cities - AIO 1.3",
@@ -5883,7 +6114,8 @@
     "Spaghetti's Cities - AIO.esp"
    ],
    "file_name": "Spaghetti's Cities - AIO",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.3"
   },
   {
    "name": "Spaghetti's Towns - AIO 1.0",
@@ -5899,7 +6131,8 @@
     "Spaghetti's Towns - AIO.esp"
    ],
    "file_name": "Spaghetti's Towns - AIO",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "SSE Terrain Tamriel Extend 2.0 - Generation Resource",
@@ -5927,7 +6160,8 @@
    "resolution": null,
    "plugins": [],
    "file_name": "Camera Persistence Fixes",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2.0"
   },
   {
    "name": "Alchemy XP Fix 1.0.1 1.7.99+",
@@ -5973,7 +6207,8 @@
     "bleedoutFix.esp"
    ],
    "file_name": "NPC Stuck in Bleedout fix",
-   "variants": {}
+   "variants": {},
+   "file_version": "0.2"
   },
   {
    "name": "The Whispering Door QE 1.15",
@@ -5992,7 +6227,8 @@
     "The Whispering Door QE - USSEP Patch.esp"
    ],
    "file_name": "The Whispering Door - Quest Expansion",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.15"
   },
   {
    "name": "College of Winterhold Quest Expansion 1.16",
@@ -6008,7 +6244,8 @@
     "College Of Winterhold - Quest Expansion.esp"
    ],
    "file_name": "College of Winterhold - Quest Expansion",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.16"
   },
   {
    "name": "The Heart of Dibella Quest Expansion 1.07",
@@ -6024,7 +6261,8 @@
     "The Heart Of Dibella - Quest Expansion.esp"
    ],
    "file_name": "The Heart of Dibella - Quest Expansion",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.07"
   },
   {
    "name": "Nilheim - Misc Quest Expansion 1.14",
@@ -6041,7 +6279,8 @@
     "Nilheim_MiscQuestExpansion.esp"
    ],
    "file_name": "Nilheim - Quest Expansion",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.14"
   },
   {
    "name": "Paarthurnax - Quest Expansion 1.13",
@@ -6057,7 +6296,8 @@
     "PaarthurnaxQuestExpansion.esp"
    ],
    "file_name": "Paarthurnax - Quest Expansion",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.13"
   },
   {
    "name": "Caught Red Handed - Quest Expansion 1.07",
@@ -6074,7 +6314,8 @@
     "Caught Red Handed - Quest Expansion.esp"
    ],
    "file_name": "Caught Red Handed - Quest Expansion",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.07"
   },
   {
    "name": "House of Horrors - Quest Expansion 1.14",
@@ -6090,7 +6331,8 @@
     "HouseOfHorrorsQuestExpansion.esp"
    ],
    "file_name": "House of Horrors - Quest Expansion",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.14"
   },
   {
    "name": "The Only Cure - Quest Expansion 1.05",
@@ -6106,7 +6348,8 @@
     "TheOnlyCureQuestExpansion.esp"
    ],
    "file_name": "The Only Cure - Quest Expansion",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.05"
   },
   {
    "name": "Innocence Lost - Quest Expansion 1.12",
@@ -6123,7 +6366,8 @@
     "Innocence Lost QE - USSEP Patch.esp"
    ],
    "file_name": "Innocence Lost - Quest Expansion",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.12"
   },
   {
    "name": "Destroy The Dark Brotherhood - Quest Expansion 1.03",
@@ -6139,7 +6383,8 @@
     "Destroy the Dark Brotherhood - Quest Expansion.esp"
    ],
    "file_name": "Destroy The Dark Brotherhood - Quest Expansion",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.03"
   },
   {
    "name": "Infiltration - Quest Expansion 1.02",
@@ -6169,7 +6414,8 @@
     "DtDB-QEArtificer Patch.esp"
    ],
    "file_name": "DtDBQE Artifcer Patch",
-   "variants": {}
+   "variants": {},
+   "file_version": "v1.0.0"
   },
   {
    "name": "The Hunt for the Spectre 1.0.1",
@@ -6185,7 +6431,8 @@
     "Hunt for the Spectre.esp"
    ],
    "file_name": "The Hunt for the Spectre - ESL - 1.0.1",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.1"
   },
   {
    "name": "Wrong Sword in the Stone 1.0",
@@ -6201,7 +6448,8 @@
     "WrongSwordInTheStone.esp"
    ],
    "file_name": "Wrong Sword In The Stone V1.0.Zip",
-   "variants": {}
+   "variants": {},
+   "file_version": "1"
   },
   {
    "name": "Strunviir Standalone 1.1",
@@ -6217,7 +6465,8 @@
     "Stormfang.esp"
    ],
    "file_name": "Strunviir",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1"
   },
   {
    "name": "Iron Edge Standalone 1.0",
@@ -6233,7 +6482,8 @@
     "IronEdgeStandalone.esp"
    ],
    "file_name": "Iron Edge - Standalone",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0"
   },
   {
    "name": "Grahl 2.0",
@@ -6249,7 +6499,8 @@
     "mihailgrahl.esp"
    ],
    "file_name": "grahl (se) v2",
-   "variants": {}
+   "variants": {},
+   "file_version": "2"
   },
   {
    "name": "Ancient Nordic Sentinel 3.2",
@@ -6265,7 +6516,8 @@
     "mihailnordicsentinel.esp"
    ],
    "file_name": "ancient nordic sentinel (se-ae) v3.2",
-   "variants": {}
+   "variants": {},
+   "file_version": "3.2"
   },
   {
    "name": "Infant Falmers 1.0",
@@ -6281,7 +6533,8 @@
     "mihailfalmerkid.esp"
    ],
    "file_name": "Infant Falmer (SE-AE)",
-   "variants": {}
+   "variants": {},
+   "file_version": "1"
   },
   {
    "name": "Ghouls 2.0",
@@ -6297,7 +6550,8 @@
     "mihailghouls.esp"
    ],
    "file_name": "ghouls (se-ae) v2",
-   "variants": {}
+   "variants": {},
+   "file_version": "2"
   },
   {
    "name": "Sprites 1.0",
@@ -6313,7 +6567,8 @@
     "mihailsprites.esp"
    ],
    "file_name": "sprites (se-ae)",
-   "variants": {}
+   "variants": {},
+   "file_version": "1"
   },
   {
    "name": "Vigilants 1.0",
@@ -6329,7 +6584,8 @@
     "mihailvigilant.esp"
    ],
    "file_name": "Vigilants (SE)",
-   "variants": {}
+   "variants": {},
+   "file_version": "1"
   },
   {
    "name": "Radiant Quest Marker SE 2.3 USSEP",
@@ -6345,7 +6601,8 @@
     "Radiant Quest Marker SE.esp"
    ],
    "file_name": "Radiant Quest Marker SE ESL",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.3"
   },
   {
    "name": "Vampire Lord Expansion 2.1",
@@ -6361,7 +6618,8 @@
     "mihailvampirelords.esp"
    ],
    "file_name": "vampire lord expansion (se-ae) 2.1",
-   "variants": {}
+   "variants": {},
+   "file_version": "2.1"
   },
   {
    "name": "Vampire Lord Expansion 2.1 - FastLean Patch",
@@ -6391,7 +6649,8 @@
     "fth_ItJustWorks.esp"
    ],
    "file_name": "It Just Works",
-   "variants": {}
+   "variants": {},
+   "file_version": "0.6.2"
   },
   {
    "name": "Behind and Beyond 1.0.2",
@@ -6407,7 +6666,8 @@
     "Know Your Enemy Remaster.esp"
    ],
    "file_name": "Behind and Beyond - 1.0.2",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.0.2"
   },
   {
    "name": "Companions Radiant Expansion 1.1",
@@ -6423,7 +6683,8 @@
     "Companions Radiant Expansion.esp"
    ],
    "file_name": "Companions Radiant Expansion 1.1",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.1"
   },
   {
    "name": "Journeyman - A Fast Travel Overhaul 1.2.1",
@@ -6439,7 +6700,8 @@
     "Journeyman.esp"
    ],
    "file_name": "Journeyman - A Fast Travel Overhaul",
-   "variants": {}
+   "variants": {},
+   "file_version": "1.2.1"
   }
  ]
 }

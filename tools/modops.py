@@ -5519,6 +5519,7 @@ def cmd_catalog_enrich(args):
             if mine:
                 e["fileid"] = mine["fileId"]
                 e["file_name"] = mine["name"]
+                e["file_version"] = str(mine.get("version") or "")
                 e["resolution"] = e.get("resolution") or resolution_of(mine["name"])
             else:
                 unresolved += 1
@@ -5536,7 +5537,8 @@ def cmd_catalog_enrich(args):
 def plan_entries(catalog: dict, tier: str) -> tuple[list[dict], dict]:
     """(download-list v2 entries, summary) for rebuilding the catalog's enabled mods on a machine of `tier`."""
     prefs = TIER_RESOLUTIONS[tier]
-    out, summary = [], {"nexus": 0, "github": 0, "variant_changes": [], "local": [], "generated": [], "translation": [], "unresolved": []}
+    out, summary = [], {"nexus": 0, "github": 0, "variant_changes": [], "local": [], "generated": [], "translation": [], "unresolved": [],
+                        "no_version": []}
     for e in sorted(catalog["entries"], key=lambda e: e["priority"]):
         if not e["enabled"]:
             continue
@@ -5555,12 +5557,16 @@ def plan_entries(catalog: dict, tier: str) -> tuple[list[dict], dict]:
             if want and want != res:
                 summary["variant_changes"].append(f"{e['name']}: {res} -> {want}")
                 fileid, res = variants[want], want
+        version = e["version"] or e.get("file_version") or ""
         if not fileid:
             summary["unresolved"].append(e["name"])
+        if not version:  # install-list finds an archive by mod id and version; without one the entry cannot work
+            summary["no_version"].append(e["name"])
+            continue
         summary["nexus"] += 1
-        out.append({"old": e["name"], "name": e["name"] if not res or resolution_of(e["name"]) == res else RESOLUTION.sub(res, e["name"], 1),
-                    "source": "nexus", "mod_id": e["modid"], "file_id": fileid, "version": e["version"] or "",
-                    "note": f"planned for tier {tier}" + (f", {res}" if res else "")})
+        item = {"old": e["name"], "name": e["name"] if not res or resolution_of(e["name"]) == res else RESOLUTION.sub(res, e["name"], 1),
+                "source": "nexus", "mod_id": e["modid"], "version": version, "note": f"planned for tier {tier}" + (f", {res}" if res else "")}
+        out.append(item | ({"file_id": fileid} if fileid else {}))
     return out, summary
 
 
@@ -5576,6 +5582,8 @@ def cmd_plan_modlist(args):
     atomic_write(Path(args.out), (json.dumps(entries, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
     for name in summary["local"]:
         report().add("LOCAL_MOD", "warn", name, "not on Nexus: restore it from the owner's own backup")
+    for name in summary["no_version"]:
+        report().add("NO_VERSION", "warn", name, "neither meta.ini nor the resolved Nexus file gives a version; left out of the plan")
     if summary["unresolved"]:
         report().add("FILEID_UNRESOLVED", "warn", "plan", f"{len(summary['unresolved'])} Nexus mods have no resolved file; run catalog-enrich")
     for c in summary["variant_changes"]:
