@@ -5,11 +5,14 @@
 
 The scenario is a small state machine written in advance. Each tick the pilot grabs one frame, asks every question of
 the current state in a single forward pass, and runs the action of the first rule answered with enough confidence:
-  {"ask": "<yes/no question>", "yes": <action>}                  fires when the model answers "yes"
+  {"ask": "<yes/no question>", "yes": <action>, "no": <action>}  fires on a confident "yes" (or "no", when given)
   {"choose": "<question>", "options": {"<option>": <action>}}    runs the chosen option's action
 An action may hold: "keys" (names, or [name, hold_ms]), "chord" [[names], hold_ms], "click" (["left"|"right", hold_ms]),
-"mouse" [dx, dy], "wait_s", "goto" <state>, "done" <result>.
-Nothing confident -> the state's "otherwise" action (default: wait 1 s). A state may cap its ticks with "max_ticks" and
+"mouse" [dx, dy], "wait_s", "goto" <state>, "done" <result>, "after" N: fire only once the rule has given that same
+confident answer N ticks in a row in this state (a less confident tick breaks the streak; until then the next rules
+are tried), and "min_p": the confidence this answer needs, in place of the scenario's min_confidence. Tutorial boxes and menus hide the HUD, so "the HUD is confidently gone for N ticks -> Tab" closes them
+without ever firing on a frame where the model merely was unsure.
+Nothing confident -> the state's "otherwise" action (default: wait 1 s). A state may cap its ticks (whatever fires) with "max_ticks" and
 "on_max". The whole run stops at "timeout_s" with result TIMEOUT. Every decision is logged with its probabilities.
 The model only picks among these pre-written options; pass/fail still comes from SKSE logs, crash logs and save hashes.
 
@@ -131,6 +134,28 @@ def require_game_focus():
         raise FocusLost()
 
 
+def pick_action(rules, answers, threshold, streak):
+    """The action of the first rule whose confident answer has an action that is due, or None.
+
+    answers holds (option, probability) per rule. An action's own "min_p" replaces the scenario threshold for that
+    answer: a recovery that needs many ticks in a row can accept a dimmer frame. streak maps (rule index, option) to
+    how many ticks in a row that answer has come back confidently; it lives as long as the state and is updated here."""
+    def action_for(rule, option):
+        return rule.get(option) if "ask" in rule else rule["options"].get(option)
+
+    confident = {(i, option) for i, (option, p) in enumerate(answers)
+                 if p >= (action_for(rules[i], option) or {}).get("min_p", threshold)}
+    for k in [k for k in streak if k not in confident]:
+        del streak[k]
+    for k in confident:
+        streak[k] = streak.get(k, 0) + 1
+    for i, (rule, (option, p)) in enumerate(zip(rules, answers)):
+        action = action_for(rule, option)
+        if (i, option) in confident and action is not None and streak[(i, option)] >= action.get("after", 1):
+            return action
+    return None
+
+
 def run_action(action, log):
     if any(k in action for k in ("keys", "chord", "click", "mouse")):
         require_game_focus()
@@ -186,7 +211,7 @@ def main(argv=None, idle_fn=None):
     model = speed_up(VisionDecisionModel(args.model, grad_ckpt=False).to(device).eval())
     context = sc.get("context", "This is a screenshot from the video game The Elder Scrolls V: Skyrim Special Edition.")
     threshold = sc.get("min_confidence", 0.75)
-    state, ticks, result, decisions = sc["start"], 0, "TIMEOUT", []
+    state, ticks, result, decisions, streak = sc["start"], 0, "TIMEOUT", [], {}
     started = time.time()
     if not focus_game():
         sys.exit("Skyrim window not found")
@@ -205,6 +230,7 @@ def main(argv=None, idle_fn=None):
                     break
                 decisions.append(log)
                 state = sc.get("on_duration", {}).get("goto", state)
+                streak.clear()
                 in_world_since = None
                 sc["duration_s"] = float("inf")
                 continue
@@ -221,17 +247,18 @@ def main(argv=None, idle_fn=None):
         with torch.no_grad():
             logits = model.slot_logits(model.prepare([(small, Example(st.get("context", context), qs))]))
         log = {"t": round(time.time() - started, 1), "state": state, "infer_ms": int((time.time() - t0) * 1000), "answers": []}
-        chosen = None
-        for rule, q, lg in zip(st["rules"], qs, logits):
+        answers = []
+        for q, lg in zip(qs, logits):
             probs = torch.softmax(lg, -1)[:len(q.options)].tolist()
             best = max(range(len(probs)), key=probs.__getitem__)
             log["answers"].append({"q": q.text, "answer": q.options[best], "p": round(probs[best], 3)})
-            if chosen is None and probs[best] >= threshold:
-                if "ask" in rule and q.options[best] == "yes":
-                    chosen = rule["yes"]
-                elif "choose" in rule:
-                    chosen = rule["options"][q.options[best]]
-        if chosen is None and st.get("max_ticks") and ticks >= st["max_ticks"]:
+            answers.append((q.options[best], probs[best]))
+        chosen = pick_action(st["rules"], answers, threshold, streak)
+        if chosen and "after" in chosen:
+            streak.clear()  # a streak action needs a fresh streak before it may fire again
+        # max_ticks caps the state even while a rule keeps firing: continue-walk-save's world state walked confidently
+        # every tick on 2026-09-26 and never reached its quicksave
+        if st.get("max_ticks") and ticks >= st["max_ticks"]:
             chosen = st.get("on_max", {"done": "STUCK"})
         action = chosen or st.get("otherwise", {"wait_s": 1})
         if chosen or args.save_frames:
@@ -245,6 +272,7 @@ def main(argv=None, idle_fn=None):
         print(json.dumps(log, ensure_ascii=False), flush=True)
         if "goto" in action:
             state, ticks = action["goto"], 0
+            streak.clear()
         if "done" in action:
             result = action["done"]
             break

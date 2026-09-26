@@ -317,5 +317,85 @@ class PilotIdleGateTests(unittest.TestCase):
         self.assertIn("$env:MODOPS_QA_IDLE_S = $idleSetting", text[zero:text.index("Stop-QaGame", call)])
 
 
+HUD_QUESTION = "Is a red health bar visible near the bottom-left corner of the screen?"
+
+
+class ScenarioFileTests(unittest.TestCase):
+    """The shipped pilot scenarios, checked without the vision model."""
+
+    def scenarios(self):
+        for path in sorted((ROOT / "scripts" / "runtime" / "scenarios").glob("*.json")):
+            yield path.name, json.loads(path.read_text(encoding="utf-8"))
+
+    def actions(self, st):
+        for rule in st["rules"]:
+            yield rule.get("yes") or {}
+            yield from (rule.get("options") or {}).values()
+        yield st.get("otherwise") or {}
+        yield st.get("on_max") or {}
+
+    def test_every_goto_names_a_state(self):
+        for name, sc in self.scenarios():
+            states = sc["states"]
+            self.assertIn(sc["start"], states, name)
+            gotos = [a["goto"] for st in states.values() for a in self.actions(st) if "goto" in a]
+            gotos += [sc["on_duration"]["goto"]] if "goto" in sc.get("on_duration", {}) else []
+            self.assertEqual([g for g in gotos if g not in states], [], name)
+
+    def test_esc_is_never_sent_while_the_hud_shows(self):
+        # 2026-09-26 t6: item text on the right looked like a menu list while the HUD was up; the Esc it sent opened the
+        # system menu and a tutorial box the scenario could not leave. Esc may only follow a failed HUD check.
+        for name, sc in self.scenarios():
+            for state, st in sc["states"].items():
+                asks = [r.get("ask") for r in st["rules"]]
+                for i, rule in enumerate(st["rules"]):
+                    if "Esc" in json.dumps(rule.get("yes") or {}):
+                        self.assertIn(HUD_QUESTION, asks[:i], f"{name}/{state}: Esc before the HUD rule")
+
+    def test_every_hud_wait_can_close_a_tutorial_box(self):
+        # 2026-09-26: first-time tutorial boxes ("耐力低下", the journal tutorial) hid the HUD and stalled t4 and t6.
+        for name, sc in self.scenarios():
+            for state, st in sc["states"].items():
+                hud = next((r for r in st["rules"] if r.get("ask") == HUD_QUESTION), None)
+                if hud and state != "world":
+                    self.assertEqual((hud.get("no") or {}).get("keys"), ["Tab"], f"{name}/{state}")
+                    self.assertGreaterEqual(hud["no"].get("after", 1), 3, f"{name}/{state}: Tab on a single unsure frame")
+
+    def test_every_in_world_state_closes_a_tutorial_box(self):
+        # Calibrated 2026-09-26 on decider-2b-vision: 0.94-0.99 on four tutorial boxes, at most 0.009 on 49 ordinary frames.
+        box = "Is a black message box with a white border and a title shown in the middle of the screen?"
+        for name, sc in self.scenarios():
+            for state, st in sc["states"].items():
+                if state == "menu":
+                    continue  # the main menu's confirmation box wants Enter, not Tab
+                asks = [r.get("ask") for r in st["rules"]]
+                if HUD_QUESTION in asks or state == "world":
+                    self.assertIn(box, asks, f"{name}/{state}")
+                    rule = st["rules"][asks.index(box)]
+                    self.assertEqual(rule["yes"]["keys"], ["Tab"], f"{name}/{state}")
+
+    def test_pick_action_streaks(self):
+        import qa_pilot
+        rules = [{"ask": "hud", "yes": {"goto": "walk"}, "no": {"keys": ["Tab"], "after": 3}}, {"ask": "list", "yes": {"keys": ["Enter"]}}]
+        streak = {}
+        pick = lambda hud, lst=("no", 0.9): qa_pilot.pick_action(rules, [hud, lst], 0.75, streak)
+        self.assertIsNone(pick(("no", 0.9)))  # not due yet, and the list rule is a confident "no" without an action
+        self.assertIsNone(pick(("no", 0.9)))
+        self.assertIsNone(pick(("yes", 0.6)))  # unsure: the streak breaks
+        self.assertIsNone(pick(("no", 0.9)))
+        self.assertIsNone(pick(("no", 0.9)))
+        self.assertEqual(pick(("no", 0.9)), {"keys": ["Tab"], "after": 3})
+        streak.clear()
+        self.assertEqual(pick(("no", 0.9), ("yes", 0.9)), {"keys": ["Enter"]})  # a streak not yet due falls through
+        self.assertEqual(pick(("yes", 0.8)), {"goto": "walk"})
+        self.assertIsNone(qa_pilot.pick_action([{"choose": "c", "options": {"a": {"x": 1}}}], [("b", 0.99)], 0.75, {}))
+        # a dim night frame: 0.68 is below the scenario's 0.75 but enough for a recovery that waits for a streak
+        dim = [{"ask": "hud", "yes": {"goto": "walk"}, "no": {"keys": ["Tab"], "after": 2, "min_p": 0.6}}]
+        streak = {}
+        self.assertIsNone(qa_pilot.pick_action(dim, [("no", 0.68)], 0.75, streak))
+        self.assertEqual(qa_pilot.pick_action(dim, [("no", 0.68)], 0.75, streak)["keys"], ["Tab"])
+        self.assertIsNone(qa_pilot.pick_action(dim, [("yes", 0.68)], 0.75, {}))  # the scenario threshold still guards "yes"
+
+
 if __name__ == "__main__":
     unittest.main()
