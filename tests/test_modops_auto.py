@@ -167,6 +167,16 @@ class AutoTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in opened.call_args_list], [url])  # never a non-Nexus address
         self.assertIn("1 download pages opened", out.getvalue())
 
+    def test_next_resumes_an_auto_cycle_with_auto(self):
+        run_dir = self.root / "20260926T000000Z"
+        run_dir.mkdir(parents=True)
+        (run_dir / "cycle.json").write_text(json.dumps({"schema": "modops.update-cycle.v1", "overall": "DEFER", "stages": [], "args": {}}),
+                                            encoding="utf-8")
+        for evidence, want in ((self.root, " auto"), (self.tmp / "elsewhere", "update-cycle --resume")):
+            with mock.patch.object(modops, "AUTO_EVIDENCE", evidence), contextlib.redirect_stdout(io.StringIO()) as out:
+                run(["next", "--cycle", str(run_dir / "cycle.json")])
+            self.assertIn(want, out.getvalue())
+
     def test_next_without_cycle_points_to_auto(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             run(["next"])

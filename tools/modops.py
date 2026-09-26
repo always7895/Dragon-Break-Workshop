@@ -5227,7 +5227,9 @@ def cmd_next(args):
     cy = read_cycle(args.cycle)
     mo2 = cy.get("args", {}).get("mo2") or args.mo2
     overall = cy.get("overall")
-    resume = modops_cmd(mo2, "update-cycle", "--resume", args.cycle)
+    # a cycle auto started is resumed by auto itself, the one command the owner and a local model need to know
+    under_auto = Path(args.cycle).resolve().parent.parent == AUTO_EVIDENCE.resolve()
+    resume = modops_cmd(mo2, "auto") if under_auto else modops_cmd(mo2, "update-cycle", "--resume", args.cycle)
     stages = [s for s in cy["stages"] if isinstance(s, dict)]
     if overall in ("PASS", "SKIPPED"):
         print("DONE")
