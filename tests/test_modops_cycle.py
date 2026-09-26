@@ -113,6 +113,10 @@ class CycleTests(unittest.TestCase):
         self.assertEqual(sync[sync.index("--verdict") + 1], str(self.evidence / "runtime-1" / "verdict.json"))
         launch = runner.calls[runner.names().index("runtime")]
         self.assertIn("continue-walk-save.json", launch[launch.index("-Pilot") + 1])
+        # every runtime test starts from a lit, known place: a long t6 walk had ended in Embershard Mine (2026-09-26)
+        pilots = [Path(p).name for p in launch[launch.index("-Pilot") + 1].split("|")]
+        self.assertEqual(pilots[:2], ["continue-walk-save.json", "reset-riverwood-noon.json"])
+        self.assertTrue(all((modops.REPO_ROOT / "scripts" / "runtime" / "scenarios" / p).is_file() for p in pilots))
         self.assertEqual(cy["schema"], "modops.update-cycle.v1")
         self.assertEqual(self.next_cmd(), (0, ["DONE"]))
 

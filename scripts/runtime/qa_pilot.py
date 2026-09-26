@@ -8,6 +8,7 @@ the current state in a single forward pass, and runs the action of the first rul
   {"ask": "<yes/no question>", "yes": <action>, "no": <action>}  fires on a confident "yes" (or "no", when given)
   {"choose": "<question>", "options": {"<option>": <action>}}    runs the chosen option's action
 An action may hold: "keys" (names, or [name, hold_ms]), "chord" [[names], hold_ms], "click" (["left"|"right", hold_ms]),
+"console" [commands] (opens the ~ console, types and enters each command, closes it; disposable QA saves only),
 "mouse" [dx, dy], "wait_s", "goto" <state>, "done" <result>, "after" N: fire only once the rule has given that same
 confident answer N ticks in a row in this state (a less confident tick breaks the streak; until then the next rules
 are tried), and "min_p": the confidence this answer needs, in place of the scenario's min_confidence. Tutorial boxes and menus hide the HUD, so "the HUD is confidently gone for N ticks -> Tab" closes them
@@ -32,7 +33,12 @@ MODEL = os.environ.get("MODOPS_DECIDER_VISION", r"D:\AI\system-one\decider-2b-vi
 SCAN = {"Esc": 0x01, "Enter": 0x1C, "Tab": 0x0F, "Space": 0x39, "W": 0x11, "A": 0x1E, "S": 0x1F, "D": 0x20,
         "E": 0x12, "R": 0x13, "I": 0x17, "J": 0x24, "M": 0x32, "F5": 0x3F, "F9": 0x43, "Up": 0xC8, "Down": 0xD0,
         "Left": 0xCB, "Right": 0xCD, "LShift": 0x2A, "LAlt": 0x38, "LCtrl": 0x1D, "CapsLock": 0x3A, "C": 0x2E,
-        "Q": 0x10, "Z": 0x2C, "1": 0x02, "2": 0x03}
+        "Q": 0x10, "Z": 0x2C, "1": 0x02, "2": 0x03, "Console": 0x29}
+# US-layout scan codes for typing console commands, e.g. "coc riverwood"
+TYPE_SCAN = {**{c: s for c, s in zip("1234567890", range(0x02, 0x0C))},
+             **{c: s for c, s in zip("qwertyuiop", range(0x10, 0x1A))},
+             **{c: s for c, s in zip("asdfghjkl", range(0x1E, 0x27))},
+             **{c: s for c, s in zip("zxcvbnm", range(0x2C, 0x33))}, " ": 0x39, ".": 0x34, "_": 0x0C}
 BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10)}  # MOUSEEVENTF down/up flags
 IDLE_S = float(os.environ.get("MODOPS_QA_IDLE_S", "600"))
 
@@ -88,6 +94,28 @@ def key(name, hold_ms=80):
         send(INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, 0x8 | ext | up, 0, 0)))
         if not up:
             time.sleep(hold_ms / 1000)
+
+
+def type_text(text):
+    codes = [TYPE_SCAN[ch] for ch in text.lower()]  # an untypeable character fails before any key is sent
+    for code in codes:
+        for up in (0, 0x2):
+            send(INPUT(type=1, ki=KEYBDINPUT(0, code, 0x8 | up, 0, 0)))
+            time.sleep(0.03)
+
+
+def console(commands):
+    """Run commands in the ~ console and close it again, e.g. ["set gamehour to 12", "coc riverwood"]."""
+    key("Console")
+    time.sleep(0.5)
+    for command in commands:
+        require_game_focus()
+        type_text(command)
+        time.sleep(0.1)
+        key("Enter")
+        time.sleep(0.6)
+    require_game_focus()
+    key("Console")
 
 
 def mouse(dx, dy, steps=10):
@@ -157,13 +185,15 @@ def pick_action(rules, answers, threshold, streak):
 
 
 def run_action(action, log):
-    if any(k in action for k in ("keys", "chord", "click", "mouse")):
+    if any(k in action for k in ("keys", "chord", "click", "mouse", "console")):
         require_game_focus()
     for k in action.get("keys", []):
         require_game_focus()
         name, hold = (k, 80) if isinstance(k, str) else k
         key(name, hold)
         time.sleep(0.15)
+    if "console" in action:
+        console(action["console"])
     if "chord" in action:
         chord(action["chord"][0], action["chord"][1])
     for c in action.get("click", []):

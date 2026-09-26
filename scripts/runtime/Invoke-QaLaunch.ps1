@@ -18,6 +18,11 @@ param(
   [switch]$KeepLogs
 )
 $ErrorActionPreference = 'Stop'
+# Started from PowerShell 7, the inherited PSModulePath points Windows PowerShell at 7's modules and built-in cmdlets such
+# as Get-FileHash fail to load (2026-09-26); keep only Windows PowerShell's own module folders.
+if ($PSVersionTable.PSEdition -ne 'Core') {
+  $env:PSModulePath = ((@(Join-Path $PSHOME 'Modules') + ($env:PSModulePath -split ';')) | Where-Object { $_ -and $_ -notmatch '\\PowerShell\\(7[^\\]*\\)?Modules' } | Select-Object -Unique) -join ';'
+}
 # powershell -File passes an array parameter as one string, so '|' also separates entries (update-cycle uses this).
 $Pilot = @($Pilot | ForEach-Object { $_ -split '\|' } | Where-Object { $_ })
 $ExpectLoaded = @($ExpectLoaded | ForEach-Object { $_ -split '\|' } | Where-Object { $_ })

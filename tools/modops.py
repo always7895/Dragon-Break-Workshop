@@ -5144,7 +5144,9 @@ def cmd_cleanup_mods(args):
 NON_BLOCKING_STAGES = ("zhtw",)  # its human actions (untranslated strings) never hold back runtime QA
 NON_BLOCKING_HUMAN = ("NEXUS_DOWNLOAD", "ARCHIVE_UNCONFIRMED")  # a missing download skips that entry; the rest still gets tested
 STATUS_RANK = {"NOT_RUN": -1, "SKIPPED": 0, "PASS": 1, "NEEDS_HUMAN": 2, "DEFER": 3, "FAIL": 4, "ROLLBACK_FAILED": 5}
-CYCLE_PILOTS = ("continue-walk-save.json", "t4-animation-combat.json", "t6-stability.json")
+# reset-riverwood-noon moves the QA character to lit Riverwood at noon: a long t6 walk had ended in Embershard Mine, and
+# the next session's screenshots and vision checks saw a black world (2026-09-26).
+CYCLE_PILOTS = ("continue-walk-save.json", "reset-riverwood-noon.json", "t4-animation-combat.json", "t6-stability.json")
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POWERSHELL = str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
 

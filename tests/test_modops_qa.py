@@ -374,6 +374,33 @@ class ScenarioFileTests(unittest.TestCase):
                     rule = st["rules"][asks.index(box)]
                     self.assertEqual(rule["yes"]["keys"], ["Tab"], f"{name}/{state}")
 
+    def test_console_commands_are_typeable(self):
+        import qa_pilot
+        for name, sc in self.scenarios():
+            for state, st in sc["states"].items():
+                for action in self.actions(st):
+                    for command in action.get("console", []):
+                        self.assertEqual([c for c in command.lower() if c not in qa_pilot.TYPE_SCAN], [], f"{name}/{state}: {command}")
+
+    def test_console_action_sends_the_command_only_to_the_game(self):
+        # reset-riverwood-noon (2026-09-26): a t6 walk had ended in a dark mine and the next session's frames were black.
+        import qa_pilot
+        sent = []
+        record = lambda inp: sent.append((inp.ki.wScan, inp.ki.dwFlags & 0x2))
+        with mock.patch.object(qa_pilot, "send", record), mock.patch.object(qa_pilot.time, "sleep", lambda s: None), \
+                mock.patch.object(qa_pilot, "require_game_focus", lambda: None):
+            qa_pilot.run_action({"console": ["coc riverwood"]}, {})
+        downs = [code for code, up in sent if not up]
+        self.assertEqual(downs, [0x29] + [qa_pilot.TYPE_SCAN[c] for c in "coc riverwood"] + [0x1C, 0x29])
+        self.assertEqual(len(sent), 2 * len(downs))  # every key is released again
+        sent.clear()
+        with mock.patch.object(qa_pilot, "send", record), mock.patch.object(qa_pilot, "require_game_focus", side_effect=qa_pilot.FocusLost):
+            self.assertRaises(qa_pilot.FocusLost, qa_pilot.run_action, {"console": ["coc riverwood"]}, {})
+        self.assertEqual(sent, [])  # another window has the focus: nothing is typed into it
+        with mock.patch.object(qa_pilot, "send", record):
+            self.assertRaises(KeyError, qa_pilot.type_text, "coc riverwood;")
+        self.assertEqual(sent, [])  # an untypeable character stops before the first key
+
     def test_pick_action_streaks(self):
         import qa_pilot
         rules = [{"ask": "hud", "yes": {"goto": "walk"}, "no": {"keys": ["Tab"], "after": 3}}, {"ask": "list", "yes": {"keys": ["Enter"]}}]

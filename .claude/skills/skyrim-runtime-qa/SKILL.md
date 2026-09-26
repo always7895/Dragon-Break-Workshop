@@ -35,6 +35,7 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
    - Run `qa_pilot.py <scenario> --out <evidence>` with the decider venv's Python. It takes the foreground only when the owner has not used keyboard or mouse for `MODOPS_QA_IDLE_S` seconds (default 600, checked once at start); otherwise it writes `pilot.json` with `OWNER_ACTIVE` and exits 4 without touching the game. It asks each state's questions in one forward pass (about 80 ms idle, about 200 ms while the game runs) and logs every decision to `pilot.json`.
    - An answer below the scenario's `min_confidence` waits instead of acting.
    - `continue-walk-save.json` goes from main menu to Continue, the world, F5 and the HUD check in about 17 s. The old way took about 130 s.
+   - `reset-riverwood-noon.json` runs `set gamehour to 12` and `coc riverwood` through the scenario's `console` action and quicksaves once the HUD is back (about 25 s). The update cycle runs it right after continue-walk-save, so screenshots, vision checks and frame times always see lit Riverwood: on 2026-09-26 a long t6 walk had ended in Embershard Mine and the next session's frames were black, which the vision questions did not flag.
    - The model reads screen state reliably (menus, confirmation boxes, HUD). It is weak at 3D judgments such as "is a wall ahead", so script movement and let the model gate it.
    - Pass/fail still comes from logs, crash logs and save hashes.
    - `t4-animation-combat.json` runs idle, walk, run, sprint, jump, draw, light attacks, power attack, block and sheathe, and checks the HUD before each step (about 40 s).
@@ -69,6 +70,8 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
 - Run it next to a pilot scenario:
   `PresentMon-2.6.0-x64.exe --process_name SkyrimSE.exe --output_file frames.csv --timed 180 --terminate_after_timed --no_console_stats --stop_existing_session`
   together with `qa_pilot.py scenarios/t6-stability.json --duration 150`.
+- In one launch (2026-09-26): `Invoke-QaLaunch.ps1 -Pilot "continue-walk-save.json|reset-riverwood-noon.json|t6-stability.json" -Frames frames.csv -Scene exterior`, with a background watcher that starts the PresentMon command 15 s after `pilot-t6-stability` appears in the output folder. From PowerShell 7 pass the arguments as one quoted string; the script drops PowerShell 7's module paths itself.
+- 2026-09-26 after the 16-mod update, Winged Hussar 1.3 and the EngineFixes #98 setting (Riverwood noon, 150 s): 235.0 FPS average, 1 % low 127.3, p99 5.99 ms, no frames over 50 ms. No regression against the exterior baseline. Evidence: `private-evidence/project-final/evidence/t6-perf-20260926/`.
 - `python tools/modops.py qa-verdict --launch result.json --frames frames.csv --scene interior|exterior` drops the first 30 s and reports average FPS, 1 % low, p99 and frames over 50 ms from `MsBetweenPresents`. Against `rules.performance` (baseline below, `min_ratio` 0.9) a regression is a non-blocking `PERF_REGRESSION` warning. Compare `MsCPUBusy` with `MsGPUBusy` to find the bottleneck.
 - Baseline (2026-09-25, 4K 240 Hz borderless, RTX 5090 with VRAM free):
   - Interior: 240 FPS average, 1 % low about 172, p99 4.8 ms, CPU-bound (CPU 4.0 ms against GPU 2.8 ms).
