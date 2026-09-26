@@ -171,6 +171,23 @@ class MergeTests(unittest.TestCase):
         self.set_rules(new_wins=[{"mod_glob": "Mod*", "file_glob": "skse/plugins/*.ini", "keys": ["*"]}])
         self.assertEqual((self.merge(mo2)[0], self.new(mo2, rel)), (0, b"[D]\nFPS = 60\n"))
 
+    def test_dialogue_movement_enabler_keeps_the_owners_run_keys(self):
+        # 2.2.1 -> 2.3.0 (2026-09-26): 2.3.0 turns running on in dialogue; the owner had both run keys off. Tracked rules.
+        ini = "SKSE/Plugins/DialogueMovementEnabler.ini"
+        body = "[CONTROLS_KEYBOARD]\nbAllowMovement = true\nbAllowRun = {r}\nbAllowToggleRun = {r}\nbAllowJump = {j}\n"
+        mo2 = make_mo2(self.tmp, mods={"Dialogue Movement Enabler 2.2.1 AE1170": {ini: body.format(r="false", j="true")},
+                                       "Dialogue Movement Enabler 2.3.0": {ini: body.format(r="true", j="false")},
+                                       "Other 1.0": {ini: body.format(r="false", j="false")},
+                                       "Other 2.0": {ini: body.format(r="true", j="false")}})
+        rows, writes = modops.merge_pair(mo2, "Dialogue Movement Enabler 2.2.1 AE1170", "Dialogue Movement Enabler 2.3.0", modops.load_rules())
+        self.assertEqual(writes, {ini: body.format(r="false", j="false").encode()})  # jump follows the new version
+        results = {r["key"]: r["result"] for r in rows}
+        self.assertEqual((results["CONTROLS_KEYBOARD.bAllowRun"], results["CONTROLS_KEYBOARD.bAllowToggleRun"]),
+                         ("OWNER_VALUE_KEPT", "OWNER_VALUE_KEPT"))
+        self.assertEqual(results["CONTROLS_KEYBOARD.bAllowJump"], "NO_STOCK_DIFF")
+        rows, writes = modops.merge_pair(mo2, "Other 1.0", "Other 2.0", modops.load_rules())
+        self.assertEqual(writes, {})  # the rule names only Dialogue Movement Enabler
+
     def test_yesimsure_rename_uses_the_tracked_preserve_keys(self):
         mo2 = make_mo2(self.tmp, mods={
             "Yes Im Sure": {"SKSE/Plugins/YesImSure.dll": b"a", "SKSE/Plugins/YesImSure/config.toml":

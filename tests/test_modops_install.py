@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from mo2fixture import fake_tasklist, make_mo2, modops, run
+from mo2fixture import fake_tasklist, make_mo2, modops, run, skse_dll
 
 
 def plugin(name, folder, kind="Optional", flag=None):
@@ -194,6 +194,19 @@ class InstallTests(unittest.TestCase):
         """Staging, set-aside and temporary folders left in mods/ or the stock store."""
         return sorted(p.name for folder in (self.mo2 / "mods", self.mo2 / "modops" / "stock") if folder.is_dir()
                       for p in folder.iterdir() if p.name.startswith("."))
+
+    def test_refused_dll_installs_only_when_known_rejected(self):
+        # Scrambled Bugs 21 is refused by SKSE 2.3.1 on 1.7.104; Scrambled Updates preloads and patches it (2026-09-26).
+        self.archive = make_archive(self.tmp / "Bugs-43532-21.zip", files={"SKSE/Plugins/ScrambledBugs.dll": skse_dll("REJECT", "ScrambledBugs")})
+        out = self.tmp / "report.json"
+        argv = ["--mo2", str(self.mo2), "--report", str(out), "--rules", str(self.rules), "install", str(self.archive), "--name", "Bugs 21"]
+        self.assertEqual(run(argv), 1)
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["findings"][0]["code"], "SKSE_REJECT")
+        self.assertFalse((self.mo2 / "mods" / "Bugs 21").exists())
+        self.rules.write_text(json.dumps({"schema": "modops.rules.v1", "known_rejected": ["scrambledbugs.dll"]}), encoding="utf-8")
+        self.assertEqual(run(argv), 0)
+        self.assertTrue((self.mo2 / "mods" / "Bugs 21" / "SKSE" / "Plugins" / "ScrambledBugs.dll").is_file())
+        self.assertIn("KNOWN_REJECTED", [f["code"] for f in json.loads(out.read_text(encoding="utf-8"))["findings"]])
 
     def test_ambiguous_install_exits_3_and_writes_nothing(self):
         out = self.tmp / "report.json"

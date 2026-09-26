@@ -4,9 +4,9 @@ The Codex app's CLI (codex.exe) has no `mcp-server` command, so this small wrapp
 exact bytes of a diff file and returns the review. Register it as {"command": "python", "args": ["-B", "tools/codex_mcp.py"]}
 with the checkout as working directory.
 
-Model: GPT-6 Sol at reasoning effort xhigh (極高). The owner's first choice, ChatGPT's "Pro", exists only in the ChatGPT
-chat, which Codex does not serve (HTTP 400 for gpt-6-pro, 2026-09-26) and OpenAI's terms do not let a program drive.
-CODEX_REVIEW_CHAIN sets another order, e.g. "gpt-6-sol@max,gpt-6-sol@xhigh"; the next model runs only when Codex's own
+Model: GPT-6 Astra at reasoning effort xhigh (極高), the owner's reviewer since 2026-09-27. ChatGPT's "Pro" is a chat model
+Codex does not serve (HTTP 400 for gpt-6-pro, 2026-09-26); tools/chatgpt_review.py reaches it in the browser instead.
+CODEX_REVIEW_CHAIN sets another order, e.g. "gpt-6-astra@max,gpt-6-sol@xhigh"; the next model runs only when Codex's own
 error events say the previous one is out of quota or not available to this login, and any other failure ends the job.
 A model the login rejected is skipped for SKIP_DAYS unless codex.exe changes.
 
@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "private-evidence" / "reviews" / "codex"
 SERVER = {"name": "skyrim-modops-codex", "version": "1"}
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
-DEFAULT_CHAIN = "gpt-6-sol@xhigh"
+DEFAULT_CHAIN = "gpt-6-astra@xhigh"
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 MAX_DIFF = 1_000_000
 MAX_WAIT = 50
@@ -306,7 +306,7 @@ def review_result(args: dict) -> dict:
 
 TOOLS = {
     "codex_review_start": (review_start, "Start a review by Codex on the owner's ChatGPT plan (read-only) of the exact bytes of a diff "
-                           "file; returns a job at once. Model gpt-6-sol at xhigh unless CODEX_REVIEW_CHAIN says otherwise. "
+                           "file; returns a job at once. Model gpt-6-astra at xhigh unless CODEX_REVIEW_CHAIN says otherwise. "
                            "One review at a time.", {
         "diff_path": {"type": "string", "description": "Diff file, absolute or relative to the checkout"},
         "focus": {"type": "string", "maxLength": 2000, "description": "Extra points the reviewer must check"},

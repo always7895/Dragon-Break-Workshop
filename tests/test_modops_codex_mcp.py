@@ -159,7 +159,7 @@ class CodexReviewTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CODEX_REVIEW_CHAIN": "gpt-6-sol@xhigh, gpt-5.6-sol@max"}):
             self.assertEqual(codex_mcp.review_chain(), [("gpt-6-sol", "xhigh"), ("gpt-5.6-sol", "max")])
         os.environ.pop("CODEX_REVIEW_CHAIN")
-        self.assertEqual(codex_mcp.review_chain(), [("gpt-6-sol", "xhigh")])  # ChatGPT's Pro is not a Codex model
+        self.assertEqual(codex_mcp.review_chain(), [("gpt-6-astra", "xhigh")])  # the owner's reviewer since 2026-09-27
         for bad in ("gpt-6-pro@pro", "gpt 6", "", "a,b,c,d,e"):
             with mock.patch.dict(os.environ, {"CODEX_REVIEW_CHAIN": bad}):
                 self.assertRaises(codex_mcp.ToolError, codex_mcp.review_chain)

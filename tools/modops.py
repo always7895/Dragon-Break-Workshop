@@ -1465,6 +1465,12 @@ def cmd_install(args):
             # Gate: never install an SKSE plugin that SKSE 2.3.1 would refuse on this runtime.
             rejected = [(p.name, info.get("detail", "")) for p in staging.rglob("*.dll") if p.parent.name.lower() == "plugins"
                         for info in [skse_plugin_info(p)] if info["verdict"] in ("REJECT", "LEGACY_SE_ONLY")]
+            # A DLL the owner recorded in rules.known_rejected is loaded by another plugin (Scrambled Updates preloads Scrambled
+            # Bugs and patches it at runtime), so SKSE's own refusal is expected; qa-verdict reads the same list.
+            for dll in [n for n, _ in rejected if name_matches(n, rules["known_rejected"])]:
+                report().add("KNOWN_REJECTED", "info", dll, "SKSE refuses it by itself; rules.known_rejected says another plugin loads it",
+                             rule="known_rejected")
+            rejected = [r for r in rejected if not name_matches(r[0], rules["known_rejected"])]
             if rejected and not args.allow_rejected:
                 raise ModopsError("SKSE_REJECT", "SKSE would refuse: " + "; ".join(f"{n} ({d or 'legacy SE-only plugin'})" for n, d in rejected)
                                   + " — nothing installed")
@@ -2865,7 +2871,11 @@ def cmd_install_list(args):
                     row["status"], row["detail"] = "SKIPPED", f"dry run: would fetch {item['repo']} {item['asset']}"
                     print(f"== {name}: {row['detail']}")
                     continue
-                archive, others = fetch_github(item["repo"], item["asset"], item.get("tag", "latest"), folders[0], item.get("sha256")), []
+                pinned = (item.get("sha256") or "").lower()
+                if pinned and target.exists() and (read_meta(target).get("archivesha256") or "").lower() == pinned:
+                    archive, others = None, []  # installed from exactly this asset: a rerun downloads nothing
+                else:
+                    archive, others = fetch_github(item["repo"], item["asset"], item.get("tag", "latest"), folders[0], item.get("sha256")), []
             else:
                 archive, others = pick_download(folders, item, None if nexus_files is None else nexus_files.get(int(item["mod_id"])))
             if archive is None:

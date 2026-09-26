@@ -261,6 +261,23 @@ class InstallListTests(unittest.TestCase):
         self.assertEqual(tree_hashes(self.mo2), before)
         self.assertTrue(self.amr.exists())
 
+    def test_a_pinned_github_asset_already_installed_is_not_fetched_again(self):
+        # A resumed cycle downloaded Light Placer and Skyrim Souls RE again and left them in Downloads (2026-09-26).
+        self.set_rules({"delete_archive": True})
+        asset = zip_archive(self.downloads / "tool-2.0.zip", {"SKSE/Plugins/tool.ini": "x"})
+        tool = {"old": "", "name": "Tool", "version": "2.0", "source": "github", "repo": "owner/tool", "asset": "tool-*.zip",
+                "sha256": hashlib.sha256(asset.read_bytes()).hexdigest()}
+        with mock.patch.object(modops, "fetch_github", lambda *a: asset):
+            code, rep, _ = self.run_list([tool])
+        self.assertEqual((code, rep["entries"][0]["status"], asset.exists()), (0, "PASS", False))
+        with mock.patch.object(modops, "fetch_github", side_effect=AssertionError("fetched again")):
+            code, rep, _ = self.run_list([tool])
+        self.assertEqual((code, rep["entries"][0]["status"], rep["entries"][0]["detail"]), (0, "PASS", "installed earlier in this cycle"))
+        self.assertEqual(list(self.downloads.glob("tool-*")), [])
+        with mock.patch.object(modops, "fetch_github", lambda *a: zip_archive(self.downloads / "tool-2.0.zip", {"a": "b"})):
+            code, rep, stage = self.run_list([tool | {"sha256": "0" * 64}])  # another pin: fetched and compared as before
+        self.assertEqual(rep["entries"][0]["status"], "NEEDS_HUMAN")
+
     def test_github_rate_limit_defers_the_list(self):
         tool = {"old": "", "name": "Tool 2.0", "version": "2.0", "source": "github", "repo": "owner/tool", "asset": "tool-*.7z"}
         with mock.patch.object(modops, "http_open", FakeHttp({}, rate_limited=True)):
