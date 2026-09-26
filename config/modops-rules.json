@@ -25,7 +25,7 @@
  "replacements": [{"old_glob": "*Rumble*", "new_glob": "*Modern Haptics*", "relation": "different"},
   {"old_glob": "Fuz Ro D*", "new_glob": "Silent Dialogue Universal*", "relation": "different"},
   {"old_glob": "Scrambled Bugs*", "new_glob": "Scrambled Updates*", "relation": "different"}],
- "never_carry": ["*.disabled-*", "fomod_selections_*.txt", "se=[[]loose*", "pbrnifpatcher/*",
+ "never_carry": ["*.disabled-*", "fomod_selections_*.txt", "se=[[]loose*", "pbrnifpatcher/*", "calientetools/bodyslide/*",
   "meshes/animationdatasinglefile.txt", "meshes/animationsetdatasinglefile.txt", "meshes/actors/character/behaviors/*.hkx",
   "meshes/actors/character/_1stperson/behaviors/*.hkx", "meshes/actors/character/_1stperson/characters/firstperson.hkx",
   "meshes/actors/character/characters/defaultmale.hkx", "meshes/actors/character/characters female/defaultfemale.hkx",

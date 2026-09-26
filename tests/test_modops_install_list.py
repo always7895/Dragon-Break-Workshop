@@ -149,10 +149,10 @@ class InstallListTests(unittest.TestCase):
     def set_rules(self, post):
         self.rules.write_text(json.dumps({"schema": "modops.rules.v1", "post_install": post}), encoding="utf-8")
 
-    def run_list(self, items, *extra, files=None):
+    def run_list(self, items, *extra, files=None, report="install-report.json"):
         """files: the Nexus file lists install-list sees; by default each mod lists exactly the entry's file."""
         self.list.write_text(json.dumps(items), encoding="utf-8")
-        out = self.tmp / "install-report.json"
+        out = self.tmp / report
         listed = files if files is not None else {i["mod_id"]: [{"fileId": i.get("file_id"), "version": i["version"], "file_name": None}]
                                                     for i in items if i.get("source", "nexus") == "nexus"}
         with mock.patch.object(modops, "nexus_files_of", lambda entries: listed):
@@ -219,13 +219,39 @@ class InstallListTests(unittest.TestCase):
     def test_rerun_writes_nothing_and_foreign_folder_needs_human(self):
         self.assertEqual(self.run_list([AMR])[0], 0)
         before = tree_hashes(self.mo2)
-        code, rep, _ = self.run_list([AMR])
+        code, rep, _ = self.run_list([AMR])  # the same cycle's report: its install stays on record
+        self.assertEqual((code, rep["entries"][0]["status"], rep["entries"][0]["replaced"]), (0, "PASS", {"QA": "Animation Motion Revolution"}))
+        self.assertEqual(tree_hashes(self.mo2), before)
+        code, rep, _ = self.run_list([AMR], report="other-cycle.json")  # another cycle did not install it
         self.assertEqual((code, rep["entries"][0]["status"]), (0, "SKIPPED"))
         self.assertEqual(tree_hashes(self.mo2), before)
         zip_archive(self.amr, {"SKSE/Plugins/AMR.ini": "rebuilt"})
         code, rep, stage = self.run_list([AMR])
         self.assertEqual((code, rep["entries"][0]["status"], stage["human_actions"][0]["code"]), (3, "NEEDS_HUMAN", "INSTALLED_DIFFERENT"))
         self.assertEqual(tree_hashes(self.mo2), before)
+
+    def test_rerun_after_the_archive_was_deleted_keeps_the_install_on_record(self):
+        # A resumed cycle reran install-list after post_install deleted the archives, and every row turned SKIPPED
+        # without its replaced mods, FOMOD picks or DLL gate (2026-09-26).
+        self.set_rules({"delete_archive": True})
+        code, first, _ = self.run_list([AMR])
+        self.assertEqual((code, first["entries"][0]["status"], self.amr.exists()), (0, "PASS", False))
+        before = tree_hashes(self.mo2)
+        code, rep, stage = self.run_list([AMR])
+        row = rep["entries"][0]
+        self.assertEqual((code, row["status"], row["detail"]), (0, "PASS", "installed earlier in this cycle"))
+        self.assertEqual({k: row[k] for k in ("folder", "replaced", "archive_sha256", "gate", "fomod_picks")},
+                         {k: first["entries"][0][k] for k in ("folder", "replaced", "archive_sha256", "gate", "fomod_picks")})
+        self.assertIn("INSTALL_KEPT", [f["code"] for f in stage["findings"]])
+        self.assertNotIn(str(self.tmp / "install-report.json"), stage["inputs"])  # its own output is no input
+        self.assertEqual(tree_hashes(self.mo2), before)
+        # a folder that no longer matches the recorded archive is not vouched for
+        meta = self.mo2 / "mods" / "Animation Motion Revolution 1.5.4" / "meta.ini"
+        meta.write_text(meta.read_text(encoding="utf-8").replace(first["entries"][0]["archive_sha256"], "0" * 64), encoding="utf-8")
+        self.assertEqual(self.run_list([AMR])[1]["entries"][0]["status"], "SKIPPED")
+        # an unreadable or dry-run report is ignored
+        (self.tmp / "install-report.json").write_text("{broken", encoding="utf-8")
+        self.assertEqual(self.run_list([AMR])[1]["entries"][0]["status"], "SKIPPED")
 
     def test_dry_run_leaves_tree_unchanged(self):
         before = tree_hashes(self.mo2)

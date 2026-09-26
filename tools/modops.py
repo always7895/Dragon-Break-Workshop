@@ -2801,6 +2801,33 @@ def nexus_file_url(mod_id, file_id=None) -> str:
 DEFAULT_CHOOSE = ["1.7.104", "1.7.99", "1.7"]
 
 
+def earlier_install_rows(path) -> dict:
+    """PASS rows of the install report this list wrote before (a resumed cycle), keyed by lower-case folder. Read, not
+    recorded as an input: the report is this stage's own output and would otherwise make every resume rerun it."""
+    try:
+        data = json.loads(Path(path).read_bytes().decode("utf-8")) if path else None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict) or data.get("schema") != "modops.install-report.v1" or data.get("dry_run"):
+        return {}
+    return {r["folder"].lower(): r for r in data.get("entries") or [] if isinstance(r, dict) and r.get("status") == "PASS"
+            and isinstance(r.get("folder"), str) and isinstance(r.get("archive_sha256"), str)}
+
+
+def keep_earlier_install(row: dict, earlier: dict, name: str, target: Path) -> bool:
+    """Carry the PASS row of an install this cycle already made from the same archive (its meta.ini archiveSha256), so a
+    rerun after post_install deleted the archive keeps the replaced mods, FOMOD picks and DLL gate that later stages read."""
+    prev = earlier.get(name.lower())
+    installed = (read_meta(target).get("archivesha256") or "").lower()
+    if not prev or not installed or prev["archive_sha256"].lower() != installed:
+        return False
+    row.update({k: v for k, v in prev.items() if k != "entry"})
+    row["detail"] = "installed earlier in this cycle"
+    report().add("INSTALL_KEPT", "info", name, f"installed earlier in this cycle from {prev.get('archive') or 'the same archive'}")
+    print(f"== {name}: installed earlier in this cycle, kept")
+    return True
+
+
 def cmd_install_list(args):
     """Install every downloaded entry of a download list, replacing the old mod in each profile that still lists it."""
     mo2 = Path(args.mo2)
@@ -2813,6 +2840,7 @@ def cmd_install_list(args):
     nexus_files = nexus_files_of(items)
     states = {profile: mod_states(mo2 / "profiles" / profile) for profile in args.profile}
     post = rules["post_install"]
+    earlier = {} if args.dry_run else earlier_install_rows(args.install_report)
     entries = []
     for item in items:
         source = item.get("source", "nexus")
@@ -2842,6 +2870,8 @@ def cmd_install_list(args):
                 archive, others = pick_download(folders, item, None if nexus_files is None else nexus_files.get(int(item["mod_id"])))
             if archive is None:
                 if target.exists():
+                    if keep_earlier_install(row, earlier, name, target):
+                        continue
                     row["status"], row["detail"] = "SKIPPED", "installed; archive already removed"
                     print(f"== {name}: already installed, skipped")
                     continue
@@ -2854,6 +2884,8 @@ def cmd_install_list(args):
             row["archive"], row["archive_sha256"] = str(archive), sha256_file(archive)
             if target.exists():
                 if (read_meta(target).get("archivesha256") or "").lower() == row["archive_sha256"]:
+                    if keep_earlier_install(row, earlier, name, target):
+                        continue
                     row["status"], row["detail"] = "SKIPPED", "installed from this archive"
                     print(f"== {name}: already installed, skipped")
                 else:
