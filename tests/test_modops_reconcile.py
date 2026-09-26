@@ -139,6 +139,16 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(self.reconcile("--apply")[0], 0)  # a second run changes nothing
         self.assertEqual(tree_hashes(self.mo2 / "profiles"), before)
 
+    def test_entries_of_deleted_mod_folders_are_dropped(self):
+        path = self.mo2 / "profiles" / "QA" / "modlist.txt"
+        path.write_bytes(path.read_bytes() + b"-Deleted Phase Mod\r\n+Group_separator\r\n")
+        code, stage = self.reconcile("--apply")
+        self.assertEqual(code, 0)
+        modlist = self.lists()[0]
+        self.assertNotIn("Deleted Phase Mod", modlist)
+        self.assertIn("+Group_separator\r\n", modlist)  # separators have no folder and stay
+        self.assertEqual([f["subject"] for f in stage["findings"] if f["code"] == "MISSING_MOD_ENTRY"], ["QA/Deleted Phase Mod"])
+
     def test_r_esp_follows_reference_when_rejected_mod_is_enabled(self):
         code, _ = self.reconcile("--apply")
         self.assertEqual(code, 0)

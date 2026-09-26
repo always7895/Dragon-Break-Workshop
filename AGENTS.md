@@ -40,7 +40,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/development/Test-Bou
 
 ## Local model
 
-- A local agent or the owner drives an update by running `python tools/modops.py next --cycle <evidence>/cycle.json`, executing the one command it prints and stopping on exit 3 (NEEDS_HUMAN), 4 (DEFER) or 5 (ROLLBACK_FAILED). Every verdict comes from code; no planning judgment is needed.
+- `python tools/modops.py auto` runs the whole update: hardware, settings check, Nexus update list, then `update-cycle`; rerun it after exit 3 or 4 to resume. The model picker (`tools/ModelPicker`) chooses the text model (`%APPDATA%\SkyrimModOps\model.json`; tests set `MODOPS_NO_MODEL_CONFIG=1`) and has a button for `auto`.
+- A local agent or the owner can also drive a cycle step by step with `python tools/modops.py next --cycle <evidence>/cycle.json`, executing the one command it prints and stopping on exit 3 (NEEDS_HUMAN), 4 (DEFER) or 5 (ROLLBACK_FAILED). Every verdict comes from code; no planning judgment is needed.
 - The local text model only translates. Set `MODOPS_LLM_BASE_URL` and `MODOPS_LLM_MODEL` to any OpenAI-compatible server on loopback (a LAN or remote endpoint needs `--allow-remote`). Any model may be used; translation waits while SkyrimSE runs, and every returned string must pass the deterministic validator before it is imported.
 
 ## Conventions

@@ -161,7 +161,12 @@ namespace SkyrimModOps
             Button status = new Button { Text = "執行 status", Size = new Size(120, 32) }; status.Click += delegate { RunModops("status"); };
             Button next = new Button { Text = "執行 next", Size = new Size(120, 32) }; next.Click += delegate { RunModops("next"); };
             Button hardware = new Button { Text = "偵測硬體", Size = new Size(120, 32) }; hardware.Click += delegate { RunModops("hardware"); };
-            buttons.Controls.AddRange(new Control[] { test, save, status, next, hardware });
+            Button auto = new Button { Text = "全自動更新", Size = new Size(130, 32) };
+            auto.Click += delegate {
+                if (MessageBox.Show(this, "偵測硬體、檢查 Nexus 更新並執行完整更新流程（安裝、修補、生成、實機測試）。\n需要手動下載的檔案會列出連結，下載後再按一次即可接續。\n\n開始？",
+                                    "全自動更新", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK) { RunModops("auto"); }
+            };
+            buttons.Controls.AddRange(new Control[] { test, save, status, next, hardware, auto });
 
             output.Multiline = true; output.ReadOnly = true; output.ScrollBars = ScrollBars.Both; output.WordWrap = false;
             output.Font = new Font("Consolas", 9.5F); output.Location = new Point(12, 482); output.Size = new Size(876, 206);
@@ -340,18 +345,34 @@ namespace SkyrimModOps
                         WorkingDirectory = root, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
                         CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
                     psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
-                    using (Process p = Process.Start(psi))
+                    using (Process p = new Process { StartInfo = psi })
                     {
-                        string stdout = p.StandardOutput.ReadToEnd();
-                        string stderr = p.StandardError.ReadToEnd();
+                        // streamed line by line: auto runs for many minutes
+                        p.OutputDataReceived += (s, e) => { if (e.Data != null) { Log(e.Data); } };
+                        p.ErrorDataReceived += (s, e) => { if (e.Data != null) { Log(e.Data); } };
+                        p.Start();
+                        p.BeginOutputReadLine();
+                        p.BeginErrorReadLine();
                         p.WaitForExit();
-                        Log(stdout.TrimEnd());
-                        if (stderr.Trim().Length > 0) { Log(stderr.TrimEnd()); }
-                        Log("（結束代碼 " + p.ExitCode + "）");
+                        Log("（結束代碼 " + p.ExitCode + "：" + ExitMeaning(p.ExitCode) + "）");
                     }
                 }
                 catch (Exception ex) { Log("執行失敗：" + ex.Message); }
             });
+        }
+
+        static string ExitMeaning(int code)
+        {
+            switch (code)
+            {
+                case 0: return "完成";
+                case 1: return "失敗，請看上方訊息";
+                case 2: return "參數錯誤";
+                case 3: return "需要你處理（例如手動下載），完成後再執行一次";
+                case 4: return "延後（例如你正在使用電腦），稍後再執行";
+                case 5: return "還原失敗，請立即查看";
+                default: return "未知";
+            }
         }
 
         [STAThread]

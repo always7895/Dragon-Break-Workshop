@@ -9,7 +9,9 @@ Tools: `python tools/modops.py <command>` (standard library only) and `scripts/r
 
 ## 0. The update cycle (default path)
 
-Once the download list exists (section 2), one command runs every stage in `rules.update_cycle` order, each with `--report`:
+`python tools/modops.py auto` is the whole job in one command: it detects the hardware, checks the display settings, runs `nexus-check --list-out` on the QA profile's enabled mods and starts `update-cycle` on the unambiguous updates (profiles from `rules.qa_profile`/`formal_profile`, evidence under `private-evidence/auto/<UTC stamp>/`, the formal-saves baseline found automatically). Run it again after exit 3 or 4 and it resumes the open cycle. Nexus files it cannot pin to the installed file's successor (another edition, config or patch on the same page) come back as `UPDATE_AMBIGUOUS` warnings for a person. The model picker's 全自動更新 button runs the same command.
+
+With a hand-made download list (section 2), one command runs every stage in `rules.update_cycle` order, each with `--report`:
 
 ```text
 python tools/modops.py update-cycle --list <list.json> --qa-profile <QA> --formal-profile <Formal> --evidence <dir> [--formal-baseline <FORMAL-SAVES.json>] [--no-runtime]
@@ -18,7 +20,7 @@ python tools/modops.py update-cycle --list <list.json> --qa-profile <QA> --forma
 Stages: preflight (tool guard, formal saves, free disk) → snapshot → install-list → reconcile → carry-over → config-merge → overlay-sync → zhtw → generate-pandora → generate-pgpatcher → runtime (Invoke-QaLaunch with the pilot scenarios, then qa-verdict) → profile-sync → cleanup-mods.
 
 - FAIL stops the chain and restores the snapshot the failing stage recorded. ROLLBACK_FAILED (exit 5) needs a person.
-- NEEDS_HUMAN from a missing Nexus download or the zhtw queue continues; any other NEEDS_HUMAN (FOMOD ambiguity, config conflict, carry review, overlay binary, unresolved executable) stops before runtime.
+- NEEDS_HUMAN from a missing Nexus download or the zhtw queue continues, unless install-list installed nothing (then it stops there); any other NEEDS_HUMAN (FOMOD ambiguity, config conflict, carry review, overlay binary, unresolved executable) stops before runtime.
 - DEFER (owner at the PC, `--no-runtime`, rate limit) parks the cycle. `update-cycle --resume <dir>/cycle.json` keeps PASS stages whose recorded inputs are unchanged and reruns the rest.
 - profile-sync runs only after a runtime PASS and cleanup-mods only after a profile-sync PASS.
 - Driving it: run `python tools/modops.py next --cycle <dir>/cycle.json`, execute the one command it prints, and stop on exit 3, 4 or 5. `python tools/modops.py status --cycle <dir>/cycle.json` prints a short JSON summary. The sections below describe what each stage does and how to run it alone.

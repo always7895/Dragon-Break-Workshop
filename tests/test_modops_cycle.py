@@ -51,7 +51,7 @@ class FakeRunner:
         o = self.outcomes.get(name, {})
         status = o.get("status", "PASS")
         if name == "install-list":
-            Path(argv[argv.index("--install-report") + 1]).write_text(json.dumps({"schema": "modops.install-report.v1", "entries": []}),
+            Path(argv[argv.index("--install-report") + 1]).write_text(json.dumps({"schema": "modops.install-report.v1", "entries": o.get("entries", [])}),
                                                                      encoding="utf-8")
         findings = [{"code": "BOOM", "severity": "error", "subject": name, "detail": "failed"}] if status == "FAIL" else []
         rp.write_text(json.dumps({"schema": "modops.stage-report.v1", "stage": name, "status": status, "inputs": o.get("inputs", {}),
@@ -118,13 +118,22 @@ class CycleTests(unittest.TestCase):
 
     def test_missing_downloads_need_a_human_and_the_chain_continues(self):
         human = [{"code": "NEXUS_DOWNLOAD", "text": "Mod 1.0: download this file by hand", "url": NEXUS_URL}]
-        code, cy = self.go(FakeRunner({"install-list": {"status": "NEEDS_HUMAN", "human": human}}), self.cycle_argv())
+        installed = [{"folder": "Other 2.0", "status": "PASS"}, {"folder": "Mod 1.0", "status": "NEEDS_HUMAN"}]
+        code, cy = self.go(FakeRunner({"install-list": {"status": "NEEDS_HUMAN", "human": human, "entries": installed}}), self.cycle_argv())
         self.assertEqual((code, cy["overall"]), (3, "NEEDS_HUMAN"))
         self.assertEqual(self.statuses(cy)["cleanup-mods"], "PASS")
         self.assertEqual(cy["human_actions"][0]["url"], NEXUS_URL)
         code, lines = self.next_cmd()
         self.assertEqual(code, 3)
         self.assertTrue(lines[0].startswith("HUMAN NEXUS_DOWNLOAD:") and lines[0].endswith(NEXUS_URL))
+
+    def test_nothing_installed_stops_before_the_other_stages(self):
+        human = [{"code": "NEXUS_DOWNLOAD", "text": "Mod 1.0: download this file by hand", "url": NEXUS_URL}]
+        runner = FakeRunner({"install-list": {"status": "NEEDS_HUMAN", "human": human, "entries": [{"folder": "Mod 1.0", "status": "NEEDS_HUMAN"}]}})
+        code, cy = self.go(runner, self.cycle_argv())
+        self.assertEqual((code, cy["overall"]), (3, "NEEDS_HUMAN"))
+        self.assertNotIn("runtime", runner.names())
+        self.assertEqual(self.statuses(cy)["reconcile"], "NOT_RUN")
 
     def test_config_conflict_stops_before_runtime(self):
         runner = FakeRunner({"config-merge": {"status": "NEEDS_HUMAN", "human": [{"code": "CONFIG_CONFLICT", "text": "x.ini: both changed"}]}})
@@ -233,7 +242,8 @@ class CycleTests(unittest.TestCase):
 
     def test_status_stays_small(self):
         human = [{"code": "NEXUS_DOWNLOAD", "text": "x" * 300, "url": NEXUS_URL}] * 40
-        self.go(FakeRunner({"install-list": {"status": "NEEDS_HUMAN", "human": human}}), self.cycle_argv())
+        self.go(FakeRunner({"install-list": {"status": "NEEDS_HUMAN", "human": human, "entries": [{"folder": "A", "status": "PASS"}]}}),
+                self.cycle_argv())
         out = io.StringIO()
         with fake_tasklist(), contextlib.redirect_stdout(out):
             self.assertEqual(run(["--mo2", str(self.mo2), "status", "--cycle", str(self.cycle)]), 0)

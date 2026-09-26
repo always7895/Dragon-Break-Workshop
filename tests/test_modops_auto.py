@@ -1,0 +1,112 @@
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mo2fixture import modops, run  # noqa: E402
+
+
+def f(fid, name, version, date, category="MAIN"):
+    return {"fileId": fid, "name": name, "version": version, "date": date, "category": category}
+
+
+class PickUpdateTests(unittest.TestCase):
+    def test_same_file_line_wins_over_newer_other_lines(self):
+        every = [f(1, "Mod 4K", "1.0", 10), f(2, "Mod 2K", "1.1", 30), f(3, "Mod 4K", "1.1", 20), f(4, "Mod Patch", "1", 40, "OPTIONAL")]
+        self.assertEqual(modops.pick_update(every, "1", "1.0")[0]["fileId"], 3)
+
+    def test_installed_file_archived_still_found(self):
+        every = [f(1, "Mod v1.0", "1.0", 10, "OLD_VERSION"), f(5, "Mod v1.2", "1.2", 50)]
+        self.assertEqual(modops.pick_update(every, "1", "1.0"), (every[1], "same file line"))
+
+    def test_known_file_without_same_line_successor_is_ambiguous(self):
+        every = [f(1, "Mod SE", "1.0", 10), f(2, "Mod AE Edition", "1.1", 20)]
+        self.assertEqual(modops.pick_update(every, "1", "1.0"), (None, "ambiguous"))
+        self.assertEqual(modops.pick_update([f(1, "Mod", "1.0", 10)], "1", "1.0"), (None, "current"))
+
+    def test_unknown_file_follows_the_folder_name(self):
+        # the page's newest MAIN file is a different product than the installed edition or config
+        eyes = [f(1, "The Eyes of Beauty SSE - Elves Edition", "1.2", 10), f(2, "The Eyes of Beauty SSE", "1.2.1", 20)]
+        self.assertEqual(modops.pick_update(eyes, "", "1.2.0.0", "The Eyes of Beauty SSE - Elves"), (None, "ambiguous"))
+        ppcgt = [f(1, "PPCGT - No Crime Teleport RE Config", "1.0.8", 10, "OPTIONAL"), f(2, "PlayerPayCrimeGold Tweak", "1.0.8", 20)]
+        self.assertEqual(modops.pick_update(ppcgt, "", "1.0.5", "PPCGT No Crime Teleport RE Config 1.0.5")[0]["fileId"], 1)
+        comap = [f(1, "CoMAP", "4.5.0", 10)]
+        self.assertEqual(modops.pick_update(comap, "", "2.2.2", "MapMarkerFramework 2.2.2 (CoMAP DLL)"), (None, "ambiguous"))
+        # words written together in the folder still match ("LeveledList" in "Leveled List")
+        llcf = [f(1, "Leveled List Crash Fix", "2.0.0", 10, "OLD_VERSION"), f(2, "Leveled List Crash Fix", "2.0.1", 20)]
+        self.assertEqual(modops.pick_update(llcf, "", "2.0.0", "LeveledList Crash Fix 2.0.0"), (llcf[1], "folder name file line"))
+        self.assertEqual(modops.pick_update(llcf, "", "", "LeveledList Crash Fix")[1], "current")  # no version, no file: never guess
+
+    def test_tied_lines_are_ambiguous(self):
+        every = [f(1, "Better Jumping NG SE", "1.9.5", 10), f(2, "Better Jumping NG AE", "1.9.5", 20)]
+        self.assertEqual(modops.pick_update(every, "", "1.9.3", "Better Jumping NG 1.9.3"), (None, "ambiguous"))
+
+    def test_update_list_rows(self):
+        rows = [{"mod": "Mod 1.0", "nexus_id": 7, "installed": "1.0", "update_basis": "same file line",
+                 "update": {"fileId": 2, "name": "Mod", "version": "1.2", "category": "MAIN"}},
+                {"mod": "Other", "nexus_id": 8, "installed": "1", "update_basis": "ambiguous", "update": None}]
+        items = modops.update_list(rows)
+        self.assertEqual([(i["old"], i["mod_id"], i["file_id"], i["version"]) for i in items], [("Mod 1.0", 7, 2, "1.2")])
+        modops.validate_list(items)
+        twice = rows[:1] + [dict(rows[0], mod="Mod copy")]
+        self.assertEqual(modops.update_list(twice), [])  # two mods picking one file: neither is guessed
+
+
+class AutoTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.root = self.tmp / "auto"
+        self.cycles = []
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def auto(self, updates):
+        def nexus_check(args):
+            Path(args.list_out).write_text(json.dumps(updates), encoding="utf-8")
+            Path(args.json).write_text("[]", encoding="utf-8")
+
+        hw = {"gpu": {"name": "GPU", "vram_gib": 24.0}, "ram_gib": 64.0, "display": {"width": 1, "height": 1, "refresh_hz": 240}, "tier": "ultra"}
+        with mock.patch.object(modops, "hardware_profile", return_value=hw), mock.patch.object(modops, "read_gpus", return_value=[]), \
+                mock.patch.object(modops, "read_display", return_value={}), mock.patch.object(modops, "read_memory_bytes", return_value=0), \
+                mock.patch.object(modops, "read_cpu", return_value={}), mock.patch.object(modops, "cmd_settings_check"), \
+                mock.patch.object(modops, "cmd_nexus_check", nexus_check), \
+                mock.patch.object(modops, "cmd_update_cycle", lambda a: self.cycles.append(a)), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = run(["auto", "--evidence", str(self.root), "--qa-profile", "QA", "--formal-profile", "Formal"])
+        return code, out.getvalue()
+
+    def test_up_to_date_leaves_nothing(self):
+        code, out = self.auto([])
+        self.assertEqual((code, self.cycles, list(self.root.iterdir())), (0, [], []))
+        self.assertIn("UP_TO_DATE", out)
+
+    def test_updates_start_a_cycle_then_resume_it(self):
+        code, _ = self.auto([{"old": "A", "name": "A", "mod_id": 1, "version": "2"}])
+        self.assertEqual(len(self.cycles), 1)
+        started = self.cycles[0]
+        self.assertEqual((started.qa_profile, started.formal_profile, started.resume), ("QA", "Formal", None))
+        run_dir = Path(started.evidence)
+        self.assertTrue((run_dir / "hardware.json").is_file() and Path(started.list).is_file())
+        (run_dir / "cycle.json").write_text(json.dumps({"schema": "modops.update-cycle.v1", "overall": "NEEDS_HUMAN", "stages": [], "args": {}}),
+                                            encoding="utf-8")
+        self.auto([])
+        self.assertEqual(self.cycles[1].resume, str(run_dir / "cycle.json"))
+        (run_dir / "cycle.json").write_text(json.dumps({"schema": "modops.update-cycle.v1", "overall": "PASS", "stages": [], "args": {}}),
+                                            encoding="utf-8")
+        self.auto([])
+        self.assertEqual(len(self.cycles), 2)  # finished run: a fresh check, which found nothing
+
+    def test_next_without_cycle_points_to_auto(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            run(["next"])
+        self.assertIn(" auto", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

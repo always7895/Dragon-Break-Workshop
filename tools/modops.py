@@ -45,6 +45,7 @@ MO2, the game and the generators must not be running for commands that write pro
 from __future__ import annotations
 
 import argparse
+import collections
 import configparser
 import csv
 import datetime
@@ -74,6 +75,8 @@ DEFAULT_MO2 = os.environ.get("MODOPS_MO2_ROOT", r"E:\Modding\Skyrim\MO2")
 SEVEN_ZIP = os.environ.get("MODOPS_7Z", r"C:\Program Files\7-Zip\7z.exe")
 NEXUS_API = "https://api.nexusmods.com/v2/graphql"
 NEXUS_GAME_ID = 1704  # skyrimspecialedition
+AUTO_EVIDENCE = Path(__file__).resolve().parents[1] / "private-evidence" / "auto"
+FORMAL_BASELINE = Path(__file__).resolve().parents[1] / "private-evidence" / "project-final" / "runtime-preflight" / "FORMAL-SAVES.json"
 RULES_FILE = os.environ.get("MODOPS_RULES", str(Path(__file__).resolve().parents[1] / "config" / "modops-rules.json"))
 
 
@@ -842,6 +845,7 @@ def cmd_nexus_check(args):
             latest = files[-1] if files else None
             runtime_files = [f for f in files if RUNTIME_NOTE.search(f"{f['name']} {f['version']} {f.get('description') or ''}")]
             mine = next((f for f in every if str(f["fileId"]) == fileid), None) if fileid else None
+            update, why = pick_update(every, fileid, installed, name)
             # The installed file's upload date decides; Nexus version fields are free text ("1" for content 1.5.4).
             if mine:
                 newer, basis = bool(latest and latest["date"] > mine["date"]), "fileid"
@@ -849,12 +853,19 @@ def cmd_nexus_check(args):
                 newer, basis = bool(latest and version_key(latest["version"]) > version_key(installed)), "version"
             rows.append({"mod": name, "enabled": states.get(name), "nexus_id": mid, "installed": installed, "installed_fileid": fileid or None, "basis": basis,
                          "latest": latest and {k: latest[k] for k in ("fileId", "name", "version", "category")} | {"date": datetime.date.fromtimestamp(latest["date"]).isoformat()},
-                         "newer": newer, "runtime_17_files": [{"fileId": f["fileId"], "name": f["name"], "version": f["version"]} for f in runtime_files],
+                         "newer": newer, "update": update and {k: update[k] for k in ("fileId", "name", "version", "category")}, "update_basis": why,
+                         "runtime_17_files": [{"fileId": f["fileId"], "name": f["name"], "version": f["version"]} for f in runtime_files],
                          "url": f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}?tab=files"})
         time.sleep(0.5)
     if args.json:
         write_json(args.json, rows)
+    if getattr(args, "list_out", None):
+        items = update_list(rows)
+        atomic_write(Path(args.list_out), (json.dumps(items, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+        print(f"{args.list_out}: {len(items)} updates in the download list")
     for r in rows:
+        if r["newer"] and not r["update"]:
+            report().add("UPDATE_AMBIGUOUS", "warn", r["mod"], f"newer files exist but none is clearly the installed file's successor: {r['url']}")
         if r["newer"]:
             report().add("NEXUS_NEWER", "info", r["mod"], f"{r['installed']} -> {r['latest']['version']}")
         if args.newer_only and not r["newer"]:
@@ -864,6 +875,73 @@ def cmd_nexus_check(args):
         print(f"{'NEW' if r['newer'] else '   '} {flag} {r['mod'][:46]:46} {r['installed'][:12]:12} -> {latest.get('version', '')[:12]:12} {latest.get('date', '')} {r['url']}")
     print(f"{len(rows)} mods checked, {sum(r['newer'] for r in rows)} with newer files")
 
+
+
+UPDATE_CATEGORIES = ("MAIN", "UPDATE", "OPTIONAL")
+
+
+def file_line(name: str) -> str:
+    """A Nexus file name without its version numbers, so "Mod 1.2 4K" and "Mod 1.3 4K" share a line and "Mod 2K" does not."""
+    words = {"1": "one", "2": "two", "4": "four", "8": "eight"}
+    text = RESOLUTION.sub(lambda m: f" res{words[m.group(1)]} ", name.lower())
+    return " ".join(re.sub(r"[^a-z]+", " ", re.sub(r"\bv?\d[\w.]*", " ", text)).split())
+
+
+def line_match(folder: str, name: str) -> tuple[float, float]:
+    """(share of the mod folder's words the file name covers, share of the file name's words that are the folder's).
+    A folder word also counts when it appears inside the file name written without spaces ("LeveledList" in "Leveled List")."""
+    want = [w for w in file_line(folder).split() if len(w) > 1]
+    have = set(file_line(name).split())
+    joined = "".join(file_line(name).split())
+    if not want or not have:
+        return 0.0, 0.0
+    covered = sum(1 for w in want if w in have or w in joined)
+    return covered / len(want), len(have & set(want)) / len(have)
+
+
+def pick_update(every: list[dict], installed_fileid: str, installed_version: str, folder: str = "") -> tuple[dict | None, str]:
+    """(the successor of the installed file, why) or (None, why). Only an unambiguous successor is returned:
+    - the installed file id is known: the newest newer file of the same file line;
+    - otherwise the file line that best matches the mod folder's name (covering at least 60 % of its words, with no
+      other line scoring the same) and its newest file with a higher version than the installed one.
+    A mod page often holds several products (main file, patches, configs, editions), so anything else is left to a human."""
+    files = sorted((f for f in every if f["category"] in UPDATE_CATEGORIES), key=lambda f: f["date"])
+    mine = next((f for f in every if str(f["fileId"]) == str(installed_fileid)), None) if installed_fileid else None
+    if mine:
+        newer = [f for f in files if f["date"] > mine["date"] and f["fileId"] != mine["fileId"]]
+        same = [f for f in newer if file_line(f["name"]) == file_line(mine["name"])]
+        if same:
+            return same[-1], "same file line"
+        return None, "ambiguous" if newer else "current"
+    newer = [f for f in files if version_key(f["version"]) > version_key(installed_version)] if installed_version else []
+    if not newer:
+        return None, "current"
+    scores = {}
+    for f in every:  # every file, archived ones too, so the line of an older installed file is still recognised
+        scores.setdefault(file_line(f["name"]), line_match(folder, f["name"]))
+    best = max(scores.values(), default=(0.0, 0.0))
+    lines = [line for line, score in scores.items() if score == best]
+    if best[0] < 0.6 or len(lines) != 1:
+        return None, "ambiguous"
+    same = [f for f in newer if file_line(f["name"]) == lines[0]]
+    return (same[-1], "folder name file line") if same else (None, "ambiguous")  # newer files, but on other lines
+
+
+def update_list(rows: list[dict]) -> list[dict]:
+    """Download-list v2 entries for every nexus-check row with an unambiguous successor file. Two installed mods that
+    pick the same file are both left out: installing it twice cannot be right, and which one it replaces is a human call."""
+    picked = collections.Counter((r["nexus_id"], r["update"]["fileId"]) for r in rows if r.get("update"))
+    out = []
+    for r in rows:
+        u = r.get("update")
+        if not u or not str(u.get("version", "")).strip():
+            continue
+        if picked[(r["nexus_id"], u["fileId"])] > 1:
+            report().add("UPDATE_SHARED", "warn", r["mod"], f"another installed mod picks the same Nexus file {u['fileId']}; left out")
+            continue
+        out.append({"old": r["mod"], "name": display_name(u["name"]) or r["mod"], "source": "nexus", "mod_id": r["nexus_id"],
+                    "file_id": u["fileId"], "version": str(u["version"]), "note": f"nexus-check {r['update_basis']}: {r['installed']} -> {u['version']}"})
+    return out
 
 # ---------------------------------------------------------------- install
 
@@ -2983,6 +3061,12 @@ def cmd_reconcile(args):
                 replaced[live_old.lower()] = new
             decisions.append((new, old, enabled))
             print(f"{profile}: {'+' if enabled else '-'}{new}  [{rule}]" + (f"  (old {old} -> disabled)" if old else ""))
+        # Entries whose folder is gone (deleted mods): MO2 drops them at its next start, which would change the lists
+        # under a running QA launch, so drop them here while the lists are being written anyway.
+        gone = [l for l in lines if l[:1] in ("+", "-") and not l.endswith("_separator") and not (mo2 / "mods" / l[1:]).is_dir()]
+        for l in gone:
+            lines.remove(l)
+            report().add("MISSING_MOD_ENTRY", "warn" if l[0] == "+" else "info", f"{profile}/{l[1:]}", "no mod folder; entry removed")
         after = nl.join(lines).encode("utf-8")
         if after != before:
             writes[path] = (before, after)
@@ -4873,6 +4957,9 @@ class CycleRun:
         e["outputs"]["install_report"] = str(self.install_report)
         if e["status"] in ("PASS", "NEEDS_HUMAN") and not self.install_report.is_file():
             self.problem(e, "INSTALL_REPORT_MISSING", f"install-list wrote no {self.install_report.name}")
+        elif self.install_report.is_file():
+            entries = read_json_file(self.install_report, "INSTALL_REPORT_INVALID").get("entries") or []
+            e["outputs"]["installed"] = sum(1 for x in entries if isinstance(x, dict) and x.get("status") == "PASS")
 
     def stage_reconcile(self, e):
         self.step(e, "reconcile", ["reconcile", "--profile", self.opts["qa_profile"], "--install-report", str(self.install_report), "--apply"]
@@ -5008,6 +5095,8 @@ def cmd_update_cycle(args):
                 "formal_baseline": args.formal_baseline or os.environ.get("MODOPS_FORMAL_SAVES_BASELINE") or "",
                 "pilots": list(args.pilot if args.pilot is not None else CYCLE_PILOTS), "downloads": args.downloads or [],
                 "min_free_gb": args.min_free_gb, "run_id": datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")}
+    if not opts.get("formal_baseline") and FORMAL_BASELINE.is_file():  # the project's own baseline, so auto needs no flag
+        opts["formal_baseline"] = str(FORMAL_BASELINE)
     opts["order"] = list(rules["update_cycle"])
     unknown = sorted(set(args.stages or []) - set(opts["order"]))
     if unknown:
@@ -5055,6 +5144,8 @@ def cmd_update_cycle(args):
         print(f"   {status}" + "".join(f"\n   {p['code']}: {p['detail']}" for p in e["problems"][:5]))
         if status in ("FAIL", "ROLLBACK_FAILED", "DEFER"):
             stopped = stage
+        elif status == "NEEDS_HUMAN" and stage == "install-list" and e["outputs"].get("installed") == 0:
+            stopped = stage  # nothing was installed: the later stages and a game launch would only retest the old state
         elif status == "NEEDS_HUMAN" and stage not in NON_BLOCKING_STAGES and (not e["human_actions"] or any(
                 h.get("code") not in NON_BLOCKING_HUMAN for h in e["human_actions"])):  # no stated action: fail closed
             stopped = stage
@@ -5091,8 +5182,10 @@ def cmd_next(args):
     """Print exactly one deterministic next command, or the open human actions (exit 3)."""
     if not args.cycle:
         rules = load_rules(args.rules)
-        print(modops_cmd(args.mo2, "update-cycle", "--list", "<download-list.json>", "--qa-profile", rules["qa_profile"] or "<QA profile>",
-                         "--formal-profile", rules["formal_profile"] or "<formal profile>", "--evidence", "<evidence dir>"))
+        if rules["qa_profile"] and rules["formal_profile"]:
+            print(modops_cmd(args.mo2, "auto"))
+        else:
+            print(modops_cmd(args.mo2, "auto", "--qa-profile", "<QA profile>", "--formal-profile", "<formal profile>"))
         return
     cy = read_cycle(args.cycle)
     mo2 = cy.get("args", {}).get("mo2") or args.mo2
@@ -5735,8 +5828,65 @@ def cmd_restore(args):
     print(f"restored {len(blobs)} files from {snap}" + (f", removed {len(removes)} files the stage had added" if removes else ""))
 
 
+# ---------------------------------------------------------------- auto: the one entry point
+
+
+
+
+def open_auto_cycle(root: Path) -> Path | None:
+    """cycle.json of the newest auto run under root that has not finished (None when every run is done)."""
+    runs = sorted((d for d in root.iterdir() if d.is_dir() and (d / "cycle.json").is_file()), key=lambda d: d.name) if root.is_dir() else []
+    if not runs:
+        return None
+    cy = read_cycle(runs[-1] / "cycle.json")
+    return None if cy.get("overall") in ("PASS", "SKIPPED") else runs[-1] / "cycle.json"
+
+
+def cmd_auto(args):
+    """Detect the hardware, check the display settings, find Nexus updates for the QA profile's enabled mods and run
+    update-cycle on them; an unfinished earlier run is resumed instead. Human steps (Nexus downloads without Premium)
+    come back as NEEDS_HUMAN with their links: do them, then run auto again."""
+    rules = load_rules(args.rules)
+    qa, formal = args.qa_profile or rules["qa_profile"], args.formal_profile or rules["formal_profile"]
+    if not qa or not formal:
+        raise ModopsError("USAGE", "auto needs the QA and formal profiles (--qa-profile/--formal-profile or rules qa_profile/formal_profile)")
+    root = Path(args.evidence)
+    cycle = argparse.Namespace(mo2=args.mo2, rules=args.rules, qa_profile=qa, formal_profile=formal, stages=None,
+                               no_runtime=args.no_runtime, formal_baseline=None, pilot=None, downloads=args.downloads,
+                               min_free_gb=args.min_free_gb, resume=None, list=None, evidence=None)
+    open_cycle = open_auto_cycle(root)
+    if open_cycle:
+        print(f"== resume {open_cycle}")
+        cycle.resume = str(open_cycle)
+        return cmd_update_cycle(cycle)
+    stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
+    root.mkdir(parents=True, exist_ok=True)
+    run = next(root / n for n in [stamp] + [f"{stamp}-{i}" for i in range(1, 100)] if not (root / n).exists())
+    run.mkdir()  # always a new folder: the up-to-date branch deletes it again
+    hw = hardware_profile(read_gpus(), read_display(), read_memory_bytes(), read_cpu(), {})
+    write_json(run / "hardware.json", hw)
+    print(f"== hardware: {hw['gpu']['name']} {hw['gpu']['vram_gib']} GiB, {hw['ram_gib']} GiB RAM, "
+          f"{hw['display'].get('width')}x{hw['display'].get('height')} @ {hw['display'].get('refresh_hz')} Hz -> tier {hw['tier']}")
+    print("== settings-check")
+    cmd_settings_check(argparse.Namespace(mo2=args.mo2, profile=qa, hardware=str(run / "hardware.json"), apply=False))
+    print("== nexus-check")
+    listing = run / "download-list.json"
+    cmd_nexus_check(argparse.Namespace(mo2=args.mo2, profile=qa, json=str(run / "nexus-check.json"), dll_only=False,
+                                       enabled_only=True, newer_only=True, list_out=str(listing)))
+    if not json.loads(listing.read_bytes().decode("utf-8")):
+        shutil.rmtree(run)  # nothing to do: leave no run folder behind
+        print("UP_TO_DATE: no unambiguous Nexus update for the enabled mods")
+        return
+    cycle.list, cycle.evidence = str(listing), str(run)
+    print(f"== update-cycle {run / 'cycle.json'}")
+    return cmd_update_cycle(cycle)
+
+
 def main(argv=None):
     apply_model_config()  # the model picker's choice, unless the environment names a model
+    # Started from PowerShell 7, the inherited PSModulePath points Windows PowerShell 5.1 at 7's modules and built-in
+    # cmdlets such as Get-FileHash fail to load; without the variable powershell.exe rebuilds its own default.
+    os.environ.pop("PSModulePath", None)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mo2", default=DEFAULT_MO2, help="MO2 instance root (default %(default)s or MODOPS_MO2_ROOT)")
     ap.add_argument("--report", help="write a modops.stage-report.v1 JSON report to this file")
@@ -5744,7 +5894,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("skse-scan"); p.add_argument("--profile"); p.add_argument("--json"); p.add_argument("--only", nargs="*"); p.set_defaults(func=cmd_skse_scan)
     p = sub.add_parser("nexus-check"); p.add_argument("--profile"); p.add_argument("--json"); p.add_argument("--dll-only", action="store_true")
-    p.add_argument("--enabled-only", action="store_true"); p.add_argument("--newer-only", action="store_true"); p.set_defaults(func=cmd_nexus_check)
+    p.add_argument("--enabled-only", action="store_true"); p.add_argument("--newer-only", action="store_true")
+    p.add_argument("--list-out", help="write the unambiguous updates as a download list for install-list / update-cycle"); p.set_defaults(func=cmd_nexus_check)
     p = sub.add_parser("install"); p.add_argument("archive"); p.add_argument("--name", required=True); p.add_argument("--choose", nargs="*", default=[])
     p.add_argument("--profile", nargs="*"); p.add_argument("--replace"); p.add_argument("--disabled", action="store_true"); p.add_argument("--modid", type=int)
     p.add_argument("--version"); p.add_argument("--url"); p.add_argument("--force", action="store_true"); p.add_argument("--dry-run", action="store_true")
@@ -5838,6 +5989,10 @@ def main(argv=None):
     p.add_argument("--pilot", nargs="*", help=f"qa_pilot scenarios for the runtime stage (default {' '.join(CYCLE_PILOTS)})")
     p.add_argument("--downloads", nargs="*", help="folders install-list searches for Nexus archives")
     p.add_argument("--min-free-gb", type=float, default=10.0); p.set_defaults(func=cmd_update_cycle)
+    p = sub.add_parser("auto"); p.add_argument("--evidence", default=str(AUTO_EVIDENCE), help="root folder, one timestamped subfolder per run (default %(default)s)")
+    p.add_argument("--qa-profile"); p.add_argument("--formal-profile"); p.add_argument("--no-runtime", action="store_true")
+    p.add_argument("--downloads", nargs="*", help="folders install-list searches for Nexus archives")
+    p.add_argument("--min-free-gb", type=float, default=10.0); p.set_defaults(func=cmd_auto)
     p = sub.add_parser("catalog-export"); p.add_argument("--profile"); p.add_argument("--out", required=True); p.set_defaults(func=cmd_catalog_export)
     p = sub.add_parser("catalog-enrich"); p.add_argument("catalog"); p.add_argument("--all", action="store_true", help="re-resolve every entry")
     p.set_defaults(func=cmd_catalog_enrich)
