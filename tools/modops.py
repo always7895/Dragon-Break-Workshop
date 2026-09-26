@@ -413,13 +413,13 @@ def _update_cycle(value, key):
 RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
                 "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install,
                 "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs,
-                "owner_wins": _key_rules, "preserve_keys": _key_rules, "glossary": _glossary, "untranslatable": _regexes,
+                "owner_wins": _key_rules, "preserve_keys": _key_rules, "new_wins": _key_rules, "glossary": _glossary, "untranslatable": _regexes,
                 "generators": _generators, "known_rejected": _globs, "performance": _performance,
                 "formal_only": _globs, "never_delete": _globs, "update_cycle": _update_cycle, "qa_profile": _text,
                 "formal_profile": _text}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
                   "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {},
-                  "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": [], "glossary": {},
+                  "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": [], "new_wins": [], "glossary": {},
                   "untranslatable": [], "generators": {}, "known_rejected": [], "performance": {}, "formal_only": [],
                   "never_delete": [], "update_cycle": list(CYCLE_STAGES), "qa_profile": "", "formal_profile": ""}
 
@@ -3982,6 +3982,8 @@ def merge_pair(mo2: Path, old: str, new: str, rules: dict) -> tuple[list[dict], 
             elif s_bytes is None and key_rule(rules.get("preserve_keys", []), None, mods, low, None, None):
                 whole[state.files[target]] = owner
                 row(low, target, None, s, o, n, "OWNER_FILE_KEPT", "preserve_keys")
+            elif s_bytes is None and key_rule(rules.get("new_wins", []), None, mods, low, None, None):
+                row(low, target, None, s, o, n, "NEW_FILE_KEPT", "new_wins")
             else:
                 row(low, target, None, s, o, n, "BYTES_CONFLICT" if s_bytes is not None else "BYTES_NO_STOCK", "byte rule",
                     "both the owner and the new version changed this file" if s_bytes is not None else
@@ -3989,7 +3991,10 @@ def merge_pair(mo2: Path, old: str, new: str, rules: dict) -> tuple[list[dict], 
             continue
         tdoc = state.doc(target)[0] if target else None
         if target and tdoc is None:
-            row(low, target, None, None, None, None, "TARGET_UNPARSEABLE", None, "the new file cannot be read as " + odoc.kind)
+            if sdoc is None and key_rule(rules.get("new_wins", []), None, mods, low, None, None):
+                row(low, target, None, None, None, None, "NEW_FILE_KEPT", "new_wins")
+            else:
+                row(low, target, None, None, None, None, "TARGET_UNPARSEABLE", None, "the new file cannot be read as " + odoc.kind)
             continue
         for key in sorted(set(odoc.values) | set(sdoc.values if sdoc else ()), key=str):
             o = odoc.values.get(key, MISSING)
@@ -4010,9 +4015,12 @@ def merge_pair(mo2: Path, old: str, new: str, rules: dict) -> tuple[list[dict], 
                     row(low, target, name, s, o, n, "SAME")
                     continue
                 if not key_rule(rules.get("preserve_keys", []), name, mods, low, odoc, key):
-                    if target is not None:
+                    if target is not None and key_rule(rules.get("new_wins", []), name, mods, low, odoc, key):
+                        row(low, target, name, s, o, n, "NEW_VALUE_KEPT", "new_wins")
+                    elif target is not None:
                         row(low, target, name, s, o, n, "NO_STOCK_DIFF", None, "no stock copy of the old version, so it is unknown "
-                            "whether the owner tuned this; decide by hand or add rules.preserve_keys")
+                            "whether the owner tuned this; decide by hand, or add rules.preserve_keys (keep the old value) or "
+                            "rules.new_wins (take the new one)")
                     continue
                 why = "preserve_keys"
             if tdoc is not None and key in tdoc.values:

@@ -1,6 +1,7 @@
 """config-merge: owner-tuned INI/TOML/JSON values survive an update, decided against the stock captured at install (M06)."""
 import hashlib
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -134,6 +135,41 @@ class MergeTests(unittest.TestCase):
         code, stage, _ = self.merge(mo2)
         self.assertEqual((code, [h["code"] for h in stage["human_actions"]]), (3, ["NO_STOCK_DIFF"]))
         self.assertEqual(self.new(mo2, rel), b"[D]\nFPS = 60\nVSync = 1\n")
+
+    def test_no_stock_new_wins_takes_the_new_version(self):
+        # SKSE Menu Framework 3.14.1 -> 3.18 and BFCO's MCM layout had no stock copy (2026-09-26).
+        rel = "SKSE/Plugins/Mod.ini"
+        mo2 = self.pair({rel: b"[D]\nFPS = 60\nVSync = 0\n"}, {rel: b"[D]\nFPS = 30\nVSync = 1\n"})
+        self.set_rules(preserve_keys=[{"mod_glob": "Mod*", "file_glob": "skse/plugins/*.ini", "keys": ["FPS"]}],
+                       new_wins=[{"mod_glob": "Mod*", "file_glob": "skse/plugins/*.ini", "keys": ["*"]}])
+        code, stage, log = self.merge(mo2)
+        self.assertEqual((code, stage["human_actions"]), (0, []))
+        self.assertEqual(self.new(mo2, rel), b"[D]\nFPS = 60\nVSync = 1\n")  # preserve_keys still decides first
+        self.assertEqual({r["key"]: r["result"] for r in log["pairs"][0]["rows"]}, {"D.FPS": "OWNER_VALUE_KEPT", "D.VSync": "NEW_VALUE_KEPT"})
+        # the new file does not parse (mixed line endings): new_wins keeps it whole
+        broken = b"[D]\r\nFPS = 30\nVSync = 1\r\n"
+        shutil.rmtree(mo2)
+        mo2 = self.pair({rel: b"[D]\r\nFPS = 60\r\n"}, {rel: broken})
+        self.set_rules()
+        self.assertEqual(self.merge(mo2)[1]["human_actions"][0]["code"], "TARGET_UNPARSEABLE")
+        self.set_rules(new_wins=[{"mod_glob": "Mod*", "file_glob": "skse/plugins/mod.ini", "keys": ["FPS"]}])
+        self.assertEqual(self.merge(mo2)[1]["human_actions"][0]["code"], "TARGET_UNPARSEABLE")  # a whole file needs "*"
+        self.set_rules(new_wins=[{"mod_glob": "Mod*", "file_glob": "skse/plugins/mod.ini", "keys": ["*"]}])
+        code, stage, _ = self.merge(mo2)
+        self.assertEqual((code, self.new(mo2, rel), [f["code"] for f in stage["findings"] if f["code"] == "NEW_FILE_KEPT"]),
+                         (0, broken, ["NEW_FILE_KEPT"]))
+        # a byte-compared file without stock
+        txt = "SKSE/Plugins/Mod.txt"
+        shutil.rmtree(mo2)
+        mo2 = self.pair({txt: b"old"}, {txt: b"new"})
+        self.assertEqual(self.merge(mo2)[1]["human_actions"][0]["code"], "BYTES_NO_STOCK")
+        self.set_rules(new_wins=[{"mod_glob": "Mod*", "file_glob": "skse/plugins/*.txt", "keys": ["*"]}])
+        self.assertEqual((self.merge(mo2)[0], self.new(mo2, txt)), (0, b"new"))
+        # with a stock copy the owner's tuning is known, and new_wins does not apply
+        shutil.rmtree(mo2)
+        mo2 = self.pair({rel: b"[D]\nFPS = 60\n"}, {rel: b"[D]\nFPS = 30\n"}, old_stock={rel: b"[D]\nFPS = 30\n"})
+        self.set_rules(new_wins=[{"mod_glob": "Mod*", "file_glob": "skse/plugins/*.ini", "keys": ["*"]}])
+        self.assertEqual((self.merge(mo2)[0], self.new(mo2, rel)), (0, b"[D]\nFPS = 60\n"))
 
     def test_yesimsure_rename_uses_the_tracked_preserve_keys(self):
         mo2 = make_mo2(self.tmp, mods={
