@@ -66,6 +66,33 @@ class PickUpdateTests(unittest.TestCase):
         self.assertEqual(modops.update_list(twice), [])  # two mods picking one file: neither is guessed
 
 
+class GithubCheckTests(unittest.TestCase):
+    META = {"url": "https://github.com/powerof3/GrabAndThrow/releases/tag/v3.0.0", "installationfile": "po3-GrabAndThrow-v3.0.0.7z"}
+
+    def release(self, tag, *names, digest=True):
+        return {"tag_name": tag, "assets": [{"name": n, "digest": "sha256:" + "a" * 64 if digest else None} for n in names]}
+
+    def test_newer_release_gives_a_verified_entry(self):
+        entry, why = modops.github_update_entry("Grab And Throw 3.0.0 1.7.99+", self.META,
+                                                self.release("v3.1.0", "po3-GrabAndThrow-v3.1.0.7z", "po3-GrabAndThrow-v3.1.0-pdb.7z"))
+        self.assertEqual(why, "newer release")
+        self.assertEqual((entry["name"], entry["tag"], entry["asset"], entry["version"]),
+                         ("Grab And Throw 1.7.99+", "v3.1.0", "po3-GrabAndThrow-v3.1.0.7z", "3.1.0"))
+        # a renamed release asset: the version becomes a wildcard, and it still has to match exactly one asset
+        entry, _ = modops.github_update_entry("G", self.META, self.release("v3.1.0", "po3-GrabAndThrow-v3.1.0-final.7z"))
+        self.assertEqual(entry["asset"], "po3-GrabAndThrow-v*.7z")
+        modops.validate_list([entry])
+
+    def test_unclear_releases_are_left_out(self):
+        self.assertEqual(modops.github_update_entry("G", self.META, self.release("v3.0.0", "po3-GrabAndThrow-v3.0.0.7z")), (None, "current"))
+        self.assertEqual(modops.github_update_entry("G", self.META, self.release("v2.9.0", "x.7z")), (None, "current"))
+        entry, why = modops.github_update_entry("G", self.META, self.release("v3.1.0", "GrabAndThrow.zip"))
+        self.assertEqual((entry, why), (None, "0 assets of v3.1.0 match po3-GrabAndThrow-v*.7z"))
+        entry, why = modops.github_update_entry("G", self.META, self.release("v3.1.0", "po3-GrabAndThrow-v3.1.0.7z", digest=False))
+        self.assertIsNone(entry)
+        self.assertIn("no published digest", why)
+
+
 class AutoTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -76,8 +103,10 @@ class AutoTests(unittest.TestCase):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def auto(self, updates):
+    def auto(self, updates, github=None, nexus_error=None):
         def nexus_check(args):
+            if nexus_error:
+                raise nexus_error
             Path(args.list_out).write_text(json.dumps(updates), encoding="utf-8")
             Path(args.json).write_text("[]", encoding="utf-8")
 
@@ -85,10 +114,22 @@ class AutoTests(unittest.TestCase):
         with mock.patch.object(modops, "hardware_profile", return_value=hw), mock.patch.object(modops, "read_gpus", return_value=[]), \
                 mock.patch.object(modops, "read_display", return_value={}), mock.patch.object(modops, "read_memory_bytes", return_value=0), \
                 mock.patch.object(modops, "read_cpu", return_value={}), mock.patch.object(modops, "cmd_settings_check"), \
-                mock.patch.object(modops, "cmd_nexus_check", nexus_check), \
+                mock.patch.object(modops, "cmd_nexus_check", nexus_check), mock.patch.object(modops, "github_check", github or (lambda a: [])), \
                 mock.patch.object(modops, "cmd_update_cycle", lambda a: self.cycles.append(a)), contextlib.redirect_stdout(io.StringIO()) as out:
             code = run(["auto", "--evidence", str(self.root), "--qa-profile", "QA", "--formal-profile", "Formal"])
         return code, out.getvalue()
+
+    def test_github_rate_limit_does_not_hold_back_nexus_updates(self):
+        def limited(args):
+            raise modops.ModopsError("RATE_LIMIT", "GitHub API rate limit reached", "DEFER")
+
+        self.auto([{"old": "A", "name": "A", "mod_id": 1, "version": "2"}], github=limited)
+        self.assertEqual(len(self.cycles), 1)
+        self.assertEqual([i["old"] for i in json.loads(Path(self.cycles[0].list).read_text(encoding="utf-8"))], ["A"])
+
+    def test_a_failed_check_leaves_no_run_folder(self):
+        code, _ = self.auto([], nexus_error=modops.ModopsError("NEXUS_HTTP", "down"))
+        self.assertEqual((code, self.cycles, list(self.root.iterdir())), (1, [], []))
 
     def test_up_to_date_leaves_nothing(self):
         code, out = self.auto([])

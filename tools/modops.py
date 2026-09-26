@@ -5994,6 +5994,69 @@ def cmd_restore(args):
     print(f"restored {len(blobs)} files from {snap}" + (f", removed {len(removes)} files the stage had added" if removes else ""))
 
 
+def github_update_entry(folder: str, meta: dict, release: dict) -> tuple[dict | None, str]:
+    """(download-list entry, why) for a mod installed from a GitHub release, given the repository's latest release.
+    The asset pattern is the installed asset's name with its version replaced by *; exactly one asset of the new release
+    must match it and carry GitHub's SHA256 digest, so install-list can fetch and verify it without a person."""
+    gh = GITHUB_RELEASE.match(meta.get("url") or "")
+    if not gh or not release.get("tag_name"):
+        return None, "no release"
+    repo, old_tag, new_tag = gh.group(1), gh.group(2), release["tag_name"]
+    old_ver, new_ver = norm_version(old_tag), norm_version(new_tag)
+    if version_key(new_ver) <= version_key(old_ver):
+        return None, "current"
+    asset = PureWindowsPath(meta.get("installationfile") or "").name
+    raw = re.sub(r"^v(?=\d)", "", old_tag)
+    if not asset or not re.fullmatch(r"[\w .+()-]+", asset):
+        return None, "installed asset unknown"
+    assets = release.get("assets") or []
+    exact = asset.replace(raw, re.sub(r"^v(?=\d)", "", new_tag)) if raw and raw in asset else asset
+    if raw and raw in asset and any(a.get("name", "").lower() == exact.lower() for a in assets) and not re.search(r"[*?\[]", exact):
+        pattern = exact  # the same name with the new version: never a -pdb or other side asset
+    else:
+        pattern = asset.replace(raw, "*") if raw and raw in asset else asset
+    hits = [a for a in assets if fnmatch.fnmatch(a.get("name", "").lower(), pattern.lower())]
+    if len(hits) != 1:
+        return None, f"{len(hits)} assets of {new_tag} match {pattern}"
+    if not (hits[0].get("digest") or "").lower().startswith("sha256:"):
+        return None, f"{hits[0]['name']} has no published digest"
+    base = " ".join(re.sub(re.escape(raw), " ", folder).split()) if raw and raw in folder else folder
+    return {"old": folder, "name": base, "source": "github", "repo": repo, "tag": new_tag, "asset": pattern,
+            "version": re.sub(r"^v(?=\d)", "", new_tag),
+            "note": f"github-check: {old_tag} -> {new_tag}"}, "newer release"
+
+
+def github_check(args) -> list[dict]:
+    """Latest GitHub releases of the mods installed from GitHub (meta.ini url), as download-list entries."""
+    mo2 = Path(args.mo2)
+    states = mod_states(mo2 / "profiles" / args.profile) if args.profile else {}
+    items, rows = [], []
+    for mod_dir in sorted((mo2 / "mods").iterdir()):
+        meta = read_meta(mod_dir) if mod_dir.is_dir() else {}
+        gh = GITHUB_RELEASE.match(meta.get("url") or "")
+        if not gh or (args.profile and not states.get(mod_dir.name)):
+            continue
+        with github_get(f"https://api.github.com/repos/{gh.group(1)}/releases/latest") as r:
+            release = json.loads(r.read().decode("utf-8"))
+        entry, why = github_update_entry(mod_dir.name, meta, release)
+        rows.append({"mod": mod_dir.name, "repo": gh.group(1), "installed": gh.group(2), "latest": release.get("tag_name"), "why": why})
+        if entry:
+            items.append(entry)
+        elif why not in ("current", "no release"):
+            report().add("GITHUB_UPDATE_UNCLEAR", "warn", mod_dir.name, f"{gh.group(1)} {release.get('tag_name')}: {why}")
+        print(f"{'NEW' if entry else '   '} {mod_dir.name[:46]:46} {gh.group(2)[:12]:12} -> {str(release.get('tag_name'))[:12]:12} {why}")
+    if args.json:
+        write_json(args.json, rows)
+    if args.list_out:
+        atomic_write(Path(args.list_out), (json.dumps(items, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    print(f"{len(rows)} GitHub mods checked, {len(items)} updates")
+    return items
+
+
+def cmd_github_check(args):
+    github_check(args)
+
+
 # ---------------------------------------------------------------- auto: the one entry point
 
 
@@ -6029,6 +6092,24 @@ def cmd_auto(args):
     root.mkdir(parents=True, exist_ok=True)
     run = next(root / n for n in [stamp] + [f"{stamp}-{i}" for i in range(1, 100)] if not (root / n).exists())
     run.mkdir()  # always a new folder: the up-to-date branch deletes it again
+    try:
+        items = auto_checks(args, qa, run)
+    except BaseException:
+        shutil.rmtree(run, ignore_errors=True)  # no cycle started: a half-filled run folder would only be clutter
+        raise
+    if not items:
+        shutil.rmtree(run)  # nothing to do: leave no run folder behind
+        print("UP_TO_DATE: no unambiguous Nexus or GitHub update for the enabled mods")
+        return
+    listing = run / "download-list.json"
+    atomic_write(listing, (json.dumps(items, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    cycle.list, cycle.evidence = str(listing), str(run)
+    print(f"== update-cycle {run / 'cycle.json'}")
+    return cmd_update_cycle(cycle)
+
+
+def auto_checks(args, qa: str, run: Path) -> list[dict]:
+    """auto's read-only part: hardware, settings, Nexus and GitHub updates. Returns the download list."""
     hw = hardware_profile(read_gpus(), read_display(), read_memory_bytes(), read_cpu(), {})
     write_json(run / "hardware.json", hw)
     print(f"== hardware: {hw['gpu']['name']} {hw['gpu']['vram_gib']} GiB, {hw['ram_gib']} GiB RAM, "
@@ -6039,13 +6120,17 @@ def cmd_auto(args):
     listing = run / "download-list.json"
     cmd_nexus_check(argparse.Namespace(mo2=args.mo2, profile=qa, json=str(run / "nexus-check.json"), dll_only=False,
                                        enabled_only=True, newer_only=True, list_out=str(listing)))
-    if not json.loads(listing.read_bytes().decode("utf-8")):
-        shutil.rmtree(run)  # nothing to do: leave no run folder behind
-        print("UP_TO_DATE: no unambiguous Nexus update for the enabled mods")
-        return
-    cycle.list, cycle.evidence = str(listing), str(run)
-    print(f"== update-cycle {run / 'cycle.json'}")
-    return cmd_update_cycle(cycle)
+    print("== github-check")
+    items = json.loads(listing.read_bytes().decode("utf-8"))
+    try:
+        items += github_check(argparse.Namespace(mo2=args.mo2, profile=qa, json=str(run / "github-check.json"), list_out=None))
+    except ModopsError as exc:
+        if exc.code != "RATE_LIMIT":
+            raise
+        # the Nexus updates need not wait an hour for GitHub's anonymous quota; the next run checks GitHub again
+        report().add("GITHUB_SKIPPED", "warn", "github-check", str(exc))
+        print(f"   skipped: {exc}")
+    return items
 
 
 def main(argv=None):
@@ -6062,6 +6147,8 @@ def main(argv=None):
     p = sub.add_parser("nexus-check"); p.add_argument("--profile"); p.add_argument("--json"); p.add_argument("--dll-only", action="store_true")
     p.add_argument("--enabled-only", action="store_true"); p.add_argument("--newer-only", action="store_true")
     p.add_argument("--list-out", help="write the unambiguous updates as a download list for install-list / update-cycle"); p.set_defaults(func=cmd_nexus_check)
+    p = sub.add_parser("github-check"); p.add_argument("--profile", help="only mods enabled in this profile"); p.add_argument("--json")
+    p.add_argument("--list-out", help="write the updates as a download list"); p.set_defaults(func=cmd_github_check)
     p = sub.add_parser("install"); p.add_argument("archive"); p.add_argument("--name", required=True); p.add_argument("--choose", nargs="*", default=[])
     p.add_argument("--profile", nargs="*"); p.add_argument("--replace"); p.add_argument("--disabled", action="store_true"); p.add_argument("--modid", type=int)
     p.add_argument("--version"); p.add_argument("--url"); p.add_argument("--force", action="store_true"); p.add_argument("--dry-run", action="store_true")
