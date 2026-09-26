@@ -11,6 +11,11 @@
       "type": "stdio",
       "command": "python",
       "args": ["-B", "tools/nexus_mcp.py"]
+    },
+    "codex": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["-B", "tools/codex_mcp.py"]
     }
   }
 }

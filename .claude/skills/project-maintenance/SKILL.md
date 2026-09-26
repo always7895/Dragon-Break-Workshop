@@ -34,8 +34,10 @@ Don't copy live numbers (test counts, HEAD SHAs, spend totals, predecessor hashe
    - Workflow changes: actions pinned to full commit SHAs, `runs-on` limited to runner21, then a CI run.
    - Skills: frontmatter `name` matches the directory, uses lowercase and hyphens, at most 64 characters; the description is at most 1024 characters and says what the skill does and when to use it.
 6. Review gate for code changes (docs-only edits skip it):
-   - Write the exact diff to a file: `git diff > private-evidence/reviews/<task>/diff.patch`, and record its SHA256.
-   - Gemini 3.8 Flash reviews it in the Herdr pane (`herdr agent prompt gemini "..." --wait`), started with `pi --model antigravity/gemini-3.8-flash --thinking low --tools read,grep,find,ls`. Without Herdr, run the same model headless with `pi -p --no-session`. Ask for actionable findings only, each with file, line and a reproduction. Fix or rebut each finding with evidence, then re-review only the changed hunks.
+   - Write the exact diff to a file with `git diff --output=private-evidence/reviews/<task>/diff.patch` (PowerShell's `>` re-encodes it), and record its SHA256.
+   - ChatGPT reviews it: MCP tool `codex_review_start` with the diff path, then `codex_review_result` until `state` is `done`; from a shell, `python -B tools/codex_mcp.py review <diff>`. The result names the model and effort that ran, keeps the evidence under `private-evidence/reviews/codex/<job>/` and ends with `REVIEW_VERDICT`; a missing verdict counts as not clean.
+   - If that job fails because every model is out of quota, Gemini 3.8 Flash reviews in the Herdr pane (`herdr agent prompt gemini "..." --wait`), started with `pi --model antigravity/gemini-3.8-flash --thinking low --tools read,grep,find,ls`; without Herdr, `pi -p --no-session` with the same model. Ask for actionable findings only, each with file, line and a reproduction.
+   - Fix or rebut each finding with evidence, then re-review only the changed hunks.
    - JEV gate: one `typesafe_evaluate` call with the diff SHA256, the changed paths, the check results and the review outcome, asking for `JEV_VERDICT=PROCEED|HOLD|REPAIR`. HOLD or REPAIR stops the commit. Record the request, tokens and cost in `private-evidence/project-final/controller/jev-routing-cache/`.
 7. Commit with an agent identity, push, and wait for CI on runner21. Report changed paths, observed results, remaining blockers and the next deliverable.
 
