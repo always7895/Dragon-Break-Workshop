@@ -24,10 +24,19 @@ class PickUpdateTests(unittest.TestCase):
         every = [f(1, "Mod v1.0", "1.0", 10, "OLD_VERSION"), f(5, "Mod v1.2", "1.2", 50)]
         self.assertEqual(modops.pick_update(every, "1", "1.0"), (every[1], "same file line"))
 
-    def test_known_file_without_same_line_successor_is_ambiguous(self):
+    def test_known_file_without_same_line_successor(self):
         every = [f(1, "Mod SE", "1.0", 10), f(2, "Mod AE Edition", "1.1", 20)]
+        # the installed file is still listed as current: a new edition beside it is not an update of it
+        self.assertEqual(modops.pick_update(every, "1", "1.0"), (None, "current"))
+        every[0]["category"] = "OLD_VERSION"  # retired by the author: its successor has another name
         self.assertEqual(modops.pick_update(every, "1", "1.0"), (None, "ambiguous"))
         self.assertEqual(modops.pick_update([f(1, "Mod", "1.0", 10)], "1", "1.0"), (None, "current"))
+
+    def test_numbers_that_name_a_product_keep_file_lines_apart(self):
+        saves = [f(1, "10 min. between saves", "4", 10, "OPTIONAL"), f(2, "15 min. between saves", "ANY", 20, "OPTIONAL")]
+        self.assertEqual(modops.pick_update(saves, "1", "4"), (None, "current"))
+        styles = [f(1, "Nordic UI bars Style 2", "1.1", 10, "OPTIONAL"), f(2, "Nordic UI bars Style 1", "1.1", 20, "OPTIONAL")]
+        self.assertEqual(modops.pick_update(styles, "1", "1.1"), (None, "current"))
 
     def test_unknown_file_follows_the_folder_name(self):
         # the page's newest MAIN file is a different product than the installed edition or config

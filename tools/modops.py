@@ -69,7 +69,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 DEFAULT_MO2 = os.environ.get("MODOPS_MO2_ROOT", r"E:\Modding\Skyrim\MO2")
 SEVEN_ZIP = os.environ.get("MODOPS_7Z", r"C:\Program Files\7-Zip\7z.exe")
@@ -626,7 +626,7 @@ def root_plugins(mod_dir: Path) -> list[str]:
 def read_meta(mod_dir: Path) -> dict:
     meta = configparser.ConfigParser(interpolation=None, strict=False)
     try:
-        meta.read(mod_dir / "meta.ini", encoding="utf-8")
+        meta.read(mod_dir / "meta.ini", encoding="utf-8-sig")  # MO2 and some tools write a BOM
     except (configparser.Error, UnicodeDecodeError):
         return {}
     return dict(meta["General"]) if meta.has_section("General") else {}
@@ -853,7 +853,7 @@ def cmd_nexus_check(args):
                 newer, basis = bool(latest and version_key(latest["version"]) > version_key(installed)), "version"
             rows.append({"mod": name, "enabled": states.get(name), "nexus_id": mid, "installed": installed, "installed_fileid": fileid or None, "basis": basis,
                          "latest": latest and {k: latest[k] for k in ("fileId", "name", "version", "category")} | {"date": datetime.date.fromtimestamp(latest["date"]).isoformat()},
-                         "newer": newer, "update": update and {k: update[k] for k in ("fileId", "name", "version", "category")}, "update_basis": why,
+                         "newer": newer and why != "current", "update": update and {k: update[k] for k in ("fileId", "name", "version", "category")}, "update_basis": why,
                          "runtime_17_files": [{"fileId": f["fileId"], "name": f["name"], "version": f["version"]} for f in runtime_files],
                          "url": f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}?tab=files"})
         time.sleep(0.5)
@@ -880,19 +880,32 @@ def cmd_nexus_check(args):
 UPDATE_CATEGORIES = ("MAIN", "UPDATE", "OPTIONAL")
 
 
-def file_line(name: str) -> str:
-    """A Nexus file name without its version numbers, so "Mod 1.2 4K" and "Mod 1.3 4K" share a line and "Mod 2K" does not."""
+def file_line(name: str, version: str = "") -> str:
+    """A Nexus file name without its version, so "Mod 1.2 4K" and "Mod v1.3 4K" share a line and "Mod 2K" does not.
+    Only version-like numbers go (dotted, v-prefixed, or the file's own version field): plain numbers such as the
+    "10" in "10 min. between saves" or the "2" in "Style 2" name a different product and stay."""
     words = {"1": "one", "2": "two", "4": "four", "8": "eight"}
     text = RESOLUTION.sub(lambda m: f" res{words[m.group(1)]} ", name.lower())
-    return " ".join(re.sub(r"[^a-z]+", " ", re.sub(r"\bv?\d[\w.]*", " ", text)).split())
+    text = re.sub(r"(?<![a-z0-9])v?\d+(?:\.\d+)+[a-z]?(?![a-z0-9])|(?<![a-z0-9])v\d+(?![a-z0-9])", " ", text)
+    own = norm_version(version)
+    tokens = []
+    for t in re.sub(r"[^a-z0-9]+", " ", text).split():
+        if t.isdigit():
+            if t != own and t.lstrip("0") != own:
+                tokens.append(t)
+        else:
+            t = re.sub(r"\d+", "", t)  # runtime tags such as ae1170 keep only their letters
+            if t:
+                tokens.append(t)
+    return " ".join(tokens)
 
 
-def line_match(folder: str, name: str) -> tuple[float, float]:
+def line_match(folder: str, name: str, version: str = "") -> tuple[float, float]:
     """(share of the mod folder's words the file name covers, share of the file name's words that are the folder's).
     A folder word also counts when it appears inside the file name written without spaces ("LeveledList" in "Leveled List")."""
     want = [w for w in file_line(folder).split() if len(w) > 1]
-    have = set(file_line(name).split())
-    joined = "".join(file_line(name).split())
+    have = set(file_line(name, version).split())
+    joined = "".join(file_line(name, version).split())
     if not want or not have:
         return 0.0, 0.0
     covered = sum(1 for w in want if w in have or w in joined)
@@ -901,29 +914,33 @@ def line_match(folder: str, name: str) -> tuple[float, float]:
 
 def pick_update(every: list[dict], installed_fileid: str, installed_version: str, folder: str = "") -> tuple[dict | None, str]:
     """(the successor of the installed file, why) or (None, why). Only an unambiguous successor is returned:
-    - the installed file id is known: the newest newer file of the same file line;
+    - the installed file id is known: the newest later file of the same file line with a higher version. With none, the
+      mod is current while the installed file is still listed as current; once the author retired it (old version,
+      archived, removed) its successor has another name and a human picks it;
     - otherwise the file line that best matches the mod folder's name (covering at least 60 % of its words, with no
       other line scoring the same) and its newest file with a higher version than the installed one.
     A mod page often holds several products (main file, patches, configs, editions), so anything else is left to a human."""
     files = sorted((f for f in every if f["category"] in UPDATE_CATEGORIES), key=lambda f: f["date"])
     mine = next((f for f in every if str(f["fileId"]) == str(installed_fileid)), None) if installed_fileid else None
     if mine:
-        newer = [f for f in files if f["date"] > mine["date"] and f["fileId"] != mine["fileId"]]
-        same = [f for f in newer if file_line(f["name"]) == file_line(mine["name"])]
+        # a re-upload may keep the version field (AMR's "1"); a lower version is another product, never a successor
+        same = [f for f in files if f["date"] > mine["date"] and f["fileId"] != mine["fileId"]
+                and file_line(f["name"], f["version"]) == file_line(mine["name"], mine["version"])
+                and not version_key(f["version"]) < version_key(mine["version"])]
         if same:
             return same[-1], "same file line"
-        return None, "ambiguous" if newer else "current"
+        return None, "current" if mine["category"] in UPDATE_CATEGORIES else "ambiguous"
     newer = [f for f in files if version_key(f["version"]) > version_key(installed_version)] if installed_version else []
     if not newer:
         return None, "current"
     scores = {}
     for f in every:  # every file, archived ones too, so the line of an older installed file is still recognised
-        scores.setdefault(file_line(f["name"]), line_match(folder, f["name"]))
+        scores.setdefault(file_line(f["name"], f["version"]), line_match(folder, f["name"], f["version"]))
     best = max(scores.values(), default=(0.0, 0.0))
     lines = [line for line, score in scores.items() if score == best]
     if best[0] < 0.6 or len(lines) != 1:
         return None, "ambiguous"
-    same = [f for f in newer if file_line(f["name"]) == lines[0]]
+    same = [f for f in newer if file_line(f["name"], f["version"]) == lines[0]]
     return (same[-1], "folder name file line") if same else (None, "ambiguous")  # newer files, but on other lines
 
 
@@ -5247,10 +5264,13 @@ def resolution_of(text: str) -> str | None:
     return f"{m.group(1)}K" if m else None
 
 
+STRIP_COPY = re.compile(r"\s\(\d+\)$")  # "x (1).zip": the browser's name for a second download
+
+
 def archive_upload(archive: str) -> tuple[str, int | str] | None:
     """The Nexus upload stamp in an MO2 archive name: old style 'Name-123-1-0-1700000000.7z' (epoch) or new style
     'Name 123 1.0 2026-08-31T10-00Z abc.7z' (UTC minute)."""
-    stem = Path(archive or "").stem
+    stem = STRIP_COPY.sub("", Path(archive or "").stem)
     m = re.search(r"-(\d{9,10})$", stem)
     if m:
         return ("epoch", int(m.group(1)))
@@ -5258,20 +5278,33 @@ def archive_upload(archive: str) -> tuple[str, int | str] | None:
     return ("minute", m.group(1)) if m else None
 
 
-def match_nexus_file(files: list[dict], archive: str, version: str) -> dict | None:
-    """The Nexus file an installed archive came from: by upload stamp first (exact), then by a unique version match."""
-    stamp = archive_upload(archive)
-    if stamp:
-        kind, value = stamp
-        for f in files:
-            date = int(f.get("date") or 0)
-            if (kind == "epoch" and date == value) or (kind == "minute" and date and
-                                                        datetime.datetime.fromtimestamp(date, datetime.UTC).strftime("%Y-%m-%dT%H-%M") == value):
-                return f
-    same = [f for f in files if version and (f.get("version") or "").strip() == version.strip()]
+def norm_version(text: str) -> str:
+    """'v1.2.0.0' and '1.2' compare equal: MO2 pads versions to four parts, authors prefix a v."""
+    parts = re.sub(r"^v(?=\d)", "", (text or "").strip().lower()).split(".")
+    while len(parts) > 1 and parts[-1] == "0":
+        parts.pop()
+    return ".".join(parts)
+
+
+def match_nexus_file(files: list[dict], archive: str, version: str, folder: str = "") -> dict | None:
+    """The Nexus file an installed archive came from, by the first rule that gives exactly one file: the archive name's
+    upload stamp or file id; one file of the installed version; one MAIN file of it; the one file of it whose name best
+    matches the mod folder's (see line_match)."""
+    hit = stamp_match(files, archive)
+    if hit:
+        return hit
+    fid = archive_fileid(archive)
+    hit = next((f for f in files if fid and f["fileId"] == fid), None)
+    if hit:
+        return hit
+    same = [f for f in files if version and norm_version(f.get("version") or "") == norm_version(version)]
     main = [f for f in same if f.get("category") == "MAIN"]
-    # one file of that version, or one MAIN file among several (main plus optional or update files of the same version)
-    return same[0] if len(same) == 1 else (main[0] if len(main) == 1 else None)
+    if len(same) == 1 or len(main) == 1:
+        return same[0] if len(same) == 1 else main[0]
+    scored = sorted(((line_match(folder, f["name"], f.get("version") or ""), f) for f in same if f.get("category") != "REMOVED"), key=lambda x: x[0], reverse=True)
+    if folder and scored and scored[0][0][0] >= 0.6 and (len(scored) == 1 or scored[1][0] < scored[0][0]):
+        return scored[0][1]
+    return None
 
 
 def resolution_variants(files: list[dict], chosen: dict | None, resolution: str | None = None) -> dict:
@@ -5290,6 +5323,123 @@ def resolution_variants(files: list[dict], chosen: dict | None, resolution: str 
     return offering[0] if len(offering) == 1 else {}
 
 
+GITHUB_RELEASE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/releases/(?:tag|download)/([^/?#\s]+)")
+
+
+def archive_modid_candidates(archive: str) -> list[int]:
+    """Mod ids a Nexus archive name may carry, in order: 'Name-4703-3-0-1597023786.7z' (old style; the name itself may hold
+    numbers, so every all-digit segment after the first is a candidate) or 'Name 117052 3.100.5 2026-07-19T15-30Z x.zip'."""
+    stem = STRIP_COPY.sub("", Path(archive or "").stem)  # "x (1).zip": a second download of the same file
+    m = re.fullmatch(r"(.+?)-(\d{3,10})", stem)
+    if m:
+        segs = [s.strip() for s in m.group(1).split("-")]
+        return list(dict.fromkeys(int(s) for s in segs[1:] if s.isdigit() and int(s) > 0))
+    m = re.fullmatch(r".+?\s(\d+)\s\S+\s\d{4}-\d\d-\d\dT\d\d-\d\dZ(?:\s.*)?", stem)
+    return [int(m.group(1))] if m and int(m.group(1)) > 0 else []
+
+
+def archive_fileid(archive: str) -> int | None:
+    """Older Nexus archive names end in the file id instead of the upload time: 'Name-16185-1-2-1-157401.7z'."""
+    m = re.fullmatch(r".+?-\d+(?:-[0-9A-Za-z]+)*-(\d{3,8})", STRIP_COPY.sub("", Path(archive or "").stem))
+    return int(m.group(1)) if m else None
+
+
+def stamp_match(files: list[dict], archive: str) -> dict | None:
+    """The file whose upload time is the one in the archive name (exact second, or minute for new-style names)."""
+    stamp = archive_upload(archive)
+    if not stamp:
+        return None
+    kind, value = stamp
+    for f in files:
+        date = int(f.get("date") or 0)
+        if (kind == "epoch" and date == value) or (kind == "minute" and date and
+                                                    datetime.datetime.fromtimestamp(date, datetime.UTC).strftime("%Y-%m-%dT%H-%M") == value):
+            return f
+    return None
+
+
+def identify_by_archive(entries: list[dict]) -> int:
+    """Give local catalog entries whose archive name is a Nexus one their mod and file id, but only when the Nexus API
+    shows a file of that mod uploaded at the archive name's exact time, or with the file id the name ends in. Returns how many were identified."""
+    pending = {id(e): (e, archive_modid_candidates(e.get("archive", ""))) for e in entries if e["kind"] == "local"}
+    pending = {k: v for k, v in pending.items() if v[1]}
+    found, depth = 0, 0
+    while pending:
+        pairs = [(k, cands[depth]) for k, (e, cands) in pending.items() if depth < len(cands)]
+        if not pairs:
+            break
+        for i in range(0, len(pairs), 20):
+            chunk = pairs[i:i + 20]
+            parts = [f"m{j}: modFiles(modId: {mid}, gameId: {NEXUS_GAME_ID}) {{ fileId name version date category }}" for j, (_, mid) in enumerate(chunk)]
+            answer = nexus_query("query { " + " ".join(parts) + " }")
+            for j, (k, mid) in enumerate(chunk):
+                e = pending[k][0]
+                files = answer.get(f"m{j}") or []
+                fid = archive_fileid(e["archive"])
+                hit = stamp_match(files, e["archive"]) or next((f for f in files if fid and f["fileId"] == fid), None)
+                if hit:
+                    e.update({"kind": "nexus", "modid": mid, "fileid": hit["fileId"], "file_name": hit["name"], "identified_by": "archive"})
+                    e["version"] = e.get("version") or str(hit.get("version") or "")
+                    found += 1
+                    del pending[k]
+            time.sleep(0.5)
+        depth += 1
+    return found
+
+
+def set_meta_keys(mod_dir: Path, values: dict):
+    """Set keys in meta.ini's [General] section, keeping every other line and the file's newline style as they are."""
+    path = mod_dir / "meta.ini"
+    raw = path.read_bytes() if path.is_file() else b"[General]\n"
+    bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""  # MO2 and some tools write one; keep it
+    text = raw[len(bom):].decode("utf-8")
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split(nl)
+    if not any(l.strip().lower() == "[general]" for l in lines):
+        lines = ["[General]"] + lines
+    start = next(i for i, l in enumerate(lines) if l.strip().lower() == "[general]")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
+    while end > start + 1 and not lines[end - 1].strip():
+        end -= 1
+    for key, value in values.items():
+        at = next((i for i in range(start + 1, end) if lines[i].split("=", 1)[0].strip().lower() == key.lower()), None)
+        if at is None:
+            lines.insert(end, f"{key}={value}")
+            end += 1
+        else:
+            lines[at] = f"{key}={value}"
+    atomic_write(path, bom + nl.join(lines).encode("utf-8"))
+
+
+def write_catalog_ids(mo2: Path, data: dict) -> int:
+    """Record resolved Nexus ids in each mod's meta.ini where it has none, so nexus-check can follow the exact installed
+    file. Only missing keys are added; the old meta.ini files are snapshotted first."""
+    changes = []
+    for e in data["entries"]:
+        folder = mo2 / "mods" / e["name"]
+        if e["kind"] != "nexus" or not e.get("fileid") or not folder.is_dir():
+            continue
+        meta = read_meta(folder)
+        want = {}
+        if not (meta.get("modid") or "0").strip("0 "):
+            want.update({"modid": e["modid"], "repository": "Nexus"})
+        if not (meta.get("fileid") or "").strip("0 "):
+            want["fileid"] = e["fileid"]
+        if want:
+            changes.append((folder, want))
+    if not changes:
+        return 0
+    require_tools_closed()
+    rels = [f"mods/{folder.name}/meta.ini" for folder, _ in changes]
+    auto_snapshot(mo2, "catalog-meta", [data["profile"]], extra=[r for r in rels if (mo2 / r).is_file()],
+                  created=[r for r in rels if not (mo2 / r).is_file()])
+    for folder, want in changes:
+        set_meta_keys(folder, want)
+        report().output(folder / "meta.ini")
+    print(f"meta.ini: recorded Nexus ids for {len(changes)} mods")
+    return len(changes)
+
+
 def catalog_kind(name: str, meta: dict, rules: dict) -> str:
     gen_outputs = [g["output_mod"] for g in rules["generators"].values()]
     if name_matches(name, GENERATED_GLOBS + gen_outputs):
@@ -5297,7 +5447,9 @@ def catalog_kind(name: str, meta: dict, rules: dict) -> str:
     if name_matches(name, rules["translation_overlays"]) or (rules["translation_mod"] and name == rules["translation_mod"]):
         return "translation"
     mid = (meta.get("modid") or "").strip()
-    return "nexus" if mid.isdigit() and int(mid) > 0 else "local"
+    if mid.isdigit() and int(mid) > 0:
+        return "nexus"
+    return "github" if GITHUB_RELEASE.match(meta.get("url") or "") else "local"
 
 
 def cmd_catalog_export(args):
@@ -5312,10 +5464,13 @@ def cmd_catalog_export(args):
         meta = read_meta(folder) if folder.is_dir() else {}
         entries.append({"name": name, "enabled": line[0] == "+", "priority": priority, "kind": catalog_kind(name, meta, rules),
                         "modid": int(meta["modid"]) if (meta.get("modid") or "").strip().isdigit() else 0,
-                        "version": meta.get("version", ""), "archive": meta.get("installationFile", ""),
+                        "version": meta.get("version", ""), "archive": PureWindowsPath(meta.get("installationfile", "")).name,
                         "fileid": int(meta["fileid"]) if (meta.get("fileid") or "").strip().isdigit() else None,
                         "resolution": resolution_of(name),
                         "plugins": sorted(f.name for f in folder.iterdir() if f.suffix.lower() in (".esp", ".esm", ".esl")) if folder.is_dir() else []})
+        gh = GITHUB_RELEASE.match(meta.get("url") or "")
+        if entries[-1]["kind"] == "github" and gh:
+            entries[-1].update({"repo": gh.group(1), "tag": gh.group(2)})
     data = {"schema": "modops.modlist-catalog.v1", "profile": profile, "entries": entries}
     atomic_write(Path(args.out), (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
     kinds = {}
@@ -5329,7 +5484,10 @@ def cmd_catalog_enrich(args):
     """Resolve each Nexus entry's installed fileId (upload stamp, then version) and its resolution variants."""
     path = Path(args.catalog)
     data = read_json_file(path, "CATALOG_INVALID")
-    todo = [e for e in data["entries"] if e["kind"] == "nexus" and (args.all or not e.get("fileid") or "variants" not in e)]
+    identified = identify_by_archive(data["entries"])
+    if identified:
+        report().add("IDENTIFIED_BY_ARCHIVE", "info", str(path), f"{identified} local mods matched to Nexus files by their archive's upload time")
+    todo =[e for e in data["entries"] if e["kind"] == "nexus" and (args.all or not e.get("fileid") or "variants" not in e)]
     unresolved = 0
     for i in range(0, len(todo), 20):
         chunk = todo[i:i + 20]
@@ -5337,7 +5495,7 @@ def cmd_catalog_enrich(args):
         answer = nexus_query("query { " + " ".join(parts) + " }")
         for j, e in enumerate(chunk):
             files = answer.get(f"m{j}") or []
-            mine = next((f for f in files if e.get("fileid") and f["fileId"] == e["fileid"]), None) or match_nexus_file(files, e["archive"], e["version"])
+            mine = next((f for f in files if e.get("fileid") and f["fileId"] == e["fileid"]), None) or match_nexus_file(files, e["archive"], e["version"], e["name"])
             if mine:
                 e["fileid"] = mine["fileId"]
                 e["file_name"] = mine["name"]
@@ -5347,21 +5505,28 @@ def cmd_catalog_enrich(args):
             e["variants"] = resolution_variants(files, mine, e.get("resolution"))
         time.sleep(0.5)
     atomic_write(path, (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    if args.write_meta:
+        write_catalog_ids(Path(args.mo2), data)
     if unresolved:
         report().add("FILEID_UNRESOLVED", "warn", str(path), f"{unresolved} Nexus entries could not be matched to a file")
-    print(f"{path}: enriched {len(todo)} Nexus entries, {unresolved} unresolved, "
+    print(f"{path}: {identified} local mods identified by archive; enriched {len(todo)} Nexus entries, {unresolved} unresolved, "
           f"{sum(1 for e in data['entries'] if e.get('variants'))} with resolution variants")
 
 
 def plan_entries(catalog: dict, tier: str) -> tuple[list[dict], dict]:
     """(download-list v2 entries, summary) for rebuilding the catalog's enabled mods on a machine of `tier`."""
     prefs = TIER_RESOLUTIONS[tier]
-    out, summary = [], {"nexus": 0, "variant_changes": [], "local": [], "generated": [], "translation": [], "unresolved": []}
+    out, summary = [], {"nexus": 0, "github": 0, "variant_changes": [], "local": [], "generated": [], "translation": [], "unresolved": []}
     for e in sorted(catalog["entries"], key=lambda e: e["priority"]):
         if not e["enabled"]:
             continue
+        if e["kind"] == "github" and e.get("repo") and e.get("archive"):
+            summary["github"] += 1
+            out.append({"old": e["name"], "name": e["name"], "source": "github", "repo": e["repo"], "tag": e["tag"], "asset": e["archive"],
+                        "version": e["version"] or e["tag"].lstrip("v"), "note": f"planned for tier {tier}, GitHub release"})
+            continue
         if e["kind"] != "nexus":
-            summary[e["kind"]].append(e["name"])
+            summary.setdefault(e["kind"], []).append(e["name"])
             continue
         fileid, res = e.get("fileid"), e.get("resolution")
         variants = e.get("variants") or {}
@@ -5395,7 +5560,8 @@ def cmd_plan_modlist(args):
         report().add("FILEID_UNRESOLVED", "warn", "plan", f"{len(summary['unresolved'])} Nexus mods have no resolved file; run catalog-enrich")
     for c in summary["variant_changes"]:
         report().add("VARIANT_CHANGE", "info", "plan", c)
-    print(f"{args.out}: tier {tier}, {summary['nexus']} Nexus downloads, {len(summary['variant_changes'])} resolution changes, "
+    print(f"{args.out}: tier {tier}, {summary['nexus']} Nexus downloads, {summary['github']} GitHub releases, "
+          f"{len(summary['variant_changes'])} resolution changes, "
           f"{len(summary['local'])} local, {len(summary['generated'])} generated (rebuilt by the generate stage), "
           f"{len(summary['translation'])} translation mods")
 
@@ -5995,6 +6161,7 @@ def main(argv=None):
     p.add_argument("--min-free-gb", type=float, default=10.0); p.set_defaults(func=cmd_auto)
     p = sub.add_parser("catalog-export"); p.add_argument("--profile"); p.add_argument("--out", required=True); p.set_defaults(func=cmd_catalog_export)
     p = sub.add_parser("catalog-enrich"); p.add_argument("catalog"); p.add_argument("--all", action="store_true", help="re-resolve every entry")
+    p.add_argument("--write-meta", action="store_true", help="also record the ids of mods identified by archive in their meta.ini")
     p.set_defaults(func=cmd_catalog_enrich)
     p = sub.add_parser("plan-modlist"); p.add_argument("--catalog", required=True); p.add_argument("--out", required=True)
     p.add_argument("--hardware", help="hardware JSON (default: detect now)"); p.add_argument("--tier", choices=list(TIER_RESOLUTIONS))
