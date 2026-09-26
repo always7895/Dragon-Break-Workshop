@@ -24,6 +24,7 @@ Stages: preflight (tool guard, formal saves, free disk) → snapshot → install
 - DEFER (owner at the PC, `--no-runtime`, rate limit) parks the cycle. `update-cycle --resume <dir>/cycle.json` keeps PASS stages whose recorded inputs are unchanged and reruns the rest.
 - profile-sync runs only after a runtime PASS and cleanup-mods only after a profile-sync PASS.
 - Driving it: run `python tools/modops.py next --cycle <dir>/cycle.json`, execute the one command it prints, and stop on exit 3, 4 or 5. `python tools/modops.py status --cycle <dir>/cycle.json` prints a short JSON summary. The sections below describe what each stage does and how to run it alone.
+- Local mods: `python tools/modops.py backup-local --apply` mirrors the enabled local and translation mods to `E:\Skyrim-ModOps-Backups` (the owner's chosen place); run it after a cycle changes them. A rebuild on another machine is `plan-modlist` → `update-cycle --list <plan>` → `restore-local --apply`.
 
 ## 1. Find what is broken
 

@@ -50,6 +50,7 @@ import configparser
 import csv
 import datetime
 import fnmatch
+import functools
 import hashlib
 import io
 import ipaddress
@@ -67,6 +68,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path, PureWindowsPath
@@ -6087,6 +6089,621 @@ def cmd_github_check(args):
     github_check(args)
 
 
+# ---------------------------------------------------------------- local mod backup and restore
+
+BACKUP_SCHEMA = "modops.local-backup.v1"
+BACKUP_KINDS = ("local", "translation")  # what no download can bring back
+DEFAULT_BACKUP = r"E:\Skyrim-ModOps-Backups"
+BACKUP_SAVE_EVERY = 2 << 30  # write the manifest after each 2 GiB copied, so an interrupted run resumes
+# The manifest always describes what is on disk: "files" are verified copies, "missing" are files the source has and the
+# backup does not (not copied yet, unreadable, or behind a link), "stale" are the last verified records of files being
+# replaced; their old copies stay on disk until a new copy is verified, and nothing deletes them. Deletions happen only
+# after a saved manifest no longer lists a file anywhere.
+
+
+def win_long(path) -> str:
+    """An absolute path string that Windows file APIs accept past MAX_PATH: the backup root is a few characters longer
+    than MO2's, so a file that just fits under mods/ may not fit under the backup."""
+    text = os.path.abspath(str(path))
+    if os.name != "nt" or text.startswith("\\\\?\\"):
+        return text
+    return "\\\\?\\UNC\\" + text[2:] if text.startswith("\\\\") else "\\\\?\\" + text
+
+
+def is_link_dir(path: str) -> bool:
+    return os.path.islink(path) or getattr(os.path, "isjunction", lambda p: False)(path)
+
+
+@functools.lru_cache(maxsize=None)
+def _upcase(c: str) -> str:
+    if ord(c) >= 0x10000:  # NTFS upcases UTF-16 units only; a surrogate pair maps to itself
+        return c
+    if os.name == "nt":
+        import ctypes
+        fn = ctypes.WinDLL("ntdll").RtlUpcaseUnicodeChar
+        fn.restype, fn.argtypes = ctypes.c_wchar, [ctypes.c_wchar]
+        return fn(c)
+    return c.upper() if len(c.upper()) == 1 else c
+
+
+def name_key(name: str) -> str:
+    """How NTFS compares names: every UTF-16 unit through Windows' own upcase table (RtlUpcaseUnicodeChar), which agreed
+    with NTFS on all 2,439 case pairs tested on E: (2026-09-26). Python's str.upper() and casefold() do not: they merge
+    'ı' with 'I' and 'ß' with 'ss', which NTFS keeps apart, and keep 'ᾳ' and 'ᾼ' apart, which NTFS merges."""
+    return "".join(_upcase(c) for c in name)
+
+
+def tree_files(root: Path, links: list | None = None, empty_dirs: list | None = None) -> dict[str, os.stat_result]:
+    """{relative posix path: stat} of the regular files under root. Symbolic links and junctions are never followed;
+    their relative paths go into `links`, and folders holding nothing at all into `empty_dirs`, when lists are given.
+    A folder that cannot be listed raises BACKUP_SOURCE_UNREADABLE instead of looking empty."""
+    base = win_long(root)
+    out = {}
+    if not os.path.isdir(base):
+        return out
+
+    def fail(exc):
+        raise ModopsError("BACKUP_SOURCE_UNREADABLE", f"{root}: {exc}")
+
+    rel = lambda p: os.path.relpath(p, base).replace("\\", "/")
+    for dirpath, dirnames, filenames in os.walk(base, onerror=fail):
+        if empty_dirs is not None and dirpath != base and not dirnames and not filenames:
+            empty_dirs.append(rel(dirpath))
+        for d in [d for d in dirnames if is_link_dir(os.path.join(dirpath, d))]:
+            dirnames.remove(d)
+            if links is not None:
+                links.append(rel(os.path.join(dirpath, d)))
+        for f in filenames:
+            full = os.path.join(dirpath, f)
+            if os.path.islink(full):
+                if links is not None:
+                    links.append(rel(full))
+                continue
+            if os.path.isfile(full):
+                out[rel(full)] = os.stat(full)
+    return out
+
+
+def backup_name(name) -> str:
+    """One plain folder name. Unlike check_mod_name, a leading dot is fine: real mods such as '.NET Script Framework'."""
+    if (not isinstance(name, str) or name in ("", ".", "..") or name != name.strip() or name.endswith(".")
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)):
+        raise ModopsError("BACKUP_MANIFEST_INVALID", f"not a usable mod folder name: {name!r}")
+    return name
+
+
+def safe_rel(rel) -> str:
+    """A manifest path must stay inside its mod folder."""
+    parts = rel.split("/") if isinstance(rel, str) else [""]
+    if not rel or rel.startswith("/") or ":" in rel or "\\" in rel or any(p in ("", ".", "..") for p in parts):
+        raise ModopsError("BACKUP_MANIFEST_INVALID", f"unsafe path in the backup manifest: {rel!r}")
+    return rel
+
+
+def make_writable(path: str):
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+
+
+def remove_tree(path: str):
+    """Delete a folder or file, read-only files included. A link or junction is removed itself, never followed."""
+    if is_link_dir(path):
+        os.rmdir(path) if os.path.isdir(path) else os.remove(path)
+        return
+
+    def onexc(func, p, exc):
+        make_writable(p)
+        func(p)
+    if os.path.isdir(path):
+        shutil.rmtree(path, onexc=onexc)
+    elif os.path.lexists(path):
+        make_writable(path)
+        os.remove(path)
+
+
+def copy_state(path: str, rec: dict) -> bool | None:
+    """True: the file matches its record. False: it is absent or differs. None: it could not be read right now."""
+    try:
+        if not os.path.isfile(path):
+            return False
+        return os.path.getsize(path) == rec["size"] and sha256_file(Path(path)) == rec["sha256"]
+    except OSError:
+        return None
+
+
+def file_matches(path: str, rec: dict) -> bool:
+    return copy_state(path, rec) is True
+
+
+def copy_verified(src: str, dst: str, expect: str | None = None, stable: os.stat_result | None = None) -> str | None:
+    """Copy src through a hidden part file next to dst while hashing, read the copy back, then move it into place.
+    `expect` (a restore) must match. With `stable`, a source that changed since it was planned is not installed and None
+    is returned: dst keeps its previous content. The modification time is copied, never the read-only attribute."""
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = os.path.join(os.path.dirname(dst), f".{uuid.uuid4().hex}.modops-part")
+    h = hashlib.sha256()
+    try:
+        with open(src, "rb") as fi, open(tmp, "wb") as fo:
+            for block in iter(lambda: fi.read(1 << 20), b""):
+                h.update(block)
+                fo.write(block)
+            fo.flush()
+            os.fsync(fo.fileno())
+        now = os.stat(src)
+        os.utime(tmp, ns=(now.st_atime_ns, now.st_mtime_ns))
+        digest = h.hexdigest()
+        if expect and digest != expect:
+            raise ModopsError("BACKUP_VERIFY", f"{src}: SHA256 {digest} is not the manifest's {expect}")
+        if sha256_file(Path(tmp)) != digest:
+            raise ModopsError("BACKUP_VERIFY", f"{dst}: the written copy does not read back as {digest}")
+        if stable is not None and (now.st_size, now.st_mtime_ns) != (stable.st_size, stable.st_mtime_ns):
+            return None
+        if os.path.exists(dst):
+            make_writable(dst)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return digest
+
+
+def load_backup_manifest(dest: Path, must_exist=False) -> dict:
+    path = dest / "manifest.json"
+    if not path.is_file():
+        if must_exist:
+            raise ModopsError("BACKUP_MISSING", f"{dest}: no modops backup manifest")
+        if dest.is_dir() and any(dest.iterdir()):
+            raise ModopsError("BACKUP_DEST_NOT_EMPTY", f"{dest} holds files but no modops backup manifest; use a new or empty folder")
+        return {"schema": BACKUP_SCHEMA, "mods": {}}
+    data = read_json_file(path, "BACKUP_MANIFEST_INVALID")
+    if not isinstance(data, dict) or data.get("schema") != BACKUP_SCHEMA or not isinstance(data.get("mods"), dict):
+        raise ModopsError("BACKUP_MANIFEST_INVALID", f"{path}: not a {BACKUP_SCHEMA} manifest")
+    seen = set()
+    for name, entry in data["mods"].items():
+        backup_name(name)
+        if name_key(name) in seen:
+            raise ModopsError("BACKUP_MANIFEST_INVALID", f"{path}: mod {name!r} is listed twice (names are case-insensitive)")
+        seen.add(name_key(name))
+        if (not isinstance(entry, dict) or not isinstance(entry.get("files"), dict) or not isinstance(entry.get("missing", []), list)
+                or not isinstance(entry.get("stale", {}), dict) or not isinstance(entry.get("dirs", []), list)):
+            raise ModopsError("BACKUP_MANIFEST_INVALID", f"{path}: mod {name!r} has no file table")
+        for rel in entry.get("missing", []) + entry.get("dirs", []):
+            safe_rel(rel)
+        for table in (entry["files"], entry.get("stale", {})):
+            for rel, rec in table.items():
+                safe_rel(rel)
+                if not (isinstance(rec, dict) and isinstance(rec.get("size"), int) and re.fullmatch(r"[0-9a-f]{64}", str(rec.get("sha256")))):
+                    raise ModopsError("BACKUP_MANIFEST_INVALID", f"{path}: {name}/{rel} needs size and sha256")
+    return data
+
+
+def check_backup_dest(dest: Path, mo2: Path):
+    """The backup never lives inside, or around, the MO2 instance or the repository (links resolved): pruning it must
+    not reach them."""
+    d = Path(os.path.realpath(dest))
+    for other in (Path(os.path.realpath(mo2)), Path(os.path.realpath(REPO_ROOT))):
+        if d == other or other in d.parents or d in other.parents:
+            raise ModopsError("BACKUP_DEST_UNSAFE", f"{dest} overlaps {other}; choose a separate folder such as {DEFAULT_BACKUP}")
+
+
+def check_no_links(root: Path):
+    """backup-local never creates a link or junction, so one inside the backup was put there by someone else, and
+    writing or deleting through it could reach anything. Fail closed."""
+    base = win_long(root)
+    if not os.path.isdir(base):
+        return
+    if is_link_dir(base):
+        raise ModopsError("BACKUP_DEST_LINK", f"{root} is a link or junction")
+    for dirpath, dirnames, filenames in os.walk(base):
+        for name in dirnames + filenames:
+            if is_link_dir(os.path.join(dirpath, name)):
+                raise ModopsError("BACKUP_DEST_LINK", f"{os.path.join(dirpath, name)} is a link or junction inside the backup; remove it first")
+
+
+def backup_selection(mo2: Path, profiles: list[str], rules: dict) -> dict[str, str]:
+    """{mod folder: kind} for the local and translation mods enabled in any of the profiles. Two spellings of one
+    folder (a case-only rename seen in one profile but not the other) count once."""
+    chosen, keys = {}, {}
+    for profile in profiles:
+        for name, on in mod_states(mo2 / "profiles" / profile).items():
+            try:
+                backup_name(name)  # a modlist line such as "+..\..\X" must never reach outside mods/
+            except ModopsError:
+                report().add("BAD_MOD_NAME", "warn", f"{profile}/{name}", "not a plain folder name; not backed up")
+                continue
+            folder = mo2 / "mods" / name
+            if not on or not folder.is_dir():
+                continue
+            if name_key(name) in keys:
+                if keys[name_key(name)] != name:
+                    report().add("BACKUP_NAME_CASE", "warn", name, f"the same folder as {keys[name_key(name)]!r}; backed up once")
+                continue
+            kind = catalog_kind(name, read_meta(folder), rules)
+            if kind in BACKUP_KINDS:
+                chosen[name] = kind
+                keys[name_key(name)] = name
+    return chosen
+
+
+def save_backup_manifest(dest: Path, mods: dict, mo2: Path, profiles: list[str]):
+    if len({name_key(n) for n in mods}) != len(mods):
+        raise ModopsError("BACKUP_MANIFEST_INVALID", "two mods differ only by case; refusing to write the manifest")
+    out = {}
+    for name, entry in sorted(mods.items()):
+        out[name] = {"kind": entry.get("kind", "local"), "files": dict(sorted(entry["files"].items()))}
+        if entry.get("missing"):
+            out[name]["missing"] = sorted(entry["missing"])
+        if entry.get("stale"):
+            out[name]["stale"] = dict(sorted(entry["stale"].items()))
+        if entry.get("dirs"):
+            out[name]["dirs"] = sorted(entry["dirs"])
+    write_json(dest / "manifest.json", {"schema": BACKUP_SCHEMA, "updated": utc_now(), "mo2": str(mo2), "profiles": profiles, "mods": out})
+
+
+def cmd_backup_local(args):
+    """Mirror the enabled local and translation mods (the ones no download can bring back) into a backup folder:
+    unchanged files are kept, new or changed ones copied and verified by SHA256, and what the mods no longer hold is
+    removed. A mod stays in the backup while its folder is missing from MO2 (--prune-missing drops it); a disabled mod
+    whose folder exists leaves the backup. --verify re-hashes the backup instead."""
+    mo2, dest = Path(args.mo2), Path(args.dest)
+    check_backup_dest(dest, mo2)
+    if args.verify:
+        return verify_backup(dest)
+    rules = load_rules(args.rules)
+    profiles = args.profile or [p for p in (rules["qa_profile"], rules["formal_profile"]) if p]
+    if not profiles:
+        raise ModopsError("USAGE", "backup-local needs --profile (or rules qa_profile/formal_profile)")
+    if not (mo2 / "mods").is_dir():
+        raise ModopsError("MO2_NOT_FOUND", f"{mo2} has no mods folder")
+    for profile in profiles:
+        if not (mo2 / "profiles" / profile / "modlist.txt").is_file():
+            raise ModopsError("PROFILE_MISSING", f"profile has no modlist.txt: {profile}")
+    manifest = load_backup_manifest(dest)
+    check_no_links(dest / "mods")
+    chosen = backup_selection(mo2, profiles, rules)
+    if manifest["mods"] and not chosen:
+        raise ModopsError("BACKUP_SELECTION_EMPTY", "no local mods are enabled, but the backup holds some; check --mo2 and --profile")
+    previous = {name_key(n): n for n in manifest["mods"]}
+    chosen_keys = {name_key(n) for n in chosen}
+    state, todo, total, need, carried = {}, [], 0, 0, set()
+    for name, kind in sorted(chosen.items()):
+        prev = manifest["mods"].get(previous.get(name_key(name), ""), {})  # a case-only rename is the same mod
+        old = prev.get("files") or {}
+        old_keys = {name_key(r): r for r in old}
+        # last good copies of files an earlier run was replacing: only a fallback, never a reason to skip a copy
+        stale = {name_key(r): rec for r, rec in (prev.get("stale") or {}).items()}
+        links, empty = [], []
+        try:
+            files = tree_files(mo2 / "mods" / name, links, empty)
+        except ModopsError as exc:  # unreadable now: keep the last good backup as it is
+            report().add("BACKUP_SOURCE_UNREADABLE", "warn", name, f"{exc}; the previous backup of this mod is kept")
+            if prev:
+                state[name] = prev
+                carried.add(name)
+            continue
+        if (old or prev.get("stale")) and not links and not [r for r in files if name_key(r) != "META.INI"]:
+            # emptied in place (a failed reinstall, a tool accident): treated like a vanished folder, never mirrored
+            report().add("BACKUP_SOURCE_EMPTY", "warn", name, "the mod folder is empty now; its backup is kept (--prune-missing drops it)")
+            if not args.prune_missing:
+                state[name] = prev
+                carried.add(name)
+                continue
+        kept, missing, keep_stale = {}, set(), {}
+        for rel, st in files.items():
+            total += st.st_size
+            rec = old.get(old_keys.get(name_key(rel), ""))
+            dst = win_long(dest / "mods" / name / rel)
+            if rec and rec["size"] == st.st_size and rec.get("mtime_ns") == st.st_mtime_ns and os.path.isfile(dst) \
+                    and os.path.getsize(dst) == st.st_size and os.stat(dst).st_mtime_ns == rec["mtime_ns"]:
+                kept[rel] = rec
+                continue
+            fallback = rec or stale.get(name_key(rel))
+            if fallback:
+                keep_stale[rel] = fallback
+            todo.append((name, rel, st))
+            missing.add(rel)
+            need += st.st_size
+        for link in links:  # the game sees what MO2's VFS finds behind a link, but the backup cannot hold it safely
+            report().add("BACKUP_SOURCE_LINK", "warn", f"{name}/{link}", "a link or junction; its files are not backed up")
+            missing.add(link)
+            for r, rec in list(old.items()) + list((prev.get("stale") or {}).items()):
+                if name_key(r) == name_key(link) or name_key(r).startswith(name_key(link) + "/"):
+                    keep_stale.setdefault(r, rec)  # copies made before it became a link stay until it is resolved
+        state[name] = {"kind": kind, "files": kept, "missing": missing, "stale": keep_stale, "dirs": sorted(empty)}
+    dropped, kept_missing = [], []
+    for name in sorted(manifest["mods"]):
+        if name_key(name) in chosen_keys:
+            continue
+        if (mo2 / "mods" / name).is_dir() or args.prune_missing:
+            dropped.append(name)  # disabled, or explicitly pruned
+        else:
+            kept_missing.append(name)
+            state[name] = manifest["mods"][name]
+            carried.add(name)
+            report().add("BACKUP_SOURCE_MISSING", "warn", name, "no longer in MO2's mods folder; its backup is kept (--prune-missing drops it)")
+    free = shutil.disk_usage(dest if dest.exists() else Path(os.path.abspath(dest)).anchor).free
+    print(f"{len(chosen)} mods, {total / 2**30:.2f} GiB; to copy: {len(todo)} files, {need / 2**30:.2f} GiB; "
+          f"mods leaving the backup: {len(dropped)}; kept although missing in MO2: {len(kept_missing)}; free: {free / 2**30:.1f} GiB")
+    report().add("BACKUP_PLAN", "info", str(dest), f"{len(chosen)} mods, {len(todo)} files to copy ({need} bytes), {len(dropped)} mods to drop")
+    if need + (1 << 30) > free:
+        raise ModopsError("BACKUP_NO_SPACE", f"{need / 2**30:.2f} GiB to copy but only {free / 2**30:.1f} GiB free on {dest}")
+    if not args.apply:
+        print("dry run: nothing written (add --apply)")
+        return
+    dest.mkdir(parents=True, exist_ok=True)
+    save_backup_manifest(dest, state, mo2, profiles)  # from here on the manifest never lists a file that is not in place
+    since_save = copied = 0
+    for i, (name, rel, st) in enumerate(todo, 1):
+        entry = state[name]
+        src, dst = win_long(mo2 / "mods" / name / rel), win_long(dest / "mods" / name / rel)
+        try:
+            digest = copy_verified(src, dst, stable=st)
+        except (OSError, ModopsError) as exc:  # locked, unreadable or a bad read-back; dst was not replaced
+            report().add("BACKUP_FILE_UNREADABLE", "warn", f"{name}/{rel}", str(exc))
+            digest = None
+        if digest is None:
+            last = entry["stale"].get(rel)
+            if last and file_matches(dst, last):  # the last good copy is really still there: keep it listed
+                entry["files"][rel] = last
+                entry["missing"].discard(rel)
+                entry["stale"].pop(rel, None)
+            report().add("BACKUP_SOURCE_CHANGED", "warn", f"{name}/{rel}", "not copied this run (changed or unreadable); the next run tries again")
+            continue
+        entry["files"][rel] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": digest}
+        entry["missing"].discard(rel)
+        guarded = entry["stale"].pop(rel, None) is not None  # its old copy is gone now: record the new one at once
+        copied += 1
+        since_save += st.st_size
+        if since_save >= BACKUP_SAVE_EVERY or guarded:
+            save_backup_manifest(dest, state, mo2, profiles)
+            since_save = 0
+            print(f"   {i}/{len(todo)} files copied")
+    for name, entry in state.items():  # a stale record is kept only while it guards a gap and its copy still matches
+        if name in carried:
+            continue  # untouched this run: nothing here may shrink
+        gaps = [name_key(m) for m in entry.get("missing", ())]
+        for rel, rec in list((entry.get("stale") or {}).items()):
+            guards = any(name_key(rel) == g or name_key(rel).startswith(g + "/") for g in gaps)
+            if not guards or copy_state(win_long(dest / "mods" / name / rel), rec) is False:
+                entry["stale"].pop(rel)
+    save_backup_manifest(dest, state, mo2, profiles)
+    for name in dropped:  # removed only now that the saved manifest no longer lists them
+        try:
+            remove_tree(win_long(dest / "mods" / backup_name(name)))
+        except OSError as exc:  # locked by a viewer or scanner; unlisted, so the next run retries
+            report().add("BACKUP_SWEEP_SKIPPED", "warn", name, str(exc))
+    swept = sweep_backup(dest, state)
+    incomplete = sorted(n for n, e in state.items() if e.get("missing"))
+    for name in incomplete:
+        report().add("BACKUP_INCOMPLETE", "warn", name, f"{len(state[name]['missing'])} files could not be copied; restore refuses this mod")
+    report().output(dest / "manifest.json")
+    print(f"{dest}: {len(state)} mods backed up; {copied} files copied, {swept} stale files removed, {len(incomplete)} incomplete")
+
+
+def sweep_backup(dest: Path, state: dict) -> int:
+    """Delete every file under <dest>/mods that the manifest lists nowhere (neither as a copy nor as a last good copy):
+    removed files and part files of an interrupted run. Then the empty folders. Names compare the way NTFS does; links
+    and junctions are never followed; only <dest>/mods is touched."""
+    root = win_long(dest / "mods")
+    if not os.path.isdir(root):
+        return 0
+    mods = {name_key(n): e for n, e in state.items()}
+    removed = 0
+
+    def delete(path, subject, fn):
+        # a file held open by a viewer, the indexer or antivirus: it is unlisted already, so the next run retries
+        nonlocal removed
+        try:
+            fn(path)
+            removed += 1
+        except OSError as exc:
+            report().add("BACKUP_SWEEP_SKIPPED", "warn", subject, str(exc))
+
+    for child in os.listdir(root):
+        path = os.path.join(root, child)
+        entry = mods.get(name_key(child))
+        if entry is None:
+            delete(path, child, remove_tree)
+            continue
+        if is_link_dir(path):
+            report().add("BACKUP_SWEEP_SKIPPED", "warn", child, "a link or junction; not followed")
+            continue
+        keep = {name_key(r) for r in list(entry["files"]) + list((entry.get("stale") or {}))}
+        try:
+            present = tree_files(Path(path))
+        except ModopsError as exc:
+            report().add("BACKUP_SWEEP_SKIPPED", "warn", child, str(exc))
+            continue
+        for rel in present:
+            if name_key(rel) not in keep:
+                delete(os.path.join(path, *rel.split("/")), f"{child}/{rel}", remove_tree)
+    folders = []
+    for dirpath, dirnames, _ in os.walk(root):
+        dirnames[:] = [d for d in dirnames if not is_link_dir(os.path.join(dirpath, d))]
+        folders += [os.path.join(dirpath, d) for d in dirnames]
+    for folder in reversed(folders):  # deepest first; empty folders a mod needs are recorded in its "dirs"
+        try:
+            if not os.listdir(folder):
+                os.rmdir(folder)
+        except OSError:
+            pass
+    return removed
+
+
+def verify_backup(dest: Path):
+    manifest = load_backup_manifest(dest, must_exist=True)
+    bad = checked = 0
+    for name, entry in sorted(manifest["mods"].items()):
+        if entry.get("missing"):
+            report().add("BACKUP_INCOMPLETE", "warn", name, f"{len(entry['missing'])} files of the mod are not in the backup")
+        for rel, rec in entry["files"].items():
+            path = win_long(dest / "mods" / name / rel)
+            checked += 1
+            try:
+                if not os.path.isfile(path):
+                    bad += 1
+                    report().add("BACKUP_FILE_MISSING", "error", f"{name}/{rel}", "listed in the manifest but not in the backup")
+                elif os.path.getsize(path) != rec["size"] or sha256_file(Path(path)) != rec["sha256"]:
+                    bad += 1
+                    report().add("BACKUP_FILE_CORRUPT", "error", f"{name}/{rel}", "size or SHA256 differs from the manifest")
+            except OSError as exc:
+                bad += 1
+                report().add("BACKUP_FILE_UNREADABLE", "error", f"{name}/{rel}", str(exc))
+    print(f"{dest}: {checked} files checked, {bad} bad")
+
+
+def in_gap(rel: str, gaps) -> bool:
+    """True when rel is one of the backup's missing paths or lies under a missing folder (a link)."""
+    k = name_key(rel)
+    return any(k == g or k.startswith(g + "/") for g in gaps)
+
+
+def restore_identical(target: Path, entry: dict, allow_incomplete: bool = False) -> bool:
+    """True when the target folder already holds every backed-up file byte for byte, and anything else in it is a
+    file the backup lacks (so the target is as complete as the backup, or more)."""
+    if not os.path.isdir(win_long(target)) or is_link_dir(win_long(target)):
+        return False
+    try:
+        if any(not os.path.isdir(win_long(target / d)) for d in entry.get("dirs", [])):
+            return False
+        if allow_incomplete and any(not os.path.lexists(win_long(target / r)) for r in entry.get("stale") or {}):
+            return False  # the backup holds an older copy of a file the target lacks
+        have = {name_key(r): (r, st) for r, st in tree_files(target).items()}
+        want = entry["files"]
+        gaps = [name_key(m) for m in entry.get("missing", [])]
+        if [k for k in set(have) - {name_key(r) for r in want} if not in_gap(have[k][0], gaps)]:
+            return False
+        for rel, rec in want.items():
+            found = have.get(name_key(rel))
+            if not found or found[1].st_size != rec["size"] or sha256_file(Path(win_long(target / found[0]))) != rec["sha256"]:
+                return False
+    except (ModopsError, OSError):
+        return False
+    return True
+
+
+def cmd_restore_local(args):
+    """Copy mods back from a backup-local folder into this MO2 instance: missing mods are restored, mods already as
+    complete as the backup skipped, incomplete backups refused. --allow-incomplete restores what there is, including
+    the last verified older copy of a file being replaced, with a warning. A mod folder that exists with other content
+    is left alone unless --force, which first moves it to modops/replaced/ and moves it back if the swap fails.
+    Every restored file must match the manifest's SHA256."""
+    mo2, src = Path(args.mo2), Path(args.src)
+    if not (mo2 / "mods").is_dir() or not (mo2 / "profiles").is_dir():
+        raise ModopsError("MO2_NOT_FOUND", f"{mo2} is not an MO2 instance (it needs mods and profiles folders)")
+    check_backup_dest(src, mo2)
+    manifest = load_backup_manifest(src, must_exist=True)
+    if args.only is not None and not args.only:
+        raise ModopsError("USAGE", "--only needs at least one mod name")
+    by_key = {name_key(n): n for n in manifest["mods"]}
+    names = list(dict.fromkeys(by_key.get(name_key(n), n) for n in args.only)) if args.only is not None else sorted(manifest["mods"])
+    unknown = [n for n in names if n not in manifest["mods"]]
+    if unknown:
+        raise ModopsError("USAGE", f"not in the backup: {unknown}")
+    leftovers = sorted((mo2 / "mods").glob(".modops-restore-*"))
+    plan = []
+    for name in names:
+        entry = manifest["mods"][name]
+        if entry.get("missing") and not args.allow_incomplete:
+            report().add("RESTORE_INCOMPLETE", "warn", name, f"the backup lacks {len(entry['missing'])} of its files; --allow-incomplete restores the rest")
+            print(f"== {name}: incomplete backup, skipped")
+            continue
+        target = mo2 / "mods" / name
+        if os.path.lexists(win_long(target)):
+            if restore_identical(target, entry, args.allow_incomplete):
+                print(f"== {name}: already complete, skipped")
+                continue
+            if not args.force:
+                report().add("RESTORE_CONFLICT", "warn", name, "the mod folder exists with other content; --force replaces it (moved aside first)")
+                print(f"== {name}: exists with other content, skipped (use --force)")
+                continue
+        plan.append(name)
+    print(f"{len(plan)} mods to restore" + (f"; {len(leftovers)} staging folders of an interrupted restore" if leftovers else ""))
+    if not args.apply:
+        if plan or leftovers:
+            print("dry run: nothing written (add --apply)")
+        return
+    if not plan and not leftovers:
+        return
+    require_tools_closed()
+    for leftover in leftovers:  # left by a restore that was killed; the backup still holds everything they held
+        try:
+            remove_tree(win_long(leftover))
+            report().add("RESTORE_LEFTOVER_REMOVED", "info", leftover.name, "staging folder of an interrupted restore")
+        except OSError as exc:
+            report().add("RESTORE_LEFTOVER_KEPT", "warn", leftover.name, str(exc))
+    stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
+    for name in plan:
+        restore_one(mo2, src, name, manifest["mods"][name], args, stamp)
+
+
+def restore_one(mo2: Path, src: Path, name: str, entry: dict, args, stamp: str):
+    target = win_long(mo2 / "mods" / name)
+    if os.path.lexists(target) and not args.force:  # appeared since planning
+        report().add("RESTORE_CONFLICT", "warn", name, "the mod folder appeared during the restore; left alone")
+        return
+    files = dict(entry["files"])
+    older = {}
+    if args.allow_incomplete:  # the last verified copy of a file being replaced beats no copy at all
+        for rel, rec in (entry.get("stale") or {}).items():
+            if rel not in files and file_matches(win_long(src / "mods" / name / rel), rec):
+                older[rel] = rec
+    staging = win_long(mo2 / "mods" / f".modops-restore-{uuid.uuid4().hex[:8]}")
+    aside = None
+    keep_staging = False
+    try:
+        os.makedirs(staging)  # a mod may hold no files at all
+        for rel in entry.get("dirs", []):
+            os.makedirs(os.path.join(staging, *rel.split("/")), exist_ok=True)
+        for rel, rec in {**older, **files}.items():
+            copy_verified(win_long(src / "mods" / name / rel), os.path.join(staging, *rel.split("/")), expect=rec["sha256"])
+        try:
+            if os.path.lexists(target):
+                aside = win_long(mo2 / "modops" / "replaced" / f"{name}-{stamp}-{uuid.uuid4().hex[:6]}")
+                os.makedirs(os.path.dirname(aside), exist_ok=True)
+                os.replace(target, aside)
+            os.replace(staging, target)
+        except BaseException:  # also Ctrl+C between the two renames: put the owner's folder back
+            if aside and os.path.lexists(aside) and not os.path.lexists(target):
+                try:
+                    os.replace(aside, target)
+                    aside = None
+                except BaseException as back:  # a second Ctrl+C lands here too
+                    keep_staging = True
+                    report().add("RESTORE_ROLLBACK_FAILED", "error", name,
+                                 f"the previous folder could not be put back ({back!r}): it is at {aside}; the verified restored copy is at {staging}",
+                                 escalate="ROLLBACK_FAILED")
+                    if not isinstance(back, Exception):
+                        raise
+            elif aside and os.path.lexists(aside) and not os.path.lexists(staging):  # interrupted just after the swap
+                report().add("RESTORE_REPLACED", "warn", name, f"interrupted after the swap ({len(older)} older copies restored); "
+                             f"the previous folder is kept at {aside}")
+            elif aside and not os.path.lexists(aside):
+                aside = None  # the move aside itself never happened
+            raise
+    except (ModopsError, OSError) as exc:
+        report().add("RESTORE_FAILED", "error", name, str(exc))
+        print(f"== {name}: FAILED: {exc}")
+        return
+    finally:
+        if not keep_staging and os.path.lexists(staging):
+            try:
+                remove_tree(staging)
+            except OSError as exc:
+                report().add("RESTORE_LEFTOVER_KEPT", "warn", os.path.basename(staging), str(exc))
+    if aside:
+        report().add("RESTORE_REPLACED", "info", name, f"the previous folder is kept at {aside}")
+    if older:
+        report().add("RESTORE_OLDER_COPY", "warn", name, f"{len(older)} files restored as their last verified older copy: {sorted(older)[:5]}")
+    gap = [m for m in entry.get("missing", []) if m not in older]
+    if gap:
+        report().add("RESTORE_INCOMPLETE", "warn", name, f"restored without {len(gap)} files the backup lacks")
+    report().output(mo2 / "mods" / name)
+    print(f"== {name}: restored ({len(files) + len(older)} files)")
+
+
 # ---------------------------------------------------------------- auto: the one entry point
 
 
@@ -6289,6 +6906,15 @@ def main(argv=None):
     p = sub.add_parser("open-downloads"); p.add_argument("--cycle", help="cycle.json (default: the open auto cycle)")
     p.add_argument("--evidence", default=str(AUTO_EVIDENCE)); p.add_argument("--print-only", action="store_true")
     p.set_defaults(func=cmd_open_downloads)
+    p = sub.add_parser("backup-local"); p.add_argument("--dest", default=DEFAULT_BACKUP, help="backup folder (default %(default)s)")
+    p.add_argument("--profile", nargs="*", help="profiles whose enabled mods count (default the rules' QA and formal profiles)")
+    p.add_argument("--verify", action="store_true", help="re-hash the backup against its manifest instead")
+    p.add_argument("--prune-missing", action="store_true", help="also drop backed-up mods whose folder is gone from MO2")
+    p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_backup_local)
+    p = sub.add_parser("restore-local"); p.add_argument("--src", default=DEFAULT_BACKUP, help="backup folder (default %(default)s)")
+    p.add_argument("--only", nargs="*", help="restore only these mods"); p.add_argument("--force", action="store_true")
+    p.add_argument("--allow-incomplete", action="store_true", help="restore a mod even when its backup lacks some files")
+    p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_restore_local)
     p = sub.add_parser("status"); p.add_argument("--cycle", help="cycle.json of the open update cycle")
     p.add_argument("--qa-profile"); p.add_argument("--formal-profile"); p.set_defaults(func=cmd_status)
     p = sub.add_parser("next"); p.add_argument("--cycle", help="cycle.json of the open update cycle"); p.set_defaults(func=cmd_next)
