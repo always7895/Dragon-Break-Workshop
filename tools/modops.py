@@ -801,8 +801,9 @@ def cmd_skse_scan(args):
 
 # ---------------------------------------------------------------- nexus-check
 
-def nexus_query(query: str) -> dict:
-    req = urllib.request.Request(NEXUS_API, data=json.dumps({"query": query}).encode(), headers={"Content-Type": "application/json", "User-Agent": "skyrim-modops/1"})
+def nexus_query(query: str, variables: dict | None = None) -> dict:
+    body = {"query": query} | ({"variables": variables} if variables else {})
+    req = urllib.request.Request(NEXUS_API, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", "User-Agent": "skyrim-modops/1"})
     for attempt in range(4):
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
@@ -815,6 +816,65 @@ def nexus_query(query: str) -> dict:
                 raise
             time.sleep(3 + attempt * 5)
     return {}
+
+
+NEXUS_V1 = "https://api.nexusmods.com/v1"
+NEXUS_KEY_CREDENTIAL = "ModOrganizer2_APIKEY"  # where MO2 keeps the owner's personal Nexus API key
+
+
+def nexus_api_key() -> str | None:
+    """The owner's personal Nexus API key: NEXUS_API_KEY, else the one MO2 keeps in the Windows Credential Manager.
+    None when neither exists or MODOPS_NO_NEXUS_KEY=1 (tests). It only authenticates read-only v1 requests and is never
+    written to a report, log or error message."""
+    if os.environ.get("MODOPS_NO_NEXUS_KEY") == "1":
+        return None
+    if os.environ.get("NEXUS_API_KEY", "").strip():
+        return os.environ["NEXUS_API_KEY"].strip()
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class CREDENTIAL(ctypes.Structure):
+        _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD), ("TargetName", wintypes.LPWSTR), ("Comment", wintypes.LPWSTR),
+                    ("LastWritten", wintypes.FILETIME), ("CredentialBlobSize", wintypes.DWORD), ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+                    ("Persist", wintypes.DWORD), ("AttributeCount", wintypes.DWORD), ("Attributes", ctypes.c_void_p),
+                    ("TargetAlias", wintypes.LPWSTR), ("UserName", wintypes.LPWSTR)]
+    advapi = ctypes.WinDLL("advapi32")
+    advapi.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.POINTER(CREDENTIAL))]
+    advapi.CredReadW.restype = wintypes.BOOL
+    advapi.CredFree.argtypes = [ctypes.c_void_p]
+    cred = ctypes.POINTER(CREDENTIAL)()
+    if not advapi.CredReadW(NEXUS_KEY_CREDENTIAL, 1, 0, ctypes.byref(cred)):  # 1 = CRED_TYPE_GENERIC
+        return None
+    try:
+        c = cred.contents
+        key = bytes(c.CredentialBlob[:c.CredentialBlobSize]).decode("utf-16-le", "replace").strip()
+    finally:
+        advapi.CredFree(cred)
+    return key if re.fullmatch(r"[\x21-\x7e]{16,512}", key) else None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # urllib forwards every header on redirects; a redirect ends the request instead of carrying the key
+
+
+def nexus_v1(path: str, key: str):
+    """GET one read-only Nexus v1 endpoint (path such as games/skyrimspecialedition/mods/1/files.json)."""
+    req = urllib.request.Request(f"{NEXUS_V1}/{path}", headers={"apikey": key, "Accept": "application/json", "User-Agent": "skyrim-modops/1"})
+    opener = urllib.request.build_opener(_NoRedirect)
+    for attempt in range(3):
+        try:
+            with opener.open(req, timeout=60) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 429 and exc.code < 500 or attempt == 2:
+                raise ModopsError("NEXUS_V1_HTTP", f"{path}: HTTP {exc.code}") from None
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            if attempt == 2:
+                raise ModopsError("NEXUS_V1_HTTP", f"{path}: {type(exc).__name__}") from None
+        time.sleep(3 + attempt * 5)
 
 
 RUNTIME_NOTE = re.compile(r"1\.7\.(99|1\d\d)|1\.7\.x|\b1\.7\b|1\.7\+", re.I)
@@ -837,6 +897,7 @@ def cmd_nexus_check(args):
                 continue
             mods.append((mod_dir.name, int(mid), meta.get("version", ""), (meta.get("fileid") or "").strip()))
     rows = []
+    chains = {}  # Nexus v1 file_updates per mod id, fetched only for mods whose retired file has no clear successor
     for i in range(0, len(mods), 20):
         chunk = mods[i:i + 20]
         parts = [f"m{j}: modFiles(modId: {mid}, gameId: {NEXUS_GAME_ID}) {{ fileId name version date category description }}" for j, (_, mid, _, _) in enumerate(chunk)]
@@ -848,6 +909,8 @@ def cmd_nexus_check(args):
             runtime_files = [f for f in files if RUNTIME_NOTE.search(f"{f['name']} {f['version']} {f.get('description') or ''}")]
             mine = next((f for f in every if str(f["fileId"]) == fileid), None) if fileid else None
             update, why = pick_update(every, fileid, installed, name)
+            if why == "ambiguous" and mine:  # the installed file was retired: the author may have named its successor
+                update, why = chained_update(mid, every, mine, chains, name) or (None, why)
             # The installed file's upload date decides; Nexus version fields are free text ("1" for content 1.5.4).
             if mine:
                 newer, basis = bool(latest and latest["date"] > mine["date"]), "fileid"
@@ -944,6 +1007,60 @@ def pick_update(every: list[dict], installed_fileid: str, installed_version: str
         return None, "ambiguous"
     same = [f for f in newer if file_line(f["name"], f["version"]) == lines[0]]
     return (same[-1], "folder name file line") if same else (None, "ambiguous")  # newer files, but on other lines
+
+
+def update_chain(file_updates, fileid) -> list[int]:
+    """The file ids the author declared as successors of fileid, oldest first (Nexus v1 file_updates, old_file_id ->
+    new_file_id). Only one unbroken line counts: a fork (a file updated to two files) or a loop anywhere gives []."""
+    nxt = collections.defaultdict(set)
+    for u in file_updates if isinstance(file_updates, list) else []:
+        if isinstance(u, dict) and type(u.get("old_file_id")) is int and type(u.get("new_file_id")) is int:
+            nxt[u["old_file_id"]].add(u["new_file_id"])
+    try:
+        cur = int(fileid)
+    except (TypeError, ValueError):
+        return []
+    chain, seen = [], {cur}
+    while nxt.get(cur):
+        if len(nxt[cur]) != 1:
+            return []
+        cur = next(iter(nxt[cur]))
+        if cur in seen:
+            return []
+        seen.add(cur)
+        chain.append(cur)
+    return chain
+
+
+def chain_successor(every: list[dict], mine: dict, file_updates) -> dict | None:
+    """The file at the end of the author's update chain from the installed file, when that file is still current
+    (main, update or optional), newer, and not of a lower version; otherwise None."""
+    chain = update_chain(file_updates, mine["fileId"])
+    end = next((f for f in every if chain and f["fileId"] == chain[-1]), None)
+    if end and end["category"] in UPDATE_CATEGORIES and end["date"] > mine["date"] \
+            and not version_key(end["version"]) < version_key(mine["version"]):
+        return end
+    return None
+
+
+def chained_update(mid: int, every: list[dict], mine: dict, chains: dict, name: str) -> tuple[dict, str] | None:
+    """(successor, "author update chain") from the mod's Nexus v1 file_updates, or None. Without an API key, or when
+    the request fails, the row stays ambiguous; chains caches each mod's answer (and the missing key) for one run."""
+    if "key" not in chains:
+        chains["key"] = nexus_api_key()
+        if not chains["key"]:
+            report().add("NEXUS_KEY_MISSING", "info", "nexus-check", "no Nexus API key (NEXUS_API_KEY or MO2's login): "
+                         "retired files are not followed along the author's update chain")
+    if not chains["key"]:
+        return None
+    if mid not in chains:
+        try:
+            chains[mid] = (nexus_v1(f"games/skyrimspecialedition/mods/{int(mid)}/files.json", chains["key"]) or {}).get("file_updates")
+        except ModopsError as exc:
+            report().add("NEXUS_V1_FAILED", "warn", name, str(exc))
+            chains[mid] = None
+    end = chain_successor(every, mine, chains[mid])
+    return (end, "author update chain") if end else None
 
 
 def update_list(rows: list[dict]) -> list[dict]:

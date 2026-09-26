@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mo2fixture import modops, run  # noqa: E402
+from mo2fixture import make_mo2, modops, run  # noqa: E402
 
 
 def f(fid, name, version, date, category="MAIN"):
@@ -64,6 +64,78 @@ class PickUpdateTests(unittest.TestCase):
         modops.validate_list(items)
         twice = rows[:1] + [dict(rows[0], mod="Mod copy")]
         self.assertEqual(modops.update_list(twice), [])  # two mods picking one file: neither is guessed
+
+
+def u(old, new):
+    return {"old_file_id": old, "new_file_id": new}
+
+
+class UpdateChainTests(unittest.TestCase):
+    # Accurate Projectile Collision: the installed 2.0.0 was retired and renamed "Latest Version" 2.0.1
+    APC = [f(790842, "Accurate Projectile Collision - Version 1.0.1", "1.0.1", 10, "OLD_VERSION"),
+           f(791424, "Accurate Projectile Collision - Version 2.0.0", "2.0.0", 20, "OLD_VERSION"),
+           f(799399, "Accurate Projectile Collision - Latest Version", "2.0.1", 30)]
+    APC_UPDATES = [u(790595, 790842), u(790842, 791424), u(791424, 799399)]
+
+    def test_chain_follows_one_declared_line(self):
+        self.assertEqual(modops.update_chain(self.APC_UPDATES, "790842"), [791424, 799399])
+        self.assertEqual(modops.update_chain(self.APC_UPDATES, 799399), [])
+        self.assertEqual(modops.update_chain([u(1, 2), u(2, 3), u(2, 4)], 1), [])  # a fork anywhere: nothing is declared
+        self.assertEqual(modops.update_chain([u(1, 2), u(2, 1)], 1), [])  # a loop
+        self.assertEqual(modops.update_chain([u("1", 2), None, u(1, True)], 1), [])  # malformed entries are ignored
+        self.assertEqual(modops.update_chain({"1": 2}, 1), [])
+        self.assertEqual(modops.update_chain(self.APC_UPDATES, "x"), [])
+
+    def test_chain_successor_must_be_current_newer_and_not_lower(self):
+        mine = self.APC[1]
+        self.assertEqual(modops.chain_successor(self.APC, mine, self.APC_UPDATES), self.APC[2])
+        archived = self.APC[:2] + [dict(self.APC[2], category="ARCHIVED")]
+        self.assertIsNone(modops.chain_successor(archived, mine, self.APC_UPDATES))
+        lower = self.APC[:2] + [dict(self.APC[2], version="1.9")]
+        self.assertIsNone(modops.chain_successor(lower, mine, self.APC_UPDATES))
+        self.assertIsNone(modops.chain_successor(self.APC[:2], mine, self.APC_UPDATES))  # the chain's end is not listed
+
+    def nexus_check(self, key, v1):
+        with tempfile.TemporaryDirectory() as tmp:
+            mo2 = make_mo2(tmp, meta={"Accurate Projectile Collision 2.0.0": {"modid": 188551, "version": "2.0.0", "fileid": 791424}})
+            files = [dict(x, description="") for x in self.APC]
+            out, lst = Path(tmp) / "rows.json", Path(tmp) / "list.json"
+            with mock.patch.object(modops, "nexus_query", lambda q: {"m0": files}), mock.patch.object(modops.time, "sleep"), \
+                    mock.patch.object(modops, "nexus_api_key", lambda: key), mock.patch.object(modops, "nexus_v1", v1), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(run(["--mo2", str(mo2), "nexus-check", "--json", str(out), "--list-out", str(lst)]), 0)
+            return json.loads(out.read_text(encoding="utf-8"))[0], json.loads(lst.read_text(encoding="utf-8"))
+
+    def test_nexus_check_follows_the_chain_of_a_retired_file(self):
+        calls = []
+
+        def v1(path, key):
+            calls.append((path, key))
+            return {"files": [], "file_updates": self.APC_UPDATES}
+        row, items = self.nexus_check("k" * 20, v1)
+        self.assertEqual((row["update"]["fileId"], row["update_basis"]), (799399, "author update chain"))
+        self.assertEqual([(i["old"], i["file_id"], i["version"]) for i in items], [("Accurate Projectile Collision 2.0.0", 799399, "2.0.1")])
+        self.assertEqual(calls, [("games/skyrimspecialedition/mods/188551/files.json", "k" * 20)])
+
+    def test_nexus_check_without_key_or_answer_stays_ambiguous(self):
+        def never(path, key):
+            raise AssertionError("no key, no request")
+        row, items = self.nexus_check(None, never)
+        self.assertEqual((row["update"], row["update_basis"], items), (None, "ambiguous", []))
+
+        def failing(path, key):
+            raise modops.ModopsError("NEXUS_V1_HTTP", f"{path}: HTTP 503")
+        row, items = self.nexus_check("k" * 20, failing)
+        self.assertEqual((row["update"], row["update_basis"], items), (None, "ambiguous", []))
+
+    def test_api_key_sources(self):
+        with mock.patch.dict(modops.os.environ, {"MODOPS_NO_NEXUS_KEY": "1", "NEXUS_API_KEY": "env-key"}):
+            self.assertIsNone(modops.nexus_api_key())
+        with mock.patch.dict(modops.os.environ, {"MODOPS_NO_NEXUS_KEY": "", "NEXUS_API_KEY": " env-key "}):
+            self.assertEqual(modops.nexus_api_key(), "env-key")
+
+    def test_v1_requests_never_follow_a_redirect(self):
+        self.assertIsNone(modops._NoRedirect().redirect_request(None, None, 302, "Found", {}, "https://elsewhere.example/"))
 
 
 class GithubCheckTests(unittest.TestCase):
