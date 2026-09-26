@@ -92,7 +92,7 @@ namespace SkyrimModOps
         // Local OpenAI-compatible servers probed on 127.0.0.1 (name, port).
         static readonly string[][] LocalServers = new string[][] {
             new string[] { "Ollama", "11434" }, new string[] { "LM Studio", "1234" }, new string[] { "TabbyAPI / text-generation-webui", "5000" },
-            new string[] { "KoboldCpp", "5001" }, new string[] { "vLLM", "8000" }, new string[] { "llama.cpp / LocalAI", "8080" },
+            new string[] { "KoboldCpp", "5001" }, new string[] { "vLLM", "8000" }, new string[] { "ninfer / llama.cpp / LocalAI", "8080" },
             new string[] { "Jan", "1337" } };
         // Cloud providers with OpenAI-compatible endpoints (the owner's own key; usage may cost money).
         static readonly string[][] CloudProviders = new string[][] {
