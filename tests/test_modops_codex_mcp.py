@@ -68,7 +68,7 @@ class CodexReviewTests(unittest.TestCase):
                       mock.patch.dict(os.environ, {"FAKE_CODEX_LOG": str(self.log)})):
             patch.start()
             self.addCleanup(patch.stop)
-        os.environ.pop("CODEX_REVIEW_CHAIN", None)
+        os.environ["CODEX_REVIEW_CHAIN"] = "gpt-6-pro,gpt-6-sol@xhigh"  # two models, to exercise the fallback
 
     def run_review(self, modes, **args):
         os.environ["FAKE_CODEX"] = json.dumps(modes)
@@ -158,6 +158,8 @@ class CodexReviewTests(unittest.TestCase):
         self.assertFalse(self.log.exists())
         with mock.patch.dict(os.environ, {"CODEX_REVIEW_CHAIN": "gpt-6-sol@xhigh, gpt-5.6-sol@max"}):
             self.assertEqual(codex_mcp.review_chain(), [("gpt-6-sol", "xhigh"), ("gpt-5.6-sol", "max")])
+        os.environ.pop("CODEX_REVIEW_CHAIN")
+        self.assertEqual(codex_mcp.review_chain(), [("gpt-6-sol", "xhigh")])  # ChatGPT's Pro is not a Codex model
         for bad in ("gpt-6-pro@pro", "gpt 6", "", "a,b,c,d,e"):
             with mock.patch.dict(os.environ, {"CODEX_REVIEW_CHAIN": bad}):
                 self.assertRaises(codex_mcp.ToolError, codex_mcp.review_chain)

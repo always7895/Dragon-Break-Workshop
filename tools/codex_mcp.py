@@ -4,10 +4,11 @@ The Codex app's CLI (codex.exe) has no `mcp-server` command, so this small wrapp
 exact bytes of a diff file and returns the review. Register it as {"command": "python", "args": ["-B", "tools/codex_mcp.py"]}
 with the checkout as working directory.
 
-Model order (owner, 2026-09-26): ChatGPT's "Pro" (model gpt-6-pro) first; only when it has no quota left, or this login
-cannot use it, GPT-6 Sol at reasoning effort xhigh. CODEX_REVIEW_CHAIN overrides the order, e.g. "gpt-6-pro,gpt-6-sol@xhigh".
-Only Codex's own error events decide that; any other failure ends the job without trying the next model. A model the login
-rejected is skipped for SKIP_DAYS unless codex.exe changes (on 2026-09-26 Codex refused gpt-6-pro for ChatGPT accounts).
+Model: GPT-6 Sol at reasoning effort xhigh (極高). The owner's first choice, ChatGPT's "Pro", exists only in the ChatGPT
+chat, which Codex does not serve (HTTP 400 for gpt-6-pro, 2026-09-26) and OpenAI's terms do not let a program drive.
+CODEX_REVIEW_CHAIN sets another order, e.g. "gpt-6-sol@max,gpt-6-sol@xhigh"; the next model runs only when Codex's own
+error events say the previous one is out of quota or not available to this login, and any other failure ends the job.
+A model the login rejected is skipped for SKIP_DAYS unless codex.exe changes.
 
 A review can outlast an MCP client's wait (Pi gives up after 60 s), so codex_review_start returns a job at once and
 codex_review_result waits at most 50 s per call. Prompt, events, stderr and review stay in private-evidence/reviews/codex/<job>/.
@@ -30,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "private-evidence" / "reviews" / "codex"
 SERVER = {"name": "skyrim-modops-codex", "version": "1"}
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
-DEFAULT_CHAIN = "gpt-6-pro,gpt-6-sol@xhigh"
+DEFAULT_CHAIN = "gpt-6-sol@xhigh"
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 MAX_DIFF = 1_000_000
 MAX_WAIT = 50
@@ -304,8 +305,9 @@ def review_result(args: dict) -> dict:
 
 
 TOOLS = {
-    "codex_review_start": (review_start, "Start a ChatGPT review (Codex CLI, read-only) of the exact bytes of a diff file; returns a job at "
-                           "once. Models: gpt-6-pro, then gpt-6-sol@xhigh only when Pro has no quota. One review at a time.", {
+    "codex_review_start": (review_start, "Start a review by Codex on the owner's ChatGPT plan (read-only) of the exact bytes of a diff "
+                           "file; returns a job at once. Model gpt-6-sol at xhigh unless CODEX_REVIEW_CHAIN says otherwise. "
+                           "One review at a time.", {
         "diff_path": {"type": "string", "description": "Diff file, absolute or relative to the checkout"},
         "focus": {"type": "string", "maxLength": 2000, "description": "Extra points the reviewer must check"},
         "timeout_minutes": {"type": "integer", "minimum": 5, "maximum": 240, "default": 90}}, ["diff_path"], False),
@@ -346,7 +348,7 @@ def handle(msg) -> dict | None:
     if method == "initialize":
         asked = params.get("protocolVersion")
         result = {"protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0], "capabilities": {"tools": {"listChanged": False}},
-                  "serverInfo": SERVER, "instructions": "ChatGPT review of a Skyrim-ModOps diff: codex_review_start, then "
+                  "serverInfo": SERVER, "instructions": "Codex review of a Skyrim-ModOps diff: codex_review_start, then "
                   "codex_review_result until done. The review is advice; the JEV gate and the owner decide."}
     elif method == "ping":
         result = {}
