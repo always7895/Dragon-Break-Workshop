@@ -231,7 +231,8 @@ def _fomod_preferences(value, key):
             raise ModopsError("RULES_INVALID", f"rules: {key} entries need exactly mod_glob, group, option_substring: {item}")
         _globs([item["mod_glob"]], key)
         _text(item["group"], key)
-        _text(item["option_substring"], key)
+        if item["option_substring"] is not None:  # null: take nothing from this group
+            _text(item["option_substring"], key)
     return value
 
 
@@ -1139,11 +1140,52 @@ class FomodPlan(tuple):
     picks: list
 
 
-def fomod_prefs(rules: dict, mod_name: str, modid=None, fileid=None) -> dict:
-    """The owner's recorded FOMOD answers and group preferences that apply to one install."""
+def fomod_prefs(rules: dict, mod_name: str, modid=None, fileid=None, plugin_states=None) -> dict:
+    """The owner's recorded FOMOD answers and group preferences that apply to one install, plus the target profiles'
+    plugin states for the installer's file conditions."""
     key = f"{modid}:{fileid}" if modid and fileid else None
     return {"key": key, "recorded": list(rules.get("fomod_choices", {}).get(key, [])) if key else [],
-            "preferences": [p for p in rules.get("fomod_preferences", []) if name_matches(mod_name, [p["mod_glob"]])]}
+            "preferences": [p for p in rules.get("fomod_preferences", []) if name_matches(mod_name, [p["mod_glob"]])],
+            "plugin_states": plugin_states}
+
+
+BASE_MASTERS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
+
+
+def profile_plugin_states(profile: Path) -> tuple[set, set] | None:
+    """(active, listed) lowercase plugin names of one profile, the base game masters always active; None without plugins.txt."""
+    path = profile / "plugins.txt"
+    if not path.is_file():
+        return None
+    lines = [l.strip() for l in path.read_text(encoding="utf-8", errors="replace").splitlines()]
+    active = {l[1:].lower() for l in lines if l.startswith("*")} | {m.lower() for m in BASE_MASTERS}
+    return active, active | {l.lstrip("*").lower() for l in lines if l and not l.startswith("#")}
+
+
+def target_plugin_states(mo2: Path, profiles) -> list | None:
+    states = [profile_plugin_states(mo2 / "profiles" / p) for p in profiles or []]
+    return states if states and None not in states else None
+
+
+def fomod_plugin_state(name: str, states) -> str | None:
+    """A FOMOD fileDependency state (Active, Inactive, Missing) that holds in every target profile. None when the file is
+    not a plain plugin name, is a Creation Club plugin (loaded outside plugins.txt), no profile is known or they disagree."""
+    low = name.lower()
+    if (not states or not low.endswith((".esp", ".esm", ".esl")) or "/" in low or "\\" in low
+            or re.match(r"cc[a-z]{3}sse\d{3}", low)):  # ccBGSSSE001-Fish.esm and the other Creation Club files
+        return None
+    seen = {"Active" if low in active else "Inactive" if low in listed else "Missing" for active, listed in states}
+    return seen.pop() if len(seen) == 1 else None
+
+
+def version_at_least(have: str, need: str) -> bool | None:
+    """FOMOD gameDependency: the game version is at least `need` (missing parts count as 0); None when unparsable."""
+    try:
+        a, b = [[int(x) for x in v.strip().split(".")] for v in (have, need)]
+    except ValueError:
+        return None
+    size = max(len(a), len(b))
+    return a + [0] * (size - len(a)) >= b + [0] * (size - len(b))
 
 
 def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
@@ -1152,9 +1194,10 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
     Per group, in this order: a recorded answer (rules fomod_choices, keyed '<mod id>:<file id>'), a group preference
     (rules fomod_preferences), the --choose patterns in priority order (the first pattern that matches any option wins),
     then Required and Recommended options. A single-choice group that none of these settles, or that two options match
-    equally, raises FOMOD_AMBIGUOUS (NEEDS_HUMAN) instead of guessing. Conditions on installed files, the game version
-    or the FOMM version are not modelled; when one decides a step, an option type or a conditional install, that is
-    ambiguous too.
+    equally, raises FOMOD_AMBIGUOUS (NEEDS_HUMAN) instead of guessing. A preference with option_substring null takes
+    nothing from an optional group. Game-version conditions are judged against the runtime (1.7.104) and plugin
+    conditions against the target profiles' plugins.txt; conditions on other files or the FOMM version are not
+    modelled, and when one decides a step, an option type or a conditional install, that is ambiguous too.
     """
     cfg = find_ci(root, "fomod/ModuleConfig.xml")
     if not cfg:
@@ -1183,6 +1226,11 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
         for d in dep:
             if d.tag == "flagDependency":
                 results.append(flags.get(d.get("flag"), "") == (d.get("value") or ""))
+            elif d.tag == "gameDependency":
+                results.append(version_at_least(version_text(RUNTIME_1_7_104), d.get("version", "")))
+            elif d.tag == "fileDependency":
+                state = fomod_plugin_state(d.get("file", ""), prefs.get("plugin_states"))
+                results.append(None if state is None else state == d.get("state"))
             elif d.tag == "dependencies":
                 results.append(deps(d))
             else:
@@ -1223,15 +1271,19 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
             if missing or (single and len(mine) > 1):
                 raise ModopsError("FOMOD_CHOICE_STALE", f"recorded FOMOD answer no longer fits {where}: {mine}; options now: {names}")
             return [p for p in plugins if p.get("name", "") in mine], f"recorded:{prefs.get('key')}"
-        usable = [p for p in plugins if ptype(p) != "NotUsable"]
-        for pref in prefs.get("preferences") or []:
+        for pref in prefs.get("preferences") or []:  # before the option types, which may depend on what is not modelled
             if pref["group"].lower() != gname.lower():
                 continue
-            hit = [p for p in usable if pref["option_substring"].lower() in p.get("name", "").lower()]
+            if pref["option_substring"] is None:
+                if gtype not in ("SelectAny", "SelectAtMostOne"):
+                    ambiguous(f"{where}: the preference takes no option, but the group needs one")
+                return [], f"preference:{pref['group']}=none"
+            hit = [p for p in plugins if pref["option_substring"].lower() in p.get("name", "").lower() and ptype(p) != "NotUsable"]
             if single and len(hit) > 1:
                 ambiguous(f"{where}: preference '{pref['option_substring']}' matches {[p.get('name') for p in hit]}")
             if hit:
                 return hit, f"preference:{pref['group']}={pref['option_substring']}"
+        usable = [p for p in plugins if ptype(p) != "NotUsable"]
         required = [p for p in usable if ptype(p) == "Required"]
         patterns = [c.lower() for c in choose]
         if single:
@@ -1273,6 +1325,9 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
         for group in step.iter("group"):
             where = f"{step.get('name', '')} / {group.get('name', '')}"
             sel, rule = select(where, group.get("type", "SelectAny"), list(group.iter("plugin")), group.get("name", ""))
+            if not sel and rule.endswith("=none"):
+                picked.append(f"{where} / (none)")
+                picks.append({"pick": picked[-1], "rule": rule})
             for p in sel:
                 picked.append(f"{where} / {p.get('name')}")
                 picks.append({"pick": picked[-1], "rule": rule})
@@ -1397,7 +1452,7 @@ def cmd_install(args):
         require_tools_closed()
     report().input(archive)
     archive_sha = report().inputs[str(archive)]
-    prefs = fomod_prefs(rules, args.name, args.modid, getattr(args, "fileid", None))
+    prefs = fomod_prefs(rules, args.name, args.modid, getattr(args, "fileid", None), target_plugin_states(mo2, args.profile))
     with tempfile.TemporaryDirectory(prefix="modops-install-") as tmp:
         tmp = Path(tmp)
         extract(archive, tmp / "x")
@@ -7021,7 +7076,20 @@ def auto_checks(args, qa: str, run: Path) -> list[dict]:
     return items
 
 
+def utf8_streams() -> None:
+    """Redirected output is UTF-8 and never raises. A pipe or file otherwise gets the ANSI code page (cp950 here), and one
+    Simplified Chinese FOMOD group name crashed a whole install-list mid-run (2026-09-26). The cycle log and the model
+    picker read UTF-8; a console keeps Python's own Unicode output."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, OSError, ValueError):  # StringIO in tests, a closed stream
+            pass
+
+
 def main(argv=None):
+    utf8_streams()
     apply_model_config()  # the model picker's choice, unless the environment names a model
     # Started from PowerShell 7, the inherited PSModulePath points Windows PowerShell 5.1 at 7's modules and built-in
     # cmdlets such as Get-FileHash fail to load; without the variable powershell.exe rebuilds its own default.

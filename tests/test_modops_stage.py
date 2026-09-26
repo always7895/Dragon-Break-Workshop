@@ -1,5 +1,7 @@
 """Stage reports, exit codes, the tool guard, atomic writes, snapshot/restore and the rules file (M01)."""
+import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,6 +57,18 @@ class MainMappingTests(unittest.TestCase):
                     raise modops.ModopsError("X", "stop", status)
                 with mock.patch.object(modops, "cmd_activate", boom):
                     self.assertEqual(run(["--mo2", str(mo2), "activate", "A.esp", "--profile", "QA"]), code, status)
+
+    def test_redirected_output_is_utf8_and_never_crashes(self):
+        # A FOMOD group named in Simplified Chinese crashed install-list when stdout was a cp950 pipe (2026-09-26).
+        with tempfile.TemporaryDirectory() as tmp:
+            mo2 = make_mo2(tmp, profiles={"戏 QA": {"modlist": "", "plugins": "", "loadorder": ""}})
+            raw = io.BytesIO()
+            pipe = io.TextIOWrapper(raw, encoding="cp950", errors="strict")
+            with fake_tasklist(), mock.patch.object(sys, "stdout", pipe):
+                code = run(["--mo2", str(mo2), "activate", "戏.esp", "--profile", "戏 QA"])
+                pipe.flush()
+            self.assertEqual(code, 0)
+            self.assertIn("戏 QA: active 戏.esp".encode("utf-8"), raw.getvalue())
 
     def test_interrupted_run_never_reports_pass(self):
         with tempfile.TemporaryDirectory() as tmp:

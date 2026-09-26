@@ -17,6 +17,13 @@ def plugin(name, folder, kind="Optional", flag=None):
             f'<typeDescriptor><type name="{kind}"/></typeDescriptor></plugin>')
 
 
+def typed(name, folder, dependency):
+    """An option that is Recommended when `dependency` holds and Optional otherwise."""
+    return (f'<plugin name="{name}"><description/><files><folder source="{folder}" destination=""/></files><typeDescriptor>'
+            f'<dependencyType><defaultType name="Optional"/><patterns><pattern><dependencies operator="And">{dependency}</dependencies>'
+            f'<type name="Recommended"/></pattern></patterns></dependencyType></typeDescriptor></plugin>')
+
+
 def config(groups, visible="", patterns=""):
     """groups: [(group name, type, [plugin xml])] in one step named 'Main'."""
     body = "".join(f'<group name="{g}" type="{t}"><plugins order="Explicit">{"".join(ps)}</plugins></group>' for g, t, ps in groups)
@@ -83,9 +90,71 @@ class PlanTests(unittest.TestCase):
         decided = ('<visible><dependencies operator="And"><flagDependency flag="never" value="on"/>'
                    '<fileDependency file="x.esp" state="Active"/></dependencies></visible>')
         self.assertEqual(self.plan(config([("Extras", "SelectAny", [plugin("A", "a")])], visible=decided))[0], [])
-        cond = ('<conditionalFileInstalls><patterns><pattern><dependencies operator="And"><gameDependency version="1.6.0"/>'
+        cond = ('<conditionalFileInstalls><patterns><pattern><dependencies operator="And"><fommDependency version="0.13"/>'
                 '</dependencies><files><file source="x" destination="x"/></files></pattern></patterns></conditionalFileInstalls>')
         self.assertAmbiguous(config([("Extras", "SelectAll", [plugin("A", "a")])], patterns=cond))
+
+    def test_game_version_conditions_follow_the_runtime(self):
+        # Papyrus Extender 6.5.2 recommends its DLL by gameDependency (2026-09-26).
+        xml = config([("DLL", "SelectExactlyOne", [typed("For 1.7.104+", "a", '<gameDependency version="1.7"/>'),
+                                                    typed("For 1.8", "b", '<gameDependency version="1.8"/>'), plugin("For 1.5.97", "c")])])
+        self.assertEqual(self.plan(xml).picks, [{"pick": "Main / DLL / For 1.7.104+", "rule": "recommended"}])
+        self.assertAmbiguous(config([("DLL", "SelectExactlyOne", [typed("A", "a", '<gameDependency version="1.7.x"/>'), plugin("B", "b")])]))
+        cond = ('<conditionalFileInstalls><patterns><pattern><dependencies operator="And"><gameDependency version="1.6.0"/>'
+                '</dependencies><files><file source="x" destination="x"/></files></pattern></patterns></conditionalFileInstalls>')
+        self.assertIn(("file", "x", "x"), self.plan(config([("Extras", "SelectAll", [plugin("A", "a")])], patterns=cond))[1])
+        self.assertEqual([modops.version_at_least("1.7.104", v) for v in ("1.7", "1.7.104", "1.7.105", "2", "")],
+                         [True, True, False, False, None])
+
+    def test_plugin_conditions_follow_the_target_profiles(self):
+        # BFCO 3.100.11 recommends each patch when the patched mod's plugin is active (2026-09-26).
+        xml = config([("Patches", "SelectAny", [typed("DMCO patch", "a", '<fileDependency file="Dodge_MCO-DXP.esl" state="Active"/>'),
+                                                 typed("Bow patch", "b", '<fileDependency file="BowRapidCombo.esp" state="Active"/>')])])
+        qa = ({"dodge_mco-dxp.esl", "skyrim.esm"}, {"dodge_mco-dxp.esl", "bowrapidcombo.esp", "skyrim.esm"})
+        self.assertEqual(self.plan(xml, [], {"plugin_states": [qa]}).picks, [{"pick": "Main / Patches / DMCO patch", "rule": "recommended"}])
+        self.assertEqual(self.plan(xml, [], {"plugin_states": [(set(), set())]}).picks, [])
+        self.assertAmbiguous(xml, (), {"plugin_states": [qa, (set(), set())]})  # the profiles disagree
+        self.assertAmbiguous(xml)  # no profile known
+        self.assertEqual([modops.fomod_plugin_state(n, [qa]) for n in ("Dodge_MCO-DXP.esl", "BowRapidCombo.esp", "Other.esp")],
+                         ["Active", "Inactive", "Missing"])
+        for unknown in ("ccBGSSSE001-Fish.esm", "SKSE/Plugins/x.dll", "x.dll"):
+            self.assertIsNone(modops.fomod_plugin_state(unknown, [qa]), unknown)
+        self.assertEqual(modops.fomod_plugin_state("CCOR_Global.esp", [qa]), "Missing")
+        with tempfile.TemporaryDirectory() as tmp:
+            mo2 = make_mo2(tmp, profiles={"QA": {"plugins": "# MO2\n*A.esp\nB.esp\n"}, "Bare": {"modlist": ""}})
+            active, listed = modops.profile_plugin_states(mo2 / "profiles" / "QA")
+            self.assertEqual(sorted(active), sorted(["a.esp"] + [m.lower() for m in modops.BASE_MASTERS]))
+            self.assertEqual(sorted(listed - active), ["b.esp"])
+            self.assertEqual(len(modops.target_plugin_states(mo2, ["QA"])), 1)
+            self.assertIsNone(modops.target_plugin_states(mo2, ["QA", "Bare"]))
+            self.assertIsNone(modops.target_plugin_states(mo2, None))
+
+    def test_preference_can_take_nothing_from_an_optional_group(self):
+        # CoMAP 4.5.0: the owner never installed its caravan markers or config pack (2026-09-26).
+        groups = [("Caravans", "SelectAtMostOne", [plugin("Hidden", "a"), plugin("Visible", "b")]),
+                  ("Configs", "SelectAny", [plugin("Config Pack", "c", "Recommended")])]
+        prefs = {"preferences": [{"mod_glob": "*", "group": "Caravans", "option_substring": None},
+                                 {"mod_glob": "*", "group": "configs", "option_substring": None}]}
+        plan = self.plan(config(groups), [], prefs)
+        self.assertEqual((plan[0], plan[1]), (["Main / Caravans / (none)", "Main / Configs / (none)"], []))
+        self.assertEqual([p["rule"] for p in plan.picks], ["preference:Caravans=none", "preference:configs=none"])
+        self.assertAmbiguous(config([("Look", "SelectExactlyOne", [plugin("Red", "a"), plugin("Blue", "b")])]), (),
+                             {"preferences": [{"mod_glob": "*", "group": "Look", "option_substring": None}]})
+        # A preference decides before option types that depend on what is not modelled.
+        dll = typed("Needs DLL", "d", '<fileDependency file="SKSE/Plugins/x.dll" state="Active"/>')
+        self.assertAmbiguous(config([("Extras", "SelectAtMostOne", [dll, plugin("Plain", "e")])]))
+        prefs = {"preferences": [{"mod_glob": "*", "group": "Extras", "option_substring": "plain"}]}
+        self.assertEqual(self.plan(config([("Extras", "SelectAtMostOne", [dll, plugin("Plain", "e")])]), [], prefs).picks,
+                         [{"pick": "Main / Extras / Plain", "rule": "preference:Extras=plain"}])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rules.json"
+            for value, ok in ((None, True), ("", False), (3, False)):
+                path.write_text(json.dumps({"schema": "modops.rules.v1", "fomod_preferences": [
+                    {"mod_glob": "CoMAP*", "group": "Configs", "option_substring": value}]}), encoding="utf-8")
+                if ok:
+                    self.assertIsNone(modops.load_rules(path)["fomod_preferences"][0]["option_substring"])
+                else:
+                    self.assertRaises(modops.ModopsError, modops.load_rules, path)
 
 
 def make_archive(path, xml=None, files=None):
