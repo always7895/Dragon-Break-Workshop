@@ -239,6 +239,42 @@ class AutoTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in opened.call_args_list], [url])  # never a non-Nexus address
         self.assertIn("1 download pages opened", out.getvalue())
 
+    def test_open_downloads_skips_files_already_downloaded(self):
+        run_dir = self.root / "20260926T000000Z"
+        downloads = self.tmp / "Downloads"
+        run_dir.mkdir(parents=True)
+        downloads.mkdir()
+        items = [{"old": "A 1.0", "name": "A", "source": "nexus", "mod_id": 11, "file_id": 101, "version": "1.1"},
+                 {"old": "B 2.0", "name": "B", "source": "nexus", "mod_id": 22, "file_id": 202, "version": "2.1"}]
+        (run_dir / "download-list.json").write_text(json.dumps(items), encoding="utf-8")
+        (downloads / "A-11-1-1-1700000000.7z").write_bytes(b"x")
+        (downloads / "B-22-2-0-1600000000.7z").write_bytes(b"x")  # an older download of B does not count
+        urls = [modops.nexus_file_url(m, f) for m, f in ((11, 101), (22, 202))]
+        (run_dir / "cycle.json").write_text(json.dumps({
+            "schema": "modops.update-cycle.v1", "overall": "NEEDS_HUMAN", "stages": [],
+            "args": {"list": str(run_dir / "download-list.json"), "downloads": [str(downloads)]},
+            "human_actions": [{"code": "NEXUS_DOWNLOAD", "url": u} for u in urls]}), encoding="utf-8")
+        import webbrowser
+        listed = {11: [{"fileId": 101, "version": "1.1", "file_name": None}], 22: [{"fileId": 202, "version": "2.1", "file_name": None}]}
+
+        def open_downloads():
+            with mock.patch.object(webbrowser, "open") as opened, mock.patch.object(modops.time, "sleep"), \
+                    mock.patch.object(modops, "nexus_files_of", lambda items: listed), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(run(["open-downloads", "--evidence", str(self.root)]), 0)
+            return [c.args[0] for c in opened.call_args_list], out.getvalue()
+        opened, out = open_downloads()
+        self.assertEqual(opened, [urls[1]])
+        self.assertIn("downloaded: A 1.1 (A-11-1-1-1700000000.7z)", out)
+        (downloads / "B-22-2-1-1700000000.7z").write_bytes(b"x")
+        opened, out = open_downloads()
+        self.assertEqual(opened, [])
+        self.assertIn("all 2 files are downloaded", out)
+        (run_dir / "download-list.json").write_text("{broken", encoding="utf-8")  # a damaged list: a stated error, nothing opened
+        with mock.patch.object(webbrowser, "open") as opened, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertNotEqual(run(["open-downloads", "--evidence", str(self.root)]), 0)
+        self.assertEqual(opened.call_count, 0)
+
     def test_next_resumes_an_auto_cycle_with_auto(self):
         run_dir = self.root / "20260926T000000Z"
         run_dir.mkdir(parents=True)

@@ -2574,20 +2574,98 @@ def display_name(text: str) -> str:
     return re.sub(r"[<>:\"/\\|?*]", "", text).strip(" ,.")[:80]
 
 
-def find_download(folders: list[Path], mod_id: int, version: str) -> Path | None:
-    """Newest archive named for this exact mod id and version.
+ARCHIVE_EXT = (".7z", ".zip", ".rar")
+BROWSER_COPY = re.compile(r"\s*\(\d+\)(?=\.[^.]+$)")  # "x (1).7z": a browser's second download of x.7z
+
+
+def plain_archive_name(name) -> bool:
+    """A bare .7z/.zip/.rar file name: no folder, no character Windows file names cannot hold, no padding."""
+    return (isinstance(name, str) and 0 < len(name) <= 255 and name == name.strip() and Path(name).suffix.lower() in ARCHIVE_EXT
+            and not re.search(r"[<>:\"/\\|?*\x00-\x1f]", name))
+
+
+def archives_in(folders: list[Path]) -> list[Path]:
+    return [p for folder in folders if folder.is_dir() for p in folder.iterdir() if p.suffix.lower() in ARCHIVE_EXT and p.is_file()]
+
+
+def download_candidates(folders: list[Path], mod_id: int, version: str) -> dict[Path, str]:
+    """{archive: its file-name part} for every archive named for this exact mod id and version.
 
     Nexus names archives "Name-123-1-0-2-1700000000.7z" (old) or "Name 123 1.0.2 2026-08-31T10-00Z abc.7z" (new).
-    Matching the version as well keeps an older download of the same mod from being installed.
+    Matching the version as well keeps an older download of the same mod from being installed. One mod page often
+    offers several files of one version (SE/AE builds, 2K/4K, patches), so a candidate is not yet the listed file.
     """
     ver = plain_version(version)
     if not ver:
-        return None
+        return {}
     dashed = ver.replace(".", "-")
     pattern = re.compile(rf"(?:^|[-\s]){mod_id}(?:-{re.escape(dashed)}(?:-|$)|\s+v?{re.escape(ver)}(?:\s|$))", re.I)
-    hits = [p for folder in folders if folder.is_dir() for p in folder.iterdir()
-            if p.suffix.lower() in (".7z", ".zip", ".rar") and pattern.search(p.stem)]
+    out = {}
+    for p in archives_in(folders):
+        m = pattern.search(p.stem)
+        if m:
+            out[p] = " ".join(p.stem[:m.start()].casefold().split()).strip(" -_")
+    return out
+
+
+def find_download(folders: list[Path], mod_id: int, version: str) -> Path | None:
+    """Newest archive named for this exact mod id and version (any file of that version; pick_download decides which)."""
+    hits = download_candidates(folders, mod_id, version)
     return max(hits, key=lambda p: p.stat().st_mtime) if hits else None
+
+
+def pick_download(folders: list[Path], item: dict, files: list[dict] | None) -> tuple[Path | None, list[str]]:
+    """(the downloaded archive of a Nexus list entry or None, names of other archives of that mod and version).
+
+    files is the mod's Nexus file list (fileId, version, file_name) or None when unknown (offline). The listed file's
+    archive name (the entry's "archive", else its Nexus file_name) decides; a browser copy "name (1).7z" counts. Without that name,
+    or when the owner's download is named differently, a candidate counts only when it cannot be another file: the
+    mod has exactly one Nexus file of this version, and it is the listed one. Offline nothing else is assumed.
+    """
+    newest = (lambda ps: max(ps, key=lambda p: p.stat().st_mtime))
+    ver = plain_version(str(item["version"]))
+    hits = download_candidates(folders, int(item["mod_id"]), ver)
+    listed = item.get("archive") or next((f.get("file_name") for f in files or [] if f.get("fileId") == item.get("file_id")), None)
+    if listed:
+        exact = [p for p in archives_in(folders) if BROWSER_COPY.sub("", p.name).casefold() == listed.casefold()]
+        if exact:
+            return newest(exact), []
+    same = [f for f in files if plain_version(str(f.get("version") or "")) == ver] if files is not None else []
+    if hits and not item.get("archive") and len(same) == 1 and (not item.get("file_id") or same[0].get("fileId") == item["file_id"]):
+        return newest(hits), []
+    return None, sorted(p.name for p in hits)
+
+
+def nexus_files_of(items: list[dict]) -> dict[int, list[dict]] | None:
+    """{mod id: its Nexus files (fileId, version, file_name)} for the Nexus entries of a download list. With the owner's
+    API key, v1 gives each file's download name; without one, the public v2 API gives ids and versions (its uri is a
+    storage path for newer uploads, so it names the archive only when it looks like one). None when
+    MODOPS_NEXUS_OFFLINE=1 (tests) or Nexus cannot answer; pick_download then falls back to archive names."""
+    mids = sorted({int(i["mod_id"]) for i in items if i.get("source", "nexus") == "nexus"})
+    if not mids or os.environ.get("MODOPS_NEXUS_OFFLINE") == "1":
+        return None
+    out, key = {}, nexus_api_key()
+    try:
+        if key:
+            for mid in mids:
+                files = (nexus_v1(f"games/skyrimspecialedition/mods/{mid}/files.json", key) or {}).get("files")
+                if isinstance(files, list):  # a mod without an answer stays unknown
+                    out[mid] = [{"fileId": f.get("file_id"), "version": f.get("version"), "file_name": f.get("file_name")}
+                                for f in files if isinstance(f, dict)]
+            return out
+        for i in range(0, len(mids), 20):
+            chunk = mids[i:i + 20]
+            data = nexus_query("query { " + " ".join(f"m{j}: modFiles(modId: {mid}, gameId: {NEXUS_GAME_ID}) {{ fileId version uri }}"
+                                                     for j, mid in enumerate(chunk)) + " }")
+            for j, mid in enumerate(chunk):
+                if isinstance(data.get(f"m{j}"), list):  # a mod without an answer stays unknown
+                    out[mid] = [{"fileId": f.get("fileId"), "version": f.get("version"),
+                                 "file_name": f["uri"] if plain_archive_name(f.get("uri")) else None}
+                                for f in data[f"m{j}"] if isinstance(f, dict)]
+    except Exception as exc:  # network or API failure after the retries
+        report().add("NEXUS_FILES_UNAVAILABLE", "warn", "downloads", f"archives matched by name only: {type(exc).__name__}")
+        return None
+    return out
 
 
 # Skyrim SE/AE runtime builds (1.5.97, 1.6.317-1.6.1170, 1.7.99, 1.7.104) named in list titles; never a content version.
@@ -2613,7 +2691,7 @@ def content_version(item: dict) -> tuple[str, bool]:
 
 
 LIST_KEYS = {"old", "name", "mod_id", "file_id", "version", "note", "content_version", "source", "repo", "asset", "tag", "sha256",
-             "lineage", "choose", "state"}
+             "lineage", "choose", "state", "archive"}
 
 
 def validate_list(items) -> list[dict]:
@@ -2633,6 +2711,8 @@ def validate_list(items) -> list[dict]:
         if not isinstance(item.get("old", ""), str):
             bad(i, "old must be a mod name")
         source = item.get("source", "nexus")
+        if "archive" in item and not (source == "nexus" and plain_archive_name(item["archive"])):
+            bad(i, "archive must be the plain .7z/.zip/.rar file name of a Nexus entry")
         if source == "nexus":
             if not isinstance(item.get("mod_id"), int) or item["mod_id"] <= 0:
                 bad(i, "a Nexus entry needs a positive mod_id")
@@ -2675,6 +2755,7 @@ def cmd_install_list(args):
     if not args.dry_run:
         require_tools_closed()
     folders = [Path(f) for f in args.downloads]
+    nexus_files = nexus_files_of(items)
     states = {profile: mod_states(mo2 / "profiles" / profile) for profile in args.profile}
     post = rules["post_install"]
     entries = []
@@ -2701,13 +2782,17 @@ def cmd_install_list(args):
                     row["status"], row["detail"] = "SKIPPED", f"dry run: would fetch {item['repo']} {item['asset']}"
                     print(f"== {name}: {row['detail']}")
                     continue
-                archive = fetch_github(item["repo"], item["asset"], item.get("tag", "latest"), folders[0], item.get("sha256"))
+                archive, others = fetch_github(item["repo"], item["asset"], item.get("tag", "latest"), folders[0], item.get("sha256")), []
             else:
-                archive = find_download(folders, int(item["mod_id"]), plain_version(str(item["version"])))
+                archive, others = pick_download(folders, item, None if nexus_files is None else nexus_files.get(int(item["mod_id"])))
             if archive is None:
                 if target.exists():
                     row["status"], row["detail"] = "SKIPPED", "installed; archive already removed"
                     print(f"== {name}: already installed, skipped")
+                    continue
+                if others:
+                    human("ARCHIVE_UNCONFIRMED", f"{', '.join(others)} may be another file of this version; download the listed file "
+                          "(or remove the other archive)", nexus_file_url(item["mod_id"], item.get("file_id")))
                     continue
                 human("NEXUS_DOWNLOAD", "download this file by hand", nexus_file_url(item["mod_id"], item.get("file_id")))
                 continue
@@ -4962,7 +5047,7 @@ def cmd_cleanup_mods(args):
 # ---------------------------------------------------------------- update-cycle / status / next
 
 NON_BLOCKING_STAGES = ("zhtw",)  # its human actions (untranslated strings) never hold back runtime QA
-NON_BLOCKING_HUMAN = ("NEXUS_DOWNLOAD",)  # a missing download skips that entry; the rest of the update still gets tested
+NON_BLOCKING_HUMAN = ("NEXUS_DOWNLOAD", "ARCHIVE_UNCONFIRMED")  # a missing download skips that entry; the rest still gets tested
 STATUS_RANK = {"NOT_RUN": -1, "SKIPPED": 0, "PASS": 1, "NEEDS_HUMAN": 2, "DEFER": 3, "FAIL": 4, "ROLLBACK_FAILED": 5}
 CYCLE_PILOTS = ("continue-walk-save.json", "t4-animation-combat.json", "t6-stability.json")
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -5310,22 +5395,61 @@ def read_cycle(path) -> dict:
     return cy
 
 
+def default_downloads() -> list[str]:
+    """Where install-list looks for Nexus archives unless told otherwise."""
+    return [str(Path.home() / "Downloads"), str(Path(DEFAULT_MO2) / "downloads")]
+
+
+def cycle_downloads(path: Path) -> list[dict]:
+    """The Nexus files a cycle waits for (its NEXUS_DOWNLOAD and ARCHIVE_UNCONFIRMED actions, each page once), with the
+    archive install-list would pick up from the cycle's download folders (pick_download), if one is there already, and
+    the other archives of that mod and version it would not. An action no download-list entry explains is kept and
+    never counts as downloaded."""
+    cycle = read_cycle(path)
+    opts = cycle.get("args") if isinstance(cycle.get("args"), dict) else {}
+    folders = [Path(f) for f in opts.get("downloads") or default_downloads()]
+    listed = opts.get("list")
+    items = validate_list(read_json_file(Path(listed), "LIST_INVALID")) if listed and Path(listed).is_file() else []
+    by_url = {nexus_file_url(i["mod_id"], i.get("file_id")): i for i in items if i.get("source", "nexus") == "nexus"}
+    actions = [str(h.get("url", "")) for h in cycle.get("human_actions") or []
+               if isinstance(h, dict) and h.get("code") in NON_BLOCKING_HUMAN and str(h.get("url", "")).startswith("https://www.nexusmods.com/")]
+    wanted = [by_url[u] for u in dict.fromkeys(actions) if u in by_url]
+    files = nexus_files_of(wanted) if wanted else None
+    out = {}
+    for url in dict.fromkeys(actions):
+        item = by_url.get(url)
+        found, others = pick_download(folders, item, None if files is None else files.get(int(item["mod_id"]))) if item else (None, [])
+        text = next((h.get("text") for h in cycle["human_actions"] if isinstance(h, dict) and h.get("url") == url), None)
+        out[url] = {"name": item["name"] if item else str(text or url), "version": str(item["version"]) if item else None,
+                    "mod_id": item["mod_id"] if item else None, "file_id": item.get("file_id") if item else None, "url": url,
+                    "downloaded": found.name if found else None, "other_archives": others}
+    return list(out.values())
+
+
 def cmd_open_downloads(args):
-    """Open the Nexus file page of every download the open cycle waits for, so the owner only clicks each one. Nexus
-    serves files to accounts without Premium only through its website; nothing here logs in or clicks for them."""
+    """Open the Nexus file page of every download the open cycle still waits for, so the owner only clicks each one;
+    files already in the download folders are listed, not opened. Nexus serves files to accounts without Premium only
+    through its website; nothing here logs in or clicks for them."""
     path = Path(args.cycle) if args.cycle else open_auto_cycle(Path(args.evidence))
     if path is None:
         print("no open auto cycle")
         return
-    urls = list(dict.fromkeys(h["url"] for h in read_cycle(path).get("human_actions") or []
-                              if isinstance(h, dict) and h.get("code") == "NEXUS_DOWNLOAD" and str(h.get("url", "")).startswith(
-                                  "https://www.nexusmods.com/")))
+    rows = cycle_downloads(path)
+    for r in rows:
+        if r["downloaded"]:
+            print(f"downloaded: {r['name']} {r['version']} ({r['downloaded']})")
+        elif r["other_archives"]:
+            print(f"not the listed file: {', '.join(r['other_archives'])} for {r['name']} {r['version']}")
+    urls = [r["url"] for r in rows if not r["downloaded"]]
     for url in urls:
         print(url)
         if not args.print_only:
             import webbrowser
             webbrowser.open(url)
             time.sleep(0.3)  # keep the tabs in list order
+    if rows and not urls:
+        print(f"all {len(rows)} files are downloaded; run: " + modops_cmd(args.mo2, "auto"))
+        return
     print(f"{len(urls)} download pages" + ("" if args.print_only else " opened") + f"; save the files to Downloads, then run: "
           + modops_cmd(args.mo2, "auto"))
 
@@ -6927,7 +7051,7 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true"); p.add_argument("--install-report", help="write modops.install-report.v1 JSON here")
     p.add_argument("--state", choices=STATES, default="inherit", help="default state of new mods (an entry's own state wins)")
     p.add_argument("--reference", help="snapshot taken before the run; old mods' states are read from it")
-    p.add_argument("--downloads", nargs="+", default=[str(Path.home() / "Downloads"), str(Path(DEFAULT_MO2) / "downloads")]); p.set_defaults(func=cmd_install_list)
+    p.add_argument("--downloads", nargs="+", default=default_downloads()); p.set_defaults(func=cmd_install_list)
     p = sub.add_parser("reconcile"); p.add_argument("--profile", nargs="+", required=True); p.add_argument("--reference")
     p.add_argument("--install-report", required=True); p.add_argument("--scan", help="skse-scan --json output for the new mods' verdicts")
     p.add_argument("--apply", action="store_true"); p.add_argument("--snapshot", help="where to snapshot before writing"); p.set_defaults(func=cmd_reconcile)

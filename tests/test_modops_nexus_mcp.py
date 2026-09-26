@@ -129,7 +129,9 @@ class ToolTests(unittest.TestCase):
             (run / "cycle.json").write_text(json.dumps({"schema": "modops.update-cycle.v1", "stages": [], "overall": "NEEDS_HUMAN",
                                                         "human_actions": human, "args": {"mo2": tmp, "list": str(run / "download-list.json"),
                                                                                          "downloads": [str(downloads)]}}), encoding="utf-8")
-            got = nexus_mcp.pending_downloads({}, Path(tmp) / "auto")
+            listed = {m: [{"fileId": f, "version": v, "file_name": None}] for m, f, v in ((11, 101, "1.1"), (22, 202, "2.1"))}
+            with mock.patch.object(modops, "nexus_files_of", lambda items: listed):
+                got = nexus_mcp.pending_downloads({}, Path(tmp) / "auto")
         self.assertEqual([(d["name"], d["downloaded"]) for d in got["downloads"]], [("A", "A 11 1.1 2026-09-20T10-00Z abc.7z"), ("B", None)])
         self.assertEqual(got["missing"], 1)
         with tempfile.TemporaryDirectory() as tmp:

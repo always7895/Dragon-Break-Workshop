@@ -47,6 +47,71 @@ class ContentVersionTests(unittest.TestCase):
         modops.validate_list([ALF | {"content_version": "9.1.0-beta+2"}])
 
 
+class DownloadPickTests(unittest.TestCase):
+    # Better Jumping NG: one page, one version, an SE and an AE build
+    SE = "Better Jumping NG SE 18967 1.9.5 2026-09-20T10-00Z aaa.7z"
+    AE = "Better Jumping NG AE 18967 1.9.5 2026-09-20T10-01Z bbb.7z"
+    FILES = [{"fileId": 1, "version": "1.9.5", "file_name": SE}, {"fileId": 2, "version": "1.9.5", "file_name": AE}]
+    ITEM = {"name": "Better Jumping NG SE", "mod_id": 18967, "file_id": 1, "version": "1.9.5"}
+
+    def pick(self, names, item=None, files=FILES):
+        with tempfile.TemporaryDirectory() as tmp:
+            for n in names:
+                (Path(tmp) / n).write_bytes(b"x")
+            found, others = modops.pick_download([Path(tmp)], item or self.ITEM, files)
+            return found and found.name, others
+
+    def test_the_listed_archive_wins_and_a_sibling_file_never_counts(self):
+        self.assertEqual(self.pick([self.SE, self.AE]), (self.SE, []))
+        self.assertEqual(self.pick([self.AE]), (None, [self.AE]))  # the AE build is not the listed SE file
+        copy = self.SE.replace(".7z", " (1).7z")
+        self.assertEqual(self.pick([copy]), (copy, []))  # a browser's second download of the same file
+        self.assertEqual(self.pick([self.AE], self.ITEM | {"archive": self.SE}, None), (None, [self.AE]))  # the list names it
+        self.assertEqual(self.pick([self.SE], self.ITEM | {"archive": self.SE}, None), (self.SE, []))
+
+    def test_without_a_listed_name_only_unambiguous_candidates_count(self):
+        renamed = "Better Jumping 18967 1.9.5 2026-09-20T10-00Z ccc.7z"
+        only_se = [dict(self.FILES[0], file_name=None)]
+        self.assertEqual(self.pick([renamed], files=only_se), (renamed, []))  # the mod's only file of 1.9.5 is the listed one
+        no_id = {k: v for k, v in self.ITEM.items() if k != "file_id"}
+        self.assertEqual(self.pick([renamed], item=no_id, files=only_se), (renamed, []))  # no file id, but only one file fits
+        self.assertEqual(self.pick([renamed]), (None, [renamed]))  # the AE file also has 1.9.5
+        self.assertEqual(self.pick([self.AE], files=self.FILES[1:]), (None, [self.AE]))  # the listed file is not on the list
+        self.assertEqual(self.pick([self.AE], files=[]), (None, [self.AE]))  # Nexus lists nothing: nothing is assumed
+        self.assertEqual(self.pick([self.AE], files=None), (None, [self.AE]))  # offline: nothing is assumed
+        self.assertEqual(self.pick(["Better Jumping NG SE 18967 1.9.4 2026-09-01T10-00Z d.7z"]), (None, []))  # older version
+
+    def test_archive_field_is_a_plain_file_name(self):
+        ok = {"name": "x", "mod_id": 1, "version": "1"}
+        modops.validate_list([ok | {"archive": self.SE}])
+        for bad in ("../x.7z", "a/b.zip", "a\\b.zip", "x.exe", " x.7z", "C:x.7z", "", 7):
+            with self.assertRaises(modops.ModopsError, msg=bad):
+                modops.validate_list([ok | {"archive": bad}])
+        with self.assertRaises(modops.ModopsError):
+            modops.validate_list([{"name": "t", "version": "1", "source": "github", "repo": "o/r", "asset": "*.7z", "archive": "t.7z"}])
+
+    def test_nexus_files_come_from_v1_with_a_key_else_v2(self):
+        items = [{"name": "x", "mod_id": 18967, "version": "1.9.5"}, {"name": "g", "version": "1", "source": "github", "repo": "o/r", "asset": "*"}]
+        v1 = {"files": [{"file_id": 1, "version": "1.9.5", "file_name": self.SE, "category_name": "MAIN"}], "file_updates": []}
+        v2 = {"m0": [{"fileId": 1, "version": "1.9.5", "uri": "cb/53/00/cb530099-ac55"}, {"fileId": 2, "version": "1.0", "uri": "Old-18967-1-0.7z"}]}
+        with mock.patch.dict(modops.os.environ, {"MODOPS_NEXUS_OFFLINE": ""}):
+            with mock.patch.object(modops, "nexus_api_key", lambda: "k" * 20), mock.patch.object(modops, "nexus_v1", lambda p, k: v1):
+                self.assertEqual(modops.nexus_files_of(items), {18967: [{"fileId": 1, "version": "1.9.5", "file_name": self.SE}]})
+            with mock.patch.object(modops, "nexus_api_key", lambda: None), mock.patch.object(modops, "nexus_query", lambda q: v2):
+                self.assertEqual(modops.nexus_files_of(items)[18967], [{"fileId": 1, "version": "1.9.5", "file_name": None},  # a storage path
+                                                                        {"fileId": 2, "version": "1.0", "file_name": "Old-18967-1-0.7z"}])
+            with mock.patch.object(modops, "nexus_api_key", lambda: None), mock.patch.object(modops, "nexus_query", lambda q: {"m0": None}):
+                self.assertEqual(modops.nexus_files_of(items), {})  # no answer for the mod: it stays unknown, never "no files"
+            with mock.patch.object(modops, "nexus_api_key", lambda: "k" * 20), mock.patch.object(modops, "nexus_v1", lambda p, k: {}):
+                self.assertEqual(modops.nexus_files_of(items), {})
+
+            def down(q):
+                raise urllib.error.URLError("offline")
+            with mock.patch.object(modops, "nexus_api_key", lambda: None), mock.patch.object(modops, "nexus_query", down):
+                self.assertIsNone(modops.nexus_files_of(items))
+        self.assertIsNone(modops.nexus_files_of(items))  # tests are offline
+
+
 class RulesPostInstallTests(unittest.TestCase):
     def test_clear_paths_only_inside_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -84,11 +149,15 @@ class InstallListTests(unittest.TestCase):
     def set_rules(self, post):
         self.rules.write_text(json.dumps({"schema": "modops.rules.v1", "post_install": post}), encoding="utf-8")
 
-    def run_list(self, items, *extra):
+    def run_list(self, items, *extra, files=None):
+        """files: the Nexus file lists install-list sees; by default each mod lists exactly the entry's file."""
         self.list.write_text(json.dumps(items), encoding="utf-8")
         out = self.tmp / "install-report.json"
-        code = run(["--mo2", str(self.mo2), "--rules", str(self.rules), "--report", str(self.tmp / "stage.json"), "install-list", str(self.list),
-                    "--profile", "QA", "Formal", "--downloads", str(self.downloads), "--install-report", str(out), *extra])
+        listed = files if files is not None else {i["mod_id"]: [{"fileId": i.get("file_id"), "version": i["version"], "file_name": None}]
+                                                    for i in items if i.get("source", "nexus") == "nexus"}
+        with mock.patch.object(modops, "nexus_files_of", lambda entries: listed):
+            code = run(["--mo2", str(self.mo2), "--rules", str(self.rules), "--report", str(self.tmp / "stage.json"), "install-list",
+                        str(self.list), "--profile", "QA", "Formal", "--downloads", str(self.downloads), "--install-report", str(out), *extra])
         return code, json.loads(out.read_text(encoding="utf-8")), json.loads((self.tmp / "stage.json").read_text(encoding="utf-8"))
 
     def test_amr_uses_content_version_and_replaces_per_profile(self):
@@ -125,6 +194,18 @@ class InstallListTests(unittest.TestCase):
         self.assertEqual(stage["human_actions"][0]["url"],
                          "https://www.nexusmods.com/skyrimspecialedition/mods/32349?tab=files&file_id=795423")
         self.assertEqual(stage["status"], "NEEDS_HUMAN")
+
+    def test_another_build_of_the_same_version_is_never_installed(self):
+        wrong = zip_archive(self.downloads / "TrueHUD AE 62775 1.1.10 2026-08-31T16-22Z b.zip", {"TrueHUD.esp": "ae"})
+        files = {62775: [{"fileId": 111, "version": "1.1.10", "file_name": "TrueHUD SE 62775 1.1.10 2026-08-31T16-21Z a.zip"},
+                         {"fileId": 112, "version": "1.1.10", "file_name": wrong.name}]}
+        code, rep, stage = self.run_list([TRUEHUD], files=files)
+        self.assertEqual((code, rep["entries"][0]["status"], stage["human_actions"][0]["code"]), (3, "NEEDS_HUMAN", "ARCHIVE_UNCONFIRMED"))
+        self.assertIn(wrong.name, stage["human_actions"][0]["text"])
+        self.assertFalse((self.mo2 / "mods" / "TrueHUD 1.1.10").exists())
+        right = zip_archive(self.downloads / "TrueHUD SE 62775 1.1.10 2026-08-31T16-21Z a.zip", {"TrueHUD.esp": "se"})
+        code, rep, _ = self.run_list([TRUEHUD], files=files)
+        self.assertEqual((code, rep["entries"][0]["status"], rep["entries"][0]["archive"]), (0, "PASS", str(right)))
 
     def test_partial_failure_exits_nonzero_and_keeps_failed_archive(self):
         zip_archive(self.downloads / "TrueHUD-62775-1-1-10-1788000000.zip", {"readme/": ""})  # nothing to install

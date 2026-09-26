@@ -84,7 +84,8 @@ def mod_files(args: dict) -> dict:
     files = sorted(data.get("modFiles") or [], key=lambda f: f.get("date") or 0)
     shown = [f for f in files if old or f.get("category") in CURRENT]
     return {"mod_id": mid, "files": [{"fileId": f["fileId"], "name": f["name"], "version": f["version"], "category": f["category"],
-                                      "date": day(f.get("date")), "size": f.get("sizeInBytes"), "archive": f.get("uri"),
+                                      "date": day(f.get("date")), "size": f.get("sizeInBytes"),
+                                      "archive": f["uri"] if modops.plain_archive_name(f.get("uri")) else None,  # newer uploads: a storage path
                                       "url": mod_url(mid, f["fileId"])} for f in shown],
             "hidden_old_files": len(files) - len(shown)}
 
@@ -144,23 +145,8 @@ def pending_downloads(args: dict, root: Path = None) -> dict:
     path = modops.open_auto_cycle(Path(root or modops.AUTO_EVIDENCE))
     if path is None:
         return {"cycle": None, "downloads": [], "note": "no open auto cycle"}
-    cycle = modops.read_cycle(path)
-    wanted = {h["url"] for h in cycle.get("human_actions") or [] if isinstance(h, dict) and h.get("code") == "NEXUS_DOWNLOAD"}
-    opts = cycle.get("args") if isinstance(cycle.get("args"), dict) else {}
-    mo2 = Path(opts.get("mo2") or modops.DEFAULT_MO2)
-    folders = [Path(f) for f in opts.get("downloads") or [Path.home() / "Downloads", mo2 / "downloads"]]
-    listed = opts.get("list")
-    items = modops.validate_list(json.loads(Path(listed).read_bytes().decode("utf-8"))) if listed and Path(listed).is_file() else []
-    out = []
-    for item in items:
-        if item.get("source", "nexus") != "nexus":
-            continue
-        url = modops.nexus_file_url(item["mod_id"], item.get("file_id"))
-        if url in wanted:
-            found = modops.find_download(folders, int(item["mod_id"]), modops.plain_version(str(item["version"])))
-            out.append({"name": item["name"], "version": str(item["version"]), "mod_id": item["mod_id"], "file_id": item.get("file_id"),
-                        "url": url, "downloaded": found.name if found else None})
-    return {"cycle": str(path), "overall": cycle.get("overall"), "downloads": out,
+    out = modops.cycle_downloads(path)
+    return {"cycle": str(path), "overall": modops.read_cycle(path).get("overall"), "downloads": out,
             "missing": sum(1 for d in out if not d["downloaded"]),
             "next": "download the missing files on the Nexus website, then run: python tools/modops.py auto"}
 
