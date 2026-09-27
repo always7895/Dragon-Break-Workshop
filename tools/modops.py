@@ -4701,7 +4701,13 @@ def cmd_qa_verdict(args):
     log_path = launch_path.parent / "skse64.log"
     skse_log = log_path.read_bytes().decode("utf-8", "replace") if log_path.is_file() else None
     pilots = [(Path(p).parent.name or p, read_json_file(Path(p), "PILOT_INVALID") if Path(p).is_file() else None) for p in args.pilot or []]
-    frames = frame_stats(Path(args.frames), args.skip_s) if args.frames else None
+    frames = None
+    if args.frames and not Path(args.frames).is_file():
+        # No capture at all (the pilots deferred before the watcher started PresentMon, or it never ran). Performance is
+        # non-blocking, so the rest of the launch still decides the verdict; a malformed capture still fails below.
+        rep.add("FRAMES_MISSING", "warn", args.scene or "", f"{args.frames}: no frame capture from this launch")
+    elif args.frames:
+        frames = frame_stats(Path(args.frames), args.skip_s)
     expect = list(args.expect_loaded or [])
     if args.install_report:
         expect += expected_dlls(mo2, Path(args.install_report), profile)

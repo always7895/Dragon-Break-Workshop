@@ -27,6 +27,13 @@ if ($PSVersionTable.PSEdition -ne 'Core') {
 # powershell -File passes an array parameter as one string, so '|' also separates entries (update-cycle uses this).
 $Pilot = @($Pilot | ForEach-Object { $_ -split '\|' } | Where-Object { $_ })
 $ExpectLoaded = @($ExpectLoaded | ForEach-Object { $_ -split '\|' } | Where-Object { $_ })
+# A bare scenario name means scripts/runtime/scenarios; a missing file stops here, before the game starts (on 2026-09-27
+# relative names resolved against the caller's directory, and every pilot failed only after a full launch).
+$Pilot = @($Pilot | ForEach-Object {
+  $candidate = if ([IO.Path]::IsPathRooted($_)) { $_ } elseif (Test-Path -LiteralPath $_ -PathType Leaf) { $_ } else { Join-Path $PSScriptRoot "scenarios\$_" }
+  if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "pilot scenario not found: $_" }
+  (Resolve-Path -LiteralPath $candidate).ProviderPath
+})
 if (-not $FormalSavesBaseline) { throw 'pass -FormalSavesBaseline or set MODOPS_FORMAL_SAVES_BASELINE: the formal-save check is mandatory' }
 . (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

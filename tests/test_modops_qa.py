@@ -136,6 +136,17 @@ class VerdictTests(unittest.TestCase):
             self.assertEqual(json.loads((out / "verdict.json").read_text(encoding="utf-8"))["status"], "PASS")
             self.assertEqual(run(["--mo2", str(mo2), "--rules", str(rules), "qa-verdict", "--launch", str(out / "result.json"),
                                   "--profile", "Formal"]), 1)  # a launch of another profile
+            # 2026-09-27: the owner was at the PC, the first pilot deferred and PresentMon never started; that is a DEFER
+            # with a missing capture, not a qa-verdict crash.
+            (out / "pilot-t6" / "pilot.json").write_text(json.dumps({"scenario": "t6", "result": "OWNER_ACTIVE"}), encoding="utf-8")
+            self.assertEqual(run(["--mo2", str(mo2), "--rules", str(rules), "qa-verdict", "--launch", str(out / "result.json"),
+                                  "--pilot", str(out / "pilot-t6" / "pilot.json"), "--frames", str(out / "frames.csv"),
+                                  "--scene", "interior"]), 4)
+            codes = [f["code"] for f in json.loads((out / "verdict.json").read_text(encoding="utf-8"))["findings"]]
+            self.assertIn("FRAMES_MISSING", codes)
+            (out / "frames.csv").write_text("not,a,capture\n", encoding="utf-8")  # a malformed capture still fails closed
+            self.assertNotEqual(run(["--mo2", str(mo2), "--rules", str(rules), "qa-verdict", "--launch", str(out / "result.json"),
+                                     "--frames", str(out / "frames.csv")]), 0)
 
     def test_rules_performance_validation(self):
         good = {"min_ratio": 0.9, "baseline": {"interior": {"one_percent_low_fps": 172, "frames_over_50ms": 0}}}
@@ -326,6 +337,14 @@ class PilotIdleGateTests(unittest.TestCase):
         self.assertIn("Where-Object { $_.text -eq $text }", dialog)  # one record per distinct dialog
         self.assertIn("-not $result.Contains('dialog_blocked_s')", text[text.index("foreach ($scenario in $Pilot)") - 200:])
         self.assertIn("[int]$DialogLimitSec = 20", text)  # qa-verdict fails any launch with a dialog (see the dialog case above)
+
+    def test_pilot_scenarios_resolve_before_the_game_starts(self):
+        # 2026-09-27: bare scenario names resolved against the caller's directory, and all three pilots failed only after
+        # a full launch. Bare names now mean scripts/runtime/scenarios, and a missing file throws before Start-QaGame.
+        text = (ROOT / "scripts" / "runtime" / "Invoke-QaLaunch.ps1").read_text(encoding="utf-8-sig")
+        resolve = text.index('throw "pilot scenario not found: $_"')
+        self.assertLess(resolve, text.index("$game = Start-QaGame"))
+        self.assertIn('Join-Path $PSScriptRoot "scenarios\\$_"', text[:resolve])
 
 
 HUD_QUESTION = "Is a red health bar visible near the bottom-left corner of the screen?"
