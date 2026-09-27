@@ -95,16 +95,29 @@ class UpdateChainTests(unittest.TestCase):
         self.assertIsNone(modops.chain_successor(lower, mine, self.APC_UPDATES))
         self.assertIsNone(modops.chain_successor(self.APC[:2], mine, self.APC_UPDATES))  # the chain's end is not listed
 
-    def nexus_check(self, key, v1):
+    def nexus_check(self, key, v1, rules=None):
         with tempfile.TemporaryDirectory() as tmp:
             mo2 = make_mo2(tmp, meta={"Accurate Projectile Collision 2.0.0": {"modid": 188551, "version": "2.0.0", "fileid": 791424}})
             files = [dict(x, description="") for x in self.APC]
             out, lst = Path(tmp) / "rows.json", Path(tmp) / "list.json"
+            extra = []
+            if rules is not None:
+                (Path(tmp) / "rules.json").write_text(json.dumps(dict(rules, schema="modops.rules.v1")), encoding="utf-8")
+                extra = ["--rules", str(Path(tmp) / "rules.json")]
             with mock.patch.object(modops, "nexus_query", lambda q: {"m0": files}), mock.patch.object(modops.time, "sleep"), \
                     mock.patch.object(modops, "nexus_api_key", lambda: key), mock.patch.object(modops, "nexus_v1", v1), \
                     contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(run(["--mo2", str(mo2), "nexus-check", "--json", str(out), "--list-out", str(lst)]), 0)
+                self.assertEqual(run(["--mo2", str(mo2), *extra, "nexus-check", "--json", str(out), "--list-out", str(lst)]), 0)
             return json.loads(out.read_text(encoding="utf-8"))[0], json.loads(lst.read_text(encoding="utf-8"))
+
+    def test_a_mod_held_by_keep_disabled_stays_out_of_the_download_list(self):
+        # Review 2026-09-27: without --enabled-only the list carried the owner-held Nordic UI Clean Start Menu update.
+        v1 = lambda path, key: {"files": [], "file_updates": self.APC_UPDATES}
+        held = {"keep_disabled": [{"mod_glob": "Accurate Projectile*", "reason": "owner holds it"}]}
+        row, items = self.nexus_check("k" * 20, v1, held)
+        self.assertEqual((row["update"]["fileId"], items), (799399, []))  # still reported, not listed
+        dll_only = {"keep_disabled": [{"dll": "AccurateProjectileCollision.dll", "reason": "refused"}]}
+        self.assertEqual(len(self.nexus_check("k" * 20, v1, dll_only)[1]), 1)  # a DLL rule does not hold the mod's updates
 
     def test_nexus_check_follows_the_chain_of_a_retired_file(self):
         calls = []
@@ -175,8 +188,9 @@ class AutoTests(unittest.TestCase):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def auto(self, updates, github=None, nexus_error=None):
+    def auto(self, updates, github=None, nexus_error=None, argv=()):
         def nexus_check(args):
+            self.nexus_args = args
             if nexus_error:
                 raise nexus_error
             Path(args.list_out).write_text(json.dumps(updates), encoding="utf-8")
@@ -188,8 +202,15 @@ class AutoTests(unittest.TestCase):
                 mock.patch.object(modops, "read_cpu", return_value={}), mock.patch.object(modops, "cmd_settings_check"), \
                 mock.patch.object(modops, "cmd_nexus_check", nexus_check), mock.patch.object(modops, "github_check", github or (lambda a: [])), \
                 mock.patch.object(modops, "cmd_update_cycle", lambda a: self.cycles.append(a)), contextlib.redirect_stdout(io.StringIO()) as out:
-            code = run(["auto", "--evidence", str(self.root), "--qa-profile", "QA", "--formal-profile", "Formal"])
+            code = run([*argv, "auto", "--evidence", str(self.root), "--qa-profile", "QA", "--formal-profile", "Formal"])
         return code, out.getvalue()
+
+    def test_auto_passes_its_rules_to_nexus_check(self):
+        # Review 2026-09-27: nexus-check filters held mods with the rules; auto --rules must reach it.
+        rules = self.tmp / "rules.json"
+        rules.write_text(json.dumps({"schema": "modops.rules.v1"}), encoding="utf-8")
+        self.auto([], argv=("--rules", str(rules)))
+        self.assertEqual(self.nexus_args.rules, str(rules))
 
     def test_github_rate_limit_does_not_hold_back_nexus_updates(self):
         def limited(args):

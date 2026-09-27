@@ -677,6 +677,12 @@ def keep_disabled_hit(mo2: Path, mod: str, rules: dict) -> dict | None:
     return None
 
 
+def held_mod(mod: str, rules: dict) -> dict | None:
+    """The rules.keep_disabled mod_glob entry that holds this mod itself, or None. The owner held the mod, so its updates
+    stay out of download lists and install-list; a DLL rule does not hold the mod's updates (a new build may fix it)."""
+    return next((r for r in rules.get("keep_disabled", []) if "mod_glob" in r and name_matches(mod, [r["mod_glob"]])), None)
+
+
 def dll_verdicts(mod_dir: Path, scan: dict | None = None) -> list[str]:
     """Predicted loader verdicts of a mod's SKSE plugins (helper DLLs that are not plugins are left out)."""
     if scan is not None and mod_dir.name in scan:
@@ -940,7 +946,12 @@ def cmd_nexus_check(args):
     if args.json:
         write_json(args.json, rows)
     if getattr(args, "list_out", None):
-        items = update_list(rows)
+        rules = load_rules(getattr(args, "rules", None))
+        held = [r for r in rows if r.get("update") and held_mod(r["mod"], rules)]
+        for r in held:
+            report().add("KEEP_DISABLED_HELD", "info", r["mod"], f"left out of the download list: {held_mod(r['mod'], rules)['reason']}",
+                         rule="keep_disabled")
+        items = update_list([r for r in rows if r not in held])
         atomic_write(Path(args.list_out), (json.dumps(items, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
         print(f"{args.list_out}: {len(items)} updates in the download list")
     for r in rows:
@@ -2894,6 +2905,14 @@ def cmd_install_list(args):
             print(f"== {name}: {text}" + (f" {url}" if url else ""))
 
         try:
+            hold = held_mod(item["old"], rules) if item.get("old") else None
+            if hold:
+                # HELD, not SKIPPED: load_install_report and every later stage read only PASS/SKIPPED rows as installed
+                # replacements, and a held row installed nothing (review 2026-09-27: cleanup-mods could delete the held mod).
+                row["status"], row["detail"] = "HELD", f"held by rules.keep_disabled: {hold['reason']}"
+                report().add("KEEP_DISABLED_HELD", "info", item["old"], row["detail"], rule="keep_disabled")
+                print(f"== {name}: {row['detail']}")
+                continue
             if source == "github":
                 if args.dry_run:
                     row["status"], row["detail"] = "SKIPPED", f"dry run: would fetch {item['repo']} {item['asset']}"
@@ -7156,7 +7175,7 @@ def auto_checks(args, qa: str, run: Path) -> list[dict]:
     cmd_settings_check(argparse.Namespace(mo2=args.mo2, profile=qa, hardware=str(run / "hardware.json"), apply=False))
     print("== nexus-check")
     listing = run / "download-list.json"
-    cmd_nexus_check(argparse.Namespace(mo2=args.mo2, profile=qa, json=str(run / "nexus-check.json"), dll_only=False,
+    cmd_nexus_check(argparse.Namespace(mo2=args.mo2, rules=getattr(args, "rules", None), profile=qa, json=str(run / "nexus-check.json"), dll_only=False,
                                        enabled_only=True, newer_only=True, list_out=str(listing)))
     print("== github-check")
     items = json.loads(listing.read_bytes().decode("utf-8"))

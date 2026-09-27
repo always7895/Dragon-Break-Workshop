@@ -176,6 +176,20 @@ class InstallListTests(unittest.TestCase):
                          "# h\n+Animation Motion Revolution 1.5.4\n+TrueHUD\n")
         self.assertEqual((self.mo2 / "profiles" / "QA" / "plugins.txt").read_text(encoding="utf-8"), "")  # plugins are not forced active
 
+    def test_an_update_of_a_held_mod_is_not_installed(self):
+        # Review 2026-09-27: an update list passed to install-list could install the successor of an owner-held mod.
+        self.rules.write_text(json.dumps({"schema": "modops.rules.v1", "keep_disabled": [
+            {"mod_glob": "Animation Motion*", "reason": "owner holds it"}]}), encoding="utf-8")
+        before = (self.mo2 / "profiles" / "QA" / "modlist.txt").read_bytes()
+        code, rep, stage = self.run_list([AMR])
+        self.assertEqual((code, rep["entries"][0]["status"]), (0, "HELD"))
+        self.assertIn("held by rules.keep_disabled", rep["entries"][0]["detail"])
+        # Not an installed replacement for reconcile, cleanup-mods or overlay-sync (second review: cleanup could delete the held mod).
+        self.assertEqual(modops.load_install_report(self.tmp / "install-report.json"), [])
+        self.assertFalse((self.mo2 / "mods" / "Animation Motion Revolution 1.5.4").exists())
+        self.assertEqual((self.mo2 / "profiles" / "QA" / "modlist.txt").read_bytes(), before)
+        self.assertIn("KEEP_DISABLED_HELD", [f["code"] for f in stage["findings"]])
+
     def test_old_mod_lookup_ignores_case_and_warns_when_absent(self):
         code, rep, stage = self.run_list([AMR | {"old": "animation motion REVOLUTION"}])
         self.assertEqual((code, rep["entries"][0]["replaced"]), (0, {"QA": "Animation Motion Revolution"}))
