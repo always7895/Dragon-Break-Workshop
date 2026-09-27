@@ -8,10 +8,11 @@ from pathlib import Path
 
 from mo2fixture import fake_tasklist, make_mo2, modops, run
 
+ROOT = Path(__file__).resolve().parents[1]
 TMOD = "CHT - Updated Mod Translations"
 TR = "Interface/Translations/Mod_english.txt"
 RULES = {"schema": "modops.rules.v1", "translation_mod": TMOD, "glossary": {"Dragonborn": "龍裔"},
-         "untranslatable": ["\\$\\w+", "[\\W\\d_]*"]}
+         "untranslatable": ["\\$\\w+", "[\\W\\d_]*"], "zhtw_terms": {"默認": "預設", "圖標": "圖示"}, "zhtw_terms_ok": ["地圖標"]}
 
 
 def tr(rows):
@@ -43,10 +44,33 @@ class ValidatorTests(unittest.TestCase):
             ("Hi", "這是一段非常非常長而且完全不必要的翻譯文字", ["LENGTH_RATIO"]),
             ("Enable", "", ["EMPTY"]),
             ("50% damage", "50%傷害", []),
+            # 2026-09-27: Mainland terms in the SkyUI overlay (默認值, 圖標); 地圖標記 (map marker) only contains 圖標.
+            ("Default: {}", "默認值：{}", ["MAINLAND:默認"]),
+            ("Default: {}", "預設值：{}", []),
+            ("Icon Size", "圖標大小", ["MAINLAND:圖標"]),
+            ("Map Markers", "地圖標記", []),
         ]
         for source, target, expected in cases:
             with self.subTest(source=source, target=target):
                 self.assertEqual(self.check(source, target), expected)
+
+    def test_shipped_terms_leave_taiwan_usage_alone(self):
+        # Review 2026-09-27: 保存, 打開, 重置, 消息, 信息 and 設置 are also correct Taiwan words, so the shipped map holds only
+        # terms without a Taiwan use; these phrases must pass with the production rules.
+        rules = modops.load_rules(str(ROOT / "config" / "modops-rules.json"))
+        for text in ("食物保存期限", "打開寶箱", "重置技能點數", "設置營地", "帝國常規軍", "禁用魔法", "最新消息", "地圖標記：最大尺寸",
+                     "增加載重上限", "世界面臨毀滅", "酒館菜單"):  # second review: cross-word matches of kept terms
+            with self.subTest(text=text):
+                self.assertEqual(modops.mainland_terms(text, rules), [])
+        self.assertEqual(modops.mainland_terms("地圖標記與圖標大小，默認值", rules), ["默認", "圖標"])  # a mask covers only its phrase
+
+    def test_term_rules_are_validated(self):
+        for bad in ({"默認": ""}, {"設置": "設置值"}, ["默認"], {"": "預設"}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(modops.ModopsError):
+                    modops._term_map(bad, "zhtw_terms")
+        with self.assertRaises(modops.ModopsError):
+            modops._phrases([""], "zhtw_terms_ok")
 
     def test_added_simplified_characters_are_not_in_big5(self):
         legacy = set("与听")  # in the original list, kept although Big5 has them
@@ -91,6 +115,14 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(rows[0]["id"], modops.queue_id("interface/translations/mod_english.txt", "$B"))
         self.export("again.jsonl")
         self.assertEqual((self.tmp / "queue.jsonl").read_bytes(), (self.tmp / "again.jsonl").read_bytes())
+
+    def test_export_queues_mainland_terms(self):
+        (self.mo2 / "mods" / "Overlay" / TR).write_bytes(tr([("$A", "拿取"), ("$F", "默認值：{}"), ("$G", "地圖標記")]))
+        rows = self.export()
+        self.assertEqual([(r["key"], r["source"]) for r in rows], [("$F", "默認值：{}")])
+        code, stage = self.cli("zhtw-check", "--profile", "QA")
+        self.assertEqual(code, 0)
+        self.assertIn("1 Mainland-term", " ".join(f["detail"] for f in stage["findings"] if f["code"] == "ZHTW_UNTRANSLATED"))
 
     def test_export_adds_overlay_sync_leftovers_once(self):
         log = self.tmp / "overlay-log.json"

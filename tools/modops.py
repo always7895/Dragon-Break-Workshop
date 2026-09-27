@@ -11,7 +11,7 @@ Subcommands:
   fetch-github   download one GitHub release asset, verified against its published digest or a pinned SHA256
   plugins-check  find active plugins with missing or later-loading masters, and plugins missing from plugins.txt
   overrides      list files of a mod that higher-priority enabled mods override (stale overlays after an update)
-  zhtw-check     report interface translation strings still in English or with Simplified-only characters
+  zhtw-check     report interface translation strings still in English, with Simplified-only characters or Mainland terms
   zhtw-queue     export untranslated strings as a queue; import validated translations into the translation mod
   zhtw-translate translate a queue with a local OpenAI-compatible model (loopback only); output is validated
   retranslate    rebuild a translated plugin from the updated original, copying only its text fields
@@ -319,6 +319,20 @@ def _glossary(value, key):
     return value
 
 
+def _term_map(value, key):
+    # A Taiwan term must not contain its Mainland term, or a fixed string would still fail the check.
+    if not isinstance(value, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip() and k not in v
+                                              for k, v in value.items()):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must map Mainland terms to different zh-TW terms that do not contain them")
+    return value
+
+
+def _phrases(value, key):
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be a list of non-empty phrases")
+    return value
+
+
 def _regexes(value, key):
     if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
         raise ModopsError("RULES_INVALID", f"rules: {key} must be a list of regular expressions")
@@ -414,13 +428,13 @@ RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "trans
                 "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install,
                 "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs,
                 "owner_wins": _key_rules, "preserve_keys": _key_rules, "new_wins": _key_rules, "glossary": _glossary, "untranslatable": _regexes,
-                "generators": _generators, "known_rejected": _globs, "performance": _performance,
+                "zhtw_terms": _term_map, "zhtw_terms_ok": _phrases, "generators": _generators, "known_rejected": _globs, "performance": _performance,
                 "formal_only": _globs, "never_delete": _globs, "update_cycle": _update_cycle, "qa_profile": _text,
                 "formal_profile": _text}
 RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
                   "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {},
                   "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": [], "new_wins": [], "glossary": {},
-                  "untranslatable": [], "generators": {}, "known_rejected": [], "performance": {}, "formal_only": [],
+                  "untranslatable": [], "zhtw_terms": {}, "zhtw_terms_ok": [], "generators": {}, "known_rejected": [], "performance": {}, "formal_only": [],
                   "never_delete": [], "update_cycle": list(CYCLE_STAGES), "qa_profile": "", "formal_profile": ""}
 
 
@@ -1702,22 +1716,24 @@ def cmd_zhtw_check(args):
     The game runs in English language mode with Traditional Chinese text, so every *_ENGLISH.txt that wins in the
     VFS is what players read.
     """
-    mo2 = Path(args.mo2)
+    mo2, rules = Path(args.mo2), load_rules(args.rules)
     winners = {rel: path for rel, (_, path) in translation_winners(mo2, args.profile).items()}
     files, total_left = [], 0
     for name, path in sorted(winners.items()):
         rows = read_translation(path)
         english = [k for k, v in rows if re.search(r"[A-Za-z]{3}", v) and not re.search(r"[㐀-鿿]", v)]
         simplified = [k for k, v in rows if SIMPLIFIED_ONLY & set(v)]
+        mainland = [k for k, v in rows if mainland_terms(v, rules)]
         total_left += len(english)
-        files.append({"file": name, "mod": path.parts[len((mo2 / "mods").parts)], "strings": len(rows),
-                       "english": len(english), "simplified": len(simplified), "examples": (english + simplified)[:args.show]})
+        files.append({"file": name, "mod": path.parts[len((mo2 / "mods").parts)], "strings": len(rows), "english": len(english),
+                      "simplified": len(simplified), "mainland": len(mainland), "examples": (english + simplified + mainland)[:args.show]})
     for r in files:
-        if r["english"] or r["simplified"]:
-            report().add("ZHTW_UNTRANSLATED", "warn", r["file"], f"{r['english']} English, {r['simplified']} Simplified of {r['strings']} ({r['mod']})")
-            print(f"{r['english']:4} EN {r['simplified']:3} SC /{r['strings']:4}  {r['file']}  ({r['mod']})  {r['examples']}")
-    print(f"{len(files)} translation files, {sum(1 for r in files if not r['english'] and not r['simplified'])} fully Chinese, "
-          f"{total_left} English strings left")
+        if r["english"] or r["simplified"] or r["mainland"]:
+            report().add("ZHTW_UNTRANSLATED", "warn", r["file"], f"{r['english']} English, {r['simplified']} Simplified, "
+                         f"{r['mainland']} Mainland-term of {r['strings']} ({r['mod']})")
+            print(f"{r['english']:4} EN {r['simplified']:3} SC {r['mainland']:3} CN /{r['strings']:4}  {r['file']}  ({r['mod']})  {r['examples']}")
+    print(f"{len(files)} translation files, {sum(1 for r in files if not (r['english'] or r['simplified'] or r['mainland']))} fully zh-TW, "
+          f"{total_left} English strings left, {sum(r['mainland'] for r in files)} with Mainland terms (rules.zhtw_terms)")
     if args.json:
         write_json(args.json, files)
 
@@ -1755,7 +1771,16 @@ def validate_translation(source: str, target, rules: dict) -> list[str]:
     for term, zh in rules.get("glossary", {}).items():
         if re.search(r"(?<![A-Za-z])" + re.escape(term) + r"(?![A-Za-z])", source, re.I) and zh not in target:
             errors.append("GLOSSARY:" + term)
+    errors += ["MAINLAND:" + term for term in mainland_terms(target, rules)]
     return errors
+
+
+def mainland_terms(text: str, rules: dict) -> list[str]:
+    """rules.zhtw_terms keys (Mainland usage such as 默認 or 菜單) found in `text`. Phrases in rules.zhtw_terms_ok are
+    correct Taiwan usage that merely contain a term (地圖標記, map marker, contains 圖標) and are masked first."""
+    for phrase in rules.get("zhtw_terms_ok", []):
+        text = text.replace(phrase, "\0")
+    return [term for term in rules.get("zhtw_terms", {}) if term in text]
 
 
 def queue_id(file: str, key: str) -> str:
@@ -1796,8 +1821,9 @@ def write_jsonl(path: Path, rows):
 
 
 def export_queue(mo2: Path, profile: str, rules: dict, overlay_logs=()) -> tuple[list[dict], int]:
-    """(queue rows, excluded count): winning translation keys still in English or with Simplified characters, plus
-    the keys overlay-sync left in English. Keys or texts matching rules.untranslatable are left out."""
+    """(queue rows, excluded count): winning translation keys still in English, with Simplified characters or with
+    Mainland terms (rules.zhtw_terms), plus the keys overlay-sync left in English. Keys or texts matching
+    rules.untranslatable are left out."""
     rows, seen, excluded = [], set(), 0
 
     def add(file, mod, key, source, current):
@@ -1813,7 +1839,7 @@ def export_queue(mo2: Path, profile: str, rules: dict, overlay_logs=()) -> tuple
 
     for rel, (mod, path) in sorted(translation_winners(mo2, profile).items()):
         for key, value in read_translation(path):
-            if (re.search(r"[A-Za-z]{3}", value) and not has_cjk(value)) or SIMPLIFIED_ONLY & set(value):
+            if (re.search(r"[A-Za-z]{3}", value) and not has_cjk(value)) or SIMPLIFIED_ONLY & set(value) or mainland_terms(value, rules):
                 add(rel, mod, key, value, value)
     for log in overlay_logs:
         data = json.loads(Path(log).read_bytes().decode("utf-8"))
@@ -2051,9 +2077,11 @@ def translate_batch(args, rows: list[dict], rules: dict, usage: dict, retry_erro
     glossary = rules.get("glossary", {})
     payload = [{"id": r["id"], "text": r["source"]} | ({"previous_errors": retry_errors[r["id"]]} if retry_errors else {}) for r in rows]
     system = LLM_SYSTEM + (" Use these fixed terms: " + json.dumps(glossary, ensure_ascii=False) if glossary else "")
+    terms = rules.get("zhtw_terms", {})
+    system += (" Use Taiwan wording, never the Mainland term on the left: " + json.dumps(terms, ensure_ascii=False) if terms else "")
     if retry_errors:
         system += (" Your previous answer for these rows failed validation; previous_errors lists the codes "
-                   "(PLACEHOLDER, SIMPLIFIED, NO_CJK, WHITESPACE, LENGTH_RATIO, RAW_CONTROL, GLOSSARY:<term>).")
+                   "(PLACEHOLDER, SIMPLIFIED, NO_CJK, WHITESPACE, LENGTH_RATIO, RAW_CONTROL, GLOSSARY:<term>, MAINLAND:<term>).")
     content = llm_chat(args.endpoint, args.model, [{"role": "system", "content": system},
                                                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}], args.timeout, usage)
     answer = first_json_array(content) if content is not None else None
