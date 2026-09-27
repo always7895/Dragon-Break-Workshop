@@ -42,7 +42,7 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
 6. **Drive the game with the keyboard** when you need manual steps.
    - `qa_keys.py <tokens> --out shot.png` (decider venv Python) sends keys, clicks (`click:left`) or relative mouse moves (`mouse:dx,dy`), then saves one screenshot.
    - Menus take relative mouse input at about 1 unit per pixel of a 1280-wide screenshot. The cursor starts at the screen center; nudge, screenshot, then click.
-   - In the journal, reach the System tab and MCM (模組配置) by clicking.
+   - MCM by keyboard (2026-09-27): `Esc` opens the journal on the System page (a first-time tutorial box closes with `Tab`), `Down` x5 selects 模組配置, `Enter` opens it. The mod list is alphabetical; `Down`/`Up` move and `Enter` opens a mod and then a page. Hovering an option with `mouse:dx,dy` shows its help text at the bottom; don't click, that toggles it. The vision model can't read Chinese, so the controller reads the text off the screenshots.
    - Skyrim reads DirectInput, so use `Send-QaKey` (hardware scan codes).
    - Main menu: `Enter` selects the highlighted `繼續`; a second `Enter` confirms `從最近的存檔繼續遊戲嗎？`. Loading a save takes about 60 s.
    - Movement: `Send-QaKey W 2000` walks forward for 2 s. `F5` quicksaves.
@@ -71,6 +71,7 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
   `PresentMon-2.6.0-x64.exe --process_name SkyrimSE.exe --output_file frames.csv --timed 180 --terminate_after_timed --no_console_stats --stop_existing_session`
   together with `qa_pilot.py scenarios/t6-stability.json --duration 150`.
 - In one launch (2026-09-26): `Invoke-QaLaunch.ps1 -Pilot "continue-walk-save.json|reset-riverwood-noon.json|t6-stability.json" -Frames frames.csv -Scene exterior`, with a background watcher that starts the PresentMon command 15 s after `pilot-t6-stability` appears in the output folder. From PowerShell 7 pass the arguments as one quoted string; the script drops PowerShell 7's module paths itself.
+- 2026-09-27, interior (Sleeping Giant Inn at noon via `reset-sleeping-giant-noon.json`, 120 s of frames after the 30 s skip): 240.0 FPS average, 1 % low 194.0, p99 4.65 ms, max 9.11 ms, no frames over 50 ms. Evidence: `private-evidence/project-final/evidence/t6-interior-mcm-20260927/`.
 - 2026-09-26 after the 16-mod update, Winged Hussar 1.3 and the EngineFixes #98 setting (Riverwood noon, 150 s): 235.0 FPS average, 1 % low 127.3, p99 5.99 ms, no frames over 50 ms. No regression against the exterior baseline. Evidence: `private-evidence/project-final/evidence/t6-perf-20260926/`.
 - `python tools/modops.py qa-verdict --launch result.json --frames frames.csv --scene interior|exterior` drops the first 30 s and reports average FPS, 1 % low, p99 and frames over 50 ms from `MsBetweenPresents`. Against `rules.performance` (baseline below, `min_ratio` 0.9) a regression is a non-blocking `PERF_REGRESSION` warning. Compare `MsCPUBusy` with `MsGPUBusy` to find the bottleneck.
 - Baseline (2026-09-25, 4K 240 Hz borderless, RTX 5090 with VRAM free):
@@ -93,9 +94,8 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
 - **Tutorial boxes and Esc (2026-09-26):** the QA character is level 1, so first-time tutorial boxes ("耐力低下", "生命低下", the journal tutorial; all say "Tab 離開") hide the HUD mid-scenario. Scenarios answer a HUD that is gone for several ticks in a row with Tab (`"no": {"keys": ["Tab"], "after": N, "min_p": 0.6}` in `qa_pilot.py`): the streak breaks on any frame below 0.6, and 0.6 rather than the scenario's 0.75 because the boxes show up on dark night frames too. A Tab on a wrong guess opens the tween menu, and the next streak closes it again. Never send Esc while in the world: item text on the right side once looked like a menu list to the model, and Esc opened the system menu. While the model is unsure about the HUD, turning the camera a little gives it a new view and walks the character off walls.
 - **Start On Save (po3):** it auto-loads the last save while the main menu is still opening. With the current modlist this crashed in AI package code (`claude-updates-02/launch1`), so keep it disabled; the same save loads fine through Continue.
 
-## Status (2026-09-25)
+## Status (2026-09-27)
 
-- OAR 3.2.1 (now named `Open Animation Replacer 3.2.1`), Community Shaders 1.9.1 and Engine Fixes 7.0.21 load on 1.7.104, and the white textures are fixed (`claude-oar-canary-01`, `claude-cs191-01`).
-- T1, T2 and T3: PASS. T5 and T6: partial.
-- T4: BDI is enabled again, but the animation mods still wait for Nexus-only updates (Precision, TrueHUD, TDM, AMR, PAI).
-- Next: install the Nexus downloads, rerun Pandora and PGPatcher, then copy the QA profile's lists to the formal profile.
+- T1–T6 PASS on the current stack: T4 in the reenable cycle (`private-evidence/auto/20260926T134700Z-reenable-17/runtime-2`), T6 exterior on 2026-09-26 and interior on 2026-09-27, T5 with the SkyUI MCM text 預設值：開啟 seen in game on 2026-09-27.
+- OAR 3.2.1 (`Open Animation Replacer 3.2.1`), Community Shaders 1.9.1 and Engine Fixes 7.0.21 load on 1.7.104 and the white textures are fixed (2026-09-25, `claude-oar-canary-01`, `claude-cs191-01`).
+- Mods still disabled for lack of a 1.7.104 build are listed in `.pi/HANDOFF.md`. `auto` checks only enabled mods, so look for their builds with `python tools/modops.py nexus-check --profile <QA> --newer-only` (without `--enabled-only` it includes disabled mods) or by hand on GitHub, and run the skyrim-mod-update skill's loader prediction before enabling one.
