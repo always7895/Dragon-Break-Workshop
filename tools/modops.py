@@ -4805,6 +4805,10 @@ def judge_launch(rep: StageReport, launch: dict, skse_log: str | None, pilots: l
         rep.add("GAME_LEFT_RUNNING", "warn", "launch", "KeepRunning: the game was not closed by Stop-QaGame")
     if launch.get("remaining"):
         rep.add("PROCESSES_REMAINING", "error", "launch", f"still running after Stop-QaGame: {launch['remaining']}")
+    if "game_stop" in launch and (launch["game_stop"] != "closed" or launch.get("game_exit_code") != 0):
+        # Warn only until real closes show the game's normal exit code; qa-roundtrip already demands 'closed' with 0.
+        rep.add("GAME_STOP_ABNORMAL", "warn", "launch", f"Stop-QaGame ended the game as {launch['game_stop']!r} with exit code "
+                f"{launch.get('game_exit_code')!r}")
     for d in launch.get("dialogs") or []:
         rep.add("DIALOG", "error", f"{d.get('at_s')} s" if isinstance(d, dict) else "", d.get("text") if isinstance(d, dict) else str(d))
     if skse_log is not None:
@@ -5099,6 +5103,177 @@ def cmd_stray_saves(args):
     if args.json:
         write_json(args.json, result)
     print(json.dumps(result, ensure_ascii=False))
+
+
+def ess_header(path: Path) -> dict:
+    """The uncompressed header of a Skyrim SE save: player, level, location (raw bytes as hex: the game writes it in its
+    own code page), play time (the header's 'game date' field, H.MM.SS played) and race. Malformed input fails closed."""
+    data = Path(path).read_bytes()[:8192]
+    if data[:13] != b"TESV_SAVEGAME":
+        raise ModopsError("SAVE_INVALID", f"{path}: not a Skyrim save")
+    try:
+        pos = 13
+        size, version, number = struct.unpack_from("<III", data, pos)
+        pos += 12
+        if version != 12:  # Skyrim SE / AE saves; another layout is not guessed at
+            raise ModopsError("SAVE_INVALID", f"{path}: save version {version}, expected 12")
+
+        def field():
+            nonlocal pos
+            n = struct.unpack_from("<H", data, pos)[0]
+            if pos + 2 + n > len(data):
+                raise ModopsError("SAVE_INVALID", f"{path}: header field runs past the end")
+            raw = data[pos + 2:pos + 2 + n]
+            pos += 2 + n
+            return raw
+
+        name = field().decode("utf-8", "replace")
+        level = struct.unpack_from("<I", data, pos)[0]
+        pos += 4
+        location, played, race = field(), field().decode("ascii"), field().decode("ascii")
+        # sex u16, current and level-up experience f32, FILETIME, screenshot width and height u32, compression u16
+        if pos + 28 != 17 + size or 17 + size > len(data):
+            raise ModopsError("SAVE_INVALID", f"{path}: header fields end at {pos + 28}, the header says {17 + size}")
+    except (struct.error, UnicodeDecodeError) as exc:
+        raise ModopsError("SAVE_INVALID", f"{path}: malformed header ({exc})") from None
+    m = re.fullmatch(r"(\d+)\.([0-5]\d)\.([0-5]\d)", played)
+    if not m:
+        raise ModopsError("SAVE_INVALID", f"{path}: play time {played!r} is not H.MM.SS")
+    h, mi, s = map(int, m.groups())
+    return {"file": Path(path).name, "version": version, "save_number": number, "name": name, "level": level,
+            "location_hex": location.hex(), "played": played, "played_s": h * 3600 + mi * 60 + s, "race": race}
+
+
+def launch_window(path: Path) -> tuple[dict, float, float]:
+    launch = json.loads(Path(path).read_bytes().decode("utf-8-sig"))
+    if not isinstance(launch, dict):
+        raise ModopsError("LAUNCH_INVALID", f"{path}: not a launch result")
+    try:
+        start = datetime.datetime.fromisoformat(launch["started"]).timestamp()
+        end = datetime.datetime.fromisoformat(launch["finished"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        raise ModopsError("LAUNCH_INVALID", f"{path}: needs started and finished times") from None
+    return launch, start, end
+
+
+def skse_save_events(text: str) -> list[tuple[str, str]]:
+    """(kind, save name) in order from an skse64.log: 'save name is X' followed by SKSE message 2 (PreLoadGame) is a
+    load of X, by message 4 (SaveGame) a save, by 5 a deletion. A load goes on to 'loaded' when SKSE then reads X's
+    co-save ('loading co-save') and to 'post_load' at the next message 3 (PostLoadGame): the load completed."""
+    events, pending = [], None
+    for line in text.splitlines():
+        line = line.strip()
+        m = re.match(r"save name is (.+)$", line)
+        if m:
+            pending = m.group(1).strip()
+            continue
+        m = re.match(r"dispatch message \((\d+)\) to plugin listeners", line)
+        if m and pending:
+            kind = {"2": "load", "4": "save", "5": "delete"}.get(m.group(1))
+            if kind:
+                events.append((kind, pending))
+            pending = None
+        elif line == "loading co-save" and events and events[-1][0] == "load":
+            events.append(("loaded", events[-1][1]))
+        elif m and m.group(1) == "3" and events and events[-1][0] == "loaded":
+            events.append(("post_load", events[-1][1]))
+    return events
+
+
+def launch_problems(launch: dict, path: Path) -> list[str]:
+    """Why an observed launch cannot carry acceptance evidence: its verdict, exit, crash logs or formal-save checks."""
+    bad = []
+    verdict = path.parent / "verdict.json"
+    try:
+        status = json.loads(verdict.read_bytes().decode("utf-8-sig")).get("status")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+        status = None
+    if status != "PASS":
+        bad.append(f"verdict {status!r}")
+    if launch.get("keep_running") or "exited_after_s" in launch or launch.get("crash_logs") or launch.get("remaining"):
+        bad.append("kept running, exited on its own, crashed or left processes")
+    if launch.get("game_stop") != "closed" or launch.get("game_exit_code") != 0:
+        bad.append(f"game stop {launch.get('game_stop')!r} with exit code {launch.get('game_exit_code')!r}, not 'closed' with 0")
+    for k in ("formal_saves_before", "formal_saves_after"):
+        if not isinstance(launch.get(k), dict) or launch[k].get("pass") is not True:
+            bad.append(f"{k} not PASS")
+    return bad
+
+
+def cmd_qa_roundtrip(args):
+    """T3 save round-trip across two observed launches, both qualified (verdict PASS, no crash, formal saves intact).
+    Launch A's last save is the last SaveGame in its skse64.log and its game closed cleanly (close request accepted,
+    exit code 0); launch B's skse64.log shows that save as its first load, and B's first save after it has the same
+    character and a play time continuing A's save within B's running time."""
+    saves = Path(args.mo2) / "profiles" / args.profile / "saves"
+    a, a_start, a_end = launch_window(Path(args.before))
+    b, b_start, b_end = launch_window(Path(args.after))
+    rep = report()
+    result = {"before": str(args.before), "after": str(args.after), "a_stop": a.get("game_stop"), "a_exit_code": a.get("game_exit_code")}
+    for name, launch, path in (("A", a, Path(args.before)), ("B", b, Path(args.after))):
+        if launch.get("profile") != args.profile:
+            rep.add("ROUNDTRIP_PROFILE", "error", str(path), f"launch {name} is not of {args.profile}")
+        for why in launch_problems(launch, path):
+            rep.add("ROUNDTRIP_LAUNCH_NOT_QUALIFIED", "error", str(path), f"launch {name}: {why}")
+    if b_start <= a_end:
+        rep.add("ROUNDTRIP_ORDER", "error", str(args.after), "launch B must start after launch A finished")
+    ess = sorted(saves.glob("*.ess"), key=lambda p: p.stat().st_mtime) if saves.is_dir() else []
+    between = [p for p in ess if a_end < p.stat().st_mtime < b_start]
+    if between:
+        rep.add("ROUNDTRIP_SAVE_BETWEEN", "error", between[-1].name, "a save was written between the launches")
+    logs = {}
+    for name, path in (("A", Path(args.before)), ("B", Path(args.after))):
+        log = path.parent / "skse64.log"
+        logs[name] = skse_save_events(log.read_bytes().decode("utf-8", "replace")) if log.is_file() else None
+        if logs[name] is None:
+            rep.add("ROUNDTRIP_NO_SKSE_LOG", "error", str(log), f"launch {name} has no skse64.log to show its loads and saves")
+    a_saved = [n for kind, n in logs.get("A") or [] if kind == "save"]
+    b_events = logs.get("B") or []
+    first_save = next((i for i, (kind, _) in enumerate(b_events) if kind == "save"), None)
+    before_save = b_events[:first_save] if first_save is not None else b_events
+    # Exactly one load before B's first save, and it completed: PreLoadGame, the co-save read, PostLoadGame.
+    kinds = [kind for kind, _ in before_save]
+    b_loaded = before_save[0][1] if kinds == ["load", "loaded", "post_load"] else None
+    b_first_saved = b_events[first_save][1] if first_save is not None else None
+    result |= {"a_last_saved": a_saved[-1] if a_saved else None, "b_loaded": b_loaded, "b_events_before_first_save": before_save,
+               "b_first_saved": b_first_saved}
+
+    def within(name, start, end):
+        p = saves / f"{name}.ess"
+        return p.is_file() and start <= p.stat().st_mtime <= end
+
+    if logs.get("A") is not None and logs.get("B") is not None:
+        if not a_saved or not b_first_saved:
+            rep.add("ROUNDTRIP_NO_SAVE", "error", str(saves), f"A saved {len(a_saved)} times, B's first save {b_first_saved!r}")
+        elif b_loaded is None:
+            # One load, then the save: a second load (or a deletion) before it breaks the chain (review 2026-09-27).
+            rep.add("ROUNDTRIP_NOT_ONE_LOAD", "error", b_first_saved, f"B's events before its first save are {before_save}, not one load")
+        elif b_loaded != a_saved[-1]:
+            rep.add("ROUNDTRIP_OTHER_SAVE_LOADED", "error", b_loaded, f"launch B loaded {b_loaded}, not A's last save {a_saved[-1]}")
+        elif not within(a_saved[-1], a_start, a_end) or not within(b_first_saved, b_start, b_end):
+            rep.add("ROUNDTRIP_SAVE_OUTSIDE_LAUNCH", "error", str(saves), f"{a_saved[-1]}.ess must date from launch A and "
+                    f"{b_first_saved}.ess from launch B")
+        else:
+            b_saved = [b_first_saved]
+            last, first = ess_header(saves / f"{a_saved[-1]}.ess"), ess_header(saves / f"{b_saved[0]}.ess")
+            result |= {"a_last": last, "b_first": first}
+            gap = first["played_s"] - last["played_s"]
+            ran = (saves / f"{b_saved[0]}.ess").stat().st_mtime - b_start
+            same = all(first[k] == last[k] for k in ("name", "race")) and first["level"] >= last["level"]
+            if not same or first["save_number"] <= last["save_number"]:
+                rep.add("ROUNDTRIP_OTHER_CHARACTER", "error", first["file"], f"does not continue {last['file']}")
+            elif not 0 <= gap <= ran:
+                rep.add("ROUNDTRIP_PLAYTIME", "error", first["file"], f"play time {first['played']} does not continue "
+                        f"{last['played']} within B's {ran:.0f} s before that save")
+            else:
+                rep.add("ROUNDTRIP_OK", "info", first["file"], f"B loaded {last['file']} and continued it: play time "
+                        f"{last['played']} -> {first['played']}")
+    result["status"] = rep.status
+    if args.json:
+        write_json(args.json, result)
+    print(f"qa-roundtrip: {rep.status}")
+    for f in rep.findings:
+        print(f"  {f['severity']:5} {f['code']} {f['subject']}: {f['detail']}")
 
 
 # ---------------------------------------------------------------- profile-sync / cleanup-mods
@@ -7435,6 +7610,9 @@ def main(argv=None):
                                                                                                       help="run start, Unix seconds")
     p.add_argument("--dest", required=True); p.add_argument("--json"); p.add_argument("--apply", action="store_true")
     p.set_defaults(func=cmd_stray_saves)
+    p = sub.add_parser("qa-roundtrip", help="T3: launch B's first save continues launch A's last save after a clean exit")
+    p.add_argument("--before", required=True, help="launch A result.json"); p.add_argument("--after", required=True, help="launch B result.json")
+    p.add_argument("--profile", required=True); p.add_argument("--json"); p.set_defaults(func=cmd_qa_roundtrip)
     p = sub.add_parser("profile-sync"); p.add_argument("--from", dest="from_profile", required=True, help="the QA profile")
     p.add_argument("--to", required=True, help="the formal profile"); p.add_argument("--verdict", required=True, help="qa-verdict JSON (PASS)")
     p.add_argument("--with-ini", action="store_true", help="also copy the profile INIs"); p.add_argument("--apply", action="store_true")

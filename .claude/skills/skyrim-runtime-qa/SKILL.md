@@ -39,6 +39,8 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
    - The model reads screen state reliably (menus, confirmation boxes, HUD). It is weak at 3D judgments such as "is a wall ahead", so script movement and let the model gate it.
    - Pass/fail still comes from logs, crash logs and save hashes.
    - `t4-animation-combat.json` runs idle, walk, run, sprint, jump, draw, light attacks, power attack, block and sheathe, and checks the HUD before each step (about 40 s).
+- `t4-combat-features.json` (disposable QA save only) gives and equips an iron sword through the console, switches to third person and draws it (both gated on the vision model), then BFCO light and power attacks, a TK Dodge roll (G while moving; its ini key, scan code 34), spawns a skeever and locks on with TDM (middle mouse, 258). The controller reviews the saved frames for the swing, roll and lock-on marker.
+- T3 save round-trip: `python tools/modops.py qa-roundtrip --before <launch A result.json> --after <launch B result.json> --profile <QA>` passes when A's game closed cleanly (`game_stop: closed`, recorded by `Invoke-QaLaunch.ps1`), no save was written between the launches, and B's first save continues A's last one (same character, play time from the save header continuing within B's running time).
 6. **Drive the game with the keyboard** when you need manual steps.
    - `qa_keys.py <tokens> --out shot.png` (decider venv Python) sends keys, clicks (`click:left`) or relative mouse moves (`mouse:dx,dy`), then saves one screenshot.
    - Menus take relative mouse input at about 1 unit per pixel of a 1280-wide screenshot. The cursor starts at the screen center; nudge, screenshot, then click.

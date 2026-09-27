@@ -162,14 +162,25 @@ function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$
 }
 
 # Closes the recorded game through its window, then waits for MO2 to exit on its own.
+# How the last Stop-QaGame ended the game: 'exited' (already gone, or gone although the close request failed), 'closed'
+# (the close request was accepted and the game then left on its own) or 'forced'; and its exit code when known.
+# A save round-trip (qa-roundtrip) counts only 'closed' with exit code 0 as a clean exit.
+$script:QaGameStop = $null
+$script:QaGameExitCode = $null
 function Stop-QaGame($Process, [int]$TimeoutSec = 45) {
+  $script:QaGameStop = 'exited'
+  $script:QaGameExitCode = $null
   if ($Process -and -not $Process.HasExited) {
-    [void]$Process.CloseMainWindow()
-    if (-not $Process.WaitForExit($TimeoutSec * 1000)) {
+    $sent = [bool]$Process.CloseMainWindow()
+    if ($Process.WaitForExit($TimeoutSec * 1000)) {
+      $script:QaGameStop = if ($sent) { 'closed' } else { 'exited' }
+    } else {
       $still = Get-Process -Id $Process.Id -ErrorAction SilentlyContinue
       if ($still -and $still.StartTime -eq $Process.StartTime) { Stop-Process -Id $Process.Id -Force }
+      $script:QaGameStop = 'forced'
     }
   }
+  if ($Process -and $Process.HasExited) { try { $script:QaGameExitCode = $Process.ExitCode } catch { $script:QaGameExitCode = $null } }
   $deadline = (Get-Date).AddSeconds(60)
   while (@(Get-Process -Name ModOrganizer -ErrorAction SilentlyContinue).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
   @(Get-Process -Name SkyrimSE, ModOrganizer, skse64_loader -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName):$($_.Id)" })

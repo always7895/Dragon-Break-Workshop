@@ -56,6 +56,135 @@ def launch_result(**over):
     return base
 
 
+def ess(number, played, name="pfqa", level=1, race="NordRace", location="沉睡巨人旅店".encode(), version=12):
+    """A Skyrim SE save header as the game writes it (the body is irrelevant to ess_header)."""
+    import struct
+
+    def w(raw):
+        return struct.pack("<H", len(raw)) + raw
+    body = struct.pack("<II", version, number) + w(name.encode()) + struct.pack("<I", level) + w(location) + w(played.encode()) + w(race.encode())
+    return b"TESV_SAVEGAME" + struct.pack("<I", len(body) + 28) + body + b"\0" * 28 + b"\0" * 64
+
+
+def skse_log(*events):
+    """An skse64.log excerpt as SKSE 2.3.1 wrote it on 2026-09-27: ("load"|"save"|"load-only", name). A load is
+    PreLoadGame (message 2), the co-save read and PostLoadGame (message 3); "load-only" stops after message 2."""
+    lines = ["SKSE64 runtime: initialize (version = 2.3.1 01070680)"]
+    for kind, name in events:
+        lines += [f"save name is {name}", f"full save path: C:\\Saves\\{name}.skse",
+                  f"dispatch message ({4 if kind == 'save' else 2}) to plugin listeners", "dispatched message."]
+        if kind == "load":
+            lines += ["dispatch message (0) to plugin listeners", "loading co-save", "Loading plugin list:",
+                      "dispatch message (3) to plugin listeners"]
+        elif kind == "save":
+            lines += ["creating co-save"]
+    return "\n".join(lines) + "\n"
+
+
+class RoundtripTests(unittest.TestCase):
+    """qa-roundtrip (T3): B loads A's last save after A's game closed cleanly, and B's next save continues it
+    (2026-09-27 review: header likeness alone, or an unqualified launch, must not pass)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.mo2 = make_mo2(self.tmp, profiles={"QA": {"modlist": "+A\n"}})
+        self.saves = self.mo2 / "profiles" / "QA" / "saves"
+        self.saves.mkdir(parents=True, exist_ok=True)
+        self.t0 = 1_800_000_000.0
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def launch(self, name, start, end, events, verdict="PASS", **over):
+        import datetime
+        iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat()
+        d = self.tmp / name
+        d.mkdir(exist_ok=True)
+        res = {"profile": "QA", "started": iso(start), "finished": iso(end), "game_stop": "closed", "game_exit_code": 0,
+               "keep_running": False, "crash_logs": [], "remaining": [],
+               "formal_saves_before": {"pass": True}, "formal_saves_after": {"pass": True}} | over
+        (d / "result.json").write_bytes(b"\xef\xbb\xbf" + json.dumps(res).encode())
+        (d / "verdict.json").write_text(json.dumps({"status": verdict}), encoding="utf-8")
+        (d / "skse64.log").write_text(skse_log(*events), encoding="utf-8")
+        return d / "result.json"
+
+    def save(self, file, at, **kw):
+        p = self.saves / f"{file}.ess"
+        p.write_bytes(ess(**kw))
+        os.utime(p, (at, at))
+
+    def check(self, a, b):
+        out = self.tmp / "rt.json"
+        code = run(["--mo2", str(self.mo2), "qa-roundtrip", "--before", str(a), "--after", str(b), "--profile", "QA", "--json", str(out)])
+        return code, json.loads(out.read_text(encoding="utf-8"))
+
+    def test_b_must_load_a_s_last_save_and_continue_it(self):
+        t = self.t0
+        self.save("Save36", t + 50, number=36, played="2.25.00")
+        self.save("Save37", t + 100, number=37, played="2.26.17")
+        self.save("Save38", t + 1100, number=38, played="2.26.31")
+        a = self.launch("a", t, t + 200, [("load", "Save35"), ("save", "Save36"), ("save", "Save37")])
+        b = self.launch("b", t + 1000, t + 1500, [("load", "Save37"), ("save", "Save38")])
+        code, res = self.check(a, b)
+        self.assertEqual((code, res["status"], res["b_loaded"]), (0, "PASS", "Save37"))
+        # The reviewer's case: B loads an older save of the same character and saves a continuing-looking one.
+        older = self.launch("b2", t + 1000, t + 1500, [("load", "Save36"), ("save", "Save38")])
+        self.assertEqual(self.check(a, older)[0], 1)
+        # Second review: a reload between B's load of A's save and B's first save breaks the chain.
+        reload = self.launch("b3", t + 1000, t + 1500, [("load", "Save37"), ("load", "Save36"), ("save", "Save38")])
+        self.assertEqual(self.check(a, reload)[0], 1)
+        # A load that never completed (no co-save read, no PostLoadGame) is not a reload.
+        attempt = self.launch("b4", t + 1000, t + 1500, [("load-only", "Save37"), ("save", "Save38")])
+        self.assertEqual(self.check(a, attempt)[0], 1)
+        # Second review: a save dated after B finished (or A's save dated outside A) is not evidence of that launch.
+        os.utime(self.saves / "Save38.ess", (t + 1600, t + 1600))
+        self.assertEqual(self.check(a, b)[0], 1)
+        os.utime(self.saves / "Save38.ess", (t + 1100, t + 1100))
+        os.utime(self.saves / "Save37.ess", (t + 250, t + 250))
+        self.assertEqual(self.check(a, b)[0], 1)
+
+    def test_every_unqualified_launch_or_unclean_exit_fails(self):
+        t = self.t0
+        self.save("Save37", t + 100, number=37, played="2.26.17")
+        self.save("Save38", t + 1100, number=38, played="2.26.31")
+        good_a = dict(name="a", start=t, end=t + 200, events=[("save", "Save37")])
+        good_b = dict(name="b", start=t + 1000, end=t + 1500, events=[("load", "Save37"), ("save", "Save38")])
+        cases = [({"game_stop": "forced"}, {}), ({"game_stop": None}, {}), ({"game_exit_code": 1}, {}), ({"game_stop": "exited"}, {}),
+                 ({}, {"game_stop": "forced", "game_exit_code": 1}), ({}, {"game_exit_code": 3}),
+                 ({}, {"exited_after_s": 40}), ({}, {"crash_logs": ["crash-1.log"]}), ({}, {"formal_saves_after": {"pass": False}}),
+                 ({}, {"keep_running": True})]
+        for over_a, over_b in cases:
+            with self.subTest(a=over_a, b=over_b):
+                a = self.launch(**good_a, **over_a)
+                b = self.launch(**good_b, **over_b)
+                self.assertEqual(self.check(a, b)[0], 1)
+        a = self.launch(**good_a)
+        self.assertEqual(self.check(a, self.launch(**good_b, verdict="DEFER"))[0], 1)
+        self.save("Manual", t + 500, number=40, played="2.26.20")  # written between the launches
+        self.assertEqual(self.check(a, self.launch(**good_b))[0], 1)
+
+    def test_a_malformed_header_fails_closed(self):
+        import struct
+        good = ess(number=37, played="2.26.17")
+        for bad in (ess(number=37, played="2.26.17", version=11), ess(number=37, played="2.99.99"),
+                    good[:13] + struct.pack("<I", 0) + good[17:], b"TESV_SAVEGAME" + b"\1" * 20):
+            with self.subTest(bad=bad[:24]):
+                (self.saves / "x.ess").write_bytes(bad)
+                with self.assertRaises(modops.ModopsError):
+                    modops.ess_header(self.saves / "x.ess")
+        (self.saves / "x.ess").write_bytes(good)
+        self.assertEqual(modops.ess_header(self.saves / "x.ess")["played_s"], 8777)
+
+    def test_skse_log_events(self):
+        self.assertEqual(modops.skse_save_events(skse_log(("load", "Save37"), ("save", "Save38"))),
+                         [("load", "Save37"), ("loaded", "Save37"), ("post_load", "Save37"), ("save", "Save38")])
+        real = ROOT / "private-evidence" / "project-final" / "evidence" / "final-acceptance-20260927" / "final-run" / "skse64.log"
+        if real.is_file():  # the owner's machine: the real log reads the same way
+            events = modops.skse_save_events(real.read_text(encoding="utf-8", errors="replace"))
+            self.assertEqual([k for k, _ in events[:4]], ["load", "loaded", "post_load", "save"])
+
+
 class VerdictTests(unittest.TestCase):
     def verdict(self, launch, pilots=(), expect=(), frames=None, scene=None, rules=None):
         rep = modops.StageReport("qa-verdict")
@@ -91,6 +220,8 @@ class VerdictTests(unittest.TestCase):
             ("crash log", launch_result(crash_logs=["crash-1.log"]), [], (), "FAIL"),
             ("exited on its own", launch_result(exited_after_s=40, exit_code=0), [], (), "FAIL"),
             ("processes left", launch_result(remaining=["SkyrimSE:12"]), [], (), "FAIL"),
+            ("forced stop warns", launch_result(game_stop="forced", game_exit_code=None), [], (), "PASS"),
+            ("clean stop", launch_result(game_stop="closed", game_exit_code=0), [], (), "PASS"),
             ("no skse log", {k: v for k, v in launch_result().items() if k != "loaded"}, [], (), "FAIL"),
             ("owner file left", launch_result(formal_root_new_files=["Saves\\mine.ess"],
                                               formal_saves_after={"pass": False, "added": ["saves\\mine.ess"], "removed": [], "changed": []}),
@@ -366,6 +497,31 @@ class PilotIdleGateTests(unittest.TestCase):
                                        "-OutDir", tmp, "-Pilot", "continue-walk-save.json"], env=env, capture_output=True, text=True, timeout=120)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn("MODOPS_QA_IDLE_S must be a finite number", done.stdout + done.stderr)
+
+    def test_launch_records_how_the_game_was_stopped(self):
+        # qa-roundtrip counts only a 'closed' stop as a clean exit (T3, 2026-09-27 review).
+        text = (ROOT / "scripts" / "runtime" / "Invoke-QaLaunch.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("$result.game_stop = $script:QaGameStop; $result.game_exit_code = $script:QaGameExitCode", text)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_stop_says_closed_only_after_an_accepted_close_and_its_own_exit(self):
+        # Review 2026-09-27: 'closed' was set before the exit was established. Fake processes drive Stop-QaGame.
+        import subprocess
+        lib = ROOT / "scripts" / "runtime" / "SkyrimQa.ps1"
+        cases = {"$true $true 0": "closed 0", "$false $true 0": "exited 0", "$true $true 3": "closed 3", "$true $false 0": "forced"}
+        for args, expected in cases.items():
+            with self.subTest(args=args):
+                script = (f". '{lib}'; function Get-Process {{ }}; function Stop-Process {{ }}\n"
+                          "function Fake($sent, $exits, $code) { $p = [pscustomobject]@{ Exited = $false; Code = $code; Id = 1; StartTime = 0 }\n"
+                          "  $p | Add-Member ScriptProperty HasExited { $this.Exited }\n"
+                          "  $p | Add-Member ScriptProperty ExitCode { $this.Code }\n"
+                          "  $p | Add-Member ScriptMethod CloseMainWindow ([scriptblock]::Create(\"`$$sent\"))\n"
+                          "  $p | Add-Member ScriptMethod WaitForExit ([scriptblock]::Create(\"param(`$ms) `$this.Exited = `$$exits; `$$exits\"))\n"
+                          "  $p }\n"
+                          f"[void](Stop-QaGame (Fake {args}) 1); \"$script:QaGameStop $script:QaGameExitCode\".Trim()")
+                done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                                      capture_output=True, text=True, timeout=120)
+                self.assertEqual(done.stdout.strip().splitlines()[-1] if done.stdout.strip() else done.stderr, expected)
 
     def test_pilot_scenarios_resolve_before_the_game_starts(self):
         # 2026-09-27: bare scenario names resolved against the caller's directory, and all three pilots failed only after

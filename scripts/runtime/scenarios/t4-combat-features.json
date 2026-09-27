@@ -1,0 +1,458 @@
+{
+ "name": "t4-combat-features",
+ "description": "T4 feature coverage (final-acceptance review 2026-09-27: the first-person unarmed smoke did not exercise the selected stack). Disposable QA save only: gives and equips an iron sword (Skyrim.esm 00012EB7) through the console, switches to third person until the model sees the whole body, draws the sword until the model sees it in hand, then BFCO light attacks, a power attack, a TK Dodge roll (G while moving), spawns a skeever (Skyrim.esm 00023AB7) and locks on with TDM (middle mouse) before fighting it. The frames the pilot saves are the evidence for the attack, roll and lock-on marker; the controller reviews them. A failed gate ends the run with a FAIL result.",
+ "timeout_s": 300,
+ "min_confidence": 0.75,
+ "start": "menu",
+ "states": {
+  "menu": {
+   "rules": [
+    {
+     "ask": "Is a red health bar visible near the bottom-left corner of the screen?",
+     "yes": {
+      "wait_s": 3,
+      "goto": "setup"
+     },
+     "no": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2,
+      "after": 12,
+      "min_p": 0.6
+     }
+    },
+    {
+     "ask": "Is a small confirmation box with an 'Enter' key prompt visible near the bottom of the screen?",
+     "yes": {
+      "keys": [
+       "Enter"
+      ],
+      "wait_s": 5
+     }
+    },
+    {
+     "ask": "Is a vertical list of menu text options visible on the right side of the screen?",
+     "yes": {
+      "keys": [
+       "Enter"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "otherwise": {
+    "wait_s": 2
+   }
+  },
+  "setup": {
+   "rules": [
+    {
+     "ask": "Is a red health bar visible near the bottom-left corner of the screen?",
+     "yes": {
+      "console": [
+       "player.additem 00012eb7 1",
+       "player.equipitem 00012eb7"
+      ],
+      "wait_s": 3,
+      "goto": "pov"
+     },
+     "no": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2,
+      "after": 3,
+      "min_p": 0.6
+     }
+    },
+    {
+     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
+     "yes": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "max_ticks": 12,
+   "on_max": {
+    "done": "FAIL_NO_HUD_BEFORE_SETUP"
+   }
+  },
+  "pov": {
+   "rules": [
+    {
+     "ask": "Is the player character's whole body visible in the middle of the screen, seen from behind?",
+     "yes": {
+      "wait_s": 1,
+      "goto": "draw",
+      "after": 2
+     },
+     "no": {
+      "keys": [
+       "F"
+      ],
+      "wait_s": 2,
+      "after": 2,
+      "min_p": 0.6
+     }
+    },
+    {
+     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
+     "yes": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "otherwise": {
+    "wait_s": 1
+   },
+   "max_ticks": 10,
+   "on_max": {
+    "done": "FAIL_NO_THIRD_PERSON"
+   }
+  },
+  "draw": {
+   "rules": [
+    {
+     "ask": "Is a red health bar visible near the bottom-left corner of the screen?",
+     "yes": {
+      "keys": [
+       "R"
+      ],
+      "wait_s": 2,
+      "goto": "drawn"
+     },
+     "no": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2,
+      "after": 3,
+      "min_p": 0.6
+     }
+    },
+    {
+     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
+     "yes": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "max_ticks": 12,
+   "on_max": {
+    "done": "FAIL_NO_HUD_BEFORE_DRAW"
+   }
+  },
+  "drawn": {
+   "rules": [
+    {
+     "ask": "Is the player character holding a sword?",
+     "yes": {
+      "wait_s": 0.5,
+      "goto": "attack",
+      "after": 2
+     }
+    },
+    {
+     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
+     "yes": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "otherwise": {
+    "wait_s": 1
+   },
+   "max_ticks": 10,
+   "on_max": {
+    "done": "FAIL_NO_WEAPON_DRAWN"
+   }
+  },
+  "attack": {
+   "rules": [
+    {
+     "ask": "Is a red health bar visible near the bottom-left corner of the screen?",
+     "yes": {
+      "click": [
+       "left",
+       "left",
+       "left"
+      ],
+      "wait_s": 0.3,
+      "record": [
+       12,
+       120
+      ],
+      "goto": "power"
+     },
+     "no": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2,
+      "after": 3,
+      "min_p": 0.6
+     }
+    },
+    {
+     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
+     "yes": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "max_ticks": 12,
+   "on_max": {
+    "done": "FAIL_NO_HUD_BEFORE_ATTACK"
+   }
+  },
+  "power": {
+   "rules": [
+    {
+     "ask": "Is a red health bar visible near the bottom-left corner of the screen?",
+     "yes": {
+      "click": [
+       [
+        "left",
+        1200
+       ]
+      ],
+      "wait_s": 0.3,
+      "record": [
+       16,
+       120
+      ],
+      "goto": "dodge"
+     },
+     "no": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2,
+      "after": 3,
+      "min_p": 0.6
+     }
+    },
+    {
+     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
+     "yes": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "max_ticks": 12,
+   "on_max": {
+    "done": "FAIL_NO_HUD_BEFORE_POWER_ATTACK"
+   }
+  },
+  "dodge": {
+   "rules": [
+    {
+     "ask": "Is a red health bar visible near the bottom-left corner of the screen?",
+     "yes": {
+      "chord": [
+       [
+        "W",
+        "G"
+       ],
+       700
+      ],
+      "wait_s": 0.8,
+      "record": [
+       12,
+       120
+      ],
+      "goto": "spawn"
+     },
+     "no": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2,
+      "after": 3,
+      "min_p": 0.6
+     }
+    },
+    {
+     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
+     "yes": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "max_ticks": 12,
+   "on_max": {
+    "done": "FAIL_NO_HUD_BEFORE_DODGE"
+   }
+  },
+  "spawn": {
+   "rules": [
+    {
+     "ask": "Is a red health bar visible near the bottom-left corner of the screen?",
+     "yes": {
+      "console": [
+       "player.placeatme 00023ab7 1"
+      ],
+      "wait_s": 2,
+      "goto": "lock"
+     },
+     "no": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2,
+      "after": 3,
+      "min_p": 0.6
+     }
+    },
+    {
+     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
+     "yes": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "max_ticks": 12,
+   "on_max": {
+    "done": "FAIL_NO_HUD_BEFORE_SPAWN"
+   }
+  },
+  "lock": {
+   "rules": [
+    {
+     "ask": "Is a large rat visible on the screen?",
+     "yes": {
+      "click": [
+       [
+        "middle",
+        100
+       ]
+      ],
+      "wait_s": 1.2,
+      "record": [
+       10,
+       120
+      ],
+      "goto": "fight"
+     }
+    },
+    {
+     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
+     "yes": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "otherwise": {
+    "mouse": [
+     300,
+     0
+    ],
+    "wait_s": 1
+   },
+   "max_ticks": 10,
+   "on_max": {
+    "done": "FAIL_NO_TARGET_IN_VIEW"
+   }
+  },
+  "fight": {
+   "rules": [
+    {
+     "ask": "Is a red health bar visible near the bottom-left corner of the screen?",
+     "yes": {
+      "click": [
+       "left",
+       "left",
+       "left"
+      ],
+      "wait_s": 1,
+      "record": [
+       12,
+       120
+      ],
+      "goto": "check"
+     },
+     "no": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2,
+      "after": 3,
+      "min_p": 0.6
+     }
+    },
+    {
+     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
+     "yes": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "max_ticks": 12,
+   "on_max": {
+    "done": "FAIL_NO_HUD_IN_FIGHT"
+   }
+  },
+  "check": {
+   "rules": [
+    {
+     "ask": "Is a red health bar visible near the bottom-left corner of the screen?",
+     "yes": {
+      "done": "PASS"
+     },
+     "no": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2,
+      "after": 3,
+      "min_p": 0.6
+     }
+    },
+    {
+     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
+     "yes": {
+      "keys": [
+       "Tab"
+      ],
+      "wait_s": 2
+     }
+    }
+   ],
+   "max_ticks": 12,
+   "on_max": {
+    "done": "FAIL_NO_HUD_AT_END"
+   }
+  }
+ }
+}

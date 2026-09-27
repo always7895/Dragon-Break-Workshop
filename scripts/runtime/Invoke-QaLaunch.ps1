@@ -137,7 +137,7 @@ try {
 } finally {
   $env:MODOPS_QA_IDLE_S = $idleSetting
 }
-if (-not $KeepRunning) { $result.remaining = @(Stop-QaGame $game) }
+if (-not $KeepRunning) { $result.remaining = @(Stop-QaGame $game); $result.game_stop = $script:QaGameStop; $result.game_exit_code = $script:QaGameExitCode }
 Start-Sleep -Seconds 2
 Get-ChildItem -LiteralPath $skse -File | Where-Object LastWriteTime -gt $start | Copy-Item -Destination $OutDir
 $result.crash_logs = @(Get-ChildItem -LiteralPath $OutDir -Filter 'crash-*.log' | ForEach-Object Name)
