@@ -155,7 +155,12 @@ function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   while ((Get-Date) -lt $deadline) {
     $g = Get-Process -Name SkyrimSE -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($g) { return $g }
+    if ($g) {
+      # MO2 starts the game, so this Process object has no handle of its own; opening one now keeps ExitCode readable after
+      # the exit (2026-09-27: every real launch recorded game_exit_code null, and qa-roundtrip rejected it).
+      try { [void]$g.Handle } catch { }
+      return $g
+    }
     Start-Sleep -Milliseconds 500
   }
   throw "SkyrimSE did not start within $TimeoutSec s"

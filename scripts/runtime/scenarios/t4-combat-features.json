@@ -1,6 +1,6 @@
 {
  "name": "t4-combat-features",
- "description": "T4 feature coverage (final-acceptance review 2026-09-27: the first-person unarmed smoke did not exercise the selected stack). Disposable QA save only: gives and equips an iron sword (Skyrim.esm 00012EB7) through the console, switches to third person until the model sees the whole body, draws the sword until the model sees it in hand, then BFCO light attacks, a power attack, a TK Dodge roll (G while moving), spawns a skeever (Skyrim.esm 00023AB7) and locks on with TDM (middle mouse) before fighting it. The frames the pilot saves are the evidence for the attack, roll and lock-on marker; the controller reviews them. A failed gate ends the run with a FAIL result.",
+ "description": "T4 feature coverage (final-acceptance review 2026-09-27: the first-person unarmed smoke did not exercise the selected stack). Disposable QA save only: gives and equips an iron sword (Skyrim.esm 00012EB7) through the console, switches to third person until the model sees the player character (F toggles and a QA save may already be in third person, so F is pressed only after two confident answers that no character is visible), draws the sword with one attack click (the attack button readies a sheathed weapon and a QA save may already have it out, where R would put it away; 2026-09-27 R6), no vision gate: a sword seen from behind or from the front was ambiguous to the model (R4, R12), so the recorded attack frames show it, then BFCO light attacks, a power attack, a TK Dodge roll (G while moving), spawns a skeever (Skyrim.esm 00023AB7) and locks on with TDM (middle mouse) before fighting it; the lock waits for TrueHUD's enemy bar at the bottom right rather than the skeever itself, which is small and stays at the player's feet (2026-09-27 R10: 'large rat' 0.10 with the skeever attacking), and TDM's lock turns the camera to the target. The bar shows only while the crosshair is on the skeever, which attacks from behind (R14: 57/100 health, no bar in 12 ticks), so the camera turns until one confident bar answer (0.81 with the bar, at most 0.09 on five frames without) and the lock fires on that tick; the player is healed before the spawn, which lowers the risk of dying during the search (it does not rule it out: the search is 16 ticks, not a fixed time, and the skeever keeps biting). The frames the pilot saves are the evidence for the attack, roll and lock-on marker; the controller reviews them. A failed gate ends the run with a FAIL result.",
  "timeout_s": 300,
  "min_confidence": 0.75,
  "start": "menu",
@@ -84,7 +84,7 @@
   "pov": {
    "rules": [
     {
-     "ask": "Is the player character's whole body visible in the middle of the screen, seen from behind?",
+     "ask": "Is the player character visible on the screen?",
      "yes": {
       "wait_s": 1,
       "goto": "draw",
@@ -95,8 +95,7 @@
        "F"
       ],
       "wait_s": 2,
-      "after": 2,
-      "min_p": 0.6
+      "after": 2
      }
     },
     {
@@ -122,11 +121,11 @@
     {
      "ask": "Is a red health bar visible near the bottom-left corner of the screen?",
      "yes": {
-      "keys": [
-       "R"
+      "click": [
+       "left"
       ],
       "wait_s": 2,
-      "goto": "drawn"
+      "goto": "attack"
      },
      "no": {
       "keys": [
@@ -150,34 +149,6 @@
    "max_ticks": 12,
    "on_max": {
     "done": "FAIL_NO_HUD_BEFORE_DRAW"
-   }
-  },
-  "drawn": {
-   "rules": [
-    {
-     "ask": "Is the player character holding a sword?",
-     "yes": {
-      "wait_s": 0.5,
-      "goto": "attack",
-      "after": 2
-     }
-    },
-    {
-     "ask": "Is a black message box with a white border and a title shown in the middle of the screen?",
-     "yes": {
-      "keys": [
-       "Tab"
-      ],
-      "wait_s": 2
-     }
-    }
-   ],
-   "otherwise": {
-    "wait_s": 1
-   },
-   "max_ticks": 10,
-   "on_max": {
-    "done": "FAIL_NO_WEAPON_DRAWN"
    }
   },
   "attack": {
@@ -312,6 +283,7 @@
      "ask": "Is a red health bar visible near the bottom-left corner of the screen?",
      "yes": {
       "console": [
+       "player.restoreav health 100",
        "player.placeatme 00023ab7 1"
       ],
       "wait_s": 2,
@@ -344,7 +316,7 @@
   "lock": {
    "rules": [
     {
-     "ask": "Is a large rat visible on the screen?",
+     "ask": "Is an enemy name with a red health bar shown near the bottom-right corner of the screen?",
      "yes": {
       "click": [
        [
@@ -372,12 +344,12 @@
    ],
    "otherwise": {
     "mouse": [
-     300,
+     200,
      0
     ],
-    "wait_s": 1
+    "wait_s": 0.5
    },
-   "max_ticks": 10,
+   "max_ticks": 16,
    "on_max": {
     "done": "FAIL_NO_TARGET_IN_VIEW"
    }
