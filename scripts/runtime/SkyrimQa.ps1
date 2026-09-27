@@ -119,6 +119,19 @@ function Test-QaGameFocused {
   $game = Get-Process SkyrimSE -ErrorAction SilentlyContinue | Select-Object -First 1
   $game -and $game.MainWindowHandle -ne [IntPtr]::Zero -and [ModOps.SkyrimQaNative]::GetForegroundWindow() -eq $game.MainWindowHandle
 }
+if (-not ('ModOps.SkyrimQaIdle' -as [type])) {
+  Add-Type -Namespace ModOps -Name SkyrimQaIdle -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+[DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+public static double Seconds() {
+  LASTINPUTINFO i = new LASTINPUTINFO(); i.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+  if (!GetLastInputInfo(ref i)) { return 0; }
+  return unchecked((uint)System.Environment.TickCount - i.dwTime) / 1000.0;
+}
+'@
+}
+# Seconds since the owner last used keyboard or mouse, read like qa_pilot's idle gate; 0 (present) when it cannot be read.
+function Get-QaOwnerIdleSeconds { [ModOps.SkyrimQaIdle]::Seconds() }
 function Assert-QaGameFocused { if (-not (Test-QaGameFocused)) { throw 'FOCUS_LOST: Skyrim is not the foreground window; no input sent' } }
 function Send-QaKey([string]$Name, [int]$HoldMs = 80) {
   Assert-QaGameFocused

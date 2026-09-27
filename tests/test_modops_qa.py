@@ -75,6 +75,12 @@ class VerdictTests(unittest.TestCase):
             ("vision missing", {k: v for k, v in launch_result().items() if k not in ("vision", "white_textures_seen")}, [], (), "FAIL"),
             ("focus lost", launch_result(), [("p", {"result": "FOCUS_LOST"})], (), "DEFER"),
             ("owner active", launch_result(), [("p", {"result": "OWNER_ACTIVE"})], (), "DEFER"),
+            # Not started at all (owner at the PC): only the formal-save pre-check exists, and it still decides a FAIL.
+            ("not started", {"profile": "QA", "not_started": "OWNER_ACTIVE", "owner_idle_s": 2.0,
+                             "formal_saves_before": {"pass": True, "count": 3}}, [], ("A.dll",), "DEFER"),
+            ("not started, formal changed", {"profile": "QA", "not_started": "OWNER_ACTIVE",
+                                             "formal_saves_before": {"pass": False}}, [], (), "FAIL"),
+            ("unknown not_started", {"profile": "QA", "not_started": "SOMETHING", "formal_saves_before": {"pass": True}}, [], (), "FAIL"),
             ("stuck pilot", launch_result(), [("p", {"result": "STUCK"})], (), "FAIL"),
             ("timeout pilot", launch_result(), [("p", {"result": "TIMEOUT"})], (), "FAIL"),
             ("missing pilot.json", launch_result(), [("p", None)], (), "FAIL"),
@@ -337,6 +343,29 @@ class PilotIdleGateTests(unittest.TestCase):
         self.assertIn("Where-Object { $_.text -eq $text }", dialog)  # one record per distinct dialog
         self.assertIn("-not $result.Contains('dialog_blocked_s')", text[text.index("foreach ($scenario in $Pilot)") - 200:])
         self.assertIn("[int]$DialogLimitSec = 20", text)  # qa-verdict fails any launch with a dialog (see the dialog case above)
+
+    def test_owner_idle_gate_runs_before_the_game_starts(self):
+        # 2026-09-27: a launch opened the game over the owner's work and its first pilot deferred anyway.
+        text = (ROOT / "scripts" / "runtime" / "Invoke-QaLaunch.ps1").read_text(encoding="utf-8-sig")
+        gate = text.index("$result.not_started = 'OWNER_ACTIVE'")
+        self.assertLess(text.index("if (-not $pre.Pass)"), gate)  # the formal-save pre-check still runs first
+        self.assertLess(gate, text.index("$game = Start-QaGame"))
+        self.assertIn("$idleNeed = 600.0", text[:gate])  # qa_pilot's default threshold
+        self.assertIn("function Get-QaOwnerIdleSeconds", (ROOT / "scripts" / "runtime" / "SkyrimQa.ps1").read_text(encoding="utf-8-sig"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_a_bad_idle_threshold_stops_before_anything_runs(self):
+        # Review 2026-09-27: MODOPS_QA_IDLE_S=NaN compared false with 0 and skipped the gate; now it stops the script first
+        # (before the baseline check, so no baseline or MO2 is needed here).
+        import subprocess
+        script = ROOT / "scripts" / "runtime" / "Invoke-QaLaunch.ps1"
+        for bad in ("NaN", "Infinity", "-5", "soon"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                env = dict(os.environ, MODOPS_QA_IDLE_S=bad, MODOPS_FORMAL_SAVES_BASELINE="")
+                done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-ProfileName", "QA",
+                                       "-OutDir", tmp, "-Pilot", "continue-walk-save.json"], env=env, capture_output=True, text=True, timeout=120)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("MODOPS_QA_IDLE_S must be a finite number", done.stdout + done.stderr)
 
     def test_pilot_scenarios_resolve_before_the_game_starts(self):
         # 2026-09-27: bare scenario names resolved against the caller's directory, and all three pilots failed only after

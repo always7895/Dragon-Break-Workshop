@@ -34,6 +34,17 @@ $Pilot = @($Pilot | ForEach-Object {
   if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "pilot scenario not found: $_" }
   (Resolve-Path -LiteralPath $candidate).ProviderPath
 })
+# Idle threshold for the pre-launch gate below: qa_pilot's variable and default; anything but a finite number >= 0 stops here
+# (review 2026-09-27: NaN compared false with 0 and skipped the gate).
+$idleNeed = 600.0
+if ($env:MODOPS_QA_IDLE_S) {
+  $parsed = 0.0
+  if (-not [double]::TryParse($env:MODOPS_QA_IDLE_S, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$parsed) -or
+      [double]::IsNaN($parsed) -or [double]::IsInfinity($parsed) -or $parsed -lt 0) {
+    throw "MODOPS_QA_IDLE_S must be a finite number of seconds >= 0, not '$($env:MODOPS_QA_IDLE_S)'"
+  }
+  $idleNeed = $parsed
+}
 if (-not $FormalSavesBaseline) { throw 'pass -FormalSavesBaseline or set MODOPS_FORMAL_SAVES_BASELINE: the formal-save check is mandatory' }
 . (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -53,6 +64,25 @@ foreach ($name in 'modlist.txt', 'plugins.txt', 'loadorder.txt', 'archives.txt')
   if (Test-Path -LiteralPath $file) { $lists[$name] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() }
 }
 $result.profile_lists_sha256 = $lists
+# Pilots need the owner away, so check before the game takes the screen (2026-09-27: a launch opened the game over the
+# owner's work, and its first pilot then deferred anyway). Same threshold as qa_pilot; qa-verdict turns this into DEFER.
+if ($Pilot.Count -and $idleNeed -gt 0) {
+  $idleNow = Get-QaOwnerIdleSeconds
+  if ($idleNow -lt $idleNeed) {
+    $result.not_started = 'OWNER_ACTIVE'
+    $result.owner_idle_s = [math]::Round($idleNow, 1)
+    $result.finished = (Get-Date).ToUniversalTime().ToString('o')
+    $resultPath = Join-Path $OutDir 'result.json'
+    $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultPath -Encoding utf8
+    $verdictPath = Join-Path $OutDir 'verdict.json'
+    $ErrorActionPreference = 'Continue'
+    & $python -B $modops --mo2 $script:Mo2Root qa-verdict --launch $resultPath --profile $ProfileName --out $verdictPath 2>&1 | ForEach-Object { "$_" }
+    $verdictExit = $LASTEXITCODE
+    "not started: the owner used the PC $($result.owner_idle_s) s ago ($idleNeed s needed)"
+    if (-not (Test-Path -LiteralPath $verdictPath)) { exit 1 }
+    exit $verdictExit
+  }
+}
 $start = Get-Date
 $dialogSince = $null
 $game = Start-QaGame -ProfileName $ProfileName
