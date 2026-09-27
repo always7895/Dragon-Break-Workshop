@@ -3,7 +3,6 @@ scripts/__pycache__/
 *.py[cod]
 out/
 codeql-results/
-tools/phaseg-synthetic-d3d11-target/bin/
 __pycache__/
 
 # Local-only runtime evidence, stray binaries and tool installs; never commit.

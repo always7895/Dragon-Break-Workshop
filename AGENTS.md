@@ -72,7 +72,7 @@ CURRENT_RUNTIME_BEHAVIOR=CONTINUE_SKYRIM_MODOPS_FULL_AUTOPILOT
 AUTO_CONTINUE=true
 OWNER_CONFIRMATION_REQUIRED=false
 DLL_LOCK=false
-FINAL_ACCEPT=false
+FINAL_ACCEPT=true
 ```
 
 Within Skyrim-ModOps the owner authorizes: launching SkyrimSE.exe; MO2 read/write; SKSE and SKSE plugin inspection; profile read/write; mod install, update, replace, remove, enable and disable; native DLL and SKSE plugin changes; plugin and load-order changes; modlist configuration edits; xEdit, patchers and generators (animation, behavior, LOD, shader, cache, textures); Traditional Chinese localization, fonts, UI and MCM; runtime logging and crash analysis; performance, stability and visual QA; snapshot, rollback and restore; deleting unneeded or corrupt files.
@@ -80,7 +80,7 @@ Within Skyrim-ModOps the owner authorizes: launching SkyrimSE.exe; MO2 read/writ
 - Standing owner grant (2026-09-25): don't ask before deletions, mod or DLL changes, generator runs or profile edits. Act, verify, then report.
 - Snapshot what you change when it is cheap (profile lists, INIs, replaced files) so a bad change can be undone; corrupt generated files may be deleted or regenerated without a backup.
 - Formal saves (baseline `private-evidence/project-final/runtime-preflight/FORMAL-SAVES.json`) are never modified or deleted; re-hash them before and after each runtime session. QA saves are disposable.
-- `FINAL_ACCEPT`, merging to `main` and public release belong to the owner.
+- `FINAL_ACCEPT`, merging to `main` and public release belong to the owner. The owner gave FINAL_ACCEPT and the merge to `main` on 2026-09-28 for the runtime acceptance of `cb1372d8` (T1-T6 PASS); later changes need their own acceptance. The owner also approved a public release, which still has to pass the gates under "Release and privacy".
 
 ## Roles
 
