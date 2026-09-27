@@ -1,0 +1,195 @@
+﻿# One observed game launch through MO2: formal-save check, launch, periodic screenshots, error-dialog capture, optional
+# qa_pilot scenarios while the game runs, SKSE/plugin log collection, a clean close of the processes it started, the
+# narrow stray-save move and a deterministic verdict (tools/modops.py qa-verdict). Writes result.json and verdict.json
+# into -OutDir and exits with the verdict's exit code (0 PASS, 1 FAIL, 3 NEEDS_HUMAN, 4 DEFER).
+param(
+  [Parameter(Mandatory = $true)][string]$ProfileName,
+  [Parameter(Mandatory = $true)][string]$OutDir,
+  [int]$ObserveSec = 120,
+  [int]$ShotEverySec = 30,
+  [int]$DialogLimitSec = 20,
+  [string]$FormalSavesBaseline = $env:MODOPS_FORMAL_SAVES_BASELINE,
+  [string[]]$Pilot = @(),
+  [string[]]$ExpectLoaded = @(),
+  [string]$InstallReport,
+  [string]$Frames,
+  [string]$Scene,
+  [switch]$KeepRunning,
+  [switch]$NoVision,
+  [switch]$KeepLogs
+)
+$ErrorActionPreference = 'Stop'
+# Started from PowerShell 7, the inherited PSModulePath points Windows PowerShell at 7's modules and built-in cmdlets such
+# as Get-FileHash fail to load (2026-09-26); keep only Windows PowerShell's own module folders.
+if ($PSVersionTable.PSEdition -ne 'Core') {
+  $env:PSModulePath = ((@(Join-Path $PSHOME 'Modules') + ($env:PSModulePath -split ';')) | Where-Object { $_ -and $_ -notmatch '\\PowerShell\\(7[^\\]*\\)?Modules' } | Select-Object -Unique) -join ';'
+}
+# powershell -File passes an array parameter as one string, so '|' also separates entries (update-cycle uses this).
+$Pilot = @($Pilot | ForEach-Object { $_ -split '\|' } | Where-Object { $_ })
+$ExpectLoaded = @($ExpectLoaded | ForEach-Object { $_ -split '\|' } | Where-Object { $_ })
+# A bare scenario name means scripts/runtime/scenarios; a missing file stops here, before the game starts (on 2026-09-27
+# relative names resolved against the caller's directory, and every pilot failed only after a full launch).
+$Pilot = @($Pilot | ForEach-Object {
+  $candidate = if ([IO.Path]::IsPathRooted($_)) { $_ } elseif (Test-Path -LiteralPath $_ -PathType Leaf) { $_ } else { Join-Path $PSScriptRoot "scenarios\$_" }
+  if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "pilot scenario not found: $_" }
+  (Resolve-Path -LiteralPath $candidate).ProviderPath
+})
+# Idle threshold for the pre-launch gate below: qa_pilot's variable and default; anything but a finite number >= 0 stops here
+# (review 2026-09-27: NaN compared false with 0 and skipped the gate).
+$idleNeed = 600.0
+if ($env:MODOPS_QA_IDLE_S) {
+  $parsed = 0.0
+  if (-not [double]::TryParse($env:MODOPS_QA_IDLE_S, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$parsed) -or
+      [double]::IsNaN($parsed) -or [double]::IsInfinity($parsed) -or $parsed -lt 0) {
+    throw "MODOPS_QA_IDLE_S must be a finite number of seconds >= 0, not '$($env:MODOPS_QA_IDLE_S)'"
+  }
+  $idleNeed = $parsed
+}
+if (-not $FormalSavesBaseline) { throw 'pass -FormalSavesBaseline or set MODOPS_FORMAL_SAVES_BASELINE: the formal-save check is mandatory' }
+. (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$skse = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'My Games\Skyrim Special Edition\SKSE'
+$python = if ($env:MODOPS_PYTHON) { $env:MODOPS_PYTHON } else { 'python' }
+$modops = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\tools\modops.py'))
+$deciderPython = if ($env:MODOPS_DECIDER_PYTHON) { $env:MODOPS_DECIDER_PYTHON } else { 'D:\AI\system-one\decider-2b-vision\.venv\Scripts\python.exe' }
+$profileDir = Join-Path $script:Mo2Root "profiles\$ProfileName"
+$result = [ordered]@{ skipped_screenshots_unfocused = 0; profile = $ProfileName; started = (Get-Date).ToUniversalTime().ToString('o'); keep_running = [bool]$KeepRunning; dialogs = @(); screenshots = @() }
+$pre = Test-QaFormalSaves -Baseline $FormalSavesBaseline
+$result.formal_saves_before = [ordered]@{ pass = $pre.Pass; count = $pre.Current }
+if (-not $pre.Pass) { throw 'formal saves differ from the baseline before launch' }
+# The lists this launch tests; profile-sync later refuses a verdict whose lists no longer match QA's.
+$lists = [ordered]@{}
+foreach ($name in 'modlist.txt', 'plugins.txt', 'loadorder.txt', 'archives.txt') {
+  $file = Join-Path $profileDir $name
+  if (Test-Path -LiteralPath $file) { $lists[$name] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() }
+}
+$result.profile_lists_sha256 = $lists
+# Pilots need the owner away, so check before the game takes the screen (2026-09-27: a launch opened the game over the
+# owner's work, and its first pilot then deferred anyway). Same threshold as qa_pilot; qa-verdict turns this into DEFER.
+if ($Pilot.Count -and $idleNeed -gt 0) {
+  $idleNow = Get-QaOwnerIdleSeconds
+  if ($idleNow -lt $idleNeed) {
+    $result.not_started = 'OWNER_ACTIVE'
+    $result.owner_idle_s = [math]::Round($idleNow, 1)
+    $result.finished = (Get-Date).ToUniversalTime().ToString('o')
+    $resultPath = Join-Path $OutDir 'result.json'
+    $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultPath -Encoding utf8
+    $verdictPath = Join-Path $OutDir 'verdict.json'
+    $ErrorActionPreference = 'Continue'
+    & $python -B $modops --mo2 $script:Mo2Root qa-verdict --launch $resultPath --profile $ProfileName --out $verdictPath 2>&1 | ForEach-Object { "$_" }
+    $verdictExit = $LASTEXITCODE
+    "not started: the owner used the PC $($result.owner_idle_s) s ago ($idleNeed s needed)"
+    if (-not (Test-Path -LiteralPath $verdictPath)) { exit 1 }
+    exit $verdictExit
+  }
+}
+$start = Get-Date
+$dialogSince = $null
+$game = Start-QaGame -ProfileName $ProfileName
+$result.pid = $game.Id
+$nextShot = 0
+while ($true) {
+  Start-Sleep -Seconds 1
+  $game.Refresh()
+  $elapsed = [int]((Get-Date) - $game.StartTime).TotalSeconds
+  if ($game.HasExited) { $result.exited_after_s = $elapsed; $result.exit_code = $game.ExitCode; break }
+  $dialogs = Get-QaDialogs $game
+  if ($dialogs.Count) {
+    $text = $dialogs -join ' || '  # from the window API; no screenshot
+    if (-not @($result.dialogs | Where-Object { $_.text -eq $text }).Count) { $result.dialogs += [ordered]@{ at_s = $elapsed; text = $text } }
+    [void](Close-QaDialogs $game)
+    # A dialog that cannot be closed (a Yes/No box has no OK) blocks the game for good: on 2026-09-27 SKSE's Yes/No box about
+    # ScrambledBugs.dll held a launch for an hour. After $DialogLimitSec the launch ends and the verdict fails on the dialog.
+    if ($null -eq $dialogSince) { $dialogSince = Get-Date }
+    if (((Get-Date) - $dialogSince).TotalSeconds -ge $DialogLimitSec) { $result.dialog_blocked_s = $elapsed; break }
+    continue
+  }
+  $dialogSince = $null
+  if ($elapsed -ge $nextShot) {
+    # Never pull the game to the front or capture the desktop: shoot only while the game already has focus.
+    if (Test-QaGameFocused) { $result.screenshots += Save-QaScreen (Join-Path $OutDir ("screen-{0:D4}s.png" -f $elapsed)) } else { $result.skipped_screenshots_unfocused++ }
+    $nextShot += $ShotEverySec
+  }
+  if ($elapsed -ge $ObserveSec) { break }
+}
+# Scenarios run while the game is up. qa_pilot takes the foreground only after the owner has been idle (exit 4 otherwise).
+# The idle gate is checked before the first scenario only: a scenario's own SendInput keys reset GetLastInputInfo, so a
+# second check would always see an active owner. Later scenarios run with MODOPS_QA_IDLE_S=0; their focus guard still stops
+# them (FOCUS_LOST) when the owner takes the foreground back.
+$pilotFiles = @()
+$idleSetting = $env:MODOPS_QA_IDLE_S
+try {
+  if (-not $result.Contains('exited_after_s') -and -not $result.Contains('dialog_blocked_s')) {
+    foreach ($scenario in $Pilot) {
+      $pilotDir = Join-Path $OutDir ('pilot-' + [IO.Path]::GetFileNameWithoutExtension($scenario))
+      $pilotFiles += (Join-Path $pilotDir 'pilot.json')
+      if (-not (Test-Path -LiteralPath $deciderPython)) { continue }  # a missing pilot.json fails the verdict
+      $ErrorActionPreference = 'Continue'  # PowerShell 5.1 turns native stderr (model-loading progress) into errors
+      & $deciderPython -B (Join-Path $PSScriptRoot 'qa_pilot.py') $scenario --out $pilotDir 2>&1 | Out-File -LiteralPath "$pilotDir.log" -Encoding utf8
+      $pilotExit = $LASTEXITCODE
+      $ErrorActionPreference = 'Stop'
+      if ($pilotExit -eq 4) { break }  # the owner is at the PC: the verdict becomes DEFER
+      $env:MODOPS_QA_IDLE_S = '0'  # the owner was away when the first scenario started
+      $game.Refresh()
+      if ($game.HasExited) { $result.exited_after_s = [int]((Get-Date) - $game.StartTime).TotalSeconds; $result.exit_code = $game.ExitCode; break }
+    }
+  }
+} finally {
+  $env:MODOPS_QA_IDLE_S = $idleSetting
+}
+if (-not $KeepRunning) { $result.remaining = @(Stop-QaGame $game); $result.game_stop = $script:QaGameStop; $result.game_exit_code = $script:QaGameExitCode }
+Start-Sleep -Seconds 2
+Get-ChildItem -LiteralPath $skse -File | Where-Object LastWriteTime -gt $start | Copy-Item -Destination $OutDir
+$result.crash_logs = @(Get-ChildItem -LiteralPath $OutDir -Filter 'crash-*.log' | ForEach-Object Name)
+if (-not $KeepRunning) {
+  $stray = Move-QaStraySaveFiles -Since $start -Destination (Join-Path $OutDir 'stray-save-files') -QaSaves (Join-Path $profileDir 'saves') -Baseline $FormalSavesBaseline
+  $result.stray_save_files_moved = @($stray.moved)
+  $result.formal_root_new_files = @($stray.left)
+  $post = Test-QaFormalSaves -Baseline $FormalSavesBaseline
+  $result.formal_saves_after = [ordered]@{ pass = $post.Pass; count = $post.Current; added = $post.Added; removed = $post.Removed; changed = $post.Changed }
+}
+# Visual verdicts from the System-One sidecar decider-2b-vision (run after the game closes, so it never competes for VRAM).
+# Frames from the first 20 s show the black startup screen and only add UNSURE noise.
+$visionShots = @($result.screenshots | Where-Object { $_ -match 'screen-(\d+)s\.png$' -and [int]$Matches[1] -ge 20 })
+if ($NoVision -or -not (Test-Path -LiteralPath $deciderPython)) {
+  $result.vision = 'UNAVAILABLE'  # fails the verdict closed
+} elseif (-not $visionShots.Count) {
+  $result.vision = 'NO_FRAMES'
+} else {
+  $visionJson = Join-Path $OutDir 'vision.json'
+  $ErrorActionPreference = 'Continue'
+  & $deciderPython -B (Join-Path $PSScriptRoot 'qa_vision.py') $visionShots --json $visionJson 2>&1 | Out-Null
+  $ErrorActionPreference = 'Stop'
+  if (Test-Path -LiteralPath $visionJson) {
+    $vision = Get-Content -LiteralPath $visionJson -Raw -Encoding utf8 | ConvertFrom-Json
+    $result.vision = @($vision.results | ForEach-Object { [ordered]@{ image = $_.image; health_bar = $_.health_bar.answer; compass = $_.compass.answer; menu_list = $_.menu_list.answer; white_textures = $_.white_textures.answer } })
+    # UNSURE fails closed: the verdict treats it like "yes".
+    $result.white_textures_seen = @($vision.results | Where-Object { $_.white_textures.answer -ne 'no' }).Count
+  } else { $result.vision = 'decider-2b-vision failed' }
+}
+$result.finished = (Get-Date).ToUniversalTime().ToString('o')
+$resultPath = Join-Path $OutDir 'result.json'
+$result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultPath -Encoding utf8
+$verdictPath = Join-Path $OutDir 'verdict.json'
+$verdictArgs = @('-B', $modops, '--mo2', $script:Mo2Root, 'qa-verdict', '--launch', $resultPath, '--profile', $ProfileName, '--out', $verdictPath)
+if ($pilotFiles.Count) { $verdictArgs += '--pilot'; $verdictArgs += $pilotFiles }
+if ($ExpectLoaded.Count) { $verdictArgs += '--expect-loaded'; $verdictArgs += $ExpectLoaded }
+if ($InstallReport) { $verdictArgs += @('--install-report', $InstallReport) }
+if ($Frames) { $verdictArgs += @('--frames', $Frames) }
+if ($Scene) { $verdictArgs += @('--scene', $Scene) }
+$ErrorActionPreference = 'Continue'
+& $python @verdictArgs 2>&1 | ForEach-Object { "$_" }
+$verdictExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+$result.verdict = if (Test-Path -LiteralPath $verdictPath) { (Get-Content -LiteralPath $verdictPath -Raw -Encoding utf8 | ConvertFrom-Json).status } else { "MISSING (qa-verdict exit $verdictExit)" }
+$result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultPath -Encoding utf8
+"verdict=$($result.verdict) exited=$([bool]$result.Contains('exited_after_s')) dialogs=$($result.dialogs.Count) crash_logs=$($result.crash_logs.Count) pilots=$($pilotFiles.Count) formal_after=$(if ($result.Contains('formal_saves_after')) { $result.formal_saves_after.pass } else { 'n/a' })"
+# Owner rule: delete leftovers once an action is done. After a PASS keep only what the verdict rests on (result, verdict,
+# vision, skse64.log, crash logs, pilot logs and frames); after anything else keep every copied log for diagnosis.
+if ($result.verdict -eq 'PASS' -and -not $KeepLogs) {
+  Get-ChildItem -LiteralPath $OutDir -File -Filter '*.log' | Where-Object { $_.Name -ne 'skse64.log' -and $_.Name -notlike 'crash-*' -and $_.Name -notlike 'pilot-*' } | ForEach-Object { [IO.File]::Delete($_.FullName) }
+  $stray = Join-Path $OutDir 'stray-save-files'
+  if (Test-Path -LiteralPath $stray) { [IO.Directory]::Delete($stray, $true) }
+}
+if (-not (Test-Path -LiteralPath $verdictPath)) { exit 1 }
+exit $verdictExit

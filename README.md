@@ -1,0 +1,39 @@
+# Skyrim ModOps
+
+Private tooling for the owner's Skyrim Special Edition modlist, run through Mod Organizer 2 (MO2). It covers mod updates for the current game runtime, Traditional Chinese localization, and runtime QA. This is not a release or an installation package.
+
+[AGENTS.md](AGENTS.md) is the project contract: authority, roles, commands and delivery rules.
+
+## Tools
+
+| Tool | Use |
+|---|---|
+| `python tools/modops.py auto` | Everything in one command: detect the hardware, check display settings, list the Nexus and GitHub updates and run `update-cycle` on them; run it again to resume after a manual step; `open-downloads` opens the Nexus pages of the files it waits for |
+| `python tools/modops.py update-cycle` / `next` / `status` | Run a whole update (install, reconcile, carry-over, config merge, overlays, zh-TW, generators, runtime QA, profile sync, cleanup) with gating, rollback and resume; `next` prints the one next command |
+| `tools\ModelPicker\bin\SkyrimModOpsModelPicker.exe` | Pick the text model the toolkit uses and start `auto` (全自動更新): local servers (Ollama, LM Studio, TabbyAPI, llama.cpp, vLLM, KoboldCpp, Jan) are detected automatically; cloud providers use your own key, stored with Windows DPAPI. Build it with `tools\ModelPicker\Build-ModelPicker.ps1` (the C# compiler that ships with Windows). The choice goes to `%APPDATA%\SkyrimModOps\model.json`, which `modops.py` reads |
+| `python tools/modops.py hardware` / `settings-check` | Detect GPU/VRAM, CPU, RAM and display; derive the planning tier and frame cap; compare the effective SSE Display Tweaks settings |
+| `python tools/modops.py catalog-export` / `catalog-enrich` / `plan-modlist` | Export the modlist as a catalog, resolve Nexus files (upload time, file id, version) and 1K/2K/4K variants, identify local mods by their Nexus archive name, record the ids in meta.ini (`--write-meta`), plan a download list for a hardware tier |
+| `python tools/modops.py skse-scan` | Predict which SKSE plugin DLLs the loader refuses on the installed runtime |
+| `python tools/modops.py nexus-check` / `github-check` | List newer Nexus files through the public API, and newer GitHub releases of mods installed from GitHub; `--list-out` writes the unambiguous ones as a download list |
+| `python tools/modops.py install` / `install-list` / `fetch-github` | Install archives into MO2 with fail-closed FOMOD selection, an SKSE gate and rollback; fetch digest-verified GitHub release assets |
+| `python tools/modops.py plugins-check` | Find missing or late masters and plugins missing from `plugins.txt` |
+| `python tools/modops.py overrides` / `retranslate` | Find stale overlay files after an update; rebuild a translated plugin on the new version, keeping only its text |
+| `python tools/modops.py reconcile` / `carry-over` / `config-merge` / `overlay-sync` | After an install: enabled state, executables and LOD order; old-only files; owner-tuned config values; stale zh-TW overlays |
+| `python tools/modops.py zhtw-check` / `zhtw-queue` / `zhtw-translate` | Report untranslated strings; queue them, translate with a local model and import only validated rows |
+| `python tools/modops.py generate` | Rerun Pandora or PGPatcher through MO2, verify the output and roll back on failure |
+| `python tools/modops.py qa-verdict` / `crash-triage` / `ini-effective` | Deterministic runtime verdict (with frame times); name the mod behind a crash; show the INI value the game sees |
+| `python tools/modops.py profile-sync` / `cleanup-mods` | Copy QA lists to the formal profile after a QA PASS; delete replaced mod folders nothing references |
+| `python tools/modops.py snapshot` / `restore` | Copy profile lists, `ModOrganizer.ini` or mod files with a SHA256 manifest; restore only after the copies verify |
+| `python tools/modops.py backup-local` / `restore-local` | Mirror the enabled local and translation mods (the ones no download brings back) to `E:\Skyrim-ModOps-Backups`: incremental, SHA256-verified, pruned to the current set; `--verify` re-hashes it; `restore-local` copies them back into an MO2 instance (a rebuild with `plan-modlist`) |
+| `scripts/runtime/Invoke-QaLaunch.ps1` | One observed game launch: dialogs, SKSE logs, crash logs, pilot scenarios, formal-save check, then `qa-verdict` |
+| `scripts/runtime/qa_pilot.py` | Drive the game from a pre-authored scenario with a local System-One vision model, only after the owner has been idle |
+
+Owner decisions (FOMOD answers, keep-disabled mods, preserved config keys, generators, performance baseline, stage order) are data in `config/modops-rules.json`.
+
+Procedures: `.claude/skills/skyrim-mod-update` and `.claude/skills/skyrim-runtime-qa`.
+
+## Mod sources
+
+Candidates may come from any community or author. [The source policy](docs/MOD-SOURCE-POLICY.md) keeps eligibility separate from provenance, permission, compatibility and safety checks.
+
+The full pre-renewal state (Go supervisor, contracts, receipts) is tagged `archive/pre-renewal-20260925`. Public delivery needs a clean export and `python scripts/check_public_privacy.py --root <export dir>`.

@@ -1,0 +1,35 @@
+{
+ "name": "reset-riverwood-noon",
+ "description": "Puts the disposable QA character in Riverwood at noon and quicksaves, so screenshots, vision checks and frame times see the same lit exterior as the performance baseline. On 2026-09-26 a long t6 walk had ended in a dark mine and the next session's frames were black. From the main menu it continues the latest save first.",
+ "timeout_s": 300,
+ "min_confidence": 0.75,
+ "start": "menu",
+ "states": {
+  "menu": {
+   "rules": [
+    {"ask": "Is a red health bar visible near the bottom-left corner of the screen?", "yes": {"goto": "world"}, "no": {"keys": ["Tab"], "wait_s": 2, "after": 12, "min_p": 0.6}},
+    {"ask": "Is a small confirmation box with an 'Enter' key prompt visible near the bottom of the screen?", "yes": {"keys": ["Enter"], "wait_s": 5}},
+    {"ask": "Is a vertical list of menu text options visible on the right side of the screen?", "yes": {"keys": ["Enter"], "wait_s": 2}}
+   ],
+   "otherwise": {"wait_s": 2}
+  },
+  "world": {
+   "rules": [
+    {"ask": "Is a black message box with a white border and a title shown in the middle of the screen?", "yes": {"keys": ["Tab"], "wait_s": 2}},
+    {"ask": "Is a red health bar visible near the bottom-left corner of the screen?", "yes": {"console": ["set gamehour to 12", "coc riverwood"], "wait_s": 8, "goto": "arriving"}}
+   ],
+   "otherwise": {"wait_s": 1},
+   "max_ticks": 20,
+   "on_max": {"done": "FAIL_NO_HUD_BEFORE_TRAVEL"}
+  },
+  "arriving": {
+   "rules": [
+    {"ask": "Is a red health bar visible near the bottom-left corner of the screen?", "yes": {"keys": ["F5"], "wait_s": 3, "done": "PASS", "after": 3}, "no": {"keys": ["Tab"], "wait_s": 2, "after": 8, "min_p": 0.6}},
+    {"ask": "Is a black message box with a white border and a title shown in the middle of the screen?", "yes": {"keys": ["Tab"], "wait_s": 2}}
+   ],
+   "otherwise": {"wait_s": 2},
+   "max_ticks": 40,
+   "on_max": {"done": "FAIL_NO_HUD_AFTER_TRAVEL"}
+  }
+ }
+}

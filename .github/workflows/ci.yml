@@ -2,85 +2,81 @@ name: CI
 
 on:
   push:
-    branches: ["main", "develop", "develop/**", "release/**"]
+    branches: ["main", "develop", "develop/**", "release/**", "routing/**", "validation/**"]
   pull_request:
   workflow_dispatch:
-
-env:
-  GOTOOLCHAIN: local
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Only the owner's authorized development runner; GitHub-hosted minutes are not authorized.
+    if: github.actor != 'dependabot[bot]'
+    runs-on: [self-hosted, Windows, X64, skyrim-modops-dev]
+    timeout-minutes: 20
     steps:
-      - name: Preserve repository LF bytes on Windows
-        if: runner.os == 'Windows'
+      - name: Confirm the authorized development runner
         shell: powershell
-        run: git config --global core.autocrlf false
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: '1.26.5'
-          cache: false
-      - name: Verify modules
-        run: go mod verify
-      - name: Check formatting
-        shell: bash
         run: |
-          set -euo pipefail
-          unformatted="$(gofmt -l .)"
-          test -z "$unformatted" || { printf '%s\n' "$unformatted"; exit 1; }
-      - name: Unit tests
-        run: go test -count=1 ./...
-      - name: Vet
-        run: go vet ./...
-      - name: Windows PowerShell 5.1 AST parse
-        if: runner.os == 'Windows'
+          if ($env:RUNNER_NAME -cne 'Skyrim-ModOps-Dev-Windows') { throw "Unexpected runner: $env:RUNNER_NAME" }
+      - name: Checkout exact ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Provision pinned portable Python
+        shell: powershell
+        # The runner service account cannot install Python, so use the official embeddable build.
+        # SHA256 matches python.org's SPDX SBOM for python-3.13.15-embed-amd64.zip.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'python-3.13.15-embed-amd64.zip'
+          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.13.15/python-3.13.15-embed-amd64.zip' -OutFile $zip -UseBasicParsing
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'D1F04D990AEE1253D8569E8E5104E30FA9F5FA830899F14843448872D936A2CF') { throw 'Python archive hash mismatch' }
+          $dir = Join-Path $env:RUNNER_TEMP 'python-3.13.15'
+          if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          # Without the ._pth file Python adds each script's directory to sys.path, which the tests rely on.
+          Get-ChildItem -LiteralPath $dir -Filter '*._pth' | Remove-Item
+          & (Join-Path $dir 'python.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'portable Python does not start' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir
+      - name: PowerShell 5.1 syntax and UTF-8 BOM
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          Get-ChildItem -Recurse -File -Filter '*.ps1' | ForEach-Object {
-            $tokens = $null
+          $failed = @()
+          foreach ($file in git ls-files '*.ps1') {
+            $bytes = [IO.File]::ReadAllBytes($file)
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { $failed += "BOM missing: $file" }
             $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
-            if ($errors.Count -ne 0) { throw "PowerShell parse failed: $($_.FullName): $($errors -join '; ')" }
+            [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { $failed += "${file}:$($e.Extent.StartLineNumber): $($e.Message)" }
+            if ((Get-Content -LiteralPath $file -Raw) -match 'Invoke-Expression|\biex\b') { $failed += "Invoke-Expression used: $file" }
           }
-      - name: Windows PowerShell 5.1 compatibility contract
-        if: runner.os == 'Windows'
+          if ($failed) { $failed; throw "$($failed.Count) PowerShell problems" }
+      - name: Bounded native runner tests
+        shell: powershell
+        run: '& .\scripts\development\Test-Bounded-Native.ps1'
+      - name: Public privacy regression tests
+        shell: powershell
+        run: python -B .\scripts\test_check_public_privacy.py
+      - name: Modlist tool tests
+        shell: powershell
+        run: python -B -m unittest discover -s tests -p "test_modops*.py"
+      - name: Python syntax
         shell: powershell
         run: |
-          $ErrorActionPreference = 'Stop'
-          & .\scripts\Test-PowerShell-Compatibility.ps1
-
-
-  race:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: '1.26.5'
-          cache: false
-      - name: Race detector
-        run: go test -race -count=1 ./...
+          python -B -m py_compile (git ls-files '*.py')
+          if ($LASTEXITCODE -ne 0) { throw 'Python syntax error' }
+      - name: Build the model picker exe
+        shell: powershell
+        run: '& .\tools\ModelPicker\Build-ModelPicker.ps1 -OutDir (Join-Path $env:RUNNER_TEMP "modelpicker")'
+      - name: Diff hygiene
+        shell: powershell
+        run: git show --check --format= HEAD
