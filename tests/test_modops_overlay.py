@@ -210,6 +210,8 @@ class OverlaySyncTests(unittest.TestCase):
         self.assertEqual([(q["key"], q["mod"]) for q in log["queue"]], [("$QL_New", TMOD)])
         self.assertEqual(json.loads((mo2 / "modops" / "overlay" / "Mod 2.0" / "overlay-log.json").read_text(encoding="utf-8"))["queue"],
                          log["queue"])
+        # Review 2026-09-27: the lost-key check must not bring back $QL_Old, which the merge dropped with the mod.
+        self.assertEqual(modops.lost_translation_keys(mo2, "QA", modops.load_rules(self.rules)), [])
         # restore removes the added translation file and brings back the hidden script
         self.assertEqual(run(["--mo2", str(mo2), "restore", stage["rollback"]["snapshot"]]), 0)
         self.assertFalse(merged.exists())

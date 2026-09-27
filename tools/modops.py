@@ -1715,10 +1715,89 @@ SIMPLIFIED_ONLY |= set("见现当无专业东丝两严丢乐习乡买乱亏产�
                        "鸟鸣鸭鸿鹰齐齿龟")
 
 
-def read_translation(path: Path) -> list[tuple[str, str]]:
-    data = path.read_bytes()
+def parse_translation(data: bytes) -> list[tuple[str, str]]:
     text = data.decode("utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else data.decode("utf-8-sig", "replace")
     return [tuple(line.split("\t", 1)) for line in text.splitlines() if "\t" in line]
+
+
+def read_translation(path: Path) -> list[tuple[str, str]]:
+    return parse_translation(path.read_bytes())
+
+
+def mo2_game_dir(mo2: Path) -> Path | None:
+    """The game folder from ModOrganizer.ini (gamePath=@ByteArray(E:\\\\...)), or None when it is not recorded."""
+    ini = mo2 / "ModOrganizer.ini"
+    if not ini.is_file():
+        return None
+    m = re.search(r"^gamePath=(?:@ByteArray\()?(.*?)\)?\s*$", ini.read_bytes().decode("utf-8", "replace"), re.M)
+    return Path(m.group(1).replace("\\\\", "\\")) if m and m.group(1) else None
+
+
+def bsa_read(path: Path, name: str) -> bytes | None:
+    """One file from a Skyrim BSA (v104/v105) whose data is stored uncompressed; None when the archive lacks it.
+    A compressed or malformed entry fails closed (BSA_UNSUPPORTED): this reader never guesses at archive contents."""
+    data = Path(path).read_bytes()
+
+    def bad(why):
+        return ModopsError("BSA_UNSUPPORTED", f"{path}: {why}")
+
+    if len(data) < 36 or data[:4] != b"BSA\0":
+        raise bad("not a BSA")
+    version, offset, flags, folders, files, _, names_len = struct.unpack_from("<IIIIIII", data, 4)
+    if version not in (104, 105) or not flags & 1 or not flags & 2:
+        raise bad(f"version {version}, flags {flags:#x}")
+    record = 24 if version == 105 else 16
+    want_dir, _, want_file = name.replace("/", "\\").lower().rpartition("\\")
+    try:  # every offset and length is checked: a truncated archive must never read as a smaller file list
+        pos, entries = offset + folders * record, []
+        if pos > len(data):
+            raise bad("folder records run past the end")
+        for i in range(folders):
+            count = struct.unpack_from("<I", data, offset + i * record + 8)[0]
+            length = data[pos]
+            if length == 0 or pos + 1 + length > len(data) or data[pos + length] != 0:
+                raise bad("bad folder name")
+            folder = data[pos + 1:pos + length].decode("cp1252").lower()
+            pos += 1 + length
+            for _ in range(count):
+                size, at = struct.unpack_from("<II", data, pos + 8)
+                entries.append((folder, size, at))
+                pos += 16
+        if len(entries) != files or pos + names_len > len(data):
+            raise bad("file records do not match the header")
+        names = data[pos:pos + names_len].split(b"\0")
+        if len(names) != files + 1 or names[-1] != b"":
+            raise bad("file name block does not match the header")
+        data_start = pos + names_len  # file data follows the name block; an offset into the metadata is corrupt
+        for (folder, size, at), fname in zip(entries, names):
+            if folder != want_dir or fname.decode("cp1252").lower() != want_file:
+                continue
+            if at < data_start:
+                raise bad(f"{name}: data offset {at} points into the archive's records")
+            if bool(flags & 4) != bool(size & 0x40000000):
+                raise bad(f"{name} is stored compressed")
+            size &= 0x3FFFFFFF
+            if flags & 0x100:  # embedded file name before the data
+                skip = data[at] + 1
+                if skip > size:
+                    raise bad(f"{name}: embedded name longer than the entry")
+                at, size = at + skip, size - skip
+            if at + size > len(data):
+                raise bad(f"{name}: data runs past the end")
+            return data[at:at + size]
+    except (struct.error, IndexError, UnicodeDecodeError) as exc:
+        raise bad(f"malformed ({exc})") from None
+    return None
+
+
+def game_translation(mo2: Path) -> list[tuple[str, str]] | None:
+    """The game's own interface/translate_english.txt from Skyrim - Interface.bsa, or None when it cannot be read."""
+    game = mo2_game_dir(mo2)
+    bsa = game / "Data" / "Skyrim - Interface.bsa" if game else None
+    if not bsa or not bsa.is_file():
+        return None
+    raw = bsa_read(bsa, "interface/translate_english.txt")
+    return parse_translation(raw) if raw is not None else None
 
 
 def cmd_zhtw_check(args):
@@ -1743,8 +1822,16 @@ def cmd_zhtw_check(args):
             report().add("ZHTW_UNTRANSLATED", "warn", r["file"], f"{r['english']} English, {r['simplified']} Simplified, "
                          f"{r['mainland']} Mainland-term of {r['strings']} ({r['mod']})")
             print(f"{r['english']:4} EN {r['simplified']:3} SC {r['mainland']:3} CN /{r['strings']:4}  {r['file']}  ({r['mod']})  {r['examples']}")
+    lost_rows = lost_translation_keys(mo2, args.profile, rules)
+    lost = collections.Counter(x["file"] for x in lost_rows)
+    for name, count in sorted(lost.items()):
+        winner = next(x["winner"] for x in lost_rows if x["file"] == name)
+        report().add("ZHTW_KEYS_LOST", "warn", name, f"{count} keys of lower-priority copies are missing from the winning copy in "
+                     f"{winner}; the game shows them raw")
+        print(f"{count:4} LOST        {name}  (winner {winner})")
     print(f"{len(files)} translation files, {sum(1 for r in files if not (r['english'] or r['simplified'] or r['mainland']))} fully zh-TW, "
-          f"{total_left} English strings left, {sum(r['mainland'] for r in files)} with Mainland terms (rules.zhtw_terms)")
+          f"{total_left} English strings left, {sum(r['mainland'] for r in files)} with Mainland terms (rules.zhtw_terms), "
+          f"{sum(lost.values())} keys lost to an older winning copy")
     if args.json:
         write_json(args.json, files)
 
@@ -1779,6 +1866,8 @@ def validate_translation(source: str, target, rules: dict) -> list[str]:
         errors.append("RAW_CONTROL")
     if source.strip() and not keep and not 0.15 <= len(target) / len(source) <= 3.0:
         errors.append("LENGTH_RATIO")
+    if keep and target != source:  # names, codes and key labels stay exactly as they are
+        errors.append("UNTRANSLATABLE_CHANGED")
     for term, zh in rules.get("glossary", {}).items():
         if re.search(r"(?<![A-Za-z])" + re.escape(term) + r"(?![A-Za-z])", source, re.I) and zh not in target:
             errors.append("GLOSSARY:" + term)
@@ -1798,10 +1887,11 @@ def queue_id(file: str, key: str) -> str:
     return hashlib.sha1(f"{file.lower()}|{key}".encode("utf-8")).hexdigest()
 
 
-def translation_winners(mo2: Path, profile: str) -> dict[str, tuple[str, Path]]:
-    """{lower-case rel: (winning mod, path)} for interface/translate_english.txt and interface/translations/*_english.txt."""
+def translation_copies(mo2: Path, profile: str) -> dict[str, list[tuple[str, Path]]]:
+    """{lower-case rel: [(mod, path), ...] from the highest priority down} for interface/translate_english.txt and
+    interface/translations/*_english.txt in the profile's enabled mods."""
     _, lines, _ = read_modlist(mo2 / "profiles" / profile)
-    winners: dict[str, tuple[str, Path]] = {}
+    copies: dict[str, list[tuple[str, Path]]] = {}
     for line in lines:
         if not line.startswith("+") or line.endswith("_separator"):
             continue
@@ -1810,8 +1900,52 @@ def translation_winners(mo2: Path, profile: str) -> dict[str, tuple[str, Path]]:
         for p in sorted(folder.rglob("*")) if folder else []:
             rel = p.relative_to(root).as_posix().lower()
             if p.is_file() and (rel == "interface/translate_english.txt" or is_translation_file(rel)):
-                winners.setdefault(rel, (line[1:], p))
-    return winners
+                copies.setdefault(rel, []).append((line[1:], p))
+    return copies
+
+
+def translation_winners(mo2: Path, profile: str) -> dict[str, tuple[str, Path]]:
+    """{lower-case rel: (winning mod, path)} for interface/translate_english.txt and interface/translations/*_english.txt."""
+    return {rel: found[0] for rel, found in translation_copies(mo2, profile).items()}
+
+
+def is_translation_overlay(mod: str, rules: dict) -> bool:
+    return name_matches(mod, rules.get("translation_overlays", [])) or (mod.lower() == (rules.get("translation_mod") or "").lower())
+
+
+def lost_translation_keys(mo2: Path, profile: str, rules: dict) -> list[dict]:
+    """Keys the authoritative copy of a translation file has and the winning copy lacks. The game reads only the winner, so
+    such a key shows as its raw $NAME (2026-09-27: an older zh-TW translate_english.txt hid 160 keys, $CREATIONS among
+    them). The keys that must be there: those of the highest-priority copy from a mod that is not a translation overlay
+    (the mod version in use; overlay-sync drops keys it retired, and those stay dropped), and for translate_english.txt
+    also those of the game's own file in Skyrim - Interface.bsa (Nordic UI ships an older copy without the 1.7 keys).
+    With neither (a file that lives in a mod's BSA), the lowest-priority copy stands in. Each lost key comes with the text
+    of the highest-priority copy below the winner that has it, else the game's own (English) text."""
+    lost = []
+    for rel, found in sorted(translation_copies(mo2, profile).items()):
+        need: list[str] = []
+        texts = {}
+        mod_copy = next((c for c in found if not is_translation_overlay(c[0], rules)), None)
+        authority = mod_copy is not None
+        if mod_copy:
+            need += [k for k, _ in read_translation(mod_copy[1])]
+        for mod, path in found[1:]:
+            for key, value in read_translation(path):
+                texts.setdefault(key, (value, mod))
+        if rel == "interface/translate_english.txt":
+            game = game_translation(mo2)
+            authority = authority or game is not None
+            for key, value in game or []:
+                need.append(key)
+                texts.setdefault(key, (value, "Skyrim - Interface.bsa"))
+        if not authority and len(found) > 1:  # an existing authority with no keys stays the authority
+            need = [k for k, _ in read_translation(found[-1][1])]
+        have = {k for k, _ in read_translation(found[0][1])}
+        for key in need:
+            if key not in have and key in texts:
+                have.add(key)
+                lost.append({"file": rel, "winner": found[0][0], "key": key, "value": texts[key][0], "from": texts[key][1]})
+    return lost
 
 
 def read_jsonl(path: Path) -> list:
@@ -1843,7 +1977,9 @@ def export_queue(mo2: Path, profile: str, rules: dict, overlay_logs=()) -> tuple
         if ident in seen:
             return
         seen.add(ident)
-        if is_untranslatable(source, rules):  # matched on the text: every MCM key itself starts with '$'
+        # A lost key (current None) must come back whatever its text, or the game shows the raw $NAME; for an
+        # untranslatable text the validator accepts only the text itself and zhtw-translate never sends it to the model.
+        if current is not None and is_untranslatable(source, rules):  # matched on the text: every MCM key itself starts with '$'
             excluded += 1
             return
         rows.append({"id": ident, "file": file.lower(), "mod": mod, "key": key, "source": source, "current": current})
@@ -1852,6 +1988,8 @@ def export_queue(mo2: Path, profile: str, rules: dict, overlay_logs=()) -> tuple
         for key, value in read_translation(path):
             if (re.search(r"[A-Za-z]{3}", value) and not has_cjk(value)) or SIMPLIFIED_ONLY & set(value) or mainland_terms(value, rules):
                 add(rel, mod, key, value, value)
+    for x in lost_translation_keys(mo2, profile, rules):  # current None: the winner lacks the key; import appends it
+        add(x["file"], x["winner"], x["key"], x["value"], None)
     for log in overlay_logs:
         data = json.loads(Path(log).read_bytes().decode("utf-8"))
         report().input(Path(log))
@@ -2113,7 +2251,9 @@ def cmd_zhtw_translate(args):
     if bad:
         raise ModopsError("QUEUE_INVALID", f"{len(bad)} queue rows lack id/file/key/source or have a wrong id: {bad[:3]}")
     usage = {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0, "cost_usd": 0}
-    done, remaining = [], []
+    done = [r | {"target": r["source"]} for r in rows if is_untranslatable(r["source"], rules)]  # kept as is, never sent
+    rows = [r for r in rows if not is_untranslatable(r["source"], rules)]
+    remaining = []
     for i in range(0, len(rows), args.batch):
         batch = rows[i:i + args.batch]
         answers = translate_batch(args, batch, rules, usage)

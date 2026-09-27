@@ -19,6 +19,32 @@ def tr(rows):
     return modops.translation_bytes(rows)
 
 
+def bsa(files, archive_flags=0x3):
+    """A minimal v105 BSA with directory and file names; data stored as is."""
+    import struct
+    folders = {}
+    for path, data in files.items():
+        d, _, f = path.lower().rpartition("\\")
+        folders.setdefault(d, []).append((f, data))
+    header = 36
+    records = len(folders) * 24
+    blocks = b""
+    for d, entries in folders.items():
+        blocks += bytes([len(d) + 1]) + d.encode() + b"\0" + b"\0" * (16 * len(entries))
+    names = b"".join(f.encode() + b"\0" for entries in folders.values() for f, _ in entries)
+    data_at = header + records + len(blocks) + len(names)
+    out_records, out_blocks, payload = b"", b"", b""
+    for d, entries in folders.items():
+        out_records += struct.pack("<QIIQ", 0, len(entries), 0, 0)
+        out_blocks += bytes([len(d) + 1]) + d.encode() + b"\0"
+        for f, data in entries:
+            out_blocks += struct.pack("<QII", 0, len(data), data_at + len(payload))
+            payload += data
+    count = sum(len(e) for e in folders.values())
+    head = b"BSA\0" + struct.pack("<IIIIIIIHH", 105, 36, archive_flags, len(folders), count, 0, len(names), 0, 0)
+    return head + out_records + out_blocks + names + payload
+
+
 class ValidatorTests(unittest.TestCase):
     rules = dict(modops.RULES_DEFAULTS, **{k: v for k, v in RULES.items() if k != "schema"})
 
@@ -117,12 +143,88 @@ class QueueTests(unittest.TestCase):
         self.assertEqual((self.tmp / "queue.jsonl").read_bytes(), (self.tmp / "again.jsonl").read_bytes())
 
     def test_export_queues_mainland_terms(self):
-        (self.mo2 / "mods" / "Overlay" / TR).write_bytes(tr([("$A", "拿取"), ("$F", "默認值：{}"), ("$G", "地圖標記")]))
+        (self.mo2 / "mods" / "Overlay" / TR).write_bytes(tr([("$A", "拿取"), ("$B", "全部拿取"), ("$F", "默認值：{}"),
+                                                          ("$G", "地圖標記")]))  # keeps Mod's $A/$B, so none is lost
         rows = self.export()
         self.assertEqual([(r["key"], r["source"]) for r in rows], [("$F", "默認值：{}")])
         code, stage = self.cli("zhtw-check", "--profile", "QA")
         self.assertEqual(code, 0)
         self.assertIn("1 Mainland-term", " ".join(f["detail"] for f in stage["findings"] if f["code"] == "ZHTW_UNTRANSLATED"))
+
+    def test_keys_lost_to_an_older_winning_copy_come_back(self):
+        # 2026-09-27: an older zh-TW translate_english.txt won and hid 160 keys ($CREATIONS showed raw on the main menu).
+        self.rules.write_text(json.dumps(RULES | {"translation_overlays": ["Overlay"]}), encoding="utf-8")
+        (self.mo2 / "mods" / "Mod" / TR).write_bytes(tr([("$A", "Take"), ("$Z", "創作"), ("$K", "12"), ("$N", "New option")]))
+        rows = {r["key"]: r for r in self.export()}
+        self.assertEqual({k: (rows[k]["source"], rows[k]["current"]) for k in ("$Z", "$K", "$N")},
+                         {"$Z": ("創作", None), "$K": ("12", None), "$N": ("New option", None)})  # a code is lost too
+        code, stage = self.cli("zhtw-check", "--profile", "QA")
+        self.assertIn("ZHTW_KEYS_LOST", [f["code"] for f in stage["findings"]])
+        done = self.tmp / "done.jsonl"
+        done.write_text("".join(json.dumps(rows[k] | {"target": rows[k]["source"]}, ensure_ascii=False) + "\n" for k in ("$Z", "$K")),
+                        encoding="utf-8")
+        code, _ = self.cli("zhtw-queue", "import", "--profile", "QA", "--in", str(done), "--apply")
+        self.assertEqual(code, 0)
+        merged = dict(modops.read_translation(self.mo2 / "mods" / TMOD / TR))
+        self.assertEqual((merged["$Z"], merged["$K"], merged["$C"]), ("創作", "12", "这个"))  # the winner's other keys stay
+        rules = modops.load_rules(self.rules)
+        self.assertEqual([x["key"] for x in modops.lost_translation_keys(self.mo2, "QA", rules)], ["$N"])
+
+    def test_a_key_the_mod_retired_stays_retired(self):
+        # Review 2026-09-27: overlay-sync drops keys the mod no longer has; a key left only in an older overlay is not lost.
+        self.rules.write_text(json.dumps(RULES | {"translation_overlays": ["Overlay"]}), encoding="utf-8")
+        (self.mo2 / "mods" / TMOD / TR).parent.mkdir(parents=True, exist_ok=True)
+        (self.mo2 / "mods" / TMOD / TR).write_bytes(tr([("$A", "拿取"), ("$B", "全部拿取")]))  # synced to Mod's keys
+        rules = modops.load_rules(self.rules)
+        self.assertEqual(modops.lost_translation_keys(self.mo2, "QA", rules), [])  # Overlay's $C/$D/$E are retired keys
+        # A game-owned file has no copy outside the overlays: the lowest-priority copy is the authority.
+        base = "Interface/Translate_ENGLISH.txt"
+        (self.mo2 / "mods" / "Overlay" / base).write_bytes(tr([("$CREATIONS", "創作"), ("$OK", "確定")]))
+        (self.mo2 / "mods" / TMOD / base).write_bytes(tr([("$OK", "確定")]))
+        self.assertEqual([(x["key"], x["value"]) for x in modops.lost_translation_keys(self.mo2, "QA", rules)], [("$CREATIONS", "創作")])
+
+    def test_game_keys_come_from_the_interface_bsa(self):
+        # Nordic UI ships an older translate_english.txt; the game's own copy in Skyrim - Interface.bsa decides which keys
+        # the game needs ($CREATIONS showed raw on 2026-09-27).
+        game = self.tmp / "game"
+        (game / "Data").mkdir(parents=True)
+        (game / "Data" / "Skyrim - Interface.bsa").write_bytes(bsa({"interface\\translate_english.txt": tr([("$CREATIONS", "CREATIONS"),
+                                                                                                            ("$OK", "OK")])}))
+        (self.mo2 / "ModOrganizer.ini").write_text("[General]\ngamePath=@ByteArray(" + str(game).replace("\\", "\\\\") + ")\n",
+                                                  encoding="utf-8")
+        self.assertEqual(modops.mo2_game_dir(self.mo2), game)
+        base = "Interface/Translate_ENGLISH.txt"
+        (self.mo2 / "mods" / "Mod" / base).write_bytes(tr([("$OK", "OK"), ("$ModKey", "Mod text")]))  # the mod's older copy
+        (self.mo2 / "mods" / "Overlay" / base).write_bytes(tr([("$OK", "確定"), ("$ModKey", "模組文字")]))
+        rules = modops.load_rules(self.rules) | {"translation_overlays": ["Overlay"]}
+        self.assertEqual([(x["key"], x["value"], x["from"]) for x in modops.lost_translation_keys(self.mo2, "QA", rules)],
+                         [("$CREATIONS", "CREATIONS", "Skyrim - Interface.bsa")])
+        good = bsa({"interface\\translate_english.txt": tr([("$CREATIONS", "CREATIONS")])})
+        # Second review: a compressed entry, a truncated payload or cut-off records must fail closed, never read as fewer keys.
+        into_header = bytearray(good)
+        import struct
+        struct.pack_into("<I", into_header, 36 + 24 + 1 + len("interface") + 1 + 12, 0)  # the file record's data offset -> 0
+        for broken in (bsa({"interface\\translate_english.txt": b"x"}, archive_flags=0x7), good[:-4], good[:60], bytes(into_header)):
+            (game / "Data" / "Skyrim - Interface.bsa").write_bytes(broken)
+            with self.assertRaises(modops.ModopsError) as ctx:
+                modops.game_translation(self.mo2)
+            self.assertEqual(ctx.exception.code, "BSA_UNSUPPORTED")
+
+    def test_an_empty_authority_still_retires_keys(self):
+        # Second review: the mod's copy with no keys is still the authority; the older overlay's $Retired stays out.
+        self.rules.write_text(json.dumps(RULES | {"translation_overlays": ["Overlay"]}), encoding="utf-8")
+        (self.mo2 / "mods" / TMOD / TR).parent.mkdir(parents=True, exist_ok=True)
+        (self.mo2 / "mods" / TMOD / TR).write_bytes(tr([]))
+        (self.mo2 / "mods" / "Mod" / TR).write_bytes(tr([]))
+        (self.mo2 / "mods" / "Overlay" / TR).write_bytes(tr([("$Retired", "舊選項")]))
+        (self.mo2 / "profiles" / "QA" / "modlist.txt").write_text(f"+{TMOD}\n+Mod\n+Overlay\n", encoding="utf-8")  # the overlay lowest
+        self.assertEqual(modops.lost_translation_keys(self.mo2, "QA", modops.load_rules(self.rules)), [])
+
+    def test_an_untranslatable_text_stays_exactly_as_it_is(self):
+        rules = dict(modops.RULES_DEFAULTS, untranslatable=["Shift|Control|Alt", "[\\W\\d_]*"])
+        self.assertEqual(modops.validate_translation("Shift", "Shift", rules), [])
+        self.assertEqual(modops.validate_translation("Shift", "Alt", rules), ["UNTRANSLATABLE_CHANGED"])
+        self.assertEqual(modops.validate_translation("12", "99", rules), ["UNTRANSLATABLE_CHANGED"])
 
     def test_export_adds_overlay_sync_leftovers_once(self):
         log = self.tmp / "overlay-log.json"
@@ -241,6 +343,17 @@ class TranslateTests(unittest.TestCase):
         self.assertEqual((code, len(Stub.seen)), (0, 2))
         self.assertIn("PLACEHOLDER", Stub.seen[1][1]["messages"][1]["content"])
         self.assertEqual(self.result()[0], [("$A", "拿取 %d 件物品"), ("$B", "開啟")])
+
+    def test_an_untranslatable_row_is_kept_and_never_sent(self):
+        # Review 2026-09-27: a lost key's code ("12") must come back unchanged, not as whatever the model answers.
+        file = "interface/translations/mod_english.txt"
+        code_row = {"id": modops.queue_id(file, "$K"), "file": file, "mod": "Overlay", "key": "$K", "source": "12", "current": None}
+        (self.tmp / "queue.jsonl").write_text("".join(json.dumps(r) + "\n" for r in self.rows + [code_row]), encoding="utf-8")
+        Stub.replies = [self.answers("拿取 %d 件物品", "開啟")]
+        code, _ = self.translate()
+        self.assertEqual(code, 0)
+        self.assertIn(("$K", "12"), self.result()[0])
+        self.assertNotIn("$K", Stub.seen[0][1]["messages"][1]["content"])
 
     def test_malformed_reply_keeps_the_rows_queued(self):
         Stub.replies = ["I cannot do that", "[{broken"]
