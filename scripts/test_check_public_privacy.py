@@ -106,9 +106,56 @@ def test_malformed_zip_fails_closed() -> None:
         require_code(finding_codes(root), "invalid_zip_archive")
 
 
+def test_unc_paths_fail_closed_but_source_escapes_do_not() -> None:
+    real = ["\\\\fileserver\\share\\x", "\\\\192.168.1.5\\c$\\docs", "\\\\?\\UNC\\srv\\share", "\\\\.\\pipe\\x",
+            "\\\\my_pc\\share", "\\\\srv/share", "\\\\NAS-01.local\\home\\user", "\\\\M\u00fcnchen\\share\\private.txt",
+            "\\\\files.example.com@SSL\\DavWWWRoot\\private.txt", "\\\\host!#%&^~\\share", "\\\\srv\\c$", "\\\\O'Brien\\share\\private.txt", "\\\\NAS(1)\\share\\private.txt"]
+    escapes = ['x.replace("\\\\", "/")', 'TABLE = {"\\\\n", "\\\\r"}', 're.match(r"(\\d+)[\\\\](\\w+)=", line)',
+               'run("\\\\python.exe scripts/tool.py")', 'bad = \'<>:"/\\\\|?*\\x00-\\x1f\'']
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        for i, text in enumerate(real):
+            (root / "real.txt").write_text(text + "\n", encoding="utf-8")
+            require_code(finding_codes(root), "unc_absolute_path")
+        for text in escapes:
+            (root / "real.txt").write_text(text + "\n", encoding="utf-8")
+            codes = finding_codes(root)
+            if codes:
+                raise AssertionError("source escape {!r} produced {}".format(text, sorted(codes)))
+
+
+def test_export_keeps_members_and_the_manifest_where_they_belong() -> None:
+    import export_public
+
+    def refused(call, *args) -> bool:
+        try:
+            call(*args)
+        except SystemExit:
+            return True
+        return False
+
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        out = root / "export"
+        out.mkdir()
+        for name in ("scripts/runtime/..\\..\\outside.txt", "C:/outside.txt", "scripts/runtime/../../outside.txt",
+                     "/outside.txt", "tools\\modops.py"):
+            if not refused(export_public.member_target, out, name):
+                raise AssertionError("unsafe member accepted: {!r}".format(name))
+        if export_public.member_target(out, "scripts/runtime/SkyrimQa.ps1").resolve().parent != (out / "scripts" / "runtime").resolve():
+            raise AssertionError("a normal member moved")
+        for manifest in (out / "manifest.json", out, out / "README.md", out / "deep" / ".." / "m.json"):
+            if not refused(export_public.manifest_path, out, str(manifest)):
+                raise AssertionError("manifest inside the export accepted: {}".format(manifest))
+        if export_public.manifest_path(out, str(root / "manifest.json")) is None:
+            raise AssertionError("a manifest outside the export was dropped")
+
+
 def main() -> int:
     tests = (
         test_windows_child_directory_identity_is_stable,
+        test_unc_paths_fail_closed_but_source_escapes_do_not,
+        test_export_keeps_members_and_the_manifest_where_they_belong,
         test_git_history_and_private_identity_fail_closed,
         test_clean_zip_member_is_scanned_and_accepted,
         test_zip_member_private_identity_fails_closed,

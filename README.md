@@ -24,9 +24,11 @@ Private tooling for the owner's Skyrim Special Edition modlist, run through Mod 
 | `python tools/modops.py qa-verdict` / `crash-triage` / `ini-effective` | Deterministic runtime verdict (with frame times); name the mod behind a crash; show the INI value the game sees |
 | `python tools/modops.py profile-sync` / `cleanup-mods` | Copy QA lists to the formal profile after a QA PASS; delete replaced mod folders nothing references |
 | `python tools/modops.py snapshot` / `restore` | Copy profile lists, `ModOrganizer.ini` or mod files with a SHA256 manifest; restore only after the copies verify |
-| `python tools/modops.py backup-local` / `restore-local` | Mirror the enabled local and translation mods (the ones no download brings back) to `E:\Skyrim-ModOps-Backups`: incremental, SHA256-verified, pruned to the current set; `--verify` re-hashes it; `restore-local` copies them back into an MO2 instance (a rebuild with `plan-modlist`) |
+| `python tools/modops.py backup-local` / `restore-local` | Mirror the enabled local and translation mods (the ones no download brings back) to the `backup_dir` of `config/local-settings.json`: incremental, SHA256-verified, pruned to the current set; `--verify` re-hashes it; `restore-local` copies them back into an MO2 instance (a rebuild with `plan-modlist`) |
 | `scripts/runtime/Invoke-QaLaunch.ps1` | One observed game launch: dialogs, SKSE logs, crash logs, pilot scenarios, formal-save check, then `qa-verdict` |
 | `scripts/runtime/qa_pilot.py` | Drive the game from a pre-authored scenario with a local System-One vision model, only after the owner has been idle |
+
+Machine folders (MO2 root, game Data, backup folder, decider) come from environment variables or the untracked `config/local-settings.json` (template `config/local-settings.example.json`).
 
 Owner decisions (FOMOD answers, keep-disabled mods, preserved config keys, generators, performance baseline, stage order) are data in `config/modops-rules.json`.
 
@@ -36,4 +38,4 @@ Procedures: `.claude/skills/skyrim-mod-update` and `.claude/skills/skyrim-runtim
 
 Candidates may come from any community or author. [The source policy](docs/MOD-SOURCE-POLICY.md) keeps eligibility separate from provenance, permission, compatibility and safety checks.
 
-The full pre-renewal state (Go supervisor, contracts, receipts) is tagged `archive/pre-renewal-20260925`. Public delivery needs a clean export and `python scripts/check_public_privacy.py --root <export dir>`.
+The full pre-renewal state (Go supervisor, contracts, receipts) is tagged `archive/pre-renewal-20260925`. Public delivery: `python -B scripts/export_public.py --out <empty dir> --forbid-owner <owner> --forbid-repository <owner/repo>` builds the allow-listed snapshot (public README and LICENSE from `release/public/`) and runs the privacy gate and the tests on it.

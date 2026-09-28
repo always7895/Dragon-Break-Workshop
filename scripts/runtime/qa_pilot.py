@@ -1,6 +1,6 @@
 """Drive Skyrim quickly with a System-One vision model and a pre-authored scenario.
 
-    D:\\AI\\system-one\\decider-2b-vision\\.venv\\Scripts\\python.exe scripts/runtime/qa_pilot.py \\
+    <decider_dir>/.venv/Scripts/python.exe scripts/runtime/qa_pilot.py \\
         scripts/runtime/scenarios/continue-walk-save.json --out <evidence dir>
 
 The scenario is a small state machine written in advance. Each tick the pilot grabs one frame, asks every question of
@@ -29,7 +29,8 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-MODEL = os.environ.get("MODOPS_DECIDER_VISION", r"D:\AI\system-one\decider-2b-vision\model")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from qa_vision import decider_model  # noqa: E402  (standard library only at import time)
 SCAN = {"Esc": 0x01, "Enter": 0x1C, "Tab": 0x0F, "Space": 0x39, "W": 0x11, "A": 0x1E, "S": 0x1F, "D": 0x20,
         "E": 0x12, "R": 0x13, "I": 0x17, "J": 0x24, "M": 0x32, "F5": 0x3F, "F9": 0x43, "Up": 0xC8, "Down": 0xD0,
         "Left": 0xCB, "Right": 0xCD, "LShift": 0x2A, "LAlt": 0x38, "LCtrl": 0x1D, "CapsLock": 0x3A, "C": 0x2E,
@@ -220,7 +221,7 @@ def main(argv=None, idle_fn=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("scenario")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--model", default=MODEL)
+    ap.add_argument("--model", help="model folder (default MODOPS_DECIDER_VISION or <decider_dir>/model)")
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--save-frames", action="store_true", help="keep every frame, not only the ones where an action fired")
     ap.add_argument("--duration", type=float, help="override the scenario's duration_s")
@@ -238,6 +239,7 @@ def main(argv=None, idle_fn=None):
 
     import torch
     from PIL import ImageGrab
+    args.model = args.model or decider_model()
     sys.path.insert(0, args.model)
     from decider.infer import Example, Q
     from decider.vision import VisionDecisionModel

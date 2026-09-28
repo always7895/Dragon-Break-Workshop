@@ -48,7 +48,7 @@ class SkseVerdictTests(unittest.TestCase):
 class PeTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "needs a Windows system DLL")
     def test_reads_exports_of_system_dll(self):
-        dll = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "kernel32.dll"
+        dll = modops.WINDOWS_DIR / "System32" / "kernel32.dll"
         pe = modops.PEFile(dll.read_bytes())
         self.assertIn("CreateFileW", pe.exports())
         self.assertGreater(pe.timestamp, 0)

@@ -23,7 +23,11 @@ NESTED_ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".tar", ".tgz", ".gz", ".bz2",
 
 TEXT_RULES = (
     ("windows_absolute_path", re.compile(r"(?i)(?<![A-Za-z0-9])[A-Z]:[\\/][^\r\n\"']+")),
-    ("unc_absolute_path", re.compile(r"\\\\[^\\/\r\n]+[\\/][^\\/\r\n]+")),
+    # A UNC host is anything a Windows host or authority name can hold (Unicode letters, IPs, WebDAV "@SSL", the NetBIOS
+    # punctuation ! @ # $ % ^ & ' ( ) { } ~) or the \\?\ and \\.\ prefixes. Only characters no host name may contain
+    # end it (\ / : * ? " < > | whitespace and = ; , + [ ]), so string escapes in source code such as "\\", "/" or
+    # "\\n", "\\r" are not paths (2026-09-28: every Python file failed the gate).
+    ("unc_absolute_path", re.compile(r"\\\\(?:[?.]|[^\\/\s\"<>|*?:;,=+\[\]]+)[\\/][^\\/\r\n]+")),
     ("unix_user_path", re.compile(r"/(?:home|Users)/[^/\s\"']+/")),
     ("wsl_user_path", re.compile(r"/mnt/[a-zA-Z]/Users/[^/\s\"']+/")),
     ("development_commit_sha", re.compile(r"(?i)[\"']?(?:head_sha|commit_sha|base_sha|merge_commit_sha|validated_implementation_head_sha|development_commit_sha|validation_sha)[\"']?\s*[:=]\s*[\"']?[0-9a-f]{40}\b")),

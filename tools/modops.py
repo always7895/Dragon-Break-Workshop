@@ -73,8 +73,48 @@ import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path, PureWindowsPath
 
-DEFAULT_MO2 = os.environ.get("MODOPS_MO2_ROOT", r"E:\Modding\Skyrim\MO2")
-SEVEN_ZIP = os.environ.get("MODOPS_7Z", r"C:\Program Files\7-Zip\7z.exe")
+LOCAL_SETTINGS = Path(os.environ.get("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[1] / "config" / "local-settings.json")
+
+
+class MissingSetting(os.PathLike):
+    """A machine path nobody configured. Harmless until a command uses it; then Path()/str() stop with SETTING_MISSING."""
+
+    def __init__(self, env: str, key: str):
+        self.env, self.key = env, key
+
+    def _fail(self):
+        raise ModopsError("SETTING_MISSING", f"set {self.env} or \"{self.key}\" in {LOCAL_SETTINGS} (see config/local-settings.example.json)")
+
+    def __fspath__(self):
+        self._fail()
+
+    def __str__(self):
+        self._fail()
+
+    def __repr__(self):
+        return f"MissingSetting({self.env})"
+
+
+def local_setting(env: str, key: str):
+    """A machine path: the environment variable, else config/local-settings.json (untracked), else MissingSetting. A
+    settings file that is not a JSON object of strings stops the program (fail closed)."""
+    if os.environ.get(env):
+        return os.environ[env]
+    if LOCAL_SETTINGS.is_file():
+        try:
+            data = json.loads(LOCAL_SETTINGS.read_bytes().decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            sys.exit(f"{LOCAL_SETTINGS}: not valid JSON: {exc}")
+        if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
+            sys.exit(f"{LOCAL_SETTINGS}: must be a JSON object of strings")
+        if data.get(key):
+            return data[key]
+    return MissingSetting(env, key)
+
+
+DEFAULT_MO2 = local_setting("MODOPS_MO2_ROOT", "mo2_root")
+SEVEN_ZIP = os.environ.get("MODOPS_7Z") or str(Path(os.environ.get("ProgramFiles", "")) / "7-Zip" / "7z.exe")
+WINDOWS_DIR = Path(os.environ.get("WINDIR") or os.environ.get("SystemRoot", ""))
 NEXUS_API = "https://api.nexusmods.com/v2/graphql"
 NEXUS_GAME_ID = 1704  # skyrimspecialedition
 AUTO_EVIDENCE = Path(__file__).resolve().parents[1] / "private-evidence" / "auto"
@@ -1602,7 +1642,7 @@ def commit_install(mo2: Path, args, archive: Path, archive_sha: str, staging: Pa
 
 # ---------------------------------------------------------------- plugins-check
 
-GAME_DATA = os.environ.get("MODOPS_GAME_DATA", r"E:\SteamLibrary\steamapps\common\Skyrim Special Edition\Data")
+GAME_DATA = local_setting("MODOPS_GAME_DATA", "game_data")
 
 
 def plugin_masters(path: Path) -> list[str]:
@@ -1633,9 +1673,9 @@ def plugin_masters(path: Path) -> list[str]:
     return masters
 
 
-def plugin_problems(mo2: Path, profile_name: str, lod_last) -> tuple[list[tuple[str, str, str]], int]:
+def plugin_problems(mo2: Path, profile_dir: str, lod_last) -> tuple[list[tuple[str, str, str]], int]:
     """(problems as (kind, plugin, detail), number of active plugins checked) for one profile."""
-    profile = mo2 / "profiles" / profile_name
+    profile = mo2 / "profiles" / profile_dir
     _, lines, _ = read_modlist(profile)
     # modlist.txt lists the highest priority first; the winner of a file is the first enabled mod that has it.
     providers = {}
@@ -1725,7 +1765,7 @@ def read_translation(path: Path) -> list[tuple[str, str]]:
 
 
 def mo2_game_dir(mo2: Path) -> Path | None:
-    """The game folder from ModOrganizer.ini (gamePath=@ByteArray(E:\\\\...)), or None when it is not recorded."""
+    """The game folder from ModOrganizer.ini (gamePath=@ByteArray(<drive>:\\\\...)), or None when it is not recorded."""
     ini = mo2 / "ModOrganizer.ini"
     if not ini.is_file():
         return None
@@ -3366,7 +3406,7 @@ class Executables:
         for i in range(start + 1, len(self.lines)) if start is not None else []:
             if self.lines[i].startswith("["):
                 break
-            m = re.match(r"(\d+)\\(\w+)=", self.lines[i])
+            m = re.match(r"(\d+)[\\](\w+)=", self.lines[i])
             if m:
                 self.fields.setdefault(int(m.group(1)), {})[m.group(2)] = i
 
@@ -4419,7 +4459,7 @@ def lines_since(log_text: str, started: float | None) -> list[str]:
         return log_text.splitlines()
     keep, out = True, []
     for line in log_text.splitlines():
-        m = re.match(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)(?:\.\d+)?\]", line)
+        m = re.match(r"\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)?\]", line)
         if m:
             keep = datetime.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp() >= started - 2
         if keep:
@@ -4456,7 +4496,7 @@ def run_mo2_tool(mo2: Path, profile: str, executable: str, arguments: str | None
                  out_json: Path) -> dict:
     """Run a configured MO2 executable through scripts/runtime/Invoke-Mo2Tool.ps1 and return its run.json."""
     script = Path(__file__).resolve().parents[1] / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1"
-    shell = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    shell = WINDOWS_DIR / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     argv = [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Mo2Root", str(mo2),
             "-ProfileName", profile, "-Executable", executable, "-ToolImage", image, "-TimeoutSec", str(gen["timeout_s"]), "-Out", str(out_json)]
     if arguments:
@@ -5535,7 +5575,7 @@ STATUS_RANK = {"NOT_RUN": -1, "SKIPPED": 0, "PASS": 1, "NEEDS_HUMAN": 2, "DEFER"
 # the next session's screenshots and vision checks saw a black world (2026-09-26).
 CYCLE_PILOTS = ("continue-walk-save.json", "reset-riverwood-noon.json", "t4-animation-combat.json", "t6-stability.json")
 REPO_ROOT = Path(__file__).resolve().parents[1]
-POWERSHELL = str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+POWERSHELL = str(WINDOWS_DIR / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
 
 
 def worst(*statuses) -> str:
@@ -5881,7 +5921,7 @@ def read_cycle(path) -> dict:
 
 def default_downloads() -> list[str]:
     """Where install-list looks for Nexus archives unless told otherwise."""
-    return [str(Path.home() / "Downloads"), str(Path(DEFAULT_MO2) / "downloads")]
+    return [str(Path.home() / "Downloads")] + ([str(Path(DEFAULT_MO2) / "downloads")] if isinstance(DEFAULT_MO2, str) else [])
 
 
 def cycle_downloads(path: Path) -> list[dict]:
@@ -5939,7 +5979,9 @@ def cmd_open_downloads(args):
 
 
 def modops_cmd(mo2, *cmd) -> str:
-    return subprocess.list2cmdline(["python", "tools/modops.py", "--mo2", str(mo2), *[str(c) for c in cmd]])
+    # an unset MO2 root stays unset: the printed command reads the same setting when it runs
+    root = [] if isinstance(mo2, MissingSetting) else ["--mo2", str(mo2)]
+    return subprocess.list2cmdline(["python", "tools/modops.py", *root, *[str(c) for c in cmd]])
 
 
 def cmd_next(args):
@@ -6493,6 +6535,14 @@ def cmd_settings_check(args):
     print(f"wrote {target}")
 
 
+def decider_python() -> Path | None:
+    """The System-One sidecar's Python: MODOPS_DECIDER_PYTHON, else <decider_dir>/.venv/Scripts/python.exe, else None."""
+    if os.environ.get("MODOPS_DECIDER_PYTHON"):
+        return Path(os.environ["MODOPS_DECIDER_PYTHON"])
+    root = local_setting("MODOPS_DECIDER_DIR", "decider_dir")
+    return Path(root) / ".venv" / "Scripts" / "python.exe" if isinstance(root, str) else None
+
+
 def cmd_status(args):
     """At most 2 KB of JSON for a local agent: processes, list hashes, the open cycle, the last verdict, helpers."""
     mo2 = Path(args.mo2)
@@ -6508,9 +6558,9 @@ def cmd_status(args):
         processes = running_tools(tasklist_csv())
     except ModopsError:
         processes = ["UNKNOWN"]
-    decider = Path(os.environ.get("MODOPS_DECIDER_PYTHON", r"D:\AI\system-one\decider-2b-vision\.venv\Scripts\python.exe"))
+    decider = decider_python()
     out = {"processes": processes, "lists": lists, "lists_equal": len(lists) == 2 and len({json.dumps(v, sort_keys=True) for v in lists.values()}) == 1,
-           "llm": llm_state(), "decider": "present" if decider.is_file() else "missing"}
+           "llm": llm_state(), "decider": "present" if decider and decider.is_file() else "missing"}
     if cy:
         runtime = next((s for s in cy["stages"] if isinstance(s, dict) and s.get("stage") == "runtime"), {})
         verdict = Path(runtime.get("outputs", {}).get("verdict", "")) if runtime.get("outputs", {}).get("verdict") else None
@@ -6818,7 +6868,7 @@ def cmd_github_check(args):
 
 BACKUP_SCHEMA = "modops.local-backup.v1"
 BACKUP_KINDS = ("local", "translation")  # what no download can bring back
-DEFAULT_BACKUP = r"E:\Skyrim-ModOps-Backups"
+DEFAULT_BACKUP = local_setting("MODOPS_BACKUP_DIR", "backup_dir")
 BACKUP_SAVE_EVERY = 2 << 30  # write the manifest after each 2 GiB copied, so an interrupted run resumes
 # The manifest always describes what is on disk: "files" are verified copies, "missing" are files the source has and the
 # backup does not (not copied yet, unreadable, or behind a link), "stale" are the last verified records of files being
@@ -7010,7 +7060,7 @@ def check_backup_dest(dest: Path, mo2: Path):
     d = Path(os.path.realpath(dest))
     for other in (Path(os.path.realpath(mo2)), Path(os.path.realpath(REPO_ROOT))):
         if d == other or other in d.parents or d in other.parents:
-            raise ModopsError("BACKUP_DEST_UNSAFE", f"{dest} overlaps {other}; choose a separate folder such as {DEFAULT_BACKUP}")
+            raise ModopsError("BACKUP_DEST_UNSAFE", f"{dest} overlaps {other}; choose a folder outside MO2 and the repository")
 
 
 def check_no_links(root: Path):
@@ -7524,7 +7574,7 @@ def main(argv=None):
     # cmdlets such as Get-FileHash fail to load; without the variable powershell.exe rebuilds its own default.
     os.environ.pop("PSModulePath", None)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mo2", default=DEFAULT_MO2, help="MO2 instance root (default %(default)s or MODOPS_MO2_ROOT)")
+    ap.add_argument("--mo2", default=DEFAULT_MO2, help="MO2 instance root (default MODOPS_MO2_ROOT or mo2_root in config/local-settings.json)")
     ap.add_argument("--report", help="write a modops.stage-report.v1 JSON report to this file")
     ap.add_argument("--rules", default=None, help="owner rules file (default config/modops-rules.json or MODOPS_RULES)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -7647,12 +7697,12 @@ def main(argv=None):
     p = sub.add_parser("open-downloads"); p.add_argument("--cycle", help="cycle.json (default: the open auto cycle)")
     p.add_argument("--evidence", default=str(AUTO_EVIDENCE)); p.add_argument("--print-only", action="store_true")
     p.set_defaults(func=cmd_open_downloads)
-    p = sub.add_parser("backup-local"); p.add_argument("--dest", default=DEFAULT_BACKUP, help="backup folder (default %(default)s)")
+    p = sub.add_parser("backup-local"); p.add_argument("--dest", default=DEFAULT_BACKUP, help="backup folder (default MODOPS_BACKUP_DIR or backup_dir)")
     p.add_argument("--profile", nargs="*", help="profiles whose enabled mods count (default the rules' QA and formal profiles)")
     p.add_argument("--verify", action="store_true", help="re-hash the backup against its manifest instead")
     p.add_argument("--prune-missing", action="store_true", help="also drop backed-up mods whose folder is gone from MO2")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_backup_local)
-    p = sub.add_parser("restore-local"); p.add_argument("--src", default=DEFAULT_BACKUP, help="backup folder (default %(default)s)")
+    p = sub.add_parser("restore-local"); p.add_argument("--src", default=DEFAULT_BACKUP, help="backup folder (default MODOPS_BACKUP_DIR or backup_dir)")
     p.add_argument("--only", nargs="*", help="restore only these mods"); p.add_argument("--force", action="store_true")
     p.add_argument("--allow-incomplete", action="store_true", help="restore a mod even when its backup lacks some files")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_restore_local)

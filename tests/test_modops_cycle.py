@@ -273,7 +273,10 @@ class DocumentationTests(unittest.TestCase):
             run(["--help"])
         known = set(re.search(r"\{([a-z,-]+)\}", out.getvalue()).group(1).split(","))
         named = set()
-        for path in [ROOT / "README.md", ROOT / "AGENTS.md", *sorted((ROOT / ".claude" / "skills").glob("*/SKILL.md"))]:
+        # AGENTS.md, the skills and release/public/ exist in the private repository only; the public export's README.md
+        # is release/public/README.md
+        optional = [ROOT / "AGENTS.md", ROOT / "release" / "public" / "README.md", *sorted((ROOT / ".claude" / "skills").glob("*/SKILL.md"))]
+        for path in [ROOT / "README.md", *[p for p in optional if p.is_file()]]:
             named |= set(re.findall(r"modops\.py (?:--\S+ \S+ )*([a-z][a-z-]*[a-z])", path.read_text(encoding="utf-8")))
         self.assertTrue(named)
         self.assertEqual(sorted(named - known), [])

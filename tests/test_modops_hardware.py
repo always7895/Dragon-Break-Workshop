@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mo2fixture import fake_tasklist, make_mo2, modops, run  # noqa: E402
@@ -42,7 +43,9 @@ class SettingsCheckTests(unittest.TestCase):
         order = "".join(f"+{m}\r\n" for m in mods)
         mo2 = make_mo2(self.tmp.name, mods=mods, profiles={"QA": {"modlist": "# h\r\n" + order}})
         argv = ["--mo2", str(mo2), "settings-check", "--profile", "QA", "--hardware", str(hw)] + (["--apply"] if apply else [])
-        with fake_tasklist():
+        data = Path(self.tmp.name, "Data")  # the game's Data folder is the lowest VFS layer; never read the real one
+        data.mkdir()
+        with fake_tasklist(), mock.patch.object(modops, "GAME_DATA", str(data)):
             code = run(argv)
         return code, mo2
 

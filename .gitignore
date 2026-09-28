@@ -6,6 +6,7 @@ codeql-results/
 __pycache__/
 
 # Local-only runtime evidence, stray binaries and tool installs; never commit.
+/config/local-settings.json
 /private-evidence/
 /project-final/
 /SKSE/

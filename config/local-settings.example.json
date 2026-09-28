@@ -1,0 +1,7 @@
+{
+ "_comment": "Copy to config/local-settings.json (untracked) and fill in this machine's folders. An environment variable wins over each key: MODOPS_MO2_ROOT, MODOPS_GAME_DATA, MODOPS_BACKUP_DIR, MODOPS_DECIDER_DIR.",
+ "mo2_root": "folder that holds ModOrganizer.exe (a portable instance)",
+ "game_data": "the game's Data folder (Skyrim Special Edition/Data)",
+ "backup_dir": "a folder outside MO2 and this repository for backup-local",
+ "decider_dir": "optional: the System-One decider-2b-vision folder (with .venv and model) for runtime QA"
+}

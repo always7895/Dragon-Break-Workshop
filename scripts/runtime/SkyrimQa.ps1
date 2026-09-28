@@ -1,9 +1,39 @@
 ﻿# Dot-source library for Skyrim runtime QA sessions launched through MO2.
 # Proven on 2026-09-25 (private-evidence/project-final/evidence/claude-oar-canary-01 and claude-t2t3-01).
-# Paths default to the owner's instance; override with MODOPS_MO2_ROOT and MODOPS_FORMAL_SAVES_BASELINE.
+# Machine paths come from environment variables or config/local-settings.json (see Get-ModOpsSetting).
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 
-$script:Mo2Root = if ($env:MODOPS_MO2_ROOT) { $env:MODOPS_MO2_ROOT } else { 'E:\Modding\Skyrim\MO2' }
+$script:ModOpsSettingsFile = if ($env:MODOPS_LOCAL_SETTINGS) { $env:MODOPS_LOCAL_SETTINGS } else { Join-Path $PSScriptRoot '..\..\config\local-settings.json' }
+# The settings file must be a JSON object of strings, the same rule tools/modops.py applies: a file only one side accepts
+# would let a launch start that the mandatory Python postflight then refuses (review 2026-09-28). Checked once, here.
+$script:ModOpsSettings = @{}
+if (Test-Path -LiteralPath $script:ModOpsSettingsFile -PathType Leaf) {
+  # UTF-8 only, with or without BOM, as Python reads it: ReadAllText would also take UTF-16 (review 2026-09-28)
+  $bytes = [IO.File]::ReadAllBytes($script:ModOpsSettingsFile)
+  $skip = if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { 3 } else { 0 }
+  if ($bytes -contains 0) { throw "$script:ModOpsSettingsFile must be UTF-8 (it holds NUL bytes, as UTF-16 does)" }
+  $text = (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes, $skip, $bytes.Length - $skip)
+  $parsed = $text | ConvertFrom-Json
+  if ($parsed -isnot [pscustomobject]) { throw "$script:ModOpsSettingsFile must be a JSON object of strings" }
+  foreach ($property in $parsed.PSObject.Properties) {
+    if ($property.Value -isnot [string]) { throw "$script:ModOpsSettingsFile must be a JSON object of strings ($($property.Name))" }
+    $script:ModOpsSettings[$property.Name] = $property.Value
+  }
+}
+# A machine path: the environment variable, else the key in config/local-settings.json (untracked; see
+# local-settings.example.json), else $null.
+function Get-ModOpsSetting([string]$Name, [string]$Key) {
+  $value = [Environment]::GetEnvironmentVariable($Name)
+  if ($value) { return $value }
+  if ($script:ModOpsSettings[$Key]) { return $script:ModOpsSettings[$Key] }
+  return $null
+}
+$script:Mo2Root = Get-ModOpsSetting 'MODOPS_MO2_ROOT' 'mo2_root'
+# The MO2 root for a function that needs it; loading this library without one stays possible (tests, other helpers).
+function Get-QaMo2Root {
+  if (-not $script:Mo2Root) { throw "MO2 root not set: MODOPS_MO2_ROOT or mo2_root in $script:ModOpsSettingsFile" }
+  $script:Mo2Root
+}
 $script:ScanCodes = @{ W = 0x11; A = 0x1E; S = 0x1F; D = 0x20; E = 0x12; R = 0x13; Enter = 0x1C; Esc = 0x01; Tab = 0x0F; Space = 0x39; F5 = 0x3F; F9 = 0x43; Tilde = 0x29; Up = 0xC8; Down = 0xD0 }
 
 if (-not ('ModOps.SkyrimQaNative' -as [type])) {
@@ -151,7 +181,7 @@ function Send-QaMouseMove([int]$Dx, [int]$Dy, [int]$Steps = 10) {
 # Starts a configured MO2 executable (for example 'SKSE') on a profile and returns the SkyrimSE process.
 function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$TimeoutSec = 90) {
   if (@(Get-Process -Name ModOrganizer, SkyrimSE, skse64_loader -ErrorAction SilentlyContinue).Count) { throw 'MO2 or the game is already running' }
-  Start-Process -FilePath (Join-Path $script:Mo2Root 'ModOrganizer.exe') -ArgumentList @('-p', "`"$ProfileName`"", 'run', '-e', "`"$Executable`"") | Out-Null
+  Start-Process -FilePath (Join-Path (Get-QaMo2Root) 'ModOrganizer.exe') -ArgumentList @('-p', "`"$ProfileName`"", 'run', '-e', "`"$Executable`"") | Out-Null
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   while ((Get-Date) -lt $deadline) {
     $g = Get-Process -Name SkyrimSE -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -220,7 +250,7 @@ function Move-QaStraySaveFiles([datetime]$Since, [string]$Destination, [string]$
   New-Item -ItemType Directory -Force -Path $Destination | Out-Null
   $json = Join-Path $Destination 'stray-saves.json'
   $sinceText = (([DateTimeOffset]$Since).ToUnixTimeMilliseconds() / 1000).ToString([Globalization.CultureInfo]::InvariantCulture)
-  & $python -B $modops --mo2 $script:Mo2Root stray-saves --baseline $Baseline --qa-saves $QaSaves --since $sinceText --dest $Destination --json $json --apply | Out-Null
+  & $python -B $modops --mo2 (Get-QaMo2Root) stray-saves --baseline $Baseline --qa-saves $QaSaves --since $sinceText --dest $Destination --json $json --apply | Out-Null
   if (-not (Test-Path -LiteralPath $json)) { throw "stray-saves failed (exit $LASTEXITCODE)" }
   Get-Content -LiteralPath $json -Raw -Encoding utf8 | ConvertFrom-Json
 }
@@ -233,7 +263,7 @@ function Invoke-QaVfsProbe([string]$ProfileName, [string[]]$DataPaths, [string]$
   if ("$probe$OutFile$($DataPaths -join '')" -match '\s') { throw 'probe, output and Data paths must not contain spaces' }
   $shell = [IO.Path]::Combine($env:WINDIR, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   $probeArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File $probe -Out $OutFile -Paths $($DataPaths -join '|')"
-  Start-Process -FilePath (Join-Path $script:Mo2Root 'ModOrganizer.exe') -ArgumentList @('-p', "`"$ProfileName`"", 'run', "`"$shell`"", '-a', "`"$probeArgs`"") | Out-Null
+  Start-Process -FilePath (Join-Path (Get-QaMo2Root) 'ModOrganizer.exe') -ArgumentList @('-p', "`"$ProfileName`"", 'run', "`"$shell`"", '-a', "`"$probeArgs`"") | Out-Null
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   while (-not (Test-Path -LiteralPath $OutFile) -and -not (Test-Path -LiteralPath "$OutFile.error") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
   $closeDeadline = (Get-Date).AddSeconds(60)

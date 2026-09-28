@@ -103,7 +103,31 @@ namespace SkyrimModOps
 
         static readonly string ConfigDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SkyrimModOps");
         static readonly string ConfigPath = Path.Combine(ConfigDir, "model.json");
-        const string DeciderDir = @"D:\AI\system-one\decider-2b-vision";
+        static readonly string DeciderDir = LocalSetting("MODOPS_DECIDER_DIR", "decider_dir");
+
+        // A machine path: the environment variable, else the key in config/local-settings.json (untracked), else null.
+        static string LocalSetting(string env, string key)
+        {
+            string value = Environment.GetEnvironmentVariable(env);
+            if (!string.IsNullOrEmpty(value)) { return value; }
+            string root = RepoRoot();
+            string file = Environment.GetEnvironmentVariable("MODOPS_LOCAL_SETTINGS");
+            if (string.IsNullOrEmpty(file)) { file = root == null ? null : Path.Combine(root, Path.Combine("config", "local-settings.json")); }
+            if (file == null || !File.Exists(file)) { return null; }
+            try
+            {
+                // UTF-8 only, as tools/modops.py and SkyrimQa.ps1 read it: UTF-16 has NUL bytes, invalid UTF-8 throws
+                byte[] bytes = File.ReadAllBytes(file);
+                if (Array.IndexOf(bytes, (byte)0) >= 0) { return null; }
+                int skip = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+                string text = new UTF8Encoding(false, true).GetString(bytes, skip, bytes.Length - skip);
+                Dictionary<string, object> settings = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
+                object v;
+                return settings != null && settings.TryGetValue(key, out v) ? v as string : null;
+            }
+            catch (ArgumentException) { return null; }
+            catch (InvalidOperationException) { return null; }
+        }
 
         ListView localList = new ListView();
         ComboBox providerBox = new ComboBox();
@@ -153,7 +177,7 @@ namespace SkyrimModOps
 
             currentLabel.Location = new Point(12, 382); currentLabel.Size = new Size(876, 24); currentLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             deciderLabel.Location = new Point(12, 408); deciderLabel.Size = new Size(876, 24);
-            deciderLabel.Text = Directory.Exists(DeciderDir) ? "視覺模型 System-One decider-2b-vision：已安裝（實機測試使用）" : "視覺模型 System-One decider-2b-vision：未找到";
+            deciderLabel.Text = DeciderDir != null && Directory.Exists(DeciderDir) ? "視覺模型 System-One decider-2b-vision：已安裝（實機測試使用）" : "視覺模型 System-One decider-2b-vision：未找到";
 
             FlowLayoutPanel buttons = new FlowLayoutPanel { Location = new Point(12, 436), Size = new Size(876, 40), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             Button test = new Button { Text = "測試連線", Size = new Size(120, 32) }; test.Click += delegate { TestSelected(); };

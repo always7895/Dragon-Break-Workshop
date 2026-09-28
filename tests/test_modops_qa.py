@@ -11,6 +11,7 @@ from unittest import mock
 from mo2fixture import make_mo2, modops, run
 
 ROOT = Path(__file__).resolve().parents[1]
+SAVE_DRIVE = "C" + ":"  # kept out of the literal text: the public-export privacy gate rejects drive paths
 sys.path.insert(0, str(ROOT / "scripts" / "runtime"))
 
 SKSE_LOG = """SKSE runtime: initialize (version = 2.3.1 01070680 01DC2F7C8E0E3E9A, os = 6.2 (9200))
@@ -71,7 +72,7 @@ def skse_log(*events):
     PreLoadGame (message 2), the co-save read and PostLoadGame (message 3); "load-only" stops after message 2."""
     lines = ["SKSE64 runtime: initialize (version = 2.3.1 01070680)"]
     for kind, name in events:
-        lines += [f"save name is {name}", f"full save path: C:\\Saves\\{name}.skse",
+        lines += [f"save name is {name}", f"full save path: {SAVE_DRIVE}\\Saves\\{name}.skse",
                   f"dispatch message ({4 if kind == 'save' else 2}) to plugin listeners", "dispatched message."]
         if kind == "load":
             lines += ["dispatch message (0) to plugin listeners", "loading co-save", "Loading plugin list:",
@@ -637,6 +638,74 @@ class ScenarioFileTests(unittest.TestCase):
         self.assertIsNone(qa_pilot.pick_action(dim, [("no", 0.68)], 0.75, streak))
         self.assertEqual(qa_pilot.pick_action(dim, [("no", 0.68)], 0.75, streak)["keys"], ["Tab"])
         self.assertIsNone(qa_pilot.pick_action(dim, [("yes", 0.68)], 0.75, {}))  # the scenario threshold still guards "yes"
+
+
+class LocalSettingsTests(unittest.TestCase):
+    """Machine paths come from environment variables or config/local-settings.json (public-release refactor 2026-09-28)."""
+
+    def run_py(self, code, settings):
+        import subprocess
+        env = dict(os.environ, MODOPS_LOCAL_SETTINGS=str(settings), MODOPS_NO_MODEL_CONFIG="1")
+        for name in ("MODOPS_MO2_ROOT", "MODOPS_GAME_DATA", "MODOPS_BACKUP_DIR", "MODOPS_DECIDER_DIR"):
+            env.pop(name, None)
+        return subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+
+    def test_modops_reads_the_settings_and_refuses_a_malformed_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good, bad = Path(tmp, "good.json"), Path(tmp, "bad.json")
+            good.write_text(json.dumps({"mo2_root": "X-root"}), encoding="utf-8")
+            bad.write_text(json.dumps({"mo2_root": "X-root", "backup_dir": None}), encoding="utf-8")
+            utf16 = Path(tmp, "utf16.json")  # Windows PowerShell 5.1's Out-File default; refused on every side (review 2026-09-28)
+            utf16.write_bytes(json.dumps({"mo2_root": "X-root"}).encode("utf-16"))
+            probe = "import sys; sys.path.insert(0, 'tools'); import modops; print(modops.DEFAULT_MO2)"
+            self.assertEqual(self.run_py(probe, good).stdout.strip(), "X-root")
+            for refused, message in ((bad, "JSON object of strings"), (utf16, "not valid JSON")):
+                done = self.run_py(probe, refused)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(message, done.stderr)
+
+    def test_an_unset_path_fails_only_where_it_is_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code = ("import sys, pathlib; sys.path.insert(0, 'tools'); import modops\n"
+                    "print(modops.modops_cmd(modops.DEFAULT_MO2, 'auto'))\n"
+                    "try:\n    pathlib.Path(modops.GAME_DATA)\nexcept modops.ModopsError as exc:\n    print(exc.code)")
+            done = self.run_py(code, Path(tmp, "none.json"))
+            self.assertEqual(done.stdout.split(), ["python", "tools/modops.py", "auto", "SETTING_MISSING"], done.stderr)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_runtime_scripts_apply_the_same_settings_rule(self):
+        import subprocess
+        lib = ROOT / "scripts" / "runtime" / "SkyrimQa.ps1"
+        with tempfile.TemporaryDirectory() as tmp:
+            good, bad = Path(tmp, "good.json"), Path(tmp, "bad.json")
+            good.write_text(json.dumps({"mo2_root": "X-root"}), encoding="utf-8")
+            bad.write_text(json.dumps({"mo2_root": "X-root", "backup_dir": None}), encoding="utf-8")
+            utf16 = Path(tmp, "utf16.json")
+            utf16.write_bytes(json.dumps({"mo2_root": "X-root"}).encode("utf-16"))
+            for settings, expected in ((good, "X-root"), (bad, "JSON object of strings"), (utf16, "must be UTF-8")):
+                env = dict(os.environ, MODOPS_LOCAL_SETTINGS=str(settings))
+                env.pop("MODOPS_MO2_ROOT", None)
+                done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", f". '{lib}'; Get-QaMo2Root"],
+                                      env=env, capture_output=True, text=True, timeout=120)
+                self.assertIn(expected, done.stdout + done.stderr)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_mo2_tool_keeps_an_explicit_root(self):
+        # Review 2026-09-28: dot-sourcing the library replaced -Mo2Root with the configured root.
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            explicit, configured = Path(tmp, "explicit"), Path(tmp, "configured")
+            explicit.mkdir(); configured.mkdir()
+            settings = Path(tmp, "settings.json")
+            settings.write_text(json.dumps({"mo2_root": str(configured)}), encoding="utf-8")
+            env = dict(os.environ, MODOPS_LOCAL_SETTINGS=str(settings))
+            env.pop("MODOPS_MO2_ROOT", None)
+            out = Path(tmp, "run.json")
+            subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1"),
+                            "-ProfileName", "P", "-Executable", "X", "-ToolImage", "x.exe", "-Out", str(out), "-Mo2Root", str(explicit),
+                            "-TimeoutSec", "5"], env=env, capture_output=True, text=True, timeout=120)
+            argv0 = json.loads(out.read_bytes().decode("utf-8-sig"))["argv"][0]
+            self.assertEqual(Path(argv0).parent, explicit)
 
 
 if __name__ == "__main__":

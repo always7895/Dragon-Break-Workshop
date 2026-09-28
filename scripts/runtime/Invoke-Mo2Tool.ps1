@@ -17,8 +17,12 @@ param(
   [string]$Mo2Root = ''
 )
 $ErrorActionPreference = 'Stop'
+# The library sets $script:Mo2Root from the settings, and in this script that is the same variable as -Mo2Root; keep the
+# explicit argument first (review 2026-09-28: it was silently replaced by the configured root).
+$explicitMo2Root = $Mo2Root
 . (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
-if ($Mo2Root) { $script:Mo2Root = $Mo2Root }
+if ($explicitMo2Root) { $script:Mo2Root = $explicitMo2Root }
+[void](Get-QaMo2Root)  # stop before anything starts when no MO2 root is configured
 
 $image = [IO.Path]::GetFileNameWithoutExtension($ToolImage)
 $argLine = '-p "' + $ProfileName + '" run -e "' + $Executable + '"'

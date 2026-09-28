@@ -10,7 +10,7 @@ try {
     try { -join ($sha.ComputeHash($fs) | ForEach-Object { $_.ToString('X2') }) } finally { $fs.Dispose(); $sha.Dispose() }
   }
   $game = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition' -ErrorAction SilentlyContinue).'installed path'
-  if (-not $game) { $game = 'E:\SteamLibrary\steamapps\common\Skyrim Special Edition' }
+  if (-not $game) { throw 'Skyrim Special Edition install path not found in the registry' }
   $data = Join-Path $game 'Data'
   $files = [ordered]@{}
   foreach ($rel in ($Paths -split '\|')) {

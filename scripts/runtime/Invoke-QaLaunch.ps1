@@ -47,11 +47,17 @@ if ($env:MODOPS_QA_IDLE_S) {
 }
 if (-not $FormalSavesBaseline) { throw 'pass -FormalSavesBaseline or set MODOPS_FORMAL_SAVES_BASELINE: the formal-save check is mandatory' }
 . (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
+[void](Get-QaMo2Root)  # a launch without a configured MO2 root stops before anything starts
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $skse = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'My Games\Skyrim Special Edition\SKSE'
 $python = if ($env:MODOPS_PYTHON) { $env:MODOPS_PYTHON } else { 'python' }
 $modops = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\tools\modops.py'))
-$deciderPython = if ($env:MODOPS_DECIDER_PYTHON) { $env:MODOPS_DECIDER_PYTHON } else { 'D:\AI\system-one\decider-2b-vision\.venv\Scripts\python.exe' }
+# The sidecar's Python; a path that does not exist when nothing is configured, so the checks below fail closed.
+$deciderPython = $env:MODOPS_DECIDER_PYTHON
+if (-not $deciderPython) {
+  $deciderDir = Get-ModOpsSetting 'MODOPS_DECIDER_DIR' 'decider_dir'
+  $deciderPython = if ($deciderDir) { Join-Path $deciderDir '.venv\Scripts\python.exe' } else { Join-Path $OutDir 'decider-not-configured' }
+}
 $profileDir = Join-Path $script:Mo2Root "profiles\$ProfileName"
 $result = [ordered]@{ skipped_screenshots_unfocused = 0; profile = $ProfileName; started = (Get-Date).ToUniversalTime().ToString('o'); keep_running = [bool]$KeepRunning; dialogs = @(); screenshots = @() }
 $pre = Test-QaFormalSaves -Baseline $FormalSavesBaseline

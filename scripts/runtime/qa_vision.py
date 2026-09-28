@@ -1,7 +1,7 @@
 """Visual QA verdicts for Skyrim screenshots with the System-One sidecar Mapika/decider-2b-vision.
 
 Run with the decider's own environment (torch, transformers):
-    D:\\AI\\system-one\\decider-2b-vision\\.venv\\Scripts\\python.exe scripts/runtime/qa_vision.py shot1.png ... --json out.json
+    <decider_dir>/.venv/Scripts/python.exe scripts/runtime/qa_vision.py shot1.png ... --json out.json
 
 Each screenshot gets lettered multiple-choice questions; the model returns calibrated probabilities in one forward pass.
 An answer below --min-confidence is reported as UNSURE, which the runtime QA procedure treats as a failure (fail closed).
@@ -13,7 +13,32 @@ import os
 import sys
 from pathlib import Path
 
-MODEL = os.environ.get("MODOPS_DECIDER_VISION", r"D:\AI\system-one\decider-2b-vision\model")
+SETTINGS = Path(os.environ.get("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[2] / "config" / "local-settings.json")
+
+
+def local_setting(env, key):
+    """The environment variable, else the key in config/local-settings.json (untracked), else None. The file must be a
+    JSON object of strings, as tools/modops.py and SkyrimQa.ps1 require."""
+    if os.environ.get(env):
+        return os.environ[env]
+    if SETTINGS.is_file():
+        try:
+            data = json.loads(SETTINGS.read_bytes().decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            sys.exit(f"{SETTINGS}: not valid JSON: {exc}")
+        if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
+            sys.exit(f"{SETTINGS}: must be a JSON object of strings")
+        return data.get(key) or None
+    return None
+
+
+def decider_model():
+    """MODOPS_DECIDER_VISION, else <decider_dir>/model; exits when neither is configured."""
+    model = os.environ.get("MODOPS_DECIDER_VISION")
+    root = local_setting("MODOPS_DECIDER_DIR", "decider_dir")
+    if model or root:
+        return model or str(Path(root) / "model")
+    sys.exit(f"decider model not set: MODOPS_DECIDER_VISION or decider_dir in {SETTINGS}")
 
 # Concrete yes/no questions calibrate far better than one "what screen is this" question: in calibration the model
 # confused the main menu with a loading screen, while HUD elements and white surfaces were answered reliably.
@@ -51,12 +76,13 @@ def speed_up(model):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("images", nargs="+")
-    ap.add_argument("--model", default=MODEL)
+    ap.add_argument("--model", help="model folder (default MODOPS_DECIDER_VISION or <decider_dir>/model)")
     ap.add_argument("--min-confidence", type=float, default=0.75)
     ap.add_argument("--width", type=int, default=640, help="downscale screenshots to this width before inference")
     ap.add_argument("--device", default="auto", help="cuda, cpu, or auto (cuda when 5 GB of VRAM is free)")
     ap.add_argument("--json")
     args = ap.parse_args()
+    args.model = args.model or decider_model()
 
     import torch
     from PIL import Image

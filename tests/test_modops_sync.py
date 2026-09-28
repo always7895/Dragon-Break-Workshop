@@ -147,7 +147,7 @@ class CleanupTests(unittest.TestCase):
         self.mo2 = make_mo2(tmp, mods=mods, profiles={
             "QA": {"modlist": "+New A 2.0\r\n-Old A 1.0\r\n+New B 2.0\r\n-Old B 1.0\r\n+New T 2.0\r\n-Tool Holder 1.0\r\n"},
             "Formal": {"modlist": "+New A 2.0\r\n-Old A 1.0\r\n+New B 2.0\r\n-Old B 1.0\r\n"},
-            "Skyrim CHT BFCO": {"modlist": "+Old B 1.0\n-Old A 1.0\n"}})
+            "Old Main": {"modlist": "+Old B 1.0\n-Old A 1.0\n"}})
         (self.mo2 / "ModOrganizer.ini").write_bytes(INI.replace("{mo2}", self.mo2.as_posix()).encode("utf-8"))
         (self.mo2 / "modops" / "stock" / "Old A 1.0").mkdir(parents=True)
         self.install = tmp / "install.json"
@@ -179,15 +179,15 @@ class CleanupTests(unittest.TestCase):
         self.assertTrue((mods / "Old B 1.0").is_dir())  # enabled in the BFCO profile
         self.assertTrue((mods / "Tool Holder 1.0").is_dir())  # an executable lives in it
         self.assertTrue((mods / "Pandora Output rollback 20260925T000000Z").is_dir())  # rollbacks only on request
-        for profile in ("QA", "Formal", "Skyrim CHT BFCO"):
+        for profile in ("QA", "Formal", "Old Main"):
             self.assertNotIn(b"Old A 1.0", (self.mo2 / "profiles" / profile / "modlist.txt").read_bytes())
         self.assertEqual((self.mo2 / "profiles" / "QA" / "modlist.txt").read_bytes(),
                          b"+New A 2.0\r\n+New B 2.0\r\n-Old B 1.0\r\n+New T 2.0\r\n-Tool Holder 1.0\r\n")
-        self.assertEqual((self.mo2 / "profiles" / "Skyrim CHT BFCO" / "modlist.txt").read_bytes(), b"+Old B 1.0\n")
+        self.assertEqual((self.mo2 / "profiles" / "Old Main" / "modlist.txt").read_bytes(), b"+Old B 1.0\n")
         self.assertFalse((self.mo2 / "modops" / "stock" / "Old A 1.0").exists())
         rep = json.loads(report.read_text(encoding="utf-8"))
         kept = {f["subject"]: f["detail"] for f in rep["findings"] if f["code"] == "KEPT"}
-        self.assertEqual(kept, {"Old B 1.0": "ENABLED_IN:Skyrim CHT BFCO", "Tool Holder 1.0": "EXECUTABLE:Tool"})
+        self.assertEqual(kept, {"Old B 1.0": "ENABLED_IN:Old Main", "Tool Holder 1.0": "EXECUTABLE:Tool"})
         deleted = [f for f in rep["findings"] if f["code"] == "DELETED"]
         self.assertEqual([(f["subject"], f["detail"]) for f in deleted], [("Old A 1.0", "1 files, 10 bytes")])
 
