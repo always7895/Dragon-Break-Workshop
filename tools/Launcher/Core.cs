@@ -78,8 +78,6 @@ namespace SkyrimModOps
             { "model.vision.dir", new[] { "資料夾", "Folder" } }, { "model.vision.model", new[] { "模型檔（model 資料夾）", "Model files (model folder)" } },
             { "model.vision.python", new[] { "Python 環境（.venv）", "Python environment (.venv)" } },
             { "model.vision.pick", new[] { "選擇資料夾…", "Choose folder…" } }, { "model.vision.qa", new[] { "前往實機測試", "Go to runtime QA" } },
-            
-            
             { "language", new[] { "語言", "Language" } },
             { "auto.start", new[] { "開始全自動更新", "Start full automatic update" } },
             { "auto.stop", new[] { "停止", "Stop" } },
@@ -148,17 +146,15 @@ namespace SkyrimModOps
             { "extracting", new[] { "解開內建工具程式到 {0}", "Unpacking the built-in toolkit to {0}" } },
             { "model.local", new[] { "本機模型（自動偵測）", "Local models (detected)" } },
             { "model.cloud", new[] { "雲端模型（使用你自己的 API 金鑰，可能產生費用）", "Cloud models (your own API key; may cost money)" } },
-            { "model.redetect", new[] { "重新偵測", "Detect again" } }, 
+            { "model.redetect", new[] { "重新偵測", "Detect again" } },
             { "model.key", new[] { "API 金鑰", "API key" } },
-            { "model.list", new[] { "載入模型清單", "Load models" } }, 
+            { "model.list", new[] { "載入模型清單", "Load models" } },
             { "model.usecloud", new[] { "選用此雲端模型", "Use this cloud model" } }, { "model.test", new[] { "測試連線", "Test" } },
             { "model.save", new[] { "儲存為目前模型", "Save as current model" } },
             { "model.col.source", new[] { "來源", "Source" } }, { "model.col.endpoint", new[] { "端點", "Endpoint" } }, { "model.col.model", new[] { "模型", "Model" } },
             { "model.current", new[] { "目前選擇：", "Current: " } }, { "model.none", new[] { "（無）", "(none)" } },
             { "model.cloudtag", new[] { "（雲端）", "(cloud)" } }, { "model.localtag", new[] { "（本機）", "(local)" } },
-            
             { "model.found", new[] { "偵測到 {0} 個本機模型。", "Found {0} local models." } },
-            
             { "model.pick", new[] { "請先選擇模型。", "Choose a model first." } }, { "model.fill", new[] { "請先填寫端點並選擇模型。", "Fill in the endpoint and choose a model first." } },
             { "model.ok", new[] { "連線成功（{0} ms）：", "Connected ({0} ms): " } }, { "model.fail", new[] { "連線失敗：", "Connection failed: " } },
             { "model.saved", new[] { "已儲存：", "Saved: " } }, { "model.custom", new[] { "自訂（OpenAI 相容）", "Custom (OpenAI-compatible)" } },
