@@ -1,5 +1,5 @@
 // The models page: the text model the toolkit translates with (local servers found on their usual ports, any local endpoint,
-// or a cloud provider with the user's own key; saved to %APPDATA%\SkyrimModOps\model.json, which tools/modops.py reads) and
+// a cloud provider with the user's own key, or the Claude subscription through the official Claude Code CLI; saved to %APPDATA%\SkyrimModOps\model.json, which tools/modops.py reads) and
 // the System-One vision model runtime QA drives the game with.
 using System;
 using System.Collections.Generic;
@@ -81,6 +81,8 @@ namespace SkyrimModOps
         readonly ComboBox cloudModelBox = new ComboBox();
         readonly TextBox keyBox = new TextBox();
         readonly TextBox customBox = new TextBox();
+        readonly ComboBox claudeModelBox = new ComboBox();
+        readonly CheckBox attestBox = new CheckBox();
         readonly Label currentLabel = new Label();
         Candidate selected;
         string savedKeyBlob;
@@ -135,6 +137,25 @@ namespace SkyrimModOps
             useCloud.Click += delegate { UseCloud(); };
             useRow.Controls.Add(cloudModelBox); useRow.Controls.Add(useCloud);
             text.Controls.Add(useRow);
+
+            text.Controls.Add(Section(Lang.T("model.claude")));
+            text.Controls.Add(Theme.Muted(Lang.T("model.claude.intro"), inner));
+            // The full statement wraps in a label (a CheckBox does not wrap); the short box below it confirms it.
+            text.Controls.Add(Theme.Line(Lang.T("model.claude.attest"), Theme.Text, inner));
+            // Starts unchecked on every visit: saving the subscription always takes a fresh statement.
+            attestBox.Text = Lang.T("model.claude.attestbox"); attestBox.Checked = false; attestBox.AutoSize = true; attestBox.ForeColor = Theme.Text;
+            attestBox.Margin = Ui.Pd(0, 2, 0, 4);
+            text.Controls.Add(attestBox);
+            FlowLayoutPanel claudeRow = Theme.Row();
+            claudeModelBox.DropDownStyle = ComboBoxStyle.DropDownList; claudeModelBox.Width = Ui.S(140);
+            foreach (string m in ClaudeSubscription.Models) { claudeModelBox.Items.Add(m); }
+            claudeModelBox.SelectedIndex = 0;
+            Button checkClaude = Theme.Secondary(Lang.T("model.claude.check"));
+            checkClaude.Click += delegate { CheckClaude(); };
+            Button useClaude = Theme.Secondary(Lang.T("model.claude.use"));
+            useClaude.Click += delegate { UseClaude(); };
+            claudeRow.Controls.Add(claudeModelBox); claudeRow.Controls.Add(checkClaude); claudeRow.Controls.Add(useClaude);
+            text.Controls.Add(claudeRow);
 
             FlowLayoutPanel buttons = Theme.Row();
             buttons.Margin = Ui.Pd(0, 14, 0, 0);
@@ -245,9 +266,34 @@ namespace SkyrimModOps
             Select(new Candidate { Source = name, BaseUrl = baseUrlBox.Text.Trim().TrimEnd('/'), Model = cloudModelBox.Text.Trim(), Remote = true, Provider = name });
         }
 
+        void UseClaude()
+        {
+            if (!attestBox.Checked) { host.Log(Lang.T("model.claude.needattest")); return; }
+            Select(new Candidate { Source = "Claude subscription", BaseUrl = ClaudeSubscription.Endpoint, Model = (string)claudeModelBox.SelectedItem,
+                                   Remote = true, Provider = "claude-subscription" });
+        }
+
+        // Reads the CLI's sign-in state only; never a model request, never a sign-in.
+        void CheckClaude()
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    string exe = ClaudeSubscription.FindExe();
+                    if (exe == null) { host.Log(Lang.T("claude.missing")); return; }
+                    string problem;
+                    Dictionary<string, object> s = ClaudeSubscription.ReadStatus(exe, out problem);
+                    host.Log(problem == null ? Lang.F("model.claude.ok", Json.Str(s, "subscriptionType")) : Lang.T(problem));
+                }
+                catch (Exception ex) { host.Log(Lang.T("model.fail") + ex.Message); }
+            });
+        }
+
         void TestSelected()
         {
             if (selected == null) { host.Log(Lang.T("model.pick")); return; }
+            if (selected.Provider == "claude-subscription") { CheckClaude(); return; }
             Candidate c = selected;
             string key = c.Remote ? CloudKey() : null;
             ThreadPool.QueueUserWorkItem(delegate
@@ -276,6 +322,13 @@ namespace SkyrimModOps
         void Save()
         {
             if (selected == null) { host.Log(Lang.T("model.pick")); return; }
+            if (selected.Provider == "claude-subscription")
+            {
+                if (!attestBox.Checked) { host.Log(Lang.T("model.claude.needattest")); return; }
+                Json.WriteObject(ConfigPath, ClaudeSubscription.Choice(selected.Model, attestBox.Checked, DateTime.UtcNow));
+                host.Log(Lang.T("model.saved") + ConfigPath);
+                return;
+            }
             Dictionary<string, object> cfg = new Dictionary<string, object> {
                 { "schema", "modops.model-choice.v1" }, { "provider", selected.Provider }, { "source", selected.Source },
                 { "base_url", selected.BaseUrl }, { "model", selected.Model }, { "remote", selected.Remote } };

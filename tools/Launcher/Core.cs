@@ -67,8 +67,8 @@ namespace SkyrimModOps
             { "reason.SEVERAL_MAIN_FILES", new[] { "有 {count} 個主要檔案，預設選最新的 {file}", "{count} main files; the newest ({file}) is proposed" } },
             { "trial.created", new[] { "已建立試用設定檔 {0}（複製自 {1}，不含存檔）", "Created the trial profile {0} (copied from {1}, without saves)" } },
             { "model.text", new[] { "翻譯用文字模型", "Text model (translation)" } },
-            { "model.text.intro", new[] { "工具只用文字模型做翻譯，每句譯文都要通過固定規則檢查才會匯入。可選本機伺服器或雲端（使用你自己的金鑰，可能產生費用）。",
-                                          "The toolkit uses a text model only to translate, and every translated line must pass fixed checks before it is imported. Pick a local server or a cloud provider (your own key; it may cost money)." } },
+            { "model.text.intro", new[] { "工具只用文字模型做翻譯，每句譯文都要通過固定規則檢查才會匯入。可選本機伺服器、使用你自己 API 金鑰的雲端服務（可能產生費用），或透過官方 Claude Code 使用你的 Claude 訂閱（雲端，不需 API 金鑰）。",
+                                          "The toolkit uses a text model only to translate, and every translated line must pass fixed checks before it is imported. Pick a local server, a cloud provider with your own API key (it may cost money), or your Claude subscription through the official Claude Code (cloud, no API key)." } },
             { "model.probe", new[] { "偵測", "Probe" } }, { "model.custom.local", new[] { "其他本機端點", "Other local endpoint" } },
             { "model.customsrc", new[] { "自訂本機端點", "Custom local endpoint" } },
             { "model.notlocal", new[] { "只接受本機位址（127.0.0.1 或 localhost）。", "Only local addresses (127.0.0.1 or localhost) count as local." } },
@@ -182,6 +182,22 @@ namespace SkyrimModOps
             { "model.ok", new[] { "連線成功（{0} ms）：", "Connected ({0} ms): " } }, { "model.fail", new[] { "連線失敗：", "Connection failed: " } },
             { "model.saved", new[] { "已儲存：", "Saved: " } }, { "model.custom", new[] { "自訂（OpenAI 相容）", "Custom (OpenAI-compatible)" } },
             { "model.prompt", new[] { "把 Iron Sword 翻成繁體中文，只回答譯名。", "Translate Iron Sword into Traditional Chinese; answer with the name only." } },
+            { "model.claude", new[] { "Claude 訂閱（官方 Claude Code，雲端）", "Claude subscription (official Claude Code, cloud)" } },
+            { "model.claude.intro", new[] { "用你已登入的 Claude Pro 或 Max 訂閱翻譯，不需要 API 金鑰，也不會儲存任何金鑰。會用掉訂閱的 5 小時與每週用量（和你自己使用 Claude 共用），用量到上限時翻譯會延後，不會改用 API。只提供 Haiku（預設，最省用量）與 Sonnet；Fable、Opus、快速模式與 1M 內容可能動用額外付費的用量點數，一律不提供。每批約 30 句，譯文仍要通過固定規則檢查才會匯入。登入請自己在終端機執行 claude 並用 /login 登入，本程式不會替你登入。",
+                                            "Translates with the Claude Pro or Max subscription you are signed in to; no API key is used or stored. It draws on the subscription's 5-hour and weekly limits (shared with your own Claude use); at a limit translation is deferred and never switches to the API. Only Haiku (default, lightest on limits) and Sonnet are offered; Fable, Opus, fast mode and 1M context can bill paid usage credits and are never offered. About 30 strings per request, and every translation still has to pass the fixed checks before it is imported. Sign in yourself: run claude in a terminal and use /login; this program never signs in for you." } },
+            { "model.claude.attest", new[] { "我已在 claude.ai 的 Settings > Usage 關閉用量點數（usage credits），並了解本程式無法在每次請求前確認這一點；若仍被計費由我承擔。每次請求後若回報動用了用量點數，翻譯會立即停止。",
+                                             "I have turned usage credits off at claude.ai Settings > Usage, and I accept that this program cannot check that before each request and that any charge is mine. If a request reports that it used usage credits, translation stops at once." } },
+            { "model.claude.check", new[] { "檢查登入狀態", "Check sign-in" } }, { "model.claude.use", new[] { "選用 Claude 訂閱", "Use the Claude subscription" } },
+            { "model.claude.attestbox", new[] { "確認上述聲明", "Confirm the statement above" } },
+            { "model.claude.needattest", new[] { "請先勾選關於用量點數的聲明。", "Tick the usage-credit statement first." } },
+            { "model.claude.ok", new[] { "Claude Code 已用 claude.ai 訂閱登入（方案：{0}）。這只讀取登入狀態，沒有送出任何模型請求。", "Claude Code is signed in with a claude.ai subscription (plan: {0}). Only the sign-in state was read; no model request was sent." } },
+            { "claude.missing", new[] { "找不到官方 Claude Code（npm 套件 @anthropic-ai/claude-code 或原生安裝程式）。", "The official Claude Code CLI is not installed (npm package @anthropic-ai/claude-code or the native installer)." } },
+            { "claude.signin", new[] { "Claude Code 尚未登入。請自己在終端機執行 claude，用 /login 以你的 Claude Pro 或 Max 帳號登入。", "Claude Code is not signed in. Run claude in a terminal and sign in yourself with /login using your Claude Pro or Max account." } },
+            { "claude.notsub", new[] { "Claude Code 不是用 claude.ai 的 Pro 或 Max 訂閱登入（可能是 API 金鑰、其他雲端服務或其他方案），不能用來翻譯。", "Claude Code is not signed in with a claude.ai Pro or Max subscription (an API key, another cloud provider or another plan); it cannot translate." } },
+            { "claude.env", new[] { "環境變數中有 ANTHROPIC_*、CLAUDE_CODE_USE_*、CLAUDE_CODE_OAUTH_TOKEN 或 MODOPS_LLM_API_KEY，可能改用 API 金鑰或其他服務計費；請先移除。", "An ANTHROPIC_*, CLAUDE_CODE_USE_*, CLAUDE_CODE_OAUTH_TOKEN or MODOPS_LLM_API_KEY variable is set and could bill an API key or another provider; remove it first." } },
+            { "claude.unreadable", new[] { "讀不懂 claude auth status 的輸出。", "The output of claude auth status could not be read." } },
+            { "claude.policy", new[] { "這台電腦有 Claude Code 的受管理原則（登錄檔 SOFTWARE\\Policies\\ClaudeCode 或 C:\\Program Files\\ClaudeCode），或無法確認沒有；它可能執行 hook、輔助程式或 API 金鑰，因此不使用 Claude 訂閱。", "Claude Code has a managed policy on this computer (registry SOFTWARE\\Policies\\ClaudeCode or C:\\Program Files\\ClaudeCode), or its absence cannot be checked; it can run hooks, helpers or an API key, so the Claude subscription is not used." } },
+            { "claude.timeout", new[] { "claude auth status 沒有在 30 秒內結束。", "claude auth status did not finish within 30 seconds." } },
         };
 
         public static string T(string key)
@@ -603,13 +619,31 @@ namespace SkyrimModOps
         static extern bool TerminateJobObject(IntPtr job, uint exitCode);
         [System.Runtime.InteropServices.DllImport("kernel32.dll")]
         static extern bool CloseHandle(IntPtr handle);
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct Limits
+        {
+            public long UserTime, JobTime; public uint Flags; public UIntPtr MinWorkingSet, MaxWorkingSet; public uint ActiveLimit; public UIntPtr Affinity;
+            public uint Priority, Scheduling; public ulong Reads, Writes, Others, ReadBytes, WriteBytes, OtherBytes; public UIntPtr ProcessMemory, JobMemory, PeakProcess, PeakJob;
+        }
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref Limits info, int length);
 
         IntPtr handle;
 
-        public JobObject()
+        public JobObject() : this(false) { }
+
+        // killOnClose: every process in the job ends when the last handle closes, also when the launcher itself exits or is killed.
+        public JobObject(bool killOnClose)
         {
             handle = CreateJobObjectW(IntPtr.Zero, null);
             if (handle == IntPtr.Zero) { throw new System.ComponentModel.Win32Exception(); }
+            Limits limits = new Limits { Flags = 0x2000 };  // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if (killOnClose && !SetInformationJobObject(handle, 9, ref limits, System.Runtime.InteropServices.Marshal.SizeOf(typeof(Limits))))
+            {
+                int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                Dispose();
+                throw new System.ComponentModel.Win32Exception(error);
+            }
         }
 
         public void Assign(Process p) { Assign(p.Handle); }
@@ -716,9 +750,12 @@ namespace SkyrimModOps
                                     new StreamReader(new FileStream(errRead, FileAccess.Read), Encoding.UTF8));
         }
 
-        public int WaitForExit()
+        public int WaitForExit() { return WaitForExit(-1); }
+
+        // The exit code, or 259 (STILL_ACTIVE) when the process has not ended within ms.
+        public int WaitForExit(int ms)
         {
-            WaitForSingleObject(process, -1);
+            WaitForSingleObject(process, ms);
             int code;
             return GetExitCodeProcess(process, out code) ? code : -1;
         }
@@ -740,6 +777,167 @@ namespace SkyrimModOps
             }) { IsBackground = true };
             t.Start();
             return t;
+        }
+    }
+
+    // The official Claude Code CLI on the owner's Claude subscription as the translator; tools/modops.py sends the requests
+    // and repeats every check below before each run. The launcher only reads `claude auth status --json` (never a model
+    // request), never signs in (the owner signs in to the CLI by hand) and keeps only the four status fields, never the
+    // email or organisation. The choice needs the owner's statement that usage credits are off at claude.ai Settings >
+    // Usage and that the remaining risk is accepted: no documented control lets a program check that before a request.
+    public static class ClaudeSubscription
+    {
+        public const string Endpoint = "claude-code:subscription";
+        public static readonly string[] Models = { "haiku", "sonnet" };  // Fable, Opus, fast mode and 1M context can bill usage credits
+        static readonly string[] Plans = { "pro", "max" };
+        static readonly string[] Fields = { "loggedIn", "authMethod", "apiProvider", "subscriptionType" };
+        // Managed policy can run hooks, helpers and an API key that restricted and safe mode leave on (tools/modops.py refuses the
+        // same places); tests replace these.
+        public static string PolicyKey = @"SOFTWARE\Policies\ClaudeCode";
+        public static string PolicyDir = Path.Combine(Environment.GetEnvironmentVariable("ProgramW6432") ?? Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ClaudeCode");
+        // auth probes still running; the launcher ends them when it closes
+        static readonly List<JobObject> Probes = new List<JobObject>();
+
+        // The npm package (checked by name) or the native installer's claude.exe; never a .cmd/.ps1 shim or a PATH lookup.
+        public static string FindExe()
+        {
+            string pkg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "node_modules", "@anthropic-ai", "claude-code");
+            Dictionary<string, object> meta = Json.ReadObject(Path.Combine(pkg, "package.json"));
+            string exe = Path.Combine(pkg, "bin", "claude.exe");
+            if (meta != null && Json.Str(meta, "name") == "@anthropic-ai/claude-code" && File.Exists(exe)) { return exe; }
+            string native = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "claude.exe");
+            return File.Exists(native) ? native : null;
+        }
+
+        // Variables that could send requests to an API key, a token or another provider instead of the subscription.
+        public static List<string> Overrides(System.Collections.IDictionary env)
+        {
+            List<string> bad = new List<string>();
+            foreach (System.Collections.DictionaryEntry e in env)
+            {
+                string k = e.Key.ToString().ToUpperInvariant();
+                if (e.Value != null && e.Value.ToString().Length > 0 && (k.StartsWith("ANTHROPIC_") || k.StartsWith("CLAUDE_CODE_USE_")
+                    || k == "CLAUDE_CODE_OAUTH_TOKEN" || k == "MODOPS_LLM_API_KEY")) { bad.Add(e.Key.ToString()); }
+            }
+            bad.Sort(StringComparer.OrdinalIgnoreCase);
+            return bad;
+        }
+
+        // The four fields the check needs; null when the output is not a JSON object.
+        public static Dictionary<string, object> ParseStatus(string json)
+        {
+            Dictionary<string, object> root;
+            try { root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json); }
+            catch (Exception) { return null; }
+            if (root == null) { return null; }
+            Dictionary<string, object> s = new Dictionary<string, object>();
+            foreach (string k in Fields) { object v; s[k] = root.TryGetValue(k, out v) ? v : null; }
+            return s;
+        }
+
+        // null when the CLI is signed in on claude.ai (first party) with a Pro or Max plan; otherwise the Lang key of the problem.
+        public static string Problem(Dictionary<string, object> s)
+        {
+            if (s == null) { return "claude.unreadable"; }
+            if (!(s["loggedIn"] is bool) || !(bool)s["loggedIn"]) { return "claude.signin"; }
+            if (Json.Str(s, "authMethod") != "claude.ai" || Json.Str(s, "apiProvider") != "firstParty" || Array.IndexOf(Plans, Json.Str(s, "subscriptionType")) < 0)
+            {
+                return "claude.notsub";
+            }
+            return null;
+        }
+
+        // The model.json entry. Refused without the owner's statement (the box starts unchecked) or for a model outside the
+        // list; never carries an API key.
+        public static Dictionary<string, object> Choice(string model, bool attested, DateTime utcNow)
+        {
+            if (!attested) { throw new InvalidOperationException("the usage-credit statement is missing"); }
+            if (Array.IndexOf(Models, model) < 0) { throw new ArgumentException("model not allowed: " + model); }
+            return new Dictionary<string, object> {
+                { "schema", "modops.model-choice.v1" }, { "provider", "claude-subscription" }, { "source", "Claude subscription (Claude Code)" },
+                { "base_url", Endpoint }, { "model", model }, { "remote", true }, { "usage_credits_disabled_attested", true },
+                { "residual_risk_accepted", true }, { "attested_at", utcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) } };
+        }
+
+        // The managed policy places that exist or cannot be checked (64-bit registry view); empty when there is none.
+        public static List<string> ManagedPolicy()
+        {
+            List<string> found = new List<string>();
+            foreach (Microsoft.Win32.RegistryHive hive in new[] { Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryHive.CurrentUser })
+            {
+                try
+                {
+                    using (Microsoft.Win32.RegistryKey root = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, Microsoft.Win32.RegistryView.Registry64))
+                    using (Microsoft.Win32.RegistryKey key = root.OpenSubKey(PolicyKey)) { if (key != null) { found.Add(hive + @"\" + PolicyKey); } }
+                }
+                catch (Exception) { found.Add(hive + @"\" + PolicyKey + " (unreadable)"); }
+            }
+            foreach (string name in new[] { "managed-settings.json", "managed-settings.d", "managed-mcp.json" })
+            {
+                try { File.GetAttributes(Path.Combine(PolicyDir, name)); found.Add(name); }  // throws when missing, unlike FileInfo
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+                catch (Exception) { found.Add(name + " (unreadable)"); }
+            }
+            return found;
+        }
+
+        // Ends the auth probes still running (the launcher is closing); their jobs also end them if the launcher dies.
+        public static void StopProbes()
+        {
+            lock (Probes) { foreach (JobObject job in Probes) { job.Terminate(0); } }
+        }
+
+        // Runs `claude auth status --json` in its own kill-on-close job from an empty folder, with the environment rules
+        // tools/modops.py uses, for at most 30 s; stderr is discarded. problem is null when the sign-in suits the translator
+        // and the CLI exited 0.
+        public static Dictionary<string, object> ReadStatus(string exe, out string problem)
+        {
+            System.Collections.IDictionary vars = Environment.GetEnvironmentVariables();
+            if (Overrides(vars).Count > 0) { problem = "claude.env"; return null; }
+            if (ManagedPolicy().Count > 0) { problem = "claude.policy"; return null; }
+            System.Collections.Specialized.StringDictionary env = new System.Collections.Specialized.StringDictionary();
+            foreach (System.Collections.DictionaryEntry e in vars)
+            {
+                string k = e.Key.ToString().ToUpperInvariant();
+                if (!(k.StartsWith("ANTHROPIC_") || k.StartsWith("CLAUDE_CODE_") || k.StartsWith("CLAUDECODE") || k.StartsWith("CLAUDE_AGENT_SDK"))) { env[e.Key.ToString()] = e.Value == null ? "" : e.Value.ToString(); }
+            }
+            env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
+            env["CLAUDE_CODE_DISABLE_FAST_MODE"] = "1";
+            // as for the requests: only managed settings (refused above) are read, so a key or credential helper in the user's
+            // settings cannot stand in for the subscription sign-in
+            env["CLAUDE_CODE_RESTRICTED"] = "1";
+            env["CLAUDE_CODE_SAFE_MODE"] = "1";
+            string dir = Path.Combine(Path.GetTempPath(), "modops-claude-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            StringBuilder output = new StringBuilder();
+            bool finished;
+            int code;
+            try
+            {
+                using (JobObject job = new JobObject(true))
+                {
+                    lock (Probes) { Probes.Add(job); }
+                    try
+                    {
+                        using (ChildProcess p = ChildProcess.Start(exe, "auth status --json", dir, env, job))
+                        {
+                            Thread o = ChildProcess.Pump(p.Output, delegate(string line) { lock (output) { if (output.Length < 65536) { output.AppendLine(line); } } });
+                            ChildProcess.Pump(p.Error, delegate(string line) { });
+                            finished = o.Join(30000);
+                            code = p.WaitForExit(finished ? 5000 : 0);
+                        }
+                        if (!job.Terminate(5000)) { finished = false; }
+                    }
+                    finally { lock (Probes) { Probes.Remove(job); } }
+                }
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+            Dictionary<string, object> s;
+            lock (output) { s = finished ? ParseStatus(output.ToString()) : null; }
+            // the CLI exits 0 only when signed in; valid-looking fields with another exit do not count
+            problem = !finished ? "claude.timeout" : Problem(s) ?? (code == 0 ? null : "claude.signin");
+            return s;
         }
     }
 

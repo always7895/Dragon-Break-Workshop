@@ -41,6 +41,31 @@ namespace SkyrimModOps
                 Console.WriteLine("holder started");
                 return 1;
             }
+            if (args.Length == 3 && args[0] == "auth" && args[1] == "status" && args[2] == "--json")
+            {
+                string pidFile = Environment.GetEnvironmentVariable("MODOPS_FAKE_AUTH_PID");
+                if (pidFile != null)  // a probe that hangs, for the stop and parent-termination checks
+                {
+                    File.WriteAllText(pidFile, Process.GetCurrentProcess().Id.ToString());
+                    System.Threading.Thread.Sleep(120000);
+                }
+                // stands in for `claude auth status --json`, identity fields included, so ReadStatus is seen to drop them. Like CLI
+                // 2.1.283, without restricted and safe mode an API key in the user's settings replaces the subscription sign-in.
+                bool isolated = Environment.GetEnvironmentVariable("CLAUDE_CODE_RESTRICTED") == "1" && Environment.GetEnvironmentVariable("CLAUDE_CODE_SAFE_MODE") == "1";
+                Console.WriteLine(isolated ? "{\"loggedIn\": true, \"authMethod\": \"claude.ai\", \"apiProvider\": \"firstParty\", \"email\": \"owner@example.invalid\","
+                                           : "{\"loggedIn\": true, \"authMethod\": \"api_key\", \"apiProvider\": \"firstParty\", \"email\": \"owner@example.invalid\",");
+                Console.WriteLine(" \"orgName\": \"Example Org\", \"subscriptionType\": " + (isolated ? "\"max\"}" : "null}"));
+                Console.Error.WriteLine("signed in as owner@example.invalid");
+                string exit = Environment.GetEnvironmentVariable("MODOPS_FAKE_AUTH_EXIT");
+                return exit == null ? 0 : int.Parse(exit);
+            }
+            if (args.Length == 1 && args[0] == "--probe-host")
+            {
+                // a stand-in launcher: runs the sign-in check against the hanging fake and is then killed by the test
+                string problem;
+                ClaudeSubscription.ReadStatus(self, out problem);
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--child")
             {
                 Process ping = Process.Start(new ProcessStartInfo("ping", "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true });
@@ -56,6 +81,7 @@ namespace SkyrimModOps
                 FullQa(root);
                 ObservedLaunch(root);
                 Orphans(root);
+                Claude(self);
             }
             finally { Directory.Delete(root, true); }
             Console.WriteLine(failures == 0 ? "LAUNCHER_CORE_TESTS=PASS" : "LAUNCHER_CORE_TESTS=FAIL " + failures);
@@ -124,6 +150,122 @@ namespace SkyrimModOps
             Check(!SkyrimModOps.Settings.UsesLocalSaves(mo2, "Iso"), "a later LocalSaves = false wins, as in MO2");
             File.WriteAllText(Path.Combine(profile, "settings.ini"), "[General]\r\nLocalSaves=True\r\nlocalsaves=false\r\n");
             Check(!SkyrimModOps.Settings.UsesLocalSaves(mo2, "Iso"), "key and value compare case-insensitively, as in PowerShell");
+        }
+
+        static void Claude(string self)
+        {
+            Dictionary<string, object> s = ClaudeSubscription.ParseStatus("{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\",\"subscriptionType\":\"pro\",\"email\":\"a@b.invalid\"}");
+            Check(s != null && s.Count == 4 && !s.ContainsKey("email") && ClaudeSubscription.Problem(s) == null, "a claude.ai Pro sign-in suits the translator and the email is dropped");
+            s["subscriptionType"] = "enterprise";
+            Check(ClaudeSubscription.Problem(s) == "claude.notsub", "another plan is refused");
+            Check(ClaudeSubscription.Problem(ClaudeSubscription.ParseStatus("{\"loggedIn\":true,\"authMethod\":\"console\",\"apiProvider\":\"firstParty\",\"subscriptionType\":\"max\"}")) == "claude.notsub"
+                  && ClaudeSubscription.Problem(ClaudeSubscription.ParseStatus("{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"bedrock\",\"subscriptionType\":\"max\"}")) == "claude.notsub",
+                  "an API-key sign-in or another provider is refused");
+            Check(ClaudeSubscription.Problem(ClaudeSubscription.ParseStatus("{\"loggedIn\":false}")) == "claude.signin"
+                  && ClaudeSubscription.Problem(ClaudeSubscription.ParseStatus("not json")) == "claude.unreadable"
+                  && ClaudeSubscription.Problem(ClaudeSubscription.ParseStatus("{\"loggedIn\":\"true\"}")) == "claude.signin", "signed out, unreadable or odd output is refused");
+
+            Check(Throws(() => ClaudeSubscription.Choice("haiku", false, DateTime.UtcNow)), "no subscription choice without the usage-credit statement");
+            Check(Throws(() => ClaudeSubscription.Choice("fable", true, DateTime.UtcNow)) && Throws(() => ClaudeSubscription.Choice("opus", true, DateTime.UtcNow))
+                  && Throws(() => ClaudeSubscription.Choice("sonnet[1m]", true, DateTime.UtcNow)) && Throws(() => ClaudeSubscription.Choice("claude-fable-5-1", true, DateTime.UtcNow)),
+                  "Fable, Opus and 1M-context models are refused");
+            Dictionary<string, object> c = ClaudeSubscription.Choice("haiku", true, new DateTime(2026, 9, 28, 1, 2, 3, DateTimeKind.Utc));
+            Check(Json.Str(c, "base_url") == "claude-code:subscription" && Json.Str(c, "provider") == "claude-subscription" && (bool)c["remote"]
+                  && (bool)c["usage_credits_disabled_attested"] && (bool)c["residual_risk_accepted"] && Json.Str(c, "attested_at") == "2026-09-28T01:02:03Z"
+                  && !c.ContainsKey("api_key_dpapi"), "the saved choice carries the statement and remote consent, never a key");
+
+            System.Collections.Hashtable env = new System.Collections.Hashtable { { "ANTHROPIC_API_KEY", "x" }, { "claude_code_use_bedrock", "1" },
+                { "CLAUDECODE", "1" }, { "CLAUDE_CODE_ENTRYPOINT", "cli" }, { "ANTHROPIC_MODEL", "" }, { "PATH", "x" } };
+            Check(string.Join(",", ClaudeSubscription.Overrides(env).ToArray()) == "ANTHROPIC_API_KEY,claude_code_use_bedrock",
+                  "API keys and provider switches are refused; Claude Code's own session variables and empty values are not");
+
+            string problem;
+            string saved = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY");
+            Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", null);
+            try
+            {
+                Dictionary<string, object> st = ClaudeSubscription.ReadStatus(self, out problem);
+                Check(problem == null && st.Count == 4 && Json.Str(st, "subscriptionType") == "max" && !st.ContainsKey("email"),
+                      "auth status is read in a job and only the four fields are kept");
+                Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", "sk-test");
+                Check(ClaudeSubscription.ReadStatus(self, out problem) == null && problem == "claude.env", "an inherited API key stops the check before the CLI runs");
+            }
+            finally { Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", saved); }
+
+            Environment.SetEnvironmentVariable("MODOPS_FAKE_AUTH_EXIT", "1");
+            try
+            {
+                Check(ClaudeSubscription.ReadStatus(self, out problem) != null && problem == "claude.signin", "valid fields with a nonzero exit are not a sign-in");
+            }
+            finally { Environment.SetEnvironmentVariable("MODOPS_FAKE_AUTH_EXIT", null); }
+
+            string root = Path.Combine(Path.GetTempPath(), "modops-claude-tests-" + Guid.NewGuid().ToString("N"));
+            string pidFile = Path.Combine(root, "probe.pid");
+            string savedDir = ClaudeSubscription.PolicyDir, savedKey = ClaudeSubscription.PolicyKey;
+            Directory.CreateDirectory(root);
+            try
+            {
+                ClaudeSubscription.PolicyDir = Path.Combine(root, "ClaudeCode");
+                ClaudeSubscription.PolicyKey = @"SOFTWARE\SkyrimModOpsTests\" + Guid.NewGuid().ToString("N");
+                Environment.SetEnvironmentVariable("MODOPS_FAKE_AUTH_PID", pidFile);  // would record a start
+                Check(ClaudeSubscription.ManagedPolicy().Count == 0, "no policy in the test places");
+                foreach (string name in new[] { "managed-settings.json", "managed-settings.d", "managed-mcp.json" })
+                {
+                    Directory.CreateDirectory(ClaudeSubscription.PolicyDir);
+                    if (name.EndsWith(".d")) { Directory.CreateDirectory(Path.Combine(ClaudeSubscription.PolicyDir, name)); }
+                    else { File.WriteAllText(Path.Combine(ClaudeSubscription.PolicyDir, name), "{}"); }
+                    Check(ClaudeSubscription.ReadStatus(self, out problem) == null && problem == "claude.policy", "a managed " + name + " stops the check before the CLI runs");
+                    Directory.Delete(ClaudeSubscription.PolicyDir, true);
+                }
+                Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ClaudeSubscription.PolicyKey).Dispose();
+                try { Check(ClaudeSubscription.ReadStatus(self, out problem) == null && problem == "claude.policy", "a registry policy stops the check"); }
+                finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(ClaudeSubscription.PolicyKey); }
+                ClaudeSubscription.PolicyDir = root + B + "a<b";  // not Path.Combine: it refuses the name itself
+                Check(ClaudeSubscription.ReadStatus(self, out problem) == null && problem == "claude.policy", "a policy place that cannot be checked stops the check");
+                Check(!File.Exists(pidFile), "the CLI never started while a policy was present");
+                ClaudeSubscription.PolicyDir = Path.Combine(root, "ClaudeCode");
+
+                // Review 2026-09-28: closing the launcher ends a sign-in check that still runs
+                string stopped = null;
+                System.Threading.Thread probe = new System.Threading.Thread(delegate() { string p; ClaudeSubscription.ReadStatus(self, out p); stopped = p; }) { IsBackground = true };
+                probe.Start();
+                int pid = WaitPid(pidFile);
+                ClaudeSubscription.StopProbes();
+                Check(pid > 0 && probe.Join(10000) && stopped != null && Gone(pid, 5000), "StopProbes ends a running sign-in check and its process");
+
+                // and a launcher that dies (killed, crashed) takes its sign-in check with it: the job is kill-on-close
+                File.Delete(pidFile);
+                ProcessStartInfo hostInfo = new ProcessStartInfo(self, "--probe-host") { UseShellExecute = false, CreateNoWindow = true };
+                hostInfo.EnvironmentVariables["TMP"] = root;  // the killed launcher cannot remove its empty folder; the test does
+                Process host = Process.Start(hostInfo);
+                pid = WaitPid(pidFile);
+                Check(pid > 0 && !Gone(pid, 0), "the stand-in launcher's sign-in check runs");
+                host.Kill();
+                host.WaitForExit();
+                Check(Gone(pid, 5000), "killing the launcher ends its sign-in check, not orphaning it");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("MODOPS_FAKE_AUTH_PID", null);
+                ClaudeSubscription.PolicyDir = savedDir; ClaudeSubscription.PolicyKey = savedKey;
+                Directory.Delete(root, true);
+            }
+        }
+
+        static int WaitPid(string file)
+        {
+            for (int i = 0; i < 200; i++)
+            {
+                try { if (File.Exists(file)) { return int.Parse(File.ReadAllText(file)); } } catch (Exception) { }
+                System.Threading.Thread.Sleep(100);
+            }
+            return -1;
+        }
+
+        static bool Gone(int pid, int ms)
+        {
+            try { using (Process p = Process.GetProcessById(pid)) { return p.WaitForExit(ms); } }
+            catch (ArgumentException) { return true; }
         }
 
         static void Orphans(string root)

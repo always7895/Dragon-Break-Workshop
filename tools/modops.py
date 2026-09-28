@@ -14,7 +14,8 @@ Subcommands:
   overrides      list files of a mod that higher-priority enabled mods override (stale overlays after an update)
   zhtw-check     report interface translation strings still in English, with Simplified-only characters or Mainland terms
   zhtw-queue     export untranslated strings as a queue; import validated translations into the translation mod
-  zhtw-translate translate a queue with a local OpenAI-compatible model (loopback only); output is validated
+  zhtw-translate translate a queue with a local OpenAI-compatible model (loopback only) or, when the owner chose it, the
+                 official Claude Code CLI on the owner's subscription; output is validated
   retranslate    rebuild a translated plugin from the updated original, copying only its text fields
   overlay-sync   hide, retranslate or merge translation-overlay files that shadow an updated mod
   activate       add plugins to plugins.txt and loadorder.txt as active (LOD plugins stay last)
@@ -57,6 +58,7 @@ import io
 import ipaddress
 import json
 import os
+import queue
 import re
 import shutil
 import stat
@@ -64,6 +66,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import urllib.error
@@ -2343,7 +2346,7 @@ def apply_model_config(path: Path = None):
     if cfg.get("api_key_dpapi") and not os.environ.get("MODOPS_LLM_API_KEY"):
         import base64
         os.environ["MODOPS_LLM_API_KEY"] = dpapi_unprotect(base64.b64decode(cfg["api_key_dpapi"])).decode("utf-8")
-    if cfg.get("remote"):
+    if cfg.get("remote") is True:  # only a literal true; "false" or 1 is no consent (review 2026-09-28)
         os.environ["MODOPS_LLM_ALLOW_REMOTE"] = "1"
 
 
@@ -2423,6 +2426,399 @@ def llm_chat(base_url: str, model: str, messages: list, timeout: float, usage: d
         return None
 
 
+# The official Claude Code CLI on the owner's Claude subscription (owner decision 2026-09-28). No documented control stops
+# a `claude -p` request from billing usage credits, and nothing machine-readable says whether they are on; the owner's
+# saved statement that they are off (launcher model page) is required before any request, isUsingOverage is checked after
+# each one and stops the run, and the owner accepted that residual risk. Fable, Opus, fast mode and 1M-context models
+# are refused because they can bill usage credits without asking. Never --bare: it ignores the subscription sign-in.
+CLAUDE_SUBSCRIPTION = "claude-code:subscription"  # the --endpoint / MODOPS_LLM_BASE_URL value that selects this translator
+CLAUDE_MODELS = {"haiku": "claude-haiku-", "sonnet": "claude-sonnet-"}  # alias -> the model id it must resolve to
+CLAUDE_PLANS = ("pro", "max")
+CLAUDE_SETTINGS = '{"disableAllHooks":true,"enabledPlugins":{"agents-md@builtin":false}}'
+CLAUDE_OUTPUT_LIMIT = 16 << 20
+# Managed policy (HKLM/HKCU registry and the system folder): it can run hooks, helpers and an API key that neither
+# restricted nor safe mode switches off, so any policy present, or a place that cannot be checked, is refused. Tests replace these.
+CLAUDE_POLICY_KEY = r"SOFTWARE\Policies\ClaudeCode"
+CLAUDE_POLICY_DIR = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files") / "ClaudeCode"
+
+
+def claude_cli() -> list[str]:
+    """The official CLI executable from its two install places (the npm package, checked by name, or the native
+    installer); never a .cmd/.ps1 shim or a PATH lookup. Tests replace this."""
+    if os.environ.get("APPDATA"):
+        pkg = Path(os.environ["APPDATA"]) / "npm" / "node_modules" / "@anthropic-ai" / "claude-code"
+        try:
+            official = json.loads((pkg / "package.json").read_bytes().decode("utf-8-sig")).get("name") == "@anthropic-ai/claude-code"
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+            official = False
+        if official and (pkg / "bin" / "claude.exe").is_file():
+            return [str(pkg / "bin" / "claude.exe")]
+    native = Path.home() / ".local" / "bin" / "claude.exe"
+    if native.is_file():
+        return [str(native)]
+    raise ModopsError("CLAUDE_CLI_MISSING", "the official Claude Code CLI is not installed (npm package @anthropic-ai/claude-code "
+                      "or the native installer)", "NEEDS_HUMAN")
+
+
+def claude_env() -> dict:
+    """The CLI's environment. A variable that could replace the subscription sign-in with an API key, a token or another
+    provider is refused, never silently dropped; Claude Code's own session variables (set when this runs inside Claude
+    Code) are dropped."""
+    bad = sorted(k for k, v in os.environ.items() if v and (k.upper().startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))
+                                                         or k.upper() in ("CLAUDE_CODE_OAUTH_TOKEN", "MODOPS_LLM_API_KEY")))
+    if bad:
+        raise ModopsError("CLAUDE_ENV_OVERRIDE", "these variables could send the requests to an API key or another provider "
+                          "instead of the subscription; unset them: " + ", ".join(bad))
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("ANTHROPIC_", "CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_AGENT_SDK"))}
+    env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    env["CLAUDE_CODE_DISABLE_FAST_MODE"] = "1"
+    # every CLI call, `auth status` included, reads only managed settings (refused below) and --settings: an API key or a
+    # credential helper in the user's settings is ignored (auth-only check of CLI 2.1.283, 2026-09-28)
+    env["CLAUDE_CODE_RESTRICTED"] = "1"
+    env["CLAUDE_CODE_SAFE_MODE"] = "1"
+    return env
+
+
+def claude_policy():
+    """Refuses when a Claude Code managed policy exists in the registry (64-bit view) or the system folder, or when one of
+    those places cannot be checked; nothing is started then."""
+    import winreg
+    found = []
+    for hive, name in ((winreg.HKEY_LOCAL_MACHINE, "HKLM"), (winreg.HKEY_CURRENT_USER, "HKCU")):
+        try:
+            winreg.CloseKey(winreg.OpenKey(hive, CLAUDE_POLICY_KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY))
+            found.append(f"{name}\\{CLAUDE_POLICY_KEY}")
+        except FileNotFoundError:
+            pass
+        except OSError:
+            found.append(f"{name}\\{CLAUDE_POLICY_KEY} (unreadable)")
+    for name in ("managed-settings.json", "managed-settings.d", "managed-mcp.json"):
+        try:
+            os.stat(CLAUDE_POLICY_DIR / name)
+            found.append(str(CLAUDE_POLICY_DIR / name))
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            found.append(f"{CLAUDE_POLICY_DIR / name} (unreadable)")
+    if found:
+        raise ModopsError("CLAUDE_MANAGED_POLICY", "a Claude Code managed policy can run hooks, helpers or an API key that this "
+                          "translator cannot switch off; nothing was started: " + ", ".join(found))
+
+
+def claude_attestation():
+    """The owner's statement saved by the launcher's model page: usage credits are off at claude.ai Settings > Usage and
+    the owner accepts that this tool cannot verify it before a request. Read from model.json on every run; no argument
+    or environment variable stands in for it."""
+    try:
+        cfg = json.loads(Path(MODEL_CONFIG).read_bytes().decode("utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        cfg = None
+    if not (isinstance(cfg, dict) and cfg.get("provider") == "claude-subscription" and cfg.get("base_url") == CLAUDE_SUBSCRIPTION
+            and cfg.get("usage_credits_disabled_attested") is True and cfg.get("residual_risk_accepted") is True
+            and isinstance(cfg.get("attested_at"), str) and cfg["attested_at"] and "api_key_dpapi" not in cfg):
+        raise ModopsError("CLAUDE_NOT_ATTESTED", "the Claude subscription translator needs the owner's statement on the launcher's "
+                          "model page that usage credits are off at claude.ai Settings > Usage; no request was sent", "NEEDS_HUMAN")
+
+
+class WinJob:
+    """A kill-on-close Windows job holding a process started suspended, so none of its descendants can start outside it."""
+
+    def __init__(self, proc):
+        import ctypes
+        from ctypes import wintypes
+        self.ctypes, self.k32 = ctypes, ctypes.WinDLL("kernel32", use_last_error=True)
+        k32, H = self.k32, wintypes.HANDLE
+        k32.CreateJobObjectW.restype, k32.CreateJobObjectW.argtypes = H, [ctypes.c_void_p, ctypes.c_wchar_p]
+        k32.SetInformationJobObject.argtypes = [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.QueryInformationJobObject.argtypes = [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]
+        k32.AssignProcessToJobObject.argtypes = [H, H]
+        k32.TerminateJobObject.argtypes = [H, wintypes.UINT]
+        k32.CloseHandle.argtypes = [H]
+        ntdll = ctypes.WinDLL("ntdll")
+        ntdll.NtResumeProcess.argtypes = [H]
+        self.resume_process = ntdll.NtResumeProcess
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("user", ctypes.c_int64), ("job", ctypes.c_int64), ("flags", wintypes.DWORD), ("min_ws", ctypes.c_size_t),
+                        ("max_ws", ctypes.c_size_t), ("active_limit", wintypes.DWORD), ("affinity", ctypes.c_size_t),
+                        ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD)]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("proc_mem", ctypes.c_size_t), ("job_mem", ctypes.c_size_t),
+                        ("peak_proc", ctypes.c_size_t), ("peak_job", ctypes.c_size_t)]
+        self.proc, self.handle = proc, k32.CreateJobObjectW(None, None)
+        limits = Extended()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not self.handle or not k32.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)) \
+                or not k32.AssignProcessToJobObject(self.handle, int(proc._handle)):
+            self.close()
+            raise OSError("job object")
+
+    def resume(self):
+        if self.resume_process(int(self.proc._handle)) != 0:
+            raise OSError("resume")
+
+    def active(self) -> int:
+        ctypes = self.ctypes
+
+        class Accounting(ctypes.Structure):
+            _fields_ = [("times", ctypes.c_int64 * 4), ("faults", ctypes.c_uint32), ("total", ctypes.c_uint32),
+                        ("active", ctypes.c_uint32), ("terminated", ctypes.c_uint32)]
+        info = Accounting()
+        ok = self.handle and self.k32.QueryInformationJobObject(self.handle, 1, ctypes.byref(info), ctypes.sizeof(info), None)
+        return info.active if ok else -1
+
+    def terminate(self) -> bool:
+        """Ends every process in the job; True once none is left (checked for up to 10 s)."""
+        if self.handle:
+            self.k32.TerminateJobObject(self.handle, 1)
+        for _ in range(100):
+            if self.active() == 0:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def close(self):
+        if self.handle:
+            self.k32.CloseHandle(self.handle)
+            self.handle = None
+
+
+def run_claude(argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on_event=None) -> tuple[int, bytes]:
+    """Run the CLI in a kill-on-close job with a hard deadline. With on_event, every stdout line must be a JSON object and
+    goes to on_event, which raises to stop the run; otherwise stdout is returned. The whole process tree is ended when the
+    run stops, times out or finishes, and a tree that cannot be proven gone is an error. stderr is counted, never kept or
+    shown: it can name the account."""
+    if os.name != "nt":
+        raise ModopsError("CLAUDE_UNSUPPORTED", "the Claude subscription translator runs on Windows only")
+    claude_policy()  # before every start, the auth check included
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env,
+                            creationflags=0x08000000 | 0x00000004)  # CREATE_NO_WINDOW | CREATE_SUSPENDED
+    try:
+        job = WinJob(proc)
+    except OSError:
+        proc.kill()
+        proc.wait()
+        raise ModopsError("CLAUDE_CLEANUP_UNPROVEN", "the CLI could not be placed in a job object; nothing was sent") from None
+    lines, raw, stopped, code = queue.Queue(), [], None, None
+
+    def read_out():
+        total = 0
+        try:
+            while True:
+                line = proc.stdout.readline(CLAUDE_OUTPUT_LIMIT)
+                total += len(line)
+                if not line or total > CLAUDE_OUTPUT_LIMIT:
+                    break
+                lines.put(line)
+        except (OSError, ValueError):
+            line = None
+        lines.put(b"" if line else None)
+
+    def read_err():
+        try:
+            while proc.stderr.read(1 << 16):
+                pass
+        except (OSError, ValueError):
+            pass
+
+    def write_in():
+        try:
+            proc.stdin.write(stdin)
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+    threads = [threading.Thread(target=fn, daemon=True) for fn in (read_out, read_err, write_in)]
+    deadline = time.monotonic() + timeout
+    try:
+        job.resume()
+        for t in threads:
+            t.start()
+        while True:
+            try:
+                line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise ModopsError("CLAUDE_TIMEOUT", f"the CLI did not finish within {timeout:g} s") from None
+            if line is None:
+                break
+            if line == b"":
+                raise ModopsError("CLAUDE_OUTPUT_INVALID", "the CLI wrote more output than a translation reply")
+            if on_event is None:
+                raw.append(line)
+                continue
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise ModopsError("CLAUDE_OUTPUT_INVALID", "the CLI wrote a line that is not JSON") from None
+            if not isinstance(event, dict):
+                raise ModopsError("CLAUDE_OUTPUT_INVALID", "the CLI wrote an event that is not a JSON object")
+            on_event(event)
+        code = proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        stopped = ModopsError("CLAUDE_TIMEOUT", f"the CLI did not exit within {timeout:g} s")
+    except ModopsError as exc:
+        stopped = exc
+    except OSError:
+        stopped = ModopsError("CLAUDE_CLEANUP_UNPROVEN", "the CLI could not be resumed inside its job object")
+    finally:
+        gone = job.terminate()
+        job.close()
+        for t in threads:  # the pipes reach end of file once the tree is gone
+            if t.is_alive():
+                t.join(5)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+    if not gone:
+        raise ModopsError("CLAUDE_CLEANUP_UNPROVEN", "a CLI process is still running after the job was ended")
+    if stopped:
+        raise stopped
+    return code, b"".join(raw)
+
+
+def claude_folder_cleanup(path: str):
+    """Removes the CLI's empty working folder; a virus scanner can hold a file in it for a moment after the tree ended."""
+    for _ in range(50):
+        shutil.rmtree(path, ignore_errors=True)
+        if not os.path.exists(path):
+            return
+        time.sleep(0.1)
+
+
+def claude_auth_status(exe: list, env: dict) -> dict:
+    """`claude auth status --json`, read locally, never a model request: signed in on claude.ai, first-party, a Pro or
+    Max plan. Only those four fields are kept; the email and organisation fields are dropped unread."""
+    cwd = tempfile.mkdtemp(prefix="modops-claude-")
+    try:
+        code, out = run_claude(exe + ["auth", "status", "--json"], b"", cwd, env, 60)
+    finally:
+        claude_folder_cleanup(cwd)
+    try:
+        data = json.loads(out.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    state = {k: data.get(k) for k in ("loggedIn", "authMethod", "apiProvider", "subscriptionType")}
+    if state["loggedIn"] is not True or code != 0:  # exit 0 only when signed in (CLI reference)
+        raise ModopsError("CLAUDE_NOT_SIGNED_IN", "sign in yourself: run claude in a terminal and use /login with your Claude "
+                          f"subscription (auth status exit {code})", "NEEDS_HUMAN")
+    if state["authMethod"] != "claude.ai" or state["apiProvider"] != "firstParty" or state["subscriptionType"] not in CLAUDE_PLANS:
+        raise ModopsError("CLAUDE_NOT_SUBSCRIPTION", "the CLI is not signed in with a Claude Pro or Max subscription on claude.ai "
+                          f"(authMethod {state['authMethod']!r}, apiProvider {state['apiProvider']!r}, plan "
+                          f"{state['subscriptionType']!r}); no request was sent")
+    return state
+
+
+def check_claude_subscription(model: str, allow_remote: bool) -> tuple[list, dict]:
+    """Every check that needs no model request; the CLI command and environment when all pass."""
+    if model not in CLAUDE_MODELS:
+        raise ModopsError("CLAUDE_MODEL_NOT_ALLOWED", f"{model!r}: the subscription translator takes only {', '.join(CLAUDE_MODELS)}; "
+                          "Fable, Opus, fast mode and 1M-context models can bill usage credits")
+    if not (allow_remote or os.environ.get("MODOPS_LLM_ALLOW_REMOTE") == "1"):
+        raise ModopsError("ENDPOINT_NOT_LOCAL", "the Claude subscription is a cloud model; pass --allow-remote or choose it on the "
+                          "launcher's model page")
+    claude_attestation()
+    env = claude_env()
+    exe = claude_cli()
+    claude_auth_status(exe, env)
+    return exe, env
+
+
+def claude_chat(cli: tuple, model: str, system: str, user: str, timeout: float, usage: dict) -> str | None:
+    """One translation request through the CLI with no tools, MCP servers, plugins, skills, hooks or commands, from an
+    empty folder; the reply text, or None when it has no text. Any sign of a tool, another model, fast mode or usage
+    credits ends the process tree and stops the run."""
+    exe, env = cli
+    prefix, seen = CLAUDE_MODELS[model], {"init": False, "overage": False, "result": None}
+
+    def stop(code, detail, status="FAIL"):
+        raise ModopsError(code, detail + "; the run stopped", status)
+
+    def check_model(mid, prefixes=(prefix,)):
+        if not (isinstance(mid, str) and mid.startswith(prefixes) and "[" not in mid):
+            stop("CLAUDE_MODEL_MISMATCH", f"{model} ran as {mid!r}")
+
+    def on_event(ev):
+        kind, sub = ev.get("type"), ev.get("subtype")
+        if kind == "system" and isinstance(sub, str) and sub.startswith("hook_"):  # safe mode leaves managed hooks on
+            stop("CLAUDE_UNSAFE_SESSION", f"a hook ran ({sub})")
+        if not seen["init"]:
+            if (kind, sub) != ("system", "init"):
+                stop("CLAUDE_OUTPUT_INVALID", f"the first event is {kind}/{sub}, not system/init")
+            unsafe = [k for k in ("tools", "mcp_servers", "plugins", "skills", "slash_commands") if ev.get(k) != []]
+            unsafe += [k for k, want in (("apiKeySource", ("none",)), ("permissionMode", ("dontAsk",)),
+                                         ("fast_mode_state", (None, "off"))) if ev.get(k) not in want]
+            if unsafe:
+                stop("CLAUDE_UNSAFE_SESSION", "the session did not start locked down: " + ", ".join(unsafe))
+            check_model(ev.get("model"))
+            seen["init"] = True
+        elif kind == "system":
+            if sub == "init":
+                stop("CLAUDE_OUTPUT_INVALID", "a second session started")
+            # seen in the 2026-09-28 runs (thinking_tokens, commands_changed) or documented for -p (api_retry); nothing else
+            if not (sub in ("thinking_tokens", "api_retry") or (sub == "commands_changed" and ev.get("commands") == [])):
+                stop("CLAUDE_OUTPUT_INVALID", f"unexpected system event {sub!r}")
+        elif kind == "assistant":
+            msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+            if ev.get("error"):
+                stop("CLAUDE_REQUEST_FAILED", f"the request failed ({ev.get('error')!r})")
+            check_model(msg.get("model"))
+            kinds = [b.get("type") if isinstance(b, dict) else None for b in (msg.get("content") or [None])]
+            if any(k not in ("text", "thinking", "redacted_thinking") for k in kinds):
+                stop("CLAUDE_TOOL_USE", f"the reply contains {sorted(set(map(str, kinds)))}, not only text")
+        elif kind == "rate_limit_event":
+            info = ev.get("rate_limit_info") if isinstance(ev.get("rate_limit_info"), dict) else {}
+            if info.get("isUsingOverage") is not False:
+                stop("CLAUDE_USAGE_CREDITS", "the request used usage credits or did not say it did not; turn usage credits off at "
+                     "claude.ai Settings > Usage before translating again", "NEEDS_HUMAN")
+            if info.get("status") == "rejected":
+                stop("CLAUDE_LIMIT_REACHED", "the subscription's usage limit is reached; translate again after it resets", "DEFER")
+            seen["overage"] = True
+        elif kind == "result":
+            u = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+            tools = u.get("server_tool_use") if isinstance(u.get("server_tool_use"), dict) else {}
+            if ev.get("subtype") != "success" or ev.get("is_error") is not False or not isinstance(ev.get("result"), str):
+                stop("CLAUDE_REQUEST_FAILED", f"the request ended as {ev.get('subtype')!r}")
+            if ev.get("num_turns") != 1 or ev.get("permission_denials") != [] or any(tools.values()) \
+                    or u.get("speed") not in (None, "standard"):
+                stop("CLAUDE_TOOL_USE", "the request took more than one plain turn")
+            models = ev.get("modelUsage", {})
+            if not isinstance(models, dict):
+                stop("CLAUDE_OUTPUT_INVALID", "modelUsage is not an object")
+            for mid in models:  # a small helper request may run on the other allowed model
+                check_model(mid, tuple(CLAUDE_MODELS.values()))
+            seen["result"] = ev
+        else:
+            stop("CLAUDE_OUTPUT_INVALID", f"unexpected event {kind!r}")
+    argv = exe + ["-p", "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*",
+                  "--disable-slash-commands", "--no-session-persistence", "--settings", CLAUDE_SETTINGS, "--permission-mode", "dontAsk",
+                  "--permission-prompts", "none", "--system-prompt-file", "", "--model", model, "--output-format", "stream-json", "--verbose"]
+    started = time.monotonic()
+    usage["requests"] += 1
+    cwd = tempfile.mkdtemp(prefix="modops-claude-")
+    try:
+        prompt = Path(cwd) / "system.txt"
+        prompt.write_text(system, encoding="utf-8")
+        argv[argv.index("--system-prompt-file") + 1] = str(prompt)
+        code, _ = run_claude(argv, user.encode("utf-8"), cwd, env, timeout, on_event)
+    finally:
+        claude_folder_cleanup(cwd)
+        usage["seconds"] = round(usage["seconds"] + time.monotonic() - started, 3)
+    result = seen["result"]
+    if code != 0 or result is None:
+        raise ModopsError("CLAUDE_REQUEST_FAILED", f"the CLI exited {code} without a result; the run stopped")
+    if not seen["overage"]:
+        raise ModopsError("CLAUDE_USAGE_CREDITS", "the CLI did not report whether usage credits were used; the run stopped", "NEEDS_HUMAN")
+    u = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+    for key, src in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens")):
+        usage[key] += u[src] if isinstance(u.get(src), int) else 0
+    return result["result"]
+
+
 def translate_batch(args, rows: list[dict], rules: dict, usage: dict, retry_errors: dict | None = None) -> dict[str, str]:
     glossary = rules.get("glossary", {})
     payload = [{"id": r["id"], "text": r["source"]} | ({"previous_errors": retry_errors[r["id"]]} if retry_errors else {}) for r in rows]
@@ -2432,8 +2828,12 @@ def translate_batch(args, rows: list[dict], rules: dict, usage: dict, retry_erro
     if retry_errors:
         system += (" Your previous answer for these rows failed validation; previous_errors lists the codes "
                    "(PLACEHOLDER, SIMPLIFIED, NO_CJK, WHITESPACE, LENGTH_RATIO, RAW_CONTROL, GLOSSARY:<term>, MAINLAND:<term>).")
-    content = llm_chat(args.endpoint, args.model, [{"role": "system", "content": system},
-                                                   {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}], args.timeout, usage)
+    user = json.dumps(payload, ensure_ascii=False)
+    if args.endpoint == CLAUDE_SUBSCRIPTION:  # never falls back to an HTTP endpoint
+        content = claude_chat(args.claude, args.model, system, user, args.timeout, usage)
+    else:
+        content = llm_chat(args.endpoint, args.model, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                           args.timeout, usage)
     answer = first_json_array(content) if content is not None else None
     if answer is None:
         return {}
@@ -2441,8 +2841,12 @@ def translate_batch(args, rows: list[dict], rules: dict, usage: dict, retry_erro
 
 
 def cmd_zhtw_translate(args):
-    """Translate queue rows with a local OpenAI-compatible model; only rows that pass the validator are written."""
-    check_local_model(args.endpoint, args.model, args.allow_remote)
+    """Translate queue rows with a local OpenAI-compatible model or the Claude subscription; only rows that pass the
+    validator are written."""
+    if args.endpoint == CLAUDE_SUBSCRIPTION:
+        args.claude = check_claude_subscription(args.model, args.allow_remote)
+    else:
+        check_local_model(args.endpoint, args.model, args.allow_remote)
     if "skyrimse.exe" in [i.lower() for i in running_tools(tasklist_csv())]:
         raise ModopsError("GAME_RUNNING", "SkyrimSE is running; translation waits so the model never competes with the game for VRAM",
                           "DEFER")
@@ -2480,7 +2884,8 @@ def cmd_zhtw_translate(args):
     if remaining:
         report().human("ZHTW_UNTRANSLATED", f"{len(remaining)} rows did not pass the validator and stay in {remaining_path}")
     print(f"{len(done)} validated (not reviewed) -> {args.out}; {len(remaining)} left in {remaining_path}; "
-          f"{usage['requests']} requests, {usage['prompt_tokens']}+{usage['completion_tokens']} tokens, {usage['seconds']} s, cost 0")
+          f"{usage['requests']} requests, {usage['prompt_tokens']}+{usage['completion_tokens']} tokens, {usage['seconds']} s, "
+          + ("subscription plan usage" if args.endpoint == CLAUDE_SUBSCRIPTION else "cost 0"))
 
 
 # ---------------------------------------------------------------- retranslate
@@ -6254,6 +6659,8 @@ def llm_state() -> str:
     base = os.environ.get("MODOPS_LLM_BASE_URL", "")
     if not base:
         return "unset"
+    if base == CLAUDE_SUBSCRIPTION:  # checked only when zhtw-translate runs; never a request here
+        return "subscription"
     try:
         with urllib.request.urlopen(base.rstrip("/") + "/models", timeout=2) as resp:
             return "ok" if resp.status == 200 else "down"
@@ -7851,8 +8258,10 @@ def main(argv=None):
     p.add_argument("--remaining", help="where rows that fail validation go (default <in>.remaining.jsonl)")
     p.add_argument("--apply", action="store_true", help="write the translation mod (import)"); p.set_defaults(func=cmd_zhtw_queue)
     p = sub.add_parser("zhtw-translate"); p.add_argument("--in", dest="in_file", required=True); p.add_argument("--out", required=True)
-    p.add_argument("--endpoint", default=os.environ.get("MODOPS_LLM_BASE_URL", ""), help="OpenAI-compatible base URL (MODOPS_LLM_BASE_URL)")
-    p.add_argument("--model", default=os.environ.get("MODOPS_LLM_MODEL", ""), help="model id (MODOPS_LLM_MODEL)")
+    p.add_argument("--endpoint", default=os.environ.get("MODOPS_LLM_BASE_URL", ""),
+                   help=f"OpenAI-compatible base URL, or {CLAUDE_SUBSCRIPTION} for the Claude Code CLI on the owner's subscription "
+                   "(MODOPS_LLM_BASE_URL)")
+    p.add_argument("--model", default=os.environ.get("MODOPS_LLM_MODEL", ""), help="model id, or haiku / sonnet for the subscription (MODOPS_LLM_MODEL)")
     p.add_argument("--allow-remote", action="store_true", help="allow a non-loopback endpoint")
     p.add_argument("--batch", type=int, default=30); p.add_argument("--timeout", type=float, default=300)
     p.add_argument("--remaining", help="where rows that fail validation go (default <out>.remaining.jsonl)")

@@ -79,6 +79,7 @@ namespace SkyrimModOps
                 StopWatching();
                 if (suite != null) { suite.Stop(false); FinishSuite(suite); }  // its folder records the stop
                 KillRunning();
+                ClaudeSubscription.StopProbes();  // a sign-in check still running (its job also ends it if the launcher dies)
             };
             ResizeEnd += delegate { ResizeCards(); };  // a rebuild would drop unsaved input (review 2026-09-28)
             Build();
