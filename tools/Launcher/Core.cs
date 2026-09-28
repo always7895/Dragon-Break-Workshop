@@ -67,8 +67,8 @@ namespace SkyrimModOps
             { "reason.SEVERAL_MAIN_FILES", new[] { "有 {count} 個主要檔案，預設選最新的 {file}", "{count} main files; the newest ({file}) is proposed" } },
             { "trial.created", new[] { "已建立試用設定檔 {0}（複製自 {1}，不含存檔）", "Created the trial profile {0} (copied from {1}, without saves)" } },
             { "model.text", new[] { "翻譯用文字模型", "Text model (translation)" } },
-            { "model.text.intro", new[] { "工具只用文字模型做翻譯，每句譯文都要通過固定規則檢查才會匯入。可選本機伺服器、使用你自己 API 金鑰的雲端服務（可能產生費用），或透過官方 Claude Code 使用你的 Claude 訂閱（雲端，不需 API 金鑰）。",
-                                          "The toolkit uses a text model only to translate, and every translated line must pass fixed checks before it is imported. Pick a local server, a cloud provider with your own API key (it may cost money), or your Claude subscription through the official Claude Code (cloud, no API key)." } },
+            { "model.text.intro", new[] { "工具只用文字模型做翻譯，每句譯文都要通過固定規則檢查才會匯入。可選本機伺服器、使用你自己 API 金鑰的雲端服務（可能產生費用）、透過官方 Claude Code 使用你的 Claude 訂閱，或透過官方 Gemini CLI 使用你的 Google 帳號（兩者都是雲端，不需 API 金鑰）。",
+                                          "The toolkit uses a text model only to translate, and every translated line must pass fixed checks before it is imported. Pick a local server, a cloud provider with your own API key (it may cost money), your Claude subscription through the official Claude Code, or your Google account through the official Gemini CLI (both cloud, no API key)." } },
             { "model.probe", new[] { "偵測", "Probe" } }, { "model.custom.local", new[] { "其他本機端點", "Other local endpoint" } },
             { "model.customsrc", new[] { "自訂本機端點", "Custom local endpoint" } },
             { "model.notlocal", new[] { "只接受本機位址（127.0.0.1 或 localhost）。", "Only local addresses (127.0.0.1 or localhost) count as local." } },
@@ -198,6 +198,12 @@ namespace SkyrimModOps
             { "claude.unreadable", new[] { "讀不懂 claude auth status 的輸出。", "The output of claude auth status could not be read." } },
             { "claude.policy", new[] { "這台電腦有 Claude Code 的受管理原則（登錄檔 SOFTWARE\\Policies\\ClaudeCode 或 C:\\Program Files\\ClaudeCode），或無法確認沒有；它可能執行 hook、輔助程式或 API 金鑰，因此不使用 Claude 訂閱。", "Claude Code has a managed policy on this computer (registry SOFTWARE\\Policies\\ClaudeCode or C:\\Program Files\\ClaudeCode), or its absence cannot be checked; it can run hooks, helpers or an API key, so the Claude subscription is not used." } },
             { "claude.timeout", new[] { "claude auth status 沒有在 30 秒內結束。", "claude auth status did not finish within 30 seconds." } },
+            { "model.gemini", new[] { "Gemini（Google 帳號，官方 Gemini CLI，雲端）", "Gemini (Google account, official Gemini CLI, cloud)" } },
+            { "model.gemini.intro", new[] { "用你連接到官方 Gemini CLI 0.61.0 的 Google 帳號翻譯（Google AI Pro／Ultra 或免費額度），不使用也不儲存 API 金鑰。本程式使用自己的 Gemini 資料夾 %APPDATA%\\SkyrimModOps\\providers\\gemini，與你平常的 Gemini 設定分開，因此需要你自己在官方 CLI 裡連接帳號一次（按「準備並檢查」後會列出步驟）；本程式不會替你登入，也無法事先確認登入是否仍有效，要等第一次實際翻譯才知道。付費 AI 點數一律關閉（billing.overageStrategy never），API 金鑰、Vertex AI 與 Cloud 專案一律拒絕；額度用完時翻譯會延後。CLI 執行時沒有任何工具、MCP 伺服器、擴充、hook 或技能。只提供 Flash（預設）與 Pro。每批約 30 句，未翻譯的原文會送到 Google，譯文仍要通過固定規則檢查才會匯入。",
+                                            "Translates with the Google account you connect to the official Gemini CLI 0.61.0 (Google AI Pro/Ultra or the free quota); no API key is used or stored. This program keeps its own Gemini folder, %APPDATA%\\SkyrimModOps\\providers\\gemini, apart from your usual Gemini setup, so you connect your account there once yourself in the official CLI (Prepare and check lists the steps). This program never signs in for you and cannot confirm beforehand that the sign-in is still valid; only the first real translation shows that. Paid AI credits are always off (billing.overageStrategy never), and API keys, Vertex AI and Cloud projects are refused; at the quota limit translation is deferred. The CLI runs with no tools, MCP servers, extensions, hooks or skills. Only Flash (default) and Pro. About 30 strings per request; the untranslated text goes to Google, and every translation still has to pass the fixed checks before it is imported." } },
+            { "model.gemini.check", new[] { "準備並檢查", "Prepare and check" } }, { "model.gemini.use", new[] { "選用 Gemini", "Use Gemini" } },
+            { "model.codex.none", new[] { "Codex（ChatGPT 訂閱）：安全的訂閱轉接尚未完成，目前不能選。官方 Codex CLI 0.158.0 還沒有經過驗證，能在送出前確定不執行任何工具、不帶入你個人的技能（%USERPROFILE%\\.agents\\skills）或商務方案的雲端管理設定；驗證通過前不會提供。",
+                                          "Codex (ChatGPT subscription): a safe subscription adapter is pending and cannot be chosen yet. It has not yet been verified that the official Codex CLI 0.158.0 can be run so that, before a request, no tool runs and neither your own skills (%USERPROFILE%\\.agents\\skills) nor workspace-managed cloud settings of business plans are added; it is not offered until that is verified." } },
         };
 
         public static string T(string key)
@@ -938,6 +944,25 @@ namespace SkyrimModOps
             // the CLI exits 0 only when signed in; valid-looking fields with another exit do not count
             problem = !finished ? "claude.timeout" : Problem(s) ?? (code == 0 ? null : "claude.signin");
             return s;
+        }
+    }
+
+    // The official Gemini CLI on the owner's Google account as the translator. tools/modops.py owns its Gemini home, repeats
+    // every check before each run and sends the requests; the launcher only runs `modops.py gemini-status`, which starts no
+    // CLI and sends nothing, and never signs in (the owner connects that home once in the official CLI). No usage-credit
+    // statement is asked for: the locked settings request no paid AI credits (billing.overageStrategy "never").
+    public static class GeminiSubscription
+    {
+        public const string Endpoint = "gemini-cli:google-account";
+        public static readonly string[] Models = { "flash", "pro" };  // the CLI's aliases; "auto" adds a routing request
+
+        // The model.json entry: a listed model and remote consent, never an API key.
+        public static Dictionary<string, object> Choice(string model)
+        {
+            if (Array.IndexOf(Models, model) < 0) { throw new ArgumentException("model not allowed: " + model); }
+            return new Dictionary<string, object> {
+                { "schema", "modops.model-choice.v1" }, { "provider", "gemini-subscription" }, { "source", "Gemini (Google account, Gemini CLI)" },
+                { "base_url", Endpoint }, { "model", model }, { "remote", true } };
         }
     }
 

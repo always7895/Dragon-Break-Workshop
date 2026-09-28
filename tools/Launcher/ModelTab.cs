@@ -1,5 +1,6 @@
 // The models page: the text model the toolkit translates with (local servers found on their usual ports, any local endpoint,
-// a cloud provider with the user's own key, or the Claude subscription through the official Claude Code CLI; saved to %APPDATA%\SkyrimModOps\model.json, which tools/modops.py reads) and
+// a cloud provider with the user's own key, the Claude subscription through the official Claude Code CLI, or a Google account
+// through the official Gemini CLI; saved to %APPDATA%\SkyrimModOps\model.json, which tools/modops.py reads) and
 // the System-One vision model runtime QA drives the game with.
 using System;
 using System.Collections.Generic;
@@ -83,6 +84,7 @@ namespace SkyrimModOps
         readonly TextBox customBox = new TextBox();
         readonly ComboBox claudeModelBox = new ComboBox();
         readonly CheckBox attestBox = new CheckBox();
+        readonly ComboBox geminiModelBox = new ComboBox();
         readonly Label currentLabel = new Label();
         Candidate selected;
         string savedKeyBlob;
@@ -156,6 +158,21 @@ namespace SkyrimModOps
             useClaude.Click += delegate { UseClaude(); };
             claudeRow.Controls.Add(claudeModelBox); claudeRow.Controls.Add(checkClaude); claudeRow.Controls.Add(useClaude);
             text.Controls.Add(claudeRow);
+
+            text.Controls.Add(Section(Lang.T("model.gemini")));
+            text.Controls.Add(Theme.Muted(Lang.T("model.gemini.intro"), inner));
+            FlowLayoutPanel geminiRow = Theme.Row();
+            geminiModelBox.DropDownStyle = ComboBoxStyle.DropDownList; geminiModelBox.Width = Ui.S(140);
+            foreach (string m in GeminiSubscription.Models) { geminiModelBox.Items.Add(m); }
+            geminiModelBox.SelectedIndex = 0;
+            Button checkGemini = Theme.Secondary(Lang.T("model.gemini.check"));
+            checkGemini.Click += delegate { CheckGemini(); };
+            Button useGemini = Theme.Secondary(Lang.T("model.gemini.use"));
+            useGemini.Click += delegate { UseGemini(); };
+            geminiRow.Controls.Add(geminiModelBox); geminiRow.Controls.Add(checkGemini); geminiRow.Controls.Add(useGemini);
+            text.Controls.Add(geminiRow);
+            // Codex stays a statement only: nothing to pick until a Codex adapter's isolation is qualified.
+            text.Controls.Add(Theme.Muted(Lang.T("model.codex.none"), inner));
 
             FlowLayoutPanel buttons = Theme.Row();
             buttons.Margin = Ui.Pd(0, 14, 0, 0);
@@ -290,10 +307,25 @@ namespace SkyrimModOps
             });
         }
 
+        void UseGemini()
+        {
+            Select(new Candidate { Source = "Gemini (Google account)", BaseUrl = GeminiSubscription.Endpoint, Model = (string)geminiModelBox.SelectedItem,
+                                   Remote = true, Provider = "gemini-subscription" });
+        }
+
+        // modops.py gemini-status writes the locked settings into the toolkit's Gemini home and reports; it starts no CLI,
+        // sends nothing and never signs in, and a saved sign-in it finds is reported as unverified.
+        void CheckGemini()
+        {
+            host.ShowLog();
+            host.RunModops("gemini-status", null);
+        }
+
         void TestSelected()
         {
             if (selected == null) { host.Log(Lang.T("model.pick")); return; }
             if (selected.Provider == "claude-subscription") { CheckClaude(); return; }
+            if (selected.Provider == "gemini-subscription") { CheckGemini(); return; }
             Candidate c = selected;
             string key = c.Remote ? CloudKey() : null;
             ThreadPool.QueueUserWorkItem(delegate
@@ -326,6 +358,12 @@ namespace SkyrimModOps
             {
                 if (!attestBox.Checked) { host.Log(Lang.T("model.claude.needattest")); return; }
                 Json.WriteObject(ConfigPath, ClaudeSubscription.Choice(selected.Model, attestBox.Checked, DateTime.UtcNow));
+                host.Log(Lang.T("model.saved") + ConfigPath);
+                return;
+            }
+            if (selected.Provider == "gemini-subscription")  // never with the cloud key below
+            {
+                Json.WriteObject(ConfigPath, GeminiSubscription.Choice(selected.Model));
                 host.Log(Lang.T("model.saved") + ConfigPath);
                 return;
             }

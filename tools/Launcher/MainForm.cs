@@ -209,7 +209,7 @@ namespace SkyrimModOps
             stateLabel.Text = text;
         }
 
-        void ShowLog()
+        public void ShowLog()
         {
             if (InvokeRequired) { BeginInvoke(new Action(ShowLog)); return; }
             if (logPanel != null) { logPanel.Visible = true; }

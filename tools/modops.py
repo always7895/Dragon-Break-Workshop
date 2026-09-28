@@ -15,7 +15,10 @@ Subcommands:
   zhtw-check     report interface translation strings still in English, with Simplified-only characters or Mainland terms
   zhtw-queue     export untranslated strings as a queue; import validated translations into the translation mod
   zhtw-translate translate a queue with a local OpenAI-compatible model (loopback only) or, when the owner chose it, the
-                 official Claude Code CLI on the owner's subscription; output is validated
+                 official Claude Code CLI on the owner's subscription or the official Gemini CLI on the owner's Google
+                 account; output is validated
+  gemini-status  prepare the toolkit's own Gemini CLI home and report what translation still needs; sends nothing
+  gemini-signin  for the owner in a Command Prompt: start the Gemini CLI once to sign the toolkit's home in
   retranslate    rebuild a translated plugin from the updated original, copying only its text fields
   overlay-sync   hide, retranslate or merge translation-overlay files that shadow an updated mod
   activate       add plugins to plugins.txt and loadorder.txt as active (LOD plugins stay last)
@@ -57,6 +60,7 @@ import hashlib
 import io
 import ipaddress
 import json
+import math
 import os
 import queue
 import re
@@ -2585,13 +2589,19 @@ class WinJob:
 
 
 def run_claude(argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on_event=None) -> tuple[int, bytes]:
-    """Run the CLI in a kill-on-close job with a hard deadline. With on_event, every stdout line must be a JSON object and
-    goes to on_event, which raises to stop the run; otherwise stdout is returned. The whole process tree is ended when the
-    run stops, times out or finishes, and a tree that cannot be proven gone is an error. stderr is counted, never kept or
-    shown: it can name the account."""
     if os.name != "nt":
         raise ModopsError("CLAUDE_UNSUPPORTED", "the Claude subscription translator runs on Windows only")
     claude_policy()  # before every start, the auth check included
+    return run_cli("CLAUDE", argv, stdin, cwd, env, timeout, on_event)
+
+
+def run_cli(tag: str, argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on_event=None) -> tuple[int, bytes]:
+    """Run a subscription CLI in a kill-on-close job with a hard deadline; error codes start with tag. With on_event, every
+    stdout line must be a JSON object and goes to on_event, which raises to stop the run; otherwise stdout is returned.
+    The whole process tree is ended when the run stops, times out or finishes, and a tree that cannot be proven gone is
+    an error. stderr is counted, never kept or shown: it can name the account."""
+    if os.name != "nt":
+        raise ModopsError(tag + "_UNSUPPORTED", "the subscription translators run on Windows only")
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env,
                             creationflags=0x08000000 | 0x00000004)  # CREATE_NO_WINDOW | CREATE_SUSPENDED
     try:
@@ -2599,7 +2609,7 @@ def run_claude(argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on
     except OSError:
         proc.kill()
         proc.wait()
-        raise ModopsError("CLAUDE_CLEANUP_UNPROVEN", "the CLI could not be placed in a job object; nothing was sent") from None
+        raise ModopsError(tag + "_CLEANUP_UNPROVEN", "the CLI could not be placed in a job object; nothing was sent") from None
     lines, raw, stopped, code = queue.Queue(), [], None, None
 
     def read_out():
@@ -2638,11 +2648,11 @@ def run_claude(argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on
             try:
                 line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
             except queue.Empty:
-                raise ModopsError("CLAUDE_TIMEOUT", f"the CLI did not finish within {timeout:g} s") from None
+                raise ModopsError(tag + "_TIMEOUT", f"the CLI did not finish within {timeout:g} s") from None
             if line is None:
                 break
             if line == b"":
-                raise ModopsError("CLAUDE_OUTPUT_INVALID", "the CLI wrote more output than a translation reply")
+                raise ModopsError(tag + "_OUTPUT_INVALID", "the CLI wrote more output than a translation reply")
             if on_event is None:
                 raw.append(line)
                 continue
@@ -2651,17 +2661,17 @@ def run_claude(argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on
             try:
                 event = json.loads(line.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
-                raise ModopsError("CLAUDE_OUTPUT_INVALID", "the CLI wrote a line that is not JSON") from None
+                raise ModopsError(tag + "_OUTPUT_INVALID", "the CLI wrote a line that is not JSON") from None
             if not isinstance(event, dict):
-                raise ModopsError("CLAUDE_OUTPUT_INVALID", "the CLI wrote an event that is not a JSON object")
+                raise ModopsError(tag + "_OUTPUT_INVALID", "the CLI wrote an event that is not a JSON object")
             on_event(event)
         code = proc.wait(timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
-        stopped = ModopsError("CLAUDE_TIMEOUT", f"the CLI did not exit within {timeout:g} s")
+        stopped = ModopsError(tag + "_TIMEOUT", f"the CLI did not exit within {timeout:g} s")
     except ModopsError as exc:
         stopped = exc
     except OSError:
-        stopped = ModopsError("CLAUDE_CLEANUP_UNPROVEN", "the CLI could not be resumed inside its job object")
+        stopped = ModopsError(tag + "_CLEANUP_UNPROVEN", "the CLI could not be resumed inside its job object")
     finally:
         gone = job.terminate()
         job.close()
@@ -2674,13 +2684,13 @@ def run_claude(argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on
             except OSError:
                 pass
     if not gone:
-        raise ModopsError("CLAUDE_CLEANUP_UNPROVEN", "a CLI process is still running after the job was ended")
+        raise ModopsError(tag + "_CLEANUP_UNPROVEN", "a CLI process is still running after the job was ended")
     if stopped:
         raise stopped
     return code, b"".join(raw)
 
 
-def claude_folder_cleanup(path: str):
+def cli_folder_cleanup(path: str):
     """Removes the CLI's empty working folder; a virus scanner can hold a file in it for a moment after the tree ended."""
     for _ in range(50):
         shutil.rmtree(path, ignore_errors=True)
@@ -2696,7 +2706,7 @@ def claude_auth_status(exe: list, env: dict) -> dict:
     try:
         code, out = run_claude(exe + ["auth", "status", "--json"], b"", cwd, env, 60)
     finally:
-        claude_folder_cleanup(cwd)
+        cli_folder_cleanup(cwd)
     try:
         data = json.loads(out.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -2806,7 +2816,7 @@ def claude_chat(cli: tuple, model: str, system: str, user: str, timeout: float, 
         argv[argv.index("--system-prompt-file") + 1] = str(prompt)
         code, _ = run_claude(argv, user.encode("utf-8"), cwd, env, timeout, on_event)
     finally:
-        claude_folder_cleanup(cwd)
+        cli_folder_cleanup(cwd)
         usage["seconds"] = round(usage["seconds"] + time.monotonic() - started, 3)
     result = seen["result"]
     if code != 0 or result is None:
@@ -2817,6 +2827,369 @@ def claude_chat(cli: tuple, model: str, system: str, user: str, timeout: float, 
     for key, src in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens")):
         usage[key] += u[src] if isinstance(u.get(src), int) else 0
     return result["result"]
+
+
+# The official Gemini CLI signed in with the owner's Google account (owner decision 2026-09-28), run from a home this
+# toolkit owns (GEMINI_CLI_HOME) that the owner connects once by hand. The controls below were read in the 0.61.0 bundle
+# (private-evidence/reviews/multi-subscription-20260928/PROVIDER-DECISION.md), so no other version is started:
+# `tools.core: []` registers no built-in tool, an untrusted workspace (GEMINI_CLI_TRUST_WORKSPACE=false) starts no MCP
+# server, hooks and skills are off, and with billing.overageStrategy "never" no request asks for paid AI credits. The CLI
+# reads `@path` in the prompt by itself, outside the tool list, so the payload never carries a raw @ (JSON \u0040 instead).
+GEMINI_SUBSCRIPTION = "gemini-cli:google-account"  # the --endpoint / MODOPS_LLM_BASE_URL value that selects this translator
+GEMINI_VERSION = "0.61.0"
+GEMINI_MODELS = ("flash", "pro")  # the CLI's own aliases; "auto" adds a routing request
+GEMINI_SETTINGS = {
+    "security": {"auth": {"selectedType": "oauth-personal", "enforcedType": "oauth-personal"}, "disableYoloMode": True,
+                 "folderTrust": {"enabled": False}},  # off: the headless check would abort; the environment keeps it untrusted
+    "billing": {"overageStrategy": "never"},
+    "tools": {"core": [], "sandbox": False},
+    "skills": {"enabled": False},  # skills register activate_skill outside tools.core
+    "hooksConfig": {"enabled": False},
+    "experimental": {"enableAgents": False, "autoMemory": False, "dynamicModelConfiguration": False},  # fixed resolveModel table
+    "context": {"includeDirectoryTree": False},
+    "model": {"maxSessionTurns": 1, "skipNextSpeakerCheck": True, "disableLoopDetection": True},
+    "privacy": {"usageStatisticsEnabled": False},
+    "telemetry": {"enabled": False},
+    "general": {"enableAutoUpdate": False, "enableAutoUpdateNotification": False, "checkpointing": {"enabled": False}},
+    "ide": {"enabled": False},
+    "advanced": {"ignoreLocalEnv": True},
+}
+# The concrete models each alias runs as in 0.61.0 with the Google sign-in (resolveModel with or without preview access
+# and the latest-Flash flag, the Code Assist mapping gemini-3.5-flash -> gemini-3-flash): the only names stats.models may
+# hold. A -p run has no fallback handler, so a Pro request never continues on Flash; a helper request (compression,
+# summaries) on another model is refused as well.
+GEMINI_RESULT_MODELS = {"flash": ("gemini-3.8-flash", "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3-flash"),
+                        "pro": ("gemini-3.1-pro-preview", "gemini-3-pro-preview", "gemini-2.5-pro")}
+# Files in the home the CLI would add to every request (instructions, variables, extensions with context and MCP servers).
+GEMINI_UNSAFE = (".env", ".gemini/.env", ".gemini/GEMINI.md", ".gemini/extensions")
+# The empty folder inside the home that the owner signs in from, so no project settings, hooks or extensions load then.
+GEMINI_WORKSPACE = "signin-workspace"
+# What the pinned CLI's cacheCredentials() writes after "Sign in with Google": google-auth-library's token response
+# (expires_in turned into expiry_date). It never writes type, client, project, key or token-URL fields, which ADC,
+# service-account and external-account files carry, so any other field is refused.
+GEMINI_CREDENTIAL_FIELDS = {"access_token": str, "refresh_token": str, "id_token": str, "scope": str, "token_type": str,
+                            "expiry_date": (int, float), "expires_in": (int, float), "refresh_token_expires_in": (int, float)}
+GEMINI_CREDENTIAL_LIMIT = 64 << 10
+# How far the containment check walks the home (the CLI reads and writes all of it); past this it refuses, so the check
+# stays bounded. Each translation request adds a few entries under .gemini/tmp and .gemini/history.
+GEMINI_HOME_DEPTH, GEMINI_HOME_ENTRIES = 16, 20000
+# Variables Node.js itself reads at start (preloads, module paths, TLS, OpenSSL configuration); dropped with the whole
+# NODE_ and UV_ namespaces, so nothing runs before the CLI and TLS stays verified.
+GEMINI_NODE_DROPPED = ("OPENSSL_CONF", "OPENSSL_ENGINES", "OPENSSL_MODULES", "SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE")
+# Variables that select an API key, Vertex AI, a Cloud project, another endpoint or other credentials, or replace the
+# system settings file; refused, never dropped silently.
+GEMINI_REFUSED_ENV = ("GEMINI_API_KEY", "GEMINI_API_KEY_AUTH_MECHANISM", "GEMINI_CLI_USE_COMPUTE_ADC", "GEMINI_CLI_CUSTOM_HEADERS",
+                      "GEMINI_CLI_SYSTEM_SETTINGS_PATH", "GEMINI_CLI_SYSTEM_DEFAULTS_PATH", "CLOUD_SHELL", "MODOPS_LLM_API_KEY")
+GEMINI_PROMPT = "Translate the JSON rows above as the system instructions say."  # follows the stdin rows; no @ and no leading /
+GEMINI_OUTPUT_LIMIT = 16 << 20
+# The CLI's fixed system configuration folder on Windows; anything there overrides or replaces these settings. Tests replace it.
+GEMINI_SYSTEM_DIR = Path(r"C:\ProgramData\gemini-cli")
+GEMINI_SIGNIN = ('connect the Gemini home once yourself. Open a Command Prompt and run:  "{python}" -B "{script}" '
+                 'gemini-signin  ; then choose Sign in with Google, finish in the browser and type /quit. It starts the '
+                 'Gemini CLI {version} for that sign-in only, from the empty untrusted folder "{workspace}" with the '
+                 'toolkit\'s own home "{home}" and the same cleaned environment translations get, so no project settings, '
+                 'hooks, extensions, Node.js preloads or TLS and storage overrides (NODE_OPTIONS, NODE_TLS_REJECT_UNAUTHORIZED, '
+                 'GEMINI_FORCE_ENCRYPTED_FILE_STORAGE and the like) reach it. Your Command Prompt, your environment '
+                 'variables, your own ~/.gemini and your other Gemini CLI settings stay as they are. This program never '
+                 'signs in for you')
+
+
+def gemini_home() -> Path:
+    """The CLI home this toolkit owns, next to model.json; the owner's own ~/.gemini is never used."""
+    return Path(MODEL_CONFIG).parent / "providers" / "gemini"
+
+
+def gemini_signin(home: Path) -> str:
+    """The owner's one-time sign-in step (gemini-signin), with every path quoted."""
+    return GEMINI_SIGNIN.format(python=sys.executable, script=Path(__file__).resolve(), version=GEMINI_VERSION,
+                                workspace=home / GEMINI_WORKSPACE, home=home)
+
+
+def gemini_cli() -> list[str]:
+    """node.exe and the official npm package's bundle/gemini.js, at the version whose controls were checked; never a
+    .cmd shim or a PATH lookup. Tests replace this."""
+    pkg = Path(os.environ.get("APPDATA", "")) / "npm" / "node_modules" / "@google" / "gemini-cli"
+    node = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files") / "nodejs" / "node.exe"
+    try:
+        meta = json.loads((pkg / "package.json").read_bytes().decode("utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        meta = None
+    if not (isinstance(meta, dict) and meta.get("name") == "@google/gemini-cli" and (pkg / "bundle" / "gemini.js").is_file()
+            and node.is_file()):
+        raise ModopsError("GEMINI_CLI_MISSING", f"the official Gemini CLI is not installed: install Node.js, then run "
+                          f"npm install -g @google/gemini-cli@{GEMINI_VERSION}", "NEEDS_HUMAN")
+    if meta.get("version") != GEMINI_VERSION:
+        raise ModopsError("GEMINI_CLI_VERSION", f"Gemini CLI {meta.get('version')!r} is installed; only {GEMINI_VERSION}, whose "
+                          f"settings were checked, is used: npm install -g @google/gemini-cli@{GEMINI_VERSION}", "NEEDS_HUMAN")
+    return [str(node), str(pkg / "bundle" / "gemini.js")]
+
+
+def gemini_env(home: Path, system_md: Path | None = None) -> dict:
+    """The CLI's environment, for a translation and for the owner's sign-in alike: the toolkit's home and an untrusted
+    workspace. Variables that could swap the Google sign-in for a key, a project or another endpoint are refused; the
+    CLI's other settings variables and Node.js's start-up variables are dropped. A translation also gets its prompt as the
+    whole system prompt and no browser; the sign-in (system_md None) keeps the owner's own NO_BROWSER and NO_COLOR.
+    Only the returned copy is changed, never this process's environment."""
+    bad = sorted(k for k, v in os.environ.items() if v and (k.upper().startswith(("GOOGLE_", "CODE_ASSIST_", "CLOUDSDK_"))
+                                                         or k.upper() in GEMINI_REFUSED_ENV))
+    if bad:
+        raise ModopsError("GEMINI_ENV_OVERRIDE", "these variables could send the requests to an API key, a Cloud project or "
+                          "another endpoint instead of your Google sign-in; unset them: " + ", ".join(bad))
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("GEMINI_", "SANDBOX", "SEATBELT_", "OTEL_", "OTLP_", "CLOUD_", "DEBUG", "NODE_", "UV_"))
+           and k.upper() not in GEMINI_NODE_DROPPED}
+    env |= {"GEMINI_CLI_HOME": str(home), "GEMINI_CLI_TRUST_WORKSPACE": "false", "GEMINI_CLI_NO_RELAUNCH": "true"}
+    if system_md is None:
+        return env
+    # NO_BROWSER: a refused or expired sign-in ends a -p run with exit 41 before any consent prompt or browser
+    return env | {"GEMINI_SYSTEM_MD": str(system_md), "NO_BROWSER": "true", "NO_COLOR": "1"}
+
+
+def gemini_policy():
+    """Refuses a Gemini CLI system configuration (it overrides or, through the path variables, replaces these settings),
+    or a place that cannot be checked; nothing is started then."""
+    found = []
+    for name in ("settings.json", "system-defaults.json", "policies"):
+        try:
+            os.stat(GEMINI_SYSTEM_DIR / name)
+            found.append(str(GEMINI_SYSTEM_DIR / name))
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            found.append(f"{GEMINI_SYSTEM_DIR / name} (unreadable)")
+    if found:
+        raise ModopsError("GEMINI_MANAGED_POLICY", "a Gemini CLI system configuration can change the settings this translator "
+                          "needs; nothing was started: " + ", ".join(found))
+
+
+def gemini_contained(home: Path):
+    """Refuses a home that leads outside itself, before anything in it is read or written. The CLI reads and writes
+    anywhere under its home (settings.json, oauth_creds.json, google_accounts.json, projects.json, tmp/..., history/...),
+    so the whole home is walked without following anything, like the way from model.json's folder to it: a junction,
+    symbolic link or other reparse point, something that is neither a file nor a folder, a folder where a file belongs or
+    the reverse, or a file with a second hard link is refused. The walk refuses past GEMINI_HOME_DEPTH levels or
+    GEMINI_HOME_ENTRIES entries and stops reading a folder once it is past the entries left. Only file attributes and
+    folder listings are read."""
+    bad = []
+
+    def check(path: Path, folder: bool | None = None):
+        try:
+            st = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError:
+            bad.append(f"{path} (unreadable)")
+            return None
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            bad.append(f"{path} (junction or link)")
+        elif not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            bad.append(f"{path} (not a file or folder)")
+        elif folder is not None and stat.S_ISDIR(st.st_mode) != folder:
+            bad.append(f"{path} (not a {'folder' if folder else 'file'})")
+        elif stat.S_ISREG(st.st_mode) and st.st_nlink != 1:
+            bad.append(f"{path} (hard link)")
+        else:
+            return st
+        return None
+    check(home.parent, True)
+    pending = [(home, 0)] if not bad and check(home, True) else []
+    for path, folder in ((home / ".gemini", True), (home / GEMINI_WORKSPACE, True), (home / ".gemini" / "settings.json", False),
+                         (home / ".gemini" / "settings.json.modops-tmp", False), (home / ".gemini" / "oauth_creds.json", False)):
+        if not bad:
+            check(path, folder)
+    entries = 0
+    while pending and not bad:  # only folders that are no reparse point are listed
+        folder, depth = pending.pop()
+        names = []
+        try:
+            with os.scandir(folder) as listing:  # names only; each entry is still checked with lstat below
+                for entry in listing:
+                    names.append(entry.name)
+                    if len(names) > GEMINI_HOME_ENTRIES - entries:
+                        break
+        except OSError:
+            bad.append(f"{folder} (unreadable)")
+            break
+        names.sort()
+        entries += len(names)
+        if entries > GEMINI_HOME_ENTRIES or (names and depth >= GEMINI_HOME_DEPTH):
+            bad.append(f"{home} (more than {GEMINI_HOME_ENTRIES} files and folders or deeper than {GEMINI_HOME_DEPTH} "
+                       "levels; the CLI's .gemini\\tmp and .gemini\\history folders may be deleted)")
+            break
+        for name in names:
+            st = check(folder / name)
+            if st is not None and stat.S_ISDIR(st.st_mode):
+                pending.append((folder / name, depth + 1))
+    if bad:
+        raise ModopsError("GEMINI_HOME_UNSAFE", "the toolkit's Gemini home must not lead to other folders or files; nothing was "
+                          "read or written there: " + ", ".join(dict.fromkeys(bad)))
+
+
+def strict_json(raw: bytes):
+    """UTF-8 JSON as JavaScript's JSON.parse reads it, with finite numbers only: NaN, Infinity and numbers beyond a double
+    are refused. Any failure, a nesting or number size the parser cannot take included, is a ValueError that carries none
+    of the input."""
+    def number(text: str):
+        value = float(text) if any(c in text for c in ".eE") else int(text)
+        if not math.isfinite(float(value)):
+            raise ValueError
+        return value
+
+    def constant(text: str):
+        raise ValueError
+    try:
+        return json.loads(raw.decode("utf-8"), parse_float=number, parse_int=number, parse_constant=constant)
+    except (ValueError, OverflowError, RecursionError):  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+        raise ValueError("not strict JSON") from None
+
+
+def gemini_credentials(path: Path) -> bool:
+    """True when the home holds a sign-in file with the layout the pinned CLI writes. Only field names and value types are
+    checked, never shown; a file that looks right is still not a verified sign-in."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(GEMINI_CREDENTIAL_LIMIT + 1)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raw = None
+    try:
+        data = strict_json(raw) if raw is not None and len(raw) <= GEMINI_CREDENTIAL_LIMIT else None
+    except ValueError:
+        data = None
+    ok = isinstance(data, dict) and any(isinstance(data.get(k), str) and data[k] for k in ("access_token", "refresh_token")) \
+        and all(k in GEMINI_CREDENTIAL_FIELDS and (v is None or (isinstance(v, GEMINI_CREDENTIAL_FIELDS[k]) and not isinstance(v, bool)))
+                for k, v in data.items())
+    if not ok:
+        raise ModopsError("GEMINI_CREDENTIALS_UNSUPPORTED", f"{path} is not the Google sign-in the Gemini CLI writes (for example "
+                          "Application Default Credentials, a service account or a damaged file); nothing was sent. Delete "
+                          "that file and connect the home again", "NEEDS_HUMAN")
+    return True
+
+
+def gemini_prepare_home(home: Path) -> bool:
+    """Checks that the home stays inside itself, writes the locked settings into it (the CLI may have rewritten them),
+    keeps the sign-in folder empty and refuses files the CLI would add to every request. True when the owner's sign-in
+    file is there with the CLI's own layout."""
+    gemini_contained(home)
+    unsafe = [name for name in GEMINI_UNSAFE if os.path.lexists(home / name)]
+    workspace = home / GEMINI_WORKSPACE
+    if workspace.is_dir() and any(workspace.iterdir()):
+        unsafe.append(GEMINI_WORKSPACE + " (not empty)")
+    if unsafe:
+        raise ModopsError("GEMINI_HOME_UNSAFE", f"{home} holds {', '.join(unsafe)}, which the CLI would add to every "
+                          "translation or sign-in (instructions, variables or extensions); remove them first")
+    settings, data = home / ".gemini" / "settings.json", json.dumps(GEMINI_SETTINGS, indent=2).encode("utf-8")
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    workspace.mkdir(exist_ok=True)
+    if not settings.is_file() or settings.read_bytes() != data:
+        atomic_write(settings, data)
+    return gemini_credentials(home / ".gemini" / "oauth_creds.json")
+
+
+def check_gemini_subscription(model: str, allow_remote: bool) -> tuple[list, Path]:
+    """Every check that needs no model request; the CLI command and its home when all pass."""
+    if model not in GEMINI_MODELS:
+        raise ModopsError("GEMINI_MODEL_NOT_ALLOWED", f"{model!r}: the Gemini translator takes only {', '.join(GEMINI_MODELS)}")
+    if not (allow_remote or os.environ.get("MODOPS_LLM_ALLOW_REMOTE") == "1"):
+        raise ModopsError("ENDPOINT_NOT_LOCAL", "Gemini is a cloud model; pass --allow-remote or choose it on the launcher's "
+                          "model page")
+    home = gemini_home()
+    gemini_env(home)
+    exe = gemini_cli()
+    gemini_policy()
+    if not gemini_prepare_home(home):
+        raise ModopsError("GEMINI_NOT_SIGNED_IN", gemini_signin(home), "NEEDS_HUMAN")
+    return exe, home
+
+
+def gemini_chat(cli: tuple, model: str, system: str, user: str, timeout: float, usage: dict) -> str | None:
+    """One translation request through the CLI with no tools, from an empty untrusted folder; the reply text. A failed or
+    unexpected reply stops the run; a reached quota defers it."""
+    exe, home = cli
+    if "${" in system:  # the CLI substitutes ${...} in a system prompt file
+        raise ModopsError("GEMINI_PROMPT_UNSAFE", "the system prompt contains ${; nothing was sent")
+    payload = user.replace("@", "\\u0040")  # @ only occurs inside JSON strings, where \u0040 is the same character
+    if not payload.startswith("[") or "@" in payload or json.loads(payload) != json.loads(user):
+        raise ModopsError("GEMINI_PROMPT_UNSAFE", "the rows could not be sent without an @ reference; nothing was sent")
+    usage["requests"] += 1
+    started = time.monotonic()
+    cwd = tempfile.mkdtemp(prefix="modops-gemini-")
+    try:
+        prompt = Path(cwd) / "system.md"
+        prompt.write_text(system, encoding="utf-8")
+        env = gemini_env(home, prompt)
+        gemini_policy()  # before every start
+        if not gemini_prepare_home(home):
+            raise ModopsError("GEMINI_NOT_SIGNED_IN", gemini_signin(home), "NEEDS_HUMAN")
+        code, out = run_cli("GEMINI", exe + ["-p", GEMINI_PROMPT, "-m", model, "-o", "json"], payload.encode("utf-8"), cwd, env,
+                            timeout)
+    finally:
+        cli_folder_cleanup(cwd)
+        usage["seconds"] = round(usage["seconds"] + time.monotonic() - started, 3)
+    if code == 429:  # a quota error exits with its HTTP status
+        raise ModopsError("GEMINI_LIMIT_REACHED", "the Google account's Gemini quota is reached; translate again after it resets",
+                          "DEFER")
+    if code == 41:  # FatalAuthenticationError: with NO_BROWSER a refused, expired or revoked sign-in ends here, no prompt
+        raise ModopsError("GEMINI_NOT_SIGNED_IN", "the saved sign-in was refused or has expired; " + gemini_signin(home),
+                          "NEEDS_HUMAN")
+    if code == 130:  # FatalCancellationError: a declined consent prompt, which NO_BROWSER keeps the sign-in from reaching
+        raise ModopsError("GEMINI_REQUEST_FAILED", "the CLI stopped as cancelled (exit 130); the run stopped")
+    if code != 0:
+        raise ModopsError("GEMINI_REQUEST_FAILED", f"the CLI exited {code}; the run stopped")
+    if len(out) > GEMINI_OUTPUT_LIMIT:
+        raise ModopsError("GEMINI_OUTPUT_INVALID", "the CLI wrote more output than a translation reply")
+    try:
+        data = strict_json(out)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("response"), str) or not isinstance(data.get("stats"), dict):
+        raise ModopsError("GEMINI_OUTPUT_INVALID", "the CLI did not write its JSON result; the run stopped")
+    if "error" in data or data.get("warnings"):
+        raise ModopsError("GEMINI_REQUEST_FAILED", "the CLI reported an error or a warning; the run stopped")
+    tools, models = data["stats"].get("tools"), data["stats"].get("models")
+    if not isinstance(tools, dict) or tools.get("totalCalls") != 0:  # a second check; no tool was offered to the model
+        raise ModopsError("GEMINI_TOOL_USE", "the CLI reports a tool call; the run stopped")
+    if not isinstance(models, dict) or not models or not set(models) <= set(GEMINI_RESULT_MODELS[model]):
+        raise ModopsError("GEMINI_MODEL_MISMATCH", f"{model} ran on {sorted(map(str, models or {}))}; the run stopped")
+    for m in models.values():
+        tokens = m.get("tokens") if isinstance(m, dict) and isinstance(m.get("tokens"), dict) else {}
+        for key, src in (("prompt_tokens", "prompt"), ("completion_tokens", "candidates")):
+            usage[key] += tokens[src] if isinstance(tokens.get(src), int) else 0
+    return data["response"]
+
+
+def cmd_gemini_status(args):
+    """Prepares the Gemini home this toolkit owns and says what the translator still needs; starts nothing, sends nothing."""
+    home = gemini_home()
+    gemini_env(home)
+    gemini_cli()
+    gemini_policy()
+    if not gemini_prepare_home(home):
+        raise ModopsError("GEMINI_NOT_SIGNED_IN", gemini_signin(home), "NEEDS_HUMAN")
+    print(f"CONFIGURED (ready to attempt): Gemini CLI {GEMINI_VERSION} is installed and {home} holds the locked settings and a "
+          "saved sign-in file in the CLI's own layout. The sign-in itself is NOT verified: only the first real translation "
+          "shows whether Google accepts it. Nothing was started and no request was sent.")
+
+
+def cmd_gemini_signin(args):
+    """The owner's one-time sign-in, which the owner runs in a console: the pinned CLI, interactive, from the empty untrusted
+    sign-in folder with the environment gemini_env gives translations (a browser may open). The owner chooses and
+    answers everything; this program types nothing, and the launcher, auto and agents never start it (no console)."""
+    if sys.stdin is None or not sys.stdin.isatty():
+        raise ModopsError("GEMINI_SIGNIN_NOT_INTERACTIVE", "gemini-signin is for you to run in a Command Prompt yourself; "
+                          "nothing was started", "NEEDS_HUMAN")
+    home = gemini_home()
+    env = gemini_env(home)
+    exe = gemini_cli()
+    gemini_policy()
+    gemini_prepare_home(home)  # a file in another layout is refused before the CLI could use it
+    code = subprocess.call(exe, cwd=home / GEMINI_WORKSPACE, env=env)  # the owner's console; no pipes
+    if not gemini_prepare_home(home):  # the same checks again, and the locked settings back in place
+        raise ModopsError("GEMINI_NOT_SIGNED_IN", f"the CLI exited {code} and no sign-in was saved; " + gemini_signin(home),
+                          "NEEDS_HUMAN")
+    print(f"The Gemini CLI exited {code}. {home} holds a saved sign-in file in the CLI's own layout; it is NOT verified until "
+          "the first real translation.")
 
 
 def translate_batch(args, rows: list[dict], rules: dict, usage: dict, retry_errors: dict | None = None) -> dict[str, str]:
@@ -2831,6 +3204,8 @@ def translate_batch(args, rows: list[dict], rules: dict, usage: dict, retry_erro
     user = json.dumps(payload, ensure_ascii=False)
     if args.endpoint == CLAUDE_SUBSCRIPTION:  # never falls back to an HTTP endpoint
         content = claude_chat(args.claude, args.model, system, user, args.timeout, usage)
+    elif args.endpoint == GEMINI_SUBSCRIPTION:
+        content = gemini_chat(args.gemini, args.model, system, user, args.timeout, usage)
     else:
         content = llm_chat(args.endpoint, args.model, [{"role": "system", "content": system}, {"role": "user", "content": user}],
                            args.timeout, usage)
@@ -2841,10 +3216,12 @@ def translate_batch(args, rows: list[dict], rules: dict, usage: dict, retry_erro
 
 
 def cmd_zhtw_translate(args):
-    """Translate queue rows with a local OpenAI-compatible model or the Claude subscription; only rows that pass the
-    validator are written."""
+    """Translate queue rows with a local OpenAI-compatible model, the Claude subscription or a Google account through the
+    Gemini CLI; only rows that pass the validator are written."""
     if args.endpoint == CLAUDE_SUBSCRIPTION:
         args.claude = check_claude_subscription(args.model, args.allow_remote)
+    elif args.endpoint == GEMINI_SUBSCRIPTION:
+        args.gemini = check_gemini_subscription(args.model, args.allow_remote)
     else:
         check_local_model(args.endpoint, args.model, args.allow_remote)
     if "skyrimse.exe" in [i.lower() for i in running_tools(tasklist_csv())]:
@@ -2885,7 +3262,7 @@ def cmd_zhtw_translate(args):
         report().human("ZHTW_UNTRANSLATED", f"{len(remaining)} rows did not pass the validator and stay in {remaining_path}")
     print(f"{len(done)} validated (not reviewed) -> {args.out}; {len(remaining)} left in {remaining_path}; "
           f"{usage['requests']} requests, {usage['prompt_tokens']}+{usage['completion_tokens']} tokens, {usage['seconds']} s, "
-          + ("subscription plan usage" if args.endpoint == CLAUDE_SUBSCRIPTION else "cost 0"))
+          + ("subscription plan usage" if args.endpoint in (CLAUDE_SUBSCRIPTION, GEMINI_SUBSCRIPTION) else "cost 0"))
 
 
 # ---------------------------------------------------------------- retranslate
@@ -6659,7 +7036,7 @@ def llm_state() -> str:
     base = os.environ.get("MODOPS_LLM_BASE_URL", "")
     if not base:
         return "unset"
-    if base == CLAUDE_SUBSCRIPTION:  # checked only when zhtw-translate runs; never a request here
+    if base in (CLAUDE_SUBSCRIPTION, GEMINI_SUBSCRIPTION):  # checked only when zhtw-translate runs; never a request here
         return "subscription"
     try:
         with urllib.request.urlopen(base.rstrip("/") + "/models", timeout=2) as resp:
@@ -8259,13 +8636,18 @@ def main(argv=None):
     p.add_argument("--apply", action="store_true", help="write the translation mod (import)"); p.set_defaults(func=cmd_zhtw_queue)
     p = sub.add_parser("zhtw-translate"); p.add_argument("--in", dest="in_file", required=True); p.add_argument("--out", required=True)
     p.add_argument("--endpoint", default=os.environ.get("MODOPS_LLM_BASE_URL", ""),
-                   help=f"OpenAI-compatible base URL, or {CLAUDE_SUBSCRIPTION} for the Claude Code CLI on the owner's subscription "
-                   "(MODOPS_LLM_BASE_URL)")
-    p.add_argument("--model", default=os.environ.get("MODOPS_LLM_MODEL", ""), help="model id, or haiku / sonnet for the subscription (MODOPS_LLM_MODEL)")
+                   help=f"OpenAI-compatible base URL, {CLAUDE_SUBSCRIPTION} for the Claude Code CLI on the owner's subscription, "
+                   f"or {GEMINI_SUBSCRIPTION} for the Gemini CLI on the owner's Google account (MODOPS_LLM_BASE_URL)")
+    p.add_argument("--model", default=os.environ.get("MODOPS_LLM_MODEL", ""),
+                   help="model id; haiku / sonnet for Claude, flash / pro for Gemini (MODOPS_LLM_MODEL)")
     p.add_argument("--allow-remote", action="store_true", help="allow a non-loopback endpoint")
     p.add_argument("--batch", type=int, default=30); p.add_argument("--timeout", type=float, default=300)
     p.add_argument("--remaining", help="where rows that fail validation go (default <out>.remaining.jsonl)")
     p.set_defaults(func=cmd_zhtw_translate)
+    p = sub.add_parser("gemini-status", help="prepare the toolkit's Gemini CLI home and report what translation still needs")
+    p.set_defaults(func=cmd_gemini_status)
+    p = sub.add_parser("gemini-signin", help="for the owner in a console: sign the toolkit's Gemini CLI home in once")
+    p.set_defaults(func=cmd_gemini_signin)
     p = sub.add_parser("retranslate"); p.add_argument("new"); p.add_argument("translated"); p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_retranslate)
     p = sub.add_parser("overlay-sync"); p.add_argument("--profile", required=True); p.add_argument("--install-report")
