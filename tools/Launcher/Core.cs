@@ -1,0 +1,821 @@
+// Skyrim ModOps launcher, non-UI part: languages, where things live, machine detection, the Python runtime and the
+// embedded toolkit. Built with the C# 5 compiler that ships with Windows (.NET Framework 4.x); no third-party packages.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using Microsoft.Win32;
+
+namespace SkyrimModOps
+{
+    // Every visible string in both languages. Keys are English identifiers; T() falls back to the key.
+    public static class Lang
+    {
+        public static bool English;
+        static readonly Dictionary<string, string[]> Text = new Dictionary<string, string[]> {
+            { "title", new[] { "Skyrim ModOps 啟動器", "Skyrim ModOps Launcher" } },
+            { "tab.home", new[] { "首頁", "Home" } }, { "tab.tools", new[] { "工具", "Tools" } }, { "tab.model", new[] { "翻譯模型", "Translation model" } },
+            { "tab.qa", new[] { "實機測試", "Runtime QA" } }, { "tab.settings", new[] { "設定", "Settings" } },
+            { "language", new[] { "語言", "Language" } },
+            { "auto.start", new[] { "開始全自動更新", "Start full automatic update" } },
+            { "auto.stop", new[] { "停止", "Stop" } },
+            { "auto.runtime", new[] { "包含實機測試（需要視覺模型與正式存檔基準）", "Include runtime QA (needs the vision model and a formal-save baseline)" } },
+            { "auto.watch", new[] { "等待下載時自動接續", "Resume automatically when downloads arrive" } },
+            { "auto.repeat", new[] { "每隔幾小時自動檢查更新（0 = 關閉）", "Check for updates every N hours (0 = off)" } },
+            { "auto.intro", new[] { "偵測硬體、檢查 Nexus 與 GitHub 上的新版本，然後安裝、修補、重新生成、翻譯並（可選）實機驗證。每個判定都由程式決定；失敗的步驟會自動還原。Nexus 對非 Premium 帳號只能在網頁上按下載，這一步會為你開好頁面，下載完成後自動接續。",
+                                    "Detects the hardware, checks Nexus and GitHub for newer files, then installs, patches, regenerates, translates and (optionally) verifies in game. Code makes every verdict; a failed step rolls back. Nexus only hands files to accounts without Premium through its website: the pages open for you and the update resumes when the downloads arrive." } },
+            { "state.ready", new[] { "準備就緒", "Ready" } }, { "state.running", new[] { "執行中…", "Running…" } },
+            { "state.waitdl", new[] { "等待你在 Nexus 網頁按下載；檔案一到就自動接續", "Waiting for you to click Download on Nexus; resumes as soon as the files arrive" } },
+            { "state.defer", new[] { "延後（遊戲或你正在使用電腦），{0} 分鐘後重試", "Deferred (the game or you are busy); retrying in {0} minutes" } },
+            { "state.done", new[] { "完成：模組已是最新", "Done: the modlist is up to date" } },
+            { "state.failed", new[] { "失敗：請看下方訊息（已自動還原）", "Failed: see the messages below (rolled back)" } },
+            { "state.rollback", new[] { "還原失敗：請立即查看下方訊息", "Rollback failed: read the messages below now" } },
+            { "state.next", new[] { "下次自動檢查：{0}", "Next automatic check: {0}" } },
+            { "check.title", new[] { "環境檢查", "Environment" } },
+            { "check.python", new[] { "Python 3.11 以上", "Python 3.11 or newer" } }, { "check.mo2", new[] { "MO2 實例", "MO2 instance" } },
+            { "check.game", new[] { "遊戲 Data 資料夾", "Game Data folder" } }, { "check.profiles", new[] { "測試與正式設定檔", "QA and main profiles" } },
+            { "check.decider", new[] { "視覺模型（實機測試用，可選）", "Vision model (runtime QA, optional)" } },
+            { "check.baseline", new[] { "正式存檔基準（實機測試用）", "Formal-save baseline (runtime QA)" } },
+            { "check.nexus", new[] { "Nexus API 金鑰（檢查更新用）", "Nexus API key (update checks)" } },
+            { "nexus.mo2", new[] { "使用 MO2 登入的 Nexus 帳號", "from the Nexus account MO2 is logged into" } },
+            { "ok", new[] { "正常", "OK" } }, { "missing", new[] { "未設定", "not set" } }, { "notfound", new[] { "找不到", "not found" } },
+            { "optional", new[] { "未安裝（可選）", "not installed (optional)" } },
+            { "python.missing", new[] { "找不到 Python 3.11 以上。要從 python.org 下載官方可攜版（約 11 MB，會核對 SHA256）到本機使用者資料夾嗎？",
+                                        "Python 3.11 or newer was not found. Download the official embeddable Python from python.org (about 11 MB, SHA256-verified) into your user folder?" } },
+            { "python.get", new[] { "下載 Python", "Download Python" } },
+            { "python.bad", new[] { "下載的檔案 SHA256 不符，已刪除：", "The download's SHA256 does not match and was deleted: " } },
+            { "settings.mo2", new[] { "MO2 實例資料夾（含 ModOrganizer.exe 的可攜版）", "MO2 instance folder (portable, with ModOrganizer.exe)" } },
+            { "settings.game", new[] { "遊戲 Data 資料夾", "Game Data folder" } },
+            { "settings.backup", new[] { "備份資料夾（MO2 與本程式以外）", "Backup folder (outside MO2 and this program)" } },
+            { "settings.decider", new[] { "視覺模型資料夾 decider-2b-vision（可選）", "Vision model folder decider-2b-vision (optional)" } },
+            { "settings.qa", new[] { "測試用設定檔（會被修改）", "QA profile (gets changed)" } },
+            { "settings.formal", new[] { "正式設定檔（測試通過後才同步）", "Main profile (synced only after QA passes)" } },
+            { "settings.nexus", new[] { "Nexus API 金鑰（nexusmods.com → 帳號設定 → API Keys；以 Windows DPAPI 加密保存）", "Nexus API key (nexusmods.com → Settings → API Keys; stored encrypted with Windows DPAPI)" } },
+            { "settings.detect", new[] { "自動偵測", "Detect" } }, { "settings.browse", new[] { "瀏覽…", "Browse…" } },
+            { "settings.save", new[] { "儲存設定", "Save settings" } }, { "settings.saved", new[] { "已儲存：", "Saved: " } },
+            { "settings.baseline", new[] { "建立正式存檔基準", "Create formal-save baseline" } },
+            { "settings.devmode", new[] { "開發模式：使用專案資料夾 {0}", "Developer mode: using the project folder {0}" } },
+            { "settings.packaged", new[] { "工具程式：{0}", "Toolkit: {0}" } },
+            { "settings.mo2bad", new[] { "這個資料夾沒有 ModOrganizer.exe 和 profiles（只支援可攜版實例）。", "That folder has no ModOrganizer.exe and profiles (portable instances only)." } },
+            { "settings.needprofiles", new[] { "請先選擇測試與正式設定檔（兩者不可相同）。", "Choose the QA and main profiles first (they must differ)." } },
+            { "tools.custom", new[] { "自訂指令（modops.py 之後的參數）", "Custom command (arguments after modops.py)" } }, { "tools.run", new[] { "執行", "Run" } },
+            { "qa.intro", new[] { "在測試用設定檔上啟動一次遊戲並觀察：對話框、SKSE 與當機紀錄、情境腳本，最後由程式判定。啟動前後都會核對正式存檔沒有被改動。",
+                                  "One observed game launch on the QA profile: dialogs, SKSE and crash logs, scenario scripts, then a verdict from code. Formal saves are checked before and after." } },
+            { "qa.mo2running", new[] { "請先關閉 MO2（它結束時會改寫設定檔）。", "Close MO2 first (it rewrites profile files when it exits)." } },
+            { "qa.exists", new[] { "設定檔 {0} 已存在，不會覆蓋。", "Profile {0} already exists and is not replaced." } },
+            { "qa.created", new[] { "已建立測試用設定檔：{0}（複製自 {1}，不含存檔，使用獨立存檔資料夾）", "Created the QA profile {0} (copied from {1}, without saves, with its own save folder)" } },
+            { "qa.create", new[] { "從正式設定檔建立測試用設定檔", "Create a QA profile from the main profile" } },
+            { "first.detected", new[] { "第一次使用：已自動偵測 {0} = {1}", "First run: detected {0} = {1}" } },
+            { "first.nomo2", new[] { "第一次使用：找不到可攜版 MO2，請到「設定」選擇 MO2 資料夾。", "First run: no portable MO2 found; choose the MO2 folder under Settings." } },
+            { "first.pickprofile", new[] { "第一次使用：MO2 有多個設定檔，請到「設定」選擇正式設定檔，再按「從正式設定檔建立測試用設定檔」。", "First run: MO2 has several profiles; choose the main one under Settings, then press \"Create a QA profile from the main profile\"." } },
+            { "state.parked", new[] { "測試用設定檔已更新；實機測試未啟用，所以沒有同步到正式設定檔（安裝視覺模型並建立正式存檔基準後再按開始）", "The QA profile is updated; runtime QA is off, so nothing was synced to the main profile (install the vision model and create the formal-save baseline, then press Start)" } },
+            { "check.isolated", new[] { "測試用設定檔使用獨立存檔（LocalSaves）", "QA profile keeps its own saves (LocalSaves)" } },
+            { "qa.notisolated", new[] { "測試用設定檔沒有使用獨立存檔，實機測試可能寫入正式存檔的位置，已拒絕。請用「從正式設定檔建立測試用設定檔」。", "The QA profile does not keep its own saves, so runtime QA could write where formal saves live; refused. Use \"Create a QA profile from the main profile\"." } },
+            { "settings.invalid", new[] { "設定檔格式錯誤（必須是 UTF-8 的 JSON 物件，值都是文字）：", "The settings file is not valid (a UTF-8 JSON object of strings is required): " } },
+            { "stop.left", new[] { "仍有 {0} 個程序未結束，請用工作管理員確認。", "{0} processes are still running; check Task Manager." } },
+            { "qa.run", new[] { "啟動實機測試", "Start runtime QA" } }, { "qa.scenarios", new[] { "情境腳本", "Scenarios" } },
+            { "qa.needs", new[] { "實機測試需要：視覺模型資料夾、正式存檔基準、測試用設定檔。", "Runtime QA needs the vision model folder, a formal-save baseline and the QA profile." } },
+            { "exit.0", new[] { "完成", "done" } }, { "exit.1", new[] { "失敗", "failed" } }, { "exit.2", new[] { "參數錯誤", "usage error" } },
+            { "exit.3", new[] { "需要你處理", "needs you" } }, { "exit.4", new[] { "延後", "deferred" } }, { "exit.5", new[] { "還原失敗", "rollback failed" } },
+            { "exit.code", new[] { "（結束代碼 {0}：{1}）", "(exit code {0}: {1})" } },
+            { "busy", new[] { "已有工作在執行中。", "Something is already running." } },
+            { "stopped", new[] { "已停止。", "Stopped." } },
+            { "extracting", new[] { "解開內建工具程式到 {0}", "Unpacking the built-in toolkit to {0}" } },
+            { "model.local", new[] { "本機模型（自動偵測）", "Local models (detected)" } },
+            { "model.cloud", new[] { "雲端模型（使用你自己的 API 金鑰，可能產生費用）", "Cloud models (your own API key; may cost money)" } },
+            { "model.redetect", new[] { "重新偵測", "Detect again" } }, { "model.provider", new[] { "供應商", "Provider" } },
+            { "model.endpoint", new[] { "端點", "Endpoint" } }, { "model.key", new[] { "API 金鑰", "API key" } },
+            { "model.list", new[] { "載入模型清單", "Load models" } }, { "model.model", new[] { "模型", "Model" } },
+            { "model.usecloud", new[] { "選用此雲端模型", "Use this cloud model" } }, { "model.test", new[] { "測試連線", "Test" } },
+            { "model.save", new[] { "儲存為目前模型", "Save as current model" } },
+            { "model.col.source", new[] { "來源", "Source" } }, { "model.col.endpoint", new[] { "端點", "Endpoint" } }, { "model.col.model", new[] { "模型", "Model" } },
+            { "model.current", new[] { "目前選擇：", "Current: " } }, { "model.none", new[] { "（無）", "(none)" } },
+            { "model.cloudtag", new[] { "（雲端）", "(cloud)" } }, { "model.localtag", new[] { "（本機）", "(local)" } },
+            { "model.detecting", new[] { "偵測本機模型伺服器…", "Looking for local model servers…" } },
+            { "model.found", new[] { "偵測到 {0} 個本機模型。", "Found {0} local models." } },
+            { "model.nonefound", new[] { "沒有偵測到本機模型伺服器（請先啟動 Ollama、LM Studio 等）。", "No local model server found (start Ollama, LM Studio or similar first)." } },
+            { "model.pick", new[] { "請先選擇模型。", "Choose a model first." } }, { "model.fill", new[] { "請先填寫端點並選擇模型。", "Fill in the endpoint and choose a model first." } },
+            { "model.ok", new[] { "連線成功（{0} ms）：", "Connected ({0} ms): " } }, { "model.fail", new[] { "連線失敗：", "Connection failed: " } },
+            { "model.saved", new[] { "已儲存：", "Saved: " } }, { "model.custom", new[] { "自訂（OpenAI 相容）", "Custom (OpenAI-compatible)" } },
+            { "model.prompt", new[] { "把 Iron Sword 翻成繁體中文，只回答譯名。", "Translate Iron Sword into Traditional Chinese; answer with the name only." } },
+        };
+
+        public static string T(string key)
+        {
+            string[] pair;
+            return Text.TryGetValue(key, out pair) ? pair[English ? 1 : 0] : key;
+        }
+
+        public static string F(string key, params object[] args) { return string.Format(T(key), args); }
+    }
+
+    // Pixel sizes in the UI code are for 96 DPI; the process is DPI-aware and every size goes through these, so the window
+    // is sharp and correctly sized on any screen (Control.Scale lost undocked controls inside table layouts).
+    public static class Ui
+    {
+        public static float K = 1f;
+        public static int S(int v) { return (int)Math.Round(v * K); }
+        public static System.Drawing.Size Sz(int w, int h) { return new System.Drawing.Size(S(w), S(h)); }
+        public static System.Drawing.Point Pt(int x, int y) { return new System.Drawing.Point(S(x), S(y)); }
+        public static System.Windows.Forms.Padding Pd(int all) { return new System.Windows.Forms.Padding(S(all)); }
+        public static System.Windows.Forms.Padding Pd(int l, int t, int r, int b) { return new System.Windows.Forms.Padding(S(l), S(t), S(r), S(b)); }
+    }
+
+    // Where everything lives. Developer mode (the EXE inside a project checkout) uses the checkout and its own settings;
+    // the packaged EXE unpacks its toolkit per user and keeps settings in %APPDATA%\SkyrimModOps.
+    public static class Places
+    {
+        public static readonly string Config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SkyrimModOps");
+        public static readonly string Data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SkyrimModOps");
+        public static readonly string LauncherJson = Path.Combine(Config, "launcher.json");
+        public static string Root;       // the toolkit folder (tools\modops.py lives under it)
+        public static bool DevMode;
+
+        public static string SettingsFile { get { return DevMode ? Path.Combine(Root, "config", "local-settings.json") : Path.Combine(Config, "local-settings.json"); } }
+        public static string RulesFile { get { return DevMode ? Path.Combine(Root, "config", "modops-rules.json") : Path.Combine(Config, "modops-rules.json"); } }
+        public static string Baseline
+        {
+            get
+            {
+                if (DevMode)
+                {
+                    string env = Environment.GetEnvironmentVariable("MODOPS_FORMAL_SAVES_BASELINE");
+                    return !string.IsNullOrEmpty(env) ? env : Path.Combine(Root, "private-evidence", "project-final", "runtime-preflight", "FORMAL-SAVES.json");
+                }
+                return Path.Combine(Config, "FORMAL-SAVES.json");
+            }
+        }
+        public static string Evidence { get { return DevMode ? Path.Combine(Root, "private-evidence") : Path.Combine(Data, "evidence"); } }
+
+        public static string FindCheckout()
+        {
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            for (int i = 0; i < 6 && dir != null; i++)
+            {
+                // .git is a folder in a clone and a file in a linked worktree
+                string git = Path.Combine(dir, ".git");
+                if (File.Exists(Path.Combine(dir, "tools", "modops.py")) && (Directory.Exists(git) || File.Exists(git))) { return dir; }
+                DirectoryInfo parent = Directory.GetParent(dir.TrimEnd('\\'));
+                dir = parent == null ? null : parent.FullName;
+            }
+            return null;
+        }
+    }
+
+    // The toolkit files are embedded as resources named "payload/<relative path>" plus "payload.manifest" (path TAB sha256
+    // per line), written by Build-Launcher.ps1. They unpack once per payload version and are re-verified on every start.
+    public static class Payload
+    {
+        public static string Unpack(Action<string> log)
+        {
+            Assembly asm = Assembly.GetExecutingAssembly();
+            string manifest;
+            using (Stream s = asm.GetManifestResourceStream("payload.manifest"))
+            {
+                if (s == null) { throw new InvalidOperationException("this EXE carries no toolkit (payload.manifest missing)"); }
+                using (StreamReader r = new StreamReader(s, Encoding.UTF8)) { manifest = r.ReadToEnd(); }
+            }
+            string version = Hex(SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(manifest))).Substring(0, 16);
+            string root = Path.Combine(Places.Data, "app", version);
+            List<string[]> entries = new List<string[]>();
+            foreach (string line in manifest.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] parts = line.TrimEnd('\r').Split('\t');
+                if (parts.Length != 2 || parts[0].Contains("..") || parts[0].Contains(":") || parts[0].StartsWith("/")) { throw new InvalidDataException("bad manifest line: " + line); }
+                entries.Add(parts);
+            }
+            if (Verified(root, entries)) { return root; }
+            log(Lang.F("extracting", root));
+            string temp = root + ".tmp-" + Process.GetCurrentProcess().Id;
+            if (Directory.Exists(temp)) { Directory.Delete(temp, true); }
+            foreach (string[] e in entries)
+            {
+                string target = Path.Combine(temp, e[0].Replace('/', '\\'));
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                using (Stream s = asm.GetManifestResourceStream("payload/" + e[0]))
+                using (FileStream f = File.Create(target)) { s.CopyTo(f); }
+            }
+            if (!Verified(temp, entries)) { throw new InvalidDataException("the unpacked toolkit does not match its manifest"); }
+            if (Directory.Exists(root)) { Directory.Delete(root, true); }
+            Directory.Move(temp, root);
+            return root;
+        }
+
+        static bool Verified(string root, List<string[]> entries)
+        {
+            if (!Directory.Exists(root)) { return false; }
+            foreach (string[] e in entries)
+            {
+                string path = Path.Combine(root, e[0].Replace('/', '\\'));
+                if (!File.Exists(path) || !string.Equals(Sha256(path), e[1], StringComparison.OrdinalIgnoreCase)) { return false; }
+            }
+            return true;
+        }
+
+        public static string Sha256(string path)
+        {
+            using (FileStream f = File.OpenRead(path)) { return Hex(SHA256.Create().ComputeHash(f)); }
+        }
+
+        public static string Hex(byte[] b)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (byte x in b) { sb.Append(x.ToString("x2")); }
+            return sb.ToString();
+        }
+    }
+
+    // Python 3.11+ for tools\modops.py: MODOPS_PYTHON, the Python launcher's registry entries, PATH, or the embeddable
+    // Python this launcher downloaded into %LOCALAPPDATA%. The download is pinned to one release and its SHA256.
+    public static class PythonRuntime
+    {
+        const string EmbedUrl = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip";
+        const string EmbedSha256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3";  // python.org MD5 fe8ef205f2e9c3ba44d0cf9954e1abd3 matched
+        public static string Embedded { get { return Path.Combine(Places.Data, "python", "python.exe"); } }
+
+        public static string Find()
+        {
+            List<string> candidates = new List<string>();
+            string env = Environment.GetEnvironmentVariable("MODOPS_PYTHON");
+            if (!string.IsNullOrEmpty(env)) { candidates.Add(env); }
+            foreach (RegistryKey hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+            {
+                using (RegistryKey core = hive.OpenSubKey(@"SOFTWARE\Python\PythonCore"))
+                {
+                    if (core == null) { continue; }
+                    string[] versions = core.GetSubKeyNames();
+                    Array.Sort(versions, (a, b) => VersionOf(b).CompareTo(VersionOf(a)));
+                    foreach (string v in versions)
+                    {
+                        using (RegistryKey install = core.OpenSubKey(v + @"\InstallPath"))
+                        {
+                            object exe = install == null ? null : install.GetValue("ExecutablePath");
+                            object dir = install == null ? null : install.GetValue(null);
+                            if (exe != null) { candidates.Add(exe.ToString()); }
+                            else if (dir != null) { candidates.Add(Path.Combine(dir.ToString(), "python.exe")); }
+                        }
+                    }
+                }
+            }
+            foreach (string dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+            {
+                if (dir.Length == 0 || dir.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0) { continue; }  // the Store stub opens the Store
+                try { candidates.Add(Path.Combine(dir.Trim('"'), "python.exe")); } catch (ArgumentException) { }
+            }
+            candidates.Add(Embedded);
+            foreach (string c in candidates)
+            {
+                if (File.Exists(c) && IsUsable(c)) { return c; }
+            }
+            return null;
+        }
+
+        static Version VersionOf(string tag)
+        {
+            string digits = tag.Split('-')[0];
+            Version v;
+            return Version.TryParse(digits, out v) ? v : new Version(0, 0);
+        }
+
+        static bool IsUsable(string exe)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(exe, "-c \"import sys; print(sys.version_info >= (3, 11))\"") {
+                    UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+                using (Process p = Process.Start(psi))
+                {
+                    string output = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(10000);
+                    return output.Trim() == "True";
+                }
+            }
+            catch (Exception) { return false; }
+        }
+
+        public static string Download(Action<string> log)
+        {
+            string dir = Path.GetDirectoryName(Embedded);
+            string zip = Path.Combine(Places.Data, "python-embed.zip");
+            Directory.CreateDirectory(Places.Data);
+            log("> " + EmbedUrl);
+            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;  // TLS 1.2 on .NET 4.x
+            using (WebClient web = new WebClient()) { web.DownloadFile(EmbedUrl, zip); }
+            string sha = Payload.Sha256(zip);
+            if (!string.Equals(sha, EmbedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(zip);
+                throw new InvalidDataException(Lang.T("python.bad") + sha);
+            }
+            if (Directory.Exists(dir)) { Directory.Delete(dir, true); }
+            ZipFile.ExtractToDirectory(zip, dir);
+            File.Delete(zip);
+            return IsUsable(Embedded) ? Embedded : null;
+        }
+    }
+
+    // Machine settings: the same keys and file tools/modops.py reads (a JSON object of strings, UTF-8).
+    public class Settings
+    {
+        public string Mo2Root = "", GameData = "", BackupDir = "", DeciderDir = "";
+        public bool Invalid;  // the file exists but is not a UTF-8 JSON object of strings; every command would refuse it
+
+        public static Settings Load()
+        {
+            Settings s = new Settings();
+            if (!File.Exists(Places.SettingsFile)) { return s; }
+            Dictionary<string, object> d = Json.ReadStringObject(Places.SettingsFile);
+            if (d == null) { s.Invalid = true; return s; }
+            s.Mo2Root = Json.Str(d, "mo2_root"); s.GameData = Json.Str(d, "game_data");
+            s.BackupDir = Json.Str(d, "backup_dir"); s.DeciderDir = Json.Str(d, "decider_dir");
+            return s;
+        }
+
+        public void Save()
+        {
+            // other keys survive only when they are strings, so the written file is always one every reader accepts
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            Dictionary<string, object> old = Json.ReadStringObject(Places.SettingsFile);
+            if (old != null) { foreach (KeyValuePair<string, object> kv in old) { if (kv.Value is string) { d[kv.Key] = kv.Value; } } }
+            d["mo2_root"] = Mo2Root; d["game_data"] = GameData; d["backup_dir"] = BackupDir; d["decider_dir"] = DeciderDir;
+            List<string> empty = new List<string>();
+            foreach (KeyValuePair<string, object> kv in d) { if (kv.Value is string && ((string)kv.Value).Length == 0) { empty.Add(kv.Key); } }
+            foreach (string k in empty) { d.Remove(k); }
+            Json.WriteObject(Places.SettingsFile, d);
+        }
+
+        public static bool IsMo2(string dir)
+        {
+            return !string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, "ModOrganizer.exe")) && Directory.Exists(Path.Combine(dir, "profiles"));
+        }
+
+        // Portable MO2 instances this PC knows about: the nxm:// handler MO2 registers, and any running MO2.
+        public static List<string> DetectMo2()
+        {
+            List<string> found = new List<string>();
+            foreach (RegistryKey hive in new[] { Registry.CurrentUser, Registry.ClassesRoot })
+            {
+                string sub = hive == Registry.CurrentUser ? @"Software\Classes\nxm\shell\open\command" : @"nxm\shell\open\command";
+                using (RegistryKey k = hive.OpenSubKey(sub))
+                {
+                    string cmd = k == null ? null : k.GetValue(null) as string;
+                    string exe = FirstQuoted(cmd);
+                    if (exe != null) { AddIf(found, Path.GetDirectoryName(exe)); }
+                }
+            }
+            foreach (Process p in Process.GetProcessesByName("ModOrganizer"))
+            {
+                try { AddIf(found, Path.GetDirectoryName(p.MainModule.FileName)); } catch (Exception) { }
+            }
+            return found;
+        }
+
+        static void AddIf(List<string> list, string dir)
+        {
+            if (IsMo2(dir) && !list.Exists(x => string.Equals(x, dir, StringComparison.OrdinalIgnoreCase))) { list.Add(dir); }
+        }
+
+        static string FirstQuoted(string cmd)
+        {
+            if (string.IsNullOrEmpty(cmd)) { return null; }
+            cmd = cmd.Trim();
+            if (cmd.StartsWith("\"")) { int end = cmd.IndexOf('"', 1); return end > 1 ? cmd.Substring(1, end - 1) : null; }
+            int space = cmd.IndexOf(' ');
+            return space > 0 ? cmd.Substring(0, space) : cmd;
+        }
+
+        // The game's Data folder: MO2's own record of the game (ModOrganizer.ini gamePath), else Steam's install entry.
+        public static string DetectGameData(string mo2)
+        {
+            string ini = string.IsNullOrEmpty(mo2) ? null : Path.Combine(mo2, "ModOrganizer.ini");
+            if (ini != null && File.Exists(ini))
+            {
+                foreach (string line in File.ReadAllLines(ini))
+                {
+                    if (!line.StartsWith("gamePath=", StringComparison.OrdinalIgnoreCase)) { continue; }
+                    string v = line.Substring(9).Trim();
+                    if (v.StartsWith("@ByteArray(") && v.EndsWith(")")) { v = v.Substring(11, v.Length - 12); }
+                    v = v.Replace("\\\\", "\\");
+                    if (Directory.Exists(Path.Combine(v, "Data"))) { return Path.Combine(v, "Data"); }
+                }
+            }
+            using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition"))
+            {
+                string path = k == null ? null : k.GetValue("installed path") as string;
+                if (path != null && Directory.Exists(Path.Combine(path, "Data"))) { return Path.Combine(path.TrimEnd('\\'), "Data"); }
+            }
+            return null;
+        }
+
+        public static string DefaultBackup()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SkyrimModOps-Backups");
+        }
+
+        public static bool DeciderOk(string dir)
+        {
+            return !string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, ".venv", "Scripts", "python.exe")) && Directory.Exists(Path.Combine(dir, "model"));
+        }
+
+        // A QA profile next to the main one: its lists and INIs, no saves, and LocalSaves=true so the QA character's saves
+        // stay in the QA profile instead of the global Saves folder the formal saves live in. Never overwrites anything and
+        // refuses while MO2 runs (MO2 rewrites profile files on exit).
+        public static string CreateQaProfile(string mo2, string formal)
+        {
+            if (Process.GetProcessesByName("ModOrganizer").Length > 0) { throw new InvalidOperationException(Lang.T("qa.mo2running")); }
+            string source = Path.Combine(mo2, "profiles", formal);
+            string name = formal + " - ModOps QA";
+            string target = Path.Combine(mo2, "profiles", name);
+            if (!Directory.Exists(source)) { throw new DirectoryNotFoundException(source); }
+            if (Directory.Exists(target)) { throw new IOException(Lang.F("qa.exists", name)); }
+            string temp = target + ".tmp-" + Process.GetCurrentProcess().Id;
+            Directory.CreateDirectory(temp);
+            foreach (string file in Directory.GetFiles(source))
+            {
+                string leaf = Path.GetFileName(file);
+                string ext = Path.GetExtension(leaf).ToLowerInvariant();
+                // savepath.ini points a profile at its own save folder; the copy must not share it
+                if ((ext == ".txt" || ext == ".ini") && !leaf.Equals("savepath.ini", StringComparison.OrdinalIgnoreCase)) { File.Copy(file, Path.Combine(temp, leaf)); }
+            }
+            Directory.CreateDirectory(Path.Combine(temp, "saves"));
+            string settings = Path.Combine(temp, "settings.ini");
+            List<string> lines = File.Exists(settings) ? new List<string>(File.ReadAllLines(settings)) : new List<string> { "[General]" };
+            int general = lines.FindIndex(l => l.Trim().Equals("[General]", StringComparison.OrdinalIgnoreCase));
+            if (general < 0) { lines.Insert(0, "[General]"); general = 0; }
+            string ignored;
+            lines.RemoveAll(l => IsLocalSavesKey(l, out ignored));  // every spelling, such as "LocalSaves = false"
+            general = lines.FindIndex(l => l.Trim().Equals("[General]", StringComparison.OrdinalIgnoreCase));
+            lines.Insert(general + 1, "LocalSaves=true");
+            File.WriteAllLines(settings, lines.ToArray(), new UTF8Encoding(false));
+            Directory.Move(temp, target);
+            return name;
+        }
+
+        // True when the profile keeps its own saves (settings.ini [General] LocalSaves=true), as scripts/runtime/SkyrimQa.ps1
+        // Test-QaLocalSaves checks: a QA profile without it would load and save in the global Saves folder.
+        public static bool UsesLocalSaves(string mo2, string profile)
+        {
+            if (string.IsNullOrEmpty(mo2) || string.IsNullOrEmpty(profile)) { return false; }
+            string ini = Path.Combine(mo2, "profiles", profile, "settings.ini");
+            if (!File.Exists(ini)) { return false; }
+            // every entry counts: MO2 reads the last one, so a later "LocalSaves = false" must not pass (review 2026-09-28)
+            List<string> values = LocalSavesValues(File.ReadAllLines(ini));
+            return values.Count > 0 && values.TrueForAll(v => string.Equals(v, "true", StringComparison.OrdinalIgnoreCase));
+        }
+
+        static bool IsLocalSavesKey(string line, out string value)
+        {
+            value = null;
+            string t = line.Trim();
+            int eq = t.IndexOf('=');
+            if (eq <= 0 || !string.Equals(t.Substring(0, eq).Trim(), "LocalSaves", StringComparison.OrdinalIgnoreCase)) { return false; }
+            value = t.Substring(eq + 1).Trim();
+            return true;
+        }
+
+        static List<string> LocalSavesValues(IEnumerable<string> lines)
+        {
+            List<string> values = new List<string>();
+            string section = "";
+            foreach (string raw in lines)
+            {
+                string t = raw.Trim(), v;
+                if (t.StartsWith("[") && t.EndsWith("]")) { section = t.Substring(1, t.Length - 2).Trim(); continue; }
+                if (string.Equals(section, "General", StringComparison.OrdinalIgnoreCase) && IsLocalSavesKey(t, out v)) { values.Add(v); }
+            }
+            return values;
+        }
+
+        public static List<string> Profiles(string mo2)
+        {
+            List<string> names = new List<string>();
+            string dir = string.IsNullOrEmpty(mo2) ? null : Path.Combine(mo2, "profiles");
+            if (dir != null && Directory.Exists(dir)) { foreach (string p in Directory.GetDirectories(dir)) { names.Add(Path.GetFileName(p)); } }
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return names;
+        }
+    }
+
+    // Every process a command starts, however deep, runs in one Windows job; Stop ends the job and waits until it is empty.
+    // taskkill /T loses grandchildren whose parent already exited (review 2026-09-28). A command that finishes normally only
+    // closes the handle: what it started on purpose, such as a browser with the Nexus pages, keeps running.
+    public sealed class JobObject : IDisposable
+    {
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct Accounting { public long TotalUserTime, TotalKernelTime, ThisPeriodTotalUserTime, ThisPeriodTotalKernelTime; public uint TotalPageFaultCount, TotalProcesses, ActiveProcesses, TotalTerminatedProcesses; }
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool QueryInformationJobObject(IntPtr job, int infoClass, out Accounting info, int length, IntPtr returned);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+
+        IntPtr handle;
+
+        public JobObject()
+        {
+            handle = CreateJobObjectW(IntPtr.Zero, null);
+            if (handle == IntPtr.Zero) { throw new System.ComponentModel.Win32Exception(); }
+        }
+
+        public void Assign(Process p) { Assign(p.Handle); }
+
+        public void Assign(IntPtr process) { if (!AssignProcessToJobObject(handle, process)) { throw new System.ComponentModel.Win32Exception(); } }
+
+        public int Active
+        {
+            get
+            {
+                Accounting a;
+                return QueryInformationJobObject(handle, 1, out a, System.Runtime.InteropServices.Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero) ? (int)a.ActiveProcesses : -1;
+            }
+        }
+
+        // Ends every process in the job and waits up to timeoutMs until none is left; true when the job is empty.
+        public bool Terminate(int timeoutMs)
+        {
+            if (handle == IntPtr.Zero) { return true; }
+            TerminateJobObject(handle, 1);
+            for (int waited = 0; waited < timeoutMs; waited += 100)
+            {
+                if (Active == 0) { return true; }
+                System.Threading.Thread.Sleep(100);
+            }
+            return Active == 0;
+        }
+
+        public void Dispose()
+        {
+            if (handle != IntPtr.Zero) { CloseHandle(handle); handle = IntPtr.Zero; }
+        }
+    }
+
+    // A command's process, created suspended and put into the job before its first instruction, so nothing it starts can
+    // escape Stop (Process.Start runs the child before it can be assigned; review 2026-09-28). stdout and stderr are pipes.
+    public sealed class ChildProcess : IDisposable
+    {
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct SecurityAttributes { public int Length; public IntPtr Descriptor; public bool Inherit; }
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        struct StartupInfo
+        {
+            public int cb; public string Reserved, Desktop, Title; public int X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags;
+            public short ShowWindow, Reserved2; public IntPtr Reserved3, StdInput, StdOutput, StdError;
+        }
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct ProcessInformation { public IntPtr Process, Thread; public int ProcessId, ThreadId; }
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CreatePipe(out Microsoft.Win32.SafeHandles.SafeFileHandle read, out Microsoft.Win32.SafeHandles.SafeFileHandle write, ref SecurityAttributes sa, int size);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetHandleInformation(Microsoft.Win32.SafeHandles.SafeFileHandle handle, int mask, int flags);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern bool CreateProcessW(string application, StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inherit,
+                                          int flags, IntPtr environment, string directory, ref StartupInfo startup, out ProcessInformation info);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern int ResumeThread(IntPtr thread);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool TerminateProcess(IntPtr process, int code);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern int WaitForSingleObject(IntPtr handle, int ms);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool GetExitCodeProcess(IntPtr process, out int code);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+
+        IntPtr process;
+        public readonly int Id;
+        public readonly StreamReader Output, Error;
+
+        ChildProcess(IntPtr process, int id, StreamReader output, StreamReader error) { this.process = process; Id = id; Output = output; Error = error; }
+
+        public static ChildProcess Start(string exe, string arguments, string directory, System.Collections.Specialized.StringDictionary environment, JobObject job)
+        {
+            SecurityAttributes sa = new SecurityAttributes { Length = System.Runtime.InteropServices.Marshal.SizeOf(typeof(SecurityAttributes)), Inherit = true };
+            Microsoft.Win32.SafeHandles.SafeFileHandle outRead, outWrite, errRead, errWrite;
+            if (!CreatePipe(out outRead, out outWrite, ref sa, 0) || !CreatePipe(out errRead, out errWrite, ref sa, 0)) { throw new System.ComponentModel.Win32Exception(); }
+            SetHandleInformation(outRead, 1, 0); SetHandleInformation(errRead, 1, 0);  // only the child's ends are inherited
+            List<string> names = new List<string>();
+            foreach (string key in environment.Keys) { names.Add(key); }
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            StringBuilder block = new StringBuilder();
+            foreach (string key in names) { block.Append(key).Append('=').Append(environment[key]).Append('\0'); }
+            block.Append('\0');
+            IntPtr env = System.Runtime.InteropServices.Marshal.StringToHGlobalUni(block.ToString());
+            StartupInfo si = new StartupInfo { cb = System.Runtime.InteropServices.Marshal.SizeOf(typeof(StartupInfo)), Flags = 0x100,  // STARTF_USESTDHANDLES
+                                               StdOutput = outWrite.DangerousGetHandle(), StdError = errWrite.DangerousGetHandle() };
+            ProcessInformation pi;
+            const int flags = 0x4 | 0x8000000 | 0x400;  // CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
+            bool created;
+            try { created = CreateProcessW(null, new StringBuilder("\"" + exe + "\" " + arguments), IntPtr.Zero, IntPtr.Zero, true, flags, env, directory, ref si, out pi); }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(env); outWrite.Dispose(); errWrite.Dispose(); }
+            if (!created) { outRead.Dispose(); errRead.Dispose(); throw new System.ComponentModel.Win32Exception(); }
+            try { job.Assign(pi.Process); }
+            catch (Exception)
+            {
+                TerminateProcess(pi.Process, 1);  // never let an untracked process run
+                CloseHandle(pi.Thread); CloseHandle(pi.Process); outRead.Dispose(); errRead.Dispose();
+                throw;
+            }
+            ResumeThread(pi.Thread);
+            CloseHandle(pi.Thread);
+            return new ChildProcess(pi.Process, pi.ProcessId, new StreamReader(new FileStream(outRead, FileAccess.Read), Encoding.UTF8),
+                                    new StreamReader(new FileStream(errRead, FileAccess.Read), Encoding.UTF8));
+        }
+
+        public int WaitForExit()
+        {
+            WaitForSingleObject(process, -1);
+            int code;
+            return GetExitCodeProcess(process, out code) ? code : -1;
+        }
+
+        // Closes the process handle only: Output and Error belong to the threads reading them, which close them at EOF.
+        public void Dispose()
+        {
+            if (process != IntPtr.Zero) { CloseHandle(process); process = IntPtr.Zero; }
+        }
+
+        // Reads a stream to its end on a background thread, line by line, and closes it; never throws out of the thread.
+        public static Thread Pump(StreamReader reader, Action<string> line)
+        {
+            Thread t = new Thread(delegate()
+            {
+                try { string text; while ((text = reader.ReadLine()) != null) { line(text); } }
+                catch (Exception) { }
+                finally { try { reader.Dispose(); } catch (Exception) { } }
+            }) { IsBackground = true };
+            t.Start();
+            return t;
+        }
+    }
+
+    // The launcher's own state: language and the Nexus key (DPAPI, current Windows user only).
+    public static class LauncherState
+    {
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        static extern bool CredReadW(string target, int type, int flags, out IntPtr credential);
+        [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+        static extern void CredFree(IntPtr buffer);
+
+        // MO2 keeps the key of the Nexus account it is logged into in the Credential Manager; tools/modops.py reads it there.
+        public static bool Mo2HasNexusKey()
+        {
+            IntPtr cred;
+            if (!CredReadW("ModOrganizer2_APIKEY", 1, 0, out cred)) { return false; }
+            CredFree(cred);
+            return true;
+        }
+
+        public static Dictionary<string, object> Load() { return Json.ReadObject(Places.LauncherJson) ?? new Dictionary<string, object>(); }
+        public static void Save(Dictionary<string, object> d) { Json.WriteObject(Places.LauncherJson, d); }
+
+        public static string Protect(string secret)
+        {
+            return Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(secret), null, DataProtectionScope.CurrentUser));
+        }
+
+        public static string Unprotect(string blob)
+        {
+            try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(blob), null, DataProtectionScope.CurrentUser)); }
+            catch (Exception) { return null; }
+        }
+    }
+
+    public static class Rules
+    {
+        // The two profile names in the rules file; the rest of the owner's decisions stay as they are.
+        public static string[] Profiles()
+        {
+            Dictionary<string, object> d = Json.ReadObject(Places.RulesFile);
+            return d == null ? new[] { "", "" } : new[] { Json.Str(d, "qa_profile"), Json.Str(d, "formal_profile") };
+        }
+
+        public static void SetProfiles(string qa, string formal)
+        {
+            Dictionary<string, object> d = Json.ReadObject(Places.RulesFile);
+            if (d == null) { throw new InvalidDataException(Places.RulesFile + ": unreadable"); }
+            d["qa_profile"] = qa; d["formal_profile"] = formal;
+            Json.WriteObject(Places.RulesFile, d);
+        }
+    }
+
+    public static class Json
+    {
+        // UTF-8 only (with or without BOM), like tools/modops.py; null when the file is missing or not a JSON object.
+        public static Dictionary<string, object> ReadObject(string path)
+        {
+            if (!File.Exists(path)) { return null; }
+            byte[] bytes = File.ReadAllBytes(path);
+            if (Array.IndexOf(bytes, (byte)0) >= 0) { return null; }
+            int skip = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+            try
+            {
+                string text = new UTF8Encoding(false, true).GetString(bytes, skip, bytes.Length - skip);
+                JavaScriptSerializer js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                return js.Deserialize<Dictionary<string, object>>(text);
+            }
+            catch (ArgumentException) { return null; }
+            catch (InvalidOperationException) { return null; }
+        }
+
+        public static void WriteObject(string path, Dictionary<string, object> d)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            string text = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(d);
+            string temp = path + ".tmp";
+            File.WriteAllText(temp, text + "\n", new UTF8Encoding(false));
+            if (File.Exists(path)) { File.Replace(temp, path, null); } else { File.Move(temp, path); }
+        }
+
+        // Strict RFC 8259 reading of a JSON object whose values are all strings, the settings file's only valid shape; null
+        // otherwise. JavaScriptSerializer also takes single quotes and bare words, which Python refuses (review 2026-09-28).
+        public static Dictionary<string, object> ReadStringObject(string path)
+        {
+            if (!File.Exists(path)) { return null; }
+            byte[] bytes = File.ReadAllBytes(path);
+            if (Array.IndexOf(bytes, (byte)0) >= 0) { return null; }
+            int skip = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+            string s;
+            try { s = new UTF8Encoding(false, true).GetString(bytes, skip, bytes.Length - skip); } catch (ArgumentException) { return null; }
+            int i = 0;
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            Space(s, ref i);
+            if (i >= s.Length || s[i++] != '{') { return null; }
+            Space(s, ref i);
+            if (i < s.Length && s[i] == '}') { i++; }
+            else
+            {
+                while (true)
+                {
+                    string key = JsonString(s, ref i);
+                    Space(s, ref i);
+                    if (key == null || i >= s.Length || s[i++] != ':') { return null; }
+                    Space(s, ref i);
+                    string value = JsonString(s, ref i);
+                    if (value == null) { return null; }
+                    d[key] = value;  // a repeated key: the last one wins, as in Python
+                    Space(s, ref i);
+                    if (i >= s.Length) { return null; }
+                    char c = s[i++];
+                    if (c == '}') { break; }
+                    if (c != ',') { return null; }
+                    Space(s, ref i);
+                }
+            }
+            Space(s, ref i);
+            return i == s.Length ? d : null;
+        }
+
+        static void Space(string s, ref int i) { while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) { i++; } }
+
+        static string JsonString(string s, ref int i)
+        {
+            if (i >= s.Length || s[i] != '"') { return null; }
+            StringBuilder sb = new StringBuilder();
+            for (i++; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '"') { i++; return sb.ToString(); }
+                if (c < 0x20) { return null; }
+                if (c != '\\') { sb.Append(c); continue; }
+                if (++i >= s.Length) { return null; }
+                switch (s[i])
+                {
+                    case '"': sb.Append('"'); break; case '\\': sb.Append('\\'); break; case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break; case 'f': sb.Append('\f'); break; case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break; case 't': sb.Append('\t'); break;
+                    case 'u':
+                        int code;
+                        if (i + 4 >= s.Length || !int.TryParse(s.Substring(i + 1, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out code)) { return null; }
+                        sb.Append((char)code); i += 4; break;
+                    default: return null;
+                }
+            }
+            return null;
+        }
+
+        public static bool AllStrings(Dictionary<string, object> d)
+        {
+            foreach (object v in d.Values) { if (!(v is string)) { return false; } }
+            return true;
+        }
+
+        public static string Str(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d.TryGetValue(key, out v) && v is string ? (string)v : "";
+        }
+    }
+}

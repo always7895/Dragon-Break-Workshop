@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 # Shipped: the toolkit, its runtime QA scripts, tests and policy docs. Everything else in the private repository (agent
 # guidance, CI for the private runner, review tools bound to the owner's accounts, the owner's modlist catalog and the
 # staged translations of other authors' mods) stays private.
-INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/ModelPicker/", "scripts/runtime/", "scripts/development/",
+INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/Launcher/", "scripts/runtime/", "scripts/development/",
            "tests/", "docs/", "config/modops-rules.json", "config/local-settings.example.json", ".gitattributes", ".gitignore")
 EXCLUDE = ("tests/test_modops_chatgpt_review.py", "tests/test_modops_codex_mcp.py")
 REPLACE = {"README.md": "release/public/README.md", "LICENSE": "release/public/LICENSE"}

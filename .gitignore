@@ -13,5 +13,5 @@ __pycache__/
 /*.dll
 /node_modules/
 
-# model picker build output
-tools/ModelPicker/bin/
+# launcher build output
+tools/Launcher/bin/

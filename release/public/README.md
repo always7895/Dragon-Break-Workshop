@@ -9,9 +9,25 @@ questions during runtime QA.
 It was written for one modlist on one Windows PC and is published as it is. Read the code before you point it at an
 instance you care about, and keep backups: several commands move, replace or delete files inside MO2.
 
+## Quick start / 快速開始
+
+1. Download `SkyrimModOps.exe` from the Releases page (or build it: `powershell -File tools\Launcher\Build-Launcher.ps1`).
+   從 Releases 下載 `SkyrimModOps.exe`（或自行建置）。
+2. Run it. It carries the whole toolkit, finds a portable MO2 instance and the game on its own, and offers to download a
+   pinned, SHA256-checked Python from python.org when none is installed. The language (繁體中文 / English) is under Settings.
+   執行後會自動找到可攜版 MO2 與遊戲；沒有 Python 時會提議從 python.org 下載固定版本並核對 SHA256。語言在「設定」切換。
+3. Under Settings, pick your main profile and press "Create a QA profile from the main profile" (a copy without saves that
+   uses its own save folder), then "Create formal-save baseline" if you want runtime QA.
+   在「設定」選擇正式設定檔，按「從正式設定檔建立測試用設定檔」；要做實機測試再按「建立正式存檔基準」。
+4. On Home, press "Start full automatic update". It updates the QA profile, verifies it, and only then copies the lists to
+   the main profile. When Nexus files need a click on the website (accounts without Premium), the pages open and the
+   update resumes by itself once the files are in your Downloads folder.
+   在「首頁」按「開始全自動更新」：先更新並驗證測試用設定檔，通過後才同步到正式設定檔；需要在 Nexus 網頁按下載時會自動開頁，
+   檔案下載完成後自動接續。
+
 ## Requirements
 
-- Windows 10/11, Python 3.11 or newer (standard library only), Windows PowerShell 5.1
+- Windows 10/11, Windows PowerShell 5.1; Python 3.11 or newer (standard library only; the launcher can download it)
 - A portable MO2 instance with Skyrim Special Edition and SKSE
 - Optional: 7-Zip (`MODOPS_7Z` if it is not in `Program Files\7-Zip`), a Nexus Mods API key for update checks
   (`NEXUS_API_KEY`), an OpenAI-compatible local model server for translation, and the System-One
@@ -48,7 +64,7 @@ live in `config/modops-rules.json`; edit `qa_profile` and `formal_profile` first
 | `python tools/modops.py generate` | Rerun Pandora or PGPatcher through MO2, verify the output, roll back on failure |
 | `python tools/modops.py qa-verdict` / `qa-roundtrip` / `crash-triage` | Runtime verdict from logs and frame times, save round-trip check, the mod behind a crash |
 | `python tools/modops.py snapshot` / `restore` / `backup-local` / `restore-local` | SHA256-verified snapshots and backups |
-| `tools/ModelPicker/Build-ModelPicker.ps1` | Build a small Windows GUI that picks the translation model and starts `auto` |
+| `tools/Launcher/Build-Launcher.ps1` | Build `SkyrimModOps.exe`, the launcher described above |
 | `scripts/runtime/Invoke-QaLaunch.ps1` | One observed game launch: dialogs, SKSE and crash logs, pilot scenarios, then `qa-verdict` |
 | `tools/nexus_mcp.py` | A read-only Nexus Mods MCP server (stdio) for agents |
 

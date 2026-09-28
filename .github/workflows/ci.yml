@@ -74,9 +74,12 @@ jobs:
         run: |
           python -B -m py_compile (git ls-files '*.py')
           if ($LASTEXITCODE -ne 0) { throw 'Python syntax error' }
-      - name: Build the model picker exe
+      - name: Build the launcher exe
         shell: powershell
-        run: '& .\tools\ModelPicker\Build-ModelPicker.ps1 -OutDir (Join-Path $env:RUNNER_TEMP "modelpicker")'
+        run: '& .\tools\Launcher\Build-Launcher.ps1 -OutDir (Join-Path $env:RUNNER_TEMP "launcher")'
+      - name: Launcher core tests
+        shell: powershell
+        run: '& .\tools\Launcher\Test-Launcher.ps1'
       - name: Diff hygiene
         shell: powershell
         run: git show --check --format= HEAD

@@ -204,6 +204,23 @@ class CycleTests(unittest.TestCase):
         self.assertTrue(all(s.get("resumed") for s in cy["stages"] if s["stage"] in ("snapshot", "install-list", "zhtw")))
         self.assertTrue((self.evidence / "runtime-2" / "verdict.json").is_file())
 
+    def test_a_cycle_parked_without_a_baseline_takes_one_made_since(self):
+        # Review 2026-09-28: a --no-runtime cycle started before any baseline existed kept its empty baseline on resume, so
+        # the launcher's "create the baseline, then press Start" could never finish it. A recorded one is never replaced.
+        argv = [a for a in self.cycle_argv("--no-runtime")]
+        i = argv.index("--formal-baseline")
+        del argv[i:i + 2]
+        with mock.patch.object(modops, "FORMAL_BASELINE", Path(self.tmp.name) / "absent.json"):
+            code, cy = self.go(FakeRunner(), argv)
+            self.assertEqual((code, cy["args"]["formal_baseline"]), (4, ""))
+            made = str(Path(self.tmp.name) / "MADE.json")
+            with mock.patch.dict(modops.os.environ, {"MODOPS_FORMAL_SAVES_BASELINE": made}):
+                code, cy = self.resume(FakeRunner())
+            self.assertEqual((code, cy["args"]["formal_baseline"]), (0, made))
+            with mock.patch.dict(modops.os.environ, {"MODOPS_FORMAL_SAVES_BASELINE": str(Path(self.tmp.name) / "OTHER.json")}):
+                code, cy = self.resume(FakeRunner())
+            self.assertEqual(cy["args"]["formal_baseline"], made)
+
     def test_resume_reruns_from_a_changed_input(self):
         digest = modops.sha256_file(self.list)
         first = FakeRunner({"install-list": {"inputs": {str(self.list): digest}}})

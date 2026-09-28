@@ -117,7 +117,7 @@ SEVEN_ZIP = os.environ.get("MODOPS_7Z") or str(Path(os.environ.get("ProgramFiles
 WINDOWS_DIR = Path(os.environ.get("WINDIR") or os.environ.get("SystemRoot", ""))
 NEXUS_API = "https://api.nexusmods.com/v2/graphql"
 NEXUS_GAME_ID = 1704  # skyrimspecialedition
-AUTO_EVIDENCE = Path(__file__).resolve().parents[1] / "private-evidence" / "auto"
+AUTO_EVIDENCE = Path(os.environ.get("MODOPS_EVIDENCE") or Path(__file__).resolve().parents[1] / "private-evidence" / "auto")
 FORMAL_BASELINE = Path(__file__).resolve().parents[1] / "private-evidence" / "project-final" / "runtime-preflight" / "FORMAL-SAVES.json"
 RULES_FILE = os.environ.get("MODOPS_RULES", str(Path(__file__).resolve().parents[1] / "config" / "modops-rules.json"))
 
@@ -2149,7 +2149,7 @@ MODEL_CONFIG = Path(os.environ.get("APPDATA", str(Path.home()))) / "SkyrimModOps
 
 
 def dpapi_unprotect(blob: bytes) -> bytes:
-    """Decrypt a CryptProtectData blob written by the model picker for this Windows user."""
+    """Decrypt a CryptProtectData blob written by the launcher's model tab for this Windows user."""
     import ctypes
     from ctypes import wintypes
 
@@ -2166,7 +2166,7 @@ def dpapi_unprotect(blob: bytes) -> bytes:
 
 
 def apply_model_config(path: Path = None):
-    """Fill MODOPS_LLM_* from the model picker's model.json when the environment does not set them. A cloud choice
+    """Fill MODOPS_LLM_* from the launcher's model.json when the environment does not set them. A cloud choice
     made there is the owner's explicit opt-in, so it also allows a remote endpoint."""
     path = Path(path or MODEL_CONFIG)
     if os.environ.get("MODOPS_LLM_BASE_URL") or os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1" or not path.is_file():
@@ -5122,6 +5122,61 @@ def stray_save_plan(baseline: dict, qa_saves: Path, since: float) -> tuple[list[
     return move, leave
 
 
+def documents_dir() -> Path:
+    """The user's Documents folder as Windows knows it (it may be redirected, for example to OneDrive)."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        guid = uuid.UUID("FDD39AD0-238F-46AF-ADB4-6C85480369C7")  # FOLDERID_Documents
+        out = ctypes.c_wchar_p()
+        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(ctypes.c_buffer(guid.bytes_le)), 0, None, ctypes.byref(out)) == 0:
+            try:
+                return Path(out.value)
+            finally:
+                ctypes.windll.ole32.CoTaskMemFree(out)
+    return Path.home() / "Documents"
+
+
+def formal_save_roots(mo2: Path, qa_profile: str, games: Path) -> list[Path]:
+    """Where formal saves live: the game's global Saves folder and MO2's managed save folders (__MO_Saves*) under the game's
+    My Games folder, and the saves folder of every MO2 profile except the QA one. The global Saves folder and every
+    profile's saves folder are listed even while absent, so a save written there later is still seen as new."""
+    roots = [games / "Saves"]
+    roots += [p for p in sorted(games.iterdir()) if p.is_dir() and p.name.lower().startswith("__mo_saves")] if games.is_dir() else []
+    roots += [p / "saves" for p in sorted((mo2 / "profiles").iterdir()) if p.is_dir() and p.name != qa_profile]
+    return roots
+
+
+def cmd_formal_baseline(args):
+    """Record every existing formal save (path, size, SHA256) as the baseline runtime QA checks before and after each launch.
+    Only creates a baseline: an existing one is never replaced, because changing it needs a reviewed plan (AGENTS.md)."""
+    out = Path(args.out)
+    if out.exists():
+        raise ModopsError("BASELINE_EXISTS", f"{out} exists; a formal-save baseline is never replaced by this command")
+    qa = args.qa_profile or load_rules(args.rules)["qa_profile"]
+    if not qa:
+        raise ModopsError("USAGE", "formal-baseline needs the QA profile (--qa-profile or rules qa_profile) to leave it out")
+    mo2 = Path(args.mo2)
+    if not (mo2 / "profiles" / qa).is_dir():
+        raise ModopsError("PROFILE_MISSING", f"{mo2 / 'profiles' / qa}: the QA profile does not exist in this MO2 instance")
+    games = Path(args.games) if args.games else documents_dir() / "My Games" / "Skyrim Special Edition"
+    roots = formal_save_roots(mo2, qa, games)
+    files = []
+    for root in roots:
+        for p in sorted(root.rglob("*")) if root.is_dir() else []:
+            if p.is_file():
+                st = p.stat()
+                files.append({"path": str(p), "bytes": st.st_size, "sha256": sha256_file(p).upper(),
+                              "last_write_utc": datetime.datetime.fromtimestamp(st.st_mtime, datetime.UTC).isoformat()})
+    data = {"scope": f"every file under the formal save roots when the baseline was made; the QA profile {qa!r} is left out",
+            "created": utc_now(), "roots": [str(r) for r in roots], "count": len(files), "files": files}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, "x", encoding="utf-8", newline="\n") as f:  # "x": a baseline written meanwhile is not replaced either
+        f.write(json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+    print(f"{out}: {len(files)} formal save files in {len(roots)} roots")
+    report().add("FORMAL_BASELINE_CREATED", "info", str(out), f"{len(files)} files, {len(roots)} roots")
+
+
 def cmd_stray_saves(args):
     """Move files a QA run's SKSE plugins wrote into the formal save roots (named after one of its saves) to evidence."""
     baseline = read_json_file(Path(args.baseline), "BASELINE_INVALID")
@@ -5828,6 +5883,9 @@ def cmd_update_cycle(args):
             raise ModopsError("CYCLE_INVALID", f"{args.resume}: not a modops.update-cycle.v1 report")
         opts = dict(previous["args"])
         opts["no_runtime"] = args.no_runtime
+        if not opts.get("formal_baseline"):
+            # a cycle parked for want of a baseline takes the one made since; a recorded baseline is never replaced
+            opts["formal_baseline"] = args.formal_baseline or os.environ.get("MODOPS_FORMAL_SAVES_BASELINE") or ""
     else:
         # the rules file names the owner's QA and formal profiles, so a local agent does not have to
         args.qa_profile = args.qa_profile or rules["qa_profile"]
@@ -7507,6 +7565,15 @@ def cmd_auto(args):
                                min_free_gb=args.min_free_gb, resume=None, list=None, evidence=None)
     open_cycle = open_auto_cycle(root)
     if open_cycle:
+        # A cycle resumes with the MO2 root and profiles it started with; after switching instances or profiles it would
+        # otherwise keep changing the other one (review 2026-09-28).
+        started = read_cycle(open_cycle).get("args") or {}
+        now = {"mo2": os.path.normcase(os.path.abspath(args.mo2)), "qa_profile": qa, "formal_profile": formal}
+        then = {"mo2": os.path.normcase(os.path.abspath(str(started.get("mo2") or ""))), "qa_profile": started.get("qa_profile"),
+                "formal_profile": started.get("formal_profile")}
+        if now != then:
+            raise ModopsError("CYCLE_OTHER_INSTANCE", f"the unfinished cycle {open_cycle} belongs to {then}, not {now}; finish it with "
+                              "those settings, or move its folder out of the evidence root to start over")
         print(f"== resume {open_cycle}")
         cycle.resume = str(open_cycle)
         return cmd_update_cycle(cycle)
@@ -7569,7 +7636,7 @@ def utf8_streams() -> None:
 
 def main(argv=None):
     utf8_streams()
-    apply_model_config()  # the model picker's choice, unless the environment names a model
+    apply_model_config()  # the launcher's model choice, unless the environment names a model
     # Started from PowerShell 7, the inherited PSModulePath points Windows PowerShell 5.1 at 7's modules and built-in
     # cmdlets such as Get-FileHash fail to load; without the variable powershell.exe rebuilds its own default.
     os.environ.pop("PSModulePath", None)
@@ -7655,6 +7722,10 @@ def main(argv=None):
     p.add_argument("--overlay", help="Data-relative INI whose keys beat --file"); p.add_argument("--key", required=True, help="Section:Key")
     p.add_argument("--log"); p.add_argument("--log-pattern", help="regular expression whose group 1 is the value the game used")
     p.set_defaults(func=cmd_ini_effective)
+    p = sub.add_parser("formal-baseline"); p.add_argument("--out", required=True, help="new baseline JSON; an existing file is never replaced")
+    p.add_argument("--qa-profile", help="the QA profile, left out (default rules qa_profile)")
+    p.add_argument("--games", help="the game's My Games folder (default Documents/My Games/Skyrim Special Edition)")
+    p.set_defaults(func=cmd_formal_baseline)
     p = sub.add_parser("stray-saves"); p.add_argument("--baseline", required=True, help="formal saves baseline JSON (roots, files)")
     p.add_argument("--qa-saves", required=True, help="the QA profile's saves folder"); p.add_argument("--since", type=float, required=True,
                                                                                                       help="run start, Unix seconds")

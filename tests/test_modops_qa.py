@@ -690,6 +690,24 @@ class LocalSettingsTests(unittest.TestCase):
                 self.assertIn(expected, done.stdout + done.stderr)
 
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_qa_launch_needs_every_local_saves_entry_true(self):
+        # Review 2026-09-28: a QA profile without local saves loads and saves where formal saves live; MO2 reads the last
+        # LocalSaves entry, so a later "LocalSaves = false" must fail the check.
+        import subprocess
+        lib = ROOT / "scripts" / "runtime" / "SkyrimQa.ps1"
+        cases = {"[General]\r\nLocalSaves=true\r\n": "True", "[General]\r\nLocalSaves = true\r\n": "True",
+                 "[General]\r\nLocalSaves=true\r\nLocalSaves = false\r\n": "False", "[Other]\r\nLocalSaves=true\r\n": "False", "": "False"}
+        with tempfile.TemporaryDirectory() as tmp:
+            for text, expected in cases.items():
+                with self.subTest(text=text):
+                    Path(tmp, "settings.ini").write_text(text, encoding="utf-8")
+                    done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", f". '{lib}'; Test-QaLocalSaves '{tmp}'"],
+                                          capture_output=True, text=True, timeout=120)
+                    self.assertEqual(done.stdout.strip(), expected, done.stderr)
+        text = (ROOT / "scripts" / "runtime" / "Invoke-QaLaunch.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("if (-not (Test-QaLocalSaves $profileDir)) { throw", text)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
     def test_mo2_tool_keeps_an_explicit_root(self):
         # Review 2026-09-28: dot-sourcing the library replaced -Mo2Root with the configured root.
         import subprocess
@@ -706,6 +724,49 @@ class LocalSettingsTests(unittest.TestCase):
                             "-TimeoutSec", "5"], env=env, capture_output=True, text=True, timeout=120)
             argv0 = json.loads(out.read_bytes().decode("utf-8-sig"))["argv"][0]
             self.assertEqual(Path(argv0).parent, explicit)
+
+
+class FormalBaselineTests(unittest.TestCase):
+    """formal-baseline records the formal saves of a new machine; it never replaces an existing baseline."""
+
+    def test_records_formal_roots_without_the_qa_profile_and_never_replaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mo2 = make_mo2(tmp, mods={}, profiles={"QA": {"modlist": ""}, "Main": {"modlist": ""}})
+            (mo2 / "profiles" / "QA" / "saves").mkdir()
+            (mo2 / "profiles" / "QA" / "saves" / "qa.ess").write_bytes(b"qa")
+            (mo2 / "profiles" / "Main" / "saves").mkdir()
+            (mo2 / "profiles" / "Main" / "saves" / "main.ess").write_bytes(b"main")
+            games = Path(tmp, "My Games", "Skyrim Special Edition")
+            for folder, name in (("Saves", "global.ess"), ("__MO_Saves", "managed.ess"), ("Logs", "not-a-save.log")):
+                (games / folder).mkdir(parents=True)
+                (games / folder / name).write_bytes(b"x")
+            out = Path(tmp, "FORMAL-SAVES.json")
+            argv = ["--mo2", str(mo2), "formal-baseline", "--out", str(out), "--qa-profile", "QA", "--games", str(games)]
+            self.assertEqual(run(argv), 0)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(Path(f["path"]).name for f in data["files"]), ["global.ess", "main.ess", "managed.ess"])
+            self.assertEqual(data["count"], 3)
+            self.assertTrue(all(len(f["sha256"]) == 64 for f in data["files"]))
+            # the global Saves folder and each formal profile's saves folder are recorded even while absent (review 2026-09-28)
+            self.assertIn(str(games / "Saves"), data["roots"])
+            self.assertNotIn(str(mo2 / "profiles" / "QA" / "saves"), data["roots"])
+            self.assertIn(str(mo2 / "profiles" / "Main" / "saves"), data["roots"])
+            before = out.read_bytes()
+            self.assertNotEqual(run(argv), 0)  # BASELINE_EXISTS
+            self.assertEqual(out.read_bytes(), before)
+
+    def test_absent_save_folders_are_recorded_and_the_qa_profile_must_exist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mo2 = make_mo2(tmp, mods={}, profiles={"QA": {"modlist": ""}, "Main": {"modlist": ""}})
+            games = Path(tmp, "My Games", "Skyrim Special Edition")  # not created: a new machine that never saved
+            out = Path(tmp, "FORMAL-SAVES.json")
+            self.assertEqual(run(["--mo2", str(mo2), "formal-baseline", "--out", str(out), "--qa-profile", "QA", "--games", str(games)]), 0)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual((data["count"], sorted(data["roots"])),
+                             (0, sorted([str(games / "Saves"), str(mo2 / "profiles" / "Main" / "saves")])))
+            missing = Path(tmp, "other.json")
+            self.assertNotEqual(run(["--mo2", str(mo2), "formal-baseline", "--out", str(missing), "--qa-profile", "Nope", "--games", str(games)]), 0)
+            self.assertFalse(missing.exists())
 
 
 if __name__ == "__main__":

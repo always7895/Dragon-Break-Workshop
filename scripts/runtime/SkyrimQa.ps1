@@ -160,6 +160,23 @@ public static double Seconds() {
 }
 '@
 }
+# True when the profile keeps its own saves (settings.ini [General] LocalSaves=true). Without it the QA character loads and
+# saves in the global Saves folder, where formal saves live (review 2026-09-28).
+function Test-QaLocalSaves([string]$ProfileDir) {
+  $ini = Join-Path $ProfileDir 'settings.ini'
+  if (-not (Test-Path -LiteralPath $ini -PathType Leaf)) { return $false }
+  # Every LocalSaves entry under [General] counts: MO2 reads the last one, so a later 'LocalSaves = false' next to an earlier
+  # true must not pass (review 2026-09-28).
+  $section = ''; $values = @()
+  foreach ($line in [IO.File]::ReadAllLines($ini)) {
+    $t = $line.Trim()
+    if ($t -match '^\[(.+)\]$') { $section = $Matches[1].Trim(); continue }
+    $eq = $t.IndexOf('=')
+    if ($section -eq 'General' -and $eq -gt 0 -and $t.Substring(0, $eq).Trim() -eq 'LocalSaves') { $values += $t.Substring($eq + 1).Trim() }
+  }
+  return ($values.Count -gt 0 -and @($values | Where-Object { $_ -ne 'true' }).Count -eq 0)
+}
+
 # Seconds since the owner last used keyboard or mouse, read like qa_pilot's idle gate; 0 (present) when it cannot be read.
 function Get-QaOwnerIdleSeconds { [ModOps.SkyrimQaIdle]::Seconds() }
 function Assert-QaGameFocused { if (-not (Test-QaGameFocused)) { throw 'FOCUS_LOST: Skyrim is not the foreground window; no input sent' } }
@@ -224,7 +241,8 @@ function Stop-QaGame($Process, [int]$TimeoutSec = 45) {
 # Re-hashes every file under the formal save roots and compares with the baseline JSON (roots, count, files[path, sha256]).
 function Test-QaFormalSaves([string]$Baseline = $env:MODOPS_FORMAL_SAVES_BASELINE) {
   if (-not $Baseline) { throw 'pass -Baseline or set MODOPS_FORMAL_SAVES_BASELINE' }
-  $base = Get-Content -LiteralPath $Baseline -Raw | ConvertFrom-Json
+  # UTF-8 as tools/modops.py formal-baseline writes it; Windows PowerShell 5.1 would read the ANSI code page (review 2026-09-28)
+  $base = Get-Content -LiteralPath $Baseline -Raw -Encoding UTF8 | ConvertFrom-Json
   $expected = @{}; foreach ($f in $base.files) { $expected[$f.path.ToLowerInvariant()] = $f.sha256 }
   $current = @{}
   foreach ($root in $base.roots) {

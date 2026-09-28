@@ -182,6 +182,7 @@ class AutoTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.root = self.tmp / "auto"
+        self.mo2 = self.tmp / "MO2"
         self.cycles = []
 
     def tearDown(self):
@@ -202,7 +203,7 @@ class AutoTests(unittest.TestCase):
                 mock.patch.object(modops, "read_cpu", return_value={}), mock.patch.object(modops, "cmd_settings_check"), \
                 mock.patch.object(modops, "cmd_nexus_check", nexus_check), mock.patch.object(modops, "github_check", github or (lambda a: [])), \
                 mock.patch.object(modops, "cmd_update_cycle", lambda a: self.cycles.append(a)), contextlib.redirect_stdout(io.StringIO()) as out:
-            code = run([*argv, "auto", "--evidence", str(self.root), "--qa-profile", "QA", "--formal-profile", "Formal"])
+            code = run([*argv, "--mo2", str(self.mo2), "auto", "--evidence", str(self.root), "--qa-profile", "QA", "--formal-profile", "Formal"])
         return code, out.getvalue()
 
     def test_auto_passes_its_rules_to_nexus_check(self):
@@ -236,14 +237,27 @@ class AutoTests(unittest.TestCase):
         self.assertEqual((started.qa_profile, started.formal_profile, started.resume), ("QA", "Formal", None))
         run_dir = Path(started.evidence)
         self.assertTrue((run_dir / "hardware.json").is_file() and Path(started.list).is_file())
-        (run_dir / "cycle.json").write_text(json.dumps({"schema": "modops.update-cycle.v1", "overall": "NEEDS_HUMAN", "stages": [], "args": {}}),
-                                            encoding="utf-8")
+        started_with = {"mo2": str(self.mo2), "qa_profile": "QA", "formal_profile": "Formal"}
+        (run_dir / "cycle.json").write_text(json.dumps({"schema": "modops.update-cycle.v1", "overall": "NEEDS_HUMAN", "stages": [],
+                                                        "args": started_with}), encoding="utf-8")
         self.auto([])
         self.assertEqual(self.cycles[1].resume, str(run_dir / "cycle.json"))
         (run_dir / "cycle.json").write_text(json.dumps({"schema": "modops.update-cycle.v1", "overall": "PASS", "stages": [], "args": {}}),
                                             encoding="utf-8")
         self.auto([])
         self.assertEqual(len(self.cycles), 2)  # finished run: a fresh check, which found nothing
+
+    def test_a_cycle_of_another_instance_is_not_resumed(self):
+        # Review 2026-09-28: after switching the MO2 instance or profiles, auto resumed the old cycle, which kept its own
+        # MO2 root and profiles and so changed the other instance.
+        run_dir = self.root / "20260928T000000Z"
+        run_dir.mkdir(parents=True)
+        for other in ({"mo2": str(self.tmp / "Other MO2"), "qa_profile": "QA", "formal_profile": "Formal"},
+                      {"mo2": str(self.mo2), "qa_profile": "Other QA", "formal_profile": "Formal"}):
+            (run_dir / "cycle.json").write_text(json.dumps({"schema": "modops.update-cycle.v1", "overall": "NEEDS_HUMAN", "stages": [],
+                                                            "args": other}), encoding="utf-8")
+            code, _ = self.auto([])
+            self.assertEqual((code, self.cycles), (1, []), other)
 
     def test_open_downloads_opens_each_nexus_page_once(self):
         run_dir = self.root / "20260926T000000Z"

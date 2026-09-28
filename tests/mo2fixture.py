@@ -17,7 +17,7 @@ def _bytes(value) -> bytes:
     return value if isinstance(value, bytes) else value.encode("utf-8")
 
 
-# Tests never read the owner's real model picker choice (%APPDATA%\SkyrimModOps\model.json) or Nexus API key, and
+# Tests never read the owner's real launcher model choice (%APPDATA%\SkyrimModOps\model.json) or Nexus API key, and
 # never ask Nexus for a download list's file names.
 os.environ["MODOPS_NO_MODEL_CONFIG"] = "1"
 os.environ["MODOPS_NO_NEXUS_KEY"] = "1"

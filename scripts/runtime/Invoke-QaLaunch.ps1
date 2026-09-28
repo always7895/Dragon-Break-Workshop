@@ -59,6 +59,7 @@ if (-not $deciderPython) {
   $deciderPython = if ($deciderDir) { Join-Path $deciderDir '.venv\Scripts\python.exe' } else { Join-Path $OutDir 'decider-not-configured' }
 }
 $profileDir = Join-Path $script:Mo2Root "profiles\$ProfileName"
+if (-not (Test-QaLocalSaves $profileDir)) { throw "the QA profile $ProfileName does not use local saves (settings.ini [General] LocalSaves=true); its saves would go where formal saves live" }
 $result = [ordered]@{ skipped_screenshots_unfocused = 0; profile = $ProfileName; started = (Get-Date).ToUniversalTime().ToString('o'); keep_running = [bool]$KeepRunning; dialogs = @(); screenshots = @() }
 $pre = Test-QaFormalSaves -Baseline $FormalSavesBaseline
 $result.formal_saves_before = [ordered]@{ pass = $pre.Pass; count = $pre.Current }

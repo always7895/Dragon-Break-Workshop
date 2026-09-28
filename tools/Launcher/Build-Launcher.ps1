@@ -1,0 +1,61 @@
+﻿# Builds tools\Launcher\bin\SkyrimModOps.exe with the C# compiler that ships with Windows (.NET Framework 4.x). The EXE
+# carries the toolkit (tools\modops.py, tools\nexus_mcp.py, scripts\runtime, the config templates) as resources with a
+# SHA256 manifest; the profile names in the bundled rules are blanked, because they belong to one machine.
+param([string]$OutDir = (Join-Path $PSScriptRoot 'bin'), [string]$Python = 'python')
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).ProviderPath
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path -LiteralPath $csc)) { throw "csc.exe not found at $csc (.NET Framework 4.x is part of Windows 10/11)" }
+
+# The payload: tracked files only, so a local settings file or evidence never ends up in the EXE. A folder without Git (the
+# public export) takes the same paths from disk; it has no local files to leak.
+$paths = 'tools/modops.py', 'tools/nexus_mcp.py', 'scripts/runtime', 'config/local-settings.example.json', 'config/modops-rules.json'
+if (Test-Path -LiteralPath (Join-Path $repo '.git')) {
+  $tracked = @(& git -C $repo ls-files -- $paths)
+  if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+} else {
+  $tracked = @(foreach ($p in $paths) {
+    $full = Join-Path $repo ($p -replace '/', '\')
+    if (Test-Path -LiteralPath $full -PathType Leaf) { $p }
+    elseif (Test-Path -LiteralPath $full -PathType Container) {
+      Get-ChildItem -LiteralPath $full -Recurse -File | Where-Object { $_.FullName -notmatch '\\__pycache__\\' } |
+        ForEach-Object { $_.FullName.Substring($repo.Length + 1).Replace('\', '/') }
+    }
+  })
+}
+if (-not $tracked.Count) { throw 'no toolkit files found' }
+$stage = Join-Path ([IO.Path]::GetTempPath()) ('modops-launcher-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+  $manifest = New-Object System.Text.StringBuilder
+  $resources = @()
+  foreach ($rel in ($tracked | Sort-Object)) {
+    $src = Join-Path $repo ($rel -replace '/', '\')
+    $dst = Join-Path $stage ($rel -replace '/', '\')
+    New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
+    if ($rel -eq 'config/modops-rules.json') {
+      & $Python -B -c "import json,sys; r=json.load(open(sys.argv[1],encoding='utf-8')); r['qa_profile']=''; r['formal_profile']=''; open(sys.argv[2],'w',encoding='utf-8',newline='\n').write(json.dumps(r,ensure_ascii=False,indent=1)+'\n')" $src $dst
+      if ($LASTEXITCODE -ne 0) { throw 'rules transform failed' }
+    } else {
+      Copy-Item -LiteralPath $src -Destination $dst
+    }
+    $hash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash.ToLowerInvariant()
+    [void]$manifest.Append("$rel`t$hash`n")
+    $resources += "/resource:$dst,payload/$rel"
+  }
+  $manifestFile = Join-Path $stage 'payload.manifest'
+  [IO.File]::WriteAllText($manifestFile, $manifest.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+  $resources += "/resource:$manifestFile,payload.manifest"
+
+  New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+  $exe = Join-Path $OutDir 'SkyrimModOps.exe'
+  $refs = 'System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll', 'System.Security.dll',
+          'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll'
+  $sources = Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | ForEach-Object FullName
+  $cscArgs = @('/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$exe") + ($refs | ForEach-Object { "/reference:$_" }) + $resources + $sources
+  & $csc @cscArgs
+  if ($LASTEXITCODE -ne 0) { throw "csc failed with exit $LASTEXITCODE" }
+  "$exe ($($tracked.Count) toolkit files, sha256 $((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash))"
+} finally {
+  Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+}
