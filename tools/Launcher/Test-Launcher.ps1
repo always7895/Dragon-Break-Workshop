@@ -12,6 +12,16 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "csc failed with exit $LASTEXITCODE" }
   & $out
   if ($LASTEXITCODE -ne 0) { throw "launcher core tests failed (exit $LASTEXITCODE)" }
+  # Review 2026-09-28: the QA page keeps the legacy single observed launch next to the automated checks, a button that calls
+  # RunQa, which writes the binding and arguments QaObserved builds (tested above); without it no new folder could be synced.
+  $pages = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Pages.cs'))
+  $form = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'MainForm.cs'))
+  if (-not $pages.Contains('observe.Click += delegate { ShowLog(); RunQa(); };') -or -not $form.Contains('void RunQa()') -or
+      -not $form.Contains('QaObserved.Binding(root, qa, Rules.Profiles()[1])') -or -not $form.Contains('QaObserved.Arguments(script, qa, outDir, Places.Baseline)') -or
+      -not $pages.Contains('QaObserved.Bound(binding, s.Mo2Root, prof[0], prof[1])')) {
+    throw 'the QA page lost the legacy observed launch route or its binding check'
+  }
+  'PASS the QA page keeps the legacy observed launch route and the sync checks its binding'
 } finally {
   Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
 }

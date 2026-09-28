@@ -59,25 +59,27 @@ namespace SkyrimModOps
             FlowLayoutPanel grid = new FlowLayoutPanel { Width = width - Ui.S(40), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true,
                                                          MaximumSize = new Size(width - Ui.S(40), 0), BackColor = Theme.Surface, Tag = "flex" };
             string qa = Rules.Profiles()[0];
+            // name, what it does (Traditional Chinese, then English), and the toolkit command behind it; the command stays in
+            // the details log only
             string[][] commands = {
-                new[] { "status", "status", "目前狀態（設定檔、進行中的更新）", "Status (profiles, open update)" },
-                new[] { "next", "next", "下一步該執行的指令", "The one next command" },
-                new[] { "hardware", "hardware", "偵測硬體與建議設定", "Detect hardware and tier" },
-                new[] { "settings-check", "settings-check --profile \"" + qa + "\"", "檢查顯示設定（SSE Display Tweaks）", "Check display settings" },
-                new[] { "skse-scan", "skse-scan --profile \"" + qa + "\"", "預測哪些 SKSE 外掛會被拒絕", "Predict refused SKSE plugins" },
-                new[] { "nexus-check", "nexus-check --profile \"" + qa + "\" --newer-only", "列出 Nexus 上的新版本（含停用的模組）", "Newer Nexus files (incl. disabled mods)" },
-                new[] { "github-check", "github-check --profile \"" + qa + "\"", "列出 GitHub 上的新版本", "Newer GitHub releases" },
-                new[] { "plugins-check", "plugins-check --profile \"" + qa + "\"", "檢查外掛主檔與順序", "Check plugin masters and order" },
-                new[] { "zhtw-check", "zhtw-check --profile \"" + qa + "\"", "找出未翻譯或非繁體的字串", "Untranslated or non-Traditional strings" },
-                new[] { "open-downloads", "open-downloads", "開啟還沒下載的 Nexus 檔案頁面", "Open the Nexus pages still to download" },
-                new[] { "backup", "backup-local --apply", "備份本機與翻譯模組", "Back up local and translation mods" },
-                new[] { "verify", "backup-local --verify", "核對備份", "Verify the backup" } };
+                new[] { "查看目前狀態", "目前使用的設定檔、進行中的更新與最近一次測試結果", "Current status", "Profiles in use, the open update and the last test result", "status" },
+                new[] { "下一步要做什麼", "進行中的更新還差哪一步", "What to do next", "The step the open update is waiting for", "next" },
+                new[] { "偵測電腦硬體", "顯示卡、記憶體、螢幕，以及建議的畫質等級", "Detect the hardware", "Graphics card, memory, display and the suggested quality tier", "hardware" },
+                new[] { "檢查遊戲顯示設定", "幀率上限、垂直同步等是否適合這台電腦", "Check display settings", "Whether the frame cap, VSync and so on suit this PC", "settings-check --profile \"" + qa + "\"" },
+                new[] { "檢查 SKSE 外掛相容性", "預先找出遊戲啟動時會被拒絕載入的外掛", "Check SKSE plugins", "Plugins the game would refuse to load, found before it starts", "skse-scan --profile \"" + qa + "\"" },
+                new[] { "檢查 Nexus 模組更新", "列出 Nexus 上有新版本的模組（含停用中的）", "Nexus updates", "Mods with a newer file on Nexus (disabled ones too)", "nexus-check --profile \"" + qa + "\" --newer-only" },
+                new[] { "檢查 GitHub 模組更新", "列出 GitHub 上有新版本的模組", "GitHub updates", "Mods with a newer release on GitHub", "github-check --profile \"" + qa + "\"" },
+                new[] { "檢查外掛載入順序", "找出缺少前置或順序錯誤的外掛檔", "Check plugin order", "Plugins with missing or later-loading masters", "plugins-check --profile \"" + qa + "\"" },
+                new[] { "檢查繁體中文翻譯", "找出仍是英文、簡體字或大陸用語的文字", "Check Traditional Chinese", "Text still in English, Simplified characters or Mainland terms", "zhtw-check --profile \"" + qa + "\"" },
+                new[] { "開啟待下載的模組頁面", "在瀏覽器開啟更新還需要你按下載的 Nexus 頁面", "Open pending downloads", "Opens the Nexus pages the update still needs you to download", "open-downloads" },
+                new[] { "備份自製與翻譯模組", "把本機自製模組與翻譯模組備份到備份資料夾", "Back up own mods", "Copies local and translation mods to the backup folder", "backup-local --apply" },
+                new[] { "檢查備份是否完整", "逐一核對備份檔案沒有損壞或缺少", "Verify the backup", "Checks every backed-up file is present and intact", "backup-local --verify" } };
             foreach (string[] c in commands)
             {
-                string args = c[1];
-                Button b = Theme.Secondary(c[0] + "\n" + (Lang.English ? c[3] : c[2]));
+                string title = Lang.English ? c[2] : c[0], args = c[4];
+                Button b = Theme.Secondary(title + "\n" + (Lang.English ? c[3] : c[1]));
                 b.AutoSize = false; b.Size = Ui.Sz(300, 62); b.TextAlign = ContentAlignment.MiddleLeft; b.Margin = Ui.Pd(0, 0, 10, 10);
-                b.Click += delegate { ShowLog(); RunModops(args, null); };
+                b.Click += delegate { ShowLog(); Log("▶ " + title); RunModops(args, null); };
                 grid.Controls.Add(b);
             }
             card.Controls.Add(grid);
@@ -95,29 +97,19 @@ namespace SkyrimModOps
         {
             FlowLayoutPanel card = Theme.Card(flow, Lang.T("qa.title"), width);
             card.Controls.Add(Theme.Muted(Lang.T("qa.intro"), width - Ui.S(40)));
-            card.Controls.Add(new Label { Text = Lang.T("qa.scenarios"), AutoSize = true, Font = Theme.CardTitle, ForeColor = Theme.Text, Margin = Ui.Pd(0, 6, 0, 4) });
-            CheckedListBox list = new CheckedListBox { Width = Ui.S(460), Height = Ui.S(150), CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle };
-            string dir = Places.Root == null ? null : Path.Combine(Places.Root, "scripts", "runtime", "scenarios");
-            if (dir != null && Directory.Exists(dir))
+            foreach (string step in new[] { "qa.step.1", "qa.step.2", "qa.step.3" })
             {
-                foreach (string f in Directory.GetFiles(dir, "*.json"))
-                {
-                    string name = Path.GetFileName(f);
-                    list.Items.Add(name, name == "continue-walk-save.json");
-                }
+                card.Controls.Add(Theme.Line("●  " + Lang.T(step), Theme.Text, width - Ui.S(40)));
             }
-            card.Controls.Add(list);
             FlowLayoutPanel row = Theme.Row();
             Button run = Theme.Primary(Lang.T("qa.run"));
-            run.Click += delegate
-            {
-                List<string> picked = new List<string>();
-                foreach (object o in list.CheckedItems) { picked.Add(o.ToString()); }
-                ShowLog();
-                RunQa(picked);
-            };
-            row.Controls.Add(run);
+            run.Click += delegate { ShowLog(); RunFullQa(); };
+            Button stop = Theme.Secondary(Lang.T("auto.stop"));
+            stop.Click += delegate { StopAll(); };
+            row.Controls.Add(run); row.Controls.Add(stop);
             card.Controls.Add(row);
+            card.Controls.Add(Theme.Muted(Lang.T("qa.idle"), width - Ui.S(40)));
+            card.Controls.Add(Theme.Line(Lang.T("qa.notcovered"), Theme.Grey, width - Ui.S(40)));
             card.Controls.Add(Theme.Muted(Lang.T("qa.needs"), width - Ui.S(40)));
 
             FlowLayoutPanel sync = Theme.Card(flow, Lang.T("qa.sync.title"), width);
@@ -125,27 +117,40 @@ namespace SkyrimModOps
             Button syncButton = Theme.Secondary(Lang.T("qa.sync"));
             syncButton.Click += delegate { SyncFromLatestQa(); };
             sync.Controls.Add(syncButton);
+
+            // Advanced and collapsed: the legacy single observed launch, one button and no scenario picker. It is the launcher's
+            // route to a new single-launch folder, the only kind the sync judges (review 2026-09-28).
+            FlowLayoutPanel legacy = Theme.Card(flow, Lang.T("qa.legacy.title"), width);
+            Button toggle = Theme.Secondary(Lang.T("qa.legacy.show"));
+            FlowLayoutPanel body = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                                                         BackColor = Theme.Surface, Margin = Ui.Pd(0, 8, 0, 0), Visible = false };
+            body.Controls.Add(Theme.Muted(Lang.T("qa.legacy.intro"), width - Ui.S(40)));
+            Button observe = Theme.Secondary(Lang.T("qa.legacy.run"));
+            observe.Click += delegate { ShowLog(); RunQa(); };
+            body.Controls.Add(observe);
+            toggle.Click += delegate { body.Visible = !body.Visible; toggle.Text = Lang.T(body.Visible ? "qa.legacy.hide" : "qa.legacy.show"); };
+            legacy.Controls.Add(toggle);
+            legacy.Controls.Add(body);
         }
 
-        // Copies the QA profile's lists to the main profile, bound to the newest standalone runtime QA launch only: it must be
-        // this MO2 instance's and these profiles' launch (its binding file) and end PASS; a newer launch without a verdict is
-        // not skipped for an older one (review 2026-09-28). profile-sync itself refuses a verdict whose lists changed since.
+        // Copies the QA profile's lists to the main profile, bound to the newest standalone runtime QA run only: it must be
+        // this MO2 instance's and these profiles' run (its binding file) and end PASS; a newer run without a verdict is not
+        // skipped for an older one (review 2026-09-28). A run of the one-click automated checks never counts: they are not the
+        // full runtime acceptance (QaSuite.SyncVerdict). profile-sync itself refuses a verdict whose lists changed since.
         void SyncFromLatestQa()
         {
-            if (busy || autoMode) { Log(Lang.T("busy")); ShowLog(); return; }
+            if (Occupied) { Log(Lang.T("busy")); ShowLog(); return; }
             string[] prof = Rules.Profiles();
             Settings s = Settings.Load();
             string root = Path.Combine(Places.Evidence, "qa");
             string[] runs = Directory.Exists(root) ? Directory.GetDirectories(root) : new string[0];
             Array.Sort(runs, StringComparer.Ordinal);
             string latest = runs.Length > 0 ? runs[runs.Length - 1] : null;
-            string verdict = latest == null ? null : Path.Combine(latest, "verdict.json");
+            if (latest != null && QaSuite.IsSuite(latest)) { Log(Lang.T("qa.suitenosync")); ShowLog(); return; }
+            string verdict = latest == null ? null : QaSuite.SyncVerdict(latest);
             Dictionary<string, object> binding = latest == null ? null : Json.ReadObject(Path.Combine(latest, QaBinding));
-            Dictionary<string, object> v = verdict == null ? null : Json.ReadObject(verdict);
-            bool bound = binding != null && s.Mo2Root.Length > 0 && prof[0].Length > 0 && prof[1].Length > 0
-                         && string.Equals(Json.Str(binding, "mo2_root"), Path.GetFullPath(s.Mo2Root), StringComparison.OrdinalIgnoreCase)
-                         && Json.Str(binding, "qa_profile") == prof[0] && Json.Str(binding, "formal_profile") == prof[1];
-            if (!bound || v == null || Json.Str(v, "status") != "PASS") { Log(Lang.T("qa.nopass")); ShowLog(); return; }
+            bool bound = QaObserved.Bound(binding, s.Mo2Root, prof[0], prof[1]);
+            if (!bound || verdict == null) { Log(Lang.T("qa.nopass")); ShowLog(); return; }
             ShowLog();
             // the root that was checked goes on the command line, so a settings change meanwhile cannot redirect it
             RunModops("--mo2 " + Quote(Json.Str(binding, "mo2_root")) + " profile-sync --from \"" + prof[0] + "\" --to \"" + prof[1] + "\" --verdict \"" + verdict + "\" --apply", null);
@@ -228,7 +233,7 @@ namespace SkyrimModOps
             {
                 string main = formal.SelectedItem as string;
                 if (main == null) { Log(Lang.T("settings.needprofiles")); ShowLog(); return; }
-                if (busy || autoMode) { Log(Lang.T("busy")); ShowLog(); return; }  // never copy a profile a command is rewriting
+                if (Occupied) { Log(Lang.T("busy")); ShowLog(); return; }  // never copy a profile a command is rewriting
                 try
                 {
                     string made = Settings.CreateQaProfile(mo2.Text, main);

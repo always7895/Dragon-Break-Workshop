@@ -28,8 +28,8 @@ namespace SkyrimModOps
             { "log.toggle", new[] { "詳細紀錄", "Details" } },
             { "auto.title", new[] { "全自動更新", "Automatic update" } },
             { "home.gosettings", new[] { "前往設定修正", "Fix in Settings" } },
-            { "tools.title", new[] { "常用指令", "Commands" } },
-            { "qa.title", new[] { "啟動一次實機測試", "One observed launch" } },
+            { "tools.title", new[] { "常用工具", "Tools" } },
+            { "qa.title", new[] { "一鍵自動檢查（部分實機測試）", "One-click automated checks (partial runtime test)" } },
             { "settings.paths", new[] { "資料夾", "Folders" } }, { "settings.profiles", new[] { "設定檔", "Profiles" } },
             { "settings.other", new[] { "Nexus", "Nexus" } },
             { "settings.profiles.note", new[] { "正式設定檔不會被直接修改：更新先套用到測試用設定檔，實機測試通過後才同步。測試用設定檔使用自己的存檔資料夾。",
@@ -120,9 +120,9 @@ namespace SkyrimModOps
             { "settings.packaged", new[] { "工具程式：{0}", "Toolkit: {0}" } },
             { "settings.mo2bad", new[] { "這個資料夾沒有 ModOrganizer.exe 和 profiles（只支援可攜版實例）。", "That folder has no ModOrganizer.exe and profiles (portable instances only)." } },
             { "settings.needprofiles", new[] { "請先選擇測試與正式設定檔（兩者不可相同）。", "Choose the QA and main profiles first (they must differ)." } },
-            { "tools.custom", new[] { "自訂指令（modops.py 之後的參數）", "Custom command (arguments after modops.py)" } }, { "tools.run", new[] { "執行", "Run" } },
-            { "qa.intro", new[] { "在測試用設定檔上啟動一次遊戲並觀察：對話框、SKSE 與當機紀錄、情境腳本，最後由程式判定。啟動前後都會核對正式存檔沒有被改動。",
-                                  "One observed game launch on the QA profile: dialogs, SKSE and crash logs, scenario scripts, then a verdict from code. Formal saves are checked before and after." } },
+            { "tools.custom", new[] { "進階：直接輸入指令（給熟悉命令列的人，一般使用不需要）", "Advanced: type a command (for command-line users; not needed normally)" } }, { "tools.run", new[] { "執行", "Run" } },
+            { "qa.intro", new[] { "按一下執行自動化的實機檢查。遊戲會在測試用設定檔上啟動兩次：第一次讀取最新存檔、走動並存檔；第二次接續第一次的存檔，檢查讀檔、走動、戰鬥動作與約 10 分鐘的穩定遊玩，最後核對第二次確實接續了第一次的存檔。每一步都由程式依結束代碼和報告一起判定，啟動前後都核對正式存檔沒有被改動；全部通過才算通過，任何一步沒通過就停止並說明原因。這不是完整的實機驗收。",
+                                  "One button runs the automated runtime checks. The game starts twice on the QA profile: the first launch loads the newest save, walks and saves; the second continues that save and checks loading, walking, combat moves and about 10 minutes of stable play, then the toolkit confirms the second launch really continued the first launch's save. Code judges every step from its exit code and its report together, and formal saves are checked before and after each launch; the run passes only when every step passes, and it stops at the first step that does not. This is not the full runtime acceptance." } },
             { "qa.mo2running", new[] { "請先關閉 MO2（它結束時會改寫設定檔）。", "Close MO2 first (it rewrites profile files when it exits)." } },
             { "qa.exists", new[] { "設定檔 {0} 已存在，不會覆蓋。", "Profile {0} already exists and is not replaced." } },
             { "qa.created", new[] { "已建立測試用設定檔：{0}（複製自 {1}，不含存檔，使用獨立存檔資料夾）", "Created the QA profile {0} (copied from {1}, without saves, with its own save folder)" } },
@@ -136,8 +136,31 @@ namespace SkyrimModOps
             { "settings.invalid", new[] { "設定檔格式錯誤（必須是 UTF-8 的 JSON 物件，值都是文字）：", "The settings file is not valid (a UTF-8 JSON object of strings is required): " } },
             { "stop.left", new[] { "仍有 {0} 個程序未結束，請用工作管理員確認。", "{0} processes are still running; check Task Manager." } },
             { "qa.sync.title", new[] { "同步到正式設定檔", "Sync to the main profile" } }, { "qa.sync.intro", new[] { "把測試用設定檔的模組與外掛清單複製到正式設定檔；只用最近一次通過的實機測試，且測試後清單有變就會拒絕。正式存檔不受影響。", "Copies the QA profile's mod and plugin lists to the main profile, bound to the newest runtime QA that passed; it refuses when the lists changed after that test. Formal saves are not touched." } }, { "qa.sync", new[] { "同步到正式設定檔（依最近一次實機測試）", "Sync to the main profile (newest runtime QA)" } }, { "qa.nopass", new[] { "最近一次實機測試沒有通過、沒有結果，或不是這個 MO2 與這組設定檔的測試，不會同步。", "The newest runtime QA did not pass, has no result, or was not run for this MO2 instance and these profiles; nothing is synced." } },
-            { "qa.run", new[] { "啟動實機測試", "Start runtime QA" } }, { "qa.scenarios", new[] { "情境腳本", "Scenarios" } },
+            { "qa.run", new[] { "開始一鍵自動檢查", "Start the automated checks" } },
+            { "qa.idle", new[] { "按下後請離開電腦：兩次啟動都要看到電腦 10 分鐘沒人操作才會開始（每 5 分鐘再確認一次，每次啟動最多等 3 小時，每次嘗試都寫入新的紀錄資料夾）；測試中你動了滑鼠或切走視窗，測試會延後而不是誤判。",
+                                 "After pressing it, step away: each of the two launches starts only after 10 minutes without input (checked again every 5 minutes, for at most 3 hours per launch, each attempt in a new evidence folder); if you take the mouse or switch windows during the test, it defers instead of misjudging." } },
+            { "qa.notcovered", new[] { "不包含：介面／MCM／繁體中文畫面的檢查、幀數效能量測（沒有擷取幀數）、戰鬥畫面的人工逐格確認（手上的劍、翻滾、鎖定）。所以這不是完整的實機驗收，通過也不能單獨用來同步到正式設定檔；這些項目仍需另外進行。",
+                                       "Not covered: UI / MCM / Traditional Chinese screens, frame-time measurement (no frames are captured) and a person's frame-by-frame look at combat (sword in hand, dodge, lock-on). So this is not the full runtime acceptance, and passing it does not by itself allow a sync to the main profile; those checks still need to be done separately." } },
+            { "qa.suitenosync", new[] { "最近一次是一鍵自動檢查：它不是完整的實機驗收，不能單獨用來同步到正式設定檔，不會同步。",
+                                        "The newest run is the one-click automated checks: they are not the full runtime acceptance and do not by themselves allow a sync to the main profile; nothing is synced." } },
+            { "qa.attempt", new[] { "（第 {0} 次嘗試）", " (attempt {0})" } },
+            { "qa.folderexists", new[] { "紀錄已存在，不會覆蓋：{0}", "Evidence already exists and is not replaced: {0}" } },
+            { "qa.step.1", new[] { "第 1 次啟動：讀檔、走動、存檔", "Launch 1: load, walk, save" } },
+            { "qa.step.2", new[] { "第 2 次啟動：接續存檔、戰鬥動作、穩定遊玩", "Launch 2: continue the save, combat moves, stable play" } },
+            { "qa.step.3", new[] { "核對第 2 次確實接續第 1 次的存檔", "Check that launch 2 continued launch 1's save" } },
+            { "qa.waitidle", new[] { "等你離開電腦（需要 10 分鐘沒有操作），5 分鐘後再試", "Waiting for you to step away (10 minutes without input); trying again in 5 minutes" } },
+            { "qa.result", new[] { "一鍵自動檢查：{0}（紀錄：{1}）", "Automated checks: {0} (evidence: {1})" } },
+            { "qa.status.PASS", new[] { "通過", "passed" } }, { "qa.status.FAIL", new[] { "未通過", "failed" } },
+            { "qa.status.NOT_STARTED", new[] { "沒有開始（你正在使用電腦）", "not started (you were using the PC)" } },
+            { "qa.status.DEFER", new[] { "延後（你正在使用電腦或遊戲視窗被切走）", "deferred (you were using the PC or the game lost focus)" } },
+            { "qa.status.NEEDS_HUMAN", new[] { "需要你處理", "needs you" } }, { "qa.status.STOPPED", new[] { "已停止", "stopped" } },
+            { "qa.status.NOT_RUN", new[] { "未執行", "not run" } },
             { "qa.needs", new[] { "實機測試需要：視覺模型資料夾、正式存檔基準、測試用設定檔。", "Runtime QA needs the vision model folder, a formal-save baseline and the QA profile." } },
+            { "qa.legacy.title", new[] { "進階：舊版單次觀察啟動", "Advanced: legacy single observed launch" } },
+            { "qa.legacy.show", new[] { "▸ 顯示進階選項", "▸ Show advanced options" } }, { "qa.legacy.hide", new[] { "▾ 隱藏進階選項", "▾ Hide advanced options" } },
+            { "qa.legacy.intro", new[] { "舊版的單次觀察啟動：在測試用設定檔上啟動遊戲一次，不執行任何情境腳本（不走動、不存檔、不戰鬥），只觀察啟動、對話框、SKSE 與當機紀錄和正常關閉，再由程式判定；啟動前後一樣核對正式存檔沒有被改動。按下後遊戲會立刻啟動並佔用畫面，不會等你離開電腦。這只是觀察，不是完整的實機驗收，也不取代上面的一鍵自動檢查。它的紀錄是單次啟動，所以同步按鈕仍依原本的規則判斷它（這個 MO2 與這組設定檔、判定為通過、之後清單沒有變）；規則沒有放寬，同步前請自行完成其餘的檢查。",
+                                         "The legacy single observed launch: starts the game once on the QA profile without any scenario (no walking, saving or combat), observes only the start, dialogs, SKSE and crash logs and a clean close, then code judges it; formal saves are still checked before and after. The game starts at once and takes the screen; it does not wait for you to step away. This is an observation only, not the full runtime acceptance, and it does not replace the automated checks above. Its folder is a single launch, so the sync button judges it by the same rules as before (this MO2 instance and these profiles, a PASS verdict, lists unchanged since); those rules are not widened, so finish the remaining checks yourself before you sync." } },
+            { "qa.legacy.run", new[] { "只啟動一次遊戲並觀察（舊版）", "Start one observed launch (legacy)" } },
             { "exit.0", new[] { "完成", "done" } }, { "exit.1", new[] { "失敗", "failed" } }, { "exit.2", new[] { "參數錯誤", "usage error" } },
             { "exit.3", new[] { "需要你處理", "needs you" } }, { "exit.4", new[] { "延後", "deferred" } }, { "exit.5", new[] { "還原失敗", "rollback failed" } },
             { "exit.code", new[] { "（結束代碼 {0}：{1}）", "(exit code {0}: {1})" } },
@@ -767,6 +790,215 @@ namespace SkyrimModOps
             if (d == null) { throw new InvalidDataException(Places.RulesFile + ": unreadable"); }
             d["qa_profile"] = qa; d["formal_profile"] = formal;
             Json.WriteObject(Places.RulesFile, d);
+        }
+    }
+
+    // The one-click automated checks: the two launches and the save round trip of the 2026-09-27 final acceptance (R15, R16,
+    // qa-roundtrip) in one run folder. They are not the full runtime acceptance: T5 (UI/MCM/zh-TW), frame-time performance and
+    // a person's review of the combat frames are not covered, so a folder of these checks never lets the launcher sync the
+    // formal profile (SyncVerdict). A step's status comes from its exit code and its own report together, never from one alone.
+    public static class QaSuite
+    {
+        public static readonly string[] FirstPilots = { "continue-walk-save.json" };
+        public static readonly string[] SecondPilots = { "continue-walk-save.json", "reset-riverwood-noon.json", "t4-combat-features.json", "t6-stability.json" };
+        public const string FirstDir = "launch-1", SecondDir = "launch-2", RoundtripFile = "roundtrip.json", SummaryFile = "suite.json";
+        public static readonly string[] Steps = { FirstDir, SecondDir, "roundtrip" };
+        public static readonly string[] Covers = { "T1 launch", "T2 in-game load", "T3 save round trip", "T4 combat scenario (pilot verdict only)", "T6 stability" };
+        public static readonly string[] NotCovered = { "T5 UI/MCM/zh-TW", "frame-time performance (no frame capture)",
+                                                       "manual review of the combat frames (sword in hand, dodge, lock-on)" };
+        // a launch the owner's presence kept from starting is tried again every 5 minutes, for at most 3 hours per step
+        public const int MaxAttempts = 36, RetryMinutes = 5;
+        // the exit code each status comes with (Invoke-QaLaunch.ps1, tools/modops.py EXIT_CODES)
+        static readonly string[] Known = { "PASS", "FAIL", "NEEDS_HUMAN", "DEFER" };
+        static readonly int[] Codes = { 0, 1, 3, 4 };
+
+        // Every attempt writes its own folder, so a retry never overwrites an earlier attempt's evidence.
+        public static string AttemptDir(string step, int attempt)
+        {
+            return attempt <= 1 ? step : step + "-attempt-" + attempt.ToString(CultureInfo.InvariantCulture);
+        }
+
+        static bool Agrees(string status, int exitCode)
+        {
+            int i = Array.IndexOf(Known, status);
+            return i >= 0 && Codes[i] == exitCode;
+        }
+
+        static bool SamePath(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) { return false; }
+            try { return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase); }
+            catch (ArgumentException) { return false; }
+            catch (NotSupportedException) { return false; }
+            catch (PathTooLongException) { return false; }
+        }
+
+        // One launch's status. Its verdict.json must be a qa-verdict of this profile for this folder's result.json, and its
+        // status must agree with Invoke-QaLaunch's exit code; anything else (a PASS report with a failing exit, a stopped or
+        // crashed script, a foreign verdict) is FAIL. NOT_STARTED is the DEFER of a launch the owner's presence kept from
+        // starting (result.json: not_started OWNER_ACTIVE): nothing ran, so the step may be tried again.
+        public static string LaunchStatus(string launchDir, string profile, int exitCode)
+        {
+            Dictionary<string, object> v = Json.ReadObject(Path.Combine(launchDir, "verdict.json"));
+            if (v == null || Json.Str(v, "schema") != "modops.qa-verdict.v1" || Json.Str(v, "profile") != profile
+                || !SamePath(Json.Str(v, "launch"), Path.Combine(launchDir, "result.json"))) { return "FAIL"; }
+            string status = Json.Str(v, "status");
+            if (!Agrees(status, exitCode)) { return "FAIL"; }
+            Dictionary<string, object> r = status == "DEFER" ? Json.ReadObject(Path.Combine(launchDir, "result.json")) : null;
+            return r != null && Json.Str(r, "not_started") == "OWNER_ACTIVE" ? "NOT_STARTED" : status;
+        }
+
+        // The round trip's status: roundtrip.json must name the two launches it was asked about and agree with qa-roundtrip's
+        // exit code; anything else is FAIL.
+        public static string RoundtripStatus(string file, string before, string after, int exitCode)
+        {
+            Dictionary<string, object> v = Json.ReadObject(file);
+            if (v == null || !SamePath(Json.Str(v, "before"), before) || !SamePath(Json.Str(v, "after"), after)) { return "FAIL"; }
+            string status = Json.Str(v, "status");
+            return Agrees(status, exitCode) ? status : "FAIL";
+        }
+
+        // True for a run folder of these checks (its summary is written when the run starts).
+        public static bool IsSuite(string runDir)
+        {
+            return File.Exists(Path.Combine(runDir, SummaryFile)) || Directory.Exists(Path.Combine(runDir, FirstDir));
+        }
+
+        // The verdict a profile sync may use from one run folder, or null. A folder of these automated checks never counts,
+        // whatever it passed. A folder of a single observed launch keeps its own verdict.json, as before.
+        public static string SyncVerdict(string runDir)
+        {
+            if (IsSuite(runDir)) { return null; }
+            string file = Path.Combine(runDir, "verdict.json");
+            Dictionary<string, object> v = Json.ReadObject(file);
+            return v != null && Json.Str(v, "status") == "PASS" ? file : null;
+        }
+    }
+
+    // The legacy single observed launch (advanced, QA page): one Invoke-QaLaunch on the QA profile without scenarios in its own
+    // run folder, as the QA card ran it before the automated checks (7ff06f03 RunQa with no scenario picked). It observes the
+    // start, dialogs, logs and a clean close only; it is not the full runtime acceptance. Its folder has no suite.json, so the
+    // sync judges it exactly as before: this binding and its own verdict.json with status PASS (QaSuite.SyncVerdict).
+    public static class QaObserved
+    {
+        public const string BindingFile = "launcher-binding.json";
+
+        // which instance and profiles a run judges, so a later sync never applies it anywhere else (review 2026-09-28)
+        public static Dictionary<string, object> Binding(string mo2Root, string qaProfile, string formalProfile)
+        {
+            return new Dictionary<string, object> { { "mo2_root", Path.GetFullPath(mo2Root) }, { "qa_profile", qaProfile }, { "formal_profile", formalProfile } };
+        }
+
+        // True when a run folder's binding names this MO2 instance and these two profiles, as the sync requires.
+        public static bool Bound(Dictionary<string, object> binding, string mo2Root, string qaProfile, string formalProfile)
+        {
+            return binding != null && !string.IsNullOrEmpty(mo2Root) && !string.IsNullOrEmpty(qaProfile) && !string.IsNullOrEmpty(formalProfile)
+                   && string.Equals(Json.Str(binding, "mo2_root"), Path.GetFullPath(mo2Root), StringComparison.OrdinalIgnoreCase)
+                   && Json.Str(binding, "qa_profile") == qaProfile && Json.Str(binding, "formal_profile") == formalProfile;
+        }
+
+        // Invoke-QaLaunch's arguments: no -Pilot, so no scenario runs; the formal-save check is mandatory there.
+        public static string Arguments(string script, string profile, string outDir, string baseline)
+        {
+            return "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\" -ProfileName \"" + profile + "\" -OutDir \"" + outDir +
+                   "\" -FormalSavesBaseline \"" + baseline + "\"";
+        }
+    }
+
+    // One run of the automated checks: the step that runs, the folder its attempt writes, and what follows its exit. MainForm
+    // starts the processes; this class only decides, so the decisions are tested (tests/CoreTests.cs).
+    public sealed class QaSuiteRun
+    {
+        public readonly string Dir, Profile, Mo2Root;
+        readonly List<string> statuses = new List<string>();  // one per finished step
+        readonly List<string> passed = new List<string>();    // the folder of each launch that passed
+        readonly List<object> attempts = new List<object>();  // every attempt: step, path, exit code, status
+        int attempt = 1;
+
+        public QaSuiteRun(string dir, string profile, string mo2Root) { Dir = dir; Profile = profile; Mo2Root = mo2Root; }
+
+        public bool Stopped { get; private set; }
+        public bool Finished { get; private set; }
+        public string LastStatus { get; private set; }
+        public int Step { get { return Math.Min(statuses.Count, QaSuite.Steps.Length - 1); } }  // index into QaSuite.Steps
+        public int Attempt { get { return attempt; } }
+
+        // Where the current attempt writes: a new launch folder, or roundtrip.json.
+        public string Current
+        {
+            get { return Step == 2 ? Path.Combine(Dir, QaSuite.RoundtripFile) : Path.Combine(Dir, QaSuite.AttemptDir(QaSuite.Steps[Step], attempt)); }
+        }
+
+        // result.json of the attempt of launch 0 or 1 that passed; the round trip compares these two.
+        public string LaunchResult(int step) { return Path.Combine(passed[step], "result.json"); }
+
+        // What follows the current attempt's exit: "retry" (the same step in a new folder, after the wait), "next" or "done"
+        // (Status says how the run ended). A stopped run ends STOPPED whatever the step reported.
+        public string AfterExit(int exitCode)
+        {
+            if (Finished) { return "done"; }
+            string status = Stopped ? "STOPPED"
+                            : Step == 2 ? QaSuite.RoundtripStatus(Current, LaunchResult(0), LaunchResult(1), exitCode)
+                            : QaSuite.LaunchStatus(Current, Profile, exitCode);
+            attempts.Add(new Dictionary<string, object> { { "step", QaSuite.Steps[Step] }, { "path", Current }, { "exit_code", exitCode }, { "status", status } });
+            LastStatus = status;
+            if (status == "NOT_STARTED")
+            {
+                if (attempt < QaSuite.MaxAttempts) { attempt++; return "retry"; }
+                status = "DEFER";  // the owner never stepped away long enough
+            }
+            return Record(status);
+        }
+
+        // The current step could not be started (the slot was taken, Python is missing, its folder already exists).
+        public string CouldNotStart()
+        {
+            if (Finished) { return "done"; }
+            attempts.Add(new Dictionary<string, object> { { "step", QaSuite.Steps[Step] }, { "path", Current }, { "status", "FAIL" }, { "not_started", "COULD_NOT_START" } });
+            LastStatus = "FAIL";
+            return Record("FAIL");
+        }
+
+        // Stop: with a step running, its exit ends the run (AfterExit); with nothing running, the run ends now.
+        public void Stop(bool stepRunning)
+        {
+            if (Finished) { return; }
+            Stopped = true;
+            if (!stepRunning) { LastStatus = "STOPPED"; Record("STOPPED"); }
+        }
+
+        string Record(string status)
+        {
+            if (status == "PASS" && statuses.Count < 2) { passed.Add(Current); }
+            statuses.Add(status);
+            attempt = 1;
+            if (status != "PASS" || statuses.Count == QaSuite.Steps.Length) { Finished = true; return "done"; }
+            return "next";
+        }
+
+        // RUNNING until the run ends; then STOPPED, PASS when every step ran and passed, or the first step that did not pass.
+        public string Status
+        {
+            get
+            {
+                if (!Finished) { return "RUNNING"; }
+                if (Stopped) { return "STOPPED"; }
+                foreach (string s in statuses) { if (s != "PASS") { return s; } }
+                return "PASS";
+            }
+        }
+
+        public Dictionary<string, object> Summary()
+        {
+            List<object> steps = new List<object>();
+            for (int i = 0; i < QaSuite.Steps.Length; i++)
+            {
+                steps.Add(new Dictionary<string, object> { { "step", QaSuite.Steps[i] }, { "status", i < statuses.Count ? statuses[i] : "NOT_RUN" } });
+            }
+            return new Dictionary<string, object> {
+                { "schema", "modops.qa-suite.v1" }, { "kind", "automated-checks" }, { "status", Status }, { "profile", Profile },
+                { "full_runtime_acceptance", false }, { "grants_profile_sync", false }, { "steps", steps }, { "attempts", attempts },
+                { "covers", QaSuite.Covers }, { "not_covered", QaSuite.NotCovered } };
         }
     }
 

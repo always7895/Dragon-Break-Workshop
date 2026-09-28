@@ -41,6 +41,15 @@ namespace SkyrimModOps
         readonly List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
         DateTime lastDownloadSeen = DateTime.MinValue;
 
+        // the one-click automated checks (QaSuiteRun): their steps run one after another; until the run ends nothing else may
+        // start, and a step's exit only counts for the run that started it
+        QaSuiteRun suite, suiteWaiting;
+        bool suiteStepStarting;
+        readonly System.Windows.Forms.Timer suiteTimer = new System.Windows.Forms.Timer();
+
+        // True while a command runs, an update cycle is open or the automated checks have not ended.
+        bool Occupied { get { return busy || autoMode || suite != null; } }
+
         public MainForm()
         {
             state = LauncherState.Load();
@@ -57,8 +66,20 @@ namespace SkyrimModOps
             output.BackColor = Color.FromArgb(250, 250, 251);
             retryTimer.Tick += delegate { retryTimer.Stop(); if (autoMode) { RunCycleAgain(); } };
             // a scheduled check never replaces a cycle that runs or waits for downloads (review 2026-09-28)
-            repeatTimer.Tick += delegate { repeatTimer.Stop(); if (!busy && !autoMode) { RunAuto(); } };
-            FormClosing += delegate { StopWatching(); KillRunning(); };
+            repeatTimer.Tick += delegate { repeatTimer.Stop(); if (!Occupied) { RunAuto(); } };
+            suiteTimer.Tick += delegate
+            {
+                suiteTimer.Stop();
+                QaSuiteRun run = suiteWaiting;
+                suiteWaiting = null;
+                if (run != null && run == suite) { ContinueSuite(run); }
+            };
+            FormClosing += delegate
+            {
+                StopWatching();
+                if (suite != null) { suite.Stop(false); FinishSuite(suite); }  // its folder records the stop
+                KillRunning();
+            };
             ResizeEnd += delegate { ResizeCards(); };  // a rebuild would drop unsaved input (review 2026-09-28)
             Build();
             Shown += delegate { Prepare(); };
@@ -344,7 +365,8 @@ namespace SkyrimModOps
         {
             lock (gate)
             {
-                if (busy) { Log(Lang.T("busy")); return false; }
+                // while the full runtime test is between steps only its own next step may start
+                if (busy || (suite != null && !suiteStepStarting)) { Log(Lang.T("busy")); return false; }
                 busy = true; cancelRequested = false;
             }
             Log("> " + shown);
@@ -409,6 +431,17 @@ namespace SkyrimModOps
         {
             autoMode = false;
             retryTimer.Stop();
+            suiteTimer.Stop();
+            suiteWaiting = null;
+            if (suite != null)
+            {
+                // A step that runs records the stop when its process exits, and the checks stay occupied until then, so a new
+                // run cannot take that exit for its own. Between steps there is no process: the run ends here.
+                bool stepRunning;
+                lock (gate) { stepRunning = busy; }
+                suite.Stop(stepRunning);
+                if (!stepRunning) { FinishSuite(suite); }
+            }
             repeatTimer.Stop();
             StopWatching();
             KillRunning();
@@ -439,7 +472,7 @@ namespace SkyrimModOps
         // cycle at a time: a second start while one runs or waits must not take over its routing (review 2026-09-28).
         void StartCycle(string first, string resume, string open, string file, bool runtime)
         {
-            if (busy || autoMode) { Log(Lang.T("busy")); return; }
+            if (Occupied) { Log(Lang.T("busy")); return; }
             StopWatching();
             needsYouInARow = 0;
             cycleResume = resume; cycleOpen = open; cycleFile = file;
@@ -573,26 +606,126 @@ namespace SkyrimModOps
 
         // ------------------------------------------------------------------ runtime QA
 
-        void RunQa(List<string> scenarios)
+        // The one-click automated checks (QaSuite): launch 1 loads the newest QA save, walks and saves; launch 2 continues it with
+        // the combat and stability scenarios; qa-roundtrip then checks launch 2 loaded launch 1's last save. Each step starts only
+        // after the previous one passed, and each launch passes Invoke-QaLaunch's owner-presence gate itself; the run folder's
+        // suite.json records every attempt. Not the full runtime acceptance: it never enables the profile sync.
+        void RunFullQa()
         {
             // a rejected request leaves no evidence behind (review 2026-09-28): ownership first, then the folder
-            if (busy || autoMode) { Log(Lang.T("busy")); ShowLog(); return; }
+            if (Occupied) { Log(Lang.T("busy")); ShowLog(); return; }
+            Settings s = Settings.Load();
+            string qa = Rules.Profiles()[0];
+            if (!Settings.DeciderOk(s.DeciderDir) || !File.Exists(Places.Baseline) || qa.Length == 0) { Log(Lang.T("qa.needs")); ShowLog(); return; }
+            if (!Settings.UsesLocalSaves(s.Mo2Root, qa)) { Log(Lang.T("qa.notisolated")); ShowLog(); return; }
+            string dir = NewRunFolder(Path.Combine(Places.Evidence, "qa"));
+            QaSuiteRun run = new QaSuiteRun(dir, qa, Path.GetFullPath(s.Mo2Root));
+            // which instance and profiles this run judges (review 2026-09-28), and the summary that marks the folder as these
+            // checks from the start, so the sync never takes it for a single launch
+            Json.WriteObject(Path.Combine(dir, QaBinding), new Dictionary<string, object> {
+                { "mo2_root", run.Mo2Root }, { "qa_profile", qa }, { "formal_profile", Rules.Profiles()[1] } });
+            WriteSuiteSummary(run);
+            suite = run;
+            Log("▶ " + Lang.T("qa.title"));
+            if (!StartSuiteStep(run))
+            {
+                // nothing started: a rejected request leaves no evidence behind
+                suite = null;
+                try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        // Starts the run's current step into a folder or file that must not exist yet; false when it could not start (nothing
+        // will call back). The launches use the root the binding names and keep Invoke-QaLaunch's owner-presence gate.
+        bool StartSuiteStep(QaSuiteRun run)
+        {
+            Log("▶ " + Lang.T("qa.step." + (run.Step + 1)) + (run.Attempt > 1 ? Lang.F("qa.attempt", run.Attempt) : ""));
+            string where = run.Current;
+            if (File.Exists(where) || Directory.Exists(where)) { Log(Lang.F("qa.folderexists", where)); return false; }
+            Action<int> exited = delegate(int code) { SuiteExited(run, code); };
+            suiteStepStarting = true;
+            try
+            {
+                if (run.Step == 2)
+                {
+                    return RunModops("--mo2 " + Quote(run.Mo2Root) + " qa-roundtrip --before \"" + run.LaunchResult(0) + "\" --after \"" + run.LaunchResult(1) +
+                                     "\" --profile \"" + run.Profile + "\" --json \"" + where + "\"", exited);
+                }
+                string[] pilots = run.Step == 0 ? QaSuite.FirstPilots : QaSuite.SecondPilots;
+                string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+                string script = Path.Combine(Places.Root, "scripts", "runtime", "Invoke-QaLaunch.ps1");
+                string args = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\" -ProfileName \"" + run.Profile + "\" -OutDir \"" + where +
+                              "\" -FormalSavesBaseline \"" + Places.Baseline + "\" -Pilot \"" + string.Join("|", pilots) + "\"";
+                Dictionary<string, string> pinned = new Dictionary<string, string> { { "MODOPS_MO2_ROOT", run.Mo2Root } };
+                return RunProcess(ps, args, "Invoke-QaLaunch.ps1 " + run.Profile + " " + string.Join("|", pilots), exited, false, pinned);
+            }
+            finally { suiteStepStarting = false; }
+        }
+
+        void SuiteExited(QaSuiteRun run, int code)
+        {
+            if (run != suite) { return; }  // the run already ended (the window is closing)
+            string step = Lang.T("qa.step." + (run.Step + 1));
+            string next = run.AfterExit(code);
+            Log(step + "：" + Lang.T("qa.status." + run.LastStatus));
+            WriteSuiteSummary(run);
+            if (next == "retry")
+            {
+                // nothing started: the same step again in a new folder once the owner may have stepped away
+                SetState(Lang.T("qa.waitidle"));
+                Log(Lang.T("qa.waitidle"));
+                suiteWaiting = run;
+                suiteTimer.Interval = QaSuite.RetryMinutes * 60 * 1000; suiteTimer.Start();
+                return;
+            }
+            if (next == "next") { ContinueSuite(run); } else { FinishSuite(run); }
+        }
+
+        // Starts the run's next step or attempt; one that cannot start ends the run as FAIL.
+        void ContinueSuite(QaSuiteRun run)
+        {
+            if (!StartSuiteStep(run)) { run.CouldNotStart(); FinishSuite(run); }
+        }
+
+        void WriteSuiteSummary(QaSuiteRun run)
+        {
+            try { Json.WriteObject(Path.Combine(run.Dir, QaSuite.SummaryFile), run.Summary()); }
+            catch (IOException ex) { Log(ex.Message); }
+            catch (UnauthorizedAccessException ex) { Log(ex.Message); }
+        }
+
+        void FinishSuite(QaSuiteRun run)
+        {
+            if (run != suite) { return; }
+            suite = null;
+            suiteWaiting = null;
+            suiteTimer.Stop();
+            WriteSuiteSummary(run);
+            string text = Lang.F("qa.result", Lang.T("qa.status." + run.Status), run.Dir);
+            Log(text);
+            SetState(text);
+            if (run.Status != "PASS") { ShowLog(); }
+        }
+
+        // The legacy single observed launch (QA page, advanced): 7ff06f03's RunQa with no scenario picked and the same checks. Its
+        // folder is a single launch, which the sync judges as before (QaObserved).
+        void RunQa()
+        {
+            // a rejected request leaves no evidence behind (review 2026-09-28): ownership first, then the folder
+            if (Occupied) { Log(Lang.T("busy")); ShowLog(); return; }
             Settings s = Settings.Load();
             string qa = Rules.Profiles()[0];
             if (!Settings.DeciderOk(s.DeciderDir) || !File.Exists(Places.Baseline) || qa.Length == 0) { Log(Lang.T("qa.needs")); ShowLog(); return; }
             if (!Settings.UsesLocalSaves(s.Mo2Root, qa)) { Log(Lang.T("qa.notisolated")); ShowLog(); return; }
             string root = Path.GetFullPath(s.Mo2Root);
             string outDir = NewRunFolder(Path.Combine(Places.Evidence, "qa"));
-            // which instance and profiles this launch judges, so a later sync never applies it anywhere else (review 2026-09-28)
-            Json.WriteObject(Path.Combine(outDir, QaBinding), new Dictionary<string, object> {
-                { "mo2_root", root }, { "qa_profile", qa }, { "formal_profile", Rules.Profiles()[1] } });
+            Json.WriteObject(Path.Combine(outDir, QaBinding), QaObserved.Binding(root, qa, Rules.Profiles()[1]));
             string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
             string script = Path.Combine(Places.Root, "scripts", "runtime", "Invoke-QaLaunch.ps1");
-            string args = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\" -ProfileName \"" + qa + "\" -OutDir \"" + outDir +
-                          "\" -FormalSavesBaseline \"" + Places.Baseline + "\"" + (scenarios.Count > 0 ? " -Pilot \"" + string.Join("|", scenarios.ToArray()) + "\"" : "");
             // the launch uses the root its binding names, not whatever the settings file says when PowerShell reads it
             Dictionary<string, string> pinned = new Dictionary<string, string> { { "MODOPS_MO2_ROOT", root } };
-            if (!RunProcess(ps, args, "Invoke-QaLaunch.ps1 " + qa + " " + string.Join("|", scenarios.ToArray()), null, false, pinned))
+            Log("▶ " + Lang.T("qa.legacy.run"));
+            if (!RunProcess(ps, QaObserved.Arguments(script, qa, outDir, Places.Baseline), "Invoke-QaLaunch.ps1 " + qa, null, false, pinned))
             {
                 try { Directory.Delete(outDir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
@@ -611,7 +744,7 @@ namespace SkyrimModOps
             }
         }
 
-        const string QaBinding = "launcher-binding.json";  // written by RunQa next to the launch's verdict
+        const string QaBinding = QaObserved.BindingFile;  // written by RunFullQa and RunQa into the run folder
 
         // ------------------------------------------------------------------ helpers
 

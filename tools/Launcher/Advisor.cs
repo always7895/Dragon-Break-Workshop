@@ -156,7 +156,7 @@ namespace SkyrimModOps
         void PrepareTrial()
         {
             // a command may be rewriting the main profile's lists right now (profile-sync): never copy a half-written profile
-            if (busy || autoMode) { Log(Lang.T("busy")); ShowLog(); return; }
+            if (Occupied) { Log(Lang.T("busy")); ShowLog(); return; }
             string[] prof = Rules.Profiles();
             Settings s = Settings.Load();
             if (prof[1].Length == 0 || !Settings.IsMo2(s.Mo2Root)) { Log(Lang.T("settings.needprofiles")); ShowLog(); return; }
