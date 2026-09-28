@@ -19,7 +19,9 @@ instance you care about, and keep backups: several commands move, replace or del
 3. Under Settings, pick your main profile and press "Create a QA profile from the main profile" (a copy without saves that
    uses its own save folder), then "Create formal-save baseline" if you want runtime QA.
    在「設定」選擇正式設定檔，按「從正式設定檔建立測試用設定檔」；要做實機測試再按「建立正式存檔基準」。
-4. On Home, press "Start full automatic update". It updates the QA profile, verifies it, and only then copies the lists to
+4. To add a mod, open "Add a mod", paste its Nexus URL and follow the recommendation: install into the QA profile (verified,
+   then synced) or into a separate trial profile. 要新增模組，到「安裝模組」貼上 Nexus 網址，依建議安裝到測試用設定檔或試用設定檔。
+5. On Home, press "Start full automatic update". It updates the QA profile, verifies it, and only then copies the lists to
    the main profile. When Nexus files need a click on the website (accounts without Premium), the pages open and the
    update resumes by itself once the files are in your Downloads folder.
    在「首頁」按「開始全自動更新」：先更新並驗證測試用設定檔，通過後才同步到正式設定檔；需要在 Nexus 網頁按下載時會自動開頁，
@@ -56,6 +58,7 @@ live in `config/modops-rules.json`; edit `qa_profile` and `formal_profile` first
 | `python tools/modops.py auto` | Everything in one command: hardware, display settings, Nexus and GitHub updates, then `update-cycle`; run it again to resume after a manual step |
 | `python tools/modops.py update-cycle` / `next` / `status` | A whole update (install, reconcile, carry-over, config merge, overlays, zh-TW, generators, runtime QA, profile sync, cleanup) with gating, rollback and resume |
 | `python tools/modops.py skse-scan` | Predict which SKSE plugin DLLs the loader refuses on the installed runtime |
+| `python tools/modops.py mod-check <Nexus URL or id>` | Before installing a mod: its requirements, game-1.7 notes, your rules, a verdict and whether to try it in a separate profile first |
 | `python tools/modops.py nexus-check` / `github-check` | Newer files on Nexus and newer GitHub releases of installed mods |
 | `python tools/modops.py install` / `install-list` / `fetch-github` | Install archives with fail-closed FOMOD selection, an SKSE gate and rollback |
 | `python tools/modops.py plugins-check` | Missing or late masters, plugins missing from `plugins.txt` |

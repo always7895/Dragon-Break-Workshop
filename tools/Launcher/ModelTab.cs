@@ -1,5 +1,6 @@
-// The translation model tab (formerly the separate model picker): local OpenAI-compatible servers are detected, cloud
-// providers take the user's own key. Writes %APPDATA%\SkyrimModOps\model.json, which tools/modops.py reads.
+// The models page: the text model the toolkit translates with (local servers found on their usual ports, any local endpoint,
+// or a cloud provider with the user's own key; saved to %APPDATA%\SkyrimModOps\model.json, which tools/modops.py reads) and
+// the System-One vision model runtime QA drives the game with.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -79,53 +80,105 @@ namespace SkyrimModOps
         readonly TextBox baseUrlBox = new TextBox();
         readonly ComboBox cloudModelBox = new ComboBox();
         readonly TextBox keyBox = new TextBox();
+        readonly TextBox customBox = new TextBox();
         readonly Label currentLabel = new Label();
         Candidate selected;
         string savedKeyBlob;
 
         public ModelTab(MainForm host) { this.host = host; }
 
-        public TabPage Page()
+        public void Render(FlowLayoutPanel flow, int width)
         {
-            TabPage page = new TabPage(Lang.T("tab.model")) { Padding = Ui.Pd(10), AutoScroll = true };
-            GroupBox local = new GroupBox { Text = Lang.T("model.local"), Location = Ui.Pt(10, 8), Size = Ui.Sz(920, 170), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            localList.View = View.Details; localList.FullRowSelect = true; localList.MultiSelect = false; localList.HideSelection = false;
-            localList.Location = Ui.Pt(10, 24); localList.Size = Ui.Sz(760, 136); localList.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            // column widths are not part of Control.Scale, so they follow the screen's DPI here
-            localList.Columns.Add(Lang.T("model.col.source"), Ui.S(230)); localList.Columns.Add(Lang.T("model.col.endpoint"), Ui.S(220));
-            localList.Columns.Add(Lang.T("model.col.model"), Ui.S(280));
-            localList.SelectedIndexChanged += delegate { if (localList.SelectedItems.Count == 1) { Select((Candidate)localList.SelectedItems[0].Tag); } };
-            Button detect = new Button { Text = Lang.T("model.redetect"), Location = Ui.Pt(780, 24), Size = Ui.Sz(130, 32), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            detect.Click += delegate { Detect(); };
-            local.Controls.Add(localList); local.Controls.Add(detect);
+            int inner = width - Ui.S(40);
+            FlowLayoutPanel text = Theme.Card(flow, Lang.T("model.text"), width);
+            text.Controls.Add(Theme.Muted(Lang.T("model.text.intro"), inner));
+            currentLabel.AutoSize = true; currentLabel.ForeColor = Theme.Text; currentLabel.Font = new Font(Theme.FontName, 10F, FontStyle.Bold);
+            currentLabel.MaximumSize = new Size(inner, 0); currentLabel.Margin = Ui.Pd(0, 0, 0, 8); currentLabel.Tag = "flex";
+            text.Controls.Add(currentLabel);
 
-            GroupBox cloud = new GroupBox { Text = Lang.T("model.cloud"), Location = Ui.Pt(10, 184), Size = Ui.Sz(920, 150), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            cloud.Controls.Add(new Label { Text = Lang.T("model.provider"), Location = Ui.Pt(10, 30), AutoSize = true });
-            providerBox.DropDownStyle = ComboBoxStyle.DropDownList; providerBox.Location = Ui.Pt(110, 26); providerBox.Size = Ui.Sz(220, 28);
+            text.Controls.Add(Section(Lang.T("model.local")));
+            localList.View = View.Details; localList.FullRowSelect = true; localList.MultiSelect = false; localList.HideSelection = false;
+            localList.Size = new Size(inner, Ui.S(150)); localList.BorderStyle = BorderStyle.FixedSingle; localList.Tag = "flex";
+            localList.Columns.Add(Lang.T("model.col.source"), Ui.S(230)); localList.Columns.Add(Lang.T("model.col.endpoint"), Ui.S(240));
+            localList.Columns.Add(Lang.T("model.col.model"), Math.Max(Ui.S(200), inner - Ui.S(480)));
+            localList.SelectedIndexChanged += delegate { if (localList.SelectedItems.Count == 1) { Select((Candidate)localList.SelectedItems[0].Tag); } };
+            text.Controls.Add(localList);
+            FlowLayoutPanel localRow = Theme.Row();
+            Button detect = Theme.Secondary(Lang.T("model.redetect"));
+            detect.Click += delegate { Detect(); };
+            customBox.Width = Math.Max(Ui.S(140), Math.Min(Ui.S(300), inner - Ui.S(400))); customBox.Text = "http://127.0.0.1:"; customBox.Tag = "flex";
+            Button probe = Theme.Secondary(Lang.T("model.probe"));
+            probe.Click += delegate { Probe(customBox.Text.Trim().TrimEnd('/'), Lang.T("model.customsrc")); };
+            localRow.Controls.Add(detect);
+            localRow.Controls.Add(new Label { Text = Lang.T("model.custom.local"), AutoSize = true, ForeColor = Theme.Text, Margin = Ui.Pd(12, 8, 6, 0) });
+            localRow.Controls.Add(customBox); localRow.Controls.Add(probe);
+            text.Controls.Add(localRow);
+
+            text.Controls.Add(Section(Lang.T("model.cloud")));
+            FlowLayoutPanel cloudRow = Theme.Row();
+            providerBox.DropDownStyle = ComboBoxStyle.DropDownList; providerBox.Width = Ui.S(200);
             foreach (string[] p in CloudProviders) { providerBox.Items.Add(p[0].Length > 0 ? p[0] : Lang.T("model.custom")); }
             providerBox.SelectedIndexChanged += delegate { baseUrlBox.Text = CloudProviders[providerBox.SelectedIndex][1]; };
-            cloud.Controls.Add(new Label { Text = Lang.T("model.endpoint"), Location = Ui.Pt(345, 30), AutoSize = true });
-            baseUrlBox.Location = Ui.Pt(420, 26); baseUrlBox.Size = Ui.Sz(490, 28); baseUrlBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            cloud.Controls.Add(new Label { Text = Lang.T("model.key"), Location = Ui.Pt(10, 66), AutoSize = true });
-            keyBox.UseSystemPasswordChar = true; keyBox.Location = Ui.Pt(110, 62); keyBox.Size = Ui.Sz(400, 28);
-            Button listModels = new Button { Text = Lang.T("model.list"), Location = Ui.Pt(520, 60), Size = Ui.Sz(150, 32) };
+            baseUrlBox.Width = Math.Max(Ui.S(260), inner - Ui.S(260)); baseUrlBox.Tag = "flex";
+            cloudRow.Controls.Add(providerBox); cloudRow.Controls.Add(baseUrlBox);
+            text.Controls.Add(cloudRow);
+            FlowLayoutPanel keyRow = Theme.Row();
+            keyBox.UseSystemPasswordChar = true; keyBox.Width = Math.Max(Ui.S(140), Math.Min(Ui.S(320), inner - Ui.S(260))); keyBox.Tag = "flex";
+            Button listModels = Theme.Secondary(Lang.T("model.list"));
             listModels.Click += delegate { LoadCloudModels(); };
-            cloud.Controls.Add(new Label { Text = Lang.T("model.model"), Location = Ui.Pt(10, 104), AutoSize = true });
-            cloudModelBox.Location = Ui.Pt(110, 100); cloudModelBox.Size = Ui.Sz(560, 28);
-            Button useCloud = new Button { Text = Lang.T("model.usecloud"), Location = Ui.Pt(680, 98), Size = Ui.Sz(200, 32) };
+            keyRow.Controls.Add(new Label { Text = Lang.T("model.key"), AutoSize = true, ForeColor = Theme.Text, Margin = Ui.Pd(0, 8, 6, 0) });
+            keyRow.Controls.Add(keyBox); keyRow.Controls.Add(listModels);
+            text.Controls.Add(keyRow);
+            FlowLayoutPanel useRow = Theme.Row();
+            cloudModelBox.Width = Math.Max(Ui.S(160), Math.Min(Ui.S(420), inner - Ui.S(240))); cloudModelBox.Tag = "flex";
+            Button useCloud = Theme.Secondary(Lang.T("model.usecloud"));
             useCloud.Click += delegate { UseCloud(); };
-            cloud.Controls.AddRange(new Control[] { providerBox, baseUrlBox, keyBox, listModels, cloudModelBox, useCloud });
+            useRow.Controls.Add(cloudModelBox); useRow.Controls.Add(useCloud);
+            text.Controls.Add(useRow);
 
-            currentLabel.Location = Ui.Pt(10, 342); currentLabel.Size = Ui.Sz(920, 24);
-            FlowLayoutPanel buttons = new FlowLayoutPanel { Location = Ui.Pt(10, 370), Size = Ui.Sz(920, 40) };
-            Button test = new Button { Text = Lang.T("model.test"), AutoSize = true }; test.Click += delegate { TestSelected(); };
-            Button save = new Button { Text = Lang.T("model.save"), AutoSize = true }; save.Click += delegate { Save(); };
-            buttons.Controls.Add(test); buttons.Controls.Add(save);
-            page.Controls.AddRange(new Control[] { local, cloud, currentLabel, buttons });
+            FlowLayoutPanel buttons = Theme.Row();
+            buttons.Margin = Ui.Pd(0, 14, 0, 0);
+            Button save = Theme.Primary(Lang.T("model.save")); save.Click += delegate { Save(); };
+            Button test = Theme.Secondary(Lang.T("model.test")); test.Click += delegate { TestSelected(); };
+            buttons.Controls.Add(save); buttons.Controls.Add(test);
+            text.Controls.Add(buttons);
             providerBox.SelectedIndex = 0;
             LoadConfig();
-            page.Enter += delegate { if (localList.Items.Count == 0) { Detect(); } };
-            return page;
+            Detect();
+
+            FlowLayoutPanel vision = Theme.Card(flow, Lang.T("model.vision"), width);
+            vision.Controls.Add(Theme.Muted(Lang.T("model.vision.intro"), inner));
+            Settings s = Settings.Load();
+            string dir = s.DeciderDir;
+            bool hasDir = dir.Length > 0 && Directory.Exists(dir);
+            bool hasModel = hasDir && Directory.Exists(Path.Combine(dir, "model"));
+            bool hasPython = hasDir && File.Exists(Path.Combine(dir, ".venv", "Scripts", "python.exe"));
+            vision.Controls.Add(Theme.Line("●  " + Lang.T("model.vision.dir") + "：" + (dir.Length > 0 ? dir : Lang.T("missing")), hasDir ? Theme.Good : Theme.Grey, inner));
+            vision.Controls.Add(Theme.Line("●  " + Lang.T("model.vision.model"), hasModel ? Theme.Good : Theme.Grey, inner));
+            vision.Controls.Add(Theme.Line("●  " + Lang.T("model.vision.python"), hasPython ? Theme.Good : Theme.Grey, inner));
+            FlowLayoutPanel visionRow = Theme.Row();
+            Button pick = Theme.Secondary(Lang.T("model.vision.pick"));
+            pick.Click += delegate
+            {
+                using (FolderBrowserDialog d = new FolderBrowserDialog { SelectedPath = dir })
+                {
+                    if (d.ShowDialog() != DialogResult.OK) { return; }
+                    Settings current = Settings.Load();
+                    if (current.Invalid) { host.Log(Lang.T("settings.invalid") + Places.SettingsFile); return; }
+                    current.DeciderDir = d.SelectedPath;
+                    current.Save();
+                    host.ShowPage("models");
+                }
+            };
+            Button qa = Theme.Secondary(Lang.T("model.vision.qa"));
+            qa.Click += delegate { host.ShowPage("qa"); };
+            visionRow.Controls.Add(pick); visionRow.Controls.Add(qa);
+            vision.Controls.Add(visionRow);
+        }
+
+        static Label Section(string text)
+        {
+            return new Label { Text = text, AutoSize = true, ForeColor = Theme.Text, Font = new Font(Theme.FontName, 10F, FontStyle.Bold), Margin = Ui.Pd(0, 12, 0, 4) };
         }
 
         void Select(Candidate c)
@@ -138,25 +191,26 @@ namespace SkyrimModOps
         void Detect()
         {
             localList.Items.Clear();
-            host.Log(Lang.T("model.detecting"));
+            foreach (string[] server in LocalServers) { Probe("http://127.0.0.1:" + server[1] + "/v1", server[0]); }
+        }
+
+        // Lists the models an OpenAI-compatible endpoint serves; only loopback addresses count as local.
+        void Probe(string baseUrl, string source)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out uri) || !uri.IsLoopback) { host.Log(Lang.T("model.notlocal")); return; }
+            if (!baseUrl.EndsWith("/v1")) { baseUrl += "/v1"; }
             ThreadPool.QueueUserWorkItem(delegate
             {
-                int found = 0;
-                foreach (string[] server in LocalServers)
+                try
                 {
-                    string baseUrl = "http://127.0.0.1:" + server[1] + "/v1";
-                    try
+                    foreach (string id in Net.ModelIds(Net.Request(baseUrl + "/models", "GET", null, null, null, 1500)))
                     {
-                        foreach (string id in Net.ModelIds(Net.Request(baseUrl + "/models", "GET", null, null, null, 1500)))
-                        {
-                            Candidate c = new Candidate { Source = server[0], BaseUrl = baseUrl, Model = id, Remote = false, Provider = "local" };
-                            found++;
-                            localList.BeginInvoke(new Action(delegate { localList.Items.Add(new ListViewItem(new[] { c.Source, c.BaseUrl, c.Model }) { Tag = c }); }));
-                        }
+                        Candidate c = new Candidate { Source = source, BaseUrl = baseUrl, Model = id, Remote = false, Provider = "local" };
+                        if (localList.IsHandleCreated) { localList.BeginInvoke(new Action(delegate { localList.Items.Add(new ListViewItem(new[] { c.Source, c.BaseUrl, c.Model }) { Tag = c }); })); }
                     }
-                    catch (Exception) { }
                 }
-                host.Log(found == 0 ? Lang.T("model.nonefound") : Lang.F("model.found", found));
+                catch (Exception) { if (source == Lang.T("model.customsrc")) { host.Log(Lang.T("model.fail") + baseUrl); } }
             });
         }
 

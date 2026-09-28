@@ -1,4 +1,5 @@
-// Skyrim ModOps launcher window: one place for the whole toolkit, in Traditional Chinese or English.
+// Skyrim ModOps launcher window: the shell (navigation, page host, collapsible log), running commands and the automation
+// that drives update cycles. The pages themselves are in Pages.cs, Advisor.cs and ModelTab.cs.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -11,7 +12,7 @@ using System.Windows.Forms;
 
 namespace SkyrimModOps
 {
-    public class MainForm : Form
+    public partial class MainForm : Form
     {
         readonly Dictionary<string, object> state;
         string python;
@@ -20,21 +21,25 @@ namespace SkyrimModOps
         readonly object gate = new object();
         bool busy, cancelRequested, lastRunWithoutRuntime;
         JobObject job;
+
+        // shell
         readonly TextBox output = new TextBox();
         readonly Label stateLabel = new Label();
-        TabControl tabs;
-        int tabIndex;
+        Panel content, logPanel;
+        FlowLayoutPanel pageFlow;
+        Label pageTitle;
+        readonly Dictionary<string, NavButton> nav = new Dictionary<string, NavButton>();
+        string page = "home";
+        static readonly string[] Pages = { "home", "advisor", "tools", "models", "qa", "settings" };
 
-        // automation
+        // automation: one update cycle driven to its end; auto, a mod install and a trial profile differ only in these
         bool autoMode;
         int needsYouInARow;
+        string cycleResume, cycleOpen, cycleFile;
         readonly System.Windows.Forms.Timer retryTimer = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer repeatTimer = new System.Windows.Forms.Timer();
         readonly List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
         DateTime lastDownloadSeen = DateTime.MinValue;
-        CheckBox runtimeBox, watchBox;
-        NumericUpDown repeatHours;
-        Button startButton;
 
         public MainForm()
         {
@@ -42,265 +47,150 @@ namespace SkyrimModOps
             object lang;
             Lang.English = state.TryGetValue("language", out lang) ? Convert.ToString(lang) == "en"
                                                                      : !CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
-            Font = new Font(Lang.English ? "Segoe UI" : "Microsoft JhengHei UI", 10F);
             using (Graphics g = CreateGraphics()) { Ui.K = Math.Max(1f, g.DpiX / 96f); }
-            ClientSize = Ui.Sz(1000, 840);
-            MinimumSize = Ui.Sz(880, 700);
+            ClientSize = Ui.Sz(1100, 800);
+            MinimumSize = Ui.Sz(900, 640);
             StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Theme.Page;
             output.Multiline = true; output.ReadOnly = true; output.ScrollBars = ScrollBars.Both; output.WordWrap = false;
-            output.Font = new Font("Consolas", 9.5F); output.Dock = DockStyle.Fill;
-            retryTimer.Tick += delegate { retryTimer.Stop(); if (autoMode) { RunAuto(); } };
-            repeatTimer.Tick += delegate { repeatTimer.Stop(); if (running == null) { autoMode = true; RunAuto(); } };
+            output.Font = new Font("Consolas", 9.5F); output.Dock = DockStyle.Fill; output.BorderStyle = BorderStyle.None;
+            output.BackColor = Color.FromArgb(250, 250, 251);
+            retryTimer.Tick += delegate { retryTimer.Stop(); if (autoMode) { RunCycleAgain(); } };
+            // a scheduled check never replaces a cycle that runs or waits for downloads (review 2026-09-28)
+            repeatTimer.Tick += delegate { repeatTimer.Stop(); if (!busy && !autoMode) { RunAuto(); } };
             FormClosing += delegate { StopWatching(); KillRunning(); };
+            ResizeEnd += delegate { ResizeCards(); };  // a rebuild would drop unsaved input (review 2026-09-28)
             Build();
             Shown += delegate { Prepare(); };
         }
 
-        // ------------------------------------------------------------------ layout
+        // ------------------------------------------------------------------ shell
 
         void Build()
         {
             SuspendLayout();
             Controls.Clear();
+            nav.Clear();
+            Font = Theme.Body;
             Text = Lang.T("title");
-            SplitContainer split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, FixedPanel = FixedPanel.Panel2 };
-            tabs = new TabControl { Dock = DockStyle.Fill };
-            tabs.TabPages.Add(HomeTab()); tabs.TabPages.Add(ToolsTab()); tabs.TabPages.Add(new ModelTab(this).Page());
-            tabs.TabPages.Add(QaTab()); tabs.TabPages.Add(SettingsTab());
-            tabs.SelectedIndex = Math.Min(tabIndex, tabs.TabCount - 1);
-            split.Panel1.Controls.Add(tabs);
-            Panel bottom = new Panel { Dock = DockStyle.Fill };
-            stateLabel.Dock = DockStyle.Top; stateLabel.Height = Ui.S(28); stateLabel.TextAlign = ContentAlignment.MiddleLeft;
-            stateLabel.Font = new Font(Font, FontStyle.Bold);
-            bottom.Controls.Add(output); bottom.Controls.Add(stateLabel);
-            split.Panel2.Controls.Add(bottom);
-            Controls.Add(split);
-            split.Size = ClientSize;  // docking lays it out later; the distance below needs the real height now
-            split.SplitterDistance = Math.Max(100, ClientSize.Height - Ui.S(220));
+
+            Panel side = new Panel { Dock = DockStyle.Left, Width = Ui.S(210), BackColor = Theme.Nav };
+            Button language = new NavButton(Lang.English ? "中文" : "English") { Dock = DockStyle.Bottom };
+            language.Click += delegate { SetLanguage(!Lang.English); };
+            side.Controls.Add(language);
+            for (int i = Pages.Length - 1; i >= 0; i--)
+            {
+                string key = Pages[i];
+                NavButton b = new NavButton(Lang.T("nav." + key));
+                b.Click += delegate { ShowPage(key); };
+                nav[key] = b;
+                side.Controls.Add(b);
+            }
+            Panel brand = new Panel { Dock = DockStyle.Top, Height = Ui.S(86), BackColor = Theme.Nav };
+            brand.Controls.Add(new Label { Text = Lang.T("brand.sub"), ForeColor = Theme.NavText, Font = Theme.Small, AutoSize = true, Location = Ui.Pt(20, 50) });
+            brand.Controls.Add(new Label { Text = "Skyrim ModOps", ForeColor = Color.White, Font = new Font(Theme.FontName, 15F, FontStyle.Bold), AutoSize = true, Location = Ui.Pt(18, 18) });
+            side.Controls.Add(brand);
+
+            Panel main = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Page };
+            logPanel = new Panel { Dock = DockStyle.Bottom, Height = Ui.S(210), Visible = Flag("log_open", false), BackColor = Theme.Surface };
+            logPanel.Controls.Add(output);
+            Panel status = new Panel { Dock = DockStyle.Bottom, Height = Ui.S(42), BackColor = Theme.Surface, Padding = Ui.Pd(16, 0, 10, 0) };
+            status.Paint += (s, e) => { using (Pen p = new Pen(Theme.Border)) { e.Graphics.DrawLine(p, 0, 0, status.Width, 0); } };
+            Button toggle = Theme.Secondary(Lang.T("log.toggle"));
+            toggle.Dock = DockStyle.Right; toggle.Margin = Padding.Empty;
+            toggle.Click += delegate { logPanel.Visible = !logPanel.Visible; state["log_open"] = logPanel.Visible; LauncherState.Save(state); };
+            stateLabel.Dock = DockStyle.Fill; stateLabel.TextAlign = ContentAlignment.MiddleLeft; stateLabel.ForeColor = Theme.Text;
+            stateLabel.Font = new Font(Theme.FontName, 10F, FontStyle.Bold);
+            status.Controls.Add(stateLabel); status.Controls.Add(toggle);
+            pageTitle = new Label { Dock = DockStyle.Top, Height = Ui.S(64), Font = Theme.Heading, ForeColor = Theme.Text, Padding = Ui.Pd(28, 20, 0, 0) };
+            content = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = Ui.Pd(28, 4, 28, 20), BackColor = Theme.Page };
+            main.Controls.Add(content); main.Controls.Add(pageTitle); main.Controls.Add(logPanel); main.Controls.Add(status);
+            Controls.Add(main); Controls.Add(side);
             ResumeLayout();
             if (running == null && !autoMode) { SetState(Lang.T("state.ready")); }
+            ShowPage(page);
         }
 
-        TabPage HomeTab()
+        void SetLanguage(bool english)
         {
-            TabPage page = new TabPage(Lang.T("tab.home")) { Padding = Ui.Pd(10) };
-            FlowLayoutPanel flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
-            flow.Controls.Add(new Label { Text = Lang.T("auto.intro"), AutoSize = true, MaximumSize = Ui.Sz(920, 0) });
-            FlowLayoutPanel row = new FlowLayoutPanel { AutoSize = true, Margin = Ui.Pd(0, 10, 0, 6) };
-            startButton = new Button { Text = Lang.T("auto.start"), AutoSize = true, Padding = Ui.Pd(10, 4, 10, 4), Font = new Font(Font.FontFamily, 12F, FontStyle.Bold) };
-            startButton.Click += delegate { autoMode = true; needsYouInARow = 0; RunAuto(); };
-            Button stop = new Button { Text = Lang.T("auto.stop"), AutoSize = true, Padding = Ui.Pd(10, 4, 10, 4) };
-            stop.Click += delegate { StopAll(); };
-            row.Controls.Add(startButton); row.Controls.Add(stop);
-            flow.Controls.Add(row);
-            runtimeBox = new CheckBox { Text = Lang.T("auto.runtime"), AutoSize = true, Checked = Flag("runtime", true) };
-            runtimeBox.CheckedChanged += delegate { state["runtime"] = runtimeBox.Checked; LauncherState.Save(state); };
-            watchBox = new CheckBox { Text = Lang.T("auto.watch"), AutoSize = true, Checked = Flag("watch", true) };
-            watchBox.CheckedChanged += delegate { state["watch"] = watchBox.Checked; LauncherState.Save(state); };
-            flow.Controls.Add(runtimeBox); flow.Controls.Add(watchBox);
-            FlowLayoutPanel repeat = new FlowLayoutPanel { AutoSize = true };
-            repeatHours = new NumericUpDown { Minimum = 0, Maximum = 168, Width = Ui.S(70), Value = Number("repeat_hours", 0) };
-            repeatHours.ValueChanged += delegate { state["repeat_hours"] = (int)repeatHours.Value; LauncherState.Save(state); };
-            repeat.Controls.Add(new Label { Text = Lang.T("auto.repeat"), AutoSize = true, Margin = Ui.Pd(3, 6, 3, 0) }); repeat.Controls.Add(repeatHours);
-            flow.Controls.Add(repeat);
-            flow.Controls.Add(new Label { Text = Lang.T("check.title"), AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = Ui.Pd(0, 12, 0, 4) });
-            foreach (string[] c in Checks())
+            Lang.English = english;
+            state["language"] = english ? "en" : "zh-TW";
+            LauncherState.Save(state);
+            Build();
+        }
+
+        // The width a card may use in the page area (the page scrolls vertically only).
+        int CardWidth { get { return Math.Max(Ui.S(520), content.ClientSize.Width - content.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth); } }
+
+        public void ShowPage(string key)
+        {
+            page = key;
+            foreach (KeyValuePair<string, NavButton> kv in nav) { kv.Value.Selected = kv.Key == key; }
+            pageTitle.Text = Lang.T("nav." + key);
+            content.SuspendLayout();
+            content.Controls.Clear();
+            pageFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Location = new Point(content.Padding.Left, content.Padding.Top),
+                                             BackColor = Theme.Page };
+            content.Controls.Add(pageFlow);
+            int w = CardWidth;
+            switch (key)
             {
-                flow.Controls.Add(new Label { Text = (c[1] == "ok" ? "✔ " : c[1] == "optional" ? "○ " : "✘ ") + Lang.T(c[0]) + "：" + c[2], AutoSize = true,
-                                              ForeColor = c[1] == "ok" ? Color.DarkGreen : c[1] == "optional" ? Color.DimGray : Color.Firebrick });
+                case "advisor": AdvisorPage(pageFlow, w); break;
+                case "tools": ToolsPage(pageFlow, w); break;
+                case "models": new ModelTab(this).Render(pageFlow, w); break;
+                case "qa": QaPage(pageFlow, w); break;
+                case "settings": SettingsPage(pageFlow, w); break;
+                default: HomePage(pageFlow, w); break;
             }
-            page.Controls.Add(flow);
-            return page;
+            content.ResumeLayout();
         }
 
-        TabPage ToolsTab()
+        // Cards follow the window's width in place; their contents keep whatever the user typed.
+        void ResizeCards()
         {
-            TabPage page = new TabPage(Lang.T("tab.tools")) { Padding = Ui.Pd(10) };
-            FlowLayoutPanel flow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true };
-            string qa = Rules.Profiles()[0];
-            string[][] commands = {
-                new[] { "status", "status", "目前狀態（設定檔、進行中的更新）", "Status (profiles, open update)" },
-                new[] { "next", "next", "下一步該執行的指令", "The one next command" },
-                new[] { "hardware", "hardware", "偵測硬體與建議設定", "Detect hardware and tier" },
-                new[] { "settings-check", "settings-check --profile \"" + qa + "\"", "檢查顯示設定（SSE Display Tweaks）", "Check display settings" },
-                new[] { "skse-scan", "skse-scan --profile \"" + qa + "\"", "預測哪些 SKSE 外掛會被拒絕", "Predict refused SKSE plugins" },
-                new[] { "nexus-check", "nexus-check --profile \"" + qa + "\" --newer-only", "列出 Nexus 上的新版本（含停用的模組）", "Newer Nexus files (incl. disabled mods)" },
-                new[] { "github-check", "github-check --profile \"" + qa + "\"", "列出 GitHub 上的新版本", "Newer GitHub releases" },
-                new[] { "plugins-check", "plugins-check --profile \"" + qa + "\"", "檢查外掛主檔與順序", "Check plugin masters and order" },
-                new[] { "zhtw-check", "zhtw-check --profile \"" + qa + "\"", "找出未翻譯或非繁體的字串", "Untranslated or non-Traditional strings" },
-                new[] { "open-downloads", "open-downloads", "開啟還沒下載的 Nexus 檔案頁面", "Open the Nexus pages still to download" },
-                new[] { "backup", "backup-local --apply", "備份本機與翻譯模組", "Back up local and translation mods" },
-                new[] { "verify", "backup-local --verify", "核對備份", "Verify the backup" } };
-            foreach (string[] c in commands)
+            if (pageFlow == null) { return; }
+            int w = CardWidth;
+            foreach (Control c in pageFlow.Controls)
             {
-                string args = c[1];
-                Button b = new Button { Text = c[0] + "\n" + (Lang.English ? c[3] : c[2]), Size = Ui.Sz(300, 58), TextAlign = ContentAlignment.MiddleLeft };
-                b.Click += delegate { RunModops(args, null); };
-                flow.Controls.Add(b);
+                if ((c.Tag as string) != "card") { continue; }
+                int delta = w - c.MinimumSize.Width;
+                c.MinimumSize = new Size(w, 0); c.MaximumSize = new Size(w, 0);
+                if (delta != 0) { Stretch(c, delta); }
             }
-            FlowLayoutPanel custom = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-            TextBox box = new TextBox { Width = Ui.S(440) };
-            Button run = new Button { Text = Lang.T("tools.run"), AutoSize = true };
-            run.Click += delegate { if (box.Text.Trim().Length > 0) { RunModops(box.Text.Trim(), null); } };
-            custom.Controls.Add(new Label { Text = Lang.T("tools.custom"), AutoSize = true, Margin = Ui.Pd(3, 8, 3, 0) });
-            custom.Controls.Add(box); custom.Controls.Add(run);
-            flow.Controls.Add(custom);
-            page.Controls.Add(flow);
-            return page;
         }
 
-        TabPage QaTab()
+        // Controls built to fill a card's width (tagged "flex") grow or shrink with it: wrapping text by its limit, the rest
+        // by its width.
+        static void Stretch(Control parent, int delta)
         {
-            TabPage page = new TabPage(Lang.T("tab.qa")) { Padding = Ui.Pd(10) };
-            FlowLayoutPanel flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
-            flow.Controls.Add(new Label { Text = Lang.T("qa.intro"), AutoSize = true, MaximumSize = Ui.Sz(920, 0) });
-            flow.Controls.Add(new Label { Text = Lang.T("qa.scenarios"), AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = Ui.Pd(0, 10, 0, 2) });
-            CheckedListBox list = new CheckedListBox { Width = Ui.S(460), Height = Ui.S(150), CheckOnClick = true };
-            string dir = Places.Root == null ? null : Path.Combine(Places.Root, "scripts", "runtime", "scenarios");
-            if (dir != null && Directory.Exists(dir))
+            foreach (Control d in parent.Controls)
             {
-                foreach (string f in Directory.GetFiles(dir, "*.json"))
+                if ((d.Tag as string) == "flex")
                 {
-                    string name = Path.GetFileName(f);
-                    list.Items.Add(name, name == "continue-walk-save.json");
+                    if (d.MaximumSize.Width > 0) { d.MaximumSize = new Size(Math.Max(Ui.S(160), d.MaximumSize.Width + delta), 0); }
+                    else { d.Width = Math.Max(Ui.S(120), d.Width + delta); }
                 }
+                Stretch(d, delta);
             }
-            flow.Controls.Add(list);
-            Button run = new Button { Text = Lang.T("qa.run"), AutoSize = true, Padding = Ui.Pd(8, 3, 8, 3) };
-            run.Click += delegate
-            {
-                List<string> picked = new List<string>();
-                foreach (object o in list.CheckedItems) { picked.Add(o.ToString()); }
-                RunQa(picked);
-            };
-            flow.Controls.Add(run);
-            flow.Controls.Add(new Label { Text = Lang.T("qa.needs"), AutoSize = true, ForeColor = Color.DimGray });
-            page.Controls.Add(flow);
-            return page;
         }
 
-        TabPage SettingsTab()
+        public void Log(string text)
         {
-            TabPage page = new TabPage(Lang.T("tab.settings")) { Padding = Ui.Pd(10) };
-            TableLayoutPanel t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, AutoScroll = true };
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            Settings s = Settings.Load();
-
-            ComboBox language = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Ui.S(200) };
-            language.Items.AddRange(new object[] { "繁體中文", "English" });
-            language.SelectedIndex = Lang.English ? 1 : 0;
-            language.SelectedIndexChanged += delegate
-            {
-                Lang.English = language.SelectedIndex == 1;
-                state["language"] = Lang.English ? "en" : "zh-TW";
-                LauncherState.Save(state);
-                tabIndex = tabs.SelectedIndex;
-                Font = new Font(Lang.English ? "Segoe UI" : "Microsoft JhengHei UI", 10F);
-                Build();
-            };
-            AddRow(t, Lang.T("language"), language, null, null);
-
-            TextBox mo2 = PathRow(t, Lang.T("settings.mo2"), s.Mo2Root, delegate(TextBox box)
-            {
-                List<string> found = Settings.DetectMo2();
-                if (found.Count > 0) { box.Text = found[0]; Log(string.Join(Environment.NewLine, found)); } else { Log(Lang.T("check.mo2") + "：" + Lang.T("notfound")); }
-            });
-            TextBox game = PathRow(t, Lang.T("settings.game"), s.GameData, delegate(TextBox box)
-            {
-                string d = Settings.DetectGameData(mo2.Text);
-                if (d != null) { box.Text = d; } else { Log(Lang.T("check.game") + "：" + Lang.T("notfound")); }
-            });
-            TextBox backup = PathRow(t, Lang.T("settings.backup"), s.BackupDir.Length > 0 ? s.BackupDir : Settings.DefaultBackup(), null);
-            TextBox decider = PathRow(t, Lang.T("settings.decider"), s.DeciderDir, null);
-
-            string[] prof = Rules.Profiles();
-            ComboBox qa = new ComboBox { Width = Ui.S(360), DropDownStyle = ComboBoxStyle.DropDownList };
-            ComboBox formal = new ComboBox { Width = Ui.S(360), DropDownStyle = ComboBoxStyle.DropDownList };
-            Action fill = delegate
-            {
-                string q = qa.SelectedItem as string ?? prof[0], f = formal.SelectedItem as string ?? prof[1];
-                qa.Items.Clear(); formal.Items.Clear();
-                foreach (string p in Settings.Profiles(mo2.Text)) { qa.Items.Add(p); formal.Items.Add(p); }
-                qa.SelectedItem = q; formal.SelectedItem = f;
-            };
-            fill();
-            mo2.TextChanged += delegate { fill(); };
-            bool editable = !Places.DevMode;  // in a checkout the tracked rules file is edited by hand, not rewritten here
-            qa.Enabled = formal.Enabled = editable;
-            AddRow(t, Lang.T("settings.qa"), qa, null, null);
-            AddRow(t, Lang.T("settings.formal"), formal, null, null);
-
-            TextBox nexus = new TextBox { Width = Ui.S(360), UseSystemPasswordChar = true };
-            object blob;
-            if (state.TryGetValue("nexus_key_dpapi", out blob) && blob != null) { nexus.Text = "********"; }
-            AddRow(t, Lang.T("settings.nexus"), nexus, null, null);
-
-            FlowLayoutPanel buttons = new FlowLayoutPanel { AutoSize = true };
-            Button save = new Button { Text = Lang.T("settings.save"), AutoSize = true };
-            save.Click += delegate
-            {
-                if (mo2.Text.Length > 0 && !Settings.IsMo2(mo2.Text)) { Log(Lang.T("settings.mo2bad")); return; }
-                s.Mo2Root = mo2.Text.Trim(); s.GameData = game.Text.Trim(); s.BackupDir = backup.Text.Trim(); s.DeciderDir = decider.Text.Trim();
-                s.Save();
-                if (editable && qa.SelectedItem != null && formal.SelectedItem != null)
-                {
-                    if ((string)qa.SelectedItem == (string)formal.SelectedItem) { Log(Lang.T("settings.needprofiles")); return; }
-                    Rules.SetProfiles((string)qa.SelectedItem, (string)formal.SelectedItem);
-                }
-                if (nexus.Text.Length > 0 && nexus.Text != "********") { state["nexus_key_dpapi"] = LauncherState.Protect(nexus.Text.Trim()); LauncherState.Save(state); nexus.Text = "********"; }
-                Log(Lang.T("settings.saved") + Places.SettingsFile);
-                tabIndex = tabs.SelectedIndex;
-                Build();
-            };
-            Button baseline = new Button { Text = Lang.T("settings.baseline"), AutoSize = true };
-            baseline.Click += delegate { RunModops("formal-baseline --out \"" + Places.Baseline + "\"", null); };
-            Button makeQa = new Button { Text = Lang.T("qa.create"), AutoSize = true, Enabled = editable };
-            makeQa.Click += delegate
-            {
-                string main = formal.SelectedItem as string;
-                if (main == null) { Log(Lang.T("settings.needprofiles")); return; }
-                try
-                {
-                    string made = Settings.CreateQaProfile(mo2.Text, main);
-                    Rules.SetProfiles(made, main);
-                    Log(Lang.F("qa.created", made, main));
-                    tabIndex = tabs.SelectedIndex;
-                    Build();
-                }
-                catch (Exception ex) { Log(ex.Message); }
-            };
-            buttons.Controls.Add(save); buttons.Controls.Add(baseline); buttons.Controls.Add(makeQa);
-            t.Controls.Add(buttons); t.SetColumnSpan(buttons, 3);
-            Label where = new Label { AutoSize = true, ForeColor = Color.DimGray,
-                                      Text = Places.DevMode ? Lang.F("settings.devmode", Places.Root) : Lang.F("settings.packaged", Places.Root ?? "") };
-            t.Controls.Add(where); t.SetColumnSpan(where, 3);
-            page.Controls.Add(t);
-            return page;
+            if (IsDisposed) { return; }
+            if (InvokeRequired) { BeginInvoke(new Action<string>(Log), text); return; }
+            output.AppendText(text.Replace("\r\n", "\n").Replace("\n", "\r\n") + "\r\n");
         }
 
-        delegate void Detector(TextBox box);
-
-        TextBox PathRow(TableLayoutPanel t, string label, string value, Detector detect)
+        void SetState(string text)
         {
-            TextBox box = new TextBox { Text = value ?? "", Dock = DockStyle.Fill };
-            Button browse = new Button { Text = Lang.T("settings.browse"), AutoSize = true };
-            browse.Click += delegate
-            {
-                using (FolderBrowserDialog d = new FolderBrowserDialog { SelectedPath = box.Text }) { if (d.ShowDialog(this) == DialogResult.OK) { box.Text = d.SelectedPath; } }
-            };
-            Button det = null;
-            if (detect != null) { det = new Button { Text = Lang.T("settings.detect"), AutoSize = true }; det.Click += delegate { detect(box); }; }
-            AddRow(t, label, box, browse, det);
-            return box;
+            if (InvokeRequired) { BeginInvoke(new Action<string>(SetState), text); return; }
+            stateLabel.Text = text;
         }
 
-        static void AddRow(TableLayoutPanel t, string label, Control main, Control a, Control b)
+        void ShowLog()
         {
-            Label l = new Label { Text = label, AutoSize = true, Margin = Ui.Pd(3, 10, 3, 0) };
-            t.Controls.Add(l); t.SetColumnSpan(l, 3);
-            t.Controls.Add(main);
-            if (a != null) { t.Controls.Add(a); } else { t.Controls.Add(new Label { AutoSize = true }); }
-            if (b != null) { t.Controls.Add(b); } else { t.Controls.Add(new Label { AutoSize = true }); }
+            if (InvokeRequired) { BeginInvoke(new Action(ShowLog)); return; }
+            if (logPanel != null) { logPanel.Visible = true; }
         }
 
         // ------------------------------------------------------------------ environment
@@ -341,24 +231,23 @@ namespace SkyrimModOps
                     }
                 }
             }
-            catch (Exception ex) { Log("toolkit: " + ex.Message); }
+            catch (Exception ex) { Log("toolkit: " + ex.Message); ShowLog(); }
             if (!File.Exists(Places.SettingsFile)) { AutoConfigure(); }
             python = PythonRuntime.Find();
             if (python == null && MessageBox.Show(this, Lang.T("python.missing"), Lang.T("python.get"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
                 ThreadPool.QueueUserWorkItem(delegate
                 {
-                    try { python = PythonRuntime.Download(Log); } catch (Exception ex) { Log(ex.Message); }
-                    BeginInvoke(new Action(delegate { tabIndex = tabs.SelectedIndex; Build(); }));
+                    try { python = PythonRuntime.Download(Log); } catch (Exception ex) { Log(ex.Message); ShowLog(); }
+                    BeginInvoke(new Action(delegate { ShowPage(page); }));
                 });
             }
-            tabIndex = 0;
-            Build();
+            ShowPage("home");
             ScheduleRepeat();
         }
 
-        // First run on a machine: find MO2 and the game, pick the profile MO2 uses as the main one and give it a QA copy, so
-        // "Start" works without visiting Settings. Nothing is guessed that cannot be checked, and nothing existing is replaced.
+        // First run on a machine: find MO2 and the game; with exactly one profile, give it a QA copy, so "Start" works without
+        // visiting Settings. Nothing is guessed that cannot be checked, and nothing existing is replaced.
         void AutoConfigure()
         {
             Settings s = new Settings();
@@ -411,9 +300,9 @@ namespace SkyrimModOps
             {
                 psi.EnvironmentVariables["MODOPS_LOCAL_SETTINGS"] = Places.SettingsFile;
                 psi.EnvironmentVariables["MODOPS_RULES"] = Places.RulesFile;
-                psi.EnvironmentVariables["MODOPS_EVIDENCE"] = Path.Combine(Places.Evidence, "auto");
+                psi.EnvironmentVariables["MODOPS_EVIDENCE"] = AutoRoot;
             }
-            // the baseline the home tab shows, never an inherited one for another instance (review 2026-09-28)
+            // the baseline the home page shows, never an inherited one for another instance (review 2026-09-28)
             psi.EnvironmentVariables.Remove("MODOPS_FORMAL_SAVES_BASELINE");
             if (File.Exists(Places.Baseline)) { psi.EnvironmentVariables["MODOPS_FORMAL_SAVES_BASELINE"] = Places.Baseline; }
             object blob;
@@ -425,45 +314,43 @@ namespace SkyrimModOps
             return psi;
         }
 
+        // where auto keeps its cycles (tools/modops.py AUTO_EVIDENCE), so `auto` resumes what this window started there
+        static string AutoRoot { get { return Path.Combine(Places.Evidence, "auto"); } }
+
         // ------------------------------------------------------------------ running
 
-        public void Log(string text)
+        // True when the command was handed to a worker; false when a precondition stopped it (nothing will call onExit).
+        public bool RunModops(string args, Action<int> onExit)
         {
-            if (IsDisposed) { return; }
-            if (InvokeRequired) { BeginInvoke(new Action<string>(Log), text); return; }
-            output.AppendText(text.Replace("\r\n", "\n").Replace("\n", "\r\n") + "\r\n");
-        }
-
-        void SetState(string text)
-        {
-            if (InvokeRequired) { BeginInvoke(new Action<string>(SetState), text); return; }
-            stateLabel.Text = text;
-        }
-
-        public void RunModops(string args, Action<int> onExit)
-        {
-            if (python == null) { Log(Lang.T("check.python") + "：" + Lang.T("notfound")); return; }
-            if (Settings.Load().Invalid) { Log(Lang.T("settings.invalid") + Places.SettingsFile); return; }
-            if (Places.Root == null) { Log("toolkit: " + Lang.T("notfound")); return; }
+            if (python == null) { Log(Lang.T("check.python") + "：" + Lang.T("notfound")); ShowLog(); return false; }
+            if (Settings.Load().Invalid) { Log(Lang.T("settings.invalid") + Places.SettingsFile); ShowLog(); return false; }
+            if (Places.Root == null) { Log("toolkit: " + Lang.T("notfound")); ShowLog(); return false; }
             // open-downloads hands the pages to a browser it may have started; everything else ends with its command
-            RunProcess(python, "-B tools\\modops.py " + args, "python tools\\modops.py " + args, onExit, args == "open-downloads");
+            return RunProcess(python, "-B tools\\modops.py " + args, "python tools\\modops.py " + args, onExit, args.StartsWith("open-downloads"));
         }
 
-        void RunProcess(string exe, string args, string shown, Action<int> onExit)
+        bool RunProcess(string exe, string args, string shown, Action<int> onExit)
         {
-            RunProcess(exe, args, shown, onExit, false);
+            return RunProcess(exe, args, shown, onExit, false);
         }
 
-        void RunProcess(string exe, string args, string shown, Action<int> onExit, bool keepAfterSuccess)
+        bool RunProcess(string exe, string args, string shown, Action<int> onExit, bool keepAfterSuccess)
+        {
+            return RunProcess(exe, args, shown, onExit, keepAfterSuccess, null);
+        }
+
+        // `pinned` sets environment variables after the usual cleanup, for a command bound to values checked beforehand.
+        bool RunProcess(string exe, string args, string shown, Action<int> onExit, bool keepAfterSuccess, Dictionary<string, string> pinned)
         {
             lock (gate)
             {
-                if (busy) { Log(Lang.T("busy")); return; }
+                if (busy) { Log(Lang.T("busy")); return false; }
                 busy = true; cancelRequested = false;
             }
             Log("> " + shown);
             SetState(Lang.T("state.running"));
             ProcessStartInfo psi = Start(exe, args);
+            if (pinned != null) { foreach (KeyValuePair<string, string> kv in pinned) { psi.EnvironmentVariables[kv.Key] = kv.Value; } }
             ThreadPool.QueueUserWorkItem(delegate
             {
                 int code = -1;
@@ -500,9 +387,11 @@ namespace SkyrimModOps
                 foreach (Thread t in pumps) { t.Join(5000); }
                 lock (gate) { busy = false; }
                 Log(Lang.F("exit.code", code, code >= 0 && code <= 5 ? Lang.T("exit." + code) : "?"));
+                if (code != 0 && code != 3 && code != 4) { ShowLog(); }
                 if (code == 0 || !autoMode) { SetState(Lang.T("state.ready")); }
                 if (onExit != null) { BeginInvoke(onExit, code); }
             });
+            return true;
         }
 
         void KillRunning()
@@ -529,18 +418,46 @@ namespace SkyrimModOps
 
         // ------------------------------------------------------------------ automation
 
+        // Whether this run includes runtime QA: asked for, possible, and safe for formal saves.
+        bool RuntimeWanted()
+        {
+            Settings s = Settings.Load();
+            bool runtime = Flag("runtime", true) && Settings.DeciderOk(s.DeciderDir) && File.Exists(Places.Baseline);
+            if (runtime && !Settings.UsesLocalSaves(s.Mo2Root, Rules.Profiles()[0])) { Log(Lang.T("qa.notisolated")); runtime = false; }
+            return runtime;
+        }
+
         void RunAuto()
+        {
+            bool runtime = RuntimeWanted();
+            string auto = "auto" + (runtime ? "" : " --no-runtime");
+            StartCycle(auto, auto, "open-downloads", null, runtime);
+        }
+
+        // Drives one update cycle to its end: `first` starts it, `resume` continues it after manual downloads or a deferral,
+        // `open` opens the Nexus pages it waits for, `file` is its cycle.json (null: the newest under AutoRoot). Only one
+        // cycle at a time: a second start while one runs or waits must not take over its routing (review 2026-09-28).
+        void StartCycle(string first, string resume, string open, string file, bool runtime)
+        {
+            if (busy || autoMode) { Log(Lang.T("busy")); return; }
+            StopWatching();
+            needsYouInARow = 0;
+            cycleResume = resume; cycleOpen = open; cycleFile = file;
+            lastRunWithoutRuntime = !runtime;
+            // Owned only once the command is really on its way; a precondition failure (no Python, invalid settings) would
+            // otherwise leave a cycle that nothing drives and every later start refused (review 2026-09-28). AfterCycle runs
+            // on this thread after the command ends, so setting autoMode here is in time.
+            if (RunModops(first, AfterCycle)) { autoMode = true; }
+        }
+
+        void RunCycleAgain()
         {
             if (running != null) { return; }
             StopWatching();
-            Settings s = Settings.Load();
-            bool runtime = runtimeBox != null && runtimeBox.Checked && Settings.DeciderOk(s.DeciderDir) && File.Exists(Places.Baseline);
-            if (runtime && !Settings.UsesLocalSaves(s.Mo2Root, Rules.Profiles()[0])) { Log(Lang.T("qa.notisolated")); runtime = false; }
-            lastRunWithoutRuntime = !runtime;
-            RunModops("auto" + (runtime ? "" : " --no-runtime"), AfterAuto);
+            if (!RunModops(cycleResume, AfterCycle)) { autoMode = false; SetState(Lang.T("state.failed")); }
         }
 
-        void AfterAuto(int code)
+        void AfterCycle(int code)
         {
             if (!autoMode) { return; }
             switch (code)
@@ -548,13 +465,13 @@ namespace SkyrimModOps
                 case 0:
                     autoMode = false; needsYouInARow = 0;
                     SetState(Lang.T("state.done"));
-                    ScheduleRepeat();
+                    if (cycleFile == null) { ScheduleRepeat(); }
                     break;
                 case 3:  // the cycle waits for a person: usually Nexus files only the website hands out
-                    if (needsYouInARow++ == 0) { RunModops("open-downloads", delegate { WaitForDownloads(); }); } else { WaitForDownloads(); }
+                    if (needsYouInARow++ == 0) { RunModops(cycleOpen, delegate { WaitForDownloads(); }); } else { WaitForDownloads(); }
                     break;
                 case 4:
-                    if (lastRunWithoutRuntime && !CycleHasDeferredStage())
+                    if (lastRunWithoutRuntime && !CycleHasDeferredStage(cycleFile))
                     {
                         // --no-runtime parks runtime QA, profile sync and cleanup on purpose: retrying cannot unblock them
                         autoMode = false;
@@ -579,27 +496,29 @@ namespace SkyrimModOps
             }
         }
 
-        // True when the newest auto cycle has a stage that ended DEFER (a rate limit, the game running): worth retrying. A cycle
-        // whose runtime stages were only parked by --no-runtime has none (review 2026-09-28). Unreadable counts as parked, so
-        // automation stops rather than loops.
-        bool CycleHasDeferredStage()
+        // True when the cycle has a stage that ended DEFER (a rate limit, the game running): worth retrying. A cycle whose
+        // remaining stages were only parked (--no-runtime) has none (review 2026-09-28). Unreadable
+        // counts as parked, so automation stops rather than loops.
+        bool CycleHasDeferredStage(string file)
         {
-            string root = Path.Combine(Places.Evidence, "auto");
-            if (!Directory.Exists(root)) { return false; }
-            string[] runs = Directory.GetDirectories(root);
-            Array.Sort(runs, StringComparer.Ordinal);
-            for (int i = runs.Length - 1; i >= 0; i--)
+            if (file == null)
             {
-                Dictionary<string, object> cycle = Json.ReadObject(Path.Combine(runs[i], "cycle.json"));
-                if (cycle == null) { continue; }
-                object stages;
-                if (!cycle.TryGetValue("stages", out stages) || !(stages is System.Collections.ArrayList)) { return false; }
-                foreach (object o in (System.Collections.ArrayList)stages)
+                if (!Directory.Exists(AutoRoot)) { return false; }
+                string[] runs = Directory.GetDirectories(AutoRoot);
+                Array.Sort(runs, StringComparer.Ordinal);
+                for (int i = runs.Length - 1; i >= 0 && file == null; i--)
                 {
-                    Dictionary<string, object> stage = o as Dictionary<string, object>;
-                    if (stage != null && Json.Str(stage, "status") == "DEFER") { return true; }
+                    if (File.Exists(Path.Combine(runs[i], "cycle.json"))) { file = Path.Combine(runs[i], "cycle.json"); }
                 }
-                return false;
+                if (file == null) { return false; }
+            }
+            Dictionary<string, object> cycle = Json.ReadObject(file);
+            object stages;
+            if (cycle == null || !cycle.TryGetValue("stages", out stages) || !(stages is System.Collections.ArrayList)) { return false; }
+            foreach (object o in (System.Collections.ArrayList)stages)
+            {
+                Dictionary<string, object> stage = o as Dictionary<string, object>;
+                if (stage != null && Json.Str(stage, "status") == "DEFER") { return true; }
             }
             return false;
         }
@@ -608,7 +527,7 @@ namespace SkyrimModOps
         {
             if (!autoMode) { return; }
             SetState(Lang.T("state.waitdl"));
-            if (watchBox == null || !watchBox.Checked) { autoMode = false; return; }
+            if (!Flag("watch", true)) { autoMode = false; return; }
             List<string> folders = new List<string> { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads") };
             Settings s = Settings.Load();
             if (s.Mo2Root.Length > 0) { folders.Add(Path.Combine(s.Mo2Root, "downloads")); }
@@ -631,7 +550,7 @@ namespace SkyrimModOps
             {
                 if (!autoMode || watchers.Count == 0) { poll.Stop(); poll.Dispose(); return; }
                 bool settled = lastDownloadSeen > since && (DateTime.Now - lastDownloadSeen).TotalSeconds >= 30;
-                if (settled || (DateTime.Now - since).TotalMinutes >= 15) { poll.Stop(); poll.Dispose(); RunAuto(); }
+                if (settled || (DateTime.Now - since).TotalMinutes >= 15) { poll.Stop(); poll.Dispose(); RunCycleAgain(); }
             };
             poll.Start();
         }
@@ -645,7 +564,7 @@ namespace SkyrimModOps
         void ScheduleRepeat()
         {
             repeatTimer.Stop();
-            int hours = repeatHours == null ? Number("repeat_hours", 0) : (int)repeatHours.Value;
+            int hours = Number("repeat_hours", 0);
             if (hours <= 0) { return; }
             repeatTimer.Interval = hours * 3600 * 1000;
             repeatTimer.Start();
@@ -656,24 +575,56 @@ namespace SkyrimModOps
 
         void RunQa(List<string> scenarios)
         {
+            // a rejected request leaves no evidence behind (review 2026-09-28): ownership first, then the folder
+            if (busy || autoMode) { Log(Lang.T("busy")); ShowLog(); return; }
             Settings s = Settings.Load();
             string qa = Rules.Profiles()[0];
-            if (!Settings.DeciderOk(s.DeciderDir) || !File.Exists(Places.Baseline) || qa.Length == 0) { Log(Lang.T("qa.needs")); return; }
-            if (!Settings.UsesLocalSaves(s.Mo2Root, qa)) { Log(Lang.T("qa.notisolated")); return; }
-            string outDir = Path.Combine(Places.Evidence, "qa", DateTime.UtcNow.ToString("yyyyMMddTHHmmssZ"));
+            if (!Settings.DeciderOk(s.DeciderDir) || !File.Exists(Places.Baseline) || qa.Length == 0) { Log(Lang.T("qa.needs")); ShowLog(); return; }
+            if (!Settings.UsesLocalSaves(s.Mo2Root, qa)) { Log(Lang.T("qa.notisolated")); ShowLog(); return; }
+            string root = Path.GetFullPath(s.Mo2Root);
+            string outDir = NewRunFolder(Path.Combine(Places.Evidence, "qa"));
+            // which instance and profiles this launch judges, so a later sync never applies it anywhere else (review 2026-09-28)
+            Json.WriteObject(Path.Combine(outDir, QaBinding), new Dictionary<string, object> {
+                { "mo2_root", root }, { "qa_profile", qa }, { "formal_profile", Rules.Profiles()[1] } });
             string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
             string script = Path.Combine(Places.Root, "scripts", "runtime", "Invoke-QaLaunch.ps1");
             string args = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\" -ProfileName \"" + qa + "\" -OutDir \"" + outDir +
                           "\" -FormalSavesBaseline \"" + Places.Baseline + "\"" + (scenarios.Count > 0 ? " -Pilot \"" + string.Join("|", scenarios.ToArray()) + "\"" : "");
-            RunProcess(ps, args, "Invoke-QaLaunch.ps1 " + qa + " " + string.Join("|", scenarios.ToArray()), null);
+            // the launch uses the root its binding names, not whatever the settings file says when PowerShell reads it
+            Dictionary<string, string> pinned = new Dictionary<string, string> { { "MODOPS_MO2_ROOT", root } };
+            if (!RunProcess(ps, args, "Invoke-QaLaunch.ps1 " + qa + " " + string.Join("|", scenarios.ToArray()), null, false, pinned))
+            {
+                try { Directory.Delete(outDir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
         }
+
+        // A new, empty run folder under root: the UTC time to the millisecond, with a counter should two requests meet.
+        static string NewRunFolder(string root)
+        {
+            string stamp = DateTime.UtcNow.ToString("yyyyMMddTHHmmssfffZ");
+            for (int i = 0; ; i++)
+            {
+                string dir = Path.Combine(root, i == 0 ? stamp : stamp + "-" + i);
+                if (Directory.Exists(dir)) { continue; }
+                Directory.CreateDirectory(dir);
+                if (Directory.GetFileSystemEntries(dir).Length == 0) { return dir; }
+            }
+        }
+
+        const string QaBinding = "launcher-binding.json";  // written by RunQa next to the launch's verdict
 
         // ------------------------------------------------------------------ helpers
 
-        bool Flag(string key, bool fallback)
+        public bool Flag(string key, bool fallback)
         {
             object v;
             return state.TryGetValue(key, out v) && v is bool ? (bool)v : fallback;
+        }
+
+        public void SetFlag(string key, object value)
+        {
+            state[key] = value;
+            LauncherState.Save(state);
         }
 
         int Number(string key, int fallback)

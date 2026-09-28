@@ -22,8 +22,64 @@ namespace SkyrimModOps
         public static bool English;
         static readonly Dictionary<string, string[]> Text = new Dictionary<string, string[]> {
             { "title", new[] { "Skyrim ModOps 啟動器", "Skyrim ModOps Launcher" } },
-            { "tab.home", new[] { "首頁", "Home" } }, { "tab.tools", new[] { "工具", "Tools" } }, { "tab.model", new[] { "翻譯模型", "Translation model" } },
-            { "tab.qa", new[] { "實機測試", "Runtime QA" } }, { "tab.settings", new[] { "設定", "Settings" } },
+            { "brand.sub", new[] { "模組清單管理", "Modlist manager" } },
+            { "nav.home", new[] { "首頁", "Home" } }, { "nav.advisor", new[] { "安裝模組", "Add a mod" } }, { "nav.tools", new[] { "工具", "Tools" } },
+            { "nav.models", new[] { "模型", "Models" } }, { "nav.qa", new[] { "實機測試", "Runtime QA" } }, { "nav.settings", new[] { "設定", "Settings" } },
+            { "log.toggle", new[] { "詳細紀錄", "Details" } },
+            { "auto.title", new[] { "全自動更新", "Automatic update" } },
+            { "home.gosettings", new[] { "前往設定修正", "Fix in Settings" } },
+            { "tools.title", new[] { "常用指令", "Commands" } },
+            { "qa.title", new[] { "啟動一次實機測試", "One observed launch" } },
+            { "settings.paths", new[] { "資料夾", "Folders" } }, { "settings.profiles", new[] { "設定檔", "Profiles" } },
+            { "settings.other", new[] { "Nexus", "Nexus" } },
+            { "settings.profiles.note", new[] { "正式設定檔不會被直接修改：更新先套用到測試用設定檔，實機測試通過後才同步。測試用設定檔使用自己的存檔資料夾。",
+                                                "The main profile is never changed directly: updates go to the QA profile and are synced only after runtime QA passes. The QA profile keeps its own saves." } },
+            { "advisor.ask", new[] { "想安裝哪個模組？", "Which mod do you want to add?" } },
+            { "advisor.intro", new[] { "貼上 Nexus 模組網址或編號。程式會檢查需求模組是否已安裝、是否註明支援遊戲 1.7、是否被你的規則停用、作者多久沒有更新，再依固定規則給出建議；不由 AI 判斷。",
+                                       "Paste a Nexus mod URL or number. The toolkit checks whether its requirements are installed, whether it names game 1.7, whether your rules hold it and how long it has gone without updates, then recommends by fixed rules; no AI decides." } },
+            { "advisor.check", new[] { "檢查", "Check" } },
+            { "advisor.checkreq", new[] { "檢查需求模組：{0}", "Check requirement: {0}" } }, { "trial.notisolated", new[] { "已有名為 {0} 的設定檔，但它沒有使用自己的存檔，因此不會使用它", "A profile named {0} exists but does not keep its own saves, so it is not used" } }, { "trial.ready", new[] { "試用設定檔 {0} 已準備好：在 MO2 選擇它，用 MO2 安裝這個模組並只在此設定檔啟用；它使用自己的存檔，正式設定檔不受影響", "The trial profile {0} is ready: select it in MO2, install the mod with MO2 and enable it there only; it keeps its own saves and the main profile is untouched" } }, { "rec.enable_in_profile", new[] { "MO2 裡已經有這個模組（其他設定檔安裝的）：在 MO2 選擇測試用設定檔，勾選它並啟用它的外掛，到「實機測試」執行一次測試，通過後按該頁的「同步到正式設定檔」", "MO2 has this mod already (another profile installed it): select the QA profile in MO2, tick it and enable its plugins, run Runtime QA, and when it passes press \"Sync to the main profile\" on that page" } },
+            { "advisor.install", new[] { "安裝到測試用設定檔", "Install into the QA profile" } },
+            { "advisor.trial", new[] { "建立試用設定檔", "Prepare a trial profile" } },
+            { "advisor.open", new[] { "開啟 Nexus 頁面", "Open on Nexus" } },
+            { "advisor.gohome", new[] { "到首頁用全自動更新", "Update it from Home" } },
+            { "advisor.note", new[] { "安裝到測試用設定檔會走完整流程：安裝、修補、重新生成、實機測試，通過後才同步到正式設定檔；需要在 Nexus 網頁按下載的檔案會自動開頁面，下載完成後自動接續。試用設定檔是正式設定檔的複製（不含存檔、使用自己的存檔資料夾），請在 MO2 中把模組只安裝並啟用到它。", "Installing into the QA profile runs the whole cycle: install, patch, regenerate, runtime QA, and only then the sync to the main profile; files Nexus hands out only on its website open in the browser and the install resumes once they are downloaded. A trial profile is a copy of the main profile (no saves, its own save folder); install the mod into it with MO2 itself and enable it there only." } },
+            { "verdict.OK", new[] { "適合", "Suitable" } }, { "verdict.CAUTION", new[] { "需注意", "Caution" } }, { "verdict.BLOCKED", new[] { "不建議", "Not recommended" } },
+            { "rec.install_qa", new[] { "建議：安裝到測試用設定檔（實機測試通過才同步到正式設定檔）", "Recommended: install into the QA profile (synced to the main profile only after runtime QA passes)" } },
+            { "rec.trial_profile", new[] { "建議：先在獨立的試用設定檔試玩", "Recommended: try it in a separate trial profile first" } },
+            { "rec.update", new[] { "已安裝：用首頁的全自動更新保持最新", "Installed already: keep it current with the automatic update on Home" } },
+            { "rec.requirements_first", new[] { "建議：先處理需求模組（未安裝或未啟用）——逐一按下方按鈕檢查並處理，完成後再回來安裝這個模組", "Recommended: resolve the requirements first (missing or disabled); check each with the buttons below, then come back to this mod" } },
+            { "rec.none", new[] { "不建議安裝", "Not recommended to install" } },
+            { "reason.MOD_NOT_PUBLISHED", new[] { "Nexus 上的狀態是 {status}（已下架或隱藏）", "Nexus lists it as {status} (removed or hidden)" } },
+            { "reason.NO_MAIN_FILE", new[] { "Nexus 沒有主要檔案", "Nexus lists no main file" } },
+            { "reason.HELD_BY_RULES", new[] { "被你的規則設為停用：{reason}", "Your rules keep it disabled: {reason}" } },
+            { "reason.ALREADY_INSTALLED", new[] { "已安裝為 {folder}", "Installed as {folder}" } },
+            { "reason.REQUIREMENT_OK", new[] { "需求模組 {name}：已安裝並啟用", "Requirement {name}: installed and enabled" } },
+            { "reason.REQUIREMENT_DISABLED", new[] { "需求模組 {name}：已安裝但在設定檔中停用（{folder}）", "Requirement {name}: installed but disabled in the profile ({folder})" } },
+            { "reason.REQUIREMENT_MISSING", new[] { "需求模組 {name}：尚未安裝", "Requirement {name}: not installed" } },
+            { "reason.REQUIREMENT_EXTERNAL_PRESENT", new[] { "外部需求 {name}：已在遊戲資料夾找到", "External requirement {name}: found in the game folder" } },
+            { "reason.REQUIREMENT_EXTERNAL", new[] { "外部需求 {name}：不在 Nexus 上，請自行確認", "External requirement {name}: not on Nexus; check it yourself" } },
+            { "reason.RUNTIME_NOTE", new[] { "檔案 {file} 註明支援遊戲 1.7", "The file {file} names game 1.7" } },
+            { "reason.NO_RUNTIME_NOTE", new[] { "SKSE 模組的檔案沒有註明支援 1.7；安裝時會自動檢查 DLL 相容性", "An SKSE mod whose files name no 1.7 build; the installer checks its DLLs" } },
+            { "reason.STALE", new[] { "作者已 {years} 年沒有更新", "Not updated for {years} years" } },
+            { "reason.ADULT", new[] { "Nexus 標記為成人內容", "Marked as adult content on Nexus" } },
+            { "reason.TRIAL_CATEGORY", new[] { "分類「{category}」會改變玩法或動作，建議先試玩", "Category {category} changes how the game plays; try it first" } },
+            { "reason.SEVERAL_MAIN_FILES", new[] { "有 {count} 個主要檔案，預設選最新的 {file}", "{count} main files; the newest ({file}) is proposed" } },
+            { "trial.created", new[] { "已建立試用設定檔 {0}（複製自 {1}，不含存檔）", "Created the trial profile {0} (copied from {1}, without saves)" } },
+            { "model.text", new[] { "翻譯用文字模型", "Text model (translation)" } },
+            { "model.text.intro", new[] { "工具只用文字模型做翻譯，每句譯文都要通過固定規則檢查才會匯入。可選本機伺服器或雲端（使用你自己的金鑰，可能產生費用）。",
+                                          "The toolkit uses a text model only to translate, and every translated line must pass fixed checks before it is imported. Pick a local server or a cloud provider (your own key; it may cost money)." } },
+            { "model.probe", new[] { "偵測", "Probe" } }, { "model.custom.local", new[] { "其他本機端點", "Other local endpoint" } },
+            { "model.customsrc", new[] { "自訂本機端點", "Custom local endpoint" } },
+            { "model.notlocal", new[] { "只接受本機位址（127.0.0.1 或 localhost）。", "Only local addresses (127.0.0.1 or localhost) count as local." } },
+            { "model.vision", new[] { "System One 視覺模型（實機測試）", "System One vision model (runtime QA)" } },
+            { "model.vision.intro", new[] { "實機測試時由 Mapika/decider-2b-vision 看畫面回答固定的問題（例如是否顯示血條），據此操作遊戲；它不做任何決定，判定一律由程式完成。",
+                                            "During runtime QA, Mapika/decider-2b-vision looks at the screen and answers fixed questions (is the health bar showing?) to drive the game; it decides nothing, every verdict comes from code." } },
+            { "model.vision.dir", new[] { "資料夾", "Folder" } }, { "model.vision.model", new[] { "模型檔（model 資料夾）", "Model files (model folder)" } },
+            { "model.vision.python", new[] { "Python 環境（.venv）", "Python environment (.venv)" } },
+            { "model.vision.pick", new[] { "選擇資料夾…", "Choose folder…" } }, { "model.vision.qa", new[] { "前往實機測試", "Go to runtime QA" } },
+            
+            
             { "language", new[] { "語言", "Language" } },
             { "auto.start", new[] { "開始全自動更新", "Start full automatic update" } },
             { "auto.stop", new[] { "停止", "Stop" } },
@@ -81,6 +137,7 @@ namespace SkyrimModOps
             { "qa.notisolated", new[] { "測試用設定檔沒有使用獨立存檔，實機測試可能寫入正式存檔的位置，已拒絕。請用「從正式設定檔建立測試用設定檔」。", "The QA profile does not keep its own saves, so runtime QA could write where formal saves live; refused. Use \"Create a QA profile from the main profile\"." } },
             { "settings.invalid", new[] { "設定檔格式錯誤（必須是 UTF-8 的 JSON 物件，值都是文字）：", "The settings file is not valid (a UTF-8 JSON object of strings is required): " } },
             { "stop.left", new[] { "仍有 {0} 個程序未結束，請用工作管理員確認。", "{0} processes are still running; check Task Manager." } },
+            { "qa.sync.title", new[] { "同步到正式設定檔", "Sync to the main profile" } }, { "qa.sync.intro", new[] { "把測試用設定檔的模組與外掛清單複製到正式設定檔；只用最近一次通過的實機測試，且測試後清單有變就會拒絕。正式存檔不受影響。", "Copies the QA profile's mod and plugin lists to the main profile, bound to the newest runtime QA that passed; it refuses when the lists changed after that test. Formal saves are not touched." } }, { "qa.sync", new[] { "同步到正式設定檔（依最近一次實機測試）", "Sync to the main profile (newest runtime QA)" } }, { "qa.nopass", new[] { "最近一次實機測試沒有通過、沒有結果，或不是這個 MO2 與這組設定檔的測試，不會同步。", "The newest runtime QA did not pass, has no result, or was not run for this MO2 instance and these profiles; nothing is synced." } },
             { "qa.run", new[] { "啟動實機測試", "Start runtime QA" } }, { "qa.scenarios", new[] { "情境腳本", "Scenarios" } },
             { "qa.needs", new[] { "實機測試需要：視覺模型資料夾、正式存檔基準、測試用設定檔。", "Runtime QA needs the vision model folder, a formal-save baseline and the QA profile." } },
             { "exit.0", new[] { "完成", "done" } }, { "exit.1", new[] { "失敗", "failed" } }, { "exit.2", new[] { "參數錯誤", "usage error" } },
@@ -91,17 +148,17 @@ namespace SkyrimModOps
             { "extracting", new[] { "解開內建工具程式到 {0}", "Unpacking the built-in toolkit to {0}" } },
             { "model.local", new[] { "本機模型（自動偵測）", "Local models (detected)" } },
             { "model.cloud", new[] { "雲端模型（使用你自己的 API 金鑰，可能產生費用）", "Cloud models (your own API key; may cost money)" } },
-            { "model.redetect", new[] { "重新偵測", "Detect again" } }, { "model.provider", new[] { "供應商", "Provider" } },
-            { "model.endpoint", new[] { "端點", "Endpoint" } }, { "model.key", new[] { "API 金鑰", "API key" } },
-            { "model.list", new[] { "載入模型清單", "Load models" } }, { "model.model", new[] { "模型", "Model" } },
+            { "model.redetect", new[] { "重新偵測", "Detect again" } }, 
+            { "model.key", new[] { "API 金鑰", "API key" } },
+            { "model.list", new[] { "載入模型清單", "Load models" } }, 
             { "model.usecloud", new[] { "選用此雲端模型", "Use this cloud model" } }, { "model.test", new[] { "測試連線", "Test" } },
             { "model.save", new[] { "儲存為目前模型", "Save as current model" } },
             { "model.col.source", new[] { "來源", "Source" } }, { "model.col.endpoint", new[] { "端點", "Endpoint" } }, { "model.col.model", new[] { "模型", "Model" } },
             { "model.current", new[] { "目前選擇：", "Current: " } }, { "model.none", new[] { "（無）", "(none)" } },
             { "model.cloudtag", new[] { "（雲端）", "(cloud)" } }, { "model.localtag", new[] { "（本機）", "(local)" } },
-            { "model.detecting", new[] { "偵測本機模型伺服器…", "Looking for local model servers…" } },
+            
             { "model.found", new[] { "偵測到 {0} 個本機模型。", "Found {0} local models." } },
-            { "model.nonefound", new[] { "沒有偵測到本機模型伺服器（請先啟動 Ollama、LM Studio 等）。", "No local model server found (start Ollama, LM Studio or similar first)." } },
+            
             { "model.pick", new[] { "請先選擇模型。", "Choose a model first." } }, { "model.fill", new[] { "請先填寫端點並選擇模型。", "Fill in the endpoint and choose a model first." } },
             { "model.ok", new[] { "連線成功（{0} ms）：", "Connected ({0} ms): " } }, { "model.fail", new[] { "連線失敗：", "Connection failed: " } },
             { "model.saved", new[] { "已儲存：", "Saved: " } }, { "model.custom", new[] { "自訂（OpenAI 相容）", "Custom (OpenAI-compatible)" } },
@@ -430,9 +487,15 @@ namespace SkyrimModOps
         // refuses while MO2 runs (MO2 rewrites profile files on exit).
         public static string CreateQaProfile(string mo2, string formal)
         {
+            return CreateProfileCopy(mo2, formal, formal + " - ModOps QA");
+        }
+
+        // The same copy for trying a mod: the main profile's lists and INIs, no saves, its own save folder.
+        public static string CreateProfileCopy(string mo2, string formal, string name)
+        {
             if (Process.GetProcessesByName("ModOrganizer").Length > 0) { throw new InvalidOperationException(Lang.T("qa.mo2running")); }
+            if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.Trim().Length == 0) { throw new ArgumentException(name); }
             string source = Path.Combine(mo2, "profiles", formal);
-            string name = formal + " - ModOps QA";
             string target = Path.Combine(mo2, "profiles", name);
             if (!Directory.Exists(source)) { throw new DirectoryNotFoundException(source); }
             if (Directory.Exists(target)) { throw new IOException(Lang.F("qa.exists", name)); }

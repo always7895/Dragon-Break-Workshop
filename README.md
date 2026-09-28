@@ -14,6 +14,7 @@ Private tooling for the owner's Skyrim Special Edition modlist, run through Mod 
 | `python tools/modops.py hardware` / `settings-check` | Detect GPU/VRAM, CPU, RAM and display; derive the planning tier and frame cap; compare the effective SSE Display Tweaks settings |
 | `python tools/modops.py catalog-export` / `catalog-enrich` / `plan-modlist` | Export the modlist as a catalog, resolve Nexus files (upload time, file id, version) and 1K/2K/4K variants, identify local mods by their Nexus archive name, record the ids in meta.ini (`--write-meta`), plan a download list for a hardware tier |
 | `python tools/modops.py skse-scan` | Predict which SKSE plugin DLLs the loader refuses on the installed runtime |
+| `python tools/modops.py mod-check <Nexus URL or id>` | Before installing a mod: its requirements in the QA profile, game-1.7 notes, the owner's rules, a verdict and a recommendation (QA profile or trial profile) from fixed rules; `--list-out` writes the download list `update-cycle` installs from |
 | `python tools/modops.py nexus-check` / `github-check` | List newer Nexus files through the public API, and newer GitHub releases of mods installed from GitHub; `--list-out` writes the unambiguous ones as a download list |
 | `python tools/modops.py install` / `install-list` / `fetch-github` | Install archives into MO2 with fail-closed FOMOD selection, an SKSE gate and rollback; fetch digest-verified GitHub release assets |
 | `python tools/modops.py plugins-check` | Find missing or late masters and plugins missing from `plugins.txt` |

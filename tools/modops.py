@@ -3,6 +3,7 @@
 Subcommands:
   skse-scan      predict the SKSE loader verdict for every SKSE plugin DLL in the MO2 mods folder
   nexus-check    list newer Nexus files (and 1.7.x support notes) for installed mods, via the public API
+  mod-check      whether a Nexus mod suits the modlist before it is installed: requirements, 1.7 notes, rules, a verdict
   install        install an archive (zip/7z/rar, FOMOD aware) as an MO2 mod and add it to profiles
   install-list   install every downloaded entry of a Nexus/GitHub download list, replacing the old mods
   reconcile      set enabled state and plugins of replaced mods from a reference snapshot, repoint MO2 executables
@@ -1005,6 +1006,166 @@ def cmd_nexus_check(args):
         latest = r["latest"] or {}
         print(f"{'NEW' if r['newer'] else '   '} {flag} {r['mod'][:46]:46} {r['installed'][:12]:12} -> {latest.get('version', '')[:12]:12} {latest.get('date', '')} {r['url']}")
     print(f"{len(rows)} mods checked, {sum(r['newer'] for r in rows)} with newer files")
+
+
+# ---------------------------------------------------------------- mod-check
+
+# Nexus categories whose mods change how the game plays or moves; they are tried in a separate profile first.
+TRIAL_CATEGORIES = ("overhaul", "combat", "animation", "gameplay", "race", "skills", "leveling", "magic")
+NEXUS_MOD_URL = re.compile(r"nexusmods\.com/skyrimspecialedition/mods/(\d+)", re.I)
+STALE_YEARS = 3
+SKSE_NEXUS_ID = 30379  # the Nexus page of Skyrim Script Extender (SKSE64)
+
+
+def nexus_mod_id(text: str) -> int:
+    """The mod id in a Nexus URL or a bare id."""
+    text = (text or "").strip()
+    m = NEXUS_MOD_URL.search(text)
+    value = m.group(1) if m else text
+    if not value.isdigit() or int(value) <= 0:
+        raise ModopsError("USAGE", f"{text!r}: give a Skyrim SE Nexus mod URL or its number")
+    return int(value)
+
+
+def installed_by_nexus_id(mo2: Path, profile: str) -> dict[int, list[tuple[str, bool]]]:
+    """{Nexus mod id: [(mod folder, enabled in the profile)]} from the meta.ini files MO2 and modops write."""
+    states = mod_states(mo2 / "profiles" / profile)
+    found = collections.defaultdict(list)
+    for mod_dir in sorted((mo2 / "mods").iterdir()) if (mo2 / "mods").is_dir() else []:
+        mid = (read_meta(mod_dir).get("modid") or "").strip() if mod_dir.is_dir() else ""
+        if mid.isdigit() and int(mid) > 0:
+            found[int(mid)].append((mod_dir.name, bool(states.get(mod_dir.name))))
+    return found
+
+
+def mod_check(mo2: Path, profile: str, mid: int, rules: dict, now: float | None = None) -> dict:
+    """Facts about installing Nexus mod `mid` into `profile` and the verdict they give. Read-only; every reason has a
+    code and parameters, so a launcher can word it in its own language."""
+    data = nexus_query(
+        "query($id: ID!) { mod(modId: $id, gameId: %d) { modId name version author summary category status adultContent updatedAt "
+        "modRequirements { nexusRequirements { nodes { modId modName url notes externalRequirement } } } } "
+        "modFiles(modId: $id, gameId: %d) { fileId name version category date description } }" % (NEXUS_GAME_ID, NEXUS_GAME_ID),
+        {"id": str(mid)})
+    mod = data.get("mod")
+    if not mod:
+        raise ModopsError("NEXUS_NOT_FOUND", f"no Skyrim SE mod {mid} on Nexus")
+    reasons = []
+
+    def why(code, level, text, **params):
+        reasons.append({"code": code, "level": level, "text": text, "params": params})
+
+    name = mod.get("name") or f"Nexus {mid}"
+    if mod.get("status") != "published":
+        why("MOD_NOT_PUBLISHED", "block", f"the mod is {mod.get('status')} on Nexus", status=mod.get("status"))
+    files = sorted(data.get("modFiles") or [], key=lambda f: f.get("date") or 0)
+    main = [f for f in files if f.get("category") == "MAIN"]
+    if not main:
+        why("NO_MAIN_FILE", "block", "Nexus lists no main file")
+    hold = held_mod(name, rules)
+    if hold:
+        why("HELD_BY_RULES", "block", f"rules.keep_disabled holds it: {hold['reason']}", reason=hold["reason"])
+    installed = installed_by_nexus_id(mo2, profile)
+    for folder, enabled in installed.get(mid, []):
+        why("ALREADY_INSTALLED", "info", f"already installed as {folder} ({'enabled' if enabled else 'disabled'})", folder=folder, enabled=enabled)
+    game = None if isinstance(GAME_DATA, MissingSetting) else Path(GAME_DATA).parent
+    requirements, missing, disabled = [], [], []
+    for req in ((mod.get("modRequirements") or {}).get("nexusRequirements") or {}).get("nodes") or []:
+        rname, rid = req.get("modName") or "", req.get("modId")
+        rid = int(rid) if str(rid or "").isdigit() else 0
+        have = installed.get(rid, []) if rid else []
+        # SKSE itself lives in the game folder, not in MO2, although Nexus also lists it as mod 30379; "SKSE Menu Framework"
+        # and the like are ordinary mods.
+        skse = rid == SKSE_NEXUS_ID or bool(re.match(r"\s*(skyrim script extender|skse64)\b", rname, re.I))
+        if req.get("externalRequirement") or not rid or skse:
+            ok = bool(skse and game and (game / "skse64_loader.exe").is_file())
+            state = "present" if ok else "external"
+            if ok:
+                why("REQUIREMENT_EXTERNAL_PRESENT", "info", f"{rname}: installed in the game folder", name=rname)
+            else:
+                why("REQUIREMENT_EXTERNAL", "caution", f"{rname}: from outside Nexus; check it by hand", name=rname, url=req.get("url") or "")
+        elif any(enabled for _, enabled in have):
+            state = "enabled"
+            why("REQUIREMENT_OK", "info", f"{rname}: installed and enabled", name=rname)
+        elif have:
+            state = "disabled"
+            disabled.append(rid)
+            why("REQUIREMENT_DISABLED", "caution", f"{rname}: installed as {have[0][0]} but disabled in {profile}", name=rname, folder=have[0][0])
+        else:
+            state = "missing"
+            missing.append(rid)
+            why("REQUIREMENT_MISSING", "caution", f"{rname}: not installed", name=rname, url=f"https://www.nexusmods.com/skyrimspecialedition/mods/{rid}")
+        requirements.append({"name": rname, "mod_id": rid or None, "state": state, "notes": req.get("notes") or ""})
+    noted = [f for f in files if f.get("category") in ("MAIN", "UPDATE", "OPTIONAL")
+             and RUNTIME_NOTE.search(f"{f['name']} {f['version']} {f.get('description') or ''}")]
+    skse_like = "skse" in f"{name} {mod.get('summary') or ''}".lower() or any("skse" in r["name"].lower() or r["mod_id"] == 32444 for r in requirements)
+    if noted:
+        why("RUNTIME_NOTE", "info", f"{noted[-1]['name']} names game 1.7", file=noted[-1]["name"])
+    elif skse_like:
+        why("NO_RUNTIME_NOTE", "caution", "an SKSE mod whose files name no 1.7 build; the installer's SKSE gate decides after download")
+    updated = mod.get("updatedAt")
+    try:
+        age = ((now or time.time()) - datetime.datetime.fromisoformat(str(updated).replace("Z", "+00:00")).timestamp()) / (365.25 * 86400)
+    except ValueError:
+        age = None
+    if age is not None and age > STALE_YEARS and skse_like:
+        why("STALE", "caution", f"last updated {age:.1f} years ago", years=round(age, 1))
+    if mod.get("adultContent"):
+        why("ADULT", "info", "marked as adult content on Nexus")
+    category = mod.get("category") or ""
+    trial = any(word in category.lower() for word in TRIAL_CATEGORIES)
+    if trial:
+        why("TRIAL_CATEGORY", "info", f"category {category}: try it in a separate profile first", category=category)
+    levels = {r["level"] for r in reasons}
+    verdict = "BLOCKED" if "block" in levels else "CAUTION" if "caution" in levels else "OK"
+    here = installed.get(mid, [])
+    if verdict == "BLOCKED":
+        recommendation = "none"
+    elif missing or disabled:
+        # Requirements are resolved first, each through its own check: bundling them cannot guarantee that a FOMOD sees
+        # their plugins or that their own requirements are there, and a disabled one is as absent as a missing one
+        # (review 2026-09-28). This comes before enabling or updating the mod itself.
+        recommendation = "requirements_first"
+    elif any(enabled for _, enabled in here):
+        recommendation = "update"
+    elif here:
+        # in the MO2 instance (another profile installed it) but not active here: enabling it is the way in, not an update
+        recommendation = "enable_in_profile"
+    elif trial:
+        recommendation = "trial_profile"
+    else:
+        recommendation = "install_qa"
+    entries = []
+    if recommendation in ("install_qa", "trial_profile") and main:
+        f = main[-1]
+        entries.append({"name": name, "version": str(f.get("version") or mod.get("version") or "1"), "mod_id": mid, "file_id": f["fileId"]})
+        if len(main) > 1:
+            why("SEVERAL_MAIN_FILES", "info", f"{len(main)} main files; the newest ({f['name']}) is proposed", file=f["name"], count=len(main))
+    return {"schema": "modops.mod-check.v1", "profile": profile, "verdict": verdict, "recommendation": recommendation,
+            "mod": {"mod_id": mid, "name": name, "version": mod.get("version"), "author": mod.get("author"), "category": category,
+                    "summary": mod.get("summary"), "updated": updated, "url": f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}"},
+            "requirements": requirements, "missing_requirement_ids": missing, "disabled_requirement_ids": disabled, "installed_as": [f for f, _ in here], "reasons": reasons,
+            "list": entries}
+
+
+def cmd_mod_check(args):
+    """Whether a Nexus mod suits this modlist before it is installed: its requirements in the profile, game-version notes,
+    the owner's rules, and whether it is there already. Read-only; with --list-out it also writes the download list that
+    update-cycle installs from (the mod's newest main file)."""
+    rules = load_rules(args.rules)
+    profile = args.profile or rules["qa_profile"]
+    if not profile:
+        raise ModopsError("USAGE", "mod-check needs --profile or rules qa_profile")
+    result = mod_check(Path(args.mo2), profile, nexus_mod_id(args.mod), rules)
+    if args.json:
+        write_json(args.json, result)
+    if args.list_out:
+        atomic_write(Path(args.list_out), (json.dumps(result["list"], ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    m = result["mod"]
+    print(f"{m['name']} {m['version'] or ''} ({m['category']}) {m['url']}")
+    for r in result["reasons"]:
+        print(f"  [{r['level']}] {r['code']}: {r['text']}")
+    print(f"VERDICT {result['verdict']}; recommendation {result['recommendation']}")
+    report().add("MOD_CHECK", "info", m["name"], f"{result['verdict']} / {result['recommendation']}")
 
 
 
@@ -7649,6 +7810,9 @@ def main(argv=None):
     p = sub.add_parser("nexus-check"); p.add_argument("--profile"); p.add_argument("--json"); p.add_argument("--dll-only", action="store_true")
     p.add_argument("--enabled-only", action="store_true"); p.add_argument("--newer-only", action="store_true")
     p.add_argument("--list-out", help="write the unambiguous updates as a download list for install-list / update-cycle"); p.set_defaults(func=cmd_nexus_check)
+    p = sub.add_parser("mod-check"); p.add_argument("mod", help="Skyrim SE Nexus mod URL or number")
+    p.add_argument("--profile", help="profile to check against (default rules qa_profile)"); p.add_argument("--json")
+    p.add_argument("--list-out", help="write the mod's newest main file as a download list for update-cycle"); p.set_defaults(func=cmd_mod_check)
     p = sub.add_parser("github-check"); p.add_argument("--profile", help="only mods enabled in this profile"); p.add_argument("--json")
     p.add_argument("--list-out", help="write the updates as a download list"); p.set_defaults(func=cmd_github_check)
     p = sub.add_parser("install"); p.add_argument("archive"); p.add_argument("--name", required=True); p.add_argument("--choose", nargs="*", default=[])
