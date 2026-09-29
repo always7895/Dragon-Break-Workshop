@@ -1,6 +1,6 @@
 # New modlist acquisition (`acquire-new-modlist`)
 
-`python tools/modops.py acquire-new-modlist` is the stage after the [planner](NEW-MODLIST-PLANNER.md). It fetches the exact archives of a `SELECTED` plan into a dedicated cache, each bound to its expected SHA256. It installs, extracts, enables or patches nothing, and it never launches the game. Install from the result, conflict analysis, generators, zh-TW coverage and runtime QA are later, unfinished stages.
+`python tools/modops.py acquire-new-modlist` is the stage after the [planner](NEW-MODLIST-PLANNER.md). It fetches the exact archives of a `SELECTED` plan into a dedicated cache, each bound to its expected SHA256. It installs, extracts, enables or patches nothing, and it never launches the game. [`install-new-modlist`](NEW-MODLIST-INSTALL.md) installs a `COMPLETE` result into a new trial profile; conflict analysis, generators, zh-TW coverage and runtime QA are later, unfinished stages.
 
 **No production catalogue exists.** The candidates, hosts, keys and archives in `tests/test_modops_acquire.py` are invented test data served by a fake transport. They are not real mods, sources or recommendations.
 
@@ -70,4 +70,4 @@ Every path is checked before any input is read, with the planner's rules: ordina
 
 `status` (`COMPLETE` or `INCOMPLETE`), the plan's file, `plan_id`, bytes and SHA256, the input bindings, the acquirer's SHA256, the catalogue, the cache root, and one item per archive: `state`, `status`, `code`, `detail`, and for `ACQUIRED` its `origin` (`cache`, `local`, `https`, `github-release`, `nexus`), `bytes` and cache-relative `path`. States: `ACQUIRED`, `MANUAL_DOWNLOAD`, `ENTITLEMENT_REQUIRED`, `HASH_MISMATCH`, `CACHE_CONFLICT`, `OVERSIZE`, `INSUFFICIENT_SPACE`, `NETWORK_FAILED`, `RATE_LIMITED`, `NOT_ATTEMPTED`, `BLOCKED`; check mode also reports `LOCAL_AVAILABLE` and `WOULD_FETCH`.
 
-`install_inputs` (the plan's, with `archive_path`) is filled only when every archive is `ACQUIRED`; otherwise it is empty. `gaps` always lists what acquisition does not establish: the catalogue's claims, that a matching hash is not authenticity or safety, uninspected archive contents, and the missing install, conflict, generator, zh-TW and runtime stages.
+`install_inputs` (the plan's, with `archive_path`) is filled only when every archive is `ACQUIRED`; otherwise it is empty. `gaps` always lists what acquisition does not establish: the catalogue's claims, that a matching hash is not authenticity or safety, uninspected archive contents, that acquisition installs nothing (`INSTALL_NOT_RUN`), and the missing conflict, generator, zh-TW and runtime stages.

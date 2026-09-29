@@ -39,6 +39,8 @@ Subcommands:
                  plan, which authorizes no download or install
   acquire-new-modlist re-verify a new-modlist plan against its exact inputs, then check or (--execute) fetch its archives
                  into an owned cache, each bound to its expected SHA256; installs nothing
+  install-new-modlist re-verify a COMPLETE acquisition, its plan and every archive, then check or (--execute) install it into
+                 new plan-scoped mod folders and a new disposable trial profile; runs nothing else
   hardware       detect GPU/VRAM, CPU, RAM, display and free disk space, and derive the planning tier and frame cap
   settings-check compare effective SSE Display Tweaks values with the hardware; --apply writes them only when the owner has none
   status         at most 2 KB of JSON: guarded processes, list hashes, the open cycle, the last verdict, helpers
@@ -1438,14 +1440,20 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
     nothing from an optional group. Game-version conditions are judged against the runtime (1.7.104) and plugin
     conditions against the target profiles' plugins.txt; conditions on other files or the FOMM version are not
     modelled, and when one decides a step, an option type or a conditional install, that is ambiguous too.
+
+    prefs["strict"] (install-new-modlist) uses only the recorded answers, each exactly "Step / Group / Option" or
+    "Step / Group / (none)": every visible group needs its own answer (a SelectAll group may omit it), Required options must
+    be named, NotUsable ones never, every answer must be used by a visible group, and the installer's module dependencies
+    must hold. No preference, pattern, Required/Recommended default or profile plugin state ever decides.
     """
     cfg = find_ci(root, "fomod/ModuleConfig.xml")
     if not cfg:
         return None
     tree = ET.fromstring(cfg.read_bytes())
     prefs = prefs or {}
+    strict = bool(prefs.get("strict"))
     recorded = list(prefs.get("recorded") or [])
-    flags, picked, picks, copies = {}, [], [], []
+    flags, picked, picks, copies, priorities, used = {}, [], [], [], [], set()
 
     def ambiguous(what):
         raise ModopsError("FOMOD_AMBIGUOUS", f"FOMOD needs an owner choice: {what}. Record the answer in the rules file "
@@ -1457,6 +1465,7 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
         for f in node:
             if f.tag in ("file", "folder"):
                 copies.append((f.tag, f.get("source", ""), f.get("destination", f.get("source", "") if f.tag == "file" else "")))
+                priorities.append(f.get("priority", "0"))
 
     def deps(dep):
         """True, False, or None when the result depends on something not modelled (files, game or FOMM version)."""
@@ -1467,7 +1476,7 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
             if d.tag == "flagDependency":
                 results.append(flags.get(d.get("flag"), "") == (d.get("value") or ""))
             elif d.tag == "gameDependency":
-                results.append(version_at_least(version_text(RUNTIME_1_7_104), d.get("version", "")))
+                results.append(version_at_least(prefs.get("runtime") or version_text(RUNTIME_1_7_104), d.get("version", "")))
             elif d.tag == "fileDependency":
                 state = fomod_plugin_state(d.get("file", ""), prefs.get("plugin_states"))
                 results.append(None if state is None else state == d.get("state"))
@@ -1500,7 +1509,45 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
         d = dt.find("defaultType")
         return d.get("name", "Optional") if d is not None else "Optional"
 
+    def strict_select(where, gtype, plugins):
+        def invalid(why):
+            raise ModopsError("FOMOD_CHOICE_INVALID", f"{where}: {why}")
+        names = [p.get("name", "") for p in plugins]
+        if gtype not in ("SelectAll", "SelectAny", "SelectAtLeastOne", "SelectAtMostOne", "SelectExactlyOne"):
+            invalid(f"unknown group type {gtype!r}")
+        if len(set(names)) != len(names) or "(none)" in names:
+            invalid("two options share a name, so an answer cannot name one of them")
+        chosen = [n for n in names if f"{where} / {n}" in recorded]
+        none = f"{where} / (none)" in recorded
+        unknown = [r for r in recorded if r.startswith(where + " / ") and r[len(where) + 3:] not in names + ["(none)"]]
+        if unknown:
+            raise ModopsError("FOMOD_CHOICE_STALE", f"{where}: the plan's answers {unknown} name no option of this group "
+                              f"(options: {names})")
+        used.update(f"{where} / {n}" for n in chosen + (["(none)"] if none else []))
+        if gtype == "SelectAll":
+            if none or (chosen and len(chosen) != len(names)):
+                invalid("a SelectAll group installs every option; its answer, if any, names them all")
+            chosen = names
+        elif none:
+            if chosen or gtype not in ("SelectAny", "SelectAtMostOne"):
+                invalid(f"(none) is not a valid answer for a {gtype} group")
+        elif not chosen:
+            raise ModopsError("FOMOD_CHOICE_MISSING", f"{where}: the plan records no answer for this group (options: {names}); "
+                              "record 'Step / Group / Option' or 'Step / Group / (none)' in the candidate's install.choose")
+        if gtype in ("SelectExactlyOne", "SelectAtMostOne") and len(chosen) > 1:
+            invalid(f"a {gtype} group takes one option, the plan names {chosen}")
+        sel = [p for p in plugins if p.get("name", "") in chosen]
+        for p in plugins:
+            kind = ptype(p)
+            if kind == "NotUsable" and p in sel:
+                invalid(f"option {p.get('name')} is NotUsable")
+            if kind == "Required" and p not in sel:
+                invalid(f"option {p.get('name')} is Required but the plan does not name it")
+        return sel, "plan=none" if none else "plan"
+
     def select(where, gtype, plugins, gname):
+        if strict:
+            return strict_select(where, gtype, plugins)
         single = gtype in ("SelectExactlyOne", "SelectAtMostOne")
         names = [p.get("name", "") for p in plugins]
         if gtype == "SelectAll":
@@ -1552,6 +1599,8 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
                 return usable, "only-usable"
         return sel, rule
 
+    if strict and not holds(tree.find("moduleDependencies"), "the installer's module dependencies"):
+        raise ModopsError("FOMOD_DEPENDENCIES_UNMET", "the installer's module dependencies do not hold for this runtime")
     add_files(tree.find("requiredInstallFiles"))
     known = set()
     for step in tree.iter("installStep"):
@@ -1562,6 +1611,7 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
     for step in tree.iter("installStep"):
         if not holds(step.find("visible"), f"step {step.get('name')}"):
             continue
+        step_flags = {}
         for group in step.iter("group"):
             where = f"{step.get('name', '')} / {group.get('name', '')}"
             sel, rule = select(where, group.get("type", "SelectAny"), list(group.iter("plugin")), group.get("name", ""))
@@ -1573,13 +1623,20 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
                 picks.append({"pick": picked[-1], "rule": rule})
                 add_files(p.find("files"))
                 for fl in p.iter("flag"):
-                    flags[fl.get("name")] = (fl.text or "").strip()
+                    value = (fl.text or "").strip()
+                    if strict and step_flags.setdefault(fl.get("name"), value) != value:
+                        raise ModopsError("FOMOD_UNMODELLED", f"step {step.get('name')} sets flag {fl.get('name')} to two values; "
+                                          "which one wins depends on an order this installer does not model")
+                    flags[fl.get("name")] = value
     cfi = tree.find("conditionalFileInstalls")
     for pattern in cfi.iter("pattern") if cfi is not None else []:
         if pattern.find("dependencies") is not None and holds(pattern.find("dependencies"), "a conditional file install"):
             add_files(pattern.find("files"))
+    unused = [r for r in recorded if r not in used]
+    if strict and unused:
+        raise ModopsError("FOMOD_CHOICE_STALE", f"answers that name no option of a visible group: {unused}")
     plan = FomodPlan((picked, copies))
-    plan.picks = picks
+    plan.picks, plan.priorities = picks, priorities
     return plan
 
 
@@ -2602,9 +2659,11 @@ def run_claude(argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on
     return run_cli("CLAUDE", argv, stdin, cwd, env, timeout, on_event)
 
 
-def run_cli(tag: str, argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on_event=None) -> tuple[int, bytes]:
-    """Run a subscription CLI in a kill-on-close job with a hard deadline; error codes start with tag. With on_event, every
-    stdout line must be a JSON object and goes to on_event, which raises to stop the run; otherwise stdout is returned.
+def run_cli(tag: str, argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on_event=None,
+            limit: int = CLAUDE_OUTPUT_LIMIT) -> tuple[int, bytes]:
+    """Run a subscription CLI (or install-new-modlist's 7-Zip) in a kill-on-close job with a hard deadline; error codes start
+    with tag. With on_event, every stdout line must be a JSON object and goes to on_event, which raises to stop the run;
+    otherwise stdout (at most limit bytes) is returned.
     The whole process tree is ended when the run stops, times out or finishes, and a tree that cannot be proven gone is
     an error. stderr is counted, never kept or shown: it can name the account."""
     if os.name != "nt":
@@ -2623,9 +2682,9 @@ def run_cli(tag: str, argv: list, stdin: bytes, cwd: str, env: dict, timeout: fl
         total = 0
         try:
             while True:
-                line = proc.stdout.readline(CLAUDE_OUTPUT_LIMIT)
+                line = proc.stdout.readline(limit)
                 total += len(line)
-                if not line or total > CLAUDE_OUTPUT_LIMIT:
+                if not line or total > limit:
                     break
                 lines.put(line)
         except (OSError, ValueError):
@@ -2659,7 +2718,7 @@ def run_cli(tag: str, argv: list, stdin: bytes, cwd: str, env: dict, timeout: fl
             if line is None:
                 break
             if line == b"":
-                raise ModopsError(tag + "_OUTPUT_INVALID", "the CLI wrote more output than a translation reply")
+                raise ModopsError(tag + "_OUTPUT_INVALID", f"the CLI wrote more than {limit} bytes of output")
             if on_event is None:
                 raw.append(line)
                 continue
@@ -2682,6 +2741,11 @@ def run_cli(tag: str, argv: list, stdin: bytes, cwd: str, env: dict, timeout: fl
     finally:
         gone = job.terminate()
         job.close()
+        if gone:
+            try:
+                proc.wait(timeout=5)  # reap the ended process, so its handle is not left open
+            except subprocess.TimeoutExpired:
+                pass
         for t in threads:  # the pipes reach end of file once the tree is gone
             if t.is_alive():
                 t.join(5)
@@ -9029,6 +9093,14 @@ def acquire_verified_plan(args) -> tuple[dict, dict, dict, dict]:
     report().inputs[str(args.plan)] = plan_binding["sha256"]
     if not isinstance(plan, dict) or plan.get("schema") != NEW_PLAN_SCHEMA:
         raise ModopsError("ACQUIRE_PLAN_UNSUPPORTED", f"--plan is not a {NEW_PLAN_SCHEMA} document")
+    target = plan_target(Path(args.target_mo2).resolve()) if args.target_mo2 else None
+    return verified_new_plan(args, plan, plan_binding, target, "ACQUIRE", "acquired")[:4]
+
+
+def verified_new_plan(args, plan, plan_binding, target, prefix: str, what: str) -> tuple[dict, dict, dict, dict]:
+    """The check behind acquire_verified_plan for a plan already read: recompute it from the current inputs and `target`
+    (a plan_target() summary, or None) and require the exact bytes. install-new-modlist passes a target summary without its
+    own verified folders; error codes start with prefix."""
     loaded, bindings = {}, {}
     for label in ("candidates", "request", "hardware"):
         path = getattr(args, label)
@@ -9037,13 +9109,12 @@ def acquire_verified_plan(args) -> tuple[dict, dict, dict, dict]:
     catalogue, cands = plan_candidates(loaded["candidates"])
     req = plan_request(loaded["request"])
     hw = plan_hardware(loaded["hardware"])
-    target = plan_target(Path(args.target_mo2).resolve()) if args.target_mo2 else None
     fresh = plan_new_modlist(catalogue, cands, req, hw, bindings, target)
     fresh_bytes = plan_json_bytes(fresh)
     if (len(fresh_bytes), hashlib.sha256(fresh_bytes).hexdigest()) != (plan_binding["bytes"], plan_binding["sha256"]):
         planner, inputs = plan.get("planner"), plan.get("inputs")
         if not isinstance(planner, dict) or not isinstance(inputs, dict):  # never written by any planner build
-            raise ModopsError("ACQUIRE_PLAN_TAMPERED", "--plan has a planner or inputs field of the wrong type; it was edited, "
+            raise ModopsError(f"{prefix}_PLAN_TAMPERED", "--plan has a planner or inputs field of the wrong type; it was edited, "
                               "so it is not used")
         why = []
         if planner != fresh["planner"]:
@@ -9055,17 +9126,17 @@ def acquire_verified_plan(args) -> tuple[dict, dict, dict, dict]:
         if plan.get("target") != fresh["target"]:
             why.append("its target MO2 summary differs (give the same --target-mo2, whose mod folders must be unchanged)")
         if why:
-            raise ModopsError("ACQUIRE_PLAN_STALE", "--plan is stale: " + "; ".join(why) + "; make a new plan")
-        raise ModopsError("ACQUIRE_PLAN_TAMPERED", "--plan differs from the plan its bound inputs give; it was edited, so it "
+            raise ModopsError(f"{prefix}_PLAN_STALE", "--plan is stale: " + "; ".join(why) + "; make a new plan")
+        raise ModopsError(f"{prefix}_PLAN_TAMPERED", "--plan differs from the plan its bound inputs give; it was edited, so it "
                           "is not used")
     if fresh["status"] != "SELECTED":
-        raise ModopsError("ACQUIRE_PLAN_BLOCKED", f"the plan is {fresh['status']}: " + "; ".join(
-            b["code"] for b in fresh["blocked"]) + "; nothing is acquired", "NEEDS_HUMAN")
+        raise ModopsError(f"{prefix}_PLAN_BLOCKED", f"the plan is {fresh['status']}: " + "; ".join(
+            b["code"] for b in fresh["blocked"]) + f"; nothing is {what}", "NEEDS_HUMAN")
     ids = [a["id"] for a in fresh["acquisition"]]
     if not ids or ids != fresh["install_order"] or any(
             not re.fullmatch(r"[0-9a-f]{64}", a["sha256"]) or a["hash_trust"] not in ("publisher-digest", "owner-verified")
             or cands[a["id"]]["rights"]["acquire"] != "allowed" or cands[a["id"]]["cost"] != "free" for a in fresh["acquisition"]):
-        raise ModopsError("ACQUIRE_PLAN_INCOMPLETE", "the plan lacks a trusted SHA256, acquisition right or free cost for an "
+        raise ModopsError(f"{prefix}_PLAN_INCOMPLETE", "the plan lacks a trusted SHA256, acquisition right or free cost for an "
                           "archive, or its acquisition list does not match the install order")
     return fresh, cands, catalogue, bindings
 
@@ -9439,7 +9510,8 @@ def cmd_acquire_new_modlist(args):
             "HASH_IS_NOT_AUTHENTICITY: a matching SHA256 shows these are the bytes the catalogue named, not that they are "
             "safe or authentic",
             "ARCHIVES_NOT_INSPECTED: contents, paths, DLLs and scripts are not unpacked, scanned or reviewed here",
-            "INSTALL_NOT_IMPLEMENTED: installing these archives into a disposable trial profile is the next stage",
+            "INSTALL_NOT_RUN: acquisition installs nothing; install-new-modlist installs a COMPLETE acquisition into a new "
+            "disposable trial profile",
             "CONFLICTS_NOT_ANALYSED: record, asset and script conflicts and patches are not analysed",
             "GENERATORS_NOT_RUN: generators the candidates need are not run",
             "ZH_TW_NOT_VERIFIED: Traditional Chinese strings, fonts, UI and MCM are not verified",
@@ -9458,6 +9530,1588 @@ def cmd_acquire_new_modlist(args):
     args.write_manifest(manifest)
     print(f"{args.manifest}: {manifest['status']}, {sum(r['state'] == 'ACQUIRED' for r in results)} of {len(results)} archives "
           "verified in the cache; nothing was installed")
+
+
+# ---------------------------------------------------------------- install-new-modlist
+# Installs the verified archives of a COMPLETE acquisition manifest into NEW plan-scoped mod folders and a NEW disposable
+# trial profile of one explicitly named MO2 instance: docs/NEW-MODLIST-INSTALL.md. It never replaces or adopts an existing mod
+# folder or profile, never copies or touches saves, runs no generator and never launches MO2 or the game.
+
+NI_RECEIPT = "modops.new-modlist-install.v1"
+NI_JOURNAL = "modops.new-modlist-install-journal.v1"
+NI_LOCK = ".install-new-modlist.lock"
+NI_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,38}[A-Za-z0-9])?")
+NI_ATTEMPT = re.compile(r"attempt-\d{8}T\d{6}Z-[0-9a-f]{8}")
+NI_INI_NAMES = {"skyrim.ini": "Skyrim.ini", "skyrimprefs.ini": "SkyrimPrefs.ini", "skyrimcustom.ini": "SkyrimCustom.ini"}
+NI_INI_LIMIT = 1 << 20
+NI_XML_LIMIT = 4 << 20
+NI_JOURNAL_LIMIT = 256 << 20
+NI_LISTING_LIMIT = 64 << 20
+NI_PATH_MAX = 259  # MAX_PATH without its terminator: MO2's virtual file system and the game open plain Win32 paths
+NI_LIST_HEADER = "# This file was automatically generated by Mod Organizer."
+NI_SETTINGS = b"[General]\r\nLocalSaves=true\r\nLocalSettings=true\r\nAutomaticArchiveInvalidation=false\r\n"
+NI_7Z_TYPES = {".7z": ("7z",), ".rar": ("Rar", "Rar5")}
+NI_WIN_ATTRS = set("RHSDANTsCI")  # 7-Zip's attribute letters without 8 (volume), d (device), L (reparse point), O, E, V
+NI_ORIGINS = ("cache", "local", "https", "github-release", "nexus")
+NI_ITEM_KEYS = {"id", "name", "version", "file_name", "sha256", "hash_trust", "route", "state", "status", "code", "origin", "bytes",
+                "path", "detail"}
+NI_MANIFEST_KEYS = {"schema", "status", "plan", "inputs", "acquirer", "catalogue", "cache", "items", "install_inputs", "gaps"}
+
+
+class _NiForeign(Exception):
+    """A path that is not provably this installation's own bytes: it is kept, never removed or adopted."""
+
+
+def ni_fail(code: str, msg: str, status: str = "FAIL"):
+    raise ModopsError(code, msg, status)
+
+
+def ni_now_stamp() -> str:
+    return datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def ni_file_id(path) -> list:
+    st = os.lstat(win_long(path))
+    return [st.st_dev, st.st_ino]
+
+
+def ni_plain_dir(path: Path, what: str, code: str = "INSTALL_TARGET_INVALID") -> bool:
+    """True for an existing plain folder, False when absent; a link, reparse point or file there refuses the run."""
+    try:
+        st = os.lstat(win_long(path))
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        ni_fail(code, f"{what} cannot be inspected ({exc.strerror or type(exc).__name__})")
+    if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+        ni_fail(code, f"{what} is a link, a reparse point or not a folder; nothing is written there")
+    return True
+
+
+def ni_lookup(path: Path) -> str:
+    """'absent' only when lstat raises FileNotFoundError, 'present' when it succeeds, otherwise 'unknown'. os.path.lexists()
+    is also False on access errors, which would read an entry that cannot be inspected as absent."""
+    try:
+        os.lstat(win_long(path))
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "unknown"
+    return "present"
+
+
+def ni_member(name, where: str) -> tuple:
+    """The parts of one archive or installer path, refused when it could leave its folder or alias another name on Windows:
+    absolute, drive, '..', '.', empty parts, a colon (stream), reserved device names, trailing dots or spaces, control
+    characters or wildcard characters."""
+    if not isinstance(name, str) or not name or len(name) > 1024:
+        ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: an empty or overlong path")
+    text = name.replace("\\", "/")
+    if text.startswith("/") or re.match(r"[A-Za-z]:", text):
+        ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {name[:120]!r} is an absolute path")
+    parts = text[:-1].split("/") if text.endswith("/") else text.split("/")
+    for part in parts:
+        if (part in ("", ".", "..") or len(part) > 255 or re.search(r'[<>:"|?*\x00-\x1f\x7f]', part) or part[-1] in ". "
+                or NEW_PLAN_RESERVED.fullmatch(part) or re.fullmatch(r"(?i)(conin\$|conout\$|clock\$) *(\..*)?", part)):
+            ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {name[:120]!r} leaves its folder or is not a plain Windows path")
+        if re.search(r"~\d", part):  # an 8.3 short name can alias another entry's long name on NTFS
+            ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {name[:120]!r} looks like a Windows short name (~digit), which can alias "
+                    "another file")
+    return tuple(parts)
+
+
+def ni_key(parts) -> str:
+    return "/".join(name_key(p) for p in parts)
+
+
+def ni_layout(entries, where: str):
+    """Refuse two entries that Windows would store under one name (case, a file where another entry needs a folder)."""
+    files, dirs = {}, set()
+    for parts, is_dir in entries:
+        for i in range(1, len(parts)):
+            dirs.add(ni_key(parts[:i]))
+        key = ni_key(parts)
+        if is_dir:
+            dirs.add(key)
+        elif key in files:
+            ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {'/'.join(parts)[:120]!r} and {files[key][:120]!r} are one name on Windows")
+        else:
+            files[key] = "/".join(parts)
+    clash = sorted(set(files) & dirs)
+    if clash:
+        ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {files[clash[0]][:120]!r} is both a file and a folder")
+
+
+def ni_limits(total: int, count: int, size: int, lim, where: str, work: Path, copies: int = 2, what: str = "unpacked"):
+    """copies=2 before unpacking (the unpacked tree and its staged copy); copies=1 before staging the installer's mapping,
+    which can place one unpacked file at many destinations."""
+    if count > lim.max_files:
+        ni_fail("INSTALL_ARCHIVE_LIMIT", f"{where}: {count} {'entries' if copies == 2 else 'files ' + what}, more than --max-files "
+                f"{lim.max_files}")
+    if total > lim.max_bytes:
+        ni_fail("INSTALL_ARCHIVE_LIMIT", f"{where}: {total} bytes {what}, more than --max-extract-mib allows")
+    if total > max(size, 1) * lim.max_ratio:
+        ni_fail("INSTALL_ARCHIVE_LIMIT", f"{where}: {total} bytes {what} from {size}, beyond --max-ratio {lim.max_ratio}")
+    if shutil.disk_usage(win_long(work)).free - lim.reserve < copies * total:
+        ni_fail("INSTALL_DISK_SPACE", f"{where}: writing {total} bytes {what}" + (" twice" if copies == 2 else "")
+                + " would leave less than the --min-free-mib reserve free")
+
+
+def ni_create(path: Path):
+    """A new file opened for writing; never opens or replaces an existing one."""
+    fd = os.open(win_long(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+    return os.fdopen(fd, "wb")
+
+
+def ni_mkdirs(root: Path, parts, made: set):
+    """Create the folders of parts under root, each new unless this run made it."""
+    cur = root
+    for i, part in enumerate(parts):
+        cur = cur / part
+        key = ni_key(parts[:i + 1])
+        if key not in made:
+            os.mkdir(win_long(cur))
+            made.add(key)
+    return cur
+
+
+def ni_extract_zip(archive: Path, dest: Path, lim, where: str, work: Path):
+    """Extract a zip with Python's zipfile after checking every entry: no link, device or encrypted entry, no unsafe or
+    colliding path, entry count, unpacked size and ratio within limits. Files are created new and their bytes counted."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(archive) as z:
+            infos = z.infolist()
+            entries, total = [], 0
+            for info in infos:
+                mode = info.external_attr >> 16
+                if info.flag_bits & 0x1:
+                    ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {info.filename[:120]!r} is encrypted")
+                if stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR) or (info.external_attr & 0x440):
+                    ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {info.filename[:120]!r} is a link, device or reparse entry")
+                parts = ni_member(info.filename, where)
+                entries.append((parts, info.is_dir()))
+                total += 0 if info.is_dir() else info.file_size
+            ni_limits(total, len(infos), archive.stat().st_size, lim, where, work)
+            ni_layout(entries, where)
+            made, written = set(), 0
+            for info, (parts, is_dir) in zip(infos, entries):
+                if is_dir:
+                    ni_mkdirs(dest, parts, made)
+                    continue
+                ni_mkdirs(dest, parts[:-1], made)
+                size = 0
+                with z.open(info) as src, ni_create(dest.joinpath(*parts)) as out:
+                    while block := src.read(ACQ_BLOCK):
+                        size += len(block)
+                        written += len(block)
+                        if size > info.file_size or written > lim.max_bytes:
+                            ni_fail("INSTALL_ARCHIVE_LIMIT", f"{where}: {info.filename[:120]!r} unpacks beyond its declared size")
+                        out.write(block)
+                if size != info.file_size:
+                    ni_fail("INSTALL_ARCHIVE_INVALID", f"{where}: {info.filename[:120]!r} unpacked to {size} of {info.file_size} bytes")
+    except ModopsError:
+        raise
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, RuntimeError, EOFError, zlib.error, ValueError,
+            OverflowError) as exc:
+        ni_fail("INSTALL_ARCHIVE_INVALID", f"{where}: not a readable zip archive ({type(exc).__name__}: {str(exc)[:200]})")
+
+
+def newinstall_native(argv: list, timeout: float, cwd: Path) -> tuple[int, bytes]:
+    """7-Zip in a kill-on-close job with a hard deadline (run_cli): the whole process tree ends when the run stops, times
+    out or finishes, and a tree that cannot be proven gone is an error. Tests replace this function."""
+    env = {"SystemRoot": os.environ.get("SystemRoot", ""), "TEMP": str(cwd), "TMP": str(cwd)}
+    return run_cli("INSTALL_NATIVE", argv, b"", str(cwd), env, timeout, limit=NI_LISTING_LIMIT)
+
+
+def ni_7z_attributes(value: str) -> bool:
+    """(is a folder) for 7-Zip's Attributes text; anything but plain Windows letters and a plain Unix file or folder mode
+    (a link, device, reparse point or an unknown form) refuses the entry."""
+    tokens = value.split()
+    win, unix = "", ""
+    if tokens and all(c in NI_WIN_ATTRS for c in tokens[0]) and not re.fullmatch(r"[-dlcbps][-rwxsStT]{9}", tokens[0]):
+        win, tokens = tokens[0], tokens[1:]
+    if tokens:
+        unix, tokens = tokens[0], tokens[1:]
+        if not re.fullmatch(r"[-d][-rwxsStT]{9}", unix):
+            raise ValueError(f"attributes {value!r}")
+    if tokens:
+        raise ValueError(f"attributes {value!r}")
+    return "D" in win or unix.startswith("d")
+
+
+def ni_7z_listing(text: str, suffix: str, where: str) -> tuple[str, list]:
+    """(archive type, [(parts, size or None for a folder)]) from `7z l -slt`. Links, streams, encrypted, split or anti
+    entries and anything this reader does not recognise refuse the archive."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    try:
+        head = lines.index("--")
+        sep = lines.index("----------", head)
+    except ValueError:
+        ni_fail("INSTALL_ARCHIVE_INVALID", f"{where}: 7-Zip gave no archive listing")
+    info = dict(l.split(" = ", 1) for l in lines[head + 1:sep] if " = " in l)
+    kind = info.get("Type", "")
+    if kind not in NI_7Z_TYPES[suffix]:
+        ni_fail("INSTALL_ARCHIVE_INVALID", f"{where}: 7-Zip reads it as {kind or 'no known type'}, not {'/'.join(NI_7Z_TYPES[suffix])}")
+    blocks, cur = [], {}
+    for line in lines[sep + 1:]:
+        if not line:
+            if cur:
+                blocks.append(cur)
+            cur = {}
+            continue
+        if " = " not in line:
+            ni_fail("INSTALL_ARCHIVE_INVALID", f"{where}: unexpected listing line {line[:120]!r}")
+        key, value = line.split(" = ", 1)
+        if key in cur:
+            ni_fail("INSTALL_ARCHIVE_INVALID", f"{where}: listing repeats {key!r} in one entry")
+        cur[key] = value
+    if cur:
+        blocks.append(cur)
+    out = []
+    for b in blocks:
+        path = b.get("Path")
+        if path is None:
+            ni_fail("INSTALL_ARCHIVE_INVALID", f"{where}: a listed entry has no path")
+        for key in ("Symbolic Link", "Hard Link", "Link"):
+            if b.get(key):
+                ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {path[:120]!r} is a link")
+        for key in ("Encrypted", "Alternate Stream", "Split Before", "Split After", "Anti"):
+            if b.get(key) == "+":
+                ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {path[:120]!r} is {key.lower()}")
+        try:
+            is_dir = ni_7z_attributes(b.get("Attributes", "")) or b.get("Folder") == "+"
+        except ValueError:
+            ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {path[:120]!r} has attributes this installer does not accept "
+                    f"({b.get('Attributes', '')[:40]!r}: a link, device, reparse point or unknown form)")
+        size = b.get("Size", "")
+        if not is_dir and not re.fullmatch(r"\d{1,19}", size):
+            ni_fail("INSTALL_ARCHIVE_INVALID", f"{where}: {path[:120]!r} has no size")
+        out.append((ni_member(path, where), None if is_dir else int(size)))
+    return kind, out
+
+
+def ni_extract_7z(archive: Path, dest: Path, lim, where: str, work: Path):
+    """List the archive with 7-Zip and check every entry first, then extract it into a new empty folder with the checked
+    archive type; both runs are bounded (--deadline-s) and their process trees cleaned. The extracted tree must then be
+    exactly the listed files with the listed sizes: links, reparse points, hard links or anything unlisted refuse it."""
+    suffix = archive.suffix.lower()
+    base = [SEVEN_ZIP]
+    code, out = newinstall_native(base + ["l", "-slt", "-sccUTF-8"] + (["-t7z"] if suffix == ".7z" else []) + ["--", str(archive)],
+                                  lim.deadline, work)
+    if code != 0:
+        ni_fail("INSTALL_ARCHIVE_INVALID", f"{where}: 7-Zip could not list it (exit {code})")
+    try:
+        text = out.decode("utf-8")
+    except UnicodeDecodeError:
+        ni_fail("INSTALL_ARCHIVE_INVALID", f"{where}: the 7-Zip listing is not UTF-8")
+    kind, entries = ni_7z_listing(text, suffix, where)
+    ni_limits(sum(s or 0 for _, s in entries), len(entries), archive.stat().st_size, lim, where, work)
+    ni_layout([(p, s is None) for p, s in entries], where)
+    os.mkdir(win_long(dest))
+    code, _ = newinstall_native(base + ["x", "-y", "-bd", "-sccUTF-8", "-sns-", "-snl-", f"-t{kind}", f"-o{dest}", "--", str(archive)],
+                                lim.deadline, work)
+    if code != 0:
+        ni_fail("INSTALL_EXTRACT_FAILED", f"{where}: 7-Zip extraction failed (exit {code})")
+    try:
+        actual = ni_inventory(dest, hashes=False)
+    except _NiForeign as exc:
+        ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: the extracted tree {exc}")
+    listed = {ni_key(p): s for p, s in entries if s is not None}
+    got = {ni_key(tuple(rel.split("/"))): size for rel, (size, _) in actual["files"].items()}
+    if got != listed:
+        extra = sorted(set(got) - set(listed))[:3]
+        ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: the extracted files differ from the checked listing"
+                + (f" (unlisted: {extra})" if extra else " (a size or a listed file differs)"))
+
+
+def ni_inventory(root: Path, hashes: bool = True) -> dict:
+    """{"files": {rel: [bytes, sha256]}, "dirs": [rel]} of a tree, never following anything: a link, reparse point, hard
+    link, device or other special entry raises _NiForeign, as does an unreadable folder or file (its ownership is unproven)."""
+    base = win_long(root)
+    files, dirs = {}, []
+    stack = [("", base)]
+    while stack:
+        rel, path = stack.pop()
+        try:
+            with os.scandir(path) as it:
+                children = sorted(it, key=lambda e: e.name)
+        except OSError as exc:
+            raise _NiForeign(f"has a folder that cannot be listed ({rel or '.'}: {exc.strerror or type(exc).__name__})") from None
+        for e in children:
+            sub = f"{rel}/{e.name}" if rel else e.name
+            try:
+                st = os.lstat(e.path)
+            except OSError as exc:
+                raise _NiForeign(f"has an entry that cannot be inspected ({sub})") from None
+            if _acq_is_link(st):
+                raise _NiForeign(f"has a link or reparse point ({sub})")
+            if stat.S_ISDIR(st.st_mode):
+                dirs.append(sub)
+                stack.append((sub, e.path))
+            elif stat.S_ISREG(st.st_mode):
+                if st.st_nlink != 1:
+                    raise _NiForeign(f"has a file with another name elsewhere ({sub})")
+                try:
+                    files[sub] = [st.st_size, sha256_file(Path(e.path)) if hashes else None]
+                except OSError as exc:
+                    raise _NiForeign(f"has a file that cannot be read ({sub}: {exc.strerror or type(exc).__name__})") from None
+            else:
+                raise _NiForeign(f"has a special entry ({sub})")
+    return {"files": dict(sorted(files.items())), "dirs": sorted(dirs)}
+
+
+def ni_inventory_sha(inv: dict) -> str:
+    return hashlib.sha256(json.dumps(inv, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def ni_owned(path: Path, dir_id, inv: dict) -> str | None:
+    """None when path is exactly what this installation published there (the same folder object, the same files and bytes,
+    nothing more); otherwise why it is not."""
+    try:
+        st = os.lstat(win_long(path))
+    except FileNotFoundError:
+        return "it is absent"
+    except OSError as exc:
+        return f"it cannot be inspected ({exc.strerror or type(exc).__name__})"
+    if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+        return "it is a link, a reparse point or not a folder"
+    if [st.st_dev, st.st_ino] != list(dir_id):
+        return "it is another folder than the one published"
+    try:
+        now = ni_inventory(path)
+    except _NiForeign as exc:
+        return str(exc)
+    if now != inv:
+        return "its files differ from the published files"
+    return None
+
+
+def ni_remove_owned(path: Path, inv: dict | None = None) -> str | None:
+    """Delete a folder this installation made (read-only files included); None when gone. A tree with a link, reparse point,
+    hard link or (with inv) other content than inv is kept and the reason returned."""
+    try:
+        now = ni_inventory(path)
+    except _NiForeign as exc:
+        return str(exc)
+    if inv is not None and now != inv:
+        return "its files differ from what this installation made"
+    try:
+        remove_tree(win_long(path))
+    except OSError as exc:
+        return f"it could not be deleted ({exc.strerror or type(exc).__name__})"
+    return None if ni_lookup(path) == "absent" else "it could not be deleted"
+
+
+def ni_copy(src: Path, dest: Path) -> list:
+    """Copy one file to a new file; [bytes, sha256] of what was written."""
+    h, size = hashlib.sha256(), 0
+    with open(win_long(src), "rb") as fh, ni_create(dest) as out:
+        while block := fh.read(ACQ_BLOCK):
+            h.update(block)
+            size += len(block)
+            out.write(block)
+    return [size, h.hexdigest()]
+
+
+def ni_walk_files(root: Path) -> list:
+    """[(parts, path)] of every file under a checked, link-free tree, sorted."""
+    inv = ni_inventory(root, hashes=False)
+    return [(tuple(rel.split("/")), root.joinpath(*rel.split("/"))) for rel in inv["files"]]
+
+
+def ni_fomod_base(x: Path) -> Path | None:
+    """The one folder holding fomod/ModuleConfig.xml, None without any; two at the shallowest depth are ambiguous."""
+    found = [parts[:-2] for parts, _ in ni_walk_files(x)
+             if len(parts) >= 2 and parts[-2].lower() == "fomod" and parts[-1].lower() == "moduleconfig.xml"]
+    if not found:
+        return None
+    depth = min(len(p) for p in found)
+    top = sorted({p for p in found if len(p) == depth})
+    if len(top) > 1:
+        ni_fail("INSTALL_LAYOUT_AMBIGUOUS", f"the archive has {len(top)} FOMOD installers at the same depth")
+    return x.joinpath(*top[0])
+
+
+def ni_data_root(x: Path) -> Path:
+    """The shallowest folder that looks like a Data folder (a known Data subfolder or a plugin or archive at its top), the
+    archive root when none does; two such folders at the same depth are ambiguous, never a guess."""
+    level = [x]
+    while level:
+        hits, nxt = [], []
+        for d in level:
+            with os.scandir(win_long(d)) as it:
+                children = sorted(it, key=lambda e: e.name)
+            if any(c.is_dir(follow_symlinks=False) and c.name.lower() in DATA_MARKERS for c in children) or any(
+                    c.is_file(follow_symlinks=False) and Path(c.name).suffix.lower() in PLUGIN_EXT for c in children):
+                hits.append(d)
+            nxt += [d / c.name for c in children if c.is_dir(follow_symlinks=False)]
+        if len(hits) > 1:
+            ni_fail("INSTALL_LAYOUT_AMBIGUOUS", "the archive has several folders that look like a Data folder at the same depth: "
+                    + ", ".join(h.relative_to(x).as_posix() for h in hits[:4]))
+        if hits:
+            return hits[0]
+        level = nxt
+    return x
+
+
+def ni_fomod(base: Path, answers: list, runtime: str) -> list:
+    """[(dest parts, source path)] a FOMOD installer places, using exactly the plan's answers (fomod_plan strict mode).
+    DTDs, alwaysInstall/installIfUsable files, an installer whose step order is not the document order, duplicate group
+    labels, and two different files of the highest priority for one destination are refused."""
+    cfg = find_ci(base, "fomod/ModuleConfig.xml")
+    if cfg is None or os.lstat(win_long(cfg)).st_size > NI_XML_LIMIT:
+        ni_fail("INSTALL_FOMOD_INVALID", "fomod/ModuleConfig.xml is missing or larger than 4 MiB")
+    data = Path(win_long(cfg)).read_bytes()
+    if any(mark.encode(enc) in data for mark in ("<!DOCTYPE", "<!ENTITY") for enc in ("utf-8", "utf-16-le", "utf-16-be")):
+        ni_fail("INSTALL_FOMOD_INVALID", "fomod/ModuleConfig.xml declares a DTD or entities")
+    try:
+        tree = ET.fromstring(data)
+    except (ET.ParseError, ValueError) as exc:
+        ni_fail("INSTALL_FOMOD_INVALID", f"fomod/ModuleConfig.xml is not readable XML ({str(exc)[:160]})")
+    for el in tree.iter():
+        for attr in ("alwaysInstall", "installIfUsable") if el.tag in ("file", "folder") else ():
+            value = el.get(attr)
+            flag = None if value is None else value.strip(" \t\r\n")  # xs:boolean: collapsed whitespace, true/1 or false/0
+            if flag in ("true", "1"):
+                ni_fail("INSTALL_FOMOD_UNMODELLED", "the installer has alwaysInstall or installIfUsable files, which this "
+                        "installer does not model")
+            if flag not in (None, "false", "0"):
+                ni_fail("INSTALL_FOMOD_INVALID", f"installer {attr}={value[:40]!r} is not an XML Schema boolean")
+    steps = tree.find("installSteps")
+    names = [s.get("name", "") for s in tree.iter("installStep")]
+    order = steps.get("order", "Ascending") if steps is not None else "Explicit"
+    if order not in ("Explicit", "Ascending", "Descending") or (
+            order != "Explicit" and names != sorted(names, key=str.casefold, reverse=order == "Descending")):
+        ni_fail("INSTALL_FOMOD_UNMODELLED", f"the installer orders its steps {order!r} and not in document order")
+    labels = [f"{s.get('name', '')} / {g.get('name', '')}" for s in tree.iter("installStep") for g in s.iter("group")]
+    if len(set(labels)) != len(labels):
+        ni_fail("INSTALL_FOMOD_UNMODELLED", "two installer groups share one 'Step / Group' label")
+    try:
+        plan = fomod_plan(base, [], {"strict": True, "recorded": list(answers), "runtime": runtime, "key": "the plan"})
+    except ModopsError as exc:
+        ni_fail("INSTALL_" + exc.code, str(exc))
+    for pick in plan.picks:
+        report().add("FOMOD_PICK", "info", pick["pick"], rule=pick["rule"])
+    chosen = {}
+    for order_no, ((kind, src, dst), prio) in enumerate(zip(plan[1], plan.priorities)):
+        if not re.fullmatch(r"-?\d{1,9}", prio or ""):
+            ni_fail("INSTALL_FOMOD_INVALID", f"installer priority {prio!r} is not a number")
+        source = find_ci(base, "/".join(ni_member(src, "installer source")))
+        if source is None:
+            ni_fail("INSTALL_FOMOD_SOURCE_MISSING", f"the installer names {src!r}, which the archive does not have")
+        dparts = ni_member(dst, "installer destination") if dst.strip("\\/. ") else ()
+        if kind == "folder":
+            if not source.is_dir():
+                ni_fail("INSTALL_FOMOD_INVALID", f"installer folder {src!r} is a file")
+            items = [(dparts + parts, path) for parts, path in ni_walk_files(source)]
+        else:
+            if not source.is_file():
+                ni_fail("INSTALL_FOMOD_INVALID", f"installer file {src!r} is a folder")
+            items = [(dparts or (source.name,), source)]
+        for parts, path in items:
+            chosen.setdefault(ni_key(parts), []).append((int(prio), order_no, parts, path))
+    out = []
+    for key, options in sorted(chosen.items()):
+        top = max(p for p, _, _, _ in options)
+        best = [o for o in options if o[0] == top]
+        if len({sha256_file(Path(win_long(o[3]))) for o in best}) > 1:
+            ni_fail("INSTALL_FOMOD_OVERLAP", f"two different installer files of priority {top} go to {'/'.join(best[0][2])}")
+        out.append((best[-1][2], best[-1][3]))
+    return out
+
+
+def ni_plugin(path: Path) -> dict:
+    """{masters, esm, light} of one plugin's TES4 header; a malformed header refuses the install."""
+    try:
+        with open(win_long(path), "rb") as fh:
+            head = fh.read(12)
+        masters = plugin_masters(Path(win_long(path)))
+        flags = struct.unpack_from("<I", head, 8)[0]
+    except (ValueError, OSError, struct.error) as exc:
+        ni_fail("INSTALL_PLUGIN_MALFORMED", f"{path.name}: {exc}")
+    for m in masters:
+        if not m or re.search(r'[<>:"/\\|?*\x00-\x1f]', m) or Path(m).suffix.lower() not in (".esp", ".esm", ".esl"):
+            ni_fail("INSTALL_PLUGIN_MALFORMED", f"{path.name}: master {m[:80]!r} is not a plugin file name")
+    low = path.suffix.lower()
+    return {"masters": masters, "esm": bool(flags & 0x1) or low in (".esm", ".esl"), "light": bool(flags & 0x200) or low == ".esl"}
+
+
+class _NiLimits:
+    def __init__(self, args):
+        self.max_bytes, self.max_files, self.max_ratio = args.max_extract_mib << 20, args.max_files, args.max_ratio
+        self.deadline, self.reserve = args.deadline_s, args.min_free_mib << 20
+
+
+def ni_stage(item: dict, cand: dict, sel: dict, archive: Path, work: Path, n: int, lim, runtime: str, install_id: str) -> dict:
+    """Extract one verified archive under work, build its new mod folder in work/stage-<n> exactly as the plan says (FOMOD
+    answers or the one Data root), add meta.ini, and check paths, SKSE DLLs and plugin headers. Returns its record."""
+    where = item["archive"]
+    x, stage = work / f"x{n}", work / f"s{n}"
+    before = sha256_file(archive)
+    if before != item["sha256"]:
+        ni_fail("INSTALL_ARCHIVE_MISMATCH", f"{where} changed after it was verified; nothing of it is installed")
+    if archive.suffix.lower() == ".zip":
+        os.mkdir(win_long(x))
+        ni_extract_zip(archive, x, lim, where, work)
+    elif archive.suffix.lower() in NI_7Z_TYPES:
+        ni_extract_7z(archive, x, lim, where, work)
+    else:
+        ni_fail("INSTALL_ARCHIVE_INVALID", f"{where}: not a .zip, .7z or .rar archive")
+    if sha256_file(archive) != item["sha256"]:
+        ni_fail("INSTALL_ARCHIVE_MISMATCH", f"{where} changed while it was unpacked; nothing of it is installed")
+    try:
+        ni_inventory(x, hashes=False)
+    except _NiForeign as exc:
+        ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: the unpacked tree {exc}")
+    base = ni_fomod_base(x)
+    if item["fomod"] == "none":
+        if base is not None:
+            ni_fail("INSTALL_FOMOD_MISMATCH", f"{where} has a FOMOD installer, but the plan says fomod none")
+        root = ni_data_root(x)
+        placed = [(parts, path) for parts, path in ni_walk_files(root)]
+    elif item["fomod"] == "answers":
+        if base is None:
+            ni_fail("INSTALL_FOMOD_MISMATCH", f"{where} has no FOMOD installer, but the plan records answers for one")
+        placed = ni_fomod(base, item["choose"], runtime)
+    else:
+        ni_fail("INSTALL_FOMOD_MISMATCH", f"{where}: FOMOD status {item['fomod']!r} is not installable")
+    if not placed:
+        ni_fail("INSTALL_EMPTY", f"{where}: the plan's choices install no file")
+    ni_layout([(parts, False) for parts, _ in placed], where)
+    if any(len(parts) == 1 and parts[0].lower() == "meta.ini" for parts, _ in placed):
+        ni_fail("INSTALL_LAYOUT_CONFLICT", f"{where} places its own meta.ini at the mod root, where MO2 keeps the mod's record")
+    try:  # the expanded mapping, bounded before any byte is copied: one source can map to many destinations
+        need = sum(os.lstat(win_long(src)).st_size for _, src in placed)
+    except OSError as exc:
+        ni_fail("INSTALL_STAGE_INVALID", f"{where}: an unpacked file cannot be inspected ({exc.strerror or type(exc).__name__})")
+    ni_limits(need, len(placed) + 1, archive.stat().st_size, lim, where, work, copies=1, what="to stage")
+    os.mkdir(win_long(stage))
+    made, files = set(), {}
+    for parts, src in placed:
+        ni_mkdirs(stage, parts[:-1], made)
+        files["/".join(parts)] = ni_copy(src, stage.joinpath(*parts))
+    meta = (f"[General]\r\ngameName=SkyrimSE\r\nmodid=0\r\nversion={cand['version']}\r\ninstallationFile={item['archive']}\r\n"
+            f"comments=installed by tools/modops.py install-new-modlist {install_id}\r\narchiveSha256={item['sha256']}\r\n"
+            f"[modops]\r\nnewModlistInstall={install_id}\r\ncandidate={item['id']}\r\n").encode("utf-8")
+    with ni_create(stage / "meta.ini") as fh:
+        fh.write(meta)
+    files["meta.ini"] = [len(meta), hashlib.sha256(meta).hexdigest()]
+    ni_remove_owned(x)
+    try:
+        inv = ni_inventory(stage)
+    except _NiForeign as exc:
+        ni_fail("INSTALL_STAGE_INVALID", f"{where}: the staged folder {exc}")
+    if inv["files"] != dict(sorted(files.items())):
+        ni_fail("INSTALL_STAGE_INVALID", f"{where}: the staged files differ from what was copied")
+    plugins, skse = ni_facts(stage, files, where)
+    if bool(skse) != cand["skse"]["plugins"]:
+        ni_fail("INSTALL_SKSE_MISMATCH", f"{where}: the candidate says skse.plugins {cand['skse']['plugins']}, but the installed "
+                f"files have {len(skse)} SKSE plugin DLLs")
+    light = sum(p["light"] for p in plugins if p["name"].casefold() not in {b.casefold() for b in BASE_MASTERS})
+    full = sum(not p["light"] for p in plugins if p["name"].casefold() not in {b.casefold() for b in BASE_MASTERS})
+    res = sel["resources"]
+    declared = (res["full_plugins"], res["light_plugins"])
+    if (full, light) != declared and (res["basis"] == "measured" or full > declared[0] or light > declared[1]):
+        ni_fail("INSTALL_PLUGIN_COUNT", f"{where}: {full} full and {light} light plugins, the plan declares {declared[0]} and "
+                f"{declared[1]} ({res['basis']})")
+    return {"id": item["id"], "stage": stage, "inventory": inv, "plugins": plugins, "skse": skse, "placed": len(placed),
+            "dir_id": ni_file_id(stage)}
+
+
+def ni_facts(root: Path, files, where: str) -> tuple[list, list]:
+    """(root plugins with their header facts, SKSE plugin DLL verdicts) of a mod folder's files; a DLL that SKSE would refuse
+    and a malformed plugin header refuse the install."""
+    skse = []
+    for rel in sorted(rel for rel in files if re.fullmatch(r"(?i)skse/plugins/[^/]+\.dll", rel)):
+        try:
+            info = skse_plugin_info(Path(win_long(root.joinpath(*rel.split("/")))))
+        except (ValueError, struct.error, IndexError, OverflowError, OSError) as exc:
+            info = {"verdict": "NOT_A_PLUGIN", "detail": f"unreadable ({type(exc).__name__})"}
+        if info["verdict"] in ("REJECT", "LEGACY_SE_ONLY"):
+            ni_fail("INSTALL_SKSE_REJECT", f"{where}: SKSE would refuse {rel} ({info.get('detail') or 'legacy SE-only plugin'})")
+        skse.append({"file": rel, "verdict": info["verdict"], "detail": info.get("detail", "")})
+    plugins = []
+    for rel in sorted(r for r in files if "/" not in r and Path(r).suffix.lower() in (".esp", ".esm", ".esl")):
+        plugins.append({"name": rel} | ni_plugin(root / rel))
+    return plugins, skse
+
+
+def ni_load_order(staged: list, plan: dict) -> list:
+    """Plugins in a load order that the game keeps: master-flagged plugins first, every master before its dependents, then
+    install order. Missing, undeclared, cyclic or out-of-class masters refuse the install."""
+    after = {i["id"]: set(i["after"]) for i in plan["install_inputs"]}
+    closure = {}
+    for cid in plan["install_order"]:
+        seen, todo = set(), list(after[cid])
+        while todo:
+            d = todo.pop()
+            if d not in seen:
+                seen.add(d)
+                todo += after.get(d, ())
+        closure[cid] = seen
+    base = {name_key(b) for b in BASE_MASTERS}
+    by_key, rows = {}, []
+    for index, s in enumerate(staged):
+        for p in s["plugins"]:
+            key = name_key(p["name"])
+            if key in base:  # it would replace the game's own master for every plugin: not modelled here, never skipped
+                ni_fail("INSTALL_BASE_MASTER_OVERRIDE", f"{s['id']} ships {p['name']}, which would replace the base game master "
+                        "of that name; this installer does not install base master replacements")
+            if key in by_key:
+                ni_fail("INSTALL_PLUGIN_COLLISION", f"{p['name']} is installed by both {by_key[key]['cid']} and {s['id']}")
+            by_key[key] = {"name": p["name"], "cid": s["id"], "index": index, "esm": p["esm"], "masters": p["masters"]}
+            rows.append(by_key[key])
+    edges = {r["name"]: set() for r in rows}
+    for r in rows:
+        for m in r["masters"]:
+            mk = name_key(m)
+            if mk in base:
+                continue
+            prov = by_key.get(mk)
+            if prov is None:
+                ni_fail("INSTALL_MISSING_MASTER", f"{r['name']} ({r['cid']}) needs master {m}, which no installed plugin or base game "
+                        "master provides")
+            if prov["cid"] != r["cid"] and prov["cid"] not in closure[r["cid"]]:
+                ni_fail("INSTALL_MASTER_UNDECLARED", f"{r['name']} ({r['cid']}) needs {m} from {prov['cid']}, which is not among "
+                        "its plan dependencies")
+            if r["esm"] and not prov["esm"]:
+                ni_fail("INSTALL_MASTER_ORDER", f"{r['name']} is master-flagged but needs the non-master {m}, which the game "
+                        "loads after it")
+            edges[r["name"]].add(prov["name"])
+    order, placed = [], set()
+    remaining = sorted(rows, key=lambda r: (not r["esm"], r["index"], r["name"].casefold()))
+    while remaining:
+        ready = next((r for r in remaining if edges[r["name"]] <= placed), None)
+        if ready is None:
+            ni_fail("INSTALL_MASTER_CYCLE", "plugins need each other as masters: " + ", ".join(r["name"] for r in remaining[:6]))
+        order.append(ready["name"])
+        placed.add(ready["name"])
+        remaining.remove(ready)
+    return order
+
+
+def ni_profile_files(folders: list, load_order: list, ini: list) -> dict:
+    """{file name: bytes} of the new trial profile: MO2 lists (highest priority first), local saves and local settings,
+    and the explicitly approved INI files."""
+    nl = "\r\n"
+    out = {"modlist.txt": (nl.join([NI_LIST_HEADER] + ["+" + f for f in reversed(folders)]) + nl).encode("utf-8"),
+           "plugins.txt": (nl.join([NI_LIST_HEADER] + ["*" + p for p in load_order]) + nl).encode("utf-8"),
+           "loadorder.txt": (nl.join([NI_LIST_HEADER] + list(BASE_MASTERS) + load_order) + nl).encode("utf-8"),
+           "settings.ini": NI_SETTINGS}
+    for entry in ini:
+        out[entry["name"]] = entry["data"]
+    return out
+
+
+def ni_ini_files(paths) -> list:
+    """The explicitly approved profile INI files, sorted by name: only Skyrim.ini, SkyrimPrefs.ini and SkyrimCustom.ini,
+    each a plain file of at most 1 MiB, each name once."""
+    out, seen = [], set()
+    for text in paths:
+        path = Path(text)
+        name = NI_INI_NAMES.get(path.name.lower())
+        if name is None or name in seen:
+            ni_fail("INSTALL_INI_INVALID", f"--ini-file {path.name}: only one each of Skyrim.ini, SkyrimPrefs.ini and "
+                    "SkyrimCustom.ini can seed the trial profile")
+        try:
+            st = os.lstat(path)
+            if _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > NI_INI_LIMIT:
+                raise ValueError
+            data = path.read_bytes()
+        except (OSError, ValueError):
+            ni_fail("INSTALL_INI_INVALID", f"--ini-file {path.name} is not a plain file of at most 1 MiB with one name")
+        if len(data) > NI_INI_LIMIT:
+            ni_fail("INSTALL_INI_INVALID", f"--ini-file {path.name} is larger than 1 MiB")
+        seen.add(name)
+        out.append({"name": name, "source": path.name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "data": data})
+        report().inputs[str(path)] = out[-1]["sha256"]
+    return sorted(out, key=lambda e: e["name"])  # normalized: the receipt binds them in one order, whatever the argument order
+
+
+def install_destinations(args):
+    """Check every path of install-new-modlist before any input is read and before the report writer exists: argument
+    ranges, the trial label, ordinary spellings in one namespace (the implicit MO2, game and saves roots included), and a
+    --report that is none of the inputs, is outside the target MO2 instance, every configured or inferred MO2 instance, game
+    folder, saves folder and acquisition cache, and is no link or hard-linked file."""
+    for key, lo, hi in (("max_extract_mib", 1, 1 << 22), ("max_files", 1, 1_000_000), ("max_ratio", 1, 100_000),
+                        ("deadline_s", 1, 86400), ("min_free_mib", 0, NEW_PLAN_MIB)):
+        if not lo <= getattr(args, key) <= hi:
+            ni_fail("INSTALL_ARGS_INVALID", f"--{key.replace('_', '-')} must be from {lo} to {hi}")
+    if not NI_LABEL.fullmatch(args.trial) or NEW_PLAN_RESERVED.fullmatch(args.trial):
+        ni_fail("INSTALL_ARGS_INVALID", "--trial must be 1 to 40 letters, digits, spaces, dots, dashes or underscores, starting "
+                "and ending with a letter or digit")
+    named = [(f"--{label.replace('_', '-')}", text) for label in ("report", "target_mo2", "plan", "candidates", "request",
+                                                                  "hardware", "manifest") if (text := getattr(args, label, None))]
+    named += [("--ini-file", text) for text in args.ini_file]
+    for label, text in named:
+        problem = _plan_path_spelling(str(text))
+        if problem:
+            ni_fail("PLAN_PATH_UNSUPPORTED", f"{label} {problem}; use an ordinary path")
+    if os.name == "nt":
+        roots = {_plan_namespace_root(text) for _, text in named}
+        if len(roots) > 1:
+            ni_fail("PLAN_PATH_UNSUPPORTED", "all paths must resolve within local-drive namespaces or within one UNC share; "
+                    "cross-namespace aliases cannot be verified, so nothing is written")
+    target = Path(args.target_mo2)
+    protected = [("the target MO2 instance", target)]
+    try:
+        game = mo2_game_dir(target.resolve())
+    except OSError:
+        game = None
+    if game:
+        protected.append(("the target's game folder", game))
+    if isinstance(DEFAULT_MO2, str) and DEFAULT_MO2:
+        protected.append(("the configured MO2 instance", Path(DEFAULT_MO2)))
+    if isinstance(GAME_DATA, str) and GAME_DATA:
+        protected.append(("the configured game folder", Path(GAME_DATA).parent))
+    protected.append(("the game's saves and settings folder", documents_dir() / "My Games" / "Skyrim Special Edition"))
+    protected.append(("the formal saves baseline folder", FORMAL_BASELINE.parent))
+    try:  # the manifest's cache, read leniently here only to protect it; the strict read comes later
+        man, _ = plan_input(args.manifest, "manifest")
+        if isinstance(man, dict) and isinstance(man.get("cache"), dict) and isinstance(man["cache"].get("root"), str):
+            if not _plan_path_spelling(man["cache"]["root"]):
+                protected.append(("the acquisition cache", Path(man["cache"]["root"])))
+    except ModopsError:
+        pass
+    for label, root in protected[1:]:
+        problem = _plan_path_spelling(str(root))
+        if problem:
+            ni_fail("PLAN_PATH_UNSUPPORTED", f"{label} {problem}; its aliases cannot be verified, so nothing is written")
+        presence = ni_lookup(root)
+        if presence == "unknown":
+            ni_fail("INSTALL_OUTPUT_UNSAFE", f"{label} cannot be inspected; its namespace cannot be verified")
+        if os.name == "nt" and presence == "present" and _plan_namespace_root(root) not in roots:
+            ni_fail("PLAN_PATH_UNSUPPORTED", f"{label} is in another namespace (local drive or UNC share) than the given paths; "
+                    "cross-namespace aliases cannot be verified, so nothing is written")
+    inputs = [(f"--{label}", Path(getattr(args, label))) for label in ("plan", "candidates", "request", "hardware", "manifest")]
+    inputs += [("--ini-file", Path(t)) for t in args.ini_file]
+    input_ids = {fid for _, p in inputs if (fid := _plan_file_id(p))}
+    args.install_guarded = True
+    if not args.report:
+        return
+    rp = Path(args.report)
+    if rp.suffix.lower() != ".json":
+        ni_fail("INSTALL_OUTPUT_UNSAFE", "--report must name a .json file, so it can never replace an archive, plugin or INI")
+    for label, root in protected:
+        if _acq_within(rp, root):
+            ni_fail("INSTALL_OUTPUT_IN_TARGET", f"--report must not be inside {label}; nothing is written there")
+    def report_probe(path, directory=False):
+        try:
+            st = os.lstat(win_long(path))
+        except FileNotFoundError:
+            return False
+        except OSError:
+            ni_fail("INSTALL_OUTPUT_UNSAFE", "--report ancestry cannot be inspected; no report is written")
+        # An uninspected link may name an instance folder: treat it conservatively as present, without following it.
+        return (stat.S_ISDIR(st.st_mode) or _acq_is_link(st)) if directory else True
+
+    # Keep the supplied ancestry too: resolving a junction out of an instance must not remove that instance's boundary.
+    for anc in dict.fromkeys((*rp.absolute().parents, *rp.resolve().parents)):
+        if report_probe(anc / ACQ_CACHE_MARKER):
+            ni_fail("INSTALL_OUTPUT_UNSAFE", "--report must not be inside an acquisition cache")
+        ini = report_probe(anc / "ModOrganizer.ini")
+        mods, profiles = report_probe(anc / "mods", True), report_probe(anc / "profiles", True)
+        if ini or (mods and profiles):
+            ni_fail("INSTALL_OUTPUT_IN_TARGET", f"--report must not be inside an MO2 instance ({anc.name})")
+        if report_probe(anc / "SkyrimSE.exe"):
+            ni_fail("INSTALL_OUTPUT_IN_TARGET", "--report must not be inside a game folder")
+    for label, path in inputs:
+        if _plan_path_key(rp) == _plan_path_key(path):
+            ni_fail("INSTALL_OUTPUT_UNSAFE", f"--report is the same file as {label}")
+    problem = _plan_dest_problem(rp, input_ids)
+    if problem:
+        ni_fail("INSTALL_OUTPUT_UNSAFE", f"--report {rp.name} {problem}")
+    args.write_report = lambda data: plan_write(rp, plan_json_bytes(data), input_ids)
+
+
+class _NiContext:
+    """Everything one run verified before its first write."""
+
+
+def ni_names(plan: dict, cands: dict, install_id: str, label: str) -> tuple[dict, str]:
+    """({candidate id: new mod folder}, new profile folder): plan-scoped names no earlier run of another plan or trial uses."""
+    folders = {cid: check_mod_name(f"{cands[cid]['name']} -nm-{install_id}") for cid in plan["install_order"]}
+    return folders, check_mod_name(f"{label} -nm-{install_id}")
+
+
+def ni_read_json(path: Path, label: str, limit: int) -> tuple[object, str]:
+    try:
+        st = os.lstat(win_long(path))
+        if _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            raise ValueError
+        raw = Path(win_long(path)).read_bytes()
+        return json.loads(raw.decode("utf-8")), hashlib.sha256(raw).hexdigest()
+    except (OSError, ValueError, RecursionError):
+        ni_fail("INSTALL_STATE_INVALID", f"{label} is not a readable JSON file of this installer; it is kept and nothing is "
+                "changed", "ROLLBACK_FAILED")
+
+
+def ni_valid_inventory(inv) -> bool:
+    return (isinstance(inv, dict) and set(inv) == {"files", "dirs"} and isinstance(inv["files"], dict)
+            and isinstance(inv["dirs"], list) and all(isinstance(d, str) for d in inv["dirs"])
+            and all(isinstance(k, str) and isinstance(v, list) and len(v) == 2 and type(v[0]) is int
+                    and isinstance(v[1], str) for k, v in inv["files"].items()))
+
+
+def ni_read_journal(path: Path, install_id: str, attempt: str, names: dict) -> tuple[list, str]:
+    """(events, sha256) of one attempt's journal, strictly: BEGIN first for this installation, known events, and PUBLISH
+    only for this installation's computed folder names. A torn last line (a crash while writing) is dropped."""
+    try:
+        st = os.lstat(win_long(path))
+    except FileNotFoundError:
+        return [], None  # stopped before its journal existed, so before anything could be published
+    try:
+        if _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_size > NI_JOURNAL_LIMIT:
+            raise ValueError
+        raw = Path(win_long(path)).read_bytes()
+    except (OSError, ValueError):
+        ni_fail("INSTALL_STATE_INVALID", f"{attempt}/journal.jsonl cannot be read; the attempt is kept and nothing is changed",
+                "ROLLBACK_FAILED")
+    lines = raw.split(b"\n")
+    if lines and lines[-1] != b"":
+        lines = lines[:-1]  # torn: written without its newline
+    events = []
+    for n, line in enumerate(l for l in lines if l):
+        try:
+            ev = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            ev = None
+        ok = isinstance(ev, dict) and isinstance(ev.get("event"), str)
+        if ok and n == 0:
+            ok = (ev["event"] == "BEGIN" and ev.get("schema") == NI_JOURNAL and ev.get("install_id") == install_id
+                  and ev.get("attempt") == attempt)
+        elif ok and ev["event"] == "PUBLISH":
+            ok = isinstance(ev.get("name"), str) and ((ev.get("kind") == "mod" and ev.get("name") in names["mods"]) or
+                  (ev.get("kind") == "profile" and ev.get("name") == names["profile"])) and isinstance(ev.get("dir_id"), list) \
+                and len(ev["dir_id"]) == 2 and all(type(v) is int for v in ev["dir_id"]) and ni_valid_inventory(ev.get("inventory"))
+        elif ok and ev["event"] == "RECOVERED":
+            ok = isinstance(ev.get("attempt"), str) and isinstance(ev.get("journal_sha256"), str)
+        elif ok and ev["event"] in ("VERIFIED", "COMMITTED"):  # the digest binds the receipt: a SHA256 string, nothing else
+            ok = isinstance(ev.get("receipt_sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", ev["receipt_sha256"]) is not None
+        elif ok:
+            ok = ev["event"] in ("PUBLISHED", "ROLLED_BACK", "ROLLBACK_FAILED")
+        if not ok:
+            ni_fail("INSTALL_STATE_INVALID", f"{attempt}/journal.jsonl line {n + 1} is not a journal event of this installation; "
+                    "the attempt is kept and nothing is changed", "ROLLBACK_FAILED")
+        events.append(ev)
+    return events, hashlib.sha256(raw).hexdigest()
+
+
+def ni_state(ctx) -> dict:
+    """Read-only: the receipt and every attempt of this installation, which attempts are unresolved (no COMMITTED or
+    ROLLED_BACK, not recovered by a later attempt), and for each computed destination that exists, whether this installation
+    provably published exactly it. receipt_present is whether receipt.json exists at all, apart from its parsed value (a
+    JSON null there is a present receipt, never an absent one); one that cannot be inspected or read refuses the run."""
+    root = ctx.root
+    out = {"receipt": None, "receipt_sha": None, "receipt_present": False, "attempts": {}, "unresolved": [], "unknown": [],
+           "abandoned": []}
+    if not ni_plain_dir(root, f"modops/new-installs/{ctx.install_id}", "INSTALL_STATE_INVALID"):
+        return out
+    names = {"mods": set(ctx.folders.values()), "profile": ctx.profile}
+    try:
+        with os.scandir(win_long(root)) as it:
+            entries = sorted(e.name for e in it)
+    except OSError as exc:
+        ni_fail("INSTALL_STATE_INVALID", f"modops/new-installs/{ctx.install_id} cannot be listed ({exc.strerror or type(exc).__name__}); "
+                "it is kept and nothing is changed", "ROLLBACK_FAILED")
+    if ni_lookup(root / "receipt.json") != "absent":  # present, or it cannot be inspected: ni_read_json refuses the latter
+        out["receipt_present"] = True
+        out["receipt"], out["receipt_sha"] = ni_read_json(root / "receipt.json", "receipt.json", NI_JOURNAL_LIMIT)
+    recovered = set()
+    for name in entries:
+        if name.casefold() == "receipt.json" and out["receipt_present"]:
+            continue  # read above by its own name, whatever case the folder listing shows
+        elif NI_ATTEMPT.fullmatch(name) and ni_plain_dir(root / name, name, "INSTALL_STATE_INVALID"):
+            events, sha = ni_read_journal(root / name / "journal.jsonl", ctx.install_id, name, names)
+            out["attempts"][name] = {"events": events, "sha": sha}
+            recovered |= {(e.get("attempt"), e.get("journal_sha256")) for e in events if e["event"] == "RECOVERED"}
+        else:
+            out["unknown"].append(name)
+    committed = out["receipt"].get("attempt") if isinstance(out["receipt"], dict) else None
+    committed = committed if isinstance(committed, str) else None
+    for name, a in out["attempts"].items():
+        if not a["events"]:  # no BEGIN: nothing can have been published (PUBLISH is journaled before every move)
+            out["abandoned"].append(name)
+            continue
+        last = a["events"][-1]["event"]
+        if last in ("COMMITTED", "ROLLED_BACK") or (name, a["sha"]) in recovered or name == committed:
+            continue
+        out["unresolved"].append(name)
+    return out
+
+
+def ni_journal_claims(state: dict) -> dict:
+    """{(kind, destination name): [(dir_id, inventory, attempt)]} this installation's unresolved attempts published. The
+    kind is part of the key: a mod folder and the profile may share one name in their own namespaces."""
+    claims = collections.defaultdict(list)
+    for name in state["unresolved"]:
+        for ev in state["attempts"][name]["events"]:
+            if ev["event"] == "PUBLISH":
+                claims[(ev["kind"], ev["name"])].append((ev["dir_id"], ev["inventory"], name))
+    return claims
+
+
+def ni_dest(ctx, kind: str, name: str) -> Path:
+    return ctx.mo2 / ("mods" if kind == "mod" else "profiles") / name
+
+
+def ni_label(kind: str, name: str) -> str:
+    return f"{'mods' if kind == 'mod' else 'profiles'}/{name}"
+
+
+def ni_valid_receipt(ctx, receipt) -> bool:
+    try:
+        mods = receipt["mods"]
+        return (receipt["schema"] == NI_RECEIPT and receipt["install_id"] == ctx.install_id and receipt["stage"] == "install"
+                and receipt["status"] == "COMPLETE" and receipt["profile"]["name"] == ctx.profile
+                and isinstance(receipt["plan"]["sha256"], str) and isinstance(receipt["manifest"]["sha256"], str)
+                and isinstance(receipt.get("attempt"), str)
+                and ni_valid_inventory(receipt["profile"]["inventory"]) and isinstance(receipt["profile"]["dir_id"], list)
+                and isinstance(mods, list) and [m["id"] for m in mods] == ctx.plan["install_order"]
+                and all(m["folder"] == ctx.folders[m["id"]] and ni_valid_inventory(m["inventory"]) and isinstance(m["dir_id"], list)
+                        for m in mods))
+    except (KeyError, TypeError):
+        return False
+
+
+def ni_target_summary(ctx, state) -> tuple[dict, set]:
+    """The plan_target() summary of the target without this installation's own verified folders, and those folders. A
+    computed destination that exists without proof that this installation published exactly it refuses the run: it is
+    never adopted, replaced or removed. A present receipt.json that is not a receipt of this installation (a JSON null,
+    false, a number, a string or a list included) refuses the run before any write: it is never read as no receipt."""
+    claims = ni_journal_claims(state)
+    receipt = state["receipt"]
+    if state["receipt_present"] and not (isinstance(receipt, dict) and ni_valid_receipt(ctx, receipt)):
+        ni_fail("INSTALL_STATE_INVALID", "receipt.json is not a receipt of this installation; it is kept and nothing is changed",
+                "ROLLBACK_FAILED")
+    owned = set(claims)
+    if state["receipt_present"]:
+        owned |= {("mod", m["folder"]) for m in receipt["mods"]} | {("profile", ctx.profile)}
+    ours = set()
+    wanted = [("mod", f) for f in ctx.folders.values()] + [("profile", ctx.profile)]
+    for kind, name in wanted:
+        found = ni_lookup(ni_dest(ctx, kind, name))
+        if found == "absent":
+            continue
+        if found == "unknown" and (kind, name) not in owned:
+            ni_fail("INSTALL_DESTINATION_UNKNOWN", f"{ni_label(kind, name)} cannot be inspected, so whether it exists and who made "
+                    "it is unknown; it is kept and nothing is changed", "ROLLBACK_FAILED")
+        if (kind, name) not in owned:
+            ni_fail("INSTALL_DESTINATION_EXISTS", f"{ni_label(kind, name)} already exists and this installation has no record of "
+                    "making it; it is never adopted or replaced. Use another --trial label")
+        ours.add((kind, name))
+    summary = plan_target(ctx.mo2)
+    return summary | {"mod_folders": [n for n in summary["mod_folders"] if ("mod", n) not in ours]}, ours
+
+
+def ni_prestate(mo2: Path, skip: set) -> dict:
+    """Cheap protection record of what this installation never changes: mod folder names, every other profile's files
+    (hashes at its top, name/size/time below it, saves included) and ModOrganizer.ini. skip holds (kind, name) pairs."""
+    profiles = {}
+    for p in sorted(Path(win_long(mo2 / "profiles")).iterdir(), key=lambda p: p.name):
+        if ("profile", p.name) in skip:
+            continue
+        entry = {"kind": "link" if _acq_is_link(os.lstat(p)) else "dir" if p.is_dir() else "file", "files": {}, "below": []}
+        if entry["kind"] == "dir":
+            for dirpath, dirnames, filenames in os.walk(p):
+                dirnames.sort()
+                rel_dir = os.path.relpath(dirpath, p)
+                for f in sorted(filenames):
+                    full = os.path.join(dirpath, f)
+                    st = os.lstat(full)
+                    if rel_dir == ".":
+                        entry["files"][f] = sha256_file(Path(full)) if stat.S_ISREG(st.st_mode) else "special"
+                    else:
+                        entry["below"].append([os.path.join(rel_dir, f).replace("\\", "/"), st.st_size, st.st_mtime_ns])
+        profiles[p.name] = entry
+    ini = mo2 / "ModOrganizer.ini"
+    return {"mods": sorted(p.name for p in Path(win_long(mo2 / "mods")).iterdir() if ("mod", p.name) not in skip),
+            "profiles": profiles, "ini": sha256_file(ini) if ini.is_file() else None}
+
+
+def ni_verify_receipt(ctx, state) -> dict:
+    """The receipt when it is valid for this exact run: runtime_ready and accepted false, made from this plan, manifest and
+    --ini-file bytes, bound by SHA256 to its attempt's journal, every mod folder and the profile still exactly its bytes, and
+    byte-identical to the receipt this installer derives again from the plan, the inputs and those verified bytes. A journal
+    that ends at VERIFIED with the receipt's SHA256 is the commit point interrupted before COMMITTED was recorded. Otherwise
+    a refusal naming what differs. Nothing is written either way."""
+    receipt = state["receipt"]
+    if not ni_valid_receipt(ctx, receipt):
+        ni_fail("INSTALL_STATE_INVALID", "receipt.json is not a receipt of this installation; it is kept and nothing is changed",
+                "ROLLBACK_FAILED")
+    if receipt.get("runtime_ready") is not False or receipt.get("accepted") is not False:
+        ni_fail("INSTALL_RECEIPT_INVALID", "receipt.json claims runtime_ready or accepted, which an install receipt never is; it "
+                "is kept and nothing is changed", "ROLLBACK_FAILED")
+    if (receipt["plan"]["sha256"], receipt["manifest"]["sha256"]) != (ctx.plan_binding["sha256"], ctx.manifest_binding["sha256"]):
+        ni_fail("INSTALL_RECEIPT_OTHER_INPUT", "this trial was installed from another plan or manifest; use another --trial label")
+    events = state["attempts"].get(receipt["attempt"], {}).get("events", [])
+    ends = [e["event"] for e in events[-2:]]
+    digests = {e.get("receipt_sha256") for e in events[-2:] if e["event"] in ("VERIFIED", "COMMITTED")}
+    if ends[-1:] not in (["VERIFIED"], ["COMMITTED"]) or (ends[-1:] == ["COMMITTED"] and ends != ["VERIFIED", "COMMITTED"]) \
+            or digests != {state["receipt_sha"]}:
+        ni_fail("INSTALL_RECEIPT_UNBOUND", f"receipt.json (SHA256 {state['receipt_sha']}) is not the receipt that its attempt's "
+                "journal bound before publishing it; it is kept and nothing is changed", "ROLLBACK_FAILED")
+    if receipt["profile"].get("ini_files") != [{k: e[k] for k in ("name", "source", "bytes", "sha256")} for e in ctx.ini]:
+        ni_fail("INSTALL_RECEIPT_OTHER_INPUT", "this trial was installed with other --ini-file inputs (a file added, removed or "
+                "changed); nothing is changed. Give the same INI files, or use another --trial label")
+    drift = []
+    for m in receipt["mods"]:
+        why = ni_owned(ctx.mo2 / "mods" / m["folder"], m["dir_id"], m["inventory"])
+        if why:
+            drift.append(f"mods/{m['folder']}: {why}")
+    why = ni_owned(ctx.mo2 / "profiles" / ctx.profile, receipt["profile"]["dir_id"], receipt["profile"]["inventory"])
+    if why:
+        drift.append(f"profiles/{ctx.profile}: {why}")
+    if drift:
+        ni_fail("INSTALL_DRIFT", "the installed trial no longer matches its receipt (" + "; ".join(drift[:6]) + "); nothing is "
+                "changed or removed. MO2 rewrites profile lists when it opens a profile; a changed trial is not a no-op")
+    staged = []  # the byte-derived facts again, from the folders just verified against the inventories
+    for m in receipt["mods"]:
+        plugins, skse = ni_facts(ctx.mo2 / "mods" / m["folder"], m["inventory"]["files"], m["folder"])
+        staged.append({"id": m["id"], "plugins": plugins, "skse": skse, "inventory": m["inventory"]})
+    published = [("mod", m["folder"], m["dir_id"], m["inventory"]) for m in receipt["mods"]]
+    published.append(("profile", ctx.profile, receipt["profile"]["dir_id"], receipt["profile"]["inventory"]))
+    prior = receipt["target"].get("prestate_mod_folders") if isinstance(receipt.get("target"), dict) else None
+    if not isinstance(prior, list) or not all(isinstance(n, str) for n in prior):
+        prior = None
+    expect = ni_receipt(ctx, receipt["attempt"], staged, published, ni_load_order(staged, ctx.plan), {"mods": prior})
+    if hashlib.sha256(plan_json_bytes(expect)).hexdigest() != state["receipt_sha"]:
+        ni_fail("INSTALL_RECEIPT_INVALID", "receipt.json is not the receipt this installer derives from the plan, the inputs and "
+                "the installed bytes (for example other FOMOD choices, dependencies, plugins, load order or gaps); it is kept "
+                "and nothing is changed", "ROLLBACK_FAILED")
+    if ends[-1:] == ["VERIFIED"]:
+        report().add("INSTALL_COMMIT_UNRECORDED", "info", receipt["attempt"], "the attempt stopped after publishing the receipt "
+                     "(the commit point) and before recording COMMITTED; its journal's VERIFIED SHA256 binds this receipt")
+    return receipt
+
+
+def ni_recovery_plan(ctx, state) -> list:
+    """[(kind, name, dir_id, inventory)] of the destinations unresolved attempts published that are still present, each
+    verified to be exactly what was published. Anything else present refuses the run before any write (ROLLBACK_FAILED)."""
+    todo = []
+    for (kind, name), claims in sorted(ni_journal_claims(state).items()):
+        path = ni_dest(ctx, kind, name)
+        if ni_lookup(path) == "absent":  # one that cannot be inspected is unproven below, never skipped as absent
+            continue
+        whys = [(ni_owned(path, dir_id, inv), (kind, name, dir_id, inv), attempt) for dir_id, inv, attempt in claims]
+        proven = [item for why, item, _ in whys if why is None]
+        if not proven:
+            why, _, attempt = whys[-1]
+            ni_fail("INSTALL_RECOVERY_UNSAFE", f"{ni_label(kind, name)}, left by the interrupted {attempt}, cannot be proven to "
+                    f"be only its own bytes ({why}); it is kept and nothing is changed. Inspect it, then remove the difference "
+                    "or the folder by hand", "ROLLBACK_FAILED")
+        todo.append(proven[0])
+    return todo
+
+
+class _NiJournal:
+    def __init__(self, path: Path):
+        self.path, self.fh = path, ni_create(path)
+
+    def add(self, event: str, **fields):
+        self.fh.write((json.dumps({"event": event} | fields, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
+        self.fh.flush()
+        os.fsync(self.fh.fileno())
+
+    def close(self):
+        try:
+            self.fh.close()
+        except OSError:
+            pass
+
+
+def ni_rename(src: Path, dest: Path):
+    """Move a folder to a name that must not exist: Windows never replaces here (MoveFileExW without REPLACE_EXISTING)."""
+    if os.name != "nt":
+        ni_fail("INSTALL_UNSUPPORTED", "publishing without replacement needs Windows")
+    os.rename(win_long(src), win_long(dest))
+
+
+def ni_take_back(ctx, published: list, trash: Path) -> tuple[list, list]:
+    """Undo publications, newest first: each destination that is provably exactly what was published is moved into this
+    attempt's rollback folder (out of MO2's view) and deleted there. Anything else is kept and named."""
+    removed, kept = [], []
+    for kind, name, dir_id, inv in reversed(published):
+        dest, label = ni_dest(ctx, kind, name), ni_label(kind, name)
+        if ni_lookup(dest) == "absent":  # only a proven absence is skipped; one that cannot be inspected is kept below
+            continue
+        why = ni_owned(dest, dir_id, inv)
+        if why:
+            kept.append(f"{label}: {why}")
+            continue
+        try:
+            if ni_lookup(trash) == "absent":
+                os.mkdir(win_long(trash))
+            aside = trash / f"{kind}-{uuid.uuid4().hex[:8]}"
+            ni_rename(dest, aside)
+        except (OSError, ModopsError) as exc:
+            kept.append(f"{label}: it could not be moved out ({getattr(exc, 'strerror', None) or exc})")
+            continue
+        removed.append(label)
+        why = ni_owned(aside, dir_id, inv)
+        if why:  # changed in the moment between the check and the move: kept for a person, never deleted
+            kept.append(f"{label}: changed while it was taken back ({why}); moved to {aside}")
+            continue
+        why = ni_remove_owned(aside, inv)
+        if why:
+            report().add("INSTALL_ROLLBACK_LEFTOVER", "warn", str(aside), f"moved out of MO2's view but not deleted: {why}")
+    return removed, kept
+
+
+def ni_lock(ctx) -> Path:
+    base = ctx.root.parent
+    for p in (base.parent, base):
+        if not ni_plain_dir(p, str(p.relative_to(ctx.mo2))):
+            os.mkdir(win_long(p))
+    lock = base / NI_LOCK
+    data = json.dumps({"pid": os.getpid(), "install_id": ctx.install_id, "started": utc_now()}).encode("utf-8")
+    try:
+        with ni_create(lock) as fh:
+            fh.write(data)
+    except FileExistsError:
+        ni_fail("INSTALL_LOCKED", f"{lock} exists: another install-new-modlist run holds this MO2 instance. If none is running, "
+                "delete that file by hand; nothing was changed")
+    ctx.lock_bytes = data
+    return lock
+
+
+def ni_unlock(ctx, lock: Path):
+    try:
+        if Path(win_long(lock)).read_bytes() == ctx.lock_bytes:
+            os.remove(win_long(lock))
+    except OSError:
+        report().add("INSTALL_LOCK_LEFT", "warn", str(lock), "the lock file could not be removed; delete it once no run is active")
+
+
+def ni_verify_inputs(args) -> "_NiContext":
+    """Everything that must hold before any write, read-only: the target instance, the plan's exact bytes and its
+    recomputation from the current inputs and the target (without this installation's own verified folders), the COMPLETE
+    manifest field by field, the cache marker and every archive's size and SHA256, and the INI files."""
+    ctx = _NiContext()
+    if not ni_plain_dir(Path(args.target_mo2), "--target-mo2"):
+        ni_fail("INSTALL_TARGET_INVALID", "--target-mo2 does not exist")
+    ctx.mo2, ctx.trial = Path(args.target_mo2).resolve(), args.trial
+    for sub in ("", "mods", "profiles"):
+        if not ni_plain_dir(ctx.mo2 / sub if sub else ctx.mo2, f"--target-mo2 {sub or 'folder'}"):
+            ni_fail("INSTALL_TARGET_INVALID", f"--target-mo2 is not an MO2 instance (it needs mods and profiles folders)")
+    for p in (ctx.mo2 / "modops", ctx.mo2 / "modops" / "new-installs"):
+        ni_plain_dir(p, str(p.relative_to(ctx.mo2)))
+    plan_raw, ctx.plan_binding = plan_input(args.plan, "plan", allow_null=True)
+    report().inputs[str(args.plan)] = ctx.plan_binding["sha256"]
+    if not isinstance(plan_raw, dict) or plan_raw.get("schema") != NEW_PLAN_SCHEMA:
+        ni_fail("INSTALL_PLAN_UNSUPPORTED", f"--plan is not a {NEW_PLAN_SCHEMA} document")
+    target = plan_raw.get("target")
+    if not isinstance(target, dict) or target.get("inspected") is not True:
+        ni_fail("INSTALL_PLAN_NO_TARGET", "the plan was not made for a target MO2 instance; make it with plan-new-modlist "
+                "--target-mo2 <this instance> (and acquire it the same way)")
+    ctx.install_id = hashlib.sha256(json.dumps([NI_RECEIPT, ctx.plan_binding["sha256"], args.trial,
+                                                os.path.normcase(str(ctx.mo2))]).encode("utf-8")).hexdigest()[:12]
+    ctx.root = ctx.mo2 / "modops" / "new-installs" / ctx.install_id
+    order, inputs = plan_raw.get("install_order"), plan_raw.get("install_inputs")
+    if (not isinstance(order, list) or not order or not all(isinstance(c, str) for c in order) or not isinstance(inputs, list)
+            or not all(isinstance(i, dict) and isinstance(i.get("id"), str) and isinstance(i.get("name"), str) for i in inputs)):
+        ni_fail("INSTALL_PLAN_TAMPERED", "the plan has no usable install order or install inputs (ids, order entries and names "
+                "must be strings)")
+    names_in = {i["id"]: i["name"] for i in inputs}  # every key a checked string
+    if any(c not in names_in for c in order):
+        ni_fail("INSTALL_PLAN_TAMPERED", "the plan has no usable install order")
+    try:
+        ctx.folders, ctx.profile = ni_names(plan_raw, {c: {"name": names_in[c]} for c in order}, ctx.install_id, args.trial)
+    except ModopsError:
+        ni_fail("INSTALL_PLAN_TAMPERED", "the plan names a folder that is not a plain mod folder name")
+    ctx.state = ni_state(ctx)
+    ctx.plan = plan_raw
+    summary, ctx.ours = ni_target_summary(ctx, ctx.state)
+    ctx.target_names = summary["mod_folders"]
+    plan, cands, catalogue, bindings = verified_new_plan(args, plan_raw, ctx.plan_binding, summary, "INSTALL", "installed")
+    ctx.plan, ctx.cands, ctx.catalogue, ctx.bindings = plan, cands, catalogue, bindings
+    if args.execute and catalogue["qualification"] == "synthetic":
+        ni_fail("INSTALL_CATALOGUE_SYNTHETIC", "the plan comes from a synthetic catalogue (example data); it never authorizes an "
+                "install. Nothing was written")
+    man, ctx.manifest_binding = plan_input(args.manifest, "manifest")
+    report().inputs[str(args.manifest)] = ctx.manifest_binding["sha256"]
+    ctx.cache = ni_manifest(man, plan, ctx.plan_binding, bindings, cands)
+    if _acq_within(ctx.cache, ctx.mo2) or _acq_within(ctx.mo2, ctx.cache):
+        ni_fail("INSTALL_CACHE_UNSAFE", "the acquisition cache and the target MO2 instance overlap")
+    ctx.items = {i["id"]: i for i in man["items"]}
+    ctx.archives = {}
+    for entry in plan["install_inputs"]:
+        ctx.archives[entry["id"]] = ni_archive(ctx.cache, ctx.items[entry["id"]])
+    ctx.ini = ni_ini_files(args.ini_file)
+    return ctx
+
+
+def ni_manifest(man, plan: dict, plan_binding: dict, bindings: dict, cands: dict) -> Path:
+    """The cache root of a COMPLETE modops.new-modlist-acquisition.v1 manifest for exactly this plan, checked field by
+    field against what acquire-new-modlist writes. Unknown or missing fields, other bindings, other items or other archive
+    paths refuse it: manifest text never authorizes anything by itself."""
+    def bad(why):
+        ni_fail("INSTALL_MANIFEST_INVALID", f"--manifest {why}; nothing is installed")
+    if not isinstance(man, dict) or man.get("schema") != ACQ_SCHEMA:
+        ni_fail("INSTALL_MANIFEST_UNSUPPORTED", f"--manifest is not a {ACQ_SCHEMA} document")
+    if set(man) != NI_MANIFEST_KEYS:
+        bad("has unknown or missing fields")
+    if man["status"] != "COMPLETE":
+        ni_fail("INSTALL_MANIFEST_INCOMPLETE", "--manifest is not COMPLETE: acquire every archive first")
+    p = man["plan"]
+    if not isinstance(p, dict) or set(p) != {"file", "plan_id", "bytes", "sha256"} or not isinstance(p["file"], str):
+        bad("has a malformed plan binding")
+    if (p["plan_id"], p["bytes"], p["sha256"]) != (plan["plan_id"], plan_binding["bytes"], plan_binding["sha256"]):
+        ni_fail("INSTALL_MANIFEST_OTHER_PLAN", "--manifest was written for another plan (id, bytes or SHA256 differ)")
+    if man["inputs"] != bindings or man["acquirer"] != {"command": "acquire-new-modlist", "sha256": plan["planner"]["sha256"]}:
+        ni_fail("INSTALL_MANIFEST_STALE", "--manifest binds other input bytes or another acquirer build; acquire again")
+    if man["catalogue"] != plan["catalogue"]:
+        bad("names another catalogue")
+    cache = man["cache"]
+    if (not isinstance(cache, dict) or set(cache) != {"root", "layout"} or cache["layout"] != "archives/<sha256>/<file name>"
+            or not isinstance(cache["root"], str) or _plan_path_spelling(cache["root"]) or not Path(cache["root"]).is_absolute()):
+        bad("has a malformed cache record")
+    root = Path(cache["root"])
+    if _acq_key(root) != os.path.normcase(cache["root"]):
+        bad("names its cache by a path that is not its canonical spelling")
+    items = man["items"]
+    if not isinstance(items, list) or len(items) != len(plan["acquisition"]):
+        bad("has another number of items than the plan")
+    for item, a in zip(items, plan["acquisition"]):
+        if not isinstance(item, dict) or set(item) != NI_ITEM_KEYS:
+            bad("has an item with unknown or missing fields")
+        expect = {"id": a["id"], "file_name": a["file_name"], "sha256": a["sha256"], "hash_trust": a["hash_trust"],
+                  "route": a["retrieval"]["route"], "name": cands[a["id"]]["name"], "version": cands[a["id"]]["version"],
+                  "state": "ACQUIRED", "status": "PASS", "code": "ACQUIRED", "path": f"archives/{a['sha256']}/{a['file_name']}"}
+        if any(item[k] != v for k, v in expect.items()) or item["origin"] not in NI_ORIGINS or type(item["bytes"]) is not int \
+                or item["bytes"] < 0 or item["detail"] != f"{item['bytes']} bytes, SHA256 verified ({item['origin']})":
+            bad(f"item {str(item.get('id'))[:64]!r} is not the acquired archive the plan names")
+    by_id = {i["id"]: i for i in items}
+    if man["install_inputs"] != [i | {"archive_path": str(root / by_id[i["id"]]["path"])} for i in plan["install_inputs"]]:
+        bad("has install inputs that are not the plan's with their cache paths")
+    if not isinstance(man["gaps"], list) or not all(isinstance(g, str) for g in man["gaps"]):
+        bad("has malformed gaps")
+    return root
+
+
+def ni_archive(cache: Path, item: dict) -> Path:
+    """The cached archive of one item, computed from the cache root, its SHA256 and file name, after checking the cache
+    marker, that no folder on the way is a link, and the file's type, single name, size and SHA256."""
+    try:
+        for p in (cache, cache / "archives", cache / "archives" / item["sha256"]):
+            st = os.lstat(p)
+            if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+                raise ValueError(f"{p.name} is a link, a reparse point or not a folder")
+        mst = os.lstat(cache / ACQ_CACHE_MARKER)
+        if _acq_is_link(mst) or not stat.S_ISREG(mst.st_mode) or mst.st_nlink != 1 or (cache / ACQ_CACHE_MARKER).read_bytes() != ACQ_CACHE_ID:
+            raise ValueError("the cache has no acquirer marker")
+        path = cache / "archives" / item["sha256"] / item["file_name"]
+        st = os.lstat(path)
+        if _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise ValueError(f"{item['file_name']} is a link, not a plain file or has another name")
+    except (OSError, ValueError) as exc:
+        ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{item['id']}: {exc}; nothing is installed")
+    if st.st_size != item["bytes"]:
+        ni_fail("INSTALL_ARCHIVE_MISMATCH", f"{item['id']}: {item['file_name']} is {st.st_size} bytes, the manifest says {item['bytes']}")
+    actual = sha256_file(path)
+    if actual != item["sha256"]:
+        ni_fail("INSTALL_ARCHIVE_MISMATCH", f"{item['id']}: {item['file_name']} has SHA256 {actual}, not {item['sha256']}; nothing "
+                "is installed")
+    report().inputs[str(path)] = actual
+    return path
+
+
+def ni_gaps(ctx, staged: list) -> list:
+    gaps = ["RUNTIME_NOT_QUALIFIED: the trial profile was never started; plugin master checks and hashes are not a runtime "
+            "PASS, and this install is not runtime-ready or accepted",
+            "CONFLICTS_NOT_ANALYSED: file, record, asset and script conflicts between the installed mods are not analysed; "
+            "a later mod in the install order wins loose-file overlaps by MO2 priority",
+            "GENERATORS_NOT_RUN: no generator (behaviour, LOD, shader cache, patchers) was run",
+            "ZH_TW_NOT_VERIFIED: Traditional Chinese strings, fonts, UI and MCM are not verified",
+            "PROFILE_NOT_PROMOTED: nothing was copied to the QA or formal profile; profile-sync was not run",
+            "MO2_REWRITES_LISTS: MO2 rewrites profile lists and may rewrite meta.ini when it opens the profile; a replay after "
+            "that reports drift, not a no-op",
+            "CATALOGUE_REVIEW_DECLARED: the owner review, rights and expected hashes are the catalogue's claims",
+            "HASH_IS_NOT_AUTHENTICITY: a matching SHA256 shows these are the catalogue's bytes, not that they are safe"]
+    if not ctx.ini:
+        gaps.append("PROFILE_INI_NOT_SEEDED: no --ini-file was given; MO2 creates the profile's local INI files from the "
+                    "global ones, with a warning, when it first opens the profile")
+    unverified = [f"{s['id']}:{d['file']}" for s in staged for d in s["skse"] if d["verdict"] != "LOADS"]
+    if unverified:
+        gaps.append("SKSE_NOT_PROVEN: " + ", ".join(unverified) + " (only a launch shows that they load)")
+    if ctx.plan["assumptions"]["game_runtime"] != "1.7.104":
+        gaps.append("SKSE_VERDICT_RUNTIME: the SKSE loader verdicts model 1.7.104, not " + ctx.plan["assumptions"]["game_runtime"])
+    return gaps
+
+
+def cmd_install_new_modlist(args):
+    """Check (default) or, with --execute, install a COMPLETE acquisition into new plan-scoped mod folders and a new
+    disposable trial profile of --target-mo2. Writes only the report outside the target and, with --execute, computed new
+    paths inside it: mods/<name> -nm-<id>, profiles/<trial> -nm-<id> and modops/new-installs/."""
+    if not getattr(args, "install_guarded", False):
+        install_destinations(args)
+    try:
+        ni_command(args)
+    except OSError as exc:
+        raise ModopsError("INSTALL_IO_FAILED", f"a file-system operation failed ({type(exc).__name__}: "
+                          f"{exc.strerror or exc}); see the report's rollback record") from None
+
+
+def ni_command(args):
+    ctx = ni_verify_inputs(args)
+    lim = _NiLimits(args)
+    report().add("INSTALL_ID", "info", ctx.install_id, f"trial profile {ctx.profile}; state under modops/new-installs/"
+                 f"{ctx.install_id}")
+    for cid in ctx.plan["install_order"]:
+        report().add("INSTALL_MAPPING", "info", cid, f"mods/{ctx.folders[cid]}")
+    for name in ctx.state["unknown"]:
+        report().add("INSTALL_STATE_UNKNOWN_ENTRY", "warn", name, "not made by this installer; kept and ignored")
+    for name in ctx.state["abandoned"]:
+        report().add("INSTALL_ATTEMPT_ABANDONED", "warn", name, "an attempt stopped before its journal began, so before it "
+                     "could publish anything; its folder is kept")
+    if ctx.state["receipt_present"]:
+        receipt = ni_verify_receipt(ctx, ctx.state)
+        report().add("INSTALL_ALREADY_COMPLETE", "info", ctx.profile, "the receipt and every installed byte match; nothing was "
+                     "written (no-op)")
+        report().outputs[str(ctx.root / "receipt.json")] = ctx.state["receipt_sha"]
+        if not args.execute:
+            report().skipped = True
+        print(f"{ctx.profile}: install stage already COMPLETE and verified ({len(receipt['mods'])} mods); nothing written")
+        return
+    recovery = ni_recovery_plan(ctx, ctx.state)
+    if not args.execute:
+        for kind, name, _, _ in recovery:
+            report().add("INSTALL_RECOVERY_PENDING", "warn", name, "an interrupted attempt left it; --execute removes it after "
+                         "proving it is exactly that attempt's bytes, then installs again")
+        lock = ctx.root.parent / NI_LOCK
+        if ni_lookup(lock) != "absent":
+            report().add("INSTALL_LOCK_PRESENT", "warn", str(lock), "--execute stops while this lock exists; if no run is active, "
+                         "a person deletes it")
+        report().skipped = True
+        report().add("INSTALL_CHECK_ONLY", "info", str(args.plan), "check only: nothing was extracted or written; run again with "
+                     "--execute to install into the new trial profile")
+        print(f"check only: {len(ctx.plan['install_order'])} verified archives would install into new mod folders and the new "
+              f"trial profile {ctx.profile}; nothing was extracted or written")
+        return
+    ni_execute(ctx, args, lim)
+
+
+def ni_execute(ctx, args, lim):
+    require_tools_closed()
+    lock = ni_lock(ctx)
+    try:
+        ni_transaction(ctx, args, lim)
+    finally:
+        ni_unlock(ctx, lock)
+
+
+def ni_transaction(ctx, args, lim):
+    """One install attempt under the lock: re-check the target, recover interrupted attempts, stage every mod, publish new
+    folders without replacing anything, verify, write the receipt. Any failure or interruption takes back exactly what this
+    attempt published and provably still owns; anything else is kept and makes it ROLLBACK_FAILED. The commit point is the
+    publication of receipt.json, whose SHA256 the journal records (VERIFIED) before it is written: from then on nothing is
+    ever taken back."""
+    state = ni_state(ctx)
+    summary, ours = ni_target_summary(ctx, state)
+    if summary["mod_folders"] != ctx.target_names or state["receipt_present"]:
+        ni_fail("INSTALL_TARGET_CHANGED", "the target changed while it was checked; nothing was written. Run again")
+    recovery = ni_recovery_plan(ctx, state)
+    skip = {("mod", f) for f in ctx.folders.values()} | {("profile", ctx.profile)}
+    pre = ni_prestate(ctx.mo2, skip)
+    parents = {p: ni_file_id(ctx.mo2 / p) for p in ("mods", "profiles")}
+    if not ni_plain_dir(ctx.root, "this installation's state folder"):
+        os.mkdir(win_long(ctx.root))
+    attempt = f"attempt-{ni_now_stamp()}-{uuid.uuid4().hex[:8]}"
+    adir = ctx.root / attempt
+    os.mkdir(win_long(adir))
+    work = Path(win_long(adir / "work"))  # every work path in the extended-length form: deep archives stay reachable
+    os.mkdir(work)
+    write_json(adir / "prestate.json", pre)
+    journal = _NiJournal(adir / "journal.jsonl")
+    published, digest, committed = [], None, False
+    try:
+        journal.add("BEGIN", schema=NI_JOURNAL, install_id=ctx.install_id, attempt=attempt, plan_sha256=ctx.plan_binding["sha256"],
+                    manifest_sha256=ctx.manifest_binding["sha256"], installer_sha256=ctx.plan["planner"]["sha256"],
+                    profile=ctx.profile, mods=[ctx.folders[c] for c in ctx.plan["install_order"]], work_id=ni_file_id(work),
+                    prestate_sha256=sha256_file(adir / "prestate.json"), time=utc_now())
+        if state["unresolved"]:
+            removed, kept = ni_take_back(ctx, recovery, adir / "recovered")
+            if kept:
+                ni_fail("INSTALL_RECOVERY_UNSAFE", "interrupted attempts left folders that could not be taken back: "
+                        + "; ".join(kept), "ROLLBACK_FAILED")
+            for name in state["unresolved"]:
+                journal.add("RECOVERED", attempt=name, journal_sha256=state["attempts"][name]["sha"], removed=removed)
+                old_work = ctx.root / name / "work"
+                if ni_lookup(old_work) != "absent":  # no record proves its identity and complete contents: never deleted
+                    report().add("INSTALL_WORK_KEPT", "warn", str(old_work), "the interrupted attempt's work folder is kept: "
+                                 "nothing proves that it holds only this installation's bytes. It is outside MO2's view; a "
+                                 "person may delete it once no run is active")
+            report().add("INSTALL_RECOVERED", "info", ", ".join(state["unresolved"]), f"took back {len(removed)} folders an "
+                         "interrupted attempt had published")
+        for kind, name in [("mod", f) for f in ctx.folders.values()] + [("profile", ctx.profile)]:
+            if ni_lookup(ni_dest(ctx, kind, name)) != "absent":
+                ni_fail("INSTALL_DESTINATION_EXISTS", f"{name} exists or cannot be inspected; it is never adopted or replaced")
+        staged = []
+        sel = {s["id"]: s for s in ctx.plan["selected"]}
+        for n, entry in enumerate(ctx.plan["install_inputs"]):
+            s = ni_stage(entry, ctx.cands[entry["id"]], sel[entry["id"]], ctx.archives[entry["id"]], work, n, lim,
+                         ctx.plan["assumptions"]["game_runtime"], ctx.install_id)
+            staged.append(s)
+            report().add("INSTALL_STAGED", "info", entry["id"], f"{len(s['inventory']['files'])} files, {len(s['plugins'])} plugins")
+        load_order = ni_load_order(staged, ctx.plan)
+        folders = [ctx.folders[c] for c in ctx.plan["install_order"]]
+        for s in staged:
+            for rel in s["inventory"]["files"]:
+                final = ctx.mo2 / "mods" / ctx.folders[s["id"]] / rel
+                if len(str(final)) > NI_PATH_MAX:
+                    ni_fail("INSTALL_PATH_TOO_LONG", f"mods/{ctx.folders[s['id']]}/{rel[:80]} would be longer than {NI_PATH_MAX} "
+                            "characters; the game and MO2 cannot open it")
+        pstage = work / "profile"
+        os.mkdir(win_long(pstage))
+        for name, data in ni_profile_files(folders, load_order, ctx.ini).items():
+            with ni_create(pstage / name) as fh:
+                fh.write(data)
+        os.mkdir(win_long(pstage / "saves"))
+        pinv = ni_inventory(pstage)
+        items = [("mod", ctx.folders[s["id"]], s["stage"], s["inventory"]) for s in staged] + [("profile", ctx.profile, pstage, pinv)]
+        if ni_prestate(ctx.mo2, skip) != pre or {p: ni_file_id(ctx.mo2 / p) for p in parents} != parents:
+            ni_fail("INSTALL_TARGET_CHANGED", "the target's other mods, profiles or ModOrganizer.ini changed during the install; "
+                    "nothing was published")
+        for kind, name, src, inv in items:
+            dest = ctx.mo2 / ("mods" if kind == "mod" else "profiles") / name
+            dir_id = ni_file_id(src)
+            journal.add("PUBLISH", kind=kind, name=name, dir_id=dir_id, inventory=inv)
+            published.append((kind, name, dir_id, inv))  # before the move: taking back verifies it and skips an absent one
+            try:
+                ni_rename(src, dest)
+            except BaseException as exc:
+                if ni_lookup(src) == "present":  # nothing moved: whatever is at dest is not this attempt's
+                    published.pop()  # when src cannot be inspected the entry stays: taking back proves it or keeps it
+                if isinstance(exc, FileExistsError):
+                    ni_fail("INSTALL_DESTINATION_RACED", f"{name} appeared while installing; it is kept and was not replaced")
+                raise
+            journal.add("PUBLISHED", name=name)
+        drift = [ni_label(kind, name) for kind, name, dir_id, inv in published if ni_owned(ni_dest(ctx, kind, name), dir_id, inv)]
+        if drift or ni_prestate(ctx.mo2, skip) != pre or {p: ni_file_id(ctx.mo2 / p) for p in parents} != parents:
+            ni_fail("INSTALL_VERIFY_FAILED", "after publishing, " + (f"{', '.join(drift)} no longer match the staged bytes" if drift
+                    else "the target's other mods, profiles or ModOrganizer.ini changed"))
+        for s in staged:
+            for p in s["plugins"]:
+                if ni_plugin(ctx.mo2 / "mods" / ctx.folders[s["id"]] / p["name"]) != {k: p[k] for k in ("masters", "esm", "light")}:
+                    ni_fail("INSTALL_VERIFY_FAILED", f"{p['name']} reads differently after publishing")
+        receipt = ni_receipt(ctx, attempt, staged, published, load_order, pre)
+        data = plan_json_bytes(receipt)
+        digest = hashlib.sha256(data).hexdigest()
+        journal.add("VERIFIED", receipt_sha256=digest)  # binds the one receipt that may commit
+        ni_write_new(ctx.root / "receipt.json", data)  # the commit point: once receipt.json holds these bytes, the install stands
+        committed = True
+        journal.add("COMMITTED", receipt_sha256=digest)
+    except BaseException as exc:
+        where = "ours" if committed else ni_receipt_state(ctx.root / "receipt.json", digest) if digest else "absent"
+        if where == "absent":
+            ni_after_failure(ctx, journal, published, adir, exc)
+            raise
+        ni_after_commit(ctx, published, adir, exc, where)
+        if not isinstance(exc, Exception):
+            raise  # an interruption still stops the run; the published install and its receipt stay
+    finally:
+        journal.close()
+    why = ni_remove_owned(work)
+    if why:
+        report().add("INSTALL_WORK_LEFT", "warn", str(work), why)
+    report().outputs[str(ctx.root / "receipt.json")] = hashlib.sha256(data).hexdigest()
+    report().add("INSTALL_COMPLETE", "info", ctx.profile, f"install stage COMPLETE: {len(staged)} new mod folders and the new "
+                 f"trial profile verified byte for byte; not runtime-ready, not accepted ({len(receipt['gaps'])} open gaps)")
+    for gap in receipt["gaps"]:
+        report().add(gap.split(":")[0], "warn", ctx.profile, gap)
+    print(f"{ctx.profile}: install stage COMPLETE ({len(staged)} mods, {len(load_order)} plugins); receipt "
+          f"{ctx.root / 'receipt.json'}; not runtime-ready - see its gaps")
+
+
+def ni_after_failure(ctx, journal, published, adir, exc):
+    """Take back this attempt's publications and record the outcome; a failure to take everything back is ROLLBACK_FAILED."""
+    code = exc.code if isinstance(exc, ModopsError) else type(exc).__name__
+    detail = str(exc)[:500]
+    removed, kept = ni_take_back(ctx, published, adir / "rollback")
+    try:
+        if kept:
+            journal.add("ROLLBACK_FAILED", code=code, detail=detail, removed=removed, kept=kept)
+        else:
+            journal.add("ROLLED_BACK", code=code, detail=detail, removed=removed)
+    except (OSError, ValueError):
+        kept = kept or ["the journal could not record the rollback"]
+    report().rollback = {"attempt": str(adir), "removed": removed, "kept": kept}
+    why = ni_remove_owned(adir / "work") if ni_lookup(adir / "work") != "absent" else None
+    if why:
+        report().add("INSTALL_WORK_LEFT", "warn", str(adir / "work"), why)
+    if kept:
+        raise ModopsError("INSTALL_ROLLBACK_FAILED", f"the install failed ({code}: {detail[:200]}) and could not take back: "
+                          + "; ".join(kept) + ". They are kept; inspect them before any other run", "ROLLBACK_FAILED") from exc
+
+
+def ni_receipt_state(path: Path, digest: str) -> str:
+    """After a failure: 'absent' (the commit point was not reached), 'ours' (receipt.json holds exactly the bytes this attempt
+    bound, so it committed) or 'unknown' (unreadable, a link, or other bytes)."""
+    try:
+        st = os.lstat(win_long(path))
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "unknown"
+    try:
+        return "ours" if stat.S_ISREG(st.st_mode) and not _acq_is_link(st) and sha256_file(Path(win_long(path))) == digest             else "unknown"
+    except OSError:
+        return "unknown"
+
+
+def ni_after_commit(ctx, published, adir, exc, where):
+    """A failure or interruption at or after the commit point never takes anything back. With this attempt's receipt in
+    place the install stands (the next run verifies it through the journal's VERIFIED SHA256); when receipt.json cannot be
+    proven to be this attempt's, everything is kept for a person (ROLLBACK_FAILED)."""
+    code = exc.code if isinstance(exc, ModopsError) else type(exc).__name__
+    detail = str(exc)[:200]
+    if where == "ours":
+        report().add("INSTALL_COMMIT_UNRECORDED", "warn", str(ctx.root / "receipt.json"), f"the receipt was published (the "
+                     f"commit point), then {code}: {detail}. Nothing was taken back; the journal's VERIFIED SHA256 binds the "
+                     "receipt, and the next run verifies it")
+        return
+    kept = [f"{ni_label(kind, name)}: kept because receipt.json cannot be proven to be this attempt's receipt or absent"
+            for kind, name, _, _ in published]
+    report().rollback = {"attempt": str(adir), "removed": [], "kept": kept}
+    raise ModopsError("INSTALL_ROLLBACK_FAILED", f"the install failed at its commit point ({code}: {detail}) and receipt.json "
+                      "cannot be proven to be this attempt's receipt or absent; every published folder and the receipt are kept. "
+                      "Inspect them before any other run", "ROLLBACK_FAILED") from exc
+
+
+def ni_write_new(path: Path, data: bytes):
+    """Write a file that must not exist yet: a new temporary file, then a move that never replaces."""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.modops-tmp")
+    try:
+        with ni_create(tmp) as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _acq_publish(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+
+
+def ni_receipt(ctx, attempt, staged, published, load_order, pre) -> dict:
+    ids = {(kind, name): dir_id for kind, name, dir_id, _ in published}
+    by_id = {s["id"]: s for s in staged}
+    return {"schema": NI_RECEIPT, "stage": "install", "status": "COMPLETE", "runtime_ready": False, "accepted": False,
+            "install_id": ctx.install_id, "attempt": attempt, "trial": ctx.trial,
+            "target": {"mo2": str(ctx.mo2), "prestate_mod_folders": pre["mods"]},
+            "plan": {"plan_id": ctx.plan["plan_id"]} | {k: ctx.plan_binding[k] for k in ("bytes", "sha256")},
+            "manifest": {k: ctx.manifest_binding[k] for k in ("bytes", "sha256")}, "inputs": ctx.bindings,
+            "installer": {"command": "install-new-modlist", "sha256": ctx.plan["planner"]["sha256"]},
+            "catalogue": ctx.plan["catalogue"],
+            "profile": {"name": ctx.profile, "dir_id": ids[("profile", ctx.profile)], "local_saves": True, "local_settings": True,
+                        "ini_files": [{k: e[k] for k in ("name", "source", "bytes", "sha256")} for e in ctx.ini],
+                        "inventory": next(inv for kind, _, _, inv in published if kind == "profile")},
+            "mods": [{"id": i["id"], "name": i["name"], "version": i["version"], "folder": ctx.folders[i["id"]],
+                      "dir_id": ids[("mod", ctx.folders[i["id"]])], "archive": {"file_name": i["archive"], "sha256": i["sha256"]},
+                      "fomod": i["fomod"], "choices": i["choose"], "after": i["after"], "plugins": by_id[i["id"]]["plugins"],
+                      "skse": by_id[i["id"]]["skse"], "inventory": by_id[i["id"]]["inventory"]} for i in ctx.plan["install_inputs"]],
+            "modlist_priority": [ctx.folders[c] for c in reversed(ctx.plan["install_order"])], "load_order": load_order,
+            "gaps": ni_gaps(ctx, staged), "plan_gaps": ctx.plan["gaps"]}
 
 
 # ---------------------------------------------------------------- hardware detection and tiers
@@ -10828,6 +12482,20 @@ def main(argv=None):
     p.add_argument("--deadline-s", type=int, default=3600, help="wall-clock limit per archive: lookups, connections, API answers, redirects and body (default %(default)s s)")
     p.add_argument("--min-free-mib", type=int, default=2048, help="free space the cache drive keeps (default %(default)s MiB)")
     p.set_defaults(func=cmd_acquire_new_modlist, guard=acquire_destinations)
+    p = sub.add_parser("install-new-modlist", help="install a COMPLETE acquisition into new mod folders and a new disposable trial profile")
+    p.add_argument("--manifest", required=True, help="the COMPLETE modops.new-modlist-acquisition.v1 JSON")
+    p.add_argument("--plan", required=True, help="the plan exactly as plan-new-modlist wrote it for --target-mo2")
+    p.add_argument("--candidates", required=True); p.add_argument("--request", required=True); p.add_argument("--hardware", required=True)
+    p.add_argument("--target-mo2", required=True, help="the MO2 instance the plan was made for and the trial is created in")
+    p.add_argument("--trial", required=True, help="label of the new trial profile; the folders get a plan-scoped suffix")
+    p.add_argument("--ini-file", nargs="*", default=[], help="approved Skyrim.ini / SkyrimPrefs.ini / SkyrimCustom.ini to seed the profile")
+    p.add_argument("--execute", action="store_true", help="install; without it nothing is extracted or written but the report")
+    p.add_argument("--max-extract-mib", type=int, default=65536, help="largest unpacked size per archive (default %(default)s MiB)")
+    p.add_argument("--max-files", type=int, default=200000, help="most entries per archive (default %(default)s)")
+    p.add_argument("--max-ratio", type=int, default=1000, help="largest unpacked-to-archive size ratio (default %(default)s)")
+    p.add_argument("--deadline-s", type=int, default=1800, help="wall-clock limit per 7-Zip run (default %(default)s s)")
+    p.add_argument("--min-free-mib", type=int, default=4096, help="free space the MO2 drive keeps (default %(default)s MiB)")
+    p.set_defaults(func=cmd_install_new_modlist, guard=install_destinations)
     p = sub.add_parser("hardware"); p.add_argument("--json", help="also write the result here"); p.set_defaults(func=cmd_hardware)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)

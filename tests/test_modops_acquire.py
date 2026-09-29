@@ -297,7 +297,7 @@ class AcquireTests(unittest.TestCase):
             self.assertNotIn(secret, blob)
         self.assertEqual(list((self.dir / "cache" / "partial").iterdir()), [])
         self.assertEqual(self.local.read_bytes(), BYTES["ex.local"])
-        self.assertTrue(any(g.startswith("INSTALL_NOT_IMPLEMENTED") for g in man["gaps"]))
+        self.assertTrue(any(g.startswith("INSTALL_NOT_RUN") for g in man["gaps"]))
 
     def test_rerun_uses_the_verified_cache_without_requests(self):
         self.make_plan()

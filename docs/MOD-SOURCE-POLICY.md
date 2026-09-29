@@ -26,6 +26,7 @@
 | 新清單規劃 | `plan-new-modlist`（[規劃器契約](NEW-MODLIST-PLANNER.md)）：`source.community` 是任意 ID，不是平台白名單。每個候選綁定精確版本、發布頁、檔案身分、可信預期雜湊、權利、成本、runtime／SKSE 狀態及證據參照；未知值不能被選入，重複的 ID、資料夾名稱、封存檔名或雜湊整份拒絕。規劃不授權下載或安裝。目前**沒有**經審查的正式候選目錄 |
 | 既有更新流程 | `nexus-check`、`mod-check`、`github-check`、`install-list` 以 Nexus 與 GitHub 為主；`fetch-github` 以 GitHub 公布的 digest 或釘選 SHA256 驗證資產 |
 | 依規劃取得 | `acquire-new-modlist`（[取得契約](NEW-MODLIST-ACQUISITION.md)）：先以現有輸入重算並逐位元比對規劃，預設只檢查；`--execute` 才取得。只有候選明確宣告的 `https`（經審查的公開網址）、`github-release`、`nexus`（僅 Premium 帳號，先驗證 entitlement 才要求下載連結）路線會連線，每個檔案以預期 SHA256 驗證後才進入專用快取；其他來源一律是 `manual` 人工下載後以 `--local` 提供 |
+| 安裝到試用設定檔 | `install-new-modlist`（[安裝契約](NEW-MODLIST-INSTALL.md)）：只接受 `COMPLETE` 的取得清單，重算規劃並重新驗證每個快取封存檔的 SHA256，預設只檢查；`--execute` 才安裝到以規劃命名的新模組資料夾與新的可拋棄試用設定檔（本地存檔與本地設定）。只用規劃明確記錄的 FOMOD 答案，從不覆蓋或接管既有資料夾、不碰任何存檔，失敗時只收回經驗證屬於自己的資料夾。安裝完成不代表可執行或已驗收 |
 | 任意社群自動取得 | **不提供**。來源開放不等於萬用抓取器；沒有經審查取得路線的社群維持人工動作，不因本政策自動獲准 |
 
 候選目錄的 `evidence` 欄位只是查核紀錄的參照；規劃成功不能證明權利、出處、安全或 runtime 門檻已通過。來源查核紀錄須另外保留在私有紀錄中並對應候選 ID。`tests/test_modops_newplan.py` 的候選、數值、翻譯狀態與證據參照**全部是虛構的合成資料**，不是實際 MOD 推薦或相容性評估，不可拿來填補真實候選的未知資訊。

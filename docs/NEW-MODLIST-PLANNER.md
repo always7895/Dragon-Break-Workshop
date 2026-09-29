@@ -1,6 +1,6 @@
 # New modlist planner (`plan-new-modlist`)
 
-`python tools/modops.py plan-new-modlist` chooses a **new** modlist from a reviewed candidate catalogue, a request and a hardware description. It is the first piece of the whole new-modlist flow (choose, acquire, install, patch, translate, runtime QA); [`acquire-new-modlist`](NEW-MODLIST-ACQUISITION.md) is the next. Install from a plan, conflict and patch analysis, and runtime qualification are still separate, unfinished work. A plan is not an install list, and it grants no permission to download or install anything.
+`python tools/modops.py plan-new-modlist` chooses a **new** modlist from a reviewed candidate catalogue, a request and a hardware description. It is the first piece of the whole new-modlist flow (choose, acquire, install, patch, translate, runtime QA); [`acquire-new-modlist`](NEW-MODLIST-ACQUISITION.md) is the next, then [`install-new-modlist`](NEW-MODLIST-INSTALL.md). Conflict and patch analysis and runtime qualification are still separate, unfinished work. A plan is not an install list, and it grants no permission to download or install anything.
 
 It is different from `plan-modlist`, which only rebuilds the enabled entries of an existing `config/modlist-catalog.json` for a hardware tier.
 
@@ -112,6 +112,6 @@ The same input bytes and the same `modops.py` produce byte-identical plans. Reso
 ## Not covered yet
 
 - Downloading is the separate [`acquire-new-modlist`](NEW-MODLIST-ACQUISITION.md), which re-verifies the plan first; login, CAPTCHA, payment, a missing Nexus Premium entitlement and unclear rights stop for the owner.
-- Installing from a plan: `install` / `install-list` do not read plans yet.
+- Installing is the separate [`install-new-modlist`](NEW-MODLIST-INSTALL.md), into a new trial profile only; it needs a plan made with `--target-mo2` and a `COMPLETE` acquisition. `install` / `install-list` do not read plans.
 - Record, asset and script conflicts and patch generation: only declared conflicts, families and dependencies are applied.
 - Runtime: frame time, stability, visuals and zh-TW coverage need runtime QA on the installed files.
