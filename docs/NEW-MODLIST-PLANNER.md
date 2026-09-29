@@ -1,6 +1,6 @@
 # New modlist planner (`plan-new-modlist`)
 
-`python tools/modops.py plan-new-modlist` chooses a **new** modlist from a reviewed candidate catalogue, a request and a hardware description. It is the first missing piece of the whole new-modlist flow (choose, acquire, install, patch, translate, runtime QA). Acquisition, install from a plan, conflict and patch analysis, and runtime qualification are still separate, unfinished work. A plan is not an install list, and it grants no permission to download or install anything.
+`python tools/modops.py plan-new-modlist` chooses a **new** modlist from a reviewed candidate catalogue, a request and a hardware description. It is the first piece of the whole new-modlist flow (choose, acquire, install, patch, translate, runtime QA); [`acquire-new-modlist`](NEW-MODLIST-ACQUISITION.md) is the next. Install from a plan, conflict and patch analysis, and runtime qualification are still separate, unfinished work. A plan is not an install list, and it grants no permission to download or install anything.
 
 It is different from `plan-modlist`, which only rebuilds the enabled entries of an existing `config/modlist-catalog.json` for a hardware tier.
 
@@ -46,7 +46,7 @@ An `owner-reviewed` catalogue must name its review evidence. The planner records
 | `version` | One exact version (no range, wildcard or word such as `latest`) |
 | `family` | Variant family: at most one candidate per family is selected (for example 1K/2K/4K files of one mod) |
 | `categories` | Categories this candidate can fill |
-| `source` | `community` (any id: a site, forum or author page), `page_url` (https release page, no credentials or signed-link parameters), `release`, `file_id`, `file_name` (plain `.7z`/`.zip`/`.rar`, unique), `sha256` (64 lowercase hex, unique, or `unknown`), `hash_trust` (`publisher-digest`, `owner-verified`, `unverified`) |
+| `source` | `community` (any id: a site, forum or author page), `page_url` (https release page, no credentials or signed-link parameters), `release`, `file_id`, `file_name` (plain `.7z`/`.zip`/`.rar`, unique), `sha256` (64 lowercase hex, unique, or `unknown`), `hash_trust` (`publisher-digest`, `owner-verified`, `unverified`), and optionally `retrieval` (below) |
 | `rights` | `acquire`, `modify`, `translate`, `redistribute`: `allowed`, `restricted` or `unknown`, plus `evidence` for any determination |
 | `cost` | `free`, `paid` or `unknown` (FREE_ONLY: only `free` can be selected) |
 | `runtime` | `supports` (exact runtimes such as `1.7.104`), `status` (`documented`, `tested`, `unknown`), `evidence` |
@@ -59,7 +59,9 @@ An `owner-reviewed` catalogue must name its review evidence. The planner records
 | `conflicts` | `{candidate}` or `{family}` plus `reason`; applied in both directions |
 | `generators` | Generator ids the candidate needs after install (listed in the plan, not run) |
 
-Duplicate candidate ids, folder names, archive names or archive hashes refuse the whole file.
+`source.retrieval` says how [`acquire-new-modlist`](NEW-MODLIST-ACQUISITION.md) may fetch the archive; without it the route is `manual`. It is one of `{"route": "manual"}`, `{"route": "https", "url": ...}` (a reviewed public https URL on a DNS host and the default port, without credentials, fragment or signed-link parameters), `{"route": "github-release", "repo": "owner/name", "tag": ...}` (the asset named `file_name`) or `{"route": "nexus", "game": ..., "mod_id": N, "file_id": N}` (then `file_id` must be that Nexus file id). It is a locator, not a platform whitelist: any community can use `manual`.
+
+Duplicate candidate ids, folder names, archive names, archive hashes or retrieval locators (https URL, Nexus game and file id) refuse the whole file.
 
 ### Request (`modops.new-modlist-request.v1`)
 
@@ -101,7 +103,7 @@ or the `hardware --json` output (`modops.hardware.v1`). Its GiB values are round
 - `status` (`SELECTED` or `BLOCKED`), `authorizes_download_or_install: false`, `plan_id` (SHA256 over the planner's own hash, the input bindings and the target summary), `inputs` (file name, byte count and SHA256 of each input), `planner` (the SHA256 of `modops.py`).
 - `assumptions`: runtime, target resolution, the normalized hardware, budgets, category priority and ranking order.
 - `categories` (the choice for each requested category), `selected` (with the reasons for each choice and its scores), `install_order` (dependencies first, then by id), `dependencies` (each from a candidate to the chosen alternative of one of its dependencies), `optional_dependencies_not_included`, `resource_totals`, and `rejected` (every other candidate with its reasons).
-- `acquisition` (source identity and expected hash per item, all `NOT_ACQUIRED`) and `install_inputs` (folder name, archive, expected hash, FOMOD answers, `after` dependencies), both in `install_order`, for a later downloader and installer.
+- `acquisition` (source identity, retrieval route and expected hash per item, all `NOT_ACQUIRED`) and `install_inputs` (folder name, archive, expected hash, FOMOD answers, `after` dependencies), both in `install_order`, for a later downloader and installer.
 - `stages`: `acquire` (NOT_AUTHORIZED), `verify-archives`, `install`, `skse-scan`, `plugins-check`, `conflict-review` (NOT_IMPLEMENTED), `generators`, `localization` and `runtime-qa`.
 - `gaps`: what the plan does not establish. There is always an acquisition, artifact, conflict and runtime gap, plus the synthetic catalogue, documented-only runtime support, estimated resources, incomplete zh-TW and target findings.
 
@@ -109,7 +111,7 @@ The same input bytes and the same `modops.py` produce byte-identical plans. Reso
 
 ## Not covered yet
 
-- Downloading: there is no entitlement-aware downloader; login, CAPTCHA, payment and unclear rights stop for the owner.
+- Downloading is the separate [`acquire-new-modlist`](NEW-MODLIST-ACQUISITION.md), which re-verifies the plan first; login, CAPTCHA, payment, a missing Nexus Premium entitlement and unclear rights stop for the owner.
 - Installing from a plan: `install` / `install-list` do not read plans yet.
 - Record, asset and script conflicts and patch generation: only declared conflicts, families and dependencies are applied.
 - Runtime: frame time, stability, visuals and zh-TW coverage need runtime QA on the installed files.

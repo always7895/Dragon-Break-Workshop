@@ -37,6 +37,8 @@ Subcommands:
   plan-modlist   plan a download list that rebuilds the catalog for the detected hardware tier
   plan-new-modlist choose a new modlist from a reviewed candidate catalogue, a request and hardware budgets; writes only the
                  plan, which authorizes no download or install
+  acquire-new-modlist re-verify a new-modlist plan against its exact inputs, then check or (--execute) fetch its archives
+                 into an owned cache, each bound to its expected SHA256; installs nothing
   hardware       detect GPU/VRAM, CPU, RAM, display and free disk space, and derive the planning tier and frame cap
   settings-check compare effective SSE Display Tweaks values with the hardware; --apply writes them only when the owner has none
   status         at most 2 KB of JSON: guarded processes, list hashes, the open cycle, the last verdict, helpers
@@ -59,6 +61,7 @@ import datetime
 import fnmatch
 import functools
 import hashlib
+import http.client
 import io
 import ipaddress
 import json
@@ -67,6 +70,8 @@ import os
 import queue
 import re
 import shutil
+import socket
+import ssl
 import stat
 import struct
 import subprocess
@@ -7397,10 +7402,11 @@ class _PlanReject(Exception):
     pass
 
 
-def plan_input(path, label: str) -> tuple[object, dict]:
+def plan_input(path, label: str, allow_null: bool = False) -> tuple[object, dict]:
     """(data, binding) of one planner input, read once and at most 16 MiB; the SHA256 binds the exact bytes parsed.
-    Strict: UTF-8 without BOM, one JSON value, no duplicate key, no NaN/Infinity or number beyond a double, no null, no
-    unpaired surrogate or control character in any string, at most 32 levels deep."""
+    Strict: UTF-8 without BOM, one JSON value, no duplicate key, no NaN/Infinity or number beyond a double, no null (a
+    plan, read back by acquire-new-modlist, has some), no unpaired surrogate or control character in any string, at most
+    32 levels deep."""
     def reject(why):
         raise ModopsError("PLAN_INPUT_INVALID", f"{label}: {why}")
     try:
@@ -7455,7 +7461,7 @@ def plan_input(path, label: str) -> tuple[object, dict]:
     def walk(value, where, depth):
         if depth > 32:
             reject(f"{where}: nested deeper than 32 levels")
-        if value is None:
+        if value is None and not allow_null:
             reject(f"{where}: null is not allowed; give the value or its explicit unknown status")
         if isinstance(value, str):
             text(value, where)
@@ -7570,6 +7576,45 @@ def _pv_url(value, where) -> str:
     return value
 
 
+NEW_PLAN_HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+NEW_PLAN_ROUTES = ("manual", "https", "github-release", "nexus")
+
+
+def _pv_retrieval(value, where, src) -> dict:
+    """source.retrieval: how acquire-new-modlist may fetch the archive. manual (a person downloads it; the default for any
+    community), https (a reviewed public URL on a DNS host), github-release (the asset named source.file_name of one
+    tag) or nexus (the exact mod and file id; source.file_id is that file id). Anything else is not a retrieval route."""
+    if not isinstance(value, dict):
+        _pv_fail(where, "must be an object")
+    route = _pv_enum(value.get("route"), f"{where}.route", NEW_PLAN_ROUTES)
+    if route == "manual":
+        _pv_obj(value, where, ("route",))
+    elif route == "https":
+        _pv_obj(value, where, ("route", "url"))
+        parts = urllib.parse.urlsplit(_pv_url(value["url"], f"{where}.url"))
+        try:
+            port = parts.port
+        except ValueError:
+            port = -1
+        if port is not None or parts.fragment or not NEW_PLAN_HOST.fullmatch(parts.hostname or "") or "%" in parts.netloc:
+            _pv_fail(f"{where}.url", "must name a DNS host on the default port, without a fragment")
+    elif route == "github-release":
+        _pv_obj(value, where, ("route", "repo", "tag"))
+        repo = _pv_str(value["repo"], f"{where}.repo", re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}"), 140)
+        if repo.split("/")[1] in (".", ".."):
+            _pv_fail(f"{where}.repo", "is not an owner/name repository")
+        if ".." in _pv_str(value["tag"], f"{where}.tag", re.compile(r"[0-9A-Za-z][0-9A-Za-z._+/-]{0,127}"), 128):
+            _pv_fail(f"{where}.tag", "is not a plain release tag")
+    else:
+        _pv_obj(value, where, ("route", "game", "mod_id", "file_id"))
+        _pv_str(value["game"], f"{where}.game", re.compile(r"[a-z0-9]{1,64}"), 64)
+        _pv_int(value["mod_id"], f"{where}.mod_id", 1, 2 ** 31 - 1)
+        _pv_int(value["file_id"], f"{where}.file_id", 1, 2 ** 31 - 1)
+        if src["file_id"] != str(value["file_id"]):
+            _pv_fail(where, "source.file_id must be the Nexus file id")
+    return value
+
+
 def _pv_candidate(c, where) -> dict:
     _pv_obj(c, where, ("id", "name", "version", "family", "categories", "source", "rights", "cost", "runtime", "skse", "install",
                        "resources", "ranking", "localization", "dependencies", "conflicts", "generators"))
@@ -7579,7 +7624,8 @@ def _pv_candidate(c, where) -> dict:
     _pv_version(c["version"], f"{where}.version")
     _pv_id(c["family"], f"{where}.family")
     _pv_list(c["categories"], f"{where}.categories", 64, _pv_id, 1)
-    src = _pv_obj(c["source"], f"{where}.source", ("community", "page_url", "release", "file_id", "file_name", "sha256", "hash_trust"))
+    src = _pv_obj(c["source"], f"{where}.source", ("community", "page_url", "release", "file_id", "file_name", "sha256", "hash_trust"),
+                  ("retrieval",))
     _pv_id(src["community"], f"{where}.source.community")
     _pv_url(src["page_url"], f"{where}.source.page_url")
     _pv_str(src["release"], f"{where}.source.release", limit=128)
@@ -7589,6 +7635,8 @@ def _pv_candidate(c, where) -> dict:
     _pv_enum(src["hash_trust"], f"{where}.source.hash_trust", ("publisher-digest", "owner-verified", "unverified"))
     if src["sha256"] == "unknown" and src["hash_trust"] != "unverified":
         _pv_fail(f"{where}.source", "an unknown SHA256 can only be unverified")
+    if "retrieval" in src:
+        _pv_retrieval(src["retrieval"], f"{where}.source.retrieval", src)
     rights = _pv_obj(c["rights"], f"{where}.rights", ("acquire", "modify", "translate", "redistribute", "evidence"))
     for key in ("acquire", "modify", "translate", "redistribute"):
         _pv_enum(rights[key], f"{where}.rights.{key}", ("allowed", "restricted", "unknown"))
@@ -7664,13 +7712,16 @@ def plan_candidates(data) -> tuple[dict, dict]:
     _pv_evidence(cat["evidence"], "candidates.catalogue.evidence", cat["qualification"] == "owner-reviewed")
     if not isinstance(data["candidates"], list) or not 1 <= len(data["candidates"]) <= 5000:
         _pv_fail("candidates.candidates", "must be a list of 1 to 5000 candidates")
-    by_id, seen = {}, {"name": {}, "file_name": {}, "sha256": {}}
+    by_id, seen = {}, {"name": {}, "file_name": {}, "sha256": {}, "retrieval locator": {}}
     for i, c in enumerate(data["candidates"]):
         _pv_candidate(c, f"candidates.candidates[{i}]")
         if c["id"] in by_id:
             _pv_fail(f"candidates: {c['id']}", "duplicate candidate id")
-        for what, key in (("name", c["name"].casefold()), ("file_name", c["source"]["file_name"].casefold()), ("sha256", c["source"]["sha256"])):
-            if key == "unknown" and what == "sha256":
+        r = c["source"].get("retrieval", {"route": "manual"})
+        locator = {"https": lambda: r.get("url"), "nexus": lambda: f"{r.get('game')}:{r.get('file_id')}"}.get(r["route"], lambda: None)()
+        for what, key in (("name", c["name"].casefold()), ("file_name", c["source"]["file_name"].casefold()), ("sha256", c["source"]["sha256"]),
+                          ("retrieval locator", locator)):
+            if (key == "unknown" and what == "sha256") or key is None:
                 continue
             if key in seen[what]:
                 _pv_fail(f"candidates: {c['id']}", f"{what} is also used by {seen[what][key]}")
@@ -8197,7 +8248,8 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
                  "zh_tw": cands[cid]["localization"]["zh_tw"], "resources": {k: res(cid)[k] for k in NEW_PLAN_BUDGETS + ("basis",)}}
                 for cid in order]
     acquisition = [{"id": cid, "status": "NOT_ACQUIRED"} | {k: cands[cid]["source"][k] for k in
-                   ("community", "page_url", "release", "file_id", "file_name", "sha256", "hash_trust")} for cid in order]
+                   ("community", "page_url", "release", "file_id", "file_name", "sha256", "hash_trust")}
+                   | {"retrieval": cands[cid]["source"].get("retrieval", {"route": "manual"})} for cid in order]
     install_inputs = [{"id": cid, "name": cands[cid]["name"], "version": cands[cid]["version"], "archive": cands[cid]["source"]["file_name"],
                        "sha256": cands[cid]["source"]["sha256"], "fomod": cands[cid]["install"]["fomod"],
                        "choose": cands[cid]["install"]["choose"], "state": "enable",
@@ -8215,8 +8267,9 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
     zh = [{"id": cid, "zh_tw": cands[cid]["localization"]["zh_tw"], "translate_rights": cands[cid]["rights"]["translate"]}
           for cid in order if cands[cid]["localization"]["zh_tw"] not in ("complete", "not-applicable")]
     stages = [
-        {"stage": "acquire", "status": "NOT_AUTHORIZED", "detail": "this plan authorizes no download; an entitlement-aware "
-         "downloader is not implemented, and login, CAPTCHA, payment or unclear rights stop for the owner"},
+        {"stage": "acquire", "status": "NOT_AUTHORIZED", "detail": "this plan authorizes no download; acquire-new-modlist "
+         "--execute re-verifies it against its inputs before fetching, and login, CAPTCHA, payment, a missing Nexus Premium "
+         "entitlement or unclear rights stop for the owner"},
         {"stage": "verify-archives", "status": "PENDING", "detail": "hash every archive against its expected SHA256 before install"},
         {"stage": "install", "status": "PENDING", "detail": "install_inputs in install_order with the listed FOMOD answers; "
          "a plan does not install"},
@@ -8340,6 +8393,11 @@ def _plan_dest_problem(path: Path, input_ids: set) -> str | None:
     return None
 
 
+def plan_json_bytes(data) -> bytes:
+    """The exact bytes plan-new-modlist writes for a document; acquire-new-modlist compares a supplied plan with these."""
+    return (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
+
+
 def plan_write(path: Path, data: bytes, input_ids: set):
     """Write path through a new, uniquely named temporary file in its folder (created exclusively, so no existing file is
     opened or clobbered and only that file is removed on failure), then replace path after checking it once more."""
@@ -8392,7 +8450,7 @@ def plan_destinations(args):
             raise ModopsError("PLAN_OUTPUT_UNSAFE", f"{what} {Path(path).name} {problem}")
 
     def writer(path):
-        return lambda data: plan_write(Path(path), (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8"), input_ids)
+        return lambda data: plan_write(Path(path), plan_json_bytes(data), input_ids)
     named = [(f"--{label}", p) for label, p in inputs]
     if args.report:
         check(args.report, "--report", named + [("--out", args.out)])
@@ -8426,6 +8484,980 @@ def cmd_plan_new_modlist(args):
         report().add(gap.split(":")[0], "warn", args.out, gap)
     print(f"{args.out}: SELECTED {len(plan['install_order'])} candidates; the plan authorizes no download or install "
           f"({len(plan['gaps'])} open gaps listed in the plan)")
+
+
+# ---------------------------------------------------------------- acquire-new-modlist
+# Fetches the exact archives of a re-verified plan into an owned cache: docs/NEW-MODLIST-ACQUISITION.md. It installs,
+# extracts and enables nothing, and it reads a target MO2 instance only to recompute the plan.
+
+ACQ_SCHEMA = "modops.new-modlist-acquisition.v1"
+ACQ_CACHE_MARKER = ".modops-acquisition-cache"
+ACQ_CACHE_ID = b'{"schema": "modops.acquisition-cache.v1"}\n'
+ACQ_AGENT = "skyrim-modops/1"
+ACQ_JSON_LIMIT = 8 << 20
+ACQ_API_DEADLINE = 120  # seconds for one API answer
+ACQ_REDIRECTS = 5
+ACQ_SOCKET_TIMEOUT = 60
+ACQ_BLOCK = 1 << 20
+ACQ_FREE_EVERY = 64 << 20
+NEXUS_API_BASE = "https://api.nexusmods.com/v1"
+GITHUB_API_BASE = "https://api.github.com"
+
+
+class _AcqStop(Exception):
+    """One archive ends in `state` with a stable code; status is FAIL, DEFER or NEEDS_HUMAN. halt stops every further request
+    to the same provider in this run (rate limit, refused access), so one refusal never becomes a retry storm."""
+
+    def __init__(self, state, code, detail, status, halt=False, url=None):
+        super().__init__(detail)
+        self.state, self.code, self.status, self.halt, self.url = state, code, status, halt, url
+
+
+class _AcqResponse:
+    """What a transport returns: status, header(name), read(n), close()."""
+
+    def __init__(self, status, header, read, close):
+        self.status, self.header, self.read, self.close = status, header, read, close
+
+
+def _acq_host(url: str) -> str:
+    try:
+        return urllib.parse.urlsplit(url).hostname or "an address without a host"
+    except ValueError:
+        return "an unparseable address"
+
+
+def _acq_public(text: str) -> bool:
+    """True for a globally routable unicast address; loopback, private, link-local, site-local, reserved, multicast and
+    unspecified addresses are not, and neither are IPv6 forms that embed a non-public IPv4 address (IPv4-mapped, 6to4,
+    both Teredo addresses). Every property is tested explicitly, not through is_global alone, which accepts IPv6
+    site-local fec0::/10 and reserved ranges; IPv4-compatible, IPv4-translated and NAT64 64:ff9b::/96 forms lie in the
+    reserved ::/8 and are refused whole."""
+    try:
+        ip = ipaddress.ip_address(text.split("%")[0])
+    except ValueError:
+        return False
+    embedded = [ip]
+    if ip.version == 6:
+        if ip.is_site_local:
+            return False
+        embedded += [e for e in (ip.ipv4_mapped, ip.sixtofour, *(ip.teredo or ())) if e]
+    return all(a.is_global and not (a.is_private or a.is_reserved or a.is_loopback or a.is_link_local or a.is_multicast
+                                    or a.is_unspecified) for a in embedded)
+
+
+class _AcqDeadline(TimeoutError):
+    """The wall-clock budget of an archive or an API answer ran out."""
+
+
+class _AcqBudget:
+    """One wall-clock budget, started before the first name lookup. Every blocking step (lookup, connect, TLS handshake,
+    send, each receive of status line, headers, chunk framing, trailers and body, every redirect) gets at most the time
+    left, capped at ACQ_SOCKET_TIMEOUT, so no step can outlast the deadline and nothing needs a watchdog to cancel it."""
+
+    def __init__(self, seconds, label=None, within=None):
+        self.end = _acq_now() + seconds
+        if within is not None:
+            self.end = min(self.end, within.end)
+        self.label = label or f"{seconds} s"
+
+    def expired(self) -> bool:
+        """Only names an error: a socket or TLS wait bounded by the time left can end a clock tick before the end."""
+        return _acq_now() >= self.end - 0.05
+
+    def left(self, cap=ACQ_SOCKET_TIMEOUT) -> float:
+        rest = self.end - _acq_now()
+        if rest <= 0:
+            raise _AcqDeadline(f"the time limit ({self.label}) ran out")
+        return min(cap, rest)
+
+
+def _acq_budget(budget) -> _AcqBudget:
+    return budget if isinstance(budget, _AcqBudget) else _AcqBudget(ACQ_API_DEADLINE if budget is None else budget)
+
+
+def _acq_net_stop(exc, host: str, what: str, budget: _AcqBudget) -> _AcqStop:
+    """The DEFER a transport error becomes: ACQUIRE_DEADLINE once the budget ran out, else ACQUIRE_NETWORK."""
+    if isinstance(exc, _AcqDeadline) or budget.expired():
+        return _AcqStop("NETWORK_FAILED", "ACQUIRE_DEADLINE", f"{host}: {what} did not finish within the time limit "
+                        f"({budget.label}); the connection was closed, rerun later", "DEFER")
+    return _AcqStop("NETWORK_FAILED", "ACQUIRE_NETWORK", f"{host}: {type(exc).__name__} {what}; rerun later", "DEFER")
+
+
+def _acq_resolve(host: str, port: int) -> list[str]:
+    return list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)))
+
+
+acquire_resolve = _acq_resolve  # tests replace this with a fake name table
+_ACQ_LOOKUP: list = []  # the one lookup thread that may outlive its deadline
+
+
+def _acq_lookup(host: str, budget: _AcqBudget) -> list[str]:
+    """acquire_resolve(host, 443) within the budget. getaddrinfo has no timeout and cannot be cancelled, so it runs on one
+    daemon thread that only resolves the name; when the budget runs out first its result is discarded and nothing is
+    connected. While such a thread still runs no other lookup starts, so at most one lives per process, until the
+    operating system's resolver gives up."""
+    def late(wait, why):  # the wait ended at the archive's deadline, or only at the idle limit of one lookup
+        return _AcqDeadline(why) if wait < ACQ_SOCKET_TIMEOUT or budget.expired() else TimeoutError(why)
+    if _ACQ_LOOKUP and _ACQ_LOOKUP[0].is_alive():
+        _ACQ_LOOKUP[0].join(wait := budget.left())
+        if _ACQ_LOOKUP[0].is_alive():
+            raise late(wait, "an earlier name lookup has not returned")
+    box = {}
+
+    def work():
+        try:
+            box["addresses"] = acquire_resolve(host, 443)
+        except BaseException as exc:  # handed to the caller, never raised on this thread
+            box["error"] = exc
+    thread = threading.Thread(target=work, name="modops-acquire-lookup", daemon=True)
+    _ACQ_LOOKUP[:] = [thread]
+    thread.start()
+    thread.join(wait := budget.left())
+    if thread.is_alive():
+        raise late(wait, "the name lookup did not return in time")
+    if "error" in box:
+        raise box["error"]
+    return box["addresses"]
+
+
+def acquire_destination(url: str, budget=None) -> tuple[str, list[str]]:
+    """(host, checked addresses) of a URL the acquirer may connect to: https on port 443, no credentials, a DNS name or an
+    address literal, and every address it resolves to public. Checked for the first URL and for every redirect target;
+    the transport connects only to these addresses, so the name cannot be re-pointed between the check and the connect.
+    The name lookup counts against the budget."""
+    budget = _acq_budget(budget)
+    host = _acq_host(url)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        parts, port = None, -1
+    if re.search(r"[^\x21-\x7e]", url):
+        parts = None  # spaces, control or non-ASCII characters: urllib and http.client would each read it their own way
+    if (parts is None or parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password is not None
+            or port not in (None, 443)):
+        raise _AcqStop("BLOCKED", "ACQUIRE_URL_UNSAFE", f"refused a destination on {host}: only https on port 443 without "
+                       "credentials", "FAIL")
+    try:
+        literal = ipaddress.ip_address(parts.hostname)
+    except ValueError:
+        literal = None
+    if literal is None and not NEW_PLAN_HOST.fullmatch(parts.hostname):
+        raise _AcqStop("BLOCKED", "ACQUIRE_URL_UNSAFE", f"refused {host}: not a DNS host name", "FAIL")
+    try:
+        addresses = [parts.hostname] if literal is not None else _acq_lookup(parts.hostname, budget)
+    except _AcqDeadline as exc:
+        raise _acq_net_stop(exc, host, "the name lookup", budget) from None
+    except (OSError, UnicodeError, ValueError):
+        raise _AcqStop("NETWORK_FAILED", "ACQUIRE_DNS", f"{host}: the name did not resolve", "DEFER") from None
+    if not addresses or not all(_acq_public(a) for a in addresses):
+        raise _AcqStop("BLOCKED", "ACQUIRE_DESTINATION_PRIVATE", f"refused {host}: it is or resolves to a loopback, private, "
+                       "link-local or otherwise non-public address", "FAIL")
+    return host, addresses
+
+
+class _AcqReader(io.RawIOBase):
+    """The receive side of an _AcqSocket, read by http.client through a BufferedReader."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        return self.conn.recv_into(buffer)
+
+    def close(self):
+        if not self.closed:
+            super().close()
+            self.conn.release()
+
+
+class _AcqSocket:
+    """The socket as http.client sees it. Each send and each receive first sets the socket timeout to the time left in the
+    budget, so the status line, headers, 100-continue answers, chunk sizes, trailers and body together end by the
+    deadline, however slowly a peer trickles them. Like socket.socket, the real socket closes once this object and every
+    file made from it are closed; close_all() closes it at once."""
+
+    def __init__(self, sock, budget: _AcqBudget):
+        self.sock, self.budget, self.files, self.closed = sock, budget, 0, False
+
+    def sendall(self, data):
+        view = memoryview(data).cast("B")
+        while view:
+            self.sock.settimeout(self.budget.left())
+            view = view[self.sock.send(view):]
+
+    def recv_into(self, buffer):
+        self.sock.settimeout(self.budget.left())
+        return self.sock.recv_into(buffer)
+
+    def makefile(self, mode="rb"):
+        if mode != "rb":
+            raise ValueError("read-only binary files only")
+        self.files += 1
+        return io.BufferedReader(_AcqReader(self))
+
+    def release(self):
+        self.files -= 1
+        if self.closed and self.files <= 0:
+            self.sock.close()
+
+    def close(self):
+        self.closed = True
+        if self.files <= 0:
+            self.sock.close()
+
+    def close_all(self):
+        self.closed = True
+        self.sock.close()
+
+
+def _acq_tls(context, sock, host: str):
+    """The TLS layer; the handshake as a whole is bounded by the timeout already set on sock."""
+    return context.wrap_socket(sock, server_hostname=host)
+
+
+acquire_tls = _acq_tls  # the transport tests replace only this layer (no certificates offline); http.client stays real
+
+
+class _AcqConnection(http.client.HTTPSConnection):
+    """HTTPS to the checked addresses only (no second name lookup), with the certificate verified for the host name, every
+    connect, handshake, send and receive within the budget."""
+
+    def __init__(self, host, addresses, budget):
+        self.budget = _acq_budget(budget)
+        super().__init__(host, 443, timeout=ACQ_SOCKET_TIMEOUT, context=ssl.create_default_context())
+        self._checked, self.acq_sock = addresses, None
+
+    def connect(self):
+        error = OSError("no address")
+        for address in self._checked:
+            try:
+                sock = socket.create_connection((address, 443), self.budget.left())
+            except _AcqDeadline:
+                raise
+            except OSError as exc:
+                error = exc
+                continue
+            try:
+                sock.settimeout(self.budget.left())
+                self.acq_sock = self.sock = _AcqSocket(acquire_tls(self._context, sock, self.host), self.budget)
+            except BaseException:
+                sock.close()
+                raise
+            return
+        raise error
+
+
+def _acq_https(url: str, headers: dict, addresses: list[str], budget) -> _AcqResponse:
+    """GET through http.client's own parsing on a budgeted socket. close() closes the response, the connection and the
+    socket, also when http.client had already handed the connection to the response."""
+    parts = urllib.parse.urlsplit(url)
+    conn = _AcqConnection(parts.hostname, addresses, budget)
+
+    def close(resp=None):
+        try:
+            if resp is not None:
+                resp.close()
+            conn.close()
+        finally:
+            if conn.acq_sock is not None:
+                conn.acq_sock.close_all()
+    try:
+        conn.request("GET", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""), headers=headers)
+        resp = conn.getresponse()
+    except BaseException:
+        close()
+        raise
+    return _AcqResponse(resp.status, resp.getheader, resp.read1, lambda: close(resp))
+
+
+acquire_transport = _acq_https  # tests replace this with a local fake; there is no option that skips the checks
+
+
+def _acq_free(path: Path) -> int:
+    return shutil.disk_usage(path).free
+
+
+def _acq_now() -> float:
+    return time.monotonic()
+
+
+def acquire_get(url: str, headers: dict | None = None, redirects: bool = True, budget=None) -> tuple[_AcqResponse, str]:
+    """(response, host) of a GET. headers go to the first URL only, so an API key never follows a redirect; a redirect
+    target gets the User-Agent alone and is checked like the first URL, at most ACQ_REDIRECTS times. With redirects=False
+    (the API endpoints that carry a key) a redirect ends the request. One budget covers every lookup, connection and
+    header of the whole redirect chain (and, in the caller, the body)."""
+    budget = _acq_budget(budget)
+    current, sent, hops = url, dict(headers or {}), 0
+    while True:
+        host, addresses = acquire_destination(current, budget)
+        try:
+            budget.left()
+            resp = acquire_transport(current, {"User-Agent": ACQ_AGENT} | sent, addresses, budget)
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise _acq_net_stop(exc, host, "before the answer", budget) from None
+        if resp.status not in (301, 302, 303, 307, 308):
+            return resp, host
+        location = resp.header("Location")
+        resp.close()
+        if not redirects:
+            raise _AcqStop("BLOCKED", "ACQUIRE_REDIRECT_REFUSED", f"{host} answered with a redirect, which this request never "
+                           "follows", "FAIL")
+        if not location or hops >= ACQ_REDIRECTS:
+            raise _AcqStop("BLOCKED", "ACQUIRE_REDIRECTS", f"{host}: a redirect without a target, or more than {ACQ_REDIRECTS}",
+                           "FAIL")
+        try:
+            current = urllib.parse.urljoin(current, location.strip())
+        except ValueError:
+            raise _AcqStop("BLOCKED", "ACQUIRE_URL_UNSAFE", f"{host} redirected to an unparseable address", "FAIL") from None
+        sent, hops = {}, hops + 1
+
+
+def _acq_limited(resp: _AcqResponse) -> bool:
+    """429, or 403 with an exhausted rate limit (GitHub's X-RateLimit-Remaining, Nexus's hourly or daily X-RL header)."""
+    return resp.status == 429 or (resp.status == 403 and any(
+        (resp.header(name) or "").strip() == "0" for name in ("X-RateLimit-Remaining", "X-RL-Hourly-Remaining",
+                                                              "X-RL-Daily-Remaining")))
+
+
+def _acq_answer(resp: _AcqResponse, host: str, what: str, page: str | None = None):
+    """Accept HTTP 200. 429, or 403 with an exhausted rate limit, defers and halts the provider (no retry here); another
+    401/403 needs a person at the page; 5xx defers; any other status fails the item. The body of a refusal is not read."""
+    if resp.status == 200:
+        return
+    status, retry = resp.status, (resp.header("Retry-After") or "").strip()
+    limited = _acq_limited(resp)
+    resp.close()
+    if limited:
+        wait = f", retry after {retry} s" if re.fullmatch(r"\d{1,9}", retry) else ""
+        raise _AcqStop("RATE_LIMITED", "ACQUIRE_RATE_LIMITED", f"{host}: HTTP {status} for {what}, rate limited{wait}; nothing "
+                       "more is asked of it in this run, rerun later", "DEFER", halt=True)
+    if status in (401, 403):
+        raise _AcqStop("ENTITLEMENT_REQUIRED", "ACQUIRE_ACCESS_REFUSED", f"{host} refused {what} (HTTP {status}); a login, "
+                       "entitlement or permission is missing, get the file by hand from its page", "NEEDS_HUMAN", halt=True, url=page)
+    if status >= 500:
+        raise _AcqStop("NETWORK_FAILED", "ACQUIRE_HTTP", f"{host}: HTTP {status} for {what}; rerun later", "DEFER")
+    raise _AcqStop("BLOCKED", "ACQUIRE_HTTP", f"{host}: HTTP {status} for {what}", "FAIL")
+
+
+def _acq_json(resp: _AcqResponse, host: str, what: str, budget=None):
+    """The JSON body of an API answer, at most ACQ_JSON_LIMIT bytes within the budget (ACQ_API_DEADLINE seconds by
+    default). An announced Content-Length must arrive in full before any of it is read as JSON: a truncated entitlement or
+    metadata answer defers, it never authorizes a further request."""
+    budget = _acq_budget(budget)
+    length = resp.header("Content-Length")
+    if length is not None and not re.fullmatch(r"\d{1,19}", length.strip()):
+        resp.close()
+        raise _AcqStop("BLOCKED", "ACQUIRE_API_INVALID", f"{host}: {what} announces an unreadable length", "FAIL")
+    total = int(length) if length is not None else None
+    if (total or 0) > ACQ_JSON_LIMIT:
+        resp.close()
+        raise _AcqStop("BLOCKED", "ACQUIRE_API_INVALID", f"{host}: {what} is larger than {ACQ_JSON_LIMIT} bytes", "FAIL")
+    data, size = [], 0
+    try:
+        while True:
+            budget.left()
+            block = resp.read(65536)
+            if not block:
+                break
+            size += len(block)
+            if size > ACQ_JSON_LIMIT:
+                raise _AcqStop("BLOCKED", "ACQUIRE_API_INVALID", f"{host}: {what} is larger than {ACQ_JSON_LIMIT} bytes", "FAIL")
+            data.append(block)
+    except (OSError, http.client.HTTPException) as exc:
+        raise _acq_net_stop(exc, host, f"reading {what}", budget) from None
+    finally:
+        resp.close()
+    if total is not None and size != total:
+        raise _AcqStop("NETWORK_FAILED", "ACQUIRE_TRUNCATED", f"{host}: {size} of the {total} announced bytes of {what} "
+                       "arrived; nothing of it was used, rerun later", "DEFER")
+    try:
+        return json.loads(b"".join(data).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise _AcqStop("BLOCKED", "ACQUIRE_API_INVALID", f"{host}: {what} is not JSON", "FAIL") from None
+
+
+def nexus_entitlement(key: str, budget=None) -> tuple[str, str]:
+    """('premium' | 'not-premium' | 'unknown', why) from Nexus v1 users/validate.json, asked before any download link.
+    Only is_premium is read; the answer also names the account, and nothing of it is kept. An exhausted rate limit is
+    classified first: it defers and halts Nexus for the run, it is not a refused key."""
+    budget = _AcqBudget(ACQ_API_DEADLINE, f"{ACQ_API_DEADLINE} s per API answer", within=budget) if budget else None
+    try:
+        resp, host = acquire_get(f"{NEXUS_API_BASE}/users/validate.json", {"apikey": key, "Accept": "application/json"}, False,
+                                 budget)
+        if resp.status in (401, 403) and not _acq_limited(resp):
+            status = resp.status
+            resp.close()
+            return "unknown", f"Nexus refused the API key (HTTP {status})"
+        _acq_answer(resp, host, "the account check")
+        data = _acq_json(resp, host, "the account check", budget)
+    except _AcqStop as stop:
+        if stop.status == "DEFER":
+            stop.halt = True
+            raise
+        return "unknown", f"the account check failed ({stop})"
+    premium = data.get("is_premium") if isinstance(data, dict) else None
+    if premium is True:
+        return "premium", "the Nexus account is Premium"
+    if premium is False:
+        return "not-premium", "the Nexus account is not Premium, and the API gives download links only to Premium accounts"
+    return "unknown", "the Nexus account check did not state Premium membership"
+
+
+def _acq_is_link(st) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _acq_publish(part: Path, final: Path):
+    """Move a verified partial file to its final name without ever replacing a file that is there."""
+    if os.name == "nt":
+        os.rename(part, final)  # MoveFileExW without MOVEFILE_REPLACE_EXISTING: FileExistsError when final exists
+    else:
+        os.link(part, final)  # FileExistsError when final exists
+        os.unlink(part)
+
+
+def _acq_file_chunks(path: Path):
+    with open(path, "rb") as fh:
+        while block := fh.read(ACQ_BLOCK):
+            yield block
+
+
+def _acq_key(path) -> str:
+    return os.path.normcase(str(Path(path).resolve()))
+
+
+def _acq_within(inner, outer) -> bool:
+    a, b = _acq_key(inner), _acq_key(outer)
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+def acquire_destinations(args):
+    """Check every path of acquire-new-modlist before any input is read: ordinary spellings in one namespace, a dedicated
+    cache outside the target MO2 instance, its game folder, the configured MO2/game, the inputs, the outputs and the
+    --local folders, and --manifest / --report outside the target and the cache, never an input, never each other and
+    never a link or hard-linked file. main() gets the report writer only once the report destination has passed."""
+    for key, lo, hi in (("max_mib", 1, 1 << 20), ("deadline_s", 1, 86400), ("min_free_mib", 0, NEW_PLAN_MIB)):
+        if not lo <= getattr(args, key) <= hi:
+            raise ModopsError("ACQUIRE_ARGS_INVALID", f"--{key.replace('_', '-')} must be from {lo} to {hi}")
+    named = [(f"--{label.replace('_', '-')}", text) for label in ("report", "manifest", "cache", "target_mo2", "plan", "candidates",
+                                                                  "request", "hardware") if (text := getattr(args, label, None))]
+    named += [("--local", text) for text in args.local]
+    for label, text in named:
+        problem = _plan_path_spelling(str(text))
+        if problem:
+            raise ModopsError("PLAN_PATH_UNSUPPORTED", f"{label} {problem}; use an ordinary path")
+    if os.name == "nt" and len(roots := {_plan_namespace_root(text) for _, text in named}) > 1:
+        raise ModopsError("PLAN_PATH_UNSUPPORTED", "all paths must resolve within local-drive namespaces or within one UNC "
+                          "share; cross-namespace aliases cannot be verified, so nothing is written")
+    inputs = [(f"--{label}", Path(getattr(args, label))) for label in ("plan", "candidates", "request", "hardware")]
+    input_ids = {fid for _, p in inputs if (fid := _plan_file_id(p))}
+    cache = Path(args.cache)
+    protected = []
+    if args.target_mo2:
+        protected.append(("the target MO2 instance", Path(args.target_mo2)))
+        try:
+            game = mo2_game_dir(Path(args.target_mo2).resolve())
+        except OSError:
+            game = None
+        if game:
+            protected.append(("the target's game folder", game))
+    if isinstance(DEFAULT_MO2, str) and DEFAULT_MO2:
+        protected.append(("the configured MO2 instance", Path(DEFAULT_MO2)))
+    if isinstance(GAME_DATA, str) and GAME_DATA:
+        protected.append(("the configured game folder", Path(GAME_DATA).parent))
+    # The implicit roots join the namespace check before any writer exists: a configured MO2 on a local drive and outputs
+    # spelled through a UNC share (or another share) cannot be proven disjoint by the lexical checks below.
+    for label, root in protected:
+        problem = _plan_path_spelling(str(root))
+        if problem:
+            raise ModopsError("PLAN_PATH_UNSUPPORTED", f"{label} {problem}; its aliases cannot be verified, so nothing is written")
+        if os.name == "nt" and _plan_namespace_root(root) not in roots:
+            raise ModopsError("PLAN_PATH_UNSUPPORTED", f"{label} is in another namespace (local drive or UNC share) than the "
+                              "given paths; cross-namespace aliases cannot be verified, so nothing is written")
+    local = [("a --local folder", Path(t)) for t in args.local]
+
+    def check(path, what, others):
+        for label, root in protected:
+            if _acq_within(path, root):
+                raise ModopsError("ACQUIRE_OUTPUT_IN_TARGET", f"{what} must not be inside {label}; the acquirer writes nothing there")
+        if _acq_within(path, cache):
+            raise ModopsError("ACQUIRE_OUTPUT_UNSAFE", f"{what} must not be inside --cache")
+        for label, root in local:
+            if _acq_within(path, root):
+                raise ModopsError("ACQUIRE_OUTPUT_UNSAFE", f"{what} must not be inside {label}; those folders are read only")
+        for other, other_path in others:
+            if _plan_path_key(path) == _plan_path_key(other_path):
+                raise ModopsError("ACQUIRE_OUTPUT_UNSAFE", f"{what} is the same file as {other}")
+        problem = _plan_dest_problem(Path(path), input_ids)
+        if problem:
+            raise ModopsError("ACQUIRE_OUTPUT_UNSAFE", f"{what} {Path(path).name} {problem}")
+
+    def writer(path):
+        return lambda data: plan_write(Path(path), plan_json_bytes(data), input_ids)
+    if args.report:  # first, so a refused cache or manifest is still reported
+        check(args.report, "--report", inputs + [("--manifest", args.manifest)])
+        args.write_report = writer(args.report)
+    try:
+        st = os.lstat(cache)
+    except FileNotFoundError:
+        st = None
+    except OSError as exc:
+        raise ModopsError("ACQUIRE_CACHE_UNSAFE", f"--cache cannot be inspected ({exc.strerror or type(exc).__name__})") from None
+    if st is not None and (_acq_is_link(st) or not stat.S_ISDIR(st.st_mode)):
+        raise ModopsError("ACQUIRE_CACHE_UNSAFE", "--cache is a link, a reparse point or not a folder")
+    for what, root in protected + local:
+        if _acq_within(cache, root) or _acq_within(root, cache):
+            raise ModopsError("ACQUIRE_CACHE_UNSAFE", f"--cache overlaps {what}; use a dedicated folder outside MO2, its "
+                              "profiles, the game and the folders searched for archives")
+    for label, path in inputs:
+        if _acq_within(path, cache):
+            raise ModopsError("ACQUIRE_CACHE_UNSAFE", f"{label} is inside --cache; the cache holds only acquired archives")
+    check(args.manifest, "--manifest", inputs)
+    args.write_manifest = writer(args.manifest)
+
+
+def acquire_verified_plan(args) -> tuple[dict, dict, dict, dict]:
+    """(plan, candidates by id, catalogue, input bindings) once the supplied plan is byte-identical to the plan this planner
+    computes now from the exact current candidate, request and hardware bytes (and the target, when the plan named one).
+    Tampered, stale, blocked, incomplete or unsupported plans are refused before anything is fetched or written."""
+    plan, plan_binding = plan_input(args.plan, "plan", allow_null=True)
+    report().inputs[str(args.plan)] = plan_binding["sha256"]
+    if not isinstance(plan, dict) or plan.get("schema") != NEW_PLAN_SCHEMA:
+        raise ModopsError("ACQUIRE_PLAN_UNSUPPORTED", f"--plan is not a {NEW_PLAN_SCHEMA} document")
+    loaded, bindings = {}, {}
+    for label in ("candidates", "request", "hardware"):
+        path = getattr(args, label)
+        loaded[label], bindings[label] = plan_input(path, label)
+        report().inputs[str(path)] = bindings[label]["sha256"]
+    catalogue, cands = plan_candidates(loaded["candidates"])
+    req = plan_request(loaded["request"])
+    hw = plan_hardware(loaded["hardware"])
+    target = plan_target(Path(args.target_mo2).resolve()) if args.target_mo2 else None
+    fresh = plan_new_modlist(catalogue, cands, req, hw, bindings, target)
+    fresh_bytes = plan_json_bytes(fresh)
+    if (len(fresh_bytes), hashlib.sha256(fresh_bytes).hexdigest()) != (plan_binding["bytes"], plan_binding["sha256"]):
+        planner, inputs = plan.get("planner"), plan.get("inputs")
+        if not isinstance(planner, dict) or not isinstance(inputs, dict):  # never written by any planner build
+            raise ModopsError("ACQUIRE_PLAN_TAMPERED", "--plan has a planner or inputs field of the wrong type; it was edited, "
+                              "so it is not used")
+        why = []
+        if planner != fresh["planner"]:
+            why.append(f"it was made by another planner build ({str(planner.get('sha256'))[:16]}..., this one "
+                       f"is {fresh['planner']['sha256'][:16]}...)")
+        if inputs != bindings:
+            why.append("its input bindings differ from the current " + ", ".join(
+                label for label in bindings if inputs.get(label) != bindings[label]) + " bytes")
+        if plan.get("target") != fresh["target"]:
+            why.append("its target MO2 summary differs (give the same --target-mo2, whose mod folders must be unchanged)")
+        if why:
+            raise ModopsError("ACQUIRE_PLAN_STALE", "--plan is stale: " + "; ".join(why) + "; make a new plan")
+        raise ModopsError("ACQUIRE_PLAN_TAMPERED", "--plan differs from the plan its bound inputs give; it was edited, so it "
+                          "is not used")
+    if fresh["status"] != "SELECTED":
+        raise ModopsError("ACQUIRE_PLAN_BLOCKED", f"the plan is {fresh['status']}: " + "; ".join(
+            b["code"] for b in fresh["blocked"]) + "; nothing is acquired", "NEEDS_HUMAN")
+    ids = [a["id"] for a in fresh["acquisition"]]
+    if not ids or ids != fresh["install_order"] or any(
+            not re.fullmatch(r"[0-9a-f]{64}", a["sha256"]) or a["hash_trust"] not in ("publisher-digest", "owner-verified")
+            or cands[a["id"]]["rights"]["acquire"] != "allowed" or cands[a["id"]]["cost"] != "free" for a in fresh["acquisition"]):
+        raise ModopsError("ACQUIRE_PLAN_INCOMPLETE", "the plan lacks a trusted SHA256, acquisition right or free cost for an "
+                          "archive, or its acquisition list does not match the install order")
+    return fresh, cands, catalogue, bindings
+
+
+def acquire_cache_root(cache: Path, create: bool) -> list[str]:
+    """Refuse a cache folder the acquirer does not own (non-empty without its marker, a foreign marker, a linked or reparse
+    subfolder); with create, make an absent or empty folder its own. Returns the partial files earlier runs left, which are
+    reported and never deleted."""
+    try:
+        st = os.lstat(cache)
+    except FileNotFoundError:
+        st = None
+    if st is not None and (_acq_is_link(st) or not stat.S_ISDIR(st.st_mode)):
+        raise ModopsError("ACQUIRE_CACHE_UNSAFE", "--cache is a link, a reparse point or not a folder")
+    marker = cache / ACQ_CACHE_MARKER
+    owned = False
+    if st is not None:
+        try:
+            mst = os.lstat(marker)
+        except FileNotFoundError:
+            mst = None
+        if mst is None:
+            with os.scandir(cache) as entries:
+                if next(entries, None) is not None:
+                    raise ModopsError("ACQUIRE_CACHE_UNOWNED", f"{cache} holds files but no {ACQ_CACHE_MARKER} marker; use a new "
+                                      "or empty folder as the acquisition cache")
+        elif _acq_is_link(mst) or not stat.S_ISREG(mst.st_mode) or mst.st_nlink != 1 or marker.read_bytes() != ACQ_CACHE_ID:
+            raise ModopsError("ACQUIRE_CACHE_UNOWNED", f"{cache}: {ACQ_CACHE_MARKER} is not the acquirer's marker")
+        else:
+            owned = True
+    for sub in ("archives", "partial"):
+        try:
+            sst = os.lstat(cache / sub)
+        except FileNotFoundError:
+            continue
+        if _acq_is_link(sst) or not stat.S_ISDIR(sst.st_mode):
+            raise ModopsError("ACQUIRE_CACHE_UNSAFE", f"{cache / sub} is a link, a reparse point or not a folder")
+    if create and not owned:
+        cache.mkdir(parents=True, exist_ok=True)
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(ACQ_CACHE_ID)
+    partial = cache / "partial"
+    if not partial.is_dir():
+        return []
+    with os.scandir(partial) as entries:
+        return sorted(e.name for e in entries)
+
+
+def acquire_local_index(folders) -> dict[str, list[Path]]:
+    """{archive name, case-folded and without a browser's " (1)": [plain files]} of the --local folders (not recursive),
+    read only. A name is only a candidate: the bytes decide."""
+    index = collections.defaultdict(list)
+    for folder in folders:
+        try:
+            with os.scandir(folder) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError as exc:
+            raise ModopsError("ACQUIRE_LOCAL_INVALID", f"--local {folder} cannot be listed ({exc.strerror or type(exc).__name__})") from None
+        for e in entries:
+            if Path(e.name).suffix.lower() not in ARCHIVE_EXT:
+                continue
+            st = os.lstat(e.path)
+            if not _acq_is_link(st) and stat.S_ISREG(st.st_mode):
+                index[BROWSER_COPY.sub("", e.name).casefold()].append(Path(e.path))
+    return index
+
+
+class _Acquirer:
+    """Resolves each archive in plan order: the owned cache, then --local copies, then its declared retrieval route."""
+
+    def __init__(self, cache: Path, args, local: dict):
+        self.cache, self.execute, self.local = cache, args.execute, local
+        self.max_bytes, self.deadline, self.reserve = args.max_mib << 20, args.deadline_s, args.min_free_mib << 20
+        self.halted, self.nexus_state = {}, None
+
+    def folder(self, *parts) -> Path:
+        path = self.cache
+        for part in parts:
+            path = path / part
+            try:
+                st = os.lstat(path)
+            except FileNotFoundError:
+                os.mkdir(path)
+                st = os.lstat(path)
+            if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+                raise _AcqStop("CACHE_CONFLICT", "ACQUIRE_CACHE_UNSAFE", f"{path.relative_to(self.cache)} in the cache is a link, "
+                               "a reparse point or not a folder", "FAIL")
+        return path
+
+    def cached(self, item) -> tuple[Path, int] | None:
+        """The verified cache copy, None when absent. Other bytes, a link or a hard-linked file there are kept and fail."""
+        final = self.cache / "archives" / item["sha256"] / item["file_name"]
+        for path in (final.parent.parent, final.parent):
+            try:
+                st = os.lstat(path)
+            except FileNotFoundError:
+                return None
+            if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+                raise _AcqStop("CACHE_CONFLICT", "ACQUIRE_CACHE_UNSAFE", f"{path.relative_to(self.cache)} in the cache is a link, a "
+                               "reparse point or not a folder; it is kept and nothing is written there", "FAIL")
+        try:
+            st = os.lstat(final)
+        except FileNotFoundError:
+            return None
+        rel = final.relative_to(self.cache).as_posix()
+        if _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise _AcqStop("CACHE_CONFLICT", "ACQUIRE_CACHE_UNSAFE", f"{rel} is a link, not a plain file or has another name; it "
+                           "is kept and not trusted", "FAIL")
+        if st.st_size > self.max_bytes:  # before hashing: the same limit as for local and network bytes
+            raise _AcqStop("OVERSIZE", "ACQUIRE_OVERSIZE", f"{rel} is {st.st_size} bytes, more than --max-mib allows; it is kept "
+                           "and not used", "FAIL")
+        actual = sha256_file(final)
+        if actual != item["sha256"]:
+            raise _AcqStop("CACHE_CONFLICT", "ACQUIRE_CACHE_CONFLICT", f"{rel} holds other bytes (SHA256 {actual}); it is kept for "
+                           "inspection and nothing replaces it", "FAIL")
+        return final, st.st_size
+
+    def store(self, item, chunks, total: int | None) -> tuple[Path, int]:
+        """Stream chunks into a new, exclusively created partial file, check size, free space and SHA256, then publish it
+        under archives/<sha256>/<file name>. On any failure only that partial file is removed. room is what may still be
+        written above the --min-free-mib reserve: no block is written beyond it, and free space is measured again whenever a
+        block does not fit or ACQ_FREE_EVERY bytes were written, so an unknown length never eats into the reserve."""
+        if total is not None and total > self.max_bytes:
+            raise _AcqStop("OVERSIZE", "ACQUIRE_OVERSIZE", f"{total} bytes is more than --max-mib allows", "FAIL")
+        part_dir, final_dir = self.folder("partial"), self.folder("archives", item["sha256"])
+        room = _acq_free(part_dir) - self.reserve
+        if room < (total or 0):
+            raise _AcqStop("INSUFFICIENT_SPACE", "ACQUIRE_DISK_SPACE", f"less than {total or 0} bytes plus the --min-free-mib reserve "
+                           "is free for the cache", "FAIL")
+        final = final_dir / item["file_name"]
+        part = part_dir / f"{item['sha256']}.{uuid.uuid4().hex}.part"
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        h, size, since = hashlib.sha256(), 0, 0
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                for block in chunks:
+                    size += len(block)
+                    if size > self.max_bytes:
+                        raise _AcqStop("OVERSIZE", "ACQUIRE_OVERSIZE", f"more than --max-mib ({self.max_bytes} bytes) arrived",
+                                       "FAIL")
+                    if len(block) > room or since >= ACQ_FREE_EVERY:
+                        fh.flush()
+                        room, since = _acq_free(part_dir) - self.reserve, 0
+                        if len(block) > room:
+                            raise _AcqStop("INSUFFICIENT_SPACE", "ACQUIRE_DISK_SPACE", "writing more would leave less than the "
+                                           "--min-free-mib reserve free", "FAIL")
+                    room, since = room - len(block), since + len(block)
+                    h.update(block)
+                    fh.write(block)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if total is not None and size != total:
+                raise _AcqStop("NETWORK_FAILED", "ACQUIRE_TRUNCATED", f"{size} of {total} announced bytes arrived; rerun later",
+                               "DEFER")
+            if h.hexdigest() != item["sha256"]:
+                raise _AcqStop("HASH_MISMATCH", "ACQUIRE_HASH_MISMATCH", f"{size} bytes with SHA256 {h.hexdigest()}, not the "
+                               f"expected {item['sha256']}; nothing was kept", "FAIL")
+            try:
+                _acq_publish(part, final)
+            except FileExistsError:
+                raise _AcqStop("CACHE_CONFLICT", "ACQUIRE_CACHE_CONFLICT", f"{final.relative_to(self.cache).as_posix()} appeared "
+                               "while fetching; it is kept and not replaced", "FAIL") from None
+        except BaseException:
+            part.unlink(missing_ok=True)  # only the partial file this call created
+            raise
+        return final, size
+
+    def from_local(self, item) -> tuple[Path, int] | None:
+        for path in self.local.get(item["file_name"].casefold(), []):
+            if path.stat().st_size > self.max_bytes:
+                report().add("LOCAL_OVERSIZE", "warn", item["id"], f"{path} is larger than --max-mib; not used")
+                continue
+            if not self.execute:
+                actual = sha256_file(path)
+                if actual == item["sha256"]:
+                    return path, path.stat().st_size
+                report().add("LOCAL_HASH_MISMATCH", "warn", item["id"], f"{path} has SHA256 {actual}, not {item['sha256']}; kept, not used")
+                continue
+            try:
+                return self.store(item, _acq_file_chunks(path), path.stat().st_size)
+            except _AcqStop as stop:
+                if stop.state != "HASH_MISMATCH":
+                    raise
+                report().add("LOCAL_HASH_MISMATCH", "warn", item["id"], f"{path}: {stop}; the file is kept and not used")
+        return None
+
+    def download(self, resp, host, item, size_hint, page, budget: _AcqBudget) -> tuple[Path, int]:
+        """The archive body, within the budget that already covered its lookups, connections and redirects."""
+        try:
+            _acq_answer(resp, host, "the archive", page)
+            length = (resp.header("Content-Length") or "").strip()
+            total = int(length) if re.fullmatch(r"\d{1,19}", length) else None
+            if (size_hint or 0) > self.max_bytes:
+                raise _AcqStop("OVERSIZE", "ACQUIRE_OVERSIZE", f"the source declares {size_hint} bytes, more than --max-mib", "FAIL")
+
+            def chunks():
+                while True:
+                    try:
+                        budget.left()
+                        block = resp.read(ACQ_BLOCK)
+                    except (OSError, http.client.HTTPException) as exc:
+                        raise _acq_net_stop(exc, host, "while reading the archive", budget) from None
+                    if not block:
+                        return
+                    yield block
+            return self.store(item, chunks(), total)
+        finally:
+            resp.close()
+
+    def api(self, budget: _AcqBudget) -> _AcqBudget:
+        """The budget of one API answer: ACQ_API_DEADLINE, never beyond the archive's own deadline."""
+        return _AcqBudget(ACQ_API_DEADLINE, f"{ACQ_API_DEADLINE} s per API answer, within --deadline-s {self.deadline}",
+                          within=budget)
+
+    def https(self, item, r, budget):
+        resp, host = acquire_get(r["url"], budget=budget)
+        return self.download(resp, host, item, None, item["page_url"], budget)
+
+    def github(self, item, r, budget):
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        token = os.environ.get("GITHUB_TOKEN", "").strip()
+        if re.fullmatch(r"[\x21-\x7e]{1,1024}", token):  # api.github.com only, redirects refused: never reaches a download host
+            headers["Authorization"] = "Bearer " + token
+        api = self.api(budget)
+        resp, host = acquire_get(f"{GITHUB_API_BASE}/repos/{r['repo']}/releases/tags/{urllib.parse.quote(r['tag'], safe='')}",
+                                 headers, redirects=False, budget=api)
+        if resp.status == 404:
+            resp.close()
+            raise _AcqStop("BLOCKED", "ACQUIRE_RELEASE_MISSING", f"{r['repo']} has no release {r['tag']}", "FAIL")
+        _acq_answer(resp, host, "the release", item["page_url"])
+        release = _acq_json(resp, host, "the release", api)
+        assets = release.get("assets") if isinstance(release, dict) else None
+        found = [a for a in assets if isinstance(a, dict) and a.get("name") == item["file_name"]] if isinstance(assets, list) else []
+        if len(found) != 1:
+            raise _AcqStop("BLOCKED", "ACQUIRE_ASSET_MISSING", f"{r['repo']} {r['tag']} has {len(found)} assets named "
+                           f"{item['file_name']}", "FAIL")
+        asset = found[0]
+        digest = asset.get("digest")
+        if isinstance(digest, str) and digest.lower().startswith("sha256:") and digest[7:].lower() != item["sha256"]:
+            raise _AcqStop("HASH_MISMATCH", "ACQUIRE_DIGEST_CONFLICT", f"GitHub publishes {digest[:71]} for {item['file_name']}, "
+                           f"not the expected {item['sha256']}; nothing was fetched", "FAIL")
+        url = asset.get("browser_download_url")
+        if not isinstance(url, str) or not url.lower().startswith(f"https://github.com/{r['repo']}/releases/download/".lower()):
+            raise _AcqStop("BLOCKED", "ACQUIRE_ASSET_URL", f"{item['file_name']}: the release names no download on github.com "
+                           f"for {r['repo']}", "FAIL")
+        size = asset.get("size")
+        resp, host = acquire_get(url, budget=budget)
+        return self.download(resp, host, item, size if type(size) is int and size >= 0 else None, item["page_url"], budget)
+
+    def nexus(self, item, r, budget):
+        game, mid, fid = r["game"], r["mod_id"], r["file_id"]
+        page = f"https://www.nexusmods.com/{game}/mods/{mid}?tab=files&file_id={fid}"
+        if self.nexus_state is None:
+            key = nexus_api_key()
+            if not key or not re.fullmatch(r"[\x21-\x7e]{16,512}", key):
+                self.nexus_state = ("missing", "no Nexus API key (NEXUS_API_KEY or MO2's saved login)"), None
+            else:
+                self.nexus_state = nexus_entitlement(key, budget), key
+        (state, why), key = self.nexus_state
+        if state != "premium":
+            raise _AcqStop("ENTITLEMENT_REQUIRED", "ACQUIRE_NEXUS_MANUAL", f"{why}; no download link was requested. Download "
+                           f"{item['file_name']} (file {fid}) from its Nexus page by hand and rerun with --local <folder>",
+                           "NEEDS_HUMAN", url=page)
+        headers = {"apikey": key, "Accept": "application/json"}
+        base = f"{NEXUS_API_BASE}/games/{game}/mods/{mid}/files/{fid}"
+        api = self.api(budget)
+        resp, host = acquire_get(base + ".json", headers, redirects=False, budget=api)
+        _acq_answer(resp, host, "the file record", page)
+        info = _acq_json(resp, host, "the file record", api)
+        if not isinstance(info, dict) or info.get("file_id") != fid or info.get("file_name") != item["file_name"]:
+            raise _AcqStop("BLOCKED", "ACQUIRE_NEXUS_IDENTITY", f"Nexus file {fid} of mod {mid} is not recorded as "
+                           f"{item['file_name']}; the catalogue and Nexus disagree", "FAIL")
+        size = info.get("size_in_bytes")
+        api = self.api(budget)
+        resp, host = acquire_get(base + "/download_link.json", headers, redirects=False, budget=api)
+        _acq_answer(resp, host, "a download link", page)
+        links = _acq_json(resp, host, "the download links", api)
+        uris = [x["URI"] for x in links if isinstance(x, dict) and isinstance(x.get("URI"), str)] if isinstance(links, list) else []
+        if not uris:
+            raise _AcqStop("BLOCKED", "ACQUIRE_API_INVALID", f"Nexus gave no download link for file {fid}", "FAIL")
+        resp, host = acquire_get(uris[0], budget=budget)  # the signed link lives only here; the key is not sent to it
+        return self.download(resp, host, item, size if type(size) is int and size >= 0 else None, page, budget)
+
+    def item(self, item) -> dict:
+        r = item["retrieval"]
+        base = {k: item[k] for k in ("id", "name", "version", "file_name", "sha256", "hash_trust")} | {"route": r["route"]}
+        try:
+            found, origin = self.cached(item), "cache"
+            if found is None:
+                found, origin = self.from_local(item), "local"
+            if found is not None:
+                if origin == "local" and not self.execute:
+                    return base | {"state": "LOCAL_AVAILABLE", "status": "PASS", "code": "ACQUIRE_LOCAL_AVAILABLE",
+                                   "detail": f"{found[0]} has the expected bytes; --execute copies it into the cache"}
+                return self.acquired(base, item, found, origin)
+            if r["route"] == "manual":
+                raise _AcqStop("MANUAL_DOWNLOAD", "ACQUIRE_MANUAL", f"no qualified retrieval route: download {item['file_name']} "
+                               f"(version {item['version']}, SHA256 {item['sha256']}) from its page by hand and rerun with "
+                               "--local <folder>", "NEEDS_HUMAN", url=item["page_url"])
+            provider = {"https": lambda: "https:" + _acq_host(r["url"]), "github-release": lambda: "github",
+                        "nexus": lambda: "nexus"}[r["route"]]()
+            if provider in self.halted:
+                earlier = self.halted[provider]
+                raise _AcqStop("NOT_ATTEMPTED", "ACQUIRE_PROVIDER_HALTED", f"not asked: {provider} stopped earlier in this run "
+                               f"({earlier.code}); rerun later", earlier.status, url=item["page_url"] if earlier.status == "NEEDS_HUMAN" else None)
+            if not self.execute:
+                return base | {"state": "WOULD_FETCH", "status": "PASS", "code": "ACQUIRE_WOULD_FETCH",
+                               "detail": f"--execute fetches it through the {r['route']} route" + (
+                                   "; the Nexus Premium entitlement is checked first" if r["route"] == "nexus" else "")}
+            # one wall-clock budget per archive, started before its first name lookup: API answers, redirects and body
+            budget = _AcqBudget(self.deadline, f"--deadline-s {self.deadline}")
+            try:
+                found = {"https": self.https, "github-release": self.github, "nexus": self.nexus}[r["route"]](item, r, budget)
+            except _AcqStop as stop:
+                if stop.halt:
+                    self.halted[provider] = stop
+                raise
+            return self.acquired(base, item, found, r["route"])
+        except _AcqStop as stop:
+            return base | {"state": stop.state, "status": stop.status, "code": stop.code, "detail": str(stop)} | (
+                {"url": stop.url} if stop.url else {})
+
+    def acquired(self, base, item, found, origin) -> dict:
+        path, size = found
+        if self.execute:
+            report().outputs[str(path)] = item["sha256"]
+        return base | {"state": "ACQUIRED", "status": "PASS", "code": "ACQUIRED", "origin": origin, "bytes": size,
+                       "path": path.relative_to(self.cache).as_posix(), "detail": f"{size} bytes, SHA256 verified ({origin})"}
+
+
+def cmd_acquire_new_modlist(args):
+    """Check (default) or, with --execute, acquire the archives of a re-verified new-modlist plan. Writes only the cache,
+    --manifest (with --execute) and --report, to destinations acquire_destinations() has checked."""
+    if not hasattr(args, "write_manifest"):
+        acquire_destinations(args)
+    plan, cands, catalogue, bindings = acquire_verified_plan(args)
+    if args.execute and catalogue["qualification"] == "synthetic":
+        raise ModopsError("ACQUIRE_CATALOGUE_SYNTHETIC", "the plan comes from a synthetic catalogue (example data); it never "
+                          "authorizes a real download. Nothing was requested or written")
+    local = acquire_local_index(args.local)
+    cache = Path(args.cache).resolve()
+    stale = acquire_cache_root(cache, args.execute)
+    if stale:
+        report().add("ACQUIRE_STALE_PARTIAL", "info", str(cache / "partial"), f"{len(stale)} partial files of earlier runs are "
+                     "kept; this run removes only its own")
+    items = [{k: a[k] for k in ("id", "file_name", "sha256", "hash_trust", "community", "page_url", "retrieval")}
+             | {"name": cands[a["id"]]["name"], "version": cands[a["id"]]["version"]} for a in plan["acquisition"]]
+    run = _Acquirer(cache, args, local)
+    results = [run.item(i) for i in items]
+    complete = all(r["state"] == "ACQUIRED" for r in results)
+    for r in results:
+        if r["status"] == "FAIL":
+            report().add(r["code"], "error", r["id"], r["detail"])
+        elif r["status"] == "DEFER":
+            report().add(r["code"], "warn", r["id"], r["detail"], escalate="DEFER")
+        elif r["status"] == "NEEDS_HUMAN":
+            report().human(r["code"], f"{r['id']}: {r['detail']}", r.get("url"))
+        else:
+            report().add(r["code"], "info", r["id"], r["detail"])
+        print(f"{r['id']}: {r['state']} - {r['detail']}")
+    if not args.execute:
+        report().skipped = True
+        report().add("ACQUIRE_CHECK_ONLY", "info", str(args.plan), "check only: nothing was requested, copied or written; "
+                     "run again with --execute to acquire and write the manifest")
+        print(f"check only: {sum(r['state'] in ('ACQUIRED', 'LOCAL_AVAILABLE', 'WOULD_FETCH') for r in results)} of "
+              f"{len(results)} archives are cached, local or fetchable; nothing was acquired or written")
+        return
+    by_id = {r["id"]: r for r in results}
+    gaps = ["CATALOGUE_REVIEW_DECLARED: the owner review, rights and expected hashes are the catalogue's claims",
+            "HASH_IS_NOT_AUTHENTICITY: a matching SHA256 shows these are the bytes the catalogue named, not that they are "
+            "safe or authentic",
+            "ARCHIVES_NOT_INSPECTED: contents, paths, DLLs and scripts are not unpacked, scanned or reviewed here",
+            "INSTALL_NOT_IMPLEMENTED: installing these archives into a disposable trial profile is the next stage",
+            "CONFLICTS_NOT_ANALYSED: record, asset and script conflicts and patches are not analysed",
+            "GENERATORS_NOT_RUN: generators the candidates need are not run",
+            "ZH_TW_NOT_VERIFIED: Traditional Chinese strings, fonts, UI and MCM are not verified",
+            "RUNTIME_NOT_QUALIFIED: no runtime, performance or stability result follows from acquisition"]
+    if not complete:
+        gaps.insert(0, f"ACQUISITION_INCOMPLETE: {sum(r['state'] == 'ACQUIRED' for r in results)} of {len(results)} archives "
+                    "are verified; install_inputs is empty until every one is")
+    manifest = {"schema": ACQ_SCHEMA, "status": "COMPLETE" if complete else "INCOMPLETE",
+                "plan": {"file": Path(args.plan).name, "plan_id": plan["plan_id"], "bytes": len(plan_json_bytes(plan)),
+                         "sha256": hashlib.sha256(plan_json_bytes(plan)).hexdigest()},
+                "inputs": bindings, "acquirer": {"command": "acquire-new-modlist", "sha256": plan["planner"]["sha256"]},
+                "catalogue": plan["catalogue"], "cache": {"root": str(cache), "layout": "archives/<sha256>/<file name>"},
+                "items": results,
+                "install_inputs": [i | {"archive_path": str(cache / by_id[i["id"]]["path"])} for i in plan["install_inputs"]]
+                if complete else [], "gaps": gaps}
+    args.write_manifest(manifest)
+    print(f"{args.manifest}: {manifest['status']}, {sum(r['state'] == 'ACQUIRED' for r in results)} of {len(results)} archives "
+          "verified in the cache; nothing was installed")
 
 
 # ---------------------------------------------------------------- hardware detection and tiers
@@ -9784,6 +10816,18 @@ def main(argv=None):
     p.add_argument("--out", required=True, help="the modops.new-modlist-plan.v1 JSON to write")
     p.add_argument("--target-mo2", help="MO2 instance the plan is for; only its mod folder names are read")
     p.set_defaults(func=cmd_plan_new_modlist, guard=plan_destinations)
+    p = sub.add_parser("acquire-new-modlist", help="re-verify a new-modlist plan, then check or (--execute) fetch its exact archives")
+    p.add_argument("--plan", required=True, help="the modops.new-modlist-plan.v1 JSON exactly as plan-new-modlist wrote it")
+    p.add_argument("--candidates", required=True); p.add_argument("--request", required=True); p.add_argument("--hardware", required=True)
+    p.add_argument("--target-mo2", help="the MO2 instance the plan was made for; only its mod folder names are read")
+    p.add_argument("--cache", required=True, help="dedicated acquisition cache folder, outside MO2 and the game (created with --execute)")
+    p.add_argument("--manifest", required=True, help="the modops.new-modlist-acquisition.v1 JSON written with --execute")
+    p.add_argument("--local", nargs="*", default=[], help="folders searched read-only for the exact archives, e.g. a download folder")
+    p.add_argument("--execute", action="store_true", help="acquire; without it nothing is requested, copied or written but the report")
+    p.add_argument("--max-mib", type=int, default=8192, help="largest archive accepted (default %(default)s MiB)")
+    p.add_argument("--deadline-s", type=int, default=3600, help="wall-clock limit per archive: lookups, connections, API answers, redirects and body (default %(default)s s)")
+    p.add_argument("--min-free-mib", type=int, default=2048, help="free space the cache drive keeps (default %(default)s MiB)")
+    p.set_defaults(func=cmd_acquire_new_modlist, guard=acquire_destinations)
     p = sub.add_parser("hardware"); p.add_argument("--json", help="also write the result here"); p.set_defaults(func=cmd_hardware)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)

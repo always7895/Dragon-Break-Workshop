@@ -1,0 +1,1176 @@
+"""acquire-new-modlist: plan-bound archive acquisition. Every candidate, archive, host, address, account answer, key and token
+here is invented test data served by a local fake transport and name table; no test reaches a real service, account or MO2
+instance, and real sockets are patched to fail."""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mo2fixture import make_mo2, modops, run  # noqa: E402
+from test_modops_newplan import cand, hardware, request, tree  # noqa: E402
+
+KEY = "FAKE-NEXUS-KEY-0123456789abcdef"
+TOKEN = "fake-github-token-0123"
+IDS = ("ex.gh", "ex.gh2", "ex.lib", "ex.local", "ex.web")
+BYTES = {cid: f"synthetic archive {cid}\n".encode() * 64 for cid in IDS}
+SHA = {cid: hashlib.sha256(b).hexdigest() for cid, b in BYTES.items()}
+REPO = "example-owner/example-repo"
+GH_API = f"https://api.github.com/repos/{REPO}/releases/tags/v1.0.0"
+GH_URL = {cid: f"https://github.com/{REPO}/releases/download/v1.0.0/{cid}-1.0.0.7z" for cid in ("ex.gh", "ex.gh2")}
+GH_BLOB = {cid: f"https://objects.example.net/blob/{cid}?sig=SIGNED-GH&expires=9" for cid in ("ex.gh", "ex.gh2")}
+NX = "https://api.nexusmods.com/v1"
+VALIDATE = f"{NX}/users/validate.json"
+NX_FILE = f"{NX}/games/skyrimspecialedition/mods/100/files/1001.json"
+NX_LINK = f"{NX}/games/skyrimspecialedition/mods/100/files/1001/download_link.json"
+NX_CDN = "https://cdn.example.net/files/ex.lib.7z?md5=SIGNED-NX0&expires=9"
+NX_CDN2 = "https://cdn2.example.net/ex.lib.7z?md5=SIGNED-NX&expires=9"
+NX_PAGE = "https://www.nexusmods.com/skyrimspecialedition/mods/100?tab=files&file_id=1001"
+WEB_URL = "https://files.example.org/releases/ex.web-1.0.0.7z"
+DNS = {"api.github.com": ["140.82.112.5"], "github.com": ["140.82.112.3"], "objects.example.net": ["151.101.1.1"],
+       "files.example.org": ["93.184.215.14"], "api.nexusmods.com": ["104.18.1.1"], "cdn.example.net": ["151.101.2.2"],
+       "cdn2.example.net": ["151.101.3.3"], "private.example.org": ["10.0.0.5"], "loop.example.org": ["127.0.0.1"],
+       "mixed.example.org": ["93.184.215.15", "192.168.1.2"], "link.example.org": ["169.254.169.254"],
+       "mapped.example.org": ["::ffff:127.0.0.1"], "v6.example.org": ["2606:4700::1111"], "site6.example.org": ["fec0::1"],
+       "reserved6.example.org": ["4000::1"], "nat64.example.org": ["64:ff9b::a00:1"]}
+
+
+class Resp:
+    """A fake HTTP answer; fail_after raises a timeout once that many body bytes were read."""
+
+    def __init__(self, status=200, body=b"", headers=None, length=True, fail_after=None):
+        self.status, self.body, self.pos, self.fail_after, self.closed = status, body, 0, fail_after, False
+        self.headers = {k.lower(): v for k, v in (headers or {}).items()}
+        if length and status == 200:
+            self.headers.setdefault("content-length", str(len(body)))
+
+    def header(self, name):
+        return self.headers.get(name.lower())
+
+    def read(self, n):
+        if self.fail_after is not None and self.pos >= self.fail_after:
+            raise TimeoutError("timed out")
+        end = min(len(self.body), self.pos + n, self.fail_after if self.fail_after is not None else len(self.body))
+        block, self.pos = self.body[self.pos:end], end
+        return block
+
+    def close(self):
+        self.closed = True
+
+
+def ok(body):
+    return lambda: Resp(body=body)
+
+
+def release(**over):
+    assets = [{"name": f"{cid}-1.0.0.7z", "size": len(BYTES[cid]), "digest": "sha256:" + SHA[cid], "browser_download_url": GH_URL[cid]}
+              for cid in ("ex.gh", "ex.gh2")]
+    return json.dumps({"tag_name": "v1.0.0", "assets": assets} | over).encode()
+
+
+def routes(premium=True):
+    r = {GH_API: ok(release()), VALIDATE: ok(json.dumps({"is_premium": premium, "name": "secret-account-name",
+                                                         "email": "secret@example.invalid", "key": KEY}).encode()),
+         NX_FILE: ok(json.dumps({"file_id": 1001, "file_name": "ex.lib-1.0.0.7z", "size_in_bytes": len(BYTES["ex.lib"])}).encode()),
+         NX_LINK: ok(json.dumps([{"name": "CDN", "short_name": "cdn", "URI": NX_CDN}]).encode()),
+         NX_CDN: lambda: Resp(302, headers={"Location": NX_CDN2}), NX_CDN2: ok(BYTES["ex.lib"]), WEB_URL: ok(BYTES["ex.web"])}
+    for cid in ("ex.gh", "ex.gh2"):
+        r[GH_URL[cid]] = (lambda u: lambda: Resp(302, headers={"Location": u}))(GH_BLOB[cid])
+        r[GH_BLOB[cid]] = ok(BYTES[cid])
+    return r
+
+
+class FakeNet:
+    def __init__(self):
+        self.routes, self.calls = routes(), []
+
+    def resolve(self, host, port):
+        if host not in DNS:
+            raise OSError("unknown host")
+        return DNS[host]
+
+    def transport(self, url, headers, addresses, timeout):
+        self.calls.append((url, dict(headers)))
+        if url not in self.routes:
+            raise AssertionError(f"unexpected request {url}")
+        return self.routes[url]()
+
+    def urls(self, part=""):
+        return [u for u, _ in self.calls if part in u]
+
+
+class Clock:
+    """The acquirer's monotonic clock; only a Peer moves it."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+class Peer:
+    """An offline stand-in for the connected TLS socket under the production http.client parsing. The script yields
+    (delay in seconds, bytes or an exception to raise); the delay passes on the fake clock, and a delay longer than the
+    socket timeout ends as socket.timeout after exactly that timeout. The end of the script is EOF."""
+
+    def __init__(self, clock, script):
+        self.clock, self.script, self.pending = clock, iter(script), None
+        self.timeout, self.timeouts, self.sent, self.closed = None, [], b"", False
+
+    def settimeout(self, value):
+        self.timeout = value
+        self.timeouts.append((self.clock.t, value))
+
+    def send(self, view):
+        if self.closed:
+            raise OSError("closed")
+        self.sent += bytes(view)
+        return len(view)
+
+    def recv_into(self, buffer):
+        if self.closed:
+            raise OSError("closed")
+        if self.pending is None:
+            self.pending = next(self.script, None)
+            if self.pending is None:
+                return 0
+        delay, data = self.pending
+        if delay > self.timeout:
+            self.clock.t += self.timeout
+            self.pending = (delay - self.timeout, data)
+            raise socket.timeout("timed out")
+        self.clock.t += delay
+        if isinstance(data, BaseException):
+            self.pending = None
+            raise data
+        n = min(len(buffer), len(data))
+        buffer[:n] = data[:n]
+        self.pending = (0, data[n:]) if n < len(data) else None
+        return n
+
+    def close(self):
+        self.closed = True
+
+    def within(self, end):
+        """Every timeout this socket was given ended by the deadline end."""
+        return all(at + value <= end + 1e-9 for at, value in self.timeouts)
+
+
+def answer(status_headers: bytes, body=b"", length=True):
+    head = status_headers + (b"Content-Length: %d\r\n" % len(body) if length else b"") + b"\r\n"
+    return [(0, head + body)]
+
+
+def chunked(body: bytes, trailer_delay=None, lines=100000):
+    yield 0, b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+    yield 0, b"%x\r\n" % len(body) + body + b"\r\n0\r\n"
+    if trailer_delay is None:
+        yield 0, b"X-Done: 1\r\n\r\n"
+        return
+    for _ in range(lines):  # trailer lines, each well inside the idle timeout; finite so a regression ends
+        yield trailer_delay, b"X-Trailer: 1\r\n"
+
+
+def candidates(web_url=WEB_URL):
+    out = []
+    for cid, cat, retrieval in (("ex.gh", "tool", {"route": "github-release", "repo": REPO, "tag": "v1.0.0"}),
+                                ("ex.gh2", "tool2", {"route": "github-release", "repo": REPO, "tag": "v1.0.0"}),
+                                ("ex.lib", "framework", {"route": "nexus", "game": "skyrimspecialedition", "mod_id": 100, "file_id": 1001}),
+                                ("ex.local", "local", {"route": "manual"}), ("ex.web", "web", {"route": "https", "url": web_url})):
+        c = cand(cid, [cat])
+        c["source"].update(sha256=SHA[cid], retrieval=retrieval, file_id="1001" if cid == "ex.lib" else f"file-{cid}")
+        out.append(c)
+    return out
+
+
+def catalogue(cands, qualification="owner-reviewed"):
+    return {"schema": modops.NEW_PLAN_CANDIDATES, "candidates": cands,
+            "catalogue": {"id": "test-only", "qualification": qualification, "reviewed_on": "2026-09-29",
+                          "evidence": ["synthetic:test-only-review"] if qualification == "owner-reviewed" else []}}
+
+
+REQUIRED = ["framework", "tool", "tool2", "local", "web"]
+
+
+class AcquireTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.net = FakeNet()
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch.object(modops, "acquire_transport", self.net.transport))
+        stack.enter_context(mock.patch.object(modops, "acquire_resolve", self.net.resolve))
+        self.key = stack.enter_context(mock.patch.object(modops, "nexus_api_key", return_value=KEY))
+        stack.enter_context(mock.patch.object(modops.socket, "create_connection", side_effect=AssertionError("real connection")))
+        stack.enter_context(mock.patch.dict(os.environ, {"GITHUB_TOKEN": TOKEN}))
+        (self.dir / "downloads").mkdir()
+        self.local = self.dir / "downloads" / "ex.local-1.0.0 (1).7z"  # a browser's second copy of the file
+        self.local.write_bytes(BYTES["ex.local"])
+
+    def make_plan(self, cands=None, req=None, target=None, qualification="owner-reviewed"):
+        (self.dir / "c.json").write_bytes(json.dumps(catalogue(cands or candidates(), qualification), indent=1).encode())
+        (self.dir / "r.json").write_bytes(json.dumps(req or request(REQUIRED), indent=1).encode())
+        (self.dir / "h.json").write_bytes(json.dumps(hardware(), indent=1).encode())
+        argv = ["plan-new-modlist", "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"),
+                "--hardware", str(self.dir / "h.json"), "--out", str(self.dir / "plan.json")]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return run(argv + (["--target-mo2", str(target)] if target else []))
+
+    def acquire(self, *extra, execute=True, report="acq-report.json", manifest="acquisition.json", cache="cache", local=True):
+        argv = (["--report", str(self.dir / report)] if report else []) + [
+            "acquire-new-modlist", "--plan", str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"),
+            "--request", str(self.dir / "r.json"), "--hardware", str(self.dir / "h.json"), "--cache", str(self.dir / cache),
+            "--manifest", str(self.dir / manifest)] + (["--local", str(self.dir / "downloads")] if local else []) + (
+            ["--execute"] if execute else []) + list(extra)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = run(argv)
+        return code, self.json_or_none(self.dir / manifest), self.json_or_none(self.dir / report if report else None),             out.getvalue() + err.getvalue()
+
+    @staticmethod
+    def json_or_none(path):
+        """The JSON a run wrote, None when the file is absent or is not JSON (a protected file the run had to leave alone)."""
+        try:
+            return json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else None
+        except (ValueError, UnicodeDecodeError):
+            return None
+
+    def item(self, man, cid):
+        return next(i for i in man["items"] if i["id"] == cid)
+
+    def owned_cache(self, name="cache"):
+        cache = self.dir / name
+        cache.mkdir()
+        (cache / modops.ACQ_CACHE_MARKER).write_bytes(modops.ACQ_CACHE_ID)
+        return cache
+
+    # ------------------------------------------------------------ positive routes, cache, resume
+
+    def test_execute_acquires_every_route_and_binds_install_inputs(self):
+        self.assertEqual(self.make_plan(), 0)
+        plan = json.loads((self.dir / "plan.json").read_text(encoding="utf-8"))
+        code, man, rep, text = self.acquire()
+        self.assertEqual((code, man["status"], rep["status"]), (0, "COMPLETE", "PASS"), text)
+        self.assertEqual({i["id"]: (i["state"], i["origin"]) for i in man["items"]},
+                         {"ex.gh": ("ACQUIRED", "github-release"), "ex.gh2": ("ACQUIRED", "github-release"),
+                          "ex.lib": ("ACQUIRED", "nexus"), "ex.local": ("ACQUIRED", "local"), "ex.web": ("ACQUIRED", "https")})
+        self.assertEqual([i["id"] for i in man["install_inputs"]], plan["install_order"])
+        for entry in man["install_inputs"]:
+            data = Path(entry["archive_path"]).read_bytes()
+            self.assertEqual((data, entry["sha256"]), (BYTES[entry["id"]], SHA[entry["id"]]))
+            self.assertEqual(Path(entry["archive_path"]).relative_to(self.dir / "cache").parts[:2], ("archives", SHA[entry["id"]]))
+        raw_plan = (self.dir / "plan.json").read_bytes()
+        self.assertEqual(man["plan"], {"file": "plan.json", "plan_id": plan["plan_id"], "bytes": len(raw_plan),
+                                       "sha256": hashlib.sha256(raw_plan).hexdigest()})
+        self.assertEqual(man["inputs"], plan["inputs"])
+        self.assertEqual(rep["inputs"][str(self.dir / "plan.json")], hashlib.sha256(raw_plan).hexdigest())
+        # keys only where they belong: the Nexus key to the API host, the GitHub token to the GitHub API host
+        for url, headers in self.net.calls:
+            host = urllib.parse.urlsplit(url).hostname
+            self.assertEqual("apikey" in headers, host == "api.nexusmods.com", url)
+            self.assertEqual("Authorization" in headers, host == "api.github.com", url)
+        self.assertEqual(self.net.urls("nexus"), [VALIDATE, NX_FILE, NX_LINK])  # entitlement first, then the exact file
+        self.assertEqual(self.net.urls("cdn"), [NX_CDN, NX_CDN2])
+        blob = text + (self.dir / "acquisition.json").read_text(encoding="utf-8") + (self.dir / "acq-report.json").read_text(encoding="utf-8")
+        for secret in (KEY, TOKEN, "SIGNED", "secret-account-name", "secret@example.invalid"):
+            self.assertNotIn(secret, blob)
+        self.assertEqual(list((self.dir / "cache" / "partial").iterdir()), [])
+        self.assertEqual(self.local.read_bytes(), BYTES["ex.local"])
+        self.assertTrue(any(g.startswith("INSTALL_NOT_IMPLEMENTED") for g in man["gaps"]))
+
+    def test_rerun_uses_the_verified_cache_without_requests(self):
+        self.make_plan()
+        self.acquire()
+        self.net.calls.clear()
+        code, man, rep, _ = self.acquire(local=False)
+        self.assertEqual((code, self.net.calls, man["status"]), (0, [], "COMPLETE"))
+        self.assertEqual({i["origin"] for i in man["items"]}, {"cache"})
+        self.assertEqual(self.key.call_count, 1)  # the key was read by the first run only, and not at all when nothing is fetched
+
+    def test_resume_after_a_failure_requests_only_the_missing_archive(self):
+        self.make_plan()
+        self.net.routes[WEB_URL] = lambda: Resp(503)
+        code, man, _, _ = self.acquire()
+        self.assertEqual((code, man["status"], man["install_inputs"]), (4, "INCOMPLETE", []))
+        self.assertEqual((self.item(man, "ex.web")["state"], self.item(man, "ex.web")["status"]), ("NETWORK_FAILED", "DEFER"))
+        self.assertTrue(man["gaps"][0].startswith("ACQUISITION_INCOMPLETE: 4 of 5"))
+        self.net.routes[WEB_URL] = ok(BYTES["ex.web"])
+        self.net.calls.clear()
+        code, man, _, _ = self.acquire()
+        self.assertEqual((code, man["status"], self.net.urls()), (0, "COMPLETE", [WEB_URL]))
+
+    def test_check_mode_writes_and_requests_nothing(self):
+        self.make_plan()
+        before = tree(self.dir)
+        code, man, rep, text = self.acquire(execute=False)
+        self.assertEqual((code, man, rep["status"]), (0, None, "SKIPPED"), text)
+        self.assertEqual((self.net.calls, self.key.call_count), ([], 0))
+        self.assertEqual([p for p in tree(self.dir) if p[0] != "acq-report.json"], before)
+        states = {f["subject"]: f["code"] for f in rep["findings"] if f["subject"].startswith("ex.")}
+        self.assertEqual(states, {"ex.gh": "ACQUIRE_WOULD_FETCH", "ex.gh2": "ACQUIRE_WOULD_FETCH", "ex.lib": "ACQUIRE_WOULD_FETCH",
+                                  "ex.local": "ACQUIRE_LOCAL_AVAILABLE", "ex.web": "ACQUIRE_WOULD_FETCH"})
+        self.assertIn("check only", text)
+        # without the local copy the manual archive needs a person, still without any request
+        code, _, rep, _ = self.acquire(execute=False, local=False)
+        self.assertEqual((code, rep["status"], self.net.calls), (3, "NEEDS_HUMAN", []))
+        self.assertEqual(rep["human_actions"][0]["url"], "https://mods.example.invalid/ex.local?tab=files")
+        self.assertFalse((self.dir / "cache").exists())
+
+    def test_manual_route_without_a_local_copy_is_a_human_action(self):
+        self.make_plan()
+        code, man, rep, _ = self.acquire(local=False)
+        self.assertEqual((code, man["status"], man["install_inputs"]), (3, "INCOMPLETE", []))
+        local = self.item(man, "ex.local")
+        self.assertEqual((local["state"], local["url"]), ("MANUAL_DOWNLOAD", "https://mods.example.invalid/ex.local?tab=files"))
+        self.assertIn(SHA["ex.local"], local["detail"])
+        self.assertEqual(rep["human_actions"][0]["code"], "ACQUIRE_MANUAL")
+        self.assertNotIn("mods.example.invalid", " ".join(self.net.urls()))
+
+    # ------------------------------------------------------------ Nexus entitlement
+
+    def test_nexus_without_premium_requests_no_download_link(self):
+        self.make_plan()
+        answers = [(ok(b'{"is_premium": false, "name": "x"}'), "not Premium"), (ok(b'{"name": "x"}'), "did not state Premium"),
+                   (lambda: Resp(401), "refused the API key"), (lambda: Resp(403), "refused the API key"),
+                   (lambda: Resp(302, headers={"Location": "https://api.nexusmods.com/v1/other"}), "account check failed"),
+                   (ok(b"not json"), "account check failed")]
+        for n, (answer, why) in enumerate(answers):
+            with self.subTest(why=why, n=n):
+                self.net.routes[VALIDATE] = answer
+                self.net.calls.clear()
+                code, man, rep, _ = self.acquire(cache=f"cache{n}", manifest=f"m{n}.json")
+                self.assertEqual((code, man["status"], man["install_inputs"]), (3, "INCOMPLETE", []))
+                lib = self.item(man, "ex.lib")
+                self.assertEqual((lib["state"], lib["url"]), ("ENTITLEMENT_REQUIRED", NX_PAGE))
+                self.assertIn(why, lib["detail"])
+                self.assertIn("no download link was requested", lib["detail"])
+                self.assertEqual(self.net.urls("nexus"), [VALIDATE])
+                self.assertEqual(self.net.urls("cdn"), [])
+                self.assertEqual({i["state"] for i in man["items"] if i["id"] != "ex.lib"}, {"ACQUIRED"})
+                self.assertIn(NX_PAGE, [h.get("url") for h in rep["human_actions"]])
+        self.key.return_value = None  # no key at all: Nexus is not asked
+        self.net.calls.clear()
+        code, man, _, _ = self.acquire(cache="cache-nokey", manifest="nokey.json")
+        self.assertEqual((code, self.net.urls("nexus")), (3, []))
+        self.assertIn("no Nexus API key", self.item(man, "ex.lib")["detail"])
+
+    def test_nexus_identity_must_match_the_plan(self):
+        self.make_plan()
+        self.net.routes[NX_FILE] = ok(json.dumps({"file_id": 1001, "file_name": "other-file.7z"}).encode())
+        code, man, _, _ = self.acquire()
+        self.assertEqual((code, self.item(man, "ex.lib")["code"]), (1, "ACQUIRE_NEXUS_IDENTITY"))
+        self.assertNotIn(NX_LINK, self.net.urls())
+
+    # ------------------------------------------------------------ plans that must not be used
+
+    def assert_refused(self, code_expected, finding, *extra, execute=True):
+        code, man, rep, text = self.acquire(*extra, execute=execute)
+        self.assertEqual(code, code_expected, text)
+        self.assertEqual((man, self.net.calls), (None, []))
+        self.assertFalse((self.dir / "cache").exists())
+        codes = [f["code"] for f in rep["findings"]] + [h["code"] for h in rep["human_actions"]]
+        self.assertIn(finding, codes)
+        self.assertEqual(self.local.read_bytes(), BYTES["ex.local"])
+        return rep, text
+
+    def test_tampered_stale_blocked_or_unsupported_plans_make_no_request(self):
+        self.make_plan()
+        good = (self.dir / "plan.json").read_bytes()
+        plan = json.loads(good)
+        for field, value in (("sha256", "0" * 64), ("retrieval", {"route": "https", "url": "https://private.example.org/x.7z"})):
+            with self.subTest(tamper=field):
+                edited = json.loads(good)
+                edited["acquisition"][0][field] = value
+                (self.dir / "plan.json").write_bytes(modops.plan_json_bytes(edited))
+                self.assert_refused(1, "ACQUIRE_PLAN_TAMPERED")
+        (self.dir / "plan.json").write_bytes(good.replace(b"\n", b"\r\n"))  # same data, other bytes
+        self.assert_refused(1, "ACQUIRE_PLAN_TAMPERED")
+        (self.dir / "plan.json").write_bytes(good)
+        req = json.loads((self.dir / "r.json").read_bytes())
+        (self.dir / "r.json").write_bytes(json.dumps(req, indent=4).encode())  # the request's bytes changed after planning
+        rep, _ = self.assert_refused(1, "ACQUIRE_PLAN_STALE")
+        self.assertIn("current request bytes", rep["findings"][0]["detail"])
+        (self.dir / "r.json").write_bytes(json.dumps(req, indent=1).encode())
+        self.assertEqual(self.acquire(execute=False)[0], 0)  # restored bytes pass again
+        real = modops.sha256_file
+        with mock.patch.object(modops, "sha256_file", lambda p: "f" * 64 if Path(p).name == "modops.py" else real(p)):
+            rep, _ = self.assert_refused(1, "ACQUIRE_PLAN_STALE")
+        self.assertIn("another planner build", rep["findings"][0]["detail"])
+        for raw, finding in ((b'{"schema": "other"}', "ACQUIRE_PLAN_UNSUPPORTED"), (b'{"schema": ', "PLAN_INPUT_INVALID"),
+                             (json.dumps(plan | {"schema": modops.NEW_PLAN_SCHEMA, "x": 1}).encode(), "ACQUIRE_PLAN_TAMPERED")):
+            with self.subTest(raw=raw[:20]):
+                (self.dir / "plan.json").write_bytes(raw)
+                self.assert_refused(1, finding)
+
+    def test_blocked_plan_with_a_missing_dependency_is_refused(self):
+        cands = candidates()
+        cands[4]["dependencies"] = [{"kind": "required", "any_of": [{"id": "ex.absent", "version": "1.0.0"}], "reason": "synthetic"}]
+        self.assertEqual(self.make_plan(cands), 3)
+        rep, _ = self.assert_refused(3, "ACQUIRE_PLAN_BLOCKED")
+        self.assertEqual(rep["status"], "NEEDS_HUMAN")
+
+    def test_synthetic_catalogue_never_authorizes_requests(self):
+        self.make_plan(qualification="synthetic")
+        self.assert_refused(1, "ACQUIRE_CATALOGUE_SYNTHETIC")
+        code, man, rep, _ = self.acquire(execute=False)  # it can still be checked, without any request
+        self.assertEqual((code, man, self.net.calls, rep["status"]), (0, None, [], "SKIPPED"))
+
+    def test_unlistable_local_folder_is_refused_before_any_request(self):
+        self.make_plan()
+        self.assert_refused(1, "ACQUIRE_LOCAL_INVALID", "--local", str(self.dir / "absent-folder"))
+
+    def test_plan_for_a_target_needs_the_same_unchanged_target(self):
+        mo2 = make_mo2(self.dir / "target", profiles={"Fresh": {"modlist": "# empty\r\n"}})
+        self.make_plan(target=mo2)
+        before = tree(mo2)
+        rep, _ = self.assert_refused(1, "ACQUIRE_PLAN_STALE")
+        self.assertIn("target MO2 summary", rep["findings"][0]["detail"])
+        code, man, _, _ = self.acquire("--target-mo2", str(mo2))
+        self.assertEqual((code, man["status"]), (0, "COMPLETE"))
+        self.assertEqual(tree(mo2), before)  # read only
+        (mo2 / "mods" / "Other").mkdir()
+        self.net.calls.clear()
+        code, man, rep, _ = self.acquire("--target-mo2", str(mo2), manifest="again.json")
+        self.assertEqual((code, man, self.net.calls, rep["findings"][0]["code"]), (1, None, [], "ACQUIRE_PLAN_STALE"))
+
+    # ------------------------------------------------------------ bytes that must not be accepted
+
+    def test_wrong_bytes_oversize_and_truncation_never_become_acquired(self):
+        self.make_plan()
+        cases = [(ok(b"other bytes"), (), "HASH_MISMATCH", "ACQUIRE_HASH_MISMATCH", 1),
+                 (lambda: Resp(body=BYTES["ex.web"], headers={"Content-Length": str(10 << 30)}), (), "OVERSIZE", "ACQUIRE_OVERSIZE", 1),
+                 (lambda: Resp(body=b"x" * (2 << 20), length=False), ("--max-mib", "1"), "OVERSIZE", "ACQUIRE_OVERSIZE", 1),
+                 (lambda: Resp(body=BYTES["ex.web"], headers={"Content-Length": str(len(BYTES["ex.web"]) + 100)}), (),
+                  "NETWORK_FAILED", "ACQUIRE_TRUNCATED", 4),
+                 (lambda: Resp(body=BYTES["ex.web"], fail_after=100), (), "NETWORK_FAILED", "ACQUIRE_NETWORK", 4)]
+        for n, (answer, extra, state, finding, exit_code) in enumerate(cases):
+            with self.subTest(finding=finding, n=n):
+                responses = []
+                self.net.routes[WEB_URL] = lambda a=answer: responses.append(a()) or responses[-1]
+                code, man, rep, _ = self.acquire(*extra, cache=f"cache{n}", manifest=f"m{n}.json")
+                web = self.item(man, "ex.web")
+                self.assertEqual((code, web["state"], web["code"], man["status"], man["install_inputs"]),
+                                 (exit_code, state, finding, "INCOMPLETE", []))
+                self.assertFalse((self.dir / f"cache{n}" / "archives" / SHA["ex.web"] / "ex.web-1.0.0.7z").exists())
+                self.assertEqual(list((self.dir / f"cache{n}" / "partial").iterdir()), [])
+                self.assertEqual({i["state"] for i in man["items"] if i["id"] != "ex.web"}, {"ACQUIRED"})
+                self.assertTrue(responses[0].closed)
+                if n == 1:
+                    self.assertEqual(responses[0].pos, 0)  # refused on the announced size, before reading
+        self.net.routes[GH_API] = ok(release(assets=[{"name": "ex.gh-1.0.0.7z", "size": 1, "digest": "sha256:" + "a" * 64,
+                                                      "browser_download_url": GH_URL["ex.gh"]}]))
+        self.net.calls.clear()
+        code, man, _, _ = self.acquire(cache="cache-digest", manifest="digest.json")
+        self.assertEqual((code, self.item(man, "ex.gh")["code"], self.item(man, "ex.gh2")["code"]),
+                         (1, "ACQUIRE_DIGEST_CONFLICT", "ACQUIRE_ASSET_MISSING"))
+        self.assertNotIn(GH_URL["ex.gh"], self.net.urls())
+
+    def test_existing_cache_bytes_are_kept_never_replaced(self):
+        self.make_plan()
+        cache = self.owned_cache()
+        (cache / "archives" / SHA["ex.web"]).mkdir(parents=True)
+        wrong = cache / "archives" / SHA["ex.web"] / "ex.web-1.0.0.7z"
+        wrong.write_bytes(b"corrupt earlier bytes")
+        (cache / "partial").mkdir()
+        (cache / "partial" / "earlier.part").write_bytes(b"left by another run")
+        code, man, rep, _ = self.acquire()
+        web = self.item(man, "ex.web")
+        self.assertEqual((code, web["state"], web["code"]), (1, "CACHE_CONFLICT", "ACQUIRE_CACHE_CONFLICT"))
+        self.assertEqual(wrong.read_bytes(), b"corrupt earlier bytes")
+        self.assertNotIn(WEB_URL, self.net.urls())
+        self.assertEqual((cache / "partial" / "earlier.part").read_bytes(), b"left by another run")
+        self.assertIn("ACQUIRE_STALE_PARTIAL", [f["code"] for f in rep["findings"]])
+        wrong.unlink()
+        (self.dir / "elsewhere.7z").write_bytes(BYTES["ex.web"])
+        os.link(self.dir / "elsewhere.7z", wrong)  # right bytes, but another name can change them
+        code, man, _, _ = self.acquire()
+        self.assertEqual((code, self.item(man, "ex.web")["code"]), (1, "ACQUIRE_CACHE_UNSAFE"))
+        self.assertEqual((self.dir / "elsewhere.7z").read_bytes(), BYTES["ex.web"])
+
+    def test_unowned_or_foreign_cache_folders_are_refused(self):
+        self.make_plan()
+        (self.dir / "cache").mkdir()
+        (self.dir / "cache" / "owner.txt").write_bytes(b"owner file")
+        rep, _ = self.assert_refused_with_cache("ACQUIRE_CACHE_UNOWNED")
+        self.assertEqual(sorted(p.name for p in (self.dir / "cache").iterdir()), ["owner.txt"])
+        (self.dir / "cache" / "owner.txt").unlink()
+        (self.dir / "cache" / modops.ACQ_CACHE_MARKER).write_bytes(b"something else")
+        self.assert_refused_with_cache("ACQUIRE_CACHE_UNOWNED")
+        (self.dir / "cache" / modops.ACQ_CACHE_MARKER).write_bytes(modops.ACQ_CACHE_ID)
+        (self.dir / "cache" / "archives").write_bytes(b"a file where a folder belongs")
+        self.assert_refused_with_cache("ACQUIRE_CACHE_UNSAFE")
+
+    def assert_refused_with_cache(self, finding):
+        self.net.calls.clear()
+        code, man, rep, _ = self.acquire()
+        self.assertEqual((code, man, self.net.calls, rep["findings"][0]["code"]), (1, None, [], finding))
+        return rep, None
+
+    def test_local_files_with_other_bytes_are_kept_and_not_used(self):
+        self.make_plan()
+        self.local.unlink()
+        wrong = self.dir / "downloads" / "ex.local-1.0.0.7z"
+        wrong.write_bytes(b"not the reviewed file")
+        code, man, rep, _ = self.acquire(execute=False)
+        self.assertEqual(code, 3)
+        self.assertIn("LOCAL_HASH_MISMATCH", [f["code"] for f in rep["findings"]])
+        code, man, rep, _ = self.acquire()
+        self.assertEqual((code, self.item(man, "ex.local")["state"]), (3, "MANUAL_DOWNLOAD"))
+        self.assertIn("LOCAL_HASH_MISMATCH", [f["code"] for f in rep["findings"]])
+        self.assertEqual(wrong.read_bytes(), b"not the reviewed file")
+        self.assertEqual(list((self.dir / "cache" / "partial").iterdir()), [])
+        second = self.dir / "more"
+        second.mkdir()
+        (second / "EX.LOCAL-1.0.0.7z").write_bytes(BYTES["ex.local"])  # the right bytes in the next folder, other case
+        code, man, _, _ = self.acquire("--local", str(self.dir / "downloads"), str(second), local=False)
+        self.assertEqual((code, self.item(man, "ex.local")["origin"]), (0, "local"))
+        self.assertEqual(wrong.read_bytes(), b"not the reviewed file")
+
+    # ------------------------------------------------------------ network boundaries
+
+    def test_redirects_are_bounded_checked_and_carry_no_credentials(self):
+        self.make_plan()
+        refused = [("https://loop.example.org/x.7z", "ACQUIRE_DESTINATION_PRIVATE"), ("https://127.0.0.1/x.7z", "ACQUIRE_DESTINATION_PRIVATE"),
+                   ("https://[::1]/x.7z", "ACQUIRE_DESTINATION_PRIVATE"), ("https://mixed.example.org/x", "ACQUIRE_DESTINATION_PRIVATE"),
+                   ("https://link.example.org/latest", "ACQUIRE_DESTINATION_PRIVATE"), ("https://mapped.example.org/x", "ACQUIRE_DESTINATION_PRIVATE"),
+                   ("http://files.example.org/x.7z", "ACQUIRE_URL_UNSAFE"), ("https://files.example.org:8443/x", "ACQUIRE_URL_UNSAFE"),
+                   ("https://user:pw@files.example.org/x", "ACQUIRE_URL_UNSAFE"), ("file:///C:/Windows/win.ini", "ACQUIRE_URL_UNSAFE"),
+                   ("https://localhost/x", "ACQUIRE_URL_UNSAFE")]
+        for n, (target, finding) in enumerate(refused):
+            with self.subTest(target=target):
+                self.net.routes[WEB_URL] = lambda t=target: Resp(302, headers={"Location": t})
+                self.net.calls.clear()
+                code, man, _, _ = self.acquire(cache=f"cache{n}", manifest=f"m{n}.json")
+                self.assertEqual((code, self.item(man, "ex.web")["state"], self.item(man, "ex.web")["code"]), (1, "BLOCKED", finding))
+                self.assertEqual(self.net.urls("files.example.org")[-1:], [WEB_URL])
+                self.assertNotIn(target, self.net.urls())
+        # headers given for the first URL never follow a redirect; a keyed API request refuses redirects outright
+        self.net.routes["https://files.example.org/start"] = lambda: Resp(302, headers={"Location": "https://cdn.example.net/next"})
+        self.net.routes["https://cdn.example.net/next"] = ok(b"x")
+        self.net.calls.clear()
+        resp, host = modops.acquire_get("https://files.example.org/start", {"apikey": KEY})
+        self.assertEqual((host, [sorted(h) for _, h in self.net.calls]), ("cdn.example.net", [["User-Agent", "apikey"], ["User-Agent"]]))
+        with self.assertRaises(modops._AcqStop) as ctx:
+            modops.acquire_get("https://files.example.org/start", {"apikey": KEY}, redirects=False)
+        self.assertEqual(ctx.exception.code, "ACQUIRE_REDIRECT_REFUSED")
+        hop = [f"https://files.example.org/hop{i}" for i in range(7)]
+        self.net.routes[WEB_URL] = lambda: Resp(302, headers={"Location": hop[0]})
+        for i in range(6):
+            self.net.routes[hop[i]] = (lambda nxt: lambda: Resp(302, headers={"Location": nxt}))(hop[i + 1])
+        self.net.calls.clear()
+        code, man, _, _ = self.acquire(cache="cache-hops", manifest="hops.json")
+        self.assertEqual((code, self.item(man, "ex.web")["code"]), (1, "ACQUIRE_REDIRECTS"))
+        self.assertEqual(len(self.net.urls("files.example.org")), 1 + modops.ACQ_REDIRECTS)
+        # a Nexus link that points at a private address is never requested, and never gets the key
+        self.net.routes[WEB_URL] = ok(BYTES["ex.web"])
+        self.net.routes[NX_LINK] = ok(json.dumps([{"URI": "https://private.example.org/ex.lib.7z?md5=SIGNED"}]).encode())
+        self.net.calls.clear()
+        code, man, _, text = self.acquire(cache="cache-nx", manifest="nx.json")
+        self.assertEqual((code, self.item(man, "ex.lib")["code"]), (1, "ACQUIRE_DESTINATION_PRIVATE"))
+        self.assertNotIn("private.example.org", " ".join(self.net.urls()))
+        self.assertNotIn("SIGNED", text + (self.dir / "nx.json").read_text(encoding="utf-8"))
+        # a GitHub asset that does not download from github.com is refused before any request
+        self.net.routes[GH_API] = ok(release(assets=[{"name": "ex.gh-1.0.0.7z", "size": 1, "browser_download_url": "https://files.example.org/ex.gh.7z"}]))
+        code, man, _, _ = self.acquire(cache="cache-gh", manifest="gh.json")
+        self.assertEqual(self.item(man, "ex.gh")["code"], "ACQUIRE_ASSET_URL")
+
+    def test_locator_on_a_private_host_is_refused_before_any_request(self):
+        self.make_plan(candidates(web_url="https://private.example.org/ex.web-1.0.0.7z"))
+        code, man, _, _ = self.acquire()
+        self.assertEqual((code, self.item(man, "ex.web")["code"]), (1, "ACQUIRE_DESTINATION_PRIVATE"))
+        self.assertNotIn("private.example.org", " ".join(self.net.urls()))
+
+    def test_destination_checks(self):
+        with mock.patch.object(modops, "acquire_resolve", FakeNet().resolve):
+            self.assertEqual(modops.acquire_destination("https://files.example.org/a.7z"), ("files.example.org", ["93.184.215.14"]))
+            self.assertEqual(modops.acquire_destination("https://v6.example.org/a")[1], ["2606:4700::1111"])
+            self.assertEqual(modops.acquire_destination("https://8.8.8.8/a")[1], ["8.8.8.8"])
+            for url in ("https://10.1.2.3/a", "https://192.168.0.1/a", "https://169.254.169.254/a", "https://[fe80::1]/a",
+                        "https://[::ffff:10.0.0.1]/a", "https://100.64.0.1/a", "https://0.0.0.0/a", "https://224.0.0.1/a",
+                        "https://files.example.org/a b", "https://files.example.org/\u00e4", "https:///a", "https://unknown.example.org/a",
+                        "https://files.example.org:443x/a"):
+                with self.subTest(url=url):
+                    with self.assertRaises(modops._AcqStop):
+                        modops.acquire_destination(url)
+        # the production transport connects only to the checked addresses (no second name lookup) and verifies the host
+        connect = mock.Mock(side_effect=OSError("refused"))
+        with mock.patch.object(modops.socket, "create_connection", connect), \
+                mock.patch.object(modops.socket, "getaddrinfo", side_effect=AssertionError("second lookup")):
+            with self.assertRaises(OSError):
+                modops._acq_https("https://files.example.org/a.7z?x=1", {"User-Agent": "t"}, ["93.184.215.14", "93.184.215.15"], 5)
+        self.assertEqual([c.args[0] for c in connect.call_args_list], [("93.184.215.14", 443), ("93.184.215.15", 443)])
+        self.assertTrue(modops._AcqConnection("files.example.org", [], 5)._context.check_hostname)
+
+    def test_rate_limits_defer_the_provider_without_a_retry_storm(self):
+        self.make_plan()
+        self.net.routes[GH_API] = lambda: Resp(403, headers={"X-RateLimit-Remaining": "0"})
+        self.net.routes[NX_LINK] = lambda: Resp(429, headers={"Retry-After": "120"})
+        code, man, rep, _ = self.acquire()
+        self.assertEqual((code, rep["status"], man["status"]), (4, "DEFER", "INCOMPLETE"))
+        self.assertEqual({i["id"]: i["state"] for i in man["items"]},
+                         {"ex.gh": "RATE_LIMITED", "ex.gh2": "NOT_ATTEMPTED", "ex.lib": "RATE_LIMITED", "ex.local": "ACQUIRED",
+                          "ex.web": "ACQUIRED"})
+        self.assertEqual(self.net.urls(GH_API), [GH_API])  # asked once, not again for the second asset
+        self.assertEqual(self.net.urls("download_link"), [NX_LINK])
+        self.assertIn("retry after 120 s", self.item(man, "ex.lib")["detail"])
+        self.net.routes.update(routes())
+        self.net.calls.clear()
+        code, man, _, _ = self.acquire()  # resume: only what is missing is requested
+        self.assertEqual((code, man["status"]), (0, "COMPLETE"))
+        self.assertNotIn(WEB_URL, self.net.urls())
+        self.assertEqual(sorted({urllib.parse.urlsplit(u).hostname for u in self.net.urls()}),
+                         ["api.github.com", "api.nexusmods.com", "cdn.example.net", "cdn2.example.net", "github.com", "objects.example.net"])
+
+    def test_disk_space_timeouts_and_deadline_remove_only_own_partials(self):
+        self.make_plan()
+        cache = self.owned_cache()
+        (cache / "partial").mkdir()
+        (cache / "partial" / "earlier.part").write_bytes(b"kept")
+        with mock.patch.object(modops, "_acq_free", return_value=1):
+            code, man, _, _ = self.acquire()
+        self.assertEqual((code, {i["state"] for i in man["items"]}), (1, {"INSUFFICIENT_SPACE"}))
+        self.assertEqual(sorted(p.name for p in (cache / "partial").iterdir()), ["earlier.part"])
+        self.assertEqual(self.net.urls("objects.example.net") + self.net.urls("cdn2") + self.net.urls("files.example.org"),
+                         [GH_BLOB["ex.gh"], GH_BLOB["ex.gh2"], NX_CDN2, WEB_URL])  # answered, then refused before any byte was kept
+        clock = iter(range(0, 10 ** 9, 1000))
+        with mock.patch.object(modops, "_acq_now", lambda: next(clock)):
+            code, man, _, _ = self.acquire("--deadline-s", "5", manifest="deadline.json")
+        self.assertEqual({i["id"]: i["code"] for i in man["items"]},
+                         {"ex.gh": "ACQUIRE_DEADLINE", "ex.gh2": "ACQUIRE_DEADLINE", "ex.lib": "ACQUIRE_DEADLINE",
+                          "ex.local": "ACQUIRED", "ex.web": "ACQUIRE_DEADLINE"})
+        self.assertEqual(code, 4)
+        self.assertEqual(sorted(p.name for p in (cache / "partial").iterdir()), ["earlier.part"])
+
+    # ------------------------------------------------------------ destinations and the report finalizer
+
+    def test_protected_paths_are_never_written_even_for_malformed_input(self):
+        mo2 = make_mo2(self.dir / "target", profiles={"Fresh": {"modlist": "# keep\r\n"}})
+        self.make_plan(target=mo2)
+        cache = self.owned_cache()
+        (cache / "note.json").write_bytes(b"cache file")
+        (self.dir / "other.txt").write_bytes(b"owner file")
+        os.link(self.dir / "other.txt", self.dir / "linked.json")
+        good = (self.dir / "plan.json").read_bytes()
+        target = ["--target-mo2", str(mo2)]
+        cases = [({"report": "plan.json"}, "--report is the same file as --plan"),
+                 ({"report": "c.json"}, "--report is the same file as --candidates"),
+                 ({"report": "cache/note.json"}, "--report must not be inside --cache"),
+                 ({"report": "target/MO2/profiles/Fresh/modlist.txt"}, "--report must not be inside the target MO2 instance"),
+                 ({"manifest": "target/MO2/acquisition.json"}, "--manifest must not be inside the target MO2 instance"),
+                 ({"manifest": "cache/note.json"}, "--manifest must not be inside --cache"),
+                 ({"manifest": "acq-report.json"}, "--report is the same file as --manifest"),
+                 ({"manifest": "linked.json"}, "has 2 hard links"), ({"report": "linked.json"}, "has 2 hard links"),
+                 ({"cache": "target/MO2/cache"}, "--cache overlaps the target MO2 instance"),
+                 ({"cache": "downloads"}, "--cache overlaps a --local folder"),
+                 ({"cache": "."}, "--report must not be inside --cache"), ({"cache": "c.json"}, "--cache is a link, a reparse point or not a folder")]
+        report = self.dir / "acq-report.json"
+        for invalid in (False, True):
+            (self.dir / "plan.json").write_bytes(b'{"schema": ' if invalid else good)
+            for over, why in cases:
+                with self.subTest(invalid=invalid, over=over):
+                    report.unlink(missing_ok=True)
+                    snapshot = tree(self.dir)
+                    kwargs = {"report": over.get("report", "acq-report.json"), "manifest": over.get("manifest", "acquisition.json"),
+                              "cache": over.get("cache", "cache")}
+                    self.net.calls.clear()
+                    code, _, rep, text = self.acquire(*target, **kwargs)
+                    self.assertEqual(code, 1)
+                    self.assertIn(why, text)
+                    self.assertEqual(self.net.calls, [])
+                    # nothing is written but a report at an accepted destination, which records the refusal
+                    self.assertEqual([p for p in tree(self.dir) if p[0] != "acq-report.json"], snapshot)
+                    report_refused = "report" in over or kwargs["manifest"] == "acq-report.json" or kwargs["cache"] == "."
+                    self.assertEqual(report.exists(), not report_refused)
+                    if not report_refused:
+                        self.assertEqual((rep["status"], rep["findings"][0]["severity"], rep["outputs"]), ("FAIL", "error", {}))
+        # a malformed plan with safe destinations: the report says why, nothing else is written
+        code, man, rep, _ = self.acquire(*target)
+        self.assertEqual((code, man, rep["findings"][0]["code"]), (1, None, "PLAN_INPUT_INVALID"))
+        self.assertEqual((self.dir / "plan.json").read_bytes(), b'{"schema": ')
+
+    @unittest.skipUnless(os.name == "nt", "Windows path spellings")
+    def test_namespace_spellings_are_refused_before_any_write(self):
+        self.make_plan()
+        before = tree(self.dir)
+        for label in ("cache", "manifest", "report"):
+            with self.subTest(label=label):
+                spelled = "\\\\?\\" + str(self.dir / {"cache": "cache", "manifest": "m.json", "report": "r2.json"}[label])
+                argv = ["--report", spelled if label == "report" else str(self.dir / "rep.json"), "acquire-new-modlist",
+                        "--plan", str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"),
+                        "--hardware", str(self.dir / "h.json"), "--cache", spelled if label == "cache" else str(self.dir / "cache"),
+                        "--manifest", spelled if label == "manifest" else str(self.dir / "m.json"), "--execute"]
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(run(argv), 1)
+                self.assertIn(f"--{label} uses a Windows device or extended-length namespace prefix", err.getvalue())
+                self.assertEqual([p for p in tree(self.dir) if p[0] != "rep.json"], before)
+                self.assertEqual(self.net.calls, [])
+
+    # ------------------------------------------------------------ the retrieval contract of the candidates
+
+    def test_retrieval_contract_is_strict(self):
+        def invalid(over, why, extra=None):
+            c = candidates()
+            c[4]["source"]["retrieval"] = over
+            if extra:
+                c[4]["source"].update(extra)
+            with self.assertRaises(modops.ModopsError) as ctx:
+                modops.plan_candidates(catalogue(c))
+            self.assertIn(why, str(ctx.exception))
+        invalid({"route": "torrent"}, "must be one of")
+        invalid({"route": "manual", "url": WEB_URL}, "unknown field(s) 'url'")
+        invalid({"route": "https", "url": "http://files.example.org/a.7z"}, "https")
+        invalid({"route": "https", "url": "https://93.184.215.14/a.7z"}, "DNS host")
+        invalid({"route": "https", "url": "https://files.example.org:443/a.7z"}, "default port")
+        invalid({"route": "https", "url": "https://files.example.org/a.7z#x"}, "fragment")
+        invalid({"route": "https", "url": "https://files.example.org/a.7z?token=1"}, "signed")
+        invalid({"route": "https", "url": "https://localhost/a.7z"}, "DNS host")
+        invalid({"route": "github-release", "repo": "owner", "tag": "v1"}, "repo")
+        invalid({"route": "github-release", "repo": "owner/..", "tag": "v1"}, "repo")
+        invalid({"route": "github-release", "repo": "owner/name", "tag": "../v1"}, "tag")
+        invalid({"route": "nexus", "game": "skyrimspecialedition", "mod_id": 100, "file_id": 1002}, "source.file_id must be the Nexus file id")
+        invalid({"route": "nexus", "game": "skyrimspecialedition", "mod_id": 0, "file_id": 1001}, "mod_id", {"file_id": "1001"})
+        invalid({"route": "nexus", "game": "Skyrim SE", "mod_id": 1, "file_id": 1001}, "game", {"file_id": "1001"})
+        twin = candidates()
+        twin[4]["source"]["retrieval"] = twin[2]["source"]["retrieval"]
+        twin[4]["source"]["file_id"] = "1001"
+        with self.assertRaisesRegex(modops.ModopsError, "retrieval locator is also used by ex.lib"):
+            modops.plan_candidates(catalogue(twin))
+        plain = cand("ex.plain", ["x"])  # no retrieval: a manual route in the plan
+        _, by_id = modops.plan_candidates(catalogue([plain]))
+        p = modops.plan_new_modlist({"qualification": "owner-reviewed", "id": "t", "reviewed_on": "2026-09-29"}, by_id,
+                                    modops.plan_request(request(["x"])), modops.plan_hardware(hardware()), {})
+        self.assertEqual(p["acquisition"][0]["retrieval"], {"route": "manual"})
+
+    # ------------------------------------------------------------ repairs of the independent review (2026-09-29)
+
+    def test_outputs_inside_a_local_folder_are_refused_even_for_a_malformed_plan(self):
+        # review 1: --report at the archive of a read-only --local folder replaced the verified archive
+        self.make_plan()
+        good = (self.dir / "plan.json").read_bytes()
+        target = "downloads/ex.local-1.0.0 (1).7z"
+        for invalid in (False, True):
+            (self.dir / "plan.json").write_bytes(b'{"schema": ' if invalid else good)
+            for execute, over, why in ((False, {"report": target}, "--report must not be inside a --local folder"),
+                                       (True, {"report": target}, "--report must not be inside a --local folder"),
+                                       (True, {"report": "downloads/new-report.json"}, "--report must not be inside a --local folder"),
+                                       (True, {"manifest": target}, "--manifest must not be inside a --local folder")):
+                with self.subTest(invalid=invalid, execute=execute, over=over):
+                    (self.dir / "acq-report.json").unlink(missing_ok=True)
+                    before = tree(self.dir)
+                    self.net.calls.clear()
+                    code, _, rep, text = self.acquire(execute=execute, **over)
+                    self.assertEqual(code, 1)
+                    self.assertIn(why, text)
+                    self.assertEqual((self.net.calls, self.local.read_bytes()), ([], BYTES["ex.local"]))
+                    self.assertEqual([p for p in tree(self.dir) if p[0] != "acq-report.json"], before)
+                    self.assertFalse((self.dir / "downloads" / "new-report.json").exists())
+                    if "manifest" in over:  # the report is at an accepted place and records the refusal
+                        self.assertEqual((rep["status"], rep["findings"][0]["code"]), ("FAIL", "ACQUIRE_OUTPUT_UNSAFE"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows namespace comparisons")
+    def test_configured_and_discovered_roots_join_the_namespace_check(self):
+        # review 2: the configured MO2 on a local drive, every explicit path through a UNC share, --report at the UNC alias
+        # of its profile's modlist.txt. No SMB/account access: UNC paths resolve to themselves, as in the planner's test.
+        mo2 = make_mo2(self.dir / "configured", profiles={"Fresh": {"modlist": "# preserve\r\n"}})
+        before = tree(mo2)
+
+        def unc(path):
+            text = str(path)
+            return "\\\\localhost\\" + text[0] + "$" + text[2:]
+        resolve, lstat = Path.resolve, os.lstat
+
+        def resolved(path, *args, **kwargs):
+            return path if path.drive.startswith("\\\\") else resolve(path, *args, **kwargs)
+
+        def offline_lstat(path, *args, **kwargs):  # even a regressed guard must not reach SMB through a UNC path
+            if str(path).startswith("\\\\"):
+                raise FileNotFoundError(path)
+            return lstat(path, *args, **kwargs)
+        argv = ["--report", unc(mo2 / "profiles" / "Fresh" / "modlist.txt"), "acquire-new-modlist", "--plan", unc(self.dir / "plan.json"),
+                "--candidates", unc(self.dir / "c.json"), "--request", unc(self.dir / "r.json"), "--hardware", unc(self.dir / "h.json"),
+                "--cache", unc(self.dir / "cache"), "--manifest", unc(self.dir / "acquisition.json"), "--execute"]
+        game = self.dir / "game" / "Skyrim Special Edition"
+        for label, patches in (("the configured MO2 instance", {"DEFAULT_MO2": str(mo2), "GAME_DATA": None}),
+                               ("the configured game folder", {"DEFAULT_MO2": None, "GAME_DATA": str(game / "Data")})):
+            with self.subTest(label=label), contextlib.ExitStack() as stack:
+                for name, value in patches.items():
+                    stack.enter_context(mock.patch.object(modops, name, value))
+                stack.enter_context(mock.patch.object(Path, "resolve", resolved))
+                stack.enter_context(mock.patch.object(modops.os, "lstat", offline_lstat))
+                writer = stack.enter_context(mock.patch.object(modops, "plan_write"))
+                reader = stack.enter_context(mock.patch.object(modops, "plan_input", side_effect=modops.ModopsError("PLAN_INPUT_INVALID", "x")))
+                stack.enter_context(mock.patch.object(modops, "_plan_file_id", return_value=None))
+                stack.enter_context(mock.patch.object(modops, "_plan_dest_problem", return_value=None))
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(run(argv), 1)
+                self.assertIn(f"{label} is in another namespace", err.getvalue())
+                writer.assert_not_called()
+                reader.assert_not_called()  # refused before any input is read, so a valid or malformed plan is the same
+                self.assertEqual((tree(mo2), self.net.calls), (before, []))
+        # the target's discovered game folder takes part as well
+        with mock.patch.object(modops, "DEFAULT_MO2", None), mock.patch.object(modops, "GAME_DATA", None), \
+                mock.patch.object(Path, "resolve", resolved), mock.patch.object(modops, "mo2_game_dir", return_value=game), \
+                mock.patch.object(modops.os, "lstat", offline_lstat), \
+                mock.patch.object(modops, "_plan_file_id", return_value=None), \
+                mock.patch.object(modops, "_plan_dest_problem", return_value=None):
+            import argparse
+            ns = argparse.Namespace(report=unc(self.dir / "r.json"), manifest=unc(self.dir / "m.json"), cache=unc(self.dir / "cache"),
+                                    target_mo2=unc(mo2), plan=unc(self.dir / "plan.json"), candidates=unc(self.dir / "c.json"),
+                                    request=unc(self.dir / "r.json"), hardware=unc(self.dir / "h.json"), local=[],
+                                    max_mib=1, deadline_s=1, min_free_mib=0)
+            with self.assertRaisesRegex(modops.ModopsError, "the target's game folder is in another namespace"):
+                modops.acquire_destinations(ns)
+            self.assertFalse(hasattr(ns, "write_report") or hasattr(ns, "write_manifest"))
+        # one local namespace with the configured MO2 still passes
+        self.make_plan()
+        with mock.patch.object(modops, "DEFAULT_MO2", str(mo2)):
+            code, _, rep, text = self.acquire(execute=False)
+        self.assertEqual((code, rep["status"]), (0, "SKIPPED"), text)
+
+    def test_site_local_reserved_and_embedded_ipv6_are_not_public(self):
+        # review 3: ipaddress.is_global alone accepts fec0::1
+        for text in ("fec0::1", "feff::1", "fec0:1:2:3::4", "4000::1", "e000::1", "fe00::1", "5f00::1", "100::1", "::1.2.3.4",
+                     "::ffff:0:a00:1", "64:ff9b::a00:1", "64:ff9b::7f00:1", "64:ff9b:1::1", "2001:db8::1", "2002:a00:1::1",
+                     "2001:0:4136:e378:8000:63bf:f5ff:fffe", "::ffff:192.168.0.1", "::", "ff02::1", "fe80::1%12", "240.0.0.1",
+                     "100.64.0.1", "0.0.0.0", "64:ff9b::808:808", "not an address"):
+            with self.subTest(text=text):
+                self.assertFalse(modops._acq_public(text))
+        for text in ("2606:4700::1111", "2620:4f:8000::1", "8.8.8.8", "93.184.215.14"):
+            with self.subTest(text=text):
+                self.assertTrue(modops._acq_public(text))
+        for url in ("https://site6.example.org/a", "https://reserved6.example.org/a", "https://nat64.example.org/a",
+                    "https://[fec0::1]/a", "https://[4000::1]/a", "https://[64:ff9b::a00:1]/a"):
+            with self.subTest(url=url):
+                with self.assertRaises(modops._AcqStop) as ctx:
+                    modops.acquire_destination(url)
+                self.assertEqual(ctx.exception.code, "ACQUIRE_DESTINATION_PRIVATE")
+        self.make_plan()
+        self.net.routes[WEB_URL] = lambda: Resp(302, headers={"Location": "https://site6.example.org/x.7z"})
+        code, man, _, _ = self.acquire()
+        self.assertEqual((code, self.item(man, "ex.web")["code"]), (1, "ACQUIRE_DESTINATION_PRIVATE"))
+        self.assertNotIn("site6.example.org", " ".join(self.net.urls()))
+
+    # production transport: http.client parses status line, headers, chunk framing and trailers from an offline Peer
+
+    def production(self, peers, clock=None):
+        """Route requests through the production _acq_https; socket.create_connection hands out the Peer of the checked
+        address, and only the TLS layer is replaced (no certificates offline). Returns the connect and TLS records."""
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        if clock is not None:
+            stack.enter_context(mock.patch.object(modops, "_acq_now", clock))
+        connects, tls = [], []
+
+        def connect(address, timeout):
+            connects.append((address, timeout, clock.t if clock else None))
+            peer = peers[address[0]]
+            if isinstance(peer, BaseException):
+                if clock is not None:
+                    clock.t += timeout
+                raise peer
+            return peer
+        stack.enter_context(mock.patch.object(modops.socket, "create_connection", connect))
+        stack.enter_context(mock.patch.object(modops, "acquire_tls", lambda ctx, sock, host: tls.append(
+            (host, ctx.check_hostname, sock.timeout)) or sock))
+        return connects, tls
+
+    def test_slow_headers_end_at_the_wall_clock_deadline(self):
+        # review 4: headers trickled below the idle timeout were outside every deadline
+        clock = Clock()
+
+        def trickle():
+            yield 0, b"HTTP/1.1 200 OK\r\nX-Pad: "
+            while True:
+                yield 10, b"a"  # 10 s per byte, far inside the 60 s idle timeout; 65536 bytes would take 7.6 days
+        peer = Peer(clock, trickle())
+        connects, tls = self.production({"93.184.215.14": peer}, clock)
+        with mock.patch.object(modops, "acquire_transport", modops._acq_https):
+            with self.assertRaises(modops._AcqStop) as ctx:
+                modops.acquire_get(WEB_URL, budget=modops._AcqBudget(30, "test"))
+        self.assertEqual((ctx.exception.code, ctx.exception.status), ("ACQUIRE_DEADLINE", "DEFER"))
+        self.assertLessEqual(clock.t, 30)
+        self.assertTrue(peer.within(30) and peer.closed)
+        self.assertEqual(peer.sent.count(b"GET "), 1)  # one request, no retry after the deadline
+        self.assertEqual([t[:2] for t in tls], [("files.example.org", True)])  # hostname-checked TLS for the checked host
+        self.assertLessEqual(tls[0][2], 30)  # the handshake got the time left, not more
+        self.assertEqual([c[0] for c in connects], [("93.184.215.14", 443)])
+
+    def test_connect_and_redirects_share_one_budget(self):
+        clock = Clock()
+        slow = socket.timeout("timed out")
+        connects, _ = self.production({"151.101.1.1": slow, "151.101.2.2": slow, "93.184.215.14": slow}, clock)
+        with mock.patch.object(modops, "acquire_transport", modops._acq_https), \
+                mock.patch.dict(DNS, {"files.example.org": ["93.184.215.14", "151.101.1.1", "151.101.2.2"]}):
+            with self.assertRaises(modops._AcqStop) as ctx:
+                modops.acquire_get(WEB_URL, budget=modops._AcqBudget(45, "test"))
+        self.assertEqual(ctx.exception.code, "ACQUIRE_DEADLINE")
+        # the first address gets the 45 s left (below the 60 s idle cap); no later address is tried once it ran out
+        self.assertEqual([(c[0][0], c[1]) for c in connects], [("93.184.215.14", 45)])
+        self.assertLessEqual(clock.t, 45)
+        # a redirect chain: the second hop only gets what the first left
+        clock2 = Clock()
+        first = Peer(clock2, [(20, b"HTTP/1.1 302 Found\r\nLocation: https://cdn.example.net/next\r\nContent-Length: 0\r\n\r\n")])
+        second = Peer(clock2, [(0, b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"), (50, b"hello")])
+        self.production({"93.184.215.14": first, "151.101.2.2": second}, clock2)
+        with mock.patch.object(modops, "acquire_transport", modops._acq_https):
+            resp, host = modops.acquire_get(WEB_URL, budget=modops._AcqBudget(30, "test"))
+            self.assertEqual((resp.status, host), (200, "cdn.example.net"))
+            with self.assertRaises(TimeoutError):
+                resp.read(5)
+            resp.close()
+        self.assertLessEqual(clock2.t, 30)
+        self.assertTrue(first.closed and second.closed and first.within(30) and second.within(30))
+
+    def test_slow_chunk_trailers_end_at_the_deadline_and_clean_up(self):
+        # review 4: read1 reads chunk-size lines and trailers in a loop; a trickled trailer never ended
+        self.make_plan()
+        clock = Clock()
+        peer = Peer(clock, chunked(BYTES["ex.web"], trailer_delay=5))
+        self.production({"93.184.215.14": peer}, clock)
+        fake = self.net.transport
+        with mock.patch.object(modops, "acquire_transport", lambda url, *a: (modops._acq_https if url == WEB_URL else fake)(url, *a)):
+            code, man, _, _ = self.acquire("--deadline-s", "30")
+        web = self.item(man, "ex.web")
+        self.assertEqual((code, web["state"], web["code"], web["status"]), (4, "NETWORK_FAILED", "ACQUIRE_DEADLINE", "DEFER"))
+        self.assertLessEqual(clock.t, 30)
+        self.assertTrue(peer.closed and peer.within(30))
+        self.assertEqual(list((self.dir / "cache" / "partial").iterdir()), [])
+        self.assertFalse((self.dir / "cache" / "archives" / SHA["ex.web"] / "ex.web-1.0.0.7z").exists())
+        self.assertEqual({i["state"] for i in man["items"] if i["id"] != "ex.web"}, {"ACQUIRED"})
+
+    def test_production_parsing_accepts_chunked_and_closing_answers(self):
+        self.make_plan()
+        for n, script in enumerate((list(chunked(BYTES["ex.web"])),
+                                    [(0, b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(BYTES["ex.web"])),
+                                     (3, BYTES["ex.web"][:700]), (3, BYTES["ex.web"][700:])])):
+            with self.subTest(n=n):
+                clock = Clock()
+                peer = Peer(clock, script)
+                self.production({"93.184.215.14": peer}, clock)
+                fake = self.net.transport
+                with mock.patch.object(modops, "acquire_transport", lambda url, *a: (modops._acq_https if url == WEB_URL else fake)(url, *a)):
+                    code, man, _, text = self.acquire(cache=f"cache{n}", manifest=f"m{n}.json")
+                self.assertEqual((code, self.item(man, "ex.web")["state"]), (0, "ACQUIRED"), text)
+                self.assertEqual((self.dir / f"cache{n}" / "archives" / SHA["ex.web"] / "ex.web-1.0.0.7z").read_bytes(), BYTES["ex.web"])
+                self.assertTrue(peer.closed)
+                self.assertTrue(peer.sent.startswith(b"GET /releases/ex.web-1.0.0.7z HTTP/1.1\r\n"))
+                self.assertIn(b"Host: files.example.org\r\n", peer.sent)
+
+    def test_an_interrupt_mid_body_closes_the_socket_and_removes_the_partial(self):
+        self.make_plan()
+        clock = Clock()
+        body = BYTES["ex.web"]
+        peer = Peer(clock, [(0, b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body[:100]), (1, KeyboardInterrupt())])
+        self.production({"93.184.215.14": peer}, clock)
+        fake = self.net.transport
+        with mock.patch.object(modops, "acquire_transport", lambda url, *a: (modops._acq_https if url == WEB_URL else fake)(url, *a)):
+            with self.assertRaises(KeyboardInterrupt):
+                self.acquire()
+        self.assertTrue(peer.closed)
+        self.assertEqual(list((self.dir / "cache" / "partial").iterdir()), [])
+        rep = json.loads((self.dir / "acq-report.json").read_text(encoding="utf-8"))
+        self.assertEqual((rep["status"], rep["findings"][-1]["code"]), ("FAIL", "INTERRUPTED"))
+        self.assertIsNone(self.json_or_none(self.dir / "acquisition.json"))
+
+    def test_real_tls_handshake_with_a_silent_peer_ends_at_the_deadline(self):
+        # the unreplaced TLS layer on a local socket pair: the peer never answers the ClientHello
+        client, server = socket.socketpair()
+        self.addCleanup(server.close)
+        self.addCleanup(client.close)
+        with mock.patch.object(modops, "acquire_transport", modops._acq_https), \
+                mock.patch.object(modops.socket, "create_connection", lambda address, timeout: client):
+            start = time.monotonic()
+            with self.assertRaises(modops._AcqStop) as ctx:
+                modops.acquire_get(WEB_URL, budget=modops._AcqBudget(0.5, "test"))
+            elapsed = time.monotonic() - start
+        self.assertEqual(ctx.exception.code, "ACQUIRE_DEADLINE")
+        self.assertLess(elapsed, 5)
+        server.settimeout(5)
+        hello = server.recv(65536)
+        self.assertEqual(hello[:1], b"\x16")  # a TLS handshake record
+        self.assertIn(b"files.example.org", hello)  # SNI for the checked host
+        while server.recv(65536):  # the client side was closed: EOF, not a hang until the 5 s timeout
+            pass
+
+    def test_a_hanging_name_lookup_ends_at_the_deadline_without_a_late_request(self):
+        release = threading.Event()
+        asked = []
+
+        def hanging(host, port):
+            asked.append(host)
+            release.wait(30)
+            return ["93.184.215.14"]
+        self.addCleanup(release.set)
+        before = threading.active_count()
+        with mock.patch.object(modops, "acquire_resolve", hanging):
+            for n in range(2):  # the second lookup waits for the first thread within its own budget; no second thread
+                start = time.monotonic()
+                with self.assertRaises(modops._AcqStop) as ctx:
+                    modops.acquire_get(WEB_URL, budget=modops._AcqBudget(0.3, "test"))
+                self.assertEqual((ctx.exception.code, ctx.exception.status), ("ACQUIRE_DEADLINE", "DEFER"))
+                self.assertLess(time.monotonic() - start, 5)
+            self.assertEqual((asked, threading.active_count()), (["files.example.org"], before + 1))
+            release.set()
+            modops._ACQ_LOOKUP[0].join(5)
+            self.assertFalse(modops._ACQ_LOOKUP[0].is_alive())
+        self.assertEqual((threading.active_count(), self.net.calls), (before, []))  # no leak, no late request
+        resp, _ = modops.acquire_get(WEB_URL)  # the next lookup works again
+        resp.close()
+
+    def big_plan(self):
+        big = {"ex.web": b"w" * (2 << 20), "ex.local": b"l" * (2 << 20)}
+        cands = candidates()
+        for c in cands:
+            if c["id"] in big:
+                c["source"]["sha256"] = hashlib.sha256(big[c["id"]]).hexdigest()
+        self.make_plan(cands)
+        self.local.write_bytes(big["ex.local"])
+        self.net.routes[WEB_URL] = lambda: Resp(body=big["ex.web"], length=False)  # unknown length, like chunked
+        return big, {cid: hashlib.sha256(b).hexdigest() for cid, b in big.items()}
+
+    def disk(self, cache, initial, peaks=None):
+        """A simulated drive: free space is initial minus the bytes under the cache (flushed writes included). peaks
+        collects, per archive SHA256, the largest partial file seen at any measurement, and "used" the most bytes used."""
+        def free(path):
+            files = [p for p in (self.dir / cache).rglob("*") if p.is_file()]
+            used = sum(p.stat().st_size for p in files)
+            if peaks is not None:
+                peaks["used"] = max(peaks.get("used", 0), used)
+                for p in files:
+                    if p.parent.name == "partial":
+                        key = p.name.split(".")[0]
+                        peaks[key] = max(peaks.get(key, 0), p.stat().st_size)
+            return initial - used
+        return mock.patch.object(modops, "_acq_free", free)
+
+    def test_small_unknown_length_and_local_writes_keep_the_reserve(self):
+        # review 5: reserve + 1 MiB free, a matching 2 MiB archive completed below the reserve (next check at 64 MiB)
+        big, sha = self.big_plan()
+        reserve = 2 << 20
+        for room in (1 << 20, 3 << 19):  # 1 MiB and 1.5 MiB above the reserve; each archive is 2 MiB
+            with self.subTest(room=room):
+                peaks, cache = {}, f"tight{room}"
+                with self.disk(cache, reserve + room, peaks):
+                    code, man, _, _ = self.acquire("--min-free-mib", "2", cache=cache, manifest=f"{cache}.json")
+                self.assertEqual(code, 1)
+                for cid in ("ex.web", "ex.local"):
+                    self.assertEqual((self.item(man, cid)["state"], self.item(man, cid)["code"]),
+                                     ("INSUFFICIENT_SPACE", "ACQUIRE_DISK_SPACE"))
+                    folder = self.dir / cache / "archives" / sha[cid]
+                    self.assertFalse(folder.exists() and any(folder.iterdir()))
+                self.assertEqual(list((self.dir / cache / "partial").iterdir()), [])
+                self.assertEqual(self.local.read_bytes(), big["ex.local"])
+                self.assertLessEqual(peaks["used"], room)  # the drive never went below the reserve
+                self.assertEqual(peaks.get(sha["ex.local"], 0), 0)  # the known local size is refused before any byte
+                self.assertLessEqual(peaks.get(sha["ex.web"], 0), room)  # an unknown length stops at the room left
+        # enough room: transfers smaller than the 64 MiB check interval complete, and the drive keeps the reserve
+        with self.disk("roomy", reserve + (5 << 20)):
+            code, man, _, text = self.acquire("--min-free-mib", "2", cache="roomy", manifest="roomy.json")
+            left = modops._acq_free(self.dir / "roomy")
+        self.assertEqual((code, man["status"]), (0, "COMPLETE"), text)
+        self.assertGreaterEqual(left, reserve)
+        for cid in big:
+            self.assertEqual((self.dir / "roomy" / "archives" / sha[cid] / f"{cid}-1.0.0.7z").read_bytes(), big[cid])
+
+    def test_cached_archives_over_the_size_limit_are_not_hashed_or_used(self):
+        # review 6: a 2 MiB cache hit was hashed and accepted under --max-mib 1
+        big, sha = self.big_plan()
+        code, man, _, _ = self.acquire()
+        self.assertEqual((code, man["status"]), (0, "COMPLETE"))
+        cached = self.dir / "cache" / "archives" / sha["ex.web"] / "ex.web-1.0.0.7z"
+        hashed = []
+        real = modops.sha256_file
+        self.net.calls.clear()
+        with mock.patch.object(modops, "sha256_file", lambda p: hashed.append(Path(p).name) or real(p)):
+            code, man, _, _ = self.acquire("--max-mib", "1", local=False, manifest="small.json")
+        self.assertEqual((code, man["status"], man["install_inputs"]), (1, "INCOMPLETE", []))
+        for cid in big:
+            self.assertEqual((self.item(man, cid)["state"], self.item(man, cid)["code"]), ("OVERSIZE", "ACQUIRE_OVERSIZE"))
+            self.assertNotIn(f"{cid}-1.0.0.7z", hashed)
+        self.assertEqual((cached.read_bytes(), self.net.urls(WEB_URL)), (big["ex.web"], []))
+
+    def test_truncated_api_answers_never_authorize_a_further_request(self):
+        # review 7: {"is_premium":true} with a larger Content-Length, then EOF, was accepted and links were requested
+        self.make_plan()
+        body = b'{"is_premium":true}'
+        for n, (url, later) in enumerate(((VALIDATE, [NX_FILE, NX_LINK]), (NX_FILE, [NX_LINK]), (NX_LINK, [NX_CDN]),
+                                          (GH_API, list(GH_URL.values())))):
+            with self.subTest(url=url):
+                self.net.routes = routes()
+                payload = body if url == VALIDATE else self.net.routes[url]().body
+                self.net.routes[url] = lambda p=payload: Resp(body=p, headers={"Content-Length": str(len(p) + 50)})
+                self.net.calls.clear()
+                code, man, _, _ = self.acquire(cache=f"cache{n}", manifest=f"m{n}.json")
+                cid = "ex.gh" if url == GH_API else "ex.lib"
+                self.assertEqual((code, self.item(man, cid)["state"], self.item(man, cid)["code"], self.item(man, cid)["status"]),
+                                 (4, "NETWORK_FAILED", "ACQUIRE_TRUNCATED", "DEFER"))
+                for u in later:
+                    self.assertNotIn(u, self.net.urls())
+        self.net.routes = routes()
+        self.net.routes[VALIDATE] = lambda: Resp(body=body, headers={"Content-Length": "19, 19"})
+        self.net.calls.clear()
+        code, man, _, _ = self.acquire(cache="cache-len", manifest="len.json")
+        self.assertEqual((code, self.item(man, "ex.lib")["state"]), (3, "ENTITLEMENT_REQUIRED"))
+        self.assertIn("unreadable length", self.item(man, "ex.lib")["detail"])
+        self.assertNotIn(NX_LINK, self.net.urls())
+        # the same through production parsing: http.client itself returns EOF without an error for the missing bytes
+        clock = Clock()
+        peer = Peer(clock, [(0, b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n" + body)])
+        self.production({"104.18.1.1": peer}, clock)
+        with mock.patch.object(modops, "acquire_transport", modops._acq_https):
+            with self.assertRaises(modops._AcqStop) as ctx:
+                modops.nexus_entitlement(KEY, modops._AcqBudget(30, "test"))
+        self.assertEqual((ctx.exception.code, ctx.exception.halt), ("ACQUIRE_TRUNCATED", True))
+        self.assertTrue(peer.closed)
+
+    def test_exhausted_rate_limit_on_the_account_check_defers_all_of_nexus(self):
+        # review 8: 403 with X-RateLimit-Remaining: 0 from users/validate.json became ENTITLEMENT_REQUIRED (exit 3)
+        cands = candidates()
+        second = cand("ex.lib2", ["framework2"])
+        lib2 = b"synthetic archive ex.lib2\n" * 64
+        second["source"].update(sha256=hashlib.sha256(lib2).hexdigest(), file_id="1002",
+                                retrieval={"route": "nexus", "game": "skyrimspecialedition", "mod_id": 100, "file_id": 1002})
+        self.make_plan(cands + [second], request(REQUIRED + ["framework2"]))
+        for n, header in enumerate(("X-RateLimit-Remaining", "X-RL-Hourly-Remaining", "X-RL-Daily-Remaining")):
+            with self.subTest(header=header):
+                self.net.routes[VALIDATE] = lambda h=header: Resp(403, headers={h: "0"})
+                self.net.calls.clear()
+                code, man, rep, _ = self.acquire(cache=f"cache{n}", manifest=f"m{n}.json")
+                self.assertEqual((code, rep["status"]), (4, "DEFER"))
+                self.assertEqual((self.item(man, "ex.lib")["state"], self.item(man, "ex.lib")["code"]), ("RATE_LIMITED", "ACQUIRE_RATE_LIMITED"))
+                self.assertEqual((self.item(man, "ex.lib2")["state"], self.item(man, "ex.lib2")["status"]), ("NOT_ATTEMPTED", "DEFER"))
+                self.assertEqual(self.net.urls("nexus"), [VALIDATE])
+                self.assertEqual(rep["human_actions"], [])
+
+    def test_wrong_planner_or_inputs_types_are_a_stable_refusal(self):
+        # review 9: "planner": "x" or "inputs": [1] raised AttributeError while explaining the difference
+        self.make_plan()
+        good = json.loads((self.dir / "plan.json").read_bytes())
+        for field, value in (("planner", "x"), ("inputs", [1]), ("planner", None), ("inputs", "x")):
+            with self.subTest(field=field, value=value):
+                (self.dir / "plan.json").write_bytes(modops.plan_json_bytes(good | {field: value}))
+                rep, text = self.assert_refused(1, "ACQUIRE_PLAN_TAMPERED")
+                self.assertNotIn("UNHANDLED", [f["code"] for f in rep["findings"]])
+                self.assertNotIn("Traceback", text)
+        (self.dir / "plan.json").write_bytes(modops.plan_json_bytes(good | {"planner": {}}))
+        rep, _ = self.assert_refused(1, "ACQUIRE_PLAN_STALE")
+        self.assertIn("another planner build", rep["findings"][0]["detail"])
+
+
+if __name__ == "__main__":
+    unittest.main()
