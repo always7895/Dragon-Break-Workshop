@@ -68,7 +68,7 @@ jobs:
         run: python -B .\scripts\test_check_public_privacy.py
       - name: Modlist tool tests
         shell: powershell
-        run: python -B -m unittest discover -s tests -p "test_modops*.py"
+        run: python -B -m unittest discover -s tests -p "test_modops*.py" -v
       - name: Python syntax
         shell: powershell
         run: |
