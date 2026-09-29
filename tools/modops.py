@@ -35,6 +35,8 @@ Subcommands:
   catalog-export write the profile's modlist as a reproducible catalog (order, kind, Nexus ids, archive, plugins)
   catalog-enrich resolve each Nexus entry's installed file and its 1K/2K/4K variants through the public API
   plan-modlist   plan a download list that rebuilds the catalog for the detected hardware tier
+  plan-new-modlist choose a new modlist from a reviewed candidate catalogue, a request and hardware budgets; writes only the
+                 plan, which authorizes no download or install
   hardware       detect GPU/VRAM, CPU, RAM, display and free disk space, and derive the planning tier and frame cap
   settings-check compare effective SSE Display Tweaks values with the hardware; --apply writes them only when the owner has none
   status         at most 2 KB of JSON: guarded processes, list hashes, the open cycle, the last verdict, helpers
@@ -7368,6 +7370,1064 @@ def cmd_plan_modlist(args):
           f"{len(summary['translation'])} translation mods")
 
 
+# ---------------------------------------------------------------- fresh modlist plan from reviewed candidates
+# plan-new-modlist chooses a new modlist from a candidate catalogue, a request and a hardware description. It only plans:
+# it downloads, installs and writes nothing but the plan, and a plan authorizes no download or install. Contract:
+# docs/NEW-MODLIST-PLANNER.md.
+
+NEW_PLAN_SCHEMA = "modops.new-modlist-plan.v1"
+NEW_PLAN_CANDIDATES = "modops.new-modlist-candidates.v1"
+NEW_PLAN_REQUEST = "modops.new-modlist-request.v1"
+NEW_PLAN_HARDWARE = "modops.new-modlist-hardware.v1"
+NEW_PLAN_INPUT_LIMIT = 16 << 20
+# docs/development/adaptive-best-available-policy.md order; every score is 0-100, higher is better (patch_complexity:
+# higher means fewer or simpler patches). Popularity, endorsements and downloads are not fields at all.
+NEW_PLAN_RANK = ("quality", "stability", "compatibility", "performance", "maintenance", "patch_complexity", "zh_tw", "coherence")
+NEW_PLAN_BUDGETS = ("disk_mib", "vram_mib", "ram_mib", "full_plugins", "light_plugins")
+NEW_PLAN_ENGINE = {"full_plugins": 254, "light_plugins": 4096}  # the game's own plugin slots
+NEW_PLAN_MIB = 1 << 24  # 16 TiB: above any real disk, VRAM or RAM figure
+NEW_PLAN_ID = re.compile(r"[a-z0-9][a-z0-9._:-]{0,127}")
+NEW_PLAN_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,63}")
+NEW_PLAN_RUNTIME = re.compile(r"\d{1,3}(\.\d{1,5}){2,3}")
+NEW_PLAN_RESERVED = re.compile(r"(?i)(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\..*)?")
+NEW_PLAN_QUERY_SECRET = re.compile(r"(?i)token|sig|expire|key|auth|credential|session|password")
+
+
+class _PlanReject(Exception):
+    pass
+
+
+def plan_input(path, label: str) -> tuple[object, dict]:
+    """(data, binding) of one planner input, read once and at most 16 MiB; the SHA256 binds the exact bytes parsed.
+    Strict: UTF-8 without BOM, one JSON value, no duplicate key, no NaN/Infinity or number beyond a double, no null, no
+    unpaired surrogate or control character in any string, at most 32 levels deep."""
+    def reject(why):
+        raise ModopsError("PLAN_INPUT_INVALID", f"{label}: {why}")
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(NEW_PLAN_INPUT_LIMIT + 1)
+    except OSError as exc:
+        reject(f"cannot read {Path(path).name}: {exc.strerror or type(exc).__name__}")
+    if len(raw) > NEW_PLAN_INPUT_LIMIT:
+        reject(f"larger than {NEW_PLAN_INPUT_LIMIT} bytes")
+    binding = {"file": Path(path).name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+    def pairs(items):
+        obj = {}
+        for key, value in items:
+            if key in obj:
+                raise _PlanReject(f"duplicate key {key[:40]!r}")
+            obj[key] = value
+        return obj
+
+    def number(text):
+        try:
+            value = float(text) if any(c in text for c in ".eE") else int(text)
+            if math.isfinite(float(value)):
+                return value
+        except (ValueError, OverflowError):
+            pass
+        raise _PlanReject("number beyond a double")
+
+    def constant(text):
+        raise _PlanReject(f"{text} is not a JSON number")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        reject("starts with a byte order mark")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_float=number, parse_int=number, parse_constant=constant)
+    except _PlanReject as exc:
+        reject(str(exc))
+    except UnicodeDecodeError:
+        reject("not UTF-8")
+    except json.JSONDecodeError as exc:
+        reject(f"not one JSON value ({exc.msg} at line {exc.lineno} column {exc.colno})")
+    except (ValueError, RecursionError):
+        reject("not one JSON value")
+
+    def text(value, where):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            reject(f"{where}: unpaired surrogate")
+        if re.search(r"[\x00-\x1f\x7f]", value):
+            reject(f"{where}: control character")
+
+    def walk(value, where, depth):
+        if depth > 32:
+            reject(f"{where}: nested deeper than 32 levels")
+        if value is None:
+            reject(f"{where}: null is not allowed; give the value or its explicit unknown status")
+        if isinstance(value, str):
+            text(value, where)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                text(key, f"{where} key")
+                walk(item, f"{where}.{key[:40]}", depth + 1)
+        elif isinstance(value, list):
+            for i, item in enumerate(value):
+                walk(item, f"{where}[{i}]", depth + 1)
+    walk(data, label, 0)
+    return data, binding
+
+
+def _pv_fail(where, why):
+    raise ModopsError("PLAN_INPUT_INVALID", f"{where}: {why}")
+
+
+def _pv_obj(value, where, required, optional=()) -> dict:
+    if not isinstance(value, dict):
+        _pv_fail(where, "must be an object")
+    unknown = sorted(k for k in value if k not in required and k not in optional)
+    if unknown:
+        _pv_fail(where, "unknown field(s) " + ", ".join(repr(k[:40]) for k in unknown[:5]))
+    missing = [k for k in required if k not in value]
+    if missing:
+        _pv_fail(where, "missing field(s) " + ", ".join(missing))
+    return value
+
+
+def _pv_str(value, where, pattern=None, limit=512) -> str:
+    if not isinstance(value, str) or not value or len(value) > limit or value != value.strip():
+        _pv_fail(where, f"must be a non-empty trimmed string of at most {limit} characters")
+    if pattern is not None and not pattern.fullmatch(value):
+        _pv_fail(where, f"{value[:64]!r} is not valid here")
+    return value
+
+
+def _pv_int(value, where, lo, hi) -> int:
+    if type(value) is not int or not lo <= value <= hi:
+        _pv_fail(where, f"must be an integer from {lo} to {hi}")
+    return value
+
+
+def _pv_enum(value, where, choices) -> str:
+    if not isinstance(value, str) or value not in choices:
+        _pv_fail(where, "must be one of " + ", ".join(choices))
+    return value
+
+
+def _pv_list(value, where, limit, item, minimum=0) -> list:
+    if not isinstance(value, list) or not minimum <= len(value) <= limit:
+        _pv_fail(where, f"must be a list of {minimum} to {limit} items")
+    seen = set()
+    for i, v in enumerate(value):
+        item(v, f"{where}[{i}]")
+        key = json.dumps(v, sort_keys=True)
+        if key in seen:
+            _pv_fail(f"{where}[{i}]", "duplicate item")
+        seen.add(key)
+    return value
+
+
+def _pv_id(value, where) -> str:
+    return _pv_str(value, where, NEW_PLAN_ID)
+
+
+def _pv_date(value, where) -> str:
+    try:
+        datetime.date.fromisoformat(_pv_str(value, where, re.compile(r"\d{4}-\d{2}-\d{2}")))
+    except ValueError:
+        _pv_fail(where, "is not a calendar date")
+    return value
+
+
+def _pv_evidence(value, where, needed: bool) -> list:
+    _pv_list(value, where, 16, lambda v, w: _pv_str(v, w))
+    if needed and not value:
+        _pv_fail(where, "a determination needs at least one evidence reference")
+    return value
+
+
+def _pv_version(value, where) -> str:
+    """One exact version: no range, wildcard, space or word such as 'latest' without a digit."""
+    _pv_str(value, where, NEW_PLAN_VERSION, 64)
+    if not re.search(r"\d", value):
+        _pv_fail(where, "an exact version needs a digit")
+    return value
+
+
+def _pv_file_name(value, where, archive=False) -> str:
+    """A plain Windows folder or file name (install target or archive), never a path or a reserved device name."""
+    _pv_str(value, where, limit=120 if not archive else 255)
+    if (value.startswith(".") or value.endswith(".") or re.search(r'[<>:"/\\|?*\x00-\x1f]', value)
+            or NEW_PLAN_RESERVED.fullmatch(value) or (archive and not plain_archive_name(value))):
+        _pv_fail(where, f"{value[:64]!r} is not a plain {'archive' if archive else 'folder'} name")
+    return value
+
+
+def _pv_url(value, where) -> str:
+    _pv_str(value, where)
+    try:
+        parts = urllib.parse.urlsplit(value)
+        host = parts.hostname
+        query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    except ValueError:
+        _pv_fail(where, "is not a URL")
+    if parts.scheme != "https" or not host or parts.username is not None or parts.password is not None or " " in value:
+        _pv_fail(where, "must be an https release page without credentials")
+    if any(NEW_PLAN_QUERY_SECRET.search(k) for k, _ in query):
+        _pv_fail(where, "looks like a signed or personal link; give the public release page")
+    return value
+
+
+def _pv_candidate(c, where) -> dict:
+    _pv_obj(c, where, ("id", "name", "version", "family", "categories", "source", "rights", "cost", "runtime", "skse", "install",
+                       "resources", "ranking", "localization", "dependencies", "conflicts", "generators"))
+    cid = _pv_id(c["id"], f"{where}.id")
+    where = f"candidates: {cid}"
+    _pv_file_name(c["name"], f"{where}.name")
+    _pv_version(c["version"], f"{where}.version")
+    _pv_id(c["family"], f"{where}.family")
+    _pv_list(c["categories"], f"{where}.categories", 64, _pv_id, 1)
+    src = _pv_obj(c["source"], f"{where}.source", ("community", "page_url", "release", "file_id", "file_name", "sha256", "hash_trust"))
+    _pv_id(src["community"], f"{where}.source.community")
+    _pv_url(src["page_url"], f"{where}.source.page_url")
+    _pv_str(src["release"], f"{where}.source.release", limit=128)
+    _pv_str(src["file_id"], f"{where}.source.file_id", limit=128)
+    _pv_file_name(src["file_name"], f"{where}.source.file_name", archive=True)
+    _pv_str(src["sha256"], f"{where}.source.sha256", re.compile(r"[0-9a-f]{64}|unknown"))
+    _pv_enum(src["hash_trust"], f"{where}.source.hash_trust", ("publisher-digest", "owner-verified", "unverified"))
+    if src["sha256"] == "unknown" and src["hash_trust"] != "unverified":
+        _pv_fail(f"{where}.source", "an unknown SHA256 can only be unverified")
+    rights = _pv_obj(c["rights"], f"{where}.rights", ("acquire", "modify", "translate", "redistribute", "evidence"))
+    for key in ("acquire", "modify", "translate", "redistribute"):
+        _pv_enum(rights[key], f"{where}.rights.{key}", ("allowed", "restricted", "unknown"))
+    _pv_evidence(rights["evidence"], f"{where}.rights.evidence",
+                 any(rights[k] != "unknown" for k in ("acquire", "modify", "translate", "redistribute")))
+    _pv_enum(c["cost"], f"{where}.cost", ("free", "paid", "unknown"))
+    rt = _pv_obj(c["runtime"], f"{where}.runtime", ("supports", "status", "evidence"))
+    _pv_list(rt["supports"], f"{where}.runtime.supports", 32, lambda v, w: _pv_str(v, w, NEW_PLAN_RUNTIME, 32))
+    _pv_enum(rt["status"], f"{where}.runtime.status", ("documented", "tested", "unknown"))
+    _pv_evidence(rt["evidence"], f"{where}.runtime.evidence", rt["status"] != "unknown")
+    if rt["status"] != "unknown" and not rt["supports"]:
+        _pv_fail(f"{where}.runtime", "a documented or tested runtime lists the runtimes it supports")
+    skse = _pv_obj(c["skse"], f"{where}.skse", ("plugins", "status", "evidence"))
+    if type(skse["plugins"]) is not bool:
+        _pv_fail(f"{where}.skse.plugins", "must be true or false")
+    _pv_enum(skse["status"], f"{where}.skse.status", ("not-applicable", "documented", "tested", "unknown"))
+    if skse["plugins"] == (skse["status"] == "not-applicable"):
+        _pv_fail(f"{where}.skse", "status not-applicable exactly when the candidate has no SKSE plugin")
+    _pv_evidence(skse["evidence"], f"{where}.skse.evidence", skse["status"] in ("documented", "tested"))
+    inst = _pv_obj(c["install"], f"{where}.install", ("fomod", "choose"))
+    _pv_enum(inst["fomod"], f"{where}.install.fomod", ("none", "answers", "unknown"))
+    _pv_list(inst["choose"], f"{where}.install.choose", 64, lambda v, w: _pv_str(v, w, limit=256))
+    if bool(inst["choose"]) != (inst["fomod"] == "answers"):
+        _pv_fail(f"{where}.install", "choose lists the FOMOD answers exactly when fomod is answers")
+    if c["resources"] != "unknown":
+        res = _pv_obj(c["resources"], f"{where}.resources", NEW_PLAN_BUDGETS + ("basis", "evidence"))
+        for key in NEW_PLAN_BUDGETS:
+            _pv_int(res[key], f"{where}.resources.{key}", 0, NEW_PLAN_ENGINE.get(key, NEW_PLAN_MIB))
+        _pv_enum(res["basis"], f"{where}.resources.basis", ("declared-estimate", "measured"))
+        _pv_evidence(res["evidence"], f"{where}.resources.evidence", True)
+    if c["ranking"] != "unreviewed":
+        rank = _pv_obj(c["ranking"], f"{where}.ranking", NEW_PLAN_RANK + ("reviewed_on", "evidence"))
+        for key in NEW_PLAN_RANK:
+            _pv_int(rank[key], f"{where}.ranking.{key}", 0, 100)
+        _pv_date(rank["reviewed_on"], f"{where}.ranking.reviewed_on")
+        _pv_evidence(rank["evidence"], f"{where}.ranking.evidence", True)
+    loc = _pv_obj(c["localization"], f"{where}.localization", ("zh_tw",))
+    _pv_enum(loc["zh_tw"], f"{where}.localization.zh_tw", ("complete", "partial", "none", "unknown", "not-applicable"))
+
+    def dependency(d, w):
+        _pv_obj(d, w, ("kind", "any_of", "reason"))
+        _pv_enum(d["kind"], f"{w}.kind", ("required", "optional"))
+        _pv_list(d["any_of"], f"{w}.any_of", 32, lambda r, rw: (_pv_obj(r, rw, ("id", "version")), _pv_id(r["id"], f"{rw}.id"),
+                                                                 _pv_version(r["version"], f"{rw}.version")), 1)
+        if any(r["id"] == cid for r in d["any_of"]):
+            _pv_fail(w, "a candidate cannot depend on itself")
+        _pv_str(d["reason"], f"{w}.reason")
+    _pv_list(c["dependencies"], f"{where}.dependencies", 64, dependency)
+
+    def conflict(d, w):
+        _pv_obj(d, w, ("reason",), ("candidate", "family"))
+        if ("candidate" in d) == ("family" in d):
+            _pv_fail(w, "names exactly one candidate or one family")
+        target = _pv_id(d.get("candidate") or d.get("family"), w)
+        if target == (cid if "candidate" in d else c["family"]):
+            _pv_fail(w, "a candidate cannot conflict with itself or its own family")
+        _pv_str(d["reason"], f"{w}.reason")
+    _pv_list(c["conflicts"], f"{where}.conflicts", 64, conflict)
+    _pv_list(c["generators"], f"{where}.generators", 16, _pv_id)
+    return c
+
+
+def plan_candidates(data) -> tuple[dict, dict]:
+    """(catalogue, {id: candidate}) of a validated modops.new-modlist-candidates.v1 file. Duplicate ids, install folder
+    names, archive names or archive hashes refuse the whole file: they would make acquisition or install ambiguous."""
+    _pv_obj(data, "candidates", ("schema", "catalogue", "candidates"))
+    if data["schema"] != NEW_PLAN_CANDIDATES:
+        _pv_fail("candidates.schema", f"must be {NEW_PLAN_CANDIDATES}")
+    cat = _pv_obj(data["catalogue"], "candidates.catalogue", ("id", "qualification", "reviewed_on", "evidence"))
+    _pv_id(cat["id"], "candidates.catalogue.id")
+    _pv_enum(cat["qualification"], "candidates.catalogue.qualification", ("synthetic", "owner-reviewed"))
+    _pv_date(cat["reviewed_on"], "candidates.catalogue.reviewed_on")
+    _pv_evidence(cat["evidence"], "candidates.catalogue.evidence", cat["qualification"] == "owner-reviewed")
+    if not isinstance(data["candidates"], list) or not 1 <= len(data["candidates"]) <= 5000:
+        _pv_fail("candidates.candidates", "must be a list of 1 to 5000 candidates")
+    by_id, seen = {}, {"name": {}, "file_name": {}, "sha256": {}}
+    for i, c in enumerate(data["candidates"]):
+        _pv_candidate(c, f"candidates.candidates[{i}]")
+        if c["id"] in by_id:
+            _pv_fail(f"candidates: {c['id']}", "duplicate candidate id")
+        for what, key in (("name", c["name"].casefold()), ("file_name", c["source"]["file_name"].casefold()), ("sha256", c["source"]["sha256"])):
+            if key == "unknown" and what == "sha256":
+                continue
+            if key in seen[what]:
+                _pv_fail(f"candidates: {c['id']}", f"{what} is also used by {seen[what][key]}")
+            seen[what][key] = c["id"]
+        by_id[c["id"]] = c
+    return cat, by_id
+
+
+def plan_request(data) -> dict:
+    _pv_obj(data, "request", ("schema", "game_runtime", "target_resolution", "required_categories", "optional_categories",
+                              "optional_dependencies", "pins", "exclude", "budgets", "search_limit"))
+    if data["schema"] != NEW_PLAN_REQUEST:
+        _pv_fail("request.schema", f"must be {NEW_PLAN_REQUEST}")
+    _pv_str(data["game_runtime"], "request.game_runtime", NEW_PLAN_RUNTIME, 32)
+    res = _pv_obj(data["target_resolution"], "request.target_resolution", ("width", "height"))
+    for key in ("width", "height"):
+        _pv_int(res[key], f"request.target_resolution.{key}", 1, 100000)
+    _pv_list(data["required_categories"], "request.required_categories", 256, _pv_id, 1)
+    _pv_list(data["optional_categories"], "request.optional_categories", 256, _pv_id)
+    if set(data["required_categories"]) & set(data["optional_categories"]):
+        _pv_fail("request", "a category is either required or optional")
+    _pv_list(data["optional_dependencies"], "request.optional_dependencies", 1024, _pv_id)
+    _pv_list(data["exclude"], "request.exclude", 1024, _pv_id)
+    _pv_list(data["pins"], "request.pins", 256, lambda p, w: (_pv_obj(p, w, ("category", "candidate")), _pv_id(p["category"], f"{w}.category"),
+                                                               _pv_id(p["candidate"], f"{w}.candidate")))
+    pinned = [p["category"] for p in data["pins"]]
+    if len(set(pinned)) != len(pinned):
+        _pv_fail("request.pins", "one pin per category")
+    for p in data["pins"]:
+        if p["category"] not in data["required_categories"] + data["optional_categories"]:
+            _pv_fail("request.pins", f"{p['category']} is not a requested category")
+        if p["candidate"] in data["exclude"]:
+            _pv_fail("request.pins", f"{p['candidate']} is both pinned and excluded")
+    budgets = _pv_obj(data["budgets"], "request.budgets", NEW_PLAN_BUDGETS)
+    for key in NEW_PLAN_BUDGETS:
+        _pv_int(budgets[key], f"request.budgets.{key}", 0, NEW_PLAN_ENGINE.get(key, NEW_PLAN_MIB))
+    _pv_int(data["search_limit"], "request.search_limit", 1, 1_000_000)
+    return data
+
+
+def plan_hardware(data) -> dict:
+    """{origin, gpu, vram_mib, ram_mib, disk_free_mib, display} from a modops.new-modlist-hardware.v1 file or from the
+    `hardware --json` output (modops.hardware.v1, whose GiB values are rounded to 0.1 and are reduced by 0.05 GiB here).
+    A value detection could not read (null, an empty display) refuses the file: unknown is never zero."""
+    if not isinstance(data, dict):
+        _pv_fail("hardware", "must be an object")
+
+    def display(value, where):
+        d = _pv_obj(value, where, ("width", "height", "refresh_hz"))
+        for key in ("width", "height", "refresh_hz"):
+            _pv_int(d[key], f"{where}.{key}", 1, 100000)
+        return {k: d[k] for k in ("width", "height", "refresh_hz")}
+    if data.get("schema") == NEW_PLAN_HARDWARE:
+        _pv_obj(data, "hardware", ("schema", "origin", "gpu", "ram_mib", "disk_free_mib", "display"))
+        _pv_enum(data["origin"], "hardware.origin", ("detected", "owner-declared"))
+        gpu = _pv_obj(data["gpu"], "hardware.gpu", ("name", "vram_mib"))
+        return {"origin": data["origin"], "gpu": _pv_str(gpu["name"], "hardware.gpu.name", limit=256),
+                "vram_mib": _pv_int(gpu["vram_mib"], "hardware.gpu.vram_mib", 0, NEW_PLAN_MIB),
+                "ram_mib": _pv_int(data["ram_mib"], "hardware.ram_mib", 0, NEW_PLAN_MIB),
+                "disk_free_mib": _pv_int(data["disk_free_mib"], "hardware.disk_free_mib", 0, NEW_PLAN_MIB),
+                "display": display(data["display"], "hardware.display")}
+    if data.get("schema") != "modops.hardware.v1":
+        _pv_fail("hardware.schema", f"must be {NEW_PLAN_HARDWARE} or modops.hardware.v1")
+    _pv_obj(data, "hardware", ("schema", "gpu", "other_gpus", "cpu", "ram_gib", "display", "disks_free_gib", "tier", "recommended", "notes"))
+    gpu = _pv_obj(data["gpu"], "hardware.gpu", ("name", "vram_gib"))
+    disks = _pv_obj(data["disks_free_gib"], "hardware.disks_free_gib", ("mo2", "game"))
+    # Fields the planner does not use are still checked exactly as `hardware --json` writes them.
+    if not isinstance(data["other_gpus"], list) or len(data["other_gpus"]) > 64:
+        _pv_fail("hardware.other_gpus", "must be a list of at most 64 GPU names")
+    for i, name in enumerate(data["other_gpus"]):  # identical GPUs repeat their name
+        _pv_str(name, f"hardware.other_gpus[{i}]", limit=256)
+    cpu = _pv_obj(data["cpu"], "hardware.cpu", ("name", "logical_cores"))
+    if not isinstance(cpu["name"], str) or len(cpu["name"]) > 256 or cpu["name"] != cpu["name"].strip():
+        _pv_fail("hardware.cpu.name", "must be a trimmed string of at most 256 characters")
+    _pv_int(cpu["logical_cores"], "hardware.cpu.logical_cores", 0, 4096)
+    _pv_enum(data["tier"], "hardware.tier", tuple(t for _, t in VRAM_TIERS))
+    rec = _pv_obj(data["recommended"], "hardware.recommended", ("texture_resolution", "frame_cap", "max_refresh", "vsync", "borderless"))
+    _pv_enum(rec["texture_resolution"], "hardware.recommended.texture_resolution", ("4K", "2K-4K", "2K", "1K-2K"))
+    for key in ("frame_cap", "max_refresh"):
+        _pv_int(rec[key], f"hardware.recommended.{key}", 0, 100000)
+    for key in ("vsync", "borderless"):
+        if type(rec[key]) is not bool:
+            _pv_fail(f"hardware.recommended.{key}", "must be true or false")
+    _pv_list(data["notes"], "hardware.notes", 16, lambda v, w: _pv_str(v, w))
+
+    def gib(value, where):
+        if type(value) not in (int, float) or not 0 <= value <= NEW_PLAN_MIB / 1024:
+            _pv_fail(where, "must be a number of GiB")
+        return max(0, math.floor((value - 0.05) * 1024))
+    gib(disks["game"], "hardware.disks_free_gib.game")
+    return {"origin": "detected (modops.hardware.v1, 0.1 GiB rounding, reduced by 0.05 GiB)",
+            "gpu": _pv_str(gpu["name"], "hardware.gpu.name", limit=256), "vram_mib": gib(gpu["vram_gib"], "hardware.gpu.vram_gib"),
+            "ram_mib": gib(data["ram_gib"], "hardware.ram_gib"), "disk_free_mib": gib(disks["mo2"], "hardware.disks_free_gib.mo2"),
+            "display": display(data["display"], "hardware.display")}
+
+
+def plan_target(mo2: Path) -> dict:
+    """Read-only look at the MO2 instance the plan is meant for: existing mod folders (names only, nothing opened)."""
+    mods = Path(mo2) / "mods"
+    if not mods.is_dir():
+        raise ModopsError("PLAN_TARGET_INVALID", f"{mo2} is not an MO2 instance (no mods folder)")
+    return {"inspected": True, "mod_folders": sorted(p.name for p in mods.iterdir() if p.is_dir())}
+
+
+def plan_static_reasons(c: dict, req: dict) -> list[str]:
+    """Why a candidate can never be selected under this request, from its own data alone; empty when it can be."""
+    r = []
+    if c["id"] in req["exclude"]:
+        r.append("EXCLUDED_BY_REQUEST")
+    if c["rights"]["acquire"] != "allowed":
+        r.append(f"RIGHTS_ACQUIRE_{c['rights']['acquire'].upper()}: the right to obtain the file is not established")
+    if c["cost"] != "free":
+        r.append(f"COST_{c['cost'].upper()}: FREE_ONLY allows only free files")
+    if c["source"]["hash_trust"] == "unverified":
+        r.append("HASH_UNTRUSTED: no trusted expected SHA256 for the file")
+    rt = c["runtime"]
+    if rt["status"] == "unknown":
+        r.append("RUNTIME_UNKNOWN: game runtime support is not established")
+    elif req["game_runtime"] not in rt["supports"]:
+        r.append(f"RUNTIME_UNSUPPORTED: supports {', '.join(rt['supports'])}, not {req['game_runtime']}")
+    if c["skse"]["status"] == "unknown":
+        r.append("SKSE_UNKNOWN: its SKSE plugins are not qualified for the runtime")
+    if c["install"]["fomod"] == "unknown":
+        r.append("FOMOD_ANSWERS_UNKNOWN: the installer choices are not decided")
+    if c["resources"] == "unknown":
+        r.append("RESOURCES_UNKNOWN: disk, VRAM, RAM or plugin cost is not known")
+    else:
+        for key in NEW_PLAN_BUDGETS:
+            if c["resources"][key] > req["budgets"][key]:
+                r.append(f"OVER_BUDGET: {key} {c['resources'][key]} alone exceeds the budget {req['budgets'][key]}")
+    if c["ranking"] == "unreviewed":
+        r.append("RANKING_UNREVIEWED: no reviewed quality/stability/compatibility scores")
+    return r
+
+
+def plan_search(cands: dict, slots: list, slot_options: list, obligations: dict, budgets: dict, limit: int, eligible_alts, rank,
+                wanted_optional: set, where) -> dict:
+    """Depth-first search over the choice points in priority order: pending dependencies first (oldest first), then the
+    requested categories in request order, each trying its options best-ranked first; at equal rank an option that is already
+    selected comes first, since it installs nothing more. Every dependency obligation names one explicit witness among its
+    alternatives (possibly one selected for another reason); dependency cycles and the install order follow these witness
+    edges only. A complete assignment also has every requested optional dependency as the witness of an optional
+    obligation. The first complete assignment is the plan (unless the tie check below finds a leaner equally ranked one), so a
+    better option is only given up when no complete plan uses it, and a lower-ranked compatible option is taken instead of
+    failing.
+
+    The search then goes on over the equally ranked new options of every choice on a complete assignment's path, and over
+    the equally ranked already-selected alternatives of every dependency whose witness was already selected (another witness
+    edge can change which later choices fit), on the path of every complete assignment found that way too (tie check). Only
+    complete assignments are compared, never partial ones. A candidate set that strictly contains another one
+    found is dropped: it only adds candidates nothing needs. If exactly one candidate set remains, its first assignment is
+    the plan (equivalent assignments differ only in which candidate is credited with a category or dependency); if more
+    remain, the choice is AMBIGUOUS. Every attempt, the tie check included, counts against `limit`; reaching it is
+    SEARCH_LIMIT even when a plan was already found."""
+    selected, order, fam_of, witness = set(), [], {}, []  # witness: (owner, chosen alternative, obligation kind)
+    totals = dict.fromkeys(NEW_PLAN_BUDGETS, 0)
+    pending = []  # (owner, obligation index), in the order they arose
+    state = {"pi": 0, "si": 0, "nodes": 0, "last_fail": "no later choice fits", "tie": None, "equivalent": 0}
+    tried = collections.defaultdict(set)
+    optional_missing = set()
+
+    def fail(cid, why):
+        state["last_fail"] = f"{cid}: {why}"
+        if len(tried[cid]) < 8:
+            tried[cid].add(why)
+    conflict_ids = {cid: {d["candidate"] for d in c["conflicts"] if "candidate" in d} for cid, c in cands.items()}
+    conflict_fams = {cid: {d["family"] for d in c["conflicts"] if "family" in d} for cid, c in cands.items()}
+
+    def conflicting(a, b) -> bool:
+        return (b in conflict_ids[a] or cands[b]["family"] in conflict_fams[a]
+                or a in conflict_ids[b] or cands[a]["family"] in conflict_fams[b])
+
+    def blocked_by(cid):
+        fam = cands[cid]["family"]
+        if fam in fam_of:
+            return f"FAMILY_TAKEN: family {fam} is already provided by {fam_of[fam]}"
+        for other in order:
+            if conflicting(cid, other):
+                return f"CONFLICT: declared conflict with {other}"
+        for key in NEW_PLAN_BUDGETS:
+            if totals[key] + cands[cid]["resources"][key] > budgets[key]:
+                return f"BUDGET_{key.upper()}: {totals[key]} + {cands[cid]['resources'][key]} > {budgets[key]}"
+        return None
+
+    def loop_through(start, goal):
+        """The candidates on a witness path from start to goal, or None: a witness edge goal -> start would close it."""
+        out = collections.defaultdict(list)
+        for owner, alt, _ in witness:
+            out[owner].append(alt)
+        todo, seen = [(start, [start])], {start}
+        while todo:
+            node, path = todo.pop()
+            if node == goal:
+                return path
+            for nxt in out[node]:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    todo.append((nxt, path + [nxt]))
+        return None
+
+    def point():
+        if state["pi"] < len(pending):
+            owner, j = pending[state["pi"]]
+            return ("dep", state["pi"]), eligible_alts(obligations[owner][j]["alts"])
+        if state["si"] < len(slots):
+            return ("slot", state["si"]), slot_options[state["si"]]
+        return None, None
+
+    def arrange(options):
+        return sorted(options, key=lambda o: (o is None, rank(o) if o is not None else (), o not in selected, o or ""))
+
+    def apply(frame, opt) -> bool:
+        kind, idx = frame["point"]
+        new = opt is not None and opt not in selected
+        if new:
+            why = blocked_by(opt)
+            if why:
+                fail(opt, why)
+                return False
+        if kind == "dep":
+            owner, j = pending[idx]
+            loop = loop_through(opt, owner)
+            if loop:
+                text = "DEPENDENCY_CYCLE: this combination of dependency choices loops through " + ", ".join(sorted(loop))
+                for n in sorted(loop):
+                    fail(n, text)
+                return False
+        frame["undo"] = (state["pi"], state["si"], len(pending), len(witness), opt if new else None)
+        frame["chosen"], frame["new"] = opt, new
+        if kind == "dep":
+            witness.append((owner, opt, obligations[owner][j]["kind"]))
+        if new:
+            selected.add(opt)
+            order.append(opt)
+            fam_of[cands[opt]["family"]] = opt
+            for key in NEW_PLAN_BUDGETS:
+                totals[key] += cands[opt]["resources"][key]
+            pending.extend((opt, j) for j in range(len(obligations[opt])))
+        state["pi" if kind == "dep" else "si"] = idx + 1
+        return True
+
+    def revert(frame):
+        pi, si, plen, wlen, added = frame.pop("undo")
+        del pending[plen:]
+        del witness[wlen:]
+        if added:
+            selected.discard(added)
+            order.pop()
+            del fam_of[cands[added]["family"]]
+            for key in NEW_PLAN_BUDGETS:
+                totals[key] -= cands[added]["resources"][key]
+        state["pi"], state["si"] = pi, si
+
+    def advance(frame) -> bool:
+        while frame["i"] < len(frame["options"]):
+            opt = frame["options"][frame["i"]]
+            if frame["tie"] is not None and (opt is None or rank(opt) != frame["tie"] or (opt in selected) == frame["new"]):
+                break  # a frame on a complete plan's path only tries the equally ranked options left of the same kind
+            frame["i"] += 1
+            state["nodes"] += 1
+            if state["nodes"] > limit:
+                raise _PlanReject("SEARCH_LIMIT")
+            if apply(frame, opt):
+                if frame["tie"] is not None:
+                    kind, idx = frame["point"]
+                    state["tie"] = (where(kind, idx, pending), frame["ref"], opt)
+                return True
+        return False
+
+    def on_path():  # the frames of a complete assignment: from now on they only try their ties
+        for f in stack:  # a new option's ties are new options; a reused dependency witness's are other reused witnesses
+            if f["tie"] is None:
+                ties = f["new"] or (f["point"][0] == "dep" and f["chosen"] is not None)
+                f["tie"], f["ref"] = (rank(f["chosen"]) if ties else ()), f["chosen"]
+
+    stack, plans, result = [], {}, None  # plans: the first complete assignment found for each candidate set
+    try:
+        while True:
+            pt, options = point()
+            if pt is None:
+                missing = sorted(wanted_optional - {alt for _, alt, kind in witness if kind == "optional"})
+                if missing:
+                    optional_missing.update(missing)
+                    for cid in missing:
+                        fail(cid, "REQUESTED_OPTIONAL_UNUSED: no selected candidate of this combination has it as the "
+                                  "chosen alternative of an optional dependency it declares")
+                else:
+                    key = frozenset(order)
+                    if key in plans:
+                        state["equivalent"] += 1
+                    else:
+                        plans[key] = {"frames": [dict(f) for f in stack], "order": list(order), "witness": list(witness),
+                                      "edges": sorted({(owner, alt) for owner, alt, _ in witness}), "totals": dict(totals),
+                                      "pending": list(pending), "tie": state["tie"]}
+                    on_path()
+            else:
+                frame = {"point": pt, "options": arrange(options), "i": 0, "tie": None}
+                stack.append(frame)
+                if advance(frame):
+                    continue
+                stack.pop()
+            while stack:
+                top = stack[-1]
+                if top["tie"] is None and top["new"] and len(tried[top["chosen"]]) < 8:  # given up: say what failed after it
+                    tried[top["chosen"]].add(f"NO_COMPLETE_PLAN_WITH_IT: after choosing it, {state['last_fail']}")
+                revert(top)
+                if advance(top):
+                    break
+                stack.pop()
+            else:
+                break
+    except _PlanReject:
+        result = {"status": "SEARCH_LIMIT"}
+    # A candidate set that strictly contains another complete one only adds candidates nothing needs; of the rest, exactly
+    # one set may remain, else the equally ranked choice is ambiguous.
+    minimal = [k for k in plans if not any(other < k for other in plans)]
+    if result is None and len(minimal) == 1:
+        result = {"status": "FOUND"} | plans[minimal[0]] | {"dropped": sorted(set().union(*plans) - minimal[0])}
+    elif result is None and minimal:
+        result = {"status": "AMBIGUOUS", "tie": plans[minimal[1]]["tie"], "plan": sorted(minimal[0]), "other": sorted(minimal[1])}
+    elif result is None:
+        result = {"status": "EXHAUSTED"}
+    result.update(nodes=min(state["nodes"], limit), tried={k: sorted(v) for k, v in tried.items()}, found=bool(plans),
+                  optional_missing=sorted(optional_missing), tie_check={"complete_plans": len(plans) + state["equivalent"],
+                                                                       "candidate_sets": len(plans)})
+    return result
+
+
+def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings: dict, target: dict | None = None) -> dict:
+    """The modops.new-modlist-plan.v1 document for validated inputs. Pure and deterministic: the same input bytes and
+    planner give the same plan bytes. A plan never authorizes acquisition or install; BLOCKED plans select nothing."""
+    blocked = []
+
+    def block(code, detail):
+        blocked.append({"code": code, "detail": detail})
+    budgets = req["budgets"]
+    for key, have in (("vram_mib", hw["vram_mib"]), ("ram_mib", hw["ram_mib"]), ("disk_mib", hw["disk_free_mib"])):
+        if budgets[key] > have:
+            block("BUDGET_EXCEEDS_HARDWARE", f"the {key} budget {budgets[key]} is more than the hardware's {have}")
+    for p in req["pins"]:
+        if p["candidate"] not in cands or p["category"] not in cands[p["candidate"]]["categories"]:
+            block("PIN_INVALID", f"{p['candidate']} is not a catalogue candidate for {p['category']}")
+    for key, code in (("exclude", "EXCLUDE_UNKNOWN"), ("optional_dependencies", "OPTIONAL_UNKNOWN")):
+        for cid in req[key]:
+            if cid not in cands:
+                block(code, f"{cid} is not in the catalogue")
+    wanted_optional = set(req["optional_dependencies"])
+
+    reasons, obligations, optional_skipped = {}, {}, {}
+    for cid, c in sorted(cands.items()):
+        reasons[cid] = plan_static_reasons(c, req)
+        obligations[cid], optional_skipped[cid] = [], []
+        for j, dep in enumerate(c["dependencies"]):
+            alts, bad = [], []
+            for ref in dep["any_of"]:
+                other = cands.get(ref["id"])
+                if other is None:
+                    bad.append(f"{ref['id']} is not in the catalogue")
+                elif other["version"] != ref["version"]:
+                    bad.append(f"{ref['id']} is version {other['version']}, not {ref['version']}")
+                else:
+                    alts.append(ref["id"])
+            if dep["kind"] == "optional":
+                if not any(a in wanted_optional for a in alts):
+                    optional_skipped[cid].append({"any_of": [r["id"] for r in dep["any_of"]], "reason": "optional and not requested"
+                                                  + (f"; {'; '.join(bad)}" if bad else "")})
+                    continue
+                alts = [a for a in alts if a in wanted_optional]
+            if not alts:
+                reasons[cid].append(f"DEPENDENCY_UNRESOLVED: dependency {j}: " + "; ".join(bad))
+                continue
+            obligations[cid].append({"index": j, "kind": dep["kind"], "alts": alts})
+
+    def rank(cid):
+        return tuple(-cands[cid]["ranking"][k] for k in NEW_PLAN_RANK)
+
+    def ranked(ids):
+        return sorted(ids, key=lambda i: (rank(i), i))
+
+    def eligible_alts(alts):
+        return ranked(a for a in alts if not reasons[a])
+
+    changed = True
+    while changed:  # an ineligible dependency or a dependency loop without alternative makes its dependents ineligible
+        changed = False
+        for cid in sorted(cands):
+            if reasons[cid]:
+                continue
+            for ob in obligations[cid]:
+                if not eligible_alts(ob["alts"]):
+                    reasons[cid].append(f"DEPENDENCY_INELIGIBLE: every choice for dependency {ob['index']} ({', '.join(ob['alts'])}) "
+                                        "is ineligible")
+                    changed = True
+                    break
+        if changed:
+            continue
+        live = [cid for cid in sorted(cands) if not reasons[cid]]
+        out = {cid: {e[0] for ob in obligations[cid] for e in [eligible_alts(ob["alts"])] if len(e) == 1} for cid in live}
+        indeg = {cid: len(out[cid]) for cid in live}
+        rev = collections.defaultdict(list)
+        for cid in live:
+            for dep in out[cid]:
+                rev[dep].append(cid)
+        ready = [cid for cid in live if not indeg[cid]]
+        while ready:
+            for cid in rev[ready.pop()]:
+                indeg[cid] -= 1
+                if not indeg[cid]:
+                    ready.append(cid)
+        for cid in live:
+            if indeg[cid]:
+                reasons[cid].append("DEPENDENCY_CYCLE: its required dependencies without an alternative form or lead into a cycle")
+                changed = True
+
+    pins = {p["category"]: p["candidate"] for p in req["pins"]}
+    slots = [(cat, True) for cat in req["required_categories"]] + [(cat, False) for cat in req["optional_categories"]]
+    slot_options, categories = [], []
+    for cat, required in slots:
+        members = sorted(cid for cid, c in cands.items() if cat in c["categories"])
+        allowed = [pins[cat]] if cat in pins else members
+        opts = ranked(cid for cid in allowed if cid in cands and not reasons[cid])
+        if required and not members:
+            block("CATEGORY_ABSENT", f"no catalogue candidate provides the required category {cat}")
+        elif required and not opts:
+            block("CATEGORY_NO_ELIGIBLE_CANDIDATE", f"{cat}: " + "; ".join(
+                f"{m}: {reasons[m][0] if reasons[m] else 'not the pinned candidate'}" for m in members))
+        slot_options.append(opts + ([] if required else [None]))
+        categories.append({"category": cat, "required": required, "members": members, "pinned": pins.get(cat)})
+
+    wanted = wanted_optional & set(cands)
+    for cid in sorted(wanted):  # a requested optional dependency needs an eligible candidate that declares it
+        if reasons[cid]:
+            block("REQUESTED_OPTIONAL_UNUSED", f"{cid} was requested, but it can never be selected: {reasons[cid][0]}")
+        elif not any(not reasons[o] and any(ob["kind"] == "optional" and cid in ob["alts"] for ob in obligations[o]) for o in cands):
+            block("REQUESTED_OPTIONAL_UNUSED", f"{cid} was requested, but no eligible candidate declares it as an optional "
+                  "dependency with a matching version")
+
+    def where(kind, idx, pending):
+        return f"category {slots[idx][0]}" if kind == "slot" else f"a dependency of {pending[idx][0]}"
+
+    search = {"status": "NOT_RUN", "nodes": 0, "tried": {}, "tie_check": {"complete_plans": 0, "candidate_sets": 0}}
+    if not blocked:
+        search = plan_search(cands, slots, slot_options, obligations, budgets, req["search_limit"], eligible_alts, rank, wanted, where)
+        if search["status"] == "SEARCH_LIMIT":
+            block("SEARCH_LIMIT_REACHED", (f"a plan was found, but its equally ranked alternatives were not all checked within "
+                                           if search["found"] else "no plan within ") + f"{req['search_limit']} attempts; raise "
+                  "search_limit or narrow the catalogue (a partial or unchecked plan is never used)")
+        elif search["status"] == "EXHAUSTED" and search["optional_missing"]:
+            block("REQUESTED_OPTIONAL_UNUSED", f"{', '.join(search['optional_missing'])} was requested, but no complete selection "
+                  "has a selected candidate that declares it as an optional dependency with a matching version")
+        elif search["status"] == "EXHAUSTED":
+            block("NO_COMPATIBLE_SELECTION", "every combination breaks a conflict, family, budget or dependency rule: " + "; ".join(
+                f"{cid}: {', '.join(r)}" for cid, r in sorted(search["tried"].items())[:30]))
+        elif search["status"] == "AMBIGUOUS":
+            label, first, other = search["tie"]
+            only_one = sorted(set(search["plan"]) - set(search["other"]))
+            only_other = sorted(set(search["other"]) - set(search["plan"]))
+            block("AMBIGUOUS_CHOICE", f"{label}: {first} and {other} have identical reviewed scores and both lead to a complete "
+                  f"plan with different candidates (only in one: {', '.join(only_one) or 'none'}; only in the other: "
+                  f"{', '.join(only_other) or 'none'}); pin or exclude one, or record a reviewed difference")
+
+    def first_difference(win, lose):
+        for key in NEW_PLAN_RANK:
+            a, b = cands[win]["ranking"][key], cands[lose]["ranking"][key]
+            if a != b:
+                return f"{key} {a} > {b}"
+        return f"identical scores; {win} was already selected"
+
+    why = collections.defaultdict(list)
+    below = collections.defaultdict(list)
+    slot_pick = {}
+    if not blocked:
+        for f in search["frames"]:
+            kind, idx = f["point"]
+            chosen = f["chosen"]
+            if kind == "slot":
+                cat = slots[idx][0]
+                slot_pick[cat] = chosen
+                if chosen is not None:
+                    why[chosen].append(f"fills category {cat} (option {f['options'].index(chosen) + 1} of {len([o for o in f['options'] if o])})")
+                label = f"category {cat}"
+            else:
+                label = f"a dependency of {search['pending'][idx][0]}"
+            if chosen is None:
+                continue
+            for o in f["options"][f["options"].index(chosen) + 1:]:
+                if o and not (f["new"] and rank(o) == rank(chosen)):  # an equally ranked new option was tie-checked
+                    below[o].append(f"RANKED_BELOW: {chosen} is preferred for {label} ({first_difference(chosen, o)})")
+        for owner, dep, kind in search["witness"]:
+            text = f"{'required' if kind == 'required' else 'requested optional'} dependency of {owner}"
+            if text not in why[dep]:
+                why[dep].append(text)
+
+    status = "BLOCKED" if blocked else "SELECTED"
+    chosen_ids = set() if blocked else set(search["order"])
+    order = []
+    edges = [] if blocked else search["edges"]
+    if not blocked:
+        after = collections.defaultdict(set)
+        for owner, dep in edges:
+            after[owner].add(dep)
+        remaining = set(chosen_ids)
+        while remaining:  # dependencies before dependents; among ready ones, by id
+            ready = sorted(cid for cid in remaining if not (after[cid] & remaining))
+            order.append(ready[0])
+            remaining.discard(ready[0])
+
+    rejected = []
+    for cid in sorted(cands):
+        if cid in chosen_ids:
+            continue
+        found = list(reasons[cid]) or [f"SEARCH_{r}" for r in search["tried"].get(cid, [])] + below.get(cid, [])
+        if not found and cid in search.get("dropped", ()):
+            found = ["EQUAL_RANK_NOT_NEEDED: an equally ranked complete plan with it also has every candidate of this plan"]
+        rejected.append({"id": cid, "reasons": found or ["NOT_NEEDED: no requested category or selected dependency uses it"]})
+
+    def res(cid):
+        return cands[cid]["resources"]
+    totals = {key: sum(res(cid)[key] for cid in order) for key in NEW_PLAN_BUDGETS}
+    selected = [{"id": cid, "name": cands[cid]["name"], "version": cands[cid]["version"], "family": cands[cid]["family"],
+                 "categories": cands[cid]["categories"], "why": why[cid],
+                 "ranking": {k: cands[cid]["ranking"][k] for k in NEW_PLAN_RANK},
+                 "runtime": cands[cid]["runtime"]["status"], "skse_plugins": cands[cid]["skse"]["plugins"],
+                 "zh_tw": cands[cid]["localization"]["zh_tw"], "resources": {k: res(cid)[k] for k in NEW_PLAN_BUDGETS + ("basis",)}}
+                for cid in order]
+    acquisition = [{"id": cid, "status": "NOT_ACQUIRED"} | {k: cands[cid]["source"][k] for k in
+                   ("community", "page_url", "release", "file_id", "file_name", "sha256", "hash_trust")} for cid in order]
+    install_inputs = [{"id": cid, "name": cands[cid]["name"], "version": cands[cid]["version"], "archive": cands[cid]["source"]["file_name"],
+                       "sha256": cands[cid]["source"]["sha256"], "fomod": cands[cid]["install"]["fomod"],
+                       "choose": cands[cid]["install"]["choose"], "state": "enable",
+                       "after": sorted(dep for owner, dep in edges if owner == cid)} for cid in order]
+    for entry in categories:
+        entry["selected"] = slot_pick.get(entry["category"]) if not blocked else None
+        if not blocked and entry["selected"] is None:
+            entry["unfilled"] = ("no catalogue candidate provides it" if not entry["members"] else
+                                 "optional; no eligible candidate fits the rest of the plan")
+        del entry["members"]
+    optional_not_included = [{"of": cid} | item for cid in order for item in optional_skipped[cid]]
+
+    plugins = [cid for cid in order if cands[cid]["skse"]["plugins"]]
+    generators = sorted({g for cid in order for g in cands[cid]["generators"]})
+    zh = [{"id": cid, "zh_tw": cands[cid]["localization"]["zh_tw"], "translate_rights": cands[cid]["rights"]["translate"]}
+          for cid in order if cands[cid]["localization"]["zh_tw"] not in ("complete", "not-applicable")]
+    stages = [
+        {"stage": "acquire", "status": "NOT_AUTHORIZED", "detail": "this plan authorizes no download; an entitlement-aware "
+         "downloader is not implemented, and login, CAPTCHA, payment or unclear rights stop for the owner"},
+        {"stage": "verify-archives", "status": "PENDING", "detail": "hash every archive against its expected SHA256 before install"},
+        {"stage": "install", "status": "PENDING", "detail": "install_inputs in install_order with the listed FOMOD answers; "
+         "a plan does not install"},
+        {"stage": "skse-scan", "status": "PENDING" if plugins else "NOT_NEEDED", "items": plugins},
+        {"stage": "plugins-check", "status": "PENDING", "detail": "masters, order and plugin counts of the installed profile"},
+        {"stage": "conflict-review", "status": "NOT_IMPLEMENTED", "detail": "only declared conflicts, families and "
+         "dependencies were applied; record, asset and script conflicts and patches are not analysed"},
+        {"stage": "generators", "status": "PENDING" if generators else "NOT_NEEDED", "items": generators,
+         "detail": "declared by the candidates; only rules.generators entries have a generate stage today"},
+        {"stage": "localization", "status": "PENDING", "items": zh, "detail": "zh-TW strings, fonts, UI and MCM are verified "
+         "on the installed files; catalogue statuses are claims"},
+        {"stage": "runtime-qa", "status": "PENDING", "detail": "resource totals are declared estimates; frame time, VRAM use, "
+         "stability and visual quality are unmeasured until runtime QA on these exact files"}]
+    gaps = ["ACQUISITION_NOT_AUTHORIZED: a plan authorizes no download or install",
+            "ARTIFACTS_NOT_VERIFIED: the planner fetched and hashed no archive; availability is unknown",
+            "CONFLICTS_NOT_ANALYSED: record, asset and script conflicts are outside this planner",
+            "RUNTIME_NOT_QUALIFIED: no frame time, stability or runtime PASS follows from a plan"]
+    if catalogue["qualification"] == "synthetic":
+        gaps.append("CATALOGUE_SYNTHETIC: example data; never acquire or install from this plan")
+    else:
+        gaps.append("CATALOGUE_REVIEW_DECLARED: the owner review is stated by the catalogue, not verified by the planner")
+    documented = [cid for cid in order if cands[cid]["runtime"]["status"] == "documented"]
+    if documented:
+        gaps.append("RUNTIME_DOCUMENTED_ONLY: " + ", ".join(documented))
+    estimates = [cid for cid in order if res(cid)["basis"] == "declared-estimate"]
+    if estimates:
+        gaps.append("RESOURCES_ESTIMATED: " + ", ".join(estimates))
+    if zh:
+        gaps.append("ZH_TW_INCOMPLETE: " + ", ".join(z["id"] for z in zh))
+    target_out = {"inspected": False}
+    if target is None:
+        gaps.append("TARGET_NOT_INSPECTED: no --target-mo2 was given")
+    else:
+        names = {n.casefold() for n in target["mod_folders"]}
+        collisions = [cands[cid]["name"] for cid in order if cands[cid]["name"].casefold() in names]
+        target_out = {"inspected": True, "existing_mod_folders": len(target["mod_folders"]), "collisions": collisions}
+        if target["mod_folders"]:
+            gaps.append(f"TARGET_NOT_EMPTY: {len(target['mod_folders'])} mod folders already exist")
+        if collisions:
+            gaps.append("TARGET_NAME_COLLISION: " + ", ".join(collisions))
+    if blocked:
+        gaps.insert(0, "PLAN_BLOCKED: nothing was selected; see blocked")
+
+    planner_sha = sha256_file(Path(__file__))
+    identity = json.dumps([NEW_PLAN_SCHEMA, planner_sha, bindings, target_out], sort_keys=True).encode("utf-8")
+    return {"schema": NEW_PLAN_SCHEMA, "plan_id": hashlib.sha256(identity).hexdigest(), "status": status,
+            "authorizes_download_or_install": False, "planner": {"command": "plan-new-modlist", "sha256": planner_sha},
+            "inputs": bindings, "catalogue": {k: catalogue[k] for k in ("id", "qualification", "reviewed_on")},
+            "assumptions": {"game_runtime": req["game_runtime"], "target_resolution": req["target_resolution"], "hardware": hw,
+                            "display_matches_target": (hw["display"]["width"], hw["display"]["height"]) ==
+                            (req["target_resolution"]["width"], req["target_resolution"]["height"]),
+                            "budgets": budgets, "category_priority": [c for c, _ in slots],
+                            "ranking_order": list(NEW_PLAN_RANK)},
+            "search": {"status": search["status"], "attempts": search["nodes"], "limit": req["search_limit"],
+                       "tie_check": search["tie_check"]},
+            "blocked": blocked, "target": target_out, "categories": categories, "install_order": order, "selected": selected,
+            "dependencies": [{"from": a, "to": b} for a, b in edges], "optional_dependencies_not_included": optional_not_included,
+            "resource_totals": totals | {"basis": "sum of declared per-candidate figures; not a measurement"},
+            "acquisition": acquisition, "install_inputs": install_inputs, "stages": stages, "gaps": gaps, "rejected": rejected}
+
+
+def _plan_path_key(path) -> str:
+    return os.path.normcase(str(Path(path).resolve()))
+
+
+def _plan_path_spelling(text: str) -> str | None:
+    """Why a Windows path spelling is refused, or None. resolve() keeps a namespace prefix, and Win32 drops a trailing dot or
+    space and reads a later colon as a stream, so such a spelling could name the target, an input or the other destination
+    while comparing as a different path. Ordinary drive, relative and UNC paths pass."""
+    if os.name != "nt":
+        return None
+    if re.match(r"[\\/][\\/?][?.](?:[\\/]|$)", text):
+        return r"uses a Windows device or extended-length namespace prefix (two slashes of either kind, then ? or . and a slash; or \??\)"
+    if ":" in re.sub(r"^[A-Za-z]:", "", text):
+        return "has a colon after the drive (an alternate data stream or device name)"
+    if any(part not in ("", ".", "..") and part[-1] in ". " for part in re.split(r"[\\/]", text)):
+        return "has a name ending in a dot or space, which Windows drops"
+    return None
+
+
+def _plan_namespace_root(path) -> tuple[str, str]:
+    """Compare resolved Windows namespaces, not share aliases. A mapped path resolved to UNC belongs to that share;
+    distinct shares (or a share and a local drive) cannot safely be compared lexically, even for absent output files."""
+    resolved = Path(path).resolve()
+    if resolved.drive.startswith("\\\\"):
+        return "unc", os.path.normcase(resolved.drive)
+    if os.name == "nt":
+        import ctypes
+        kind = ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(resolved.anchor))
+        if kind not in (2, 3, 5, 6):  # removable, fixed, CD-ROM, RAM disk; not an unresolved network drive or unknown root
+            raise ModopsError("PLAN_PATH_UNSUPPORTED", "a mapped or unknown drive did not resolve to a verified namespace; "
+                              "neither output is written")
+    return "local", ""
+
+
+def _plan_file_id(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _plan_dest_problem(path: Path, input_ids: set) -> str | None:
+    """Why the planner must not replace path, or None. An absent path is fine; an existing one must be a plain regular
+    file with a single name that is none of the inputs: a link, reparse point or extra hard link could alias another file."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"cannot be inspected ({exc.strerror or type(exc).__name__})"
+    if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return "is a symbolic link or reparse point"
+    if not stat.S_ISREG(st.st_mode):
+        return "exists and is not a regular file"
+    if st.st_nlink != 1:
+        return f"has {st.st_nlink} hard links, so it may be another name of an input or of a file kept elsewhere"
+    if (st.st_dev, st.st_ino) in input_ids:
+        return "is one of the inputs"
+    return None
+
+
+def plan_write(path: Path, data: bytes, input_ids: set):
+    """Write path through a new, uniquely named temporary file in its folder (created exclusively, so no existing file is
+    opened or clobbered and only that file is removed on failure), then replace path after checking it once more."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".modops-tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        problem = _plan_dest_problem(path, input_ids)
+        if problem:
+            raise ModopsError("PLAN_OUTPUT_UNSAFE", f"{path.name} {problem}; nothing was written there")
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    report().output(path)
+
+
+def plan_destinations(args):
+    """Check the --out and --report destinations of plan-new-modlist before any input is read: never inside --target-mo2,
+    never an input, never each other, never a link or a hard-linked file. main() gets the report writer only once the report
+    destination has passed, so a refused report is never written, not even by the final report. Every path is first checked
+    for a refused Windows spelling, before either writer exists."""
+    for label in ("report", "out", "target_mo2", "candidates", "request", "hardware"):
+        text = getattr(args, label, None)
+        problem = _plan_path_spelling(str(text)) if text else None
+        if problem:
+            raise ModopsError("PLAN_PATH_UNSUPPORTED", f"--{label.replace('_', '-')} {problem}; use an ordinary path")
+    if os.name == "nt":
+        roots = {_plan_namespace_root(text) for label in ("report", "out", "target_mo2", "candidates", "request", "hardware")
+                 if (text := getattr(args, label, None))}
+        if len(roots) > 1:
+            raise ModopsError("PLAN_PATH_UNSUPPORTED", "all paths must resolve within local-drive namespaces or within one "
+                              "UNC share; cross-namespace aliases cannot be verified, so neither output is written")
+    inputs = [(label, Path(getattr(args, label))) for label in ("candidates", "request", "hardware")]
+    input_ids = {fid for _, p in inputs if (fid := _plan_file_id(p))}
+    target = Path(args.target_mo2).resolve() if args.target_mo2 else None
+
+    def check(path, what, others):
+        if target is not None and Path(path).resolve().is_relative_to(target):
+            raise ModopsError("PLAN_OUT_IN_TARGET", f"{what} must not be inside the target MO2 instance; the planner writes "
+                              "nothing there")
+        for other, other_path in others:
+            if _plan_path_key(path) == _plan_path_key(other_path):
+                raise ModopsError("PLAN_OUTPUT_UNSAFE", f"{what} is the same file as {other}")
+        problem = _plan_dest_problem(Path(path), input_ids)
+        if problem:
+            raise ModopsError("PLAN_OUTPUT_UNSAFE", f"{what} {Path(path).name} {problem}")
+
+    def writer(path):
+        return lambda data: plan_write(Path(path), (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8"), input_ids)
+    named = [(f"--{label}", p) for label, p in inputs]
+    if args.report:
+        check(args.report, "--report", named + [("--out", args.out)])
+        args.write_report = writer(args.report)
+    check(args.out, "--out", named)
+    args.write_out = writer(args.out)
+
+
+def cmd_plan_new_modlist(args):
+    """Plan a new modlist from a reviewed candidate catalogue, a request and a hardware description. Writes only --out
+    (and --report), to destinations plan_destinations() has checked."""
+    if not hasattr(args, "write_out"):
+        plan_destinations(args)
+    loaded, bindings = {}, {}
+    for label, path in (("candidates", args.candidates), ("request", args.request), ("hardware", args.hardware)):
+        loaded[label], bindings[label] = plan_input(path, label)
+        report().inputs[str(path)] = bindings[label]["sha256"]  # the bytes parsed, not a second read
+    catalogue, cands = plan_candidates(loaded["candidates"])
+    req = plan_request(loaded["request"])
+    hw = plan_hardware(loaded["hardware"])
+    target = plan_target(Path(args.target_mo2).resolve()) if args.target_mo2 else None
+    plan = plan_new_modlist(catalogue, cands, req, hw, bindings, target)
+    args.write_out(plan)
+    if plan["status"] == "BLOCKED":
+        for b in plan["blocked"]:
+            report().human(b["code"], b["detail"])
+        print(f"{args.out}: BLOCKED, {len(plan['blocked'])} reasons; nothing selected")
+        return
+    report().add("PLAN_SELECTED", "info", args.out, f"{len(plan['install_order'])} candidates for {len(plan['categories'])} categories")
+    for gap in plan["gaps"]:
+        report().add(gap.split(":")[0], "warn", args.out, gap)
+    print(f"{args.out}: SELECTED {len(plan['install_order'])} candidates; the plan authorizes no download or install "
+          f"({len(plan['gaps'])} open gaps listed in the plan)")
+
+
 # ---------------------------------------------------------------- hardware detection and tiers
 
 GPU_CLASS_KEY = r"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
@@ -8717,6 +9777,13 @@ def main(argv=None):
     p = sub.add_parser("plan-modlist"); p.add_argument("--catalog", required=True); p.add_argument("--out", required=True)
     p.add_argument("--hardware", help="hardware JSON (default: detect now)"); p.add_argument("--tier", choices=list(TIER_RESOLUTIONS))
     p.set_defaults(func=cmd_plan_modlist)
+    p = sub.add_parser("plan-new-modlist", help="plan a new modlist from reviewed candidates, a request and hardware; plans only")
+    p.add_argument("--candidates", required=True, help="modops.new-modlist-candidates.v1 JSON")
+    p.add_argument("--request", required=True, help="modops.new-modlist-request.v1 JSON")
+    p.add_argument("--hardware", required=True, help="modops.new-modlist-hardware.v1 JSON or `hardware --json` output")
+    p.add_argument("--out", required=True, help="the modops.new-modlist-plan.v1 JSON to write")
+    p.add_argument("--target-mo2", help="MO2 instance the plan is for; only its mod folder names are read")
+    p.set_defaults(func=cmd_plan_new_modlist, guard=plan_destinations)
     p = sub.add_parser("hardware"); p.add_argument("--json", help="also write the result here"); p.set_defaults(func=cmd_hardware)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
@@ -8743,7 +9810,10 @@ def main(argv=None):
     stage = StageReport(args.cmd)
     _REPORTS.append(stage)
     legacy = 0
+    guard = getattr(args, "guard", None)  # checks the command's destinations first and supplies its report writer
     try:
+        if guard:
+            guard(args)
         legacy = args.func(args) or 0
     except ModopsError as exc:
         print(str(exc), file=sys.stderr)
@@ -8754,7 +9824,14 @@ def main(argv=None):
     finally:
         _REPORTS.remove(stage)
         stage.finished = utc_now()
-        if args.report:
+        if args.report and guard:
+            if getattr(args, "write_report", None):  # absent when the guard refused the report destination
+                try:
+                    args.write_report(stage.to_json())
+                except (ModopsError, OSError) as exc:
+                    print(str(exc), file=sys.stderr)
+                    stage.add("REPORT_NOT_WRITTEN", "error", detail=str(exc))
+        elif args.report:
             Path(args.report).parent.mkdir(parents=True, exist_ok=True)
             Path(args.report).write_text(json.dumps(stage.to_json(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     code = EXIT_CODES[stage.status]

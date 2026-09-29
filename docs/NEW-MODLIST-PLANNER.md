@@ -1,0 +1,115 @@
+# New modlist planner (`plan-new-modlist`)
+
+`python tools/modops.py plan-new-modlist` chooses a **new** modlist from a reviewed candidate catalogue, a request and a hardware description. It is the first missing piece of the whole new-modlist flow (choose, acquire, install, patch, translate, runtime QA). Acquisition, install from a plan, conflict and patch analysis, and runtime qualification are still separate, unfinished work. A plan is not an install list, and it grants no permission to download or install anything.
+
+It is different from `plan-modlist`, which only rebuilds the enabled entries of an existing `config/modlist-catalog.json` for a hardware tier.
+
+**No production catalogue exists.** The repository has no reviewed catalogue of real mods. The candidates in `tests/test_modops_newplan.py` are invented example data for the solver, not recommendations or compatibility facts. Don't fill a real catalogue from them.
+
+```powershell
+python tools/modops.py --report plan-report.json plan-new-modlist --candidates candidates.json --request request.json --hardware hardware.json --out plan.json [--target-mo2 <empty MO2 instance>]
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | `SELECTED`: every required category is filled and the plan is written. Its gaps are listed as report warnings |
+| 3 | `BLOCKED` (NEEDS_HUMAN): the plan is written with `status: BLOCKED`, empty `selected`, `install_order`, `acquisition` and `install_inputs`, and the reasons in `blocked` |
+| 1 | An input or destination was refused (`PLAN_PATH_UNSUPPORTED`, `PLAN_INPUT_INVALID`, `PLAN_TARGET_INVALID`, `PLAN_OUT_IN_TARGET`, `PLAN_OUTPUT_UNSAFE`); no plan is written |
+
+The planner writes only `--out` (and `--report`). It reads the MO2 instance given by `--target-mo2` only to list the names of its mod folders. Without `--target-mo2` it reads no MO2 instance at all.
+
+Every path (`--out`, `--report`, `--target-mo2` and the three inputs) must be spelled as an ordinary drive, relative or UNC path. A Windows device or extended-length namespace prefix (two slashes of either kind, then `?` or `.` and a slash; or `\??\`), a colon after the drive (an alternate data stream) or a name ending in a dot or space (which Windows drops) is refused (`PLAN_PATH_UNSUPPORTED`) before either destination is checked, so neither file is written, not even the report; the refusal goes to stderr only. Such a spelling could name the target, an input or the other destination while comparing as a different path. After resolving links and mapped paths, all six paths must be local-drive paths, or all must use the same UNC server/share root (case-insensitive). Mixing local and UNC paths, or distinct UNC roots, is refused before either writer exists, including absent destinations. Share aliases cannot otherwise be proved different from local inputs, the target or the other output. A mapped or unknown drive whose resolution does not identify its share is also refused. Use one consistent namespace; ordinary local paths on different drives and same-root UNC paths remain supported.
+
+Both destinations are checked before any input is read. Each is refused when it is inside the `--target-mo2` instance (`PLAN_OUT_IN_TARGET`), is the same file as an input or as the other destination (compared after resolving links and case), or already exists as something other than a plain file with a single name: a folder, a symbolic link or reparse point, or a file with more than one hard link (`PLAN_OUTPUT_UNSAFE`). A refused `--report` is never written, not even by the final stage report; the refusal goes to stderr only. When only `--out` is refused, the report records why. An existing file at a refused destination keeps its bytes, and an absent one stays absent. Otherwise an existing plan or report file is replaced. Each file is written to a new, uniquely named temporary file in the same folder, created exclusively so it never opens or overwrites an existing file, and then moved over the destination after one more check. On failure only that temporary file is removed. The checks can't close every race with another process changing the folder between the check and the move.
+
+## Input rules (all three files)
+
+- Each file is read once, up to 16 MiB. The plan and the stage report bind the SHA256 of the exact bytes parsed, so the same data with different whitespace has a different input hash and `plan_id`.
+- The file must be strict UTF-8 JSON with one value: no BOM, duplicate key, NaN, Infinity or number beyond a double, no `null` anywhere, no unpaired surrogate or control character in any string, at most 32 levels deep.
+- Every object has a fixed set of fields. An unknown field (popularity counts such as endorsements or downloads included), a missing field, a wrong type (`true` or `1.0` where an integer is needed) or a value outside its range refuses the file.
+- Unknown facts are written as explicit statuses (`"unknown"`, `"unverified"`, `"unreviewed"`), never as zero, `true` or `null`. A candidate with an unknown key fact stays in the catalogue but can never be selected, and the plan says why.
+
+### Candidates (`modops.new-modlist-candidates.v1`)
+
+```json
+{"schema": "modops.new-modlist-candidates.v1",
+ "catalogue": {"id": "...", "qualification": "synthetic | owner-reviewed", "reviewed_on": "YYYY-MM-DD", "evidence": ["..."]},
+ "candidates": [ ...1 to 5000 candidates... ]}
+```
+
+An `owner-reviewed` catalogue must name its review evidence. The planner records that claim; it does not verify it.
+
+| Candidate field | Content |
+|---|---|
+| `id` | Unique candidate id, `[a-z0-9][a-z0-9._:-]*`. A local name, not a platform whitelist |
+| `name` | MO2 folder name to install into (plain folder name, not a reserved device name); unique ignoring case |
+| `version` | One exact version (no range, wildcard or word such as `latest`) |
+| `family` | Variant family: at most one candidate per family is selected (for example 1K/2K/4K files of one mod) |
+| `categories` | Categories this candidate can fill |
+| `source` | `community` (any id: a site, forum or author page), `page_url` (https release page, no credentials or signed-link parameters), `release`, `file_id`, `file_name` (plain `.7z`/`.zip`/`.rar`, unique), `sha256` (64 lowercase hex, unique, or `unknown`), `hash_trust` (`publisher-digest`, `owner-verified`, `unverified`) |
+| `rights` | `acquire`, `modify`, `translate`, `redistribute`: `allowed`, `restricted` or `unknown`, plus `evidence` for any determination |
+| `cost` | `free`, `paid` or `unknown` (FREE_ONLY: only `free` can be selected) |
+| `runtime` | `supports` (exact runtimes such as `1.7.104`), `status` (`documented`, `tested`, `unknown`), `evidence` |
+| `skse` | `plugins` (true/false), `status` (`not-applicable` exactly when there is no plugin, else `documented`, `tested` or `unknown`), `evidence` |
+| `install` | `fomod` (`none`, `answers`, `unknown`) and `choose` (the FOMOD answers, exactly when `answers`) |
+| `resources` | `"unknown"` or `disk_mib`, `vram_mib`, `ram_mib`, `full_plugins`, `light_plugins`, `basis` (`declared-estimate`, `measured`), `evidence` |
+| `ranking` | `"unreviewed"` or the reviewed scores 0-100 in policy order `quality`, `stability`, `compatibility`, `performance`, `maintenance`, `patch_complexity` (higher is simpler), `zh_tw`, `coherence`, plus `reviewed_on` and `evidence` |
+| `localization` | `zh_tw`: `complete`, `partial`, `none`, `unknown` or `not-applicable` |
+| `dependencies` | `kind` (`required` or `optional`), `any_of` (one or more `{id, version}` alternatives, each bound to an exact catalogue version), `reason` |
+| `conflicts` | `{candidate}` or `{family}` plus `reason`; applied in both directions |
+| `generators` | Generator ids the candidate needs after install (listed in the plan, not run) |
+
+Duplicate candidate ids, folder names, archive names or archive hashes refuse the whole file.
+
+### Request (`modops.new-modlist-request.v1`)
+
+| Field | Content |
+|---|---|
+| `game_runtime` | Exact target runtime, for example `1.7.104` |
+| `target_resolution` | `width`, `height` the plan assumes |
+| `required_categories` | Categories that must all be filled, in priority order |
+| `optional_categories` | Filled when a compatible candidate fits, after the required ones |
+| `optional_dependencies` | Candidate ids to include where a selected candidate declares them as optional; other optional dependencies are listed as not included |
+| `pins` | `{category, candidate}`: the owner's explicit choice for a category |
+| `exclude` | Candidate ids never to select |
+| `budgets` | `disk_mib`, `vram_mib`, `ram_mib` (each at most the hardware's figure), `full_plugins` (at most 254), `light_plugins` (at most 4096). The plugin budgets cover only the planned mods; keep room for the base game and generated outputs |
+| `search_limit` | Maximum number of search attempts (1 to 1,000,000) |
+
+### Hardware
+
+Either `modops.new-modlist-hardware.v1`:
+
+```json
+{"schema": "modops.new-modlist-hardware.v1", "origin": "detected | owner-declared",
+ "gpu": {"name": "...", "vram_mib": 0}, "ram_mib": 0, "disk_free_mib": 0,
+ "display": {"width": 0, "height": 0, "refresh_hz": 0}}
+```
+
+or the `hardware --json` output (`modops.hardware.v1`). Its GiB values are rounded to 0.1, so the planner subtracts 0.05 GiB before converting. A value that detection could not read (`null`, an empty display) refuses the file. The fields the planner doesn't use (`other_gpus`, `cpu`, `tier`, `recommended`, `notes`) are still checked exactly as `hardware` writes them: types, nested fields and allowed values.
+
+## How candidates are chosen
+
+1. **Static eligibility.** A candidate can't be selected when it is excluded, lacks the right to acquire, is not free, has no trusted expected hash, doesn't support the target runtime or has unknown runtime or SKSE status, has undecided FOMOD answers, unknown resources or unreviewed scores, exceeds a budget on its own, or has a required (or requested optional) dependency that is missing, bound to another version, ineligible, or part of a dependency loop with no alternative.
+2. **Ranking.** Options are ordered by the reviewed scores in the order of the [selection policy](development/adaptive-best-available-policy.md), compared criterion by criterion. Names, frameworks and popularity play no part. At identical scores an option that is already selected comes first, because it installs nothing more.
+3. **Search.** A depth-first search fills pending dependencies first, then the categories in request order, and tries the best-ranked option first. It gives up a better option only when no complete plan can use it, and then takes the next compatible one. It enforces families, declared conflicts in both directions, the summed budgets and an acyclic dependency order. Every dependency names one chosen alternative from its `any_of` (possibly one already selected for another reason). The dependency order, cycle checks, `dependencies` and `after` follow these chosen alternatives only, so an alternative that is merely also selected adds no edge. A requested optional dependency counts only as the chosen alternative of an optional dependency that a selected candidate declares; a combination without that isn't complete, and the search goes on to the next one. The first complete assignment is the plan, so earlier categories in the request have priority.
+4. **Ties.** The search then tries the other options with identical scores at each choice of the plan, and at each choice of every complete plan found that way. Where the chosen option is new, these are the other new options; where a dependency's chosen alternative was already selected, they are its other already-selected alternatives, because another dependency edge can change which later choices fit and so which candidates the plan needs. Plans are compared only once they are complete. A complete plan whose candidates strictly include another one's is dropped, because it only adds something nothing needs (`EQUAL_RANK_NOT_NEEDED`). Plans with the same candidates are equivalent: they differ only in which candidate is credited with a category or a dependency. If exactly one set of candidates remains, its first plan is used. If more remain, the choice is `AMBIGUOUS_CHOICE` until a pin, an exclusion or a reviewed difference decides. An option with identical scores that can't complete a plan is no ambiguity. These tie attempts count against `search_limit` too.
+5. **Fail closed.** A required category with no candidate (`CATEGORY_ABSENT`) or no eligible candidate, an exhausted search (`NO_COMPATIBLE_SELECTION`), an ambiguous choice, a budget above the hardware, an unknown pin, exclusion or optional dependency, or a requested optional dependency that no complete selection uses (`REQUESTED_OPTIONAL_UNUSED`) blocks the plan. So does the search limit (`SEARCH_LIMIT_REACHED`), even when a plan was already found but its ties were not all checked. A partial or unchecked plan is never used.
+
+## The plan (`modops.new-modlist-plan.v1`)
+
+- `search`: status, attempts (the tie check included), limit, and `tie_check` (complete plans found and distinct candidate sets among them).
+- `status` (`SELECTED` or `BLOCKED`), `authorizes_download_or_install: false`, `plan_id` (SHA256 over the planner's own hash, the input bindings and the target summary), `inputs` (file name, byte count and SHA256 of each input), `planner` (the SHA256 of `modops.py`).
+- `assumptions`: runtime, target resolution, the normalized hardware, budgets, category priority and ranking order.
+- `categories` (the choice for each requested category), `selected` (with the reasons for each choice and its scores), `install_order` (dependencies first, then by id), `dependencies` (each from a candidate to the chosen alternative of one of its dependencies), `optional_dependencies_not_included`, `resource_totals`, and `rejected` (every other candidate with its reasons).
+- `acquisition` (source identity and expected hash per item, all `NOT_ACQUIRED`) and `install_inputs` (folder name, archive, expected hash, FOMOD answers, `after` dependencies), both in `install_order`, for a later downloader and installer.
+- `stages`: `acquire` (NOT_AUTHORIZED), `verify-archives`, `install`, `skse-scan`, `plugins-check`, `conflict-review` (NOT_IMPLEMENTED), `generators`, `localization` and `runtime-qa`.
+- `gaps`: what the plan does not establish. There is always an acquisition, artifact, conflict and runtime gap, plus the synthetic catalogue, documented-only runtime support, estimated resources, incomplete zh-TW and target findings.
+
+The same input bytes and the same `modops.py` produce byte-identical plans. Resource totals add up the declared per-candidate figures: they prove neither frame time nor VRAM use nor a runtime PASS.
+
+## Not covered yet
+
+- Downloading: there is no entitlement-aware downloader; login, CAPTCHA, payment and unclear rights stop for the owner.
+- Installing from a plan: `install` / `install-list` do not read plans yet.
+- Record, asset and script conflicts and patch generation: only declared conflicts, families and dependencies are applied.
+- Runtime: frame time, stability, visuals and zh-TW coverage need runtime QA on the installed files.

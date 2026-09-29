@@ -2,7 +2,7 @@
 
 政策識別：`ADAPTIVE_BEST_AVAILABLE_POLICY`。
 
-[文件總覽](../README.md) · [來源政策](../MOD-SOURCE-POLICY.md) · [開發契約](../../AGENTS.md) · [治理與權限](../PROJECT_GOVERNANCE.md)
+[專案說明](../../README.md) · [來源政策](../MOD-SOURCE-POLICY.md) · [開發契約與權限](../../AGENTS.md) · [新清單規劃器](../NEW-MODLIST-PLANNER.md)
 
 ## 目標與適用範圍
 
@@ -25,7 +25,9 @@ PBR、BFCO、特定動畫框架、材質系統、UI 或任何現有 MOD 都不�
 7. 繁中支援。
 8. 視覺／玩法整體一致性。
 
-記錄評估日期、版本、證據來源、上述各項結果、未知事項與取捨。比較順序不豁免安全、權利、相依性、成本或回滾門檻；繁中須評估實際字串、字型／字形、介面與相依內容，未知或部分覆蓋不得稱完整。無 runtime 權限時只能做規劃／來源證據評估，不得捏造實機畫質、效能或相容性 PASS。
+記錄評估日期、版本、證據來源、上述各項結果、未知事項與取捨。比較順序不豁免安全、權利、相依性、成本或回滾門檻；繁中須評估實際字串、字型／字形、介面與相依內容，未知或部分覆蓋不得稱完整。未經 runtime 驗證時只能做規劃／來源證據評估，不得捏造實機畫質、效能或相容性 PASS。
+
+`plan-new-modlist` 依此順序逐項比較候選的審查分數，不看名稱、框架或人氣；分數完全相同時不自動決定，須以 pin、排除或有證據的審查差異處理。
 
 ## 重大替換前的必要評估
 
@@ -39,12 +41,12 @@ PBR、BFCO、特定動畫框架、材質系統、UI 或任何現有 MOD 都不�
 
 ## 自動演進與證據保留
 
-在上述評估完成、證據顯示整體明顯較佳且符合當期權限後，Astra 可自動選擇替換、淘汰或重構舊規劃，不因舊框架品牌或歷史偏好要求保留。記錄採用理由、影響範圍、snapshot／rollback 與驗證結果；依唯一現行 MODEL_ROUTING 契約，由 Herdr 分派 Luna 做研究／盤點、Terra 做有界實作／診斷、Sol 做高風險或獨立審查；Astra 整合與最終驗收。禁止 Qwen-family 執行、備援及審查。
+在上述評估完成、證據顯示整體明顯較佳且符合當期權限後，控制者（見 AGENTS.md「Roles」）可自動選擇替換、淘汰或重構舊規劃，不因舊框架品牌或歷史偏好要求保留。記錄採用理由、影響範圍、snapshot／rollback 與驗證結果；審查與模型分工依 AGENTS.md「Roles」，`FINAL_ACCEPT` 屬於 owner。
 
 單一資格化階段內凍結被測版本與設定；版本、相依或內容改變時只重新資格化受影響範圍，不重跑無變更的既有 PASS，也不把舊 PASS 轉授給新 bytes。歷史 PBR／BFCO 等 receipts、失敗與 canaries 保留原樣：它們描述當時證據，不是未來必選清單。既有模型若不支援新方案，須另行有界修改與驗證，不能為選型偏好偽造符合既有 contract 的輸入或弱化回歸。
 
 ## 當期執行界線
 
-本策略更新的是選型與規劃政策，不是 runtime 授權。實際權限依 AGENTS.md 的 active owner authorization 與 `config/project-event-registry.json` safety boundary 交集判定；此文件不再以歷史 ALL_FALSE 記錄覆蓋當期契約。FREE_ONLY、最大 paid spend **USD0** 不變。真實環境 snapshot／backup 本身也需要對應權限，不得以回滾準備為由繞過限制。
+本策略是選型與規劃政策，本身不是 runtime 授權。實際權限以 AGENTS.md 的 Authority、Cost 與 Runtime safety 為準；FREE_ONLY、最大 paid spend **USD0** 不變。
 
-將來執行已評估替換仍必須有相符的 active authority、精確 scope、獨占 ownership、preflight、snapshot／rollback、post-write verification 及 replay safety。保留 `pipeline_not_autorun`、`live_write_prohibited`、Formal Profile／真實存檔保護與獨立 checkpoint 門檻。局部文件更新不是 accepted checkpoint；本政策不重啟已耗盡的 record-metadata lane，不改變 runtime／install／release DEFER。
+執行已評估的替換仍須 snapshot、rollback 路徑、有界執行、寫入後驗證及適用的 runtime 驗證，並保留 `pipeline_not_autorun`、MO2 寫入時的獨占 ownership、replay safety 與正式存檔保護。局部文件更新不是 accepted checkpoint；規劃結果（包括 `plan-new-modlist` 的 SELECTED）也不是下載、安裝或 runtime 授權。舊版以 Event 時期 registry 與 ALL_FALSE 為基礎的界線說明保留於 Git 歷史。
