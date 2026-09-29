@@ -259,6 +259,13 @@ class AcquireTests(unittest.TestCase):
 
     # ------------------------------------------------------------ positive routes, cache, resume
 
+    def test_manifest_paths_with_noncanonical_temp_spelling(self):
+        # CI can supply a short-name TEMP while the manifest resolves it to a long path. Exercise the same lexical
+        # mismatch without requiring short-name creation, special privileges, or weakening the containment assertion.
+        (self.dir / "spelling").mkdir()
+        self.dir = self.dir / "spelling" / ".."
+        self.test_execute_acquires_every_route_and_binds_install_inputs()
+
     def test_execute_acquires_every_route_and_binds_install_inputs(self):
         self.assertEqual(self.make_plan(), 0)
         plan = json.loads((self.dir / "plan.json").read_text(encoding="utf-8"))
@@ -271,7 +278,8 @@ class AcquireTests(unittest.TestCase):
         for entry in man["install_inputs"]:
             data = Path(entry["archive_path"]).read_bytes()
             self.assertEqual((data, entry["sha256"]), (BYTES[entry["id"]], SHA[entry["id"]]))
-            self.assertEqual(Path(entry["archive_path"]).relative_to(self.dir / "cache").parts[:2], ("archives", SHA[entry["id"]]))
+            self.assertEqual(Path(entry["archive_path"]).relative_to((self.dir / "cache").resolve()).parts[:2],
+                             ("archives", SHA[entry["id"]]))
         raw_plan = (self.dir / "plan.json").read_bytes()
         self.assertEqual(man["plan"], {"file": "plan.json", "plan_id": plan["plan_id"], "bytes": len(raw_plan),
                                        "sha256": hashlib.sha256(raw_plan).hexdigest()})
