@@ -41,6 +41,8 @@ Subcommands:
                  into an owned cache, each bound to its expected SHA256; installs nothing
   install-new-modlist re-verify a COMPLETE acquisition, its plan and every archive, then check or (--execute) install it into
                  new plan-scoped mod folders and a new disposable trial profile; runs nothing else
+  audit-new-trial read-only audit of one install receipt: its journal binding, the installed bytes, the trial profile as it
+                 is now and loose-file overlaps by MO2 priority; writes only the report and authorizes nothing
   hardware       detect GPU/VRAM, CPU, RAM, display and free disk space, and derive the planning tier and frame cap
   settings-check compare effective SSE Display Tweaks values with the hardware; --apply writes them only when the owner has none
   status         at most 2 KB of JSON: guarded processes, list hashes, the open cycle, the last verdict, helpers
@@ -173,6 +175,7 @@ class StageReport:
         self.stage, self.started, self.finished = stage, utc_now(), None
         self.inputs, self.outputs, self.findings, self.human_actions, self.rollback = {}, {}, [], [], {}
         self.skipped = False
+        self.sections = {}  # extra top-level report parts of one command (audit-new-trial: "audit"); empty for the others
 
     def add(self, code, severity="info", subject="", detail="", rule=None, escalate=None):
         if severity not in ("info", "warn", "error") or escalate not in (None, "DEFER", "ROLLBACK_FAILED"):
@@ -221,7 +224,7 @@ class StageReport:
     def to_json(self) -> dict:
         return {"schema": "modops.stage-report.v1", "stage": self.stage, "status": self.status, "started": self.started,
                 "finished": self.finished or utc_now(), "inputs": self.inputs, "outputs": self.outputs, "findings": self.findings,
-                "human_actions": self.human_actions, "rollback": self.rollback}
+                "human_actions": self.human_actions, "rollback": self.rollback} | self.sections
 
 
 _REPORTS: list[StageReport] = []
@@ -7466,20 +7469,26 @@ class _PlanReject(Exception):
     pass
 
 
-def plan_input(path, label: str, allow_null: bool = False) -> tuple[object, dict]:
-    """(data, binding) of one planner input, read once and at most 16 MiB; the SHA256 binds the exact bytes parsed.
+def plan_input(path, label: str, allow_null: bool = False, limit: int | None = None, data: bytes | None = None) -> tuple[object, dict]:
+    """(data, binding) of one planner input, read once and at most NEW_PLAN_INPUT_LIMIT (16 MiB, looked up at each call;
+    audit-new-trial reads install receipts up to its own `limit`, and passes the bytes it already read with its own
+    bounded reader as `data`); the SHA256 binds the exact bytes parsed.
     Strict: UTF-8 without BOM, one JSON value, no duplicate key, no NaN/Infinity or number beyond a double, no null (a
     plan, read back by acquire-new-modlist, has some), no unpaired surrogate or control character in any string, at most
     32 levels deep."""
     def reject(why):
         raise ModopsError("PLAN_INPUT_INVALID", f"{label}: {why}")
-    try:
-        with open(path, "rb") as fh:
-            raw = fh.read(NEW_PLAN_INPUT_LIMIT + 1)
-    except OSError as exc:
-        reject(f"cannot read {Path(path).name}: {exc.strerror or type(exc).__name__}")
-    if len(raw) > NEW_PLAN_INPUT_LIMIT:
-        reject(f"larger than {NEW_PLAN_INPUT_LIMIT} bytes")
+    limit = NEW_PLAN_INPUT_LIMIT if limit is None else limit
+    if data is not None:
+        raw = data
+    else:
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read(limit + 1)
+        except OSError as exc:
+            reject(f"cannot read {Path(path).name}: {exc.strerror or type(exc).__name__}")
+    if len(raw) > limit:
+        reject(f"larger than {limit} bytes")
     binding = {"file": Path(path).name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
 
     def pairs(items):
@@ -10244,16 +10253,41 @@ def install_destinations(args):
     named = [(f"--{label.replace('_', '-')}", text) for label in ("report", "target_mo2", "plan", "candidates", "request",
                                                                   "hardware", "manifest") if (text := getattr(args, label, None))]
     named += [("--ini-file", text) for text in args.ini_file]
+    roots = ni_named_roots(named)
+    protected = ni_protected_roots(Path(args.target_mo2))
+    try:  # the manifest's cache, read leniently here only to protect it; the strict read comes later
+        man, _ = plan_input(args.manifest, "manifest")
+        if isinstance(man, dict) and isinstance(man.get("cache"), dict) and isinstance(man["cache"].get("root"), str):
+            if not _plan_path_spelling(man["cache"]["root"]):
+                protected.append(("the acquisition cache", Path(man["cache"]["root"])))
+    except ModopsError:
+        pass
+    inputs = [(f"--{label}", Path(getattr(args, label))) for label in ("plan", "candidates", "request", "hardware", "manifest")]
+    inputs += [("--ini-file", Path(t)) for t in args.ini_file]
+    ni_report_guard(args, "INSTALL", roots, protected, inputs)
+    args.install_guarded = True
+
+
+def ni_named_roots(named: list) -> set:
+    """The namespaces of the given [(label, path text)] once every spelling is ordinary and all of them lie within
+    local-drive namespaces or within one UNC share (an empty set outside Windows)."""
     for label, text in named:
         problem = _plan_path_spelling(str(text))
         if problem:
             ni_fail("PLAN_PATH_UNSUPPORTED", f"{label} {problem}; use an ordinary path")
-    if os.name == "nt":
-        roots = {_plan_namespace_root(text) for _, text in named}
-        if len(roots) > 1:
-            ni_fail("PLAN_PATH_UNSUPPORTED", "all paths must resolve within local-drive namespaces or within one UNC share; "
-                    "cross-namespace aliases cannot be verified, so nothing is written")
-    target = Path(args.target_mo2)
+    if os.name != "nt":
+        return set()
+    roots = {_plan_namespace_root(text) for _, text in named}
+    if len(roots) > 1:
+        ni_fail("PLAN_PATH_UNSUPPORTED", "all paths must resolve within local-drive namespaces or within one UNC share; "
+                "cross-namespace aliases cannot be verified, so nothing is written")
+    return roots
+
+
+def ni_protected_roots(target: Path) -> list:
+    """[(label, root)] that a new-list report never enters, the target MO2 instance first, then the implicit roots: the
+    target's game folder, the configured MO2 instance and game, the game's saves and settings folder and the formal saves
+    baseline folder."""
     protected = [("the target MO2 instance", target)]
     try:
         game = mo2_game_dir(target.resolve())
@@ -10267,61 +10301,73 @@ def install_destinations(args):
         protected.append(("the configured game folder", Path(GAME_DATA).parent))
     protected.append(("the game's saves and settings folder", documents_dir() / "My Games" / "Skyrim Special Edition"))
     protected.append(("the formal saves baseline folder", FORMAL_BASELINE.parent))
-    try:  # the manifest's cache, read leniently here only to protect it; the strict read comes later
-        man, _ = plan_input(args.manifest, "manifest")
-        if isinstance(man, dict) and isinstance(man.get("cache"), dict) and isinstance(man["cache"].get("root"), str):
-            if not _plan_path_spelling(man["cache"]["root"]):
-                protected.append(("the acquisition cache", Path(man["cache"]["root"])))
-    except ModopsError:
-        pass
+    return protected
+
+
+def ni_report_guard(args, prefix: str, roots: set, protected: list, inputs: list):
+    """The report checks of install-new-modlist and audit-new-trial (error codes start with prefix), before any input is
+    parsed and before the report writer exists. Every implicit root (protected after the target) must have an ordinary
+    spelling, be inspectable and lie in the namespace of the given paths (roots). --report must be a .json file outside
+    every protected root, by its normalized logical path, its resolved path and every logical ancestor resolved, and
+    outside any folder whose supplied or resolved ancestry holds an acquisition cache marker, an MO2 instance or a game (a
+    probe that cannot be inspected refuses it), none of the inputs, and no link or hard-linked file. Only then is
+    args.write_report set."""
     for label, root in protected[1:]:
         problem = _plan_path_spelling(str(root))
         if problem:
             ni_fail("PLAN_PATH_UNSUPPORTED", f"{label} {problem}; its aliases cannot be verified, so nothing is written")
         presence = ni_lookup(root)
         if presence == "unknown":
-            ni_fail("INSTALL_OUTPUT_UNSAFE", f"{label} cannot be inspected; its namespace cannot be verified")
+            ni_fail(f"{prefix}_OUTPUT_UNSAFE", f"{label} cannot be inspected; its namespace cannot be verified")
         if os.name == "nt" and presence == "present" and _plan_namespace_root(root) not in roots:
             ni_fail("PLAN_PATH_UNSUPPORTED", f"{label} is in another namespace (local drive or UNC share) than the given paths; "
                     "cross-namespace aliases cannot be verified, so nothing is written")
-    inputs = [(f"--{label}", Path(getattr(args, label))) for label in ("plan", "candidates", "request", "hardware", "manifest")]
-    inputs += [("--ini-file", Path(t)) for t in args.ini_file]
     input_ids = {fid for _, p in inputs if (fid := _plan_file_id(p))}
-    args.install_guarded = True
     if not args.report:
         return
     rp = Path(args.report)
     if rp.suffix.lower() != ".json":
-        ni_fail("INSTALL_OUTPUT_UNSAFE", "--report must name a .json file, so it can never replace an archive, plugin or INI")
-    for label, root in protected:
-        if _acq_within(rp, root):
-            ni_fail("INSTALL_OUTPUT_IN_TARGET", f"--report must not be inside {label}; nothing is written there")
+        ni_fail(f"{prefix}_OUTPUT_UNSAFE", "--report must name a .json file, so it can never replace an archive, plugin or INI")
+    # Every spelling of the report and of its logical ancestors, each as written (normalized) and resolved: a junction
+    # or an alias (8.3 short name) below a protected root must not remove that root's boundary, marker or not.
+    logical = Path(os.path.abspath(rp))
+    try:
+        spellings = {_acq_key(rp), os.path.normcase(str(logical))}
+        for anc in logical.parents:
+            spellings |= {_acq_key(anc), os.path.normcase(str(anc))}
+        bounds = [(label, {_acq_key(root), os.path.normcase(os.path.abspath(root))}) for label, root in protected]
+        resolved_parents = [anc.resolve() for anc in logical.parents]
+    except (OSError, RuntimeError, ValueError):
+        ni_fail(f"{prefix}_OUTPUT_UNSAFE", "--report or a protected root cannot be resolved; no report is written")
+    for label, keys in bounds:
+        if any(s == k or s.startswith(k.rstrip("\\/") + os.sep) for s in spellings for k in keys):
+            ni_fail(f"{prefix}_OUTPUT_IN_TARGET", f"--report must not be inside {label}; nothing is written there")
     def report_probe(path, directory=False):
         try:
             st = os.lstat(win_long(path))
         except FileNotFoundError:
             return False
         except OSError:
-            ni_fail("INSTALL_OUTPUT_UNSAFE", "--report ancestry cannot be inspected; no report is written")
+            ni_fail(f"{prefix}_OUTPUT_UNSAFE", "--report ancestry cannot be inspected; no report is written")
         # An uninspected link may name an instance folder: treat it conservatively as present, without following it.
         return (stat.S_ISDIR(st.st_mode) or _acq_is_link(st)) if directory else True
 
     # Keep the supplied ancestry too: resolving a junction out of an instance must not remove that instance's boundary.
-    for anc in dict.fromkeys((*rp.absolute().parents, *rp.resolve().parents)):
+    for anc in dict.fromkeys((*rp.absolute().parents, *rp.resolve().parents, *resolved_parents)):
         if report_probe(anc / ACQ_CACHE_MARKER):
-            ni_fail("INSTALL_OUTPUT_UNSAFE", "--report must not be inside an acquisition cache")
+            ni_fail(f"{prefix}_OUTPUT_UNSAFE", "--report must not be inside an acquisition cache")
         ini = report_probe(anc / "ModOrganizer.ini")
         mods, profiles = report_probe(anc / "mods", True), report_probe(anc / "profiles", True)
         if ini or (mods and profiles):
-            ni_fail("INSTALL_OUTPUT_IN_TARGET", f"--report must not be inside an MO2 instance ({anc.name})")
+            ni_fail(f"{prefix}_OUTPUT_IN_TARGET", f"--report must not be inside an MO2 instance ({anc.name})")
         if report_probe(anc / "SkyrimSE.exe"):
-            ni_fail("INSTALL_OUTPUT_IN_TARGET", "--report must not be inside a game folder")
+            ni_fail(f"{prefix}_OUTPUT_IN_TARGET", "--report must not be inside a game folder")
     for label, path in inputs:
         if _plan_path_key(rp) == _plan_path_key(path):
-            ni_fail("INSTALL_OUTPUT_UNSAFE", f"--report is the same file as {label}")
+            ni_fail(f"{prefix}_OUTPUT_UNSAFE", f"--report is the same file as {label}")
     problem = _plan_dest_problem(rp, input_ids)
     if problem:
-        ni_fail("INSTALL_OUTPUT_UNSAFE", f"--report {rp.name} {problem}")
+        ni_fail(f"{prefix}_OUTPUT_UNSAFE", f"--report {rp.name} {problem}")
     args.write_report = lambda data: plan_write(rp, plan_json_bytes(data), input_ids)
 
 
@@ -11112,6 +11158,1510 @@ def ni_receipt(ctx, attempt, staged, published, load_order, pre) -> dict:
                       "skse": by_id[i["id"]]["skse"], "inventory": by_id[i["id"]]["inventory"]} for i in ctx.plan["install_inputs"]],
             "modlist_priority": [ctx.folders[c] for c in reversed(ctx.plan["install_order"])], "load_order": load_order,
             "gaps": ni_gaps(ctx, staged), "plan_gaps": ctx.plan["gaps"]}
+
+
+# ---------------------------------------------------------------- audit-new-trial
+# A read-only consumer of one published install-new-modlist receipt: docs/NEW-MODLIST-AUDIT.md. It checks the receipt's
+# shape and journal binding without the current planner, the installed bytes, and the trial profile as it is now, and it
+# inventories loose-file overlaps by the profile's actual MO2 priority. It writes only its report and authorizes nothing.
+
+AUDIT_SCHEMA = "modops.new-trial-audit.v1"
+AUDIT_RECEIPT_KEYS = {"schema", "stage", "status", "runtime_ready", "accepted", "install_id", "attempt", "trial", "target", "plan",
+                      "manifest", "inputs", "installer", "catalogue", "profile", "mods", "modlist_priority", "load_order", "gaps",
+                      "plan_gaps"}
+AUDIT_MOD_KEYS = {"id", "name", "version", "folder", "dir_id", "archive", "fomod", "choices", "after", "plugins", "skse", "inventory"}
+AUDIT_PROFILE_KEYS = {"name", "dir_id", "local_saves", "local_settings", "ini_files", "inventory"}
+AUDIT_PROFILE_LISTS = ("modlist.txt", "plugins.txt", "loadorder.txt")
+AUDIT_PROFILE_MO2 = ("settings.ini", "archives.txt", "lockedorder.txt")  # the other files MO2 itself keeps in a profile
+AUDIT_BASE_DLC = ("DLC: Dawnguard", "DLC: HearthFires", "DLC: Dragonborn")  # MO2's unmanaged entries for the base DLC masters
+AUDIT_MO2_DIRS = re.compile(r"(?im)^[ \t]*(base_directory|mod_directory|profiles_directory|overwrite_directory)[ \t]*=[ \t]*\S")
+AUDIT_SHOWN = 100  # findings per code; the audit section counts all of them and lists every overlap up to AUDIT_OVERLAPS
+AUDIT_OVERLAPS = 20000
+# Every field install-new-modlist writes per journal event. BEGIN needs only its first four (an attempt interrupted while
+# it began is still an attempt); every other event has exactly its fields.
+AUDIT_EVENTS = {"BEGIN": ("event", "schema", "install_id", "attempt", "plan_sha256", "manifest_sha256", "installer_sha256",
+                          "profile", "mods", "work_id", "prestate_sha256", "time"),
+                "RECOVERED": ("event", "attempt", "journal_sha256", "removed"),
+                "PUBLISH": ("event", "kind", "name", "dir_id", "inventory"), "PUBLISHED": ("event", "name"),
+                "VERIFIED": ("event", "receipt_sha256"), "COMMITTED": ("event", "receipt_sha256"),
+                "ROLLED_BACK": ("event", "code", "detail", "removed"),
+                "ROLLBACK_FAILED": ("event", "code", "detail", "removed", "kept")}
+# What a changed observation at the second reading makes FAIL, and which layer verdicts it invalidates
+AUDIT_DRIFT = {"input": ("input_integrity", ("content_integrity", "profile", "plugin_order", "loose_layer", "container_layer",
+                                             "record_layer", "plan_mapping", "candidate_declarations")),
+               "profile": ("profile", ("plugin_order", "loose_layer")),
+               "content": ("content_integrity", ("plugin_order", "loose_layer", "container_layer", "record_layer", "plan_mapping",
+                                                 "candidate_declarations")),
+               "mo2_ini": (None, ("content_integrity", "profile", "plugin_order", "loose_layer", "container_layer", "record_layer")),
+               "overwrite": (None, ("loose_layer",)),
+               "listing": (None, ())}
+
+
+class _AuditShape(Exception):
+    """A file that is not the plain file, or not within the size, that the audit reads there."""
+
+
+class _AuditChanged(Exception):
+    """A file that became another object or another size while the audit read it."""
+
+
+class _AuditBytes:
+    """The verified bytes of one file, for a reader that asks a path only for its name, size and bytes."""
+
+    def __init__(self, name: str, data: bytes):
+        self.name, self._data, self.st_size = name, data, len(data)
+
+    def stat(self):
+        return self  # only st_size is asked for
+
+    def read_bytes(self) -> bytes:
+        return self._data
+
+
+def audit_charge(hashes: list, n: int, what: str):
+    """Charge n bytes against the --max-hash-mib budget (hashes[0]) before any of them is read: a read that would exceed
+    it is refused, and nothing of it is read."""
+    if n > hashes[0]:
+        ni_fail("AUDIT_LIMIT", f"reading {what} ({n} bytes) would exceed --max-hash-mib; it is not read, and nothing more is read")
+    hashes[0] -= n
+
+
+def audit_read(path: Path, hashes: list, limit: int, what: str, follow: bool = False, single: bool = True) -> bytes:
+    """The bytes of one file, charged against the byte budget before anything is read, then read with a bound: at most
+    the size inspected before opening, from that same file object, which must still have that size afterwards. Without
+    follow the file must be a plain file (single: with one name), never a link or reparse point; with follow (a supplied
+    --plan or --candidates) the path is followed. Raises _AuditShape, _AuditChanged, OSError, or AUDIT_LIMIT."""
+    st = os.stat(win_long(path)) if follow else os.lstat(win_long(path))
+    if (not follow and (_acq_is_link(st) or (single and st.st_nlink != 1))) or not stat.S_ISREG(st.st_mode):
+        raise _AuditShape("is a link, a reparse point, a file with another name or not a plain file")
+    if st.st_size > limit:
+        raise _AuditShape(f"is larger than {limit} bytes")
+    audit_charge(hashes, st.st_size, what)
+    with open(win_long(path), "rb") as fh:
+        before = os.fstat(fh.fileno())
+        data = fh.read(st.st_size)
+        after = os.fstat(fh.fileno())
+    if (before.st_dev, before.st_ino) != (st.st_dev, st.st_ino) or before.st_size != st.st_size or len(data) != st.st_size \
+            or after.st_size != st.st_size:
+        raise _AuditChanged("changed or was replaced while it was read")
+    return data
+
+
+def audit_digest(path: Path, size: int) -> str:
+    """SHA256 of exactly size bytes of one file (already charged), read in blocks from one handle that must keep that size:
+    a file that grows or shrinks while it is read raises _AuditChanged and is never read past size."""
+    h = hashlib.sha256()
+    with open(win_long(path), "rb") as fh:
+        if os.fstat(fh.fileno()).st_size != size:
+            raise _AuditChanged("changed size while it was read")
+        left = size
+        while left:
+            block = fh.read(min(left, 1 << 20))
+            if not block:
+                raise _AuditChanged("shrank while it was read")
+            h.update(block)
+            left -= len(block)
+        if os.fstat(fh.fileno()).st_size != size:
+            raise _AuditChanged("grew while it was read")
+    return h.hexdigest()
+
+
+def _audit_hex(value, digits: int = 64) -> bool:
+    return isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{digits}}}", value) is not None
+
+
+def _audit_count(value) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _audit_strings(value) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _audit_object(value, keys) -> bool:
+    return isinstance(value, dict) and set(value) == set(keys)
+
+
+def _audit_dir_id(value) -> bool:
+    return isinstance(value, list) and len(value) == 2 and all(_audit_count(v) for v in value)
+
+
+def audit_inventory_problem(inv) -> str | None:
+    """Why inv is not an installer inventory ({"files": {rel: [bytes, sha256]}, "dirs": [rel]}, sorted, every path a plain
+    relative Windows path written with '/', every folder on the way listed, no two names Windows stores as one), or None."""
+    if not ni_valid_inventory(inv):
+        return "is not an inventory"
+    files, dirs = inv["files"], inv["dirs"]
+    if list(files) != sorted(files) or dirs != sorted(set(dirs)) or len({ni_key(d.split("/")) for d in dirs}) != len(dirs):
+        return "is not sorted or repeats a folder"
+    if any(not _audit_count(size) or not _audit_hex(sha) for size, sha in files.values()):
+        return "has a malformed size or SHA256"
+    try:
+        entries = [(ni_member(rel, "inventory"), False) for rel in files] + [(ni_member(rel, "inventory"), True) for rel in dirs]
+        ni_layout(entries, "inventory")
+    except ModopsError:
+        return "has a path that is not a plain relative Windows path, or two paths that are one name on Windows"
+    if any("/".join(parts) != rel for (parts, _), rel in zip(entries, [*files, *dirs])):
+        return "has a path that is not written with '/'"
+    if not {"/".join(parts[:i]) for parts, _ in entries for i in range(1, len(parts))} <= set(dirs):
+        return "has a file or folder whose folder is not listed"
+    return None
+
+
+def audit_receipt_problem(r, mo2: Path, iid: str) -> str | None:
+    """Why r is not a COMPLETE modops.new-modlist-install.v1 receipt of the installation iid in mo2, checked field by field
+    with exact key sets and types, or None. What the installer derives without a plan is derived again: the installation
+    id, every folder name, dependencies before dependents, the MO2 priority and the load order's plugin set."""
+    if not _audit_object(r, AUDIT_RECEIPT_KEYS):
+        return "has unknown or missing fields"
+    if (r["stage"], r["status"]) != ("install", "COMPLETE") or r["runtime_ready"] is not False or r["accepted"] is not False:
+        return "is not a COMPLETE install stage with runtime_ready and accepted exactly false"
+    if r["install_id"] != iid or not isinstance(r["attempt"], str) or not NI_ATTEMPT.fullmatch(r["attempt"]):
+        return "names another installation id than its folder, or a malformed attempt"
+    if not isinstance(r["trial"], str) or not NI_LABEL.fullmatch(r["trial"]) or NEW_PLAN_RESERVED.fullmatch(r["trial"]):
+        return "has a malformed trial label"
+    t = r["target"]
+    if not _audit_object(t, ("mo2", "prestate_mod_folders")) or not isinstance(t["mo2"], str) \
+            or not _audit_strings(t["prestate_mod_folders"]):
+        return "has a malformed target"
+    if os.path.normcase(t["mo2"]) != os.path.normcase(str(mo2)):
+        return "was installed into another MO2 instance than --target-mo2"
+    p, man, inp, cat = r["plan"], r["manifest"], r["inputs"], r["catalogue"]
+    if not _audit_object(p, ("plan_id", "bytes", "sha256")) or not _audit_hex(p["plan_id"]) or not _audit_count(p["bytes"]) \
+            or not _audit_hex(p["sha256"]) or not _audit_object(man, ("bytes", "sha256")) or not _audit_count(man["bytes"]) \
+            or not _audit_hex(man["sha256"]):
+        return "has a malformed plan or manifest binding"
+    if not _audit_object(inp, ("candidates", "request", "hardware")) or not all(
+            _audit_object(b, ("file", "bytes", "sha256")) and isinstance(b["file"], str) and _audit_count(b["bytes"])
+            and _audit_hex(b["sha256"]) for b in inp.values()):
+        return "has malformed input bindings"
+    if not _audit_object(r["installer"], ("command", "sha256")) or r["installer"]["command"] != "install-new-modlist" \
+            or not _audit_hex(r["installer"]["sha256"]):
+        return "has a malformed installer binding"
+    if not _audit_object(cat, ("id", "qualification", "reviewed_on")) or not all(isinstance(v, str) for v in cat.values()) \
+            or cat["qualification"] != "owner-reviewed":
+        return "has a malformed catalogue, or one that is not owner-reviewed (a synthetic catalogue is never installed)"
+    identity = json.dumps([NI_RECEIPT, p["sha256"], r["trial"], os.path.normcase(str(mo2))]).encode("utf-8")
+    if hashlib.sha256(identity).hexdigest()[:12] != iid:
+        return "is not bound to its installation id (plan SHA256, trial label and target)"
+    mods = r["mods"]
+    if not isinstance(mods, list) or not 1 <= len(mods) <= 5000:
+        return "has no mods list"
+    ids, keys = [], set()
+    for n, m in enumerate(mods):
+        where = f"mods[{n}]"
+        if not _audit_object(m, AUDIT_MOD_KEYS) or not isinstance(m["id"], str) or not NEW_PLAN_ID.fullmatch(m["id"]) \
+                or not isinstance(m["name"], str) or not isinstance(m["version"], str) or not NEW_PLAN_VERSION.fullmatch(m["version"]):
+            return f"{where} has unknown or missing fields, or a malformed id, name or version"
+        try:
+            folder = check_mod_name(f"{m['name']} -nm-{iid}")
+        except ModopsError:
+            return f"{where} names no plain mod folder"
+        if m["folder"] != folder or name_key(folder) in keys or m["id"] in ids:
+            return f"{where} has another folder than the installer computes (<name> -nm-<id>), or repeats a mod"
+        a = m["archive"]
+        if not _audit_dir_id(m["dir_id"]) or not _audit_object(a, ("file_name", "sha256")) or not isinstance(a["file_name"], str) \
+                or not _audit_hex(a["sha256"]):
+            return f"{where} has a malformed folder id or archive"
+        if m["fomod"] not in ("none", "answers") or not _audit_strings(m["choices"]) or bool(m["choices"]) != (m["fomod"] == "answers"):
+            return f"{where} has malformed FOMOD answers"
+        if not _audit_strings(m["after"]) or m["after"] != sorted(set(m["after"])) or not set(m["after"]) <= set(ids):
+            return f"{where} has dependencies that are not earlier mods of this receipt"
+        if not isinstance(m["plugins"], list) or not all(
+                _audit_object(pl, ("name", "masters", "esm", "light")) and isinstance(pl["name"], str) and _audit_strings(pl["masters"])
+                and type(pl["esm"]) is bool and type(pl["light"]) is bool for pl in m["plugins"]):
+            return f"{where} has malformed plugin records"
+        if not isinstance(m["skse"], list) or not all(_audit_object(d, ("file", "verdict", "detail")) and all(
+                isinstance(v, str) for v in d.values()) for d in m["skse"]):
+            return f"{where} has malformed SKSE records"
+        why = audit_inventory_problem(m["inventory"])
+        if why or "meta.ini" not in m["inventory"]["files"]:
+            return f"{where} inventory {why or 'has no meta.ini'}"
+        ids.append(m["id"])
+        keys.add(name_key(folder))
+    pr = r["profile"]
+    if not _audit_object(pr, AUDIT_PROFILE_KEYS) or pr["local_saves"] is not True or pr["local_settings"] is not True \
+            or not _audit_dir_id(pr["dir_id"]) or not isinstance(pr["name"], str) or audit_inventory_problem(pr["inventory"]):
+        return "has a malformed profile record"
+    try:
+        if pr["name"] != check_mod_name(f"{r['trial']} -nm-{iid}"):
+            return "has another trial profile than the installer computes (<trial> -nm-<id>)"
+    except ModopsError:
+        return "names no plain profile folder"
+    ini = pr["ini_files"]
+    if not isinstance(ini, list) or not all(
+            _audit_object(e, ("name", "source", "bytes", "sha256")) and e["name"] in NI_INI_NAMES.values()
+            and isinstance(e["source"], str) and _audit_count(e["bytes"]) and _audit_hex(e["sha256"]) for e in ini) \
+            or [e["name"] for e in ini] != sorted({e["name"] for e in ini}):
+        return "has malformed profile INI bindings"
+    if r["modlist_priority"] != [m["folder"] for m in reversed(mods)]:
+        return "has another MO2 priority than its install order (later mods win)"
+    plugins = [pl["name"] for m in mods for pl in m["plugins"]]
+    if not _audit_strings(r["load_order"]) or sorted(map(name_key, r["load_order"])) != sorted(map(name_key, plugins)) \
+            or len(set(map(name_key, plugins))) != len(plugins):
+        return "has a load order that is not exactly its plugins"
+    if not _audit_strings(r["gaps"]) or not _audit_strings(r["plan_gaps"]):
+        return "has malformed gaps"
+    return None
+
+
+def audit_journal(state: dict, r: dict, sha: str) -> str:
+    """The receipt's attempt journal must be exactly what the installer writes for it: BEGIN for this plan, manifest,
+    installer build, profile and folders; RECOVERED records only; then one PUBLISH and PUBLISHED per folder in install
+    order and the profile last, with the receipt's folder ids and inventories; VERIFIED with the receipt's SHA256; then
+    COMMITTED with it, or nothing (the commit point interrupted). Returns the last event."""
+    a = state["attempts"].get(r["attempt"])
+    events = a["events"] if a else []
+    if not events:
+        ni_fail("AUDIT_RECEIPT_UNBOUND", f"{r['attempt']} has no journal, so nothing binds receipt.json")
+    expect = {"plan_sha256": r["plan"]["sha256"], "manifest_sha256": r["manifest"]["sha256"],
+              "installer_sha256": r["installer"]["sha256"], "profile": r["profile"]["name"], "mods": [m["folder"] for m in r["mods"]]}
+    if any(events[0].get(k) != v for k, v in expect.items()):
+        ni_fail("AUDIT_JOURNAL_MISMATCH", f"{r['attempt']}/journal.jsonl began another installation (plan, manifest, installer, "
+                "profile or folders differ from the receipt)")
+    i = 1
+    while i < len(events) and events[i]["event"] == "RECOVERED":
+        i += 1
+    published = [("mod", m["folder"], m["dir_id"], m["inventory"]) for m in r["mods"]]
+    published.append(("profile", r["profile"]["name"], r["profile"]["dir_id"], r["profile"]["inventory"]))
+    for kind, name, dir_id, inv in published:
+        ev, done = (events[i:i + 2] + [{}, {}])[:2]
+        if (ev.get("event"), ev.get("kind"), ev.get("name"), ev.get("dir_id"), ev.get("inventory")) != ("PUBLISH", kind, name, dir_id, inv) \
+                or (done.get("event"), done.get("name")) != ("PUBLISHED", name):
+            ni_fail("AUDIT_JOURNAL_MISMATCH", f"{r['attempt']}/journal.jsonl did not publish {ni_label(kind, name)} with the "
+                    "receipt's folder id and inventory, in install order")
+        i += 2
+    tail = [e["event"] for e in events[i:]]
+    if tail not in (["VERIFIED"], ["VERIFIED", "COMMITTED"]) or {e.get("receipt_sha256") for e in events[i:]} != {sha}:
+        ni_fail("AUDIT_RECEIPT_UNBOUND", f"receipt.json (SHA256 {sha}) is not the receipt its attempt's journal bound: VERIFIED "
+                "and then COMMITTED with that SHA256, or a journal that ends at VERIFIED with it")
+    return tail[-1]
+
+
+def audit_json_value(line: bytes):
+    """One JSON value of a journal line, strictly: UTF-8 without a byte order mark, no duplicate key, no NaN or Infinity.
+    Raises _AuditShape."""
+    def pairs(items):
+        obj = {}
+        for key, value in items:
+            if key in obj:
+                raise _AuditShape(f"repeats the key {key[:40]!r}")
+            obj[key] = value
+        return obj
+
+    def constant(text):
+        raise _AuditShape(f"has {text}, which is no JSON number")
+    try:
+        return json.loads(line.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise _AuditShape("is not one JSON value in UTF-8") from None
+
+
+def audit_event_problem(ev, n: int, prev, attempt: str, iid: str, names: dict) -> str | None:
+    """Why one parsed journal line is not an event install-new-modlist writes for this attempt at this place, or None:
+    BEGIN first and only first; each event with exactly its fields and their types; RECOVERED only directly after BEGIN,
+    naming another attempt folder of this installation and the SHA256 of its journal; PUBLISH only for this installation's
+    folder names."""
+    if not isinstance(ev, dict) or not isinstance(ev.get("event"), str) or ev["event"] not in AUDIT_EVENTS:
+        return "is not a journal event install-new-modlist writes"
+    kind, fields = ev["event"], set(AUDIT_EVENTS[ev["event"]])
+    if not set(ev) <= fields:
+        return f"is a {kind} event with fields install-new-modlist never writes"
+    if (n == 0) != (kind == "BEGIN"):
+        return "is not a BEGIN event first, or a second BEGIN event"
+    if kind == "BEGIN":
+        if (ev.get("schema"), ev.get("install_id"), ev.get("attempt")) != (NI_JOURNAL, iid, attempt):
+            return "is not the BEGIN event of this installation and attempt"
+        typed = {"plan_sha256": _audit_hex, "manifest_sha256": _audit_hex, "installer_sha256": _audit_hex,
+                 "prestate_sha256": _audit_hex, "profile": lambda v: isinstance(v, str), "time": lambda v: isinstance(v, str),
+                 "mods": _audit_strings, "work_id": _audit_dir_id}
+        return next((f"is a BEGIN event with a malformed {k}" for k, ok in typed.items() if k in ev and not ok(ev[k])), None)
+    if set(ev) != fields:
+        return f"is a {kind} event without all the fields install-new-modlist writes"
+    if kind == "RECOVERED":
+        if prev not in ("BEGIN", "RECOVERED"):
+            return "is a RECOVERED event that does not directly follow BEGIN"
+        if not isinstance(ev["attempt"], str) or not NI_ATTEMPT.fullmatch(ev["attempt"]) or ev["attempt"] == attempt:
+            return "is a RECOVERED event that names no other attempt folder of this installation"
+        if not _audit_hex(ev["journal_sha256"]) or not _audit_strings(ev["removed"]):
+            return "is a RECOVERED event without the recovered journal's SHA256 or the list of removed folders"
+    elif kind == "PUBLISH":
+        name = ev["name"] if isinstance(ev["name"], str) else None
+        if not ((ev["kind"] == "mod" and name in names["mods"]) or (ev["kind"] == "profile" and name == names["profile"])) \
+                or not _audit_dir_id(ev["dir_id"]) or audit_inventory_problem(ev["inventory"]):
+            return "is a PUBLISH event of another folder, or with a malformed folder id or inventory"
+    elif kind == "PUBLISHED":
+        if not isinstance(ev["name"], str):
+            return "is a PUBLISHED event without a folder name"
+    elif kind in ("VERIFIED", "COMMITTED"):
+        if not _audit_hex(ev["receipt_sha256"]):
+            return f"is a {kind} event whose receipt digest is not a SHA256"
+    elif not isinstance(ev["code"], str) or not isinstance(ev["detail"], str) or not _audit_strings(ev["removed"]) \
+            or not _audit_strings(ev.get("kept", [])):
+        return f"is a {kind} event with a malformed code, detail or folder list"
+    return None
+
+
+def audit_journal_events(raw: bytes, attempt: str, iid: str, names: dict) -> tuple[list, bool]:
+    """(events, torn) of one attempt's journal bytes, parsed for the audit more strictly than the installer's replay
+    reader (which is unchanged): one JSON object per line and no empty line, each event checked by audit_event_problem. A
+    last line without its newline (a crash while writing it) is dropped and reported, as the installer drops it."""
+    lines = raw.split(b"\n")
+    torn = lines[-1] != b""
+    events = []
+    for n, line in enumerate(lines[:-1]):
+        try:
+            ev = audit_json_value(line)
+        except _AuditShape as exc:
+            ni_fail("AUDIT_STATE_INVALID", f"{attempt}/journal.jsonl line {n + 1} {exc}")
+        why = audit_event_problem(ev, n, events[-1]["event"] if events else None, attempt, iid, names)
+        if why:
+            ni_fail("AUDIT_STATE_INVALID", f"{attempt}/journal.jsonl line {n + 1} {why}")
+        events.append(ev)
+    return events, torn
+
+
+def audit_state_observe(root: Path, budget: list, hashes: list, raw: dict | None = None) -> dict:
+    """What of the state folder decides the verdict, read without following anything: its folder id, every entry name,
+    and for each attempt folder its id and its journal's SHA256 (None while it has none). Every journal read is charged
+    against the byte budget and bounded. raw, when given, receives each journal's bytes. Raises _AuditShape,
+    _AuditChanged, OSError or AUDIT_LIMIT."""
+    st = os.lstat(win_long(root))
+    if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+        raise _AuditShape("the state folder is a link, a reparse point or not a folder")
+    with os.scandir(win_long(root)) as it:
+        entries = sorted(e.name for e in it)
+    budget[0] -= len(entries)
+    if budget[0] < 0:
+        ni_fail("AUDIT_LIMIT", "the trial has more folder entries than --max-files allows; nothing more is read")
+    out = {"id": [st.st_dev, st.st_ino], "entries": entries, "attempts": {}}
+    for name in entries:
+        if not NI_ATTEMPT.fullmatch(name):
+            continue
+        ast = os.lstat(win_long(root / name))
+        if _acq_is_link(ast) or not stat.S_ISDIR(ast.st_mode):
+            raise _AuditShape(f"{name} is a link, a reparse point or not a folder")
+        try:
+            data = audit_read(root / name / "journal.jsonl", hashes, NI_JOURNAL_LIMIT, f"{name}/journal.jsonl")
+        except FileNotFoundError:
+            data = None  # stopped before its journal existed
+        out["attempts"][name] = {"id": [ast.st_dev, ast.st_ino], "journal": None if data is None else hashlib.sha256(data).hexdigest()}
+        if raw is not None:
+            raw[name] = data
+    return out
+
+
+def audit_state(seen: dict, raw: dict, iid: str, names: dict, committed: str) -> dict:
+    """The audit's own reading of the observed state folder: every journal parsed strictly; which attempts are unresolved
+    (no COMMITTED or ROLLED_BACK, not the receipt's attempt, and not recovered by a RECOVERED event whose attempt and digest
+    name exactly its present journal); abandoned attempts (no events); unknown entries. A RECOVERED event whose attempt is
+    present with other journal bytes refuses the audit; one whose attempt is not there proves nothing and is reported."""
+    if not any(n.casefold() == "receipt.json" for n in seen["entries"]):
+        ni_fail("AUDIT_SNAPSHOT_CHANGED", "receipt.json changed while it was read")
+    out = {"attempts": {}, "unresolved": [], "unknown": [], "abandoned": [], "torn": [], "recovered": {}, "dangling": []}
+    for name in seen["entries"]:
+        if name.casefold() == "receipt.json":
+            continue
+        if name not in seen["attempts"]:
+            out["unknown"].append(name)
+            continue
+        events, torn = ([], False) if raw[name] is None else audit_journal_events(raw[name], name, iid, names)
+        out["attempts"][name] = {"events": events, "sha": seen["attempts"][name]["journal"]}
+        if torn:
+            out["torn"].append(name)
+    refs = {}
+    for name, a in out["attempts"].items():
+        for ev in a["events"]:
+            if ev["event"] == "RECOVERED":
+                refs.setdefault((ev["attempt"], ev["journal_sha256"]), name)
+    for (ref, digest), by in sorted(refs.items()):
+        if ref not in out["attempts"]:
+            out["dangling"].append(f"{by} records recovering {ref}, which is not in the state folder")
+        elif out["attempts"][ref]["sha"] != digest:
+            ni_fail("AUDIT_STATE_INVALID", f"{by} records recovering {ref} with journal SHA256 {digest}, but that journal now has "
+                    "other bytes (or none); the recovery record does not describe it")
+    for name, a in out["attempts"].items():
+        if not a["events"]:  # no BEGIN: nothing can have been published (PUBLISH is journaled before every move)
+            out["abandoned"].append(name)
+        elif a["events"][-1]["event"] in ("COMMITTED", "ROLLED_BACK") or name == committed:
+            continue
+        elif (name, a["sha"]) in refs:
+            out["recovered"][name] = refs[(name, a["sha"])]
+        else:
+            out["unresolved"].append(name)
+    return out
+
+
+def audit_walk(root: Path, budget: list) -> dict:
+    """{"files": {rel: [bytes, mtime_ns]}, "dirs": [rel]} of a folder tree, without hashing or following anything. A link,
+    reparse point, hard-linked file, special entry, or a folder or entry that cannot be listed or inspected raises
+    _NiForeign: the tree is unproven, never read as absent. budget[0] is the number of entries still allowed."""
+    files, dirs = {}, []
+    stack = [("", win_long(root))]
+    while stack:
+        rel, path = stack.pop()
+        children = []
+        try:
+            with os.scandir(path) as it:
+                for e in it:
+                    budget[0] -= 1
+                    if budget[0] < 0:
+                        ni_fail("AUDIT_LIMIT", "the trial has more folder entries than --max-files allows; nothing more is read")
+                    children.append(e)
+        except OSError as exc:
+            raise _NiForeign(f"has a folder that cannot be listed ({rel or '.'}: {exc.strerror or type(exc).__name__})") from None
+        for e in sorted(children, key=lambda e: e.name):
+            sub = f"{rel}/{e.name}" if rel else e.name
+            try:
+                st = os.lstat(e.path)
+            except OSError:
+                raise _NiForeign(f"has an entry that cannot be inspected ({sub})") from None
+            if _acq_is_link(st):
+                raise _NiForeign(f"has a link or reparse point ({sub})")
+            if stat.S_ISDIR(st.st_mode):
+                dirs.append(sub)
+                stack.append((sub, e.path))
+            elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                files[sub] = [st.st_size, st.st_mtime_ns]
+            elif stat.S_ISREG(st.st_mode):
+                raise _NiForeign(f"has a file with another name elsewhere ({sub})")
+            else:
+                raise _NiForeign(f"has a special entry ({sub})")
+    return {"files": dict(sorted(files.items())), "dirs": sorted(dirs)}
+
+
+def audit_profile_root(pdir: Path, dir_id: list):
+    """Refuse unless the trial profile folder is, right now, the plain folder the receipt published (its folder id): a
+    link or reparse point there is never listed or followed, and a replacement folder with the same contents is not it."""
+    found = ni_lookup(pdir)
+    if found != "present":
+        ni_fail("AUDIT_PROFILE_MISSING" if found == "absent" else "AUDIT_PROFILE_UNREADABLE", f"profiles/{pdir.name} "
+                + ("is absent" if found == "absent" else "cannot be inspected; inaccessible is not absent"))
+    try:
+        pst = os.lstat(win_long(pdir))
+    except OSError:
+        ni_fail("AUDIT_PROFILE_UNREADABLE", f"profiles/{pdir.name} cannot be inspected; inaccessible is not absent")
+    if _acq_is_link(pst) or not stat.S_ISDIR(pst.st_mode) or [pst.st_dev, pst.st_ino] != dir_id:
+        ni_fail("AUDIT_PROFILE_REPLACED", f"profiles/{pdir.name} is a link, not a folder, or another folder than the one published")
+
+
+def audit_profile_snapshot(pdir: Path, dir_id: list, budget: list, hashes: list) -> dict:
+    """{name: entry} of the trial profile's top level, read without following anything, once the folder itself is the
+    published one (checked before it is listed, after listing and after reading): every file by its bytes (at most 64 MiB
+    each, charged against the byte budget before it is read), the saves folder by name, size and time, any other folder by
+    its presence. A link, reparse point, hard-linked or special file, or an entry that cannot be listed, inspected or read
+    refuses the audit; a file that changes while it is read is AUDIT_SNAPSHOT_CHANGED."""
+    out = {}
+    audit_profile_root(pdir, dir_id)
+    try:
+        with os.scandir(win_long(pdir)) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError as exc:
+        ni_fail("AUDIT_PROFILE_UNREADABLE", f"the trial profile cannot be listed ({exc.strerror or type(exc).__name__})")
+    audit_profile_root(pdir, dir_id)
+    budget[0] -= len(entries)
+    if budget[0] < 0:
+        ni_fail("AUDIT_LIMIT", "the trial has more folder entries than --max-files allows; nothing more is read")
+    for e in entries:
+        try:
+            st = os.lstat(e.path)
+        except OSError:
+            ni_fail("AUDIT_PROFILE_UNREADABLE", f"profile entry {e.name} cannot be inspected")
+        if _acq_is_link(st) or (stat.S_ISREG(st.st_mode) and st.st_nlink != 1):
+            ni_fail("AUDIT_PROFILE_LINK", f"profile entry {e.name} is a link, a reparse point or a file with another name")
+        if stat.S_ISDIR(st.st_mode) and e.name.casefold() == "saves":
+            try:
+                out[e.name] = {"kind": "saves", "tree": audit_walk(Path(e.path), budget)}
+            except _NiForeign as exc:
+                ni_fail("AUDIT_PROFILE_UNREADABLE", f"the profile's saves folder {exc}")
+        elif stat.S_ISDIR(st.st_mode):
+            out[e.name] = {"kind": "folder", "mtime_ns": st.st_mtime_ns}
+        elif stat.S_ISREG(st.st_mode) and st.st_size <= NI_LISTING_LIMIT:
+            try:
+                data = audit_read(Path(e.path), hashes, NI_LISTING_LIMIT, f"profile file {e.name}")
+            except (_AuditShape, _AuditChanged):
+                ni_fail("AUDIT_SNAPSHOT_CHANGED", f"profile file {e.name} changed or was replaced while it was read")
+            except OSError as exc:
+                ni_fail("AUDIT_PROFILE_UNREADABLE", f"profile file {e.name} cannot be read ({exc.strerror or type(exc).__name__})")
+            out[e.name] = {"kind": "file", "sha256": hashlib.sha256(data).hexdigest(), "data": data}
+        else:
+            ni_fail("AUDIT_PROFILE_UNREADABLE", f"profile entry {e.name} is a special entry or a file over 64 MiB")
+    audit_profile_root(pdir, dir_id)
+    return out
+
+
+def audit_lines(data: bytes, name: str) -> list:
+    """The entries of one MO2 profile list: UTF-8 (a byte order mark is accepted), CRLF or LF line endings, without
+    comments and empty lines. A control character refuses the list."""
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        ni_fail("AUDIT_PROFILE_LIST_INVALID", f"{name} is not UTF-8")
+    lines = [l for l in text.replace("\r\n", "\n").split("\n") if l and not l.startswith("#")]
+    if any(re.search(r"[\x00-\x1f\x7f]", l) for l in lines):
+        ni_fail("AUDIT_PROFILE_LIST_INVALID", f"{name} has a control character in an entry")
+    return lines
+
+
+class _AuditNotes:
+    """Findings of one audit: errors fail it; decisions for a person (NEEDS_HUMAN) are counted per code, the first
+    AUDIT_SHOWN of each listed as findings, and summarized as one human action per code."""
+
+    def __init__(self):
+        self.counts, self.first = collections.Counter(), {}
+
+    def error(self, code, subject, detail):
+        self.counts["error:" + code] += 1
+        if self.counts["error:" + code] <= AUDIT_SHOWN:
+            report().add(code, "error", subject, detail)
+
+    def human(self, code, subject, detail):
+        self.counts[code] += 1
+        self.first.setdefault(code, f"{subject}: {detail}")
+        if self.counts[code] <= AUDIT_SHOWN:
+            report().add(code, "warn", subject, detail)
+
+    def failed(self) -> bool:
+        return any(k.startswith("error:") for k in self.counts)
+
+    def close(self) -> dict:
+        for code, n in sorted(self.counts.items()):
+            if n > AUDIT_SHOWN:
+                report().add("AUDIT_FINDINGS_TRUNCATED", "warn", code.removeprefix("error:"), f"{n} findings, the first "
+                             f"{AUDIT_SHOWN} are listed; the audit section counts all of them")
+            if not code.startswith("error:"):
+                report().human(code, f"{n} case(s); first: {self.first[code]}")
+        return {code.removeprefix("error:"): n for code, n in sorted(self.counts.items())}
+
+
+def audit_mod(mo2: Path, m: dict, iid: str, budget: list, hashes: list, notes: _AuditNotes) -> dict | None:
+    """The verified state of one receipt mod folder: the same folder object with exactly the receipt's folders, files and
+    bytes. A rewritten meta.ini that keeps this installation's identity is reported as REWRITTEN, never accepted as
+    unchanged. None (with error findings) when anything else differs or cannot be read: inaccessible is never absent."""
+    path, label = mo2 / "mods" / m["folder"], f"mods/{m['folder']}"
+    found = ni_lookup(path)
+    if found != "present":
+        notes.error("AUDIT_ASSET_MISSING" if found == "absent" else "AUDIT_ASSET_UNREADABLE", label,
+                    "the mod folder is absent" if found == "absent" else "the mod folder cannot be inspected; inaccessible is not absent")
+        return None
+    st = os.lstat(win_long(path))
+    if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode) or [st.st_dev, st.st_ino] != m["dir_id"]:
+        notes.error("AUDIT_FOLDER_REPLACED", label, "it is a link, not a folder, or another folder object than the one published")
+        return None
+    try:
+        walk = audit_walk(path, budget)
+    except _NiForeign as exc:
+        notes.error("AUDIT_ASSET_UNPROVEN", label, f"it {exc}")
+        return None
+    inv = m["inventory"]["files"]
+    added, gone = sorted(set(walk["files"]) - set(inv)), sorted(set(inv) - set(walk["files"]))
+    if added or gone or walk["dirs"] != m["inventory"]["dirs"]:
+        notes.error("AUDIT_ASSET_ADDED" if added else "AUDIT_ASSET_MISSING", label, "its files or folders differ from the receipt "
+                    f"(added: {', '.join(added[:6]) or 'none'}; missing: {', '.join(gone[:6]) or 'none'})")
+        return None
+    audit_charge(hashes, sum(size for size, _ in walk["files"].values()), label)
+    changed = [rel for rel in inv if rel != "meta.ini" and walk["files"][rel][0] != inv[rel][0]]
+    meta = None
+    for rel in inv:
+        if rel in changed:
+            continue
+        try:
+            sha = audit_digest(path.joinpath(*rel.split("/")), walk["files"][rel][0])
+        except _AuditChanged as exc:
+            notes.error("AUDIT_SNAPSHOT_CHANGED", f"{label}/{rel}", f"{exc}; this audit does not describe it")
+            return None
+        except OSError as exc:
+            notes.error("AUDIT_ASSET_UNREADABLE", f"{label}/{rel}", f"cannot be read ({exc.strerror or type(exc).__name__}); "
+                        "inaccessible is not absent")
+            return None
+        if rel == "meta.ini":
+            meta = sha
+        elif sha != inv[rel][1]:
+            changed.append(rel)
+    if changed:
+        notes.error("AUDIT_ASSET_CHANGED", label, f"{len(changed)} installed files have other bytes than the receipt: "
+                    + ", ".join(changed[:6]))
+        return None
+    state = "IDENTICAL"
+    if meta != inv["meta.ini"][1]:
+        why = audit_meta_identity(path / "meta.ini", m, iid, hashes)
+        if why:
+            notes.error("AUDIT_META_IDENTITY_LOST", f"{label}/meta.ini", f"it was rewritten and {why}; this installation's "
+                        "ownership of the folder is no longer provable")
+            return None
+        state = "REWRITTEN"
+        notes.human("AUDIT_META_REWRITTEN", f"{label}/meta.ini", "rewritten after install (MO2 does this when it opens the "
+                    "profile); this installation's identity keys remain and every other file is byte-identical, but no "
+                    "reviewed rule qualifies the rewrite")
+    return {"id": m["id"], "folder": m["folder"], "path": path, "walk": walk, "meta": state, "dir_id": m["dir_id"],
+            "inventory": inv, "dirs": m["inventory"]["dirs"]}
+
+
+def audit_meta_identity(path: Path, m: dict, iid: str, hashes: list) -> str | None:
+    """Why a rewritten meta.ini no longer carries this installation's identity, or None: [modops] newModlistInstall and
+    candidate and [General] archiveSha256 as install-new-modlist wrote them (a value MO2 put in double quotes counts). It
+    is read again, charged against the byte budget and bounded (at most 1 MiB)."""
+    try:
+        data = audit_read(path, hashes, NI_INI_LIMIT, "meta.ini")
+    except (_AuditShape, _AuditChanged) as exc:
+        return f"it {exc}"
+    except OSError as exc:
+        return f"it cannot be read as an INI file ({type(exc).__name__})"
+    try:
+        cfg = configparser.ConfigParser(interpolation=None, strict=True)
+        cfg.optionxform = str
+        cfg.read_string(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, configparser.Error) as exc:
+        return f"it cannot be read as an INI file ({type(exc).__name__})"
+    for section, key, value in (("modops", "newModlistInstall", iid), ("modops", "candidate", m["id"]),
+                                ("General", "archiveSha256", m["archive"]["sha256"])):
+        if cfg.get(section, key, fallback=None) not in (value, f'"{value}"'):
+            return f"[{section}] {key} is no longer {value}"
+    return None
+
+
+def audit_plugin_facts(data: bytes, path: Path) -> dict:
+    """Parse the installer's plugin facts from one already charged, SHA-verified byte string; never reopen the path."""
+    if len(data) < 24 or data[:4] != b"TES4":
+        raise ValueError("not a TES4 plugin")
+    body_size = struct.unpack_from("<I", data, 4)[0]
+    body = data[24:24 + body_size]
+    if len(body) != body_size:
+        raise ValueError(f"TES4 header truncated ({len(body)} of {body_size} bytes)")
+    masters, pos, big = [], 0, None
+    while pos + 6 <= len(body):
+        kind, length = body[pos:pos + 4], struct.unpack_from("<H", body, pos + 4)[0]
+        if kind == b"XXXX":
+            if pos + 10 > len(body):
+                raise ValueError("subrecord b'XXXX' truncated")
+            big = struct.unpack_from("<I", body, pos + 6)[0]
+            pos += 10
+            continue
+        if big is not None:
+            length, big = big, None
+        value = body[pos + 6:pos + 6 + length]
+        if len(value) != length:
+            raise ValueError(f"subrecord {kind!r} truncated")
+        if kind == b"MAST":
+            masters.append(value.rstrip(b"\0").decode("cp1252"))
+        pos += 6 + length
+    for master in masters:
+        if not master or re.search(r'[<>:"/\\|?*\x00-\x1f]', master) or Path(master).suffix.lower() not in (".esp", ".esm", ".esl"):
+            raise ValueError(f"master {master[:80]!r} is not a plugin file name")
+    flags = struct.unpack_from("<I", data, 8)[0]
+    suffix = path.suffix.lower()
+    return {"masters": masters, "esm": bool(flags & 0x1) or suffix in (".esm", ".esl"),
+            "light": bool(flags & 0x200) or suffix == ".esl"}
+
+
+def audit_facts(root: Path, files, hashes: list) -> tuple[list, list, list, list]:
+    """(root plugins with their header facts, SKSE plugin DLL verdicts, unreadable plugin headers, files that changed
+    since they were verified) of a verified mod folder, derived again by this auditor from the installed bytes. Every
+    read is charged against the byte budget first. SKSE and plugin facts are parsed from bounded reads whose bytes must
+    still match the verified SHA256. Nothing refuses here; the caller judges."""
+    skse, changed = [], []
+    for rel in sorted(rel for rel in files if re.fullmatch(r"(?i)skse/plugins/[^/]+\.dll", rel)):
+        size, sha = files[rel]
+        try:
+            data = audit_read(root.joinpath(*rel.split("/")), hashes, size, rel)
+            if hashlib.sha256(data).hexdigest() != sha:
+                raise _AuditChanged("has other bytes than the ones just verified")
+            info = skse_plugin_info(_AuditBytes(rel.rsplit("/", 1)[-1], data))
+        except (_AuditShape, _AuditChanged):
+            changed.append(rel)
+            continue
+        except (ValueError, struct.error, IndexError, OverflowError, OSError) as exc:
+            info = {"verdict": "NOT_A_PLUGIN", "detail": f"unreadable ({type(exc).__name__})"}
+        skse.append({"file": rel, "verdict": info["verdict"], "detail": info.get("detail", "")})
+    plugins, bad = [], []
+    for rel in sorted(r for r in files if "/" not in r and Path(r).suffix.lower() in (".esp", ".esm", ".esl")):
+        try:
+            data = audit_read(root / rel, hashes, files[rel][0], rel)
+            if hashlib.sha256(data).hexdigest() != files[rel][1]:
+                raise _AuditChanged("has other bytes than the ones just verified")
+            plugins.append({"name": rel} | audit_plugin_facts(data, Path(rel)))
+        except (_AuditShape, _AuditChanged):
+            changed.append(rel)
+        except (ValueError, struct.error, IndexError, OverflowError, OSError) as exc:
+            bad.append(f"{rel}: {type(exc).__name__}: {exc}")
+    return plugins, skse, bad, changed
+
+
+def audit_class(rel: str) -> str:
+    """What a loose file is, as a description of an overlap. No class makes a differing overlap acceptable; scripts,
+    SKSE DLLs and SKSE configuration are named because order says nothing about their safety."""
+    low = rel.lower()
+    top = low.split("/")[0] if "/" in low else ""
+    if re.fullmatch(r"skse/plugins/[^/]+\.dll", low):
+        return "skse-dll"
+    if top == "skse":
+        return "skse-config"
+    if low.endswith((".pex", ".psc")):
+        return "script"
+    if low.endswith((".dll", ".exe")):
+        return "native"
+    if not top and low.endswith((".esp", ".esm", ".esl")):
+        return "plugin"
+    if low.endswith((".bsa", ".ba2")):
+        return "container"
+    if top in ("interface", "meshes", "textures", "sound", "music", "seq", "strings"):
+        return top
+    if low.endswith((".ini", ".toml", ".json", ".yaml", ".yml", ".xml", ".txt")):
+        return "config"
+    return "other"
+
+
+def audit_loose(ranked: list, closure: dict, notes: _AuditNotes) -> dict:
+    """The loose-file layer of the whole trial by actual MO2 priority (ranked is highest priority first): every path that
+    more than one mod provides, with every provider, the winner and the providers' hashes. Byte-identical providers are
+    redundant at this layer; differing bytes, or a path that is a file in one mod and a folder in another, need a person.
+    Plan dependency order is recorded as evidence only, never as permission to override."""
+    providers, folders = collections.defaultdict(list), collections.defaultdict(list)
+    for v in ranked:
+        for rel, (size, sha) in v["inventory"].items():
+            if rel != "meta.ini":  # MO2 keeps the root meta.ini out of the virtual Data folder
+                providers[ni_key(rel.split("/"))].append({"mod": v["id"], "folder": v["folder"], "path": rel, "bytes": size,
+                                                          "sha256": sha})
+        for rel in v["dirs"]:
+            folders[ni_key(rel.split("/"))].append(v["id"])
+    out = {"paths": len(providers), "overlaps": 0, "identical": 0, "differing": 0, "file_folder_clashes": 0, "by_class": {},
+           "entries": [], "listed_all": True}
+    for key in sorted(providers):
+        prov, clash = providers[key], sorted(set(folders.get(key, ())))
+        if len(prov) < 2 and not clash:
+            continue
+        cls, winner = audit_class(prov[0]["path"]), prov[0]
+        if clash:
+            outcome = "FILE_FOLDER_CLASH"
+            out["file_folder_clashes"] += 1
+            notes.human("AUDIT_LOOSE_FILE_FOLDER_CLASH", winner["path"], f"a file in {', '.join(p['mod'] for p in prov)} and a "
+                        f"folder in {', '.join(clash)}; what the virtual Data folder shows is not decided here")
+        elif len({p["sha256"] for p in prov}) == 1:
+            outcome = "IDENTICAL"
+            out["identical"] += 1
+        else:
+            outcome = "DIFFERS"
+            out["differing"] += 1
+        out["overlaps"] += 1
+        stats = out["by_class"].setdefault(cls, {"IDENTICAL": 0, "DIFFERS": 0, "FILE_FOLDER_CLASH": 0})
+        stats[outcome] += 1
+        evidence = [{"winner": winner["mod"], "loser": p["mod"], "relation":
+                     "winner-depends-on-loser" if p["mod"] in closure[winner["mod"]] else
+                     "loser-depends-on-winner" if winner["mod"] in closure[p["mod"]] else "undeclared"} for p in prov[1:]]
+        if outcome == "DIFFERS":
+            notes.human("AUDIT_LOOSE_DIFFERS", winner["path"], f"{cls}: {winner['mod']} wins by MO2 priority over "
+                        + ", ".join(f"{e['loser']} ({e['relation']})" for e in evidence) + " with other bytes. Dependency "
+                        "order is recorded as evidence only; it is not permission to override, and no reviewed policy "
+                        "allows it")
+        if len(out["entries"]) < AUDIT_OVERLAPS:
+            out["entries"].append({"path": winner["path"], "class": cls, "outcome": outcome, "winner": winner["mod"],
+                                   "providers": prov, "folder_in": clash, "ordering_evidence": evidence})
+        else:
+            out["listed_all"] = False
+    if not out["listed_all"]:
+        report().add("AUDIT_OVERLAPS_TRUNCATED", "warn", "loose layer", f"{out['overlaps']} overlaps, the first "
+                     f"{AUDIT_OVERLAPS} listed; the counts cover all of them")
+    return out
+
+
+def audit_protected_roots(target: Path, hashes: list) -> list:
+    """The audit's installer-equivalent protected roots, discovering gamePath only through its charged bounded read.
+    Discovery failure aborts before ni_report_guard can authorize a report writer."""
+    protected = [("the target MO2 instance", target)]
+    ini = target / "ModOrganizer.ini"
+    try:
+        present = ni_lookup(ini)
+        if present == "unknown":
+            ni_fail("AUDIT_OUTPUT_UNSAFE", "the target ModOrganizer.ini cannot be inspected; its game root cannot be verified")
+        if present == "present":
+            data = audit_read(ini, hashes, NI_INI_LIMIT, "target ModOrganizer.ini", single=False)
+            match = re.search(r"^gamePath=(?:@ByteArray\()?(.+?)\)?\s*$", data.decode("utf-8", "replace"), re.M)
+            game = Path(match.group(1).replace("\\\\", "\\")) if match and match.group(1) else None
+        else:
+            game = None
+    except (OSError, _AuditShape, _AuditChanged) as exc:
+        ni_fail("AUDIT_OUTPUT_UNSAFE", f"the target ModOrganizer.ini cannot be safely read ({type(exc).__name__}); its game root cannot be verified")
+    if game:
+        protected.append(("the target's game folder", game))
+    if isinstance(DEFAULT_MO2, str) and DEFAULT_MO2:
+        protected.append(("the configured MO2 instance", Path(DEFAULT_MO2)))
+    if isinstance(GAME_DATA, str) and GAME_DATA:
+        protected.append(("the configured game folder", Path(GAME_DATA).parent))
+    protected.append(("the game's saves and settings folder", documents_dir() / "My Games" / "Skyrim Special Edition"))
+    protected.append(("the formal saves baseline folder", FORMAL_BASELINE.parent))
+    return protected
+
+
+def audit_destinations(args):
+    """Check every path of audit-new-trial before any input is read and before the report writer exists. Protected-root
+    discovery has its own byte budget and reads ModOrganizer.ini through the bounded audit reader; inability to establish
+    those roots aborts before report authorization. Remaining report checks match install-new-modlist."""
+    for key, lo, hi in (("max_files", 1, 100_000_000), ("max_hash_mib", 1, NEW_PLAN_MIB)):
+        if not lo <= getattr(args, key) <= hi:
+            ni_fail("AUDIT_ARGS_INVALID", f"--{key.replace('_', '-')} must be from {lo} to {hi}")
+    hashes = [args.max_hash_mib << 20]
+    named = [(f"--{label.replace('_', '-')}", text) for label in ("report", "target_mo2", "receipt", "plan", "candidates")
+             if (text := getattr(args, label, None))]
+    roots = ni_named_roots(named)
+    inputs = [(f"--{label}", Path(text)) for label in ("receipt", "plan", "candidates") if (text := getattr(args, label, None))]
+    protected = audit_protected_roots(Path(args.target_mo2), hashes)
+    ni_report_guard(args, "AUDIT", roots, protected, inputs)
+    args.audit_hash_budget = hashes
+    args.audit_guarded = True
+
+
+def cmd_audit_new_trial(args):
+    """Read-only audit of one COMPLETE install-new-modlist receipt: the receipt and its journal, the installed bytes, the
+    trial profile as it is now and the loose-file layer by actual MO2 priority. Writes nothing but --report; it locks,
+    extracts, installs, generates, launches and changes nothing, and it authorizes no write, promotion or cleanup."""
+    if not getattr(args, "audit_guarded", False):
+        audit_destinations(args)
+    try:
+        audit_run(args)
+    except (_AuditShape, _AuditChanged) as exc:
+        raise ModopsError("AUDIT_SNAPSHOT_CHANGED", f"a file changed, or was no longer the plain file it was, while it was read "
+                          f"({exc}); nothing was written but the report") from None
+    except OSError as exc:
+        raise ModopsError("AUDIT_IO_FAILED", f"a file or folder could not be inspected or read ({type(exc).__name__}: "
+                          f"{exc.strerror or exc}); nothing was written but the report") from None
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, RecursionError, struct.error) as exc:
+        raise ModopsError("AUDIT_UNEXPECTED_SHAPE", f"an input had a shape this auditor does not model ({type(exc).__name__}); "
+                          "nothing was written but the report") from None
+
+
+def audit_receipt(args, doc: dict, hashes: list) -> tuple:
+    """(target, receipt, its SHA256, its path, the installation id) once --receipt is exactly
+    <target>/modops/new-installs/<id>/receipt.json, every folder on the way is a plain folder, and the receipt is a plain
+    file in install-new-modlist's exact serialization and shape for this target. Nothing elsewhere is read. The receipt
+    is read once, charged against the byte budget first and bounded."""
+    given = Path(args.target_mo2)
+    if not ni_plain_dir(given, "--target-mo2", "AUDIT_TARGET_INVALID"):
+        ni_fail("AUDIT_TARGET_INVALID", "--target-mo2 does not exist")
+    mo2 = given.resolve()
+    for sub in ("mods", "profiles", "modops", "modops/new-installs"):
+        if not ni_plain_dir(mo2.joinpath(*sub.split("/")), f"--target-mo2 {sub}", "AUDIT_TARGET_INVALID"):
+            ni_fail("AUDIT_TARGET_INVALID", f"--target-mo2 has no {sub} folder, so it holds no install-new-modlist receipt")
+    supplied = Path(args.receipt)
+    iid = supplied.parent.name
+    rpath = mo2 / "modops" / "new-installs" / iid / "receipt.json"
+    if supplied.name != "receipt.json" or not re.fullmatch(r"[0-9a-f]{12}", iid) or _acq_key(supplied) != _acq_key(rpath):
+        ni_fail("AUDIT_RECEIPT_LOCATION", "--receipt must be modops/new-installs/<installation id>/receipt.json of --target-mo2; "
+                "a receipt anywhere else is not read")
+    if not ni_plain_dir(rpath.parent, f"modops/new-installs/{iid}", "AUDIT_RECEIPT_LOCATION"):
+        ni_fail("AUDIT_RECEIPT_LOCATION", f"modops/new-installs/{iid} does not exist")
+    found = ni_lookup(rpath)
+    if found != "present":
+        ni_fail("AUDIT_RECEIPT_MISSING" if found == "absent" else "AUDIT_RECEIPT_UNREADABLE",
+                "receipt.json is absent" if found == "absent" else "receipt.json cannot be inspected; inaccessible is not absent")
+    try:
+        raw = audit_read(rpath, hashes, NI_JOURNAL_LIMIT, "receipt.json")
+    except _AuditShape as exc:
+        ni_fail("AUDIT_RECEIPT_INVALID", f"receipt.json {exc}; it is not a receipt install-new-modlist writes")
+    except _AuditChanged:
+        ni_fail("AUDIT_SNAPSHOT_CHANGED", "receipt.json changed while it was read")
+    except OSError as exc:
+        ni_fail("AUDIT_RECEIPT_UNREADABLE", f"receipt.json cannot be read ({exc.strerror or type(exc).__name__}); inaccessible "
+                "is not absent")
+    try:
+        receipt, binding = plan_input(rpath, "receipt.json", limit=NI_JOURNAL_LIMIT, data=raw)
+    except ModopsError as exc:
+        ni_fail("AUDIT_RECEIPT_INVALID", f"{exc}; it is not a receipt install-new-modlist writes")
+    sha = binding["sha256"]
+    report().inputs[str(rpath)] = sha
+    doc["receipt"] = {"path": str(rpath), "bytes": binding["bytes"], "sha256": sha, "install_id": iid}
+    if not isinstance(receipt, dict) or receipt.get("schema") != NI_RECEIPT:
+        ni_fail("AUDIT_RECEIPT_UNSUPPORTED", f"receipt.json is not a {NI_RECEIPT} document; this auditor reads only that schema")
+    if hashlib.sha256(plan_json_bytes(receipt)).hexdigest() != sha:
+        ni_fail("AUDIT_RECEIPT_INVALID", "receipt.json is not in the exact serialization install-new-modlist writes; it was edited")
+    why = audit_receipt_problem(receipt, mo2, iid)
+    if why:
+        ni_fail("AUDIT_RECEIPT_INVALID", f"receipt.json {why}")
+    return mo2, receipt, sha, rpath, iid
+
+
+def audit_run(args):
+    """The audit behind cmd_audit_new_trial, in this order: the receipt (location, serialization, shape); the trial
+    profile's first snapshot; the state folder and the receipt's journal binding; the optional original inputs; every
+    installed byte; the profile against the receipt; facts derived again from the bytes; the loose-file layer; the rest of
+    the instance; then a second reading of everything the verdict rests on, which must match the first. Every byte read
+    from a file, in either reading, is charged against --max-hash-mib before it is read."""
+    notes = _AuditNotes()
+    doc = {"schema": AUDIT_SCHEMA, "result": "STOPPED", "accepted": False, "runtime_ready": False, "authorizes_write": False,
+           "statuses": {"input_integrity": "FAIL", "content_integrity": "NOT_EVALUATED", "profile": "NOT_EVALUATED",
+                        "plugin_order": "NOT_EVALUATED", "loose_layer": "NOT_EVALUATED", "container_layer": "NOT_EVALUATED",
+                        "record_layer": "NOT_EVALUATED", "plan_mapping": "NOT_SUPPLIED", "candidate_declarations": "NOT_SUPPLIED",
+                        "global_conflict_analysis": "INCOMPLETE", "runtime": "NOT_QUALIFIED"},
+           "auditor": {"command": "audit-new-trial", "sha256": sha256_file(Path(__file__))}}
+    report().sections["audit"] = doc
+    st = doc["statuses"]
+    budget = [args.max_files]
+    hashes = getattr(args, "audit_hash_budget", [args.max_hash_mib << 20])
+    mo2, receipt, sha, rpath, iid = audit_receipt(args, doc, hashes)
+    doc["receipt"] |= {"attempt": receipt["attempt"], "trial": receipt["trial"]}
+    doc["producer"] = {"command": "install-new-modlist", "sha256": receipt["installer"]["sha256"],
+                       "note": "the SHA256 the receipt claims for the modops.py that installed it: provenance, not authentication"}
+    doc["auditor"]["same_build_as_producer"] = doc["auditor"]["sha256"] == receipt["installer"]["sha256"]
+    mods, profile = receipt["mods"], receipt["profile"]["name"]
+    pdir, pid = mo2 / "profiles" / profile, receipt["profile"]["dir_id"]
+    before = audit_profile_snapshot(pdir, pid, budget, hashes)  # the mutable profile first; compared again after every other read
+    names = {"mods": {m["folder"] for m in mods}, "profile": profile}
+    raw = {}
+    try:
+        seen_state = audit_state_observe(rpath.parent, budget, hashes, raw)
+    except (_AuditShape, _AuditChanged, OSError) as exc:
+        ni_fail("AUDIT_STATE_INVALID", f"modops/new-installs/{iid} cannot be read as install-new-modlist's state folder ({exc})")
+    state = audit_state(seen_state, raw, iid, names, receipt["attempt"])
+    if state["unresolved"]:
+        ni_fail("AUDIT_ATTEMPT_UNRESOLVED", f"{', '.join(state['unresolved'])} of this installation is unresolved (no COMMITTED or "
+                "ROLLED_BACK, not recovered); its folders may be half published")
+    doc["receipt"]["journal"] = audit_journal(state, receipt, sha)
+    journal = rpath.parent / receipt["attempt"] / "journal.jsonl"
+    report().inputs[str(journal)] = state["attempts"][receipt["attempt"]]["sha"]
+    doc["state"] = {"journals": {name: a["sha"] for name, a in sorted(state["attempts"].items())},
+                    "recovered": state["recovered"], "unknown_entries": state["unknown"]}
+    if doc["receipt"]["journal"] == "VERIFIED":
+        report().add("AUDIT_COMMIT_UNRECORDED", "info", receipt["attempt"], "the attempt stopped after publishing the receipt and "
+                     "before recording COMMITTED; the journal's VERIFIED SHA256 binds it")
+    for name in state["unknown"]:
+        report().add("AUDIT_STATE_UNKNOWN_ENTRY", "warn", name, "not made by install-new-modlist; not read, not adopted")
+    for name in state["abandoned"]:
+        report().add("AUDIT_ATTEMPT_ABANDONED", "info", name, "stopped before its journal began; nothing of it was published")
+    for name in state["torn"]:
+        report().add("AUDIT_JOURNAL_TORN", "warn", name, "its journal's last line has no newline (a crash while writing it); "
+                     "that line is not read, as the installer does not read it")
+    for text in state["dangling"]:
+        report().add("AUDIT_RECOVERY_UNREFERENCED", "warn", "state folder", f"{text}; the record proves nothing and is not used")
+    declared, originals = {}, {}
+    if args.plan:
+        declared["plan"], originals["--plan"] = audit_plan(Path(args.plan), receipt, hashes)
+        st["plan_mapping"] = "CHECKED"
+    if args.candidates:
+        declared["candidates"], originals["--candidates"] = audit_candidates(Path(args.candidates), receipt, hashes)
+        st["candidate_declarations"] = "CHECKED"
+    st["input_integrity"] = "PASS"
+
+    verified = [v for m in mods if (v := audit_mod(mo2, m, iid, budget, hashes, notes))]
+    content_ok = len(verified) == len(mods)
+    st["content_integrity"] = ("FAIL" if not content_ok else "METADATA_REWRITTEN" if any(v["meta"] == "REWRITTEN" for v in verified)
+                               else "PASS")
+    doc["mods"] = [{"id": m["id"], "folder": m["folder"], "files": len(m["inventory"]["files"]),
+                    "bytes": sum(s for s, _ in m["inventory"]["files"].values()),
+                    "meta_ini": next((v["meta"] for v in verified if v["id"] == m["id"]), "NOT_VERIFIED")} for m in mods]
+    closure = {}
+    for m in mods:
+        closure[m["id"]] = set(m["after"]).union(*(closure[a] for a in m["after"]))
+    active = audit_profile(before, receipt, notes, doc)
+    st["profile"] = "FAIL" if doc["profile"]["errors"] else "NEEDS_HUMAN" if doc["profile"]["decisions"] else "PASS"
+    facts, late = {}, []
+    if content_ok:
+        for v in verified:
+            plugins, skse, bad, changed = audit_facts(v["path"], v["inventory"], hashes)
+            facts[v["id"]] = {"plugins": plugins, "skse": skse}
+            for b in bad:
+                notes.error("AUDIT_PLUGIN_MALFORMED", v["folder"], b)
+            late += [f"mods/{v['folder']}/{rel}" for rel in changed]
+            rec = next(m for m in mods if m["id"] == v["id"])
+            if (rec["plugins"], rec["skse"]) != (plugins, skse):
+                report().add("AUDIT_FACTS_DIFFER", "warn", v["folder"], "this auditor derives other plugin or SKSE facts from the "
+                             "same bytes than the receipt records; the auditor's own facts are used")
+            for d in skse:
+                if d["verdict"] in ("REJECT", "LEGACY_SE_ONLY"):
+                    notes.error("AUDIT_SKSE_REJECT", f"{v['folder']}/{d['file']}", f"SKSE 2.3.1 would refuse it on 1.7.104 "
+                                f"({d['detail'] or 'legacy SE-only plugin'})")
+        audit_plugin_order(verified, facts, active, closure, notes, doc)
+        st["plugin_order"] = "FAIL" if doc["plugin_order"]["errors"] else "PASS"
+        audit_declarations(declared, facts, notes)
+        enabled, by_folder = doc["profile"].get("enabled", []), {v["folder"]: v for v in verified}
+        order = enabled if sorted(enabled) == sorted(by_folder) else receipt["modlist_priority"]
+        doc["loose_layer"] = lo = audit_loose([by_folder[f] for f in order], closure, notes)
+        doc["loose_layer"]["priority"] = "actual profile" if order is enabled else "receipt (the profile's differs; see profile)"
+        st["loose_layer"] = ("NEEDS_HUMAN" if lo["differing"] or lo["file_folder_clashes"] else
+                             "IDENTICAL_OVERLAPS_ONLY" if lo["identical"] else "NO_OVERLAP")
+        containers = sorted(f"{v['folder']}/{rel}" for v in verified for rel in v["inventory"] if rel.lower().endswith((".bsa", ".ba2")))
+        plugin_count = sum(len(f["plugins"]) for f in facts.values())
+        doc["containers"] = containers
+        st["container_layer"] = "NOT_ANALYSED" if containers else "NOT_APPLICABLE"
+        st["record_layer"] = "NOT_ANALYSED" if plugin_count > 1 else "NOT_APPLICABLE"
+        if containers:
+            notes.human("AUDIT_CONTAINERS_NOT_PARSED", f"{len(containers)} archives", "BSA/BA2 contents are not listed or compared "
+                        "here; they can collide with loose files and with each other (" + ", ".join(containers[:6]) + ")")
+        if plugin_count > 1:
+            notes.human("AUDIT_RECORDS_NOT_ANALYSED", f"{plugin_count} plugins", "record conflicts between the trial's plugins "
+                        "are not parsed here; no record-level PASS follows from this audit")
+    seen_instance = audit_instance_observe(mo2, budget, hashes)
+    audit_instance(seen_instance, iid, names["mods"], profile, notes, doc,
+                   {ni_key(rel.split("/")) for v in verified for rel in v["inventory"]})
+
+    # The second reading: everything the verdict rests on, charged again, with a fresh entry budget of the same size
+    drift, limited, final = collections.defaultdict(list), [], [args.max_files]
+    if late:
+        drift["content"] += [f"{rel} changed after it was verified" for rel in late]
+
+    def again(kind, subject, read, expect):
+        try:
+            if read() == expect:
+                return
+            why = "changed while the audit read the trial"
+        except ModopsError as exc:
+            if exc.code == "AUDIT_LIMIT":
+                limited.append(subject)
+            why = f"could not be read again ({exc.code}: {str(exc)[:160]})"
+        except (OSError, _NiForeign, _AuditShape, _AuditChanged) as exc:
+            why = f"could not be read again ({type(exc).__name__}: {str(exc)[:160]})"
+        drift[kind].append(f"{subject} {why}")
+
+    def rehash(path, limit, label, follow=False):
+        return hashlib.sha256(audit_read(path, hashes, limit, label, follow=follow)).hexdigest()
+    again("profile", f"profiles/{profile}", lambda: audit_profile_snapshot(pdir, pid, final, hashes), before)
+    for v in verified:
+        again("content", f"mods/{v['folder']}", lambda v=v: audit_tree_again(v["path"], v["dir_id"], final), v["walk"])
+    again("input", "receipt.json", lambda: rehash(rpath, NI_JOURNAL_LIMIT, "receipt.json"), sha)
+    again("input", f"modops/new-installs/{iid} (its entries, attempt folders and every journal)",
+          lambda: audit_state_observe(rpath.parent, final, hashes), seen_state)
+    for label, (path, digest) in originals.items():
+        again("input", label, lambda path=path, label=label: rehash(path, NEW_PLAN_INPUT_LIMIT, label, True), digest)
+    try:
+        now_instance = audit_instance_observe(mo2, final, hashes)
+    except (ModopsError, OSError) as exc:
+        if isinstance(exc, ModopsError) and exc.code == "AUDIT_LIMIT":
+            limited.append("the rest of the instance")
+        now_instance = {}
+    for kind, part, subject in (("overwrite", "overwrite", "overwrite"), ("mo2_ini", "ini", "ModOrganizer.ini"),
+                                ("listing", "listings", "the mods and profiles folder listings")):
+        again(kind, subject, lambda part=part: now_instance.get(part), seen_instance[part])
+    doc["gaps"] = audit_gaps(doc, receipt, facts, verified, declared)
+    if any(drift.values()):
+        audit_invalidate(doc, drift, limited, notes)
+    doc["counts"] = notes.close()
+    doc["result"] = "FAIL" if notes.failed() else "NEEDS_HUMAN" if report().human_actions else "PASS"
+    print(f"{profile}: audit {doc['result']} - input {st['input_integrity']}, content {st['content_integrity']}, profile "
+          f"{st['profile']}, loose layer {st['loose_layer']}, containers {st['container_layer']}, records {st['record_layer']}; "
+          "global conflict analysis INCOMPLETE; not runtime-ready, not accepted, authorizes nothing")
+
+
+def audit_tree_again(path: Path, dir_id: list, budget: list) -> dict:
+    """The (size, time) walk of a verified mod folder at the second reading, once it is still the same plain folder: a
+    link, reparse point or another folder object there is never listed or followed."""
+    st = os.lstat(win_long(path))
+    if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode) or [st.st_dev, st.st_ino] != dir_id:
+        raise _AuditShape("is a link, not a folder, or another folder object now")
+    return audit_walk(path, budget)
+
+
+def audit_invalidate(doc: dict, drift: dict, limited: list, notes: _AuditNotes):
+    """Record what changed (or could not be read again) between the two readings: an error per kind, the kind's own
+    status FAIL (the receipt, journals, state folder or originals: input_integrity), and every layer verdict derived from
+    it INVALIDATED unless it is already FAIL, NOT_EVALUATED or NOT_SUPPLIED. The observations stay in the report as
+    diagnostics only."""
+    st, was = doc["statuses"], {}
+    for kind, items in sorted(drift.items()):
+        notes.error("AUDIT_SNAPSHOT_CHANGED", "; ".join(items[:6]), "changed, or could not be read again, while the audit read "
+                    "the trial; this audit does not describe the trial as it is now. Close MO2 and every tool, then audit again")
+    if limited:
+        notes.error("AUDIT_LIMIT", ", ".join(limited[:6]), "the second reading would exceed --max-hash-mib or --max-files, so "
+                    "it could not confirm the first; every pass is charged")
+    for kind in sorted(drift):
+        own, derived = AUDIT_DRIFT[kind]
+        if own:
+            was.setdefault(own, st[own])
+            st[own] = "FAIL"
+        for key in derived:
+            if st[key] not in ("FAIL", "NOT_EVALUATED", "NOT_SUPPLIED", "INVALIDATED"):
+                was.setdefault(key, st[key])
+                st[key] = "INVALIDATED"
+    doc["invalidated"] = {"changed": {kind: items for kind, items in sorted(drift.items())}, "statuses_before": was,
+                          "note": "the observations in this section are diagnostics only: they describe no consistent state "
+                                  "of the trial, and no verdict of a layer listed here may be relied on"}
+    doc["gaps"].append("OBSERVATIONS_INVALIDATED: " + ", ".join(sorted(drift)) + " changed or could not be read again during "
+                       "the audit; the layer verdicts derived from them are INVALIDATED")
+
+
+def audit_plan(path: Path, r: dict, hashes: list) -> tuple:
+    """The original plan, used only when its exact bytes are the ones the receipt binds and its install inputs, order,
+    dependencies, bindings and gaps are the receipt's. It is never computed again. It is read once, charged against the
+    byte budget first and bounded. Returns ({id: plan selection}, (its path, its SHA256))."""
+    try:
+        raw = audit_read(path, hashes, NEW_PLAN_INPUT_LIMIT, "--plan", follow=True)
+        plan, binding = plan_input(path, "--plan", allow_null=True, data=raw)
+    except (_AuditShape, _AuditChanged, OSError) as exc:
+        ni_fail("AUDIT_PLAN_INVALID", f"--plan: {path.name} {getattr(exc, 'strerror', None) or exc}")
+    except ModopsError as exc:
+        ni_fail("AUDIT_PLAN_INVALID", str(exc))
+    report().inputs[str(path)] = binding["sha256"]
+    if (binding["bytes"], binding["sha256"]) != (r["plan"]["bytes"], r["plan"]["sha256"]):
+        ni_fail("AUDIT_PLAN_OTHER", "--plan is not the plan the receipt binds (its bytes or SHA256 differ); nothing of it is used")
+    mods = r["mods"]
+    inputs = [{"id": m["id"], "name": m["name"], "version": m["version"], "archive": m["archive"]["file_name"],
+               "sha256": m["archive"]["sha256"], "fomod": m["fomod"], "choose": m["choices"], "state": "enable", "after": m["after"]}
+              for m in mods]
+    deps = plan.get("dependencies") if isinstance(plan, dict) else None
+    sel = plan.get("selected") if isinstance(plan, dict) else None
+    ok = (isinstance(plan, dict) and plan.get("schema") == NEW_PLAN_SCHEMA and plan.get("plan_id") == r["plan"]["plan_id"]
+          and plan.get("status") == "SELECTED" and plan.get("planner") == {"command": "plan-new-modlist", "sha256": r["installer"]["sha256"]}
+          and plan.get("inputs") == r["inputs"] and plan.get("catalogue") == r["catalogue"] and plan.get("gaps") == r["plan_gaps"]
+          and plan.get("install_order") == [m["id"] for m in mods] and plan.get("install_inputs") == inputs
+          and isinstance(plan.get("target"), dict) and plan["target"].get("inspected") is True
+          and isinstance(deps, list) and all(_audit_object(d, ("from", "to")) and _audit_strings([d["from"], d["to"]]) for d in deps)
+          and sorted((d["from"], d["to"]) for d in deps) == sorted((m["id"], a) for m in mods for a in m["after"])
+          and isinstance(sel, list) and [s.get("id") if isinstance(s, dict) else None for s in sel] == [m["id"] for m in mods]
+          and all(type(s.get("skse_plugins")) is bool and isinstance(s.get("resources"), dict)
+                  and all(_audit_count(s["resources"].get(k)) for k in ("full_plugins", "light_plugins"))
+                  and s["resources"].get("basis") in ("declared-estimate", "measured") for s in sel))
+    if not ok:
+        ni_fail("AUDIT_PLAN_MISMATCH", "--plan has the bytes the receipt binds, but its install inputs, order, dependencies, "
+                "bindings, gaps or selections are not the receipt's (or not a shape this auditor reads); the receipt, its journal "
+                "or the plan was changed")
+    return {s["id"]: s for s in sel}, (path, binding["sha256"])
+
+
+def audit_candidates(path: Path, r: dict, hashes: list) -> tuple:
+    """The original candidates file, used only when its exact bytes are the ones the receipt binds. Only the fields the
+    declaration checks need are read, with their own strict shape; the planner is never run. It is read once, charged
+    against the byte budget first and bounded. Returns ({id: candidate}, (its path, its SHA256))."""
+    try:
+        raw = audit_read(path, hashes, NEW_PLAN_INPUT_LIMIT, "--candidates", follow=True)
+        data, binding = plan_input(path, "--candidates", data=raw)
+    except (_AuditShape, _AuditChanged, OSError) as exc:
+        ni_fail("AUDIT_CANDIDATES_INVALID", f"--candidates: {path.name} {getattr(exc, 'strerror', None) or exc}")
+    except ModopsError as exc:
+        ni_fail("AUDIT_CANDIDATES_INVALID", str(exc))
+    report().inputs[str(path)] = binding["sha256"]
+    bound = r["inputs"]["candidates"]
+    if (binding["bytes"], binding["sha256"]) != (bound["bytes"], bound["sha256"]):
+        ni_fail("AUDIT_CANDIDATES_OTHER", "--candidates is not the file the receipt binds (its bytes or SHA256 differ)")
+    listed = data.get("candidates") if isinstance(data, dict) and data.get("schema") == NEW_PLAN_CANDIDATES else None
+    out = {}
+    for m in r["mods"]:
+        same = [c for c in listed if isinstance(c, dict) and c.get("id") == m["id"]] if isinstance(listed, list) else []
+        c = same[0] if len(same) == 1 else None
+        if (c is None or (c.get("name"), c.get("version")) != (m["name"], m["version"]) or not isinstance(c.get("family"), str)
+                or not isinstance(c.get("skse"), dict) or type(c["skse"].get("plugins")) is not bool
+                or not isinstance(c.get("conflicts"), list) or not all(
+                    isinstance(d, dict) and len({"candidate", "family"} & set(d)) == 1
+                    and isinstance(d.get("candidate", d.get("family")), str) for d in c["conflicts"])):
+            ni_fail("AUDIT_CANDIDATES_UNSUPPORTED", f"--candidates has no single readable candidate {m['id']} with the receipt's "
+                    "name and version, a family, an SKSE declaration and conflicts; no declaration is inferred")
+        out[m["id"]] = c
+    return out, (path, binding["sha256"])
+
+
+def audit_declarations(declared: dict, facts: dict, notes: _AuditNotes):
+    """Declarations of the original inputs against the installed bytes: SKSE plugins and plugin counts (plan), SKSE
+    plugins, families and declared conflicts (candidates). Only supplied, bound inputs are checked; nothing is assumed
+    for an input that was not given."""
+    for cid, s in declared.get("plan", {}).items():
+        f = facts[cid]
+        if bool(f["skse"]) != s["skse_plugins"]:
+            notes.error("AUDIT_DECLARATION_MISMATCH", cid, f"the plan declares skse_plugins {s['skse_plugins']}, the installed "
+                        f"bytes have {len(f['skse'])} SKSE plugin DLLs")
+        light = sum(p["light"] for p in f["plugins"])
+        have, res = (len(f["plugins"]) - light, light), s["resources"]
+        want = (res["full_plugins"], res["light_plugins"])
+        if have != want and (res["basis"] == "measured" or have[0] > want[0] or have[1] > want[1]):
+            notes.error("AUDIT_DECLARATION_MISMATCH", cid, f"{have[0]} full and {have[1]} light plugins, the plan declares "
+                        f"{want[0]} and {want[1]} ({res['basis']})")
+    cands = declared.get("candidates", {})
+    families = collections.defaultdict(list)
+    for cid, c in cands.items():
+        families[c["family"]].append(cid)
+        if bool(facts[cid]["skse"]) != c["skse"]["plugins"]:
+            notes.error("AUDIT_DECLARATION_MISMATCH", cid, f"the candidate declares skse.plugins {c['skse']['plugins']}, the "
+                        f"installed bytes have {len(facts[cid]['skse'])} SKSE plugin DLLs")
+        for d in c["conflicts"]:
+            for other, oc in sorted(cands.items()):
+                if other != cid and (d.get("candidate") == other or d.get("family") == oc["family"]):
+                    notes.error("AUDIT_DECLARED_CONFLICT", cid, f"declares a conflict with {other}, which is installed in the same "
+                                "trial")
+    for fam, ids in families.items():
+        if len(ids) > 1:
+            notes.error("AUDIT_DECLARED_CONFLICT", ", ".join(ids), f"one variant family ({fam}) is installed more than once")
+
+
+def audit_profile(snap: dict, r: dict, notes: _AuditNotes, doc: dict) -> list:
+    """The trial profile as MO2 left it, against the receipt: exactly the receipt's mods enabled in its priority order,
+    exactly its plugins active in its load order (plugins.txt and loadorder.txt), local saves and settings still on.
+    Disabled listing entries, the base DLC's unmanaged entries, comments, a byte order mark and line endings are MO2's
+    own rewrites and accepted; an added active mod or plugin, a changed order, other unmanaged entries or unknown files
+    are not. Returns the active trial plugins in their order."""
+    subject = f"profiles/{r['profile']['name']}"
+    errors, decisions = [], []
+
+    def err(code, detail):
+        errors.append(code)
+        notes.error(code, subject, detail)
+
+    def human(code, detail):
+        decisions.append(code)
+        notes.human(code, subject, detail)
+    doc["profile"] = {"errors": errors, "decisions": decisions}
+    files = {name.casefold(): (name, e) for name, e in snap.items()}
+    lists = {}
+    for name in AUDIT_PROFILE_LISTS + ("settings.ini",):
+        entry = files.get(name)
+        if entry is None or entry[1]["kind"] != "file":
+            err("AUDIT_PROFILE_LIST_MISSING", f"{name} is missing or not a file")
+        else:
+            lists[name] = entry[1]["data"]
+    if errors:
+        return []
+    seen, enabled, disabled, unmanaged = set(), [], [], []
+    for line in audit_lines(lists["modlist.txt"], "modlist.txt"):
+        mark, name = line[0], line[1:]
+        if mark not in "+-*" or not name:
+            err("AUDIT_PROFILE_LIST_INVALID", f"modlist.txt entry {line[:80]!r} is not +, - or * and a name")
+            continue
+        if name_key(name) in seen:
+            err("AUDIT_PROFILE_LIST_INVALID", f"modlist.txt lists {name[:80]!r} twice")
+        seen.add(name_key(name))
+        (enabled if mark == "+" else disabled if mark == "-" else unmanaged).append(name)
+    want = r["modlist_priority"]
+    if enabled != want:
+        extra, off = [n for n in enabled if n not in want], [n for n in want if n not in enabled]
+        if extra:
+            err("AUDIT_PROFILE_EXTRA_ACTIVE", "modlist.txt enables mods the receipt did not install: " + ", ".join(extra[:6]))
+        if off:
+            err("AUDIT_PROFILE_MOD_NOT_ENABLED", "modlist.txt no longer enables: " + ", ".join(
+                f"{n} ({'disabled' if n in disabled else 'not listed'})" for n in off[:6]))
+        if not extra and not off:
+            err("AUDIT_PROFILE_PRIORITY_CHANGED", "modlist.txt enables the receipt's mods in another priority order")
+    for name in unmanaged:
+        if name not in AUDIT_BASE_DLC:
+            human("AUDIT_PROFILE_UNMANAGED", f"modlist.txt has the unmanaged entry {name[:80]!r}: game Data content outside the "
+                  "trial, which this audit does not inventory")
+    base = {name_key(b) for b in BASE_MASTERS}
+    trial = [name_key(n) for n in r["load_order"]]
+    active, inactive, seen = [], [], set()
+    for line in audit_lines(lists["plugins.txt"], "plugins.txt"):
+        name = line[1:] if line.startswith("*") else line
+        if Path(name).suffix.lower() not in (".esp", ".esm", ".esl") or re.search(r'[<>:"/\\|?*]', name) or name != name.strip():
+            err("AUDIT_PROFILE_LIST_INVALID", f"plugins.txt entry {line[:80]!r} is not a plugin file name")
+            continue
+        if name_key(name) in seen:
+            err("AUDIT_PROFILE_LIST_INVALID", f"plugins.txt lists {name[:80]!r} twice")
+        seen.add(name_key(name))
+        (active if line.startswith("*") else inactive).append(name)
+    got = [name_key(n) for n in active if name_key(n) not in base]
+    if got != trial:
+        extra = [n for n in active if name_key(n) not in base and name_key(n) not in trial]
+        off = [n for n in r["load_order"] if name_key(n) not in got]
+        if extra:
+            err("AUDIT_PROFILE_EXTRA_ACTIVE", "plugins.txt activates plugins the receipt did not install: " + ", ".join(extra[:6]))
+        if off:
+            err("AUDIT_PROFILE_PLUGIN_NOT_ACTIVE", "plugins.txt no longer activates: " + ", ".join(off[:6]))
+        if not extra and not off:
+            err("AUDIT_PROFILE_LOAD_ORDER_CHANGED", "plugins.txt activates the receipt's plugins in another order")
+    order, seen = [], set()
+    for name in audit_lines(lists["loadorder.txt"], "loadorder.txt"):
+        if name_key(name) in seen:
+            err("AUDIT_PROFILE_LIST_INVALID", f"loadorder.txt lists {name[:80]!r} twice")
+        seen.add(name_key(name))
+        if name_key(name) in trial:
+            order.append(name_key(name))
+    if order != trial:
+        err("AUDIT_PROFILE_LOAD_ORDER_CHANGED", "loadorder.txt does not list the receipt's plugins in its load order")
+    try:
+        cfg = configparser.ConfigParser(interpolation=None, strict=True)
+        cfg.read_string(lists["settings.ini"].decode("utf-8-sig"))
+        local = [cfg.get("General", k, fallback="").strip().lower() for k in ("LocalSaves", "LocalSettings")]
+    except (UnicodeDecodeError, configparser.Error):
+        local = None
+    if local != ["true", "true"]:
+        err("AUDIT_PROFILE_NOT_LOCAL", "settings.ini no longer has LocalSaves=true and LocalSettings=true (or cannot be read): "
+            "the trial would use the global saves or INI files")
+    seeded = {e["name"].casefold(): e for e in r["profile"]["ini_files"]}
+    ini, saves = {}, {"files": 0, "folders": 0}
+    for key, (name, e) in sorted(files.items()):
+        if key in AUDIT_PROFILE_LISTS or key in AUDIT_PROFILE_MO2:
+            continue
+        if key in NI_INI_NAMES and e["kind"] == "file":
+            s = seeded.get(key)
+            ini[name] = "SEEDED_UNCHANGED" if s and s["sha256"] == e["sha256"] else "SEEDED_CHANGED" if s else "CREATED_AFTER_INSTALL"
+        elif e["kind"] == "saves":
+            saves = {"files": len(e["tree"]["files"]), "folders": len(e["tree"]["dirs"])}
+        else:
+            human("AUDIT_PROFILE_UNKNOWN_ENTRY", f"{name} is not a file MO2 or the installer keeps in a profile; it is not read or "
+                  "trusted")
+    for key, s in seeded.items():
+        if key not in files:
+            ini[s["name"]] = "SEEDED_MISSING"
+    doc["profile"] |= {"enabled": enabled, "disabled_entries": len(disabled), "unmanaged_entries": unmanaged,
+                       "active_plugins": active, "inactive_plugin_entries": len(inactive), "ini_files": ini, "saves": saves,
+                       "sha256": {name: e["sha256"] for name, e in snap.items() if e["kind"] == "file"}}
+    return [n for n in active if name_key(n) not in base]
+
+
+def audit_plugin_order(verified: list, facts: dict, active: list, closure: dict, notes: _AuditNotes, doc: dict):
+    """Plugin facts of the whole trial, derived again from its bytes, against the active order: one mod per plugin name,
+    no base master replacement, exactly the plugins found in the installed bytes active (whatever the receipt lists),
+    every master a base master or a trial plugin of the same mod or one of its plan dependencies, active before its
+    dependent, and no master-flagged plugin that needs a non-master."""
+    errors = []
+
+    def err(code, subject, detail):
+        errors.append(code)
+        notes.error(code, subject, detail)
+    base = {name_key(b) for b in BASE_MASTERS}
+    by_key = {}
+    for v in verified:
+        for p in facts[v["id"]]["plugins"]:
+            key = name_key(p["name"])
+            if key in base:
+                err("AUDIT_BASE_MASTER_OVERRIDE", p["name"], f"{v['id']} ships a base game master of that name")
+            elif key in by_key:
+                err("AUDIT_PLUGIN_COLLISION", p["name"], f"installed by both {by_key[key][1]} and {v['id']}")
+            by_key[key] = (p, v["id"])
+    position = {name_key(n): i for i, n in enumerate(active)}
+    # The active set against the auditor's own discovery, before any dependency or order check: a receipt that leaves a
+    # plugin out (or adds one) cannot make an inactive installed plugin, or an active uninstalled one, pass
+    for key, (p, cid) in sorted(by_key.items()):
+        if key not in base and key not in position:
+            err("AUDIT_PLUGIN_NOT_ACTIVE", p["name"], f"{cid} installed it (found in the installed bytes), but plugins.txt does "
+                "not activate it")
+    for n in active:
+        if name_key(n) not in by_key:
+            err("AUDIT_PLUGIN_NOT_INSTALLED", n, "plugins.txt activates it as a trial plugin, but no verified trial mod has it")
+    for key, (p, cid) in sorted(by_key.items()):
+        for mst in p["masters"]:
+            mk = name_key(mst)
+            if mk in base:
+                continue
+            prov = by_key.get(mk)
+            if prov is None:
+                err("AUDIT_MISSING_MASTER", p["name"], f"needs {mst}, which no trial plugin or base game master provides")
+                continue
+            if prov[1] != cid and prov[1] not in closure[cid]:
+                err("AUDIT_MASTER_UNDECLARED", p["name"], f"needs {mst} from {prov[1]}, which is not among {cid}'s plan dependencies")
+            if p["esm"] and not prov[0]["esm"]:
+                err("AUDIT_MASTER_ORDER", p["name"], f"is master-flagged but needs the non-master {mst}")
+            if key in position and (mk not in position or position[mk] > position[key]):
+                err("AUDIT_MASTER_ORDER", p["name"], f"needs {mst}, which is not active before it")
+    doc["plugin_order"] = {"errors": errors, "active": active, "installed": sorted(p["name"] for p, _ in by_key.values()),
+                           "masters": {p["name"]: p["masters"] for p, _ in by_key.values()}}
+
+
+def audit_instance_observe(mo2: Path, budget: list, hashes: list) -> dict:
+    """What else of the instance the verdict rests on, read without following or adopting anything, in a form two
+    readings can compare: the overwrite folder (absent, uninspectable, not a plain folder, or its id and (size, time)
+    tree), ModOrganizer.ini (absent, uninspectable, not a plain file of at most 1 MiB, or its SHA256 and the MO2 folder
+    settings it sets; read charged and bounded) and the names in mods and profiles. AUDIT_LIMIT is raised, not observed."""
+    out = {}
+    ow = mo2 / "overwrite"
+    try:
+        st = os.lstat(win_long(ow))
+    except FileNotFoundError:
+        out["overwrite"] = {"state": "absent"}
+    except OSError:
+        out["overwrite"] = {"state": "unknown"}
+    else:
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+            out["overwrite"] = {"state": "unproven", "why": "is a link, a reparse point or not a folder"}
+        else:
+            try:
+                out["overwrite"] = {"state": "present", "id": [st.st_dev, st.st_ino], "tree": audit_walk(ow, budget)}
+            except _NiForeign as exc:
+                out["overwrite"] = {"state": "unproven", "why": str(exc)}
+    ini = mo2 / "ModOrganizer.ini"
+    try:
+        data = audit_read(ini, hashes, NI_INI_LIMIT, "ModOrganizer.ini", single=False)
+    except FileNotFoundError:
+        out["ini"] = {"state": "absent"}
+    except OSError:
+        out["ini"] = {"state": "unknown"}
+    except (_AuditShape, _AuditChanged) as exc:
+        out["ini"] = {"state": "unproven", "why": str(exc)}
+    else:
+        text = data.decode("utf-8", "replace")
+        out["ini"] = {"state": "present", "sha256": hashlib.sha256(data).hexdigest(),
+                      "custom": sorted({m.group(1).lower() for m in AUDIT_MO2_DIRS.finditer(text)})}
+    out["listings"] = {}
+    for kind in ("mods", "profiles"):
+        names = []
+        try:
+            with os.scandir(win_long(mo2 / kind)) as it:
+                for e in it:
+                    budget[0] -= 1
+                    if budget[0] < 0:
+                        ni_fail("AUDIT_LIMIT", "the trial has more folder entries than --max-files allows; nothing more is read")
+                    names.append(e.name)
+            out["listings"][kind] = sorted(names)
+        except OSError as exc:
+            out["listings"][kind] = {"state": "unknown", "why": exc.strerror or type(exc).__name__}
+    return out
+
+
+def audit_instance(seen: dict, iid: str, folders: set, profile: str, notes: _AuditNotes, doc: dict, keys: set):
+    """What else of the instance reaches the trial's virtual Data folder or claims this installation, from one
+    observation (audit_instance_observe): files in overwrite (above every mod in MO2), custom MO2 folders in
+    ModOrganizer.ini, and other folders that carry this installation's suffix (their names only)."""
+    out = {"overwrite_files": 0, "overwrite_over_trial": 0, "custom_mo2_folders": [], "foreign_suffix_folders": []}
+    doc["instance"] = out
+    ow = seen["overwrite"]
+    if ow["state"] == "unknown":
+        notes.error("AUDIT_OVERWRITE_UNREADABLE", "overwrite", "cannot be inspected; inaccessible is not absent")
+    elif ow["state"] == "unproven":
+        notes.error("AUDIT_OVERWRITE_UNREADABLE", "overwrite", f"it {ow['why']}")
+    elif ow["state"] == "present":
+        files = ow["tree"]["files"]
+        out["overwrite_files"] = len(files)
+        out["overwrite_over_trial"] = sum(ni_key(rel.split("/")) in keys for rel in files)
+        if files:
+            notes.human("AUDIT_OVERWRITE_ACTIVE", "overwrite", f"{len(files)} files in MO2's overwrite folder sit above every "
+                        f"mod of the trial ({out['overwrite_over_trial']} of them over a trial file); they are not part of the receipt")
+    ini = seen["ini"]
+    if ini["state"] == "unknown":
+        notes.error("AUDIT_MO2_INI_UNREADABLE", "ModOrganizer.ini", "cannot be inspected; inaccessible is not absent")
+    elif ini["state"] == "unproven":
+        notes.error("AUDIT_MO2_INI_UNREADABLE", "ModOrganizer.ini", f"is a link, not a plain file of at most 1 MiB, or "
+                    f"unreadable ({ini['why']})")
+    elif ini["state"] == "present":
+        out["custom_mo2_folders"] = ini["custom"]
+        if ini["custom"]:
+            notes.human("AUDIT_MO2_PATHS_CUSTOM", "ModOrganizer.ini", f"sets {', '.join(ini['custom'])}: MO2 may read "
+                        "mods, profiles or overwrite from other folders than the ones audited here")
+    for kind, own in (("mods", folders), ("profiles", {profile})):
+        names = seen["listings"][kind]
+        if isinstance(names, dict):
+            notes.error("AUDIT_TARGET_UNREADABLE", kind, f"cannot be listed ({names['why']})")
+            continue
+        for name in names:
+            if name.endswith(f" -nm-{iid}") and name not in own:
+                out["foreign_suffix_folders"].append(f"{kind}/{name}")
+                report().add("AUDIT_FOREIGN_SUFFIX", "warn", f"{kind}/{name}", "carries this installation's suffix but no receipt "
+                             "record; it is never adopted or read")
+
+
+def audit_gaps(doc: dict, r: dict, facts: dict, verified: list, declared: dict) -> list:
+    """Why no conflict-resolution or runtime claim follows from this audit, whatever its result."""
+    st = doc["statuses"]
+    gaps = ["RUNTIME_NOT_QUALIFIED: nothing was started; hashes, lists and headers are not a runtime PASS",
+            "CONFLICT_RESOLUTION_NOT_PERFORMED: this audit observes; it resolves, approves or orders no conflict",
+            "GAME_DATA_NOT_INVENTORIED: the game's own Data folder (base game, Creation Club and anything placed there) is the "
+            "lowest layer and is not read",
+            "RECEIPT_NOT_AUTHENTICATED: receipt and journal are files in the instance; a local writer who changes both "
+            "consistently is detected only where --plan, --candidates or the installed bytes contradict them",
+            "HASH_IS_NOT_AUTHENTICITY: matching SHA256 values show these are the recorded bytes, not that they are safe"]
+    if st["container_layer"] == "NOT_ANALYSED":
+        gaps.append("CONTAINERS_NOT_PARSED: " + ", ".join(doc["containers"][:10]))
+    if st["record_layer"] == "NOT_ANALYSED":
+        gaps.append("RECORDS_NOT_ANALYSED: record conflicts between the trial's plugins are not parsed")
+    if any(audit_class(rel) == "script" for v in verified for rel in v["inventory"]):
+        gaps.append("SCRIPT_SEMANTICS_NOT_ANALYSED: loose scripts may replace base game or other scripts; only byte overlaps "
+                    "between trial mods are listed")
+    if any(f["skse"] for f in facts.values()):
+        gaps.append("NATIVE_BEHAVIOUR_NOT_ANALYSED: SKSE plugins can hook the same game code; only a launch shows how they load")
+    if "plan" not in declared:
+        gaps.append("PLAN_MAPPING_NOT_CROSS_CHECKED: --plan was not given; mappings rest on the receipt and its journal")
+    if "candidates" not in declared:
+        gaps.append("CANDIDATE_DECLARATIONS_NOT_CHECKED: --candidates was not given; declared SKSE plugins, families and "
+                    "conflicts were not compared")
+    if st["content_integrity"] == "METADATA_REWRITTEN":
+        gaps.append("METADATA_REWRITE_UNQUALIFIED: a rewritten meta.ini keeps its identity keys, but no reviewed rule qualifies "
+                    "MO2's other changes")
+    if doc.get("profile", {}).get("ini_files"):
+        gaps.append("PROFILE_INI_UNQUALIFIED: the trial profile's INI files are reported by hash; their values are not checked")
+    elif not r["profile"]["ini_files"]:
+        gaps.append("PROFILE_INI_NOT_SEEDED: the profile has no local INI files yet; MO2 creates them from the global ones")
+    return gaps
 
 
 # ---------------------------------------------------------------- hardware detection and tiers
@@ -12496,6 +14046,14 @@ def main(argv=None):
     p.add_argument("--deadline-s", type=int, default=1800, help="wall-clock limit per 7-Zip run (default %(default)s s)")
     p.add_argument("--min-free-mib", type=int, default=4096, help="free space the MO2 drive keeps (default %(default)s MiB)")
     p.set_defaults(func=cmd_install_new_modlist, guard=install_destinations)
+    p = sub.add_parser("audit-new-trial", help="read-only audit of one install-new-modlist receipt: its journal, the installed bytes, the trial profile and loose-file overlaps")
+    p.add_argument("--target-mo2", required=True, help="the MO2 instance the trial was installed into")
+    p.add_argument("--receipt", required=True, help="<target>/modops/new-installs/<installation id>/receipt.json")
+    p.add_argument("--plan", help="optional: the original plan whose bytes the receipt binds, to cross-check mapping and declarations")
+    p.add_argument("--candidates", help="optional: the original candidates file whose bytes the receipt binds, for SKSE, family and conflict declarations")
+    p.add_argument("--max-files", type=int, default=2000000, help="most folder entries inspected (default %(default)s)")
+    p.add_argument("--max-hash-mib", type=int, default=1048576, help="most bytes hashed (default %(default)s MiB)")
+    p.set_defaults(func=cmd_audit_new_trial, guard=audit_destinations)
     p = sub.add_parser("hardware"); p.add_argument("--json", help="also write the result here"); p.set_defaults(func=cmd_hardware)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
