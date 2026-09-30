@@ -91,6 +91,7 @@ class Fixture(unittest.TestCase):
         stack.enter_context(fake_tasklist(""))
         stack.enter_context(mock.patch.object(modops.socket, "create_connection", side_effect=AssertionError("network")))
         self.native = stack.enter_context(mock.patch.object(modops, "newinstall_native", side_effect=AssertionError("7-Zip")))
+        stack.enter_context(mock.patch.object(modops, "ensure_seven_zip", return_value=Path(modops.SEVEN_ZIP)))
         game = self.dir / "Game"
         (game / "Data").mkdir(parents=True)
         (game / "SkyrimSE.exe").write_bytes(b"synthetic game")

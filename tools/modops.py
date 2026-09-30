@@ -1333,15 +1333,360 @@ DATA_MARKERS = {"skse", "meshes", "textures", "interface", "scripts", "sound", "
 PLUGIN_EXT = (".esp", ".esm", ".esl", ".bsa", ".ba2")
 
 
-def extract(archive: Path, dest: Path):
+SEVEN_ZIP_BOOTSTRAP = {
+    "tag": "26.03",
+    "7zr.exe": ("https://github.com/ip7z/7zip/releases/download/26.03/7zr.exe", 602624,
+                "ad4c82fadcbdf93c03b4fc440f300509c7d60c5c2f4d183e35d9d70d6957037d"),
+    "7z2603-x64.exe": ("https://github.com/ip7z/7zip/releases/download/26.03/7z2603-x64.exe", 1661239,
+                       "0859c524b8a63551848f0c246abddcb1d0b7b656b0fbfe879f8d85e61a9e6edd"),
+}
+SEVEN_ZIP_OUTPUT_PINS = {
+    "7z.exe": (577536, "6ee3c0ed0b27663c1b948ae85a7c0bb073aed1498983182f3f0df1f6a8c30b2f"),
+    "7z.dll": (1906688, "65e4c1f855f9ef6e8f0f5df8e3f27d9eb5f07311408639da0a1ca0b8f4871b0d"),
+    "License.txt": (6031, "519ac0a4bded9c18ea02e0afb71f663d8c47373bd9facd3ac96a79f51d77765d"),
+}
+SEVEN_ZIP_WINDOWS = os.name == "nt"
+SEVEN_ZIP_MAX_TIME = 600
+SEVEN_ZIP_MAX_OUTPUT = 32 << 20
+
+
+def seven_zip_root(override=None) -> Path:
+    value = override or os.environ.get("MODOPS_7Z_ROOT")
+    if value:
+        return Path(value)
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    if not base:
+        raise ModopsError("7ZIP_ROOT_MISSING", "set LOCALAPPDATA or MODOPS_7Z_ROOT for the private portable 7-Zip root")
+    return Path(base) / "SkyrimModOps" / "tools" / "7zip"
+
+
+def _seven_zip_plain_root(root: Path, create=False):
+    raw = os.fspath(root)
+    if not raw or any(c in raw for c in '<>"|?*') or "\\\\" in raw or "\x00" in raw:
+        raise ModopsError("7ZIP_ROOT_UNSAFE", f"unsafe managed-root path: {raw!r}")
+    supplied = Path(raw)
+    if not supplied.is_absolute() or ".." in supplied.parts:
+        raise ModopsError("7ZIP_ROOT_UNSAFE", "managed root must be absolute and contain no parent traversal")
+    if any(":" in p for p in supplied.parts[1:]):
+        raise ModopsError("7ZIP_ROOT_UNSAFE", "managed-root path contains an alternate stream or drive alias")
+    if any(p.rstrip(" .") != p or p.upper().split(".")[0] in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+           for p in supplied.parts[1:]):
+        raise ModopsError("7ZIP_ROOT_UNSAFE", "managed-root path contains a Windows alias component")
+    root = Path(os.path.abspath(raw))
+    if root == Path(root.anchor) or root.name in (".", ".."):
+        raise ModopsError("7ZIP_ROOT_UNSAFE", "managed root may not be a filesystem root")
+    cur = Path(root.anchor)
+    for part in root.parts[1:]:
+        cur = cur / part
+        if cur.exists() or cur.is_symlink():
+            st = os.lstat(cur)
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0):
+                raise ModopsError("7ZIP_ROOT_UNSAFE", f"managed-root component is a link or reparse point: {cur}")
+            if not stat.S_ISDIR(st.st_mode):
+                raise ModopsError("7ZIP_ROOT_UNSAFE", f"managed-root component is not a directory: {cur}")
+        elif create:
+            cur.mkdir()
+    return root
+
+
+def _seven_zip_managed_valid(root: Path) -> Path | None:
+    receipt = root / "receipt.json"
+    try:
+        rst = os.lstat(receipt)
+        if not stat.S_ISREG(rst.st_mode) or getattr(rst, "st_reparse_tag", 0) or rst.st_nlink != 1:
+            return None
+        doc = json.loads(receipt.read_text("utf-8"))
+        pin_doc = {n: [v[0], v[1], v[2]] for n, v in SEVEN_ZIP_BOOTSTRAP.items() if n != "tag"}
+        pin_doc["tag"] = SEVEN_ZIP_BOOTSTRAP["tag"]
+        if doc.get("schema") != "modops.seven-zip-bootstrap.v1" or doc.get("pins") != pin_doc:
+            return None
+        sources = doc.get("sources")
+        if not isinstance(sources, dict) or set(sources) != set(SEVEN_ZIP_BOOTSTRAP) - {"tag"}:
+            return None
+        for name, pin in SEVEN_ZIP_BOOTSTRAP.items():
+            if name == "tag":
+                continue
+            _, size, digest = pin
+            if sources.get(name) != {"bytes": size, "sha256": digest}:
+                return None
+        native = doc.get("native_extraction")
+        if not isinstance(native, dict) or set(native) != {"argv", "exit_code", "stdout_bytes", "stdout_base64"} \
+                or type(native["exit_code"]) is not int or native["exit_code"] != 0:
+            return None
+        nargv = native["argv"]
+        if not isinstance(nargv, list) or len(nargv) != 8 or not all(isinstance(a, str) for a in nargv):
+            return None
+        stage = Path(nargv[0]).parent
+        if not stage.is_absolute() or stage.parent != root.parent or not re.fullmatch(r"\.7zip-stage-[0-9a-f]{32}", stage.name):
+            return None
+        if nargv != [str(stage / "7zr.exe"), "x", str(stage / "7z2603-x64.exe"),
+                     f"-o{stage / 'work'}", "-y", "7z.exe", "7z.dll", "License.txt"]:
+            return None
+        count, encoded = native["stdout_bytes"], native["stdout_base64"]
+        if type(count) is not int or not 0 <= count <= NI_LISTING_LIMIT or not isinstance(encoded, str) \
+                or len(encoded) != 4 * ((count + 2) // 3):
+            return None
+        import base64
+        raw = base64.b64decode(encoded, validate=True)
+        if len(raw) != count or base64.b64encode(raw).decode("ascii") != encoded:
+            return None
+        files = doc["outputs"]
+        expected_names = {"7zr.exe", "7z2603-x64.exe", "7z.exe", "7z.dll", "License.txt"}
+        if set(files) != expected_names or {p.name for p in root.iterdir()} != expected_names | {"receipt.json"}:
+            return None
+        for name, pin in SEVEN_ZIP_BOOTSTRAP.items():
+            if name == "tag":
+                continue
+            _, size, digest = pin
+            rec = files[name]
+            if rec != {"bytes": size, "sha256": digest}:
+                return None
+        for name, (size, digest) in SEVEN_ZIP_OUTPUT_PINS.items():
+            if files[name] != {"bytes": size, "sha256": digest}:
+                return None
+        for name, rec in files.items():
+            path = root / name
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or getattr(st, "st_reparse_tag", 0) or st.st_nlink != 1 \
+                    or st.st_size != rec["bytes"] or sha256_file(path) != rec["sha256"]:
+                return None
+        return root / "7z.exe"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _seven_zip_download(url: str, destination: Path, size: int, digest: str):
+    if urllib.parse.urlsplit(url).hostname != "github.com" or not url.startswith("https://"):
+        raise ModopsError("7ZIP_SOURCE_UNSAFE", "bootstrap source must be pinned HTTPS on github.com")
+    part = destination.with_name(destination.name + ".part")
+    budget = _AcqBudget(90, "pinned 7-Zip download")
+    h, count = hashlib.sha256(), 0
+    response = None
+    try:
+        response, host = acquire_get(url, budget=budget)
+        _acq_answer(response, host, "pinned 7-Zip bootstrap download")
+        length = response.header("Content-Length")
+        if length is not None and not re.fullmatch(r"\d{1,19}", length.strip()):
+            raise _AcqStop("BLOCKED", "ACQUIRE_HTTP_INVALID", f"{host}: pinned download announces an unreadable length", "FAIL")
+        if length is not None and int(length) != size:
+            code = "ACQUIRE_TRUNCATED" if int(length) < size else "ACQUIRE_SIZE_LIMIT"
+            raise _AcqStop("NETWORK_FAILED" if code == "ACQUIRE_TRUNCATED" else "BLOCKED", code,
+                           f"{host}: pinned download announces {length} bytes, expected {size}",
+                           "DEFER" if code == "ACQUIRE_TRUNCATED" else "FAIL")
+        with open(part, "xb") as out:
+            while True:
+                budget.left()
+                block = response.read(min(65536, size + 1 - count))
+                if not block:
+                    break
+                count += len(block)
+                if count > size:
+                    raise _AcqStop("BLOCKED", "ACQUIRE_SIZE_LIMIT", f"{host}: pinned download exceeds {size} bytes", "FAIL")
+                h.update(block)
+                out.write(block)
+            out.flush()
+            os.fsync(out.fileno())
+        if length is not None and count != int(length):
+            raise _AcqStop("NETWORK_FAILED", "ACQUIRE_TRUNCATED", f"{host}: {count} of {length} announced bytes arrived; rerun later", "DEFER")
+        if count != size or h.hexdigest() != digest:
+            rejected = destination.with_name(destination.name + ".rejected")
+            try:
+                os.replace(part, rejected)
+            except OSError:
+                pass
+            raise ModopsError("7ZIP_DIGEST_MISMATCH", f"{destination.name}: size/hash does not match the audited pin")
+        os.replace(part, destination)
+    except _AcqStop as exc:
+        raise ModopsError(exc.code, f"{exc.status}: {exc}", exc.status) from None
+    except _AcqDeadline as exc:
+        stop = _acq_net_stop(exc, "github.com", "reading the pinned 7-Zip download", budget)
+        raise ModopsError(stop.code, f"{stop.status}: {stop}", stop.status) from None
+    except (OSError, http.client.HTTPException) as exc:
+        stop = _acq_net_stop(exc, "github.com", "reading the pinned 7-Zip download", budget)
+        raise ModopsError(stop.code, f"{stop.status}: {stop}", stop.status) from None
+    finally:
+        if response is not None:
+            response.close()
+
+
+def ensure_seven_zip(root=None, allow_bootstrap=True) -> Path:
+    """Return configured 7-Zip or transactionally bootstrap the pinned, private portable copy (Windows only)."""
+    configured = Path(SEVEN_ZIP)
+    if configured.is_file() and not configured.is_symlink():
+        return configured
+    managed = seven_zip_root(root)
+    try:
+        target_check = _seven_zip_plain_root(managed)
+        if target_check.exists():
+            valid = _seven_zip_managed_valid(target_check)
+            if valid:
+                return valid
+    except ModopsError:
+        pass
+    if not allow_bootstrap:
+        raise ModopsError("7ZIP_MISSING_DRY_RUN", "7-Zip is missing; dry-run will not download or install tools (run ensure-tools explicitly)")
+    if not SEVEN_ZIP_WINDOWS:
+        raise ModopsError("7ZIP_BOOTSTRAP_PLATFORM", "7-Zip is missing; native bootstrap is supported only on Windows")
+    target = _seven_zip_plain_root(seven_zip_root(root))
+    if target.exists():
+        valid = _seven_zip_managed_valid(target)
+        if valid:
+            return valid
+        raise ModopsError("7ZIP_MANAGED_ROOT_DRIFT", f"managed root exists but does not exactly match its receipt; preserved: {target}")
+    parent = _seven_zip_plain_root(target.parent, create=True)
+    stage = parent / f".7zip-stage-{uuid.uuid4().hex}"
+    stage.mkdir()
+    try:
+        for name, pin in SEVEN_ZIP_BOOTSTRAP.items():
+            if name == "tag":
+                continue
+            url, size, digest = pin
+            _seven_zip_download(url, stage / name, size, digest)
+        work = stage / "work"
+        work.mkdir()
+        extract_argv = [str(stage / "7zr.exe"), "x", str(stage / "7z2603-x64.exe"),
+                        f"-o{work}", "-y", "7z.exe", "7z.dll", "License.txt"]
+        import base64
+        write_json(stage / "extract-native.json", {"argv": extract_argv, "status": "launched"})
+        try:
+            code, stdout = newinstall_native(extract_argv, SEVEN_ZIP_MAX_TIME, stage)
+        except (ModopsError, OSError) as exc:
+            write_json(stage / "extract-native.json", {"argv": extract_argv, "status": "exception",
+                                                        "error_type": type(exc).__name__,
+                                                        "error_code": getattr(exc, "code", None),
+                                                        "error": str(exc)[:2000]})
+            raise
+        write_json(stage / "extract-native.json", {"argv": extract_argv, "exit_code": code,
+                                                    "stdout_bytes": len(stdout),
+                                                    "stdout_base64": base64.b64encode(stdout).decode("ascii")})
+        if code != 0:
+            raise ModopsError("7ZIP_BOOTSTRAP_EXTRACT", f"pinned installer payload could not be extracted by 7zr (exit {code}); installer was not executed")
+        candidates = []
+        extracted_count = extracted_bytes = 0
+        for base, dirs, files in os.walk(work, followlinks=False):
+            if dirs:
+                raise ModopsError("7ZIP_BOOTSTRAP_CONTENT", "qualified installer extraction has no subdirectories")
+            extracted_count += len(dirs) + len(files)
+            if extracted_count > 16 or extracted_bytes > SEVEN_ZIP_MAX_OUTPUT:
+                raise ModopsError("7ZIP_BOOTSTRAP_LIMIT", "bootstrap extraction exceeded its entry/output limit")
+            for name in dirs + files:
+                if name in (".", "..") or ":" in name or name.rstrip(" .") != name or "\\" in name or "/" in name:
+                    raise ModopsError("7ZIP_BOOTSTRAP_UNSAFE", f"unsafe extracted path component: {name!r}")
+                item = Path(base) / name
+                st = os.lstat(item)
+                if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+                    raise ModopsError("7ZIP_BOOTSTRAP_UNSAFE", f"link, reparse point or special extracted entry: {name!r}")
+                if stat.S_ISREG(st.st_mode):
+                    extracted_bytes += st.st_size
+                    if extracted_bytes > SEVEN_ZIP_MAX_OUTPUT:
+                        raise ModopsError("7ZIP_BOOTSTRAP_LIMIT", "bootstrap extraction exceeded its output-byte limit")
+            for name in files:
+                if name.lower() in ("7z.exe", "7z.dll", "license.txt"):
+                    path = Path(base) / name
+                    st = os.lstat(path)
+                    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or getattr(st, "st_reparse_tag", 0) \
+                            or ":" in name or path.stat().st_size > SEVEN_ZIP_MAX_OUTPUT:
+                        raise ModopsError("7ZIP_BOOTSTRAP_UNSAFE", f"unsafe extracted file: {path.name}")
+                    if name.lower() not in ("7z.exe", "7z.dll", "license.txt"):
+                        raise ModopsError("7ZIP_BOOTSTRAP_CONTENT", f"unexpected extracted file: {name}")
+                    candidates.append(path)
+                else:
+                    raise ModopsError("7ZIP_BOOTSTRAP_CONTENT", f"unexpected extracted file: {name}")
+        selected = {}
+        for wanted in ("7z.exe", "7z.dll", "license.txt"):
+            matches = [p for p in candidates if p.name.lower() == wanted]
+            if len(matches) != 1:
+                raise ModopsError("7ZIP_BOOTSTRAP_CONTENT", f"extracted package must contain exactly one {wanted}; found {len(matches)}")
+            selected[wanted] = matches[0]
+        for wanted, source in selected.items():
+            copied = stage / ("License.txt" if wanted == "license.txt" else wanted)
+            shutil.copyfile(source, copied)
+            with open(copied, "r+b") as fh:
+                os.fsync(fh.fileno())
+        shutil.rmtree(work)
+        outputs = {}
+        for name in ("7zr.exe", "7z2603-x64.exe", "7z.exe", "7z.dll", "License.txt"):
+            path = stage / name
+            outputs[name] = {"bytes": path.stat().st_size, "sha256": sha256_file(path)}
+            pinned = SEVEN_ZIP_OUTPUT_PINS.get(name)
+            if pinned and outputs[name] != {"bytes": pinned[0], "sha256": pinned[1]}:
+                raise ModopsError("7ZIP_OUTPUT_MISMATCH", f"extracted {name} differs from the qualified official package")
+        pin_doc = {n: [v[0], v[1], v[2]] for n, v in SEVEN_ZIP_BOOTSTRAP.items() if n != "tag"}
+        pin_doc["tag"] = SEVEN_ZIP_BOOTSTRAP["tag"]
+        native_record = json.loads((stage / "extract-native.json").read_text("utf-8"))
+        (stage / "extract-native.json").unlink()
+        write_json(stage / "receipt.json", {"schema": "modops.seven-zip-bootstrap.v1", "pins": pin_doc,
+                                             "sources": {n: {"bytes": v[1], "sha256": v[2]} for n, v in SEVEN_ZIP_BOOTSTRAP.items() if n != "tag"},
+                                             "outputs": outputs, "native_extraction": native_record, "created": utc_now()})
+        if _seven_zip_managed_valid(stage) is None:
+            raise ModopsError("7ZIP_BOOTSTRAP_VERIFY", "staged 7-Zip package failed its receipt verification")
+        _seven_zip_plain_root(parent)
+        if target.exists() or target.is_symlink():
+            raise ModopsError("7ZIP_PUBLISH_COLLISION", f"managed-root destination appeared during provisioning; preserved: {target}")
+        os.replace(stage, target)
+    except BaseException:
+        # Keep the transaction directory as forensic evidence; never delete a partial or failed acquisition.
+        raise
+    valid = _seven_zip_managed_valid(target)
+    if not valid:
+        raise ModopsError("7ZIP_BOOTSTRAP_PUBLISH", f"published package failed verification and was retained: {target}")
+    return valid
+
+
+def ensure_tools_destinations(args):
+    """Authorize the report writer only after checking tool ownership; recheck at final write too."""
+    args.write_report = None
+    if not getattr(args, "report", None):
+        return
+    rp = Path(os.path.abspath(args.report))
+
+    def check():
+        problem = _plan_path_spelling(str(args.report))
+        if problem:
+            raise ModopsError("7ZIP_REPORT_COLLISION", f"--report {problem}")
+        managed = _seven_zip_plain_root(seven_zip_root(args.root))
+        protected = [managed]
+        configured = Path(SEVEN_ZIP)
+        if configured.is_file():
+            protected.append(configured.resolve().parent)
+        if any(_acq_within(rp, root) for root in protected):
+            raise ModopsError("7ZIP_REPORT_COLLISION", "--report overlaps a managed or configured tool directory")
+        # Refuse junction/symlink ancestors, including a parent replaced after initial validation.
+        _seven_zip_plain_root(rp.parent)
+        ids = {fid for root in protected if root.is_dir() for p in root.iterdir()
+               if p.is_file() and (fid := _plan_file_id(p))}
+        problem = _plan_dest_problem(rp, ids)
+        if problem:
+            raise ModopsError("7ZIP_REPORT_COLLISION", f"--report {problem}")
+        return ids
+
+    check()
+
+    def write(data):
+        ids = check()
+        plan_write(rp, plan_json_bytes(data), ids)
+
+    args.write_report = write
+
+
+def cmd_ensure_tools(args):
+    ensure_tools_destinations(args)
+    path = ensure_seven_zip(args.root)
+    print(f"7-Zip ready: {path} (sha256 {sha256_file(path)})")
+
+
+def extract(archive: Path, dest: Path, allow_bootstrap=True):
+    archive = Path(os.path.abspath(archive))
+    dest = Path(os.path.abspath(dest))
     if archive.suffix.lower() == ".zip":
         import zipfile
         with zipfile.ZipFile(archive) as z:
             z.extractall(dest)
         return
-    result = subprocess.run([SEVEN_ZIP, "x", str(archive), f"-o{dest}", "-y"], capture_output=True, text=True)
-    if result.returncode != 0:
-        raise ModopsError("EXTRACT_FAILED", f"7-Zip failed ({result.returncode}): {result.stderr.strip() or result.stdout[-400:]}")
+    seven_zip = ensure_seven_zip(allow_bootstrap=allow_bootstrap)
+    code, output = newinstall_native([str(seven_zip), "x", str(archive), f"-o{dest}", "-y"], 1800, dest.parent)
+    if code != 0:
+        raise ModopsError("EXTRACT_FAILED", f"7-Zip failed ({code}): {output[-400:].decode('utf-8', 'replace')}")
 
 
 def find_ci(root: Path, rel: str) -> Path | None:
@@ -1755,7 +2100,7 @@ def cmd_install(args):
     prefs = fomod_prefs(rules, args.name, args.modid, getattr(args, "fileid", None), target_plugin_states(mo2, args.profile))
     with tempfile.TemporaryDirectory(prefix="modops-install-") as tmp:
         tmp = Path(tmp)
-        extract(archive, tmp / "x")
+        extract(archive, tmp / "x", allow_bootstrap=not args.dry_run)
         # Staging sits under mods/ so the final rename stays on one volume; a leftover from a killed run is discarded.
         staging = tmp / "staging" if args.dry_run else mo2 / "mods" / f".modops-staging-{args.name}"
         shutil.rmtree(staging, ignore_errors=True)
@@ -9805,7 +10150,7 @@ def ni_extract_7z(archive: Path, dest: Path, lim, where: str, work: Path):
     archive type; both runs are bounded (--deadline-s) and their process trees cleaned. The extracted tree must then be
     exactly the listed files with the listed sizes: links, reparse points, hard links or anything unlisted refuse it."""
     suffix = archive.suffix.lower()
-    base = [SEVEN_ZIP]
+    base = [str(ensure_seven_zip())]
     code, out = newinstall_native(base + ["l", "-slt", "-sccUTF-8"] + (["-t7z"] if suffix == ".7z" else []) + ["--", str(archive)],
                                   lim.deadline, work)
     if code != 0:
@@ -13922,6 +14267,9 @@ def main(argv=None):
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_config_merge)
     p = sub.add_parser("fetch-github"); p.add_argument("--repo", required=True); p.add_argument("--asset", required=True, help="asset name glob")
     p.add_argument("--tag", default="latest"); p.add_argument("--out", required=True); p.add_argument("--sha256"); p.set_defaults(func=cmd_fetch_github)
+    p = sub.add_parser("ensure-tools", help="verify or privately bootstrap the pinned portable 7-Zip needed by archive extraction")
+    p.add_argument("--root", help="managed tool root (also MODOPS_7Z_ROOT; defaults to the app-owned local-data folder)")
+    p.set_defaults(func=cmd_ensure_tools, guard=ensure_tools_destinations)
     p = sub.add_parser("plugins-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.set_defaults(func=cmd_plugins_check)
     p = sub.add_parser("zhtw-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.add_argument("--show", type=int, default=3)
     p.set_defaults(func=cmd_zhtw_check)
