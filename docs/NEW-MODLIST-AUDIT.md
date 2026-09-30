@@ -207,5 +207,5 @@ The gaps always include `RUNTIME_NOT_QUALIFIED`, `CONFLICT_RESOLUTION_NOT_PERFOR
 ## Not covered yet
 
 - Parsing BSA/BA2 contents, record-level conflict analysis, and any reviewed policy that allows specific differing overlaps.
-- Trial-scoped generator and translation outputs, a fresh-list orchestrator, runtime QA and promotion.
+- Trial-scoped generator and translation outputs, a fresh-list orchestrator, runtime QA and promotion. The first building block towards generator inputs is [`materialize-trial-inputs`](TRIAL-WINNING-INPUTS.md), a private, receipt-bound copy of the winning loose behavior inputs of an audited trial; it is not generation readiness.
 - The launcher has no page for this command yet.

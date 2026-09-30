@@ -10688,26 +10688,9 @@ def ni_report_guard(args, prefix: str, roots: set, protected: list, inputs: list
     for label, keys in bounds:
         if any(s == k or s.startswith(k.rstrip("\\/") + os.sep) for s in spellings for k in keys):
             ni_fail(f"{prefix}_OUTPUT_IN_TARGET", f"--report must not be inside {label}; nothing is written there")
-    def report_probe(path, directory=False):
-        try:
-            st = os.lstat(win_long(path))
-        except FileNotFoundError:
-            return False
-        except OSError:
-            ni_fail(f"{prefix}_OUTPUT_UNSAFE", "--report ancestry cannot be inspected; no report is written")
-        # An uninspected link may name an instance folder: treat it conservatively as present, without following it.
-        return (stat.S_ISDIR(st.st_mode) or _acq_is_link(st)) if directory else True
-
     # Keep the supplied ancestry too: resolving a junction out of an instance must not remove that instance's boundary.
-    for anc in dict.fromkeys((*rp.absolute().parents, *rp.resolve().parents, *resolved_parents)):
-        if report_probe(anc / ACQ_CACHE_MARKER):
-            ni_fail(f"{prefix}_OUTPUT_UNSAFE", "--report must not be inside an acquisition cache")
-        ini = report_probe(anc / "ModOrganizer.ini")
-        mods, profiles = report_probe(anc / "mods", True), report_probe(anc / "profiles", True)
-        if ini or (mods and profiles):
-            ni_fail(f"{prefix}_OUTPUT_IN_TARGET", f"--report must not be inside an MO2 instance ({anc.name})")
-        if report_probe(anc / "SkyrimSE.exe"):
-            ni_fail(f"{prefix}_OUTPUT_IN_TARGET", "--report must not be inside a game folder")
+    ni_protected_ancestry_guard(dict.fromkeys((*rp.absolute().parents, *rp.resolve().parents, *resolved_parents)),
+                                prefix, "--report")
     for label, path in inputs:
         if _plan_path_key(rp) == _plan_path_key(path):
             ni_fail(f"{prefix}_OUTPUT_UNSAFE", f"--report is the same file as {label}")
@@ -10715,6 +10698,31 @@ def ni_report_guard(args, prefix: str, roots: set, protected: list, inputs: list
     if problem:
         ni_fail(f"{prefix}_OUTPUT_UNSAFE", f"--report {rp.name} {problem}")
     args.write_report = lambda data: plan_write(rp, plan_json_bytes(data), input_ids)
+
+
+def ni_protected_ancestry_guard(ancestors, prefix: str, label: str) -> None:
+    """Shared protected-root ancestry predicate for report and materializer output paths; probes never follow links."""
+    def probe(path, directory=False):
+        try:
+            st = os.lstat(win_long(path))
+        except FileNotFoundError:
+            return False
+        except OSError:
+            ni_fail(f"{prefix}_OUTPUT_UNSAFE", f"{label} ancestry cannot be inspected")
+        return (stat.S_ISDIR(st.st_mode) or _acq_is_link(st)) if directory else True
+    for ancestor in ancestors:
+        if probe(ancestor / ACQ_CACHE_MARKER):
+            detail = "--report must not be inside an acquisition cache" if label == "--report" else f"{label} is inside an acquisition cache"
+            ni_fail(f"{prefix}_OUTPUT_UNSAFE", detail)
+        ini = probe(ancestor / "ModOrganizer.ini")
+        mods, profiles = probe(ancestor / "mods", True), probe(ancestor / "profiles", True)
+        if ini or (mods and profiles):
+            detail = (f"--report must not be inside an MO2 instance ({ancestor.name})" if label == "--report"
+                      else f"{label} is inside an MO2-like folder ({ancestor.name})")
+            ni_fail(f"{prefix}_OUTPUT_IN_TARGET", detail)
+        if probe(ancestor / "SkyrimSE.exe"):
+            detail = "--report must not be inside a game folder" if label == "--report" else f"{label} is inside a game folder"
+            ni_fail(f"{prefix}_OUTPUT_IN_TARGET", detail)
 
 
 class _NiContext:
@@ -12518,6 +12526,1599 @@ def audit_protected_roots(target: Path, hashes: list) -> list:
     protected.append(("the game's saves and settings folder", documents_dir() / "My Games" / "Skyrim Special Edition"))
     protected.append(("the formal saves baseline folder", FORMAL_BASELINE.parent))
     return protected
+
+
+# ---------------------------------------------------------------- materialize-trial-inputs (phase 1: read-only preflight primitives)
+
+TM_SCOPE = "pandora-behavior.v1"
+TM_ROOTS = ("Nemesis_Engine/mod", "Pandora_Engine/mod", "meshes")
+TM_COPY_EXTENSIONS = frozenset((".hkx", ".txt", ".xml", ".ini", ".json"))
+TM_MESH_EXCLUDED = frozenset((".nif", ".tri", ".egm", ".btr", ".bto", ".dds"))
+TM_ALLOWED_CODES = frozenset(("AUDIT_COMMIT_UNRECORDED", "AUDIT_ATTEMPT_ABANDONED", "AUDIT_RECORDS_NOT_ANALYSED",
+                              "AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH"))
+TM_OUTPUT_GAPS = ("BASE_GAME_CLOSURE_NOT_QUALIFIED", "TEMPLATE_CLOSURE_NOT_QUALIFIED",
+                  "CONTAINERS_REFUSED_NOT_ANALYSED", "SCOPE_LEXICAL_INCOMPLETE", "PROVIDER_PRECEDENCE_NOT_RESOLVED",
+                  "SOURCE_EXCLUSIVITY_NOT_ESTABLISHED", "TOOL_BUNDLE_NOT_PROVISIONED", "CATALOGUE_CLAIM_NOT_AUTHENTICATED",
+                  "RECEIPT_NOT_AUTHENTICATED", "HASH_IS_NOT_AUTHENTICITY", "NOT_GENERATION_READY")
+TM_PATH_LIMIT = 259
+TM_IDENT_NAME_LEN = len("0123456789ab-0123456789ab")
+TM_ATTEMPT_NAME_LEN = len("attempt-20200101T000000Z-deadbeef")
+
+
+def tm_hash_budget(args) -> list:
+    """The one byte budget every materializer-owned reader of an invocation charges; it is never replenished per phase."""
+    budget = getattr(args, "materialize_hash_budget", None)
+    if budget is None:
+        budget = args.materialize_hash_budget = [args.max_hash_mib << 20]
+    return budget
+
+
+def tm_longest_managed_path(out_root, dests) -> int:
+    """Length in UTF-16 code units (what Windows MAX_PATH counts) of the longest absolute path the managed layout can
+    create: final, stage and rollback payloads or the journal."""
+    def units(text: str) -> int:
+        return len(text.encode("utf-16-le", "surrogatepass")) // 2
+    base = units(os.path.abspath(out_root))
+    ident = base + 1 + TM_IDENT_NAME_LEN
+    attempt = ident + 1 + len(TM_STATE_NAME) + 1 + TM_ATTEMPT_NAME_LEN
+    deepest = max((units(d) for d in dests), default=0)
+    return max(ident + 1 + deepest, attempt + 1 + len("stage") + 1 + deepest,
+               attempt + 1 + len("rollback") + 1 + len("published") + 1 + deepest, attempt + 1 + len("journal.jsonl"))
+
+
+def tm_report_marker_guard(report_path) -> None:
+    """A report may not land anywhere below a folder holding a materializer marker (this or any other output root)."""
+    try:
+        logical = Path(os.path.abspath(report_path))
+        resolved = logical.resolve(strict=False)
+        ancestors = list(dict.fromkeys((*logical.parents, *resolved.parents, *[p.resolve(strict=False) for p in logical.parents])))
+    except (OSError, RuntimeError, ValueError) as exc:
+        ni_fail("MATERIALIZE_OUTPUT_UNSAFE", f"--report ancestry cannot be resolved ({type(exc).__name__})")
+    for ancestor in ancestors:
+        if ni_lookup(ancestor / TM_MARKER_NAME) != "absent":
+            ni_fail("MATERIALIZE_REPORT_IN_OUTPUT", "--report must not be inside any materializer output root; no report may be written")
+
+
+def tm_path_spellings(path: Path) -> set[str]:
+    """Normalized logical/resolved spellings, including every ancestor, for fail-closed containment checks."""
+    path = Path(os.path.abspath(path))
+    out = set()
+    try:
+        for item in (path, *path.parents):
+            out.add(os.path.normcase(os.path.normpath(str(item))))
+            out.add(_acq_key(item))
+            try:
+                out.add(os.path.normcase(os.path.normpath(str(item.resolve(strict=False)))))
+            except (OSError, RuntimeError, ValueError):
+                raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ModopsError("MATERIALIZE_OUTPUT_UNSAFE", f"path ancestry cannot be resolved ({type(exc).__name__})") from None
+    return out
+
+
+def tm_contains(parent: Path, child: Path) -> bool:
+    """Whether child is parent/equal/descendant in any normalized or resolved spelling."""
+    parent = Path(os.path.abspath(parent))
+    child = Path(os.path.abspath(child))
+    try:
+        pset = {os.path.normcase(os.path.normpath(str(parent))), _acq_key(parent),
+                os.path.normcase(os.path.normpath(str(parent.resolve(strict=False))))}
+        # Compare the parent's complete aliases against each actual child ancestor. Comparing two sets of all
+        # ancestors would incorrectly call siblings contained merely because they share a parent.
+        for item in (child, *child.parents):
+            cset = {os.path.normcase(os.path.normpath(str(item))), _acq_key(item),
+                    os.path.normcase(os.path.normpath(str(item.resolve(strict=False))))}
+            if pset & cset:
+                return True
+        return False
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ModopsError("MATERIALIZE_OUTPUT_UNSAFE", f"path ancestry cannot be resolved ({type(exc).__name__})") from None
+
+
+def tm_outroot_ancestry_guard(out: Path) -> None:
+    """Reject acquisition caches, unregistered MO2 roots, and game roots along logical/resolved ancestry."""
+    try:
+        logical = Path(os.path.abspath(out))
+        resolved = logical.resolve(strict=False)
+        ancestors = list(dict.fromkeys((logical, resolved, *logical.parents, *resolved.parents,
+                                        *[p.resolve(strict=False) for p in logical.parents])))
+    except (OSError, RuntimeError, ValueError) as exc:
+        ni_fail("MATERIALIZE_OUTPUT_UNSAFE", f"--out-root ancestry cannot be resolved ({type(exc).__name__})")
+    ni_protected_ancestry_guard(ancestors, "MATERIALIZE", "--out-root")
+
+
+def tm_preflight_destinations(args):
+    """Authorize no writer: validate ordinary paths and forbid report/input/out-root aliasing and protected roots."""
+    for key, low, high in (("max_files", 1, 100_000_000), ("max_hash_mib", 1, NEW_PLAN_MIB),
+                           ("max_copy_mib", 1, NEW_PLAN_MIB), ("min_free_mib", 0, NEW_PLAN_MIB)):
+        if not low <= getattr(args, key) <= high:
+            ni_fail("MATERIALIZE_ARGS_INVALID", f"--{key.replace('_', '-')} must be from {low} to {high}")
+    named = [(f"--{k.replace('_','-')}", str(getattr(args, k))) for k in ("target_mo2", "receipt", "plan", "candidates", "out_root", "report")
+             if getattr(args, k, None)]
+    roots = ni_named_roots(named)
+    target = Path(args.target_mo2)
+    args.materialize_hash_budget = hashes = [args.max_hash_mib << 20]
+    protected = audit_protected_roots(target, hashes)
+    # Preserve the established report guard's checks and codes. report=None is valid, but output roots are separately
+    # forbidden from protected roots regardless of report selection.
+    original_report = getattr(args, "report", None)
+    out = Path(args.out_root)
+    tm_outroot_ancestry_guard(out)
+    if original_report and tm_contains(out, Path(original_report)):
+        ni_fail("MATERIALIZE_REPORT_IN_OUTPUT", "--report must not be inside or alias --out-root; no report may be written")
+    if original_report:
+        tm_report_marker_guard(original_report)
+    guard_ns = argparse.Namespace(report=original_report, target_mo2=str(target), receipt=args.receipt,
+                                  plan=getattr(args, "plan", None), candidates=getattr(args, "candidates", None))
+    ni_report_guard(guard_ns, "MATERIALIZE", roots, protected,
+                    [(f"--{k}", Path(getattr(args, k))) for k in ("receipt", "plan", "candidates") if getattr(args, k, None)])
+    # Parent must already exist and each existing component must be an ordinary directory, never a link/reparse point.
+    parent = out.parent
+    if ni_lookup(parent) != "present":
+        ni_fail("MATERIALIZE_OUTPUT_UNSAFE", "--out-root parent must already exist and be inspectable")
+    cur = Path(out.anchor) if out.anchor else Path(os.path.abspath(out).split(os.sep)[0])
+    for part in out.parts[1:-1] if out.anchor else out.parts[:-1]:
+        cur = cur / part
+        if not ni_plain_dir(cur, "--out-root ancestry", "MATERIALIZE_OUTPUT_UNSAFE"):
+            ni_fail("MATERIALIZE_OUTPUT_UNSAFE", f"--out-root ancestor is not a plain folder: {cur}")
+    for label, root in protected:
+        if tm_contains(root, out) or tm_contains(out, root):
+            ni_fail("MATERIALIZE_OUTPUT_IN_PROTECTED", f"--out-root overlaps {label}")
+    for label, text in (("--receipt", args.receipt), ("--plan", getattr(args, "plan", None)),
+                        ("--candidates", getattr(args, "candidates", None))):
+        if text and tm_contains(out, Path(text)):
+            ni_fail("MATERIALIZE_OUTPUT_INPUT_OVERLAP", f"{label} and --out-root must be outside one another")
+    # Refuse uninspectable or link ancestors including a not-yet-existing out-root's existing chain.
+    cursor = out
+    while ni_lookup(cursor) == "absent":
+        cursor = cursor.parent
+    if ni_lookup(cursor) != "present" or not ni_plain_dir(cursor, "--out-root", "MATERIALIZE_OUTPUT_UNSAFE"):
+        ni_fail("MATERIALIZE_OUTPUT_UNSAFE", "--out-root ancestry cannot be safely inspected")
+    if original_report:
+        inputs = [(f"--{k}", Path(getattr(args, k))) for k in ("receipt", "plan", "candidates") if getattr(args, k, None)]
+        input_ids = {fid for _, path in inputs if (fid := _plan_file_id(path))}
+        args.write_report = lambda data: plan_write(Path(original_report), plan_json_bytes(data), input_ids)
+    args.materialize_guarded = True
+    return {"protected": protected, "hash_budget": hashes}
+
+
+def tm_in_scope(rel: str) -> bool:
+    k = ni_key(rel.split("/"))
+    return any(k == ni_key(root.split("/")) or k.startswith(ni_key(root.split("/")) + "/") for root in TM_ROOTS)
+
+
+def tm_project(receipt: dict, profile_order: list[str], max_files: int, max_bytes: int) -> dict:
+    """Build the deterministic lexical projection and winner proofs from the complete, already-audited receipt inventory."""
+    if profile_order != receipt.get("modlist_priority"):
+        raise ModopsError("MATERIALIZE_PROFILE_ORDER", "audited actual-profile priority does not equal receipt.modlist_priority")
+    by_folder = {m["folder"]: m for m in receipt["mods"]}
+    ranks = {folder: rank for rank, folder in enumerate(profile_order)}
+    providers: dict[str, list[dict]] = collections.defaultdict(list)
+    directory_providers: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
+    spellings: dict[str, str] = {}
+    ancestor_spellings: dict[str, str] = {}
+    total_entries, exclusions = 0, collections.Counter()
+    refused = []
+    for mod in receipt["mods"]:
+        for rel in mod["inventory"].get("dirs", []):
+            total_entries += 1
+            if total_entries > max_files:
+                raise ModopsError("MATERIALIZE_LIMIT", "receipt inventories exceed --max-files")
+            normalized_dir = rel.replace("\\", "/").rstrip("/")
+            key_dir = ni_key(normalized_dir.split("/"))
+            directory_providers[key_dir].append((mod["folder"], normalized_dir))
+            if re.match(r"(?i)^Pandora_Engine/mod/[^/]+/native(?:/|$)", normalized_dir):
+                refused.append((normalized_dir, "native-directory"))
+        for rel, (size, digest) in mod["inventory"]["files"].items():
+            total_entries += 1
+            if total_entries > max_files:
+                raise ModopsError("MATERIALIZE_LIMIT", "receipt inventories exceed --max-files")
+            normalized = rel.replace("\\", "/")
+            key = ni_key(normalized.split("/"))
+            suffix = Path(normalized).suffix.lower()
+            if suffix in (".bsa", ".ba2"):
+                refused.append((normalized, "container"))
+                continue
+            if normalized.lower().startswith(("nemesis_engine/", "pandora_engine/")) and not normalized.lower().startswith(("nemesis_engine/mod/", "pandora_engine/mod/")):
+                refused.append((normalized, "tool-payload-outside-mod"))
+                continue
+            if normalized.lower().startswith("pandora_engine/mod/") and re.match(r"(?i)^Pandora_Engine/mod/[^/]+/native(?:/|$)", normalized):
+                refused.append((normalized, "native"))
+                continue
+            if not tm_in_scope(normalized):
+                exclusions[audit_class(normalized)] += 1
+                continue
+            if normalized.lower().startswith("meshes/") and suffix in TM_MESH_EXCLUDED:
+                exclusions["meshes:" + suffix] += 1
+                continue
+            if suffix not in TM_COPY_EXTENSIONS:
+                refused.append((normalized, "unknown-or-extensionless"))
+                continue
+            prior = spellings.setdefault(key, normalized)
+            if prior != normalized:
+                refused.append((normalized, "case-spelling-collision"))
+            parts = normalized.split("/")
+            for i in range(1, len(parts)):
+                ancestor_key = ni_key(parts[:i])
+                ancestor_spelling = "/".join(parts[:i])
+                prior_ancestor = ancestor_spellings.setdefault(ancestor_key, ancestor_spelling)
+                if prior_ancestor != ancestor_spelling:
+                    refused.append((normalized, "ancestor-spelling-collision"))
+            providers[key].append({"mod_id": mod["id"], "folder": mod["folder"], "src_rel": normalized,
+                                   "bytes": size, "sha256": digest, "rank": ranks[mod["folder"]]})
+    # Detect file/folder prefix clashes using indexed ancestors, not a cross-product.
+    file_keys = set(providers)
+    for key in file_keys:
+        parts = key.split("/")
+        for i in range(1, len(parts)):
+            ancestor = "/".join(parts[:i])
+            if ancestor in file_keys:
+                refused.append((spellings[key], "file-folder-clash"))
+                refused.append((spellings[ancestor], "file-folder-clash"))
+        if key in directory_providers:
+            file_folders = {p["folder"] for p in providers[key]}
+            if any(folder not in file_folders for folder, _ in directory_providers[key]):
+                refused.append((spellings[key], "file-folder-clash"))
+    # A provider's file may collide with another provider's empty folder as well as with a file below that folder.
+    for directory_key, directory_rows in directory_providers.items():
+        parts = directory_key.split("/")
+        directory_folders = {folder for folder, _ in directory_rows}
+        for i in range(1, len(parts) + 1):
+            file_key = "/".join(parts[:i])
+            if file_key in providers and any(p["folder"] not in directory_folders for p in providers[file_key]):
+                refused.append((spellings[file_key], "file-folder-clash"))
+                refused.append((directory_rows[0][1], "file-folder-clash"))
+    # Audit overlap reports may truncate; complete inventory reconstruction is authoritative for scope classification.
+    if refused:
+        shown = ", ".join(f"{p} ({why})" for p, why in sorted(set(refused))[:20])
+        raise ModopsError("MATERIALIZE_SCOPE_REFUSED", f"{len(set(refused))} in-scope or forbidden path(s): {shown}")
+    entries, byte_total = [], 0
+    for key, rows in sorted(providers.items()):
+        rows.sort(key=lambda p: p["rank"])
+        if len(rows) > 1:
+            if len({(p["sha256"], p["src_rel"]) for p in rows}) != 1:
+                raise ModopsError("MATERIALIZE_OVERLAP_REFUSED", f"differing providers for {spellings[key]}")
+            outcome = "IDENTICAL"
+        else:
+            outcome = "SINGLE"
+        winner = rows[0]
+        byte_total += winner["bytes"]
+        if byte_total > max_bytes:
+            raise ModopsError("MATERIALIZE_LIMIT", "projected bytes exceed --max-copy-mib")
+        entries.append({"dest": winner["src_rel"], "bytes": winner["bytes"], "sha256": winner["sha256"],
+                        "outcome": outcome, "winner": {k: winner[k] for k in ("mod_id", "folder", "src_rel", "rank")},
+                        "providers": rows})
+    return {"scope": TM_SCOPE, "entries": entries, "excluded_counts": dict(sorted(exclusions.items())),
+            "file_count": len(entries), "bytes": byte_total,
+            "inventory": {e["dest"]: [e["bytes"], e["sha256"]] for e in entries}}
+
+
+def tm_source_binding(doc: dict, receipt: dict, nested: StageReport | None = None) -> dict:
+    """Stable receipt/profile binding captured only after the unchanged audit proves current content and priority. The
+    profile list hashes are the bytes the audit read now, not the installation receipt's historical ones."""
+    actual = doc.get("profile", {}).get("sha256", {})
+    lists = ("modlist.txt", "plugins.txt", "loadorder.txt")
+    list_sha256 = {}
+    for name in lists:
+        hits = [v for k, v in actual.items() if isinstance(k, str) and k.casefold() == name] if isinstance(actual, dict) else []
+        if len(hits) != 1 or not isinstance(hits[0], str) or not re.fullmatch(r"[0-9a-f]{64}", hits[0]):
+            raise ModopsError("MATERIALIZE_PROFILE_BINDING", "the audit did not bind the three current profile list hashes")
+        list_sha256[name] = hits[0]
+    journals = doc.get("state", {}).get("journals", {})
+    attempt = doc.get("receipt", {}).get("attempt")
+    if not isinstance(journals, dict) or not isinstance(journals.get(attempt), str):
+        raise ModopsError("MATERIALIZE_RECEIPT_BINDING", "nested audit did not bind the install journal")
+    return {"install_id": doc.get("receipt", {}).get("install_id"),
+            "receipt_sha256": doc.get("receipt", {}).get("sha256"),
+            "journal_sha256": journals[attempt],
+            "profile": {"name": receipt["profile"]["name"],
+                        "list_sha256": list_sha256,
+                        "enabled": list(doc["profile"]["enabled"]),
+                        "active_plugins": list(doc.get("plugin_order", {}).get("active", []))},
+            "state": doc.get("state", {}),
+            "profile_files_sha256": dict(sorted(doc.get("profile", {}).get("sha256", {}).items())),
+            "audit_inputs": dict(sorted((nested.inputs if nested else {}).items())),
+            "generation_inputs": doc.get("generation_inputs", {}), "instance": doc.get("instance", {}),
+            "scope": TM_SCOPE, "materializer_sha256": sha256_file(Path(__file__))}
+
+
+def tm_audit_collision_paths(receipt: dict) -> dict[str, set[str]]:
+    """Recompute complete loose overlap keys from receipt inventories (audit display limits are not authoritative)."""
+    providers = collections.defaultdict(list)
+    directories = collections.defaultdict(set)
+    for mod in receipt.get("mods", []):
+        for rel in mod.get("inventory", {}).get("dirs", []):
+            directories[ni_key(rel.replace("\\\\", "/").split("/"))].add(mod["folder"])
+        for rel, pair in mod.get("inventory", {}).get("files", {}).items():
+            providers[ni_key(rel.replace("\\\\", "/").split("/"))].append((rel.replace("\\\\", "/"), pair, mod["folder"]))
+    result = {"differs": set(), "clash": set()}
+    for key, rows in providers.items():
+        if len(rows) > 1 and len({(row[1][0], row[1][1]) for row in rows}) > 1:
+            result["differs"].add(key)
+    keys = set(providers)
+    for directory_key, directory_folders in directories.items():
+        parts = directory_key.split("/")
+        for i in range(1, len(parts) + 1):
+            file_key = "/".join(parts[:i])
+            if file_key in providers and any(row[2] not in directory_folders for row in providers[file_key]):
+                result["clash"].add(file_key)
+                result["clash"].add(directory_key)
+    for key in keys:
+        parts = key.split("/")
+        if any("/".join(parts[:i]) in keys for i in range(1, len(parts))):
+            result["clash"].add(key)
+            for i in range(1, len(parts)):
+                ancestor = "/".join(parts[:i])
+                if ancestor in keys:
+                    result["clash"].add(ancestor)
+    return result
+
+
+def tm_path_intersects_scope(key: str) -> bool:
+    return any(key == ni_key(root.split("/")) or key.startswith(ni_key(root.split("/")) + "/")
+               or ni_key(root.split("/" )).startswith(key.rstrip("/") + "/") for root in TM_ROOTS)
+
+
+def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict) -> None:
+    """Closed classification gate for unchanged nested audit outputs."""
+    doc = nested.sections.get("audit")
+    if not isinstance(doc, dict) or doc.get("result") not in ("PASS", "NEEDS_HUMAN") or any(f.get("severity") == "error" for f in nested.findings):
+        raise ModopsError("MATERIALIZE_AUDIT_FAILED", "nested audit failed or emitted an error finding")
+    statuses = doc.get("statuses", {})
+    expected = {"input_integrity": "PASS", "content_integrity": "PASS", "profile": "PASS", "plugin_order": "PASS",
+                "container_layer": "NOT_APPLICABLE"}
+    if any(statuses.get(k) != v for k, v in expected.items()) or statuses.get("record_layer") not in ("NOT_APPLICABLE", "NOT_ANALYSED"):
+        raise ModopsError("MATERIALIZE_AUDIT_STATUS", "nested audit status is outside the approved gate")
+    if doc.get("invalidated") or doc.get("profile", {}).get("enabled") != receipt.get("modlist_priority"):
+        raise ModopsError("MATERIALIZE_AUDIT_BINDING", "audit is invalidated or actual profile order differs from receipt")
+    if doc.get("loose_layer", {}).get("priority") != "actual profile":
+        raise ModopsError("MATERIALIZE_AUDIT_BINDING", "nested audit did not prove actual-profile priority")
+    gi = doc.get("generation_inputs", {})
+    if gi.get("status") != "NOT_READY" or gi.get("blocker_count") != 0:
+        raise ModopsError("MATERIALIZE_GENERATION_BLOCKER", "generation-input diagnostics are not in the accepted NOT_READY state")
+    for item in nested.findings:
+        if item.get("severity") == "error":
+            continue
+        code = item.get("code")
+        if code not in TM_ALLOWED_CODES:
+            raise ModopsError("MATERIALIZE_AUDIT_CODE", f"unapproved nested audit finding {code}")
+        if code in ("AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH"):
+            collisions = tm_audit_collision_paths(receipt)
+            kind = "differs" if code == "AUDIT_LOOSE_DIFFERS" else "clash"
+            paths = collisions[kind]
+            if not paths or any(tm_path_intersects_scope(path) for path in paths):
+                raise ModopsError("MATERIALIZE_AUDIT_CODE", "loose overlap is not completely proven outside the materialized scope")
+    for item in nested.human_actions:
+        code = item.get("code")
+        if code not in TM_ALLOWED_CODES:
+            raise ModopsError("MATERIALIZE_AUDIT_CODE", f"unapproved nested human action {code}")
+        if code in ("AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH"):
+            paths = tm_audit_collision_paths(receipt)["differs" if code == "AUDIT_LOOSE_DIFFERS" else "clash"]
+            if not paths or any(tm_path_intersects_scope(path) for path in paths):
+                raise ModopsError("MATERIALIZE_AUDIT_CODE", "loose overlap is not completely proven outside the materialized scope")
+
+
+def tm_nested_audit(args) -> tuple[StageReport, dict, dict, dict]:
+    """Run the unchanged audit entry points under a private nested report and return fresh bound receipt/projection."""
+    lock = Path(args.target_mo2) / "modops" / "new-installs" / NI_LOCK
+    lock_state = ni_lookup(lock)
+    if lock_state != "absent":
+        ni_fail("MATERIALIZE_INSTALL_LOCKED", "install-new-modlist lock is present or cannot be inspected")
+    ns = argparse.Namespace(target_mo2=args.target_mo2, receipt=args.receipt, plan=getattr(args, "plan", None),
+                            candidates=getattr(args, "candidates", None), max_files=args.max_files,
+                            max_hash_mib=args.max_hash_mib, report=None)
+    outer = report()
+    nested = StageReport("audit-new-trial")
+    _REPORTS.append(nested)
+    try:
+        audit_destinations(ns)
+        cmd_audit_new_trial(ns)
+    except ModopsError as exc:
+        outer.add("MATERIALIZE_AUDIT_REFUSED:" + exc.code, "error", detail=str(exc))
+        raise
+    finally:
+        _REPORTS.pop()
+    if ni_lookup(lock) != "absent":
+        ni_fail("MATERIALIZE_INSTALL_LOCKED", "install-new-modlist lock appeared during the nested audit")
+    try:
+        require_tools_closed()
+    except ModopsError as exc:
+        ni_fail("MATERIALIZE_TOOLS_RUNNING", str(exc))
+    nested_doc = nested.to_json()
+    nested_doc["sections"] = nested.sections
+    outer.sections.setdefault("materializer", {})["audit"] = nested_doc
+    doc = nested.sections.get("audit", {})
+    try:
+        receipt_path = Path(args.receipt)
+        raw = audit_read(receipt_path, tm_hash_budget(args), NI_JOURNAL_LIMIT, "materializer receipt")
+        receipt, binding = plan_input(receipt_path, "materializer receipt", limit=NI_JOURNAL_LIMIT, data=raw)
+        if binding["sha256"] != doc.get("receipt", {}).get("sha256"):
+            raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "receipt changed after the nested audit")
+        projection = tm_project(receipt, doc.get("profile", {}).get("enabled", []), args.max_files,
+                                 args.max_copy_mib << 20)
+        if tm_longest_managed_path(args.out_root, [entry["dest"] for entry in projection["entries"]]) > TM_PATH_LIMIT:
+            raise ModopsError("MATERIALIZE_PATH_LIMIT", f"a managed path below --out-root (final, staging or rollback layout) exceeds "
+                              f"the Windows {TM_PATH_LIMIT}-character bound")
+        tm_audit_gate(nested, receipt, projection)
+        projection["source_binding"] = tm_source_binding(doc, receipt, nested)
+    except ModopsError:
+        # A refusal that rests on the audit's own outcome carries the audit's codes into the outer report.
+        for item in nested.findings + nested.human_actions:
+            code = item.get("code")
+            if item.get("severity") == "error" or code not in TM_ALLOWED_CODES:
+                outer.add("MATERIALIZE_AUDIT_REFUSED:" + str(code), "error", detail=str(item.get("detail") or item.get("text") or ""))
+        raise
+    return nested, doc, receipt, projection
+
+
+def tm_space_check(args, projection: dict, copied: bool) -> None:
+    """The projected copy is reserved only before it is made; afterwards free space already reflects the copied bytes."""
+    try:
+        free = shutil.disk_usage(Path(args.out_root).parent).free
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_OUTPUT_UNSAFE", f"output volume free space cannot be inspected ({type(exc).__name__})") from None
+    if free - (0 if copied else projection["bytes"]) < getattr(args, "min_free_mib", 0) << 20:
+        raise ModopsError("MATERIALIZE_SPACE", "the copy would violate --min-free-mib" if not copied
+                          else "free space after the copy is below --min-free-mib")
+
+
+def tm_copy_bounded(src: Path, dest: Path, size: int, expected_sha: str, hash_budget: list, copy_budget: list,
+                    ledger: dict, pins: list | None = None, min_free_bytes: int = 0) -> None:
+    """Copy exactly the receipt-bound size; ledger the O_EXCL destination immediately for ownership-aware rollback."""
+    if size < 0 or hash_budget[0] < size or copy_budget[0] < size:
+        raise ModopsError("MATERIALIZE_LIMIT", "copy/hash byte budget exhausted before source open")
+    try:
+        free = shutil.disk_usage(dest.parent).free
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_OUTPUT_UNSAFE", f"copy volume free space cannot be inspected ({type(exc).__name__})") from None
+    if free - size < min_free_bytes:
+        raise ModopsError("MATERIALIZE_SPACE", "copy would violate the requested free-space reserve")
+    hash_budget[0] -= size
+    copy_budget[0] -= size
+    pins = pins or []
+    tm_check_pins(pins)
+    try:
+        before = os.lstat(src)
+        if _acq_is_link(before) or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size != size:
+            raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "source is not the expected plain single-link file")
+        with open(src, "rb") as source:
+            opened = os.fstat(source.fileno())
+            if (opened.st_dev, opened.st_ino, opened.st_size) != (before.st_dev, before.st_ino, size):
+                raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "source identity changed before copy")
+            tm_check_owned_parents(dest, ledger)
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            st = os.fstat(fd)
+            ledger[str(dest)] = ("file", st.st_dev, st.st_ino)
+            h, count = hashlib.sha256(), 0
+            with os.fdopen(fd, "wb") as output:
+                while count < size:
+                    block = source.read(min(1 << 20, size - count))
+                    if not block:
+                        break
+                    if output.write(block) != len(block):
+                        raise ModopsError("MATERIALIZE_COPY_FAILED", "short destination write")
+                    h.update(block)
+                    count += len(block)
+                if count != size:
+                    raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "source shortened while copying")
+                after_fd, after_path = os.fstat(source.fileno()), os.lstat(src)
+                if ((after_fd.st_dev, after_fd.st_ino, after_fd.st_size) != (before.st_dev, before.st_ino, size)
+                        or (after_path.st_dev, after_path.st_ino, after_path.st_size) != (before.st_dev, before.st_ino, size)
+                        or h.hexdigest() != expected_sha):
+                    raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "source identity, size or digest changed while copying")
+                output.flush()
+                os.fsync(output.fileno())
+                dest_fd = os.fstat(output.fileno())
+                dest_path = os.lstat(dest)
+                if (dest_fd.st_size != size or _acq_is_link(dest_path) or not stat.S_ISREG(dest_path.st_mode)
+                        or dest_path.st_nlink != 1 or (dest_fd.st_dev, dest_fd.st_ino) != (dest_path.st_dev, dest_path.st_ino)):
+                    raise ModopsError("MATERIALIZE_COPY_FAILED", "destination identity or size differs after copy")
+        tm_check_pins(pins)
+        tm_check_owned_parents(dest, ledger)
+    except ModopsError:
+        raise
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_COPY_FAILED", f"bounded copy failed ({type(exc).__name__})") from None
+
+
+def tm_verify_tree(root: Path, expected: dict, budget: list, max_entries: int = 200_000) -> dict:
+    """Bounded exact tree verifier: no unknown entries, links, hardlinks, unbounded EOF reads or uncharged hashes."""
+    if not isinstance(expected, dict) or len(expected) > max_entries:
+        raise ModopsError("MATERIALIZE_VERIFY_LIMIT", "expected inventory exceeds verifier limit")
+    expected_total = 0
+    expected_keys = set()
+    for rel, pair in expected.items():
+        try:
+            ni_member(rel, "expected output inventory")
+        except ModopsError:
+            raise ModopsError("MATERIALIZE_VERIFY_LIMIT", "expected inventory contains an unsafe path") from None
+        if (not isinstance(pair, (list, tuple)) or len(pair) != 2 or isinstance(pair[0], bool)
+                or not isinstance(pair[0], int) or pair[0] < 0 or not isinstance(pair[1], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", pair[1])):
+            raise ModopsError("MATERIALIZE_VERIFY_LIMIT", "expected inventory has malformed size or digest")
+        k = ni_key(rel.split("/"))
+        if k in expected_keys:
+            raise ModopsError("MATERIALIZE_VERIFY_LIMIT", "expected inventory has case-equivalent paths")
+        expected_keys.add(k)
+        expected_total += pair[0]
+        if len(rel) > 259:
+            raise ModopsError("MATERIALIZE_VERIFY_LIMIT", "expected path exceeds the Windows path bound")
+    if expected_total > budget[0]:
+        raise ModopsError("MATERIALIZE_VERIFY_LIMIT", "verification budget is below expected output size")
+    try:
+        root_stat = os.lstat(root)
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"output root cannot be inspected ({type(exc).__name__})") from None
+    if _acq_is_link(root_stat) or not stat.S_ISDIR(root_stat.st_mode):
+        raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", "output root is not a plain folder")
+    root_id = (root_stat.st_dev, root_stat.st_ino)
+    files, dirs, visited, observed, identities = {}, set(), 0, {}, {}
+    todo = [root]
+    while todo:
+        folder = todo.pop()
+        try:
+            stroot = os.lstat(folder)
+            if _acq_is_link(stroot) or not stat.S_ISDIR(stroot.st_mode):
+                raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", "output chain contains a non-plain folder")
+            entries = []
+            with os.scandir(folder) as scan:
+                for ent in scan:
+                    entries.append(ent)
+                    if visited + len(entries) > max_entries:
+                        raise ModopsError("MATERIALIZE_VERIFY_LIMIT", "output entry count exceeds verifier limit")
+        except OSError as exc:
+            raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"output cannot be enumerated ({type(exc).__name__})") from None
+        visited += len(entries)
+        observed[str(folder)] = ((stroot.st_dev, stroot.st_ino), tuple(sorted(ent.name for ent in entries)))
+        for ent in entries:
+            p = Path(ent.path)
+            rel = p.relative_to(root).as_posix()
+            st = os.lstat(p)
+            if _acq_is_link(st):
+                raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"output link refused: {rel}")
+            if stat.S_ISDIR(st.st_mode):
+                dirs.add(rel)
+                identities[rel] = ("dir", st.st_dev, st.st_ino)
+                todo.append(p)
+            elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                pair = expected.get(rel)
+                if pair is None or not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                    raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"unexpected output file: {rel}")
+                size, digest = pair
+                if st.st_size != size or budget[0] < size:
+                    raise ModopsError("MATERIALIZE_VERIFY_LIMIT", f"size mismatch or hash budget exhaustion: {rel}")
+                budget[0] -= size
+                h = hashlib.sha256()
+                with open(p, "rb") as fh:
+                    opened = os.fstat(fh.fileno())
+                    if (opened.st_dev, opened.st_ino, opened.st_size) != (st.st_dev, st.st_ino, size):
+                        raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"file changed before hashing: {rel}")
+                    remaining = size
+                    while remaining:
+                        block = fh.read(min(1 << 20, remaining))
+                        if not block:
+                            raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"file shortened while hashing: {rel}")
+                        h.update(block); remaining -= len(block)
+                    after_handle = os.fstat(fh.fileno())
+                    after_path = os.lstat(p)
+                    if ((after_handle.st_dev, after_handle.st_ino, after_handle.st_size) !=
+                            (st.st_dev, st.st_ino, size) or (after_path.st_dev, after_path.st_ino, after_path.st_size) !=
+                            (st.st_dev, st.st_ino, size)):
+                        raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"file changed while hashing: {rel}")
+                if h.hexdigest() != digest:
+                    raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"digest mismatch: {rel}")
+                files[rel] = [size, digest]
+                identities[rel] = ("file", st.st_dev, st.st_ino)
+            else:
+                raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"special or linked output entry: {rel}")
+    expected_dirs = set()
+    for rel in expected:
+        parent = PureWindowsPath(rel).parent.as_posix()
+        while parent not in (".", ""):
+            expected_dirs.add(parent)
+            parent = PureWindowsPath(parent).parent.as_posix()
+    for folder, (old_id, old_names) in observed.items():
+        try:
+            now = []
+            with os.scandir(folder) as scan:
+                for ent in scan:
+                    now.append(ent.name)
+                    if len(now) > len(old_names):
+                        raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", "output entry set grew during verification")
+            now_names = tuple(sorted(now))
+            st = os.lstat(folder)
+        except OSError as exc:
+            raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"output changed during verification ({type(exc).__name__})") from None
+        if now_names != old_names or (st.st_dev, st.st_ino) != old_id:
+            raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", "output entry set changed during verification")
+    final_root = os.lstat(root)
+    if (final_root.st_dev, final_root.st_ino) != root_id or files != expected or dirs != expected_dirs:
+        raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", "output file/directory set differs from expected inventory")
+    return {"files": files, "dirs": sorted(dirs), "dir_id": list(root_id), "identities": identities}
+
+
+TM_MARKER = b'{"schema":"modops.trial-winning-inputs-marker.v1","version":1}\n'
+TM_JOURNAL = "modops.trial-winning-inputs-journal.v1"
+TM_RECEIPT = "modops.trial-winning-inputs.v1"
+TM_MARKER_NAME = "SKYRIM-MODOPS-TRIAL-INPUTS"
+TM_STATE_NAME = ".state"
+TM_LOCK_NAME = ".materialize.lock"
+TM_ATTEMPT = re.compile(r"attempt-\d{8}T\d{6}Z-[0-9a-f]{8}")
+TM_TOP_ID = re.compile(r"[0-9a-f]{12}-[0-9a-f]{12}")
+TM_FILE_LIMIT = 64 * 1024
+TM_JOURNAL_LIMIT = 64 * 1024 * 1024
+TM_RECEIPT_LIMIT = 32 * 1024 * 1024
+
+
+def tm_plain_file(path: Path, limit: int, label: str, budget: list) -> tuple[bytes, tuple[int, int]]:
+    """Read one plain single-link managed file within a fixed bound, charged to the invocation budget, with identity and
+    size stability checks."""
+    try:
+        st = os.lstat(path)
+        if _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > limit:
+            raise ValueError("not a bounded plain single-link file")
+        ident = (st.st_dev, st.st_ino)
+        data = audit_read(path, budget, limit, label)
+        after = os.lstat(path)
+        if (after.st_dev, after.st_ino, after.st_size) != (st.st_dev, st.st_ino, len(data)):
+            raise ValueError("file changed while read")
+        return data, ident
+    except (OSError, ValueError, _AuditShape, _AuditChanged) as exc:
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"{label} cannot be safely read ({type(exc).__name__})", "ROLLBACK_FAILED") from None
+
+
+def tm_plain_chain(path: Path, stop: Path | None = None) -> list[tuple[Path, tuple[int, int]]]:
+    """Validate and pin every existing directory from stop through path, without following links."""
+    path = Path(os.path.abspath(path))
+    stop = Path(os.path.abspath(stop or path.anchor))
+    try:
+        rel = path.relative_to(stop)
+    except ValueError:
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "managed path escaped its pinned root", "ROLLBACK_FAILED") from None
+    chain, cur = [], stop
+    candidates = [stop]
+    for part in rel.parts:
+        cur = cur / part
+        candidates.append(cur)
+    for item in candidates:
+        try:
+            st = os.lstat(item)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"managed folder cannot be inspected ({type(exc).__name__})", "ROLLBACK_FAILED") from None
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"managed path component is not a plain folder: {item}", "ROLLBACK_FAILED")
+        chain.append((item, (st.st_dev, st.st_ino)))
+    return chain
+
+
+def tm_list_names(path: Path, limit: int = 200_000) -> list[str]:
+    """Enumerate a plain managed directory with a hard entry bound and a before/after identity check."""
+    try:
+        before = os.lstat(path)
+        if _acq_is_link(before) or not stat.S_ISDIR(before.st_mode):
+            raise ValueError("not a plain directory")
+        names = []
+        with os.scandir(path) as scan:
+            for entry in scan:
+                names.append(entry.name)
+                if len(names) > limit:
+                    raise ValueError("entry limit exceeded")
+        after = os.lstat(path)
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino) or _acq_is_link(after):
+            raise ValueError("directory identity changed")
+        return sorted(names)
+    except (OSError, ValueError) as exc:
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"managed directory cannot be boundedly enumerated ({type(exc).__name__})",
+                          "ROLLBACK_FAILED") from None
+
+
+def tm_check_pins(pins: list[tuple[Path, tuple[int, int]]]) -> None:
+    for path, ident in pins:
+        try:
+            st = os.lstat(path)
+        except OSError:
+            raise ModopsError("MATERIALIZE_IDENTITY_CHANGED", f"pinned folder disappeared or cannot be inspected: {path}", "ROLLBACK_FAILED") from None
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != ident:
+            raise ModopsError("MATERIALIZE_IDENTITY_CHANGED", f"pinned folder identity changed: {path}", "ROLLBACK_FAILED")
+
+
+def tm_pin_existing(path: Path, pins: list) -> None:
+    """Record the identity of an already validated managed folder so a later swap is caught before the next mutation."""
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"managed folder cannot be pinned ({type(exc).__name__})", "ROLLBACK_FAILED") from None
+    if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"managed folder is not plain when pinned: {path}", "ROLLBACK_FAILED")
+    ident = (st.st_dev, st.st_ino)
+    for pinned_path, pinned in pins:
+        if pinned_path == path:
+            if pinned != ident:
+                raise ModopsError("MATERIALIZE_IDENTITY_CHANGED", f"pinned folder identity changed: {path}", "ROLLBACK_FAILED")
+            return
+    pins.append((path, ident))
+
+
+def tm_state_dir(path: Path, label: str) -> bool:
+    """ni_plain_dir for managed state: a link, reparse point or file where a managed folder belongs is unknown state (exit 5)."""
+    try:
+        return ni_plain_dir(path, label, "MATERIALIZE_STATE_UNKNOWN")
+    except ModopsError as exc:
+        raise ModopsError(exc.code, str(exc), "ROLLBACK_FAILED") from None
+
+
+def tm_check_owned_parents(path: Path, ledger: dict) -> None:
+    """Every folder this attempt created above path must still be the very folder it created, never a link put in its place."""
+    for parent in path.parents:
+        owned = ledger.get(str(parent))
+        if owned is None or owned[0] != "dir":
+            continue
+        try:
+            st = os.lstat(parent)
+        except OSError:
+            raise ModopsError("MATERIALIZE_IDENTITY_CHANGED", f"owned folder disappeared or cannot be inspected: {parent}", "ROLLBACK_FAILED") from None
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != (owned[1], owned[2]):
+            raise ModopsError("MATERIALIZE_IDENTITY_CHANGED", f"owned folder identity changed: {parent}", "ROLLBACK_FAILED")
+
+
+def tm_inventory_sha(inventory: dict) -> str:
+    return hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def tm_journal_read(path: Path, identity: dict, mid: str, budget: list) -> tuple[list[dict], str]:
+    raw, _ = tm_plain_file(path, TM_JOURNAL_LIMIT, "materializer journal", budget)
+    if not raw.endswith(b"\n"):
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "materializer journal has a torn final line", "ROLLBACK_FAILED")
+    events = []
+    for line in raw.splitlines():
+        try:
+            ev = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "materializer journal is malformed", "ROLLBACK_FAILED") from None
+        if not isinstance(ev, dict) or not isinstance(ev.get("event"), str):
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "materializer journal event is malformed", "ROLLBACK_FAILED")
+        events.append(ev)
+    if not events:
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "materializer journal is empty", "ROLLBACK_FAILED")
+    names = [e["event"] for e in events]
+    terminal = names[-1] in ("ROLLED_BACK", "ROLLBACK_FAILED")
+    core = names[:-1] if terminal else names
+    if not core or core[0] != "BEGIN" or any(n not in ("BEGIN", "RECOVERED", "STAGE_CREATED", "PUBLISH", "PUBLISHED", "VERIFIED", "COMMITTED") for n in core):
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "journal event order is invalid", "ROLLBACK_FAILED")
+    phase = 0
+    verified_digest = None
+    for i, ev in enumerate(events):
+        name = ev["event"]
+        expected_sets = {
+            "BEGIN": {"event", "schema", "identity", "mid", "inventory_sha256", "file_count", "bytes", "started", "attempt"},
+            "RECOVERED": {"event", "attempt", "journal_sha256", "removed"},
+            "STAGE_CREATED": {"event", "dir_id"}, "PUBLISH": {"event", "dir_id", "inventory"},
+            "PUBLISHED": {"event", "dir_id"}, "VERIFIED": {"event", "receipt_sha256"},
+            "COMMITTED": {"event", "receipt_sha256"},
+            "ROLLED_BACK": {"event", "code", "removed"}, "ROLLBACK_FAILED": {"event", "code", "removed", "kept"}}
+        if set(ev) != expected_sets.get(name):
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"journal {name} payload keys are invalid", "ROLLBACK_FAILED")
+        if i == 0:
+            if (ev["schema"] != TM_JOURNAL or ev["identity"] != identity or ev["mid"] != mid
+                    or ev["attempt"] != path.parent.name or not re.fullmatch(r"[0-9a-f]{64}", str(ev["inventory_sha256"]))
+                    or type(ev["file_count"]) is not int or ev["file_count"] < 0
+                    or type(ev["bytes"]) is not int or ev["bytes"] < 0 or not isinstance(ev["started"], str)):
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "journal identity or BEGIN payload does not match", "ROLLBACK_FAILED")
+            phase = 1
+        elif name == "RECOVERED" and phase == 1:
+            if (not isinstance(ev["attempt"], str) or not re.fullmatch(r"[0-9a-f]{64}", str(ev["journal_sha256"]))
+                    or not isinstance(ev["removed"], list) or not all(isinstance(x, str) for x in ev["removed"])):
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "RECOVERED payload is invalid", "ROLLBACK_FAILED")
+        elif name == "STAGE_CREATED" and phase == 1:
+            if not isinstance(ev["dir_id"], list) or len(ev["dir_id"]) != 2 or any(type(x) is not int for x in ev["dir_id"]):
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "stage identity is invalid", "ROLLBACK_FAILED")
+            phase = 2
+        elif name == "PUBLISH" and phase == 2:
+            if (not isinstance(ev["dir_id"], list) or len(ev["dir_id"]) != 2 or any(type(x) is not int for x in ev["dir_id"])
+                    or not ni_valid_inventory(ev["inventory"])
+                    or any(type(size) is not int or size < 0 or not re.fullmatch(r"[0-9a-f]{64}", str(digest))
+                           for size, digest in ev["inventory"]["files"].values())):
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "PUBLISH payload is invalid", "ROLLBACK_FAILED")
+            phase = 3
+        elif name == "PUBLISHED" and phase == 3:
+            if ev["dir_id"] != events[i - 1].get("dir_id"):
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "PUBLISHED identity mismatch", "ROLLBACK_FAILED")
+            phase = 4
+        elif name == "VERIFIED" and phase == 4:
+            if not re.fullmatch(r"[0-9a-f]{64}", str(ev["receipt_sha256"])):
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "VERIFIED digest is invalid", "ROLLBACK_FAILED")
+            verified_digest, phase = ev["receipt_sha256"], 5
+        elif name == "COMMITTED" and phase == 5:
+            if ev["receipt_sha256"] != verified_digest:
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "COMMITTED digest differs from VERIFIED", "ROLLBACK_FAILED")
+            phase = 6
+        elif name in ("ROLLED_BACK", "ROLLBACK_FAILED") and terminal and i == len(events) - 1 and phase < 6:
+            if (not isinstance(ev.get("code"), str) or not isinstance(ev.get("removed"), list)
+                    or not all(isinstance(x, str) for x in ev["removed"])):
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "rollback terminal payload is invalid", "ROLLBACK_FAILED")
+            if name == "ROLLBACK_FAILED" and not isinstance(ev.get("kept"), list):
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "rollback retention payload is invalid", "ROLLBACK_FAILED")
+            phase = 7
+        else:
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "journal is not a valid event prefix", "ROLLBACK_FAILED")
+    return events, hashlib.sha256(raw).hexdigest()
+
+
+def tm_journal_append(path: Path, event: dict, pins: list, create_new: bool = False) -> None:
+    tm_check_pins(pins)
+    raw = (json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    try:
+        before = None
+        if len(raw) > TM_JOURNAL_LIMIT:
+            raise OSError("journal event exceeds the bound")
+        if not create_new:
+            if ni_lookup(path) != "present":
+                raise OSError("journal disappeared")
+            before = os.lstat(path)
+            if (_acq_is_link(before) or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                    or before.st_size + len(raw) > TM_JOURNAL_LIMIT):
+                raise OSError("journal is not plain, single-link or within its bound")
+        flags = os.O_WRONLY | os.O_APPEND | (os.O_CREAT | os.O_EXCL if create_new else 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
+        with os.fdopen(fd, "ab") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or (before and (before.st_dev, before.st_ino) != (st.st_dev, st.st_ino)):
+                raise OSError("journal is not a single-link regular file")
+            if fh.write(raw) != len(raw):
+                raise OSError("short journal write")
+            fh.flush()
+            os.fsync(fh.fileno())
+        after = os.lstat(path)
+        if _acq_is_link(after) or not stat.S_ISREG(after.st_mode) or after.st_nlink != 1 or (after.st_dev, after.st_ino) != (st.st_dev, st.st_ino):
+            raise OSError("journal identity changed during append")
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_JOURNAL_FAILED", f"journal write failed ({type(exc).__name__})") from None
+    tm_check_pins(pins)
+
+
+def tm_write_new(path: Path, data: bytes, pins: list) -> tuple[int, int]:
+    tm_check_pins(pins)
+    fd = None
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise OSError("new file is not plain and single-link")
+        with os.fdopen(fd, "wb") as fh:
+            fd = None
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+            result = os.fstat(fh.fileno())
+        if result.st_size != len(data):
+            raise OSError("short write")
+    except OSError as exc:
+        if fd is not None:
+            os.close(fd)
+        raise ModopsError("MATERIALIZE_WRITE_FAILED", f"exclusive managed write failed ({type(exc).__name__})") from None
+    tm_check_pins(pins)
+    return result.st_dev, result.st_ino
+
+
+def tm_managed_root(out: Path, create: bool, pins: list | None, budget: list) -> tuple[Path, tuple[int, int], list]:
+    """Read-only classify or execute-only bootstrap the owned root and exact marker; never adopts unknown entries. Given the
+    preflight pins, they are validated first and kept; only an explicitly created root or marker adds to them."""
+    supplied = pins is not None
+    if supplied:
+        tm_check_pins(pins)
+    else:
+        pins = [(p, ident) for p, ident in tm_plain_chain(out.parent)]
+    state = ni_lookup(out)
+    if state == "unknown":
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "output root cannot be inspected", "ROLLBACK_FAILED")
+    if state == "absent":
+        if not create:
+            return out, None, pins
+        tm_check_pins(pins)
+        try:
+            os.mkdir(out)
+        except OSError as exc:
+            raise ModopsError("MATERIALIZE_BOOTSTRAP_FAILED", f"cannot create output root ({type(exc).__name__})") from None
+        st = os.lstat(out)
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "created output root is not a plain folder", "ROLLBACK_FAILED")
+        pins.append((out, (st.st_dev, st.st_ino)))
+        if create:
+            tm_write_new(out / TM_MARKER_NAME, TM_MARKER, pins)
+        return out, (st.st_dev, st.st_ino), pins
+    st = os.lstat(out)
+    if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "output root is not a plain folder", "ROLLBACK_FAILED")
+    out_id = (st.st_dev, st.st_ino)
+    if supplied:
+        if not any(p == out for p, _ in pins):
+            raise ModopsError("MATERIALIZE_IDENTITY_CHANGED", "output root appeared after the read-only preflight", "ROLLBACK_FAILED")
+    else:
+        pins.append((out, out_id))
+    try:
+        names = tm_list_names(out)
+    except ModopsError:
+        raise
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"output root cannot be listed ({type(exc).__name__})", "ROLLBACK_FAILED") from None
+    marker = out / TM_MARKER_NAME
+    marker_state = ni_lookup(marker)
+    if marker_state == "absent":
+        if names:
+            raise ModopsError("MATERIALIZE_UNMARKED_ROOT", "non-empty output root has no toolkit marker")
+        if create:
+            tm_write_new(marker, TM_MARKER, pins)
+            names = [TM_MARKER_NAME]
+    elif marker_state == "unknown":
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "output marker cannot be inspected", "ROLLBACK_FAILED")
+    else:
+        data, _ = tm_plain_file(marker, 4096, "materializer marker", budget)
+        if data != TM_MARKER:
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "output marker bytes do not match the managed schema", "ROLLBACK_FAILED")
+    allowed = {TM_MARKER_NAME, TM_LOCK_NAME, TM_STATE_NAME}
+    for name in names:
+        if name not in allowed and not TM_TOP_ID.fullmatch(name):
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"unknown top-level output entry {name}", "ROLLBACK_FAILED")
+    return out, out_id, pins
+
+
+def tm_identity(args, binding: dict) -> tuple[dict, str]:
+    identity = {"install_id": binding["install_id"], "receipt_sha256": binding["receipt_sha256"],
+                "receipt_journal_sha256": binding["journal_sha256"], "profile_list_sha256": binding["profile"]["list_sha256"],
+                "scope": TM_SCOPE, "materializer_sha256": sha256_file(Path(__file__))}
+    mid = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+    return identity, mid
+
+
+def tm_layout(out: Path, identity: dict, mid: str, create: bool, pins: list) -> dict:
+    install_id = identity["install_id"]
+    if not re.fullmatch(r"[0-9a-f]{12}", install_id):
+        raise ModopsError("MATERIALIZE_IDENTITY_INVALID", "install id is not twelve lowercase hex digits")
+    ident_name = f"{install_id}-{mid}"
+    state_root, ident_dir = out / TM_STATE_NAME, out / TM_STATE_NAME / ident_name
+    final = out / ident_name
+    paths = {"state": state_root, "identity": ident_dir, "final": final, "receipt": ident_dir / "receipt.json"}
+    for label, path in (("state", state_root), ("identity", ident_dir), ("final", final)):
+        found = ni_lookup(path)
+        if found == "unknown":
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"{label} path cannot be inspected", "ROLLBACK_FAILED")
+        if found == "present" and not tm_state_dir(path, label):
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"{label} is not a plain folder", "ROLLBACK_FAILED")
+        if found == "present" and label in ("state", "identity"):
+            if create and not any(p == path for p, _ in pins):
+                raise ModopsError("MATERIALIZE_IDENTITY_CHANGED", f"{label} folder appeared after the read-only preflight", "ROLLBACK_FAILED")
+            tm_pin_existing(path, pins)
+        if found == "absent" and create and label in ("state", "identity"):
+            tm_check_pins(pins)
+            os.mkdir(path)
+            st = os.lstat(path)
+            if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"new {label} folder is not plain", "ROLLBACK_FAILED")
+            pins.append((path, (st.st_dev, st.st_ino)))
+            tm_check_pins(pins)
+    for root, expected in ((state_root, {ident_name}), (ident_dir, {"receipt.json"}), (final, None)):
+        if ni_lookup(root) != "present":
+            continue
+        try:
+            entries = tm_list_names(root)
+        except ModopsError:
+            raise
+        except OSError as exc:
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"managed folder cannot be listed ({type(exc).__name__})", "ROLLBACK_FAILED") from None
+        if expected is not None and root == state_root and any(n != ident_name and not re.fullmatch(r"[0-9a-f]{12}-[0-9a-f]{12}", n) for n in entries):
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "unknown identity folder in .state", "ROLLBACK_FAILED")
+        if expected is not None and root == ident_dir and any(not (n == "receipt.json" or TM_ATTEMPT.fullmatch(n)) for n in entries):
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "unknown identity-state entry", "ROLLBACK_FAILED")
+    if ni_lookup(final) == "present":
+        # Its own inventory is validated by replay; never adopt it merely because its name matches.
+        pass
+    return paths
+
+
+def tm_receipt_state(path: Path, verified: set[str], budget: list) -> tuple[str, bytes | None]:
+    state = ni_lookup(path)
+    if state == "absent":
+        return "absent", None
+    if state != "present":
+        return "unknown", None
+    try:
+        data, _ = tm_plain_file(path, TM_RECEIPT_LIMIT, "materializer receipt", budget)
+    except ModopsError:
+        return "unknown", None
+    digest = hashlib.sha256(data).hexdigest()
+    return ("ours", data) if digest in verified else ("unknown", data)
+
+
+def tm_observe_state(paths: dict, identity: dict, mid: str, budget: list) -> dict:
+    """Strict read-only classification of managed attempts, receipt precedence and output paths."""
+    attempts = {}
+    adir = paths["identity"]
+    if ni_lookup(adir) == "present":
+        for name in tm_list_names(adir):
+            child = adir / name
+            if child.name == "receipt.json":
+                continue
+            if not TM_ATTEMPT.fullmatch(child.name) or not tm_state_dir(child, child.name):
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"unknown or linked attempt entry {child.name}", "ROLLBACK_FAILED")
+            names = tm_list_names(child)
+            if any(n not in ("journal.jsonl", "stage", "rollback") for n in names):
+                raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"unknown attempt content in {child.name}", "ROLLBACK_FAILED")
+            jpath = child / "journal.jsonl"
+            if ni_lookup(jpath) != "present":
+                if names:
+                    raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"attempt {child.name} lacks its journal", "ROLLBACK_FAILED")
+                attempts[child.name] = {"events": [], "sha256": None, "dir": child, "stage": child / "stage", "rollback": child / "rollback"}
+                continue
+            events, digest = tm_journal_read(jpath, identity, mid, budget)
+            # Existing components must be plain folders before any inspection/future recovery.
+            for name in ("stage", "rollback"):
+                p = child / name
+                if ni_lookup(p) == "present" and not tm_state_dir(p, str(p)):
+                    raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"{name} is not a plain folder", "ROLLBACK_FAILED")
+            attempts[child.name] = {"events": events, "sha256": digest, "dir": child,
+                                    "stage": child / "stage", "rollback": child / "rollback"}
+    verified = {ev["receipt_sha256"] for a in attempts.values() for ev in a["events"] if ev["event"] == "VERIFIED"}
+    rstate, raw = tm_receipt_state(paths["receipt"], verified, budget)
+    if rstate == "unknown":
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "receipt is present but not bound by a VERIFIED journal", "ROLLBACK_FAILED")
+    final_state = ni_lookup(paths["final"])
+    if final_state == "unknown":
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "published output cannot be inspected", "ROLLBACK_FAILED")
+    if final_state == "present" and not tm_state_dir(paths["final"], "published output"):
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "published output is not a plain folder", "ROLLBACK_FAILED")
+    for name, attempt in attempts.items():
+        events = attempt["events"]
+        terminal = events[-1]["event"] if events else None
+        stage_state, rollback_state = ni_lookup(attempt["stage"]), ni_lookup(attempt["rollback"])
+        if stage_state == "present":
+            raise ModopsError("MATERIALIZE_INTERRUPTED_STAGE", f"retained stage in {name} blocks retry; preserve for manual resolution", "ROLLBACK_FAILED")
+        if stage_state != "absent" or rollback_state not in ("absent", "present"):
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", f"stage or rollback of {name} cannot be inspected; absence is not proven", "ROLLBACK_FAILED")
+        if rollback_state == "present":
+            entries = tm_list_names(attempt["rollback"], limit=1)
+            if entries:
+                raise ModopsError("MATERIALIZE_RETAINED_ROLLBACK", f"retained rollback output in {name} blocks retry", "ROLLBACK_FAILED")
+        if terminal == "ROLLBACK_FAILED":
+            raise ModopsError("MATERIALIZE_RETAINED_STATE", f"failed attempt {name} blocks retry", "ROLLBACK_FAILED")
+    return {"attempts": attempts, "receipt_state": rstate, "receipt_raw": raw,
+            "final_state": final_state, "verified": verified}
+
+
+def tm_output_dirs(inv: dict) -> set[str]:
+    result = set()
+    for rel in inv:
+        p = PureWindowsPath(rel).parent.as_posix()
+        while p not in ("", "."):
+            result.add(p)
+            p = PureWindowsPath(p).parent.as_posix()
+    return result
+
+
+def tm_build_receipt(args, nested: StageReport, doc: dict, receipt: dict, projection: dict,
+                     identity: dict, mid: str, attempt: str, final_id: tuple[int, int]) -> dict:
+    binding = projection["source_binding"]
+    allowed_counts = collections.Counter()
+    for f in nested.findings:
+        if f.get("severity") != "error" and f.get("code") in TM_ALLOWED_CODES:
+            allowed_counts[f["code"]] += 1
+    for h in nested.human_actions:
+        if h.get("code") in TM_ALLOWED_CODES:
+            match = re.match(r"^(\d+) case\(s\)", h.get("text", ""))
+            allowed_counts[h["code"]] = max(allowed_counts[h["code"]], int(match.group(1)) if match else 1)
+    gaps = list(TM_OUTPUT_GAPS)
+    if doc.get("statuses", {}).get("record_layer") == "NOT_ANALYSED":
+        gaps.append("RECORDS_NOT_ANALYSED")
+    return {"schema": TM_RECEIPT, "status": "COMPLETE", "generation_ready": False, "runtime_ready": False,
+            "accepted": False, "authorizes_generation": False, "identity": identity, "mid": mid,
+            "install": {"target": str(args.target_mo2), "install_id": receipt["install_id"],
+                        "attempt": receipt["attempt"], "receipt_sha256": binding["receipt_sha256"],
+                        "journal_sha256": binding["journal_sha256"], "installer_sha256": receipt["installer"]["sha256"]},
+            "profile": {"name": receipt["profile"]["name"], "dir_id": receipt["profile"]["dir_id"],
+                        "list_sha256": binding["profile"]["list_sha256"], "enabled": binding["profile"]["enabled"],
+                        "priority_basis": "actual profile == receipt"},
+            "source_exclusivity": "NOT_ESTABLISHED", "snapshot": "TWO_READINGS_NOT_ATOMIC",
+            "audit": {"auditor_sha256": doc["auditor"]["sha256"], "result": doc["result"],
+                      "allowed_non_error_codes": dict(sorted(allowed_counts.items()))},
+            "scope": {"id": TM_SCOPE, "roots": list(TM_ROOTS), "copied": sorted(TM_COPY_EXTENSIONS),
+                      "excluded": sorted(TM_MESH_EXCLUDED),
+                      "refused": ["all other in-scope extensions", "Pandora native/ directories", "tool payload outside mod/", ".bsa", ".ba2"],
+                      "excluded_counts": projection["excluded_counts"]},
+            "entries": projection["entries"],
+            "destination": {"out_root": str(args.out_root), "folder": f"{receipt['install_id']}-{mid}",
+                            "dir_id": list(final_id), "inventory": projection["inventory"],
+                            "inventory_sha256": tm_inventory_sha(projection["inventory"])},
+            "materializer": {"command": "materialize-trial-inputs", "sha256": sha256_file(Path(__file__))},
+            "attempt": attempt, "gaps": gaps}
+
+
+def tm_read_stored_receipt(path: Path, budget: list) -> dict:
+    raw, _ = tm_plain_file(path, TM_RECEIPT_LIMIT, "materializer receipt", budget)
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "materializer receipt is malformed", "ROLLBACK_FAILED") from None
+    if not isinstance(doc, dict) or doc.get("schema") != TM_RECEIPT or plan_json_bytes(doc) != raw:
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "materializer receipt schema or serialization is invalid", "ROLLBACK_FAILED")
+    return doc
+
+
+def tm_strict_equal(stored, expected) -> bool:
+    """Deep equality that also requires identical types, so 0 never equals False and 10.0 never equals 10."""
+    if isinstance(stored, dict) and isinstance(expected, dict):
+        return stored.keys() == expected.keys() and all(tm_strict_equal(stored[k], expected[k]) for k in stored)
+    if isinstance(stored, (list, tuple)) and isinstance(expected, (list, tuple)):
+        return len(stored) == len(expected) and all(tm_strict_equal(a, b) for a, b in zip(stored, expected))
+    return type(stored) is type(expected) and stored == expected
+
+
+def tm_verify_replay(args, state: dict, nested: StageReport, doc: dict, source_receipt: dict,
+                     projection: dict, identity: dict, mid: str) -> dict:
+    if state["receipt_state"] != "ours":
+        raise ModopsError("MATERIALIZE_REPLAY_MISMATCH", "no committed receipt exists for this identity")
+    if state["final_state"] != "present":
+        raise ModopsError("MATERIALIZE_REPLAY_MISMATCH", "receipt exists but its published output is absent")
+    stored = tm_read_stored_receipt(Path(args.out_root) / TM_STATE_NAME / f"{identity['install_id']}-{mid}" / "receipt.json",
+                                    tm_hash_budget(args))
+    if plan_json_bytes(stored) != state["receipt_raw"]:
+        raise ModopsError("MATERIALIZE_REPLAY_MISMATCH", "receipt changed between state classification and semantic read")
+    receipt_digest = hashlib.sha256(state["receipt_raw"]).hexdigest()
+    attempt_name = stored.get("attempt")
+    if type(attempt_name) is not str or not TM_ATTEMPT.fullmatch(attempt_name):
+        raise ModopsError("MATERIALIZE_REPLAY_MISMATCH", "stored receipt names a malformed attempt")
+    committed_attempt = state["attempts"].get(attempt_name)
+    if (not committed_attempt or not any(ev.get("event") == "VERIFIED" and ev.get("receipt_sha256") == receipt_digest
+                                        for ev in committed_attempt["events"])):
+        raise ModopsError("MATERIALIZE_REPLAY_MISMATCH", "receipt is not bound by VERIFIED in its named attempt")
+    final = Path(args.out_root) / f"{identity['install_id']}-{mid}"
+    st = os.lstat(final)
+    expected = tm_build_receipt(args, nested, doc, source_receipt, projection, identity, mid, attempt_name, (st.st_dev, st.st_ino))
+    if not tm_strict_equal(stored, expected):
+        raise ModopsError("MATERIALIZE_REPLAY_MISMATCH", "stored receipt differs from fresh audit and reconstructed projection")
+    try:
+        tm_verify_tree(final, projection["inventory"], tm_hash_budget(args))
+    except ModopsError as exc:
+        raise ModopsError("MATERIALIZE_REPLAY_MISMATCH", f"committed output failed bounded verification ({exc.code})") from None
+    if list(stored["destination"]["dir_id"]) != [st.st_dev, st.st_ino]:
+        raise ModopsError("MATERIALIZE_REPLAY_MISMATCH", "published directory identity differs from receipt")
+    return stored
+
+
+def tm_owned_delete(root: Path, verifier: dict, pins: list) -> list[str]:
+    """Delete only verifier-proven identities, children before parents, after rechecking each lstat identity."""
+    removed = []
+    files = verifier["files"]
+    for rel in sorted(files, key=lambda x: (x.count("/"), x), reverse=True):
+        path = root.joinpath(*rel.split("/"))
+        tm_check_pins(pins)
+        try:
+            st = os.lstat(path)
+            expected_id = verifier["identities"].get(rel)
+            if (_acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or expected_id is None
+                    or (st.st_dev, st.st_ino) != (expected_id[1], expected_id[2])):
+                raise OSError("not the verified plain file identity")
+            for i in range(1, len(rel.split("/"))):
+                parent_rel = "/".join(rel.split("/")[:i])
+                expected_parent = verifier["identities"].get(parent_rel)
+                parent_st = os.lstat(root.joinpath(*parent_rel.split("/")))
+                if (expected_parent is None or _acq_is_link(parent_st) or not stat.S_ISDIR(parent_st.st_mode)
+                        or (parent_st.st_dev, parent_st.st_ino) != (expected_parent[1], expected_parent[2])):
+                    raise OSError("verified parent identity changed")
+            os.unlink(path)
+        except OSError as exc:
+            raise ModopsError("MATERIALIZE_ROLLBACK_FAILED", f"verified output could not be removed ({type(exc).__name__})", "ROLLBACK_FAILED") from None
+        tm_check_pins(pins)
+        removed.append(rel)
+    for rel in sorted(verifier["dirs"], key=lambda x: (x.count("/"), x), reverse=True):
+        path = root.joinpath(*rel.split("/"))
+        tm_check_pins(pins)
+        try:
+            st = os.lstat(path)
+            expected_id = verifier["identities"].get(rel)
+            if (_acq_is_link(st) or not stat.S_ISDIR(st.st_mode) or expected_id is None
+                    or (st.st_dev, st.st_ino) != (expected_id[1], expected_id[2])):
+                raise OSError("not the verified plain directory identity")
+            parent = path.parent
+            parent_expected = verifier["identities"].get(parent.relative_to(root).as_posix()) if parent != root else None
+            if parent != root:
+                parent_st = os.lstat(parent)
+                if (parent_expected is None or _acq_is_link(parent_st) or not stat.S_ISDIR(parent_st.st_mode)
+                        or (parent_st.st_dev, parent_st.st_ino) != (parent_expected[1], parent_expected[2])):
+                    raise OSError("verified parent identity changed")
+            os.rmdir(path)
+        except OSError as exc:
+            raise ModopsError("MATERIALIZE_ROLLBACK_FAILED", f"verified folder could not be removed ({type(exc).__name__})", "ROLLBACK_FAILED") from None
+        tm_check_pins(pins)
+        removed.append(rel + "/")
+    return removed
+
+
+def tm_mkdir_owned(path: Path, pins: list, ledger: dict, pin: bool = True) -> tuple[int, int]:
+    tm_check_pins(pins)
+    tm_check_owned_parents(path, ledger)
+    try:
+        os.mkdir(path)
+        st = os.lstat(path)
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+            raise OSError("created path is not a plain folder")
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_CREATE_FAILED", f"cannot create managed directory ({type(exc).__name__})") from None
+    ident = (st.st_dev, st.st_ino)
+    ledger[str(path)] = ("dir", *ident)
+    if pin:
+        pins.append((path, ident))
+    tm_check_pins(pins)
+    return ident
+
+
+def tm_ledger_rollback(ledger: dict, pins: list) -> tuple[list[str], list[str]]:
+    removed, kept = [], []
+    for path_text, (kind, dev, ino) in sorted(ledger.items(), key=lambda item: item[0].count(os.sep), reverse=True):
+        path = Path(path_text)
+        try:
+            tm_check_pins(pins)
+            for parent in path.parents:
+                owned = ledger.get(str(parent))
+                if owned and owned[0] == "dir":
+                    pst = os.lstat(parent)
+                    if _acq_is_link(pst) or not stat.S_ISDIR(pst.st_mode) or (pst.st_dev, pst.st_ino) != (owned[1], owned[2]):
+                        raise OSError("owned parent identity changed")
+            st = os.lstat(path)
+            if _acq_is_link(st) or (st.st_dev, st.st_ino) != (dev, ino):
+                kept.append(path_text)
+                continue
+            if kind == "file" and stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                path.unlink()
+            elif kind == "dir" and stat.S_ISDIR(st.st_mode):
+                path.rmdir()
+            else:
+                kept.append(path_text)
+                continue
+            removed.append(path_text)
+            pins[:] = [(p, ident) for p, ident in pins if p != path]
+            tm_check_pins(pins)
+        except (OSError, ModopsError):
+            kept.append(path_text)
+    return removed, kept
+
+
+def tm_state_signature(state: dict) -> tuple:
+    return (state["receipt_state"], state["final_state"],
+            tuple(sorted((name, attempt["sha256"], tuple(ev["event"] for ev in attempt["events"]))
+                         for name, attempt in state["attempts"].items())))
+
+
+def tm_lock_create(out: Path, identity: dict, mid: str, pins: list, budget: list) -> tuple[Path, tuple[int, int], bytes]:
+    path = out / TM_LOCK_NAME
+    payload = plan_json_bytes({"pid": os.getpid(), "started": utc_now(), "nonce": uuid.uuid4().hex,
+                               "install_id": identity["install_id"], "mid": mid})
+    # The known initial verification must fit before this function creates a lock;
+    # its caller cannot clean up a lock until we return its proven identity.
+    if len(payload) > budget[0]:
+        raise ModopsError("AUDIT_LIMIT", "materializer lock verification exceeds the remaining hash budget")
+    tm_check_pins(pins)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        st = os.fstat(fd)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload); fh.flush(); os.fsync(fh.fileno())
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_LOCKED", f"cannot create exclusive output lock ({type(exc).__name__})") from None
+    lock_id = (st.st_dev, st.st_ino)
+    tm_check_pins(pins)
+    data, current = tm_plain_file(path, 4096, "materializer lock", budget)
+    if current != lock_id or data != payload:
+        raise ModopsError("MATERIALIZE_LOCKED", "new lock identity or bytes changed", "ROLLBACK_FAILED")
+    return path, lock_id, payload
+
+
+def tm_lock_release(path: Path, ident: tuple[int, int], data: bytes, pins: list, budget: list) -> bool:
+    try:
+        tm_check_pins(pins)
+        raw, current = tm_plain_file(path, 4096, "materializer lock", budget)
+        st = os.lstat(path)
+        if current != ident or raw != data or _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return False
+        os.unlink(path)
+        tm_check_pins(pins)
+        return True
+    except (OSError, ModopsError):
+        return False
+
+
+def tm_takeback_published(final: Path, attempt_dir: Path, inventory: dict, expected_dir_id: list,
+                         pins: list, hash_budget: list) -> list[str]:
+    """Move only a bounded-verified publication aside, re-prove it, then delete its verified ownership ledger."""
+    initial = tm_verify_tree(final, inventory, hash_budget)
+    if initial["dir_id"] != expected_dir_id:
+        raise ModopsError("MATERIALIZE_ROLLBACK_FAILED", "published root differs from journaled identity", "ROLLBACK_FAILED")
+    rollback = attempt_dir / "rollback"
+    if ni_lookup(rollback) == "absent":
+        tm_mkdir_owned(rollback, pins, {})
+    elif ni_lookup(rollback) != "present" or not tm_state_dir(rollback, "rollback"):
+        raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "rollback folder is not a plain directory", "ROLLBACK_FAILED")
+    else:
+        tm_pin_existing(rollback, pins)
+    aside = rollback / "published"
+    if ni_lookup(aside) != "absent":
+        raise ModopsError("MATERIALIZE_ROLLBACK_FAILED", "rollback destination is occupied", "ROLLBACK_FAILED")
+    final_stat = os.lstat(final)
+    pins[:] = [(p, ident) for p, ident in pins if p != final]
+    pins.append((final, tuple(expected_dir_id)))
+    tm_check_pins(pins)
+    try:
+        os.rename(final, aside)
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_ROLLBACK_FAILED", f"cannot move published output to rollback ({type(exc).__name__})", "ROLLBACK_FAILED") from None
+    pins[:] = [(p, ident) for p, ident in pins if p != final]
+    pins.append((aside, tuple(expected_dir_id)))
+    tm_check_pins(pins)
+    try:
+        proof = tm_verify_tree(aside, inventory, hash_budget)
+        if proof["dir_id"] != expected_dir_id:
+            raise ModopsError("MATERIALIZE_ROLLBACK_FAILED", "rollback copy identity changed", "ROLLBACK_FAILED")
+        removed = tm_owned_delete(aside, proof, pins)
+        tm_check_pins(pins)
+        os.rmdir(aside)
+        pins[:] = [(p, ident) for p, ident in pins if p != aside]
+        if ni_lookup(aside) != "absent":
+            raise ModopsError("MATERIALIZE_ROLLBACK_FAILED", "rollback output remains", "ROLLBACK_FAILED")
+        return removed
+    except ModopsError as exc:
+        if exc.status == "ROLLBACK_FAILED":
+            raise
+        raise ModopsError("MATERIALIZE_ROLLBACK_FAILED", f"rollback output could not be proven ({exc.code})", "ROLLBACK_FAILED") from None
+
+
+def tm_recover_published(state: dict, paths: dict, identity: dict, mid: str, pins: list, hash_budget: list) -> list:
+    """Under the owned lock, remove only a fully verified journal-published folder whose receipt is proven absent."""
+    if state["receipt_state"] != "absent" or state["final_state"] != "present":
+        if state["final_state"] == "present" and state["receipt_state"] != "ours":
+            raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "published folder has no authoritative committed receipt", "ROLLBACK_FAILED")
+        return []
+    recovered_refs = {(ev["attempt"], ev["journal_sha256"])
+                      for attempt in state["attempts"].values() for ev in attempt["events"] if ev["event"] == "RECOVERED"}
+    candidates = [(name, attempt) for name, attempt in state["attempts"].items()
+                  if (name, attempt["sha256"]) not in recovered_refs
+                  and attempt["events"] and attempt["events"][-1]["event"] not in ("ROLLED_BACK", "ROLLBACK_FAILED", "COMMITTED")
+                  and any(e["event"] == "PUBLISH" for e in attempt["events"])]
+    if len(candidates) != 1:
+        raise ModopsError("MATERIALIZE_RECOVERY_UNPROVEN", "published output has no unique journaled owner", "ROLLBACK_FAILED")
+    name, attempt = candidates[0]
+    tm_pin_existing(attempt["dir"], pins)
+    event = next(e for e in attempt["events"] if e["event"] == "PUBLISH")
+    removed = tm_takeback_published(paths["final"], attempt["dir"], event["inventory"]["files"],
+                                    event["dir_id"], pins, hash_budget)
+    return [{"attempt": name, "journal_sha256": attempt["sha256"], "removed": removed}]
+
+
+def cmd_materialize_trial_inputs(args):
+    """Phase-two bounded materialization transaction; all publication follows two unchanged full audits."""
+    if not getattr(args, "materialize_guarded", False):
+        tm_preflight_destinations(args)
+    mo2 = Path(args.target_mo2)
+    hash_budget = tm_hash_budget(args)
+    instance_before = audit_instance_observe(mo2, [args.max_files], hash_budget)
+    nested, audit_doc, source_receipt, projection = tm_nested_audit(args)
+    tm_space_check(args, projection, copied=False)
+    projection["source_binding"]["instance_observation"] = instance_before
+    binding = projection["source_binding"]
+    identity, mid = tm_identity(args, binding)
+    out = Path(args.out_root)
+    lock_path = out / TM_LOCK_NAME
+    if ni_lookup(lock_path) != "absent":
+        ni_fail("MATERIALIZE_LOCKED", "present or uninspectable materializer lock blocks check and execute")
+    _, out_id, pins = tm_managed_root(out, False, None, hash_budget)
+    paths = tm_layout(out, identity, mid, False, pins) if out_id is not None else {
+        "state": out / TM_STATE_NAME, "identity": out / TM_STATE_NAME / f"{identity['install_id']}-{mid}",
+        "final": out / f"{identity['install_id']}-{mid}",
+        "receipt": out / TM_STATE_NAME / f"{identity['install_id']}-{mid}" / "receipt.json"}
+    state = tm_observe_state(paths, identity, mid, hash_budget) if out_id is not None else {
+        "attempts": {}, "receipt_state": "absent", "receipt_raw": None,
+        "final_state": "absent" if ni_lookup(paths["final"]) == "absent" else "unknown", "verified": set()}
+    report().sections.setdefault("materializer", {}).update({"identity": identity, "mid": mid, "projection": projection,
+                                                               "preflight_state": tm_state_signature(state)})
+    if state["final_state"] == "unknown":
+        ni_fail("MATERIALIZE_STATE_UNKNOWN", "final output cannot be inspected", "ROLLBACK_FAILED")
+    if state["receipt_state"] == "ours":
+        stored = tm_verify_replay(args, state, nested, audit_doc, source_receipt, projection, identity, mid)
+        report().sections.setdefault("materializer", {})["receipt"] = stored
+        print("materialize-trial-inputs: committed identity replay verified; no writes")
+        return 0
+    if state["final_state"] == "present":
+        # A known interrupted PUBLISH can be recovered only under --execute; check remains strictly read-only.
+        if not args.execute:
+            report().skipped = True
+            report().add("MATERIALIZE_RECOVERY_REQUIRED", "warn", detail="published output has no committed receipt; execute is required for bounded recovery")
+            return 0
+    if not args.execute:
+        report().skipped = True
+        report().sections.setdefault("materializer", {}).update({"identity": identity, "mid": mid, "projection": projection,
+                                                                     "state": "CHECK_ONLY", "readiness": False})
+        print(f"materialize-trial-inputs: check-only; {projection['file_count']} files / {projection['bytes']} bytes; no writes")
+        return 0
+    # Bootstrap and lock only after every read-only gate and replay check has completed.
+    _, boot_id, pins = tm_managed_root(out, True, pins, hash_budget)
+    lock, lock_id, lock_bytes = tm_lock_create(out, identity, mid, pins, hash_budget)
+    attempt_name = "attempt-" + datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+    attempt_dir = paths["identity"] / attempt_name
+    ledger = {}
+    journal = attempt_dir / "journal.jsonl"
+    committed = False
+    try:
+        # Distinct post-lock validator: only our exact lock object may differ from preflight.
+        data, seen_id = tm_plain_file(lock, 4096, "owned materializer lock", hash_budget)
+        if (seen_id != lock_id or data != lock_bytes or ni_lookup(lock_path) != "present"):
+            raise ModopsError("MATERIALIZE_LOCKED", "post-lock ownership validation failed", "ROLLBACK_FAILED")
+        tm_check_pins(pins)
+        _, locked_root_id, _ = tm_managed_root(out, False, None, hash_budget)
+        if locked_root_id != boot_id:
+            raise ModopsError("MATERIALIZE_IDENTITY_CHANGED", "output root changed after lock acquisition", "ROLLBACK_FAILED")
+        paths = tm_layout(out, identity, mid, True, pins)
+        # Re-read state under lock; preflight state must remain stable, except that an absent out-root was bootstrapped.
+        locked_state = tm_observe_state(paths, identity, mid, hash_budget)
+        if tm_state_signature(locked_state) != tm_state_signature(state):
+            raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "managed state changed after lock acquisition")
+        if ni_lookup(paths["final"]) == "present":
+            recovered = tm_recover_published(locked_state, paths, identity, mid, pins, hash_budget)
+        else:
+            recovered = []
+        tm_mkdir_owned(paths["identity"], pins, ledger) if ni_lookup(paths["identity"]) == "absent" else None
+        tm_mkdir_owned(attempt_dir, pins, ledger)
+        # The attempt directory and journal are durable recovery evidence, not rollback-owned payload.
+        ledger.pop(str(attempt_dir), None)
+        inv_sha = tm_inventory_sha(projection["inventory"])
+        begin = {"event": "BEGIN", "schema": TM_JOURNAL, "identity": identity, "mid": mid,
+                 "inventory_sha256": inv_sha, "file_count": projection["file_count"], "bytes": projection["bytes"],
+                 "started": utc_now(), "attempt": attempt_name}
+        tm_journal_append(journal, begin, pins, create_new=True)
+        for item in recovered:
+            tm_journal_append(journal, {"event": "RECOVERED", **item}, pins)
+        stage = attempt_dir / "stage"
+        stage_id = tm_mkdir_owned(stage, pins, ledger)
+        tm_journal_append(journal, {"event": "STAGE_CREATED", "dir_id": list(stage_id)}, pins)
+        copy_budget = [args.max_copy_mib << 20]
+        for entry in projection["entries"]:
+            parts = entry["dest"].split("/")
+            parent = stage
+            for segment in parts[:-1]:
+                parent = parent / segment
+                if ni_lookup(parent) == "absent":
+                    tm_mkdir_owned(parent, pins, ledger, pin=False)
+                elif ni_lookup(parent) != "present" or not ni_plain_dir(parent, str(parent), "MATERIALIZE_OUTPUT_UNPROVEN"):
+                    raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", "staging parent is not a plain folder")
+            src = mo2 / "mods" / entry["winner"]["folder"]
+            src = src.joinpath(*entry["winner"]["src_rel"].split("/"))
+            dst = parent / parts[-1]
+            tm_copy_bounded(src, dst, entry["bytes"], entry["sha256"], hash_budget, copy_budget, ledger,
+                            pins, args.min_free_mib << 20)
+        # Fresh full audit after the copies; compare every receipt/profile/source binding and the exact projection.
+        nested2, doc2, receipt2, projection2 = tm_nested_audit(args)
+        tm_space_check(args, projection2, copied=True)
+        instance_after = audit_instance_observe(mo2, [args.max_files], hash_budget)
+        if instance_after != instance_before:
+            raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "target instance observation changed between audits")
+        projection2["source_binding"]["instance_observation"] = instance_after
+        if ni_lookup(Path(args.target_mo2) / "modops" / "new-installs" / NI_LOCK) != "absent":
+            raise ModopsError("MATERIALIZE_INSTALL_LOCKED", "installer lock appeared after the second audit")
+        try:
+            require_tools_closed()
+        except ModopsError as closed_exc:
+            raise ModopsError("MATERIALIZE_TOOLS_RUNNING", str(closed_exc)) from None
+        if projection2 != projection:
+            raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "second audit or receipt projection differs from pre-copy bindings")
+        stage_proof = tm_verify_tree(stage, projection["inventory"], hash_budget)
+        if stage_proof["dir_id"] != list(stage_id):
+            raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", "staging root identity changed")
+        if ni_lookup(paths["final"]) != "absent":
+            raise ModopsError("MATERIALIZE_DESTINATION_EXISTS", "final destination already exists")
+        materialized = tm_build_receipt(args, nested2, doc2, receipt2, projection2, identity, mid, attempt_name, stage_id)
+        raw_receipt = plan_json_bytes(materialized)
+        if len(raw_receipt) > TM_RECEIPT_LIMIT:
+            raise ModopsError("MATERIALIZE_RECEIPT_LIMIT", "constructed receipt exceeds its bounded read limit")
+        digest = hashlib.sha256(raw_receipt).hexdigest()
+        tm_journal_append(journal, {"event": "PUBLISH", "dir_id": list(stage_id),
+                                    "inventory": {"files": projection["inventory"], "dirs": stage_proof["dirs"]}}, pins)
+        tm_check_pins(pins)
+        try:
+            os.rename(stage, paths["final"])
+        except OSError as exc:
+            raise ModopsError("MATERIALIZE_PUBLISH_FAILED", f"cannot publish staging folder ({type(exc).__name__})") from None
+        # Rewrite creation ledger paths after same-volume rename; exact inode ownership is retained.
+        for old in list(ledger):
+            if old == str(stage) or old.startswith(str(stage) + os.sep):
+                ent = ledger.pop(old)
+                ledger[str(paths["final"]) + old[len(str(stage)):]] = ent
+        pins[:] = [(p, ident) for p, ident in pins if p != stage and not str(p).startswith(str(stage) + os.sep)]
+        tm_check_pins(pins)
+        final_stat = os.lstat(paths["final"])
+        pins.append((paths["final"], (final_stat.st_dev, final_stat.st_ino)))
+        if (final_stat.st_dev, final_stat.st_ino) != stage_id:
+            raise ModopsError("MATERIALIZE_PUBLISH_FAILED", "published folder identity changed", "ROLLBACK_FAILED")
+        tm_journal_append(journal, {"event": "PUBLISHED", "dir_id": list(stage_id)}, pins)
+        final_proof = tm_verify_tree(paths["final"], projection["inventory"], hash_budget)
+        if final_proof["dir_id"] != list(stage_id) or final_proof["files"] != projection["inventory"]:
+            raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", "post-publish verification differs from stage identity/inventory")
+        if list(materialized["destination"]["dir_id"]) != [final_stat.st_dev, final_stat.st_ino]:
+            raise ModopsError("MATERIALIZE_PUBLISH_FAILED", "published identity differs from receipt prebinding")
+        tm_journal_append(journal, {"event": "VERIFIED", "receipt_sha256": digest}, pins)
+        tm_write_new(paths["receipt"], raw_receipt, pins)
+        committed = True  # receipt creation is the commit point
+        report().sections.setdefault("materializer", {})["receipt"] = materialized
+        tm_journal_append(journal, {"event": "COMMITTED", "receipt_sha256": digest}, pins)
+        report().outputs[str(paths["receipt"])] = digest
+        print(f"materialize-trial-inputs: COMPLETE; {projection['file_count']} files / {projection['bytes']} bytes; readiness false")
+    except BaseException as exc:
+        try:
+            valid_events, _ = tm_journal_read(journal, identity, mid, hash_budget)
+            journal_unknown = False
+        except ModopsError:
+            valid_events, journal_unknown = [], True
+        rstate, _ = tm_receipt_state(paths["receipt"], {ev["receipt_sha256"] for ev in valid_events if ev.get("event") == "VERIFIED"},
+                                   hash_budget)
+        if rstate == "ours":
+            committed = True
+            report().add("MATERIALIZE_COMMIT_UNRECORDED", "warn", detail="receipt commit point is bound; output retained")
+        elif rstate == "unknown" or journal_unknown:
+            report().add("MATERIALIZE_STATE_UNKNOWN", "error", detail="receipt/journal state cannot prove safe rollback; output retained", escalate="ROLLBACK_FAILED")
+        else:
+            removed, kept = [], []
+            events = valid_events
+            publish = next((ev for ev in events if ev.get("event") == "PUBLISH"), None)
+            if publish and ni_lookup(paths["final"]) == "present":
+                try:
+                    removed = tm_takeback_published(paths["final"], attempt_dir, publish["inventory"]["files"],
+                                                    publish["dir_id"], pins, hash_budget)
+                    for path_text in list(ledger):
+                        if path_text == str(paths["final"]) or path_text.startswith(str(paths["final"]) + os.sep):
+                            ledger.pop(path_text)
+                except BaseException as rollback_exc:
+                    kept.append(str(paths["final"] if ni_lookup(paths["final"]) != "absent" else attempt_dir / "rollback" / "published"))
+                    try:
+                        tm_journal_append(journal, {"event": "ROLLBACK_FAILED", "code": getattr(rollback_exc, "code", type(rollback_exc).__name__),
+                                                    "removed": removed, "kept": kept}, pins)
+                    except BaseException:
+                        kept.append(str(journal))
+            else:
+                removed, kept = tm_ledger_rollback(ledger, pins)
+                owned = set(ledger)
+                pins[:] = [(p, ident) for p, ident in pins if str(p) not in owned]
+            if kept:
+                try:
+                    events = tm_safe_events(journal, hash_budget)
+                    if events and events[-1]["event"] not in ("ROLLED_BACK", "ROLLBACK_FAILED", "COMMITTED"):
+                        tm_journal_append(journal, {"event": "ROLLBACK_FAILED", "code": getattr(exc, "code", type(exc).__name__),
+                                                    "removed": removed, "kept": kept}, pins)
+                except BaseException:
+                    kept.append(str(journal))
+                report().add("MATERIALIZE_ROLLBACK_FAILED", "error", detail=f"unproven output retained: {kept}", escalate="ROLLBACK_FAILED")
+            else:
+                try:
+                    events = tm_safe_events(journal, hash_budget)
+                    if events and events[-1]["event"] not in ("ROLLED_BACK", "ROLLBACK_FAILED", "COMMITTED"):
+                        tm_journal_append(journal, {"event": "ROLLED_BACK", "code": getattr(exc, "code", type(exc).__name__),
+                                                    "removed": removed}, pins)
+                except BaseException:
+                    report().add("MATERIALIZE_ROLLBACK_FAILED", "error", detail="rollback completed but its journal is not durable",
+                                 escalate="ROLLBACK_FAILED")
+                if isinstance(exc, ModopsError):
+                    report().record_error(exc)
+                else:
+                    report().add("MATERIALIZE_FAILED", "error", detail=f"{type(exc).__name__}: {exc}")
+    finally:
+        if not tm_lock_release(lock, lock_id, lock_bytes, pins, hash_budget):
+            report().add("MATERIALIZE_LOCK_LEFT", "error", detail="lock ownership changed; lock left in place")
+    return 0
+
+
+def tm_safe_events(path: Path, budget: list) -> list[dict]:
+    try:
+        data, _ = tm_plain_file(path, TM_JOURNAL_LIMIT, "materializer journal", budget)
+        return [json.loads(line) for line in data.splitlines() if line]
+    except (ModopsError, ValueError, RecursionError):
+        return []
 
 
 def audit_destinations(args):
@@ -14600,6 +16201,18 @@ def main(argv=None):
     p.add_argument("--max-files", type=int, default=2000000, help="most folder entries inspected (default %(default)s)")
     p.add_argument("--max-hash-mib", type=int, default=1048576, help="most bytes hashed (default %(default)s MiB)")
     p.set_defaults(func=cmd_audit_new_trial, guard=audit_destinations)
+    p = sub.add_parser("materialize-trial-inputs", help="check or privately materialize receipt-bound lexical generator inputs")
+    p.add_argument("--target-mo2", required=True)
+    p.add_argument("--receipt", required=True)
+    p.add_argument("--plan")
+    p.add_argument("--candidates")
+    p.add_argument("--out-root", required=True, help="private owned output root outside every MO2/game/save root")
+    p.add_argument("--execute", action="store_true", help="perform the bounded copy transaction; otherwise read-only check")
+    p.add_argument("--max-files", type=int, default=2_000_000)
+    p.add_argument("--max-hash-mib", type=int, default=1_048_576)
+    p.add_argument("--max-copy-mib", type=int, default=65_536)
+    p.add_argument("--min-free-mib", type=int, default=4_096)
+    p.set_defaults(func=cmd_materialize_trial_inputs, guard=tm_preflight_destinations)
     p = sub.add_parser("hardware"); p.add_argument("--json", help="also write the result here"); p.set_defaults(func=cmd_hardware)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
