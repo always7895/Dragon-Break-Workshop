@@ -10714,6 +10714,9 @@ def ni_protected_ancestry_guard(ancestors, prefix: str, label: str) -> None:
         if probe(ancestor / ACQ_CACHE_MARKER):
             detail = "--report must not be inside an acquisition cache" if label == "--report" else f"{label} is inside an acquisition cache"
             ni_fail(f"{prefix}_OUTPUT_UNSAFE", detail)
+        if probe(ancestor / PANDORA_MARKER_NAME):
+            detail = "--report must not be inside a Pandora tool root" if label == "--report" else f"{label} is inside a Pandora tool root"
+            ni_fail(f"{prefix}_OUTPUT_UNSAFE", detail)
         ini = probe(ancestor / "ModOrganizer.ini")
         mods, profiles = probe(ancestor / "mods", True), probe(ancestor / "profiles", True)
         if ini or (mods and profiles):
@@ -13021,7 +13024,14 @@ def tm_copy_bounded(src: Path, dest: Path, size: int, expected_sha: str, hash_bu
         raise ModopsError("MATERIALIZE_COPY_FAILED", f"bounded copy failed ({type(exc).__name__})") from None
 
 
-def tm_verify_tree(root: Path, expected: dict, budget: list, max_entries: int = 200_000) -> dict:
+def tm_deadline_check(deadline) -> None:
+    """deadline is an absolute time.monotonic() value (or None for no limit)."""
+    if deadline is not None and time.monotonic() > deadline:
+        raise ModopsError("MATERIALIZE_VERIFY_DEADLINE", "bounded verification exceeded its deadline")
+
+
+def tm_verify_tree(root: Path, expected: dict, budget: list, max_entries: int = 200_000, member_check=ni_member,
+                   deadline=None) -> dict:
     """Bounded exact tree verifier: no unknown entries, links, hardlinks, unbounded EOF reads or uncharged hashes."""
     if not isinstance(expected, dict) or len(expected) > max_entries:
         raise ModopsError("MATERIALIZE_VERIFY_LIMIT", "expected inventory exceeds verifier limit")
@@ -13029,7 +13039,7 @@ def tm_verify_tree(root: Path, expected: dict, budget: list, max_entries: int = 
     expected_keys = set()
     for rel, pair in expected.items():
         try:
-            ni_member(rel, "expected output inventory")
+            member_check(rel, "expected output inventory")
         except ModopsError:
             raise ModopsError("MATERIALIZE_VERIFY_LIMIT", "expected inventory contains an unsafe path") from None
         if (not isinstance(pair, (list, tuple)) or len(pair) != 2 or isinstance(pair[0], bool)
@@ -13055,6 +13065,7 @@ def tm_verify_tree(root: Path, expected: dict, budget: list, max_entries: int = 
     files, dirs, visited, observed, identities = {}, set(), 0, {}, {}
     todo = [root]
     while todo:
+        tm_deadline_check(deadline)
         folder = todo.pop()
         try:
             stroot = os.lstat(folder)
@@ -13073,6 +13084,7 @@ def tm_verify_tree(root: Path, expected: dict, budget: list, max_entries: int = 
         for ent in entries:
             p = Path(ent.path)
             rel = p.relative_to(root).as_posix()
+            tm_deadline_check(deadline)
             st = os.lstat(p)
             if _acq_is_link(st):
                 raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"output link refused: {rel}")
@@ -13095,6 +13107,7 @@ def tm_verify_tree(root: Path, expected: dict, budget: list, max_entries: int = 
                         raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"file changed before hashing: {rel}")
                     remaining = size
                     while remaining:
+                        tm_deadline_check(deadline)
                         block = fh.read(min(1 << 20, remaining))
                         if not block:
                             raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", f"file shortened while hashing: {rel}")
@@ -13118,6 +13131,7 @@ def tm_verify_tree(root: Path, expected: dict, budget: list, max_entries: int = 
             expected_dirs.add(parent)
             parent = PureWindowsPath(parent).parent.as_posix()
     for folder, (old_id, old_names) in observed.items():
+        tm_deadline_check(deadline)
         try:
             now = []
             with os.scandir(folder) as scan:
@@ -14119,6 +14133,1863 @@ def tm_safe_events(path: Path, budget: list) -> list[dict]:
         return [json.loads(line) for line in data.splitlines() if line]
     except (ModopsError, ValueError, RecursionError):
         return []
+
+# ---------------------------------------------------------------- official Pandora provisioning (private, no execution)
+
+PANDORA_RECIPE_ID = "pandora-behaviour-engine-plus/v4.4.0-beta/win-x64-selfcontained-zip"
+PANDORA_MARKER_NAME = "SKYRIM-MODOPS-PANDORA-TOOL"
+PANDORA_MARKER = b'{"schema":"modops.pandora-tool-marker.v1","version":1}\n'
+PANDORA_RECEIPT = "modops.pandora-tool.v1"
+PANDORA_JOURNAL = "modops.pandora-tool-journal.v1"
+PANDORA_STATE_NAME = ".state"
+PANDORA_LOCK_NAME = ".provision.lock"
+PANDORA_ATTEMPT = re.compile(r"a[0-9a-f]{8}")
+PANDORA_ATTEMPTS_MAX = 32
+PANDORA_FILE_LIMIT = 4096
+PANDORA_JOURNAL_LIMIT = 65536
+PANDORA_RECEIPT_LIMIT = 262144
+PANDORA_BLOCK = 1 << 20
+PANDORA_VERIFY_DEADLINE_S = 600
+PANDORA_EXTRACT_DEADLINE_S = 600
+PANDORA_RUN_DEADLINE_S = 3600
+PANDORA_TREE_MAX_ENTRIES = 512
+PANDORA_PATH_MAX = 259
+PANDORA_PATH_PREFIX_UNITS = len("\\.state\\") + 8 + len("\\a") + 8 + len("\\stage\\")  # the stage payload is the longest managed path
+PANDORA_METADATA_CAP = PANDORA_ATTEMPTS_MAX * PANDORA_JOURNAL_LIMIT + PANDORA_RECEIPT_LIMIT + 2 * PANDORA_FILE_LIMIT
+PANDORA_ZIP_EOCD = struct.Struct("<4sHHHHIIH")
+PANDORA_GAPS = ("HASH_IS_NOT_AUTHENTICITY", "WORKFLOW_NOT_BOUND_TO_ASSET", "BINARY_NOT_REPRODUCED_FROM_SOURCE",
+                "THIRD_PARTY_LICENSES_UNVERIFIED", "EMBEDDED_RUNTIME_UNVERIFIED_UNSERVICED", "PANDORA_NOT_EXECUTED",
+                "RUNTIME_NOT_QUALIFIED", "SELF_EXTRACT_BEHAVIOR_UNOBSERVED", "TEMPLATE_CLOSURE_NOT_QUALIFIED",
+                "BASE_GAME_CLOSURE_NOT_QUALIFIED", "NOT_GENERATION_READY", "ARCHIVE_RETAINED_IN_ATTEMPT_FOLDER")
+PANDORA_RECIPE_KEYS = {"id", "h8", "asset", "archive", "inventory", "inventory_sha256", "inventory_map", "dirs", "children",
+                       "tilde", "entry", "facts", "execute_budget", "check_budget", "gaps", "longest_member"}
+
+PANDORA_INVENTORY = (
+    ('Nemesis_Engine/mod/snusnu/animationsetdatasinglefile/DefaultFemale.txt', 385, '0cf078e6091d67de204b02979ab3196c01a1da89439180e2f93c0b6f5d86f416'),
+    ('Nemesis_Engine/mod/snusnu/animationsetdatasinglefile/DefaultMale.txt', 385, '0cf078e6091d67de204b02979ab3196c01a1da89439180e2f93c0b6f5d86f416'),
+    ('Nemesis_Engine/mod/snusnu/animationsetdatasinglefile/FirstPerson.txt', 385, '0cf078e6091d67de204b02979ab3196c01a1da89439180e2f93c0b6f5d86f416'),
+    ('Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/TKDodgeBack~tkds$0.txt', 50, '659da221ccb1588c321208b9afe056e320ae477c833b2addee5f19520f8ecd57'),
+    ('Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/TKDodgeForward~tkds$3.txt', 58, '723e775834d595eaa0ad60f433d6dbcc655f362705bc1dfd720e4b4d261dcd7a'),
+    ('Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/TKDodgeLeft~tkds$1.txt', 50, '813aab583da73dbb117184f68fe3d3e62c92d148d5487693e1aef85d1bf528b4'),
+    ('Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/TKDodgeRight~tkds$2.txt', 51, '27ca165ec7fd1fa3f1eeba4df319fd78bf103a958ab5609d3239f0eab9debd84'),
+    ('Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/tkds$0.txt', 190, '921f29f9b171f332d934efec25aa44f04fd75a7b302f3618492354f3f3b57d7c'),
+    ('Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/tkds$1.txt', 156, 'b18a4e415ee486169707e931cae7e7b5d89916a6e14d6b8d7dc53be5fed69628'),
+    ('Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/tkds$2.txt', 132, 'd721ca0757c4532a17ec70ecdf35b7b9a07593e543fced78a73a99f957303595'),
+    ('Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/tkds$3.txt', 446, '47e94933c450e04aae56351763fb7bd4d69da6cc3c95cdcd340bc9892c62ae02'),
+    ('Pandora_Engine/mod/pandora/info.xml', 105, 'c05942551c01a9979848966f859f34c7e53ec0c4635776981f896909272a6600'),
+    ('Pandora_Engine/mod/pandora/patches/0_master.xml', 899, '8fa950899903c241b69db50b6f10da9aeffa86b44f868443cb4cb190692da3e9'),
+    ('Pandora_Engine/mod/pandora/patches/magicbehavior.xml', 142, '0abd23e8ad004a626e751413854ad63987634dff9e43108baffd00bf768c989f'),
+    ('Pandora_Engine/mod/pandora/patches/magicmountedbehavior.xml', 142, '6e02ff05229ae455c9422536c2c1c2f6381e8a8b12ecc7879fff5ab4ae903075'),
+    ('Pandora_Engine/Skyrim/Template/Alternate_AnimationGroups.json', 21411, 'c1779db592fe91704d4cf8e423d49bff2a23b66b47b080ad726d34917b0916b8'),
+    ('Pandora_Engine/Skyrim/Template/animationdatasinglefile.txt', 1892278, 'eb0db395ee48e894e5d3de2e3ebcb62294b3f3786a0265269251e3358dc765cb'),
+    ('Pandora_Engine/Skyrim/Template/animationsetdatasinglefile.txt', 801906, '2598b5a040f5d8f3478aa15613e19f810b61c977f2ef991748d11b75440b765d'),
+    ('Pandora_Engine/Skyrim/Template/vanilla_hkxpaths.txt', 304630, '9a9baaedf72d5fd9472e5937442848e8a7df7e69dc5545e33d089994527832c4'),
+    ('Pandora_Engine/Skyrim/Template/vanilla_projectpaths.txt', 1908, 'b228cd5bb34bb26a8afa1b4453d9ce2e4c5bc144f399f0ac102d04b863225350'),
+    ('Pandora_Engine/Skyrim/Template/actors/ambient/chicken/chickenproject.hkx', 928, '06baa98888c9c9bdb8001842da8d0a3d3ed2fa01f8927fac27b0b8f2ed00f28e'),
+    ('Pandora_Engine/Skyrim/Template/actors/ambient/chicken/behaviors/chickenbehavior.hkx', 61536, '49177bc138c965c2f09cddd63d8e7937f363bf2d19be9f6f9b20cf0aa63c7a07'),
+    ('Pandora_Engine/Skyrim/Template/actors/ambient/chicken/character assets/skeleton.hkx', 30336, '064ff3361559f6991533f90b7c7bfd9a5bafbee6d24d96d324ce2b6cdbd41858'),
+    ('Pandora_Engine/Skyrim/Template/actors/ambient/chicken/characters/chickencharater.hkx', 2368, '8291612d92ee9f86168f3487ba2d56b20290488cfc2b5931360ae7e5039fb6f0'),
+    ('Pandora_Engine/Skyrim/Template/actors/ambient/hare/hareproject.hkx', 928, '8fad2d4002588f37aa04c618e73dbc01f85935fa56aa1dbfa0822a463e285808'),
+    ('Pandora_Engine/Skyrim/Template/actors/ambient/hare/behaviors/harebehavior.hkx', 57072, 'cf2f6b6df5c1021585eab089d74f11709cb9ad6301b4011e1b4ce12b5314e4c3'),
+    ('Pandora_Engine/Skyrim/Template/actors/ambient/hare/character assets/skeleton.hkx', 76144, 'ed40e388390b1f1e54a6c5fb2c8e232d5456a538292396e4b4716c7fb9f11c36'),
+    ('Pandora_Engine/Skyrim/Template/actors/ambient/hare/characters/harecharater.hkx', 2256, '515fa62f661cae596010c897e10b25013234c9cf134b6c88a165a71fa6ebef89'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachflame/atronachflame.hkx', 928, '2b581cfb2b0874eb988ae4443b2b2016ad0659e0c7476c04c1a2405bc9b5e20d'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachflame/behaviors/atronachflamebehavior.hkx', 83280, 'dcf80a054203193c87ee9980f26659e060887796c19a23d3a3ebc59fe2c6b251'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachflame/character assets/skeleton.hkx', 70016, '52f9be0ca7b8567dba7c8eab8dd71bb8e65160777045a6409ee651239185e6d1'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachflame/characters/atronachflame.hkx', 3056, '3647fc953c4b550217d38f8510d1f7137e53a42afe129a3814b13797039845fc'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachfrost/atronachfrostproject.hkx', 928, '5abfa58e0da9d65ae2636eff75223c83305d44cefc2459ec9e49aa2087da91c5'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachfrost/behaviors/atronachfrostbehavior.hkx', 84912, '26c8a50a0bdec053f6a6cda0b90f326b1de2dbdc49ff8b07f9fbe2b2e7f2b552'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachfrost/character assets/skeleton.hkx', 44624, '3bfff446c4fecc84b0e2d461744b71e1873750530ae549271a13cc9e46f47862'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachfrost/characters/atronachfrostcharacter.hkx', 3040, 'f5ab4abf04c36190f1417fdb4b997816ffae07c146ebbe702a4890b341da3069'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachstorm/atronachstormproject.hkx', 928, 'b10d049d91c8aefe9168c48a8adc534d3b56d6e683aacf4051a05fb39a7afaf1'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachstorm/behaviors/atronachstormbehavior.hkx', 67744, 'b72c03e970f6ccd4ac12c9c02ad34c7fbf53d4b73049b1152518d2855906d08e'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachstorm/character assets/skeleton.hkx', 100048, '567635452f004cd7182f41e305dd21c0368265422c10e8d918927c5e84377d4b'),
+    ('Pandora_Engine/Skyrim/Template/actors/atronachstorm/characters/atronachstormcharacter.hkx', 2528, '686a70152bdc97eddc9596c037709fc1cf8b72bca3e56b6dadc44cbebcfad71f'),
+    ('Pandora_Engine/Skyrim/Template/actors/bear/bearproject.hkx', 928, 'b88f59ab1d4da42d4d9cb5c022bbb4b034b58c8201f9dd36c7702c00ad7efb07'),
+    ('Pandora_Engine/Skyrim/Template/actors/bear/behaviors/bearbehavior.hkx', 21904, '645852944ab312290dc032beb92124cba240e24705ff1fa7998b8032af221424'),
+    ('Pandora_Engine/Skyrim/Template/actors/bear/behaviors/forwardlocomotion.hkx', 24096, '6903582abd8c198822b46e481375a29d460588a6382d72ef4218e72c091b41aa'),
+    ('Pandora_Engine/Skyrim/Template/actors/bear/behaviors/noncombatidle.hkx', 5488, '388ed5412d2d3f3c1cd3357b8ec4c49d39f0eb0a837b36f5b3d13e8da939861a'),
+    ('Pandora_Engine/Skyrim/Template/actors/bear/behaviors/quadrupedbehavior.hkx', 118624, '2ee09c7a876bcafaf6a5a97a1ba9d5f1b7559b534cd18121b513592adddbefb6'),
+    ('Pandora_Engine/Skyrim/Template/actors/bear/character assets/skeleton.hkx', 74576, '3555626018b4b040b41c2395f559573cab209ad11da7cda4207b409a4ec7f8ba'),
+    ('Pandora_Engine/Skyrim/Template/actors/bear/characters/bearcharacter.hkx', 5520, '4411d855e6855be58b84558a4152a8c6155ef6787d2f2c2edfabc36b9dcebf48'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/dogproject.hkx', 912, 'c64b652fc19753cef3bfb02e0c51247c86cdb6430926f98a70bbf8d6f751d45d'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/wolfproject.hkx', 928, '677d6a0c402365a90f0141cd644918adf320e9f40043a786872415c329c40f4c'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/behaviors/dogbehavior.hkx', 21504, '11916c6f78eb2e2f3f5e4881415986ee3151be7364af94c991e6284b3894dcc0'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/behaviors/forwardlocomotion.hkx', 28672, 'a1912b0c2e4ee8af0454aa4530d2b20fab69bc56b3c39018234a08053c45864d'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/behaviors/noncombatidle.hkx', 15280, '17899677ea285ff9afefbac9b81cb0c25718580e7bcf744a911235974a015105'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/behaviors/quadrupedbehavior.hkx', 158512, 'b9e63e4dc4436d2eb27669a7076206eff74788fc2380663476b10d24738ed114'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/behaviors/wolfbehavior.hkx', 7472, '9a8f4c729b8e581ea518f69670f1b1d554eb6a72a45879340bddea26ba9eb7b9'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/behaviors wolf/forwardlocomotion.hkx', 28224, 'dc75b03f6166a7a20605b518ab8a09f4032ba3c1210d27bea9623a712180aa09'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/behaviors wolf/noncombatidle.hkx', 5904, '11c2a816d7fc9c52576dc6f93e50d284428847203d70ca58c3e64e46c43747b7'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/behaviors wolf/quadrupedbehavior.hkx', 169472, 'a9cb8dd6d4e6e99fb064b6f9e6a930c2f76807bdad1fcffbcc9b3cd98f862006'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/behaviors wolf/wolfbehavior.hkx', 24768, 'b1987e2209b8233913aea004307bf791e4b0458a055957cc20a6071a11d91761'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/character assets dog/skeleton.hkx', 79648, '2e58043d062e6f5a2c70e4b4fe4e867991e944f0792e2695c204100d84e551a4'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/character assets wolf/skeleton.hkx', 87792, 'fe90a5d153adaf78e6855674e8495029e41a7121770d2f6c8ef79568524a0b9d'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/characters dog/dog.hkx', 6848, 'fb3050d9e114b486f1a0806b0259039eb924eda5e19274aa302c00b5629f257b'),
+    ('Pandora_Engine/Skyrim/Template/actors/canine/characters wolf/wolf.hkx', 7472, '3a795fd379e7c91355fa4350e3c9b999ae78b8f4945bbe53ba691da84749da0f'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/defaultfemale.hkx', 928, '27db952cd729d85b79b7138701d725fda71b431fc4c490ddd40e2c0c3690a776'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/defaultmale.hkx', 928, 'aa94007aea6c15b43fa8863bc4f2d7acd569af2dbd02a4deb41bc016c86bb773'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/0_master.hkx', 605920, 'ca7a3e604b7bcc568fb0df19bed56f8453a2c2fd3711f46bbe3754fbbf82be2e'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/1hm_behavior.hkx', 1252432, '81f786106b9db33b11059a9795949c52ba8f2332dbe98f2340572ea3aaae2a05'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/1hm_locomotion.hkx', 177072, '9797040c180fe8eae71193ddfb307fe07466ded6267d5753c829a9fcff509ef0'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/bashbehavior.hkx', 37456, 'de064935fd3be84744750d49e3ce002cba64739780c0e25d7bb35455a2459b74'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/blockbehavior.hkx', 204864, '0de2f3f9b228e814a0e163ddcee0e29aee3411933678e3fc92c3f42d1970b5f7'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/bow_direction_behavior.hkx', 49008, 'a559612becfb1ea50ec139b90a40a04ccd37d080ed275444c5362fda2b4a468e'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/crossbow_direction_behavior.hkx', 49104, '91355fe234be12077765d2578fda6e98e2f7758d13213b59584df947f383e11c'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/horsebehavior.hkx', 170800, 'fe5bdc47f3c9b33acdb4eeb706d21e6baa4917a80c93427131e55b59e5338e0a'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/idlebehavior.hkx', 332912, '214527ef34d7c411bbea2775f299acae2b103cdfc6c0c6be2be386b0eb21bdd5'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/magic_readied_direction_behavior.hkx', 71600, 'ab45665123ee2e243c9b5ee8ef37ca4e42c75d11c936429b814a04a446db3d07'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/magicbehavior.hkx', 291296, '078286d5ca8d9ec001f0e852d90bbf0a1cdef7f13a0a76074c2c1612a9edb628'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/magicmountedbehavior.hkx', 126352, '50a9659a0be11d2649f8869d4170fbba50350f8d460860b97070bcb298a45457'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/mt_behavior.hkx', 1202448, '95cf37bb851424cbdfa0b151612d10e1edd7936c3c02708526d54ff8bb79a0f9'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/shout_behavior.hkx', 69792, '9e0d707b4af81063d89d47fe81a1f7ad1954a81eabf3a072b08d518c4d226c13'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/shoutmounted_behavior.hkx', 35200, '80c6ea193c2fe5e77e16290f9dbd323deb5c20a042299fcf7137bc45a63c23b6'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/sprintbehavior.hkx', 34400, '10f0bd6eb97f0bb896244af41ee1086b30a7e4d9c3ea352045e54a82ef2d8ccf'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/staggerbehavior.hkx', 27168, '2554e3d3d52276156baecedbba45a221c4feb682d46c1dff71613e151b10f133'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/behaviors/weapequip.hkx', 66336, '239a4fcabca9e494ab7a47c7be2356e5cf10a768643d7d528241614defbc8811'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/character assets/skeleton.hkx', 90512, 'd508bbde410a9c0ecd72192f164979534bd6436502513cd86fd3ada36fd4a512'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/character assets female/skeleton_female.hkx', 90512, 'd8bc9d410afea5ad7898a113656b6b2fb4c3ae6585a26ade069b8d8375ddeb2e'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/characters/defaultmale.hkx', 109328, 'd5599809c2cd0fbd183ec626be5325c48fa4df2b2df6da1c96085e487fb74984'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/characters female/defaultfemale.hkx', 109536, 'fb52695deec445ad44050754b6a592e4b9e99655c9b26736a0391c86a6152b09'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/firstperson.hkx', 928, '60e472d40c526c459e517303404e7da540a97194b70c22325c6bfe4e1398b362'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/0_master.hkx', 489712, '6a67f164849dcfcf4404f97c7f88e088c55bff59b3527aa45a0e6cdcc07a48ce'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/1hm_behavior.hkx', 1156576, '9d13faded051f167d90ab80809e6920ae68d00be5ffeaea28022b1eb783ac5ee'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/1hm_locomotion.hkx', 149200, '603934c3d5b76d641c8fbf78b59b0a8d336ad9fb39c01bb3bc8e7329d3832686'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/bashbehavior.hkx', 37456, 'fbc634a0002a146856acdb1ac6f97d2d73f3f2d1f3b228bd14df86b889bdfc42'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/blockbehavior.hkx', 171920, '4a8168668bc6f7d6ed992856345010d77e2d4a4539031f5e850a740e43e5fa95'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/bow_direction_behavior.hkx', 49008, 'a559612becfb1ea50ec139b90a40a04ccd37d080ed275444c5362fda2b4a468e'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/crossbow_direction_behavior.hkx', 49104, '91355fe234be12077765d2578fda6e98e2f7758d13213b59584df947f383e11c'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/horsebehavior.hkx', 168720, '34d74ac562ee41d3ca5b30b00ac915a9420268d37fd593eeb9ceb72646865713'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/idlebehavior.hkx', 8080, '96b5fe2f6269e27bdf2c05e8fc0df625ec3ac2c0709b7b401b23f25a6e633d94'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/magicbehavior.hkx', 216576, '590d723c05b7d1b1699a9b501ec5564dca74e44081a56a6034822f6d346103d5'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/magicmountedbehavior.hkx', 126352, '2c800e70996bf098688ad4b4cd1e1d32fbcc5267733f52afca6b2d6e303ec39f'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/mt_behavior.hkx', 223984, 'bb702d18038789650021faf87c82f70d2bbfc54bc47c080976d0f9852906d788'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/shout_behavior.hkx', 69632, 'cfb1d1ef75bfccdcb950ba7baaa89084986663f2e6e1c0568ae1475321ee0d39'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/shoutmounted_behavior.hkx', 35200, '2144afd07841a150d9ad4a3e78f325b42667b29c57eb9e9ef40932f95c84140b'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/sprintbehavior.hkx', 34384, 'bcedcdb2802dcf72b3a7f81a4fed0cd2cc7b95ef215811725fe4885564678ebc'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/staggerbehavior.hkx', 27168, '2554e3d3d52276156baecedbba45a221c4feb682d46c1dff71613e151b10f133'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/behaviors/weapequip.hkx', 66336, '2083235a22751975b4fea67737bc707b09d5073a5e8cbca43309bb44b3809e60'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/characterassets/skeletonfirst.hkx', 11456, '2e36c0b962235d567946f691765438bf2f13d360fdb4b668aed40179862b38c0'),
+    ('Pandora_Engine/Skyrim/Template/actors/character/_1stperson/characters/firstperson.hkx', 66624, '009d698f955e31b29aa74fdf89fd00d16e59421b03ff7f0281427dcfb3418ec5'),
+    ('Pandora_Engine/Skyrim/Template/actors/chaurus/chaurusproject.hkx', 912, '2c5d0ef364c17606982e93f5775d86557569ccbd6acb642a06e4b1a5f349e16f'),
+    ('Pandora_Engine/Skyrim/Template/actors/chaurus/behaviors/chaurusbehavior.hkx', 102496, 'd1710d85dd0f70ac3243d800c24ddd21ac785933045fe7986f6a2374dfbbceac'),
+    ('Pandora_Engine/Skyrim/Template/actors/chaurus/character assets/chauurusskin.hkx', 4672, '3bbbb999199196dba28969cb69eaca22420379834332462001f13e5ee779097d'),
+    ('Pandora_Engine/Skyrim/Template/actors/chaurus/character assets/skeleton.hkx', 91040, 'addc70d984ea60e4a5b1abf652bd6c77ccc5c1a113a7d3a5301b545ff159338e'),
+    ('Pandora_Engine/Skyrim/Template/actors/chaurus/characters/chaurus.hkx', 3856, '596c28660d8c72fb36ce4fea1c44254be80124bb74c4c4541d36608ee34a1b11'),
+    ('Pandora_Engine/Skyrim/Template/actors/cow/highlandcowproject.hkx', 928, '99bb48c79b7ea9ab2ca8ba4213f9e63f75f6e2591676abd14dd13f93788d7240'),
+    ('Pandora_Engine/Skyrim/Template/actors/cow/behaviors/forwardlocomotion_lod.hkx', 10960, '27bc5330744583cbb55722c0f1046ccb15990981b4c10680c3896b6dc3f8419e'),
+    ('Pandora_Engine/Skyrim/Template/actors/cow/behaviors/forwardlocomotion.hkx', 10960, '3196b6bf7834c9fc6fffee975f092d43a9e61565ff1d835e777cdf7ad68673ac'),
+    ('Pandora_Engine/Skyrim/Template/actors/cow/behaviors/h-cowbehavior_lod.hkx', 22256, '43c15eae7ee0c316063158fd43370cd8635dbee905bfab918eb73b10e66adfc6'),
+    ('Pandora_Engine/Skyrim/Template/actors/cow/behaviors/h-cowbehavior.hkx', 23808, '145154d2ef4b72dba94cbbab6ce5c520b49e6fec44b9f0a65fd87df0f0313a8c'),
+    ('Pandora_Engine/Skyrim/Template/actors/cow/behaviors/noncombatidle.hkx', 26624, 'c821dcb46543d77c7e13fb3fde8dfde8c97c8056b6a566a720a322b702716d18'),
+    ('Pandora_Engine/Skyrim/Template/actors/cow/behaviors/quadrupedbehavior.hkx', 103952, '868237844c61b907d977a2d1a9b1cad57a277dd0fca9c8edf0fe2c5db4633671'),
+    ('Pandora_Engine/Skyrim/Template/actors/cow/character assets/skeleton.hkx', 84816, 'c5c109fa19b6bf4d996317bde90f1bbe05ddfef018ab1f97dab07fe75ce72ec0'),
+    ('Pandora_Engine/Skyrim/Template/actors/cow/characters/h_cowcharater.hkx', 6352, '9188c8d92a5f3bea164c5c3ea2d0ca6868d1397a8d8eee69e133be5f328acb44'),
+    ('Pandora_Engine/Skyrim/Template/actors/deer/deerproject.hkx', 928, '11766c1e54c83a7ec81abcf0aa388b6bb8df79a5db558240dcf3c5d25aca0b44'),
+    ('Pandora_Engine/Skyrim/Template/actors/deer/behaviors/deerbehavior.hkx', 21536, '16a2079f929483d463ef9269f0cabc7089fdb02b0e4cd136ea99ec4bc58eb1cf'),
+    ('Pandora_Engine/Skyrim/Template/actors/deer/behaviors/forwardlocomotion.hkx', 18048, '449963d2b91c1516afd29e7365af8589834dac6f67b68520f278aec7e7c3d025'),
+    ('Pandora_Engine/Skyrim/Template/actors/deer/behaviors/noncombatidle.hkx', 12736, 'd0be260e75ded9e9a9ee6c0dd04dd2ce117262c0aa502be53ac5af6dce082543'),
+    ('Pandora_Engine/Skyrim/Template/actors/deer/behaviors/quadrupedbehavior.hkx', 101440, 'f0877f032ec2d7710be6b39662d500adbfb54bcc0c20644929dc371d3dc8aa93'),
+    ('Pandora_Engine/Skyrim/Template/actors/deer/character assets/skeleton.hkx', 85408, '6cf34217acf77f8014ab5767f6aeaf9dff4e487d5dc90f73e10d3f86c90b798c'),
+    ('Pandora_Engine/Skyrim/Template/actors/deer/characters/deercharater.hkx', 4896, 'aae1ef1dda5096e0744495da7cdb2c0080d691ed8b0a04d172894f3aa362e2a9'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc01/chaurusflyer/chaurusflyer.hkx', 928, '02c95b9444094b07e3ffa7cbcd810cb124ed364faa3c63a409cd5fe4cb23fc7a'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc01/chaurusflyer/behaviors/chaurusflyerbehavior.hkx', 76400, '191110415dc2acfe505a112a80c4a419de0f6cd2f0e2db52ae810fde1445c2a3'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc01/chaurusflyer/character assets/skeleton.hkx', 102192, 'db4c61370475e8fb5e7ef07ee54335bb381e96a7752404b2865ec46449e3126e'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc01/chaurusflyer/characters/chaurusflyercharacter.hkx', 3440, 'b346535ddd3c2987a50e384ef0a14b4ae06ad1f9f019802ddb57926bf9df51f5'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc01/vampirebrute/vampirebruteproject.hkx', 928, '18e4ad11ee85b94960c55597836d50cd999b798eebee2808fe0be34f7a44f007'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc01/vampirebrute/behaviors/vampirebrutebehavior.hkx', 104832, '9c0abe2f604de429108b1dcd193e5181f142a3e41f8a5c9820f470251e2e1d26'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc01/vampirebrute/character assets/skeleton.hkx', 106176, '4f21cc354cf70af50e4461dff6da00d38e770c1e7b0506b25df832fe86957fa7'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc01/vampirebrute/characters/vampirebrutecharacter.hkx', 3536, '09de03033e73774a1d8c806ca4cd697858f488403af1317f3745737f5940cdba'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/benthiclurker/benthiclurkerproject.hkx', 928, '2951445ec891ae5294e4fc0d1deb09c2b63c5832be18e3a61c120c9120994a1b'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/benthiclurker/behaviors/benthiclurkerbehavior.hkx', 152832, 'f756897bc12587d01ac693197b2501e7e10500fa3288311b6b1f07ac7a547a37'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/benthiclurker/character assets/skeleton.hkx', 87776, 'f1e2cfa391519a322ffa39c2b290501cc72384859f8109cb4be80f8530c2ccaf'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/benthiclurker/characters/benthiclurkercharacter.hkx', 4576, '3dc41e8d6f196e7f9b533528df01ecbef6af2f2646e9ac8e8488dc92a3888f1d'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/boarriekling/boarproject.hkx', 912, '25303a78a4a965a7412f0667a0700e598759d0da952720fb8d4e2562cf352c4e'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/boarriekling/behaviors/bearbehavior.hkx', 21904, '645852944ab312290dc032beb92124cba240e24705ff1fa7998b8032af221424'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/boarriekling/behaviors/behavior00.hkx', 2096, 'c1306e963d9e45fbaac02af026260394eafb76378e9e2648ae80c92135509ce8'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/boarriekling/behaviors/boarbehavior.hkx', 117296, '32ea248ab6274dcfb6ee8b77f7bd98434f47b478b0c4811102f90eee8d6f5709'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/boarriekling/behaviors/forwardlocomotion.hkx', 24096, 'ff96e53aa5ffeb7442e424a075ce516af5ad1911cfb30671be2e10efbe791402'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/boarriekling/behaviors/noncombatidle.hkx', 3040, '406731fcdfd4702d3e730ec9e243d7ce8437910a1ff2bbc682d0faee2e9a9285'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/boarriekling/behaviors/quadrupedbehavior.hkx', 151296, 'bae8ab67775a5bd1685de62b1e08b2572edda3000e758708a0da4fb86fb0c8d2'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/boarriekling/character assets/skeleton.hkx', 109872, '0f8e7d00f5a5bb9f8814015127c98b58f917724897fa4ac31321d47b19d70f81'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/boarriekling/characters/boar.hkx', 4816, 'ed64abdca61e31cfdc8ddf3b7245dabdf09b9d3a9dcbea37cdddebd1ed3d8b8d'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/dwarvenballistacenturion/ballistacenturion.hkx', 928, '19e62c8a603b5a943d2ff5c7d292298ff82da2a36e92d74b4844481189c1ef50'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/dwarvenballistacenturion/behaviors/bcbehavior.hkx', 97568, 'dea7c90e2f7369529866bb8e72b58fae50e98e23fccca167cf4108ca6bd34005'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/dwarvenballistacenturion/character assets/skeleton.hkx', 48320, '83ddba5590044396cd5d1f0245735b71b4b3bae4ae22ababa3206bb37ed61b8c'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/dwarvenballistacenturion/characters/ballistacenturion.hkx', 3760, 'ef1765ce2d10662597d4f660862fd17f17121cb8dbb48fe95291069a1ed3d76a'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/hmdaedra/hmdaedra.hkx', 928, 'd9d8326c721954c33a09db4cf2be9ca45b5ff65c46cbcc77d63ff167b785e976'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/hmdaedra/behaviors/hmdaedra.hkx', 102624, '959c56302a74c04fb4fe8984d1ee7256cfa95b72d99a3d4d7cee6548393d9d2d'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/hmdaedra/character assets/skeleton.hkx', 27888, 'a845c2e3ebfccbc485ba6e65f9cac727c3ccb360a91caa3ac9cfa847ffaac42a'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/hmdaedra/characters/hmdaedracharacter.hkx', 3440, 'fd1aaed73004351085b5b1b01559d14250beff9d3766050935dda9b45f596280'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/netch/netchproject.hkx', 928, 'b4e4d7436875d73051bed7007dc66838a2e8f88e9783ffca918a21f678d9040f'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/netch/behaviors/netchbehavior.hkx', 46464, '26e2badb9ea81cdc11ddd75efef5cee84786f42b9d531bb70646fbf2ff943830'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/netch/characterassets/skeleton.hkx', 139264, '8115511dc0150afbd949900d8fe92f7c5bd43a2b3066a5d1fb88deaa9825a3b9'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/netch/characters/netchcharacter.hkx', 2176, 'bc9450de407b730014646f1779eff9768e475d24d737d91da7e91f4d34391f61'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/riekling/rieklingproject.hkx', 928, '9e031800a8596b82cec9a40e4fac2922fa3ffbb6d0fa190a3dd800b57ad76bf2'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/riekling/behaviors/rieklingbehavior.hkx', 161952, '5b818537fac1ec09520aaab05c3fd265e509b70b906c4e4ff932ae291a9d5732'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/riekling/character assets/skeleton.hkx', 79744, '27f9df716fab4362b72b00619faa2d9c18f4bd0e1caa2c9d877fe88183b4113c'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/riekling/characters/rieklingcharacter.hkx', 7744, '0767372836580a1aa24202f9b632660b8922d88e3c9b2eeed1f19e718ee7b4af'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/scrib/scribproject.hkx', 912, 'e1b887b0f77ffb96b140dcdbb626e3aba21b5dc669992e31f10e8aedc48f095d'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/scrib/behaviors/scribbehavior.hkx', 122096, '5b8a32828b939287b2bc13b6fad94e17989418bba1a288cf82a02e05d3cc0e75'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/scrib/character assets/skeleton.hkx', 108160, '6e98011915729846aa3165c13cbb4c7ae89eaa865cb4a5f5fd01420f5080c6f3'),
+    ('Pandora_Engine/Skyrim/Template/actors/dlc02/scrib/characters/scrib.hkx', 4624, '6f92db3a9540a0abf21486439919f16cd508b24a207c1a3083fe9bd8539b05d0'),
+    ('Pandora_Engine/Skyrim/Template/actors/dragon/dragonproject.hkx', 928, '834c985a3a4206ae6d8a8d0abf81d43daa7892fcc15a1fa7922635d027fe2b57'),
+    ('Pandora_Engine/Skyrim/Template/actors/dragon/behaviors/dragonbehavior.hkx', 385296, 'c5cb2065e9a033eb7022cf9551db72715c9d41c4b2d102efc83b5b3dfe79be51'),
+    ('Pandora_Engine/Skyrim/Template/actors/dragon/character assets/dragon.hkx', 896, 'ea2a5685b32345e985db28640e5252aec69e9bd155194f33db47b14b1c2470cf'),
+    ('Pandora_Engine/Skyrim/Template/actors/dragon/character assets/skeleton.hkx', 88928, 'd1fde6a8330df2bde4d12bb7d85e10a716d62608e8d001af2f30e4682e79e897'),
+    ('Pandora_Engine/Skyrim/Template/actors/dragon/characters/dragontest.hkx', 11920, 'b4874efd2c824bbd12aec47de767fc7091c0273fbf2a1232664c72d82bc49937'),
+    ('Pandora_Engine/Skyrim/Template/actors/dragonpriest/dragon_priest.hkx', 928, 'b5f057c364c4727f0077f796184a4793141cda48396f6076430c80642e9797de'),
+    ('Pandora_Engine/Skyrim/Template/actors/dragonpriest/behaviors/dragon_priest.hkx', 172448, 'dd004002341da45b0f9966bcd81a6250dfea95d657f19e2a04d5addca5b15121'),
+    ('Pandora_Engine/Skyrim/Template/actors/dragonpriest/character assets/skeleton.hkx', 71536, '0c81d9e79386c0017034d3ae80c28dce54777c02635c1b316bf6f43e6d4b67eb'),
+    ('Pandora_Engine/Skyrim/Template/actors/dragonpriest/characters/dragon_priest.hkx', 8000, '76ef39ac5b812d2aa386d4a109014bc8dd530053cd1c926cb0db7ffbe4486683'),
+    ('Pandora_Engine/Skyrim/Template/actors/draugr/draugrproject.hkx', 912, 'e95721284a9798c9c34225fb67322141e504167f7ad04a9face7a7e617505ffa'),
+    ('Pandora_Engine/Skyrim/Template/actors/draugr/draugrskeletonproject.hkx', 928, 'b1fe1e3c053151e248098a8befbd797fdff7e8da5ce9acf973c4e66e97321adc'),
+    ('Pandora_Engine/Skyrim/Template/actors/draugr/behaviors/draugrbehavior.hkx', 458704, '21afef25725f91b14fd6bfc46e3a88919668c9c6c50150f5b681aa413b08d419'),
+    ('Pandora_Engine/Skyrim/Template/actors/draugr/character assets/skeleton.hkx', 77440, '3ab329a8f36d5cc6d79696b4890cb91da33aec7789c7c31ac8ae467e5c3fcffd'),
+    ('Pandora_Engine/Skyrim/Template/actors/draugr/character assets/skeletonf.hkx', 77952, '5acbc11558c18489222c84164527f9dca878a75e4664df44ce727616287a51d0'),
+    ('Pandora_Engine/Skyrim/Template/actors/draugr/character assets/skeletons.hkx', 88560, 'efe9d5e7cc9d8b207cbac911e062bcf8ac029326546b9fa403354d6e98413d75'),
+    ('Pandora_Engine/Skyrim/Template/actors/draugr/character assets/skin.hkx', 896, 'ea2a5685b32345e985db28640e5252aec69e9bd155194f33db47b14b1c2470cf'),
+    ('Pandora_Engine/Skyrim/Template/actors/draugr/characters/draugr_skeleton.hkx', 11472, 'c668140ad0392541688d8b018024403a7fba98001e3e0375baaa5b407787e172'),
+    ('Pandora_Engine/Skyrim/Template/actors/draugr/characters/draugr.hkx', 11712, 'd330074797b1358b57021c32f11848c83db54241e0a55be9f937455d31aeb426'),
+    ('Pandora_Engine/Skyrim/Template/actors/draugr/characterskeleton/draugr_skeleton.hkx', 11712, 'fd8793dde74308965e53d75beaed1a84f6e0b5353e97d70f1e98357723a9bd2a'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvenspherecenturion/spherecenturion.hkx', 928, '657321bba6d83910a516af9871b62438ac7a1b884e5266853dc77e56a90692eb'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvenspherecenturion/behaviors/scbehavior.hkx', 165200, 'b129b719549acbca35ba7f49f6954936efa0f23e41766463494e05a61e938fde'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvenspherecenturion/character assets/skeleton.hkx', 59200, '07efa968be863468b20038d9cfc9333c00722347e84527e6309894388cc2f889'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvenspherecenturion/character assets/spherecenturion.hkx', 896, 'ea2a5685b32345e985db28640e5252aec69e9bd155194f33db47b14b1c2470cf'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvenspherecenturion/characters/spherecenturion.hkx', 5264, '42b01ea85413c2a5a4b257414f28468797606e4f5135b05857f16a06d60b16f3'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvenspider/dwarvenspidercenturionproject.hkx', 928, '0dee8d03547c96bb4c22de25c486c871f23868bc96b0eebb8bf79f9065639844'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvenspider/behaviors/dwarvenspiderbehavior.hkx', 78000, '63d45ebf3dc24e812adb1c94e03c02e5ff1c4c8f9600949dff9b1394b630202d'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvenspider/character assets/skeleton.hkx', 103744, 'e9481e451de9fc68854d784522bb7c81c12cca453f2372673188aa4dfe60f80d'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvenspider/characters/dwarvenspidercenturion.hkx', 3312, '888a01df7892852df69c7ed23bfd532eadc0ab2d9ee099efa2181b4f5eca5dd9'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvensteamcenturion/steamproject.hkx', 928, '939d01ee7116feff6809778be20f8790902b237093b0409101e1b76044496581'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvensteamcenturion/behaviors/steambehavior.hkx', 115056, 'da999c1b7053192570d41fc7d71a04dc47e28776396e3c6fc16301fd62dbae89'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvensteamcenturion/character assets/skeleton.hkx', 57552, '7e45b3b4a571b255382da532a7047992caa7c3f1793c3e40c3c302a33ee1b9d0'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvensteamcenturion/character assets/steamcenturion.hkx', 896, 'ea2a5685b32345e985db28640e5252aec69e9bd155194f33db47b14b1c2470cf'),
+    ('Pandora_Engine/Skyrim/Template/actors/dwarvensteamcenturion/characters/dwarvensteam.hkx', 3760, '1ef7975b6af6b216f8aa3ebfcbae955ace14cfd2ed0d841a64cf2b6362689300'),
+    ('Pandora_Engine/Skyrim/Template/actors/falmer/falmerproject.hkx', 912, 'bcc6337ce5a30e1727bc07cde2e0324115b23384e2ed935561b9b66406a07f43'),
+    ('Pandora_Engine/Skyrim/Template/actors/falmer/behaviors/falmerbehavior.hkx', 288864, 'cbce0dbc7e26fd4dbfa8b6560a8fac168a4fe4767fef34cf5567d2398d690b90'),
+    ('Pandora_Engine/Skyrim/Template/actors/falmer/character assets/skeleton.hkx', 74960, '5d1a7930babdf598839da5242ed7c1dff93d385d86717d8c6edaab3c57eed8f4'),
+    ('Pandora_Engine/Skyrim/Template/actors/falmer/characters/falmer.hkx', 8848, '3bc561d630dca9a095c70a18175571d1137a32952471412eb79d8ee68fa2d1fa'),
+    ('Pandora_Engine/Skyrim/Template/actors/frostbitespider/frostbitespiderproject.hkx', 928, '11d29c8aa8105fcbc77b58a1da2cd921f7b2ef2f42b35f092625d367bc56ba63'),
+    ('Pandora_Engine/Skyrim/Template/actors/frostbitespider/behaviors/frostbitespiderbehavior.hkx', 81776, '6bf18998c7767d85d05a6adc7a04d3acef96c9031336d3f3038d9cefac2ee79e'),
+    ('Pandora_Engine/Skyrim/Template/actors/frostbitespider/character assets/skeleton.hkx', 162736, '73765df319ba3531fc06219fea2bfa2f70adb7d263f41ea70dfb6d6cc4c407c6'),
+    ('Pandora_Engine/Skyrim/Template/actors/frostbitespider/characters/frostbitespidercharacter.hkx', 3472, '06becd7506dc5065f0a2b60ebd5c13d210d2cc22b4b112afa8b4bebb2e7aba03'),
+    ('Pandora_Engine/Skyrim/Template/actors/giant/giantproject.hkx', 928, '57dca27e643cdd99fc2d9d62b233e0b0e2bfda385b2112498f7d6408eb46a1eb'),
+    ('Pandora_Engine/Skyrim/Template/actors/giant/behaviors/giantbehavior.hkx', 171056, '12b4c30bfd60a32721f385eaf453cdb7934bf48b0c434fa491077ac96eacd399'),
+    ('Pandora_Engine/Skyrim/Template/actors/giant/character assets/skeleton.hkx', 84528, 'd4a1a9342ddc9afd31ea98e886a500c63cbf9ede65fe2fe26d22fa462f576daa'),
+    ('Pandora_Engine/Skyrim/Template/actors/giant/characters/giantcharacter.hkx', 5008, 'b3e9ad8a2cc9f7b9668c3b2a5f781e01e2321aa9f2e3e30d886da1be3a518f6a'),
+    ('Pandora_Engine/Skyrim/Template/actors/goat/goatproject.hkx', 928, '8f6b100200fd103cf412993bf7e54c131ca49ba9421ad4d1c6944382609aa168'),
+    ('Pandora_Engine/Skyrim/Template/actors/goat/behaviors/forwardlocomotion.hkx', 9008, '0a2f448e23d7af02e858fab8d078ba057bfe0f3a0fd402f5b4ea84efdf06e18d'),
+    ('Pandora_Engine/Skyrim/Template/actors/goat/behaviors/goatbehavior.hkx', 20688, 'e13530cce5a3335a78752517c553b6e41c23f2cadb72063f5e9000afe316e258'),
+    ('Pandora_Engine/Skyrim/Template/actors/goat/behaviors/noncombatidle.hkx', 27840, '190fd7e78a5737af0396c6aab7cb804cb797d074e49ed702d991f935a83cb23a'),
+    ('Pandora_Engine/Skyrim/Template/actors/goat/behaviors/quadrupedbehavior.hkx', 102032, '78834601b1351f0bd1eb42f6d354a36261b715f37e593337f3f210983e79db28'),
+    ('Pandora_Engine/Skyrim/Template/actors/goat/character assets/skeleton.hkx', 82032, 'eace3990b8731f3fb137ee9e777f114da425bc457d2794f7b4c4b549d44ae9ff'),
+    ('Pandora_Engine/Skyrim/Template/actors/goat/characters/goatcharater.hkx', 4624, '39a832575d456df4b0b31be42ce4d10e17e254aa0c66b36678fddd161abc35a1'),
+    ('Pandora_Engine/Skyrim/Template/actors/hagraven/hagravenproject.hkx', 928, '4d3d088706f90307715456a46f2d33ff079507c513028f554b13e214c065d222'),
+    ('Pandora_Engine/Skyrim/Template/actors/hagraven/behaviors/havgravenbehavior.hkx', 135616, 'da346ea3895c74a46792c562e2fa0b11e4dcb1a17897d265c913b89066931287'),
+    ('Pandora_Engine/Skyrim/Template/actors/hagraven/character assets/skeleton.hkx', 79104, 'bfba33e7803b03a6ce191f5f300c08387844897e658ac4fdcf05b2f785b2898f'),
+    ('Pandora_Engine/Skyrim/Template/actors/hagraven/characters/hagravencharacter.hkx', 5760, '8986dc92fe73cf32f23900906e07cae8ae5f9e771ff1b57f854daf7e8505900e'),
+    ('Pandora_Engine/Skyrim/Template/actors/horker/horkerproject.hkx', 912, '4506dbdc52eafa8038ed88bd1805380bf5cc0808c23ad0f95b26182e651c5031'),
+    ('Pandora_Engine/Skyrim/Template/actors/horker/behaviors/forwardlocomotion.hkx', 8960, '2fa7fc8f524d8aaaebe17a8ba8b6b48164cb14661478c158aa7f6b2b4fdfd388'),
+    ('Pandora_Engine/Skyrim/Template/actors/horker/behaviors/horkerbehavior.hkx', 23712, 'ab09a1a181b9b3fc3250c57ebebfe0b1c0d344cd4aec90a0ecf27fd06212ce48'),
+    ('Pandora_Engine/Skyrim/Template/actors/horker/behaviors/noncombatidle.hkx', 12048, '6031f617a8dfb210ac3bc3c4b0a1e7e3ae863123eb364cef67456f5dff599c37'),
+    ('Pandora_Engine/Skyrim/Template/actors/horker/behaviors/quadrupedbehavior.hkx', 122336, '9f769d112ad1209743de05e282e84e948f7c5286ac38cda5a33f25c342676dbc'),
+    ('Pandora_Engine/Skyrim/Template/actors/horker/character assets/horkerskin.hkx', 4720, '3eebc564deceda5e1b9d2d39c698062c21a79999f49f388d082d782e7995fb33'),
+    ('Pandora_Engine/Skyrim/Template/actors/horker/character assets/skeleton.hkx', 75392, '2168e35509490da99981dc62de971e9048336b12cdb3843431e99031e9fb84ba'),
+    ('Pandora_Engine/Skyrim/Template/actors/horker/characters/horker.hkx', 4784, '04ae52f70f860eb328dfd7e2605ab70018a3c1003fa336e9c5f264da3f2d4819'),
+    ('Pandora_Engine/Skyrim/Template/actors/horse/horseproject.hkx', 912, '40a22f4a819c2ed4c9dc2f6a2649549391916d601640a127cc1ffc5f16993a45'),
+    ('Pandora_Engine/Skyrim/Template/actors/horse/behaviors/horsebehavior.hkx', 107184, '7d2feff31e139bef2a820af880539d61076f28c2389fb852a92949541c624f24'),
+    ('Pandora_Engine/Skyrim/Template/actors/horse/character assets/skeleton.hkx', 102832, 'ee76fc45f35221878ad1d75bc4331e72a496d26d7c36b4aec8a96b08e42ff0b9'),
+    ('Pandora_Engine/Skyrim/Template/actors/horse/characters/horse.hkx', 4672, 'eaa1a1aba7c22f4be2102be2fe217bc46b3a92f41b45fa512b8464201269d3e5'),
+    ('Pandora_Engine/Skyrim/Template/actors/icewraith/icewraithproject.hkx', 928, '0115c6996088123591725c21e7b22687ed7df4e35d65259c9a83731c0a855ddc'),
+    ('Pandora_Engine/Skyrim/Template/actors/icewraith/behaviors/icewraithbehavior.hkx', 43184, 'aa8bc79264218c1ea5bf7aa07226cb014f0fd3d6928ae5e11b3f6cf432bd659f'),
+    ('Pandora_Engine/Skyrim/Template/actors/icewraith/character assets/skeleton.hkx', 61392, '3b355a4775e17e83d30cb7b99cc705befbccffef62105a896ecfc5acc4f1fab8'),
+    ('Pandora_Engine/Skyrim/Template/actors/icewraith/characters/icewraithcharacter.hkx', 2128, '5bbda1c8273c322b251213499e2a0ba9dafb538c5c508a9ab66ded44eb825c88'),
+    ('Pandora_Engine/Skyrim/Template/actors/mammoth/mammothproject.hkx', 928, '9593af37d3097adb8bdf7c9f2819c6876f019cb8bacb9cfa163dfeebcdf5ceba'),
+    ('Pandora_Engine/Skyrim/Template/actors/mammoth/behaviors/forwardlocomotion.hkx', 9248, '0e386efe6b2073d8828b25c74ff8ade7655faedd408f50eded5e69f8decc30a4'),
+    ('Pandora_Engine/Skyrim/Template/actors/mammoth/behaviors/mammothbehavior.hkx', 22592, 'd72ec1691b966af2c8edf5fbf8eb4ad9fdf38916f530d51ee9eed9ef16277885'),
+    ('Pandora_Engine/Skyrim/Template/actors/mammoth/behaviors/noncombatidle.hkx', 22016, 'd68f37ebb38dc915776fa3b4ab8ab3dc7b867f08c2366e5cc133155c48c63a0a'),
+    ('Pandora_Engine/Skyrim/Template/actors/mammoth/behaviors/quadrupedbehavior.hkx', 94880, 'ba8750a09b06bd6cd12e8e001669b6636a8e1418b8ff3825c32479f40b893eb7'),
+    ('Pandora_Engine/Skyrim/Template/actors/mammoth/character assets/skeleton.hkx', 116752, '488ddbd17686c2223313c9325e5f76ca19cef5da4b1f32b42bc1b2aa77b65186'),
+    ('Pandora_Engine/Skyrim/Template/actors/mammoth/characters/mammothcharacter.hkx', 5200, 'b79779e6457001b8316ec6a97f67a61f72c5eb471d903a98f06278a5fb481f3a'),
+    ('Pandora_Engine/Skyrim/Template/actors/mudcrab/mudcrabproject.hkx', 928, '447ae92fa69f9dc0f986f69836e504e12adabe2c1482271b8a2a811d04d12913'),
+    ('Pandora_Engine/Skyrim/Template/actors/mudcrab/behaviors/mudcrabbehavior.hkx', 94480, '113774483f9dfd528cedfbc831a851ab4b2ebb78a2621d55fcd867330763c644'),
+    ('Pandora_Engine/Skyrim/Template/actors/mudcrab/character assets/idle mouth.hkx', 4736, 'a4763b764e937f4d38abe7d91b9b3117a393e085f9ae695e8a4d6c6f6a667d30'),
+    ('Pandora_Engine/Skyrim/Template/actors/mudcrab/character assets/skeleton.hkx', 97104, '89635873e8994d2e348b25d8c8dec0fdfcc87fb9441022380325e9b8f36daac6'),
+    ('Pandora_Engine/Skyrim/Template/actors/mudcrab/characters/mudcrabcharacter.hkx', 2912, '1e3f86028f4441b36d93c4c90b777b3af1e36f159bdb08195c4ed33d3066d63e'),
+    ('Pandora_Engine/Skyrim/Template/actors/sabrecat/sabrecatproject.hkx', 912, '8b61fb745fbbbc1af8953a55a39ff435b54ec341a29ad3eaad30c1aa4c844d61'),
+    ('Pandora_Engine/Skyrim/Template/actors/sabrecat/behaviors/forwardlocomotion.hkx', 18672, '4f0e976460f873f3c426839c5330609a9adb3f4149928fc3d70ed36282d80933'),
+    ('Pandora_Engine/Skyrim/Template/actors/sabrecat/behaviors/noncombatidle.hkx', 21872, '324ab5cac70f8caf3bb142a5fa397315b37d78b86feb3444252581f2383c8ce8'),
+    ('Pandora_Engine/Skyrim/Template/actors/sabrecat/behaviors/quadrupedbehavior.hkx', 138768, '62631ae42b34b78b3d8e4f996e46834e5171a3f55f6375171eb5aed8fae8a95a'),
+    ('Pandora_Engine/Skyrim/Template/actors/sabrecat/behaviors/sabrecatbehavior.hkx', 21168, '2dd5601ab475d1c259e5671a48687ff5c0a8876819dd39731a56479633f7fd21'),
+    ('Pandora_Engine/Skyrim/Template/actors/sabrecat/character assets/sabrecat.hkx', 896, 'ea2a5685b32345e985db28640e5252aec69e9bd155194f33db47b14b1c2470cf'),
+    ('Pandora_Engine/Skyrim/Template/actors/sabrecat/character assets/skeleton.hkx', 103376, 'bc8fb78e16e0e259bc53e19c992c7d0595b10ac6e569c1181c0adc5c35d581c5'),
+    ('Pandora_Engine/Skyrim/Template/actors/sabrecat/characters/sabrecat.hkx', 6768, '91f3f508f3d4b9bd3a6407d2295a46948161db607a3b9d9a0781658549ac8362'),
+    ('Pandora_Engine/Skyrim/Template/actors/skeever/skeeverproject.hkx', 928, 'bb932c37ff0936c67ca7bea686928e8ae3d7e205711bd5c496937eed8f70d739'),
+    ('Pandora_Engine/Skyrim/Template/actors/skeever/behaviors/forwardlocomotion.hkx', 11040, 'c1c9b91d3d52be75e2b5c60ffb67a25720504db3309c3aaf35cd88ca5e2c7637'),
+    ('Pandora_Engine/Skyrim/Template/actors/skeever/behaviors/noncombatidle.hkx', 5344, 'e3fdc202e12a7c0d3d5de9f7d2ab07d9643a3ff9bf32d2287551cc6ef249fdb5'),
+    ('Pandora_Engine/Skyrim/Template/actors/skeever/behaviors/quadrupedbehavior.hkx', 104720, '20299623f2ce844b9cbda9c75607092df122f9a04eee3109c58e08adb1bd355e'),
+    ('Pandora_Engine/Skyrim/Template/actors/skeever/behaviors/skeeverbehavior.hkx', 17024, '9c7d223567627e2c29e64152007501f9ad395e3befaf9bc2287806cbea826961'),
+    ('Pandora_Engine/Skyrim/Template/actors/skeever/character assets/skeleton.hkx', 79952, 'af3c44cf0faad2eb67b3f5acb1f917da2ee6512ee67132d72640d435f9a06ae6'),
+    ('Pandora_Engine/Skyrim/Template/actors/skeever/characters/skeevercharacter.hkx', 4960, '93c93c065f81b0beecd96d9462e6ae6b80ab47f63ec3741d7d60852d50e3ea1a'),
+    ('Pandora_Engine/Skyrim/Template/actors/slaughterfish/slaughterfishproject.hkx', 928, '40e3fa71787aca0b84ee840a197f8e51ac37206d0e0220e35b4c007240a39b5d'),
+    ('Pandora_Engine/Skyrim/Template/actors/slaughterfish/behaviors/slaughterfishbehavior.hkx', 52288, 'b0fd172a22df35f1bb92c30b6f4fd6ee246fac18f2f01a438095f26122110847'),
+    ('Pandora_Engine/Skyrim/Template/actors/slaughterfish/character assets/skeleton.hkx', 28480, '34a02a03a4d721b4724c022725adc8e1f84864b5cb658d1855388ab4124ee34c'),
+    ('Pandora_Engine/Skyrim/Template/actors/slaughterfish/characters/slaughterfish.hkx', 2560, 'c95db5bba504e2c41a9658a5b92920d22790c72b2f2e9b381cb4cbe253ca699a'),
+    ('Pandora_Engine/Skyrim/Template/actors/spriggan/spriggan.hkx', 912, 'f8cc352b2ee39b18f4e217d0dab40801bd7cf663d3634081d993c94b80add1bb'),
+    ('Pandora_Engine/Skyrim/Template/actors/spriggan/behaviors/sprigganbehavior.hkx', 127888, '5c5b5b39888e4144d1d902ab83ce0db8006813924008dba3fdc5a1bdd5453542'),
+    ('Pandora_Engine/Skyrim/Template/actors/spriggan/character assets/skeleton.hkx', 71136, 'aa087a5e7884d65b9b0a8f5f8a618f269ce9cbed376b5a97054be618d2f9919a'),
+    ('Pandora_Engine/Skyrim/Template/actors/spriggan/characters/spriggan.hkx', 4784, '6bff1d67feb204eb09bc3c7e41e2a629d999c74463e95657dafac594f0663b98'),
+    ('Pandora_Engine/Skyrim/Template/actors/troll/trollproject.hkx', 912, '778104e33058b07ae95b397bbabce4f8a502853203e09378fdcc8df96d785b28'),
+    ('Pandora_Engine/Skyrim/Template/actors/troll/behaviors/trollbehavior.hkx', 153456, '5fa5f46a665cfd97bab5878ab1f348645f0f678c8401793133619f94a3e17441'),
+    ('Pandora_Engine/Skyrim/Template/actors/troll/character assets/skeleton.hkx', 69984, 'f72a97b56de5a5797af5dfc7521aa72c3a1ec82bff1543f3ebbf80593737357e'),
+    ('Pandora_Engine/Skyrim/Template/actors/troll/character assets/troll.hkx', 896, 'ea2a5685b32345e985db28640e5252aec69e9bd155194f33db47b14b1c2470cf'),
+    ('Pandora_Engine/Skyrim/Template/actors/troll/characters/troll.hkx', 5584, '6505783503ee5c94deb43ad3daf7f5e12c60dc4b3c8df530b9e4cb1aa5803dda'),
+    ('Pandora_Engine/Skyrim/Template/actors/vampirelord/vampirelord.hkx', 928, '3a69cbc9ca13f44e06877ee3fb0b61feb54aba380402a63148f6b7ad40cdb410'),
+    ('Pandora_Engine/Skyrim/Template/actors/vampirelord/behaviors/vampirelord.hkx', 230128, '1bfc189b1159b10a24dbac95d9ec2b010a0b3a0457b895a7ed4bc697141516aa'),
+    ('Pandora_Engine/Skyrim/Template/actors/vampirelord/character assets/skeleton.hkx', 80144, '4952f6b44d0f8ca920ad3f1c9d980d6a0855c03eb4f5c9e4687ec499a47e91a9'),
+    ('Pandora_Engine/Skyrim/Template/actors/vampirelord/characters/vampirelord.hkx', 9360, 'f412cd673b873e28969c72f5719eaf69139078e5981d459ff0f0e8cd8a6ce68b'),
+    ('Pandora_Engine/Skyrim/Template/actors/werewolfbeast/werewolfbeastproject.hkx', 912, '269b533c40c2bff2180365412129463d74b46eec8c64c634740e833885f68b86'),
+    ('Pandora_Engine/Skyrim/Template/actors/werewolfbeast/behaviors/werewolfbehavior.hkx', 282080, '9c0c2089cb48172440e0d453171d188da8c121deaa52a3c7d631af27c568c089'),
+    ('Pandora_Engine/Skyrim/Template/actors/werewolfbeast/character assets/skeleton.hkx', 103088, '57442344e3e288a76d8b31c5a4364db70880db7146234c00ca5e80742708a546'),
+    ('Pandora_Engine/Skyrim/Template/actors/werewolfbeast/characters/werewolf.hkx', 7248, '7749e797af181a9e30e0afd9ab6391da67c53a32d51f8cf64590c8ab63c3cc36'),
+    ('Pandora_Engine/Skyrim/Template/actors/wisp/wispproject.hkx', 928, '25bd6b2198b70c83234442ab420efeb6056d1d658ae053eb2bea96dea31259ec'),
+    ('Pandora_Engine/Skyrim/Template/actors/wisp/behaviors/wispbehavior.hkx', 77008, '6209f906962c36001366e89a381cfd8aeab3a1e61158b4b78b2565493ab65b62'),
+    ('Pandora_Engine/Skyrim/Template/actors/wisp/character assets/skeleton.hkx', 47792, '22cb54e730e4a059532229eae7015c265a4ad4b063396aff0e0f1e9a02195cf4'),
+    ('Pandora_Engine/Skyrim/Template/actors/wisp/characters/wispcharacter.hkx', 3136, '1fd4bb041766174145b33f76ec0dc6a046d1ef1112b4c638aa06485ea11586a0'),
+    ('Pandora_Engine/Skyrim/Template/actors/witchlight/witchlightproject.hkx', 928, 'df174ba7abe086870f45c6d6eeeb80e7b988ea8508b72f95c729db308535c13f'),
+    ('Pandora_Engine/Skyrim/Template/actors/witchlight/behaviors/witchlightbehavior.hkx', 21040, '2886116773b98ae71a27656cbc3ce5a61ede812d717bdb5ba03638a313ea84ab'),
+    ('Pandora_Engine/Skyrim/Template/actors/witchlight/character assets/skeleton.hkx', 1328, 'f969ca62fae801027d517e4ead352e8f8ec4474f7596af327af98ad98976733b'),
+    ('Pandora_Engine/Skyrim/Template/actors/witchlight/characters/witchlightcharacter.hkx', 1648, '9a6c392ba69451d993140c3cb79b3c17e646d186bf372a36f2a436ca19bfb2e5'),
+    ('FNIS.esp', 131, '28edbfa461abf408edf3c8d279b7c4839b048e9cf3e4dd467124f33429498d06'),
+    ('Pandora Behaviour Engine+.exe', 118070777, 'f49756a3fe57768b4e1e89c836e274aaa466f982ee298660eb8a0d8d3f9ba962'),
+)
+
+PANDORA_FACTS = {'release': {'repo': 'Monitor221hz/Pandora-Behaviour-Engine-Plus',
+             'tag': 'v4.4.0-beta',
+             'release_id': 368757643,
+             'published_at': '2026-08-11T18:06:08Z',
+             'release_immutable': False,
+             'source_commit': '8a5a2018188f1b2776ba5434dfe9bc50e1f51d6a',
+             'tag_object_type': 'commit',
+             'attestation': 'none_verified'},
+ 'license': {'spdx': 'GPL-3.0-or-later',
+             'license_sha256': '26c03bc049c15fc5b9e52d791a06f1a6bc32f89edc8f8c701ab0aadf66e85b82',
+             'license_git_blob': '85c7c6967647e2e085d7fb803c38695d049bc3e2',
+             'archive_has_license_member': False,
+             'status': 'UNVERIFIED',
+             'third_party_packages': ['Avalonia.Angle.Windows.Natives/2.1.25547.20250602',
+                                      'Avalonia.AvaloniaEdit/11.3.0',
+                                      'Avalonia.Controls.ColorPicker/11.2.5',
+                                      'Avalonia.Controls.DataGrid/11.3.10',
+                                      'Avalonia.Desktop/11.3.10',
+                                      'Avalonia.Fonts.Inter/11.3.10',
+                                      'Avalonia.FreeDesktop/11.3.10',
+                                      'Avalonia.Native/11.3.10',
+                                      'Avalonia.Remote.Protocol/11.3.10',
+                                      'Avalonia.Skia/11.3.10',
+                                      'Avalonia.Win32/11.3.10',
+                                      'Avalonia.X11/11.3.10',
+                                      'Avalonia/11.3.10',
+                                      'DynamicData/9.4.1',
+                                      'FastMember.Signed/1.5.0',
+                                      'FluentAvaloniaUI/2.4.1',
+                                      'FluentResults/3.15.2',
+                                      'GameFinder.Common/4.9.0',
+                                      'GameFinder.Launcher.Heroic/4.9.0',
+                                      'GameFinder.RegistryUtils/4.9.0',
+                                      'GameFinder.StoreHandlers.EADesktop/4.9.0',
+                                      'GameFinder.StoreHandlers.EGS/4.9.0',
+                                      'GameFinder.StoreHandlers.GOG/4.9.0',
+                                      'GameFinder.StoreHandlers.Origin/4.9.0',
+                                      'GameFinder.StoreHandlers.Steam/4.9.0',
+                                      'GameFinder.StoreHandlers.Xbox/4.9.0',
+                                      'GameFinder.Wine/4.9.0',
+                                      'GameFinder/4.9.0',
+                                      'HarfBuzzSharp.NativeAssets.Win32/8.3.1.1',
+                                      'HarfBuzzSharp/8.3.1.1',
+                                      'MicroCom.Runtime/0.11.0',
+                                      'Microsoft.Extensions.DependencyInjection.Abstractions/10.0.1',
+                                      'Microsoft.Extensions.DependencyInjection/10.0.1',
+                                      'Microsoft.Extensions.Logging.Abstractions/9.0.4',
+                                      'NLog/6.0.7',
+                                      'NexusMods.Paths/0.19.1',
+                                      'Nito.HashAlgorithms.CRC/1.0.1',
+                                      'Nito.HashAlgorithms.Core/1.0.1',
+                                      'OneOf/3.0.271',
+                                      'ReactiveUI.Avalonia/11.3.8',
+                                      'ReactiveUI/22.3.1',
+                                      'Reloaded.Memory/9.4.2',
+                                      'Riok.Mapperly/4.2.1',
+                                      'SHA3.Net/2.0.0',
+                                      'SkiaSharp.NativeAssets.Win32/2.88.9',
+                                      'SkiaSharp/2.88.9',
+                                      'Splat.Builder/17.1.1',
+                                      'Splat.Core/17.1.1',
+                                      'Splat.Logging/17.1.1',
+                                      'Splat/17.1.1',
+                                      'System.CodeDom/10.0.1',
+                                      'System.CommandLine/2.0.1',
+                                      'System.Configuration.ConfigurationManager/10.0.1',
+                                      'System.Diagnostics.EventLog/10.0.1',
+                                      'System.Interactive.Async/7.0.0',
+                                      'System.Management/10.0.1',
+                                      'System.Reactive/6.1.0',
+                                      'System.Security.Cryptography.ProtectedData/10.0.1',
+                                      'Testably.Abstractions.FileSystem.Interface/10.0.0-pre.1',
+                                      'Testably.Abstractions.Interface/10.0.0-pre.1',
+                                      'Testably.Abstractions/10.0.0',
+                                      'Tmds.DBus.Protocol/0.92.0',
+                                      'Tmds.DBus/0.92.0',
+                                      'TransparentValueObjects.Abstractions/1.1.0',
+                                      'ValveKeyValue/0.13.1.398',
+                                      'Vanara.Core/4.2.1',
+                                      'Vanara.PInvoke.Kernel32/4.2.1',
+                                      'Vanara.PInvoke.NtDll/4.2.1',
+                                      'Vanara.PInvoke.Shared/4.2.1',
+                                      'Xaml.Behaviors.Avalonia/11.3.9',
+                                      'Xaml.Behaviors.Interactions.Custom/11.3.9',
+                                      'Xaml.Behaviors.Interactions.DragAndDrop.DataGrid/11.3.9.3',
+                                      'Xaml.Behaviors.Interactions.DragAndDrop/11.3.9.3',
+                                      'Xaml.Behaviors.Interactions.Draggable/11.3.9',
+                                      'Xaml.Behaviors.Interactions.Events/11.3.9',
+                                      'Xaml.Behaviors.Interactions.Responsive/11.3.9',
+                                      'Xaml.Behaviors.Interactions/11.3.9',
+                                      'Xaml.Behaviors.Interactivity/11.3.9.3'],
+             'runtime_pack': 'runtimepack.Microsoft.NETCore.App.Runtime.win-x64/10.0.10'},
+ 'bundle': {'format': '6.0',
+            'bundle_id': 'xFJGW8j-UVsS',
+            'entries': 267,
+            'flags': 1,
+            'entries_digest_sha256': '290a98467ea1e09680f5be858455b8e06a3dec428147d65544a1dfd1d82d3fab',
+            'embedded_framework': 'Microsoft.NETCore.App 10.0.10',
+            'recorded_from': 'recipe, not parsed by the provisioner'},
+ 'provenance_counts': {'Pandora_Engine': 285, 'Nemesis_Engine': 11, 'FNIS.esp': 1}}
+
+
+def pd_units(text: str) -> int:
+    """UTF-16 code units of the exact string Windows receives (a non-BMP character counts twice)."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def pd_dirs(paths) -> list:
+    found = set()
+    for rel in paths:
+        parts = rel.split("/")
+        for i in range(1, len(parts)):
+            found.add("/".join(parts[:i]))
+    return sorted(found, key=lambda d: (d.count("/"), d))
+
+
+def pandora_recipe(*, id, asset, archive, inventory, inventory_sha256, tilde, entry, facts, execute_budget, check_budget,
+                   gaps=PANDORA_GAPS) -> dict:
+    """One provisioning recipe: the pins of one archive and its complete file inventory. Derived fields are computed here."""
+    rows = tuple((str(p), int(s), str(d)) for p, s, d in inventory)
+    inventory_map = {p: [s, d] for p, s, d in rows}
+    dirs = pd_dirs(inventory_map)
+    children = {"": set()}
+    for rel in inventory_map:
+        parts = rel.split("/")
+        for i in range(len(parts)):
+            children.setdefault("/".join(parts[:i]), set()).add(parts[i])
+    return {"id": id, "h8": asset["sha256"][:8], "asset": dict(asset), "archive": dict(archive), "inventory": rows,
+            "inventory_sha256": inventory_sha256, "inventory_map": inventory_map, "dirs": dirs, "children": children,
+            "tilde": {"component": tilde["component"], "members": tuple(tilde["members"]), "names_sha256": tilde["names_sha256"]},
+            "entry": dict(entry), "facts": facts, "execute_budget": execute_budget, "check_budget": check_budget,
+            "gaps": tuple(gaps), "longest_member": max((len(p) for p in inventory_map), default=0)}
+
+
+def pd_budget_need(recipe: dict, execute: bool, download: bool = True) -> int:
+    """Every byte one call can charge: the charged streams, three state observations at their hard caps, the lock reads and
+    the archive structure. A check or replay charges one published tree and one observation."""
+    size, total = recipe["asset"]["size"], recipe["archive"]["unpacked"]
+    if not execute:
+        return total + PANDORA_METADATA_CAP
+    return ((size if download else 0) + size + 3 * total + 3 * PANDORA_METADATA_CAP + 2 * PANDORA_FILE_LIMIT
+            + 22 + recipe["archive"]["cd_size"])
+
+
+def pd_recipe_check(recipe: dict) -> dict:
+    def bad(why):
+        raise ModopsError("PANDORA_RECIPE_INVALID", f"provisioning recipe is inconsistent: {why}")
+    if not isinstance(recipe, dict) or set(recipe) != PANDORA_RECIPE_KEYS:
+        bad("unexpected keys")
+    asset, archive, tilde = recipe["asset"], recipe["archive"], recipe["tilde"]
+    inv = recipe["inventory_map"]
+    if len(inv) != len(recipe["inventory"]) or len(inv) != archive["files"]:
+        bad("inventory count")
+    if sum(v[0] for v in inv.values()) != archive["unpacked"]:
+        bad("unpacked bytes")
+    if tm_inventory_sha(inv) != recipe["inventory_sha256"]:
+        bad("inventory digest")
+    if len(recipe["dirs"]) != archive["dirs_all"] or archive["entries"] != archive["files"] + archive["dirs_explicit"]:
+        bad("folder or entry count")
+    if recipe["h8"] != asset["sha256"][:8] or not re.fullmatch(r"[0-9a-f]{64}", asset["sha256"]):
+        bad("asset digest")
+    members = tilde["members"]
+    if (not members or len(set(members)) != len(members) or not set(members) <= set(inv)
+            or hashlib.sha256("\n".join(members).encode("utf-8")).hexdigest() != tilde["names_sha256"]):
+        bad("short-name members")
+    for name in members:
+        if [p for p in name.split("/") if re.search(r"~\d", p)] != [tilde["component"]]:
+            bad("short-name component")
+    if archive["cd_size"] > 262144 or archive["cd_offset"] + archive["cd_size"] + 22 != asset["size"]:
+        bad("central directory bounds")
+    if recipe["entry"]["exe"] not in inv or inv[recipe["entry"]["exe"]] != [recipe["entry"]["size"], recipe["entry"]["sha256"]]:
+        bad("entry executable")
+    if recipe["execute_budget"] < pd_budget_need(recipe, True) or recipe["check_budget"] < pd_budget_need(recipe, False):
+        bad("hash budget below the charged reads")
+    if archive["files"] + archive["dirs_all"] + 1 > PANDORA_TREE_MAX_ENTRIES:
+        bad("tree entries")
+    return recipe
+
+
+PANDORA_RECIPES = {
+    PANDORA_RECIPE_ID: pandora_recipe(
+        id=PANDORA_RECIPE_ID,
+        asset={"name": "Pandora_Behaviour_Engine_v4.4.0-beta_win-x64_net.zip", "size": 53458080,
+               "url": "https://github.com/Monitor221hz/Pandora-Behaviour-Engine-Plus/releases/download/v4.4.0-beta/"
+                      "Pandora_Behaviour_Engine_v4.4.0-beta_win-x64_net.zip",
+               "sha256": "bf7c5ae96482908c5b78c2b0558d37dbf956229e77aa8f91ae557e541b966c13"},
+        archive={"entries": 308, "files": 298, "dirs_explicit": 10, "dirs_all": 207, "unpacked": 140229209,
+                 "manifest_sha256": "60743551e7de23a53ac893f5a37eaafcba6714961df37d1cdbb9c8c7a719bf02",
+                 "cd_size": 37072, "cd_offset": 53420986,
+                 "cd_sha256": "10e73cbab4036d54f21adea207d3d0d6db4f05b63d7c82a636050d846209e731"},
+        inventory=PANDORA_INVENTORY,
+        inventory_sha256="3b11274051dc7534f90c7f723aa6faec7abc968e0ea5bf9692e843c8570486c7",
+        tilde={"component": "FirstPerson~1",
+               "members": ("Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/TKDodgeBack~tkds$0.txt",
+                           "Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/TKDodgeForward~tkds$3.txt",
+                           "Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/TKDodgeLeft~tkds$1.txt",
+                           "Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/TKDodgeRight~tkds$2.txt",
+                           "Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/tkds$0.txt",
+                           "Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/tkds$1.txt",
+                           "Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/tkds$2.txt",
+                           "Nemesis_Engine/mod/tkds/animationdatasinglefile/FirstPerson~1/tkds$3.txt"),
+               "names_sha256": "5c97db0688e569abbc1f5237bdb2489dfdee91373692ad94efd18fd38c1c2b5b"},
+        entry={"exe": "Pandora Behaviour Engine+.exe", "size": 118070777,
+               "sha256": "f49756a3fe57768b4e1e89c836e274aaa466f982ee298660eb8a0d8d3f9ba962"},
+        facts=PANDORA_FACTS,
+        execute_budget=512 << 20, check_budget=144 << 20),
+}
+
+
+def pd_recipe(recipe_id: str = PANDORA_RECIPE_ID) -> dict:
+    try:
+        recipe = PANDORA_RECIPES[recipe_id]
+    except KeyError:
+        raise ModopsError("PANDORA_RECIPE_INVALID", "no such provisioning recipe") from None
+    return pd_recipe_check(recipe)
+
+
+def pandora_root(override=None) -> Path:
+    value = override or os.environ.get("MODOPS_PANDORA_ROOT")
+    if value:
+        return Path(value)
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    if not base:
+        raise ModopsError("PANDORA_ROOT_MISSING", "set LOCALAPPDATA, MODOPS_PANDORA_ROOT or --root for the private Pandora root")
+    return Path(base) / "SkyrimModOps" / "tools" / "pandora"
+
+
+def pd_platform_ok() -> bool:
+    if os.name != "nt":
+        return False
+    import platform
+    return platform.machine().upper() in ("AMD64", "X86_64")
+
+
+def pd_call(fn, *args, **kwargs):
+    """Run a shared materializer primitive and report its refusals under the PANDORA_ prefix, keeping the status."""
+    try:
+        return fn(*args, **kwargs)
+    except ModopsError as exc:
+        if exc.code == "MATERIALIZE_VERIFY_DEADLINE":
+            raise ModopsError("PANDORA_DEADLINE", str(exc), "DEFER") from None
+        if exc.code == "AUDIT_LIMIT":
+            raise ModopsError("PANDORA_HASH_BUDGET", str(exc), exc.status) from None
+        if exc.code.startswith("MATERIALIZE_"):
+            raise ModopsError("PANDORA_" + exc.code[len("MATERIALIZE_"):], str(exc), exc.status) from None
+        raise
+
+
+def pd_deadline_check(deadline) -> None:
+    if deadline is not None and time.monotonic() > deadline:
+        raise ModopsError("PANDORA_DEADLINE", "the bounded provisioning step exceeded its time limit", "DEFER")
+
+
+def pd_charge(hashes: list, n: int, what: str) -> None:
+    if n > hashes[0]:
+        raise ModopsError("PANDORA_HASH_BUDGET", f"reading {what} ({n} bytes) would exceed the fixed hash budget; nothing more is read")
+    hashes[0] -= n
+
+
+def pd_unknown(why: str) -> ModopsError:
+    return ModopsError("PANDORA_STATE_UNKNOWN", why, "ROLLBACK_FAILED")
+
+
+def pd_paths(root: Path, recipe: dict) -> dict:
+    identity = root / PANDORA_STATE_NAME / recipe["h8"]
+    return {"root": root, "marker": root / PANDORA_MARKER_NAME, "lock": root / PANDORA_LOCK_NAME,
+            "state": root / PANDORA_STATE_NAME, "identity": identity, "final": root / recipe["h8"],
+            "receipt": identity / "receipt.json"}
+
+
+def pd_member(name, where: str, tilde_members=frozenset(), component: str = "FirstPerson~1") -> tuple:
+    """ni_member, except that exactly the pinned short-name member paths are admitted: the unchanged guard validates a copy
+    in which only that one component's tilde is neutralised, and the real parts are returned. Every other name, and every
+    other clause of the guard for these names, is the unchanged generic rule."""
+    if isinstance(name, str) and name in tilde_members:
+        parts = name.split("/")
+        neutral = "/".join(p.replace("~", "-") if p == component else p for p in parts)
+        ni_member(neutral, where)
+        return tuple(parts)
+    return ni_member(name, where)
+
+
+def pd_member_check(recipe: dict):
+    return functools.partial(pd_member, tilde_members=frozenset(recipe["tilde"]["members"]), component=recipe["tilde"]["component"])
+
+
+def pd_marker_guard(path, code: str, label: str) -> None:
+    """Refuse a path below any folder, by logical or resolved ancestry, that holds a Pandora tool marker (present or
+    uninspectable); the answer depends on the folder's ancestry only, never on configuration."""
+    try:
+        logical = Path(os.path.abspath(path))
+        resolved = logical.resolve(strict=False)
+        ancestors = list(dict.fromkeys((*logical.parents, *resolved.parents, *[p.resolve(strict=False) for p in logical.parents])))
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        raise ModopsError(code, f"{code}: {label} ancestry cannot be resolved ({type(exc).__name__}); nothing is written") from None
+    for ancestor in ancestors:
+        if ni_lookup(ancestor / PANDORA_MARKER_NAME) != "absent":
+            raise ModopsError(code, f"{code}: {label} must not be inside a Pandora tool root; nothing is written there")
+
+
+def pd_protected_roots() -> list:
+    roots = []
+    if isinstance(DEFAULT_MO2, str) and DEFAULT_MO2:
+        roots.append(("the configured MO2 instance", Path(DEFAULT_MO2)))
+    if isinstance(GAME_DATA, str) and GAME_DATA:
+        roots.append(("the configured game folder", Path(GAME_DATA).parent))
+    try:
+        roots.append(("the game's saves and settings folder", documents_dir() / "My Games" / "Skyrim Special Edition"))
+    except (OSError, ValueError):
+        pass
+    roots.append(("the formal saves baseline folder", FORMAL_BASELINE.parent))
+    return roots
+
+
+def pd_ancestors(path: Path) -> list:
+    logical = Path(os.path.abspath(path))
+    resolved = logical.resolve(strict=False)
+    return list(dict.fromkeys((*logical.parents, *resolved.parents, *[p.resolve(strict=False) for p in logical.parents])))
+
+
+def pd_root_guard(root, archive, recipe: dict) -> Path:
+    """Every check of the tool root (and the optional archive path) that needs no write: platform, ordinary spelling, the
+    path budget in UTF-16 units, protected roots and marker ancestry. Returns the absolute root."""
+    if not pd_platform_ok():
+        raise ModopsError("PANDORA_PLATFORM", "Pandora provisioning supports 64-bit Windows on NTFS only")
+    named = [("--root", str(root))] + ([("--archive", str(archive))] if archive else [])
+    ni_named_roots(named)
+    raw = os.fspath(root)
+    if not raw or "\x00" in raw or any(c in raw for c in '<>"|?*'):
+        raise ModopsError("PANDORA_ROOT_UNSAFE", f"unsafe tool-root path: {raw!r}")
+    root = Path(os.path.abspath(raw))
+    if root == Path(root.anchor):
+        raise ModopsError("PANDORA_ROOT_UNSAFE", "the tool root may not be a filesystem root")
+    room = PANDORA_PATH_MAX - PANDORA_PATH_PREFIX_UNITS - recipe["longest_member"]
+    if pd_units(str(root)) > room:
+        raise ModopsError("PANDORA_PATH_BUDGET", f"the tool root may be at most {room} UTF-16 units long so that every managed path stays "
+                          f"within {PANDORA_PATH_MAX}")
+    try:
+        parents = pd_ancestors(root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ModopsError("PANDORA_OUTPUT_UNSAFE", f"--root ancestry cannot be resolved ({type(exc).__name__})") from None
+    ni_protected_ancestry_guard(parents, "PANDORA", "--root")
+    for label, protected in pd_protected_roots():
+        if pd_call(tm_contains, protected, root) or pd_call(tm_contains, root, protected):
+            raise ModopsError("PANDORA_OUTPUT_IN_PROTECTED", f"--root overlaps {label}")
+    if archive:
+        arch = Path(os.path.abspath(os.fspath(archive)))
+        if not os.path.isabs(os.fspath(archive)) or pd_units(str(arch)) > PANDORA_PATH_MAX:
+            raise ModopsError("PANDORA_ARCHIVE_UNSAFE", "--archive must be an absolute path of at most 259 UTF-16 units")
+        if pd_call(tm_contains, root, arch):
+            raise ModopsError("PANDORA_ARCHIVE_UNSAFE", "--archive must lie outside the tool root")
+    return root
+
+
+def pd_report_namespace(rp: Path, root: Path, archive) -> None:
+    """Fail closed unless --report, --root, --archive and every existing implicit protected root lie within local-drive namespaces
+    or within one UNC share: a path reached through a share or a mapped drive cannot be compared with another spelling of the
+    same folder, so such a report could alias the archive or enter a protected root unseen."""
+    named = [("--root", str(root)), ("--report", str(rp))] + ([("--archive", str(archive))] if archive else [])
+    roots = ni_named_roots(named)
+    for label, protected in pd_protected_roots():
+        problem = _plan_path_spelling(str(protected))
+        if problem:
+            ni_fail("PLAN_PATH_UNSUPPORTED", f"{label} {problem}; its aliases cannot be verified, so nothing is written")
+        presence = ni_lookup(protected)
+        if presence == "unknown":
+            ni_fail("PANDORA_REPORT_UNSAFE", f"{label} cannot be inspected; its namespace cannot be verified")
+        if os.name == "nt" and presence == "present":
+            try:
+                namespace = _plan_namespace_root(protected)
+            except (OSError, RuntimeError, ValueError):
+                ni_fail("PANDORA_REPORT_UNSAFE", f"{label} cannot be resolved; its namespace cannot be verified")
+            if namespace not in roots:
+                ni_fail("PLAN_PATH_UNSUPPORTED", f"{label} is in another namespace (local drive or UNC share) than the given paths; "
+                        "cross-namespace aliases cannot be verified, so nothing is written")
+
+
+def pd_report_guard(report_path, root: Path, archive) -> tuple:
+    """(path, check) for --report of ensure-pandora: a .json file in the namespace of the root, archive and protected roots, outside
+    the tool root in both directions, outside any folder holding a Pandora marker, outside every protected root (MO2, game,
+    saves, formal-saves baseline) and any MO2 or game folder, never the archive (by path, even when absent, or by file
+    identity), never a link or hard-linked file. check() runs again right before the write."""
+    problem = _plan_path_spelling(str(report_path))
+    if problem:
+        raise ModopsError("PLAN_PATH_UNSUPPORTED", f"--report {problem}; use an ordinary path")
+    rp = Path(os.path.abspath(report_path))
+    if rp.suffix.lower() != ".json":
+        raise ModopsError("PANDORA_REPORT_UNSAFE", "--report must name a .json file")
+    if pd_units(str(rp)) > PANDORA_PATH_MAX:
+        raise ModopsError("PANDORA_REPORT_UNSAFE", "--report path exceeds 259 UTF-16 units")
+    ids = set()
+    for source in (archive, FORMAL_BASELINE):
+        if source and (fid := _plan_file_id(source)):
+            ids.add(fid)
+
+    def check():
+        pd_report_namespace(rp, root, archive)
+        if pd_call(tm_contains, root, rp) or pd_call(tm_contains, rp, root):
+            raise ModopsError("PANDORA_REPORT_IN_TOOL_ROOT", "PANDORA_REPORT_IN_TOOL_ROOT: --report must not lie inside or contain the tool root")
+        pd_marker_guard(rp, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")
+        try:
+            if archive and ({os.path.normcase(os.path.abspath(os.fspath(archive))), _plan_path_key(archive)}
+                            & {os.path.normcase(str(rp)), _plan_path_key(rp)}):
+                raise ModopsError("PANDORA_REPORT_UNSAFE", "PANDORA_REPORT_UNSAFE: --report must not be the archive")
+            ancestors = pd_ancestors(rp)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ModopsError("PANDORA_REPORT_UNSAFE", f"--report ancestry cannot be resolved ({type(exc).__name__})") from None
+        for label, protected in pd_protected_roots():
+            if pd_call(tm_contains, protected, rp):
+                raise ModopsError("PANDORA_REPORT_IN_PROTECTED", f"PANDORA_REPORT_IN_PROTECTED: --report must not be inside {label}")
+        ni_protected_ancestry_guard(ancestors, "PANDORA", "--report")
+        problem = _plan_dest_problem(rp, ids)
+        if problem:
+            raise ModopsError("PANDORA_REPORT_UNSAFE", f"--report {rp.name} {problem}")
+    check()
+    return rp, check, ids
+
+
+def pandora_destinations(args):
+    """Guard of ensure-pandora: checks the root, archive and report before any writer exists; a refused report is never written."""
+    args.write_report = None
+    if not 60 <= args.deadline_s <= 3600:
+        ni_fail("PANDORA_ARGS_INVALID", "--deadline-s must be from 60 to 3600")
+    if not 0 <= args.min_free_mib <= NEW_PLAN_MIB:
+        ni_fail("PANDORA_ARGS_INVALID", f"--min-free-mib must be from 0 to {NEW_PLAN_MIB}")
+    recipe = pd_recipe()
+    root = pd_root_guard(pandora_root(args.root), args.archive, recipe)
+    if not args.report:
+        return
+    rp, check, ids = pd_report_guard(args.report, root, args.archive)
+
+    def write(data):
+        check()
+        plan_write(rp, plan_json_bytes(data), ids)
+
+    args.write_report = write
+
+
+def pd_archive_identity(fh, size: int) -> tuple:
+    """(dev, ino) of the open archive after proving that the path still names this very plain single-link file of the pinned size."""
+    try:
+        path = fh.name
+        named = os.lstat(path)
+        opened = os.fstat(fh.fileno())
+    except (OSError, AttributeError, ValueError):
+        raise ModopsError("PANDORA_ARCHIVE_CHANGED", "the archive cannot be inspected") from None
+    if (_acq_is_link(named) or not stat.S_ISREG(named.st_mode) or named.st_nlink != 1 or named.st_size != size
+            or (opened.st_dev, opened.st_ino, opened.st_size) != (named.st_dev, named.st_ino, size)):
+        raise ModopsError("PANDORA_ARCHIVE_CHANGED", "the archive is not the plain single-link file of the pinned size it was, or changed")
+    return named.st_dev, named.st_ino
+
+
+def pd_hash_handle(fh, size: int, hashes: list, deadline) -> str:
+    """SHA-256 of exactly size bytes from the open handle, charged before the first read, in 1 MiB blocks with a deadline
+    check each; the file must still be the same plain single-link file of that size afterwards (nothing past size is read)."""
+    pd_charge(hashes, size, "the archive")
+    ident = pd_archive_identity(fh, size)
+    h = hashlib.sha256()
+    remaining = size
+    fh.seek(0)
+    while remaining:
+        pd_deadline_check(deadline)
+        block = fh.read(min(PANDORA_BLOCK, remaining))
+        if not block:
+            raise ModopsError("PANDORA_ARCHIVE_CHANGED", "the archive was shortened while it was hashed")
+        h.update(block)
+        remaining -= len(block)
+    if pd_archive_identity(fh, size) != ident:
+        raise ModopsError("PANDORA_ARCHIVE_CHANGED", "the archive was replaced while it was hashed")
+    return h.hexdigest()
+
+
+class PdZipView:
+    """The only file object zipfile ever sees: seeks and reads are answered against the pinned size, the central directory
+    and end record come from bytes already proven in memory, and a member's bytes are served only inside the one window
+    armed for it. A mutated archive can therefore cost nothing beyond the bounded reads counted here."""
+
+    def __init__(self, fh, size: int, cd_offset: int, tail: bytes, deadline):
+        self.fh, self.size, self.cd_offset, self.tail, self.deadline = fh, size, cd_offset, tail, deadline
+        self.pos, self.window, self.used, self.reads = 0, None, set(), 0
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self.pos
+
+    def seek(self, offset, whence=0):
+        base = {0: 0, 1: self.pos, 2: self.size}.get(whence)
+        if base is None or not isinstance(offset, int):
+            raise OSError("unsupported seek")
+        target = base + offset
+        if target < 0 or target > self.size:
+            raise OSError("seek outside the pinned archive size")
+        self.pos = target
+        return self.pos
+
+    def arm(self, lo: int, hi: int) -> None:
+        if not (isinstance(lo, int) and isinstance(hi, int) and 0 <= lo < hi <= self.cd_offset) or (lo, hi) in self.used:
+            raise ModopsError("PANDORA_ZIP_WINDOW", "a member window is outside the archive body or was already used")
+        self.used.add((lo, hi))
+        self.window = (lo, hi)
+
+    def read(self, n=None):
+        pd_deadline_check(self.deadline)
+        if type(n) is not int or n < 0 or n > PANDORA_BLOCK:
+            raise ModopsError("PANDORA_ZIP_READ", "the archive reader accepts only an explicit length of at most 1 MiB")
+        if n == 0:
+            return b""
+        if self.pos >= self.cd_offset:
+            start = self.pos - self.cd_offset
+            data = self.tail[start:start + n]
+            self.pos += len(data)
+            return data
+        if self.window is None or self.pos < self.window[0] or self.pos + n > self.window[1]:
+            raise ModopsError("PANDORA_ZIP_WINDOW", "the archive was read outside its armed member window")
+        self.fh.seek(self.pos)
+        data = self.fh.read(n)
+        self.reads += 1
+        if len(data) != n:
+            raise ModopsError("PANDORA_ARCHIVE_CHANGED", "the archive was shortened while it was read")
+        self.pos += n
+        return data
+
+
+def pd_zip_open(fh, recipe: dict, hashes: list, deadline):
+    """Admit the archive structure with bounded reads before zipfile parses anything. Returns (view, ZipFile)."""
+    import zipfile
+    archive, size = recipe["archive"], recipe["asset"]["size"]
+    ident = pd_archive_identity(fh, size)
+    pd_charge(hashes, 22 + archive["cd_size"], "the archive structure")
+    fh.seek(size - 22)
+    end = fh.read(22)
+    if len(end) != 22 or PANDORA_ZIP_EOCD.unpack(end) != (b"PK\x05\x06", 0, 0, archive["entries"], archive["entries"],
+                                                          archive["cd_size"], archive["cd_offset"], 0):
+        raise ModopsError("PANDORA_ZIP_ADMISSION", "the archive end record differs from the pinned structure")
+    fh.seek(archive["cd_offset"])
+    directory = fh.read(archive["cd_size"])
+    if len(directory) != archive["cd_size"] or hashlib.sha256(directory).hexdigest() != archive["cd_sha256"]:
+        raise ModopsError("PANDORA_ARCHIVE_CHANGED", "the archive central directory differs from its pin")
+    if pd_archive_identity(fh, size) != ident:
+        raise ModopsError("PANDORA_ARCHIVE_CHANGED", "the archive was replaced while its structure was read")
+    view = PdZipView(fh, size, archive["cd_offset"], directory + end, deadline)
+    try:
+        zf = zipfile.ZipFile(view)
+        infos = zf.infolist()
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError, RuntimeError, struct.error):
+        raise ModopsError("PANDORA_ZIP_ADMISSION", "the pinned archive structure could not be read") from None
+    if len(infos) != archive["entries"]:
+        raise ModopsError("PANDORA_ZIP_ADMISSION", "the archive has another entry count than its pin")
+    canonical = json.dumps([[i.filename, 0 if i.is_dir() else i.file_size, 0 if i.is_dir() else i.CRC, 1 if i.is_dir() else 0]
+                            for i in infos], separators=(",", ":"))
+    if hashlib.sha256(canonical.encode("utf-8")).hexdigest() != archive["manifest_sha256"]:
+        raise ModopsError("PANDORA_ZIP_ADMISSION", "the archive manifest differs from its pin")
+    member_check, inventory, dirs = pd_member_check(recipe), recipe["inventory_map"], set(recipe["dirs"])
+    layout, seen_files, explicit, windows = [], set(), 0, []
+    for info in infos:
+        mode = info.external_attr >> 16
+        if (info.flag_bits & 0x9 or not info.filename.isascii() or info.filename != info.orig_filename
+                or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) or info.external_attr & 0x440
+                or stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR)):
+            raise ModopsError("PANDORA_ZIP_ADMISSION", f"archive entry {info.filename[:120]!r} is encrypted, linked, special or not plain")
+        parts = member_check(info.filename, "the pinned archive")
+        layout.append((parts, info.is_dir()))
+        windows.append((info.header_offset, info.header_offset + 30 + len(info.filename.encode("ascii")) + info.compress_size))
+        if info.is_dir():
+            explicit += 1
+            if info.filename[:-1] not in dirs:
+                raise ModopsError("PANDORA_ZIP_ADMISSION", f"archive folder {info.filename[:120]!r} is not in the inventory")
+        else:
+            row = inventory.get(info.filename)
+            if row is None or row[0] != info.file_size or info.filename in seen_files:
+                raise ModopsError("PANDORA_ZIP_ADMISSION", f"archive member {info.filename[:120]!r} is not in the inventory")
+            seen_files.add(info.filename)
+    ni_layout(layout, "the pinned archive")
+    if len(seen_files) != len(inventory) or explicit != archive["dirs_explicit"]:
+        raise ModopsError("PANDORA_ZIP_ADMISSION", "the archive entry set differs from the inventory")
+    cursor = 0
+    for lo, hi in sorted(windows):
+        if lo != cursor:
+            raise ModopsError("PANDORA_ZIP_ADMISSION", "the archive member windows do not tile the archive body")
+        cursor = hi
+    if cursor != archive["cd_offset"]:
+        raise ModopsError("PANDORA_ZIP_ADMISSION", "the archive member windows do not end at the central directory")
+    return view, zf
+
+
+def pd_extract_zip(zf, view: PdZipView, recipe: dict, stage: Path, pins: list, ledger: dict, hashes: list, deadline) -> None:
+    """Create every folder and file of the inventory below the owned stage: each file O_EXCL and ledgered at once, streamed
+    in blocks of at most 1 MiB from its own armed window, charged before it is opened, its SHA-256 and size equal to the
+    inventory, the stream at EOF. Nothing is written by zipfile itself."""
+    import zipfile
+    inventory = recipe["inventory_map"]
+    for rel in recipe["dirs"]:
+        pd_deadline_check(deadline)
+        pd_call(tm_mkdir_owned, stage.joinpath(*rel.split("/")), pins, ledger, pin=False)
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        size, digest = inventory[info.filename]
+        pd_deadline_check(deadline)
+        pd_charge(hashes, size, f"archive member {info.filename[:80]}")
+        dest = stage.joinpath(*info.filename.split("/"))
+        pd_call(tm_check_owned_parents, dest, ledger)
+        view.arm(info.header_offset, info.header_offset + 30 + len(info.filename.encode("ascii")) + info.compress_size)
+        try:
+            src = zf.open(info)
+        except (zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError, ValueError, struct.error):
+            raise ModopsError("PANDORA_ZIP_MEMBER", f"archive member {info.filename[:120]!r} cannot be opened") from None
+        try:
+            try:
+                fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            except OSError as exc:
+                raise ModopsError("PANDORA_CREATE_FAILED", f"cannot create a payload file ({type(exc).__name__})") from None
+            made = os.fstat(fd)
+            ledger[str(dest)] = ("file", made.st_dev, made.st_ino)
+            h, count = hashlib.sha256(), 0
+            with os.fdopen(fd, "wb") as out:
+                try:
+                    while count < size:
+                        pd_deadline_check(deadline)
+                        block = src.read(min(PANDORA_BLOCK, size - count))
+                        if not block:
+                            break
+                        h.update(block)
+                        if out.write(block) != len(block):
+                            raise ModopsError("PANDORA_WRITE_FAILED", "short payload write")
+                        count += len(block)
+                    if count != size or h.hexdigest() != digest or src.read(1) != b"":
+                        raise ModopsError("PANDORA_MEMBER_MISMATCH", f"archive member {info.filename[:120]!r} differs from the inventory")
+                except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, struct.error):
+                    raise ModopsError("PANDORA_ZIP_MEMBER", f"archive member {info.filename[:120]!r} is damaged") from None
+                out.flush()
+                os.fsync(out.fileno())
+                handle = os.fstat(out.fileno())
+            named = os.lstat(dest)
+            if (_acq_is_link(named) or not stat.S_ISREG(named.st_mode) or named.st_nlink != 1 or handle.st_size != size
+                    or (handle.st_dev, handle.st_ino) != (named.st_dev, named.st_ino)):
+                raise ModopsError("PANDORA_CREATE_FAILED", "a payload file is not the plain single-link file that was created")
+        finally:
+            src.close()
+
+
+def pd_read_body(response, want: int, budget, host: str) -> bytes:
+    try:
+        budget.left()
+        return response.read(want)
+    except _AcqDeadline as exc:
+        stop = _acq_net_stop(exc, host, "reading the pinned Pandora download", budget)
+    except (OSError, http.client.HTTPException) as exc:
+        stop = _acq_net_stop(exc, host, "reading the pinned Pandora download", budget)
+    raise ModopsError(stop.code, f"{stop.status}: {stop}", stop.status)
+
+
+def pd_download(recipe: dict, dest: Path, ledger: dict, pins: list, hashes: list, seconds: float) -> None:
+    """Fetch the pinned asset into a new file of this attempt, O_EXCL and ledgered at once: exactly the pinned size, every
+    read charged, the wall clock bounded, the digest checked. Nothing else is ever opened for writing."""
+    asset, size = recipe["asset"], recipe["asset"]["size"]
+    url = asset["url"]
+    if urllib.parse.urlsplit(url).hostname != "github.com" or not url.startswith("https://"):
+        raise ModopsError("PANDORA_SOURCE_UNSAFE", "the pinned source must be HTTPS on github.com")
+    budget = _AcqBudget(max(1.0, seconds), "pinned Pandora download")
+    response = None
+    try:
+        try:
+            response, host = acquire_get(url, budget=budget)
+            _acq_answer(response, host, "the pinned Pandora download")
+        except _AcqStop as exc:
+            raise ModopsError(exc.code, f"{exc.status}: {exc}", exc.status) from None
+        except _AcqDeadline as exc:
+            stop = _acq_net_stop(exc, "github.com", "asking for the pinned Pandora download", budget)
+            raise ModopsError(stop.code, f"{stop.status}: {stop}", stop.status) from None
+        length = response.header("Content-Length")
+        if length is not None and not re.fullmatch(r"\d{1,19}", length.strip()):
+            raise ModopsError("ACQUIRE_HTTP_INVALID", f"{host}: the download announces an unreadable length", "FAIL")
+        if length is not None and int(length) != size:
+            short = int(length) < size
+            raise ModopsError("ACQUIRE_TRUNCATED" if short else "ACQUIRE_SIZE_LIMIT",
+                              f"{host}: the download announces {length} bytes, expected {size}", "DEFER" if short else "FAIL")
+        pd_call(tm_check_pins, pins)
+        pd_call(tm_check_owned_parents, dest, ledger)
+        try:
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        except OSError as exc:
+            raise ModopsError("PANDORA_CREATE_FAILED", f"cannot create the archive file ({type(exc).__name__})") from None
+        made = os.fstat(fd)
+        ledger[str(dest)] = ("file", made.st_dev, made.st_ino)
+        h, count = hashlib.sha256(), 0
+        with os.fdopen(fd, "wb") as out:
+            while True:
+                want = min(PANDORA_BLOCK, size + 1 - count)
+                if want > hashes[0]:
+                    raise ModopsError("PANDORA_HASH_BUDGET", "the download would exceed the fixed hash budget")
+                block = pd_read_body(response, want, budget, host)
+                if not block:
+                    break
+                hashes[0] -= len(block)
+                count += len(block)
+                if count > size:
+                    raise ModopsError("ACQUIRE_SIZE_LIMIT", f"{host}: the download exceeds {size} bytes", "FAIL")
+                h.update(block)
+                if out.write(block) != len(block):
+                    raise ModopsError("PANDORA_WRITE_FAILED", "short archive write")
+            out.flush()
+            os.fsync(out.fileno())
+            handle = os.fstat(out.fileno())
+        named = os.lstat(dest)
+        if (_acq_is_link(named) or not stat.S_ISREG(named.st_mode) or named.st_nlink != 1 or handle.st_size != size and count == size
+                or (handle.st_dev, handle.st_ino) != (named.st_dev, named.st_ino)):
+            raise ModopsError("PANDORA_CREATE_FAILED", "the archive file is not the plain single-link file that was created")
+        if count != size:
+            raise ModopsError("ACQUIRE_TRUNCATED", f"{host}: {count} of {size} bytes arrived; rerun later", "DEFER")
+        if h.hexdigest() != asset["sha256"]:
+            raise ModopsError("ACQUIRE_HASH_MISMATCH", f"{host}: the download does not match the pinned digest", "FAIL")
+    finally:
+        if response is not None:
+            response.close()
+
+
+PANDORA_ALIAS_CHILDREN = PANDORA_TREE_MAX_ENTRIES + 1
+PANDORA_ALIAS_CALLS = 1024
+
+
+class _PdWin:
+    """Windows file-system observations through kernel32 in this very process (no child process is started and nothing from
+    the payload runs): folder listings with their 8.3 alternate names, file identities by metadata-only handles, canonical
+    paths and the volume type."""
+
+    def __init__(self):
+        self._lib = None
+
+    def _load(self):
+        if self._lib is not None:
+            return self._lib
+        if os.name != "nt":
+            raise ModopsError("PANDORA_PLATFORM", "the Windows file-system observations need Windows")
+        import ctypes
+        from ctypes import wintypes
+
+        class FileTime(ctypes.Structure):
+            _fields_ = [("low", wintypes.DWORD), ("high", wintypes.DWORD)]
+
+        class Find(ctypes.Structure):
+            _fields_ = [("attributes", wintypes.DWORD), ("created", FileTime), ("accessed", FileTime), ("written", FileTime),
+                        ("size_high", wintypes.DWORD), ("size_low", wintypes.DWORD), ("reserved0", wintypes.DWORD),
+                        ("reserved1", wintypes.DWORD), ("name", wintypes.WCHAR * 260), ("alternate", wintypes.WCHAR * 14)]
+
+        class Info(ctypes.Structure):
+            _fields_ = [("attributes", wintypes.DWORD), ("created", FileTime), ("accessed", FileTime), ("written", FileTime),
+                        ("volume", wintypes.DWORD), ("size_high", wintypes.DWORD), ("size_low", wintypes.DWORD),
+                        ("links", wintypes.DWORD), ("index_high", wintypes.DWORD), ("index_low", wintypes.DWORD)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.FindFirstFileW.argtypes, k32.FindFirstFileW.restype = [wintypes.LPCWSTR, ctypes.POINTER(Find)], wintypes.HANDLE
+        k32.FindNextFileW.argtypes, k32.FindNextFileW.restype = [wintypes.HANDLE, ctypes.POINTER(Find)], wintypes.BOOL
+        k32.FindClose.argtypes, k32.FindClose.restype = [wintypes.HANDLE], wintypes.BOOL
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                    wintypes.DWORD, wintypes.HANDLE]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.POINTER(Info)]
+        k32.GetFileInformationByHandle.restype = wintypes.BOOL
+        k32.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+        k32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+        k32.CloseHandle.argtypes, k32.CloseHandle.restype = [wintypes.HANDLE], wintypes.BOOL
+        k32.GetDriveTypeW.argtypes, k32.GetDriveTypeW.restype = [wintypes.LPCWSTR], wintypes.UINT
+        k32.GetVolumeInformationW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                              ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR,
+                                              wintypes.DWORD]
+        k32.GetVolumeInformationW.restype = wintypes.BOOL
+        self._lib = (ctypes, k32, Find, Info, ctypes.c_void_p(-1).value)
+        return self._lib
+
+    def volume(self, path) -> tuple:
+        ctypes, k32, _, _, _ = self._load()
+        anchor = Path(os.path.abspath(path)).anchor
+        kind = k32.GetDriveTypeW(anchor)
+        name = ctypes.create_unicode_buffer(261)
+        if not k32.GetVolumeInformationW(anchor, None, 0, None, None, None, name, 261):
+            raise OSError(ctypes.get_last_error(), "GetVolumeInformationW failed")
+        return name.value, kind
+
+    def children(self, folder, limit: int) -> list:
+        ctypes, k32, Find, _, invalid = self._load()
+        data, found = Find(), []
+        handle = k32.FindFirstFileW(str(folder) + "\\*", ctypes.byref(data))
+        if handle is None or handle == invalid:
+            raise OSError(ctypes.get_last_error(), "FindFirstFileW failed")
+        try:
+            while True:
+                if data.name not in (".", ".."):
+                    found.append((data.name, data.alternate))
+                    if len(found) > limit:
+                        raise OSError("more folder entries than the proof allows")
+                if not k32.FindNextFileW(handle, ctypes.byref(data)):
+                    error = ctypes.get_last_error()
+                    if error == 18:
+                        return found
+                    raise OSError(error, "FindNextFileW failed")
+        finally:
+            k32.FindClose(handle)
+
+    def _handle(self, path):
+        ctypes, k32, _, _, invalid = self._load()
+        handle = k32.CreateFileW(str(path), 0x80, 7, None, 3, 0x02000000 | 0x00200000, None)
+        if handle is None or handle == invalid:
+            raise OSError(ctypes.get_last_error(), "CreateFileW failed")
+        return handle
+
+    def file_id(self, path) -> tuple:
+        ctypes, k32, _, Info, _ = self._load()
+        handle = self._handle(path)
+        try:
+            info = Info()
+            if not k32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+                raise OSError(ctypes.get_last_error(), "GetFileInformationByHandle failed")
+            return info.volume, (info.index_high << 32) | info.index_low
+        finally:
+            k32.CloseHandle(handle)
+
+    def final_path(self, path) -> str:
+        ctypes, k32, _, _, _ = self._load()
+        handle = self._handle(path)
+        try:
+            buffer = ctypes.create_unicode_buffer(1024)
+            n = k32.GetFinalPathNameByHandleW(handle, buffer, 1024, 0)
+            if n == 0 or n >= 1024:
+                raise OSError(ctypes.get_last_error(), "GetFinalPathNameByHandleW failed")
+            text = buffer.value
+        finally:
+            k32.CloseHandle(handle)
+        if text.startswith("\\\\?\\UNC\\"):
+            return "\\\\" + text[8:]
+        return text[4:] if text.startswith("\\\\?\\") else text
+
+
+pd_win = _PdWin()
+
+
+def pd_alias_proof(root: Path, recipe: dict, identities: dict, deadline=None) -> dict:
+    """Observe on the real volume that no pinned entry can be reached through another entry's 8.3 name: the volume is local
+    NTFS; every folder lists exactly the inventory's names (case preserved); the identities the verifier saw are pairwise
+    distinct and equal the file ids of metadata-only handles; every canonical path is the expected one; every alternate name
+    differs from every other child's literal name and resolves, by handle, to the very same file id and canonical path. The
+    deadline is checked between observations; a blocking OS call itself cannot be interrupted."""
+    def refuse(code, why):
+        raise ModopsError(code, why)
+    try:
+        filesystem, kind = pd_win.volume(root)
+    except OSError as exc:
+        raise ModopsError("PANDORA_VOLUME_UNSUPPORTED", f"the volume cannot be inspected ({type(exc).__name__})") from None
+    if filesystem.upper() != "NTFS" or kind == 4:
+        refuse("PANDORA_VOLUME_UNSUPPORTED", "the tool root must be on a local NTFS volume")
+    if len({(v[1], v[2]) for v in identities.values()}) != len(identities):
+        refuse("PANDORA_ALIAS_COLLISION", "two payload entries share one file identity")
+    children, aliased, listed = recipe["children"], 0, 0
+    pd_deadline_check(deadline)
+    try:
+        base = pd_win.final_path(root)
+        for rel in ["", *recipe["dirs"]]:
+            pd_deadline_check(deadline)
+            folder = root.joinpath(*rel.split("/")) if rel else root
+            names = pd_win.children(folder, PANDORA_ALIAS_CHILDREN)
+            pd_deadline_check(deadline)
+            listed += len(names) + 1
+            if listed > PANDORA_ALIAS_CALLS:
+                refuse("PANDORA_ALIAS_LIMIT", "the alias proof exceeded its listing bound")
+            if {name for name, _ in names} != children[rel]:
+                refuse("PANDORA_ROOT_DRIFT", f"a payload folder lists other names than the inventory: {rel or '.'}")
+            literal = {name.lower() for name, _ in names}
+            for name, alternate in names:
+                pd_deadline_check(deadline)
+                child_rel = f"{rel}/{name}" if rel else name
+                own = folder / name
+                expected = os.path.normcase(base + "\\" + child_rel.replace("/", "\\"))
+                canonical, ident = pd_win.final_path(own), pd_win.file_id(own)
+                if os.path.normcase(canonical) != expected:
+                    refuse("PANDORA_ALIAS_MISMATCH", f"a payload entry has another canonical path: {child_rel}")
+                seen = identities.get(child_rel)
+                if seen is None or ident[1] != seen[2]:
+                    refuse("PANDORA_ALIAS_MISMATCH", f"a payload entry has another file identity than the verifier saw: {child_rel}")
+                if alternate:
+                    aliased += 1
+                    if alternate.lower() in literal and alternate.lower() != name.lower():
+                        refuse("PANDORA_ALIAS_COLLISION", f"a short name equals another entry's name: {child_rel}")
+                    via = folder / alternate
+                    if pd_win.file_id(via) != ident or os.path.normcase(pd_win.final_path(via)) != expected:
+                        refuse("PANDORA_ALIAS_MISMATCH", f"a short name does not resolve to its own entry: {child_rel}")
+    except OSError as exc:
+        raise ModopsError("PANDORA_ALIAS_UNPROVEN", f"the file system could not be observed ({type(exc).__name__})") from None
+    pd_deadline_check(deadline)
+    return {"entries": len(identities), "aliased_children": aliased}
+
+
+def pd_journal_append(path: Path, event: dict, pins: list, create_new: bool = False) -> None:
+    raw = len(json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+    try:
+        current = 0 if create_new else os.lstat(path).st_size
+    except OSError:
+        raise pd_unknown("the attempt journal cannot be inspected before an append") from None
+    if current + raw > PANDORA_JOURNAL_LIMIT:
+        raise ModopsError("PANDORA_JOURNAL_LIMIT", "the attempt journal would exceed its fixed bound")
+    pd_call(tm_journal_append, path, event, pins, create_new)
+
+
+PANDORA_EVENT_KEYS = {
+    "BEGIN": {"event", "schema", "recipe", "archive_sha256", "inventory_sha256", "attempt", "origin", "started"},
+    "STAGED": {"event", "ledger_sha256", "files", "dirs", "aliased_children"},
+    "VERIFIED": {"event", "receipt_sha256"}, "PUBLISH": {"event", "stage_dir_id"}, "COMMITTED": {"event", "receipt_sha256"},
+    "ROLLED_BACK": {"event", "code", "removed"}, "RETAINED": {"event", "code", "phase", "kept"}}
+PANDORA_EVENT_ORDER = ("BEGIN", "STAGED", "VERIFIED", "PUBLISH", "COMMITTED")
+
+
+def pd_journal_read(path: Path, attempt: str, recipe: dict, budget: list) -> tuple:
+    """Strict reader of one attempt journal: BEGIN, STAGED, VERIFIED, PUBLISH, COMMITTED in this order as a prefix; ROLLED_BACK
+    only before PUBLISH, RETAINED after any event, nothing after a terminal event. Anything else is unknown state."""
+    raw, _ = pd_call(tm_plain_file, path, PANDORA_JOURNAL_LIMIT, "Pandora journal", budget)
+    if not raw.endswith(b"\n"):
+        raise pd_unknown("a Pandora journal has a torn final line")
+    events, verified = [], None
+    for line in raw.splitlines():
+        try:
+            ev = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise pd_unknown("a Pandora journal is malformed") from None
+        name = ev.get("event") if isinstance(ev, dict) else None
+        if not isinstance(name, str) or name not in PANDORA_EVENT_KEYS or set(ev) != PANDORA_EVENT_KEYS[name]:
+            raise pd_unknown("a Pandora journal event or its keys are invalid")
+        names = [e["event"] for e in events]
+        core = [n for n in names if n in PANDORA_EVENT_ORDER]
+        if names and names[-1] in ("ROLLED_BACK", "RETAINED", "COMMITTED"):
+            raise pd_unknown("a Pandora journal continues after a terminal event")
+        hex64 = lambda v: isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) is not None
+        if name in PANDORA_EVENT_ORDER:
+            if core != list(PANDORA_EVENT_ORDER[:len(core)]) or len(core) >= len(PANDORA_EVENT_ORDER) \
+                    or PANDORA_EVENT_ORDER[len(core)] != name:
+                raise pd_unknown("a Pandora journal event is out of order")
+        elif not names or (name == "ROLLED_BACK" and "PUBLISH" in names):
+            raise pd_unknown("a Pandora journal terminal event is out of order")
+        if name == "BEGIN":
+            ok = (ev["schema"] == PANDORA_JOURNAL and ev["recipe"] == recipe["id"] and ev["attempt"] == attempt
+                  and ev["archive_sha256"] == recipe["asset"]["sha256"] and ev["inventory_sha256"] == recipe["inventory_sha256"]
+                  and ev["origin"] in ("download", "archive") and isinstance(ev["started"], str))
+        elif name == "STAGED":
+            ok = hex64(ev["ledger_sha256"]) and all(type(ev[k]) is int and ev[k] >= 0 for k in ("files", "dirs", "aliased_children"))
+        elif name in ("VERIFIED", "COMMITTED"):
+            ok = hex64(ev["receipt_sha256"]) and (name == "VERIFIED" or ev["receipt_sha256"] == verified)
+            verified = ev["receipt_sha256"] if name == "VERIFIED" else verified
+        elif name == "PUBLISH":
+            ok = isinstance(ev["stage_dir_id"], list) and len(ev["stage_dir_id"]) == 2 and all(type(v) is int for v in ev["stage_dir_id"])
+        elif name == "ROLLED_BACK":
+            ok = isinstance(ev["code"], str) and type(ev["removed"]) is int and ev["removed"] >= 0
+        else:
+            ok = (isinstance(ev["code"], str) and isinstance(ev["phase"], str) and isinstance(ev["kept"], list)
+                  and len(ev["kept"]) <= 64 and all(isinstance(k, str) for k in ev["kept"]))
+        if not ok:
+            raise pd_unknown("a Pandora journal event payload is invalid")
+        events.append(ev)
+    if not events or events[0]["event"] != "BEGIN":
+        raise pd_unknown("a Pandora journal is empty or does not begin with BEGIN")
+    return events, hashlib.sha256(raw).hexdigest()
+
+
+def pd_lock_create(paths: dict, pins: list, budget: list, recipe: dict) -> tuple:
+    path = paths["lock"]
+    payload = plan_json_bytes({"pid": os.getpid(), "started": utc_now(), "nonce": uuid.uuid4().hex, "recipe": recipe["h8"]})
+    if len(payload) > PANDORA_FILE_LIMIT:
+        raise ModopsError("PANDORA_LOCKED", "the tool-root lock payload exceeds its bound", "ROLLBACK_FAILED")
+    pd_call(tm_check_pins, pins)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        made = os.fstat(fd)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError as exc:
+        raise ModopsError("PANDORA_LOCKED", f"cannot create the exclusive tool-root lock ({type(exc).__name__})", "ROLLBACK_FAILED") from None
+    ident = (made.st_dev, made.st_ino)
+    data, current = pd_call(tm_plain_file, path, PANDORA_FILE_LIMIT, "Pandora lock", budget)
+    if current != ident or data != payload:
+        raise ModopsError("PANDORA_LOCKED", "the new tool-root lock changed after it was created", "ROLLBACK_FAILED")
+    return path, ident, payload
+
+
+def pd_lock_check(path: Path, ident: tuple, payload: bytes, pins: list, budget: list) -> None:
+    pd_call(tm_check_pins, pins)
+    try:
+        data, current = pd_call(tm_plain_file, path, PANDORA_FILE_LIMIT, "Pandora lock", budget)
+    except ModopsError as exc:
+        if exc.code == "PANDORA_STATE_UNKNOWN":
+            raise ModopsError("PANDORA_LOCKED", "the tool-root lock is no longer readable", "ROLLBACK_FAILED") from None
+        raise
+    if (data, current) != (payload, ident):
+        raise ModopsError("PANDORA_LOCKED", "the tool-root lock is no longer the one this run created", "ROLLBACK_FAILED")
+
+
+def pd_lock_release(path: Path, ident: tuple, payload: bytes, root_pin: tuple) -> bool:
+    """Remove the lock only while it is still the same file with the same bytes; it checks the root pin alone and reads with a
+    private budget, so a spent shared budget or another pin can never strand it."""
+    try:
+        tm_check_pins([root_pin])
+        raw, current = tm_plain_file(path, PANDORA_FILE_LIMIT, "Pandora lock", [8192])
+        st = os.lstat(path)
+        if current != ident or raw != payload or _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return False
+        os.unlink(path)
+        return True
+    except (OSError, ModopsError):
+        return False
+
+
+def pd_plain_dir(path: Path, label: str) -> None:
+    state = ni_lookup(path)
+    if state != "present":
+        raise pd_unknown(f"{label} cannot be inspected")
+    pd_call(tm_state_dir, path, label)
+
+
+def pd_managed_root(paths: dict, create: bool, pins: list, budget: list):
+    """Execute-only bootstrap of the owned root and its exact marker: an absent or empty root only, never a non-empty
+    unmarked one; the pins recorded by the preflight are validated first and kept."""
+    root = paths["root"]
+    pd_call(tm_check_pins, pins)
+    state = ni_lookup(root)
+    if state == "unknown":
+        raise pd_unknown("the tool root cannot be inspected")
+    if state == "absent":
+        if not create:
+            return None
+        try:
+            os.mkdir(root)
+            st = os.lstat(root)
+        except OSError as exc:
+            raise ModopsError("PANDORA_BOOTSTRAP_FAILED", f"cannot create the tool root ({type(exc).__name__})") from None
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+            raise pd_unknown("the created tool root is not a plain folder")
+        pins.append((root, (st.st_dev, st.st_ino)))
+        pd_call(tm_write_new, paths["marker"], PANDORA_MARKER, pins)
+        return st.st_dev, st.st_ino
+    pd_plain_dir(root, "the tool root")
+    st = os.lstat(root)
+    root_id = (st.st_dev, st.st_ino)
+    if not any(p == root for p, _ in pins):
+        raise ModopsError("PANDORA_IDENTITY_CHANGED", "the tool root appeared after the read-only preflight", "ROLLBACK_FAILED")
+    pd_call(tm_check_pins, pins)
+    names = pd_call(tm_list_names, root, 8)
+    marker = ni_lookup(paths["marker"])
+    if marker == "unknown":
+        raise pd_unknown("the tool-root marker cannot be inspected")
+    if marker == "absent":
+        if names:
+            raise ModopsError("PANDORA_UNMARKED_ROOT", "a non-empty tool root has no toolkit marker")
+        pd_call(tm_write_new, paths["marker"], PANDORA_MARKER, pins)
+    else:
+        data, _ = pd_call(tm_plain_file, paths["marker"], PANDORA_FILE_LIMIT, "Pandora marker", budget)
+        if data != PANDORA_MARKER:
+            raise pd_unknown("the tool-root marker bytes do not match the managed schema")
+    return root_id
+
+
+def pd_attempt_ruled_out(info: dict) -> bool:
+    """An attempt that can be neither running nor holding anything: no journal and no entry, or ended ROLLED_BACK with the journal alone."""
+    events = info["events"]
+    if not events:
+        return not info["entries"]
+    return events[-1]["event"] == "ROLLED_BACK" and info["entries"] == ["journal.jsonl"]
+
+
+def pd_build_receipt(recipe: dict, attempt: str, origin: str) -> dict:
+    """The receipt is a pure function of the recipe, the attempt name and the origin, so replay can recompute and compare it;
+    volume-, time- and build-dependent facts live only in the journal."""
+    facts, tilde, archive = recipe["facts"], recipe["tilde"], recipe["archive"]
+    return {
+        "schema": PANDORA_RECEIPT, "status": "COMPLETE", "recipe": recipe["id"], "attempt": attempt,
+        "source": {"origin": origin, "repo": facts["release"]["repo"], "tag": facts["release"]["tag"],
+                   "release_id": facts["release"]["release_id"], "source_commit": facts["release"]["source_commit"],
+                   "tag_object_type": facts["release"]["tag_object_type"], "release_immutable": facts["release"]["release_immutable"],
+                   "attestation": facts["release"]["attestation"], "asset": recipe["asset"]["name"],
+                   "asset_bytes": recipe["asset"]["size"], "asset_sha256": recipe["asset"]["sha256"],
+                   "central_directory_sha256": archive["cd_sha256"], "manifest_sha256": archive["manifest_sha256"]},
+        "license": facts["license"],
+        "payload": {"folder": recipe["h8"], "files": archive["files"], "dirs": archive["dirs_all"], "bytes": archive["unpacked"],
+                    "inventory_sha256": recipe["inventory_sha256"], "provenance_counts": facts["provenance_counts"]},
+        "exceptional_names": {"component": tilde["component"], "members": len(tilde["members"]),
+                              "names_sha256": tilde["names_sha256"],
+                              "alias_proof": {"entries": archive["files"] + archive["dirs_all"], "collisions": 0,
+                                              "identities_distinct": True, "canonical_equal": True, "volume": "NTFS"}},
+        "entry": {"exe": recipe["entry"]["exe"], "bytes": recipe["entry"]["size"], "sha256": recipe["entry"]["sha256"],
+                  "permitted_only": True},
+        "bundle": facts["bundle"], "executed": False, "authorizes_generation": False, "generation_ready": False,
+        "runtime_ready": False, "accepted": False, "gaps": list(recipe["gaps"])}
+
+
+def pd_verify_installed(final: Path, recipe: dict, budget: list, deadline=None, ledger=None, ledger_root=None) -> dict:
+    """Exact verification of one payload tree (stage, published folder or a replay): the bounded verifier with the recipe's
+    member rule over the embedded inventory and a bound deadline; with a creation ledger, the identities must equal it;
+    then the alias proof on the real volume."""
+    inventory = recipe["inventory_map"]
+    if sum(v[0] for v in inventory.values()) > budget[0]:
+        raise ModopsError("PANDORA_HASH_BUDGET", "the payload verification would exceed the fixed hash budget; nothing is read")
+    if deadline is None:
+        deadline = time.monotonic() + PANDORA_VERIFY_DEADLINE_S
+    proof = pd_call(tm_verify_tree, final, inventory, budget, max_entries=PANDORA_TREE_MAX_ENTRIES,
+                    member_check=pd_member_check(recipe), deadline=deadline)
+    identities = proof["identities"]
+    if ledger is not None:
+        prefix, owned = str(ledger_root), {}
+        for key, (kind, dev, ino) in ledger.items():
+            if key == prefix:
+                owned[""] = (kind, dev, ino)
+            elif key.startswith(prefix + os.sep):
+                owned[key[len(prefix) + 1:].replace(os.sep, "/")] = (kind, dev, ino)
+        if owned != {**identities, "": ("dir", *proof["dir_id"])}:
+            raise ModopsError("PANDORA_IDENTITY_CHANGED", "the payload entries are not exactly the ones this attempt created")
+    alias = pd_alias_proof(final, recipe, identities, deadline)
+    return {"proof": proof, "aliased_children": alias["aliased_children"], "entries": alias["entries"]}
+
+
+def pd_state_signature(state: dict) -> tuple:
+    return state["signature"]
+
+
+def pd_observe_state(paths: dict, recipe: dict, budget: list, owned_lock=None, replay: bool = True) -> dict:
+    """Strict read-only classification of the whole tool root. Pass A reads and shape-checks everything with hard caps;
+    pass B classifies: every attempt other than the receipt's must be provably inert before anything can be COMMITTED, the
+    receipt must be recomputed-equal and bound by the journal, and only then the full replay (or, with replay=False, the
+    shape alone) decides. The presence of a payload folder or a receipt never means success by itself."""
+    root, h8 = paths["root"], recipe["h8"]
+    absent = {"state": "ABSENT", "signature": ("absent", "absent", ()), "attempts": {}, "receipt_raw": None}
+    found = ni_lookup(root)
+    if found == "unknown":
+        raise pd_unknown("the tool root cannot be inspected")
+    if found == "absent":
+        return absent
+    pd_plain_dir(root, "the tool root")
+    names = pd_call(tm_list_names, root, 8)
+    marker = ni_lookup(paths["marker"])
+    if marker == "unknown":
+        raise pd_unknown("the tool-root marker cannot be inspected")
+    if marker == "absent":
+        if names:
+            raise pd_unknown("a non-empty tool root has no toolkit marker")
+        return absent
+    data, _ = pd_call(tm_plain_file, paths["marker"], PANDORA_FILE_LIMIT, "Pandora marker", budget)
+    if data != PANDORA_MARKER:
+        raise pd_unknown("the tool-root marker bytes do not match the managed schema")
+    if any(n not in (PANDORA_MARKER_NAME, PANDORA_LOCK_NAME, PANDORA_STATE_NAME, h8) for n in names):
+        raise pd_unknown("the tool root holds an unknown entry")
+    lock = ni_lookup(paths["lock"])
+    if owned_lock is None:
+        if lock != "absent":
+            raise ModopsError("PANDORA_LOCKED", "a present or uninspectable tool-root lock blocks check and execute", "ROLLBACK_FAILED")
+    else:
+        if lock != "present":
+            raise ModopsError("PANDORA_LOCKED", "the tool-root lock of this run is missing", "ROLLBACK_FAILED")
+        try:
+            held, held_id = pd_call(tm_plain_file, paths["lock"], PANDORA_FILE_LIMIT, "Pandora lock", budget)
+        except ModopsError as exc:
+            if exc.code == "PANDORA_STATE_UNKNOWN":
+                raise ModopsError("PANDORA_LOCKED", "the tool-root lock is no longer readable", "ROLLBACK_FAILED") from None
+            raise
+        if (held, held_id) != (owned_lock[2], owned_lock[1]):
+            raise ModopsError("PANDORA_LOCKED", "the tool-root lock is not the one this run created", "ROLLBACK_FAILED")
+    attempts, receipt_raw, receipt_doc = {}, None, None
+    state_dir = ni_lookup(paths["state"])
+    if state_dir == "unknown":
+        raise pd_unknown("the state folder cannot be inspected")
+    if state_dir == "present":
+        pd_plain_dir(paths["state"], "the state folder")
+        if any(n != h8 for n in pd_call(tm_list_names, paths["state"], 8)):
+            raise pd_unknown("the state folder holds an unknown entry")
+        identity_state = ni_lookup(paths["identity"])
+        if identity_state == "unknown":
+            raise pd_unknown("the identity folder cannot be inspected")
+        if identity_state == "present":
+            pd_plain_dir(paths["identity"], "the identity folder")
+            listing = pd_call(tm_list_names, paths["identity"], PANDORA_ATTEMPTS_MAX + 1)
+            folders = [n for n in listing if n != "receipt.json"]
+            if len(folders) > PANDORA_ATTEMPTS_MAX or any(not PANDORA_ATTEMPT.fullmatch(n) for n in folders):
+                raise pd_unknown("the identity folder holds an unknown entry or too many attempts")
+            for name in folders:
+                child = paths["identity"] / name
+                pd_plain_dir(child, f"attempt {name}")
+                entries = pd_call(tm_list_names, child, 4)
+                if any(n not in ("journal.jsonl", "archive.zip", "stage") for n in entries):
+                    raise pd_unknown(f"attempt {name} holds an unknown entry")
+                info = {"events": [], "sha256": None, "entries": entries, "stage": "stage" in entries, "archive": "archive.zip" in entries}
+                if ni_lookup(child / "journal.jsonl") == "present":
+                    info["events"], info["sha256"] = pd_journal_read(child / "journal.jsonl", name, recipe, budget)
+                elif "journal.jsonl" in entries or entries:
+                    raise pd_unknown(f"attempt {name} lacks its journal")
+                if info["stage"]:
+                    pd_plain_dir(child / "stage", f"the stage of attempt {name}")
+                if info["archive"]:
+                    st = os.lstat(child / "archive.zip")
+                    if _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                        raise pd_unknown(f"the archive of attempt {name} is not a plain single-link file")
+                attempts[name] = info
+            receipt_state = ni_lookup(paths["receipt"])
+            if receipt_state == "unknown" or ("receipt.json" in listing) != (receipt_state == "present"):
+                raise pd_unknown("the receipt cannot be inspected")
+            if receipt_state == "present":
+                receipt_raw, _ = pd_call(tm_plain_file, paths["receipt"], PANDORA_RECEIPT_LIMIT, "Pandora receipt", budget)
+                try:
+                    receipt_doc = json.loads(receipt_raw.decode("utf-8"))
+                except (ValueError, RecursionError):
+                    raise pd_unknown("the receipt is malformed") from None
+                if not isinstance(receipt_doc, dict) or not isinstance(receipt_doc.get("attempt"), str) \
+                        or not PANDORA_ATTEMPT.fullmatch(receipt_doc["attempt"]):
+                    raise pd_unknown("the receipt does not name an attempt")
+    final = ni_lookup(paths["final"])
+    if final == "unknown":
+        raise pd_unknown("the published folder cannot be inspected")
+    if final == "present":
+        pd_plain_dir(paths["final"], "the published folder")
+    signature = ("present" if receipt_raw is not None else "absent", final,
+                 tuple(sorted((n, i["sha256"], tuple(e["event"] for e in i["events"]), tuple(i["entries"]), i["stage"], i["archive"])
+                              for n, i in attempts.items())))
+    owner = receipt_doc["attempt"] if receipt_doc is not None else None
+    if owner is not None and owner not in attempts:
+        raise pd_unknown("the receipt names an attempt that does not exist")
+    for name, info in attempts.items():
+        if name != owner and not pd_attempt_ruled_out(info):
+            last = info["events"][-1]["event"] if info["events"] else "no journal"
+            raise ModopsError("PANDORA_INTERRUPTED", f"attempt {name} ended at {last} and is retained for manual resolution; "
+                              "choose a new --root or remove this private root by hand", "ROLLBACK_FAILED")
+    result = {"state": "ABSENT", "signature": signature, "attempts": attempts, "receipt_raw": receipt_raw}
+    if owner is None:
+        if final == "present":
+            published = any(e["event"] == "PUBLISH" for i in attempts.values() for e in i["events"])
+            if published:
+                raise ModopsError("PANDORA_INTERRUPTED", "a published folder has no receipt; it is retained for manual resolution",
+                                  "ROLLBACK_FAILED")
+            raise pd_unknown("a payload folder exists without a receipt or a publishing journal")
+        return result
+    info = attempts[owner]
+    events = [e["event"] for e in info["events"]]
+    if not events:
+        raise pd_unknown("the receipt's attempt has no journal")
+    origin = info["events"][0]["origin"]
+    verified = next((e["receipt_sha256"] for e in info["events"] if e["event"] == "VERIFIED"), None)
+    expected = pd_build_receipt(recipe, owner, origin)
+    if (plan_json_bytes(receipt_doc) != receipt_raw or not tm_strict_equal(receipt_doc, expected)
+            or verified is None or hashlib.sha256(receipt_raw).hexdigest() != verified):
+        raise pd_unknown("the receipt is not the recomputed receipt bound by its attempt journal")
+    if events not in (list(PANDORA_EVENT_ORDER[:4]), list(PANDORA_EVENT_ORDER[:4]) + ["COMMITTED"],
+                      list(PANDORA_EVENT_ORDER[:4]) + ["RETAINED"]):
+        raise ModopsError("PANDORA_INTERRUPTED", f"the receipt's attempt {owner} did not end as a finished publication", "ROLLBACK_FAILED")
+    archive_ok = True
+    if origin == "download":
+        try:
+            st = os.lstat(paths["identity"] / owner / "archive.zip")
+            archive_ok = st.st_size == recipe["asset"]["size"]
+        except OSError:
+            archive_ok = False
+    if (info["entries"] != sorted(["journal.jsonl"] + (["archive.zip"] if origin == "download" else [])) or not archive_ok
+            or info["stage"]):
+        raise ModopsError("PANDORA_INTERRUPTED", f"the receipt's attempt {owner} holds other entries than a finished publication",
+                          "ROLLBACK_FAILED")
+    if final != "present":
+        raise ModopsError("PANDORA_ROOT_DRIFT", "the receipt exists but its published payload is missing")
+    result.update({"attempt": owner, "origin": origin, "receipt_sha256": verified,
+                   "note": "COMMITTED_NOT_RECORDED" if events[-1] != "COMMITTED" else None})
+    if not replay:
+        result["state"] = "SHAPE_OK"
+        return result
+    try:
+        pd_verify_installed(paths["final"], recipe, budget)
+    except ModopsError as exc:
+        if exc.code in ("PANDORA_DEADLINE", "PANDORA_HASH_BUDGET", "PANDORA_PLATFORM"):
+            raise
+        raise ModopsError("PANDORA_ROOT_DRIFT", f"the published payload differs from its receipt ({exc.code}): {exc}") from None
+    result["state"] = "COMMITTED"
+    return result
+
+
+def pd_rollback(ledger: dict, pins: list) -> tuple:
+    """Remove only what this attempt created and can still prove (file or folder identity), deepest first; nothing is hashed."""
+    return tm_ledger_rollback(ledger, pins)
+
+
+def pd_ledger_sha(ledger: dict, stage: Path) -> str:
+    prefix = str(stage)
+    rows = sorted([key[len(prefix) + 1:] if key != prefix else ".", *value] for key, value in ledger.items()
+                  if key == prefix or key.startswith(prefix + os.sep))
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def pd_space(path: Path, need: int, reserve: int) -> None:
+    probe = path
+    while ni_lookup(probe) == "absent":
+        probe = probe.parent
+    try:
+        free = _acq_free(probe)
+    except OSError as exc:
+        raise ModopsError("PANDORA_OUTPUT_UNSAFE", f"free space cannot be inspected ({type(exc).__name__})") from None
+    if free - need < reserve:
+        raise ModopsError("PANDORA_SPACE", "provisioning would leave less than --min-free-mib free on the tool-root drive")
+
+
+def pd_volume_check(path: Path) -> None:
+    probe = path
+    while ni_lookup(probe) == "absent":
+        probe = probe.parent
+    try:
+        filesystem, kind = pd_win.volume(probe)
+    except OSError as exc:
+        raise ModopsError("PANDORA_VOLUME_UNSUPPORTED", f"the volume cannot be inspected ({type(exc).__name__})") from None
+    if filesystem.upper() != "NTFS" or kind == 4:
+        raise ModopsError("PANDORA_VOLUME_UNSUPPORTED", "the tool root must be on a local NTFS volume")
+
+
+def pd_make_parents(root: Path, pins: list) -> None:
+    """Create the missing ancestors of the tool root one plain folder at a time below the validated, pinned existing chain.
+    Before anything is created the whole existing chain is validated again: an ancestor that is a link, or that appeared or
+    changed since the preflight pinned the chain, is refused. The folders to create are the ones after the last validated
+    (pinned) ancestor, taken from that one validation, and each is created exclusively: one that exists by then is refused,
+    never adopted."""
+    pd_call(tm_check_pins, pins)
+    known = dict(pins)
+    chain = pd_call(tm_plain_chain, root.parent)
+    for folder, ident in chain:
+        if known.get(folder) != ident:
+            raise ModopsError("PANDORA_STATE_CHANGED", "a tool-root ancestor appeared or changed after the preflight; nothing is created",
+                              "ROLLBACK_FAILED")
+    parent = Path(os.path.abspath(root.parent))
+    candidates = [Path(parent.anchor)]
+    for part in parent.relative_to(parent.anchor).parts:
+        candidates.append(candidates[-1] / part)
+    if not chain or [folder for folder, _ in chain] != candidates[:len(chain)]:
+        raise ModopsError("PANDORA_STATE_CHANGED", "the tool-root ancestry is not the pinned chain; nothing is created", "ROLLBACK_FAILED")
+    for folder in candidates[len(chain):]:
+        pd_call(tm_check_pins, pins)
+        try:
+            os.mkdir(folder)
+            st = os.lstat(folder)
+        except FileExistsError:
+            raise ModopsError("PANDORA_STATE_CHANGED", "a tool-root ancestor appeared after the preflight; nothing more is created",
+                              "ROLLBACK_FAILED") from None
+        except OSError as exc:
+            raise ModopsError("PANDORA_BOOTSTRAP_FAILED", f"cannot create a tool-root ancestor ({type(exc).__name__})") from None
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+            raise pd_unknown("a created tool-root ancestor is not a plain folder")
+        pins.append((folder, (st.st_dev, st.st_ino)))
+
+
+def pd_record(paths: dict, recipe: dict, state: dict) -> dict:
+    return {"state": "COMMITTED", "root": str(paths["root"]), "payload": str(paths["final"]),
+            "exe": str(paths["final"] / recipe["entry"]["exe"]), "exe_sha256": recipe["entry"]["sha256"],
+            "receipt": str(paths["receipt"]), "receipt_sha256": state["receipt_sha256"],
+            "inventory_sha256": recipe["inventory_sha256"], "bundle_id": recipe["facts"]["bundle"]["bundle_id"],
+            "attempt": state["attempt"], "origin": state["origin"], "note": state.get("note")}
+
+
+def pd_provision(paths: dict, recipe: dict, budget: list, pins: list, state0: dict, archive, deadline_s: int,
+                 min_free_mib: int, run_end: float) -> dict:
+    """The execute transaction. Order: root and marker, lock, second observation under the owned lock, attempt folder and
+    BEGIN, acquire, verify the archive, extract into an owned stage, verify, STAGED, VERIFIED, PUBLISH (intent, before the
+    rename), rename, verify the published folder, receipt (the commit point), shape check, COMMITTED, release the lock.
+    Before PUBLISH a failure removes only what this attempt created and can still prove. After a failure at or after the
+    PUBLISH intent, recovery verifies, moves and deletes nothing (only the ownership-checked lock is released): everything is
+    retained. The scheduled success path still renames, verifies and commits after PUBLISH."""
+    root, final, h8 = paths["root"], paths["final"], recipe["h8"]
+    origin = "download" if archive is None else "archive"
+    size, total, reserve = recipe["asset"]["size"], recipe["archive"]["unpacked"], min_free_mib << 20
+    pd_volume_check(root)
+    pd_space(root, (size if origin == "download" else 0) + total, reserve)
+    pd_make_parents(root, pins)
+    root_id = pd_managed_root(paths, True, pins, budget)
+    root_pin = (root, root_id)
+    lock_path, lock_id, lock_bytes = pd_lock_create(paths, pins, budget, recipe)
+    owned = (lock_path, lock_id, lock_bytes)
+    ledger, phase, attempt_dir, archive_path, stage = {}, "start", None, None, None
+    record = None
+    try:
+        try:
+            state1 = pd_observe_state(paths, recipe, budget, owned_lock=owned, replay=False)
+            if state1["state"] != "ABSENT" or pd_state_signature(state1) != pd_state_signature(state0):
+                raise ModopsError("PANDORA_STATE_CHANGED", "the tool-root state changed before the attempt began", "ROLLBACK_FAILED")
+            if len(state1["attempts"]) >= PANDORA_ATTEMPTS_MAX:
+                raise ModopsError("PANDORA_ATTEMPT_LIMIT", f"{PANDORA_ATTEMPTS_MAX} attempt folders exist; choose a new --root")
+            for folder in (paths["state"], paths["identity"]):
+                if ni_lookup(folder) == "absent":
+                    pd_call(tm_mkdir_owned, folder, pins, ledger)
+                    ledger.pop(str(folder))
+                else:
+                    pd_call(tm_pin_existing, folder, pins)
+            attempt = "a" + uuid.uuid4().hex[:8]
+            attempt_dir, journal = paths["identity"] / attempt, paths["identity"] / attempt / "journal.jsonl"
+            pd_call(tm_mkdir_owned, attempt_dir, pins, ledger)
+            ledger.pop(str(attempt_dir))
+            pd_lock_check(lock_path, lock_id, lock_bytes, pins, budget)
+            pd_journal_append(journal, {"event": "BEGIN", "schema": PANDORA_JOURNAL, "recipe": recipe["id"],
+                                        "archive_sha256": recipe["asset"]["sha256"], "inventory_sha256": recipe["inventory_sha256"],
+                                        "attempt": attempt, "origin": origin, "started": utc_now()}, pins, create_new=True)
+            phase = "begun"
+            if origin == "download":
+                archive_path = attempt_dir / "archive.zip"
+                pd_space(attempt_dir, size + total, reserve)
+                pd_download(recipe, archive_path, ledger, pins, budget, max(1.0, min(deadline_s, run_end - time.monotonic())))
+            else:
+                archive_path = Path(os.path.abspath(os.fspath(archive)))
+            try:
+                fh = open(archive_path, "rb")
+            except OSError as exc:
+                raise ModopsError("PANDORA_ARCHIVE_UNSAFE", f"the archive cannot be opened ({type(exc).__name__})") from None
+            with fh:
+                if pd_hash_handle(fh, size, budget, run_end) != recipe["asset"]["sha256"]:
+                    raise ModopsError("PANDORA_ARCHIVE_DIGEST", "the archive does not match the pinned SHA-256")
+                view, zf = pd_zip_open(fh, recipe, budget, run_end)
+                stage = attempt_dir / "stage"
+                if origin == "archive":
+                    pd_space(attempt_dir, total, reserve)
+                stage_id = pd_call(tm_mkdir_owned, stage, pins, ledger)
+                pd_extract_zip(zf, view, recipe, stage, pins, ledger, budget, min(time.monotonic() + PANDORA_EXTRACT_DEADLINE_S, run_end))
+                pd_archive_identity(fh, size)
+            staged = pd_verify_installed(stage, recipe, budget, min(time.monotonic() + PANDORA_VERIFY_DEADLINE_S, run_end),
+                                         ledger=ledger, ledger_root=stage)
+            pd_journal_append(journal, {"event": "STAGED", "ledger_sha256": pd_ledger_sha(ledger, stage),
+                                        "files": len(recipe["inventory_map"]), "dirs": len(recipe["dirs"]),
+                                        "aliased_children": staged["aliased_children"]}, pins)
+            raw_receipt = plan_json_bytes(pd_build_receipt(recipe, attempt, origin))
+            if len(raw_receipt) > PANDORA_RECEIPT_LIMIT:
+                raise ModopsError("PANDORA_RECEIPT_LIMIT", "the receipt exceeds its bounded read limit")
+            digest = hashlib.sha256(raw_receipt).hexdigest()
+            pd_journal_append(journal, {"event": "VERIFIED", "receipt_sha256": digest}, pins)
+            if ni_lookup(final) != "absent":
+                raise ModopsError("PANDORA_PUBLISH_COLLISION", "the published folder already exists; nothing is replaced")
+            pd_deadline_check(run_end)
+            phase = "intent"
+            pd_journal_append(journal, {"event": "PUBLISH", "stage_dir_id": list(stage_id)}, pins)
+            pd_call(tm_check_pins, pins)
+            try:
+                os.rename(stage, final)
+            except OSError as exc:
+                raise ModopsError("PANDORA_PUBLISH_FAILED", f"cannot publish the stage ({type(exc).__name__})") from None
+            pins[:] = [(p, i) for p, i in pins if p != stage]
+            pins.append((final, tuple(stage_id)))
+            pd_verify_installed(final, recipe, budget, time.monotonic() + PANDORA_VERIFY_DEADLINE_S, ledger=ledger, ledger_root=stage)
+            pd_call(tm_write_new, paths["receipt"], raw_receipt, pins)
+            shape = pd_observe_state(paths, recipe, budget, owned_lock=owned, replay=False)
+            if shape["state"] != "SHAPE_OK":
+                raise ModopsError("PANDORA_SHAPE", "the tool root is not the finished publication it should be before COMMITTED",
+                                  "ROLLBACK_FAILED")
+            pd_journal_append(journal, {"event": "COMMITTED", "receipt_sha256": digest}, pins)
+            shape.update({"note": None})
+            record = pd_record(paths, recipe, shape)
+            report().outputs[str(paths["receipt"])] = digest
+        except BaseException as exc:
+            code = getattr(exc, "code", type(exc).__name__)
+            retained = phase == "intent"
+            if phase == "begun":
+                removed, kept = pd_rollback(ledger, pins)
+                try:
+                    if kept:
+                        retained = True
+                        pd_journal_append(journal, {"event": "RETAINED", "code": code, "phase": "pre-publish",
+                                                    "kept": [Path(k).name for k in kept][:64]}, pins)
+                    else:
+                        pd_journal_append(journal, {"event": "ROLLED_BACK", "code": code, "removed": len(removed)}, pins)
+                except Exception:
+                    retained = True
+            elif retained:
+                try:
+                    left = [n for n, p in (("stage", stage), (h8, final), ("archive.zip", archive_path)) if p is not None
+                            and (origin == "download" or n != "archive.zip") and ni_lookup(p) == "present"]
+                    pd_journal_append(journal, {"event": "RETAINED", "code": code, "phase": "post-publish", "kept": left}, pins)
+                except Exception:
+                    pass
+            if retained:
+                raise ModopsError("PANDORA_RETAINED", f"provisioning stopped ({code}: {exc}); what this attempt created is retained "
+                                  "for manual resolution: choose a new --root or remove this private root by hand",
+                                  "ROLLBACK_FAILED") from exc
+            if isinstance(exc, ModopsError) or not isinstance(exc, Exception):
+                raise
+            raise ModopsError("PANDORA_FAILED", f"{type(exc).__name__}: {exc}") from exc
+    finally:
+        released = pd_lock_release(lock_path, lock_id, lock_bytes, root_pin)
+        if not released:
+            report().add("PANDORA_LOCK_LEFT", "error", detail="the tool-root lock changed owner or cannot be read; it is left in place",
+                         escalate="ROLLBACK_FAILED")
+    if not released:
+        raise ModopsError("PANDORA_LOCK_LEFT", "the tool-root lock could not be released; it is left in place", "ROLLBACK_FAILED")
+    return record
+
+
+def ensure_pandora(root=None, allow_bootstrap: bool = True, archive=None, deadline_s: int = 1800, min_free_mib: int = 2048) -> dict:
+    """The committed private Pandora payload, or (allow_bootstrap) its transactional provisioning. With allow_bootstrap=False
+    this is the consumer call: it re-verifies the published payload completely, makes no network call and writes nothing; an
+    absent payload raises PANDORA_MISSING_DRY_RUN. Nothing is ever executed."""
+    recipe = pd_recipe()
+    if not 60 <= deadline_s <= 3600:
+        raise ModopsError("PANDORA_ARGS_INVALID", "--deadline-s must be from 60 to 3600")
+    if not 0 <= min_free_mib <= NEW_PLAN_MIB:
+        raise ModopsError("PANDORA_ARGS_INVALID", f"--min-free-mib must be from 0 to {NEW_PLAN_MIB}")
+    run_end = time.monotonic() + PANDORA_RUN_DEADLINE_S
+    root = pd_root_guard(pandora_root(root), archive, recipe)
+    paths = pd_paths(root, recipe)
+    pins = pd_call(tm_plain_chain, root.parent)
+    budget = [recipe["execute_budget"] if allow_bootstrap else recipe["check_budget"]]
+    state = pd_observe_state(paths, recipe, budget)
+    if state["state"] == "COMMITTED":
+        return pd_record(paths, recipe, state)
+    if not allow_bootstrap:
+        raise ModopsError("PANDORA_MISSING_DRY_RUN", "the Pandora payload is not provisioned; dry-run never downloads or writes "
+                          "(run ensure-pandora --execute)")
+    if ni_lookup(root) == "present":
+        pd_call(tm_pin_existing, root, pins)
+    return pd_provision(paths, recipe, budget, pins, state, archive, deadline_s, min_free_mib, run_end)
+
+
+def cmd_ensure_pandora(args):
+    try:
+        record = ensure_pandora(args.root, allow_bootstrap=args.execute, archive=args.archive, deadline_s=args.deadline_s,
+                                min_free_mib=args.min_free_mib)
+    except ModopsError as exc:
+        if exc.code != "PANDORA_MISSING_DRY_RUN" or args.execute:
+            raise
+        report().skipped = True
+        report().add("PANDORA_NOT_PROVISIONED", "warn", detail="the Pandora payload is not provisioned; nothing was written")
+        print("ensure-pandora: not provisioned (check only, nothing written); run with --execute to provision")
+        return 0
+    report().sections.setdefault("pandora", {}).update(record)
+    print(f"ensure-pandora: COMMITTED; {record['exe']} (receipt sha256 {record['receipt_sha256']}); nothing was executed")
+    return 0
 
 
 def audit_destinations(args):
@@ -16069,6 +17940,13 @@ def main(argv=None):
     p = sub.add_parser("ensure-tools", help="verify or privately bootstrap the pinned portable 7-Zip needed by archive extraction")
     p.add_argument("--root", help="managed tool root (also MODOPS_7Z_ROOT; defaults to the app-owned local-data folder)")
     p.set_defaults(func=cmd_ensure_tools, guard=ensure_tools_destinations)
+    p = sub.add_parser("ensure-pandora", help="check or (--execute) privately provision the pinned official Pandora Behaviour Engine archive; nothing is executed")
+    p.add_argument("--root", help="private tool root (also MODOPS_PANDORA_ROOT; defaults to the app-owned local-data folder)")
+    p.add_argument("--archive", help="an already downloaded copy of the pinned archive, used read-only instead of the download")
+    p.add_argument("--execute", action="store_true", help="download (or read --archive), verify and publish; without it nothing is requested or written but the report")
+    p.add_argument("--deadline-s", type=int, default=1800, help="wall-clock limit of the download, 60 to 3600 (default %(default)s s)")
+    p.add_argument("--min-free-mib", type=int, default=2048, help="free space the tool-root drive keeps (default %(default)s MiB)")
+    p.set_defaults(func=cmd_ensure_pandora, guard=pandora_destinations)
     p = sub.add_parser("plugins-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.set_defaults(func=cmd_plugins_check)
     p = sub.add_parser("zhtw-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.add_argument("--show", type=int, default=3)
     p.set_defaults(func=cmd_zhtw_check)
@@ -16241,6 +18119,8 @@ def main(argv=None):
     legacy = 0
     guard = getattr(args, "guard", None)  # checks the command's destinations first and supplies its report writer
     try:
+        if args.report and (not guard or _plan_path_spelling(str(args.report)) is None):  # a guarded command refuses other spellings itself
+            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")
         if guard:
             guard(args)
         legacy = args.func(args) or 0
@@ -16253,7 +18133,17 @@ def main(argv=None):
     finally:
         _REPORTS.remove(stage)
         stage.finished = utc_now()
-        if args.report and guard:
+        refusal = None
+        if args.report and (not guard or _plan_path_spelling(str(args.report)) is None):  # the report may have been retargeted while the command ran; checked again before either writer
+            try:
+                pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")
+            except ModopsError as exc:
+                refusal = exc
+        if refusal is not None:
+            if not any(f["code"] == refusal.code for f in stage.findings):
+                print(str(refusal), file=sys.stderr)
+                stage.record_error(refusal)
+        elif args.report and guard:
             if getattr(args, "write_report", None):  # absent when the guard refused the report destination
                 try:
                     args.write_report(stage.to_json())

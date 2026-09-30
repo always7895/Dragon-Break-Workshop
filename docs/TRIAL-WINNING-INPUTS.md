@@ -107,6 +107,6 @@ A second `--execute` for a committed identity writes nothing (and takes no lock)
 
 ## Not covered yet
 
-Official tool provisioning, the derived-output (generation) stage and its receipts, publication of derived output into a trial, and a real reviewed catalogue. The launcher has no page for this command.
+Official tool provisioning beyond the private [Pandora archive](TOOL-PROVISIONING.md) (which is only provisioned, never run, and never bound into this receipt yet), the derived-output (generation) stage and its receipts, publication of derived output into a trial, and a real reviewed catalogue. The launcher has no page for this command.
 
 Tests: `tests/test_modops_materialize.py` builds every trial with the real planner, acquirer and installer from invented archives in a temporary folder, including the adversarial cases above; none reads or writes a real MO2 instance, game, profile or save.
