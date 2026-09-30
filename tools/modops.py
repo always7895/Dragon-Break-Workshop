@@ -89,6 +89,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
+import xml.parsers.expat
 import zlib
 from pathlib import Path, PureWindowsPath
 
@@ -12232,6 +12233,188 @@ def audit_facts(root: Path, files, hashes: list) -> tuple[list, list, list, list
     return plugins, skse, bad, changed
 
 
+def audit_generation_inputs(verified: list, loose: dict, hashes: list, ranked_folders: list | None = None,
+                            priority_basis: str = "unverified") -> tuple[dict, dict]:
+    """Bounded diagnostic projection of already receipt-verified mod inventories. It does not prove usable inputs or
+    resolve provider precedence. Only discovery metadata is read, through audit_read, to detect obvious duplicate codes;
+    every such read is repeated before the report is accepted."""
+    mods = {v["folder"]: v for v in verified}
+    priorities = {folder: rank for rank, folder in enumerate(ranked_folders or [])}
+    files, dirs = [], []
+    info_digests = {}
+    discovery = []
+    blockers = set()
+    for v in verified:
+        folder, inventory = v["folder"], v["inventory"]
+        folded = {rel.casefold(): rel for rel in inventory}
+        dset = {d.casefold(): d for d in v["dirs"]}
+        for tool, root, info in (("Nemesis", "Nemesis_Engine/mod", "info.ini"),
+                                 ("Pandora", "Pandora_Engine/mod", "info.xml")):
+            prefix = root.casefold() + "/"
+            for dlow, actual_dir in sorted(dset.items()):
+                if dlow.startswith(prefix) and dlow.count("/") == 2:
+                    info_rel = folded.get((actual_dir + "/" + info).casefold())
+                    entry = {"tool": tool, "directory": actual_dir, "source_binding": {
+                        "receipt_mod_id": v["id"], "receipt_mod_folder": folder,
+                        "inventory_directory": actual_dir}, "mo2_priority_rank": priorities.get(folder),
+                        "priority_basis": priority_basis, "tool_required_classification": "UNCERTAIN",
+                        "discovery": "INFO_PRESENT" if info_rel else "DIRECTORY_ONLY"}
+                    if info_rel:
+                        size, expected_sha = inventory[info_rel]
+                        entry["info_file"] = {"path": info_rel, "bytes": size, "sha256": expected_sha,
+                                              "source_binding": "receipt inventory SHA256"}
+                        try:
+                            raw = audit_read(v["path"].joinpath(*info_rel.split("/")), hashes, NI_INI_LIMIT, info_rel)
+                            digest = hashlib.sha256(raw).hexdigest()
+                            if digest != expected_sha:
+                                raise _AuditChanged("differs from the receipt-bound inventory")
+                            info_digests[(folder, info_rel)] = digest
+                            if tool == "Nemesis":
+                                # NemesisModInfo.ParseMetadata requires the name, author and site keys;
+                                # only then its constructor sets Code to Folder.Name. An absent required
+                                # key returns the default object whose Code is "Default". Preserve the
+                                # parser's lowercased keys, first value after '=', and duplicate-key failure.
+                                properties = {}
+                                duplicate_key = False
+                                if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+                                    text = raw.decode("utf-32", errors="replace")
+                                elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+                                    text = raw.decode("utf-16", errors="replace")
+                                else:
+                                    text = raw.decode("utf-8-sig", errors="replace")
+                                for line in re.split(r"\r\n|\r|\n", text):
+                                    parts = line.split("=")
+                                    if len(parts) > 1:
+                                        key = parts[0].strip().lower()
+                                        if key in properties:
+                                            duplicate_key = True
+                                            break
+                                        properties[key] = parts[1].strip()
+                                if duplicate_key:
+                                    raise ValueError("duplicate Nemesis metadata key")
+                                code = actual_dir.rsplit("/", 1)[-1] if all(
+                                    key in properties for key in ("name", "author", "site")) else "Default"
+                                entry["code_source"] = "NemesisModInfo.ParseMetadata: Folder.Name when name/author/site exist; otherwise default"
+                            else:
+                                # Pandora uses XmlReader.Create(stream) with the default DTD prohibition.
+                                # Expat reads the XML's declared/BOM encoding and rejects its doctype before
+                                # ElementTree can expand entities; a byte-level ASCII scan misses UTF-16/32.
+                                parser = xml.parsers.expat.ParserCreate()
+                                def reject_doctype(*_args):
+                                    raise ValueError("Pandora metadata DTD is prohibited")
+                                parser.StartDoctypeDeclHandler = reject_doctype
+                                parser.Parse(raw, True)
+                                root_element = ET.fromstring(raw)
+                                if root_element.tag != "mod":
+                                    raise ValueError("Pandora metadata root is not <mod>")
+                                code = root_element.attrib.get("code", "Default")
+                                entry["code_source"] = "PandoraModInfo XmlRoot <mod> code attribute; default when absent"
+                            entry["code"] = code
+                            entry["code_interpreted"] = True
+                        except (UnicodeDecodeError, _AuditShape, OSError, ValueError, ET.ParseError,
+                                xml.parsers.expat.ExpatError, LookupError):
+                            entry["code"] = "UNREADABLE_OR_UNSUPPORTED"
+                            entry["code_interpreted"] = False
+                            blockers.add(f"{tool} discovery metadata cannot be interpreted for {folder}/{actual_dir}")
+                    else:
+                        entry["code"] = "UNKNOWN"
+                        entry["code_interpreted"] = False
+                        blockers.add(f"{tool} discovery directory has no {info} in receipt inventory: {folder}/{actual_dir}")
+                    discovery.append(entry)
+        for rel, (size, sha) in inventory.items():
+            low = rel.casefold()
+            suffix = Path(rel).suffix.casefold()
+            cls = None
+            if suffix == ".hkx":
+                cls = "loose-hkx-candidate"
+            elif "animationdata" in low or "animationsetdata" in low or Path(rel).name.casefold() in (
+                    "animationdatasinglefile.txt", "animationsetdatasinglefile.txt"):
+                cls = "animation-data-candidate"
+            if cls:
+                files.append({"path": rel, "class": cls, "source_binding": {"receipt_mod_id": v["id"],
+                    "receipt_mod_folder": folder, "inventory_sha256": sha, "bytes": size},
+                    "mo2_priority_rank": priorities.get(folder), "priority_basis": priority_basis,
+                    "tool_required_classification": "UNCERTAIN",
+                    "classification": "candidate only; content semantics and generator acceptance unverified"})
+            if suffix in (".bsa", ".ba2"):
+                blockers.add(f"container input unresolved: {folder}/{rel}; archive contents are not inventoried as loose generator inputs")
+            elif suffix in (".dll", ".exe", ".pex", ".psc"):
+                # This is explicitly not Pandora-loaded code: only its actual native patch directory is flagged below.
+                pass
+            elif suffix not in ("", ".hkx", ".txt", ".xml", ".ini", ".json", ".yaml", ".yml", ".toml",
+                                ".esp", ".esm", ".esl", ".bsa", ".ba2", ".dll", ".exe", ".pex", ".psc"):
+                if any(low.startswith(root) for root in ("nemesis_engine/mod/", "pandora_engine/mod/")):
+                    blockers.add(f"unknown generator-layer format: {folder}/{rel}")
+        for d in v["dirs"]:
+            low = d.casefold()
+            if re.search(r"(?:^|/)pandora_engine/mod/[^/]+/native(?:/|$)", low):
+                dirs.append({"path": d, "class": "pandora-native-patch-directory", "source_binding": {
+                    "receipt_mod_id": v["id"], "receipt_mod_folder": folder},
+                    "classification": "native assembly patch path; unresolved and not executed"})
+                blockers.add(f"Pandora native patch directory unresolved: {folder}/{d}")
+    code_owners = collections.defaultdict(list)
+    for entry in discovery:
+        code = entry.get("code")
+        if entry.get("code_interpreted") is True and isinstance(code, str):
+            # ModService concatenates core then game providers and applies one global
+            # DistinctBy(Code, StringComparer.OrdinalIgnoreCase). ASCII case-insensitive
+            # comparison is exact here; fail closed rather than approximate Unicode rules.
+            if not code.isascii():
+                blockers.add(f"non-ASCII tool code comparison unsupported: {entry['tool']}/{entry['directory']}")
+                continue
+            code_owners[code.lower()].append(entry)
+    duplicate_codes = [{"code": providers[0]["code"], "providers": [{"tool": p["tool"], "directory": p["directory"],
+                        "receipt_mod_id": p["source_binding"]["receipt_mod_id"]} for p in providers]}
+                       for _, providers in sorted(code_owners.items()) if len(providers) > 1]
+    for duplicate in duplicate_codes:
+        blockers.add(f"duplicate discovered tool code {duplicate['code']}: " + ", ".join(
+            p["directory"] for p in duplicate["providers"]))
+    relevant = {ni_key(f["path"].split("/")) for f in files}
+    # Index candidate ancestors once; never scan every candidate for each loose overlap.
+    candidate_ancestors = set()
+    for candidate in relevant:
+        parts = candidate.split("/")
+        candidate_ancestors.update("/".join(parts[:n]) for n in range(1, len(parts) + 1))
+    collisions = []
+    for overlap in loose.get("entries", []):
+        if overlap["outcome"] not in ("DIFFERS", "FILE_FOLDER_CLASH"):
+            continue
+        overlap_key = ni_key(overlap["path"].split("/"))
+        parts = overlap_key.split("/")
+        affects_candidate = overlap_key in candidate_ancestors or any(
+            "/".join(parts[:n]) in relevant for n in range(1, len(parts)))
+        if affects_candidate:
+            collisions.append({"path": overlap["path"], "outcome": overlap["outcome"],
+                               "providers": [p["folder"] for p in overlap["providers"]]})
+            blockers.add(f"differing loose generator-input collision unresolved: {overlap['path']}")
+    if not loose.get("listed_all", True) and (loose.get("differing", 0) or loose.get("file_folder_clashes", 0)):
+        blockers.add("loose collision listing is truncated; generator-input collision closure is incomplete")
+    # Bounded report lists; counts remain exact for all receipt inventories.
+    limit = AUDIT_SHOWN
+    for seq, label in ((discovery, "discovery"), (files, "candidate"), (dirs, "directory"),
+                       (duplicate_codes, "duplicate code"), (collisions, "collision")):
+        if len(seq) > limit:
+            blockers.add(f"{label} diagnostics exceed the per-list report bound ({limit})")
+    return ({"status": "NOT_READY", "verification": "UNVERIFIED", "readiness": "NOT_READY",
+             "provenance": "trial receipt inventories, content hashes and profile-derived MO2 priority; no external/live roots read",
+             "priority_basis": priority_basis,
+             "duplicate_code_comparison": "global ASCII-only OrdinalIgnoreCase-equivalent grouping; non-ASCII codes excluded and blocked",
+             "source_rule": "discovery directories are reported from receipt-bound Nemesis_Engine/mod/<name>/info.ini and "
+                           "Pandora_Engine/mod/<name>/info.xml paths; path presence is not generatability",
+             "discovery_directories": discovery[:limit], "discovery_directory_count": len(discovery),
+             "input_candidates": files[:limit], "input_candidate_count": len(files),
+             "native_patch_directories": dirs[:limit], "native_patch_directory_count": len(dirs),
+             "duplicate_codes": duplicate_codes[:limit], "duplicate_code_count": len(duplicate_codes),
+             "loose_input_collisions": collisions[:limit], "loose_input_collision_count": len(collisions),
+             "blockers": sorted(blockers)[:limit], "blocker_count": len(blockers),
+             "unresolved": True,
+             "readiness_basis": "requires complete winning base-game and mod input closure, complete tool bundle, and qualified "
+                                "operation/output contracts; archive absence is not proof of absence of inputs",
+             "base_game_closure": "UNVERIFIED; BSA contents and complete winning base-game inputs are not established",
+             "tool_bundle": "UNVERIFIED; discovery observations do not qualify a complete executable/dependency/template bundle",
+             "operation_output_contract": "UNVERIFIED; no generation operation or output contract is qualified"}, info_digests)
+
+
 def audit_class(rel: str) -> str:
     """What a loose file is, as a description of an overlap. No class makes a differing overlap acceptable; scripts,
     SKSE DLLs and SKSE configuration are named because order says nothing about their safety."""
@@ -12497,7 +12680,7 @@ def audit_run(args):
         closure[m["id"]] = set(m["after"]).union(*(closure[a] for a in m["after"]))
     active = audit_profile(before, receipt, notes, doc)
     st["profile"] = "FAIL" if doc["profile"]["errors"] else "NEEDS_HUMAN" if doc["profile"]["decisions"] else "PASS"
-    facts, late = {}, []
+    facts, late, generation_info = {}, [], {}
     if content_ok:
         for v in verified:
             plugins, skse, bad, changed = audit_facts(v["path"], v["inventory"], hashes)
@@ -12522,6 +12705,9 @@ def audit_run(args):
         doc["loose_layer"]["priority"] = "actual profile" if order is enabled else "receipt (the profile's differs; see profile)"
         st["loose_layer"] = ("NEEDS_HUMAN" if lo["differing"] or lo["file_folder_clashes"] else
                              "IDENTICAL_OVERLAPS_ONLY" if lo["identical"] else "NO_OVERLAP")
+        generation_inputs, generation_info = audit_generation_inputs(verified, lo, hashes, order,
+                                                                      "actual profile" if order is enabled else "receipt (profile mismatch)")
+        doc["generation_inputs"] = generation_inputs
         containers = sorted(f"{v['folder']}/{rel}" for v in verified for rel in v["inventory"] if rel.lower().endswith((".bsa", ".ba2")))
         plugin_count = sum(len(f["plugins"]) for f in facts.values())
         doc["containers"] = containers
@@ -12560,6 +12746,12 @@ def audit_run(args):
     again("profile", f"profiles/{profile}", lambda: audit_profile_snapshot(pdir, pid, final, hashes), before)
     for v in verified:
         again("content", f"mods/{v['folder']}", lambda v=v: audit_tree_again(v["path"], v["dir_id"], final), v["walk"])
+    for (folder, rel), expected in generation_info.items():
+        v = next(v for v in verified if v["folder"] == folder)
+        def reread_generation_info(v=v, rel=rel):
+            raw = audit_read(v["path"].joinpath(*rel.split("/")), hashes, NI_INI_LIMIT, rel)
+            return hashlib.sha256(raw).hexdigest()
+        again("content", f"mods/{folder}/{rel}", reread_generation_info, expected)
     again("input", "receipt.json", lambda: rehash(rpath, NI_JOURNAL_LIMIT, "receipt.json"), sha)
     again("input", f"modops/new-installs/{iid} (its entries, attempt folders and every journal)",
           lambda: audit_state_observe(rpath.parent, final, hashes), seen_state)
@@ -12614,6 +12806,12 @@ def audit_invalidate(doc: dict, drift: dict, limited: list, notes: _AuditNotes):
             if st[key] not in ("FAIL", "NOT_EVALUATED", "NOT_SUPPLIED", "INVALIDATED"):
                 was.setdefault(key, st[key])
                 st[key] = "INVALIDATED"
+    if drift.keys() & {"content", "profile", "input"} and "generation_inputs" in doc:
+        doc["generation_inputs"]["status"] = "INVALIDATED"
+        doc["generation_inputs"]["verification"] = "INVALIDATED"
+        doc["generation_inputs"]["readiness"] = "NOT_READY"
+        doc["generation_inputs"]["invalidated_by"] = "; ".join(sorted(drift.keys() & {"content", "profile", "input"})) + (
+            " changed or could not be re-read; priority, receipt binding and discovery/input diagnostics are not current")
     doc["invalidated"] = {"changed": {kind: items for kind, items in sorted(drift.items())}, "statuses_before": was,
                           "note": "the observations in this section are diagnostics only: they describe no consistent state "
                                   "of the trial, and no verdict of a layer listed here may be relied on"}

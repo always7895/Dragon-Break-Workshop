@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mo2fixture import make_mo2, modops, run, skse_dll  # noqa: E402
-from test_modops_newinstall import DLL_FILES, LIB_FILES, Fixture, ui_files  # noqa: E402
+from test_modops_newinstall import DLL_FILES, LIB_ESM, LIB_FILES, Fixture, ui_files  # noqa: E402
 from test_modops_newplan import tree  # noqa: E402
 
 SKSE_DOC = {"skse": {"plugins": True, "status": "documented", "evidence": ["synthetic:skse"]}}
@@ -211,6 +211,198 @@ class AuditTests(AuditFixture):
         code, rep, text = self.audit(report=None)  # no report requested: nothing is written at all
         self.assertEqual(code, 3, text)
         self.assertIn("global conflict analysis INCOMPLETE", text)
+
+    def test_generation_input_diagnostics_bind_discovery_native_containers_and_collisions(self):
+        lib = {"Lib 1.0/Lib.esm": LIB_ESM,
+               "Lib 1.0/Nemesis_Engine/mod/Shared/info.ini": b"name=Nemesis\nauthor=Test\nsite=https://example.invalid\ncode=duplicate\n",
+               "Lib 1.0/Nemesis_Engine/mod/Shared/animationdata/animationdatasinglefile.txt": b"anim",
+               "Lib 1.0/meshes/actors/character/Behaviors/test.hkx": b"lib hkx"}
+        ui = ui_files()
+        dll = DLL_FILES | {"Pandora_Engine/mod/Shared/info.xml": b"<mod code=\"duplicate\"><code>ignored</code></mod>",
+                           "Pandora_Engine/mod/Shared/native/Patch.dll": b"not executed",
+                           "Pandora_Engine/mod/Shared/blob.unknown": b"unknown",
+                           "meshes/actors/character/Behaviors/test.hkx": b"dll hkx", "SKSE/Plugins/base.bsa": b"container"}
+        self.installed(archives={"ex.lib": ("ex.lib-1.0.0.zip", lib), "ex.ui": ("ex.ui-1.0.0.zip", ui),
+                                 "ex.dll": ("ex.dll-1.0.0.zip", dll)})
+        before = tree(self.dir)
+        code, rep, text = self.audit()
+        self.assertEqual(code, 3, text)
+        section = rep["audit"]["generation_inputs"]
+        self.assertEqual((section["status"], section["verification"], section["readiness"]),
+                         ("NOT_READY", "UNVERIFIED", "NOT_READY"))
+        self.assertEqual(section["discovery_directory_count"], 2)
+        self.assertTrue(all(entry["tool_required_classification"] == "UNCERTAIN"
+                            and isinstance(entry["mo2_priority_rank"], int) for entry in section["input_candidates"]))
+        self.assertEqual(section["duplicate_code_count"], 0)
+        by_tool = {entry["tool"]: entry for entry in section["discovery_directories"]}
+        self.assertEqual(by_tool["Nemesis"]["code"], "Shared")
+        self.assertEqual(by_tool["Pandora"]["code"], "duplicate")
+        self.assertEqual(section["native_patch_directory_count"], 1)
+        self.assertTrue(any("base.bsa" in blocker for blocker in section["blockers"]))
+        self.assertTrue(any("unknown generator-layer format" in blocker and "blob.unknown" in blocker
+                            for blocker in section["blockers"]))
+        self.assertEqual(section["loose_input_collision_count"], 1)
+        self.assertEqual(section["loose_input_collisions"][0]["outcome"], "DIFFERS")
+        self.assertTrue(section["base_game_closure"].startswith("UNVERIFIED"))
+        self.assertEqual(tree(self.dir), before)
+
+    def test_generation_metadata_codes_follow_engine_sources_and_defaults(self):
+        dll = DLL_FILES | {
+            "Nemesis_Engine/mod/One/info.ini": b"\xff\xfe" + "name=One\nauthor=Test\nsite=url\ncode=Shared\n".encode("utf-16-le"),
+            "Nemesis_Engine/mod/Two/info.ini": b"name=Two\nauthor=Test\nsite=url\ncode=One\n",
+            "Nemesis_Engine/mod/NoName/info.ini": b"author=Test\nsite=url\ncode=Ignored\n",
+            "Nemesis_Engine/mod/NoAuthor/info.ini": b"name=Test\nsite=url\n",
+            "Pandora_Engine/mod/P1/info.xml": b"<mod code=\"one\"><code>ignored</code></mod>",
+            "Pandora_Engine/mod/P2/info.xml": b"<mod code=\"One\" />",
+            "Pandora_Engine/mod/P3/info.xml": b"<mod><code>ignored</code></mod>",
+            "Pandora_Engine/mod/P4/info.xml": b"<mod />",
+            "Pandora_Engine/mod/P5/info.xml": b"<mod code=\"UNKNOWN\" />",
+            "Pandora_Engine/mod/P6/info.xml": b"<mod code=\"UNKNOWN\" />",
+            "Pandora_Engine/mod/P7/info.xml": "<mod code=\"ß\" />".encode("utf-8"),
+            "Pandora_Engine/mod/P8/info.xml": b"<mod code=\"ss\" />",
+            "Pandora_Engine/mod/NoInfo/readme.txt": b"not discovered metadata",
+        }
+        self.installed(archives={"ex.lib": ("ex.lib-1.0.0.zip", LIB_FILES),
+                                 "ex.ui": ("ex.ui-1.0.0.zip", ui_files()),
+                                 "ex.dll": ("ex.dll-1.0.0.zip", dll)})
+        code, rep, text = self.audit()
+        self.assertEqual(code, 3, text)
+        section = rep["audit"]["generation_inputs"]
+        codes = {(entry["tool"], entry["directory"].rsplit("/", 1)[-1]): entry["code"]
+                 for entry in section["discovery_directories"]}
+        self.assertEqual(codes[("Nemesis", "One")], "One")
+        self.assertEqual(codes[("Nemesis", "Two")], "Two")
+        self.assertEqual(codes[("Nemesis", "NoName")], "Default")
+        self.assertEqual(codes[("Nemesis", "NoAuthor")], "Default")
+        self.assertEqual(codes[("Pandora", "P1")], "one")
+        self.assertEqual(codes[("Pandora", "P3")], "Default")
+        self.assertEqual(codes[("Pandora", "P4")], "Default")
+        self.assertEqual(codes[("Pandora", "P5")], "UNKNOWN")
+        no_info = next(entry for entry in section["discovery_directories"]
+                       if entry["tool"] == "Pandora" and entry["directory"].endswith("/NoInfo"))
+        self.assertEqual((no_info["code"], no_info["code_interpreted"]), ("UNKNOWN", False))
+        duplicates = {entry["code"].casefold(): len(entry["providers"])
+                      for entry in section["duplicate_codes"]}
+        self.assertEqual(duplicates, {"default": 4, "one": 3, "unknown": 2})
+        self.assertTrue(any("non-ASCII tool code comparison unsupported" in blocker
+                            and "P7" in blocker for blocker in section["blockers"]))
+        self.assertFalse(any(entry["code"] in ("ß", "ss") for entry in section["duplicate_codes"]))
+        self.assertEqual(section["duplicate_code_comparison"],
+                         "global ASCII-only OrdinalIgnoreCase-equivalent grouping; non-ASCII codes excluded and blocked")
+        one = next(entry for entry in section["duplicate_codes"] if entry["code"].casefold() == "one")
+        self.assertEqual({provider["tool"] for provider in one["providers"]}, {"Nemesis", "Pandora"})
+
+    def test_generation_xml_unsupported_encodings_and_dtds_are_not_interpreted(self):
+        dll = DLL_FILES | {
+            "Pandora_Engine/mod/BadEncoding/info.xml": b'<?xml version="1.0" encoding="bogus"?><mod code="same"/>',
+            "Pandora_Engine/mod/Dtd/info.xml": b'<!DOCTYPE mod [<!ENTITY c "same">]><mod code="&c;"/>',
+            "Pandora_Engine/mod/DtdUtf16/info.xml": ('<!DOCTYPE mod [<!ENTITY c "same">]><mod code="&c;"/>').encode("utf-16"),
+            "Pandora_Engine/mod/Valid/info.xml": b'<mod code="same"/>',
+        }
+        self.installed(archives={"ex.lib": ("ex.lib-1.0.0.zip", LIB_FILES),
+                                 "ex.ui": ("ex.ui-1.0.0.zip", ui_files()),
+                                 "ex.dll": ("ex.dll-1.0.0.zip", dll)})
+        code, rep, text = self.audit()
+        self.assertEqual(code, 3, text)
+        section = rep["audit"]["generation_inputs"]
+        entries = {entry["directory"].rsplit("/", 1)[-1]: entry
+                   for entry in section["discovery_directories"] if entry["tool"] == "Pandora"}
+        for name in ("BadEncoding", "Dtd", "DtdUtf16"):
+            self.assertFalse(entries[name]["code_interpreted"])
+            self.assertEqual(entries[name]["code"], "UNREADABLE_OR_UNSUPPORTED")
+        self.assertEqual(section["duplicate_code_count"], 0)
+        self.assertTrue(any("cannot be interpreted" in blocker and name in blocker
+                            for name in ("BadEncoding", "Dtd", "DtdUtf16") for blocker in section["blockers"]))
+
+    def test_generation_collision_ancestor_and_truncated_file_folder_clashes_block(self):
+        verified = [{"id": "candidate", "folder": "Candidate", "path": Path("."),
+                     "inventory": {"meshes/walk.hkx": [1, "0" * 64]}, "dirs": ["meshes"]}]
+        clash = {"path": "meshes", "outcome": "FILE_FOLDER_CLASH",
+                 "providers": [{"folder": "Candidate"}, {"folder": "Other"}]}
+        section, _ = modops.audit_generation_inputs(verified, {"entries": [clash], "listed_all": True,
+                                                                "file_folder_clashes": 1}, [1 << 20])
+        self.assertEqual(section["loose_input_collision_count"], 1)
+        self.assertEqual(section["loose_input_collisions"][0]["path"], "meshes")
+        truncated, _ = modops.audit_generation_inputs(verified, {"entries": [], "listed_all": False,
+                                                                   "differing": 0, "file_folder_clashes": 1},
+                                                       [1 << 20])
+        self.assertTrue(any("collision listing is truncated" in blocker for blocker in truncated["blockers"]))
+
+    def test_generation_collision_lookup_does_not_scan_candidate_cartesian_product(self):
+        # Deterministic operation guard, not a machine-dependent timing assertion.
+        prefix_checks = [0]
+        class CountedKey(str):
+            def startswith(self, *args):
+                prefix_checks[0] += 1
+                if prefix_checks[0] > 100_000:
+                    raise AssertionError("candidate/overlap Cartesian prefix scan")
+                return super().startswith(*args)
+        original_key = modops.ni_key
+        verified = [{"id": "candidate", "folder": "Candidate", "path": Path("."),
+                     "inventory": {f"meshes/{n}.hkx": [1, "0" * 64] for n in range(50_000)}, "dirs": []}]
+        overlaps = [{"path": f"textures/{n}.dds", "outcome": "IDENTICAL" if n % 2 else "DIFFERS",
+                     "providers": [{"folder": "A"}, {"folder": "B"}]} for n in range(20_000)]
+        overlaps += [{"path": path, "outcome": "FILE_FOLDER_CLASH", "providers": [{"folder": "A"}]}
+                     for path in ("meshes", "meshes/0.hkx/child", "meshes/0.hkx-other")]
+        with mock.patch.object(modops, "ni_key", side_effect=lambda parts: CountedKey(original_key(parts))):
+            section, _ = modops.audit_generation_inputs(verified, {"entries": overlaps, "listed_all": True},
+                                                        [1 << 20])
+        self.assertEqual(section["input_candidate_count"], 50_000)
+        self.assertEqual(section["loose_input_collision_count"], 2)
+        self.assertEqual({entry["path"] for entry in section["loose_input_collisions"]},
+                         {"meshes", "meshes/0.hkx/child"})
+        self.assertEqual(prefix_checks[0], 0)
+
+    def test_generation_input_drift_invalidates_profile_and_receipt_dependencies(self):
+        for kind in ("profile", "input"):
+            with self.subTest(kind=kind):
+                statuses = {name: "PASS" for own, derived in modops.AUDIT_DRIFT.values()
+                            for name in ((own,) if own else ()) + derived}
+                doc = {"statuses": statuses,
+                       "generation_inputs": {"status": "NOT_READY", "verification": "UNVERIFIED",
+                                             "readiness": "NOT_READY"}, "gaps": []}
+                modops.audit_invalidate(doc, {kind: ["changed"]}, [], modops._AuditNotes())
+                section = doc["generation_inputs"]
+                self.assertEqual((section["status"], section["verification"], section["readiness"]),
+                                 ("INVALIDATED", "INVALIDATED", "NOT_READY"))
+                self.assertIn(kind, section["invalidated_by"])
+
+    def test_generation_diagnostics_use_case_alias_input_collisions_and_postread_drift_invalidates(self):
+        lib = {"Lib 1.0/Lib.esm": LIB_ESM, "Lib 1.0/Meshes/Actors/Walk.hkx": b"other"}
+        ui = ui_files()
+        dll = DLL_FILES | {"Nemesis_Engine/mod/Case/info.ini": b"code=case\n",
+                           "meshes/actors/walk.HKX": b"first"}
+        self.installed(archives={"ex.lib": ("ex.lib-1.0.0.zip", lib), "ex.ui": ("ex.ui-1.0.0.zip", ui),
+                                 "ex.dll": ("ex.dll-1.0.0.zip", dll)})
+        section_code, section_rep, text = self.audit()
+        self.assertEqual(section_code, 3, text)
+        section = section_rep["audit"]["generation_inputs"]
+        self.assertEqual(section["loose_input_collision_count"], 1)
+        self.assertEqual(section["loose_input_collisions"][0]["outcome"], "DIFFERS")
+
+        info = self.mo2 / "mods" / self.folders["ex.dll"] / "Nemesis_Engine/mod/Case/info.ini"
+        count = [0]
+        def drift(path):
+            count[0] += 1
+            if count[0] == 3:
+                info.write_bytes(b"code=drift\n")
+        patch, _ = opened([info], on_read=drift)
+        with patch:
+            code, report, text = self.audit(unchanged=False)
+        self.assertIn(code, (1, 3), text)
+        section = report["audit"]["generation_inputs"]
+        self.assertEqual(section["status"], "INVALIDATED")
+        self.assertEqual(section["verification"], "INVALIDATED")
+        self.assertIn("content", report["audit"]["invalidated"]["changed"])
+
+    def test_generation_diagnostic_lists_obey_existing_report_bound(self):
+        verified = [{"id": "fixture", "folder": "Synthetic", "path": Path("."),
+                     "inventory": {f"meshes/{n:04}.hkx": [1, "0" * 64] for n in range(modops.AUDIT_SHOWN + 1)},
+                     "dirs": []}]
+        section, _ = modops.audit_generation_inputs(verified, {"entries": [], "listed_all": True}, [1 << 20])
+        self.assertEqual(section["input_candidate_count"], modops.AUDIT_SHOWN + 1)
+        self.assertEqual(len(section["input_candidates"]), modops.AUDIT_SHOWN)
+        self.assertTrue(any("report bound" in blocker for blocker in section["blockers"]))
 
     def test_single_plugin_trial_without_overlaps_can_pass_but_claims_nothing_more(self):
         ui = ui_files()
