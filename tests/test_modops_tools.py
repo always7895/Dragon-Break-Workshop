@@ -119,7 +119,14 @@ class ProvisionTests(unittest.TestCase):
 
     def test_poisoned_root_and_ads_are_refused_before_network(self):
         root = self.base / "linked"
-        root.symlink_to(self.base, target_is_directory=True)
+        if os.name == "nt":
+            with mock.patch.object(Path, "symlink_to", side_effect=OSError("symlink privilege unavailable")):
+                link_kind = self.link_dir(root, self.base)
+            self.assertEqual(link_kind, "junction")
+        else:
+            link_kind = self.link_dir(root, self.base)
+            self.assertEqual(link_kind, "symlink")
+        self.assertTrue(root.is_dir())
         with self.assertRaises(modops.ModopsError) as caught:
             self.ready(root / "nested")
         self.assertEqual(caught.exception.code, "7ZIP_ROOT_UNSAFE")
@@ -403,6 +410,7 @@ class ProvisionTests(unittest.TestCase):
     def link_dir(self, alias, target):
         try:
             alias.symlink_to(target, target_is_directory=True)
+            kind = "symlink"
         except OSError:
             if os.name != "nt":
                 raise
@@ -410,7 +418,12 @@ class ProvisionTests(unittest.TestCase):
             result = subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(alias), str(target)],
                                     capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.addCleanup(lambda: os.rmdir(alias) if alias.exists() else None)
+            kind = "junction"
+        def remove_alias():
+            if alias.exists() or alias.is_symlink():
+                alias.unlink() if kind == "symlink" else os.rmdir(alias)
+        self.addCleanup(remove_alias)
+        return kind
 
     def test_main_refuses_managed_report_without_overwriting_protected_bytes(self):
         root = self.ready().parent
