@@ -585,6 +585,12 @@ class UnchangedCodeTests(unittest.TestCase):
                    '            ni_fail(f"{prefix}_OUTPUT_UNSAFE", detail)\n')
     ADDED_MAIN = '            gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")\n'
     ADDED_MAIN_2 = '                gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")\n'
+    # Later candidate-intake registration: admit exactly these parser bytes, not arbitrary main() changes.
+    ADDED_INTAKE = ('    p = sub.add_parser("candidate-intake", help="import saved Nexus observations as a blocked, unreviewed planner catalogue; no network")\n'
+                    '    p.add_argument("--observations", required=True, help="modops.nexus-candidate-observations.v1 JSON with explicit file selections")\n'
+                    '    p.add_argument("--out", required=True, help="unreviewed modops.new-modlist-candidates.v1 JSON")\n'
+                    '    p.add_argument("--target-mo2", help="optional MO2 instance to protect from output writes; no profile is inspected")\n'
+                    '    p.set_defaults(func=cmd_candidate_intake, guard=candidate_intake_destinations)\n')
 
     @classmethod
     def setUpClass(cls):
@@ -612,7 +618,20 @@ class UnchangedCodeTests(unittest.TestCase):
         stripped = main.replace(self.ADDED_MAIN, "", 1).replace(self.ADDED_MAIN_2, "", 1)
         stripped, parsers = re.subn(r'    p = sub\.add_parser\("prepare-generation-context".*?guard=gx_preflight\)\n', "", stripped, flags=re.S)
         self.assertEqual(parsers, 1)
+        self.assertEqual(stripped.count(self.ADDED_INTAKE), 1)
+        stripped = stripped.replace(self.ADDED_INTAKE, "", 1)
         self.assertEqual(sha(stripped.encode("utf-8")), BASELINE_SOURCE_SHA256["main@HEAD"])
+
+    def test_later_intake_registration_does_not_relax_guard_or_main_protection(self):
+        original = self.segment
+        main = original("main")
+        for old, new in (("guard=candidate_intake_destinations", "guard=plan_destinations"),
+                         (self.ADDED_INTAKE, self.ADDED_INTAKE.replace('required=True', 'required=False', 1)),
+                         (self.ADDED_MAIN, "")):
+            with self.subTest(mutation=old), mock.patch.object(self, "segment", side_effect=lambda name: main.replace(old, new, 1)
+                                                             if name == "main" else original(name)):
+                with self.assertRaises(AssertionError):
+                    self.test_the_two_shared_guards_changed_only_by_their_added_marker_lines()
 
     def test_the_new_code_is_additive_only_functions_never_redefined(self):
         names = [n.name for n in ast.parse(self.source).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]

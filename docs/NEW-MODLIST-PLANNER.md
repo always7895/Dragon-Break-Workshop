@@ -4,7 +4,7 @@
 
 It is different from `plan-modlist`, which only rebuilds the enabled entries of an existing `config/modlist-catalog.json` for a hardware tier.
 
-**No production catalogue exists.** The repository has no reviewed catalogue of real mods. The candidates in `tests/test_modops_newplan.py` are invented example data for the solver, not recommendations or compatibility facts. Don't fill a real catalogue from them.
+**No production catalogue exists.** [`candidate-intake`](CANDIDATE-INTAKE.md) can import saved real Nexus identities as an explicitly unreviewed, blocked catalogue; it does not manufacture a review. The repository has no reviewed catalogue of real mods. The candidates in `tests/test_modops_newplan.py` are invented example data for the solver, not recommendations or compatibility facts. Don't fill a real catalogue from them.
 
 ```powershell
 python tools/modops.py --report plan-report.json plan-new-modlist --candidates candidates.json --request request.json --hardware hardware.json --out plan.json [--target-mo2 <empty MO2 instance>]
@@ -33,11 +33,11 @@ Both destinations are checked before any input is read. Each is refused when it 
 
 ```json
 {"schema": "modops.new-modlist-candidates.v1",
- "catalogue": {"id": "...", "qualification": "synthetic | owner-reviewed", "reviewed_on": "YYYY-MM-DD", "evidence": ["..."]},
+ "catalogue": {"id": "...", "qualification": "synthetic | owner-reviewed | unreviewed", "reviewed_on": "YYYY-MM-DD or unknown", "evidence": ["..."]},
  "candidates": [ ...1 to 5000 candidates... ]}
 ```
 
-An `owner-reviewed` catalogue must name its review evidence. The planner records that claim; it does not verify it.
+An `owner-reviewed` catalogue must name its review evidence. The planner records that claim; it does not verify it. An `unreviewed` catalogue must carry evidence references and `reviewed_on: unknown`; it always produces `CATALOGUE_UNREVIEWED` and selects nothing, even with filled candidate scores.
 
 | Candidate field | Content |
 |---|---|
@@ -46,11 +46,11 @@ An `owner-reviewed` catalogue must name its review evidence. The planner records
 | `version` | One exact version (no range, wildcard or word such as `latest`) |
 | `family` | Variant family: at most one candidate per family is selected (for example 1K/2K/4K files of one mod) |
 | `categories` | Categories this candidate can fill |
-| `source` | `community` (any id: a site, forum or author page), `page_url` (https release page, no credentials or signed-link parameters), `release`, `file_id`, `file_name` (plain `.7z`/`.zip`/`.rar`, unique), `sha256` (64 lowercase hex, unique, or `unknown`), `hash_trust` (`publisher-digest`, `owner-verified`, `unverified`), and optionally `retrieval` (below) |
+| `source` | `community` (any id: a site, forum or author page), `page_url` (https release page, no credentials or signed-link parameters), `release`, `file_id`, `file_name` (plain `.7z`/`.zip`/`.rar`, unique, or `unknown`), `sha256` (64 lowercase hex, unique, or `unknown`), `hash_trust` (`publisher-digest`, `owner-verified`, `unverified`), and optionally `retrieval` (below) |
 | `rights` | `acquire`, `modify`, `translate`, `redistribute`: `allowed`, `restricted` or `unknown`, plus `evidence` for any determination |
 | `cost` | `free`, `paid` or `unknown` (FREE_ONLY: only `free` can be selected) |
 | `runtime` | `supports` (exact runtimes such as `1.7.104`), `status` (`documented`, `tested`, `unknown`), `evidence` |
-| `skse` | `plugins` (true/false), `status` (`not-applicable` exactly when there is no plugin, else `documented`, `tested` or `unknown`), `evidence` |
+| `skse` | `plugins` (true/false or `unknown`, which requires status `unknown`), `status` (`not-applicable` exactly when there is no plugin, else `documented`, `tested` or `unknown`), `evidence` |
 | `install` | `fomod` (`none`, `answers`, `unknown`) and `choose` (the FOMOD answers, exactly when `answers`) |
 | `resources` | `"unknown"` or `disk_mib`, `vram_mib`, `ram_mib`, `full_plugins`, `light_plugins`, `basis` (`declared-estimate`, `measured`), `evidence` |
 | `ranking` | `"unreviewed"` or the reviewed scores 0-100 in policy order `quality`, `stability`, `compatibility`, `performance`, `maintenance`, `patch_complexity` (higher is simpler), `zh_tw`, `coherence`, plus `reviewed_on` and `evidence` |
@@ -61,7 +61,9 @@ An `owner-reviewed` catalogue must name its review evidence. The planner records
 
 `source.retrieval` says how [`acquire-new-modlist`](NEW-MODLIST-ACQUISITION.md) may fetch the archive; without it the route is `manual`. It is one of `{"route": "manual"}`, `{"route": "https", "url": ...}` (a reviewed public https URL on a DNS host and the default port, without credentials, fragment or signed-link parameters), `{"route": "github-release", "repo": "owner/name", "tag": ...}` (the asset named `file_name`) or `{"route": "nexus", "game": ..., "mod_id": N, "file_id": N}` (then `file_id` must be that Nexus file id). It is a locator, not a platform whitelist: any community can use `manual`.
 
-Duplicate candidate ids, folder names, archive names, archive hashes or retrieval locators (https URL, Nexus game and file id) refuse the whole file.
+`dependencies`, `conflicts` and `generators` may each be `"unknown"` instead of a list; that independently prevents selection, including pins. An empty list declares none and is not equivalent to unknown. An unknown archive name likewise prevents selection.
+
+Duplicate candidate ids, folder names, known archive names, known archive hashes or retrieval locators (https URL, Nexus game and file id) refuse the whole file. Repeated `unknown` archive names/hashes are not duplicate identities.
 
 ### Request (`modops.new-modlist-request.v1`)
 

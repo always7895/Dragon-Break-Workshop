@@ -8049,7 +8049,8 @@ def _pv_candidate(c, where) -> dict:
     _pv_url(src["page_url"], f"{where}.source.page_url")
     _pv_str(src["release"], f"{where}.source.release", limit=128)
     _pv_str(src["file_id"], f"{where}.source.file_id", limit=128)
-    _pv_file_name(src["file_name"], f"{where}.source.file_name", archive=True)
+    if src["file_name"] != "unknown":
+        _pv_file_name(src["file_name"], f"{where}.source.file_name", archive=True)
     _pv_str(src["sha256"], f"{where}.source.sha256", re.compile(r"[0-9a-f]{64}|unknown"))
     _pv_enum(src["hash_trust"], f"{where}.source.hash_trust", ("publisher-digest", "owner-verified", "unverified"))
     if src["sha256"] == "unknown" and src["hash_trust"] != "unverified":
@@ -8069,10 +8070,13 @@ def _pv_candidate(c, where) -> dict:
     if rt["status"] != "unknown" and not rt["supports"]:
         _pv_fail(f"{where}.runtime", "a documented or tested runtime lists the runtimes it supports")
     skse = _pv_obj(c["skse"], f"{where}.skse", ("plugins", "status", "evidence"))
-    if type(skse["plugins"]) is not bool:
-        _pv_fail(f"{where}.skse.plugins", "must be true or false")
+    if type(skse["plugins"]) is not bool and skse["plugins"] != "unknown":
+        _pv_fail(f"{where}.skse.plugins", "must be true or false, or unknown")
     _pv_enum(skse["status"], f"{where}.skse.status", ("not-applicable", "documented", "tested", "unknown"))
-    if skse["plugins"] == (skse["status"] == "not-applicable"):
+    if skse["plugins"] == "unknown":
+        if skse["status"] != "unknown":
+            _pv_fail(f"{where}.skse", "unknown plugin presence requires unknown status")
+    elif skse["plugins"] == (skse["status"] == "not-applicable"):
         _pv_fail(f"{where}.skse", "status not-applicable exactly when the candidate has no SKSE plugin")
     _pv_evidence(skse["evidence"], f"{where}.skse.evidence", skse["status"] in ("documented", "tested"))
     inst = _pv_obj(c["install"], f"{where}.install", ("fomod", "choose"))
@@ -8103,7 +8107,8 @@ def _pv_candidate(c, where) -> dict:
         if any(r["id"] == cid for r in d["any_of"]):
             _pv_fail(w, "a candidate cannot depend on itself")
         _pv_str(d["reason"], f"{w}.reason")
-    _pv_list(c["dependencies"], f"{where}.dependencies", 64, dependency)
+    if c["dependencies"] != "unknown":
+        _pv_list(c["dependencies"], f"{where}.dependencies", 64, dependency)
 
     def conflict(d, w):
         _pv_obj(d, w, ("reason",), ("candidate", "family"))
@@ -8113,8 +8118,10 @@ def _pv_candidate(c, where) -> dict:
         if target == (cid if "candidate" in d else c["family"]):
             _pv_fail(w, "a candidate cannot conflict with itself or its own family")
         _pv_str(d["reason"], f"{w}.reason")
-    _pv_list(c["conflicts"], f"{where}.conflicts", 64, conflict)
-    _pv_list(c["generators"], f"{where}.generators", 16, _pv_id)
+    if c["conflicts"] != "unknown":
+        _pv_list(c["conflicts"], f"{where}.conflicts", 64, conflict)
+    if c["generators"] != "unknown":
+        _pv_list(c["generators"], f"{where}.generators", 16, _pv_id)
     return c
 
 
@@ -8126,9 +8133,13 @@ def plan_candidates(data) -> tuple[dict, dict]:
         _pv_fail("candidates.schema", f"must be {NEW_PLAN_CANDIDATES}")
     cat = _pv_obj(data["catalogue"], "candidates.catalogue", ("id", "qualification", "reviewed_on", "evidence"))
     _pv_id(cat["id"], "candidates.catalogue.id")
-    _pv_enum(cat["qualification"], "candidates.catalogue.qualification", ("synthetic", "owner-reviewed"))
-    _pv_date(cat["reviewed_on"], "candidates.catalogue.reviewed_on")
-    _pv_evidence(cat["evidence"], "candidates.catalogue.evidence", cat["qualification"] == "owner-reviewed")
+    _pv_enum(cat["qualification"], "candidates.catalogue.qualification", ("synthetic", "owner-reviewed", "unreviewed"))
+    if cat["qualification"] == "unreviewed":
+        if cat["reviewed_on"] != "unknown":
+            _pv_fail("candidates.catalogue.reviewed_on", "an unreviewed catalogue has no review date; use unknown")
+    else:
+        _pv_date(cat["reviewed_on"], "candidates.catalogue.reviewed_on")
+    _pv_evidence(cat["evidence"], "candidates.catalogue.evidence", cat["qualification"] != "synthetic")
     if not isinstance(data["candidates"], list) or not 1 <= len(data["candidates"]) <= 5000:
         _pv_fail("candidates.candidates", "must be a list of 1 to 5000 candidates")
     by_id, seen = {}, {"name": {}, "file_name": {}, "sha256": {}, "retrieval locator": {}}
@@ -8140,7 +8151,7 @@ def plan_candidates(data) -> tuple[dict, dict]:
         locator = {"https": lambda: r.get("url"), "nexus": lambda: f"{r.get('game')}:{r.get('file_id')}"}.get(r["route"], lambda: None)()
         for what, key in (("name", c["name"].casefold()), ("file_name", c["source"]["file_name"].casefold()), ("sha256", c["source"]["sha256"]),
                           ("retrieval locator", locator)):
-            if (key == "unknown" and what == "sha256") or key is None:
+            if (key == "unknown" and what in ("sha256", "file_name")) or key is None:
                 continue
             if key in seen[what]:
                 _pv_fail(f"candidates: {c['id']}", f"{what} is also used by {seen[what][key]}")
@@ -8256,6 +8267,11 @@ def plan_static_reasons(c: dict, req: dict) -> list[str]:
         r.append(f"COST_{c['cost'].upper()}: FREE_ONLY allows only free files")
     if c["source"]["hash_trust"] == "unverified":
         r.append("HASH_UNTRUSTED: no trusted expected SHA256 for the file")
+    if c["source"]["file_name"] == "unknown":
+        r.append("ARCHIVE_NAME_UNKNOWN: the remote metadata does not identify a plain archive name")
+    for field in ("dependencies", "conflicts", "generators"):
+        if c[field] == "unknown":
+            r.append(f"{field.upper()}_UNKNOWN: the {field} have not been reviewed")
     rt = c["runtime"]
     if rt["status"] == "unknown":
         r.append("RUNTIME_UNKNOWN: game runtime support is not established")
@@ -8306,8 +8322,10 @@ def plan_search(cands: dict, slots: list, slot_options: list, obligations: dict,
         state["last_fail"] = f"{cid}: {why}"
         if len(tried[cid]) < 8:
             tried[cid].add(why)
-    conflict_ids = {cid: {d["candidate"] for d in c["conflicts"] if "candidate" in d} for cid, c in cands.items()}
-    conflict_fams = {cid: {d["family"] for d in c["conflicts"] if "family" in d} for cid, c in cands.items()}
+    conflict_ids = {cid: {d["candidate"] for d in c["conflicts"] if "candidate" in d}
+                    if c["conflicts"] != "unknown" else set() for cid, c in cands.items()}
+    conflict_fams = {cid: {d["family"] for d in c["conflicts"] if "family" in d}
+                     if c["conflicts"] != "unknown" else set() for cid, c in cands.items()}
 
     def conflicting(a, b) -> bool:
         return (b in conflict_ids[a] or cands[b]["family"] in conflict_fams[a]
@@ -8476,6 +8494,8 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
 
     def block(code, detail):
         blocked.append({"code": code, "detail": detail})
+    if catalogue["qualification"] == "unreviewed":
+        block("CATALOGUE_UNREVIEWED", "discovery metadata is not a reviewed replacement or installation decision")
     budgets = req["budgets"]
     for key, have in (("vram_mib", hw["vram_mib"]), ("ram_mib", hw["ram_mib"]), ("disk_mib", hw["disk_free_mib"])):
         if budgets[key] > have:
@@ -8493,7 +8513,7 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
     for cid, c in sorted(cands.items()):
         reasons[cid] = plan_static_reasons(c, req)
         obligations[cid], optional_skipped[cid] = [], []
-        for j, dep in enumerate(c["dependencies"]):
+        for j, dep in enumerate(c["dependencies"] if c["dependencies"] != "unknown" else []):
             alts, bad = [], []
             for ref in dep["any_of"]:
                 other = cands.get(ref["id"])
@@ -8708,8 +8728,10 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
             "RUNTIME_NOT_QUALIFIED: no frame time, stability or runtime PASS follows from a plan"]
     if catalogue["qualification"] == "synthetic":
         gaps.append("CATALOGUE_SYNTHETIC: example data; never acquire or install from this plan")
-    else:
+    elif catalogue["qualification"] == "owner-reviewed":
         gaps.append("CATALOGUE_REVIEW_DECLARED: the owner review is stated by the catalogue, not verified by the planner")
+    else:
+        gaps.append("CATALOGUE_UNREVIEWED: discovery metadata only; no catalogue review is claimed")
     documented = [cid for cid in order if cands[cid]["runtime"]["status"] == "documented"]
     if documented:
         gaps.append("RUNTIME_DOCUMENTED_ONLY: " + ", ".join(documented))
@@ -8837,23 +8859,23 @@ def plan_write(path: Path, data: bytes, input_ids: set):
     report().output(path)
 
 
-def plan_destinations(args):
+def plan_destinations(args, input_labels=("candidates", "request", "hardware")):
     """Check the --out and --report destinations of plan-new-modlist before any input is read: never inside --target-mo2,
     never an input, never each other, never a link or a hard-linked file. main() gets the report writer only once the report
     destination has passed, so a refused report is never written, not even by the final report. Every path is first checked
     for a refused Windows spelling, before either writer exists."""
-    for label in ("report", "out", "target_mo2", "candidates", "request", "hardware"):
+    for label in ("report", "out", "target_mo2") + input_labels:
         text = getattr(args, label, None)
         problem = _plan_path_spelling(str(text)) if text else None
         if problem:
             raise ModopsError("PLAN_PATH_UNSUPPORTED", f"--{label.replace('_', '-')} {problem}; use an ordinary path")
     if os.name == "nt":
-        roots = {_plan_namespace_root(text) for label in ("report", "out", "target_mo2", "candidates", "request", "hardware")
+        roots = {_plan_namespace_root(text) for label in ("report", "out", "target_mo2") + input_labels
                  if (text := getattr(args, label, None))}
         if len(roots) > 1:
             raise ModopsError("PLAN_PATH_UNSUPPORTED", "all paths must resolve within local-drive namespaces or within one "
                               "UNC share; cross-namespace aliases cannot be verified, so neither output is written")
-    inputs = [(label, Path(getattr(args, label))) for label in ("candidates", "request", "hardware")]
+    inputs = [(label, Path(getattr(args, label))) for label in input_labels]
     input_ids = {fid for _, p in inputs if (fid := _plan_file_id(p))}
     target = Path(args.target_mo2).resolve() if args.target_mo2 else None
 
@@ -8903,6 +8925,103 @@ def cmd_plan_new_modlist(args):
         report().add(gap.split(":")[0], "warn", args.out, gap)
     print(f"{args.out}: SELECTED {len(plan['install_order'])} candidates; the plan authorizes no download or install "
           f"({len(plan['gaps'])} open gaps listed in the plan)")
+
+
+# ---------------------------------------------------------------- candidate-intake
+# Local, captured Nexus MCP metadata -> an explicitly UNREVIEWED planner catalogue. Never fetches or qualifies a mod.
+
+NEW_CANDIDATE_OBSERVATIONS = "modops.nexus-candidate-observations.v1"
+
+
+def candidate_intake(data, binding: dict) -> dict:
+    """Import identities, not judgments. Family/category and file selection are caller proposals. Empty API requirements
+    do not establish no dependencies. A captured source hash binds bytes, not their authenticity or their currentness."""
+    _pv_obj(data, "observations", ("schema", "id", "observed_on", "entries"))
+    if data["schema"] != NEW_CANDIDATE_OBSERVATIONS:
+        _pv_fail("observations.schema", f"must be {NEW_CANDIDATE_OBSERVATIONS}")
+    _pv_id(data["id"], "observations.id")
+    _pv_date(data["observed_on"], "observations.observed_on")
+    if not isinstance(data["entries"], list) or not 1 <= len(data["entries"]) <= 50:
+        _pv_fail("observations.entries", "must contain 1 to 50 explicit file selections")
+    _pv_str(binding["sha256"], "observations binding", re.compile(r"[0-9a-f]{64}"))
+    candidates = []
+    for i, entry in enumerate(data["entries"]):
+        w = f"observations.entries[{i}]"
+        _pv_obj(entry, w, ("mod", "files", "file_id", "family", "categories"))
+        _pv_id(entry["family"], f"{w}.family")
+        _pv_list(entry["categories"], f"{w}.categories", 64, _pv_id, 1)
+        mod, listing = entry["mod"], entry["files"]
+        if not isinstance(mod, dict) or not isinstance(listing, dict):
+            _pv_fail(w, "mod and files must be decoded nexus_mod/nexus_mod_files payloads")
+        mid = _pv_int(mod.get("modId"), f"{w}.mod.modId", 1, 2 ** 31 - 1)
+        _pv_int(listing.get("mod_id"), f"{w}.files.mod_id", 1, 2 ** 31 - 1)
+        page = f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}"
+        if listing["mod_id"] != mid or mod.get("url") != page:
+            _pv_fail(w, "mod/listing identity or Skyrim SE page does not match")
+        if mod.get("status") != "published":
+            _pv_fail(w, "only published mod observations may be imported")
+        fid = _pv_int(entry["file_id"], f"{w}.file_id", 1, 2 ** 31 - 1)
+        files = listing.get("files")
+        if not isinstance(files, list) or not 1 <= len(files) <= 5000:
+            _pv_fail(w, "files.files must contain 1 to 5000 file records")
+        seen, selected = set(), None
+        for f in files:
+            if not isinstance(f, dict):
+                _pv_fail(w, "each file record must be an object")
+            file_id = _pv_int(f.get("fileId"), f"{w}.files.fileId", 1, 2 ** 31 - 1)
+            if file_id in seen:
+                _pv_fail(w, "duplicate file id in observation")
+            seen.add(file_id)
+            if file_id == fid:
+                selected = f
+        if selected is None:
+            _pv_fail(w, "selected file is absent from the captured listing")
+        if selected.get("category") not in ("MAIN", "UPDATE", "OPTIONAL", "MISCELLANEOUS"):
+            _pv_fail(w, "selected file is not in a current Nexus file category")
+        if selected.get("url") != nexus_file_url(mid, fid):
+            _pv_fail(w, "selected file URL does not match its mod and file id")
+        _pv_date(selected.get("date"), f"{w}.file.date")
+        if selected["date"] > data["observed_on"]:
+            _pv_fail(w, "file date is later than the stated observation date")
+        # Storage paths/null are not archive identities; do not invent a name or derive one from a display label.
+        archive = selected.get("archive")
+        if archive is not None:
+            _pv_file_name(archive, f"{w}.file.archive", archive=True)
+        version = _pv_version(selected.get("version"), f"{w}.file.version")
+        name = _pv_file_name(mod.get("name"), f"{w}.mod.name")
+        candidates.append({
+            "id": f"nexus.{mid}.{fid}", "name": name, "version": version,
+            "family": entry["family"], "categories": list(entry["categories"]),
+            "source": {"community": "nexus", "page_url": page, "release": version, "file_id": str(fid),
+                       "file_name": archive if archive is not None else "unknown", "sha256": "unknown", "hash_trust": "unverified",
+                       "retrieval": {"route": "nexus", "game": "skyrimspecialedition", "mod_id": mid, "file_id": fid}},
+            "rights": {"acquire": "unknown", "modify": "unknown", "translate": "unknown", "redistribute": "unknown", "evidence": []},
+            "cost": "unknown", "runtime": {"supports": [], "status": "unknown", "evidence": []},
+            "skse": {"plugins": "unknown", "status": "unknown", "evidence": []},
+            "install": {"fomod": "unknown", "choose": []}, "resources": "unknown", "ranking": "unreviewed",
+            "localization": {"zh_tw": "unknown"}, "dependencies": "unknown", "conflicts": "unknown", "generators": "unknown"})
+    out = {"schema": NEW_PLAN_CANDIDATES,
+           "catalogue": {"id": data["id"], "qualification": "unreviewed", "reviewed_on": "unknown",
+                         "evidence": [f"Captured observation SHA256 {binding['sha256']}; stated observed_on {data['observed_on']}; "
+                                      "unverified source metadata; family/categories and file choices are proposals, not reviewed equivalence"]},
+           "candidates": candidates}
+    plan_candidates(out)
+    return out
+
+
+def candidate_intake_destinations(args):
+    plan_destinations(args, ("observations",))
+
+
+def cmd_candidate_intake(args):
+    if not hasattr(args, "write_out"):
+        candidate_intake_destinations(args)
+    data, binding = plan_input(args.observations, "observations", allow_null=True)
+    report().inputs[str(args.observations)] = binding["sha256"]
+    catalogue = candidate_intake(data, binding)
+    args.write_out(catalogue)
+    report().human("CATALOGUE_UNREVIEWED", "captured identities only; complete evidence review before planning any installation")
+    print(f"{args.out}: {len(catalogue['candidates'])} unreviewed candidates; planner will BLOCK, nothing acquired or installed")
 
 
 # ---------------------------------------------------------------- acquire-new-modlist
@@ -19479,6 +19598,11 @@ def main(argv=None):
     p = sub.add_parser("plan-modlist"); p.add_argument("--catalog", required=True); p.add_argument("--out", required=True)
     p.add_argument("--hardware", help="hardware JSON (default: detect now)"); p.add_argument("--tier", choices=list(TIER_RESOLUTIONS))
     p.set_defaults(func=cmd_plan_modlist)
+    p = sub.add_parser("candidate-intake", help="import saved Nexus observations as a blocked, unreviewed planner catalogue; no network")
+    p.add_argument("--observations", required=True, help="modops.nexus-candidate-observations.v1 JSON with explicit file selections")
+    p.add_argument("--out", required=True, help="unreviewed modops.new-modlist-candidates.v1 JSON")
+    p.add_argument("--target-mo2", help="optional MO2 instance to protect from output writes; no profile is inspected")
+    p.set_defaults(func=cmd_candidate_intake, guard=candidate_intake_destinations)
     p = sub.add_parser("plan-new-modlist", help="plan a new modlist from reviewed candidates, a request and hardware; plans only")
     p.add_argument("--candidates", required=True, help="modops.new-modlist-candidates.v1 JSON")
     p.add_argument("--request", required=True, help="modops.new-modlist-request.v1 JSON")
