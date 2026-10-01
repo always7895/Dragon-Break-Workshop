@@ -7,13 +7,13 @@ It does **not** change anything. It takes no lock, extracts nothing, installs, g
 **No production catalogue exists.** Every trial in `tests/test_modops_newaudit.py` is installed by the real planner, acquirer and installer from invented synthetic archives in a temporary folder.
 
 ```powershell
-python tools/modops.py --report audit.json audit-new-trial --target-mo2 <MO2> --receipt <MO2>\modops\new-installs\<id>\receipt.json [--plan plan.json] [--candidates candidates.json] [--max-files 2000000] [--max-hash-mib 1048576]
+python tools/modops.py --report audit.json audit-new-trial --target-mo2 <MO2> --receipt <MO2>\modops\new-installs\<id>\receipt.json [--plan plan.json] [--candidates candidates.json] [--max-files 2000000] [--max-hash-mib 1048576] [--record-overrides]
 ```
 
 | Exit | Meaning |
 |---|---|
 | 0 | PASS: the receipt, its journal, every installed byte and the trial profile agree, no loose-file overlap needs a person, and every conflict layer the audit cannot analyse is proven not to apply. Still not a conflict-resolution, runtime or acceptance PASS |
-| 3 | NEEDS_HUMAN: integrity holds, but something needs a decision: differing loose-file overlaps, BSA/BA2 archives or two or more plugins (record conflicts are not parsed), a rewritten `meta.ini`, files in `overwrite`, an unknown profile entry, and similar. `human_actions` lists each kind once with its count |
+| 3 | NEEDS_HUMAN: integrity holds, but something needs a decision: differing loose-file overlaps, BSA/BA2 archives or two or more plugins (record semantics remain unanalysed; optional raw override chains are diagnostic only), a rewritten `meta.ini`, files in `overwrite`, an unknown profile entry, and similar. `human_actions` lists each kind once with its count |
 | 1 | FAIL: an input, the receipt, its journal, an installed byte, the profile or the plugin order is not what the receipt says, cannot be read, or changed during the audit |
 
 The audit never exits 5: it rolls nothing back.
@@ -94,6 +94,9 @@ A refused report is never written. After the guard, refusals of the receipt or i
    - **The active plugin set against the auditor's own discovery**, before any dependency or order check. Every plugin found in the installed bytes must be active in `plugins.txt` (`AUDIT_PLUGIN_NOT_ACTIVE`). Every active non-base plugin must be one of them (`AUDIT_PLUGIN_NOT_INSTALLED`). This holds whatever the receipt lists: a receipt and journal forged to leave a plugin out cannot make that installed plugin inactive and pass, even with the bound originals.
    - Against the active order: one mod per plugin name, no base master replacement, and every master a base master or a trial plugin of the same mod or one of its plan dependencies, active before its dependent. A master-flagged plugin may not need a non-master.
    - With the bound originals: declared `skse_plugins` and plugin counts (plan), and declared SKSE plugins, variant families and declared conflicts (candidates) against what is installed (`AUDIT_DECLARATION_MISMATCH`, `AUDIT_DECLARED_CONFLICT`).
+   - With `--record-overrides`, bounded full-plugin reads (charged to the same hash budget and checked against inventory SHA256) parse records from uniquely receipt-known active trial plugins in actual profile order. Game/CCC/external plugin files and BSA/BA2 contents are not parsed. Each plugin is limited to 128 MiB, each decompressed record to 64 MiB and total decoded record payload to 256 MiB. A shared 250,000-occurrence budget is checked before allocating record/group headers or subrecord entries. Size/count limits and unsupported or malformed records stop the projection diagnostically; they are not silently skipped.
+   - Chains group by canonical origin plugin plus 24-bit object ID, resolving on-disk FormID high-byte indices through each file's TES4 MAST list (not runtime FE/light indices). The report gives provider plugin/mod, digest, record type, full flags and deleted flag, raw differing subrecord signatures and last observed trial provider; flag and type differences are named in `raw_differing_fields` as `record_flags` and `record_type`; changed subrecord ordering is `subrecord_order`. They are diagnostic only. It does not disclose field values. At most 2,000 chains are returned; `chain_count`, `returned_chain_count` and `truncated` make coverage explicit. Ordered raw subrecord occurrences are compared; embedded FormIDs/string IDs are not normalized, and byte differences do not establish semantic conflict.
+   - The projection status is `RAW_CHAINS_ONLY`; it never makes `record_layer` PASS or broadens audit acceptance. `AUDIT_RECORD_SEMANTICS_NOT_ANALYSED` remains a NEEDS_HUMAN action. Origins outside the receipt-known active trial, including base-game/CCC/external files, are explicit gaps. This does not name a complete game winner, establish compatibility or CTD cause, validate a patch, or establish runtime readiness.
 8. **Loose-file layer** (below).
 9. **The rest of the instance.**
    - Files in `overwrite` sit above every mod in MO2 (`AUDIT_OVERWRITE_ACTIVE`, with how many cover a trial file).
@@ -101,7 +104,7 @@ A refused report is never written. After the guard, refusals of the receipt or i
    - Folders that carry this installation's suffix without a receipt record are listed by name only and never adopted (`AUDIT_FOREIGN_SUFFIX`).
 10. **Second reading.** Everything the verdict rests on is read again, charged again, and must match the first reading:
     - the profile, with its folder id checked first;
-    - every verified mod folder: the same plain folder object, names, sizes and times;
+    - every verified mod folder: the same plain folder object, names, sizes and times; any separately parsed record plugin is also re-read and re-hashed against its first inventory-verified digest;
     - the receipt;
     - the state folder: its id, every entry name, every attempt folder's id, and the SHA256 of every attempt journal, or its absence. An attempt that appears, a journal that appears, and a changed journal of another attempt are all changes;
     - the optional `--plan` and `--candidates`;
@@ -113,11 +116,11 @@ A refused report is never written. After the guard, refusals of the receipt or i
 
     | What changed | Set to FAIL | Set to `INVALIDATED` (unless already FAIL, not evaluated or not supplied) |
     |---|---|---|
-    | receipt, journals, state folder, `--plan`, `--candidates` | `input_integrity` | `content_integrity`, `profile`, `plugin_order`, `loose_layer`, `container_layer`, `record_layer`, `plan_mapping`, `candidate_declarations` |
-    | the profile | `profile` | `plugin_order`, `loose_layer` |
-    | a mod folder, or a file changed after verification | `content_integrity` | `plugin_order`, `loose_layer`, `container_layer`, `record_layer`, `plan_mapping`, `candidate_declarations` |
-    | `ModOrganizer.ini` | none | `content_integrity`, `profile`, `plugin_order`, `loose_layer`, `container_layer`, `record_layer` |
-    | `overwrite` | none | `loose_layer` |
+    | receipt, journals, state folder, `--plan`, `--candidates` | `input_integrity` | `content_integrity`, `profile`, `plugin_order`, `loose_layer`, `container_layer`, `record_layer`, `plan_mapping`, `candidate_declarations`, any `record_overrides` projection |
+    | a mod folder, or a file changed after verification | `content_integrity` | `plugin_order`, `loose_layer`, `container_layer`, `record_layer`, `plan_mapping`, `candidate_declarations`, any `record_overrides` projection |
+    | `ModOrganizer.ini` | none | `content_integrity`, `profile`, `plugin_order`, `loose_layer`, `container_layer`, `record_layer` and any `record_overrides` projection |
+    | the profile | `profile` | `plugin_order`, `loose_layer`, `record_layer` and any `record_overrides` projection |
+    | `overwrite` | none | `loose_layer`, any `record_overrides` projection |
     | the `mods` or `profiles` listing | none | none (the overall result is still FAIL) |
 
     The first observations stay in the report as diagnostics only. `invalidated` names what changed and the statuses before invalidation, and the gaps add `OBSERVATIONS_INVALIDATED`.
@@ -179,14 +182,14 @@ The `audit` section of the report keeps these apart:
 | `plugin_order` | `PASS`, `FAIL`, `NOT_EVALUATED`, `INVALIDATED` |
 | `loose_layer` | `NO_OVERLAP`, `IDENTICAL_OVERLAPS_ONLY`, `NEEDS_HUMAN`, `NOT_EVALUATED` (not evaluated when any content check failed), `INVALIDATED` |
 | `container_layer` | `NOT_APPLICABLE` (the verified inventories hold no `.bsa`/`.ba2`), `NOT_ANALYSED` (they do; their contents are not parsed), `INVALIDATED` |
-| `record_layer` | `NOT_APPLICABLE` (at most one trial plugin, so no record conflict between trial plugins), `NOT_ANALYSED` (two or more; records are not parsed), `INVALIDATED` |
+| `record_layer` | `NOT_APPLICABLE` (at most one trial plugin), `NOT_ANALYSED` (record semantics remain unanalysed, even when raw diagnostics are enabled), `INVALIDATED` |
 | `plan_mapping`, `candidate_declarations` | `CHECKED`, `NOT_SUPPLIED`, `INVALIDATED` |
-
-`INVALIDATED` means that something the verdict rests on changed, or could not be read again, during the audit (step 10). The earlier verdict is kept only under `invalidated.statuses_before`, and it may not be relied on.
 | `global_conflict_analysis` | always `INCOMPLETE` |
 | `runtime` | always `NOT_QUALIFIED` |
 
-`result` is `PASS`, `NEEDS_HUMAN`, `FAIL`, or `STOPPED` when a refusal ended the audit early. The section also holds the receipt and journal binding, producer and auditor builds, per-mod file counts and `meta.ini` state, the profile observation, the active plugin order, every overlap (up to 20,000, with counts over all of them), archives found and the instance observations.
+`INVALIDATED` means that something the verdict rests on changed, or could not be read again, during the audit (step 10). The earlier verdict is kept only under `invalidated.statuses_before`, and it may not be relied on.
+
+With `--record-overrides`, `record_overrides.status` is `RAW_CHAINS_ONLY`, `NOT_ANALYSED`, or `INVALIDATED`; it never changes audit acceptance. Profile, content, input, MO2.ini or overwrite drift invalidates the projection. `result` is `PASS`, `NEEDS_HUMAN`, `FAIL`, or `STOPPED` when a refusal ended the audit early. The section also holds the receipt and journal binding, producer and auditor builds, per-mod file counts and `meta.ini` state, the profile observation, the active plugin order, every overlap (up to 20,000, with counts over all of them), archives found and the instance observations.
 
 The gaps always include `RUNTIME_NOT_QUALIFIED`, `CONFLICT_RESOLUTION_NOT_PERFORMED`, `GAME_DATA_NOT_INVENTORIED` (the game's own Data folder is the lowest layer and is not read), `RECEIPT_NOT_AUTHENTICATED` and `HASH_IS_NOT_AUTHENTICITY`. Where they apply, they also include `CONTAINERS_NOT_PARSED`, `RECORDS_NOT_ANALYSED`, `SCRIPT_SEMANTICS_NOT_ANALYSED`, `NATIVE_BEHAVIOUR_NOT_ANALYSED`, the two optional-input gaps, `METADATA_REWRITE_UNQUALIFIED`, `PROFILE_INI_UNQUALIFIED` and `PROFILE_INI_NOT_SEEDED`. An unanalysed layer is never read as "last one wins"; it blocks any claim about that layer.
 

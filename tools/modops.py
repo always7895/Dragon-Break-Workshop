@@ -11706,7 +11706,7 @@ AUDIT_EVENTS = {"BEGIN": ("event", "schema", "install_id", "attempt", "plan_sha2
 # What a changed observation at the second reading makes FAIL, and which layer verdicts it invalidates
 AUDIT_DRIFT = {"input": ("input_integrity", ("content_integrity", "profile", "plugin_order", "loose_layer", "container_layer",
                                              "record_layer", "plan_mapping", "candidate_declarations")),
-               "profile": ("profile", ("plugin_order", "loose_layer")),
+               "profile": ("profile", ("plugin_order", "loose_layer", "record_layer")),
                "content": ("content_integrity", ("plugin_order", "loose_layer", "container_layer", "record_layer", "plan_mapping",
                                                  "candidate_declarations")),
                "mo2_ini": (None, ("content_integrity", "profile", "plugin_order", "loose_layer", "container_layer", "record_layer")),
@@ -17677,6 +17677,180 @@ def audit_receipt(args, doc: dict, hashes: list) -> tuple:
     return mo2, receipt, sha, rpath, iid
 
 
+def audit_record_stream(data: bytes, plugin_name: str, masters: list, record_limit: list,
+                        decoded_limit: list | None = None, object_limit: list | None = None) -> list:
+    """Read loose SSE records into canonical origin keys; subrecord comparisons remain raw bytes."""
+    if decoded_limit is None:
+        decoded_limit = [256 * 1024 * 1024]
+    if object_limit is None:
+        object_limit = [250000]
+
+    def reserve():
+        object_limit[0] -= 1
+        if object_limit[0] < 0:
+            raise ValueError("record diagnostic exceeds 250000 header/subrecord occurrences")
+
+    if len(data) > 128 * 1024 * 1024:
+        raise ValueError("record plugin exceeds 128 MiB diagnostic limit")
+    if len(data) < 24 or data[:4] != b"TES4":
+        raise ValueError("not a TES4 plugin")
+    header_size = struct.unpack_from("<I", data, 4)[0]
+    if header_size > len(data) - 24:
+        raise ValueError("TES4 header exceeds file")
+    header, parsed_masters, pos, extended = data[24:24 + header_size], [], 0, None
+    while pos < len(header):
+        reserve()
+        if len(header) - pos < 6:
+            raise ValueError("truncated TES4 subrecord header")
+        sig, size = header[pos:pos + 4], struct.unpack_from("<H", header, pos + 4)[0]
+        if sig == b"XXXX":
+            if extended is not None or len(header) - pos < 10 or size != 4:
+                raise ValueError("malformed XXXX subrecord")
+            extended = struct.unpack_from("<I", header, pos + 6)[0]
+            pos += 10
+            continue
+        if extended is not None:
+            size, extended = extended, None
+        if size > len(header) - pos - 6:
+            raise ValueError(f"truncated TES4 subrecord {sig!r}")
+        value = header[pos + 6:pos + 6 + size]
+        if sig == b"MAST":
+            parsed_masters.append(value.rstrip(b"\0").decode("cp1252"))
+        pos += 6 + size
+    if extended is not None:
+        raise ValueError("dangling TES4 XXXX subrecord")
+    if parsed_masters != masters:
+        raise ValueError("MAST list differs from verified plugin facts")
+    rows, end, stack = [], 24 + header_size, [len(data)]
+    while stack:
+        boundary = stack[-1]
+        if end == boundary:
+            stack.pop()
+            continue
+        if end > boundary or boundary - end < 24:
+            raise ValueError("truncated record or GRUP header")
+        reserve()
+        sig, size = data[end:end + 4], struct.unpack_from("<I", data, end + 4)[0]
+        if sig == b"GRUP":
+            group_end = end + size
+            if size < 24 or group_end > boundary:
+                raise ValueError("invalid GRUP size")
+            stack.append(group_end)
+            end += 24
+            continue
+        rec_end = end + 24 + size
+        if rec_end > boundary:
+            raise ValueError(f"record {sig!r} exceeds container")
+        flags, fid = struct.unpack_from("<II", data, end + 8)
+        index, object_id = fid >> 24, fid & 0xFFFFFF
+        if index > len(masters):
+            raise ValueError(f"FormID index {index:02X} is not mapped by MAST")
+        origin = plugin_name if index == len(masters) else masters[index]
+        payload = data[end + 24:rec_end]
+        if flags & 0x00040000:
+            if len(payload) < 4:
+                raise ValueError("compressed record has no size prefix")
+            expected = struct.unpack_from("<I", payload)[0]
+            if expected > 64 * 1024 * 1024 or expected > decoded_limit[0]:
+                raise ValueError("compressed record exceeds diagnostic decoded-byte limit")
+            dec = zlib.decompressobj()
+            payload = dec.decompress(payload[4:], expected + 1)
+            if len(payload) != expected or not dec.eof or dec.unused_data:
+                raise ValueError("compressed record size or stream is invalid")
+        decoded_limit[0] -= len(payload)
+        if decoded_limit[0] < 0:
+            raise ValueError("records exceed 256 MiB diagnostic decoded-byte limit")
+        fields, p, big = [], 0, None
+        while p < len(payload):
+            reserve()
+            if len(payload) - p < 6:
+                raise ValueError("truncated subrecord header")
+            fsig, flen = payload[p:p + 4], struct.unpack_from("<H", payload, p + 4)[0]
+            if fsig == b"XXXX":
+                if big is not None or len(payload) - p < 10 or flen != 4:
+                    raise ValueError("malformed XXXX subrecord")
+                big = struct.unpack_from("<I", payload, p + 6)[0]
+                p += 10
+                continue
+            if big is not None:
+                flen, big = big, None
+            if flen > len(payload) - p - 6:
+                raise ValueError(f"truncated subrecord {fsig!r}")
+            fields.append((fsig.decode("ascii"), payload[p + 6:p + 6 + flen]))
+            p += 6 + flen
+        if big is not None:
+            raise ValueError("dangling XXXX subrecord")
+        record_limit[0] -= 1
+        if record_limit[0] < 0:
+            raise ValueError("record count exceeds audit file budget")
+        rows.append({"origin": origin, "object": object_id, "type": sig.decode("ascii"),
+                     "flags": flags, "deleted": bool(flags & 0x20), "fields": fields})
+        end = rec_end
+    return rows
+
+
+def audit_record_projection(verified: list, facts: dict, active: list, hashes: list, limit: list, digests: dict) -> dict:
+    """Parse receipt-known active plugins in actual order and bind every parsed byte observation to inventory."""
+    providers, gaps = {}, []
+    decoded_limit, object_limit = [256 * 1024 * 1024], [250000]
+    by_plugin = {}
+    for v in verified:
+        for plugin in facts[v["id"]]["plugins"]:
+            by_plugin.setdefault(name_key(plugin["name"]), []).append((v, plugin))
+    for name in active:
+        matches = by_plugin.get(name_key(name), [])
+        if len(matches) != 1:
+            gaps.append(f"{name}: {'not receipt-known' if not matches else 'duplicate provider'}")
+            continue
+        v, plugin = matches[0]
+        rel = plugin["name"]
+        size, expected = v["inventory"][rel]
+        if size > 128 * 1024 * 1024:
+            raise ValueError(f"{name}: record plugin exceeds 128 MiB diagnostic limit")
+        path = v["path"] / rel
+        digests[(v["folder"], rel)] = (path, size, expected)
+        raw = audit_read(path, hashes, size, f"record plugin {name}")
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != expected:
+            raise _AuditChanged(f"{name} differs from verified inventory")
+        for row in audit_record_stream(raw, plugin["name"], plugin["masters"], limit, decoded_limit, object_limit):
+            row["plugin"], row["mod"] = plugin["name"], v["folder"]
+            providers.setdefault((name_key(row["origin"]), row["object"]), []).append(row)
+    chains = []
+    for (_, obj), chain in sorted(providers.items()):
+        if len(chain) < 2:
+            continue
+        previous, differences = chain[0]["fields"], set()
+        for row in chain[1:]:
+            def grouped(fields):
+                out = {}
+                for sig, digest in fields:
+                    out.setdefault(sig, []).append(digest)
+                return out
+            left, right = grouped(previous), grouped(row["fields"])
+            differences.update(sig for sig in set(left) | set(right) if left.get(sig) != right.get(sig))
+            if [sig for sig, _ in previous] != [sig for sig, _ in row["fields"]]:
+                differences.add("subrecord_order")
+            if row["flags"] != chain[0]["flags"]:
+                differences.add("record_flags")
+            if row["type"] != chain[0]["type"]:
+                differences.add("record_type")
+            previous = row["fields"]
+        chains.append({"origin_form_id": f"{chain[0]['origin']}|{obj:06X}", "record_type": chain[-1]["type"],
+                       "providers": [{"plugin": row["plugin"], "mod": row["mod"], "sha256": digests[
+                           (row["mod"], row["plugin"])][2], "record_type": row["type"], "flags": row["flags"],
+                           "deleted": row["deleted"]} for row in chain],
+                       "raw_differing_fields": sorted(differences), "last_observed_provider": chain[-1]["plugin"]})
+    known = {name_key(n) for n in active}
+    origins = {name_key(row["origin"]): row["origin"] for chain in providers.values() for row in chain}
+    for origin_key, origin in sorted(origins.items()):
+        if origin_key not in known:
+            gaps.append(f"{origin}: origin plugin file is outside the receipt-known active trial (base-game/CCC/external source not observed)")
+    return {"status": "RAW_CHAINS_ONLY", "chains": chains[:2000], "chain_count": len(chains),
+            "returned_chain_count": min(len(chains), 2000), "truncated": len(chains) > 2000, "gaps": gaps,
+            "note": "raw field occurrence bytes only; no semantic equality, complete game winner, patch correctness or runtime readiness"}
+
+
 def audit_run(args):
     """The audit behind cmd_audit_new_trial, in this order: the receipt (location, serialization, shape); the trial
     profile's first snapshot; the state folder and the receipt's journal binding; the optional original inputs; every
@@ -17750,7 +17924,7 @@ def audit_run(args):
         closure[m["id"]] = set(m["after"]).union(*(closure[a] for a in m["after"]))
     active = audit_profile(before, receipt, notes, doc)
     st["profile"] = "FAIL" if doc["profile"]["errors"] else "NEEDS_HUMAN" if doc["profile"]["decisions"] else "PASS"
-    facts, late, generation_info = {}, [], {}
+    facts, late, generation_info, record_digests = {}, [], {}, {}
     if content_ok:
         for v in verified:
             plugins, skse, bad, changed = audit_facts(v["path"], v["inventory"], hashes)
@@ -17782,11 +17956,36 @@ def audit_run(args):
         plugin_count = sum(len(f["plugins"]) for f in facts.values())
         doc["containers"] = containers
         st["container_layer"] = "NOT_ANALYSED" if containers else "NOT_APPLICABLE"
-        st["record_layer"] = "NOT_ANALYSED" if plugin_count > 1 else "NOT_APPLICABLE"
+        if getattr(args, "record_overrides", False):
+            st["record_layer"] = "NOT_ANALYSED"
+            notes.human("AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", "record override diagnostics",
+                        "raw chains only; semantic conflict analysis, patch correctness and runtime implications remain unanalysed")
+            if st["profile"] != "PASS" or st["plugin_order"] != "PASS":
+                doc["record_overrides"] = {"status": "NOT_ANALYSED", "chains": [], "chain_count": 0,
+                                            "returned_chain_count": 0, "truncated": False,
+                                            "gaps": ["actual profile and plugin order are not qualified"]}
+                notes.human("AUDIT_RECORD_ORDER_UNQUALIFIED", "actual plugin order",
+                            "record chains require a verified actual profile order; receipt order is not substituted")
+            else:
+                try:
+                    record_report = audit_record_projection(verified, facts, active, hashes, budget, record_digests)
+                    doc["record_overrides"] = record_report
+                    if record_report["gaps"]:
+                        notes.human("AUDIT_RECORD_ORIGIN_GAPS", "; ".join(record_report["gaps"][:6]),
+                                    "origin/source files outside uniquely receipt-known active plugins are excluded")
+                except (ValueError, zlib.error, _AuditChanged, _AuditShape, OSError) as exc:
+                    if isinstance(exc, (_AuditChanged, _AuditShape, OSError)):
+                        late.append(f"record projection: {type(exc).__name__}: {str(exc)[:200]}")
+                    doc["record_overrides"] = {"status": "NOT_ANALYSED", "chains": [], "chain_count": 0,
+                                                "returned_chain_count": 0, "truncated": False,
+                                                "gaps": [f"{type(exc).__name__}: {str(exc)[:200]}"]}
+                    notes.human("AUDIT_RECORDS_NOT_ANALYSED", "record stream", f"bounded parsing stopped ({type(exc).__name__})")
+        else:
+            st["record_layer"] = "NOT_ANALYSED" if plugin_count > 1 else "NOT_APPLICABLE"
         if containers:
             notes.human("AUDIT_CONTAINERS_NOT_PARSED", f"{len(containers)} archives", "BSA/BA2 contents are not listed or compared "
                         "here; they can collide with loose files and with each other (" + ", ".join(containers[:6]) + ")")
-        if plugin_count > 1:
+        if plugin_count > 1 and not getattr(args, "record_overrides", False):
             notes.human("AUDIT_RECORDS_NOT_ANALYSED", f"{plugin_count} plugins", "record conflicts between the trial's plugins "
                         "are not parsed here; no record-level PASS follows from this audit")
     seen_instance = audit_instance_observe(mo2, budget, hashes)
@@ -17816,6 +18015,9 @@ def audit_run(args):
     again("profile", f"profiles/{profile}", lambda: audit_profile_snapshot(pdir, pid, final, hashes), before)
     for v in verified:
         again("content", f"mods/{v['folder']}", lambda v=v: audit_tree_again(v["path"], v["dir_id"], final), v["walk"])
+    for (folder, rel), (path, size, digest) in record_digests.items():
+        again("content", f"record plugin mods/{folder}/{rel}",
+              lambda path=path, size=size, rel=rel: hashlib.sha256(audit_read(path, hashes, size, f"record recheck {rel}")).hexdigest(), digest)
     for (folder, rel), expected in generation_info.items():
         v = next(v for v in verified if v["folder"] == folder)
         def reread_generation_info(v=v, rel=rel):
@@ -17876,6 +18078,9 @@ def audit_invalidate(doc: dict, drift: dict, limited: list, notes: _AuditNotes):
             if st[key] not in ("FAIL", "NOT_EVALUATED", "NOT_SUPPLIED", "INVALIDATED"):
                 was.setdefault(key, st[key])
                 st[key] = "INVALIDATED"
+    if "record_overrides" in doc and drift.keys() & {"input", "content", "profile", "mo2_ini", "overwrite"}:
+        doc["record_overrides"]["status"] = "INVALIDATED"
+        doc["record_overrides"]["invalidated_by"] = sorted(drift.keys() & {"input", "content", "profile", "mo2_ini", "overwrite"})
     if drift.keys() & {"content", "profile", "input"} and "generation_inputs" in doc:
         doc["generation_inputs"]["status"] = "INVALIDATED"
         doc["generation_inputs"]["verification"] = "INVALIDATED"
@@ -19681,6 +19886,7 @@ def main(argv=None):
     p.add_argument("--candidates", help="optional: the original candidates file whose bytes the receipt binds, for SKSE, family and conflict declarations")
     p.add_argument("--max-files", type=int, default=2000000, help="most folder entries inspected (default %(default)s)")
     p.add_argument("--max-hash-mib", type=int, default=1048576, help="most bytes hashed (default %(default)s MiB)")
+    p.add_argument("--record-overrides", action="store_true", help="report raw loose-plugin override chains; diagnostic only")
     p.set_defaults(func=cmd_audit_new_trial, guard=audit_destinations)
     p = sub.add_parser("materialize-trial-inputs", help="check or privately materialize receipt-bound lexical generator inputs")
     p.add_argument("--target-mo2", required=True)

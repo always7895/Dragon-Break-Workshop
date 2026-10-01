@@ -585,6 +585,8 @@ class UnchangedCodeTests(unittest.TestCase):
                    '            ni_fail(f"{prefix}_OUTPUT_UNSAFE", detail)\n')
     ADDED_MAIN = '            gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")\n'
     ADDED_MAIN_2 = '                gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")\n'
+    # Admit only this opt-in diagnostic parser line; all guards and remaining main bytes stay pinned.
+    ADDED_RECORDS = '    p.add_argument("--record-overrides", action="store_true", help="report raw loose-plugin override chains; diagnostic only")\n'
     # Later candidate-intake registration: admit exactly these parser bytes, not arbitrary main() changes.
     ADDED_INTAKE = ('    p = sub.add_parser("candidate-intake", help="import saved Nexus observations as a blocked, unreviewed planner catalogue; no network")\n'
                     '    p.add_argument("--observations", required=True, help="modops.nexus-candidate-observations.v1 JSON with explicit file selections")\n'
@@ -620,6 +622,8 @@ class UnchangedCodeTests(unittest.TestCase):
         self.assertEqual(parsers, 1)
         self.assertEqual(stripped.count(self.ADDED_INTAKE), 1)
         stripped = stripped.replace(self.ADDED_INTAKE, "", 1)
+        self.assertEqual(stripped.count(self.ADDED_RECORDS), 1)
+        stripped = stripped.replace(self.ADDED_RECORDS, "", 1)
         self.assertEqual(sha(stripped.encode("utf-8")), BASELINE_SOURCE_SHA256["main@HEAD"])
 
     def test_later_intake_registration_does_not_relax_guard_or_main_protection(self):
