@@ -304,6 +304,41 @@ def make_source(base: Path, files: dict) -> dict:
             "gaps": ["BASE_GAME_CLOSURE_NOT_QUALIFIED", "CONTAINERS_REFUSED_NOT_ANALYSED"]}
 
 
+def generation_temp_parent():
+    """Use the runner-owned scratch directory, not NetworkService's long profile TEMP.
+
+    Only generation fixtures use this; product MAX_PATH checks and global temp
+    selection stay unchanged. Locally, tempfile keeps its normal default.
+    """
+    parent = os.environ.get("RUNNER_TEMP")
+    return parent if parent and os.path.isdir(parent) else None
+
+
+class GenerationTempTests(unittest.TestCase):
+    def test_runner_scratch_is_used_and_owned_child_can_be_cleaned(self):
+        with tempfile.TemporaryDirectory() as runner:
+            with mock.patch.dict(os.environ, {"RUNNER_TEMP": runner}), \
+                    mock.patch.object(tempfile, "gettempdir", side_effect=AssertionError("must not use profile TEMP")):
+                child = Path(tempfile.mkdtemp(prefix="gx-", dir=generation_temp_parent())).resolve()
+                try:
+                    self.assertEqual(child.parent, Path(runner).resolve())
+                    self.assertTrue(child.is_dir())
+                finally:
+                    shutil.rmtree(child)
+                self.assertFalse(child.exists())
+                self.assertTrue(Path(runner).is_dir())
+
+    def test_missing_empty_or_non_directory_runner_temp_uses_normal_default(self):
+        with tempfile.TemporaryDirectory() as parent:
+            file = Path(parent) / "file"
+            file.write_bytes(b"not a directory")
+            for value in ("", str(Path(parent) / "absent"), str(file)):
+                with self.subTest(value=value), mock.patch.dict(os.environ, {"RUNNER_TEMP": value}):
+                    self.assertIsNone(generation_temp_parent())
+            with mock.patch.dict(os.environ, {}, clear=True):
+                self.assertIsNone(generation_temp_parent())
+
+
 @unittest.skipUnless(WINDOWS, "generation contexts support 64-bit Windows on NTFS only")
 class GenBase(unittest.TestCase):
     """A committed synthetic tool root (real ensure-pandora over a small invented archive) and invented materialized inputs."""
@@ -311,7 +346,7 @@ class GenBase(unittest.TestCase):
     max_files_limit = 1000
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="gx-")).resolve()
+        self.tmp = Path(tempfile.mkdtemp(prefix="gx-", dir=generation_temp_parent())).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.case = Case()
         self.recipe = self.case.recipe
@@ -2411,7 +2446,9 @@ class CommandTests(MatFixture):
         self.trial()
         code, rep, text = self.mat("commit")
         self.assertEqual(code, 0, text)
-        self.gen = self.dir / "gen"
+        gen_parent = Path(tempfile.mkdtemp(prefix="gx-", dir=generation_temp_parent())).resolve()
+        self.addCleanup(shutil.rmtree, gen_parent, True)
+        self.gen = gen_parent / "gen"
 
     def gx(self, *extra, execute=False, gen=None, out=None, tool=None, report="ev/gen.json", patches=()):
         rp = self.dir / report
