@@ -1,7 +1,8 @@
 """Drive Skyrim quickly with a System-One vision model and a pre-authored scenario.
 
     <decider_dir>/.venv/Scripts/python.exe scripts/runtime/qa_pilot.py \\
-        scripts/runtime/scenarios/continue-walk-save.json --out <evidence dir>
+        scripts/runtime/scenarios/continue-walk-save.json --pid <game PID> --hwnd <game HWND> \\
+        --creation-filetime <exact process creation FILETIME integer> --out <evidence dir>
 
 The scenario is a small state machine written in advance. Each tick the pilot grabs one frame, asks every question of
 the current state in a single forward pass, and runs the action of the first rule answered with enough confidence:
@@ -24,7 +25,9 @@ import argparse
 import ctypes
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import time
 from ctypes import wintypes
 from pathlib import Path
@@ -44,8 +47,29 @@ BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}  # 
 IDLE_S = float(os.environ.get("MODOPS_QA_IDLE_S", "600"))
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 kernel32 = ctypes.WinDLL("kernel32")
 kernel32.GetTickCount.restype = wintypes.DWORD
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+
+class FILETIME(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+
+kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, ctypes.POINTER(FILETIME), ctypes.POINTER(FILETIME),
+                                     ctypes.POINTER(FILETIME), ctypes.POINTER(FILETIME)]
+TARGET_PID = None
+TARGET_HWND = None
+TARGET_CREATION_FILETIME = None
+TARGET_PROCESS_HANDLE = None
 
 
 class LASTINPUTINFO(ctypes.Structure):
@@ -143,13 +167,190 @@ def chord(keys, hold_ms):
         send(INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, 0xA | (0x1 if code > 0x7F else 0), 0, 0)))
 
 
+def bind_target(pid, hwnd, creation_filetime):
+    """Retain one process handle and bind it to the launch-observed creation FILETIME."""
+    global TARGET_PID, TARGET_HWND, TARGET_CREATION_FILETIME, TARGET_PROCESS_HANDLE
+    if isinstance(creation_filetime, bool) or not isinstance(creation_filetime, int) or creation_filetime <= 0:
+        return False
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    old = TARGET_PROCESS_HANDLE
+    TARGET_PID, TARGET_HWND, TARGET_CREATION_FILETIME, TARGET_PROCESS_HANDLE = pid, hwnd, creation_filetime, handle
+    if old:
+        kernel32.CloseHandle(old)
+    if not target_matches():
+        kernel32.CloseHandle(handle)
+        TARGET_PROCESS_HANDLE = None
+        return False
+    return True
+
+
+def close_target():
+    global TARGET_PROCESS_HANDLE
+    if TARGET_PROCESS_HANDLE:
+        kernel32.CloseHandle(TARGET_PROCESS_HANDLE)
+        TARGET_PROCESS_HANDLE = None
+
+
+def target_matches():
+    """Require the retained launch-bound process identity and exact window; never discover by title."""
+    if not TARGET_PID or not TARGET_HWND or not TARGET_PROCESS_HANDLE or not user32.IsWindow(TARGET_HWND):
+        return False
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(TARGET_HWND, ctypes.byref(pid))
+    if pid.value != TARGET_PID:
+        return False
+    created, exited, kernel, user = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+    code = wintypes.DWORD()
+    if not kernel32.GetProcessTimes(TARGET_PROCESS_HANDLE, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)):
+        return False
+    actual_creation = (created.dwHighDateTime << 32) | created.dwLowDateTime
+    return actual_creation == TARGET_CREATION_FILETIME and bool(kernel32.GetExitCodeProcess(TARGET_PROCESS_HANDLE, ctypes.byref(code)) and code.value == 259)
+
+
+def _print_window_rgb():
+    """Render only the bound HWND into a zeroed memory DIB; never read a display DC.
+
+    Pillow12.3 ImageGrab(window=...) uses GetDC/BitBlt and returned blank Skyrim frames in the real observation.
+    PW_RENDERFULLCONTENT is the same renderer path verified by the PowerShell capture, not a desktop fallback.
+    Runs exclusively inside the owned, timed capture child.
+    """
+    from PIL import Image
+    class Header(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("width", wintypes.LONG), ("height", wintypes.LONG),
+                    ("planes", wintypes.WORD), ("bits", wintypes.WORD), ("compression", wintypes.DWORD),
+                    ("image_bytes", wintypes.DWORD), ("xppm", wintypes.LONG), ("yppm", wintypes.LONG),
+                    ("used", wintypes.DWORD), ("important", wintypes.DWORD)]
+    class Info(ctypes.Structure):
+        _fields_ = [("header", Header), ("colors", wintypes.DWORD * 3)]
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    gdi.CreateCompatibleDC.argtypes = [wintypes.HDC]; gdi.CreateCompatibleDC.restype = wintypes.HDC
+    gdi.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.POINTER(Info), wintypes.UINT,
+                                    ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
+    gdi.CreateDIBSection.restype = wintypes.HBITMAP
+    gdi.SelectObject.argtypes = [wintypes.HDC, wintypes.HANDLE]; gdi.SelectObject.restype = wintypes.HANDLE
+    gdi.DeleteObject.argtypes = [wintypes.HANDLE]; gdi.DeleteObject.restype = wintypes.BOOL
+    gdi.DeleteDC.argtypes = [wintypes.HDC]; gdi.DeleteDC.restype = wintypes.BOOL
+    gdi.GdiFlush.argtypes = []; gdi.GdiFlush.restype = wintypes.BOOL
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    user32.PrintWindow.restype = wintypes.BOOL
+    before = wintypes.RECT()
+    if not user32.GetWindowRect(TARGET_HWND, ctypes.byref(before)):
+        raise FocusLost("TARGET_CAPTURE_FAILED: window dimensions unavailable")
+    width, height = before.right - before.left, before.bottom - before.top
+    size = width * height * 4
+    if width <= 0 or height <= 0 or size > 256 * 1024 * 1024:
+        raise FocusLost("TARGET_CAPTURE_FAILED: invalid or oversized window dimensions")
+    info = Info(); info.header = Header(size=ctypes.sizeof(Header), width=width, height=-height,
+                                       planes=1, bits=32, compression=0, image_bytes=size)
+    dc = gdi.CreateCompatibleDC(None)
+    bitmap = old = None
+    try:
+        if not dc:
+            raise FocusLost("TARGET_CAPTURE_FAILED: no memory DC")
+        bits = ctypes.c_void_p()
+        bitmap = gdi.CreateDIBSection(dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0)
+        if not bitmap or not bits.value:
+            raise FocusLost("TARGET_CAPTURE_FAILED: no memory DIB")
+        old = gdi.SelectObject(dc, bitmap)
+        if not old or old == ctypes.c_void_p(-1).value:
+            old = None
+            raise FocusLost("TARGET_CAPTURE_FAILED: memory DIB selection failed")
+        ctypes.memset(bits, 0, size)
+        if not user32.PrintWindow(TARGET_HWND, dc, 2) or not gdi.GdiFlush():
+            raise FocusLost("TARGET_CAPTURE_FAILED: PrintWindow renderer failed")
+        after = wintypes.RECT()
+        if not target_matches() or not user32.GetWindowRect(TARGET_HWND, ctypes.byref(after)) or (
+                after.left, after.top, after.right, after.bottom) != (before.left, before.top, before.right, before.bottom):
+            raise FocusLost("TARGET_LOST: window changed during render")
+        return Image.frombytes("RGB", (width, height), ctypes.string_at(bits, size), "raw", "BGRX", 0, 1)
+    finally:
+        if old:
+            gdi.SelectObject(dc, old)
+        if bitmap:
+            gdi.DeleteObject(bitmap)
+        if dc:
+            gdi.DeleteDC(dc)
+
+
+def _capture_target_direct():
+    if not target_matches():
+        raise FocusLost("TARGET_LOST: bound game process/window is no longer valid")
+    try:
+        frame = _print_window_rgb()
+    except FocusLost:
+        raise
+    except Exception as exc:
+        raise FocusLost(f"TARGET_CAPTURE_FAILED: window-only renderer failed: {exc}") from exc
+    if not target_matches():
+        raise FocusLost("TARGET_LOST: bound game process/window changed during capture")
+    if frame.width <= 0 or frame.height <= 0 or all(lo == hi for lo, hi in frame.getextrema()):
+        return None
+    return frame
+
+
+CAPTURE_TIMEOUT = 4
+
+
+def capture_target(timeout=CAPTURE_TIMEOUT):
+    """Capture the exact bound HWND in an owned child so synchronous GDI cannot block pilot cleanup."""
+    if not target_matches():
+        raise FocusLost("TARGET_LOST: bound game process/window is no longer valid")
+    fd, path = tempfile.mkstemp(prefix="modops-qa-capture-", suffix=".png")
+    os.close(fd)
+    os.unlink(path)
+    argv = [sys.executable, str(Path(__file__).resolve()), "--capture-worker", str(TARGET_PID),
+            str(TARGET_HWND), str(TARGET_CREATION_FILETIME), path]
+    try:
+        try:
+            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise FocusLost("TARGET_CAPTURE_TIMEOUT: owned window-capture child exceeded its bound") from exc
+        if proc.returncode == 3:
+            return None
+        if proc.returncode != 0 or not target_matches() or not os.path.isfile(path):
+            detail = proc.stderr.decode("utf-8", "replace")[-1000:]
+            raise FocusLost("TARGET_CAPTURE_FAILED: owned window-capture child failed " + detail)
+        from PIL import Image
+        with Image.open(path) as image:
+            frame = image.convert("RGB")
+        if frame.width <= 0 or frame.height <= 0:
+            raise FocusLost("TARGET_CAPTURE_FAILED: child produced an invalid image")
+        return frame
+    finally:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def capture_worker(argv):
+    if len(argv) != 4 or not bind_target(int(argv[0]), int(argv[1]), int(argv[2])):
+        return 2
+    try:
+        user32.SetProcessDPIAware()
+        frame = _capture_target_direct()
+        if frame is None:
+            return 3
+        frame.save(argv[3], format="PNG")
+        return 0
+    except FocusLost as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    finally:
+        close_target()
+
+
 def focus_game():
-    hwnd = user32.FindWindowW(None, "Skyrim Special Edition")
-    if not hwnd:
+    if not target_matches():
         return False
     user32.keybd_event(0x12, 0, 0, 0); user32.keybd_event(0x12, 0, 2, 0)  # Alt tap lets SetForegroundWindow succeed
-    user32.SetForegroundWindow(hwnd)
-    return True
+    user32.SetForegroundWindow(TARGET_HWND)
+    return user32.GetForegroundWindow() == TARGET_HWND
 
 
 class FocusLost(Exception):
@@ -158,8 +359,7 @@ class FocusLost(Exception):
 
 def require_game_focus():
     """Never inject input into another window: the owner may be using the desktop while a test runs."""
-    hwnd = user32.FindWindowW(None, "Skyrim Special Edition")
-    if not hwnd or user32.GetForegroundWindow() != hwnd:
+    if not target_matches() or user32.GetForegroundWindow() != TARGET_HWND:
         raise FocusLost()
 
 
@@ -186,41 +386,65 @@ def pick_action(rules, answers, threshold, streak):
 
 
 def run_action(action, log, record=None):
-    """record(count, every_ms) captures frames on a side thread while the action runs: "record": [count, every_ms]
-    in an action keeps evidence of a short move (a dodge roll ends between two ticks, review 2026-09-27)."""
+    """Recording belongs to this action and must finish before its state can advance."""
     if any(k in action for k in ("keys", "chord", "click", "mouse", "console")):
         require_game_focus()
-    recorder = None
+    recorder = stop = None
     if record and "record" in action:
         import threading
-        recorder = threading.Thread(target=record, args=tuple(action["record"]), daemon=True)
+        stop = threading.Event()
+        def record_owned():
+            try:
+                record(*action["record"], stop=stop)
+            except Exception as exc:
+                log["record_error"] = f"REQUIRED_RECORDING_FAILED: {type(exc).__name__}: {exc}"
+        recorder = threading.Thread(target=record_owned)  # no daemon survives its owning action
         recorder.start()
-    for k in action.get("keys", []):
-        require_game_focus()
-        name, hold = (k, 80) if isinstance(k, str) else k
-        key(name, hold)
-        time.sleep(0.15)
-    if "console" in action:
-        console(action["console"])
-    if "chord" in action:
-        chord(action["chord"][0], action["chord"][1])
-    for c in action.get("click", []):
-        require_game_focus()
-        button, hold = (c, 80) if isinstance(c, str) else c
-        click(button, hold)
-        time.sleep(0.3)
-    if "mouse" in action:
-        mouse(*action["mouse"])
-    time.sleep(action.get("wait_s", 0))
-    if recorder:
-        recorder.join(timeout=action["record"][0] * action["record"][1] / 1000 + 5)
+    try:
+        for k in action.get("keys", []):
+            require_game_focus()
+            name, hold = (k, 80) if isinstance(k, str) else k
+            key(name, hold)
+            time.sleep(0.15)
+        if "console" in action:
+            console(action["console"])
+        if "chord" in action:
+            chord(action["chord"][0], action["chord"][1])
+        for c in action.get("click", []):
+            require_game_focus()
+            button, hold = (c, 80) if isinstance(c, str) else c
+            click(button, hold)
+            time.sleep(0.3)
+        if "mouse" in action:
+            mouse(*action["mouse"])
+        time.sleep(action.get("wait_s", 0))
+    except BaseException:
+        if stop is not None:
+            stop.set()
+        raise
+    finally:
+        if recorder:
+            count, every_ms = action["record"]
+            recorder.join(timeout=count * (CAPTURE_TIMEOUT + every_ms / 1000) + 5)
+            if recorder.is_alive():
+                log["record_error"] = "REQUIRED_RECORDING_TIMEOUT: no progression; waiting for owned capture cleanup"
+                stop.set()
+                recorder.join()  # at most the current bounded capture plus local image I/O; no next capture starts
+            if "record_error" not in log and len(log.get("recorded", [])) != count:
+                log["record_error"] = "REQUIRED_RECORDING_INCOMPLETE: requested frame count not produced"
     log["action"] = {k: v for k, v in action.items()}
 
 
 def main(argv=None, idle_fn=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "--capture-worker":
+        return capture_worker(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("scenario")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--pid", type=int, help="required for active runs: game PID supplied by the observed launcher")
+    ap.add_argument("--hwnd", type=lambda value: int(value, 0), help="required for active runs: game HWND supplied by the observed launcher")
+    ap.add_argument("--creation-filetime", type=int, help="exact Windows process creation FILETIME integer supplied by the observed launcher")
     ap.add_argument("--model", help="model folder (default MODOPS_DECIDER_VISION or <decider_dir>/model)")
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--save-frames", action="store_true", help="keep every frame, not only the ones where an action fired")
@@ -235,10 +459,15 @@ def main(argv=None, idle_fn=None):
         (out / "pilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"RESULT OWNER_ACTIVE: last input {idle:.0f} s ago, {IDLE_S:.0f} s needed; the game was not touched")
         sys.exit(4)
-    user32.SetProcessDPIAware()  # capture the whole 4K screen, not the scaled 2560x1440 corner
+    if args.pid is None or args.hwnd is None or args.creation_filetime is None:
+        sys.exit("TARGET_UNAVAILABLE: active runs require observed launcher PID, HWND and creation FILETIME")
+    if not bind_target(args.pid, args.hwnd, args.creation_filetime):
+        sys.exit("TARGET_UNAVAILABLE: supplied PID/HWND/creation FILETIME do not identify the observed live game")
+    import atexit
+    atexit.register(close_target)
+    user32.SetProcessDPIAware()  # preserve native target-window dimensions
 
     import torch
-    from PIL import ImageGrab
     args.model = args.model or decider_model()
     device = "cuda" if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 5 * 2**30 else "cpu"
     configure_cpu_kernels(device)
@@ -254,17 +483,38 @@ def main(argv=None, idle_fn=None):
     context = sc.get("context", "This is a screenshot from the video game The Elder Scrolls V: Skyrim Special Edition.")
     threshold = sc.get("min_confidence", 0.75)
     state, ticks, result, decisions, streak = sc["start"], 0, "TIMEOUT", [], {}
+    capture_error = None
     started = time.time()
     if not focus_game():
         sys.exit("Skyrim window not found")
-    in_world_since = None
+    timed_usable = 0.0
+    last_usable = None
     while time.time() - started < sc.get("timeout_s", 300):
         st = sc["states"][state]
-        # "duration_s": once the scenario has spent this long in states marked "timed", run "on_duration" and stop.
+        t0 = time.time()
+        try:
+            require_game_focus()  # also keeps screenshots from capturing the owner's desktop
+        except FocusLost:
+            result = "FOCUS_LOST"
+            break
+        try:
+            frame = capture_target()
+        except FocusLost as exc:
+            result = "TARGET_CAPTURE_FAILED"
+            capture_error = str(exc)
+            print(capture_error, file=sys.stderr)
+            break
+        if frame is None:  # normal renderer/loading blank: only the overall timeout advances
+            last_usable = None
+            time.sleep(0.2)
+            continue
+        now = time.time()
         if st.get("timed"):
-            in_world_since = in_world_since or time.time()
-            if time.time() - in_world_since >= sc.get("duration_s", 600):
-                log = {"t": round(time.time() - started, 1), "state": state, "infer_ms": 0, "answers": []}
+            if last_usable is not None:
+                timed_usable += max(0.0, now - last_usable)
+            last_usable = now
+            if timed_usable >= sc.get("duration_s", 600):
+                log = {"t": round(now - started, 1), "state": state, "infer_ms": 0, "answers": []}
                 try:
                     run_action(sc.get("on_duration", {}), log)
                 except FocusLost:
@@ -273,17 +523,14 @@ def main(argv=None, idle_fn=None):
                 decisions.append(log)
                 state = sc.get("on_duration", {}).get("goto", state)
                 streak.clear()
-                in_world_since = None
+                timed_usable = 0.0
+                last_usable = None
                 sc["duration_s"] = float("inf")
                 continue
+        else:
+            timed_usable = 0.0
+            last_usable = None
         ticks += 1
-        t0 = time.time()
-        try:
-            require_game_focus()  # also keeps screenshots from capturing the owner's desktop
-        except FocusLost:
-            result = "FOCUS_LOST"
-            break
-        frame = ImageGrab.grab()
         small = frame.resize((args.width, round(frame.height * args.width / frame.width)))
         qs = [Q(r["ask"], ["no", "yes"], 0) if "ask" in r else Q(r["choose"], list(r["options"]), 0) for r in st["rules"]]
         with torch.no_grad():
@@ -306,23 +553,37 @@ def main(argv=None, idle_fn=None):
         if chosen or args.save_frames:
             frame.resize((1280, round(frame.height * 1280 / frame.width))).save(out / f"pilot-{len(decisions):03d}-{state}.png")
 
-        def record(count, every_ms, index=len(decisions), where=state):
+        def record(count, every_ms, *, stop, index=len(decisions), where=state, action_log=log):
             saved = []
             for k in range(count):
-                hwnd = user32.FindWindowW(None, "Skyrim Special Edition")
-                if hwnd and user32.GetForegroundWindow() == hwnd:  # never capture the owner's desktop
-                    shot = ImageGrab.grab()
-                    name = f"pilot-{index:03d}-{where}-rec{k:02d}.png"
-                    shot.resize((1280, round(shot.height * 1280 / shot.width))).save(out / name)
-                    saved.append(name)
-                time.sleep(every_ms / 1000)
-            log["recorded"] = saved
+                if stop.is_set():
+                    break
+                try:
+                    require_game_focus()
+                    shot = capture_target()
+                except FocusLost as exc:
+                    action_log["record_error"] = str(exc) or "FOCUS_LOST during required recording"
+                    break
+                if shot is None:
+                    stop.wait(every_ms / 1000)
+                    continue
+                name = f"pilot-{index:03d}-{where}-rec{k:02d}.png"
+                shot.resize((1280, round(shot.height * 1280 / shot.width))).save(out / name)
+                saved.append(name)
+                stop.wait(every_ms / 1000)
+            action_log["recorded"] = saved
+            if len(saved) != count and "record_error" not in action_log:
+                action_log["record_error"] = f"REQUIRED_RECORDING_INCOMPLETE: captured {len(saved)} of {count} usable frames"
         try:
             run_action(action, log, record)
         except FocusLost:
             result = "FOCUS_LOST"
             break
         decisions.append(log)
+        if "record_error" in log:
+            result = "TARGET_CAPTURE_FAILED"
+            capture_error = log["record_error"]
+            break
         print(json.dumps(log, ensure_ascii=False), flush=True)
         if "goto" in action:
             state, ticks = action["goto"], 0
@@ -331,11 +592,13 @@ def main(argv=None, idle_fn=None):
             result = action["done"]
             break
     summary = {"scenario": sc["name"], "model": "Mapika/decider-2b-vision", "device": device, "result": result,
-               "seconds": round(time.time() - started, 1), "decisions": decisions}
+               "capture_error": capture_error, "seconds": round(time.time() - started, 1), "decisions": decisions}
     (out / "pilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"RESULT {result} in {summary['seconds']} s, {len(decisions)} ticks on {device}")
     sys.exit(0 if result == "PASS" else 1)
 
 
 if __name__ == "__main__":
-    main()
+    worker_result = main()
+    if isinstance(worker_result, int):
+        sys.exit(worker_result)

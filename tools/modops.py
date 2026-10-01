@@ -6230,6 +6230,8 @@ PILOT_DEFER = ("FOCUS_LOST", "OWNER_ACTIVE")
 def judge_launch(rep: StageReport, launch: dict, skse_log: str | None, pilots: list, frames: dict | None, expect, rules: dict,
                  scene: str | None):
     """Add the qa-verdict findings for one observed launch to `rep`; its derived status is the verdict."""
+    if launch.get("target_capture_error"):
+        rep.add("TARGET_CAPTURE_FAILED", "error", "launch", str(launch["target_capture_error"]))
     if launch.get("not_started") in PILOT_DEFER:
         # Invoke-QaLaunch did not start the game because the owner was at the PC; only the formal-save pre-check ran.
         rep.add("LAUNCH_NOT_STARTED", "warn", "launch", f"{launch['not_started']}: last owner input {launch.get('owner_idle_s')} s "

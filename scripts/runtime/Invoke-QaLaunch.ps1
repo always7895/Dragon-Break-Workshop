@@ -60,7 +60,7 @@ if (-not $deciderPython) {
 }
 $profileDir = Join-Path $script:Mo2Root "profiles\$ProfileName"
 if (-not (Test-QaLocalSaves $profileDir)) { throw "the QA profile $ProfileName does not use local saves (settings.ini [General] LocalSaves=true); its saves would go where formal saves live" }
-$result = [ordered]@{ skipped_screenshots_unfocused = 0; profile = $ProfileName; started = (Get-Date).ToUniversalTime().ToString('o'); keep_running = [bool]$KeepRunning; dialogs = @(); screenshots = @() }
+$result = [ordered]@{ skipped_screenshots_unfocused = 0; skipped_screenshots_target_unavailable = 0; skipped_screenshots_not_ready = 0; profile = $ProfileName; started = (Get-Date).ToUniversalTime().ToString('o'); keep_running = [bool]$KeepRunning; dialogs = @(); screenshots = @() }
 $pre = Test-QaFormalSaves -Baseline $FormalSavesBaseline
 $result.formal_saves_before = [ordered]@{ pass = $pre.Pass; count = $pre.Current }
 if (-not $pre.Pass) { throw 'formal saves differ from the baseline before launch' }
@@ -92,8 +92,10 @@ if ($Pilot.Count -and $idleNeed -gt 0) {
 }
 $start = Get-Date
 $dialogSince = $null
+$unresolvedBlankTail = $false
 $game = Start-QaGame -ProfileName $ProfileName
 $result.pid = $game.Id
+$result.creation_filetime = [int64]$game.StartTime.ToUniversalTime().ToFileTimeUtc()
 $nextShot = 0
 while ($true) {
   Start-Sleep -Seconds 1
@@ -113,11 +115,23 @@ while ($true) {
   }
   $dialogSince = $null
   if ($elapsed -ge $nextShot) {
-    # Never pull the game to the front or capture the desktop: shoot only while the game already has focus.
-    if (Test-QaGameFocused) { $result.screenshots += Save-QaScreen (Join-Path $OutDir ("screen-{0:D4}s.png" -f $elapsed)) } else { $result.skipped_screenshots_unfocused++ }
+    # Never pull the game to the front or capture the desktop: shoot only the launched window while it has focus.
+    $gameWindow = [IntPtr]$game.MainWindowHandle
+    if (Test-QaGameFocused $game $gameWindow) {
+      try {
+        $result.screenshots += Save-QaScreenBounded (Join-Path $OutDir ("screen-{0:D4}s.png" -f $elapsed)) $game $gameWindow
+        $unresolvedBlankTail = $false
+      } catch {
+        if ($_.Exception.Message -like '*TARGET_CAPTURE_NOT_READY*') { $result.skipped_screenshots_not_ready++; $unresolvedBlankTail = $true }
+        else { $result.skipped_screenshots_target_unavailable++; $result.target_capture_error = $_.Exception.Message; break }
+      }
+    } else { $result.skipped_screenshots_unfocused++ }
     $nextShot += $ShotEverySec
   }
   if ($elapsed -ge $ObserveSec) { break }
+}
+if ($unresolvedBlankTail -and -not $result.Contains('target_capture_error')) {
+  $result.target_capture_error = 'TARGET_CAPTURE_NOT_READY: observation ended with unresolved blank renderer readiness'
 }
 # Scenarios run while the game is up. qa_pilot takes the foreground only after the owner has been idle (exit 4 otherwise).
 # The idle gate is checked before the first scenario only: a scenario's own SendInput keys reset GetLastInputInfo, so a
@@ -126,15 +140,25 @@ while ($true) {
 $pilotFiles = @()
 $idleSetting = $env:MODOPS_QA_IDLE_S
 try {
-  if (-not $result.Contains('exited_after_s') -and -not $result.Contains('dialog_blocked_s')) {
+  if (-not $result.Contains('exited_after_s') -and -not $result.Contains('dialog_blocked_s') -and -not $result.Contains('target_capture_error')) {
+    $game.Refresh()
+    $gameWindow = [IntPtr]$game.MainWindowHandle
     foreach ($scenario in $Pilot) {
       $pilotDir = Join-Path $OutDir ('pilot-' + [IO.Path]::GetFileNameWithoutExtension($scenario))
       $pilotFiles += (Join-Path $pilotDir 'pilot.json')
       if (-not (Test-Path -LiteralPath $deciderPython)) { continue }  # a missing pilot.json fails the verdict
       $ErrorActionPreference = 'Continue'  # PowerShell 5.1 turns native stderr (model-loading progress) into errors
-      & $deciderPython -B (Join-Path $PSScriptRoot 'qa_pilot.py') $scenario --out $pilotDir 2>&1 | Out-File -LiteralPath "$pilotDir.log" -Encoding utf8
+      & $deciderPython -B (Join-Path $PSScriptRoot 'qa_pilot.py') $scenario --pid $game.Id --hwnd ('0x{0:X}' -f $gameWindow.ToInt64()) --creation-filetime $result.creation_filetime --out $pilotDir 2>&1 | Out-File -LiteralPath "$pilotDir.log" -Encoding utf8
       $pilotExit = $LASTEXITCODE
       $ErrorActionPreference = 'Stop'
+      $pilotSummaryPath = Join-Path $pilotDir 'pilot.json'
+      if (Test-Path -LiteralPath $pilotSummaryPath) {
+        $pilotSummary = Get-Content -LiteralPath $pilotSummaryPath -Raw -Encoding utf8 | ConvertFrom-Json
+        if ($pilotSummary.result -eq 'TARGET_CAPTURE_FAILED') {
+          $result.target_capture_error = if ($pilotSummary.capture_error) { $pilotSummary.capture_error } else { 'qa_pilot target capture failed' }
+          break
+        }
+      }
       if ($pilotExit -eq 4) { break }  # the owner is at the PC: the verdict becomes DEFER
       $env:MODOPS_QA_IDLE_S = '0'  # the owner was away when the first scenario started
       $game.Refresh()

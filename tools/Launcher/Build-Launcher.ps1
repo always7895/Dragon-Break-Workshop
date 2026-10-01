@@ -9,7 +9,7 @@ if (-not (Test-Path -LiteralPath $csc)) { throw "csc.exe not found at $csc (.NET
 
 # The payload: tracked files only, so a local settings file or evidence never ends up in the EXE. A folder without Git (the
 # public export) takes the same paths from disk; it has no local files to leak.
-$paths = 'tools/modops.py', 'tools/nexus_mcp.py', 'scripts/runtime', 'config/local-settings.example.json', 'config/modops-rules.json'
+$paths = 'tools/modops.py', 'tools/nexus_mcp.py', 'scripts/runtime', 'scripts/development/Bounded-Native.ps1', 'config/local-settings.example.json', 'config/modops-rules.json'
 if (Test-Path -LiteralPath (Join-Path $repo '.git')) {
   $tracked = @(& git -C $repo ls-files -- $paths)
   if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }

@@ -46,6 +46,59 @@ class CpuKernelTests(unittest.TestCase):
                 vision.configure_cpu_kernels("cpu")
             self.assertEqual(sys.modules, before)
 
+    def test_qa_capture_entrypoints_bind_window_and_launcher_passes_observed_target(self):
+        runtime = ROOT / "scripts/runtime"
+        pilot = ast.parse((runtime / "qa_pilot.py").read_text("utf-8"))
+        capture_calls = [node for node in ast.walk(pilot) if isinstance(node, ast.Call) and
+                         isinstance(node.func, ast.Attribute) and node.func.attr == "PrintWindow"]
+        self.assertTrue(any(len(call.args) == 3 and isinstance(call.args[0], ast.Name) and
+                            call.args[0].id == "TARGET_HWND" and isinstance(call.args[2], ast.Constant) and
+                            call.args[2].value == 2 for call in capture_calls))
+        called = {node.func.attr for node in ast.walk(pilot) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
+        self.assertNotIn("BitBlt", called)
+        self.assertNotIn("GetDC", called)
+        self.assertNotIn("GetWindowDC", called)
+        for filename in ("qa_pilot.py", "qa_keys.py"):
+            source = (runtime / filename).read_text("utf-8")
+            self.assertIn('"--pid"', source)
+            self.assertIn('"--hwnd"', source)
+            self.assertIn('"--creation-filetime"', source)
+        launcher = (runtime / "Invoke-QaLaunch.ps1").read_text("utf-8-sig")
+        self.assertIn("--pid $game.Id --hwnd", launcher)
+        self.assertIn("--creation-filetime $result.creation_filetime", launcher)
+        self.assertIn("ToFileTimeUtc()", launcher)
+        self.assertIn("Save-QaScreenBounded", launcher)
+        self.assertTrue((runtime / "Capture-QaWindow.ps1").is_file())
+        self.assertIn('"--capture-worker"', (runtime / "qa_pilot.py").read_text("utf-8"))
+        library = (runtime / "SkyrimQa.ps1").read_text("utf-8-sig")
+        self.assertIn("Capture-QaWindow.ps1", library)
+        self.assertIn("Invoke-BoundedNative", library)
+        self.assertIn("-TimeoutSeconds 8", library)
+        self.assertIn("scripts/development/Bounded-Native.ps1", (ROOT / "tools/Launcher/Build-Launcher.ps1").read_text("utf-8-sig"))
+        self.assertIn("CaptureWindow($Window, [uint32]$Process.Id, $dc", library)
+        self.assertIn("PrintWindow(h, dst, 2)", library)
+        self.assertNotIn("GetWindowDC", library)
+        self.assertNotIn("BitBlt", library)
+        self.assertNotIn("CopyFromScreen", library)
+
+    def test_required_recording_waits_for_ordinary_capture_completion(self):
+        # Six ordinary one-second captures must complete before an action can advance; no game or failure injection.
+        import time
+        tree = ast.parse((ROOT / "scripts/runtime/qa_pilot.py").read_text("utf-8"))
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_action")
+        env = {"time": time, "CAPTURE_TIMEOUT": 4}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "qa_pilot.run_action", "exec"), env)
+        log = {}
+        def record(count, every_ms, *, stop):
+            frames = []
+            for index in range(count):
+                time.sleep(1)
+                frames.append(f"normal-{index}.png")
+            log["recorded"] = frames
+        env["run_action"]({"record": [6, 0]}, log, record)
+        self.assertEqual(log["recorded"], [f"normal-{i}.png" for i in range(6)])
+        self.assertNotIn("record_error", log)
+
     def test_both_entrypoints_configure_before_model_imports(self):
         for filename in ("qa_vision.py", "qa_pilot.py"):
             with self.subTest(filename=filename):

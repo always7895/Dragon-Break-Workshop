@@ -67,6 +67,20 @@ public delegate bool EnumProc(System.IntPtr h, System.IntPtr l);
 [DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr parent, EnumProc cb, System.IntPtr l);
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+[DllImport("user32.dll")] public static extern bool PrintWindow(System.IntPtr h, System.IntPtr dc, uint flags);
+public static bool WindowDimensions(System.IntPtr h, uint expectedPid, out int w, out int height) {
+  uint pid; GetWindowThreadProcessId(h, out pid); RECT r;
+  w = 0; height = 0;
+  if (!IsWindowVisible(h) || pid != expectedPid || !GetWindowRect(h, out r) || r.Right <= r.Left || r.Bottom <= r.Top) return false;
+  w = r.Right - r.Left; height = r.Bottom - r.Top; return true;
+}
+public static bool CaptureWindow(System.IntPtr h, uint expectedPid, System.IntPtr dst, int w, int height) {
+  int actualW, actualH; if (!WindowDimensions(h, expectedPid, out actualW, out actualH) || actualW != w || actualH != height) return false;
+  return PrintWindow(h, dst, 2) && WindowDimensions(h, expectedPid, out actualW, out actualH) && actualW == w && actualH == height;
+}
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
 [DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, uint msg, System.IntPtr w, System.IntPtr l);
@@ -106,15 +120,82 @@ function Close-QaDialogs($Process) { [ModOps.SkyrimQaWindows]::DismissDialogs([u
 # Screen capture must use physical pixels: a DPI-unaware process copies only the top-left logical area of a scaled screen.
 [void][ModOps.SkyrimQaNative]::SetProcessDPIAware()
 
-function Save-QaScreen([string]$Path, [int]$Width = 1280) {
-  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.CopyFromScreen(0, 0, 0, 0, $b.Size)
-  $small = New-Object System.Drawing.Bitmap $bmp, (New-Object System.Drawing.Size $Width, ([int]($Width * $b.Height / $b.Width)))
-  $small.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
-  $g.Dispose(); $bmp.Dispose(); $small.Dispose()
+function Save-QaScreen([string]$Path, $Process, [IntPtr]$Window, [int]$Width = 1280) {
+  $Process.Refresh()
+  $owner = [uint32]0
+  [void][ModOps.SkyrimQaWindows]::GetWindowThreadProcessId($Window, [ref]$owner)
+  if ($Process.HasExited -or $Window -eq [IntPtr]::Zero -or $owner -ne [uint32]$Process.Id -or [ModOps.SkyrimQaWindows]::GetForegroundWindow() -ne $Window) { throw 'TARGET_UNAVAILABLE: screenshot target is not the focused launched process window' }
+  $pixelWidth = 0; $pixelHeight = 0
+  if (-not [ModOps.SkyrimQaWindows]::WindowDimensions($Window, [uint32]$Process.Id, [ref]$pixelWidth, [ref]$pixelHeight)) { throw 'TARGET_UNAVAILABLE: bound window dimensions are unavailable' }
+  $bmp = $null; $g = $null; $small = $null; $dc = [IntPtr]::Zero
+  $temporary = "$Path.tmp-$PID"
+  try {
+    $bmp = [System.Drawing.Bitmap]::new($pixelWidth, $pixelHeight, [System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp); $dc = $g.GetHdc()
+    try {
+      if (-not [ModOps.SkyrimQaWindows]::CaptureWindow($Window, [uint32]$Process.Id, $dc, $pixelWidth, $pixelHeight)) { throw 'TARGET_CAPTURE_FAILED: PrintWindow failed or target changed' }
+    } finally { if ($dc -ne [IntPtr]::Zero) { $g.ReleaseHdc($dc); $dc = [IntPtr]::Zero } }
+    $Process.Refresh()
+    [void][ModOps.SkyrimQaWindows]::GetWindowThreadProcessId($Window, [ref]$owner)
+    $actualW = 0; $actualH = 0
+    if ($Process.HasExited -or $owner -ne [uint32]$Process.Id -or [ModOps.SkyrimQaWindows]::GetForegroundWindow() -ne $Window -or
+        -not [ModOps.SkyrimQaWindows]::WindowDimensions($Window, [uint32]$Process.Id, [ref]$actualW, [ref]$actualH) -or
+        $actualW -ne $pixelWidth -or $actualH -ne $pixelHeight) { throw 'TARGET_LOST: launched process/window/focus changed during screenshot' }
+    $first = $bmp.GetPixel(0, 0).ToArgb(); $uniform = $true
+    for ($y = 0; $y -lt $bmp.Height -and $uniform; $y += [Math]::Max(1, [int]($bmp.Height / 32))) {
+      for ($x = 0; $x -lt $bmp.Width; $x += [Math]::Max(1, [int]($bmp.Width / 32))) {
+        if ($bmp.GetPixel($x, $y).ToArgb() -ne $first) { $uniform = $false; break }
+      }
+    }
+    if ($uniform) { throw 'TARGET_CAPTURE_NOT_READY: renderer returned a uniform frame' }
+    $small = New-Object System.Drawing.Bitmap $bmp, (New-Object System.Drawing.Size $Width, ([int]($Width * $bmp.Height / $bmp.Width)))
+    $small.Save($temporary, [System.Drawing.Imaging.ImageFormat]::Png)
+  } finally {
+    try { if ($small) { $small.Dispose() } }
+    finally {
+      try { if ($g) { try { if ($dc -ne [IntPtr]::Zero) { $g.ReleaseHdc($dc) } } finally { $g.Dispose() } } }
+      finally { if ($bmp) { $bmp.Dispose() } }
+    }
+  }
+  Move-Item -LiteralPath $temporary -Destination $Path -Force
   $Path
+}
+
+# Public capture entry: only the capture child belongs to the bounded job, never the observed game.
+function Save-QaScreenBounded([string]$Path, $Process, [IntPtr]$Window) {
+  $Process.Refresh()
+  $creation = [int64]$Process.StartTime.ToFileTimeUtc()
+  $temporary = Join-Path (Split-Path -Parent $Path) ('.capture-' + [guid]::NewGuid().ToString('N') + '.tmp')
+  $worker = Join-Path $PSScriptRoot 'Capture-QaWindow.ps1'
+  $powershell = Join-Path $PSHOME 'powershell.exe'
+  $arguments = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$worker,
+    '-TargetPid',[string]$Process.Id,'-CreationFiletime',[string]$creation,
+    '-WindowHex',$Window.ToInt64().ToString('X'),'-OutputPath',$temporary)
+  . (Join-Path $PSScriptRoot '..\development\Bounded-Native.ps1')
+  try {
+    $child = Invoke-BoundedNative -FilePath $powershell -ArgumentList $arguments -TimeoutSeconds 8 -MaxOutputBytes 65536
+    $detail = if (Test-Path -LiteralPath ($temporary + '.error')) { [IO.File]::ReadAllText($temporary + '.error') } else { $null }
+    $receipt = [ordered]@{argv=$arguments;result=$child;worker_error=$detail;pid=$Process.Id;creation_filetime=$creation.ToString();window=$Window.ToInt64().ToString()}
+    [IO.File]::WriteAllText(($Path + '.capture.json'),($receipt|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+    if (-not $child.ProcessTreeClean -or -not $child.RootProcessExited) { throw 'TARGET_CAPTURE_FAILED: capture child cleanup not verified' }
+    if ($child.Reason -notin @('PASS','NONZERO_EXIT')) { throw ('TARGET_CAPTURE_FAILED: bounded runner ' + $child.Reason) }
+    if ($child.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $temporary -PathType Leaf)) {
+      if ($detail -and $child.Reason -eq 'NONZERO_EXIT') { throw $detail }
+      throw ('TARGET_CAPTURE_FAILED: bounded capture result ' + $child.Reason + '/' + $child.ExitCode)
+    }
+    if ($child.Reason -ne 'PASS') { throw ('TARGET_CAPTURE_FAILED: success requires bounded runner PASS, got ' + $child.Reason) }
+    $image = New-Object System.Drawing.Bitmap $temporary
+    try { if ($image.Width -le 0 -or $image.Height -le 0) { throw 'TARGET_CAPTURE_FAILED: invalid worker image' } }
+    finally { $image.Dispose() }
+    $Process.Refresh()
+    if ($Process.HasExited -or $Process.StartTime.ToFileTimeUtc() -ne $creation -or
+        [IntPtr]$Process.MainWindowHandle -ne $Window -or -not (Test-QaGameFocused $Process $Window)) { throw 'TARGET_LOST: launch-bound target changed before capture publication' }
+    Move-Item -LiteralPath $temporary -Destination $Path -Force
+    return $Path
+  } finally {
+    if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+    if (Test-Path -LiteralPath ($temporary + '.error')) { Remove-Item -LiteralPath ($temporary + '.error') -Force }
+  }
 }
 
 # Mean absolute per-channel difference (0-255) sampled on an 8-pixel grid. Idle noise is about 1; walking a few metres is 40+.
@@ -133,21 +214,32 @@ function Get-QaImageDifference([string]$A, [string]$B) {
 
 # A process started in the background cannot take the foreground; an Alt tap lifts that restriction.
 function Set-QaForeground($Process) {
+  $Process.Refresh()
   $h = $Process.MainWindowHandle
-  if ($h -eq [IntPtr]::Zero) { return $false }
+  $owner = [uint32]0
+  if ($Process.HasExited -or $h -eq [IntPtr]::Zero -or -not [ModOps.SkyrimQaWindows]::IsWindowVisible($h)) { return $false }
+  [void][ModOps.SkyrimQaWindows]::GetWindowThreadProcessId($h, [ref]$owner)
+  if ($owner -ne [uint32]$Process.Id) { return $false }
   [ModOps.SkyrimQaNative]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
   [ModOps.SkyrimQaNative]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
   [void][ModOps.SkyrimQaNative]::ShowWindow($h, 9)
   [void][ModOps.SkyrimQaNative]::SetForegroundWindow($h)
   Start-Sleep -Milliseconds 400
-  [ModOps.SkyrimQaNative]::GetForegroundWindow() -eq $h
+  $Process.Refresh()
+  $owner = [uint32]0
+  [void][ModOps.SkyrimQaWindows]::GetWindowThreadProcessId($h, [ref]$owner)
+  -not $Process.HasExited -and $owner -eq [uint32]$Process.Id -and [ModOps.SkyrimQaNative]::GetForegroundWindow() -eq $h
 }
 
 # Skyrim reads the keyboard through DirectInput, which ignores virtual-key input; send hardware scan codes.
 # Input is only ever sent to the game: if another window is in front (the owner may be using the desktop), stop.
-function Test-QaGameFocused {
-  $game = Get-Process SkyrimSE -ErrorAction SilentlyContinue | Select-Object -First 1
-  $game -and $game.MainWindowHandle -ne [IntPtr]::Zero -and [ModOps.SkyrimQaNative]::GetForegroundWindow() -eq $game.MainWindowHandle
+function Test-QaGameFocused($Process = $script:QaTargetProcess, [IntPtr]$Window = [IntPtr]::Zero) {
+  if (-not $Process) { return $false }
+  $Process.Refresh()
+  if ($Window -eq [IntPtr]::Zero) { $Window = [IntPtr]$Process.MainWindowHandle }
+  $owner = [uint32]0
+  [void][ModOps.SkyrimQaWindows]::GetWindowThreadProcessId($Window, [ref]$owner)
+  -not $Process.HasExited -and $owner -eq [uint32]$Process.Id -and [ModOps.SkyrimQaWindows]::GetForegroundWindow() -eq $Window
 }
 if (-not ('ModOps.SkyrimQaIdle' -as [type])) {
   Add-Type -Namespace ModOps -Name SkyrimQaIdle -MemberDefinition @'
@@ -196,9 +288,17 @@ function Send-QaMouseMove([int]$Dx, [int]$Dy, [int]$Steps = 10) {
 }
 
 # Starts a configured MO2 executable (for example 'SKSE') on a profile and returns the SkyrimSE process.
-function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$TimeoutSec = 90) {
+function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$TimeoutSec = 90, [string]$LaunchRecord = '') {
+  $script:QaMo2Process = $null
+  if ($LaunchRecord -and (Test-Path -LiteralPath $LaunchRecord)) { throw 'fresh launch identity record required' }
   if (@(Get-Process -Name ModOrganizer, SkyrimSE, skse64_loader -ErrorAction SilentlyContinue).Count) { throw 'MO2 or the game is already running' }
-  Start-Process -FilePath (Join-Path (Get-QaMo2Root) 'ModOrganizer.exe') -ArgumentList @('-p', "`"$ProfileName`"", 'run', '-e', "`"$Executable`"") | Out-Null
+  $script:QaMo2Process = Start-Process -FilePath (Join-Path (Get-QaMo2Root) 'ModOrganizer.exe') -ArgumentList @('-p', "`"$ProfileName`"", 'run', '-e', "`"$Executable`"") -PassThru
+  # Preserve this exact launch object/identity for owned cleanup even when Skyrim never appears.
+  [void]$script:QaMo2Process.Handle
+  if ($LaunchRecord) {
+    $identity = [ordered]@{pid=$script:QaMo2Process.Id;creation_filetime=$script:QaMo2Process.StartTime.ToFileTimeUtc().ToString();executable=(Join-Path (Get-QaMo2Root) 'ModOrganizer.exe');profile=$ProfileName}
+    [IO.File]::WriteAllText($LaunchRecord,($identity|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+  }
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   while ((Get-Date) -lt $deadline) {
     $g = Get-Process -Name SkyrimSE -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -206,6 +306,7 @@ function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$
       # MO2 starts the game, so this Process object has no handle of its own; opening one now keeps ExitCode readable after
       # the exit (2026-09-27: every real launch recorded game_exit_code null, and qa-roundtrip rejected it).
       try { [void]$g.Handle } catch { }
+      $script:QaTargetProcess = $g
       return $g
     }
     Start-Sleep -Milliseconds 500
