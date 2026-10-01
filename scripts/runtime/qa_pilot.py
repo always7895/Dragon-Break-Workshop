@@ -30,7 +30,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from qa_vision import decider_model  # noqa: E402  (standard library only at import time)
+from qa_vision import configure_cpu_kernels, decider_model  # noqa: E402  (standard library only at import time)
 SCAN = {"Esc": 0x01, "Enter": 0x1C, "Tab": 0x0F, "Space": 0x39, "W": 0x11, "A": 0x1E, "S": 0x1F, "D": 0x20,
         "E": 0x12, "R": 0x13, "I": 0x17, "J": 0x24, "M": 0x32, "F5": 0x3F, "F9": 0x43, "Up": 0xC8, "Down": 0xD0,
         "Left": 0xCB, "Right": 0xCD, "LShift": 0x2A, "LAlt": 0x38, "LCtrl": 0x1D, "CapsLock": 0x3A, "C": 0x2E,
@@ -240,13 +240,14 @@ def main(argv=None, idle_fn=None):
     import torch
     from PIL import ImageGrab
     args.model = args.model or decider_model()
+    device = "cuda" if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 5 * 2**30 else "cpu"
+    configure_cpu_kernels(device)
     sys.path.insert(0, args.model)
     from decider.infer import Example, Q
     from decider.vision import VisionDecisionModel
 
     if args.duration:
         sc["duration_s"] = args.duration
-    device = "cuda" if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 5 * 2**30 else "cpu"
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from qa_vision import speed_up
     model = speed_up(VisionDecisionModel(args.model, grad_ckpt=False).to(device).eval())

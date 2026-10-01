@@ -52,6 +52,24 @@ QUESTIONS = {
 CONTEXT = "This is a screenshot from the video game The Elder Scrolls V: Skyrim Special Edition, taken during testing."
 
 
+def configure_cpu_kernels(device):
+    """Select upstream Torch fallbacks before model imports in a one-shot CPU sidecar.
+
+    Transformers may prefer installed FLA/causal-conv1d functions even for CPU tensors. Their GPU-only kernels then fail
+    in Triton. Python's None import sentinel makes these optional extensions unavailable in this process only; no
+    packages are edited. Configure before importing decider/model code, and use a fresh process for another device.
+    """
+    if str(device).split(":", 1)[0] != "cpu":
+        return
+    optional = ("fla", "causal_conv1d")
+    loaded = [name for name, module in list(sys.modules.items()) if module is not None and
+              any(name == package or name.startswith(package + ".") for package in optional)]
+    if loaded:
+        raise RuntimeError("CPU reference kernels must be configured before GPU extension imports; start a fresh sidecar")
+    for package in optional:
+        sys.modules[package] = None
+
+
 def speed_up(model):
     """Replace patch-embedding Conv3d layers whose kernel equals their stride with the equivalent matrix multiply.
 
@@ -86,13 +104,14 @@ def main():
 
     import torch
     from PIL import Image
+    device = args.device
+    if device == "auto":  # the 4.4 GB model must not evict the game or the owner's other GPU work
+        device = "cuda" if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 5 * 2**30 else "cpu"
+    configure_cpu_kernels(device)
     sys.path.insert(0, args.model)
     from decider.infer import Example, Q
     from decider.vision import VisionDecisionModel
 
-    device = args.device
-    if device == "auto":  # the 4.4 GB model must not evict the game or the owner's other GPU work
-        device = "cuda" if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 5 * 2**30 else "cpu"
     model = speed_up(VisionDecisionModel(args.model, grad_ckpt=False).to(device).eval())
     print(f"decider-2b-vision on {device}")
     keys = list(QUESTIONS)
@@ -115,7 +134,7 @@ def main():
         results.append(row)
         print(row["image"] + ": " + ", ".join(f"{k}={row[k]['answer']} ({row[k]['confidence']})" for k in keys))
     if args.json:
-        Path(args.json).write_text(json.dumps({"model": "Mapika/decider-2b-vision", "min_confidence": args.min_confidence,
+        Path(args.json).write_text(json.dumps({"model": "Mapika/decider-2b-vision", "device": device, "min_confidence": args.min_confidence,
                                                "results": results}, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
