@@ -10717,6 +10717,9 @@ def ni_protected_ancestry_guard(ancestors, prefix: str, label: str) -> None:
         if probe(ancestor / PANDORA_MARKER_NAME):
             detail = "--report must not be inside a Pandora tool root" if label == "--report" else f"{label} is inside a Pandora tool root"
             ni_fail(f"{prefix}_OUTPUT_UNSAFE", detail)
+        if probe(ancestor / GENERATION_MARKER_NAME):
+            detail = "--report must not be inside a generation root" if label == "--report" else f"{label} is inside a generation root"
+            ni_fail(f"{prefix}_OUTPUT_UNSAFE", detail)
         ini = probe(ancestor / "ModOrganizer.ini")
         mods, profiles = probe(ancestor / "mods", True), probe(ancestor / "profiles", True)
         if ini or (mods and profiles):
@@ -15992,6 +15995,1444 @@ def cmd_ensure_pandora(args):
     return 0
 
 
+# ---------------------------------------------------------------- prepare-generation-context (phase A: file-only, nothing is executed)
+
+GENERATION_MARKER_NAME = "SKYRIM-MODOPS-GENERATION"
+GX_MARKER = b'{"schema":"modops.generation-root-marker.v1","version":1}\n'
+GX_CONTEXT_RECEIPT = "modops.generation-context.v1"
+GX_JOURNAL = "modops.generation-journal.v1"
+GX_LOCK_NAME = ".gen.lock"
+GX_STATE_NAME = ".state"
+GX_CONTEXT_NAME = "context.json"
+GX_ATTEMPT = re.compile(r"a[0-9a-f]{8}")
+GX_GID = re.compile(r"[0-9a-f]{12}")
+GX_ATTEMPTS_MAX = 8
+GX_STUB_NAME = "SkyrimSE.exe"
+GX_SETTINGS_NAME = "Settings.json"
+GX_ACTIVE_REL = "Pandora_Engine/ActiveMods.json"
+GX_EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+GX_INI_MAX = 65536
+GX_EXPECTED_MAX = 4096
+GX_CODE_MAX = 64
+GX_NAME_MAX = 128
+GX_SETTINGS_MAX = 65536
+GX_ACTIVE_MAX = 1 << 20
+GX_META_BUDGET = 4 << 20
+GX_FILE_LIMIT = 4096
+GX_JOURNAL_LIMIT = 65536
+GX_RECEIPT_LIMIT = 2 << 20
+GX_SELF_MAX = 32 << 20
+GX_BLOCK = 1 << 20
+GX_RUN_DEADLINE_S = 1800
+GX_VERIFY_DEADLINE_S = 600
+GX_MAX_FILES = 200_000
+GX_OUTPUT_REL_MAX = 150
+GX_OUTPUT_MAX_BYTES = 2 << 30
+GX_BUNDLE_BYTES = 107_411_699
+GX_BUNDLE_ENTRY_MAX = 57
+GX_BUNDLE_APP_NAME = "Pandora Behaviour Engine+"
+GX_PATH_MAX = 259
+GX_RUN_DIRS = ("app", "game", "game/Data", "output", "output/Pandora_Engine", "cwd", "temp", "home", "home/local",
+               "home/roaming", "bundle")
+GX_EMPTY_DIRS = ("cwd", "temp", "home/local", "home/roaming", "bundle")
+GX_RUN_CHILDREN = ("app", "game", "output", "cwd", "temp", "home", "bundle")
+GX_ARGV_TOKENS = ("{app}/{exe}", "--tesv", "{run}/game", "--output", "{run}/output", "--auto_run")
+GX_ENV_SYSTEM = ("SystemRoot", "windir", "SystemDrive", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "PATH",
+                 "COMPUTERNAME", "USERNAME", "USERDOMAIN")
+GX_ENV_PATH = "<SystemRoot>\\System32;<SystemRoot>"
+GX_ENV_RUN = {"TEMP": "temp", "TMP": "temp", "LOCALAPPDATA": "home/local", "APPDATA": "home/roaming", "USERPROFILE": "home",
+              "HOME": "home", "DOTNET_CLI_HOME": "home", "XDG_CACHE_HOME": "home/local", "DOTNET_BUNDLE_EXTRACT_BASE_DIR": "bundle"}
+GX_ENV_CONST = {"DOTNET_NOLOGO": "1", "DOTNET_CLI_TELEMETRY_OPTOUT": "1"}
+GX_PROTECTED_NAMESPACES = ("formal saves baseline", "real LOCALAPPDATA Pandora namespaces", "real TEMP .net and Pandora entries",
+                           "Documents My Games Skyrim Special Edition", "target MO2 instance", "tool root",
+                           "materialized trial inputs")
+GX_CONTEXT_GAPS = ("SYNTHETIC_OR_UNCATALOGUED_TRIAL", "PROJECTION_DATA_NOT_GAMEDATA", "BASE_GAME_CLOSURE_NOT_QUALIFIED",
+                   "TEMPLATE_CLOSURE_NOT_QUALIFIED", "CONTAINERS_REFUSED_NOT_ANALYSED", "SCOPE_LEXICAL_INCOMPLETE",
+                   "PROVIDER_PRECEDENCE_NOT_RESOLVED", "PANDORA_FORMAT_MODS_UNSUPPORTED", "SOURCE_EXCLUSIVITY_NOT_ESTABLISHED",
+                   "ENVIRONMENT_CONTRACT_SNAPSHOT_NOT_APPLIED", "RUNTIME_NOT_QUALIFIED", "NOT_GENERATION_READY")
+GX_A0_PINS = (
+    ("Pandora Behaviour Engine/Platform/CreationEngine/Game/SkyrimDescriptor.cs",
+     "cad32c73b3267bb98ce1fee2d5312815c36da515",
+     "f0dd1f054ac966ce9492b00d12cdd93280598c149cf7b3affc9fd521e08a28f6"),
+    ("Pandora Behaviour Engine/Settings/DTOs/RootConfiguration.cs",
+     "1e5a2c50f24e0374e15167e27a53232c6681c8e0",
+     "77de806296dbee0bc98389018d92dae1d10f6c2a57cee0ff709afccb71cc7973"),
+    ("Pandora Behaviour Engine/Settings/DTOs/GameSettings.cs",
+     "4aa8916805d232377a53d6b6e23d99af8c4fc2c0",
+     "77d863fc967f8087cb9231afadda642b3c558e6ef3edeff50304d8298f6ae8bd"),
+    ("Pandora Behaviour Engine/Settings/DTOs/AppSettings.cs",
+     "dd254047f1c2fe1e23c480c0470de652546a8979",
+     "d44c6f163d0533f959a28af878249092282c981f8b1ae3b5ef5602408b1be8da"),
+    ("Pandora Behaviour Engine/Settings/SettingsRepository.cs",
+     "c7b64ebbfd76354e99ae4e7090e7ed7c0d3c79e9",
+     "5545ada091fbcf303f8c289360b92b313077f043de05b08e19d1183af2fcfb3d"),
+    ("Pandora Behaviour Engine/Settings/SubSettings/PathSettings.cs",
+     "b7d6be528bb3348d7f83a7bcfa280569fa8da26d",
+     "25c1dda3f33ccf800f79e4ca0923ccd81d1704007717a18495e53e24ac542d33"),
+    ("Pandora Behaviour Engine/Models/Patch.IO/Skyrim64/BasePackFileExporter.cs",
+     "bc9f505ab02cd4c357c67b9c03085de67ff45899",
+     "ff42f5d38ab9efebebde505626f259718b0b3d4c746dfc348b09a6902e0afa48"),
+    ("Pandora Behaviour Engine/Models/Patch.Skyrim64/Format.Nemesis/NemesisAssembler.cs",
+     "52cba5e0e32cc7a9aa9edc9787eee4256992b701",
+     "79cdb09f103151211a28ed100ec97f9463b35ad7fb34e9d96ca5d235689bae7a"),
+)
+GX_EVENT_KEYS = {
+    "BEGIN": {"event", "schema", "gid", "identity", "tool", "source", "attempt", "started"},
+    "STAGED": {"event", "ledger_sha256", "files", "dirs", "bytes", "observed"},
+    "CONTEXT_VERIFIED": {"event", "context_receipt_sha256"},
+    "CONTEXT_COMMITTED": {"event", "receipt_sha256"},
+    "ROLLED_BACK": {"event", "code", "removed"},
+    "RETAINED": {"event", "code", "phase", "kept"}}
+GX_EVENT_ORDER = ("BEGIN", "STAGED", "CONTEXT_VERIFIED", "CONTEXT_COMMITTED")
+GX_NEXT = {"BEGIN": ("STAGED", "ROLLED_BACK", "RETAINED"), "STAGED": ("CONTEXT_VERIFIED", "ROLLED_BACK", "RETAINED"),
+           "CONTEXT_VERIFIED": ("CONTEXT_COMMITTED", "RETAINED"), "CONTEXT_COMMITTED": ("RUN_INTENT", "RETAINED"),
+           "ROLLED_BACK": (), "RETAINED": ()}
+
+
+def gx_unknown(why: str) -> ModopsError:
+    return ModopsError("GENERATION_STATE_UNKNOWN", why, "ROLLBACK_FAILED")
+
+
+def gx_call(fn, *args, **kwargs):
+    """Run a shared materializer primitive and report its refusals under the GENERATION_ prefix, keeping the status."""
+    try:
+        return fn(*args, **kwargs)
+    except ModopsError as exc:
+        if exc.code == "MATERIALIZE_VERIFY_DEADLINE":
+            raise ModopsError("GENERATION_DEADLINE", str(exc), "DEFER") from None
+        if exc.code == "AUDIT_LIMIT":
+            raise ModopsError("GENERATION_HASH_BUDGET", str(exc), exc.status) from None
+        if exc.code.startswith("MATERIALIZE_"):
+            raise ModopsError("GENERATION_" + exc.code[len("MATERIALIZE_"):], str(exc), exc.status) from None
+        raise
+
+
+def gx_deadline_check(deadline) -> None:
+    """deadline is an absolute time.monotonic() value (or None for no limit)."""
+    if deadline is not None and time.monotonic() > deadline:
+        raise ModopsError("GENERATION_DEADLINE", "the bounded generation-context step exceeded its time limit", "DEFER")
+
+
+def gx_legal_successors(names) -> tuple:
+    """The event names the journal grammar allows after the given prefix (RUN_INTENT belongs to the later run phase, which
+    this phase does not interpret)."""
+    return GX_NEXT[names[-1]] if names else ("BEGIN",)
+
+
+def gx_pins_digest() -> str:
+    return hashlib.sha256(json.dumps([list(row) for row in GX_A0_PINS], sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def gx_self_sha() -> str:
+    """SHA-256 of this very file, read in bounded blocks (the identity of the code that built a context)."""
+    h, total = hashlib.sha256(), 0
+    with open(Path(__file__), "rb") as fh:
+        while True:
+            block = fh.read(GX_BLOCK)
+            if not block:
+                return h.hexdigest()
+            total += len(block)
+            if total > GX_SELF_MAX:
+                raise ModopsError("GENERATION_SELF_TOO_LARGE", "the toolkit file exceeds its identity read bound")
+            h.update(block)
+
+
+def gx_settings_bytes(game_data: Path, output: Path) -> bytes:
+    """The authored Settings.json: the pinned DTO shape (RootConfiguration: app, games; GameSettings: gameDataPath, outputPath),
+    camelCase, indented, UTF-8 with LF and a final newline, as the engine's own repository writes and reads it."""
+    doc = {"app": {}, "games": {"SkyrimSE": {"gameDataPath": str(game_data), "outputPath": str(output)}}}
+    return (json.dumps(doc, indent=2) + "\n").encode("utf-8")
+
+
+def gx_active_bytes(codes: list) -> bytes:
+    """The authored ActiveMods.json in the byte form the MO2 generator writes (indent 2, CRLF), every code active."""
+    rows, _ = active_mods(None, [(code, code) for code in codes])
+    return json.dumps(rows, indent=2).replace("\n", "\r\n").encode("utf-8")
+
+
+def gx_argv_contract(recipe: dict) -> dict:
+    tokens = [t.replace("{exe}", recipe["entry"]["exe"]) for t in GX_ARGV_TOKENS]
+    return {"kind": "SNAPSHOT_NOT_EXECUTED", "tokens": tokens, "sha256": tm_inventory_sha(tokens)}
+
+
+def gx_env_contract() -> dict:
+    """The closed child environment as data only: which keys, which run-owned folders and constants. The system keys are copied
+    by the later run phase from the orchestrator; nothing here is applied to any process."""
+    doc = {"kind": "SNAPSHOT_NOT_APPLIED", "system_keys": list(GX_ENV_SYSTEM), "path_value": GX_ENV_PATH,
+           "run_owned": dict(sorted(GX_ENV_RUN.items())), "constants": dict(sorted(GX_ENV_CONST.items())),
+           "other_keys": "DROPPED"}
+    return doc | {"sha256": tm_inventory_sha(doc)}
+
+
+def gx_recipe_doc(recipe: dict) -> dict:
+    """The pure recipe data of a context. Its digest is part of the context identity, so any change of these pins gives a
+    new identity and never re-uses an old root."""
+    return {"schema": "modops.generation-recipe.v1", "stub": GX_STUB_NAME, "run_dirs": list(GX_RUN_DIRS),
+            "empty_dirs": list(GX_EMPTY_DIRS), "argv": gx_argv_contract(recipe), "environment": gx_env_contract(),
+            "settings": {"file": GX_SETTINGS_NAME, "root_keys": ["app", "games"], "game_id": "SkyrimSE",
+                         "game_keys": ["gameDataPath", "outputPath"], "style": "camelCase, indent 2, UTF-8, LF, final newline"},
+            "active_mods": {"file": GX_ACTIVE_REL, "style": "indent 2, CRLF"}, "a0_pins_sha256": gx_pins_digest(),
+            "limits": {"attempts": GX_ATTEMPTS_MAX, "ini": GX_INI_MAX, "mods": GX_EXPECTED_MAX, "settings": GX_SETTINGS_MAX,
+                       "active_mods": GX_ACTIVE_MAX, "meta_budget": GX_META_BUDGET}}
+
+
+def gx_marker_guard(path, code: str, label: str) -> None:
+    """Refuse a path below any folder, by logical or resolved ancestry, that holds a generation-root marker (present or
+    uninspectable); the answer depends on the folder's ancestry only, never on configuration."""
+    try:
+        logical = Path(os.path.abspath(path))
+        resolved = logical.resolve(strict=False)
+        ancestors = list(dict.fromkeys((*logical.parents, *resolved.parents, *[p.resolve(strict=False) for p in logical.parents])))
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        raise ModopsError(code, f"{code}: {label} ancestry cannot be resolved ({type(exc).__name__}); nothing is written") from None
+    for ancestor in ancestors:
+        if ni_lookup(ancestor / GENERATION_MARKER_NAME) != "absent":
+            raise ModopsError(code, f"{code}: {label} must not be inside a generation root; nothing is written there")
+
+
+# ---- inventory analysis (pure) and the bounded, strict info.ini reader
+
+def gx_ini_parse(data: bytes) -> dict:
+    """key=value lines of a sectionless ini with the semantics of ini_values on its accepted inputs, but strict: invalid UTF-8 or a
+    NUL byte is refused, never replaced."""
+    if b"\x00" in data:
+        raise ModopsError("GENERATION_INFO_UNREADABLE", "an info.ini holds a NUL byte")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ModopsError("GENERATION_INFO_UNREADABLE", "an info.ini is not valid UTF-8") from None
+    out = {}
+    for line in text.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            out.setdefault(key.strip().lower(), value.strip())
+    return out
+
+
+def gx_inventory_plan(inventory: dict, max_files: int) -> dict:
+    """Pure analysis of the materialized inventory: the Pandora codes and their info.ini entries, byte totals and folders. Refuses
+    what P2 does not model: Pandora-format mods, containers, anything outside the three roots, more than GX_EXPECTED_MAX codes."""
+    if not isinstance(inventory, dict):
+        raise ModopsError("GENERATION_SOURCE_INVALID", "the materialized inventory is not a mapping")
+    for rel, pair in inventory.items():  # every path is proved plain and relative before any folder is derived from it
+        try:
+            ni_member(rel, "materialized inventory")
+        except ModopsError:
+            raise ModopsError("GENERATION_INVENTORY_UNSAFE", f"a materialized path is not a plain Windows path (or looks like a short name): {str(rel)[:120]!r}") from None
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2 or type(pair[0]) is not int or pair[0] < 0:
+            raise ModopsError("GENERATION_SOURCE_INVALID", f"a materialized inventory entry is malformed: {rel[:120]!r}")
+    dirs = tm_output_dirs(inventory)
+    if len(inventory) + len(dirs) > max_files:
+        raise ModopsError("GENERATION_LIMIT", f"the materialized inputs hold {len(inventory) + len(dirs)} entries, more than --max-files {max_files}")
+    spellings: dict[str, set] = {}
+    info: dict[str, tuple] = {}
+    total = 0
+    for rel, pair in inventory.items():
+        parts = rel.split("/")
+        low = [p.lower() for p in parts]
+        if low[0] not in ("nemesis_engine", "pandora_engine", "meshes"):
+            raise ModopsError("GENERATION_INVENTORY_SCOPE", f"a materialized path is outside the three pinned roots: {rel[:120]!r}")
+        if low[-1].endswith((".bsa", ".ba2")):
+            raise ModopsError("GENERATION_CONTAINER_REFUSED", f"a container is not analysed: {rel[:120]!r}")
+        if low[0] == "pandora_engine":
+            raise ModopsError("GENERATION_PANDORA_FORMAT_UNSUPPORTED",
+                              f"a Pandora-format mod or engine file has no reviewed parser, so its expected names are not guessed: {rel[:120]!r}")
+        if low[0] == "nemesis_engine" and (len(low) < 3 or low[1] != "mod"):
+            raise ModopsError("GENERATION_INVENTORY_SCOPE", f"a materialized path is outside Nemesis_Engine/mod: {rel[:120]!r}")
+        total += pair[0]
+        if low[:2] == ["nemesis_engine", "mod"] and len(parts) >= 4:
+            code = parts[2]
+            spellings.setdefault(code.lower(), set()).add(code)
+            if len(parts) == 4 and low[3] == "info.ini":
+                info[code.lower()] = (code, rel, pair[0], pair[1])
+    if len(spellings) > GX_EXPECTED_MAX:
+        raise ModopsError("GENERATION_TOO_MANY_MODS", f"{len(spellings)} Pandora codes, more than {GX_EXPECTED_MAX}")
+    for low_code, names in spellings.items():
+        if len(names) > 1:
+            raise ModopsError("GENERATION_CODE_CASE_CONFLICT", f"one Pandora code is spelled more than one way: {sorted(names)[:3]}")
+        code = next(iter(names))
+        if len(code) > GX_CODE_MAX:
+            raise ModopsError("GENERATION_INFO_UNREADABLE", f"a Pandora code is longer than {GX_CODE_MAX} characters: {code[:40]!r}")
+        if low_code not in info:
+            raise ModopsError("GENERATION_INFO_MISSING", f"a Pandora code folder has no info.ini, so its expected name is unknown: {code!r}")
+    ordered = [info[k] for k in sorted(info)]
+    for code, rel, size, _ in ordered:
+        if size > GX_INI_MAX:
+            raise ModopsError("GENERATION_INFO_TOO_LARGE", f"{rel[:120]!r} is larger than {GX_INI_MAX} bytes; it is not read")
+    return {"codes": [row[0] for row in ordered], "info": ordered, "info_bytes": sum(row[2] for row in ordered),
+            "bytes": total, "files": len(inventory), "dirs": sorted(dirs, key=lambda d: (d.count("/"), d))}
+
+
+def gx_info_bytes(path: Path, size: int, digest: str, budget: list) -> bytes:
+    """The bytes of one inventoried info.ini: bounded before any read, read once through the charged plain-file reader, and equal
+    to the inventory's size and digest; unverified bytes are never parsed and the file is never read twice."""
+    if size > GX_INI_MAX:
+        raise ModopsError("GENERATION_INFO_TOO_LARGE", f"an info.ini is larger than {GX_INI_MAX} bytes; it is not read")
+    try:
+        data, _ = gx_call(tm_plain_file, path, GX_INI_MAX, "info.ini", budget)
+    except ModopsError as exc:
+        if exc.code == "GENERATION_STATE_UNKNOWN":
+            raise ModopsError("GENERATION_INFO_CHANGED", "an info.ini is not the plain file the inventory names") from None
+        raise
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        raise ModopsError("GENERATION_INFO_CHANGED", "an info.ini differs from its inventory size or digest")
+    return data
+
+
+def gx_expected_mods(plan: dict, data_root: Path, budget: list, deadline=None) -> list:
+    """[{code, name}] of every Pandora code, read once each within the shared deadline."""
+    found = []
+    gx_deadline_check(deadline)
+    for code, rel, size, digest in plan["info"]:
+        gx_deadline_check(deadline)
+        data = gx_info_bytes(data_root.joinpath(*rel.split("/")), size, digest, budget)
+        gx_deadline_check(deadline)
+        name = gx_ini_parse(data).get("name", code)
+        if not name or len(name) > GX_NAME_MAX or re.search(r"[\x00-\x1f\x7f]", name):
+            raise ModopsError("GENERATION_INFO_UNREADABLE", f"the name of Pandora code {code!r} is empty, too long or has control characters")
+        found.append({"code": code, "name": name})
+    return found
+
+
+# ---- the pinned payload clone, the layout, the path budget and the three-stage volume proof
+
+def gx_clone_recipe(recipe: dict, settings_size: int, settings_sha256: str) -> dict:
+    """The tool recipe of the app clone: the pinned payload plus the one authored Settings.json. Nothing else changes (folders,
+    short-name member rule and the exact child names per folder are the recipe's own)."""
+    names = {n.lower() for n in recipe["children"][""]}
+    if GX_SETTINGS_NAME.lower() in names or GX_SETTINGS_NAME in recipe["inventory_map"]:
+        raise ModopsError("GENERATION_RECIPE_CONFLICT", "the pinned payload already holds a Settings.json")
+    clone = dict(recipe)
+    clone["inventory_map"] = {**recipe["inventory_map"], GX_SETTINGS_NAME: [settings_size, settings_sha256]}
+    clone["children"] = {k: set(v) for k, v in recipe["children"].items()}
+    clone["children"][""].add(GX_SETTINGS_NAME)
+    return clone
+
+
+def gx_verify_app(app_root: Path, recipe: dict, settings_size: int, settings_sha256: str, budget: list, deadline, ledger=None):
+    """Exact verification of the app clone: the unchanged payload verifier (member rule, exact set, sizes and digests, no links or
+    hard links, identities equal to the creation ledger) and the alias proof on the CLONE's own volume (local NTFS, distinct file
+    identities, exact child names, canonical paths, every alternate 8.3 name resolving to its own entry)."""
+    return pd_verify_installed(app_root, gx_clone_recipe(recipe, settings_size, settings_sha256), budget, deadline, ledger,
+                               app_root if ledger is not None else None)
+
+
+def gx_layout(root: Path, gid: str, attempt: str | None = None) -> dict:
+    root = Path(os.path.abspath(root))
+    state = root / GX_STATE_NAME
+    gdir = state / gid
+    paths = {"root": root, "marker": root / GENERATION_MARKER_NAME, "lock": root / GX_LOCK_NAME, "state": state, "gid": gdir,
+             "context": gdir / GX_CONTEXT_NAME}
+    if attempt is not None:
+        adir = gdir / attempt
+        run = adir / "run"
+        game = run / "game"
+        engine = run / "output" / "Pandora_Engine"
+        paths.update({"attempt": adir, "journal": adir / "journal.jsonl", "run": run, "app": run / "app", "game": game,
+                      "data": game / "Data", "stub": game / GX_STUB_NAME, "output": run / "output", "engine": engine,
+                      "active": engine / "ActiveMods.json", "cwd": run / "cwd", "temp": run / "temp", "home": run / "home",
+                      "local": run / "home" / "local", "roaming": run / "home" / "roaming", "bundle": run / "bundle",
+                      "settings": run / "app" / GX_SETTINGS_NAME})
+    return paths
+
+
+def gx_longest_path(root: Path, recipe: dict, inventory: dict) -> int:
+    """Length in UTF-16 code units (what Windows MAX_PATH counts) of the longest absolute path the layout can create, the later
+    run's bundle extraction and derived-output publication included."""
+    base = pd_units(os.path.abspath(root))
+    head = base + len("\\.state\\") + 12 + len("\\a") + 8
+    deepest = max((pd_units(rel) for rel in inventory), default=0)
+    bundle = len(recipe["facts"]["bundle"]["bundle_id"])
+    return max(head + len("\\run\\app\\") + max(recipe["longest_member"], len(GX_SETTINGS_NAME)),
+               head + len("\\run\\game\\Data\\") + deepest,
+               head + len("\\run\\output\\") + GX_OUTPUT_REL_MAX,
+               head + len("\\run\\bundle\\") + len(GX_BUNDLE_APP_NAME) + 1 + bundle + 1 + GX_BUNDLE_ENTRY_MAX,
+               base + 1 + 12 + len("\\derived\\") + GX_OUTPUT_REL_MAX,
+               head + len("\\journal.jsonl"))
+
+
+def gx_ancestry_proof(root: Path) -> dict:
+    """Stage 1 of the volume proof, before anything is created: the existing ancestry of the requested root (the root itself when it
+    exists) is a pinned chain of plain folders on a supported local NTFS volume. Nothing absent is inspected."""
+    if ni_lookup(root.parent) != "present":
+        raise ModopsError("GENERATION_OUTPUT_UNSAFE", "--gen-root parent must already exist and be inspectable")
+    chain = gx_call(tm_plain_chain, root)
+    probe = chain[-1][0] if chain else None
+    if probe not in (root, root.parent):
+        raise ModopsError("GENERATION_OUTPUT_UNSAFE", "the ancestry of --gen-root is not a chain of plain folders")
+    try:
+        filesystem, kind = pd_win.volume(probe)
+        dev = os.lstat(probe).st_dev
+    except OSError as exc:
+        raise ModopsError("GENERATION_VOLUME_UNSUPPORTED", f"the destination volume cannot be inspected ({type(exc).__name__})") from None
+    if filesystem.upper() != "NTFS" or kind == 4:
+        raise ModopsError("GENERATION_VOLUME_UNSUPPORTED", "--gen-root must be on a local NTFS volume")
+    return {"pins": chain, "dev": dev, "fs": filesystem, "kind": kind}
+
+
+def gx_roots_proof(paths: dict, pins: list, ledger: dict, dev: int) -> None:
+    """Stage 2 (after ledgered creation, before any payload copy) and the directory part of stage 3: every actual required root is a
+    plain folder of this attempt's own creation on the pinned volume, and the pinned ancestry is unchanged."""
+    run = paths["run"]
+    for path in [paths["root"], paths["state"], paths["gid"], paths["attempt"], run] + [run.joinpath(*rel.split("/")) for rel in GX_RUN_DIRS]:
+        try:
+            st = os.lstat(path)
+        except OSError as exc:
+            raise ModopsError("GENERATION_IDENTITY_CHANGED", f"a context directory cannot be inspected ({type(exc).__name__})") from None
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+            raise ModopsError("GENERATION_IDENTITY_CHANGED", f"a context directory is not a plain folder: {path.name}")
+        if st.st_dev != dev:
+            raise ModopsError("GENERATION_VOLUME_UNSUPPORTED", f"a context directory is on another volume than its pinned ancestry: {path.name}")
+        owned = ledger.get(str(path))
+        if owned is not None and (owned[0] != "dir" or (owned[1], owned[2]) != (st.st_dev, st.st_ino)):
+            raise ModopsError("GENERATION_IDENTITY_CHANGED", f"a context directory is not the one this attempt created: {path.name}")
+    gx_call(tm_check_pins, pins)
+
+
+# ---- ledgered creation: directories, authored files and the deadline-aware bounded copier
+
+def gx_mkdir_owned(path: Path, pins: list, ledger: dict, pin: bool = True) -> tuple:
+    """Create one folder and put its identity into the cleanup ledger immediately, before anything is created below it. A folder
+    whose identity cannot be registered is retained as uncertain, never claimed as rolled back."""
+    gx_call(tm_check_pins, pins)
+    gx_call(tm_check_owned_parents, path, ledger)
+    try:
+        os.mkdir(path)
+    except OSError as exc:
+        raise ModopsError("GENERATION_CREATE_FAILED", f"cannot create a context directory ({type(exc).__name__})") from None
+    try:
+        st = os.lstat(path)
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+            raise OSError("the created path is not a plain folder")
+        ident = (st.st_dev, st.st_ino)
+        ledger[str(path)] = ("dir", *ident)
+    except OSError as exc:
+        raise ModopsError("GENERATION_OWNERSHIP_UNPROVEN", f"a created directory could not be registered ({type(exc).__name__}); "
+                          "it is retained as uncertain", "ROLLBACK_FAILED") from None
+    if pin:
+        pins.append((path, ident))
+    gx_call(tm_check_pins, pins)
+    return ident
+
+
+def gx_register_file(fd: int, path: Path, ledger: dict) -> None:
+    """fstat the open descriptor of a just-created file and register it, before any content is written; on failure close the
+    descriptor and retain the artifact as uncertain (nothing is written to it)."""
+    try:
+        made = os.fstat(fd)
+        ledger[str(path)] = ("file", made.st_dev, made.st_ino)
+    except Exception as exc:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise ModopsError("GENERATION_OWNERSHIP_UNPROVEN", f"a created file could not be registered ({type(exc).__name__}); "
+                          "it is retained as uncertain", "ROLLBACK_FAILED") from None
+
+
+def gx_write_owned(path: Path, data: bytes, ledger: dict, pins: list, deadline) -> tuple:
+    """Write one authored context file: exclusive create without following links, the descriptor's identity registered in the cleanup
+    ledger BEFORE any content write, then bounded blocks under the deadline, flush, fsync and an identity and size check. Used
+    for the authored files before the receipt opener only; the receipt's own protected window keeps tm_write_new."""
+    gx_deadline_check(deadline)
+    gx_call(tm_check_pins, pins)
+    gx_call(tm_check_owned_parents, path, ledger)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError as exc:
+        raise ModopsError("GENERATION_WRITE_FAILED", f"exclusive creation of an authored file failed ({type(exc).__name__})") from None
+    gx_register_file(fd, path, ledger)
+    made = ledger[str(path)]
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            view = memoryview(data)
+            for offset in range(0, len(data), GX_BLOCK):
+                gx_deadline_check(deadline)
+                block = bytes(view[offset:offset + GX_BLOCK])
+                if fh.write(block) != len(block):
+                    raise OSError("short write")
+            fh.flush()
+            os.fsync(fh.fileno())
+            result = os.fstat(fh.fileno())
+        named = os.lstat(path)
+    except OSError as exc:
+        raise ModopsError("GENERATION_WRITE_FAILED", f"writing an authored file failed ({type(exc).__name__})") from None
+    if (result.st_size != len(data) or _acq_is_link(named) or not stat.S_ISREG(named.st_mode) or named.st_nlink != 1
+            or (named.st_dev, named.st_ino) != (made[1], made[2]) or named.st_size != len(data)):
+        raise ModopsError("GENERATION_WRITE_FAILED", "an authored file is not the plain single-link file that was created")
+    gx_call(tm_check_pins, pins)
+    return named.st_dev, named.st_ino
+
+
+def gx_copy_bounded(src: Path, dest: Path, size: int, digest: str, hash_budget: list, copy_budget: list, ledger: dict, pins: list,
+                    deadline, min_free_bytes: int = 0) -> None:
+    """Copy exactly the inventory-bound size: both budgets are charged before the source is opened, the destination's identity is
+    registered in the cleanup ledger before its first byte, the deadline is checked before the open, before every 1 MiB block and
+    after the last, and source identity, size and digest are re-proved after the copy."""
+    gx_deadline_check(deadline)
+    if size < 0 or hash_budget[0] < size or copy_budget[0] < size:
+        raise ModopsError("GENERATION_LIMIT", "the copy or hash byte budget is exhausted before the source is opened")
+    try:
+        free = _acq_free(dest.parent)
+    except OSError as exc:
+        raise ModopsError("GENERATION_OUTPUT_UNSAFE", f"the copy volume's free space cannot be inspected ({type(exc).__name__})") from None
+    if free - size < min_free_bytes:
+        raise ModopsError("GENERATION_SPACE", "the copy would violate the free-space reserve")
+    hash_budget[0] -= size
+    copy_budget[0] -= size
+    gx_call(tm_check_pins, pins)
+    try:
+        before = os.lstat(src)
+        if _acq_is_link(before) or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size != size:
+            raise ModopsError("GENERATION_SOURCE_CHANGED", "a source is not the expected plain single-link file")
+        with open(src, "rb") as source:
+            opened = os.fstat(source.fileno())
+            if (opened.st_dev, opened.st_ino, opened.st_size) != (before.st_dev, before.st_ino, size):
+                raise ModopsError("GENERATION_SOURCE_CHANGED", "a source's identity changed before the copy")
+            gx_call(tm_check_owned_parents, dest, ledger)
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            gx_register_file(fd, dest, ledger)
+            made = ledger[str(dest)]
+            h, count = hashlib.sha256(), 0
+            with os.fdopen(fd, "wb") as output:
+                while count < size:
+                    gx_deadline_check(deadline)
+                    block = source.read(min(GX_BLOCK, size - count))
+                    if not block:
+                        break
+                    if output.write(block) != len(block):
+                        raise ModopsError("GENERATION_COPY_FAILED", "a short destination write")
+                    h.update(block)
+                    count += len(block)
+                gx_deadline_check(deadline)
+                if count != size:
+                    raise ModopsError("GENERATION_SOURCE_CHANGED", "a source shortened while it was copied")
+                after_fd, after_path = os.fstat(source.fileno()), os.lstat(src)
+                if ((after_fd.st_dev, after_fd.st_ino, after_fd.st_size) != (before.st_dev, before.st_ino, size)
+                        or (after_path.st_dev, after_path.st_ino, after_path.st_size) != (before.st_dev, before.st_ino, size)
+                        or h.hexdigest() != digest):
+                    raise ModopsError("GENERATION_SOURCE_CHANGED", "a source's identity, size or digest changed while it was copied")
+                output.flush()
+                os.fsync(output.fileno())
+                dest_fd = os.fstat(output.fileno())
+                dest_path = os.lstat(dest)
+                if (dest_fd.st_size != size or _acq_is_link(dest_path) or not stat.S_ISREG(dest_path.st_mode)
+                        or dest_path.st_nlink != 1 or (dest_fd.st_dev, dest_fd.st_ino) != (dest_path.st_dev, dest_path.st_ino)
+                        or (dest_path.st_dev, dest_path.st_ino) != (made[1], made[2])):
+                    raise ModopsError("GENERATION_COPY_FAILED", "a destination's identity or size differs after the copy")
+        gx_call(tm_check_pins, pins)
+        gx_call(tm_check_owned_parents, dest, ledger)
+    except ModopsError:
+        raise
+    except OSError as exc:
+        raise ModopsError("GENERATION_COPY_FAILED", f"a bounded copy failed ({type(exc).__name__})") from None
+
+
+def gx_ledger_sha(ledger: dict, run: Path) -> str:
+    prefix = str(run)
+    rows = sorted([key[len(prefix) + 1:] if key != prefix else ".", *value] for key, value in ledger.items()
+                  if key == prefix or key.startswith(prefix + os.sep))
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def gx_rollback(ledger: dict, pins: list) -> tuple:
+    """Remove only what this attempt created and can still prove (file or folder identity), deepest first; nothing is hashed."""
+    return tm_ledger_rollback(ledger, pins)
+
+
+# ---- exact verification of the whole run tree
+
+def gx_exact_names(path: Path, names, label: str) -> None:
+    found = gx_call(tm_list_names, path, len(names) + 1)
+    if len(found) != len(names) or set(found) != set(names):
+        raise ModopsError("GENERATION_CONTEXT_DRIFT", f"{label} holds other entries than the context defines")
+
+
+def gx_plain_entry(path: Path, kind: str, size: int | None = None) -> tuple:
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise ModopsError("GENERATION_CONTEXT_DRIFT", f"a context entry cannot be inspected ({type(exc).__name__}): {path.name}") from None
+    if _acq_is_link(st) or (stat.S_ISDIR(st.st_mode) if kind == "file" else not stat.S_ISDIR(st.st_mode)):
+        raise ModopsError("GENERATION_CONTEXT_DRIFT", f"a context entry is a link or not of its kind: {path.name}")
+    if kind == "file" and (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size != size):
+        raise ModopsError("GENERATION_CONTEXT_DRIFT", f"a context file is not the plain single-link file of its size: {path.name}")
+    return kind, st.st_dev, st.st_ino
+
+
+def gx_verify_context(paths: dict, cin: dict, bits: dict, budget: list, deadline, dev: int, max_files: int, ledger=None,
+                      pins=None) -> dict:
+    """Exact verification of the run tree: the exact set of run folders and empty folders, the stub, the app clone (payload +
+    Settings.json, with the alias proof on the clone's volume), Data equal to the materialized inventory, the authored output, no
+    extra entry, link, reparse point or hard link, every entry on the pinned volume and, with a ledger, every entry's identity
+    equal to the creation ledger. Every hashed byte is charged to the shared budget before it is read."""
+    recipe, run, spent = cin["recipe"], paths["run"], {}
+    if pins is not None:
+        gx_roots_proof(paths, pins, ledger if ledger is not None else {}, dev)
+    gx_exact_names(run, GX_RUN_CHILDREN, "the run folder")
+    seen = {"": gx_plain_entry(run, "dir")}
+    for rel in GX_RUN_DIRS:
+        seen[rel] = gx_plain_entry(run.joinpath(*rel.split("/")), "dir")
+    gx_exact_names(paths["game"], (GX_STUB_NAME, "Data"), "the game folder")
+    gx_exact_names(paths["home"], ("local", "roaming"), "the home folder")
+    for rel in GX_EMPTY_DIRS:
+        gx_exact_names(run.joinpath(*rel.split("/")), (), f"the {rel} folder")
+    seen["game/" + GX_STUB_NAME] = gx_plain_entry(paths["stub"], "file", 0)
+    mark = budget[0]
+    app = gx_verify_app(paths["app"], recipe, bits["settings"]["size"], bits["settings"]["sha256"], budget, deadline, ledger)
+    spent["verify_app"] = mark - budget[0]
+    for rel, ident in app["proof"]["identities"].items():
+        seen["app/" + rel] = ident
+    mark = budget[0]
+    data = gx_call(tm_verify_tree, paths["data"], cin["source"]["inventory"], budget, max_entries=max_files, member_check=ni_member,
+                   deadline=deadline)
+    spent["verify_data"] = mark - budget[0]
+    for rel, ident in data["identities"].items():
+        seen["game/Data/" + rel] = ident
+    mark = budget[0]
+    output = gx_call(tm_verify_tree, paths["output"], {GX_ACTIVE_REL: [bits["active"]["size"], bits["active"]["sha256"]]}, budget,
+                     max_entries=16, member_check=ni_member, deadline=deadline)
+    spent["verify_output"] = mark - budget[0]
+    for rel, ident in output["identities"].items():
+        seen["output/" + rel] = ident
+    for rel, ident in seen.items():
+        if ident[1] != dev:
+            raise ModopsError("GENERATION_VOLUME_UNSUPPORTED", f"a context entry is on another volume than its pinned ancestry: {rel[:80]}")
+    if ledger is not None:
+        prefix = str(run)
+        owned = {"" if key == prefix else key[len(prefix) + 1:].replace(os.sep, "/"): tuple(value)
+                 for key, value in ledger.items() if key == prefix or key.startswith(prefix + os.sep)}
+        if owned != {k: tuple(v) for k, v in seen.items()}:
+            raise ModopsError("GENERATION_IDENTITY_CHANGED", "the context entries are not exactly the ones this attempt created")
+    return {"alias": {"entries": app["entries"], "aliased_children": app["aliased_children"]}, "entries": len(seen) - 1,
+            "spent": spent, "files": sum(1 for v in seen.values() if v[0] == "file"),
+            "dirs": sum(1 for k, v in seen.items() if v[0] == "dir" and k != "")}
+
+
+# ---- inputs, authored bytes, the exact byte budget and the context receipt
+
+def gx_identity(tool: dict, source: dict, recipe: dict) -> tuple:
+    """(identity, gid): the digest of every input that decides what a context is. A different tool, materialization, pinned
+    recipe or toolkit build gives a new gid, so an old root is never reused or repaired under a new identity."""
+    identity = {"tool_receipt_sha256": tool["receipt_sha256"], "exe_sha256": tool["exe_sha256"],
+                "materializer_receipt_sha256": source["receipt_sha256"], "mid": source["mid"],
+                "recipe_sha256": tm_inventory_sha(gx_recipe_doc(recipe)), "modops_sha256": gx_self_sha()}
+    return identity, tm_inventory_sha(identity)[:12]
+
+
+def gx_inputs(tool: dict, source: dict, recipe: dict, max_files: int) -> dict:
+    identity, gid = gx_identity(tool, source, recipe)
+    return {"recipe": recipe, "tool": tool, "source": source, "identity": identity, "gid": gid,
+            "plan": gx_inventory_plan(source["inventory"], max_files), "max_files": max_files}
+
+
+def gx_bits(paths: dict, cin: dict) -> dict:
+    """The authored files of one attempt as bytes, sizes and digests (their paths are the attempt's own)."""
+    settings = gx_settings_bytes(paths["data"], paths["output"])
+    active = gx_active_bytes(cin["plan"]["codes"])
+    if len(settings) > GX_SETTINGS_MAX or len(active) > GX_ACTIVE_MAX:
+        raise ModopsError("GENERATION_LIMIT", "an authored file exceeds its fixed bound")
+    return {"settings": {"size": len(settings), "sha256": hashlib.sha256(settings).hexdigest(), "data": settings},
+            "active": {"size": len(active), "sha256": hashlib.sha256(active).hexdigest(), "data": active}}
+
+
+def gx_need(cin: dict, bits: dict) -> dict:
+    """The exact content-ledger formula H2 = 2T + 2S + Z + A + I: clone copy T, Data copy S, final verification of the app
+    (T+Z), Data (S) and the authored output (A), and one read of every info.ini (I)."""
+    payload = sum(size for size, _ in cin["recipe"]["inventory_map"].values())
+    phases = {"copy_app": payload, "copy_data": cin["plan"]["bytes"], "verify_app": payload + bits["settings"]["size"],
+              "verify_data": cin["plan"]["bytes"], "verify_output": bits["active"]["size"], "info_ini": cin["plan"]["info_bytes"]}
+    return {"total": sum(phases.values()), "phases": phases, "copy": payload + cin["plan"]["bytes"]}
+
+
+def gx_pre_inventory(cin: dict, bits: dict) -> dict:
+    """Digest and counts of the complete expected run tree: every file with size and SHA-256, and every folder."""
+    recipe = cin["recipe"]
+    files = {"app/" + rel: list(pair) for rel, pair in recipe["inventory_map"].items()}
+    files["app/" + GX_SETTINGS_NAME] = [bits["settings"]["size"], bits["settings"]["sha256"]]
+    files["game/" + GX_STUB_NAME] = [0, GX_EMPTY_SHA256]
+    files.update({"game/Data/" + rel: list(pair) for rel, pair in cin["source"]["inventory"].items()})
+    files["output/" + GX_ACTIVE_REL] = [bits["active"]["size"], bits["active"]["sha256"]]
+    dirs = sorted(set(GX_RUN_DIRS) | {"app/" + d for d in recipe["dirs"]} | {"game/Data/" + d for d in cin["plan"]["dirs"]})
+    return {"files": len(files), "dirs": len(dirs), "bytes": sum(pair[0] for pair in files.values()),
+            "inventory_sha256": tm_inventory_sha({"files": files, "dirs": dirs}), "empty_dirs": list(GX_EMPTY_DIRS)}
+
+
+def gx_observed_ok(observed, cin: dict, bits: dict) -> bool:
+    """The recorded build observations are well formed and consistent with what they must equal."""
+    try:
+        clone = gx_clone_recipe(cin["recipe"], bits["settings"]["size"], bits["settings"]["sha256"])
+        need = gx_need(cin, bits)
+        return (isinstance(observed, dict) and set(observed) == {"volume", "alias", "content_ledger"}
+                and isinstance(observed["volume"], dict) and set(observed["volume"]) == {"fs", "kind", "st_dev"}
+                and isinstance(observed["volume"]["fs"], str) and observed["volume"]["fs"].upper() == "NTFS"
+                and type(observed["volume"]["kind"]) is int and observed["volume"]["kind"] != 4
+                and type(observed["volume"]["st_dev"]) is int
+                and isinstance(observed["alias"], dict) and set(observed["alias"]) == {"entries", "aliased_children"}
+                and observed["alias"]["entries"] == len(clone["inventory_map"]) + len(clone["dirs"])
+                and type(observed["alias"]["aliased_children"]) is int and observed["alias"]["aliased_children"] >= 0
+                and observed["content_ledger"] == {"total": need["total"], "phases": need["phases"]})
+    except (KeyError, TypeError, ModopsError):
+        return False
+
+
+def gx_context_receipt(cin: dict, attempt: str, bits: dict, mods: list, observed: dict) -> dict:
+    """The context receipt: a pure function of the recorded inputs, the attempt name, the authored bytes, the names read from the
+    verified clone and the recorded build observations. No readiness flag is ever true."""
+    tool, source, recipe = cin["tool"], cin["source"], cin["recipe"]
+    tree = gx_pre_inventory(cin, bits)
+    return {
+        "schema": GX_CONTEXT_RECEIPT, "status": "COMPLETE", "gid": cin["gid"], "attempt": attempt, "identity": cin["identity"],
+        "tool": {"receipt_sha256": tool["receipt_sha256"], "exe_sha256": tool["exe_sha256"], "exe": recipe["entry"]["exe"],
+                 "inventory_sha256": tool["inventory_sha256"], "bundle_id": tool["bundle_id"], "origin": tool["origin"],
+                 "attempt": tool["attempt"]},
+        "source": {"materializer_receipt_sha256": source["receipt_sha256"], "mid": source["mid"], "identity": source["identity"],
+                   "install_receipt_sha256": source["install_receipt_sha256"], "inventory_sha256": source["inventory_sha256"],
+                   "files": len(source["inventory"]), "bytes": cin["plan"]["bytes"], "gaps": list(source["gaps"])},
+        "recipe": {"sha256": cin["identity"]["recipe_sha256"], "a0_pins_sha256": gx_pins_digest(), "a0_pins": len(GX_A0_PINS)},
+        "contract": {"argv": gx_argv_contract(recipe), "environment": gx_env_contract()},
+        "run_tree": tree, "settings": {"size": bits["settings"]["size"], "sha256": bits["settings"]["sha256"]},
+        "active_mods": {"size": bits["active"]["size"], "sha256": bits["active"]["sha256"], "codes": list(cin["plan"]["codes"])},
+        "expected_mods": mods, "info_ini": {"count": len(cin["plan"]["info"]), "bytes": cin["plan"]["info_bytes"]},
+        "protected_namespaces": list(GX_PROTECTED_NAMESPACES),
+        "limits": {"attempts": GX_ATTEMPTS_MAX, "ini": GX_INI_MAX, "mods": GX_EXPECTED_MAX, "settings": GX_SETTINGS_MAX,
+                   "active_mods": GX_ACTIVE_MAX, "meta_budget": GX_META_BUDGET, "max_files": GX_MAX_FILES},
+        "observed": observed, "modops_sha256": cin["identity"]["modops_sha256"],
+        "executed": False, "context_complete": True, "generation_ready": False, "runtime_ready": False, "accepted": False,
+        "authorizes_generation": False, "published_into_trial": False,
+        "gaps": list(dict.fromkeys([*GX_CONTEXT_GAPS, *recipe["gaps"]]))}
+
+
+# ---- the attempt journal: strict grammar, size-prechecked appends
+
+def gx_journal_append(path: Path, event: dict, pins: list, create_new: bool = False) -> None:
+    raw = len(json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+    try:
+        current = 0 if create_new else os.lstat(path).st_size
+    except OSError:
+        raise gx_unknown("the attempt journal cannot be inspected before an append") from None
+    if current + raw > GX_JOURNAL_LIMIT:
+        raise ModopsError("GENERATION_JOURNAL_LIMIT", "the attempt journal would exceed its fixed bound")
+    gx_call(tm_journal_append, path, event, pins, create_new)
+
+
+def gx_journal_read(path: Path, attempt: str, cin: dict, budget: list) -> tuple:
+    """Strict reader of one attempt journal: BEGIN, STAGED, CONTEXT_VERIFIED, CONTEXT_COMMITTED in this order as a prefix;
+    ROLLED_BACK only right after BEGIN or STAGED; RETAINED after any event; nothing after a terminal event. An event of the later run
+    phase, or anything else, is unknown state."""
+    raw, _ = gx_call(tm_plain_file, path, GX_JOURNAL_LIMIT, "generation journal", budget)
+    if not raw.endswith(b"\n"):
+        raise gx_unknown("a generation journal has a torn final line")
+    events, verified = [], None
+    hex64 = lambda v: isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) is not None
+    for line in raw.splitlines():
+        try:
+            ev = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise gx_unknown("a generation journal is malformed") from None
+        name = ev.get("event") if isinstance(ev, dict) else None
+        if not isinstance(name, str) or name not in GX_EVENT_KEYS or set(ev) != GX_EVENT_KEYS[name]:
+            raise gx_unknown("a generation journal event, its keys or its phase are invalid or not interpreted by this phase")
+        names = [e["event"] for e in events]
+        if names and names[-1] in ("ROLLED_BACK", "RETAINED"):
+            raise gx_unknown("a generation journal continues after a terminal event")
+        if name in GX_EVENT_ORDER:
+            if name not in (gx_legal_successors(names) if names else ("BEGIN",)):
+                raise gx_unknown("a generation journal event is out of order")
+        elif not names or (name == "ROLLED_BACK" and names[-1] not in ("BEGIN", "STAGED")):
+            raise gx_unknown("a generation journal terminal event is out of order")
+        if name == "BEGIN":
+            tool, source = ev["tool"], ev["source"]
+            ok = (ev["schema"] == GX_JOURNAL and ev["gid"] == cin["gid"] and ev["attempt"] == attempt
+                  and tm_strict_equal(ev["identity"], cin["identity"]) and isinstance(ev["started"], str)
+                  and tm_strict_equal(tool, {"receipt_sha256": cin["tool"]["receipt_sha256"], "exe_sha256": cin["tool"]["exe_sha256"],
+                                             "bundle_id": cin["tool"]["bundle_id"]})
+                  and tm_strict_equal(source, {"materializer_receipt_sha256": cin["source"]["receipt_sha256"], "mid": cin["source"]["mid"],
+                                               "install_receipt_sha256": cin["source"]["install_receipt_sha256"]}))
+        elif name == "STAGED":
+            ok = (hex64(ev["ledger_sha256"]) and all(type(ev[k]) is int and ev[k] >= 0 for k in ("files", "dirs", "bytes"))
+                  and isinstance(ev["observed"], dict))
+        elif name in ("CONTEXT_VERIFIED", "CONTEXT_COMMITTED"):
+            key = "context_receipt_sha256" if name == "CONTEXT_VERIFIED" else "receipt_sha256"
+            ok = hex64(ev[key]) and (name == "CONTEXT_VERIFIED" or ev[key] == verified)
+            verified = ev[key] if name == "CONTEXT_VERIFIED" else verified
+        elif name == "ROLLED_BACK":
+            ok = isinstance(ev["code"], str) and type(ev["removed"]) is int and ev["removed"] >= 0
+        else:
+            ok = (isinstance(ev["code"], str) and isinstance(ev["phase"], str) and isinstance(ev["kept"], list)
+                  and len(ev["kept"]) <= 64 and all(isinstance(k, str) for k in ev["kept"]))
+        if not ok:
+            raise gx_unknown("a generation journal event payload is invalid")
+        events.append(ev)
+    if not events or events[0]["event"] != "BEGIN":
+        raise gx_unknown("a generation journal is empty or does not begin with BEGIN")
+    return events, hashlib.sha256(raw).hexdigest()
+
+
+# ---- the exclusive lock
+
+def gx_lock_create(paths: dict, cin: dict, pins: list, budget: list) -> tuple:
+    path = paths["lock"]
+    payload = plan_json_bytes({"pid": os.getpid(), "started": utc_now(), "nonce": uuid.uuid4().hex, "gid": cin["gid"]})
+    if len(payload) > GX_FILE_LIMIT:
+        raise ModopsError("GENERATION_LOCKED", "the generation-root lock payload exceeds its bound", "ROLLBACK_FAILED")
+    gx_call(tm_check_pins, pins)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        made = os.fstat(fd)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError as exc:
+        raise ModopsError("GENERATION_LOCKED", f"cannot create the exclusive generation-root lock ({type(exc).__name__})",
+                          "ROLLBACK_FAILED") from None
+    ident = (made.st_dev, made.st_ino)
+    data, current = gx_call(tm_plain_file, path, GX_FILE_LIMIT, "generation lock", budget)
+    if current != ident or data != payload:
+        raise ModopsError("GENERATION_LOCKED", "the new generation-root lock changed after it was created", "ROLLBACK_FAILED")
+    return path, ident, payload
+
+
+def gx_lock_check(path: Path, ident: tuple, payload: bytes, pins: list, budget: list) -> None:
+    gx_call(tm_check_pins, pins)
+    try:
+        data, current = gx_call(tm_plain_file, path, GX_FILE_LIMIT, "generation lock", budget)
+    except ModopsError as exc:
+        if exc.code == "GENERATION_STATE_UNKNOWN":
+            raise ModopsError("GENERATION_LOCKED", "the generation-root lock is no longer readable", "ROLLBACK_FAILED") from None
+        raise
+    if (data, current) != (payload, ident):
+        raise ModopsError("GENERATION_LOCKED", "the generation-root lock is no longer the one this run created", "ROLLBACK_FAILED")
+
+
+def gx_lock_release(path: Path, ident: tuple, payload: bytes, root_pin: tuple) -> bool:
+    """Remove the lock only while it is still the same file with the same bytes; it checks the root pin alone and reads with a
+    private budget, so a spent shared budget or another pin can never strand it."""
+    try:
+        tm_check_pins([root_pin])
+        raw, current = tm_plain_file(path, GX_FILE_LIMIT, "generation lock", [8192])
+        st = os.lstat(path)
+        if current != ident or raw != payload or _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return False
+        os.unlink(path)
+        return True
+    except (OSError, ModopsError):
+        return False
+
+
+# ---- strict observation of the generation root
+
+def gx_plain_dir(path: Path, label: str) -> None:
+    if ni_lookup(path) != "present":
+        raise gx_unknown(f"{label} cannot be inspected")
+    gx_call(tm_state_dir, path, label)
+
+
+def gx_attempt_inert(info: dict) -> bool:
+    """An attempt that can be neither running nor holding anything: no journal and no entry, or ended ROLLED_BACK with the journal alone."""
+    events = info["events"]
+    if not events:
+        return not info["entries"]
+    return events[-1]["event"] == "ROLLED_BACK" and info["entries"] == ["journal.jsonl"]
+
+
+def gx_receipt_facts(doc, raw: bytes, verified, cin: dict, owner: str, paths: dict) -> dict:
+    """Receipt validity as a fact of its own: serialization, binding by CONTEXT_VERIFIED, recorded observations and the recomputed
+    receipt (the expected names are taken from the receipt itself; replay re-reads them from the clone)."""
+    bound = verified is not None and hashlib.sha256(raw).hexdigest() == verified and plan_json_bytes(doc) == raw
+    equal = False
+    if bound:
+        try:
+            bits = gx_bits(gx_layout(paths["root"], cin["gid"], owner), cin)
+            mods = doc.get("expected_mods")
+            equal = (isinstance(mods, list) and all(isinstance(m, dict) and set(m) == {"code", "name"} for m in mods)
+                     and gx_observed_ok(doc.get("observed"), cin, bits)
+                     and tm_strict_equal(doc, gx_context_receipt(cin, owner, bits, mods, doc["observed"])))
+        except (KeyError, TypeError, ValueError, ModopsError):
+            equal = False
+    return {"bound": bound, "recomputed_equal": equal, "valid": bound and equal}
+
+
+def gx_replay(paths: dict, cin: dict, doc: dict, owner: str, budget: list, deadline, dev: int, pins: list) -> None:
+    """Re-verify the complete PRE tree of the owner attempt and re-read the expected names from it; any difference is drift."""
+    attempt_paths = gx_layout(paths["root"], cin["gid"], owner)
+    bits = gx_bits(attempt_paths, cin)
+    deadline = deadline if deadline is not None else time.monotonic() + GX_VERIFY_DEADLINE_S
+    try:
+        gx_verify_context(attempt_paths, cin, bits, budget, deadline, dev, cin["max_files"], None, pins)
+        mods = gx_expected_mods(cin["plan"], attempt_paths["data"], budget, deadline)
+    except ModopsError as exc:
+        if exc.code in ("GENERATION_DEADLINE", "GENERATION_HASH_BUDGET", "PANDORA_DEADLINE", "PANDORA_HASH_BUDGET", "PANDORA_PLATFORM"):
+            raise
+        raise ModopsError("GENERATION_CONTEXT_DRIFT", f"the context differs from its receipt ({exc.code}): {exc}") from None
+    if not tm_strict_equal(mods, doc["expected_mods"]):
+        raise ModopsError("GENERATION_CONTEXT_DRIFT", "the names in the clone's info.ini files differ from the receipt")
+    gx_deadline_check(deadline)
+
+
+def gx_observe_state(paths: dict, cin: dict, meta: list, content=None, owned_lock=None, deadline=None, pins=None) -> dict:
+    """Strict read-only classification of the whole generation root. Pass A reads and shape-checks everything with hard caps; pass
+    B classifies. A receipt or a folder never means success by itself. With content (a byte budget) a READY context is replayed
+    completely; without it only the shape is checked. Returns ABSENT, READY, RETAINED or INTERRUPTED_IN_COMMIT_WINDOW; unknown,
+    locked and drifted states raise."""
+    root, gid = paths["root"], cin["gid"]
+    absent = {"state": "ABSENT", "signature": ("absent", (), None), "attempts": {}, "owner": None, "raw": None, "inert": 0,
+              "blockers": []}
+    found = ni_lookup(root)
+    if found == "unknown":
+        raise gx_unknown("the generation root cannot be inspected")
+    if found == "absent":
+        return absent
+    gx_plain_dir(root, "the generation root")
+    names = gx_call(tm_list_names, root, 8)
+    marker = ni_lookup(paths["marker"])
+    if marker == "unknown":
+        raise gx_unknown("the generation-root marker cannot be inspected")
+    if marker == "absent":
+        if names:
+            raise gx_unknown("a non-empty generation root has no toolkit marker")
+        return absent
+    data, _ = gx_call(tm_plain_file, paths["marker"], GX_FILE_LIMIT, "generation marker", meta)
+    if data != GX_MARKER:
+        raise gx_unknown("the generation-root marker bytes do not match the managed schema")
+    if any(n not in (GENERATION_MARKER_NAME, GX_LOCK_NAME, GX_STATE_NAME) and not GX_GID.fullmatch(n) for n in names):
+        raise gx_unknown("the generation root holds an unknown entry")
+    if gid in names:
+        raise gx_unknown("a derived-output folder of this context exists; this phase does not interpret it")
+    lock = ni_lookup(paths["lock"])
+    if owned_lock is None:
+        if lock != "absent":
+            raise ModopsError("GENERATION_LOCKED", "a present or uninspectable generation-root lock blocks check and execute", "ROLLBACK_FAILED")
+    else:
+        if lock != "present":
+            raise ModopsError("GENERATION_LOCKED", "the generation-root lock of this run is missing", "ROLLBACK_FAILED")
+        try:
+            held, held_id = gx_call(tm_plain_file, paths["lock"], GX_FILE_LIMIT, "generation lock", meta)
+        except ModopsError as exc:
+            if exc.code == "GENERATION_STATE_UNKNOWN":
+                raise ModopsError("GENERATION_LOCKED", "the generation-root lock is no longer readable", "ROLLBACK_FAILED") from None
+            raise
+        if (held, held_id) != (owned_lock[2], owned_lock[1]):
+            raise ModopsError("GENERATION_LOCKED", "the generation-root lock is not the one this run created", "ROLLBACK_FAILED")
+    attempts, raw, doc, torn = {}, None, None, False
+    if ni_lookup(paths["state"]) == "unknown":
+        raise gx_unknown("the state folder cannot be inspected")
+    if ni_lookup(paths["state"]) == "present":
+        gx_plain_dir(paths["state"], "the state folder")
+        if any(not GX_GID.fullmatch(n) for n in gx_call(tm_list_names, paths["state"], 8)):
+            raise gx_unknown("the state folder holds an unknown entry")
+        gstate = ni_lookup(paths["gid"])
+        if gstate == "unknown":
+            raise gx_unknown("the context folder cannot be inspected")
+        if gstate == "present":
+            gx_plain_dir(paths["gid"], "the context folder")
+            listing = gx_call(tm_list_names, paths["gid"], GX_ATTEMPTS_MAX + 2)
+            folders = [n for n in listing if n != GX_CONTEXT_NAME]
+            if len(folders) > GX_ATTEMPTS_MAX or any(not GX_ATTEMPT.fullmatch(n) for n in folders):
+                raise gx_unknown("the context folder holds an unknown entry or too many attempts")
+            for name in folders:
+                child = paths["gid"] / name
+                gx_plain_dir(child, f"attempt {name}")
+                entries = gx_call(tm_list_names, child, 3)
+                if any(n not in ("journal.jsonl", "run") for n in entries):
+                    raise gx_unknown(f"attempt {name} holds an unknown entry")
+                info = {"events": [], "sha256": None, "entries": entries}
+                if ni_lookup(child / "journal.jsonl") == "present":
+                    info["events"], info["sha256"] = gx_journal_read(child / "journal.jsonl", name, cin, meta)
+                elif entries:
+                    raise gx_unknown(f"attempt {name} lacks its journal")
+                if "run" in entries:
+                    gx_plain_dir(child / "run", f"the run folder of attempt {name}")
+                attempts[name] = info
+            receipt_state = ni_lookup(paths["context"])
+            if receipt_state == "unknown" or (GX_CONTEXT_NAME in listing) != (receipt_state == "present"):
+                raise gx_unknown("the context receipt cannot be inspected")
+            if receipt_state == "present":
+                try:
+                    raw, _ = gx_call(tm_plain_file, paths["context"], GX_RECEIPT_LIMIT, "generation receipt", meta)
+                    doc = json.loads(raw.decode("utf-8"))
+                    if not isinstance(doc, dict) or not isinstance(doc.get("attempt"), str) or not GX_ATTEMPT.fullmatch(doc["attempt"]):
+                        raise ValueError("not a receipt")
+                except (ModopsError, ValueError, RecursionError) as exc:
+                    if isinstance(exc, ModopsError) and exc.code in ("GENERATION_DEADLINE", "GENERATION_HASH_BUDGET"):
+                        raise
+                    torn, raw, doc = True, None, None
+    if torn:
+        retained = [n for n, i in attempts.items() if i["events"] and i["events"][-1]["event"] == "RETAINED"
+                    and any(e["event"] == "CONTEXT_VERIFIED" for e in i["events"])]
+        if len(retained) != 1 or any(n != retained[0] and not gx_attempt_inert(i) for n, i in attempts.items()):
+            raise gx_unknown("context.json is present but torn, oversize, linked or not a receipt, and no single retained attempt explains it")
+        return {"state": "RETAINED", "signature": ("torn", tuple(sorted((n, i["sha256"]) for n, i in attempts.items()))), "attempts": attempts,
+                "owner": None, "raw": None, "inert": 0, "blockers": [], "attempt": retained[0], "receipt_present": True,
+                "receipt_valid": False, "receipt_bound": False, "receipt_sha256": None,
+                "retained_code": attempts[retained[0]]["events"][-1]["code"]}
+    owner = doc["attempt"] if doc is not None else None
+    if owner is not None and owner not in attempts:
+        raise gx_unknown("the context receipt names an attempt that does not exist")
+    signature = ("present" if raw is not None else "absent",
+                 tuple(sorted((n, i["sha256"], tuple(e["event"] for e in i["events"]), tuple(i["entries"])) for n, i in attempts.items())),
+                 hashlib.sha256(raw).hexdigest() if raw is not None else None)
+    blockers = []
+    for name, info in sorted(attempts.items()):
+        if name == owner or gx_attempt_inert(info):
+            continue
+        if owner is not None and any(e["event"] in ("CONTEXT_VERIFIED", "CONTEXT_COMMITTED") for e in info["events"]):
+            raise ModopsError("GENERATION_CONTEXT_EXISTS", f"attempt {name} also claims a committed context; it is retained for manual "
+                              "resolution: choose a new --gen-root or remove this private root by hand", "ROLLBACK_FAILED")
+        blockers.append(name)
+    result = {"state": "ABSENT", "signature": signature, "attempts": attempts, "owner": owner, "raw": raw,
+              "inert": sum(1 for i in attempts.values() if gx_attempt_inert(i)), "blockers": blockers}
+    if owner is None:
+        if blockers:
+            uncertain = [n for n in blockers if any(e["event"] == "CONTEXT_VERIFIED" for e in attempts[n]["events"])
+                         and attempts[n]["events"][-1]["event"] in ("CONTEXT_VERIFIED", "RETAINED")]
+            result["state"] = "INTERRUPTED_IN_COMMIT_WINDOW" if uncertain else "RETAINED"
+        return result
+    info = attempts[owner]
+    events = [e["event"] for e in info["events"]]
+    verified = next((e["context_receipt_sha256"] for e in info["events"] if e["event"] == "CONTEXT_VERIFIED"), None)
+    if info["entries"] != sorted(["journal.jsonl", "run"]):
+        raise gx_unknown(f"the receipt's attempt {owner} holds other entries than a built context")
+    facts = gx_receipt_facts(doc, raw, verified, cin, owner, paths)
+    receipt_sha = hashlib.sha256(raw).hexdigest()
+    result.update({"attempt": owner, "receipt_sha256": receipt_sha, "receipt_valid": facts["valid"], "receipt_bound": facts["bound"],
+                   "receipt_present": True})
+    if events[-1] == "RETAINED":
+        result.update({"state": "RETAINED", "retained_code": info["events"][-1]["code"]})
+        return result
+    if events not in (list(GX_EVENT_ORDER[:3]), list(GX_EVENT_ORDER[:4])):
+        raise gx_unknown(f"the receipt's attempt {owner} did not end as a verified context")
+    if not facts["valid"]:
+        raise gx_unknown("the context receipt is not the recomputed receipt bound by its attempt journal")
+    if blockers:
+        result["state"] = "RETAINED"
+        return result
+    if content is not None:
+        gx_replay(paths, cin, doc, owner, content, deadline, os.lstat(root).st_dev, pins)
+    result.update({"state": "READY", "journal_tail": "COMMITTED_EVENT_MISSING" if events[-1] == "CONTEXT_VERIFIED" else None})
+    return result
+
+
+# ---- the two inputs: the committed tool payload and the verified materialized trial inputs
+
+def gx_tool(root, recipe: dict) -> dict:
+    """The committed private Pandora payload, re-verified completely (consumer call: no download, nothing written, nothing run)."""
+    try:
+        tool = ensure_pandora(root, allow_bootstrap=False)
+    except ModopsError as exc:
+        if exc.code == "PANDORA_MISSING_DRY_RUN":
+            raise ModopsError("GENERATION_TOOL_MISSING", "the Pandora payload is not provisioned; run ensure-pandora --execute first") from None
+        raise
+    flags = pd_build_receipt(recipe, tool["attempt"], tool["origin"])
+    if (tool.get("state") != "COMMITTED" or tool["exe_sha256"] != recipe["entry"]["sha256"]
+            or tool["inventory_sha256"] != recipe["inventory_sha256"] or tool["bundle_id"] != recipe["facts"]["bundle"]["bundle_id"]
+            or any(flags[k] is not False for k in ("executed", "authorizes_generation", "generation_ready", "runtime_ready", "accepted"))):
+        raise ModopsError("GENERATION_TOOL_INVALID", "the tool record is not the pinned committed payload with every readiness flag false")
+    return tool
+
+
+def gx_source(args) -> dict:
+    """The committed, replay-verified materialization of the trial: the unchanged materializer is run in check mode as a library call
+    under a nested report, which performs a fresh full audit and the bounded replay of the committed output in this very invocation."""
+    ns = argparse.Namespace(target_mo2=args.target_mo2, receipt=args.receipt, plan=args.plan, candidates=args.candidates,
+                            out_root=args.materialized_root, execute=False, max_files=args.audit_max_files,
+                            max_hash_mib=args.max_hash_mib, max_copy_mib=args.max_copy_mib, min_free_mib=0, report=None)
+    outer, nested, saved = report(), StageReport("materialize-trial-inputs"), sys.stdout
+    _REPORTS.append(nested)
+    sys.stdout = io.StringIO()
+    try:
+        cmd_materialize_trial_inputs(ns)
+    except ModopsError as exc:
+        outer.add("GENERATION_SOURCE_REFUSED:" + exc.code, "error", detail=str(exc))
+        raise ModopsError("GENERATION_SOURCE_REFUSED", f"the trial inputs are not a verified committed materialization ({exc.code}): {exc}",
+                          exc.status if exc.status in ("ROLLBACK_FAILED", "DEFER") else "FAIL") from None
+    finally:
+        sys.stdout = saved
+        _REPORTS.pop()
+    stored = nested.sections.get("materializer", {}).get("receipt")
+    if nested.status != "PASS" or not isinstance(stored, dict):
+        raise ModopsError("GENERATION_SOURCE_NOT_MATERIALIZED", "there is no committed, replay-verified materialization of this trial "
+                          "at --materialized-root; run materialize-trial-inputs --execute first "
+                          f"(nested status {nested.status}, findings {[f['code'] for f in nested.findings][:5]})")
+    outer.sections.setdefault("generation", {})["materializer_status"] = nested.status
+    try:
+        dest, install = stored["destination"], stored["install"]
+        inventory = dest["inventory"]
+        final = Path(os.path.abspath(args.materialized_root)) / dest["folder"]
+        if (dest["folder"] != f"{stored['identity']['install_id']}-{stored['mid']}" or tm_inventory_sha(inventory) != dest["inventory_sha256"]
+                or not isinstance(inventory, dict) or not isinstance(stored["gaps"], list)):
+            raise ValueError("inconsistent receipt")
+        return {"final": final, "receipt": stored, "receipt_sha256": hashlib.sha256(plan_json_bytes(stored)).hexdigest(),
+                "mid": stored["mid"], "identity": stored["identity"], "install_receipt_sha256": install["receipt_sha256"],
+                "inventory": inventory, "inventory_sha256": dest["inventory_sha256"], "gaps": list(stored["gaps"])}
+    except (KeyError, TypeError, ValueError):
+        raise ModopsError("GENERATION_SOURCE_INVALID", "the materializer receipt has a shape this phase does not model") from None
+
+
+# ---- building a context: one owned transaction, nothing is executed
+
+def gx_space(root: Path, need: int, reserve: int) -> None:
+    probe = root
+    while ni_lookup(probe) == "absent":
+        probe = probe.parent
+    try:
+        free = _acq_free(probe)
+    except OSError as exc:
+        raise ModopsError("GENERATION_OUTPUT_UNSAFE", f"free space cannot be inspected ({type(exc).__name__})") from None
+    if free - need < reserve:
+        raise ModopsError("GENERATION_SPACE", "building the context would leave less than --min-free-mib free on the destination drive")
+
+
+def gx_managed_root(paths: dict, pins: list, meta: list) -> tuple:
+    """Execute-only bootstrap of the owned root and its exact marker: an absent or empty root only, never a non-empty unmarked one;
+    the pins recorded by the read-only preflight are validated first and kept."""
+    root = paths["root"]
+    gx_call(tm_check_pins, pins)
+    state = ni_lookup(root)
+    if state == "unknown":
+        raise gx_unknown("the generation root cannot be inspected")
+    if state == "absent":
+        try:
+            os.mkdir(root)
+            st = os.lstat(root)
+        except OSError as exc:
+            raise ModopsError("GENERATION_BOOTSTRAP_FAILED", f"cannot create the generation root ({type(exc).__name__})") from None
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+            raise gx_unknown("the created generation root is not a plain folder")
+        pins.append((root, (st.st_dev, st.st_ino)))
+        gx_call(tm_write_new, paths["marker"], GX_MARKER, pins)
+        return st.st_dev, st.st_ino
+    gx_plain_dir(root, "the generation root")
+    st = os.lstat(root)
+    if not any(p == root for p, _ in pins):
+        raise ModopsError("GENERATION_IDENTITY_CHANGED", "the generation root appeared after the read-only preflight", "ROLLBACK_FAILED")
+    gx_call(tm_check_pins, pins)
+    names = gx_call(tm_list_names, root, 8)
+    marker = ni_lookup(paths["marker"])
+    if marker == "unknown":
+        raise gx_unknown("the generation-root marker cannot be inspected")
+    if marker == "absent":
+        if names:
+            raise ModopsError("GENERATION_UNMARKED_ROOT", "a non-empty generation root has no toolkit marker")
+        gx_call(tm_write_new, paths["marker"], GX_MARKER, pins)
+    else:
+        data, _ = gx_call(tm_plain_file, paths["marker"], GX_FILE_LIMIT, "generation marker", meta)
+        if data != GX_MARKER:
+            raise gx_unknown("the generation-root marker bytes do not match the managed schema")
+    return st.st_dev, st.st_ino
+
+
+def gx_populate(paths: dict, cin: dict, bits: dict, need: dict, ledger: dict, pins: list, dev: int, budget: list, copy_budget: list,
+                run_end: float, min_free: int) -> dict:
+    """Create the run tree below the attempt folder, every entry ledgered at creation: folders, stage-2 volume proof, the pinned
+    payload clone, the authored files, the Data clone from the materialized inventory, the expected names read once from the clone
+    and the final exact verification (stage 3). The spent content bytes must equal the formula per phase."""
+    recipe, source, plan, tool = cin["recipe"], cin["source"], cin["plan"], cin["tool"]
+    for chain_root in (Path(tool["payload"]), source["final"]):
+        for item, _ in gx_call(tm_plain_chain, chain_root):
+            gx_call(tm_pin_existing, item, pins)
+    run = paths["run"]
+    gx_mkdir_owned(run, pins, ledger)
+    for rel in GX_RUN_DIRS:
+        gx_mkdir_owned(run.joinpath(*rel.split("/")), pins, ledger)
+    gx_roots_proof(paths, pins, ledger, dev)
+    initial, spent = budget[0], {}
+    for rel in recipe["dirs"]:
+        gx_mkdir_owned(paths["app"].joinpath(*rel.split("/")), pins, ledger, pin=False)
+    mark = budget[0]
+    for rel in sorted(recipe["inventory_map"]):
+        size, digest = recipe["inventory_map"][rel]
+        gx_copy_bounded(Path(tool["payload"]).joinpath(*rel.split("/")), paths["app"].joinpath(*rel.split("/")), size, digest,
+                        budget, copy_budget, ledger, pins, run_end, min_free)
+    spent["copy_app"] = mark - budget[0]
+    gx_write_owned(paths["settings"], bits["settings"]["data"], ledger, pins, run_end)
+    gx_write_owned(paths["stub"], b"", ledger, pins, run_end)
+    gx_write_owned(paths["active"], bits["active"]["data"], ledger, pins, run_end)
+    for rel in plan["dirs"]:
+        gx_mkdir_owned(paths["data"].joinpath(*rel.split("/")), pins, ledger, pin=False)
+    mark = budget[0]
+    for rel in sorted(source["inventory"]):
+        size, digest = source["inventory"][rel]
+        gx_copy_bounded(source["final"].joinpath(*rel.split("/")), paths["data"].joinpath(*rel.split("/")), size, digest,
+                        budget, copy_budget, ledger, pins, run_end, min_free)
+    spent["copy_data"] = mark - budget[0]
+    mark = budget[0]
+    mods = gx_expected_mods(plan, paths["data"], budget, run_end)
+    spent["info_ini"] = mark - budget[0]
+    verify_end = min(run_end, time.monotonic() + GX_VERIFY_DEADLINE_S)
+    verified = gx_verify_context(paths, cin, bits, budget, verify_end, dev, cin["max_files"], ledger, pins)
+    spent.update(verified["spent"])
+    if spent != need["phases"] or initial - budget[0] != need["total"]:
+        raise ModopsError("GENERATION_LEDGER_MISMATCH", "the bytes read and hashed differ from the exact content-ledger formula; "
+                          "an uncounted reader or a miscounted phase exists")
+    return {"mods": mods, "alias": verified["alias"], "spent": spent, "entries": verified["entries"]}
+
+
+def gx_prepare(cin: dict, gen_root, *, execute: bool, run_deadline_s: int = GX_RUN_DEADLINE_S, max_copy_bytes: int = 16 << 30,
+               min_free_bytes: int = 0, budget: list | None = None, attempt: str | None = None) -> dict:
+    """Observe the generation root and, for --execute on an absent context, build one. Order: path and budget bounds, stage-1
+    volume proof, read-only observation (a READY context is replayed completely and left untouched), then the owned transaction:
+    root and marker, lock, second observation under the lock, durable state folders, attempt and BEGIN, the run tree, STAGED,
+    the receipt opener CONTEXT_VERIFIED, context.json, CONTEXT_COMMITTED. Before the opener a failure removes only what this attempt
+    created and can still prove; from the opener on nothing is deleted."""
+    root = Path(os.path.abspath(gen_root))
+    recipe = cin["recipe"]
+    run_end = time.monotonic() + run_deadline_s
+    if gx_longest_path(root, recipe, cin["source"]["inventory"]) > GX_PATH_MAX:
+        raise ModopsError("GENERATION_PATH_LIMIT", f"a path of the complete layout below --gen-root would exceed {GX_PATH_MAX} UTF-16 units")
+    proof = gx_ancestry_proof(root)
+    pins, dev = proof["pins"], proof["dev"]
+    paths0 = gx_layout(root, cin["gid"])
+    need0 = gx_need(cin, gx_bits(gx_layout(root, cin["gid"], "a00000000"), cin))
+    meta = [GX_META_BUDGET]
+    state0 = gx_observe_state(paths0, cin, meta, [need0["total"]], None, min(run_end, time.monotonic() + GX_VERIFY_DEADLINE_S), pins)
+    if state0["state"] == "READY":
+        return {"state": "READY", "created": False, "gid": cin["gid"], "attempt": state0["attempt"],
+                "receipt_sha256": state0["receipt_sha256"], "journal_tail": state0["journal_tail"]}
+    if state0["state"] != "ABSENT":
+        raise gx_blocked(state0)
+    if not execute:
+        return {"state": "ABSENT", "created": False, "gid": cin["gid"], "attempt": None, "receipt_sha256": None, "journal_tail": None}
+    attempt = attempt or "a" + uuid.uuid4().hex[:8]
+    paths = gx_layout(root, cin["gid"], attempt)
+    bits = gx_bits(paths, cin)
+    need = gx_need(cin, bits)
+    budget = budget if budget is not None else [need["total"]]
+    if budget[0] < need["total"]:
+        raise ModopsError("GENERATION_HASH_BUDGET", f"the context needs exactly {need['total']} content bytes; nothing is created")
+    copy_budget = [max_copy_bytes]
+    if copy_budget[0] < need["copy"]:
+        raise ModopsError("GENERATION_LIMIT", f"the context copies {need['copy']} bytes, more than --max-copy-mib; nothing is created")
+    gx_space(root, need["copy"] + GX_BUNDLE_BYTES + GX_OUTPUT_MAX_BYTES, min_free_bytes)
+    if len(state0["attempts"]) >= GX_ATTEMPTS_MAX:
+        raise ModopsError("GENERATION_ATTEMPT_LIMIT", f"{GX_ATTEMPTS_MAX} attempt folders exist; choose a new --gen-root")
+    root_id = gx_managed_root(paths, pins, meta)
+    owned = gx_lock_create(paths, cin, pins, meta)
+    lock_path, lock_id, lock_bytes = owned
+    root_pin = (root, root_id)
+    ledger, phase, record = {}, "start", None
+    try:
+        try:
+            locked = gx_observe_state(paths, cin, meta, None, owned, None, pins)
+            if locked["state"] != "ABSENT" or locked["signature"] != state0["signature"]:
+                raise ModopsError("GENERATION_STATE_CHANGED", "the generation-root state changed before the attempt began", "ROLLBACK_FAILED")
+            for folder in (paths["state"], paths["gid"]):
+                if ni_lookup(folder) == "absent":
+                    gx_mkdir_owned(folder, pins, ledger)
+                    ledger.pop(str(folder))
+                else:
+                    gx_call(tm_pin_existing, folder, pins)
+            gx_mkdir_owned(paths["attempt"], pins, ledger)
+            ledger.pop(str(paths["attempt"]))
+            journal_pins = list(pins)  # the journal is written through the durable folders only, never through a run entry
+            gx_lock_check(lock_path, lock_id, lock_bytes, pins, meta)
+            tool, source = cin["tool"], cin["source"]
+            gx_journal_append(paths["journal"], {
+                "event": "BEGIN", "schema": GX_JOURNAL, "gid": cin["gid"], "identity": cin["identity"],
+                "tool": {"receipt_sha256": tool["receipt_sha256"], "exe_sha256": tool["exe_sha256"], "bundle_id": tool["bundle_id"]},
+                "source": {"materializer_receipt_sha256": source["receipt_sha256"], "mid": source["mid"],
+                           "install_receipt_sha256": source["install_receipt_sha256"]},
+                "attempt": attempt, "started": utc_now()}, journal_pins, create_new=True)
+            phase = "begun"
+            built = gx_populate(paths, cin, bits, need, ledger, pins, dev, budget, copy_budget, run_end, min_free_bytes)
+            observed = {"volume": {"fs": proof["fs"], "kind": proof["kind"], "st_dev": dev}, "alias": built["alias"],
+                        "content_ledger": {"total": need["total"], "phases": built["spent"]}}
+            tree = gx_pre_inventory(cin, bits)
+            gx_journal_append(paths["journal"], {"event": "STAGED", "ledger_sha256": gx_ledger_sha(ledger, paths["run"]),
+                                                 "files": tree["files"], "dirs": tree["dirs"], "bytes": tree["bytes"],
+                                                 "observed": observed}, journal_pins)
+            phase = "staged"
+            receipt = gx_context_receipt(cin, attempt, bits, built["mods"], observed)
+            raw_receipt = plan_json_bytes(receipt)
+            if len(raw_receipt) > GX_RECEIPT_LIMIT:
+                raise ModopsError("GENERATION_RECEIPT_LIMIT", "the receipt exceeds its bounded read limit")
+            digest = hashlib.sha256(raw_receipt).hexdigest()
+            gx_lock_check(lock_path, lock_id, lock_bytes, pins, meta)
+            gx_deadline_check(run_end)
+            phase = "commit"
+            gx_journal_append(paths["journal"], {"event": "CONTEXT_VERIFIED", "context_receipt_sha256": digest}, journal_pins)
+            gx_deadline_check(run_end)
+            gx_call(tm_write_new, paths["context"], raw_receipt, pins)
+            shape = gx_observe_state(paths, cin, meta, None, owned, None, pins)
+            if shape["state"] != "READY" or shape["journal_tail"] != "COMMITTED_EVENT_MISSING" or shape["receipt_sha256"] != digest:
+                raise ModopsError("GENERATION_SHAPE", "the generation root is not the verified context it should be before CONTEXT_COMMITTED",
+                                  "ROLLBACK_FAILED")
+            gx_journal_append(paths["journal"], {"event": "CONTEXT_COMMITTED", "receipt_sha256": digest}, journal_pins)
+            report().outputs[str(paths["context"])] = digest
+            record = {"state": "READY", "created": True, "gid": cin["gid"], "attempt": attempt, "receipt_sha256": digest,
+                      "journal_tail": None, "spent": built["spent"]}
+        except BaseException as exc:
+            code = getattr(exc, "code", type(exc).__name__)
+            if phase == "commit":
+                try:
+                    gx_journal_append(paths["journal"], {"event": "RETAINED", "code": "CONTEXT_COMMIT_UNCERTAIN", "phase": "COMMIT_WINDOW",
+                                                         "kept": []}, journal_pins)
+                except Exception:
+                    pass
+                raise ModopsError("GENERATION_RETAINED", f"context creation stopped in its commit window ({code}: {exc}); nothing is deleted "
+                                  "and the attempt is retained for manual resolution: choose a new --gen-root or remove this private "
+                                  "root by hand", "ROLLBACK_FAILED") from exc
+            if phase in ("begun", "staged"):
+                removed, kept = gx_rollback(ledger, pins)
+                uncertain = code == "GENERATION_OWNERSHIP_UNPROVEN"
+                try:
+                    if kept or uncertain:
+                        gx_journal_append(paths["journal"], {"event": "RETAINED", "code": code, "phase": "pre-verify",
+                                                             "kept": [Path(k).name for k in kept][:64]}, journal_pins)
+                    else:
+                        gx_journal_append(paths["journal"], {"event": "ROLLED_BACK", "code": code, "removed": len(removed)}, journal_pins)
+                except Exception:
+                    kept = kept or ["journal"]
+                if kept or uncertain:
+                    raise ModopsError("GENERATION_RETAINED", f"context creation stopped ({code}: {exc}); what this attempt created and could "
+                                      "not prove is retained for manual resolution: choose a new --gen-root or remove this private root "
+                                      "by hand", "ROLLBACK_FAILED") from exc
+            if isinstance(exc, ModopsError) or not isinstance(exc, Exception):
+                raise
+            raise ModopsError("GENERATION_FAILED", f"{type(exc).__name__}: {exc}") from exc
+    finally:
+        released = gx_lock_release(lock_path, lock_id, lock_bytes, root_pin)
+        if not released:
+            report().add("GENERATION_LOCK_LEFT", "error", detail="the generation-root lock changed owner or cannot be read; it is left in place",
+                         escalate="ROLLBACK_FAILED")
+    if not released:
+        raise ModopsError("GENERATION_LOCK_LEFT", "the generation-root lock could not be released; it is left in place", "ROLLBACK_FAILED")
+    return record
+
+
+def gx_blocked(state: dict) -> ModopsError:
+    """The refusal for a state that neither reads as ABSENT nor READY: retained or interrupted attempts are never resumed, rolled back
+    or deleted by this phase."""
+    if state["state"] == "INTERRUPTED_IN_COMMIT_WINDOW":
+        return ModopsError("GENERATION_INTERRUPTED_IN_COMMIT_WINDOW", f"attempt(s) {state['blockers']} stopped in the receipt commit window "
+                           "and are retained for manual resolution: choose a new --gen-root or remove this private root by hand", "ROLLBACK_FAILED")
+    return ModopsError("GENERATION_RETAINED", f"the generation root holds a retained context or attempt ({state.get('blockers') or state.get('attempt')}; "
+                       f"receipt valid: {state.get('receipt_valid')}); nothing is resumed, deleted or repaired: choose a new --gen-root or "
+                       "remove this private root by hand", "ROLLBACK_FAILED")
+
+
+def gx_close_context(cin: dict, gen_root) -> dict:
+    """Prerequisite of the later run phase, not reachable from the command line: under the exclusive lock, re-verify the receipt and the
+    exact run tree of a context whose journal ends at CONTEXT_VERIFIED and append the missing CONTEXT_COMMITTED. A RETAINED context,
+    even with a valid receipt, is never closed."""
+    root = Path(os.path.abspath(gen_root))
+    proof = gx_ancestry_proof(root)
+    pins = proof["pins"]
+    paths = gx_layout(root, cin["gid"])
+    need = gx_need(cin, gx_bits(gx_layout(root, cin["gid"], "a00000000"), cin))
+    meta = [GX_META_BUDGET]
+    before = gx_observe_state(paths, cin, meta, None, None, None, pins)
+    if before["state"] != "READY" or before["journal_tail"] != "COMMITTED_EVENT_MISSING":
+        raise ModopsError("GENERATION_CLOSE_REFUSED", "only a READY context whose journal ends at CONTEXT_VERIFIED can be closed")
+    root_state = os.lstat(root)
+    root_pin = (root, (root_state.st_dev, root_state.st_ino))
+    owned = gx_lock_create(paths, cin, pins, meta)
+    lock_path, lock_id, lock_bytes = owned
+    try:
+        locked = gx_observe_state(paths, cin, meta, [need["total"]], owned, time.monotonic() + GX_VERIFY_DEADLINE_S, pins)
+        if (locked["state"] != "READY" or locked["journal_tail"] != "COMMITTED_EVENT_MISSING" or locked["signature"] != before["signature"]):
+            raise ModopsError("GENERATION_STATE_CHANGED", "the context changed before it could be closed", "ROLLBACK_FAILED")
+        gx_journal_append(gx_layout(root, cin["gid"], locked["attempt"])["journal"],
+                          {"event": "CONTEXT_COMMITTED", "receipt_sha256": locked["receipt_sha256"]}, pins)
+    finally:
+        if not gx_lock_release(lock_path, lock_id, lock_bytes, root_pin):
+            report().add("GENERATION_LOCK_LEFT", "error", detail="the generation-root lock changed owner or cannot be read; it is left in place",
+                         escalate="ROLLBACK_FAILED")
+    return {"state": "READY", "attempt": locked["attempt"], "receipt_sha256": locked["receipt_sha256"], "journal_tail": None}
+
+
+# ---- the command
+
+def gx_preflight(args):
+    """Guard of prepare-generation-context: every check that needs no write, before any writer exists: arguments, ordinary spellings,
+    the generation root outside every protected root, the materialized inputs, the tool root and every input (both directions) and the
+    report destination. A refused report is never written."""
+    args.write_report = None
+    if not pd_platform_ok():
+        raise ModopsError("GENERATION_PLATFORM", "generation contexts support 64-bit Windows on NTFS only")
+    for key, low, high in (("deadline_s", 60, 3600), ("max_files", 1, GX_MAX_FILES), ("audit_max_files", 1, 100_000_000),
+                           ("max_hash_mib", 1, NEW_PLAN_MIB), ("max_copy_mib", 1, 65_536), ("min_free_mib", 0, NEW_PLAN_MIB)):
+        if not low <= getattr(args, key) <= high:
+            ni_fail("GENERATION_ARGS_INVALID", f"--{key.replace('_', '-')} must be from {low} to {high}")
+    tool_root = pandora_root(args.pandora_root)
+    named = [(f"--{k.replace('_', '-')}", str(getattr(args, k))) for k in ("target_mo2", "receipt", "plan", "candidates", "materialized_root",
+                                                                          "gen_root", "report") if getattr(args, k, None)]
+    roots = ni_named_roots(named + [("--pandora-root", str(tool_root))])
+    raw = os.fspath(args.gen_root)
+    if not raw or "\x00" in raw or any(c in raw for c in '<>"|?*'):
+        ni_fail("GENERATION_ROOT_UNSAFE", f"unsafe --gen-root path: {raw!r}")
+    root = Path(os.path.abspath(raw))
+    if root == Path(root.anchor):
+        ni_fail("GENERATION_ROOT_UNSAFE", "--gen-root may not be a filesystem root")
+    if pd_units(str(root)) + len("\\.state\\") + 12 + len("\\a") + 8 + len("\\journal.jsonl") > GX_PATH_MAX:
+        ni_fail("GENERATION_PATH_LIMIT", f"--gen-root is too long for the smallest managed layout within {GX_PATH_MAX} UTF-16 units")
+    try:
+        parents = pd_ancestors(root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        ni_fail("GENERATION_OUTPUT_UNSAFE", f"--gen-root ancestry cannot be resolved ({type(exc).__name__})")
+    ni_protected_ancestry_guard(parents, "GENERATION", "--gen-root")
+    protected = audit_protected_roots(Path(args.target_mo2), [8 << 20])
+    inputs = [(f"--{k.replace('_', '-')}", Path(getattr(args, k))) for k in ("receipt", "plan", "candidates") if getattr(args, k, None)]
+    for label, other in protected + [("the materialized inputs root", Path(args.materialized_root)), ("the Pandora tool root", tool_root)]:
+        if gx_call(tm_contains, other, root) or gx_call(tm_contains, root, other):
+            ni_fail("GENERATION_OUTPUT_IN_PROTECTED", f"--gen-root overlaps {label}")
+    for label, path in inputs:
+        if gx_call(tm_contains, root, path):
+            ni_fail("GENERATION_OUTPUT_INPUT_OVERLAP", f"{label} and --gen-root must be outside one another")
+    if not args.report:
+        return
+    guard_ns = argparse.Namespace(report=args.report, target_mo2=args.target_mo2, receipt=args.receipt, plan=args.plan,
+                                  candidates=args.candidates)
+    ni_report_guard(guard_ns, "GENERATION", roots, protected, inputs)
+    rp = Path(os.path.abspath(args.report))
+    for label, folder in (("--gen-root", root), ("--materialized-root", Path(args.materialized_root)), ("the Pandora tool root", tool_root)):
+        if gx_call(tm_contains, folder, rp) or gx_call(tm_contains, rp, folder):
+            ni_fail("GENERATION_REPORT_IN_ROOT", f"--report must not lie inside or contain {label}")
+    tm_report_marker_guard(rp)
+    pd_marker_guard(rp, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")
+    gx_marker_guard(rp, "GENERATION_REPORT_IN_ROOT", "--report")
+    # Return the checked low-level writer, but expose only a revalidating wrapper.
+    # Repeat all protected-root/input and marker checks after the command, including
+    # report-parent retargeting. The returned writer is not the recursive wrapper.
+    def write_report(data):
+        checked = argparse.Namespace(**vars(args))
+        writer = gx_preflight(checked)
+        writer(data)
+
+    args.write_report = write_report
+    return guard_ns.write_report
+
+
+def cmd_prepare_generation_context(args):
+    """Check or (--execute) build one fresh, run-owned, Data-named generation context from the committed Pandora payload and the
+    committed, replay-verified materialized trial inputs. Nothing is executed: no payload program, .NET host, compiler, probe, generator,
+    MO2, game or network. Every readiness flag stays false; the environment contract is a snapshot only."""
+    recipe = pd_recipe()
+    tool = gx_tool(pandora_root(args.pandora_root), recipe)
+    source = gx_source(args)
+    cin = gx_inputs(tool, source, recipe, args.max_files)
+    result = gx_prepare(cin, Path(args.gen_root), execute=args.execute, run_deadline_s=args.deadline_s,
+                        max_copy_bytes=args.max_copy_mib << 20, min_free_bytes=args.min_free_mib << 20)
+    section = report().sections.setdefault("generation", {})
+    section.update({"state": result["state"], "created": result["created"], "gid": cin["gid"], "attempt": result["attempt"],
+                    "receipt_sha256": result["receipt_sha256"], "journal_tail": result["journal_tail"],
+                    "tool_receipt_sha256": tool["receipt_sha256"], "materializer_receipt_sha256": source["receipt_sha256"],
+                    "executed": False, "generation_ready": False, "runtime_ready": False, "accepted": False,
+                    "authorizes_generation": False, "gaps": list(GX_CONTEXT_GAPS)})
+    if result["state"] == "ABSENT":
+        report().skipped = True
+        print("prepare-generation-context: check-only; no context exists for this identity; nothing was written; run with --execute to build it")
+    elif result["created"]:
+        print(f"prepare-generation-context: CREATED gid {cin['gid']} attempt {result['attempt']} (receipt sha256 {result['receipt_sha256']}); "
+              "nothing was executed; generation_ready false")
+    else:
+        tail = f" ({result['journal_tail']})" if result["journal_tail"] else ""
+        print(f"prepare-generation-context: READY gid {cin['gid']} attempt {result['attempt']}{tail}; replay verified, no writes; "
+              "nothing was executed; generation_ready false")
+    return 0
+
+
 def audit_destinations(args):
     """Check every path of audit-new-trial before any input is read and before the report writer exists. Protected-root
     discovery has its own byte budget and reads ModOrganizer.ini through the bounded audit reader; inability to establish
@@ -18091,6 +19532,22 @@ def main(argv=None):
     p.add_argument("--max-copy-mib", type=int, default=65_536)
     p.add_argument("--min-free-mib", type=int, default=4_096)
     p.set_defaults(func=cmd_materialize_trial_inputs, guard=tm_preflight_destinations)
+    p = sub.add_parser("prepare-generation-context", help="check or (--execute) build one fresh run-owned Data-named generation context from the committed Pandora payload and committed materialized trial inputs; nothing is executed (checkout-only, not in the launcher)")
+    p.add_argument("--target-mo2", required=True, help="the MO2 instance the audited trial was installed into")
+    p.add_argument("--receipt", required=True, help="<target>/modops/new-installs/<installation id>/receipt.json")
+    p.add_argument("--plan")
+    p.add_argument("--candidates")
+    p.add_argument("--materialized-root", required=True, help="the committed output root of materialize-trial-inputs for this trial")
+    p.add_argument("--pandora-root", help="private tool root of ensure-pandora (also MODOPS_PANDORA_ROOT; defaults to the app-owned local-data folder)")
+    p.add_argument("--gen-root", required=True, help="private owned generation root outside every MO2, game, save, tool and inputs root")
+    p.add_argument("--execute", action="store_true", help="build the context; otherwise a read-only check (a READY context is replay-verified)")
+    p.add_argument("--deadline-s", type=int, default=GX_RUN_DEADLINE_S, help="wall-clock limit of the build, 60 to 3600 (default %(default)s s)")
+    p.add_argument("--max-files", type=int, default=GX_MAX_FILES, help="most entries of the Data clone, 1 to 200000 (default %(default)s)")
+    p.add_argument("--audit-max-files", type=int, default=2_000_000, help="most folder entries the nested audit inspects (default %(default)s)")
+    p.add_argument("--max-hash-mib", type=int, default=1_048_576, help="byte budget of the nested materializer check (default %(default)s MiB)")
+    p.add_argument("--max-copy-mib", type=int, default=16_384, help="most bytes the context may copy, 1 to 65536 (default %(default)s MiB)")
+    p.add_argument("--min-free-mib", type=int, default=4_096, help="free space the destination drive keeps (default %(default)s MiB)")
+    p.set_defaults(func=cmd_prepare_generation_context, guard=gx_preflight)
     p = sub.add_parser("hardware"); p.add_argument("--json", help="also write the result here"); p.set_defaults(func=cmd_hardware)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
@@ -18121,6 +19578,7 @@ def main(argv=None):
     try:
         if args.report and (not guard or _plan_path_spelling(str(args.report)) is None):  # a guarded command refuses other spellings itself
             pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")
+            gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")
         if guard:
             guard(args)
         legacy = args.func(args) or 0
@@ -18137,6 +19595,7 @@ def main(argv=None):
         if args.report and (not guard or _plan_path_spelling(str(args.report)) is None):  # the report may have been retargeted while the command ran; checked again before either writer
             try:
                 pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")
+                gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")
             except ModopsError as exc:
                 refusal = exc
         if refusal is not None:
