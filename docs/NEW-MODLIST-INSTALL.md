@@ -147,4 +147,4 @@ and, where they apply, `PROFILE_INI_NOT_SEEDED`, `SKSE_NOT_PROVEN` and `SKSE_VER
 
 - Conflict and patch analysis between the installed mods (records, scripts, archives), generators, zh-TW, runtime QA, and promotion to the QA or formal profile. [`audit-new-trial`](NEW-MODLIST-AUDIT.md) reads a published trial read-only and lists its loose-file overlaps; it resolves none of them.
 - A live install into a real MO2 instance: that needs a reviewed operation plan first. Tests use synthetic instances and an offline fake 7-Zip; the real 7-Zip binary was exercised only on a synthetic archive outside the suite.
-- The launcher has no page for this command yet.
+- The launcher's [New modlist page](NEW-MODLIST-LAUNCHER.md) now connects hardware, planning, acquisition, this installer and audit. It does not add runtime readiness or promotion.

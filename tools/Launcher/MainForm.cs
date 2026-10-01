@@ -1,5 +1,5 @@
 // Skyrim ModOps launcher window: the shell (navigation, page host, collapsible log), running commands and the automation
-// that drives update cycles. The pages themselves are in Pages.cs, Advisor.cs and ModelTab.cs.
+// that drives update cycles. Pages include the fresh-list coordinator in NewModlistPage.cs.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -30,7 +30,7 @@ namespace SkyrimModOps
         Label pageTitle;
         readonly Dictionary<string, NavButton> nav = new Dictionary<string, NavButton>();
         string page = "home";
-        static readonly string[] Pages = { "home", "advisor", "tools", "models", "qa", "settings" };
+        static readonly string[] Pages = { "home", "advisor", "newlist", "tools", "models", "qa", "settings" };
 
         // automation: one update cycle driven to its end; auto, a mod install and a trial profile differ only in these
         bool autoMode;
@@ -48,7 +48,7 @@ namespace SkyrimModOps
         readonly System.Windows.Forms.Timer suiteTimer = new System.Windows.Forms.Timer();
 
         // True while a command runs, an update cycle is open or the automated checks have not ended.
-        bool Occupied { get { return busy || autoMode || suite != null; } }
+        bool Occupied { get { return busy || autoMode || suite != null || newList != null; } }
 
         public MainForm()
         {
@@ -76,6 +76,7 @@ namespace SkyrimModOps
             };
             FormClosing += delegate
             {
+                newList = null;  // revoke fresh-list callbacks before ending its job
                 StopWatching();
                 if (suite != null) { suite.Stop(false); FinishSuite(suite); }  // its folder records the stop
                 KillRunning();
@@ -158,6 +159,7 @@ namespace SkyrimModOps
             switch (key)
             {
                 case "advisor": AdvisorPage(pageFlow, w); break;
+                case "newlist": NewModlistPage(pageFlow, w); break;
                 case "tools": ToolsPage(pageFlow, w); break;
                 case "models": new ModelTab(this).Render(pageFlow, w); break;
                 case "qa": QaPage(pageFlow, w); break;
@@ -367,7 +369,7 @@ namespace SkyrimModOps
             lock (gate)
             {
                 // while the full runtime test is between steps only its own next step may start
-                if (busy || (suite != null && !suiteStepStarting)) { Log(Lang.T("busy")); return false; }
+                if (busy || (suite != null && !suiteStepStarting) || (newList != null && !newListStepStarting)) { Log(Lang.T("busy")); return false; }
                 busy = true; cancelRequested = false;
             }
             Log("> " + shown);
@@ -430,6 +432,7 @@ namespace SkyrimModOps
 
         void StopAll()
         {
+            newList = null;  // retain replayable artifacts, but revoke the stopped run's continuations
             autoMode = false;
             retryTimer.Stop();
             suiteTimer.Stop();

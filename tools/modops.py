@@ -9488,17 +9488,24 @@ def _acq_is_link(st) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def _acq_io(path: Path) -> Path:
+    """Extend only long Windows I/O paths. Public cache/manifest paths keep their validated ordinary spelling."""
+    if os.name == "nt" and len(os.path.abspath(str(path)).encode("utf-16-le")) // 2 >= 240:
+        return Path(win_long(path))
+    return path
+
+
 def _acq_publish(part: Path, final: Path):
     """Move a verified partial file to its final name without ever replacing a file that is there."""
     if os.name == "nt":
-        os.rename(part, final)  # MoveFileExW without MOVEFILE_REPLACE_EXISTING: FileExistsError when final exists
+        os.rename(_acq_io(part), _acq_io(final))  # MoveFileExW without MOVEFILE_REPLACE_EXISTING: FileExistsError when final exists
     else:
         os.link(part, final)  # FileExistsError when final exists
         os.unlink(part)
 
 
 def _acq_file_chunks(path: Path):
-    with open(path, "rb") as fh:
+    with open(_acq_io(path), "rb") as fh:
         while block := fh.read(ACQ_BLOCK):
             yield block
 
@@ -9730,10 +9737,10 @@ class _Acquirer:
         for part in parts:
             path = path / part
             try:
-                st = os.lstat(path)
+                st = os.lstat(_acq_io(path))
             except FileNotFoundError:
-                os.mkdir(path)
-                st = os.lstat(path)
+                os.mkdir(_acq_io(path))
+                st = os.lstat(_acq_io(path))
             if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
                 raise _AcqStop("CACHE_CONFLICT", "ACQUIRE_CACHE_UNSAFE", f"{path.relative_to(self.cache)} in the cache is a link, "
                                "a reparse point or not a folder", "FAIL")
@@ -9744,14 +9751,14 @@ class _Acquirer:
         final = self.cache / "archives" / item["sha256"] / item["file_name"]
         for path in (final.parent.parent, final.parent):
             try:
-                st = os.lstat(path)
+                st = os.lstat(_acq_io(path))
             except FileNotFoundError:
                 return None
             if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
                 raise _AcqStop("CACHE_CONFLICT", "ACQUIRE_CACHE_UNSAFE", f"{path.relative_to(self.cache)} in the cache is a link, a "
                                "reparse point or not a folder; it is kept and nothing is written there", "FAIL")
         try:
-            st = os.lstat(final)
+            st = os.lstat(_acq_io(final))
         except FileNotFoundError:
             return None
         rel = final.relative_to(self.cache).as_posix()
@@ -9761,7 +9768,7 @@ class _Acquirer:
         if st.st_size > self.max_bytes:  # before hashing: the same limit as for local and network bytes
             raise _AcqStop("OVERSIZE", "ACQUIRE_OVERSIZE", f"{rel} is {st.st_size} bytes, more than --max-mib allows; it is kept "
                            "and not used", "FAIL")
-        actual = sha256_file(final)
+        actual = sha256_file(_acq_io(final))
         if actual != item["sha256"]:
             raise _AcqStop("CACHE_CONFLICT", "ACQUIRE_CACHE_CONFLICT", f"{rel} holds other bytes (SHA256 {actual}); it is kept for "
                            "inspection and nothing replaces it", "FAIL")
@@ -9775,13 +9782,13 @@ class _Acquirer:
         if total is not None and total > self.max_bytes:
             raise _AcqStop("OVERSIZE", "ACQUIRE_OVERSIZE", f"{total} bytes is more than --max-mib allows", "FAIL")
         part_dir, final_dir = self.folder("partial"), self.folder("archives", item["sha256"])
-        room = _acq_free(part_dir) - self.reserve
+        room = _acq_free(_acq_io(part_dir)) - self.reserve
         if room < (total or 0):
             raise _AcqStop("INSUFFICIENT_SPACE", "ACQUIRE_DISK_SPACE", f"less than {total or 0} bytes plus the --min-free-mib reserve "
                            "is free for the cache", "FAIL")
         final = final_dir / item["file_name"]
         part = part_dir / f"{item['sha256']}.{uuid.uuid4().hex}.part"
-        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        fd = os.open(_acq_io(part), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
         h, size, since = hashlib.sha256(), 0, 0
         try:
             with os.fdopen(fd, "wb") as fh:
@@ -9792,7 +9799,7 @@ class _Acquirer:
                                        "FAIL")
                     if len(block) > room or since >= ACQ_FREE_EVERY:
                         fh.flush()
-                        room, since = _acq_free(part_dir) - self.reserve, 0
+                        room, since = _acq_free(_acq_io(part_dir)) - self.reserve, 0
                         if len(block) > room:
                             raise _AcqStop("INSUFFICIENT_SPACE", "ACQUIRE_DISK_SPACE", "writing more would leave less than the "
                                            "--min-free-mib reserve free", "FAIL")
@@ -9813,23 +9820,23 @@ class _Acquirer:
                 raise _AcqStop("CACHE_CONFLICT", "ACQUIRE_CACHE_CONFLICT", f"{final.relative_to(self.cache).as_posix()} appeared "
                                "while fetching; it is kept and not replaced", "FAIL") from None
         except BaseException:
-            part.unlink(missing_ok=True)  # only the partial file this call created
+            _acq_io(part).unlink(missing_ok=True)  # only the partial file this call created
             raise
         return final, size
 
     def from_local(self, item) -> tuple[Path, int] | None:
         for path in self.local.get(item["file_name"].casefold(), []):
-            if path.stat().st_size > self.max_bytes:
+            if _acq_io(path).stat().st_size > self.max_bytes:
                 report().add("LOCAL_OVERSIZE", "warn", item["id"], f"{path} is larger than --max-mib; not used")
                 continue
             if not self.execute:
-                actual = sha256_file(path)
+                actual = sha256_file(_acq_io(path))
                 if actual == item["sha256"]:
-                    return path, path.stat().st_size
+                    return path, _acq_io(path).stat().st_size
                 report().add("LOCAL_HASH_MISMATCH", "warn", item["id"], f"{path} has SHA256 {actual}, not {item['sha256']}; kept, not used")
                 continue
             try:
-                return self.store(item, _acq_file_chunks(path), path.stat().st_size)
+                return self.store(item, _acq_file_chunks(path), _acq_io(path).stat().st_size)
             except _AcqStop as stop:
                 if stop.state != "HASH_MISMATCH":
                     raise
@@ -11358,26 +11365,26 @@ def ni_archive(cache: Path, item: dict) -> Path:
     marker, that no folder on the way is a link, and the file's type, single name, size and SHA256."""
     try:
         for p in (cache, cache / "archives", cache / "archives" / item["sha256"]):
-            st = os.lstat(p)
+            st = os.lstat(_acq_io(p))
             if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
                 raise ValueError(f"{p.name} is a link, a reparse point or not a folder")
-        mst = os.lstat(cache / ACQ_CACHE_MARKER)
-        if _acq_is_link(mst) or not stat.S_ISREG(mst.st_mode) or mst.st_nlink != 1 or (cache / ACQ_CACHE_MARKER).read_bytes() != ACQ_CACHE_ID:
+        mst = os.lstat(_acq_io(cache / ACQ_CACHE_MARKER))
+        if _acq_is_link(mst) or not stat.S_ISREG(mst.st_mode) or mst.st_nlink != 1 or _acq_io(cache / ACQ_CACHE_MARKER).read_bytes() != ACQ_CACHE_ID:
             raise ValueError("the cache has no acquirer marker")
         path = cache / "archives" / item["sha256"] / item["file_name"]
-        st = os.lstat(path)
+        st = os.lstat(_acq_io(path))
         if _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
             raise ValueError(f"{item['file_name']} is a link, not a plain file or has another name")
     except (OSError, ValueError) as exc:
         ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{item['id']}: {exc}; nothing is installed")
     if st.st_size != item["bytes"]:
         ni_fail("INSTALL_ARCHIVE_MISMATCH", f"{item['id']}: {item['file_name']} is {st.st_size} bytes, the manifest says {item['bytes']}")
-    actual = sha256_file(path)
+    actual = sha256_file(_acq_io(path))
     if actual != item["sha256"]:
         ni_fail("INSTALL_ARCHIVE_MISMATCH", f"{item['id']}: {item['file_name']} has SHA256 {actual}, not {item['sha256']}; nothing "
                 "is installed")
     report().inputs[str(path)] = actual
-    return path
+    return _acq_io(path)  # internal archive I/O only; receipt/report paths retain their ordinary spelling
 
 
 def ni_gaps(ctx, staged: list) -> list:

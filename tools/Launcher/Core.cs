@@ -23,7 +23,7 @@ namespace SkyrimModOps
         static readonly Dictionary<string, string[]> Text = new Dictionary<string, string[]> {
             { "title", new[] { "Skyrim ModOps 啟動器", "Skyrim ModOps Launcher" } },
             { "brand.sub", new[] { "模組清單管理", "Modlist manager" } },
-            { "nav.home", new[] { "首頁", "Home" } }, { "nav.advisor", new[] { "安裝模組", "Add a mod" } }, { "nav.tools", new[] { "工具", "Tools" } },
+            { "nav.home", new[] { "首頁", "Home" } }, { "nav.advisor", new[] { "安裝模組", "Add a mod" } }, { "nav.newlist", new[] { "建立新配單", "New modlist" } }, { "nav.tools", new[] { "工具", "Tools" } },
             { "nav.models", new[] { "模型", "Models" } }, { "nav.qa", new[] { "實機測試", "Runtime QA" } }, { "nav.settings", new[] { "設定", "Settings" } },
             { "log.toggle", new[] { "詳細紀錄", "Details" } },
             { "auto.title", new[] { "全自動更新", "Automatic update" } },

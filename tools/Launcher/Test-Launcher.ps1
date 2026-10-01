@@ -6,12 +6,24 @@ $out = Join-Path ([IO.Path]::GetTempPath()) ('modops-launcher-tests-' + [guid]::
 $refs = 'System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll', 'System.Security.dll',
         'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll'
 $cscArgs = @('/nologo', '/target:exe', '/codepage:65001', '/main:SkyrimModOps.CoreTests', "/out:$out") + ($refs | ForEach-Object { "/reference:$_" }) +
-           @((Join-Path $PSScriptRoot 'Core.cs'), (Join-Path $PSScriptRoot 'tests\CoreTests.cs'))
+           @((Join-Path $PSScriptRoot 'Core.cs'), (Join-Path $PSScriptRoot 'NewModlist.cs'), (Join-Path $PSScriptRoot 'tests\CoreTests.cs'))
 try {
   & $csc @cscArgs
   if ($LASTEXITCODE -ne 0) { throw "csc failed with exit $LASTEXITCODE" }
   & $out
   if ($LASTEXITCODE -ne 0) { throw "launcher core tests failed (exit $LASTEXITCODE)" }
+  # Normal-path state-machine checks use a fresh synthetic evidence root; no MO2/game files are touched.
+  $newListOut = Join-Path ([IO.Path]::GetTempPath()) ('modops-new-list-tests-' + [guid]::NewGuid().ToString('N') + '.exe')
+  $newListArgs = @('/nologo', '/target:exe', '/codepage:65001', '/main:SkyrimModOps.NewModlistChecks', "/out:$newListOut") +
+                 ($refs | ForEach-Object { "/reference:$_" }) + @((Join-Path $PSScriptRoot 'Core.cs'), (Join-Path $PSScriptRoot 'NewModlist.cs'), (Join-Path $PSScriptRoot 'tests\NewModlistChecks.cs'))
+  try {
+    & $csc @newListArgs
+    if ($LASTEXITCODE -ne 0) { throw "new-list launcher checks failed to compile (exit $LASTEXITCODE)" }
+    & $newListOut
+    if ($LASTEXITCODE -ne 0) { throw "new-list launcher checks failed (exit $LASTEXITCODE)" }
+  } finally {
+    Remove-Item -LiteralPath $newListOut -Force -ErrorAction SilentlyContinue
+  }
   # Review 2026-09-28: the QA page keeps the legacy single observed launch next to the automated checks, a button that calls
   # RunQa, which writes the binding and arguments QaObserved builds (tested above); without it no new folder could be synced.
   $pages = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Pages.cs'))
