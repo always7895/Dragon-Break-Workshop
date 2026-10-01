@@ -1793,7 +1793,8 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
     prefs["strict"] (install-new-modlist) uses only the recorded answers, each exactly "Step / Group / Option" or
     "Step / Group / (none)": every visible group needs its own answer (a SelectAll group may omit it), Required options must
     be named, NotUsable ones never, every answer must be used by a visible group, and the installer's module dependencies
-    must hold. No preference, pattern, Required/Recommended default or profile plugin state ever decides.
+    must hold. No preference, pattern, Required/Recommended default or profile plugin state ever decides. For an entirely
+    flag-free installer, unresolved Optional/Recommended-only types do not constrain an already fixed strict selection.
     """
     cfg = find_ci(root, "fomod/ModuleConfig.xml")
     if not cfg:
@@ -1803,6 +1804,7 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
     strict = bool(prefs.get("strict"))
     recorded = list(prefs.get("recorded") or [])
     flags, picked, picks, copies, priorities, used = {}, [], [], [], [], set()
+    advisory_flag_free = strict and not any(n.tag in ("conditionFlags", "flag") for n in tree.iter())
 
     def ambiguous(what):
         raise ModopsError("FOMOD_AMBIGUOUS", f"FOMOD needs an owner choice: {what}. Record the answer in the rules file "
@@ -1858,6 +1860,37 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
         d = dt.find("defaultType")
         return d.get("name", "Optional") if d is not None else "Optional"
 
+    def advisory_only(p):
+        """Conservative fallback for fixed strict choices, never a dependency or recommendation solver.
+        Exclude every possible flag writer: existing p.iter('flag') also consumes misplaced flags. Otherwise newly
+        admitted choices could expose legacy same-step flag/type ordering. Inspect all type declarations, including
+        unreachable ones; malformed/duplicate/nested declarations cannot hide a restrictive alternative.
+        """
+        if not advisory_flag_free:
+            return False
+        descriptors = p.findall("typeDescriptor")
+        if len(descriptors) != 1 or len(descriptors[0]) != 1 or descriptors[0][0].tag != "dependencyType":
+            return False
+        dt = descriptors[0][0]
+        defaults, containers = dt.findall("defaultType"), dt.findall("patterns")
+        if len(defaults) > 1 or len(containers) != 1 or any(n.tag not in ("defaultType", "patterns") for n in dt):
+            return False
+        patterns = list(containers[0])
+        if any(pat.tag != "pattern" for pat in patterns) or set(dt.iter("pattern")) != set(patterns):
+            return False
+        types = []
+        for pat in patterns:
+            pt = pat.findall("type")
+            if len(pt) > 1 or len(pat.findall("dependencies")) > 1 or any(n.tag not in ("dependencies", "type") for n in pat):
+                return False
+            types.extend(pt)
+        if set(dt.iter("defaultType")) != set(defaults) or set(dt.iter("type")) != set(types):
+            return False
+        # Missing default/type elements or name attributes already mean Optional in ptype. Present empty or unknown
+        # names do not. Optional and Recommended have identical inclusion/omission constraints in strict_select.
+        return all(not len(n) and not (n.text or "").strip() and set(n.attrib) <= {"name"}
+                   and n.get("name", "Optional") in ("Optional", "Recommended") for n in defaults + types)
+
     def strict_select(where, gtype, plugins):
         def invalid(why):
             raise ModopsError("FOMOD_CHOICE_INVALID", f"{where}: {why}")
@@ -1887,7 +1920,12 @@ def fomod_plan(root: Path, choose: list[str], prefs: dict | None = None):
             invalid(f"a {gtype} group takes one option, the plan names {chosen}")
         sel = [p for p in plugins if p.get("name", "") in chosen]
         for p in plugins:
-            kind = ptype(p)
+            try:
+                kind = ptype(p)
+            except ModopsError as exc:
+                if exc.code != "FOMOD_AMBIGUOUS" or not advisory_only(p):
+                    raise
+                kind = "Optional"
             if kind == "NotUsable" and p in sel:
                 invalid(f"option {p.get('name')} is NotUsable")
             if kind == "Required" and p not in sel:
