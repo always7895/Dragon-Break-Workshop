@@ -1284,7 +1284,8 @@ class VolumeTests(RollbackBase):
         record = self.prepare()
         self.assertEqual(record["state"], "READY")
         self.assertEqual((self.root / modops.GENERATION_MARKER_NAME).read_bytes(), modops.GX_MARKER)
-        other = self.tmp / "other-root"
+        other = self.tmp / "o"
+        self.assertLessEqual(modops.gx_longest_path(other, self.recipe, self.source["inventory"]), modops.GX_PATH_MAX)
         other.mkdir()
         (other / "keep.txt").write_bytes(b"the owner's file")
         self.root = other
@@ -1292,7 +1293,8 @@ class VolumeTests(RollbackBase):
         self.assertEqual(sorted(p.name for p in other.iterdir()), ["keep.txt"])
 
     def test_a_generation_root_whose_parent_does_not_exist_is_refused_before_anything_is_created(self):
-        self.root = self.tmp / "missing-parent" / "gen"
+        self.root = self.tmp / "m" / "g"
+        self.assertLessEqual(modops.gx_longest_path(self.root, self.recipe, self.source["inventory"]), modops.GX_PATH_MAX)
         before = snapshot(self.tmp)
         for execute in (False, True):
             self.refused(lambda execute=execute: self.prepare(execute=execute), "GENERATION_OUTPUT_UNSAFE")
