@@ -290,28 +290,42 @@ function Send-QaMouseMove([int]$Dx, [int]$Dy, [int]$Steps = 10) {
 # Starts a configured MO2 executable (for example 'SKSE') on a profile and returns the SkyrimSE process.
 function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$TimeoutSec = 90, [string]$LaunchRecord = '') {
   $script:QaMo2Process = $null
-  if ($LaunchRecord -and (Test-Path -LiteralPath $LaunchRecord)) { throw 'fresh launch identity record required' }
+  $script:QaTargetProcess = $null
+  if ($LaunchRecord -and ((Test-Path -LiteralPath $LaunchRecord) -or (Test-Path -LiteralPath "$LaunchRecord.game.json"))) { throw 'fresh launch identity record required' }
   if (@(Get-Process -Name ModOrganizer, SkyrimSE, skse64_loader -ErrorAction SilentlyContinue).Count) { throw 'MO2 or the game is already running' }
-  $script:QaMo2Process = Start-Process -FilePath (Join-Path (Get-QaMo2Root) 'ModOrganizer.exe') -ArgumentList @('-p', "`"$ProfileName`"", 'run', '-e', "`"$Executable`"") -PassThru
+  $launchArgs = @('-p', "`"$ProfileName`"", 'run', '-e', "`"$Executable`"")
+  $script:QaMo2Process = Start-Process -FilePath (Join-Path (Get-QaMo2Root) 'ModOrganizer.exe') -ArgumentList $launchArgs -PassThru
   # Preserve this exact launch object/identity for owned cleanup even when Skyrim never appears.
   [void]$script:QaMo2Process.Handle
+  $publicationErrors = @()
   if ($LaunchRecord) {
-    $identity = [ordered]@{pid=$script:QaMo2Process.Id;creation_filetime=$script:QaMo2Process.StartTime.ToFileTimeUtc().ToString();executable=(Join-Path (Get-QaMo2Root) 'ModOrganizer.exe');profile=$ProfileName}
-    [IO.File]::WriteAllText($LaunchRecord,($identity|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+    try {
+      $identity = [ordered]@{pid=$script:QaMo2Process.Id;creation_filetime=$script:QaMo2Process.StartTime.ToFileTimeUtc().ToString();executable=(Join-Path (Get-QaMo2Root) 'ModOrganizer.exe');profile=$ProfileName;argv=$launchArgs}
+      [IO.File]::WriteAllText($LaunchRecord,($identity|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+    } catch { $publicationErrors += "MO2 identity publication: $($_.Exception.Message)" }
   }
+  # A record-write error does not cancel MO2's independent launch. Retain its game within the same bounded
+  # acquisition window before propagating the error, so the caller's finally can close both owned objects.
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   while ((Get-Date) -lt $deadline) {
     $g = Get-Process -Name SkyrimSE -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($g) {
       # MO2 starts the game, so this Process object has no handle of its own; opening one now keeps ExitCode readable after
       # the exit (2026-09-27: every real launch recorded game_exit_code null, and qa-roundtrip rejected it).
-      try { [void]$g.Handle } catch { }
-      $script:QaTargetProcess = $g
+      $script:QaTargetProcess = $g  # retained even if identity publication throws before returning
+      [void]$g.Handle
+      if ($LaunchRecord) {
+        try {
+          $identity = [ordered]@{pid=$g.Id;creation_filetime=$g.StartTime.ToFileTimeUtc().ToString();executable=$g.MainModule.FileName;profile=$ProfileName;mo2_pid=$script:QaMo2Process.Id;mo2_creation_filetime=$script:QaMo2Process.StartTime.ToFileTimeUtc().ToString()}
+          [IO.File]::WriteAllText("$LaunchRecord.game.json",($identity|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+        } catch { $publicationErrors += "game identity publication: $($_.Exception.Message)" }
+      }
+      if ($publicationErrors.Count) { throw ($publicationErrors -join '; ') }
       return $g
     }
     Start-Sleep -Milliseconds 500
   }
-  throw "SkyrimSE did not start within $TimeoutSec s"
+  throw ("SkyrimSE did not start within $TimeoutSec s; " + ($publicationErrors -join '; '))
 }
 
 # Closes the recorded game through its window, then waits for MO2 to exit on its own.
@@ -323,19 +337,49 @@ $script:QaGameExitCode = $null
 function Stop-QaGame($Process, [int]$TimeoutSec = 45) {
   $script:QaGameStop = 'exited'
   $script:QaGameExitCode = $null
-  if ($Process -and -not $Process.HasExited) {
-    $sent = [bool]$Process.CloseMainWindow()
-    if ($Process.WaitForExit($TimeoutSec * 1000)) {
-      $script:QaGameStop = if ($sent) { 'closed' } else { 'exited' }
-    } else {
-      $still = Get-Process -Id $Process.Id -ErrorAction SilentlyContinue
-      if ($still -and $still.StartTime -eq $Process.StartTime) { Stop-Process -Id $Process.Id -Force }
-      $script:QaGameStop = 'forced'
+  $script:QaCleanupErrors = @()
+  try {
+    if ($Process -and -not $Process.HasExited) {
+      $sent = $false
+      try { $sent = [bool]$Process.CloseMainWindow() } catch { $script:QaCleanupErrors += "game close: $($_.Exception.Message)" }
+      if ($Process.WaitForExit($TimeoutSec * 1000)) {
+        $script:QaGameStop = if ($sent) { 'closed' } else { 'exited' }
+      } else {
+        $script:QaGameStop = 'forced'
+        $Process.Kill()  # the retained launch object, never a process adopted from a name/PID census
+        if (-not $Process.WaitForExit(10000)) { throw 'owned game did not exit after termination' }
+      }
     }
+    if ($Process -and $Process.HasExited) { $script:QaGameExitCode = $Process.ExitCode }
+  } catch {
+    $script:QaCleanupErrors += "game cleanup: $($_.Exception.Message)"
+    try {
+      if ($Process -and -not $Process.HasExited) {
+        $script:QaGameStop = 'forced'; $Process.Kill()
+        if (-not $Process.WaitForExit(10000)) { throw 'owned game force cleanup is unverified' }
+      }
+      if ($Process -and $Process.HasExited) { $script:QaGameExitCode = $Process.ExitCode }
+    } catch { $script:QaCleanupErrors += "game force cleanup: $($_.Exception.Message)" }
   }
-  if ($Process -and $Process.HasExited) { try { $script:QaGameExitCode = $Process.ExitCode } catch { $script:QaGameExitCode = $null } }
-  $deadline = (Get-Date).AddSeconds(60)
-  while (@(Get-Process -Name ModOrganizer -ErrorAction SilentlyContinue).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+  # Startup failures may have no game object, but still own the MO2 process returned by Start-Process.
+  try {
+    if ($script:QaMo2Process -and -not $script:QaMo2Process.HasExited) {
+      try { [void]$script:QaMo2Process.CloseMainWindow() } catch { $script:QaCleanupErrors += "MO2 close: $($_.Exception.Message)" }
+      if (-not $script:QaMo2Process.WaitForExit(60000)) {
+        $script:QaMo2Process.Kill()
+        if (-not $script:QaMo2Process.WaitForExit(10000)) { throw 'owned MO2 did not exit after termination' }
+      }
+    }
+  } catch {
+    $script:QaCleanupErrors += "MO2 cleanup: $($_.Exception.Message)"
+    try {
+      if ($script:QaMo2Process -and -not $script:QaMo2Process.HasExited) {
+        $script:QaMo2Process.Kill()
+        if (-not $script:QaMo2Process.WaitForExit(10000)) { throw 'owned MO2 force cleanup is unverified' }
+      }
+    } catch { $script:QaCleanupErrors += "MO2 force cleanup: $($_.Exception.Message)" }
+  }
+  # Diagnostic only: unowned processes are reported, never adopted for cleanup.
   @(Get-Process -Name SkyrimSE, ModOrganizer, skse64_loader -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName):$($_.Id)" })
 }
 

@@ -6254,6 +6254,8 @@ PILOT_DEFER = ("FOCUS_LOST", "OWNER_ACTIVE")
 def judge_launch(rep: StageReport, launch: dict, skse_log: str | None, pilots: list, frames: dict | None, expect, rules: dict,
                  scene: str | None):
     """Add the qa-verdict findings for one observed launch to `rep`; its derived status is the verdict."""
+    if launch.get("lifecycle_errors"):
+        rep.add("LAUNCH_LIFECYCLE_ERROR", "error", "launch", json.dumps(launch["lifecycle_errors"], ensure_ascii=False))
     if launch.get("target_capture_error"):
         rep.add("TARGET_CAPTURE_FAILED", "error", "launch", str(launch["target_capture_error"]))
     if launch.get("not_started") in PILOT_DEFER:

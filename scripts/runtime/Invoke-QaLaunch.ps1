@@ -59,8 +59,33 @@ if ($env:MODOPS_QA_IDLE_S) {
 }
 if (-not $FormalSavesBaseline) { throw 'pass -FormalSavesBaseline or set MODOPS_FORMAL_SAVES_BASELINE: the formal-save check is mandatory' }
 . (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
+# A completed, bounded sidecar precedes log parsing or game cleanup. Persist the original argv and full runner result.
+function Invoke-QaRecordedNative([string]$Name, [string]$FilePath, [string[]]$NativeArgs, [int]$TimeoutSec) {
+  # Import locally: this library's StrictMode must not change the caller's existing PowerShell semantics.
+  . (Join-Path $PSScriptRoot '..\development\Bounded-Native.ps1')
+  $recordPath = Join-Path $OutDir "$Name.native.json"
+  if (Test-Path -LiteralPath $recordPath) { throw "fresh native record required: $recordPath" }
+  $utf8 = $env:PYTHONUTF8; $io = $env:PYTHONIOENCODING
+  try {
+    $env:PYTHONUTF8 = '1'; $env:PYTHONIOENCODING = 'utf-8'
+    $native = Invoke-BoundedNative -FilePath $FilePath -ArgumentList $NativeArgs -TimeoutSeconds $TimeoutSec -MaxOutputBytes 4194304
+  } finally { $env:PYTHONUTF8 = $utf8; $env:PYTHONIOENCODING = $io }
+  [IO.File]::WriteAllText($recordPath,([ordered]@{executable=$FilePath;argv=$NativeArgs;timeout_seconds=$TimeoutSec;native_result=$native}|ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
+  if ($native.Reason -notin @('PASS','NONZERO_EXIT') -or -not $native.RootProcessExited -or -not $native.ProcessTreeClean) {
+    throw "native $Name did not finish cleanly: $($native.Reason)/$($native.ExitCode); see $recordPath"
+  }
+  return $native
+}
 [void](Get-QaMo2Root)  # a launch without a configured MO2 root stops before anything starts
+if ((Test-Path -LiteralPath $OutDir) -and @(Get-ChildItem -LiteralPath $OutDir -Force).Count) { throw 'launch output directory must be fresh and empty' }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$resultPath = Join-Path $OutDir 'result.json'
+$verdictPath = Join-Path $OutDir 'verdict.json'
+$pendingVerdictPath = Join-Path $OutDir 'verdict.pending.json'
+$launchRecord = Join-Path $OutDir 'launch-identity.json'
+foreach ($existing in @($resultPath,$verdictPath,$launchRecord,"$launchRecord.game.json")) {
+  if (Test-Path -LiteralPath $existing) { throw "fresh launch evidence required: $existing" }
+}
 $skse = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'My Games\Skyrim Special Edition\SKSE'
 $python = if ($env:MODOPS_PYTHON) { $env:MODOPS_PYTHON } else { 'python' }
 $modops = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\tools\modops.py'))
@@ -105,9 +130,20 @@ if ($Pilot.Count -and $idleNeed -gt 0) {
 $start = Get-Date
 $dialogSince = $null
 $unresolvedBlankTail = $false
-$game = Start-QaGame -ProfileName $ProfileName
+$game = $null
+$pilotFiles = @()
+$idleSetting = $env:MODOPS_QA_IDLE_S
+$result.lifecycle_errors = @()
+$result.launch_record = $launchRecord
+$phase = 'startup'
+$completed = $false
+$result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $resultPath -Encoding utf8
+try {
+$game = Start-QaGame -ProfileName $ProfileName -LaunchRecord $launchRecord
 $result.pid = $game.Id
 $result.creation_filetime = [int64]$game.StartTime.ToUniversalTime().ToFileTimeUtc()
+$result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $resultPath -Encoding utf8
+$phase = 'observation'
 $nextShot = 0
 while ($true) {
   Start-Sleep -Seconds 1
@@ -149,9 +185,7 @@ if ($unresolvedBlankTail -and -not $result.Contains('target_capture_error')) {
 # The idle gate is checked before the first scenario only: a scenario's own SendInput keys reset GetLastInputInfo, so a
 # second check would always see an active owner. Later scenarios run with MODOPS_QA_IDLE_S=0; their focus guard still stops
 # them (FOCUS_LOST) when the owner takes the foreground back.
-$pilotFiles = @()
-$idleSetting = $env:MODOPS_QA_IDLE_S
-try {
+$phase = 'pilots'
   if (-not $result.Contains('exited_after_s') -and -not $result.Contains('dialog_blocked_s') -and -not $result.Contains('target_capture_error')) {
     $game.Refresh()
     $gameWindow = [IntPtr]$game.MainWindowHandle
@@ -164,16 +198,36 @@ try {
       if ($AutoFrames -and [IO.Path]::GetFileName($scenario) -eq [IO.Path]::GetFileName($FramePilot)) {
         $scenarioHash = (Get-FileHash -LiteralPath $scenario -Algorithm SHA256).Hash.ToLowerInvariant()
         $frameDir = Join-Path $pilotDir 'frametime'
-        New-Item -ItemType Directory -Force -Path $frameDir | Out-Null
+        if (Test-Path -LiteralPath $frameDir) { throw 'fresh frame evidence required before arming owned cleanup' }
+        New-Item -ItemType Directory -Path $frameDir -ErrorAction Stop | Out-Null
         $frameConfigPath = Join-Path $frameDir 'request.json'
         $frameConfig = [ordered]@{powershell=(Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe');collector_script=(Join-Path $PSScriptRoot 'Start-QaFrameCapture.ps1');presentmon=$PresentMon;presentmon_sha256=$PresentMonSha256.ToLowerInvariant();seconds=$FrameSeconds;scene=$Scene;scenario_sha256=$scenarioHash;ready_marker=(Join-Path $frameDir 'ready.json');csv=(Join-Path $frameDir 'frames.csv');receipt=(Join-Path $frameDir 'receipt.json')}
         $frameConfig | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $frameConfigPath -Encoding utf8
         $extraPilotArgs += @('--frame-capture-config',$frameConfigPath)
       }
-      $ErrorActionPreference = 'Continue'  # PowerShell 5.1 turns native stderr (model-loading progress) into errors
-      & $deciderPython -B (Join-Path $PSScriptRoot 'qa_pilot.py') $scenario --pid $game.Id --hwnd ('0x{0:X}' -f $gameWindow.ToInt64()) --creation-filetime $result.creation_filetime --out $pilotDir @extraPilotArgs 2>&1 | Out-File -LiteralPath "$pilotDir.log" -Encoding utf8
-      $pilotExit = $LASTEXITCODE
-      $ErrorActionPreference = 'Stop'
+      $pilotArgs = @('-B',(Join-Path $PSScriptRoot 'qa_pilot.py'),$scenario,'--pid',[string]$game.Id,'--hwnd',('0x{0:X}' -f $gameWindow.ToInt64()),'--creation-filetime',[string]$result.creation_filetime,'--out',$pilotDir) + $extraPilotArgs
+      $pilotExit = $null
+      try {
+        $native = Invoke-QaRecordedNative -Name ('pilot-' + $pilotFiles.Count) -FilePath $deciderPython -NativeArgs $pilotArgs -TimeoutSec 1800
+        $pilotExit = $native.ExitCode
+        [IO.File]::WriteAllText("$pilotDir.log",($native.Stdout + $native.Stderr),[Text.UTF8Encoding]::new($false))
+      } catch {
+        $result.lifecycle_errors += "pilot invocation: $($_.Exception.Message)"
+        throw
+      } finally {
+        # Killing a bounded pilot also kills its helper tree, not necessarily its ETW session. Reuse ONLY its fresh
+        # ownership handshake for independent, bounded exact-session teardown before closing the game.
+        if ($extraPilotArgs.Count) {
+          $ownershipPath = Join-Path $frameDir 'receipt.ownership.json'
+          if (Test-Path -LiteralPath $ownershipPath) {
+            $ownership = Get-Content -LiteralPath $ownershipPath -Raw -Encoding utf8 | ConvertFrom-Json
+            $cleanupArgs = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$frameConfig.collector_script,'-CleanupOwned','-SessionName',[string]$ownership.session_name,'-OwnerToken',[string]$ownership.owner_token,'-OwnershipPath',$ownershipPath)
+            $cleaned = Invoke-QaRecordedNative -Name ('session-cleanup-' + $pilotFiles.Count) -FilePath $frameConfig.powershell -NativeArgs $cleanupArgs -TimeoutSec 30
+            $proof = $cleaned.Stdout | ConvertFrom-Json
+            if ($cleaned.ExitCode -ne 0 -or $proof.status -ne 'PASS' -or $proof.verify_status -ne 4201) { throw 'owned ETW session cleanup is unverified' }
+          }
+        }
+      }
       $pilotSummaryPath = Join-Path $pilotDir 'pilot.json'
       if (Test-Path -LiteralPath $pilotSummaryPath) {
         $pilotSummary = Get-Content -LiteralPath $pilotSummaryPath -Raw -Encoding utf8 | ConvertFrom-Json
@@ -193,44 +247,72 @@ try {
       if ($game.HasExited) { $result.exited_after_s = [int]((Get-Date) - $game.StartTime).TotalSeconds; $result.exit_code = $game.ExitCode; break }
     }
   }
+  $completed = $true
+} catch {
+  $result.lifecycle_errors += "$phase : $($_.Exception.Message)"
 } finally {
   $env:MODOPS_QA_IDLE_S = $idleSetting
-}
-if (-not $KeepRunning) { $result.remaining = @(Stop-QaGame $game); $result.game_stop = $script:QaGameStop; $result.game_exit_code = $script:QaGameExitCode }
-Start-Sleep -Seconds 2
-Get-ChildItem -LiteralPath $skse -File | Where-Object LastWriteTime -gt $start | Copy-Item -Destination $OutDir
-$result.crash_logs = @(Get-ChildItem -LiteralPath $OutDir -Filter 'crash-*.log' | ForEach-Object Name)
-if (-not $KeepRunning) {
-  $stray = Move-QaStraySaveFiles -Since $start -Destination (Join-Path $OutDir 'stray-save-files') -QaSaves (Join-Path $profileDir 'saves') -Baseline $FormalSavesBaseline
-  $result.stray_save_files_moved = @($stray.moved)
-  $result.formal_root_new_files = @($stray.left)
-  $post = Test-QaFormalSaves -Baseline $FormalSavesBaseline
-  $result.formal_saves_after = [ordered]@{ pass = $post.Pass; count = $post.Current; added = $post.Added; removed = $post.Removed; changed = $post.Changed }
-}
-# Visual verdicts from the System-One sidecar decider-2b-vision (run after the game closes, so it never competes for VRAM).
-# Frames from the first 20 s show the black startup screen and only add UNSURE noise.
-$visionShots = @($result.screenshots | Where-Object { $_ -match 'screen-(\d+)s\.png$' -and [int]$Matches[1] -ge 20 })
-if ($NoVision -or -not (Test-Path -LiteralPath $deciderPython)) {
-  $result.vision = 'UNAVAILABLE'  # fails the verdict closed
-} elseif (-not $visionShots.Count) {
-  $result.vision = 'NO_FRAMES'
-} else {
-  $visionJson = Join-Path $OutDir 'vision.json'
-  $ErrorActionPreference = 'Continue'
-  & $deciderPython -B (Join-Path $PSScriptRoot 'qa_vision.py') $visionShots --json $visionJson 2>&1 | Out-Null
   $ErrorActionPreference = 'Stop'
-  if (Test-Path -LiteralPath $visionJson) {
+  $handoff = $KeepRunning -and $completed -and -not $result.lifecycle_errors.Count
+  $result.keep_running = [bool]$handoff
+  if (-not $game) { $game = $script:QaTargetProcess }
+  if ($game -and -not $result.Contains('pid')) {
+    try { $result.pid = $game.Id; $result.creation_filetime = [int64]$game.StartTime.ToUniversalTime().ToFileTimeUtc() }
+    catch { $result.lifecycle_errors += "identity: $($_.Exception.Message)" }
+  }
+  if (-not $handoff) {
+    $cleanupVerified = $false
+    try {
+      $result.remaining = @(Stop-QaGame $game)
+      $result.game_stop = $script:QaGameStop; $result.game_exit_code = $script:QaGameExitCode
+      $result.lifecycle_errors += @($script:QaCleanupErrors)
+      $cleanupVerified = -not $result.remaining.Count -and -not $script:QaCleanupErrors.Count
+    } catch { $result.lifecycle_errors += "cleanup: $($_.Exception.Message)" }
+    try {
+      if ($cleanupVerified) {
+        $stray = Move-QaStraySaveFiles -Since $start -Destination (Join-Path $OutDir 'stray-save-files') -QaSaves (Join-Path $profileDir 'saves') -Baseline $FormalSavesBaseline
+        $result.stray_save_files_moved = @($stray.moved)
+        $result.formal_root_new_files = @($stray.left)
+      }
+    } catch { $result.lifecycle_errors += "stray-save accounting: $($_.Exception.Message)" }
+  }
+  # Independent of cleanup/log/stray failures. A live handoff check is not a post-close acceptance proof.
+  try {
+    $post = Test-QaFormalSaves -Baseline $FormalSavesBaseline
+    $proof = [ordered]@{ pass = $post.Pass; count = $post.Current; added = $post.Added; removed = $post.Removed; changed = $post.Changed }
+    if ($handoff) { $result.formal_saves_handoff = $proof } else { $result.formal_saves_after = $proof }
+  } catch { $result.lifecycle_errors += "formal postflight: $($_.Exception.Message)" }
+  $result.finished = (Get-Date).ToUniversalTime().ToString('o')
+  try { $result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $resultPath -Encoding utf8 }
+  catch { $result.lifecycle_errors += "lifecycle publication: $($_.Exception.Message)"; Write-Warning ($result.lifecycle_errors -join '; ') }
+}
+try {
+  Start-Sleep -Seconds 2
+  if (Test-Path -LiteralPath $skse) { Get-ChildItem -LiteralPath $skse -File | Where-Object LastWriteTime -gt $start | Copy-Item -Destination $OutDir }
+  $result.crash_logs = @(Get-ChildItem -LiteralPath $OutDir -Filter 'crash-*.log' | ForEach-Object Name)
+} catch { $result.lifecycle_errors += "log collection: $($_.Exception.Message)" }
+# Vision runs only after cleanup, never over an explicit live handoff or a failed lifecycle.
+try {
+  $visionShots = @($result.screenshots | Where-Object { $_ -match 'screen-(\d+)s\.png$' -and [int]$Matches[1] -ge 20 })
+  if ($result.keep_running -or $result.lifecycle_errors.Count -or $result.remaining.Count) {
+    $result.vision = 'LIFECYCLE_INCOMPLETE'
+  } elseif ($NoVision -or -not (Test-Path -LiteralPath $deciderPython)) {
+    $result.vision = 'UNAVAILABLE'
+  } elseif (-not $visionShots.Count) {
+    $result.vision = 'NO_FRAMES'
+  } else {
+    $visionJson = Join-Path $OutDir 'vision.json'
+    $visionArgs = @('-B',(Join-Path $PSScriptRoot 'qa_vision.py')) + $visionShots + @('--json',$visionJson)
+    $visionRun = Invoke-QaRecordedNative -Name 'vision' -FilePath $deciderPython -NativeArgs $visionArgs -TimeoutSec 300
+    if ($visionRun.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $visionJson)) { throw 'decider-2b-vision did not produce a successful result' }
     $vision = Get-Content -LiteralPath $visionJson -Raw -Encoding utf8 | ConvertFrom-Json
     $result.vision = @($vision.results | ForEach-Object { [ordered]@{ image = $_.image; health_bar = $_.health_bar.answer; compass = $_.compass.answer; menu_list = $_.menu_list.answer; white_textures = $_.white_textures.answer } })
-    # UNSURE fails closed: the verdict treats it like "yes".
     $result.white_textures_seen = @($vision.results | Where-Object { $_.white_textures.answer -ne 'no' }).Count
-  } else { $result.vision = 'decider-2b-vision failed' }
-}
+  }
+} catch { $result.lifecycle_errors += "vision: $($_.Exception.Message)"; $result.vision = 'FAILED' }
 $result.finished = (Get-Date).ToUniversalTime().ToString('o')
-$resultPath = Join-Path $OutDir 'result.json'
-$result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultPath -Encoding utf8
-$verdictPath = Join-Path $OutDir 'verdict.json'
-$verdictArgs = @('-B', $modops, '--mo2', $script:Mo2Root, 'qa-verdict', '--launch', $resultPath, '--profile', $ProfileName, '--out', $verdictPath)
+$result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $resultPath -Encoding utf8
+$verdictArgs = @('-B', $modops, '--mo2', $script:Mo2Root, 'qa-verdict', '--launch', $resultPath, '--profile', $ProfileName, '--out', $pendingVerdictPath)
 if ($pilotFiles.Count) { $verdictArgs += '--pilot'; $verdictArgs += $pilotFiles }
 if ($ExpectLoaded.Count) { $verdictArgs += '--expect-loaded'; $verdictArgs += $ExpectLoaded }
 if ($InstallReport) { $verdictArgs += @('--install-report', $InstallReport) }
@@ -240,19 +322,26 @@ if ($AutoFrames) {
   if ($result.auto_frames_receipt) { $verdictArgs += @('--auto-frames-receipt', [string]$result.auto_frames_receipt) }
 }
 if ($Scene) { $verdictArgs += @('--scene', $Scene) }
-$ErrorActionPreference = 'Continue'
-& $python @verdictArgs 2>&1 | ForEach-Object { "$_" }
-$verdictExit = $LASTEXITCODE
-$ErrorActionPreference = 'Stop'
-$result.verdict = if (Test-Path -LiteralPath $verdictPath) { (Get-Content -LiteralPath $verdictPath -Raw -Encoding utf8 | ConvertFrom-Json).status } else { "MISSING (qa-verdict exit $verdictExit)" }
-$result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultPath -Encoding utf8
+$verdictExit = 1
+$verdictQualified = $false
+try {
+  $verdictRun = Invoke-QaRecordedNative -Name 'verdict' -FilePath $python -NativeArgs $verdictArgs -TimeoutSec 120
+  $verdictExit = $verdictRun.ExitCode
+  Write-Output ($verdictRun.Stdout + $verdictRun.Stderr)
+  if (-not (Test-Path -LiteralPath $pendingVerdictPath)) { throw 'qa-verdict did not publish a result' }
+  $result.verdict = (Get-Content -LiteralPath $pendingVerdictPath -Raw -Encoding utf8 | ConvertFrom-Json).status
+  if ($result.verdict -eq 'PASS' -and ($verdictExit -ne 0 -or $result.lifecycle_errors.Count)) { throw 'qa-verdict PASS disagrees with lifecycle/exit evidence' }
+  $verdictQualified = $true
+} catch { $result.lifecycle_errors += "verdict: $($_.Exception.Message)"; $result.verdict = 'INVALID'; $verdictExit = 1 }
+$result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $resultPath -Encoding utf8
 "verdict=$($result.verdict) exited=$([bool]$result.Contains('exited_after_s')) dialogs=$($result.dialogs.Count) crash_logs=$($result.crash_logs.Count) pilots=$($pilotFiles.Count) formal_after=$(if ($result.Contains('formal_saves_after')) { $result.formal_saves_after.pass } else { 'n/a' })"
-# Owner rule: delete leftovers once an action is done. After a PASS keep only what the verdict rests on (result, verdict,
-# vision, skse64.log, crash logs, pilot logs and frames); after anything else keep every copied log for diagnosis.
-if ($result.verdict -eq 'PASS' -and -not $KeepLogs) {
+# Keep every failed-run artifact. Pruning is permitted only after completed, mutually consistent PASS evidence.
+if ($result.verdict -eq 'PASS' -and $verdictExit -eq 0 -and -not $result.lifecycle_errors.Count -and -not $KeepLogs) {
   Get-ChildItem -LiteralPath $OutDir -File -Filter '*.log' | Where-Object { $_.Name -ne 'skse64.log' -and $_.Name -notlike 'crash-*' -and $_.Name -notlike 'pilot-*' } | ForEach-Object { [IO.File]::Delete($_.FullName) }
   $stray = Join-Path $OutDir 'stray-save-files'
   if (Test-Path -LiteralPath $stray) { [IO.Directory]::Delete($stray, $true) }
 }
-if (-not (Test-Path -LiteralPath $verdictPath)) { exit 1 }
+# The only authoritative verdict pathname is published last, after native evidence, final result and pruning succeed.
+# Any earlier exception leaves the diagnostic pending file, never a consumable verdict.json PASS.
+if ($verdictQualified) { Move-Item -LiteralPath $pendingVerdictPath -Destination $verdictPath -ErrorAction Stop }
 exit $verdictExit
