@@ -18,7 +18,8 @@ class LaunchLifecycleTests(unittest.TestCase):
     def test_normal_owned_completion_and_explicit_handoff(self):
         for keep_running in (False, True):
             with self.subTest(keep_running=keep_running), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
+                # PowerShell expands 8.3 TEMP aliases in $PSScriptRoot; construct canonical inputs up front.
+                root = Path(temp).resolve()
                 mo2 = make_mo2(temp, profiles={"QA": {"modlist": "+A\r\n", "plugins": "*A.esp\r\n"}})
                 runtime = root / "scripts" / "runtime"
                 runtime.mkdir(parents=True)
