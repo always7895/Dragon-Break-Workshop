@@ -285,6 +285,14 @@ class VerdictTests(unittest.TestCase):
             (out / "frames.csv").write_text("not,a,capture\n", encoding="utf-8")  # a malformed capture still fails closed
             self.assertNotEqual(run(["--mo2", str(mo2), "--rules", str(rules), "qa-verdict", "--launch", str(out / "result.json"),
                                      "--frames", str(out / "frames.csv")]), 0)
+            # A normal pre-launch deferral has no capture interval, even when collection was requested.
+            deferred = {"profile": "QA", "not_started": "OWNER_ACTIVE", "auto_frames_requested": True,
+                        "formal_saves_before": {"pass": True, "count": 3}}
+            (out / "result.json").write_text(json.dumps(deferred), encoding="utf-8")
+            argv = ["--mo2", str(mo2), "--rules", str(rules), "qa-verdict", "--launch", str(out / "result.json")]
+            self.assertEqual(run(argv), 4)
+            self.assertEqual(run(argv + ["--auto-frames-requested"]), 4)
+            self.assertEqual(json.loads((out / "verdict.json").read_text("utf-8"))["status"], "DEFER")
 
     def test_rules_performance_validation(self):
         good = {"min_ratio": 0.9, "baseline": {"interior": {"one_percent_low_fps": 172, "frames_over_50ms": 0}}}
@@ -327,6 +335,189 @@ class FrameStatsTests(unittest.TestCase):
             path.write_text("Other\n1\n", encoding="utf-8")
             with self.assertRaises(modops.ModopsError):
                 modops.frame_stats(path)
+
+    def test_auto_receipt_uses_matching_pid_timeinms_and_swapchain_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); csv_path = root / "frames.csv"; marker = root / "ready.json"
+            with csv_path.open("w", encoding="utf-8", newline="") as fh:
+                fh.write("Application,ProcessID,SwapChainAddress,TimeInMs,MsBetweenPresents\n")
+                for i in range(24000):
+                    fh.write(f"SkyrimSE.exe,123,0xABC,{i*10},{10}\n")
+            ready_image = root / "pilot-ready.png"; ready_image.write_bytes(b"synthetic ready image")
+            proof = {"usable_frame": True, "confidence": .97, "confidence_threshold": .75,
+                     "ready_frame_path": str(ready_image), "ready_frame_sha256": modops.sha256_file(ready_image),
+                     "scenario_sha256": "a"*64, "target": {"pid": 123, "creation_filetime": "456", "hwnd": "ABC"},
+                     "scenario": "synthetic-world", "state": "world", "scene": "exterior", "decision_index": 0,
+                     "sampled_qpc_s": 1000.0, "action": {"frames_ready": True},
+                     "ready_answer": {"q": "world HUD visible?", "answer": "yes", "p": .97}}
+            marker.write_text(json.dumps(proof), encoding="utf-8")
+            args = ["--process_id", "123", "--session_name", "ModOps-" + "b"*32, "--timed", "240",
+                    "--terminate_after_timed", "--terminate_on_proc_exit", "--no_console_stats",
+                    "--output_file", str(csv_path) + ".temp.csv", "--v1_metrics"]
+            receipt = {"schema": "modops.presentmon-capture.v1", "status": "PASS", "seconds": 240,
+                       "scene": "exterior", "scene_basis": "scenario/operator provenance; not independently classified",
+                       "scenario_sha256": "a"*64, "session_name": "ModOps-" + "b"*32,
+                       "target": {"pid": 123, "hwnd": "ABC", "creation_filetime": "456"},
+                       "tool_sha256": modops.PRESENTMON_260_SHA256, "csv_path": str(csv_path),
+                       "csv_sha256": modops.sha256_file(csv_path), "ready_marker_path": str(marker),
+                       "ready_marker_sha256": modops.sha256_file(marker), "ready_marker": proof, "argv": args,
+                       "native_result": {"Reason": "PASS", "ExitCode": 0, "RootProcessExited": True, "ProcessTreeClean": True}}
+            ownership = {"schema": "modops.etw-ownership.v1", "session_name": receipt["session_name"],
+                         "owner_token": "c"*32, "initial_query_status": 4201, "target": receipt["target"]}
+            ownership_path = root / "ownership.json"; ownership_path.write_text(json.dumps(ownership), encoding="utf-8")
+            cleanup = {"status": "PASS", "session_name": receipt["session_name"], "owner_token": "c"*32,
+                       "query_status": 4201, "stop_status": None, "verify_status": 4201}
+            receipt.update(ownership=ownership, ownership_path=str(ownership_path), session_cleanup=cleanup,
+                           cleanup_native_result=receipt["native_result"],
+                           capture_interval={"clock": "windows-qpc-seconds", "start_qpc_s": 1001.0, "end_qpc_s": 1241.1})
+            receipt_path = root / "receipt.json"; receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+            pilot = {"result": "PASS", "device": "cpu", "scenario": proof["scenario"], "scenario_sha256": "a"*64,
+                     "confidence_threshold": .75, "decisions": [{"state": "world", "action": proof["action"],
+                     "sampled_qpc_s": 1000.0, "answers": [proof["ready_answer"]],
+                     "frame_path": str(ready_image), "frame_sha256": proof["ready_frame_sha256"]}],
+                     "frame_capture": {"status": "PASS", "receipt": str(receipt_path), "ready": proof, "session_cleanup": cleanup,
+                     "observation": {"clock": "windows-qpc-seconds", "samples": [
+                         {"sampled_qpc_s": float(1000+i), "qualified": True, "answer": proof["ready_answer"]}
+                         for i in range(246)]}}}
+            stats, verified = modops.validate_auto_frames(receipt_path,
+                {"pid": 123, "hwnd": "0xABC", "creation_filetime": 456}, [("pilot", pilot)], "exterior", 30)
+            self.assertEqual(stats["process_id"], 123)
+            self.assertEqual(stats["swapchain"], "0xABC")
+            self.assertEqual(stats["frames"], 21000)
+            self.assertEqual(stats["seconds"], 210.0)
+            self.assertEqual(verified["scene_basis"], receipt["scene_basis"])
+            # Normal persisted and explicit-receipt re-verdicts need no repeated --auto-frames-requested switch.
+            mo2 = make_mo2(root / "fixture", profiles={"QA": {"modlist": "+A\r\n", "plugins": "*A.esp\r\n"}})
+            launch = launch_result(pid=123, hwnd="0xABC", creation_filetime=456,
+                                   profile_lists_sha256=modops.list_hashes(mo2 / "profiles" / "QA"),
+                                   auto_frames_requested=True, auto_frames_receipt=str(receipt_path))
+            launch_path = root / "result.json"; launch_path.write_text(json.dumps(launch), encoding="utf-8")
+            pilot_path = root / "pilot.json"; pilot_path.write_text(json.dumps(pilot), encoding="utf-8")
+            rules_path = root / "rules.json"; rules_path.write_text(json.dumps({"schema": "modops.rules.v1"}), encoding="utf-8")
+            argv = ["--mo2", str(mo2), "--rules", str(rules_path), "qa-verdict", "--launch", str(launch_path),
+                    "--pilot", str(pilot_path), "--scene", "exterior"]
+            self.assertEqual(run(argv), 0)
+            verdict = json.loads((root / "verdict.json").read_text("utf-8"))
+            self.assertEqual(verdict["frames"]["process_id"], 123)
+            self.assertIn("AUTO_FRAMES_VALIDATED", [f["code"] for f in verdict["findings"]])
+            launch.pop("auto_frames_requested"); launch.pop("auto_frames_receipt")
+            launch_path.write_text(json.dumps(launch), encoding="utf-8")
+            self.assertEqual(run(argv + ["--auto-frames-receipt", str(receipt_path)]), 0)
+            self.assertIn("AUTO_FRAMES_VALIDATED", [f["code"] for f in json.loads((root / "verdict.json").read_text("utf-8"))["findings"]])
+            # The same normal proof also admits a full discrete 60s/60FPS capture, without lowering row requirements.
+            with csv_path.open("w", encoding="utf-8", newline="") as fh:
+                fh.write("Application,ProcessID,SwapChainAddress,TimeInSeconds,MsBetweenPresents\n")
+                for i in range(3600):
+                    fh.write(f"SkyrimSE.exe,123,0xABC,{i/60},{1000/60}\n")
+            receipt.update(seconds=60, csv_sha256=modops.sha256_file(csv_path))
+            receipt["argv"][receipt["argv"].index("--timed")+1] = "60"
+            receipt["capture_interval"]["end_qpc_s"] = 1061.1
+            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+            discrete, _ = modops.validate_auto_frames(receipt_path, launch, [("pilot", pilot)], "exterior", 30)
+            self.assertEqual(discrete["frames"], 1800)
+            self.assertEqual(discrete["sampling_tolerance_s"], .05)
+            self.assertEqual(discrete["avg_fps"], 60.0)
+
+
+class OwnedFrameCollectorTests(unittest.TestCase):
+    def test_normal_owned_helper_lifecycle_with_local_substitute(self):
+        import qa_pilot
+        proc = qa_pilot.start_owned_capture([sys.executable, "-c", "print('collector substitute PASS')"])
+        joined = qa_pilot.wait_owned_capture(proc, 10)
+        self.assertEqual(joined["exit_code"], 0)
+        self.assertIn("collector substitute PASS", joined["stdout"])
+        # Positive evidence serialization over the already-finished owned substitute; no injected failure/ETW call.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(qa_pilot, "cleanup_owned_session",
+                return_value={"status": "PASS", "verify_status": 4201}) as cleanup:
+            config = {"seconds": 60, "receipt": str(Path(tmp) / "receipt.json")}
+            evidence = qa_pilot.persist_emergency_capture(proc, config, "ModOps-" + "a"*32, "b"*32, "owned.json")
+            self.assertEqual(json.loads((Path(tmp) / "receipt.emergency.json").read_text("utf-8")), evidence)
+            self.assertEqual(evidence["collector"], joined)
+            self.assertEqual(evidence["session_cleanup"]["verify_status"], 4201)
+            self.assertEqual(evidence["status"], "INVALID")  # diagnostic completion is never a pilot PASS
+            cleanup.assert_called_once()
+
+    def test_bom_request_normal_pilot_owned_lifecycle_serializes_summary(self):
+        import qa_pilot
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            scenario = tmp / "scenario.json"
+            scenario.write_text(json.dumps({"name": "synthetic-ready", "start": "world", "states": {
+                "world": {"rules": [{"ask": "world HUD visible?", "yes": {"frames_ready": True, "done": "PASS"}}]}
+            }}), encoding="utf-8")
+            config = {"powershell": "unused-powershell", "collector_script": "unused-collector",
+                      "presentmon": "unused-presentmon", "presentmon_sha256": "a" * 64,
+                      "seconds": 60, "scene": "exterior",
+                      "scenario_sha256": qa_pilot.hashlib.sha256(scenario.read_bytes()).hexdigest(),
+                      "ready_marker": str(tmp / "ready.json"), "csv": str(tmp / "frames.csv"),
+                      "receipt": str(tmp / "receipt.json")}
+            request = tmp / "request.json"
+            # Match Windows PowerShell 5.1 Set-Content -Encoding utf8 without running a live helper.
+            request.write_text(json.dumps(config), encoding="utf-8-sig")
+            self.assertTrue(request.read_bytes().startswith(b"\xef\xbb\xbf"))
+            frame = mock.Mock(width=1280, height=720)
+            frame.info = {"sampled_qpc_s": 1000.0}
+            frame.resize.return_value = frame
+            frame.save.side_effect = lambda path: Path(path).write_bytes(b"synthetic-ready-frame")
+            torch = mock.MagicMock()
+            torch.cuda.is_available.return_value = False
+            torch.softmax.return_value.__getitem__.return_value.tolist.return_value = [.01, .99]
+            model = mock.Mock()
+            model.to.return_value = model.eval.return_value = model
+            model.slot_logits.return_value = [[0, 1]]
+            modules = {"torch": torch, "decider": mock.Mock(),
+                       "decider.infer": SimpleNamespace(Example=mock.Mock(),
+                           Q=lambda text, options, index: SimpleNamespace(text=text, options=options)),
+                       "decider.vision": SimpleNamespace(VisionDecisionModel=mock.Mock(return_value=model)),
+                       "qa_vision": SimpleNamespace(speed_up=lambda value: value)}
+            start_owned = qa_pilot.start_owned_capture
+            def substitute(argv):
+                proc = start_owned([sys.executable, "-B", "-c", "print('collector substitute PASS')"])
+                self.addCleanup(proc.wait, timeout=10)
+                return proc
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.dict(sys.modules, modules))
+                stack.enter_context(mock.patch.object(sys, "path", sys.path[:]))
+                for name, value in {"start_gate": (True, 601), "bind_target": True, "focus_game": True,
+                                    "capture_target": frame, "require_game_focus": None,
+                                    "configure_cpu_kernels": None}.items():
+                    stack.enter_context(mock.patch.object(qa_pilot, name, return_value=value))
+                stack.enter_context(mock.patch.object(qa_pilot, "user32", mock.Mock()))
+                register = stack.enter_context(mock.patch("atexit.register"))
+                unregister = stack.enter_context(mock.patch("atexit.unregister"))
+                cleanup = stack.enter_context(mock.patch.object(qa_pilot, "cleanup_owned_session",
+                    return_value={"status": "PASS", "verify_status": 4201}))
+                start = stack.enter_context(mock.patch.object(qa_pilot, "start_owned_capture", side_effect=substitute))
+                wait = stack.enter_context(mock.patch.object(qa_pilot, "wait_owned_capture", wraps=qa_pilot.wait_owned_capture))
+                with self.assertRaises(SystemExit) as stopped:
+                    qa_pilot.main([str(scenario), "--out", str(tmp / "pilot"), "--model", str(tmp / "unused-model"),
+                                   "--pid", "123", "--hwnd", "0xABC", "--creation-filetime", "456",
+                                   "--frame-capture-config", str(request)])
+            self.assertEqual(stopped.exception.code, 0)
+            summary = json.loads((tmp / "pilot" / "pilot.json").read_text("utf-8"))
+            capture = summary["frame_capture"]
+            self.assertEqual((summary["result"], capture["status"], capture["exit_code"]), ("PASS", "PASS", 0))
+            self.assertIn("collector substitute PASS", capture["stdout"])
+            self.assertNotIn("_atexit_join", capture)
+            self.assertEqual(start.call_count, 1)
+            self.assertEqual(cleanup.call_count, 1)
+            self.assertEqual(capture["ready"]["sampled_qpc_s"], 1000.0)
+            self.assertTrue(capture["observation"]["samples"][0]["qualified"])
+            self.assertEqual(wait.call_count, 1)
+            self.assertEqual(wait.call_args.args[1], config["seconds"] + 180)
+            self.assertEqual(wait.call_args.args[0].poll(), 0)
+            self.assertEqual(register.call_count, 2)
+            unregister.assert_called_once_with(register.call_args.args[0])
+
+    def test_confidence_belongs_to_the_chosen_ready_action(self):
+        import qa_pilot
+        ready = {"wait_s": 2, "goto": "walk", "frames_ready": True}
+        rules = [{"ask": "world HUD visible?", "yes": ready}]
+        self.assertEqual(qa_pilot.action_confidence(rules, [("yes", .94)], ready), .94)
+        self.assertIsNone(qa_pilot.pick_action(rules, [("yes", .70)], .75, {}))
 
 
 class CrashTriageTests(unittest.TestCase):

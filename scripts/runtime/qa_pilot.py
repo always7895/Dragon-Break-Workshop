@@ -23,6 +23,7 @@ The pilot takes the foreground only when the owner has not touched keyboard or m
 """
 import argparse
 import ctypes
+import hashlib
 import json
 import os
 import subprocess
@@ -262,11 +263,14 @@ def _print_window_rgb():
         ctypes.memset(bits, 0, size)
         if not user32.PrintWindow(TARGET_HWND, dc, 2) or not gdi.GdiFlush():
             raise FocusLost("TARGET_CAPTURE_FAILED: PrintWindow renderer failed")
+        sampled_qpc_s = time.perf_counter()  # same Windows QPC epoch as the collector's Stopwatch
         after = wintypes.RECT()
         if not target_matches() or not user32.GetWindowRect(TARGET_HWND, ctypes.byref(after)) or (
                 after.left, after.top, after.right, after.bottom) != (before.left, before.top, before.right, before.bottom):
             raise FocusLost("TARGET_LOST: window changed during render")
-        return Image.frombytes("RGB", (width, height), ctypes.string_at(bits, size), "raw", "BGRX", 0, 1)
+        frame = Image.frombytes("RGB", (width, height), ctypes.string_at(bits, size), "raw", "BGRX", 0, 1)
+        frame.info["sampled_qpc_s"] = sampled_qpc_s
+        return frame
     finally:
         if old:
             gdi.SelectObject(dc, old)
@@ -287,12 +291,15 @@ def _capture_target_direct():
         raise FocusLost(f"TARGET_CAPTURE_FAILED: window-only renderer failed: {exc}") from exc
     if not target_matches():
         raise FocusLost("TARGET_LOST: bound game process/window changed during capture")
+    global LAST_CAPTURE_QPC
+    LAST_CAPTURE_QPC = frame.info["sampled_qpc_s"]
     if frame.width <= 0 or frame.height <= 0 or all(lo == hi for lo, hi in frame.getextrema()):
         return None
     return frame
 
 
 CAPTURE_TIMEOUT = 4
+LAST_CAPTURE_QPC = None
 
 
 def capture_target(timeout=CAPTURE_TIMEOUT):
@@ -306,10 +313,12 @@ def capture_target(timeout=CAPTURE_TIMEOUT):
             str(TARGET_HWND), str(TARGET_CREATION_FILETIME), path]
     try:
         try:
-            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=timeout, check=False)
         except subprocess.TimeoutExpired as exc:
             raise FocusLost("TARGET_CAPTURE_TIMEOUT: owned window-capture child exceeded its bound") from exc
+        global LAST_CAPTURE_QPC
+        LAST_CAPTURE_QPC = json.loads(proc.stdout)["sampled_qpc_s"] if proc.returncode in (0, 3) else None
         if proc.returncode == 3:
             return None
         if proc.returncode != 0 or not target_matches() or not os.path.isfile(path):
@@ -320,6 +329,7 @@ def capture_target(timeout=CAPTURE_TIMEOUT):
             frame = image.convert("RGB")
         if frame.width <= 0 or frame.height <= 0:
             raise FocusLost("TARGET_CAPTURE_FAILED: child produced an invalid image")
+        frame.info["sampled_qpc_s"] = LAST_CAPTURE_QPC
         return frame
     finally:
         try:
@@ -334,6 +344,7 @@ def capture_worker(argv):
     try:
         user32.SetProcessDPIAware()
         frame = _capture_target_direct()
+        print(json.dumps({"sampled_qpc_s": LAST_CAPTURE_QPC}), flush=True)
         if frame is None:
             return 3
         frame.save(argv[3], format="PNG")
@@ -383,6 +394,72 @@ def pick_action(rules, answers, threshold, streak):
         if (i, option) in confident and action is not None and streak[(i, option)] >= action.get("after", 1):
             return action
     return None
+
+
+def action_confidence(rules, answers, action):
+    """Return the model probability for the exact chosen rule/action pair."""
+    for rule, (option, probability) in zip(rules, answers):
+        candidate = rule.get("options", {}).get(option) if "choose" in rule else rule.get(option)
+        if candidate is action or candidate == action:
+            return probability
+    return None
+
+
+def start_owned_capture(argv, popen=subprocess.Popen):
+    """Start exactly the configured collector process; the pilot retains and joins this handle."""
+    return popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def wait_owned_capture(process, timeout):
+    stdout, stderr = process.communicate(timeout=timeout)
+    return {"exit_code": process.returncode, "stdout": stdout.decode("utf-8", "replace"),
+            "stderr": stderr.decode("utf-8", "replace")}
+
+
+def cleanup_owned_session(config, session, owner_token, ownership_path):
+    """Bounded exact-session cleanup, including after the owning helper was forcibly terminated."""
+    argv = [config["powershell"], "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+            config["collector_script"], "-CleanupOwned", "-SessionName", session,
+            "-OwnerToken", owner_token, "-OwnershipPath", ownership_path]
+    try:
+        completed = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   timeout=20, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = json.loads(completed.stdout)
+        result.update(argv=argv, exit_code=completed.returncode,
+                      stdout=completed.stdout.decode("utf-8", "replace"), stderr=completed.stderr.decode("utf-8", "replace"))
+        if completed.returncode != 0 or result.get("verify_status") != 4201:
+            result["status"] = "INVALID"
+        return result
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        return {"status": "INVALID", "argv": argv, "error": str(exc)}
+
+
+def persist_emergency_capture(process, config, session, owner_token, ownership_path):
+    """Retain owned join/cleanup evidence even when normal pilot summary construction is interrupted."""
+    evidence = {"schema": "modops.frame-capture-emergency.v1", "status": "INVALID",
+                "session_name": session, "ownership_path": ownership_path}
+    try:
+        try:
+            evidence["collector"] = wait_owned_capture(process, config["seconds"] + 180)
+        except subprocess.TimeoutExpired as exc:
+            evidence["join_timeout"] = str(exc)
+            process.kill()  # only the retained helper handle
+            evidence["collector"] = wait_owned_capture(process, 10)
+    except Exception as exc:
+        evidence["join_error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        try:
+            evidence["session_cleanup"] = cleanup_owned_session(config, session, owner_token, ownership_path)
+        except Exception as exc:
+            evidence["session_cleanup"] = {"status": "INVALID", "error": f"{type(exc).__name__}: {exc}"}
+        # stderr is already retained by Invoke-QaLaunch; keep a second, independent fresh JSON artifact.
+        serialized = json.dumps(evidence, ensure_ascii=False, indent=1)
+        print(serialized, file=sys.stderr, flush=True)
+        path = Path(config["receipt"]).with_suffix(".emergency.json")
+        with path.open("x", encoding="utf-8") as fh:
+            fh.write(serialized)
+    return evidence
 
 
 def run_action(action, log, record=None):
@@ -449,6 +526,7 @@ def main(argv=None, idle_fn=None):
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--save-frames", action="store_true", help="keep every frame, not only the ones where an action fired")
     ap.add_argument("--duration", type=float, help="override the scenario's duration_s")
+    ap.add_argument("--frame-capture-config", help="opt-in owned PresentMon capture configuration from Invoke-QaLaunch")
     args = ap.parse_args(argv)
     sc = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
@@ -475,6 +553,14 @@ def main(argv=None, idle_fn=None):
     from decider.infer import Example, Q
     from decider.vision import VisionDecisionModel
 
+    frame_config = json.loads(Path(args.frame_capture_config).read_text(encoding="utf-8-sig")) if args.frame_capture_config else None
+    scenario_hash = hashlib.sha256(Path(args.scenario).read_bytes()).hexdigest()
+    if frame_config and frame_config["scenario_sha256"] != scenario_hash:
+        raise ValueError("frame capture scenario hash differs from the loaded scenario")
+    if frame_config and not any(action.get("frames_ready") for state in sc.get("states", {}).values()
+                                for rule in state.get("rules", []) for action in (rule.get("yes"), rule.get("no"), *rule.get("options", {}).values())
+                                if isinstance(action, dict)):
+        raise ValueError("requested frame capture requires an explicit frames_ready action in this scenario")
     if args.duration:
         sc["duration_s"] = args.duration
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -484,6 +570,12 @@ def main(argv=None, idle_fn=None):
     threshold = sc.get("min_confidence", 0.75)
     state, ticks, result, decisions, streak = sc["start"], 0, "TIMEOUT", [], {}
     capture_error = None
+    frame_capture = {"requested": bool(frame_config), "status": "NOT_STARTED" if frame_config else "NOT_REQUESTED"}
+    frame_process = None
+    observations = []
+    ready_questions = {rule["ask"] for entry in sc.get("states", {}).values() for rule in entry.get("rules", [])
+                       if rule.get("yes", {}).get("frames_ready") and "ask" in rule}
+    frame_session = frame_owner_token = frame_ownership_path = None
     started = time.time()
     if not focus_game():
         sys.exit("Skyrim window not found")
@@ -504,11 +596,17 @@ def main(argv=None, idle_fn=None):
             capture_error = str(exc)
             print(capture_error, file=sys.stderr)
             break
+        sampled_qpc_s = LAST_CAPTURE_QPC if frame is None else frame.info.get("sampled_qpc_s")
         if frame is None:  # normal renderer/loading blank: only the overall timeout advances
+            if frame_process is not None:
+                observations.append({"sampled_qpc_s": sampled_qpc_s, "qualified": False, "reason": "blank"})
             last_usable = None
             time.sleep(0.2)
             continue
         now = time.time()
+        observation = {"sampled_qpc_s": sampled_qpc_s, "qualified": False, "reason": "unsupported"}
+        if frame_process is not None:
+            observations.append(observation)
         if st.get("timed"):
             if last_usable is not None:
                 timed_usable += max(0.0, now - last_usable)
@@ -535,13 +633,19 @@ def main(argv=None, idle_fn=None):
         qs = [Q(r["ask"], ["no", "yes"], 0) if "ask" in r else Q(r["choose"], list(r["options"]), 0) for r in st["rules"]]
         with torch.no_grad():
             logits = model.slot_logits(model.prepare([(small, Example(st.get("context", context), qs))]))
-        log = {"t": round(time.time() - started, 1), "state": state, "infer_ms": int((time.time() - t0) * 1000), "answers": []}
+        log = {"t": round(time.time() - started, 1), "sampled_qpc_s": sampled_qpc_s, "state": state,
+               "infer_ms": int((time.time() - t0) * 1000), "answers": []}
         answers = []
         for q, lg in zip(qs, logits):
             probs = torch.softmax(lg, -1)[:len(q.options)].tolist()
             best = max(range(len(probs)), key=probs.__getitem__)
             log["answers"].append({"q": q.text, "answer": q.options[best], "p": round(probs[best], 3)})
             answers.append((q.options[best], probs[best]))
+        supporting = next((dict(answer, p=p) for answer, (option, p) in zip(log["answers"], answers)
+                           if answer["q"] in ready_questions and option == "yes" and p >= threshold), None)
+        # Qualify only the existing readiness question's confident affirmative, never mere nonblank pixels.
+        observation.update(qualified=supporting is not None, reason="ready_answer" if supporting else "unsupported",
+                           answer=supporting)
         chosen = pick_action(st["rules"], answers, threshold, streak)
         if chosen and "after" in chosen:
             streak.clear()  # a streak action needs a fresh streak before it may fire again
@@ -551,7 +655,9 @@ def main(argv=None, idle_fn=None):
             chosen = st.get("on_max", {"done": "STUCK"})
         action = chosen or st.get("otherwise", {"wait_s": 1})
         if chosen or args.save_frames:
-            frame.resize((1280, round(frame.height * 1280 / frame.width))).save(out / f"pilot-{len(decisions):03d}-{state}.png")
+            frame_path = out / f"pilot-{len(decisions):03d}-{state}.png"
+            frame.resize((1280, round(frame.height * 1280 / frame.width))).save(frame_path)
+            log.update(frame_path=str(frame_path), frame_sha256=hashlib.sha256(frame_path.read_bytes()).hexdigest())
 
         def record(count, every_ms, *, stop, index=len(decisions), where=state, action_log=log):
             saved = []
@@ -580,6 +686,51 @@ def main(argv=None, idle_fn=None):
             result = "FOCUS_LOST"
             break
         decisions.append(log)
+        if action.get("frames_ready") and frame_config and frame_process is None:
+            # This action was selected from the just-classified usable frame by pick_action(), which enforces
+            # the unchanged scenario confidence threshold. Start only after its action completed successfully.
+            confidence = action_confidence(st["rules"], answers, chosen)
+            if confidence is None or confidence < threshold or supporting is None or not any(
+                    rule.get("ask") == supporting["q"] and rule.get("yes") is chosen for rule in st["rules"]):
+                frame_capture.update(status="INVALID", error="frames_ready action lacked a confident affirmative answer")
+                result = "FRAME_CAPTURE_FAILED"
+                break
+            observations.append(observation)
+            import uuid
+            frame_session = "ModOps-" + uuid.uuid4().hex
+            frame_owner_token = uuid.uuid4().hex
+            frame_ownership_path = str(Path(frame_config["receipt"]).with_suffix(".ownership.json"))
+            ready_image = out / f"pilot-{len(decisions)-1:03d}-{state}.png"
+            ready = {"scenario": sc["name"], "scenario_sha256": frame_config["scenario_sha256"],
+                     "state": state, "decision_index": len(decisions)-1, "frame_elapsed_s": log["t"],
+                     "sampled_qpc_s": sampled_qpc_s, "ready_answer": supporting,
+                     "ready_frame_path": str(ready_image), "ready_frame_sha256": hashlib.sha256(ready_image.read_bytes()).hexdigest(),
+                     "usable_frame": True, "confidence": confidence, "confidence_threshold": threshold,
+                     "target": {"pid": args.pid, "hwnd": format(args.hwnd, "X"), "creation_filetime": str(args.creation_filetime)},
+                     "action": action, "scene": frame_config["scene"], "scene_basis": "scenario/operator provenance; not independently classified",
+                     "ready_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            Path(frame_config["ready_marker"]).write_text(json.dumps(ready, ensure_ascii=False, indent=1), encoding="utf-8")
+            ps = frame_config["powershell"]
+            script = frame_config["collector_script"]
+            argv = [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+                    "-PresentMon", frame_config["presentmon"], "-PresentMonSha256", frame_config["presentmon_sha256"],
+                    "-TargetPid", str(args.pid), "-TargetHwnd", format(args.hwnd, "X"),
+                    "-CreationFiletime", str(args.creation_filetime), "-Seconds", str(frame_config["seconds"]),
+                    "-OutputCsv", frame_config["csv"], "-Receipt", frame_config["receipt"],
+                    "-ReadyMarker", frame_config["ready_marker"], "-Scene", frame_config["scene"], "-ScenarioHash", frame_config["scenario_sha256"],
+                    "-SessionName", frame_session, "-OwnerToken", frame_owner_token, "-OwnershipPath", frame_ownership_path]
+            try:
+                frame_process = start_owned_capture(argv)
+                import atexit
+                def join_owned_capture():
+                    frame_capture["emergency"] = persist_emergency_capture(
+                        frame_process, frame_config, frame_session, frame_owner_token, frame_ownership_path)
+                atexit.register(join_owned_capture)
+                frame_capture.update(status="RUNNING", argv=argv, ready=ready)
+            except OSError as exc:
+                frame_capture.update(status="INVALID", error=f"collector launch failed: {exc}")
+                result = "FRAME_CAPTURE_FAILED"
+                break
         if "record_error" in log:
             result = "TARGET_CAPTURE_FAILED"
             capture_error = log["record_error"]
@@ -591,9 +742,35 @@ def main(argv=None, idle_fn=None):
         if "done" in action:
             result = action["done"]
             break
-    summary = {"scenario": sc["name"], "model": "Mapika/decider-2b-vision", "device": device, "result": result,
-               "capture_error": capture_error, "seconds": round(time.time() - started, 1), "decisions": decisions}
+    if frame_process is not None:
+        try:
+            joined = wait_owned_capture(frame_process, frame_config["seconds"] + 180)
+            frame_capture.update(status="PASS" if joined["exit_code"] == 0 else "INVALID",
+                                 **joined, receipt=frame_config["receipt"], csv=frame_config["csv"])
+        except subprocess.TimeoutExpired:
+            # The collector is a child owned by this pilot; terminate only this handle, never adopt by name/PID.
+            frame_process.kill()
+            stdout, stderr = frame_process.communicate(timeout=10)
+            frame_capture.update(status="INVALID", error="owned collector exceeded its bounded lifetime",
+                                 stdout=stdout.decode("utf-8", "replace"), stderr=stderr.decode("utf-8", "replace"))
+        frame_capture["session_cleanup"] = cleanup_owned_session(frame_config, frame_session, frame_owner_token, frame_ownership_path)
+        if frame_capture["session_cleanup"].get("status") != "PASS":
+            frame_capture["status"] = "INVALID"
+        if frame_capture["status"] != "PASS" and result == "PASS":
+            result = "FRAME_CAPTURE_FAILED"
+    if frame_config and frame_process is None and result == "PASS":
+        frame_capture.update(status="INVALID", error="pilot completed without a usable confident frames_ready action")
+        result = "FRAME_CAPTURE_FAILED"
+    frame_capture.update(observation={"clock": "windows-qpc-seconds", "samples": observations,
+                                      "scene_basis": "scenario/operator provenance; not independently classified"})
+    summary = {"scenario": sc["name"], "scenario_sha256": scenario_hash, "confidence_threshold": threshold,
+               "model": "Mapika/decider-2b-vision", "device": device, "result": result,
+               "capture_error": capture_error, "frame_capture": frame_capture,
+               "seconds": round(time.time() - started, 1), "decisions": decisions}
     (out / "pilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    if frame_process is not None:
+        import atexit
+        atexit.unregister(join_owned_capture)
     print(f"RESULT {result} in {summary['seconds']} s, {len(decisions)} ticks on {device}")
     sys.exit(0 if result == "PASS" else 1)
 

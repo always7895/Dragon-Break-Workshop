@@ -6176,11 +6176,13 @@ def refused_dll(line: str) -> str:
     return m.group(1) if m else line
 
 
-def frame_stats(path: Path, skip_s: float = 30.0) -> dict:
-    """Frame-time statistics of a PresentMon CSV (MsBetweenPresents) after dropping the first `skip_s` seconds.
+def frame_stats(path: Path, skip_s: float = 30.0, *, expected_pid: int | None = None,
+                minimum_rows: int = 0, minimum_duration: float = 0.0, sampling_tolerance_s: float = 0.0) -> dict:
+    """PresentMon frame statistics, optionally bound to one PID and one swap chain.
 
-    The time axis is TimeInSeconds when present, otherwise the running sum of the frame times. When an Application
-    column lists SkyrimSE.exe, only its rows count. 1% low is 1000 / the mean of the slowest 1% of frame times."""
+    TimeInSeconds is preferred; legacy TimeInMs is converted to seconds. For automatic captures, rows
+    outside the expected application/PID are excluded, mixed swap chains are rejected, and actual covered
+    time plus row count must meet the caller's requirements."""
     try:
         with open(path, newline="", encoding="utf-8-sig", errors="replace") as fh:
             rows = list(csv.DictReader(fh))
@@ -6188,29 +6190,51 @@ def frame_stats(path: Path, skip_s: float = 30.0) -> dict:
         raise ModopsError("FRAMES_INVALID", f"{path}: {exc}") from None
     if not rows or "MsBetweenPresents" not in rows[0]:
         raise ModopsError("FRAMES_INVALID", f"{path}: not a PresentMon CSV with MsBetweenPresents")
-    if any((r.get("Application") or "").lower() == "skyrimse.exe" for r in rows):
+    columns = rows[0]
+    if expected_pid is not None:
+        if "ProcessID" not in columns:
+            raise ModopsError("FRAMES_INVALID", f"{path}: automatic capture requires ProcessID")
+        rows = [r for r in rows if (r.get("Application") or "").lower() == "skyrimse.exe" and
+                str(r.get("ProcessID", "")) == str(expected_pid)]
+        if not rows:
+            raise ModopsError("FRAMES_INVALID", f"{path}: no rows for expected Skyrim PID {expected_pid}")
+        swap_col = next((c for c in ("SwapChainAddress", "SwapChain") if c in columns), None)
+        if not swap_col:
+            raise ModopsError("FRAMES_INVALID", f"{path}: automatic capture requires swap-chain identity")
+        swaps = {r.get(swap_col, "") for r in rows}
+        if "" in swaps or len(swaps) != 1:
+            raise ModopsError("FRAMES_INVALID", f"{path}: ambiguous or mixed swap chains")
+    elif any((r.get("Application") or "").lower() == "skyrimse.exe" for r in rows):
         rows = [r for r in rows if (r.get("Application") or "").lower() == "skyrimse.exe"]
-    timed = "TimeInSeconds" in rows[0]
-    clock, start, frames = 0.0, None, []
+    timed_seconds = "TimeInSeconds" in columns
+    timed_ms = not timed_seconds and "TimeInMs" in columns
+    clock, start, end, frames = 0.0, None, None, []
     for r in rows:
         try:
             ms = float(r["MsBetweenPresents"])
-            t = float(r["TimeInSeconds"]) if timed else clock + ms / 1000
-        except (TypeError, ValueError):
+            t = float(r["TimeInSeconds"]) if timed_seconds else (float(r["TimeInMs"]) / 1000 if timed_ms else clock + ms / 1000)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(ms) or not math.isfinite(t):
             continue
         clock = t
         start = t if start is None else start
+        end = t
         if ms > 0 and t - start >= skip_s:
             frames.append(ms)
-    if not frames:
-        raise ModopsError("FRAMES_INVALID", f"{path}: no frames after the first {skip_s:g} s")
+    duration = max(0.0, (end - start) - skip_s) if start is not None and end is not None else 0.0
+    if not math.isfinite(sampling_tolerance_s) or not 0 <= sampling_tolerance_s <= 0.05:
+        raise ModopsError("FRAMES_INVALID", f"{path}: sampling tolerance must be within 0..0.05 seconds")
+    if not frames or len(frames) < minimum_rows or duration + sampling_tolerance_s < minimum_duration:
+        raise ModopsError("FRAMES_INVALID", f"{path}: insufficient post-warmup data ({len(frames)} rows, {duration:.1f}s)")
     ordered = sorted(frames)
     worst = ordered[-max(1, len(ordered) // 100):]
     total = sum(frames)
-    return {"frames": len(frames), "seconds": round(total / 1000, 1), "avg_fps": round(1000 * len(frames) / total, 1),
+    return {"frames": len(frames), "seconds": round(duration, 1), "avg_fps": round(1000 * len(frames) / total, 1),
             "p99_ms": round(ordered[min(len(ordered) - 1, -(-99 * len(ordered) // 100) - 1)], 2),
             "one_percent_low_fps": round(1000 / (sum(worst) / len(worst)), 1),
-            "frames_over_50ms": sum(1 for ms in frames if ms > 50), "max_ms": round(ordered[-1], 2)}
+            "frames_over_50ms": sum(1 for ms in frames if ms > 50), "max_ms": round(ordered[-1], 2),
+            "process_id": expected_pid, "swapchain": next(iter(swaps)) if expected_pid is not None else None}
 
 
 def read_json_file(path: Path, code: str):
@@ -6317,6 +6341,139 @@ def judge_launch(rep: StageReport, launch: dict, skse_log: str | None, pilots: l
                 rep.add("PERF_REGRESSION", "warn", scene, f"{frames['frames_over_50ms']} frames over 50 ms > baseline {over}")
 
 
+PRESENTMON_260_SHA256 = "b2a706bc6ad475749e3b7e3409263aa1e6906d45bdcf993f6dbc0f660188f1af"
+
+
+def validate_auto_frames(receipt_path: Path, launch: dict, pilots: list, scene: str | None, skip_s: float) -> tuple[dict, dict]:
+    """Validate the owned collector receipt and its pilot readiness proof before using frame_stats."""
+    receipt = read_json_file(receipt_path, "FRAMES_RECEIPT_INVALID")
+    if not isinstance(receipt, dict) or receipt.get("schema") != "modops.presentmon-capture.v1" or receipt.get("status") != "PASS":
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: capture receipt is missing or not PASS")
+    native = receipt.get("native_result") or {}
+    if not (native.get("Reason") == "PASS" and native.get("ExitCode") == 0 and native.get("RootProcessExited") is True and native.get("ProcessTreeClean") is True):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: bounded native result or cleanup is not verified")
+    target = receipt.get("target") or {}
+    if (str(target.get("pid")) != str(launch.get("pid")) or
+            str(target.get("creation_filetime")) != str(launch.get("creation_filetime")) or
+            str(target.get("hwnd", "")).upper().removeprefix("0X") != str(launch.get("hwnd", "")).upper().removeprefix("0X")):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: target PID/HWND/creation lifetime differs from launch")
+    if str(receipt.get("tool_sha256", "")).lower() != PRESENTMON_260_SHA256:
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: tool is not the pinned PresentMon 2.6.0 binary")
+    argv = receipt.get("argv") or []
+    # The output argument names the collector's fresh temporary CSV; bind its directory/stem and require scoped flags.
+    if not isinstance(argv, list) or any(flag not in argv for flag in ("--process_id", "--session_name", "--timed", "--terminate_after_timed", "--terminate_on_proc_exit", "--no_console_stats", "--output_file", "--v1_metrics")):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: PresentMon argv lacks the scoped timed-capture options")
+    pairs = {argv[i]: argv[i + 1] for i in range(len(argv) - 1) if argv[i].startswith("--") and argv[i + 1].startswith("--") is False}
+    output_arg = Path(pairs.get("--output_file", ""))
+    csv_arg = Path(str(receipt.get("csv_path", "")))
+    session = str(receipt.get("session_name", ""))
+    if (pairs.get("--process_id") != str(target.get("pid")) or pairs.get("--session_name") != session or
+            pairs.get("--timed") != str(receipt.get("seconds")) or not re.fullmatch(r"ModOps-[0-9a-f]{32}", session) or
+            output_arg.parent != csv_arg.parent or not output_arg.name.startswith(csv_arg.name + ".")):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: PresentMon argv target/session/duration/output mismatch")
+    if any(flag in argv for flag in ("--process_name", "--stop_existing_session", "--terminate_existing_session", "--restart_as_admin")):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: forbidden global or privilege option in PresentMon argv")
+    marker_path = Path(str(receipt.get("ready_marker_path") or ""))
+    try:
+        marker_bytes = marker_path.read_bytes()
+        ready = json.loads(marker_bytes.decode("utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: unreadable ready marker: {exc}") from None
+    if (hashlib.sha256(marker_bytes).hexdigest() != receipt.get("ready_marker_sha256") or
+            not isinstance(ready, dict) or ready != receipt.get("ready_marker")):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: hashed marker bytes differ from embedded readiness")
+    if (not ready.get("usable_frame") or not isinstance(ready.get("confidence"), (int, float)) or
+            ready["confidence"] < ready.get("confidence_threshold", 1) or
+            str(ready.get("scenario_sha256")) != str(receipt.get("scenario_sha256")) or
+            str((ready.get("target") or {}).get("pid")) != str(target.get("pid")) or
+            str((ready.get("target") or {}).get("creation_filetime")) != str(target.get("creation_filetime")) or
+            str((ready.get("target") or {}).get("hwnd")) != str(target.get("hwnd")) or
+            ready.get("scene") != receipt.get("scene")):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: ready marker does not bind a confident usable frame to the target")
+    if scene and receipt.get("scene") != scene:
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: scene provenance differs from requested scene")
+    ready_image = Path(str(ready.get("ready_frame_path") or ""))
+    if not ready_image.is_file() or sha256_file(ready_image) != ready.get("ready_frame_sha256"):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: ready-frame image hash is missing or changed")
+    csv_path = Path(str(receipt.get("csv_path") or ""))
+    if not csv_path.is_file() or sha256_file(csv_path) != receipt.get("csv_sha256"):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: CSV is missing or its hash changed")
+    matching = [p for _, p in pilots if isinstance(p, dict) and
+                (p.get("frame_capture") or {}).get("receipt") == str(receipt_path)]
+    if len(matching) != 1:
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: not uniquely bound to one pilot")
+    pilot = matching[0]
+    capture = pilot.get("frame_capture") or {}
+    index = ready.get("decision_index")
+    decisions = pilot.get("decisions") or []
+    if (capture.get("ready") != ready or pilot.get("scenario") != ready.get("scenario") or
+            pilot.get("scenario_sha256") != ready.get("scenario_sha256") or
+            pilot.get("confidence_threshold") != ready.get("confidence_threshold") or
+            not isinstance(index, int) or not 0 <= index < len(decisions)):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: readiness is not bound to the pilot scenario/decision")
+    decision = decisions[index]
+    answer = ready.get("ready_answer") or {}
+    decision_answer = next((a for a in decision.get("answers", []) if a.get("q") == answer.get("q")), {})
+    if (decision.get("state") != ready.get("state") or decision.get("action") != ready.get("action") or
+            not (ready.get("action") or {}).get("frames_ready") or answer.get("answer") != "yes" or
+            not isinstance(answer.get("p"), (int, float)) or not math.isfinite(answer["p"]) or
+            answer["p"] < ready["confidence_threshold"] or answer["p"] != ready["confidence"] or
+            decision_answer.get("answer") != "yes" or decision_answer.get("p") != round(answer["p"], 3) or
+            decision.get("sampled_qpc_s") != ready.get("sampled_qpc_s") or
+            decision.get("frame_path") != ready.get("ready_frame_path") or
+            decision.get("frame_sha256") != ready.get("ready_frame_sha256")):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: ready action/answer/frame differs from pilot decision")
+    ownership = receipt.get("ownership") or {}
+    ownership_path = Path(str(receipt.get("ownership_path") or ""))
+    if (read_json_file(ownership_path, "FRAMES_RECEIPT_INVALID") != ownership or
+            ownership.get("schema") != "modops.etw-ownership.v1" or ownership.get("session_name") != session or
+            ownership.get("initial_query_status") != 4201 or ownership.get("target") != target or
+            not re.fullmatch(r"[0-9a-f]{32}", str(ownership.get("owner_token", "")))):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: fresh exact ETW ownership is not proven")
+    cleanup_native = receipt.get("cleanup_native_result") or {}
+    if not (cleanup_native.get("Reason") == "PASS" and cleanup_native.get("ExitCode") == 0 and
+            cleanup_native.get("RootProcessExited") is True and cleanup_native.get("ProcessTreeClean") is True):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: bounded session cleanup did not pass")
+    for cleanup in (receipt.get("session_cleanup") or {}, capture.get("session_cleanup") or {}):
+        if (cleanup.get("status") != "PASS" or cleanup.get("session_name") != session or
+                cleanup.get("owner_token") != ownership.get("owner_token") or cleanup.get("verify_status") != 4201 or
+                cleanup.get("query_status") not in (0, 4201) or
+                (cleanup.get("query_status") == 0 and cleanup.get("stop_status") not in (0, 4201))):
+            raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: owned ETW session absence not verified")
+    observed = capture.get("observation") or {}
+    interval = receipt.get("capture_interval") or {}
+    seconds = int(receipt.get("seconds", 0))
+    begin, end = float(interval["start_qpc_s"]), float(interval["end_qpc_s"])
+    samples = observed.get("samples") or []
+    timestamps = [float(s["sampled_qpc_s"]) for s in samples]
+    if (interval.get("clock") != "windows-qpc-seconds" or observed.get("clock") != interval.get("clock") or
+            not 60 <= seconds <= 900 or not math.isfinite(begin) or not math.isfinite(end) or end <= begin or
+            any(not math.isfinite(t) for t in timestamps) or any(b <= a for a, b in zip(timestamps, timestamps[1:]))):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: invalid shared-clock capture/observation interval")
+    before = [i for i, t in enumerate(timestamps) if t <= begin]
+    after = [i for i, t in enumerate(timestamps) if t >= end]
+    supported = samples[before[-1]:after[0]+1] if before and after else []
+    during = [s for s in supported if begin <= float(s["sampled_qpc_s"]) <= end]
+    def qualified(sample):
+        proof = sample.get("answer") or {}
+        p = proof.get("p")
+        return (sample.get("qualified") is True and proof.get("q") == answer.get("q") and
+                proof.get("answer") == "yes" and isinstance(p, (int, float)) and math.isfinite(p) and
+                p >= ready["confidence_threshold"])
+    max_gap = max((float(b["sampled_qpc_s"]) - float(a["sampled_qpc_s"]) for a, b in zip(supported, supported[1:])), default=float("inf"))
+    if (pilot.get("result") != "PASS" or capture.get("status") != "PASS" or len(during) < 20 or
+            not all(qualified(s) for s in supported) or max_gap > 10.0):
+        raise ModopsError("FRAMES_RECEIPT_INVALID", f"{receipt_path}: no continuing confident readiness observations across the native interval")
+    # Discrete sampling loses the final frame period: admit at most 50 ms, not an arbitrary duration reduction.
+    stats = frame_stats(csv_path, skip_s, expected_pid=int(target["pid"]), minimum_rows=1000,
+                        minimum_duration=max(30.0, min(120.0, seconds - skip_s)), sampling_tolerance_s=0.05)
+    stats["sampling_tolerance_s"] = 0.05
+    stats.update({"receipt": str(receipt_path), "receipt_sha256": sha256_file(receipt_path), "scene": receipt.get("scene"),
+                  "scene_basis": receipt.get("scene_basis"), "device": pilot.get("device"),
+                  "capture_seconds": seconds, "tool_sha256": receipt.get("tool_sha256")})
+    return stats, receipt
+
+
 def expected_dlls(mo2: Path, report_path: Path, profile: str | None) -> list[str]:
     """SKSE plugins an install report put in place with a loading verdict, in mods enabled in `profile`."""
     states = mod_states(mo2 / "profiles" / profile) if profile else None
@@ -6345,11 +6502,25 @@ def cmd_qa_verdict(args):
     skse_log = log_path.read_bytes().decode("utf-8", "replace") if log_path.is_file() else None
     pilots = [(Path(p).parent.name or p, read_json_file(Path(p), "PILOT_INVALID") if Path(p).is_file() else None) for p in args.pilot or []]
     frames = None
-    if args.frames and not Path(args.frames).is_file():
+    automatic_required = bool(args.auto_frames_requested or args.auto_frames_receipt or launch.get("auto_frames_requested"))
+    automatic_receipt = args.auto_frames_receipt or launch.get("auto_frames_receipt")
+    # A pre-launch owner deferral has no game/capture to measure; completed launches retain the requirement.
+    deferred_before_launch = (launch.get("not_started") in PILOT_DEFER and
+                              not any(key in launch for key in ("pid", "hwnd", "creation_filetime")))
+    if automatic_required and not deferred_before_launch:
+        if not automatic_receipt:
+            rep.add("AUTO_FRAMES_INVALID", "error", args.scene or "", "automatic capture was requested but no receipt was produced")
+        else:
+            try:
+                frames, _ = validate_auto_frames(Path(automatic_receipt), launch, pilots, args.scene, args.skip_s)
+                rep.add("AUTO_FRAMES_VALIDATED", "info", args.scene or "", "receipt-bound PresentMon rows validated")
+            except (ModopsError, TypeError, ValueError, KeyError) as exc:
+                rep.add("AUTO_FRAMES_INVALID", "error", args.scene or "", str(exc))
+    if not automatic_required and args.frames and not Path(args.frames).is_file():
         # No capture at all (the pilots deferred before the watcher started PresentMon, or it never ran). Performance is
         # non-blocking, so the rest of the launch still decides the verdict; a malformed capture still fails below.
         rep.add("FRAMES_MISSING", "warn", args.scene or "", f"{args.frames}: no frame capture from this launch")
-    elif args.frames:
+    elif not automatic_required and args.frames:
         frames = frame_stats(Path(args.frames), args.skip_s)
     expect = list(args.expect_loaded or [])
     if args.install_report:
@@ -19799,6 +19970,8 @@ def main(argv=None):
     p = sub.add_parser("qa-verdict"); p.add_argument("--launch", required=True, help="Invoke-QaLaunch result.json")
     p.add_argument("--pilot", nargs="*", help="qa_pilot pilot.json files"); p.add_argument("--frames", help="PresentMon CSV")
     p.add_argument("--scene", help="rules.performance.baseline scene, e.g. interior or exterior")
+    p.add_argument("--auto-frames-requested", action="store_true", help="automatic capture was explicitly requested; missing/invalid data is an error")
+    p.add_argument("--auto-frames-receipt", help="receipt from the owned PresentMon collector")
     p.add_argument("--skip-s", type=float, default=30.0, help="seconds of frames dropped at the start")
     p.add_argument("--expect-loaded", nargs="*", help="SKSE plugin DLLs that must be loaded")
     p.add_argument("--install-report", help="expect every loading DLL this install report put in an enabled mod")

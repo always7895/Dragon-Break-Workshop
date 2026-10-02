@@ -587,6 +587,11 @@ class UnchangedCodeTests(unittest.TestCase):
     ADDED_MAIN_2 = '                gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")\n'
     # Admit only this opt-in diagnostic parser line; all guards and remaining main bytes stay pinned.
     ADDED_RECORDS = '    p.add_argument("--record-overrides", action="store_true", help="report raw loose-plugin override chains; diagnostic only")\n'
+    # Independent review admission: require each exact automatic-frame declaration once; no hash regeneration.
+    ADDED_AUTO_FRAMES = (
+        '    p.add_argument("--auto-frames-requested", action="store_true", help="automatic capture was explicitly requested; missing/invalid data is an error")\n',
+        '    p.add_argument("--auto-frames-receipt", help="receipt from the owned PresentMon collector")\n',
+    )
     # Later candidate-intake registration: admit exactly these parser bytes, not arbitrary main() changes.
     ADDED_INTAKE = ('    p = sub.add_parser("candidate-intake", help="import saved Nexus observations as a blocked, unreviewed planner catalogue; no network")\n'
                     '    p.add_argument("--observations", required=True, help="modops.nexus-candidate-observations.v1 JSON with explicit file selections")\n'
@@ -624,6 +629,9 @@ class UnchangedCodeTests(unittest.TestCase):
         stripped = stripped.replace(self.ADDED_INTAKE, "", 1)
         self.assertEqual(stripped.count(self.ADDED_RECORDS), 1)
         stripped = stripped.replace(self.ADDED_RECORDS, "", 1)
+        for declaration in self.ADDED_AUTO_FRAMES:
+            self.assertEqual(stripped.count(declaration), 1)
+            stripped = stripped.replace(declaration, "", 1)
         self.assertEqual(sha(stripped.encode("utf-8")), BASELINE_SOURCE_SHA256["main@HEAD"])
 
     def test_later_intake_registration_does_not_relax_guard_or_main_protection(self):

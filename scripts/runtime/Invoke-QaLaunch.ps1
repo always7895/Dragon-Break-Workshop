@@ -14,6 +14,11 @@ param(
   [string]$InstallReport,
   [string]$Frames,
   [string]$Scene,
+  [switch]$AutoFrames,
+  [string]$FramePilot = 't6-stability.json',
+  [ValidateRange(60,900)][int]$FrameSeconds = 180,
+  [string]$PresentMon = 'E:\Modding\Skyrim\Tools\PresentMon\PresentMon-2.6.0-x64.exe',
+  [string]$PresentMonSha256 = 'b2a706bc6ad475749e3b7e3409263aa1e6906d45bdcf993f6dbc0f660188f1af',
   [switch]$KeepRunning,
   [switch]$NoVision,
   [switch]$KeepLogs
@@ -34,6 +39,13 @@ $Pilot = @($Pilot | ForEach-Object {
   if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "pilot scenario not found: $_" }
   (Resolve-Path -LiteralPath $candidate).ProviderPath
 })
+if ($AutoFrames) {
+  if (-not $Scene) { throw '-AutoFrames requires an explicit -Scene provenance label' }
+  if ($Frames) { throw '-AutoFrames cannot be combined with manual -Frames' }
+  $matchingPilot = @($Pilot | Where-Object { [IO.Path]::GetFileName($_) -eq [IO.Path]::GetFileName($FramePilot) })
+  if ($matchingPilot.Count -ne 1) { throw "-AutoFrames requires exactly one -Pilot matching -FramePilot $FramePilot" }
+  if ((Get-FileHash -LiteralPath $PresentMon -Algorithm SHA256).Hash.ToLowerInvariant() -ne $PresentMonSha256.ToLowerInvariant()) { throw 'pinned PresentMon SHA256 mismatch' }
+}
 # Idle threshold for the pre-launch gate below: qa_pilot's variable and default; anything but a finite number >= 0 stops here
 # (review 2026-09-27: NaN compared false with 0 and skipped the gate).
 $idleNeed = 600.0
@@ -60,7 +72,7 @@ if (-not $deciderPython) {
 }
 $profileDir = Join-Path $script:Mo2Root "profiles\$ProfileName"
 if (-not (Test-QaLocalSaves $profileDir)) { throw "the QA profile $ProfileName does not use local saves (settings.ini [General] LocalSaves=true); its saves would go where formal saves live" }
-$result = [ordered]@{ skipped_screenshots_unfocused = 0; skipped_screenshots_target_unavailable = 0; skipped_screenshots_not_ready = 0; profile = $ProfileName; started = (Get-Date).ToUniversalTime().ToString('o'); keep_running = [bool]$KeepRunning; dialogs = @(); screenshots = @() }
+$result = [ordered]@{ skipped_screenshots_unfocused = 0; skipped_screenshots_target_unavailable = 0; skipped_screenshots_not_ready = 0; profile = $ProfileName; started = (Get-Date).ToUniversalTime().ToString('o'); keep_running = [bool]$KeepRunning; dialogs = @(); screenshots = @(); auto_frames_requested = [bool]$AutoFrames }
 $pre = Test-QaFormalSaves -Baseline $FormalSavesBaseline
 $result.formal_saves_before = [ordered]@{ pass = $pre.Pass; count = $pre.Current }
 if (-not $pre.Pass) { throw 'formal saves differ from the baseline before launch' }
@@ -147,13 +159,29 @@ try {
       $pilotDir = Join-Path $OutDir ('pilot-' + [IO.Path]::GetFileNameWithoutExtension($scenario))
       $pilotFiles += (Join-Path $pilotDir 'pilot.json')
       if (-not (Test-Path -LiteralPath $deciderPython)) { continue }  # a missing pilot.json fails the verdict
+      if ($gameWindow -ne [IntPtr]::Zero) { $result.hwnd = '0x{0:X}' -f $gameWindow.ToInt64() }
+      $extraPilotArgs = @()
+      if ($AutoFrames -and [IO.Path]::GetFileName($scenario) -eq [IO.Path]::GetFileName($FramePilot)) {
+        $scenarioHash = (Get-FileHash -LiteralPath $scenario -Algorithm SHA256).Hash.ToLowerInvariant()
+        $frameDir = Join-Path $pilotDir 'frametime'
+        New-Item -ItemType Directory -Force -Path $frameDir | Out-Null
+        $frameConfigPath = Join-Path $frameDir 'request.json'
+        $frameConfig = [ordered]@{powershell=(Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe');collector_script=(Join-Path $PSScriptRoot 'Start-QaFrameCapture.ps1');presentmon=$PresentMon;presentmon_sha256=$PresentMonSha256.ToLowerInvariant();seconds=$FrameSeconds;scene=$Scene;scenario_sha256=$scenarioHash;ready_marker=(Join-Path $frameDir 'ready.json');csv=(Join-Path $frameDir 'frames.csv');receipt=(Join-Path $frameDir 'receipt.json')}
+        $frameConfig | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $frameConfigPath -Encoding utf8
+        $extraPilotArgs += @('--frame-capture-config',$frameConfigPath)
+      }
       $ErrorActionPreference = 'Continue'  # PowerShell 5.1 turns native stderr (model-loading progress) into errors
-      & $deciderPython -B (Join-Path $PSScriptRoot 'qa_pilot.py') $scenario --pid $game.Id --hwnd ('0x{0:X}' -f $gameWindow.ToInt64()) --creation-filetime $result.creation_filetime --out $pilotDir 2>&1 | Out-File -LiteralPath "$pilotDir.log" -Encoding utf8
+      & $deciderPython -B (Join-Path $PSScriptRoot 'qa_pilot.py') $scenario --pid $game.Id --hwnd ('0x{0:X}' -f $gameWindow.ToInt64()) --creation-filetime $result.creation_filetime --out $pilotDir @extraPilotArgs 2>&1 | Out-File -LiteralPath "$pilotDir.log" -Encoding utf8
       $pilotExit = $LASTEXITCODE
       $ErrorActionPreference = 'Stop'
       $pilotSummaryPath = Join-Path $pilotDir 'pilot.json'
       if (Test-Path -LiteralPath $pilotSummaryPath) {
         $pilotSummary = Get-Content -LiteralPath $pilotSummaryPath -Raw -Encoding utf8 | ConvertFrom-Json
+        if ($AutoFrames -and [IO.Path]::GetFileName($scenario) -eq [IO.Path]::GetFileName($FramePilot)) {
+          if ($pilotSummary.frame_capture.receipt) { $result.auto_frames_receipt = [string]$pilotSummary.frame_capture.receipt }
+          $result.auto_frames_pilot_status = [string]$pilotSummary.frame_capture.status
+          $result.auto_frames_marker = Join-Path (Split-Path -Parent $pilotSummaryPath) 'frametime\ready.json'
+        }
         if ($pilotSummary.result -eq 'TARGET_CAPTURE_FAILED') {
           $result.target_capture_error = if ($pilotSummary.capture_error) { $pilotSummary.capture_error } else { 'qa_pilot target capture failed' }
           break
@@ -207,6 +235,10 @@ if ($pilotFiles.Count) { $verdictArgs += '--pilot'; $verdictArgs += $pilotFiles 
 if ($ExpectLoaded.Count) { $verdictArgs += '--expect-loaded'; $verdictArgs += $ExpectLoaded }
 if ($InstallReport) { $verdictArgs += @('--install-report', $InstallReport) }
 if ($Frames) { $verdictArgs += @('--frames', $Frames) }
+if ($AutoFrames) {
+  $verdictArgs += '--auto-frames-requested'
+  if ($result.auto_frames_receipt) { $verdictArgs += @('--auto-frames-receipt', [string]$result.auto_frames_receipt) }
+}
 if ($Scene) { $verdictArgs += @('--scene', $Scene) }
 $ErrorActionPreference = 'Continue'
 & $python @verdictArgs 2>&1 | ForEach-Object { "$_" }

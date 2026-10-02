@@ -9,7 +9,7 @@
  "states": {
   "menu": {
    "rules": [
-    {"ask": "Is a red health bar visible near the bottom-left corner of the screen?", "yes": {"wait_s": 2, "goto": "walk"}, "no": {"keys": ["Tab"], "wait_s": 2, "after": 12, "min_p": 0.6}},
+    {"ask": "Is a red health bar visible near the bottom-left corner of the screen?", "yes": {"wait_s": 2, "goto": "walk", "frames_ready": true}, "no": {"keys": ["Tab"], "wait_s": 2, "after": 12, "min_p": 0.6}},
     {"ask": "Is a small confirmation box with an 'Enter' key prompt visible near the bottom of the screen?", "yes": {"keys": ["Enter"], "wait_s": 5}},
     {"ask": "Is a vertical list of menu text options visible on the right side of the screen?", "yes": {"keys": ["Enter"], "wait_s": 2}}
    ],
