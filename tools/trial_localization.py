@@ -494,7 +494,8 @@ def packed_font_view(api, context, config_path):
     """One independent font model and a batched receipt resolver for the config, then its discovered libraries.
     Private bytes/indexes live only for this inspect; collect() cannot see them and rechecks never reuse them."""
     cl, codec, font = api.toolkit_sibling("container_layer"), codec_module(api), font_module(api)
-    model = packed_model(api, context, font_config=cl.container_key(config_path, api.ni_key))
+    config_key = cl.container_key(config_path, api.ni_key)
+    model = packed_model(api, context, font_config=config_key)
     by_id = {v["id"]: v for v in context["verified"]}
     ranks = {folder: i for i, folder in enumerate(context["doc"]["profile"]["enabled"])}
     loose_folds = {rel.casefold() for mod in context["verified"] for rel in mod["inventory"]}
@@ -512,7 +513,10 @@ def packed_font_view(api, context, config_path):
             fail(api, "LIMIT", "the hash budget cannot cover packed font inspection")
 
     def refuse(record, state, reason):
-        record.update(state=state, winner=None, reason=reason)
+        hit = model["by_key"][cl.container_key(record["requested"], api.ni_key)]
+        providers = sorted({(p["mod"], p["path"]) for p in hit["providers"] if p.get("kind") == "archive"})
+        record.update(state=state, winner=None, reason=reason, outcome=hit["outcome"],
+                      packed_providers=[{"mod": mod, "path": path} for mod, path in providers[:16]])
 
     def resolve(located):
         if not model["usable"]:
@@ -547,6 +551,9 @@ def packed_font_view(api, context, config_path):
                     member, version, flags = indexed
                     if member.path != member_path or cl.container_key(member.path, api.ni_key) != key:
                         fail(api, "SOURCE_CHANGED", "packed font member index differs from the model")
+                    if key == config_key and member.stored > font.MAX_CONFIG_BYTES:
+                        refuse(record, "TOO_LARGE", "packed config stored bytes exceed the 64 KiB config limit; not extracted")
+                        continue
                     if member.stored > codec.MEMBER_LIMIT:
                         refuse(record, "TOO_LARGE", "packed member stored bytes exceed the codec's 16 MiB limit")
                         continue
@@ -582,6 +589,9 @@ def packed_font_view(api, context, config_path):
                             if len(raw) != 4:
                                 fail(api, "SOURCE_CHANGED", "packed font decoded-size prefix read shortened")
                             original = struct.unpack("<I", raw)[0]
+                            if key == config_key and original > font.MAX_CONFIG_BYTES:
+                                refuse(record, "TOO_LARGE", "packed config decoded-size prefix exceeds the 64 KiB config limit; not extracted")
+                                continue
                             if not 1 <= original <= codec.TABLE_LIMIT:
                                 refuse(record, "TOO_LARGE", "packed member decoded size is zero or exceeds the codec's 16 MiB limit")
                                 continue
@@ -1339,6 +1349,7 @@ def collect(api, context, rules, options=None):
             if interface is not None and low in interface["shadowed"]:
                 files[-1]["shadowed_packed"] = interface["shadowed"][low]
     binary = None
+    # Defensive: localization_mode(options) above already rejects inline_plugins outside inline mode.
     if mode != "loose" and "inline_plugins" in options and mode != "inline":
         fail(api, "INLINE_SELECTION", "a plugin selection is only valid with the inline-plugin option")
     if mode in ("binary", "inline"):

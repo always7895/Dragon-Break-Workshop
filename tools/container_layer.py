@@ -391,13 +391,13 @@ def _load_facts(view, record, ini, active, plugin_stems, master_stems) -> None:
     if root and name.casefold().endswith(BSA_SUFFIX):
         associated = []
         for stem in _candidate_stems(name):
-            for plugin in plugin_stems.get(stem.casefold(), ()):
+            for plugin in plugin_stems.get(view.ni_key([stem]), ()):
                 if plugin not in associated:
                     associated.append(plugin)
         record.plugins = list(associated)
         for plugin in associated:
             record.reasons.add(R_PLUGIN + ":" + plugin)
-        base_master = any(stem.casefold() in master_stems for stem in _candidate_stems(name))
+        base_master = any(view.ni_key([stem]) in master_stems for stem in _candidate_stems(name))
         if base_master or not associated or (len(associated) == 1 and associated[0] not in active):
             record.reasons.add(R_LOAD_UNKNOWN)
         if len(associated) > 1:
@@ -435,8 +435,8 @@ def _classify(view, ini, active, active_plugins, base_masters) -> None:
     `_select_state` chooses its primary state, and a clashing top provider is never reported as visible."""
     plugin_stems = {}
     for name in active_plugins:
-        plugin_stems.setdefault(_stem(name).casefold(), []).append(name)
-    master_stems = {_stem(name).casefold() for name in base_masters}
+        plugin_stems.setdefault(view.ni_key([_stem(name)]), []).append(name)
+    master_stems = {view.ni_key([_stem(name)]) for name in base_masters}
     listed = ini["listed"]
     for key in sorted(view.loose_files):
         if not _is_archive_name(_last_component(key)):

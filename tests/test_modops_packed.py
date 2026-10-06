@@ -11,6 +11,7 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path, PurePosixPath
+from unittest import mock
 
 from mo2fixture import make_mo2, modops
 
@@ -191,6 +192,39 @@ class PackedFixture(unittest.TestCase):
 
 
 class ContainerPrecedenceTests(PackedFixture):
+    def test_association_uses_real_a0_stem_equivalence(self):
+        cases = (("fOo.BsA", "FOO.eSp", True), ("fOo - tExTuReS.BsA", "FOO.eSp", True),
+                 ("Straße.bsa", "Strasse.esp", False), ("K.bsa", "K.esp", False),
+                 ("ı.bsa", "ı.esp", True), ("Straße.bsa", "Straße.esp", True))
+        self.assertNotEqual(modops.ni_key(["Straße"]), modops.ni_key(["Strasse"]))
+        for archive_name, plugin, associated in cases:
+            with self.subTest(archive=archive_name, plugin=plugin):
+                context = self.context({"Packed": {archive_name: synthetic_bsa({TRANSLATION: b"packed"}), plugin: PLUGIN}}, [plugin])
+                report = self.analyse(context)
+                archive, = report["archives"]
+                self.assertEqual(archive["associated_plugins"], [plugin] if associated else [])
+                self.assertEqual(archive["state"], "LOADED" if associated else "POTENTIALLY_LOADED")
+                self.assertEqual(self.entry(report)["outcome"], "PACKED_SINGLE" if associated else "UNRESOLVED_LOAD_ORDER")
+                # Ordering is intentionally still the existing casefold tie-break, not a new rank convention.
+                expected_rank = [0, layer.container_key(archive_name, modops.ni_key).casefold()] if associated else None
+                self.assertEqual(archive["load_rank"], expected_rank)
+
+    def test_base_master_detection_uses_a0_not_casefold(self):
+        cases = (("sKyRiM.BsA", "SKYRIM.esp", modops.BASE_MASTERS, True),
+                 ("sKyRiM - tExTuReS.BsA", "SKYRIM.esp", modops.BASE_MASTERS, True),
+                 ("Straße.bsa", "Straße.esp", ("Straße.esm",), True),
+                 ("Strasse.bsa", "Strasse.esp", ("Straße.esm",), False),
+                 ("ı.bsa", "ı.esp", ("ı.esm",), True))
+        for name, plugin, masters, is_base in cases:
+            with self.subTest(archive=name), mock.patch.object(modops, "BASE_MASTERS", masters):
+                report = self.analyse(self.context({"Packed": {name: synthetic_bsa({TRANSLATION: b"base"}), plugin: PLUGIN}}, [plugin]))
+                archive, = report["archives"]
+                self.assertEqual(archive["associated_plugins"], [plugin])
+                self.assertEqual(archive["state"], "POTENTIALLY_LOADED" if is_base else "LOADED")
+                self.assertEqual("LOAD_UNKNOWN" in archive["reasons"], is_base)
+                self.assertEqual(archive["load_rank"] is None, is_base)
+                self.assertEqual(self.entry(report)["winner"] is None, is_base)
+
     def test_active_plugin_loads_archive_and_selects_packed_single(self):
         for name in ("Foo.bsa", "Foo - Textures.bsa"):
             with self.subTest(archive=name):
@@ -359,6 +393,202 @@ class CanonicalKeyPredicateTests(PackedFixture):
                 canonical = modops.tm_classify(key, Path(key).suffix.lower(), packed_inputs=True)
                 self.assertEqual(original[0], expected)
                 self.assertEqual(canonical, original, "CODE DEFECT: tm_classify changed classification for an uppercase key")
+
+
+class PackedFontHardeningTests(PackedFixture):
+    CONFIG = "Interface/fontconfig.txt"
+    LIBRARY = "Interface/Fonts/MixedCase.swf"
+
+    def setUp(self):
+        self.font = modops.toolkit_sibling("font_coverage")
+        modops._REPORTS.append(modops.StageReport("packed-font-test"))
+        self.addCleanup(modops._REPORTS.pop)
+
+    def inspect_fonts(self, context):
+        context["receipt"] = {"modlist_priority": context["doc"]["profile"]["enabled"]}
+        selection = {"config": self.CONFIG, "aliases": ["$Test"], "evidence": []}
+        raw = self.font.canonical(dict(selection, schema=self.font.SELECTION_SCHEMA))
+        loaded = {"selection": selection, "raw": raw, "sha256": hashlib.sha256(raw).hexdigest()}
+        resolver = localization.font_packed_resolver(modops, context, loaded, {"packed_interface": localization.PACKED_MODEL_ID})
+        return self.font.inspect(modops, context, loaded, resolver)
+
+    def assert_refused(self, record, outcome, providers):
+        self.assertIsNone(record["provider"])
+        self.assertEqual(record["outcome"], outcome)
+        self.assertEqual(record["packed_providers"], providers)
+        self.assertLessEqual(len(record["packed_providers"]), 16)
+        self.assertTrue(record["reason"])
+
+    def assert_config_not_evaluated(self, state):
+        corpus = self.font.Corpus(self.font.SOURCE_KIND, [])
+        corpus.add_text("Test")
+        result = self.font.evaluate(state, corpus)
+        self.assertEqual(result["aliases"][0]["state"], "CONFIG_NOT_EVALUATED")
+        self.assertEqual(result["summary"]["aliases_evaluated"], 0)
+        self.assertTrue(all(value is False for value in result["acceptance"].values()))
+
+    def test_refused_config_and_library_provenance_is_bounded_sorted_and_repeatable(self):
+        for config_refused in (True, False):
+            with self.subTest(config=config_refused):
+                path = self.CONFIG if config_refused else self.LIBRARY
+                config = ('fontlib "' + self.LIBRARY.replace("/", "\\") + '"\nmap "$Test" = "Test" Normal\n').encode()
+                mods = {} if config_refused else {"Loose": {self.CONFIG: config}}
+                # Archive order and mod id order deliberately disagree; no active plugin can resolve these providers.
+                for i in range(18):
+                    mods["Provider%02d" % (17 - i)] = {"Arc%02d.bsa" % i: synthetic_bsa({path: b"opaque"})}
+                context = self.context(mods, [])
+                state = self.inspect_fonts(context)
+                record = state["block"]["config"] if config_refused else state["block"]["libraries"][0]
+                self.assertEqual(record["resolution" if config_refused else "state"], "PACKED_UNRESOLVED")
+                expected = [{"mod": "Provider%02d" % i, "path": "Arc%02d.bsa" % (17 - i)} for i in range(16)]
+                self.assert_refused(record, "UNRESOLVED_LOAD_ORDER", expected)
+                self.assertEqual(self.inspect_fonts(context)["block"], state["block"])
+                if config_refused:
+                    self.assert_config_not_evaluated(state)
+
+    def test_size_refusal_and_container_decode_refusal_keep_library_provenance(self):
+        large, broken = "Interface/TooBig.swf", self.LIBRARY
+        config = ('fontlib "' + large + '"\nfontlib "' + broken + '"\nmap "$Test" = "Test" Normal\n').encode()
+        raw = bytearray(synthetic_bsa({large: b"x", broken: b"x"}, 104, compressed=True, embedded=True))
+        index = codec.scan_archive(io.BytesIO(raw), len(raw), lambda *_: None)
+        for member in index.members:
+            pos = member.offset + 1 + raw[member.offset]
+            if member.path.replace("\\", "/") == large:
+                struct.pack_into("<I", raw, pos, codec.TABLE_LIMIT + 1)
+            else:
+                raw[pos + 4:member.offset + member.stored] = b"!" * (member.stored - (pos + 4 - member.offset))
+        context = self.context({"Loose": {self.CONFIG: config},
+                                "Packed": {"Foo.bsa": bytes(raw), "Foo.esp": PLUGIN}}, ["Foo.esp"])
+        state = self.inspect_fonts(context)
+        oversized, unreadable = state["block"]["libraries"]
+        self.assertEqual(oversized["state"], "TOO_LARGE")
+        self.assertEqual(unreadable["state"], "PACKED_UNRESOLVED")
+        for record in (oversized, unreadable):
+            self.assert_refused(record, "PACKED_SINGLE", [{"mod": "Packed", "path": "Foo.bsa"}])
+        self.assertIn("16 MiB", oversized["reason"])
+        self.assertIn("ZLIB", unreadable["reason"])
+        self.assertEqual(self.inspect_fonts(context)["block"], state["block"])
+
+    def test_packed_config_limit_is_checked_before_stored_or_compressed_extraction(self):
+        # Incompressible deterministic bytes exercise the compressed *stored* bound independently of its prefix.
+        noisy = b"".join(hashlib.sha256(struct.pack("<I", i)).digest() for i in range(2049))
+        cases = ((False, False, b"x" * (self.font.MAX_CONFIG_BYTES + 1), "stored bytes"),
+                 (True, False, noisy, "stored bytes"),
+                 (True, False, b"x" * (self.font.MAX_CONFIG_BYTES + 1), "decoded-size prefix"),
+                 (True, True, b"x" * (self.font.MAX_CONFIG_BYTES + 1), "decoded-size prefix"))
+        for compressed, embedded, payload, reason in cases:
+            with self.subTest(compressed=compressed, embedded=embedded, reason=reason):
+                raw = synthetic_bsa({self.CONFIG: payload}, 104 if compressed else 105, compressed, embedded)
+                context = self.context({"Packed": {"Foo.bsa": raw, "Foo.esp": PLUGIN}}, ["Foo.esp"])
+                with mock.patch.object(codec, "extract_members", wraps=codec.extract_members) as extraction:
+                    state = self.inspect_fonts(context)
+                self.assertTrue(extraction.call_args_list, "the real model must still bind the index")
+                self.assertTrue(all(not call.args[3] for call in extraction.call_args_list),
+                                "oversized config was selected for extraction before its 64 KiB refusal")
+                record = state["block"]["config"]
+                self.assertEqual((record["resolution"], record["parse"]), ("TOO_LARGE", "TOO_LARGE"))
+                self.assert_refused(record, "PACKED_SINGLE", [{"mod": "Packed", "path": "Foo.bsa"}])
+                self.assertIn(reason, record["reason"])
+                self.assertIn("64 KiB", record["reason"])
+                self.assertIn("not extracted", record["reason"])
+                self.assert_config_not_evaluated(state)
+
+    def test_packed_config_exact_limit_remains_readable_without_refusal_fields(self):
+        text = b'map "$Test" = "Test" Normal\n'
+        payload = text + b" " * (self.font.MAX_CONFIG_BYTES - len(text))
+        for compressed in (False, True):
+            with self.subTest(compressed=compressed):
+                raw = synthetic_bsa({self.CONFIG: payload}, 104 if compressed else 105, compressed)
+                context = self.context({"Packed": {"Foo.bsa": raw, "Foo.esp": PLUGIN}}, ["Foo.esp"])
+                state = self.inspect_fonts(context)
+                record = state["block"]["config"]
+                self.assertTrue(state["config_ok"])
+                self.assertEqual(record["parse"], "SUPPORTED_SUBSET")
+                self.assertEqual(record["provider"]["bytes"], self.font.MAX_CONFIG_BYTES)
+                self.assertNotIn("packed_providers", record)
+                self.assertNotIn("outcome", record)
+
+
+class PackedMaterializerMessageTests(PackedFixture):
+    def model(self, members, active):
+        context = self.context({"Packed": {"Foo.bsa": synthetic_bsa(members), "Foo.esp": PLUGIN}}, active)
+        args = argparse.Namespace(max_hash_mib=64, max_packed_mib=1)
+        return modops.tm_packed_model(context, args), args
+
+    def test_scope_refusal_uses_bound_original_member_spelling_even_when_unresolved(self):
+        for path in ("Meshes/Actors/MixedCase.xyz", "Pandora_Engine/mod/Foo/native/Patch.dll", "Pandora_Engine/Tool.exe"):
+            for active in (["Foo.esp"], []):
+                with self.subTest(path=path, active=active):
+                    model, args = self.model({path: b"refused payload"}, active)
+                    with mock.patch.object(codec, "_member_bytes", wraps=codec._member_bytes) as decode:
+                        with self.assertRaises(modops.ModopsError) as caught:
+                            modops.tm_packed_project(model, {"entries": []}, {}, None, args)
+                    self.assertEqual(caught.exception.code, "MATERIALIZE_SCOPE_REFUSED")
+                    self.assertIn(path, str(caught.exception))
+                    self.assertNotIn(layer.container_key(path, modops.ni_key), str(caught.exception))
+                    decode.assert_not_called()
+
+    def test_scope_refusal_keeps_full_count_and_twenty_original_spellings(self):
+        paths = ["Meshes/Mixed%02d.xyz" % i for i in range(22)]
+        model, args = self.model({path: b"refused" for path in paths}, ["Foo.esp"])
+        with self.assertRaises(modops.ModopsError) as caught:
+            modops.tm_packed_project(model, {"entries": []}, {}, None, args)
+        self.assertEqual(caught.exception.code, "MATERIALIZE_SCOPE_REFUSED")
+        self.assertIn("22 in-scope", str(caught.exception))
+        for path in paths[:20]:
+            self.assertIn(path, str(caught.exception))
+        for path in paths[20:]:
+            self.assertNotIn(path, str(caught.exception))
+
+    def test_refusal_spelling_scan_rejects_changed_digest(self):
+        model, args = self.model({"Meshes/Mixed.xyz": b"refused"}, ["Foo.esp"])
+        path = model["by_folder"]["Packed"]["path"] / "Foo.bsa"
+        raw = path.read_bytes()
+        path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+        with self.assertRaises(modops.ModopsError) as caught:
+            modops.tm_packed_project(model, {"entries": []}, {}, None, args)
+        self.assertEqual(caught.exception.code, "MATERIALIZE_SOURCE_CHANGED")
+
+    def test_refusal_spelling_budget_falls_back_after_full_archive_charge(self):
+        path = "Meshes/Mixed.xyz"
+        members = {path: b"refused"}
+        raw = synthetic_bsa(members)
+        index = codec.scan_archive(io.BytesIO(raw), len(raw), lambda *_: None)
+        # The second allowance covers the header and metadata, but not the additional full-archive read.
+        for budget in (0, 36 + index.meta_len):
+            with self.subTest(budget=budget):
+                model, args = self.model(members, ["Foo.esp"])
+                model["hashes"][0] = budget
+                with mock.patch.object(modops, "tm_packed_charge", wraps=modops.tm_packed_charge) as charge, \
+                        mock.patch.object(codec, "_member_bytes", wraps=codec._member_bytes) as decode:
+                    with self.assertRaises(modops.ModopsError) as caught:
+                        modops.tm_packed_project(model, {"entries": []}, {}, None, args)
+                self.assertEqual(caught.exception.code, "MATERIALIZE_SCOPE_REFUSED")
+                self.assertIn(layer.container_key(path, modops.ni_key), str(caught.exception))
+                self.assertNotIn(path, str(caught.exception))
+                expected = [(36, "refused member index Packed/Foo.bsa")]
+                if budget:
+                    expected += [(index.meta_len, "Packed/Foo.bsa: archive metadata"),
+                                 (len(raw), "Packed/Foo.bsa: archive contents")]
+                self.assertEqual([call.args[1:] for call in charge.call_args_list], expected)
+                self.assertEqual(model["hashes"][0], 0)
+                decode.assert_not_called()
+
+
+class FontTargetDerivationSignatureTests(unittest.TestCase):
+    def test_target_derivation_uses_options_without_an_inline_argument(self):
+        intake = modops.toolkit_sibling("artifact_intake")
+        options = (None, {"packed_interface": localization.PACKED_MODEL_ID},
+                   {"binary_string_tables": True, "string_source_encoding": "utf-8"},
+                   {"inline_plugin_text": True, "string_source_encoding": "utf-8"})
+        raw = b"$Foo\tTarget\n"
+        rows = [{"id": "row", "file": TRANSLATION, "key": "$Foo"}]
+        collected = (rows, [{"path": TRANSLATION, "state": "QUEUED"}], {}, [], b"", {})
+        for option in options:
+            with self.subTest(options=option):
+                result = intake.font_target_derivation(modops, None, None, {"binary_files": [], "inline_files": []},
+                                                       localization, collected, {TRANSLATION: raw}, option)
+                self.assertEqual(result, ({"row": "Target"}, ["Target"]))
 
 
 if __name__ == "__main__":

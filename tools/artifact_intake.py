@@ -309,7 +309,7 @@ FONT_KEYS = ("font_selection", "font_source_coverage", "font_target_coverage")
 FONT_PINS = ("font_selection_sha256", "font_coverage_sha256")
 
 
-def font_target_derivation(api, reader, root, manifest, producer, collected, loose, options, inline):
+def font_target_derivation(api, reader, root, manifest, producer, collected, loose, options):
     """The accepted target text of every queued row and the merged values of every written loose table, derived from the ADMITTED output bytes
     only (the checked loose tables, the string-table or inline-plugin overlay members already verified as the exact permitted rebuild) and the
     queue rows of producer.collect. Rows map to outputs by the deterministic (file, key) identity the producer queued them under."""
@@ -398,7 +398,7 @@ def font_inputs(api, reader, root, manifest, context, inputs, producer, rules, o
         if state["block"] != block:
             fail(api, "FONT_SOURCE", "the frozen font selection observation differs from the receipt-bound installed sources")
         collected = producer.collect(api, context, rules, options)
-        texts, values = font_target_derivation(api, reader, root, manifest, producer, collected, loose, options, inline)
+        texts, values = font_target_derivation(api, reader, root, manifest, producer, collected, loose, options)
         source = font.evaluate(state, producer.font_source_corpus(api, collected[0], inline))
         target = font.evaluate(state, producer.font_target_corpus(api, collected[0], options, inline, texts, values))
         if manifest["font_source_coverage"] != source or manifest["font_target_coverage"] != target:
@@ -631,7 +631,7 @@ def package_inputs(api, reader, root, manifest, context, base):
         covered, binary_arcs, inline_arcs = set(), [], []
         for arc in package["archives"]:
             if schema == LOCAL_V1 and isinstance(arc, dict) and "content" in arc:
-                fail(api, "SCHEMA", "a v1 localization archive cannot carry a content type; only v2/v3 artifacts branch on it")
+                fail(api, "SCHEMA", "a v1 localization archive cannot carry a content type; only v2/v3/v4 artifacts branch on it")
             if v2 and arc.get("content") == "string-tables":
                 binary_arcs.append(arc)
                 continue

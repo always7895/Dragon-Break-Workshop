@@ -17846,7 +17846,42 @@ def tm_packed_project(context: dict, projection: dict, receipt: dict, game_data:
                for row in context["entries"]
                if tm_classify(row["path"], Path(row["path"]).suffix.lower(), packed_inputs=True)[0] == "refuse"]
     if refused:
-        shown = ", ".join(f"{path} ({why})" for path, why in sorted(set(refused))[:20])
+        # Diagnostics only: recover the first 20 spellings from digest-bound indexes, without decoding refused payloads.
+        sample = sorted(set(refused))[:20]
+        wanted = {key for key, _ in sample}
+        for row in context["entries"]:
+            if row["path"] in wanted:
+                source = min((p for p in row["providers"] if p["kind"] == "archive"), key=lambda p: (p["mod"], p["path"]))
+                groups[(source["mod"], source["path"])][row["path"]] = None
+        spellings = {}
+        codec = context["codec"]
+        for archive_key, keys in sorted(groups.items()):
+            archive = context["archives"][archive_key]
+            label = archive["folder"] + "/" + archive["path"]
+            try:
+                tm_packed_charge(context["hashes"], 36, "refused member index " + label)
+                with context["open_verified"](archive["folder"], archive["path"]) as source:
+                    bound = codec.scan_archive(source, archive["bytes"],
+                                               lambda n, what: tm_packed_charge(context["hashes"], n, label + ": " + what),
+                                               expected_sha256=archive["sha256"])
+                found = {cl.container_key(member.path, ni_key): member.path.replace("\\", "/")
+                         for member in bound.members if cl.container_key(member.path, ni_key) in keys}
+                if len(bound.members) != archive["members"] or set(found) != set(keys):
+                    raise ModopsError("MATERIALIZE_SOURCE_CHANGED", label + ": refused member index differs from the model")
+                spellings.update(found)
+            except ModopsError as exc:
+                if exc.code != "MATERIALIZE_LIMIT":
+                    raise
+                # Spelling diagnostics must not replace the already-established scope refusal.
+                spellings.clear()
+                break
+            except codec.CodecError as exc:
+                code = ("MATERIALIZE_SOURCE_CHANGED" if exc.code in ("ARCHIVE_CHANGED", "ARCHIVE_MISSING") else
+                        "MATERIALIZE_LIMIT" if exc.code == "ARCHIVE_BUDGET" else "MATERIALIZE_PACKED_UNRESOLVED")
+                raise ModopsError(code, f"{label}: refused member index: {exc.code}: {exc}") from None
+            except (_AuditShape, _AuditChanged, OSError, ValueError, KeyError, IndexError, struct.error) as exc:
+                raise ModopsError("MATERIALIZE_SOURCE_CHANGED", f"{label}: refused member index cannot be bound: {exc}") from None
+        shown = ", ".join(f"{spellings.get(path, path)} ({why})" for path, why in sample)
         raise ModopsError("MATERIALIZE_SCOPE_REFUSED", f"{len(set(refused))} in-scope or forbidden path(s): {shown}")
     for row in context["entries"]:
         key, winner = row["path"], row["winner"]

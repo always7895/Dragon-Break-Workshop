@@ -714,6 +714,7 @@ def inspect(api, context, font_in, packed=None):
     if record["state"] in ("PACKED_UNRESOLVED", "TOO_LARGE"):
         config["parse"] = "TOO_LARGE" if record["state"] == "TOO_LARGE" else "NOT_READ"
         config["reason"] = record["reason"]
+        config.update({key: record[key] for key in ("outcome", "packed_providers")})
     elif record["state"] != "WINNER":
         config["reason"] = {"ABSENT": ("no receipt-known loose winner or packed provider in the usable archive model; "
                                      "base-game, Creation Club or external providers remain unresolved"
@@ -812,6 +813,7 @@ def _libraries(api, context, directives, packed=None):
             out["shadowed_packed"] = record["shadowed_packed"]
         if record["state"] in ("PACKED_UNRESOLVED", "TOO_LARGE"):
             out["state"], out["reason"] = record["state"], record["reason"]
+            out.update({key: record[key] for key in ("outcome", "packed_providers")})
             continue
         if record["state"] != "WINNER":
             out["state"] = "NO_LOOSE_WINNER" if record["state"] == "ABSENT" else "PATH_" + record["state"]
