@@ -523,14 +523,20 @@ def _update_cycle(value, key):
     return value
 
 
-RULES_SCHEMA = {"schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
+def _zhtw_packed(value, key):
+    if not isinstance(value, bool):
+        raise ModopsError("RULES_INVALID", f"rules: {key} must be true/false")
+    return value
+
+
+RULES_SCHEMA = {"zhtw_packed": _zhtw_packed, "schema": lambda v, k: v, "translation_overlays": _globs, "translation_mod": _text, "lod_last": _globs,
                 "fomod_preferences": _fomod_preferences, "fomod_choices": _fomod_choices, "post_install": _post_install,
                 "keep_disabled": _keep_disabled, "executables": _executables, "replacements": _replacements, "never_carry": _globs,
                 "owner_wins": _key_rules, "preserve_keys": _key_rules, "new_wins": _key_rules, "glossary": _glossary, "untranslatable": _regexes,
                 "zhtw_terms": _term_map, "zhtw_terms_ok": _phrases, "generators": _generators, "known_rejected": _globs, "performance": _performance,
                 "formal_only": _globs, "never_delete": _globs, "update_cycle": _update_cycle, "qa_profile": _text,
                 "formal_profile": _text}
-RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
+RULES_DEFAULTS = {"zhtw_packed": False, "translation_overlays": [], "translation_mod": "", "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
                   "fomod_preferences": [], "fomod_choices": {}, "post_install": {}, "keep_disabled": [], "executables": {},
                   "replacements": [], "never_carry": [], "owner_wins": [], "preserve_keys": [], "new_wins": [], "glossary": {},
                   "untranslatable": [], "zhtw_terms": {}, "zhtw_terms_ok": [], "generators": {}, "known_rejected": [], "performance": {}, "formal_only": [],
@@ -2331,8 +2337,12 @@ def plugin_masters(path: Path) -> list[str]:
     return masters
 
 
-def plugin_problems(mo2: Path, profile_dir: str, lod_last) -> tuple[list[tuple[str, str, str]], int]:
-    """(problems as (kind, plugin, detail), number of active plugins checked) for one profile."""
+def plugin_load_list(mo2: Path, profile_dir: str):
+    """Shared existing-list view: providers, listed order, implicit plugins, effective load order.
+
+    Keep the local five base masters in engine order, then present CC entries from the game's root
+    Skyrim.ccc, then starred plugins not already implicit. MO2 must write masters before plain ESPs.
+    """
     profile = mo2 / "profiles" / profile_dir
     _, lines, _ = read_modlist(profile)
     # modlist.txt lists the highest priority first; the winner of a file is the first enabled mod that has it.
@@ -2354,6 +2364,13 @@ def plugin_problems(mo2: Path, profile_dir: str, lod_last) -> tuple[list[tuple[s
     if ccc.is_file():
         implicit += [l.strip() for l in ccc.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip() and l.strip().lower() in providers]
     load = [p for p in implicit if p.lower() in providers] + [p for p in active if p.lower() not in {i.lower() for i in implicit}]
+    return providers, order, implicit, load
+
+
+def plugin_problems(mo2: Path, profile_dir: str, lod_last) -> tuple[list[tuple[str, str, str]], int]:
+    """(problems as (kind, plugin, detail), number of active plugins checked) for one profile."""
+    profile = mo2 / "profiles" / profile_dir
+    providers, order, implicit, load = plugin_load_list(mo2, profile_dir)
     position = {p.lower(): i for i, p in enumerate(load)}
     problems = []
     for p in load:
@@ -2505,22 +2522,23 @@ def cmd_zhtw_check(args):
     VFS is what players read.
     """
     mo2, rules = Path(args.mo2), load_rules(args.rules)
-    winners = {rel: path for rel, (_, path) in translation_winners(mo2, args.profile).items()}
+    copies = packed_translation_copies(mo2, args.profile) if getattr(args, "packed", False) else translation_copies(mo2, args.profile)
+    winners = {rel: found[0] for rel, found in copies.items()}
     files, total_left = [], 0
-    for name, path in sorted(winners.items()):
+    for name, (mod, path) in sorted(winners.items()):
         rows = read_translation(path)
         english = [k for k, v in rows if re.search(r"[A-Za-z]{3}", v) and not re.search(r"[㐀-鿿]", v)]
         simplified = [k for k, v in rows if SIMPLIFIED_ONLY & set(v)]
         mainland = [k for k, v in rows if mainland_terms(v, rules)]
         total_left += len(english)
-        files.append({"file": name, "mod": path.parts[len((mo2 / "mods").parts)], "strings": len(rows), "english": len(english),
+        files.append({"file": name, "mod": mod, "strings": len(rows), "english": len(english),
                       "simplified": len(simplified), "mainland": len(mainland), "examples": (english + simplified + mainland)[:args.show]})
     for r in files:
         if r["english"] or r["simplified"] or r["mainland"]:
             report().add("ZHTW_UNTRANSLATED", "warn", r["file"], f"{r['english']} English, {r['simplified']} Simplified, "
                          f"{r['mainland']} Mainland-term of {r['strings']} ({r['mod']})")
             print(f"{r['english']:4} EN {r['simplified']:3} SC {r['mainland']:3} CN /{r['strings']:4}  {r['file']}  ({r['mod']})  {r['examples']}")
-    lost_rows = lost_translation_keys(mo2, args.profile, rules)
+    lost_rows = lost_translation_keys(mo2, args.profile, rules, copies=copies)
     lost = collections.Counter(x["file"] for x in lost_rows)
     for name, count in sorted(lost.items()):
         winner = next(x["winner"] for x in lost_rows if x["file"] == name)
@@ -2602,6 +2620,203 @@ def translation_copies(mo2: Path, profile: str) -> dict[str, list[tuple[str, Pat
     return copies
 
 
+# Per-command budgets, not persistent caches. The codec imposes its own per-archive/member limits too.
+ZHTW_PACKED_META_LIMIT = 512 << 20
+ZHTW_PACKED_READ_LIMIT = 64 << 30  # includes the initial digest pass and the bound extraction pass
+ZHTW_PACKED_INDEX_LIMIT = 2_000_000
+
+
+class PackedTranslation:
+    """A read-only extracted translation, sharing one run's archive binding and cached decoded bytes."""
+
+    def __init__(self, archive, member, data):
+        self.archive, self.member, self.data = archive, member, data
+
+    def read_bytes(self):
+        return self.data
+
+    def binding(self):
+        return {"origin": "packed", "archive": dict(self.archive), "member": self.member}
+
+
+def packed_translation_copies(mo2: Path, profile: str):
+    """Loose copies first, then visible, loaded, unambiguous BSA copies by descending plugin rank.
+
+    A1/A2: existing loose discovery and top-level MO2 archive priority (not the audit's full clash view).
+    A3: _candidate_stems and _load_facts' PLUGIN / MULTI_ASSOCIATED / INI_LISTED / LOAD_UNKNOWN logic.
+    A4: strict profile INIs, but ignore completeness: defaults name only base archives.
+    A5: no game-Data inventory; base-master-named archives have no mod rank.
+    A6 departure: unassociated/inactive archives are excluded unless INI-listed; no subfolders.
+    All possibly loaded visible archives are scanned before any extraction or command output.
+    """
+    codec, layer = toolkit_sibling("localization_binary"), toolkit_sibling("container_layer")
+    copies = translation_copies(mo2, profile)
+    pdir = mo2 / "profiles" / profile
+    try:
+        ini_bytes = []
+        for name in ("Skyrim.ini", "SkyrimCustom.ini"):
+            path = pdir / name
+            try:
+                ini_bytes.append(path.read_bytes())
+            except FileNotFoundError:
+                ini_bytes.append(None)
+        ini = layer.parse_ini_lists(*ini_bytes, ni_key)
+        providers, listed, implicit, load = plugin_load_list(mo2, profile)
+        _, lines, _ = read_modlist(pdir)
+    except (OSError, UnicodeError, layer.IniUnreadable) as exc:
+        raise ModopsError("ZHTW_PACKED_UNREADABLE", f"{pdir}: INI/plugin load lists: {exc}") from None
+    seen_esp = False
+    for name in listed:
+        suffix = Path(name).suffix.lower()
+        if seen_esp and suffix in (".esm", ".esl"):
+            report().add("ZHTW_PACKED_MASTER_ORDER", "warn", name, "master/light plugin listed after an ESP; relying on MO2 order")
+        seen_esp |= suffix == ".esp"
+    stems, missing_stems = {}, set()
+    for rank, plugin in enumerate(load):
+        key = ni_key([Path(plugin).stem])
+        if plugin.lower() not in providers:
+            missing_stems.add(key)
+            continue
+        stems.setdefault(key, {})[plugin.lower()] = rank
+    master_stems = {ni_key([Path(p).stem]) for p in implicit[:5]}
+    visible, unreadable = {}, []
+    for line in lines:
+        if not line.startswith("+") or line.endswith("_separator"):
+            continue
+        root = mo2 / "mods" / line[1:]
+        try:
+            if root.is_dir():
+                for path in sorted(root.iterdir()):
+                    if path.suffix.lower() == ".bsa":  # _candidate_stems does NOT validate the suffix
+                        visible.setdefault(ni_key([path.name]), (line[1:], path))
+        except OSError as exc:
+            unreadable.append(f"{line[1:]}: archive inventory: {exc}")
+    remaining = {"archive metadata": ZHTW_PACKED_META_LIMIT, "archive contents": ZHTW_PACKED_READ_LIMIT}
+
+    def charge(size, label):
+        if size > remaining[label]:
+            raise codec.CodecError("ARCHIVE_BUDGET", f"run-wide {label} budget exceeded")
+        remaining[label] -= size
+
+    archives, by_file, indexed = [], {}, 0
+    for key, (mod, path) in visible.items():
+        candidates = [ni_key([s]) for s in layer._candidate_stems(path.name)]
+        associated = {p: rank for stem in candidates for p, rank in stems.get(stem, {}).items()}
+        plugin_missing = any(s in missing_stems for s in candidates)
+        ini_listed = key in ini["listed"]
+        if not associated and not ini_listed and not plugin_missing:
+            continue
+        reasons = {"PLUGIN:" + p for p in associated}
+        if plugin_missing:
+            reasons.add("PLUGIN_MISSING")
+        if ini_listed:
+            reasons.add("INI_LISTED")
+        if len(associated) > 1:
+            reasons.add("MULTI_ASSOCIATED")
+        base = any(s in master_stems for s in candidates)
+        if base or not associated:
+            reasons.add("LOAD_UNKNOWN")
+        rank = next(iter(associated.values())) if len(associated) == 1 and not base and not plugin_missing else None
+        try:
+            st = path.stat()
+            with path.open("rb") as handle:
+                index = codec.scan_archive(handle, st.st_size, charge)
+            indexed += len(index.members)
+            if indexed > ZHTW_PACKED_INDEX_LIMIT:
+                raise codec.CodecError("ARCHIVE_BUDGET", "run-wide indexed member budget exceeded")
+            members = {m.path.replace("\\", "/").lower(): m for m in index.members
+                       if m.path.replace("\\", "/").lower() == "interface/translate_english.txt"
+                       or is_translation_file(m.path.replace("\\", "/").lower())}
+            record = {"mod": mod, "path": path, "stat": st, "members": members, "rank": rank, "reasons": reasons}
+            archives.append(record)
+            for rel in members:
+                by_file.setdefault(rel, []).append(record)
+        except (OSError, codec.CodecError) as exc:
+            unreadable.append(f"{mod}/{path.name}: {exc}")
+    if unreadable:
+        raise ModopsError("ZHTW_PACKED_UNREADABLE", "; ".join(unreadable))
+    selected = {}
+    for rel, records in sorted(by_file.items()):
+        ranks = [r["rank"] for r in records]
+        reasons = set().union(*(r["reasons"] for r in records))
+        if None in ranks or "INI_LISTED" in reasons or "MULTI_ASSOCIATED" in reasons or len(set(ranks)) != len(ranks):
+            detail = ("plugin missing" if "PLUGIN_MISSING" in reasons else
+                      "INI-listed" if "INI_LISTED" in reasons else
+                      "MULTI_ASSOCIATED" if "MULTI_ASSOCIATED" in reasons else
+                      "LOAD_UNKNOWN" if None in ranks else "SAME_PLUGIN")
+            report().add("ZHTW_PACKED_AMBIGUOUS", "warn", rel, detail + "; packed copies skipped")
+            continue  # an unresolved copy cannot supply either authority or fallback text; loose copies still win
+        for r in records:
+            selected.setdefault((r["mod"], r["path"].name), []).append(rel)
+    budget, cache, extracted_bytes = codec.Budget(), {}, 0
+    packed = {}
+    for record in archives:
+        mod, path, st = record["mod"], record["path"], record["stat"]
+        needed = selected.get((mod, path.name), [])
+        if not needed:
+            continue
+        try:
+            now = path.stat()
+            if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+                raise codec.CodecError("ARCHIVE_CHANGED", "archive changed after metadata scan")
+            charge(st.st_size, "archive contents")
+            digest = sha256_file(path)
+            identity = (mod, path.name, st.st_size, st.st_mtime_ns, digest)
+            with path.open("rb") as handle:
+                _, decoded = codec.extract_members(handle, st.st_size, digest,
+                    [record["members"][rel].key for rel in needed], charge, budget)
+            extracted_bytes += sum(len(data) for data in decoded.values())
+            if extracted_bytes > codec.AGGREGATE_LIMIT or any(len(data) > codec.TABLE_LIMIT for data in decoded.values()):
+                raise codec.CodecError("ARCHIVE_BUDGET", "decoded translation byte budget exceeded")
+            now = path.stat()
+            if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+                raise codec.CodecError("ARCHIVE_CHANGED", "archive changed during extraction")
+            cache[identity] = decoded
+            binding = {"mod": mod, "rel": path.name, "sha256": digest, "bytes": st.st_size}
+            for rel in needed:
+                member = record["members"][rel]
+                data = cache[identity][member.key]
+                # Match merge_translation_keys' strict decode before any partial queue/import write.
+                data.decode("utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else data.decode("utf-8-sig")
+                source = PackedTranslation(binding, member.path.replace("\\", "/"), data)
+                packed.setdefault(rel, []).append((record["rank"], mod, source))
+        except (OSError, UnicodeError, codec.CodecError) as exc:
+            unreadable.append(f"{mod}/{path.name}: {exc}")
+    if unreadable:
+        raise ModopsError("ZHTW_PACKED_UNREADABLE", "; ".join(unreadable))
+    for rel, found in packed.items():
+        copies.setdefault(rel, []).extend((mod, source) for _, mod, source in sorted(found, key=lambda x: -x[0]))
+    return copies
+
+
+def translation_baseline(copies, file, tmod):
+    """The source binding ignores only the translation mod's own copy, allowing a second import."""
+    return next((source for mod, source in copies.get(file.lower(), []) if mod.lower() != tmod.lower()), None)
+
+
+def packed_row_errors(row, baseline, packed):
+    """A row binding is compared only to rediscovered sources, never used as a filesystem path."""
+    fields = any(k in row for k in ("origin", "archive", "member"))
+    if not packed:
+        return ["PACKED_NEEDS_FLAG"] if fields else []
+    if not fields and not isinstance(baseline, PackedTranslation):
+        return []  # legacy loose rows remain legacy loose rows
+    archive = row.get("archive")
+    if (row.get("origin") != "packed" or not isinstance(archive, dict)
+            or set(archive) != {"mod", "rel", "bytes", "sha256"}
+            or not all(isinstance(archive.get(k), str) and archive[k] for k in ("mod", "rel", "sha256"))
+            or type(archive.get("bytes")) is not int or archive["bytes"] < 0
+            or not re.fullmatch(r"[0-9a-f]{64}", archive["sha256"])
+            or not isinstance(row.get("member"), str) or not row["member"]):
+        return ["PACKED_BINDING_MISSING"]
+    if (not isinstance(baseline, PackedTranslation) or row["member"] != baseline.member
+            or any(archive[k] != baseline.archive[k] for k in ("mod", "rel"))):
+        return ["PACKED_WINNER_CHANGED"]
+    if any(archive[k] != baseline.archive[k] for k in ("bytes", "sha256")):
+        return ["ARCHIVE_CHANGED"]
+    return []
+
+
 def translation_winners(mo2: Path, profile: str) -> dict[str, tuple[str, Path]]:
     """{lower-case rel: (winning mod, path)} for interface/translate_english.txt and interface/translations/*_english.txt."""
     return {rel: found[0] for rel, found in translation_copies(mo2, profile).items()}
@@ -2611,7 +2826,7 @@ def is_translation_overlay(mod: str, rules: dict) -> bool:
     return name_matches(mod, rules.get("translation_overlays", [])) or (mod.lower() == (rules.get("translation_mod") or "").lower())
 
 
-def lost_translation_keys(mo2: Path, profile: str, rules: dict) -> list[dict]:
+def lost_translation_keys(mo2: Path, profile: str, rules: dict, *, copies=None) -> list[dict]:
     """Keys the authoritative copy of a translation file has and the winning copy lacks. The game reads only the winner, so
     such a key shows as its raw $NAME (2026-09-27: an older zh-TW translate_english.txt hid 160 keys, $CREATIONS among
     them). The keys that must be there: those of the highest-priority copy from a mod that is not a translation overlay
@@ -2620,7 +2835,7 @@ def lost_translation_keys(mo2: Path, profile: str, rules: dict) -> list[dict]:
     With neither (a file that lives in a mod's BSA), the lowest-priority copy stands in. Each lost key comes with the text
     of the highest-priority copy below the winner that has it, else the game's own (English) text."""
     lost = []
-    for rel, found in sorted(translation_copies(mo2, profile).items()):
+    for rel, found in sorted((translation_copies(mo2, profile) if copies is None else copies).items()):
         need: list[str] = []
         texts = {}
         mod_copy = next((c for c in found if not is_translation_overlay(c[0], rules)), None)
@@ -2663,11 +2878,12 @@ def write_jsonl(path: Path, rows):
     atomic_write(Path(path), "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode("utf-8"))
 
 
-def export_queue(mo2: Path, profile: str, rules: dict, overlay_logs=()) -> tuple[list[dict], int]:
+def export_queue(mo2: Path, profile: str, rules: dict, overlay_logs=(), *, packed=False) -> tuple[list[dict], int]:
     """(queue rows, excluded count): winning translation keys still in English, with Simplified characters or with
     Mainland terms (rules.zhtw_terms), plus the keys overlay-sync left in English. Keys or texts matching
     rules.untranslatable are left out."""
     rows, seen, excluded = [], set(), 0
+    copies = packed_translation_copies(mo2, profile) if packed else translation_copies(mo2, profile)
 
     def add(file, mod, key, source, current):
         nonlocal excluded
@@ -2680,13 +2896,20 @@ def export_queue(mo2: Path, profile: str, rules: dict, overlay_logs=()) -> tuple
         if current is not None and is_untranslatable(source, rules):  # matched on the text: every MCM key itself starts with '$'
             excluded += 1
             return
-        rows.append({"id": ident, "file": file.lower(), "mod": mod, "key": key, "source": source, "current": current})
+        binding = translation_baseline(copies, file, rules.get("translation_mod", "")) if packed else None
+        if packed and binding is None and file.lower() in copies:
+            # An isolated packed translation-mod copy must not masquerade as a legacy loose row.
+            # Import will refuse it without a non-translation-mod binding baseline.
+            binding = copies[file.lower()][0][1]
+        rows.append({"id": ident, "file": file.lower(), "mod": mod, "key": key, "source": source, "current": current}
+                    | (binding.binding() if isinstance(binding, PackedTranslation) else {}))
 
-    for rel, (mod, path) in sorted(translation_winners(mo2, profile).items()):
+    for rel, found in sorted(copies.items()):
+        mod, path = found[0]
         for key, value in read_translation(path):
             if (re.search(r"[A-Za-z]{3}", value) and not has_cjk(value)) or SIMPLIFIED_ONLY & set(value) or mainland_terms(value, rules):
                 add(rel, mod, key, value, value)
-    for x in lost_translation_keys(mo2, profile, rules):  # current None: the winner lacks the key; import appends it
+    for x in lost_translation_keys(mo2, profile, rules, copies=copies):  # current None: the winner lacks the key; import appends it
         add(x["file"], x["winner"], x["key"], x["value"], None)
     for log in overlay_logs:
         data = json.loads(Path(log).read_bytes().decode("utf-8"))
@@ -2694,6 +2917,9 @@ def export_queue(mo2: Path, profile: str, rules: dict, overlay_logs=()) -> tuple
         if not isinstance(data, dict) or data.get("schema") != "modops.overlay-log.v1":
             raise ModopsError("OVERLAY_LOG_INVALID", f"{log}: not a modops.overlay-log.v1")
         for q in data.get("queue", []):
+            if packed and isinstance(translation_baseline(copies, q["file"], rules.get("translation_mod", "")), PackedTranslation):
+                report().add("PACKED_FROM_UNSUPPORTED", "warn", q["file"], "overlay-log row dropped: non-translation-mod winner is packed")
+                continue
             add(q["file"], q["mod"], q["key"], q["source"], q.get("current", q["source"]))
     return rows, excluded
 
@@ -2760,10 +2986,11 @@ def cmd_zhtw_queue(args):
     """export: write the translation queue; import: merge validated translations into rules.translation_mod."""
     mo2 = Path(args.mo2)
     rules = load_rules(args.rules)
+    packed = getattr(args, "packed", False)
     if args.action == "export":
         if not args.out:
             raise ModopsError("USAGE", "zhtw-queue export needs --out")
-        rows, excluded = export_queue(mo2, args.profile, rules, args.from_log or [])
+        rows, excluded = export_queue(mo2, args.profile, rules, args.from_log or [], packed=packed)
         write_jsonl(Path(args.out), rows)
         report().add("ZHTW_QUEUE_EXPORTED", "info", str(args.out), f"{len(rows)} strings queued, {excluded} untranslatable left out")
         print(f"{len(rows)} strings -> {args.out}; {excluded} untranslatable names or codes left out")
@@ -2777,12 +3004,17 @@ def cmd_zhtw_queue(args):
     t_name = lookup_ci([l[1:] for l in lines if l[:1] in ("+", "-")], tmod)
     if t_name is None or ("+" + t_name) not in lines:
         raise ModopsError("TRANSLATION_MOD_DISABLED", f"{tmod} is not enabled in {args.profile}", "NEEDS_HUMAN")
-    winners = translation_winners(mo2, args.profile)
+    copies = packed_translation_copies(mo2, args.profile) if packed else translation_copies(mo2, args.profile)
+    winners = {rel: found[0] for rel, found in copies.items()}
     order = [l[1:] for l in lines if l[:1] in ("+", "-")]
     valid: dict[str, dict[str, str]] = {}
     remaining = []
     for row in read_jsonl(Path(args.in_file)):
         errors = check_row(row, rules)
+        if isinstance(row, dict):
+            baseline = translation_baseline(copies, row.get("file", ""), t_name) if isinstance(row.get("file", ""), str) else None
+            binding_errors = packed_row_errors(row, baseline, packed)
+            errors = binding_errors or errors
         if not errors and row["file"].lower() not in winners and find_ci(mo2 / "mods" / t_name, row["file"]) is None:
             errors = ["BASE_MISSING"]  # neither the translation mod nor any enabled mod has this file
         if errors:
@@ -2792,7 +3024,8 @@ def cmd_zhtw_queue(args):
     writes = {}
     for file, updates in sorted(valid.items()):
         winner = winners.get(file, (t_name, None))[0]
-        if winner != t_name and order.index(t_name) > order.index(winner):
+        if (winner != t_name and not isinstance(winners.get(file, (None, None))[1], PackedTranslation)
+                and order.index(t_name) > order.index(winner)):
             remaining += [{"id": queue_id(file, k), "file": file, "key": k, "target": v, "errors": ["TRANSLATION_MOD_BELOW"]}
                           for k, v in updates.items()]
             continue
@@ -2801,7 +3034,8 @@ def cmd_zhtw_queue(args):
             base, target = existing.read_bytes(), existing
         else:  # start from the whole winning file: the new copy replaces it in the game's view
             path = winners[file][1]
-            base, target = path.read_bytes(), mo2 / "mods" / t_name / path.relative_to(mo2 / "mods" / winner)
+            relative = path.member if isinstance(path, PackedTranslation) else path.relative_to(mo2 / "mods" / winner)
+            base, target = path.read_bytes(), mo2 / "mods" / t_name / relative
         writes[target] = merge_translation_keys(base, updates)
         report().add("ZHTW_IMPORTED", "info", target.relative_to(mo2).as_posix(), f"{len(updates)} strings")
         print(f"{'write' if args.apply else 'would write'} {target.relative_to(mo2).as_posix()}: {len(updates)} strings")
@@ -10557,8 +10791,9 @@ class CycleRun:
     def stage_zhtw(self, e):
         queue, done = self.evidence / "zhtw-queue.jsonl", self.evidence / "zhtw-translated.jsonl"
         log = self.evidence / "overlay-log.json"
+        packed = ["--packed"] if load_rules(self.opts.get("rules"))["zhtw_packed"] else []
         self.step(e, "zhtw-export", ["zhtw-queue", "export", "--profile", self.opts["qa_profile"], "--out", str(queue)]
-                  + (["--from", str(log)] if log.is_file() else []))
+                  + (["--from", str(log)] if log.is_file() else []) + packed)
         if e["status"] != "PASS":
             return
         rows = len([l for l in queue.read_bytes().splitlines() if l.strip()]) if queue.is_file() else 0
@@ -10571,7 +10806,7 @@ class CycleRun:
             return
         self.step(e, "zhtw-translate", ["zhtw-translate", "--in", str(queue), "--out", str(done)])
         if e["status"] in ("PASS", "NEEDS_HUMAN") and done.is_file():
-            self.step(e, "zhtw-import", ["zhtw-queue", "import", "--profile", self.opts["qa_profile"], "--in", str(done), "--apply"])
+            self.step(e, "zhtw-import", ["zhtw-queue", "import", "--profile", self.opts["qa_profile"], "--in", str(done), "--apply"] + packed)
 
     def stage_generate(self, e, name):
         self.step(e, e["stage"], ["generate", name, "--profile", self.opts["qa_profile"], "--changed-from", str(self.install_report), "--apply"])
@@ -26876,8 +27111,10 @@ def main(argv=None):
     p.set_defaults(func=cmd_ensure_pandora, guard=pandora_destinations)
     p = sub.add_parser("plugins-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.set_defaults(func=cmd_plugins_check)
     p = sub.add_parser("zhtw-check"); p.add_argument("--profile", required=True); p.add_argument("--json"); p.add_argument("--show", type=int, default=3)
+    p.add_argument("--packed", action="store_true", help="also discover loaded mod BSA translation files (runtime-unqualified)")
     p.set_defaults(func=cmd_zhtw_check)
     p = sub.add_parser("zhtw-queue"); p.add_argument("action", choices=["export", "import"]); p.add_argument("--profile", required=True)
+    p.add_argument("--packed", action="store_true", help="include mod BSA translation files; required again when importing their bound rows")
     p.add_argument("--from", dest="from_log", nargs="*", help="overlay-log.json files whose queued keys are added (export)")
     p.add_argument("--out", help="queue JSONL to write (export)"); p.add_argument("--in", dest="in_file", help="translated JSONL (import)")
     p.add_argument("--remaining", help="where rows that fail validation go (default <in>.remaining.jsonl)")
