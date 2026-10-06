@@ -295,15 +295,204 @@ class MaterializePackedAuditGateTests(unittest.TestCase):
             sections.append(gi)
         self.assertEqual(sections[0], sections[1])
 
-    def test_human_action_still_refuses_excluded_mesh_differences_in_both_modes(self):
-        self.gi.update(blockers=[], blocker_count=0, container_blocker_count=0, other_blocker_count=0)
-        for i, mod in enumerate(self.receipt["mods"]):
-            mod["inventory"]["files"] = {"meshes/excluded.nif": [1, str(i) * 64]}
-        self.nested.human_actions.append({"code": "AUDIT_LOOSE_DIFFERS"})
+    def use_loose_files(self, first, second):
+        self.gi.update(blockers=[], blocker_count=0, container_blocker_count=0, other_blocker_count=0,
+                       truncated_lists=[])
+        self.nested.findings.clear()
+        self.nested.human_actions.clear()
+        for mod, files in zip(self.receipt["mods"], (first, second)):
+            mod["inventory"] = {"files": files, "dirs": []}
+        return [{"id": str(i), "folder": mod["folder"], "inventory": mod["inventory"]["files"],
+                 "dirs": mod["inventory"]["dirs"]} for i, mod in enumerate(self.receipt["mods"])]
+
+    def assert_audit_code_refused(self, packed):
+        with self.assertRaises(modops.ModopsError) as caught:
+            modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed)
+        self.assertEqual(caught.exception.code, "MATERIALIZE_AUDIT_CODE")
+
+    def test_accepts_excluded_mesh_differences_in_both_modes(self):
+        # Deliberate reversal of test_human_action_still_refuses_excluded_mesh_differences_in_both_modes:
+        # private-evidence/reviews/overlap-relevance-d2-20261006/PLAN-R2.md P3-2 supersedes D1's refusal.
+        # Excluded providers cannot change projected bytes; generator relevance remains unqualified.
+        for path in ("meshes/excluded.nif", "MESHES/A.NIF", "meshes/a.dds", "meshes/a.tri",
+                     "meshes/a.egm", "meshes/a.btr", "meshes/a.bto"):
+            for channel in ("findings", "human_actions"):
+                self.use_loose_files({path: [1, "0" * 64]}, {path: [1, "1" * 64]})
+                getattr(self.nested, channel).append({"code": "AUDIT_LOOSE_DIFFERS", "severity": "warn"})
+                for packed in (False, True):
+                    with self.subTest(path=path, channel=channel, packed=packed):
+                        self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed))
+
+    def test_refuses_differing_copy_refuse_and_root_ancestor_keys_in_both_modes(self):
+        for path in ("meshes/x.hkx", "meshes/x.txt", "meshes/x.json", "meshes/x.xml", "meshes/x.ini",
+                     "meshes/x.unknown", "meshes", "Nemesis_Engine", "Nemesis_Engine/x.txt"):
+            for channel in ("findings", "human_actions"):
+                self.use_loose_files({path: [1, "0" * 64]}, {path: [1, "1" * 64]})
+                # Zero candidate blockers isolate the gate's independent receipt-derived refusal.
+                getattr(self.nested, channel).append({"code": "AUDIT_LOOSE_DIFFERS", "severity": "warn"})
+                for packed in (False, True):
+                    with self.subTest(path=path, channel=channel, packed=packed):
+                        self.assert_audit_code_refused(packed)
+
+    def test_excluded_difference_does_not_hide_relevant_difference(self):
+        for path in ("meshes/x.hkx", "meshes/x.txt"):
+            for channel in ("findings", "human_actions"):
+                self.use_loose_files(*({"meshes/a.nif": [1, str(i) * 64], path: [1, str(i) * 64]} for i in range(2)))
+                getattr(self.nested, channel).append({"code": "AUDIT_LOOSE_DIFFERS", "severity": "warn"})
+                for packed in (False, True):
+                    with self.subTest(path=path, channel=channel, packed=packed):
+                        self.assert_audit_code_refused(packed)
+
+    def test_differing_top_level_bsa_is_relevant_in_packed_mode(self):
+        for channel in ("findings", "human_actions"):
+            verified = self.use_loose_files({"Foo.bsa": [1, "0" * 64]}, {"Foo.bsa": [1, "1" * 64]})
+            gi, _ = modops.audit_generation_inputs(Path("unused"), verified, {}, [], ["First", "Second"])
+            self.gi.update(gi)
+            self.assertEqual((gi["container_blocker_count"], gi["other_blocker_count"]), (2, 0))
+            getattr(self.nested, channel).append({"code": "AUDIT_LOOSE_DIFFERS", "severity": "warn"})
+            with self.subTest(channel=channel):
+                self.assert_audit_code_refused(True)
+
+    def test_excluded_file_folder_clash_keeps_conservative_refusal(self):
+        for channel in ("findings", "human_actions"):
+            self.use_loose_files({"meshes/a.nif": [1, "0" * 64]}, {})
+            self.receipt["mods"][1]["inventory"]["dirs"] = ["meshes/a.nif"]
+            getattr(self.nested, channel).append({"code": "AUDIT_LOOSE_FILE_FOLDER_CLASH", "severity": "warn"})
+            for packed in (False, True):
+                with self.subTest(channel=channel, packed=packed):
+                    self.assert_audit_code_refused(packed)
+
+    def test_overlap_code_without_corresponding_receipt_paths_still_refuses(self):
+        for code in ("AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH"):
+            for channel in ("findings", "human_actions"):
+                self.use_loose_files({}, {})
+                getattr(self.nested, channel).append({"code": code, "severity": "warn"})
+                for packed in (False, True):
+                    with self.subTest(code=code, channel=channel, packed=packed):
+                        self.assert_audit_code_refused(packed)
+
+    def test_truncation_checks_both_complete_sets_without_other_signals(self):
+        for case in ("excluded", "identical", "relevant", "clash"):
+            for channel in ("findings", "human_actions"):
+                path = "meshes/a.txt" if case == "relevant" else "meshes/a.nif"
+                self.use_loose_files({path: [1, "0" * 64]},
+                                     {} if case == "clash" else {path: [1, ("0" if case == "identical" else "1") * 64]})
+                if case == "clash":
+                    self.receipt["mods"][1]["inventory"]["dirs"] = [path]
+                getattr(self.nested, channel).append({"code": "AUDIT_OVERLAPS_TRUNCATED", "severity": "warn"})
+                for packed in (False, True):
+                    with self.subTest(case=case, channel=channel, packed=packed):
+                        if case in ("relevant", "clash"):
+                            self.assert_audit_code_refused(packed)
+                        else:
+                            self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed))
+
+    def test_real_truncated_audit_uses_hidden_differences_and_accepts_all_identical(self):
+        for case, path in (("relevant", "meshes/hidden.txt"), ("excluded", "meshes/hidden.nif"),
+                           ("identical", "meshes/hidden.txt")):
+            common = {"aaa/identical.txt": [1, "0" * 64]}
+            verified = self.use_loose_files(common | {path: [1, "0" * 64]},
+                                           common | {path: [1, ("0" if case == "identical" else "1") * 64]})
+            with mock.patch.object(modops, "AUDIT_OVERLAPS", 1), mock.patch.object(modops, "report", return_value=self.nested):
+                notes = modops._AuditNotes()
+                loose = modops.audit_loose(verified, {"0": set(), "1": set()}, notes)
+                notes.close()
+            self.assertEqual(loose["overlaps"], 2)
+            self.assertFalse(loose["listed_all"])
+            self.assertEqual([row["path"] for row in loose["entries"]], ["aaa/identical.txt"])
+            self.assertIn("AUDIT_OVERLAPS_TRUNCATED", [row["code"] for row in self.nested.findings])
+            self.assertEqual(loose["differing"], int(case != "identical"))
+            self.assertEqual(bool(self.nested.human_actions), case != "identical")
+            gi, _ = modops.audit_generation_inputs(Path("unused"), verified, loose, [], ["First", "Second"])
+            self.gi.update(gi)
+            self.assertEqual((gi["blocker_count"], gi["other_blocker_count"]), (0, 0))
+            for packed in (False, True):
+                with self.subTest(case=case, packed=packed):
+                    if case == "relevant":
+                        self.assert_audit_code_refused(packed)
+                    else:
+                        self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed))
+
+    def test_excluded_animationdata_candidate_difference_remains_a_generation_blocker(self):
+        path = "meshes/animationdata/x.nif"
+        verified = self.use_loose_files({path: [1, "0" * 64]}, {path: [1, "1" * 64]})
+        with mock.patch.object(modops, "report", return_value=self.nested):
+            notes = modops._AuditNotes()
+            loose = modops.audit_loose(verified, {"0": set(), "1": set()}, notes)
+            notes.close()
+        gi, _ = modops.audit_generation_inputs(Path("unused"), verified, loose, [], ["First", "Second"])
+        self.gi.update(gi)
+        self.assertEqual((gi["blocker_count"], gi["container_blocker_count"], gi["other_blocker_count"]), (1, 0, 1))
+        self.assertEqual(gi["blockers"], [f"differing loose generator-input collision unresolved: {path}"])
         for packed in (False, True):
-            with self.subTest(packed=packed), self.assertRaises(modops.ModopsError) as caught:
-                modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed)
-            self.assertEqual(caught.exception.code, "MATERIALIZE_AUDIT_CODE")
+            with self.subTest(packed=packed):
+                self.assert_generation_refused(packed)
+
+    def test_real_notes_truncation_accepts_more_than_100_excluded_differences_in_both_modes(self):
+        # R3 corrects P3-5: _AuditNotes.close emits a subject-bound truncation warning.
+        # private-evidence/reviews/overlap-relevance-d2-20261006/PLAN-R3.md
+        count = 125
+        self.assertGreater(count, modops.AUDIT_SHOWN)
+        verified = self.use_loose_files(*({f"meshes/{n:03}.nif": [1, str(i) * 64] for n in range(count)}
+                                         for i in range(2)))
+        with mock.patch.object(modops, "report", return_value=self.nested):
+            notes = modops._AuditNotes()
+            loose = modops.audit_loose(verified, {"0": set(), "1": set()}, notes)
+            counts = notes.close()
+        self.assertEqual(counts, {"AUDIT_LOOSE_DIFFERS": count})
+        self.assertEqual(loose["differing"], count)
+        notice, = [row for row in self.nested.findings if row["code"] == "AUDIT_FINDINGS_TRUNCATED"]
+        self.assertEqual((notice["severity"], notice["subject"]), ("warn", "AUDIT_LOOSE_DIFFERS"))
+        self.assertEqual(sum(row["code"] == "AUDIT_LOOSE_DIFFERS" for row in self.nested.findings), modops.AUDIT_SHOWN)
+        self.assertEqual([row["code"] for row in self.nested.human_actions], ["AUDIT_LOOSE_DIFFERS"])
+        gi, _ = modops.audit_generation_inputs(Path("unused"), verified, loose, [], ["First", "Second"])
+        self.gi.update(gi)
+        self.assertEqual((gi["blocker_count"], gi["other_blocker_count"]), (0, 0))
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed))
+
+    def test_findings_truncation_requires_the_subjects_complete_receipt_proof(self):
+        for subject, path, accepted in (
+            ("AUDIT_LOOSE_DIFFERS", "meshes/a.nif", True),
+            ("AUDIT_LOOSE_DIFFERS", "meshes/hidden.txt", False),
+            ("AUDIT_LOOSE_DIFFERS", None, False),
+            ("AUDIT_LOOSE_FILE_FOLDER_CLASH", "textures/a.dds", True),
+            ("AUDIT_LOOSE_FILE_FOLDER_CLASH", "meshes/a.nif", False),
+            ("AUDIT_LOOSE_FILE_FOLDER_CLASH", None, False),
+        ):
+            for channel in ("findings", "human_actions"):
+                first = {path: [1, "0" * 64]} if path else {}
+                second = {path: [1, "1" * 64]} if path and subject == "AUDIT_LOOSE_DIFFERS" else {}
+                self.use_loose_files(first, second)
+                if path and subject == "AUDIT_LOOSE_FILE_FOLDER_CLASH":
+                    self.receipt["mods"][1]["inventory"]["dirs"] = [path]
+                # Isolate the emitted notice shape: displayed findings/actions cannot establish this proof.
+                getattr(self.nested, channel).append({"code": "AUDIT_FINDINGS_TRUNCATED", "severity": "warn",
+                                                      "subject": subject, "detail": "125 findings, the first 100 are listed"})
+                for packed in (False, True):
+                    with self.subTest(subject=subject, path=path, channel=channel, packed=packed):
+                        if accepted:
+                            self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed))
+                        else:
+                            self.assert_audit_code_refused(packed)
+
+    def test_findings_truncation_refuses_other_or_ill_typed_subjects(self):
+        for subject in ("AUDIT_RECORDS_NOT_ANALYSED", "AUDIT_META_REWRITTEN", "AUDIT_OVERLAPS_TRUNCATED",
+                        "AUDIT_FINDINGS_TRUNCATED", "FUTURE_CODE", "", None, True, 1, [], {}):
+            for channel in ("findings", "human_actions"):
+                self.use_loose_files({"meshes/a.nif": [1, "0" * 64]}, {"meshes/a.nif": [1, "1" * 64]})
+                getattr(self.nested, channel).append({"code": "AUDIT_FINDINGS_TRUNCATED", "severity": "warn", "subject": subject})
+                for packed in (False, True):
+                    with self.subTest(subject=subject, channel=channel, packed=packed):
+                        self.assert_audit_code_refused(packed)
+
+    def test_findings_truncation_is_not_an_overlap_display_waiver(self):
+        self.use_loose_files({}, {})
+        self.nested.findings.append({"code": "AUDIT_FINDINGS_TRUNCATED", "severity": "warn"})
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                self.assert_audit_code_refused(packed)
 
     def test_collision_paths_normalize_single_backslashes_in_files_and_directories(self):
         self.receipt["mods"][0]["inventory"] = {"files": {"meshes\\a.hkx": [1, "0" * 64], "meshes\\clash": [1, "0" * 64]}, "dirs": []}
@@ -2303,7 +2492,7 @@ class MaterializeGateTableTests(MatFixture):
     BLOCKING = ("AUDIT_META_REWRITTEN", "AUDIT_CONTAINERS_NOT_PARSED", "AUDIT_OVERWRITE_ACTIVE", "AUDIT_PROFILE_UNMANAGED",
                 "AUDIT_PROFILE_UNKNOWN_ENTRY", "AUDIT_MO2_PATHS_CUSTOM", "AUDIT_FOREIGN_SUFFIX", "AUDIT_STATE_UNKNOWN_ENTRY",
                 "AUDIT_JOURNAL_TORN", "AUDIT_RECOVERY_UNREFERENCED", "AUDIT_FACTS_DIFFER", "AUDIT_FINDINGS_TRUNCATED",
-                "AUDIT_OVERLAPS_TRUNCATED", "INSTALL_COMPLETE", "FOMOD_PICK", "SOMETHING_NEW")
+                "INSTALL_COMPLETE", "FOMOD_PICK", "SOMETHING_NEW")
 
     def setUp(self):
         super().setUp()
@@ -2337,6 +2526,25 @@ class MaterializeGateTableTests(MatFixture):
             with self.subTest(code):
                 self.refused("MATERIALIZE_AUDIT_CODE", findings=[{"code": code, "severity": "warn"}])
                 self.refused("MATERIALIZE_AUDIT_CODE", humans=[{"code": code, "text": "1 case(s)"}])
+
+    def test_overlap_truncation_passes_only_with_complete_receipt_proof(self):
+        # Second deliberate reversal: AUDIT_OVERLAPS_TRUNCATED is conditional, not always BLOCKING.
+        # Authorized by private-evidence/reviews/overlap-relevance-d2-20261006/PLAN-R3.md; all other table codes stay.
+        for case in ("identical", "excluded", "relevant", "clash"):
+            receipt = copy.deepcopy(self.receipt_doc)
+            path = "meshes/truncated.txt" if case == "relevant" else "meshes/truncated.nif"
+            receipt["mods"][0]["inventory"]["files"][path] = [1, "0" * 64]
+            if case == "clash":
+                receipt["mods"][1]["inventory"]["dirs"].append(path)
+            else:
+                receipt["mods"][1]["inventory"]["files"][path] = [1, ("0" if case == "identical" else "1") * 64]
+            for channel in ("findings", "humans"):
+                kw = {channel: [{"code": "AUDIT_OVERLAPS_TRUNCATED", "severity": "warn"}]}
+                with self.subTest(case=case, channel=channel):
+                    if case in ("relevant", "clash"):
+                        self.refused("MATERIALIZE_AUDIT_CODE", receipt=receipt, **kw)
+                    else:
+                        self.gate(receipt=receipt, **kw)
 
     def test_loose_overlap_codes_pass_only_when_every_key_is_proven_outside_the_scope(self):
         def with_files(mod_index, files):

@@ -153,7 +153,7 @@ class PackedPipelineE2ETests(PackedE2EFixture):
         ui = ui_files()
         del ui["UI Mod/core/UI.esp"]
         ui["UI Mod/core/ui-readme.txt"] = b"no plugin"
-        # An actual differing overlap is allowed only outside the materialized roots and candidate relevance.
+        # This D1 display-bound case keeps its differing overlap outside the roots and candidate relevance.
         outside = "textures/outside.dds"
         self.installed(archives={
             "ex.lib": ("ex.lib-1.0.0.zip", {"Lib 1.0/Foo.esp": tes4(), "Lib 1.0/" + outside: b"lib texture"}),
@@ -187,6 +187,51 @@ class PackedPipelineE2ETests(PackedE2EFixture):
                 self.assertEqual(receipt["destination"]["inventory"], {rel: [len(data), sha(data)] for rel, data in payloads.items()})
                 final = self.out / receipt["destination"]["folder"]
                 self.assertEqual(tree_hashes(final), {rel: sha(data) for rel, data in payloads.items()})
+                for flag in ("generation_ready", "runtime_ready", "accepted", "authorizes_generation"):
+                    self.assertIs(receipt[flag], False)
+                self.assert_trial_unchanged()
+
+    def test_materialize_differing_excluded_meshes_in_both_modes(self):
+        # D2: excluded provider differences cannot change the lexical projection, not proof of generator irrelevance.
+        excluded, payload = "meshes/a.nif", b"single-provider synthetic behavior"
+        ui = ui_files()
+        del ui["UI Mod/core/UI.esp"]
+        ui["UI Mod/core/ui-readme.txt"] = b"no plugin"
+        self.installed(archives={
+            "ex.lib": ("ex.lib-1.0.0.zip", {"Lib 1.0/Foo.esp": tes4(), "Lib 1.0/" + excluded: b"lib mesh"}),
+            "ex.ui": ("ex.ui-1.0.0.zip", ui),
+            "ex.dll": ("ex.dll-1.0.0.zip", DLL_FILES | {BEHAVIOR: payload, excluded: b"dll mesh"}),
+        })
+        self.before = tree_hashes(self.mo2)
+        self.addCleanup(self.assert_trial_unchanged)
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                self.out = self.dir / ("excluded-packed" if packed else "excluded-loose")
+                options = ("--plan", str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"))
+                if packed:
+                    options += ("--packed-inputs",)
+                code, report, text = self.mat("excluded-" + str(packed), extra=options)
+                self.assertEqual(code, 0, "CODE DEFECT: excluded mesh differences blocked materialization\n" + text + json.dumps(report))
+                self.assertEqual(report["status"], "PASS")
+                materializer = report["materializer"]
+                audit = materializer["audit"]
+                loose = audit["audit"]["loose_layer"]
+                self.assertEqual(loose["differing"], 1)
+                self.assertEqual([(row["path"], row["outcome"]) for row in loose["entries"]], [(excluded, "DIFFERS")])
+                self.assertIn("AUDIT_LOOSE_DIFFERS", [row["code"] for row in audit["findings"]])
+                self.assertIn("AUDIT_LOOSE_DIFFERS", [row["code"] for row in audit["human_actions"]])
+                gi = materializer["projection"]["source_binding"]["generation_inputs"]
+                self.assertEqual((gi["input_candidate_count"], gi["blocker_count"], gi["other_blocker_count"]), (1, 0, 0))
+                self.assertEqual(materializer["projection"]["excluded_counts"]["meshes:.nif"], 2)
+                receipt = materializer["receipt"]
+                self.assertEqual((receipt["schema"], receipt["status"]),
+                                 ("modops.trial-winning-inputs.v3" if packed else "modops.trial-winning-inputs.v1", "COMPLETE"))
+                self.assertEqual(receipt["destination"]["inventory"], {BEHAVIOR: [len(payload), sha(payload)]})
+                entry, = receipt["entries"]
+                self.assertEqual((entry["dest"], entry["outcome"], len(entry["providers"])), (BEHAVIOR, "SINGLE", 1))
+                final = self.out / receipt["destination"]["folder"]
+                self.assertEqual(tree_hashes(final), {BEHAVIOR: sha(payload)})
+                self.assertFalse((final / excluded).exists())
                 for flag in ("generation_ready", "runtime_ready", "accepted", "authorizes_generation"):
                     self.assertIs(receipt[flag], False)
                 self.assert_trial_unchanged()

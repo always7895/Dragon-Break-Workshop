@@ -16949,7 +16949,8 @@ TM_ROOTS = ("Nemesis_Engine/mod", "Pandora_Engine/mod", "meshes")
 TM_COPY_EXTENSIONS = frozenset((".hkx", ".txt", ".xml", ".ini", ".json"))
 TM_MESH_EXCLUDED = frozenset((".nif", ".tri", ".egm", ".btr", ".bto", ".dds"))
 TM_ALLOWED_CODES = frozenset(("AUDIT_COMMIT_UNRECORDED", "AUDIT_ATTEMPT_ABANDONED", "AUDIT_RECORDS_NOT_ANALYSED",
-                              "AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH"))
+                              "AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH", "AUDIT_OVERLAPS_TRUNCATED",
+                              "AUDIT_FINDINGS_TRUNCATED"))
 TM_OUTPUT_GAPS = ("BASE_GAME_CLOSURE_NOT_QUALIFIED", "TEMPLATE_CLOSURE_NOT_QUALIFIED",
                   "CONTAINERS_REFUSED_NOT_ANALYSED", "SCOPE_LEXICAL_INCOMPLETE", "PROVIDER_PRECEDENCE_NOT_RESOLVED",
                   "SOURCE_EXCLUSIVITY_NOT_ESTABLISHED", "TOOL_BUNDLE_NOT_PROVISIONED", "CATALOGUE_CLAIM_NOT_AUTHENTICATED",
@@ -18084,6 +18085,16 @@ def tm_path_intersects_scope(key: str) -> bool:
                or ni_key(root.split("/" )).startswith(key.rstrip("/") + "/") for root in TM_ROOTS)
 
 
+def tm_overlap_relevant(key: str, packed_inputs: bool) -> bool:
+    """Whether a complete receipt-derived differing key can affect materialization, including refused paths."""
+    # tm_audit_collision_paths returns ni_key keys, not original spellings. Two spellings of one key cannot be
+    # copy versus exclude; a spelling that classifies as refuse is still refused independently by tm_project.
+    verdict, _ = tm_classify(key, Path(key).suffix.lower(), packed_inputs=packed_inputs)
+    return (verdict in ("copy", "refuse", "container")
+            or any(key == ni_key(root.split("/")) or ni_key(root.split("/")).startswith(key.rstrip("/") + "/")
+                   for root in TM_ROOTS))
+
+
 def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict, packed_inputs: bool = False) -> None:
     """Closed classification gate for unchanged nested audit outputs."""
     doc = nested.sections.get("audit")
@@ -18123,26 +18134,32 @@ def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict, packed_i
         or not set(truncated).issubset({"discovery", "candidate", "directory", "duplicate code", "collision"}))
     if gi.get("status") != "NOT_READY" or generation_blocked:
         raise ModopsError("MATERIALIZE_GENERATION_BLOCKER", "generation-input diagnostics are not in the accepted NOT_READY state")
-    for item in nested.findings:
-        if item.get("severity") == "error":
-            continue
-        code = item.get("code")
-        if code not in allowed_codes:
-            raise ModopsError("MATERIALIZE_AUDIT_CODE", f"unapproved nested audit finding {code}")
-        if code in ("AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH"):
-            collisions = tm_audit_collision_paths(receipt)
-            kind = "differs" if code == "AUDIT_LOOSE_DIFFERS" else "clash"
-            paths = collisions[kind]
-            if not paths or any(tm_path_intersects_scope(path) for path in paths):
-                raise ModopsError("MATERIALIZE_AUDIT_CODE", "loose overlap is not completely proven outside the materialized scope")
-    for item in nested.human_actions:
-        code = item.get("code")
-        if code not in allowed_codes:
-            raise ModopsError("MATERIALIZE_AUDIT_CODE", f"unapproved nested human action {code}")
-        if code in ("AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH"):
-            paths = tm_audit_collision_paths(receipt)["differs" if code == "AUDIT_LOOSE_DIFFERS" else "clash"]
-            if not paths or any(tm_path_intersects_scope(path) for path in paths):
-                raise ModopsError("MATERIALIZE_AUDIT_CODE", "loose overlap is not completely proven outside the materialized scope")
+    collisions = None
+    for label, items in (("audit finding", nested.findings), ("human action", nested.human_actions)):
+        for item in items:
+            code = item.get("code")
+            if code not in allowed_codes:
+                raise ModopsError("MATERIALIZE_AUDIT_CODE", f"unapproved nested {label} {code}")
+            if code == "AUDIT_FINDINGS_TRUNCATED":
+                subject = item.get("subject")
+                if not isinstance(subject, str) or subject not in ("AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH"):
+                    raise ModopsError("MATERIALIZE_AUDIT_CODE", f"unapproved nested {label} truncation subject {subject!r}")
+                # _AuditNotes.close names the truncated code; apply its complete receipt proof, never the shown findings.
+                code = subject
+            if code not in ("AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH", "AUDIT_OVERLAPS_TRUNCATED"):
+                continue
+            if collisions is None:
+                collisions = tm_audit_collision_paths(receipt)
+            differs, clashes = collisions["differs"], collisions["clash"]
+            if code == "AUDIT_LOOSE_DIFFERS":
+                blocked = not differs or any(tm_overlap_relevant(path, packed_inputs) for path in differs)
+            elif code == "AUDIT_LOOSE_FILE_FOLDER_CLASH":
+                blocked = not clashes or any(tm_path_intersects_scope(path) for path in clashes)
+            else:  # The display may hide either kind; empty sets also prove all overlaps identical.
+                blocked = (any(tm_overlap_relevant(path, packed_inputs) for path in differs)
+                           or any(tm_path_intersects_scope(path) for path in clashes))
+            if blocked:
+                raise ModopsError("MATERIALIZE_AUDIT_CODE", "loose overlap is not completely proven irrelevant to materialization")
 
 
 def tm_nested_audit(args) -> tuple[StageReport, dict, dict, dict]:
