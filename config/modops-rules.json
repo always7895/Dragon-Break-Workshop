@@ -4,6 +4,7 @@
  "formal_profile": "Skyrim CHT BFCO - LOD Build",
  "translation_overlays": ["zz - FastLean V8 Unified Taiwan CHT Overlay", "CHT - *", "zz - CHT *", "zz - Traditional Chinese *", "* - CHT Translation"],
  "translation_mod": "CHT - Updated Mod Translations 20260925",
+ "zhtw_packed": true,
  "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
  "fomod_preferences": [{"mod_glob": "*CBPC*", "group": "Body Shape", "option_substring": "CBBE Curvy"},
   {"mod_glob": "BFCO - Attack Behavior Framework*", "group": "GameVersion 游戏版本", "option_substring": "1.5.97-1.6+"},
