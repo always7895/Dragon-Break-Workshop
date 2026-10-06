@@ -16646,6 +16646,7 @@ def audit_generation_inputs(mo2: Path, verified: list, loose: dict, hashes: list
     info_digests = {}
     discovery = []
     blockers = set()
+    container_blockers = set()
     for v in verified:
         folder, inventory = v["folder"], v["inventory"]
         folded = {rel.casefold(): rel for rel in inventory}
@@ -16739,7 +16740,9 @@ def audit_generation_inputs(mo2: Path, verified: list, loose: dict, hashes: list
                     "tool_required_classification": "UNCERTAIN",
                     "classification": "candidate only; content semantics and generator acceptance unverified"})
             if suffix in (".bsa", ".ba2"):
-                blockers.add(f"container input unresolved: {folder}/{rel}; archive contents are not inventoried as loose generator inputs")
+                blocker = f"container input unresolved: {folder}/{rel}; archive contents are not inventoried as loose generator inputs"
+                container_blockers.add(blocker)
+                blockers.add(blocker)
             elif suffix in (".dll", ".exe", ".pex", ".psc"):
                 # This is explicitly not Pandora-loaded code: only its actual native patch directory is flagged below.
                 pass
@@ -16809,6 +16812,8 @@ def audit_generation_inputs(mo2: Path, verified: list, loose: dict, hashes: list
              "duplicate_codes": duplicate_codes[:limit], "duplicate_code_count": len(duplicate_codes),
              "loose_input_collisions": collisions[:limit], "loose_input_collision_count": len(collisions),
              "blockers": sorted(blockers)[:limit], "blocker_count": len(blockers),
+             "container_blocker_count": len(container_blockers),
+             "other_blocker_count": len(blockers) - len(container_blockers),
              "unresolved": True,
              "readiness_basis": "requires complete winning base-game and mod input closure, complete tool bundle, and qualified "
                                 "operation/output contracts; archive absence is not proof of absence of inputs",
@@ -18088,7 +18093,23 @@ def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict, packed_i
     if doc.get("loose_layer", {}).get("priority") != "actual profile":
         raise ModopsError("MATERIALIZE_AUDIT_BINDING", "nested audit did not prove actual-profile priority")
     gi = doc.get("generation_inputs", {})
-    if gi.get("status") != "NOT_READY" or gi.get("blocker_count") != 0:
+    generation_blocked = gi.get("blocker_count") != 0
+    if packed_inputs:
+        # Exact counts cover the full audit; its bounded display need only be a unique, exact subset.
+        expected_blockers = {
+            f"container input unresolved: {mod['folder']}/{rel}; archive contents are not inventoried as loose generator inputs"
+            for mod in receipt.get("mods", []) for rel in mod.get("inventory", {}).get("files", {})
+            if tm_classify(rel, Path(rel).suffix.lower(), packed_inputs=True)[0] == "container"
+        }
+        listed = gi.get("blockers")
+        container_count, other_count = gi.get("container_blocker_count"), gi.get("other_blocker_count")
+        generation_blocked = (
+            any(type(gi.get(key)) is not int for key in ("blocker_count", "container_blocker_count", "other_blocker_count"))
+            or other_count != 0 or container_count != len(expected_blockers)
+            or gi.get("blocker_count") != container_count + other_count
+            or not isinstance(listed, list) or not all(isinstance(item, str) for item in listed)
+            or len(set(listed)) != len(listed) or not set(listed).issubset(expected_blockers))
+    if gi.get("status") != "NOT_READY" or generation_blocked:
         raise ModopsError("MATERIALIZE_GENERATION_BLOCKER", "generation-input diagnostics are not in the accepted NOT_READY state")
     for item in nested.findings:
         if item.get("severity") == "error":

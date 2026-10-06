@@ -79,6 +79,157 @@ class MaterializeProjectionTests(unittest.TestCase):
             modops.tm_project(rec, ["B", "A"], 100, 1024)
 
 
+class MaterializePackedAuditGateTests(unittest.TestCase):
+    @staticmethod
+    def blocker(folder, rel):
+        return (f"container input unresolved: {folder}/{rel}; "
+                "archive contents are not inventoried as loose generator inputs")
+
+    def setUp(self):
+        self.receipt = {"mods": [
+            {"folder": "First", "inventory": {"files": {"fOo.BsA": [0, "0" * 64], "meshes/a.hkx": [0, "0" * 64]}}},
+            {"folder": "Second", "inventory": {"files": {"Bar.bsa": [0, "0" * 64]}}},
+        ], "modlist_priority": ["First", "Second"]}
+        self.nested = modops.StageReport("audit-new-trial")
+        self.gi = {"status": "NOT_READY", "blocker_count": 2,
+                   "container_blocker_count": 2, "other_blocker_count": 0,
+                   "blockers": [self.blocker("Second", "Bar.bsa"), self.blocker("First", "fOo.BsA")]}
+        self.nested.sections["audit"] = {
+            "result": "NEEDS_HUMAN",
+            "statuses": {"input_integrity": "PASS", "content_integrity": "PASS", "profile": "PASS",
+                         "plugin_order": "PASS", "container_layer": "NOT_APPLICABLE", "record_layer": "NOT_ANALYSED"},
+            "profile": {"enabled": ["First", "Second"]}, "loose_layer": {"priority": "actual profile"},
+            "generation_inputs": self.gi,
+        }
+
+    def assert_generation_refused(self, packed_inputs=True):
+        with self.assertRaises(modops.ModopsError) as caught:
+            modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed_inputs)
+        self.assertEqual(caught.exception.code, "MATERIALIZE_GENERATION_BLOCKER")
+
+    def use_many_containers(self, *, extra=(), loose=None):
+        files = {f"Archive{i:03}.bsa": [0, "0" * 64] for i in range(125)}
+        files.update({rel: [0, "0" * 64] for rel in extra})
+        self.receipt["mods"][0]["inventory"]["files"] = files
+        self.receipt["mods"][1]["inventory"]["files"] = {}
+        verified = [{"id": f"m{i}", "folder": mod["folder"], "inventory": mod["inventory"]["files"], "dirs": []}
+                    for i, mod in enumerate(self.receipt["mods"])]
+        gi, _ = modops.audit_generation_inputs(Path("unused"), verified, loose or {}, [],
+                                                self.receipt["modlist_priority"])
+        self.gi.clear()
+        self.gi.update(gi)
+        self.assertEqual(len(self.gi["blockers"]), 100)
+        self.assertEqual(self.gi["blocker_count"], self.gi["container_blocker_count"] + self.gi["other_blocker_count"])
+
+    def test_accepts_more_than_100_containers_with_exact_counts_and_truncated_display(self):
+        self.use_many_containers()
+        self.assertEqual((self.gi["blocker_count"], self.gi["container_blocker_count"], self.gi["other_blocker_count"]),
+                         (125, 125, 0))
+        self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=True))
+        self.assert_generation_refused(packed_inputs=False)
+
+    def test_refuses_unsupported_container_hidden_beyond_display_cap(self):
+        for rel in ("zzz.ba2", "zzz.BA2", "zzz/Hidden.bsa", "zzz/Hidden.BSA", "zzz\\Hidden.bsa"):
+            with self.subTest(rel=rel):
+                self.use_many_containers(extra=(rel,))
+                self.assertEqual(self.gi["container_blocker_count"], 126)
+                self.assertEqual(self.gi["other_blocker_count"], 0)
+                self.assertNotIn(self.blocker("First", rel), self.gi["blockers"])
+                self.assert_generation_refused()
+
+    def test_refuses_other_blocker_hidden_beyond_display_cap(self):
+        self.use_many_containers(loose={"listed_all": False, "differing": 1})
+        self.assertEqual((self.gi["container_blocker_count"], self.gi["other_blocker_count"]), (125, 1))
+        self.assertTrue(all(item.startswith("container input unresolved: ") for item in self.gi["blockers"]))
+        self.assert_generation_refused()
+
+    def test_accepts_complete_exact_container_set_in_any_order(self):
+        for status in ("NOT_APPLICABLE", "NOT_ANALYSED"):
+            with self.subTest(container_layer=status):
+                self.nested.sections["audit"]["statuses"]["container_layer"] = status
+                self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=True))
+
+    def test_refuses_ba2_and_nested_bsa_even_when_in_receipt(self):
+        for rel in ("Other.ba2", "Other.BA2", "nested/Other.bsa", "nested/Other.BSA", "nested\\Other.bsa"):
+            with self.subTest(rel=rel):
+                self.receipt["mods"][0]["inventory"]["files"][rel] = [0, "0" * 64]
+                self.gi["blockers"].append(self.blocker("First", rel))
+                self.gi.update(blocker_count=3, container_blocker_count=3)
+                self.assert_generation_refused()
+                self.gi["blockers"].pop()
+                del self.receipt["mods"][0]["inventory"]["files"][rel]
+
+    def test_refuses_extra_unrelated_blocker(self):
+        self.gi["blockers"].append("duplicate discovered tool code example: Nemesis_Engine/mod/example")
+        self.gi.update(blocker_count=3, other_blocker_count=1)
+        self.assert_generation_refused()
+
+    def test_refuses_container_count_above_expected_with_truncated_list(self):
+        self.gi.update(blocker_count=3, container_blocker_count=3)
+        self.assert_generation_refused()
+
+    def test_refuses_missing_expected_container(self):
+        self.gi["blockers"].pop()
+        self.gi.update(blocker_count=1, container_blocker_count=1)
+        self.assert_generation_refused()
+
+    def test_refuses_inconsistent_total_count(self):
+        self.gi["blocker_count"] = 3
+        self.assert_generation_refused()
+
+    def test_refuses_duplicate_listed_blockers(self):
+        self.gi["blockers"][1] = self.gi["blockers"][0]
+        self.assert_generation_refused()
+
+    def test_refuses_missing_or_ill_typed_counts(self):
+        for key in ("blocker_count", "container_blocker_count", "other_blocker_count"):
+            original = self.gi.pop(key)
+            with self.subTest(key=key, missing=True):
+                self.assert_generation_refused()
+            for value in (None, str(original), float(original), False, True, [], {}, -1):
+                with self.subTest(key=key, value=value):
+                    self.gi[key] = value
+                    self.assert_generation_refused()
+            self.gi[key] = original
+
+    def test_refuses_blocker_not_exactly_bound_to_receipt_file(self):
+        original = self.gi["blockers"][0]
+        for blocker in (self.blocker("Unknown", "Bar.bsa"), self.blocker("First", "Bar.bsa"),
+                        self.blocker("Second", "Missing.bsa"), self.blocker("Second", "bar.bsa"),
+                        self.blocker("First", "meshes/a.hkx"), original + " extra", original.split(";")[0]):
+            with self.subTest(blocker=blocker):
+                self.gi["blockers"][0] = blocker
+                self.assert_generation_refused()
+
+    def test_refuses_malformed_blocker_list(self):
+        for listed in (None, "not a list", [[], {}]):
+            with self.subTest(listed=listed):
+                self.gi["blockers"] = listed
+                self.assert_generation_refused()
+
+    def test_refuses_non_not_ready_generation_status(self):
+        self.gi["status"] = "READY"
+        self.assert_generation_refused()
+
+    def test_flag_absent_still_refuses_container_blockers(self):
+        self.assert_generation_refused(packed_inputs=False)
+
+    def test_no_containers_and_zero_blockers_pass_in_both_modes(self):
+        for mod in self.receipt["mods"]:
+            mod["inventory"]["files"] = {}
+        self.gi.update(blockers=[], blocker_count=0, container_blocker_count=0, other_blocker_count=0)
+        for packed_inputs in (False, True):
+            with self.subTest(packed_inputs=packed_inputs):
+                self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed_inputs))
+
+    def test_flag_absent_zero_blockers_does_not_require_new_count_fields(self):
+        self.gi.update(blockers=[], blocker_count=0)
+        del self.gi["container_blocker_count"]
+        del self.gi["other_blocker_count"]
+        self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=False))
+        self.assert_generation_refused()
+
+
 class MaterializeNestedAuditTests(AuditFixture):
     def test_nested_audit_is_the_qualified_audit_path_and_classifies_failures_closed(self):
         from test_modops_newinstall import ui_files

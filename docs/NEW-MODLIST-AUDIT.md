@@ -224,6 +224,16 @@ With `--record-overrides`, `record_overrides.status` is `RAW_CHAINS_ONLY`, `NOT_
 
 The gaps always include `RUNTIME_NOT_QUALIFIED`, `CONFLICT_RESOLUTION_NOT_PERFORMED`, `GAME_DATA_NOT_INVENTORIED` (the game's own Data folder is the lowest layer and is not read), `RECEIPT_NOT_AUTHENTICATED` and `HASH_IS_NOT_AUTHENTICITY`. Where they apply, they also include `CONTAINERS_NOT_PARSED`, `RECORDS_NOT_ANALYSED`, `SCRIPT_SEMANTICS_NOT_ANALYSED`, `NATIVE_BEHAVIOUR_NOT_ANALYSED`, the two optional-input gaps, `METADATA_REWRITE_UNQUALIFIED`, `PROFILE_INI_UNQUALIFIED` and `PROFILE_INI_NOT_SEEDED`. An unanalysed layer is never read as "last one wins"; it blocks any claim about that layer.
 
+### `generation_inputs` diagnostics
+
+`generation_inputs` remains `status: NOT_READY`, `verification: UNVERIFIED`, with no generation authority. Its `blockers` list contains at most `AUDIT_SHOWN` (100) sorted, unique diagnostics. Counts are exact over the full receipt-bound inventories, computed before display truncation:
+
+- `container_blocker_count`: diagnostics of the exact form `container input unresolved: <folder>/<rel>; archive contents are not inventoried as loose generator inputs`, for every `.bsa` or `.ba2`, including nested paths.
+- `other_blocker_count`: all remaining blockers, including metadata, collisions, native patch directories and diagnostic-bound failures.
+- `blocker_count`: unchanged total, equal to `container_blocker_count + other_blocker_count`.
+
+The opt-in [packed materializer gate](TRIAL-WINNING-INPUTS.md#optional-packed-inputs---packed-inputs-source-only-unqualified) requires exact integer counts, zero `other_blocker_count`, and a `container_blocker_count` equal to the receipt-mod top-level `.bsa` set size (never game Data). The total must equal their sum; every listed blocker must exactly match that set, without duplicates. It does not require the truncated display to be complete. Nested `.bsa`, `.ba2`, excess containers, missing or ill-typed counts and unrelated blockers still refuse. Without `--packed-inputs`, the materializer still requires zero blockers.
+
 ## Threat limits
 
 - **Local forgery.** The receipt and journal are files inside the instance. Someone with write access who changes both consistently (a receipt and journal digests that agree) passes the binding checks. The audit still catches such a forgery where something independent contradicts it:
