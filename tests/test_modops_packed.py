@@ -25,15 +25,18 @@ TRANSLATION = "Interface/Translations/Foo_english.txt"
 PLUGIN = b"TES4" + b"\0" * 20
 
 
-def synthetic_bsa(members, version=105, compressed=False, embedded=False):
+def synthetic_bsa(members, version=105, compressed=False, embedded=False, *, aliases=None):
     """Tiny BSA writer: sorted lookup hashes, real folder offsets, and optional embedded paths.
 
-    Compression is v104 zlib only. lookup_hash supplies format identity, not path
-    canonicalization: every model key below still goes through modops.ni_key.
+    Compression is v104 zlib only. aliases maps a member path to another member whose
+    entire data span it shares, including any embedded name (no alias chains).
+    lookup_hash supplies format identity, not path canonicalization: every model key
+    below still goes through modops.ni_key.
     """
     if version not in (104, 105) or (compressed and version != 104):
         raise ValueError("fixture supports stored v104/v105 or zlib v104")
-    folders = {}
+    aliases = {path.replace("/", "\\"): source.replace("/", "\\") for path, source in (aliases or {}).items()}
+    folders, spans = {}, {}
     for path, data in members.items():
         folder, name = path.replace("/", "\\").rsplit("\\", 1)
         span = struct.pack("<I", len(data)) + zlib.compress(data) if compressed else data
@@ -41,6 +44,9 @@ def synthetic_bsa(members, version=105, compressed=False, embedded=False):
             raw_name = (folder + "\\" + name).encode("ascii")
             span = bytes([len(raw_name)]) + raw_name + span
         folders.setdefault(folder, []).append((name, span))
+        spans[folder + "\\" + name] = span
+    if any(path not in spans or source not in spans or source in aliases for path, source in aliases.items()):
+        raise ValueError("fixture aliases must refer directly to a non-alias member")
     ordered = [(folder, sorted(rows, key=lambda row: codec.lookup_hash(row[0], True)))
                for folder, rows in sorted(folders.items(), key=lambda row: codec.lookup_hash(row[0], False))]
     names = b"".join(name.encode("ascii") + b"\0" for _, rows in ordered for name, _ in rows)
@@ -52,6 +58,7 @@ def synthetic_bsa(members, version=105, compressed=False, embedded=False):
     head = struct.pack("<4s7I2H", b"BSA\0", version, 36, flags, len(ordered), len(members),
                        folder_names, len(names), 0, 0)
     records, blocks, payload = bytearray(), bytearray(), bytearray()
+    shared = {}
     for folder, rows in ordered:
         folder_hash = codec.lookup_hash(folder, False)
         # Stored folder offset is its name-block start PLUS the entire file-name-block length.
@@ -61,9 +68,14 @@ def synthetic_bsa(members, version=105, compressed=False, embedded=False):
             records += struct.pack("<QIIII", folder_hash, len(rows), 0, block_at + len(names), 0)
         raw_folder = folder.encode("ascii") + b"\0"
         block = bytearray(bytes([len(raw_folder)]) + raw_folder)
-        for name, span in rows:
-            block += struct.pack("<QII", codec.lookup_hash(name, True), len(span), data_at + len(payload))
-            payload += span
+        for name, _ in rows:
+            path = folder + "\\" + name
+            source = aliases.get(path, path)
+            if source not in shared:
+                span = spans[source]
+                shared[source] = (len(span), data_at + len(payload))
+                payload += span
+            block += struct.pack("<QII", codec.lookup_hash(name, True), *shared[source])
         block_at += len(block)
         blocks += block
     return head + bytes(records) + bytes(blocks) + names + bytes(payload)
@@ -111,6 +123,145 @@ class ArchiveCodecTests(unittest.TestCase):
         for version, compressed in ((105, False), (104, True)):
             with self.subTest(version=version):
                 self.round_trip(version, compressed=compressed, embedded=True)
+
+    def test_exact_data_alias_round_trip(self):
+        alias = "Interface/Translations/Alias_english.txt"
+        data = b"$Foo\tHello\n" * 20
+        for version, compressed in ((104, True), (105, False)):
+            with self.subTest(version=version):
+                raw = synthetic_bsa({TRANSLATION: data, alias: data}, version, compressed,
+                                    aliases={alias: TRANSLATION})
+                digest = hashlib.sha256(raw).hexdigest()
+                scan = codec.scan_archive(io.BytesIO(raw), len(raw), lambda *_: None)
+                self.assertEqual(len(scan.members), 2)
+                self.assertEqual(len({(m.offset, m.stored, m.compressed) for m in scan.members}), 1)
+                self.assertTrue(all(m.compressed == compressed for m in scan.members))
+                bound = codec.scan_archive(io.BytesIO(raw), len(raw), lambda *_: None, expected_sha256=digest)
+                self.assertEqual(set(bound.by_key), set(scan.by_key))
+                _, extracted = codec.extract_members(io.BytesIO(raw), len(raw), digest, scan.by_key,
+                                                      lambda *_: None, codec.Budget())
+                self.assertEqual(extracted, {path.replace("/", "\\").casefold(): data for path in (TRANSLATION, alias)})
+
+    def test_exact_data_alias_embedded_name_mismatch_is_refused(self):
+        alias = "Interface/Translations/Alias_english.txt"
+        source_key, alias_key = (path.replace("/", "\\").casefold() for path in (TRANSLATION, alias))
+        data = b"$Foo\tHello\n"
+        for version, compressed in ((104, True), (105, False)):
+            with self.subTest(version=version):
+                raw = synthetic_bsa({TRANSLATION: data, alias: data}, version, compressed, embedded=True,
+                                    aliases={alias: TRANSLATION})
+                digest = hashlib.sha256(raw).hexdigest()
+                scan = codec.scan_archive(io.BytesIO(raw), len(raw), lambda *_: None, expected_sha256=digest)
+                self.assertEqual(set(scan.by_key), {source_key, alias_key})
+                _, extracted = codec.extract_members(io.BytesIO(raw), len(raw), digest, [source_key],
+                                                      lambda *_: None, codec.Budget())
+                self.assertEqual(extracted, {source_key: data})
+                for keys in ([alias_key], [source_key, alias_key]):
+                    with self.subTest(keys=keys), self.assertRaises(codec.CodecError) as caught:
+                        codec.extract_members(io.BytesIO(raw), len(raw), digest, keys, lambda *_: None, codec.Budget())
+                    self.assertEqual(caught.exception.code, "MEMBER_NAME")
+
+    def test_non_alias_overlaps_are_refused(self):
+        alias = "Interface/Translations/Alias_english.txt"
+        for version, compressed in ((104, True), (105, False)):
+            raw = synthetic_bsa({TRANSLATION: b"x" * 100, alias: b"x" * 100}, version, compressed,
+                                aliases={alias: TRANSLATION})
+            scan = codec.scan_archive(io.BytesIO(raw), len(raw), lambda *_: None)
+            member = scan.members[1]
+            # These fixtures have one folder; edit only the second record's size/offset.
+            record_at = 36 + (16 if version == 104 else 24) + 1 + len("Interface\\Translations") + 1 + 16
+            cases = (("same offset, shorter size", member.size_field - 1, member.offset),
+                     ("offset inside span", member.size_field - 1, member.offset + 1),
+                     ("compression differs", member.size_field ^ codec.FILE_SIZE_TOGGLE, member.offset))
+            for label, size_field, offset in cases:
+                changed = bytearray(raw)
+                struct.pack_into("<II", changed, record_at + 8, size_field, offset)
+                digest = hashlib.sha256(changed).hexdigest()
+                for extract in (False, True):
+                    with self.subTest(version=version, case=label, extract=extract), self.assertRaises(codec.CodecError) as caught:
+                        if extract:
+                            codec.extract_members(io.BytesIO(changed), len(changed), digest, scan.by_key,
+                                                  lambda *_: None, codec.Budget())
+                        else:
+                            codec.scan_archive(io.BytesIO(changed), len(changed), lambda *_: None)
+                    self.assertEqual(caught.exception.code, "ARCHIVE_SPAN")
+                    self.assertEqual(str(caught.exception), "file data spans overlap or alias")
+
+    def test_exact_data_alias_extraction_across_chunks(self):
+        alias = "Interface/Translations/Alias_english.txt"
+        data = b"$Foo\tHello\n" * 20
+        for version, compressed in ((104, True), (105, False)):
+            with self.subTest(version=version), mock.patch.object(codec, "CHUNK", 7):
+                raw = synthetic_bsa({TRANSLATION: data, alias: data}, version, compressed,
+                                    aliases={alias: TRANSLATION})
+                scan = codec.scan_archive(io.BytesIO(raw), len(raw), lambda *_: None)
+                self.assertGreater(scan.members[0].stored, codec.CHUNK)
+                _, extracted = codec.extract_members(io.BytesIO(raw), len(raw), hashlib.sha256(raw).hexdigest(),
+                                                      scan.by_key, lambda *_: None, codec.Budget())
+                self.assertEqual(extracted, {key: data for key in scan.by_key})
+
+    def test_v105_alias_extraction_preserves_full_span_at_default_chunk_size(self):
+        alias = "Interface/Translations/Alias_english.txt"
+        other = "Interface/Translations/Other_english.txt"
+        data = bytes(range(256)) * (codec.CHUNK // 256 + 1)
+        members = {TRANSLATION: data, alias: data, other: b"independent payload"}
+        raw = synthetic_bsa(members, 105, aliases={alias: TRANSLATION})
+        scan = codec.scan_archive(io.BytesIO(raw), len(raw), lambda *_: None)
+        member = scan.by_key[alias.replace("/", "\\").casefold()]
+        self.assertLess(member.offset // codec.CHUNK, (member.offset + member.stored - 1) // codec.CHUNK)
+        _, extracted = codec.extract_members(io.BytesIO(raw), len(raw), hashlib.sha256(raw).hexdigest(),
+                                              scan.by_key, lambda *_: None, codec.Budget())
+        for path, expected in members.items():
+            with self.subTest(path=path):
+                actual = extracted[path.replace("/", "\\").casefold()]
+                self.assertEqual(len(actual), len(expected), "stored v105 aliases must not be silently truncated")
+                self.assertEqual(actual, expected)
+
+    def test_exact_data_alias_extraction_only_second_alias(self):
+        alias = "Interface/Translations/Zzz_english.txt"
+        data = b"$Foo\tHello\n" * 20
+        for version, compressed in ((104, True), (105, False)):
+            with self.subTest(version=version), mock.patch.object(codec, "CHUNK", 7):
+                raw = synthetic_bsa({TRANSLATION: data, alias: data}, version, compressed,
+                                    aliases={alias: TRANSLATION})
+                scan = codec.scan_archive(io.BytesIO(raw), len(raw), lambda *_: None)
+                first, second = sorted(scan.by_key)
+                self.assertEqual(second, alias.replace("/", "\\").casefold())
+                self.assertEqual((scan.by_key[first].offset, scan.by_key[first].stored),
+                                 (scan.by_key[second].offset, scan.by_key[second].stored))
+                stored = scan.by_key[second].stored
+                self.assertGreater(stored, codec.CHUNK)
+                budget = codec.Budget(members=1, extracted=stored)
+                _, extracted = codec.extract_members(io.BytesIO(raw), len(raw), hashlib.sha256(raw).hexdigest(),
+                                                      [second], lambda *_: None, budget)
+                self.assertEqual(extracted, {second: data})
+                self.assertEqual((budget.members, budget.extracted), (0, 0))
+
+    def test_exact_data_alias_budget_remains_per_requested_member(self):
+        alias = "Interface/Translations/Alias_english.txt"
+        data = b"$Foo\tHello\n" * 20
+        for version, compressed in ((104, True), (105, False)):
+            with self.subTest(version=version), mock.patch.object(codec, "CHUNK", 7):
+                raw = synthetic_bsa({TRANSLATION: data, alias: data}, version, compressed,
+                                    aliases={alias: TRANSLATION})
+                scan = codec.scan_archive(io.BytesIO(raw), len(raw), lambda *_: None)
+                digest = hashlib.sha256(raw).hexdigest()
+                keys = sorted(scan.by_key)
+                stored = scan.by_key[keys[0]].stored
+                budget = codec.Budget(members=2, extracted=2 * stored)
+                # Duplicate requests are deduplicated, but distinct member keys each reserve their stored size.
+                _, extracted = codec.extract_members(io.BytesIO(raw), len(raw), digest, keys + [keys[-1]],
+                                                      lambda *_: None, budget)
+                self.assertEqual(extracted, {key: data for key in keys})
+                self.assertEqual((budget.members, budget.extracted), (0, 0))
+                for members, allowance in ((1, 2 * stored), (2, 2 * stored - 1)):
+                    with self.subTest(members=members, allowance=allowance), \
+                            mock.patch.object(codec, "_member_bytes", wraps=codec._member_bytes) as decode:
+                        with self.assertRaises(codec.CodecError) as caught:
+                            codec.extract_members(io.BytesIO(raw), len(raw), digest, keys, lambda *_: None,
+                                                  codec.Budget(members=members, extracted=allowance))
+                        self.assertEqual(caught.exception.code, "ARCHIVE_BUDGET")
+                        decode.assert_not_called()
 
     def test_extract_refuses_changed_digest(self):
         raw = synthetic_bsa({TRANSLATION: b"$Foo\tHello\n"})

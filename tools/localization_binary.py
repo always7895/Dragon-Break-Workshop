@@ -720,11 +720,13 @@ def _parse_meta(fields, meta: bytes, size: int) -> Archive:
         if offset < meta_len or offset + stored > size:
             fail("ARCHIVE_SPAN", "file data lies inside the metadata or outside the archive")
         members.append(member)
-    previous = 0
-    for member in sorted((m for m in members if m.stored), key=lambda m: m.offset):
-        if member.offset < previous:
+    previous = None
+    for member in sorted((m for m in members if m.stored), key=lambda m: (m.offset, m.stored)):
+        span = (member.offset, member.stored, member.compressed)
+        # Bethesda/BSArch "share data" permits exact aliases, not other overlaps.
+        if previous is not None and member.offset < previous[0] + previous[1] and span != previous:
             fail("ARCHIVE_SPAN", "file data spans overlap or alias")
-        previous = member.offset + member.stored
+        previous = span
     return Archive(version, flags, members, meta_len, size, meta_len)
 
 
@@ -745,6 +747,7 @@ def _member_bytes(archive: Archive, member: Member, span: bytes) -> bytes:
         if not span or 1 + span[0] > len(span):
             fail("MEMBER_NAME", "embedded name runs past the member")
         embedded = _ascii(span[1:1 + span[0]], "embedded member name").replace("/", "\\")
+        # Exact data aliases still fail closed when the shared embedded name differs from this member's path.
         if embedded.casefold() != member.key:
             fail("MEMBER_NAME", "embedded name differs from the member path")
         pos = 1 + span[0]
@@ -781,9 +784,11 @@ def extract_members(fobj, size: int, expected_sha256: str, keys, charge, budget:
         member = archive.by_key.get(key)
         if member is None:
             fail("ARCHIVE_MISSING", "a selected member is not in the archive")
+        # Preserve the per-requested-member bound, even when aliases share one capture below.
         budget.take(member.stored)
         wanted.append(member)
     wanted.sort(key=lambda m: m.offset)
+    requested_spans = sorted({(m.offset, m.stored) for m in wanted})
     charge(size, "archive contents")
     digest, pos, index, buffers, spans = hashlib.sha256(), 0, 0, {}, {}
     fobj.seek(0)
@@ -795,19 +800,23 @@ def extract_members(fobj, size: int, expected_sha256: str, keys, charge, budget:
             fail("ARCHIVE_CHANGED", "archive metadata changed between its two readings")
         digest.update(chunk)
         end = pos + len(chunk)
-        while index < len(wanted):
-            member = wanted[index]
-            if member.offset >= end and member.stored:
+        while index < len(requested_spans):
+            span = requested_spans[index]
+            offset, stored = span
+            if offset >= end and stored:
                 break
-            lo, hi = max(member.offset, pos), min(member.offset + member.stored, end)
+            lo, hi = max(offset, pos), min(offset + stored, end)
             if lo < hi:
-                buffers.setdefault(member.key, bytearray()).extend(chunk[lo - pos:hi - pos])
-            if member.offset + member.stored <= end:
-                spans[member.key] = bytes(buffers.pop(member.key, b""))
+                buffers.setdefault(span, bytearray()).extend(chunk[lo - pos:hi - pos])
+            if offset + stored <= end:
+                captured = buffers.pop(span, b"")
+                if len(captured) != stored:
+                    fail("ARCHIVE_CHANGED", "captured member span differs from its stored size")
+                spans[span] = bytes(captured)
                 index += 1
             else:
                 break
         pos = end
-    if fobj.read(1) or digest.hexdigest() != expected_sha256 or index != len(wanted):
+    if fobj.read(1) or digest.hexdigest() != expected_sha256 or index != len(requested_spans):
         fail("ARCHIVE_CHANGED", "archive bytes differ from the bound SHA-256")
-    return archive, {m.key: _member_bytes(archive, m, spans[m.key]) for m in wanted}
+    return archive, {m.key: _member_bytes(archive, m, spans[(m.offset, m.stored)]) for m in wanted}
