@@ -173,6 +173,29 @@ class MaterializePackedAuditGateTests(unittest.TestCase):
         self.gi.update(blocker_count=1, container_blocker_count=1)
         self.assert_generation_refused()
 
+    def test_refuses_incomplete_uncapped_blocker_display(self):
+        # private-evidence/reviews/p3-cleanup-20261006/TASK.md item 3:
+        # exact counts and a unique receipt-bound subset must also have the audit's display length.
+        listed = list(self.gi["blockers"])
+        for shown in (0, 1):
+            with self.subTest(shown=shown):
+                self.gi["blockers"] = listed[:shown]
+                self.assert_generation_refused()
+        self.gi["blockers"] = listed
+        self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=True))
+
+    def test_refuses_capped_blocker_display_with_wrong_length(self):
+        self.use_many_containers()
+        listed = sorted(self.blocker(mod["folder"], rel) for mod in self.receipt["mods"]
+                        for rel in mod["inventory"]["files"])
+        self.assertEqual(len(listed), self.gi["blocker_count"])
+        for shown in (0, modops.AUDIT_SHOWN - 1, modops.AUDIT_SHOWN + 1, len(listed)):
+            with self.subTest(shown=shown):
+                self.gi["blockers"] = listed[:shown]
+                self.assert_generation_refused()
+        self.gi["blockers"] = listed[:modops.AUDIT_SHOWN]
+        self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=True))
+
     def test_refuses_inconsistent_total_count(self):
         self.gi["blocker_count"] = 3
         self.assert_generation_refused()

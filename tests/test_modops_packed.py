@@ -185,7 +185,7 @@ class ArchiveCodecTests(unittest.TestCase):
                         else:
                             codec.scan_archive(io.BytesIO(changed), len(changed), lambda *_: None)
                     self.assertEqual(caught.exception.code, "ARCHIVE_SPAN")
-                    self.assertEqual(str(caught.exception), "file data spans overlap or alias")
+                    self.assertEqual(str(caught.exception), "file data spans overlap without being an exact alias")
 
     def test_exact_data_alias_extraction_across_chunks(self):
         alias = "Interface/Translations/Alias_english.txt"

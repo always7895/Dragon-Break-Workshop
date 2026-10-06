@@ -18350,7 +18350,7 @@ def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict, packed_i
     gi = doc.get("generation_inputs", {})
     if not isinstance(gi, dict):
         raise ModopsError("MATERIALIZE_GENERATION_BLOCKER", "generation-input diagnostics are not a mapping")
-    # Exact counts cover the full audit; its bounded display need only be a unique, exact subset.
+    # Exact counts cover the full audit; its bounded display must have the expected length and be a unique, exact subset.
     expected_blockers = {
         f"container input unresolved: {mod['folder']}/{rel}; archive contents are not inventoried as loose generator inputs"
         for mod in receipt.get("mods", []) for rel in mod.get("inventory", {}).get("files", {})
@@ -18363,6 +18363,7 @@ def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict, packed_i
         or other_count != 0 or container_count != len(expected_blockers)
         or gi.get("blocker_count") != container_count + other_count
         or not isinstance(listed, list) or not all(isinstance(item, str) for item in listed)
+        or len(listed) != min(gi["blocker_count"], AUDIT_SHOWN)
         or len(set(listed)) != len(listed) or not set(listed).issubset(expected_blockers)
         or not isinstance(truncated, list) or not all(isinstance(item, str) for item in truncated)
         or truncated != sorted(set(truncated))

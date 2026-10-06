@@ -221,6 +221,10 @@ BASELINE_SOURCE_SHA256 = {
         "55af43c7d5e92e79e4ca289c1858dfa6db576210ed0e1ad99d4ee0a2a193486e",
     "tm_observe_state":
         "2bc091f284d827de8f39d0e68a53b7018800d679f9d234602a2645af8051fd3b",
+    # First pin (no historical baseline): private-evidence/reviews/p3-cleanup-20261006/TASK.md item 1.
+    # Enroll the helper here because the unchanged-code test iterates this table's names.
+    "tm_overlap_relevant":
+        "35ac7bc00de826d2e081757b8a9a608bf62ac299ef8f7fc2ebfe951c32f9e2e8",
     "tm_output_dirs":
         "013fd8cf0db1eff53746e898041e3fec8f9ace43e21484e8a38e310bcc4c359b",
     "tm_outroot_ancestry_guard":
@@ -296,7 +300,10 @@ REVIEWED_SOURCE_SHA256 = {
     # Prior D2-R2 pin: 078b74f635d82f447cceb13a6474bbd67da77139b1508eaf5c852d841dd58d09.
     # private-evidence/reviews/overlap-relevance-d2-20261006/PLAN.md + PLAN-R2.md + PLAN-R3.md:
     # receipt-derived materialization relevance; both truncation notices require the corresponding complete proof.
-    "tm_audit_gate": "5f306551a55e9017e715d0ea97b18f7d0ce58371ad37c0c92aa705eddb6d5567",
+    # Prior D2-R3 pin: 5f306551a55e9017e715d0ea97b18f7d0ce58371ad37c0c92aa705eddb6d5567.
+    # private-evidence/reviews/e2e-tests-t1-20261006/REREVIEW.md P3-a;
+    # private-evidence/reviews/p3-cleanup-20261006/TASK.md item 3: require the exact bounded blocker display length.
+    "tm_audit_gate": "6bbd53ce91925729188d474e599307bdd7603d4dd5865abcea298e4563920ff1",
     # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: source schemas/blocks;
     # generation-packed-m2-20261006/RESULT.md: packed-gap deduplication.
     "tm_build_receipt": "000d3dcbbd54fbec536154221c668b1c95a179b32af46864e0ffd76b81daedfb",
@@ -304,6 +311,9 @@ REVIEWED_SOURCE_SHA256 = {
     "tm_identity": "1a33abd8364e84216d1b4c6d693f76f6bf3c5bddf4ad96590cd7da28fbb952bc",
     # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: game observation/packed capture.
     "tm_nested_audit": "614a356702b78d81de1067e28d31d98d05aa05d9f13ff66e803d1d9b7e24e1fd",
+    # private-evidence/reviews/overlap-relevance-d2-20261006/CODE-REVIEW.md P3-1;
+    # private-evidence/reviews/p3-cleanup-20261006/TASK.md item 1: pin the relevance helper.
+    "tm_overlap_relevant": "35ac7bc00de826d2e081757b8a9a608bf62ac299ef8f7fc2ebfe951c32f9e2e8",
     # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: game-root/packed-option guards.
     "tm_preflight_destinations": "a5dd1a4d5767a6ce4c36674447973e757cb8b53b77f293bf0d2fc51ced92ff93",
     # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: provider kinds/packed classification.

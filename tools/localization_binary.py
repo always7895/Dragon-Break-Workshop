@@ -14,9 +14,9 @@ Supported:
 
 Not supported, always refused with a CodecError and never guessed: BSA v103/v10x other than 104/105, Xbox (big-endian)
 and XMem archives, archives without directory or file names, unknown flag bits, LZ4 dictionaries, legacy and skippable
-frames, concatenated frames, trailing bytes, offsets or sizes that do not fit, overlapping file data, duplicate or
-unsafe names, root-level members, non-ASCII names, and string tables whose directory, data size, ids, terminators or
-coverage are inconsistent.
+frames, concatenated frames, trailing bytes, offsets or sizes that do not fit, duplicate or unsafe names, root-level
+members, non-ASCII names, and string tables whose directory, data size, ids, terminators or coverage are inconsistent.
+Exact shared file-data spans (same offset, stored size and compression) are accepted; every other overlap is refused.
 
 BSA lookup identity is verified, not trusted from the name tables alone: the stored folder offset must be the folder's name
 block start plus the file-name-block length (wbBSArchive.pas), every folder hash and file hash must equal the TES5 hash
@@ -725,7 +725,7 @@ def _parse_meta(fields, meta: bytes, size: int) -> Archive:
         span = (member.offset, member.stored, member.compressed)
         # Bethesda/BSArch "share data" permits exact aliases, not other overlaps.
         if previous is not None and member.offset < previous[0] + previous[1] and span != previous:
-            fail("ARCHIVE_SPAN", "file data spans overlap or alias")
+            fail("ARCHIVE_SPAN", "file data spans overlap without being an exact alias")
         previous = span
     return Archive(version, flags, members, meta_len, size, meta_len)
 

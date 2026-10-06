@@ -52,8 +52,9 @@ Run `zhtw-check --packed` on the live profile before enabling `zhtw_packed`.
 
 - Loose copies always beat packed copies. Same-named top-level `.bsa` files use MO2 mod priority;
   packed translation paths use plugin load order, not mod priority. Association uses the plugin stem
-  or `<plugin stem> - Textures`. Two active associations, or two archives of one plugin supplying the
-  same path, produce `ZHTW_PACKED_AMBIGUOUS`: those packed copies supply neither a winner nor lost keys.
+  or `<plugin stem> - Textures`. An active (starred) plugin with no enabled-mod or game-Data provider (`plugin missing`),
+  two active associations, or two archives of one plugin supplying the same path produce
+  `ZHTW_PACKED_AMBIGUOUS`: those packed copies supply neither a winner nor lost keys.
   Unambiguous packed copies sit below loose copies for authority/lost-key recovery and respect
   `translation_overlays`/`translation_mod`. The base-game `translate_english.txt` authority is retained.
 - The shared `plugins-check` load-list helper uses its existing local five masters (Skyrim, Update,
