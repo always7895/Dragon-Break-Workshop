@@ -146,7 +146,7 @@ def identify_archive(args: dict) -> dict:
         "query($md5: String!) { fileHash(md5: $md5) { fileName fileSize gameId modFile { fileId name version category modId mod { name } } } }",
         {"md5": md5.lower()})
     hits = [h for h in data.get("fileHash") or [] if str(h.get("gameId")) == str(modops.NEXUS_GAME_ID)]
-    return {"md5": md5.lower(), "matches": [{"archive": h.get("fileName"), "mod_id": (h.get("modFile") or {}).get("modId"),
+    return {"md5": md5.lower(), "matches": [{"archive": h.get("fileName"), "fileSize": h.get("fileSize"), "mod_id": (h.get("modFile") or {}).get("modId"),
                                              "mod": ((h.get("modFile") or {}).get("mod") or {}).get("name"),
                                              "file_id": (h.get("modFile") or {}).get("fileId"), "file": (h.get("modFile") or {}).get("name"),
                                              "version": (h.get("modFile") or {}).get("version"),

@@ -67,6 +67,51 @@ with the user's write access. `amendment_bound` binds text in an unsigned HEAD c
 not authenticated owner identity. The exclusion ledger's checksum detects corruption,
 not authorship.
 
+### S2 supply gates (not wired into the pipeline)
+
+`python -B tools/modops.py autonomy-inspect --archive PATH [--nexus-mod N --nexus-file N] [--scan] [--json OUT]`
+inspects its own temporary quarantine copy and checks the original's hash before and after.
+This is **diagnostic only; not admission evidence**: identity and scan outcomes are reported
+separately, and inspection still runs. The last line is `INSPECT=PASS|EXCLUDE`; completed
+inspection exits 0 even for EXCLUDE, internal errors or changed original bytes exit 1,
+and usage errors exit 2 (never 3). JSON output must be a new file. No installation or
+consent change occurs. Optional Nexus identification uses public GraphQL; optional
+Defender scanning writes MpCmdRun.log, and PowerShell Add-Type can write temporary files.
+The diagnostic never deletes the original or deletes on a threat result.
+
+The separate admission gate requires a marked, single-link quarantine copy, a matching
+recorded SHA256, a completed clean Defender scan and archive inspection, then re-hashes
+before returning. Unknown-hash Nexus copies stop at `IDENTIFIED_AWAITING_REBIND` without
+listing or extraction; S3 must bind the identified bytes through review → catalogue →
+re-plan before inspection. Nexus MD5 is **identity only**, not cryptographic integrity;
+the download transport was not observed. `fileSize` is recorded but not compared because
+its GraphQL unit is not established in the toolkit. Premium route permission is not
+Premium entitlement. Nexus retries still need S3's shared network-budget wrapper.
+
+Only allowlisted data extensions pass. Nested archives, BA2, FOMOD scripts and unsafe
+FOMOD destinations refuse, including extension-changing file renames and BSA destinations
+without a listed, inspected BSA source. Namespaced file/folder directives refuse because
+the installer does not model them. BSA/BA2 magic under another extension gives
+`DISGUISED_ARCHIVE`: ZIP member headers are checked within the listing limits; 7z/RAR
+checks only members already extracted for inspection, never extra members for this check.
+ZIP/7z/RAR use installer path/count/expansion/ratio limits (200,000
+entries, 64 GiB expanded, ratio 1000; native runs 1800 seconds); at most 64 BSAs are indexed
+with a 96 MiB aggregate metadata budget. BSA indexing proves member names, not decoded
+payload safety. Defender's signature version must be present and unchanged; a scan is
+**not proof of safety**, and content beyond Defender's archive limits may not be scanned.
+Native, Papyrus and SWF code is excluded by default; a native-code source allowlist entry
+still gives `CODE_REVIEW_REQUIRED`, never automated PASS. "No code" does not mean "no
+behaviour change": SPID/BOS/KID INIs, OAR JSON conditions, console batch TXT files and
+plugins attaching existing scripts can drive engines already installed.
+
+Gate PASS covers acquisition/personal installation only. Modification/translation is
+always UNKNOWN (prohibited downstream) in S2, even with an owner allowlist entry;
+redistribution is always excluded. The SPDX table lists **allowlistable licences**, not
+permission grants. Modification needs a later evidence-bearing owner allowlist schema
+bound to the exact release and affected files; current bare source entries grant nothing.
+S3 must also re-check the final FOMOD placement map before staging. All autonomy paths
+remain off pending the owner amendment and subsequent wiring/qualification.
+
 ## Packed translation files (existing modlist)
 
 `zhtw-check --packed` and `zhtw-queue export|import --packed` opt into mod BSA MCM/UI text

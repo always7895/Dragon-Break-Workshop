@@ -347,6 +347,17 @@ class UnchangedCodeTests(unittest.TestCase):
         # private-evidence/reviews/materializer-packed-20261006/RESULT.md: game-root and packed-option guards.
         # Keep the historical pin; admit only this exact later body.
         reviewed = {"tm_preflight_destinations": "a5dd1a4d5767a6ce4c36674447973e757cb8b53b77f293bf0d2fc51ced92ff93"}
+        # private-evidence/reviews/autonomy-s2-20261007: pin the new inspection adapters, then mechanically undo only
+        # the extracted ZIP listing and keyword-only disk switch to require the ORIGINAL historical digests too.
+        inspection_adapters = {
+            "ni_extract_zip": "29867d8f655495219802324d2c6ffa4e601a3af70ce05b8f242559cd9d374604",
+            "ni_limits": "eb8344dac73ab89c61a3808f21db54af691b6eb97b32dfd2dbd0646626c1b7c0",
+        }
+        # The moved guard predicates stay pinned in their new homes (same review).
+        for name, digest in (("ni_zip_members", "8ccf18c8a26d26acd8e30d482f6646ad519f3cf984707b17745e7a4d05f8091c"),
+                             ("ni_fomod_xml", "7c720588833a2c8f24397aa567e8103c43b8e1076277f1c4ab76e0cf70947b37")):
+            with self.subTest(name):
+                self.assertEqual(self.segment(name), digest)
         for name, digest in UNCHANGED_SOURCE_SHA256.items():
             with self.subTest(name):
                 text = ast.get_source_segment(self.source, self.nodes[name])
@@ -357,6 +368,19 @@ class UnchangedCodeTests(unittest.TestCase):
                         text = text.replace("_acq_io(" + argument + ")", argument)
                     if name == "ni_archive":
                         text = text.replace("  # internal archive I/O only; receipt/report paths retain their ordinary spelling", "")
+                if name in inspection_adapters:
+                    self.assertEqual(sha(text.encode("utf-8")), inspection_adapters[name])
+                    if name == "ni_limits":
+                        text = text.replace(", *, disk: bool = True", "").replace("disk and ", "")
+                    else:
+                        listing = ast.get_source_segment(self.source, self.nodes["ni_zip_members"])
+                        # Omit the declaration, docstring, infos assignment and return; re-indent the pinned guard body.
+                        inline = "\n".join("        " + line for line in listing.splitlines()[3:-1])
+                        inline = inline.replace("archive_size, lim, where, work, disk=check_disk",
+                                                "archive.stat().st_size, lim, where, work")
+                        call = "            entries, total = ni_zip_members(z, lim, where, work, archive_size=archive.stat().st_size)"
+                        self.assertEqual(text.count(call), 1)
+                        text = text.replace(call, inline)
                 self.assertEqual(sha(text.encode("utf-8")), reviewed.get(name, digest))
 
     def test_the_three_changed_functions_differ_from_their_pre_change_text(self):

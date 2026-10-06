@@ -113,7 +113,7 @@ def toolkit_sibling(name):
     """Load only a named bundled sibling, even under embedded Python's isolated ._pth."""
     import importlib.util
     if name not in ("nexus_mcp", "semantic_patch", "candidate_sources", "candidate_research", "candidate_review", "trial_localization", "artifact_intake",
-                    "container_layer", "localization_binary", "localization_inline", "localization_inline_intent", "generation_native", "generation_output", "generation_execution", "generation_package", "generation_host", "native_admission", "native_archive", "native_intent", "admission_continuation", "font_coverage", "trial_qa_native", "autonomy"):
+                    "container_layer", "localization_binary", "localization_inline", "localization_inline_intent", "generation_native", "generation_output", "generation_execution", "generation_package", "generation_host", "native_admission", "native_archive", "native_intent", "admission_continuation", "font_coverage", "trial_qa_native", "autonomy", "autonomy_supply"):
         raise ValueError("unsupported toolkit sibling")
     path = Path(__file__).resolve().with_name(name + ".py")
     module_key = "_modops_bundled_" + name
@@ -14460,7 +14460,7 @@ def ni_layout(entries, where: str):
         ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {files[clash[0]][:120]!r} is both a file and a folder")
 
 
-def ni_limits(total: int, count: int, size: int, lim, where: str, work: Path, copies: int = 2, what: str = "unpacked"):
+def ni_limits(total: int, count: int, size: int, lim, where: str, work: Path, copies: int = 2, what: str = "unpacked", *, disk: bool = True):
     """copies=2 before unpacking (the unpacked tree and its staged copy); copies=1 before staging the installer's mapping,
     which can place one unpacked file at many destinations."""
     if count > lim.max_files:
@@ -14470,7 +14470,7 @@ def ni_limits(total: int, count: int, size: int, lim, where: str, work: Path, co
         ni_fail("INSTALL_ARCHIVE_LIMIT", f"{where}: {total} bytes {what}, more than --max-extract-mib allows")
     if total > max(size, 1) * lim.max_ratio:
         ni_fail("INSTALL_ARCHIVE_LIMIT", f"{where}: {total} bytes {what} from {size}, beyond --max-ratio {lim.max_ratio}")
-    if shutil.disk_usage(win_long(work)).free - lim.reserve < copies * total:
+    if disk and shutil.disk_usage(win_long(work)).free - lim.reserve < copies * total:
         ni_fail("INSTALL_DISK_SPACE", f"{where}: writing {total} bytes {what}" + (" twice" if copies == 2 else "")
                 + " would leave less than the --min-free-mib reserve free")
 
@@ -14493,6 +14493,24 @@ def ni_mkdirs(root: Path, parts, made: set):
     return cur
 
 
+def ni_zip_members(z, lim, where, work, *, archive_size, check_disk=True):
+    """Shared listing validation; inspection skips only the disk check, not limits or layout."""
+    infos = z.infolist()
+    entries, total = [], 0
+    for info in infos:
+        mode = info.external_attr >> 16
+        if info.flag_bits & 0x1:
+            ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {info.filename[:120]!r} is encrypted")
+        if stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR) or (info.external_attr & 0x440):
+            ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {info.filename[:120]!r} is a link, device or reparse entry")
+        parts = ni_member(info.filename, where)
+        entries.append((parts, info.is_dir()))
+        total += 0 if info.is_dir() else info.file_size
+    ni_limits(total, len(infos), archive_size, lim, where, work, disk=check_disk)
+    ni_layout(entries, where)
+    return entries, total
+
+
 def ni_extract_zip(archive: Path, dest: Path, lim, where: str, work: Path):
     """Extract a zip with Python's zipfile after checking every entry: no link, device or encrypted entry, no unsafe or
     colliding path, entry count, unpacked size and ratio within limits. Files are created new and their bytes counted."""
@@ -14500,18 +14518,7 @@ def ni_extract_zip(archive: Path, dest: Path, lim, where: str, work: Path):
     try:
         with zipfile.ZipFile(archive) as z:
             infos = z.infolist()
-            entries, total = [], 0
-            for info in infos:
-                mode = info.external_attr >> 16
-                if info.flag_bits & 0x1:
-                    ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {info.filename[:120]!r} is encrypted")
-                if stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR) or (info.external_attr & 0x440):
-                    ni_fail("INSTALL_ARCHIVE_UNSAFE", f"{where}: {info.filename[:120]!r} is a link, device or reparse entry")
-                parts = ni_member(info.filename, where)
-                entries.append((parts, info.is_dir()))
-                total += 0 if info.is_dir() else info.file_size
-            ni_limits(total, len(infos), archive.stat().st_size, lim, where, work)
-            ni_layout(entries, where)
+            entries, total = ni_zip_members(z, lim, where, work, archive_size=archive.stat().st_size)
             made, written = set(), 0
             for info, (parts, is_dir) in zip(infos, entries):
                 if is_dir:
@@ -14773,6 +14780,18 @@ def ni_data_root(x: Path) -> Path:
     return x
 
 
+def ni_fomod_xml(data: bytes):
+    """The installer's bounded, DTD/entity-free XML reader, also used by inspection."""
+    if len(data) > NI_XML_LIMIT:
+        ni_fail("INSTALL_FOMOD_INVALID", "fomod/ModuleConfig.xml is missing or larger than 4 MiB")
+    if any(mark.encode(enc) in data for mark in ("<!DOCTYPE", "<!ENTITY") for enc in ("utf-8", "utf-16-le", "utf-16-be")):
+        ni_fail("INSTALL_FOMOD_INVALID", "fomod/ModuleConfig.xml declares a DTD or entities")
+    try:
+        return ET.fromstring(data)
+    except (ET.ParseError, ValueError) as exc:
+        ni_fail("INSTALL_FOMOD_INVALID", f"fomod/ModuleConfig.xml is not readable XML ({str(exc)[:160]})")
+
+
 def ni_fomod(base: Path, answers: list, runtime: str) -> list:
     """[(dest parts, source path)] a FOMOD installer places, using exactly the plan's answers (fomod_plan strict mode).
     DTDs, alwaysInstall/installIfUsable files, an installer whose step order is not the document order, duplicate group
@@ -14780,13 +14799,7 @@ def ni_fomod(base: Path, answers: list, runtime: str) -> list:
     cfg = find_ci(base, "fomod/ModuleConfig.xml")
     if cfg is None or os.lstat(win_long(cfg)).st_size > NI_XML_LIMIT:
         ni_fail("INSTALL_FOMOD_INVALID", "fomod/ModuleConfig.xml is missing or larger than 4 MiB")
-    data = Path(win_long(cfg)).read_bytes()
-    if any(mark.encode(enc) in data for mark in ("<!DOCTYPE", "<!ENTITY") for enc in ("utf-8", "utf-16-le", "utf-16-be")):
-        ni_fail("INSTALL_FOMOD_INVALID", "fomod/ModuleConfig.xml declares a DTD or entities")
-    try:
-        tree = ET.fromstring(data)
-    except (ET.ParseError, ValueError) as exc:
-        ni_fail("INSTALL_FOMOD_INVALID", f"fomod/ModuleConfig.xml is not readable XML ({str(exc)[:160]})")
+    tree = ni_fomod_xml(Path(win_long(cfg)).read_bytes())
     for el in tree.iter():
         for attr in ("alwaysInstall", "installIfUsable") if el.tag in ("file", "folder") else ():
             value = el.get(attr)
@@ -14853,6 +14866,12 @@ def ni_plugin(path: Path) -> dict:
             ni_fail("INSTALL_PLUGIN_MALFORMED", f"{path.name}: master {m[:80]!r} is not a plugin file name")
     low = path.suffix.lower()
     return {"masters": masters, "esm": bool(flags & 0x1) or low in (".esm", ".esl"), "light": bool(flags & 0x200) or low == ".esl"}
+
+
+def ni_default_limits():
+    """install-new-modlist's argparse defaults, in its internal units (regression checked)."""
+    return _NiLimits(argparse.Namespace(max_extract_mib=65536, max_files=200000, max_ratio=1000,
+                                        deadline_s=1800, min_free_mib=4096))
 
 
 class _NiLimits:
@@ -27053,6 +27072,10 @@ def utf8_streams() -> None:
             pass
 
 
+def cmd_autonomy_inspect(args):
+    return toolkit_sibling("autonomy_supply").diagnostic(args)
+
+
 def cmd_autonomy_status(args):
     autonomy = toolkit_sibling("autonomy")  # embedded Python's isolated ._pth: never a bare import
     result = autonomy.status()
@@ -27566,6 +27589,8 @@ def main(argv=None):
     p.add_argument("--only", nargs="*", help="restore only these mods"); p.add_argument("--force", action="store_true")
     p.add_argument("--allow-incomplete", action="store_true", help="restore a mod even when its backup lacks some files")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_restore_local)
+    p = sub.add_parser("autonomy-inspect", help="diagnostic only; not admission evidence"); p.add_argument("--archive", required=True)
+    p.add_argument("--nexus-mod", type=int); p.add_argument("--nexus-file", type=int); p.add_argument("--scan", action="store_true"); p.add_argument("--json"); p.set_defaults(func=cmd_autonomy_inspect)
     p = sub.add_parser("autonomy-status", help="read-only autonomy policy, unsigned-HEAD binding and consent status")
     p.add_argument("--json", help="also write the status JSON here"); p.set_defaults(func=cmd_autonomy_status)
     p = sub.add_parser("status"); p.add_argument("--cycle", help="cycle.json of the open update cycle")

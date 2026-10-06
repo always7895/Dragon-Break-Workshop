@@ -165,8 +165,10 @@ def _validate_policy(p):
     seen = set()
     for row in a["native_code_allowlist"]:
         _object(row, ("source", "id"), "native_code_allowlist entry")
-        _require(row["source"] in ("github", "nexus") and _text(row["id"], 1, 140), "native_code_allowlist entry")
-        key = (row["source"], row["id"])
+        _require(row["source"] in ("github", "nexus"), "native_code_allowlist source")
+        pattern = r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}" if row["source"] == "github" else r"mod:[1-9][0-9]{0,9}"
+        _require(_match(pattern, row["id"]), "native_code_allowlist id")
+        key = (row["source"], row["id"].lower() if row["source"] == "github" else row["id"])
         _require(key not in seen, "duplicate native code entry")
         seen.add(key)
     _require(a["scan"] == "required", "scan")

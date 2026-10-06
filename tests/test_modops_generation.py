@@ -730,6 +730,12 @@ class UnchangedCodeTests(unittest.TestCase):
         '    p = sub.add_parser("autonomy-status", help="read-only autonomy policy, unsigned-HEAD binding and consent status")\n',
         '    p.add_argument("--json", help="also write the status JSON here"); p.set_defaults(func=cmd_autonomy_status)\n',
     )
+    # private-evidence/reviews/autonomy-s2-20261007/IMPLEMENT-TASK.md + PLAN-R3 P2-2:
+    # Only these two diagnostic parser lines; retain every existing main/helper pin.
+    ADDED_AUTONOMY_INSPECT = (
+        '    p = sub.add_parser("autonomy-inspect", help="diagnostic only; not admission evidence"); p.add_argument("--archive", required=True)\n',
+        '    p.add_argument("--nexus-mod", type=int); p.add_argument("--nexus-file", type=int); p.add_argument("--scan", action="store_true"); p.add_argument("--json"); p.set_defaults(func=cmd_autonomy_inspect)\n',
+    )
     # Later candidate-intake registration: admit exactly these parser bytes, not arbitrary main() changes.
     ADDED_INTAKE = ('    p = sub.add_parser("candidate-intake", help="import saved Nexus or GitHub observations as a blocked, unreviewed planner catalogue; no network")\n'
                     '    p.add_argument("--observations", required=True, help="captured observations or a discovery snapshot with explicit file selections")\n'
@@ -769,7 +775,7 @@ class UnchangedCodeTests(unittest.TestCase):
         stripped = stripped.replace(self.ADDED_INTAKE, "", 1)
         self.assertEqual(stripped.count(self.ADDED_RECORDS), 1)
         stripped = stripped.replace(self.ADDED_RECORDS, "", 1)
-        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS:
+        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT:
             self.assertEqual(stripped.splitlines(keepends=True).count(declaration), 1)
             stripped = stripped.replace(declaration, "", 1)
         self.assertEqual(sha(stripped.encode("utf-8")), REVIEWED_SOURCE_SHA256["main@WORKTREE-20261006"])
@@ -784,6 +790,8 @@ class UnchangedCodeTests(unittest.TestCase):
                            for line in self.ADDED_ZHTW_PACKED),
                          *((line, line.replace('read-only', 'writable', 1)) for line in self.ADDED_AUTONOMY_STATUS[:1]),
                          *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_AUTONOMY_STATUS[1:]),
+                         *((line, line.replace('diagnostic only', 'admission', 1)) for line in self.ADDED_AUTONOMY_INSPECT[:1]),
+                         *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_AUTONOMY_INSPECT[1:]),
                          ('            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")\n', ""),
                          *((line, line.replace('args.cmd != "observe-trial-feedback"',
                                                'args.cmd not in ("observe-trial-feedback", "candidate-intake")'))

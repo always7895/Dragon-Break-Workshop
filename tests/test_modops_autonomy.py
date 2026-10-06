@@ -188,7 +188,9 @@ class PolicyTests(TempCase):
                        "github_allowlist": ["A" * 39 + "/" + "b" * 100]}
         # PLAN-R3: scan=not_performed_accepted is no longer an accepted boundary.
         p["acquisition"].update(routes=["nexus_premium"], scan="required",
-                                native_code_allowlist=[{"source": "github", "id": "a" * 140}, {"source": "nexus", "id": "1"}])
+                                # S2 PLAN-R3 P3-6 replaces unconstrained ids with exact source identities.
+                                native_code_allowlist=[{"source": "github", "id": "a" * 39 + "/" + "b" * 100},
+                                                       {"source": "nexus", "id": "mod:9999999999"}])
         p["owner_pins"] = {"a" * 64: "b" * 140}
         a.load_policy(self.put(p))
         p["acquisition"]["scan"] = "not_performed_accepted"
@@ -199,6 +201,22 @@ class PolicyTests(TempCase):
             a.load_policy(self.put(p))
             p["caps"][sub] += 1
             self.refuse(p)
+
+    def test_native_code_id_formats_and_case_insensitive_duplicates(self):
+        for source, ids in (("github", ["a" * 140, "a", "a/b/c", "a/b\n", "a" * 40 + "/b", "a/" + "b" * 101, "a/K"]),
+                            ("nexus", ["1", "mod:0", "mod:01", "mod:-1", "mod:10000000000", "mod:1\n", "MOD:1"])):
+            for identity in ids:
+                with self.subTest(source=source, identity=identity):
+                    p = policy()
+                    p["acquisition"]["native_code_allowlist"] = [{"source": source, "id": identity}]
+                    self.refuse(p)
+        for source, identities in (("github", ["A/B", "a/b"]), ("nexus", ["mod:1", "mod:1"])):
+            p = policy()
+            p["acquisition"]["native_code_allowlist"] = [{"source": source, "id": identity} for identity in identities]
+            self.refuse(p)
+        p = policy()
+        p["acquisition"]["native_code_allowlist"] = [{"source": "github", "id": "Owner/Repo.x_-"}, {"source": "nexus", "id": "mod:1"}]
+        a.load_policy(self.put(p))
 
     def test_v1_superseded_message_and_required_scan(self):
         p = policy()
