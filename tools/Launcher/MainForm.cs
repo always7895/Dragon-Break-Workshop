@@ -33,7 +33,7 @@ namespace SkyrimModOps
         Label pageTitle;
         readonly Dictionary<string, NavButton> nav = new Dictionary<string, NavButton>();
         string page = "home";
-        static readonly string[] Pages = { "home", "advisor", "newlist", "tools", "models", "qa", "settings" };
+        static readonly string[] Pages = { "home", "advisor", "newlist", "tools", "models", "autonomy", "qa", "settings" };
 
         // automation: one update cycle driven to its end; auto, a mod install and a trial profile differ only in these
         bool autoMode;
@@ -166,6 +166,7 @@ namespace SkyrimModOps
                 case "newlist": NewModlistPage(pageFlow, w); break;
                 case "tools": ToolsPage(pageFlow, w); break;
                 case "models": new ModelTab(this).Render(pageFlow, w); break;
+                case "autonomy": new AutonomyPage(this).Render(pageFlow, w); break;
                 case "qa": QaPage(pageFlow, w); break;
                 case "settings": SettingsPage(pageFlow, w); break;
                 default: HomePage(pageFlow, w); break;

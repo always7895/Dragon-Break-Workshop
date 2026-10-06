@@ -48,6 +48,29 @@ try {
     [void]$manifest.Append("$rel`t$hash`n")
     $resources += "/resource:$dst,payload/$rel"
   }
+  # The stamp binds the staged bytes to one committed HEAD, never just Git's working-tree stat cache.
+  $payloadList = Join-Path $stage 'autonomy-payload-list.txt'
+  $listText = '#paths ' + ($paths -join "`t") + "`n" + ($tracked -join "`n") + "`n"
+  [IO.File]::WriteAllText($payloadList, $listText, (New-Object System.Text.UTF8Encoding($false)))
+  $stampFile = Join-Path $stage 'config\autonomy-build.json'
+  # stdout only: native stderr redirection under PS 5.1 ErrorActionPreference=Stop would throw.
+  $stampOutput = @(& $Python -I -B (Join-Path $repo 'tools\autonomy.py') build-stamp --root $repo --stage $stage --payload-list $payloadList --out $stampFile)
+  $stampExit = $LASTEXITCODE
+  if ($stampOutput.Count -ne 1) { throw 'invalid autonomy build-stamp output' }
+  if ($stampExit -eq 0) {
+    $stamp = [IO.File]::ReadAllText($stampFile) | ConvertFrom-Json
+    $stagedPolicyHash = (Get-FileHash -LiteralPath (Join-Path $stage 'config\autonomy-policy.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($stamp.policy_sha256 -cne $stagedPolicyHash) { throw 'autonomy stamp does not match staged policy' }
+    if ($stampOutput[0] -cne ('BOUND ' + $stagedPolicyHash)) { throw 'invalid autonomy bound result' }
+    $stampHash = (Get-FileHash -LiteralPath $stampFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    [void]$manifest.Append("config/autonomy-build.json`t$stampHash`n")
+    $resources += "/resource:$stampFile,payload/config/autonomy-build.json"
+  } elseif ($stampExit -eq 3) {
+    if ($stampOutput[0] -cnotmatch '^NOT_BOUND ([A-Z0-9_]+)$' -or (Test-Path -LiteralPath $stampFile)) { throw 'invalid autonomy unbound result' }
+    "autonomy: not bound ($($Matches[1]))"
+  } else {
+    throw "autonomy build-stamp failed (exit $stampExit): $($stampOutput[0])"
+  }
   $manifestFile = Join-Path $stage 'payload.manifest'
   [IO.File]::WriteAllText($manifestFile, $manifest.ToString(), (New-Object System.Text.UTF8Encoding($false)))
   $resources += "/resource:$manifestFile,payload.manifest"

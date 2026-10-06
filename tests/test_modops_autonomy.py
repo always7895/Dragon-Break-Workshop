@@ -20,11 +20,12 @@ import autonomy as a
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
-# Pinned so CI (where private-evidence is absent) still binds the shipped bytes to PLAN-R4 §S1.1 (S1 code review P3-1).
-DEFAULT_SHA256 = "6a28d59be89a70740d61ffefb4e2091d778ed41549c68bbfb70e6a408b76cfbe"
+# PLAN-R3 (autonomy-s1b-20261007): v2 replaces v1; retain the authoritative literal comparison and CI pin.
+DEFAULT_SHA256 = "4285ee4f6444d6db47345519c0b094ce1d2144488dbc43302352b1d06a9c07d9"
 # The literal consent statements of PLAN-R5 P3-5 (S1 code review P3-2); an edit makes recorded consents stale.
 STATEMENT_SHA256 = {
-    "autopilot": "495607b8ad969c0c7b7972299e8376b75ce25a620be2c3929b3e3693b4654678",
+    # autonomy-s1b-20261007/PLAN-R3.md P3-h supersedes the R5 and R2 autopilot literals.
+    "autopilot": "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d",
     "network_capture": "c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e",
     "observed_launch": "e6d118391832c90444e31b7ab8ad02168263f0cb0d9e9043c6e06b979817594e",
     "localization_admission": "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e",
@@ -71,7 +72,8 @@ class PolicyTests(TempCase):
 
     def test_shipped_literal_and_defaults(self):
         # Compare the authoritative fenced literal, including whitespace and final LF.
-        plan = ROOT / "private-evidence/reviews/autonomy-programme-20261006/PLAN-R4.md"
+        # PLAN-R3 moves, rather than removes, this byte-for-byte regression.
+        plan = ROOT / "private-evidence/reviews/autonomy-s1b-20261007/PLAN-R3.md"
         if plan.is_file():
             literal = plan.read_bytes().split(b"```json\n", 1)[1].split(b"```", 1)[0]
             self.assertEqual(DEFAULT, literal)
@@ -115,7 +117,8 @@ class PolicyTests(TempCase):
 
     def test_each_field_family_refusals(self):
         cases = {
-            ("schema",): [None, "modops.autonomy-policy.v2"],
+            # PLAN-R3: the never-enabled v1 is now superseded, v2 is the only accepted schema.
+            ("schema",): [None, "modops.autonomy-policy.v1"],
             ("owner_amendment", "heading"): [None, "## ", "## " + "x" * 118, "## x\n", "## x\r", "# x"],
             ("owner_amendment", "sha256"): [True, "A" * 64, "a" * 63, "a" * 64 + "\n"],
             ("rights", "spdx"): [[], {"MIT": "EXCLUDE"}, {"MIT": True}, {"": "ALLOW"},
@@ -172,15 +175,41 @@ class PolicyTests(TempCase):
             for value in (low, high):
                 p = policy()
                 p["caps"][key] = value
+                # PLAN-R3: paired totals rise with sub-cap maxima; new total minima lower their sub-cap.
+                for sub, total in (("download_bytes", "network_bytes"), ("nexus_requests", "network_requests")):
+                    if key == sub and value == high:
+                        p["caps"][total] = a.CAP_RANGES[total][1]
+                    if key == total and value == low:
+                        p["caps"][sub] = a.CAP_RANGES[sub][0]
                 a.load_policy(self.put(p))
         p = policy()
         p["owner_amendment"] = {"heading": "## " + "x" * 117, "sha256": "a" * 64}
         p["rights"] = {"spdx": {}, "nexus_allowlist": [{"mod_id": 1}, {"mod_id": 10**9}],
                        "github_allowlist": ["A" * 39 + "/" + "b" * 100]}
-        p["acquisition"].update(routes=["nexus_premium"], scan="not_performed_accepted",
+        # PLAN-R3: scan=not_performed_accepted is no longer an accepted boundary.
+        p["acquisition"].update(routes=["nexus_premium"], scan="required",
                                 native_code_allowlist=[{"source": "github", "id": "a" * 140}, {"source": "nexus", "id": "1"}])
         p["owner_pins"] = {"a" * 64: "b" * 140}
         a.load_policy(self.put(p))
+        p["acquisition"]["scan"] = "not_performed_accepted"
+        self.refuse(p)
+        for sub, total in (("download_bytes", "network_bytes"), ("nexus_requests", "network_requests")):
+            p = policy()
+            p["caps"][sub] = p["caps"][total] = 100
+            a.load_policy(self.put(p))
+            p["caps"][sub] += 1
+            self.refuse(p)
+
+    def test_v1_superseded_message_and_required_scan(self):
+        p = policy()
+        p["schema"] = "modops.autonomy-policy.v1"
+        with self.assertRaisesRegex(a.AutonomyPolicyError, "schema v1 superseded"):
+            a.load_policy(self.put(p))
+        self.assertEqual(policy()["acquisition"]["scan"], "required")
+        for scan in (True, False, 0, 1, "", [], {}, "not_performed_accepted"):
+            p = policy()
+            p["acquisition"]["scan"] = scan
+            self.refuse(p)
 
     def test_bytes_duplicates_size_missing_unreadable(self):
         for raw in (b'{}', b'{"schema":1,"schema":2}', DEFAULT.replace(b'"attempts": 10', b'"attempts": 10, "attempts": 11'),
@@ -250,9 +279,10 @@ class DeveloperTests(TempCase):
         nested = self.root / "nested"
         nested.mkdir()
         self.assertEqual(a.developer_layer(nested, raw, p)["mode"], "bundle")
-        self.assertEqual(a.developer_layer(nested, raw, p)["amendment_reason"], "BUNDLE_BUILD_STAMP_NOT_IMPLEMENTED")
+        # S1b PLAN/R2 replaces the unimplemented-stamp refusal with an actual missing-stamp refusal.
+        self.assertEqual(a.developer_layer(nested, raw, p)["amendment_reason"], "BUNDLE_STAMP_MISSING")
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(a.developer_layer(tmp, raw, p)["amendment_reason"], "BUNDLE_BUILD_STAMP_NOT_IMPLEMENTED")
+            self.assertEqual(a.developer_layer(tmp, raw, p)["amendment_reason"], "BUNDLE_STAMP_MISSING")
         # Working-copy AGENTS changes do not replace the HEAD section.
         (self.root / "AGENTS.md").write_bytes(b"uncommitted")
         self.assertEqual(a.developer_layer(self.root, raw, p)["amendment_section_sha256"], sha(b"## Autonomy amendment\nApproved.\n"))
@@ -291,6 +321,9 @@ class DeveloperTests(TempCase):
         self.assertEqual(full["autonomy"], "ENABLED")
         self.assertEqual(full["policy_path"], a.POLICY_PATH)
         self.assertEqual(full["policy_sha256"], sha(raw))
+        self.assertEqual(list(full["consent_statements"]), list(a.CONSENT_STATEMENTS))
+        self.assertEqual(full["consent_statements"], {name: {"text": text, "sha256": STATEMENT_SHA256[name]}
+                                                    for name, text in a.CONSENT_STATEMENTS.items()})
         for consent_name in a.CONSENT_STATEMENTS:
             doc = consent()
             doc["consents"][consent_name]["granted"] = False
@@ -314,7 +347,202 @@ class DeveloperTests(TempCase):
         self.assertFalse(a.enabled("autopilot", root=self.root, consent_path=cp))
 
 
+class BundleTests(TempCase):
+    def test_reasons_in_order_and_bound(self):
+        p = policy()
+        raw = canonical(p)
+        stamp_path = self.root / a.BUILD_PATH
+        stamp_path.parent.mkdir()
+        stamp = {"schema": a.BUILD_SCHEMA, "policy_sha256": sha(raw),
+                 "amendment_section_sha256": "a" * 64, "source_head": "b" * 40}
+        def check(reason):
+            result = a.developer_layer(self.root, raw, p)
+            self.assertEqual(result["mode"], "bundle")
+            self.assertEqual(result["amendment_reason"], reason)
+            self.assertEqual(result["amendment_bound"], reason == "AMENDMENT_BOUND")
+            self.assertEqual(result["amendment_section_sha256"], "a" * 64 if reason == "AMENDMENT_BOUND" else None)
+        check("BUNDLE_STAMP_MISSING")
+        malformed = [b"{}", b"\xff", b"[" * 1500, b"x" * 4097, b"\xef\xbb\xbf" + canonical(stamp),
+                     canonical(stamp).replace(b'"schema":', b'"schema":0,"schema":'),
+                     canonical(stamp | {"extra": 1}), canonical(stamp | {"schema": "wrong"})]
+        for field in ("policy_sha256", "amendment_section_sha256", "source_head"):
+            for value in (None, "A" * 64, "b" * 41, "b" * 64 + "\n"):
+                malformed.append(canonical(stamp | {field: value}))
+        for bad in malformed:
+            stamp_path.write_bytes(bad)
+            check("BUNDLE_STAMP_INVALID")
+        with mock.patch.object(Path, "open", side_effect=PermissionError()):
+            check("BUNDLE_STAMP_INVALID")
+        self.put(stamp | {"policy_sha256": "0" * 64}, stamp_path)
+        check("BUNDLE_STAMP_POLICY_MISMATCH")
+        self.put(stamp, stamp_path)
+        check("AMENDMENT_SHA256_UNSET")
+        p["owner_amendment"]["sha256"] = "c" * 64
+        raw = canonical(p)
+        stamp["policy_sha256"] = sha(raw)
+        self.put(stamp, stamp_path)
+        check("BUNDLE_STAMP_AMENDMENT_MISMATCH")
+        p["owner_amendment"]["sha256"] = "a" * 64
+        raw = canonical(p)
+        stamp["policy_sha256"] = sha(raw)
+        for head in ("b" * 40, "b" * 64):
+            self.put(stamp | {"source_head": head}, stamp_path)
+            check("AMENDMENT_BOUND")
+
+
+class BuildStampTests(TempCase):
+    # Reuse only the synthetic Git helpers, without rerunning inherited developer tests.
+    git = DeveloperTests.git
+    checkout = DeveloperTests.checkout
+
+    def fixture(self):
+        raw, p = self.checkout()
+        (self.root / "tools").mkdir()
+        (self.root / "tools/autonomy.py").write_bytes(b"# synthetic payload\n")
+        (self.root / "config/modops-rules.json").write_bytes(b'{"qa_profile":"private"}\n')
+        self.git("add", "--", "tools", "config")
+        self.git("-c", "user.name=Autonomy Test", "-c", "user.email=autonomy-test@local.invalid", "-c", "commit.gpgsign=false",
+                 "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m", "synthetic payload")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.stage = Path(tmp.name)
+        self.paths = [a.POLICY_PATH, "config/modops-rules.json", "tools/autonomy.py"]
+        for path in self.paths:
+            target = self.stage / path
+            target.parent.mkdir(exist_ok=True)
+            target.write_bytes((self.root / path).read_bytes())
+        (self.stage / "config/modops-rules.json").write_bytes(b'{"qa_profile":""}\n')
+        self.list = self.stage / "payload-list.txt"
+        self.list.write_bytes(("#paths config\ttools/autonomy.py\n" + "\n".join(self.paths) + "\n").encode())
+        self.out = self.stage / "stamp.json"
+        return raw, p
+
+    def command(self):
+        done = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/autonomy.py"), "build-stamp",
+                               "--root", str(self.root), "--stage", str(self.stage), "--payload-list", str(self.list),
+                               "--out", str(self.out)], capture_output=True, timeout=120, shell=False)
+        self.assertEqual(done.stderr, b"")
+        self.assertEqual(len(done.stdout.splitlines()), 1)
+        if done.returncode != 0:
+            self.assertFalse(self.out.exists())
+        self.assertFalse(Path(str(self.out) + ".tmp").exists())
+        return done.returncode, done.stdout.decode().strip()
+
+    def test_clean_exact_bytes_and_no_checkout_writes(self):
+        raw, p = self.fixture()
+        before = self.git("status", "--porcelain=v1", "--untracked-files=all")
+        self.assertEqual(self.command(), (0, "BOUND " + sha(raw)))
+        expected = {"schema": a.BUILD_SCHEMA, "policy_sha256": sha(raw),
+                    "amendment_section_sha256": p["owner_amendment"]["sha256"],
+                    "source_head": self.git("rev-parse", "HEAD").decode().strip()}
+        self.assertEqual(self.out.read_bytes(), json.dumps(expected, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii") + b"\n")
+        self.assertEqual(self.git("status", "--porcelain=v1", "--untracked-files=all"), before)
+
+    def test_staged_dirty_bytes_and_rules_exception(self):
+        self.fixture()
+        target = self.stage / "tools/autonomy.py"
+        original = target.read_bytes()
+        for changed in (original + b"# changed\n", original.replace(b"\n", b"\r\n")):
+            target.write_bytes(changed)
+            self.assertEqual(self.command(), (3, "NOT_BOUND PAYLOAD_NOT_HEAD"))
+        target.write_bytes(original)
+        # Even if the checkout reverted after staging, staged bytes are authoritative above.
+        (self.root / "config/modops-rules.json").write_bytes(b"changed checkout rules")
+        self.assertEqual(self.command(), (3, "NOT_BOUND PAYLOAD_NOT_HEAD"))
+
+    def test_payload_set_exact_and_missing_file(self):
+        self.fixture()
+        original = self.list.read_bytes()
+        self.list.write_bytes(original.replace(b"config/modops-rules.json\n", b""))
+        self.assertEqual(self.command(), (3, "NOT_BOUND PAYLOAD_NOT_HEAD"))
+        self.list.write_bytes(original + b"tools/extra.py\n")
+        self.assertEqual(self.command(), (3, "NOT_BOUND PAYLOAD_NOT_HEAD"))
+        self.list.write_bytes(original)
+        (self.stage / "tools/autonomy.py").unlink()
+        self.assertEqual(self.command(), (3, "NOT_BOUND PAYLOAD_NOT_HEAD"))
+
+    def test_invalid_lists_error_without_output(self):
+        self.fixture()
+        original = self.list.read_bytes()
+        for bad in (b"", b"\xef\xbb\xbf" + original, original.replace(b"\n", b"\r\n"),
+                    original + b"tools/autonomy.py\n", original.replace(b"#paths ", b"#wrong "),
+                    original.replace(b"config/autonomy-policy.json\n", b"")):
+            self.list.write_bytes(bad)
+            self.assertEqual(self.command(), (2, "ERROR ValueError"))
+        for bad in (b"../escape", b"/rooted", b"\\rooted", b"C:drive", b"a/../b", b"a\\b", b"a//b"):
+            self.list.write_bytes(original + bad + b"\n")
+            self.assertEqual(self.command(), (2, "ERROR ValueError"))
+
+    def test_not_bound_no_checkout_and_invalid_policy(self):
+        self.fixture()
+        (self.root / a.POLICY_PATH).write_bytes((self.root / a.POLICY_PATH).read_bytes() + b"\n")
+        self.assertEqual(self.command(), (3, "NOT_BOUND HEAD_POLICY_MISMATCH"))
+        (self.root / a.POLICY_PATH).write_bytes(b"{}")
+        self.assertEqual(self.command(), (2, "ERROR AutonomyPolicyError"))
+        self.root = self.stage  # no Git here; even a forged existing bundle stamp is never consulted
+        self.put({"schema": a.BUILD_SCHEMA}, self.root / a.BUILD_PATH)
+        # Output outside the root is required even for refusals.
+        self.out = self.path
+        self.assertEqual(self.command(), (3, "NOT_BOUND NOT_A_CHECKOUT"))
+
+    def test_nested_checkout_never_reads_a_bundle_stamp(self):
+        self.fixture()
+        nested = self.root / "nested"
+        nested.mkdir()
+        # No policy is needed to diagnose NOT_A_CHECKOUT, and no existing stamp may be consulted.
+        with mock.patch.object(a, "_bundle_layer", side_effect=AssertionError("stamp consulted")):
+            self.assertEqual(a.build_stamp(nested, self.stage, self.list, self.out), (3, "NOT_BOUND NOT_A_CHECKOUT"))
+        self.assertFalse(self.out.exists())
+
+    def test_unapproved_amendment_and_argument_error(self):
+        self.fixture()
+        p = json.loads((self.root / a.POLICY_PATH).read_bytes())
+        p["owner_amendment"]["sha256"] = None
+        self.put(p, self.root / a.POLICY_PATH)
+        self.git("add", "--", a.POLICY_PATH)
+        self.git("-c", "user.name=Autonomy Test", "-c", "user.email=autonomy-test@local.invalid", "-c", "commit.gpgsign=false",
+                 "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m", "synthetic unapproved amendment")
+        self.assertEqual(self.command(), (3, "NOT_BOUND AMENDMENT_SHA256_UNSET"))
+        captured = io.StringIO()
+        with contextlib.redirect_stdout(captured):
+            self.assertEqual(a.main(["build-stamp"]), 2)
+        self.assertEqual(captured.getvalue(), "ERROR invalid arguments\n")
+
+    def test_head_moved_and_atomic_error(self):
+        self.fixture()
+        real = a._git
+        count = 0
+        def moving(root, *args):
+            nonlocal count
+            result = real(root, *args)
+            if args == ("rev-parse", "HEAD"):
+                count += 1
+                if count == 2:
+                    return b"0" * 40 + b"\n"
+            return result
+        with mock.patch.object(a, "_git", side_effect=moving):
+            self.assertEqual(a.build_stamp(self.root, self.stage, self.list, self.out), (2, "ERROR HEAD_MOVED"))
+        self.assertFalse(self.out.exists())
+        with mock.patch.object(a.os, "replace", side_effect=OSError()):
+            self.assertEqual(a.build_stamp(self.root, self.stage, self.list, self.out), (2, "ERROR OSError"))
+        self.assertFalse(self.out.exists())
+        self.assertFalse(Path(str(self.out) + ".tmp").exists())
+        data = b"synthetic sha256 repository blob\n"
+        self.path.write_bytes(data)
+        self.assertEqual(a._blob_id(self.path, "a" * 64), hashlib.sha256(b"blob %d\0" % len(data) + data).hexdigest())
+
+
 class ConsentTests(TempCase):
+    def test_shared_csharp_literal(self):
+        # S1b PLAN-R2 P2-4: exactly the same document is parsed and compared by CoreTests.
+        raw = b'{"schema":"modops.autonomy-consent.v1","consents":{"network_capture":{"granted":true,"statement_sha256":"c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e","at":"2026-10-07T00:00:00Z"}}}'
+        self.path.write_bytes(raw)
+        result = a.load_consent(self.path)["consents"]
+        for name, row in result.items():
+            self.assertEqual(row, {"granted": name == "network_capture", "reason": "CONSENT_GRANTED" if name == "network_capture" else "CONSENT_ABSENT"})
+        self.put({"schema": a.CONSENT_SCHEMA, "consents": {}})
+        self.assertTrue(all(row["reason"] == "CONSENT_ABSENT" for row in a.load_consent(self.path)["consents"].values()))
+
     def test_absent_unresolved_unreadable_and_valid(self):
         result = a.load_consent(self.path)
         self.assertEqual(result["consent_reason"], "CONSENT_ABSENT")
@@ -625,7 +853,7 @@ class ReviewGateTests(TempCase):
 
 
 class StatementPinTests(unittest.TestCase):
-    def test_consent_statements_are_the_pinned_r5_literals(self):
+    def test_consent_statements_are_the_pinned_r5_and_r3_literals(self):
         self.assertEqual({name: sha(text.encode("utf-8")) for name, text in a.CONSENT_STATEMENTS.items()}, STATEMENT_SHA256)
 
 
@@ -654,6 +882,8 @@ class CommandTests(TempCase):
             self.assertEqual(doc["policy_path"], "config/autonomy-policy.json")
             self.assertIn("amendment_section_sha256", doc)
             self.assertFalse(doc["amendment_bound"])
+            self.assertNotIn("consent_statements", doc)  # S1b PLAN-R2 P3-1: statements only in --json
+            self.assertNotIn(self.S.CONSENT_STATEMENTS["autopilot"], text)
             self.assertNotIn(str(ROOT), text)
             self.assertIn("unsigned HEAD commit", text)
             self.assertIn("procedural record", text)
@@ -666,7 +896,11 @@ class CommandTests(TempCase):
         for error in ("POLICY_INVALID", "POLICY_MISSING", "POLICY_UNREADABLE"):
             with mock.patch.object(self.S, "load_policy", side_effect=self.S.AutonomyPolicyError(error, "test refusal")), \
                     mock.patch.object(self.S, "_consent_path", return_value=None):
-                code, text = self.cli(["autonomy-status"])
+                code, text = self.cli(["autonomy-status", "--json", str(self.path)])
+            doc = json.loads(self.path.read_bytes())
+            self.assertEqual(list(doc["consent_statements"]), list(a.CONSENT_STATEMENTS))
+            self.assertEqual(doc["consent_statements"], {name: {"text": value, "sha256": STATEMENT_SHA256[name]}
+                                                       for name, value in a.CONSENT_STATEMENTS.items()})
             self.assertEqual(code, 2)
             self.assertTrue(text.endswith("AUTONOMY=DISABLED\n"))
             self.assertIn(error, text)

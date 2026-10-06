@@ -1,7 +1,8 @@
 """Disabled-by-default autonomy foundations. No network or consent writer.
 
-Only ExclusionLedger writes files. Consent and unsigned-HEAD bindings are procedural
-records, not authentication. The ledger checksum detects corruption, not authorship.
+Only ExclusionLedger and the build-stamp entry point write files; neither writes
+consent. Bindings are procedural records, not authentication. The ledger checksum
+detects corruption, not authorship.
 """
 from __future__ import annotations
 
@@ -15,7 +16,9 @@ import subprocess
 import tempfile
 
 POLICY_PATH = "config/autonomy-policy.json"
-POLICY_SCHEMA = "modops.autonomy-policy.v1"
+POLICY_SCHEMA = "modops.autonomy-policy.v2"
+BUILD_SCHEMA = "modops.autonomy-build.v1"
+BUILD_PATH = "config/autonomy-build.json"
 CONSENT_SCHEMA = "modops.autonomy-consent.v1"
 LEDGER_SCHEMA = "modops.autonomy-exclusions.v1"
 CODE_CONSENTS = {"autopilot": "autopilot", "automated_review": "autopilot",
@@ -23,10 +26,12 @@ CODE_CONSENTS = {"autopilot": "autopilot", "automated_review": "autopilot",
                  "localization_admission": "localization_admission"}
 CODE_EXTENSIONS = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf 7z zip rar".split())
 CAP_RANGES = {"attempts": (1, 50), "exclusions": (1, 500), "stage_wall_seconds": (60, 86400),
-              "download_bytes": (1, 2**40), "disk_bytes": (1, 2**42), "nexus_requests": (1, 2000)}
+              "download_bytes": (1, 2**40), "disk_bytes": (1, 2**42), "nexus_requests": (1, 2000),
+              "network_requests": (1, 20000), "network_bytes": (1, 2**40)}
 # Drafts pending S0 owner approval. Text changes invalidate older recorded consents.
 CONSENT_STATEMENTS = {
-    "autopilot": "I allow Skyrim-ModOps to run the automatic pipeline (automated-policy candidate review, planning, acquisition from allowed routes with trusted hashes, installation and audit) into a new disposable trial profile only, without asking me at each step. Automated review never claims human review or measured quality. It never changes my formal profile or saves, never promotes, merges or releases, and never enters credentials.",
+    # Exact literal: autonomy-s1b-20261007/PLAN-R3.md (supersedes R2).
+    "autopilot": "I allow Skyrim-ModOps to run the automatic pipeline (automated-policy candidate review, planning, acquisition, installation and audit) into a new disposable trial profile only, without asking me at each step. Acquisition uses only GitHub files whose bytes match their published SHA256 digest, or Nexus files that are already downloaded or that my Premium account can download through its API key; Nexus files are quarantined, matched to the planned mod and file by Nexus (an identity check, not a cryptographic integrity proof) and hashed before use. Automated review never claims human review or measured quality. It never changes my formal profile or saves, never promotes, merges or releases, and never enters credentials.",
     "network_capture": "I allow Skyrim-ModOps to fetch public author pages and API facts (GitHub, Nexus) for candidate discovery and rights checks within the configured request and byte caps, without asking me at each fetch. It never signs in, solves challenges or buys anything.",
     "observed_launch": "I allow Skyrim-ModOps to launch Skyrim through Mod Organizer 2 on the disposable trial profile only for automated runtime checks, without asking me at each launch. It never launches my formal profile and never touches my formal saves, and it waits whenever I am using Skyrim or MO2.",
     "localization_admission": "I allow Skyrim-ModOps to add machine translations that pass its deterministic checks into the disposable trial profile only, labelled QUALITY_UNVERIFIED. They are not linguistically reviewed.",
@@ -35,6 +40,7 @@ LIMITS = {
     "consent": "Consent is a procedural record of the user's decision, not a defence against a process with the user's write access. No agent or CLI command writes consent; statements are drafts pending S0 owner approval.",
     "amendment_bound": "amendment_bound binds the text of an unsigned HEAD commit: a procedural record, not authentication.",
     "ledger": "self_sha256 detects corruption; it does not authenticate the ledger.",
+    "bundle_stamp": "The bundle stamp records a build-time check that the committed policy and AGENTS.md section matched HEAD and the payload was clean; it is a procedural record, not authentication. A same-user process can forge the stamp, the policy and the consent together, or drop a stamp file into the unpacked toolkit folder.",
 }
 
 
@@ -118,6 +124,7 @@ def _list(value, low, high, where):
 
 def _validate_policy(p):
     _object(p, ("schema", "owner_amendment", "code_paths", "rights", "acquisition", "owner_pins", "caps"), "policy")
+    _require(p["schema"] != "modops.autonomy-policy.v1", "schema v1 superseded")
     _require(p["schema"] == POLICY_SCHEMA, "schema")
     a = p["owner_amendment"]
     _object(a, ("heading", "sha256"), "owner_amendment")
@@ -162,13 +169,15 @@ def _validate_policy(p):
         key = (row["source"], row["id"])
         _require(key not in seen, "duplicate native code entry")
         seen.add(key)
-    _require(a["scan"] in ("required", "not_performed_accepted"), "scan")
+    _require(a["scan"] == "required", "scan")
     pins = p["owner_pins"]
     _require(isinstance(pins, dict) and len(pins) <= 200, "owner_pins")
     _require(all(_text(k, 1, 64) and _text(v, 1, 140) for k, v in pins.items()), "owner_pins entry")
     _object(p["caps"], CAP_RANGES, "caps")
     for key, (low, high) in CAP_RANGES.items():
         _require(_integer(p["caps"][key], low, high), "caps." + key)
+    _require(p["caps"]["download_bytes"] <= p["caps"]["network_bytes"], "download_bytes exceeds network_bytes")
+    _require(p["caps"]["nexus_requests"] <= p["caps"]["network_requests"], "nexus_requests exceeds network_requests")
 
 
 def load_policy(path):
@@ -183,7 +192,7 @@ def load_policy(path):
     except OSError as exc:
         raise AutonomyPolicyError("POLICY_UNREADABLE", "policy file cannot be read") from exc
     except (ValueError, RecursionError) as exc:
-        raise AutonomyPolicyError("POLICY_INVALID", "policy must satisfy the strict v1 schema and encoding: " + str(exc)) from exc
+        raise AutonomyPolicyError("POLICY_INVALID", "policy must satisfy the strict policy schema and encoding: " + str(exc)) from exc
 
 
 def _git(root, *args):
@@ -192,26 +201,50 @@ def _git(root, *args):
                           env={k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}).stdout
 
 
-def developer_layer(root, policy_bytes, policy):
+def _bundle_layer(root, policy_bytes, policy, result):
+    try:
+        stamp = _decode(_read(Path(root) / BUILD_PATH, 4096))
+        _object(stamp, ("schema", "policy_sha256", "amendment_section_sha256", "source_head"), "build stamp")
+        _require(stamp["schema"] == BUILD_SCHEMA and _hex(stamp["policy_sha256"]) and
+                 _hex(stamp["amendment_section_sha256"]) and
+                 _match(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", stamp["source_head"]), "build stamp values")
+    except FileNotFoundError:
+        return result
+    except (OSError, ValueError, RecursionError):
+        result["amendment_reason"] = "BUNDLE_STAMP_INVALID"
+        return result
+    expected = policy["owner_amendment"]["sha256"]
+    reason = ("BUNDLE_STAMP_POLICY_MISMATCH" if stamp["policy_sha256"] != _sha(policy_bytes) else
+              "AMENDMENT_SHA256_UNSET" if expected is None else
+              "BUNDLE_STAMP_AMENDMENT_MISMATCH" if stamp["amendment_section_sha256"] != expected else
+              "AMENDMENT_BOUND")
+    result.update(amendment_reason=reason, amendment_bound=reason == "AMENDMENT_BOUND",
+                  amendment_section_sha256=stamp["amendment_section_sha256"] if reason == "AMENDMENT_BOUND" else None)
+    return result
+
+
+def developer_layer(root, policy_bytes, policy, *, head="HEAD", consult_stamp=True):
     """Bind policy and amendment text to unsigned HEAD, never authenticate them."""
     result = {"mode": "bundle", "amendment_bound": False, "amendment_section_sha256": None,
-              "amendment_reason": "BUNDLE_BUILD_STAMP_NOT_IMPLEMENTED"}
+              "amendment_reason": "BUNDLE_STAMP_MISSING"}
+    def bundle():
+        return _bundle_layer(root, policy_bytes, policy, result) if consult_stamp else result
     try:
         root = Path(root).resolve()
         top = _git(root, "rev-parse", "--show-toplevel").decode("utf-8").strip()
         if not top or Path(top).resolve() != root:
-            return result
+            return bundle()
     except (OSError, ValueError, subprocess.SubprocessError):
-        return result
+        return bundle()
     result["mode"] = "checkout"
     try:
-        head_policy = _git(root, "cat-file", "blob", "HEAD:" + POLICY_PATH)
+        head_policy = _git(root, "cat-file", "blob", head + ":" + POLICY_PATH)
     except (OSError, subprocess.SubprocessError):
         result["amendment_reason"] = "HEAD_POLICY_UNREADABLE"
         return result
     policy_matches = head_policy == policy_bytes
     try:
-        blob = _git(root, "cat-file", "blob", "HEAD:AGENTS.md")
+        blob = _git(root, "cat-file", "blob", head + ":AGENTS.md")
     except (OSError, subprocess.SubprocessError):
         result["amendment_reason"] = "HEAD_AGENTS_UNREADABLE"
         return result
@@ -324,7 +357,9 @@ def enabled(name, *, root=None, consent_path=None):
 def status(root=None, consent_path=None):
     root = Path(root) if root is not None else Path(__file__).resolve().parent.parent
     result = {"policy_path": POLICY_PATH, "policy_sha256": None, "policy_error": None,
-              "limits": dict(LIMITS)}
+              "limits": dict(LIMITS),
+              "consent_statements": {name: {"text": text, "sha256": _sha(text.encode("utf-8"))}
+                                     for name, text in CONSENT_STATEMENTS.items()}}
     policy = None
     try:
         raw, policy = load_policy(root / POLICY_PATH)
@@ -352,6 +387,139 @@ def status(root=None, consent_path=None):
     count = sum(row["honoured"] for row in result["code_paths"].values())
     result["autonomy"] = "ENABLED" if count == len(CODE_CONSENTS) else "PARTIAL" if count else "DISABLED"
     return result
+
+
+def _payload_path(text):
+    _require(isinstance(text, str) and bool(text) and not text.startswith(("/", "\\")) and
+             "\\" not in text and ":" not in text and
+             all(part not in ("", ".", "..") for part in text.split("/")) and
+             not any(ord(c) < 32 for c in text), "invalid payload path")
+    return text
+
+
+def _payload_list(path):
+    raw = _read(path, 4 << 20)
+    _require(not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw, "invalid payload list encoding")
+    lines = raw.decode("utf-8").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    _require(len(lines) > 1 and lines[0].startswith("#paths "), "invalid payload list header")
+    prefixes = [_payload_path(p) for p in lines[0][7:].split("\t")]
+    paths = [_payload_path(p) for p in lines[1:]]
+    _require(len(set(prefixes)) == len(prefixes) and len(set(paths)) == len(paths), "duplicate payload path")
+    _require({POLICY_PATH, "tools/autonomy.py"} <= set(paths), "required payload path missing")
+    return prefixes, paths
+
+
+def _blob_id(path, oid):
+    # Hash exact bytes, not Git's stat cache or clean filters. Bound memory even for large payload files.
+    digest = hashlib.sha1() if len(oid) == 40 else hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        digest.update(b"blob %d\0" % size)
+        remaining = size
+        while remaining:
+            chunk = stream.read(min(remaining, 1 << 20))
+            _require(bool(chunk), "payload changed while reading")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        _require(not stream.read(1), "payload changed while reading")
+    return digest.hexdigest()
+
+
+def _payload_matches(root, stage, prefixes, paths, head):
+    tree = _git(root, "-c", "core.quotepath=off", "ls-tree", "-r", "-z", "--full-tree", head)
+    _require(len(tree) <= 16 << 20, "tree exceeds size limit")
+    entries = {}
+    for row in tree.split(b"\0"):
+        if not row:
+            continue
+        meta, raw_path = row.split(b"\t", 1)
+        path = raw_path.decode("utf-8")
+        if not any(path == p or path.startswith(p + "/") for p in prefixes):
+            continue
+        mode, kind, oid = meta.decode("ascii").split(" ")
+        if kind != "blob" or mode not in ("100644", "100755"):
+            return False
+        _require(_match(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid), "invalid blob id")
+        entries[path] = oid
+    if set(entries) != set(paths):
+        return False
+    for path, oid in entries.items():
+        base = root if path == "config/modops-rules.json" else stage
+        file = (base / path).resolve()
+        if not file.is_relative_to(base) or not file.is_file() or _blob_id(file, oid) != oid:
+            return False
+    return True
+
+
+def build_stamp(root, stage, payload_list, out):
+    """Read-only towards root. Return (exit code, one stdout line); never read an old stamp."""
+    temp = None
+    try:
+        root, stage, out = Path(root).resolve(), Path(stage).resolve(), Path(out).resolve()
+        _require(not out.is_relative_to(root), "output must be outside checkout")
+        _require(not out.exists() and not Path(str(out) + ".tmp").exists(), "output already exists")
+        try:
+            head = _git(root, "rev-parse", "HEAD").decode("ascii").strip()
+            top = _git(root, "rev-parse", "--show-toplevel").decode("utf-8").strip()
+            if not top or Path(top).resolve() != root:
+                return 3, "NOT_BOUND NOT_A_CHECKOUT"
+        except (OSError, subprocess.SubprocessError):
+            return 3, "NOT_BOUND NOT_A_CHECKOUT"
+        _require(_match(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", head), "invalid HEAD")
+        raw, policy = load_policy(root / POLICY_PATH)
+        layer = developer_layer(root, raw, policy, head=head, consult_stamp=False)
+        if layer["mode"] != "checkout":
+            return 3, "NOT_BOUND NOT_A_CHECKOUT"
+        if not layer["amendment_bound"]:
+            return 3, "NOT_BOUND " + layer["amendment_reason"]
+        prefixes, paths = _payload_list(payload_list)
+        matches = _payload_matches(root, stage, prefixes, paths, head)
+        if _git(root, "rev-parse", "HEAD").decode("ascii").strip() != head:
+            return 2, "ERROR HEAD_MOVED"
+        if not matches:
+            return 3, "NOT_BOUND PAYLOAD_NOT_HEAD"
+        stamp = {"amendment_section_sha256": layer["amendment_section_sha256"], "policy_sha256": _sha(raw),
+                 "schema": BUILD_SCHEMA, "source_head": head}
+        encoded = json.dumps(stamp, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii") + b"\n"
+        temp = Path(str(out) + ".tmp")
+        with temp.open("xb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, out)
+        return 0, "BOUND " + stamp["policy_sha256"]
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
+        # Do not echo private paths or multiline native diagnostics.
+        return 2, "ERROR " + type(exc).__name__
+    finally:
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass  # preserve the single-line error result; never mask it with a cleanup traceback
+
+
+def main(argv=None):
+    import argparse
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            raise ValueError("invalid arguments")
+
+    parser = Parser(description="Read-only checkout binding for the launcher build")
+    sub = parser.add_subparsers(dest="command", required=True)
+    command = sub.add_parser("build-stamp")
+    for flag in ("root", "stage", "payload-list", "out"):
+        command.add_argument("--" + flag, required=True)
+    try:
+        args = parser.parse_args(argv)
+        code, message = build_stamp(args.root, args.stage, args.payload_list, args.out)
+    except ValueError:
+        code, message = 2, "ERROR invalid arguments"
+    print(message)
+    return code
 
 
 @dataclass(frozen=True)
@@ -508,3 +676,7 @@ class ExclusionLedger:
         if self._required - {self._categories[mod] for mod in remaining}:
             return "COVERAGE_LOST"
         return "OK"
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

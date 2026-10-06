@@ -34,6 +34,53 @@ try {
     throw 'the QA page lost the legacy observed launch route or its binding check'
   }
   'PASS the QA page keeps the legacy observed launch route and the sync checks its binding'
+  # S1b PLAN-R3: pin both complete click handlers, and count all production call sites (not tests/).
+  $autonomy = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'AutonomyPage.cs')).Replace("`r`n", "`n")
+  $saveHandler = @'
+            saveButton.Click += delegate {
+                if (!rooted || statements == null || !saveButton.Enabled) { return; }
+                try {
+                    HashSet<string> granted = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (string name in AutonomyConsent.Names) { if (boxes[name].Checked) { granted.Add(name); } }
+                    AutonomyConsent.Save(AutonomyConsent.Path, AutonomyConsent.Build(statements, granted, DateTime.UtcNow));
+                    Refresh();
+                } catch (Exception ex) { Refuse(Lang.T("autonomy.write_failed") + ex.Message); }
+            };
+'@
+  $withdrawHandler = @'
+            withdrawButton.Click += delegate {
+                if (!rooted) { return; }
+                try {
+                    AutonomyConsent.Save(AutonomyConsent.Path, AutonomyConsent.Withdraw());
+                    Refresh();
+                } catch (Exception ex) { Refuse(Lang.T("autonomy.write_failed") + ex.Message); }
+            };
+'@
+  $calls = 0
+  foreach ($source in (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File)) {
+    $calls += [regex]::Matches([IO.File]::ReadAllText($source.FullName), 'AutonomyConsent\.Save\s*\(').Count
+  }
+  if ($calls -ne 2 -or -not $autonomy.Contains($saveHandler.Replace("`r`n", "`n")) -or
+      -not $autonomy.Contains($withdrawHandler.Replace("`r`n", "`n")) -or
+      -not $form.Contains('static readonly string[] Pages = { "home", "advisor", "newlist", "tools", "models", "autonomy", "qa", "settings" };') -or
+      -not $form.Contains('case "autonomy": new AutonomyPage(this).Render(pageFlow, w); break;')) {
+    throw 'autonomy consent must have exactly two production Save calls, both inside the pinned click handlers, and its navigation entry'
+  }
+  'PASS autonomy consent writes only inside the two user click handlers'
+  $build = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Build-Launcher.ps1'))
+  foreach ($required in @('if ($stampExit -eq 0)', '} elseif ($stampExit -eq 3)', 'throw "autonomy build-stamp failed',
+                         'if ($stamp.policy_sha256 -cne $stagedPolicyHash)', 'payload/config/autonomy-build.json',
+                         '[void]$manifest.Append("config/autonomy-build.json`t$stampHash`n")',
+                         '--root $repo --stage $stage --payload-list $payloadList --out $stampFile',
+                         '"autonomy: not bound ($($Matches[1]))"')) {
+    if (-not $build.Contains($required)) { throw "autonomy build stamp lost its binding or exit handling: $required" }
+  }
+  if ($build.IndexOf('$stampOutput = @(') -gt $build.IndexOf('$manifestFile = Join-Path')) { throw 'autonomy stamp must precede the manifest write' }
+  foreach ($script in @('Build-Launcher.ps1', 'Test-Launcher.ps1')) {
+    $bytes = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $script))
+    if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xef -or $bytes[1] -ne 0xbb -or $bytes[2] -ne 0xbf) { throw "$script lost its UTF-8 BOM" }
+  }
+  'PASS autonomy build stamp branches, staged policy hash and manifest order; PowerShell BOMs retained'
 } finally {
   Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
 }

@@ -1,5 +1,5 @@
 {
-  "schema": "modops.autonomy-policy.v1",
+  "schema": "modops.autonomy-policy.v2",
   "owner_amendment": {"heading": "## Autonomy amendment", "sha256": null},
   "code_paths": {"autopilot": false, "automated_review": false, "network_capture": false,
                  "observed_launch": false, "localization_admission": false},
@@ -25,5 +25,6 @@
   },
   "owner_pins": {},
   "caps": {"attempts": 10, "exclusions": 100, "stage_wall_seconds": 7200,
-           "download_bytes": 107374182400, "disk_bytes": 214748364800, "nexus_requests": 500}
+           "download_bytes": 107374182400, "disk_bytes": 214748364800, "nexus_requests": 500,
+           "network_requests": 2000, "network_bytes": 137438953472}
 }

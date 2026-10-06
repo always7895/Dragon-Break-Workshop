@@ -78,6 +78,7 @@ namespace SkyrimModOps
                 QaProfile(root);
                 Settings(root);
                 JsonRules(root);
+                Autonomy(root);
                 FullQa(root);
                 ObservedLaunch(root);
                 Orphans(root);
@@ -347,6 +348,95 @@ namespace SkyrimModOps
             Check(!Json.AllStrings(Json.ReadObject(file)), "a non-string value is found, as tools/modops.py refuses it");
             Json.WriteObject(file, new Dictionary<string, object> { { "a", "b" } });
             Check(Json.Str(Json.ReadObject(file), "a") == "b", "written settings read back");
+        }
+
+        static bool SameConsentObject(Dictionary<string, object> left, Dictionary<string, object> right)
+        {
+            if (left == null || right == null || left.Count != right.Count) { return false; }
+            foreach (KeyValuePair<string, object> entry in left)
+            {
+                object other;
+                if (!right.TryGetValue(entry.Key, out other)) { return false; }
+                Dictionary<string, object> child = entry.Value as Dictionary<string, object>;
+                if (child != null ? !SameConsentObject(child, other as Dictionary<string, object>) : !object.Equals(entry.Value, other)) { return false; }
+            }
+            return true;
+        }
+
+        static void Autonomy(string root)
+        {
+            // PLAN-R2 P2-4 shared literal: Python's load_consent reads these exact bytes in test_modops_autonomy.py.
+            const string literal = "{\"schema\":\"modops.autonomy-consent.v1\",\"consents\":{\"network_capture\":{\"granted\":true,\"statement_sha256\":\"c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e\",\"at\":\"2026-10-07T00:00:00Z\"}}}";
+            const string network = "I allow Skyrim-ModOps to fetch public author pages and API facts (GitHub, Nexus) for candidate discovery and rights checks within the configured request and byte caps, without asking me at each fetch. It never signs in, solves challenges or buys anything.";
+            const string hash = "c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e";
+            DateTime time = new DateTime(2026, 10, 7, 0, 0, 0, DateTimeKind.Utc);
+            Dictionary<string, string> statements = new Dictionary<string, string> { { "network_capture", network } };
+            HashSet<string> granted = new HashSet<string> { "network_capture" };
+            Dictionary<string, object> expected = Json.ParseStrictObject(Encoding.UTF8.GetBytes(literal), 4096, 8, 100);
+            Dictionary<string, object> built = AutonomyConsent.Build(statements, granted, time);
+            Check(AutonomyConsent.StatementHash(network) == hash, "autonomy network_capture hash matches Python's pinned R5 text");
+            Check(SameConsentObject(built, expected), "autonomy consent schema, nesting and invariant UTC timestamp match the shared literal");
+            string path = Path.Combine(root, "autonomy", "consent.json");
+            AutonomyConsent.Save(path, built);
+            byte[] raw = File.ReadAllBytes(path);
+            Check(raw.Length > 0 && raw[0] == (byte)'{' && SameConsentObject(Json.ParseStrictObject(raw, 4096, 8, 100), expected),
+                  "autonomy Save creates directories and writes UTF-8 without a BOM to a synthetic path");
+            Dictionary<string, object> withdraw = AutonomyConsent.Withdraw();
+            Check(SameConsentObject(withdraw, Json.ParseStrictObject(Encoding.UTF8.GetBytes("{\"schema\":\"modops.autonomy-consent.v1\",\"consents\":{}}"), 4096, 8, 100)),
+                  "autonomy Withdraw needs no statements and records no grants");
+            AutonomyConsent.Save(path, withdraw);
+            Check(SameConsentObject(Json.ParseStrictObject(File.ReadAllBytes(path), 4096, 8, 100), withdraw), "autonomy Save replaces an existing synthetic consent atomically");
+            Check(!File.Exists(path + ".tmp"), "autonomy Save leaves no temporary after success");
+            Check(Throws(() => AutonomyConsent.Save("relative.json", built)) && Throws(() => AutonomyConsent.Save("", built)), "autonomy non-rooted paths are refused");
+            Check(Throws(() => AutonomyConsent.Build(new Dictionary<string, string>(), granted, time)), "autonomy empty statement map is refused");
+            foreach (string name in new[] { "", "unknown", "automated_review" })
+            {
+                Check(Throws(() => AutonomyConsent.Build(new Dictionary<string, string> { { name, network } }, new HashSet<string>(), time)), "autonomy unknown or empty name refused: " + name);
+            }
+            Check(Throws(() => AutonomyConsent.Build(new Dictionary<string, string> { { "network_capture", "" } }, granted, time)), "autonomy empty text is refused");
+            Check(Throws(() => AutonomyConsent.Build(statements, new HashSet<string> { "autopilot" }, time)), "autonomy grant must be a subset of statement keys");
+            Check(!(bool)AutonomyConsent.Object(AutonomyConsent.Object(AutonomyConsent.Build(statements, new HashSet<string>(), time), "consents"), "network_capture")["granted"],
+                  "autonomy Build records exactly the unchecked choice");
+            Check(AutonomyConsent.Path == Path.Combine(Places.Config, "autonomy-consent.json"), "autonomy path uses the same RoamingAppData known folder as Python");
+
+            foreach (string reason in new[] { "CONSENT_GRANTED", "CONSENT_STATEMENT_CHANGED", "CONSENT_ABSENT", "CONSENT_MALFORMED" })
+            {
+                Dictionary<string, object> status = new Dictionary<string, object> { { "consents", new Dictionary<string, object> {
+                    { "network_capture", new Dictionary<string, object> { { "granted", reason == "CONSENT_GRANTED" }, { "reason", reason } } } } } };
+                AutonomyConsent.State initial = AutonomyConsent.InitialState(status)["network_capture"];
+                Check(initial.Checked == (reason == "CONSENT_GRANTED") && initial.Reason == reason, "autonomy initial state from Python: " + reason);
+                status["policy_error"] = new Dictionary<string, object> { { "code", "POLICY_INVALID" } };
+                initial = AutonomyConsent.InitialState(status)["network_capture"];
+                Check(initial.Checked == (reason == "CONSENT_GRANTED") && initial.Reason == reason, "autonomy invalid policy still preserves Python's consent state: " + reason);
+            }
+            foreach (AutonomyConsent.State initial in AutonomyConsent.InitialState(new Dictionary<string, object>()).Values)
+            { Check(!initial.Checked && initial.Reason == "STATUS_UNREADABLE", "autonomy missing consents cannot pre-check a box"); }
+            Dictionary<string, object> rows = new Dictionary<string, object>();
+            foreach (string name in AutonomyConsent.Names) { rows[name] = new Dictionary<string, object> { { "text", network }, { "sha256", hash } }; }
+            Dictionary<string, object> doc = new Dictionary<string, object> { { "consent_statements", rows } };
+            Check(AutonomyConsent.Statements(doc).Count == 4, "autonomy verifies all four received text/hash pairs");
+            rows.Remove("autopilot");
+            Check(Throws(() => AutonomyConsent.Statements(doc)), "autonomy missing statement refuses the whole set");
+            rows["unknown"] = new Dictionary<string, object> { { "text", network }, { "sha256", hash } };
+            Check(Throws(() => AutonomyConsent.Statements(doc)), "autonomy wrong name with four entries is refused");
+            rows["autopilot"] = rows["unknown"];
+            Check(Throws(() => AutonomyConsent.Statements(doc)), "autonomy extra statement is refused");
+            rows.Remove("unknown");
+            AutonomyConsent.Object(rows, "autopilot")["sha256"] = new string('0', 64);
+            Check(Throws(() => AutonomyConsent.Statements(doc)), "autonomy text/hash mismatch is refused");
+            Check(Throws(() => AutonomyConsent.Statements(new Dictionary<string, object>())), "autonomy missing statements refuses Save");
+            bool english = Lang.English;
+            try
+            {
+                Lang.English = false;
+                Check(AutonomyConsent.Translation(hash).Contains("請求次數") && AutonomyConsent.Translation("network_capture") == "(無對應翻譯；以英文原文為準)",
+                      "autonomy zh-TW translations are hash-keyed, never name-keyed");
+                foreach (string pin in new[] { "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d", "e6d118391832c90444e31b7ab8ad02168263f0cb0d9e9043c6e06b979817594e", "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e" })
+                { Check(AutonomyConsent.Translation(pin) != Lang.T("autonomy.translation.missing"), "autonomy current statement has a translation: " + pin); }
+                Lang.English = true;
+                Check(AutonomyConsent.Translation("stale") == "(translation unavailable; the English text is authoritative)", "autonomy stale hash has an explicit English translation miss");
+            }
+            finally { Lang.English = english; }
         }
 
         // What Invoke-QaLaunch leaves in a launch folder: verdict.json as qa-verdict writes it, and result.json (not_started

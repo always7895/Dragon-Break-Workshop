@@ -42,13 +42,30 @@ Procedures: `.claude/skills/skyrim-mod-update` and `.claude/skills/skyrim-runtim
 
 ## Autonomy (disabled until owner amendment)
 
-`python -B tools/modops.py autonomy-status [--json PATH]` reports the strict policy,
+`python -B tools/modops.py autonomy-status [--json PATH]` reports the strict v2 policy,
 unsigned-HEAD amendment binding and installation consent without network access or
-running the pipeline. All five flags ship disabled; bundles cannot bind an amendment
-in S1. Consent statements are drafts pending S0 owner approval; no agent or CLI writes consent.
-Consent is a procedural record, not a defence against a process with the user's write
-access. `amendment_bound` binds text in an unsigned HEAD commit, not authenticated
-owner identity. The exclusion ledger's checksum detects corruption, not authorship.
+running the pipeline. All five flags still ship disabled and the amendment hash is unset.
+The v2 policy requires scanning and shared request/byte caps across acquisition routes.
+
+The launcher's **Automation consent / 自動化同意** page displays Python's current statement
+texts and hashes, grant states and refusal reasons. Its zh-TW explanations are keyed to
+those hashes; the English text is authoritative. Only your **Save consent** click writes
+your choices to the RoamingAppData `SkyrimModOps/autonomy-consent.json`; **Withdraw all**
+clears all grants even if status or statements cannot be read. A stale statement is not
+pre-checked. The `autopilot` consent also covers `automated_review`. Saving consent does
+not enable a disabled code path. Statements remain drafts pending S0 owner approval;
+no agent or CLI writes consent.
+
+Build-Launcher includes `config/autonomy-build.json` only when the committed policy and
+AGENTS.md amendment bind and the staged payload matches HEAD (the rules' known profile-name
+transform is checked against the clean checkout input). Otherwise an unbound build prints
+`autonomy: not bound (<reason>)` and ships no stamp. Bundles require a matching stamp to
+honour any path. The stamp records a build-time check, not authentication: a same-user
+process can forge the policy, consent and stamp together, or drop a stamp into the unpacked
+toolkit folder. Consent likewise is a procedural record, not a defence against a process
+with the user's write access. `amendment_bound` binds text in an unsigned HEAD commit,
+not authenticated owner identity. The exclusion ledger's checksum detects corruption,
+not authorship.
 
 ## Packed translation files (existing modlist)
 

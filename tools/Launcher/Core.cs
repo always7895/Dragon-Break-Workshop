@@ -25,6 +25,19 @@ namespace SkyrimModOps
             { "brand.sub", new[] { "模組清單管理", "Modlist manager" } },
             { "nav.home", new[] { "首頁", "Home" } }, { "nav.advisor", new[] { "安裝模組", "Add a mod" } }, { "nav.newlist", new[] { "建立新配單", "New modlist" } }, { "nav.tools", new[] { "工具", "Tools" } },
             { "nav.models", new[] { "模型", "Models" } }, { "nav.qa", new[] { "實機測試", "Runtime QA" } }, { "nav.settings", new[] { "設定", "Settings" } },
+            { "nav.autonomy", new[] { "自動化同意", "Automation consent" } },
+            { "autonomy.intro", new[] { "所有自動化功能預設停用；同意不等於啟用。autopilot 的同意也涵蓋 automated_review。聲明仍是待擁有者核准 S0 的草案。", "All autonomy paths ship disabled; consent is not enablement. The autopilot consent also covers automated_review. Statements remain drafts pending S0 owner approval." } },
+            { "autonomy.save", new[] { "儲存同意", "Save consent" } },
+            { "autonomy.withdraw", new[] { "全部撤回", "Withdraw all" } },
+            { "autonomy.refresh", new[] { "重新讀取狀態", "Refresh status" } },
+            { "autonomy.confirm", new[] { "同意上方英文原文：{0}", "Consent to the English text above: {0}" } },
+            { "autonomy.translation", new[] { "繁體中文說明翻譯（非同意原文）：", "Traditional Chinese explanatory translation (not the consented text): " } },
+            { "autonomy.translation.missing", new[] { "(無對應翻譯；以英文原文為準)", "(translation unavailable; the English text is authoritative)" } },
+            { "autonomy.unreadable", new[] { "無法驗證狀態或聲明；不可儲存同意。", "Status or statements could not be verified; saving consent is disabled." } },
+            { "autonomy.path", new[] { "無法解析使用者同意的絕對路徑；不可儲存或撤回。", "The consent path is not rooted; Save and Withdraw are disabled." } },
+            { "autonomy.honoured", new[] { "生效", "honoured" } },
+            { "autonomy.not_honoured", new[] { "未生效", "not honoured" } },
+            { "autonomy.write_failed", new[] { "無法寫入同意：", "Could not write consent: " } },
             { "log.toggle", new[] { "詳細紀錄", "Details" } },
             { "auto.title", new[] { "全自動更新", "Automatic update" } },
             { "home.gosettings", new[] { "前往設定修正", "Fix in Settings" } },
@@ -265,6 +278,106 @@ namespace SkyrimModOps
                 dir = parent == null ? null : parent.FullName;
             }
             return null;
+        }
+    }
+
+    // Procedural user decisions only. No load/build path writes consent; the UI's two explicit clicks call Save.
+    public static class AutonomyConsent
+    {
+        public static readonly string[] Names = { "autopilot", "network_capture", "observed_launch", "localization_admission" };
+        public static string Path { get { return System.IO.Path.Combine(Places.Config, "autonomy-consent.json"); } }
+        const string Schema = "modops.autonomy-consent.v1";
+        static readonly Dictionary<string, string> Translations = new Dictionary<string, string>(StringComparer.Ordinal) {
+            { "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d", "我允許 Skyrim-ModOps 不逐步詢問，僅在新建的可拋棄試用設定檔中執行自動流程（自動政策候選審查、規劃、取得、安裝與稽核）。取得來源僅限位元組符合已公布 SHA256 的 GitHub 檔案，或已下載、或可由我的 Premium 帳號透過其 API 金鑰下載的 Nexus 檔案；Nexus 檔案使用前會隔離、透過 Nexus 核對規劃的模組與檔案身分（這是身分檢查，不是密碼學完整性證明），並計算雜湊。自動審查不宣稱人工審查或實測品質。絕不更動正式設定檔或存檔、不升格、不合併、不發行，也不輸入憑證。" },
+            { "c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e", "我允許 Skyrim-ModOps 在設定的請求次數與位元組上限內，為尋找候選及確認權利而擷取公開作者頁面與 API 事實（GitHub、Nexus），不逐次詢問。絕不登入、解決驗證挑戰或購買任何項目。" },
+            { "e6d118391832c90444e31b7ab8ad02168263f0cb0d9e9043c6e06b979817594e", "我允許 Skyrim-ModOps 不逐次詢問，僅透過 Mod Organizer 2 的可拋棄試用設定檔啟動 Skyrim 進行自動實機檢查。絕不啟動正式設定檔或碰觸正式存檔；我使用 Skyrim 或 MO2 時一律等待。" },
+            { "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e", "我允許 Skyrim-ModOps 僅將通過固定規則檢查的機器翻譯加入可拋棄試用設定檔，並標示 QUALITY_UNVERIFIED。這些翻譯未經語言審校。" }
+        };
+
+        public static string Translation(string sha256)
+        {
+            string text;
+            return sha256 != null && Translations.TryGetValue(sha256, out text) ? text : Lang.T("autonomy.translation.missing");
+        }
+
+        public static string StatementHash(string text)
+        {
+            using (SHA256 hash = SHA256.Create()) { return Payload.Hex(hash.ComputeHash(new UTF8Encoding(false, true).GetBytes(text))); }
+        }
+
+        public static Dictionary<string, object> Build(Dictionary<string, string> statements, ISet<string> granted, DateTime utcNow)
+        {
+            if (statements == null || statements.Count == 0 || granted == null) { throw new ArgumentException("Statements and choices are required."); }
+            HashSet<string> keys = new HashSet<string>(statements.Keys, StringComparer.Ordinal);
+            foreach (string name in granted) { if (!keys.Contains(name)) { throw new ArgumentException("Grant has no statement."); } }
+            if (utcNow.Kind != DateTimeKind.Utc) { throw new ArgumentException("UTC timestamp required."); }
+            Dictionary<string, object> consents = new Dictionary<string, object>();
+            foreach (KeyValuePair<string, string> entry in statements)
+            {
+                if (Array.IndexOf(Names, entry.Key) < 0 || string.IsNullOrEmpty(entry.Value)) { throw new ArgumentException("Invalid consent statement."); }
+                consents[entry.Key] = new Dictionary<string, object> {
+                    { "granted", granted.Contains(entry.Key) }, { "statement_sha256", StatementHash(entry.Value) },
+                    { "at", utcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) }
+                };
+            }
+            return new Dictionary<string, object> { { "schema", Schema }, { "consents", consents } };
+        }
+
+        public static Dictionary<string, object> Withdraw()
+        {
+            return new Dictionary<string, object> { { "schema", Schema }, { "consents", new Dictionary<string, object>() } };
+        }
+
+        public static void Save(string path, Dictionary<string, object> doc)
+        {
+            if (string.IsNullOrEmpty(path) || !System.IO.Path.IsPathRooted(path)) { throw new ArgumentException("Consent path must be rooted."); }
+            Json.WriteObject(path, doc);
+        }
+
+        public sealed class State
+        {
+            public bool Checked;
+            public string Reason;
+        }
+
+        public static Dictionary<string, object> Object(Dictionary<string, object> parent, string key)
+        {
+            object value;
+            return parent != null && parent.TryGetValue(key, out value) ? value as Dictionary<string, object> : null;
+        }
+
+        public static Dictionary<string, State> InitialState(Dictionary<string, object> statusDoc)
+        {
+            Dictionary<string, object> consents = Object(statusDoc, "consents");
+            Dictionary<string, State> result = new Dictionary<string, State>();
+            foreach (string name in Names)
+            {
+                Dictionary<string, object> row = Object(consents, name);
+                object granted;
+                string reason = row == null ? "" : Json.Str(row, "reason");
+                bool valid = row != null && row.TryGetValue("granted", out granted) && granted is bool && reason.Length > 0;
+                result[name] = new State { Checked = valid && (bool)row["granted"] && reason == "CONSENT_GRANTED",
+                    Reason = valid ? reason : "STATUS_UNREADABLE" };
+            }
+            return result;
+        }
+
+        // Only Python's complete, current text/hash set is displayable. No local English statement copies.
+        public static Dictionary<string, string> Statements(Dictionary<string, object> statusDoc)
+        {
+            Dictionary<string, object> rows = Object(statusDoc, "consent_statements");
+            if (rows == null || rows.Count != Names.Length) { throw new FormatException("Missing or extra consent statements."); }
+            Dictionary<string, string> result = new Dictionary<string, string>();
+            foreach (string name in Names)
+            {
+                Dictionary<string, object> row = Object(rows, name);
+                object text, hash;
+                if (row == null || row.Count != 2 || !row.TryGetValue("text", out text) || !(text is string) || ((string)text).Length == 0 ||
+                    !row.TryGetValue("sha256", out hash) || !(hash is string) || StatementHash((string)text) != (string)hash)
+                { throw new FormatException("Invalid consent statement hash."); }
+                result[name] = (string)text;
+            }
+            return result;
         }
     }
 

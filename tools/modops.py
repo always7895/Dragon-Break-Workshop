@@ -27059,7 +27059,8 @@ def cmd_autonomy_status(args):
     report().sections["autonomy"] = result
     if args.json:
         write_json(Path(args.json), result)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    shown = {key: value for key, value in result.items() if key != "consent_statements"}  # statements: --json/report only (S1b PLAN-R2 P3-1)
+    print(json.dumps(shown, ensure_ascii=False, indent=2))
     print("AUTONOMY=" + result["autonomy"])
     if result["policy_error"]:
         report().add(result["policy_error"]["code"], "warn", "autonomy policy", result["policy_error"]["detail"])
