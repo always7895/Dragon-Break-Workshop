@@ -317,17 +317,26 @@ class AuditTests(AuditFixture):
 
     def test_generation_collision_ancestor_and_truncated_file_folder_clashes_block(self):
         verified = [{"id": "candidate", "folder": "Candidate", "path": Path("."),
-                     "inventory": {"meshes/walk.hkx": [1, "0" * 64]}, "dirs": ["meshes"]}]
-        clash = {"path": "meshes", "outcome": "FILE_FOLDER_CLASH",
-                 "providers": [{"folder": "Candidate"}, {"folder": "Other"}]}
-        section, _ = modops.audit_generation_inputs(self.mo2, verified, {"entries": [clash], "listed_all": True,
-                                                                "file_folder_clashes": 1}, [1 << 20])
-        self.assertEqual(section["loose_input_collision_count"], 1)
-        self.assertEqual(section["loose_input_collisions"][0]["path"], "meshes")
-        truncated, _ = modops.audit_generation_inputs(self.mo2, verified, {"entries": [], "listed_all": False,
-                                                                   "differing": 0, "file_folder_clashes": 1},
-                                                       [1 << 20])
-        self.assertTrue(any("collision listing is truncated" in blocker for blocker in truncated["blockers"]))
+                     "inventory": {"meshes/walk.hkx": [1, "0" * 64]}, "dirs": ["meshes"]},
+                    {"id": "other", "folder": "Other", "inventory": {"meshes": [1, "1" * 64]}, "dirs": []}]
+        sections = []
+        for cap in (modops.AUDIT_OVERLAPS, 0):
+            with mock.patch.object(modops, "AUDIT_OVERLAPS", cap), mock.patch.object(modops, "report", return_value=modops.StageReport("test")):
+                loose = modops.audit_loose(verified, {"candidate": set(), "other": set()}, modops._AuditNotes())
+            self.assertEqual(loose["listed_all"], cap != 0)
+            self.assertEqual(len(loose["entries"]), 1 if cap else 0)
+            # The complete handoff never leaks into JSON, even before generation diagnostics consume it.
+            self.assertEqual(json.loads(json.dumps(loose)), dict(loose))
+            self.assertNotIn("_generation_collisions", json.dumps(loose))
+            section, _ = modops.audit_generation_inputs(self.mo2, verified, loose, [1 << 20])
+            self.assertEqual(section["loose_input_collision_count"], 1)
+            self.assertEqual(section["loose_input_collisions"], [
+                {"path": "meshes", "outcome": "FILE_FOLDER_CLASH", "providers": ["Other"]}])
+            self.assertEqual(section["blockers"], ["differing loose generator-input collision unresolved: meshes"])
+            self.assertEqual((section["blocker_count"], section["container_blocker_count"], section["other_blocker_count"]), (1, 0, 1))
+            self.assertEqual(section["truncated_lists"], [])
+            sections.append(section)
+        self.assertEqual(sections[0], sections[1])
 
     def test_generation_collision_lookup_does_not_scan_candidate_cartesian_product(self):
         # Deterministic operation guard, not a machine-dependent timing assertion.
@@ -397,13 +406,57 @@ class AuditTests(AuditFixture):
         self.assertIn("content", report["audit"]["invalidated"]["changed"])
 
     def test_generation_diagnostic_lists_obey_existing_report_bound(self):
-        verified = [{"id": "fixture", "folder": "Synthetic", "path": Path("."),
-                     "inventory": {f"meshes/{n:04}.hkx": [1, "0" * 64] for n in range(modops.AUDIT_SHOWN + 1)},
-                     "dirs": []}]
-        section, _ = modops.audit_generation_inputs(self.mo2, verified, {"entries": [], "listed_all": True}, [1 << 20])
-        self.assertEqual(section["input_candidate_count"], modops.AUDIT_SHOWN + 1)
+        count = modops.AUDIT_SHOWN + 1
+        metadata = b"name=Test\nauthor=Test\nsite=synthetic\n"
+        dirs = [f"Nemesis_Engine/mod/Code{n:04}" for n in range(count)]
+        inventory = {f"meshes/{n:04}.hkx": [1, "0" * 64] for n in range(count)}
+        inventory.update({d + "/info.ini": [len(metadata), hashlib.sha256(metadata).hexdigest()] for d in dirs})
+        verified = [{"id": "fixture", "folder": "Synthetic", "path": Path("."), "dir_id": (0, 0),
+                     "inventory": inventory, "dirs": dirs}]
+        with mock.patch.object(modops, "audit_read_verified", return_value=metadata):
+            section, digests = modops.audit_generation_inputs(self.mo2, verified, {"entries": [], "listed_all": True}, [1 << 20])
+        self.assertEqual(section["input_candidate_count"], count)
         self.assertEqual(len(section["input_candidates"]), modops.AUDIT_SHOWN)
-        self.assertTrue(any("report bound" in blocker for blocker in section["blockers"]))
+        self.assertEqual(section["discovery_directory_count"], count)
+        self.assertEqual(len(section["discovery_directories"]), modops.AUDIT_SHOWN)
+        self.assertEqual(len(digests), count)
+        self.assertEqual(section["truncated_lists"], ["candidate", "discovery"])
+        self.assertEqual(section["blockers"], [])
+        self.assertEqual((section["blocker_count"], section["container_blocker_count"], section["other_blocker_count"]), (0, 0, 0))
+        self.assertEqual((section["status"], section["readiness"]), ("NOT_READY", "NOT_READY"))
+
+    def test_generation_all_display_bounds_keep_exact_per_item_semantic_blockers(self):
+        count = modops.AUDIT_SHOWN + 1
+        metadata = {}
+        verified = []
+        for tool in ("Nemesis", "Pandora"):
+            dirs, inventory = [], {}
+            for n in range(count):
+                directory = f"{tool}_Engine/mod/Code{n:04}"
+                dirs.append(directory)
+                rel = directory + ("/info.ini" if tool == "Nemesis" else "/info.xml")
+                raw = b"name=Test\nauthor=Test\nsite=synthetic\n" if tool == "Nemesis" else f'<mod code="Code{n:04}"/>'.encode()
+                metadata[rel] = raw
+                inventory[rel] = [len(raw), hashlib.sha256(raw).hexdigest()]
+                inventory[f"meshes/{n:04}.hkx"] = [1, ("0" if tool == "Nemesis" else "1") * 64]
+                if tool == "Pandora":
+                    dirs.append(directory + "/native")
+            verified.append({"id": tool, "folder": tool, "path": Path("."), "dir_id": (0, 0),
+                             "inventory": inventory, "dirs": dirs})
+        with mock.patch.object(modops, "audit_read_verified", side_effect=lambda _m, _p, _id, rel, *_: metadata[rel]):
+            loose = modops.audit_loose(verified, {"Nemesis": set(), "Pandora": set()}, modops._AuditNotes())
+            section, _ = modops.audit_generation_inputs(self.mo2, verified, loose, [1 << 20])
+        self.assertEqual(section["truncated_lists"], ["candidate", "collision", "directory", "discovery", "duplicate code"])
+        for listed, total, expected in (("discovery_directories", "discovery_directory_count", 2 * count),
+                                        ("input_candidates", "input_candidate_count", 2 * count),
+                                        ("native_patch_directories", "native_patch_directory_count", count),
+                                        ("duplicate_codes", "duplicate_code_count", count),
+                                        ("loose_input_collisions", "loose_input_collision_count", count)):
+            self.assertEqual((len(section[listed]), section[total]), (modops.AUDIT_SHOWN, expected))
+        self.assertEqual((section["blocker_count"], section["container_blocker_count"], section["other_blocker_count"]),
+                         (3 * count, 0, 3 * count))
+        self.assertEqual(len(section["blockers"]), modops.AUDIT_SHOWN)
+        self.assertFalse(any("report bound" in item or "collision listing is truncated" in item for item in section["blockers"]))
 
     def test_single_plugin_trial_without_overlaps_can_pass_but_claims_nothing_more(self):
         ui = ui_files()

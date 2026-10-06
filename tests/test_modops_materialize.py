@@ -91,7 +91,7 @@ class MaterializePackedAuditGateTests(unittest.TestCase):
             {"folder": "Second", "inventory": {"files": {"Bar.bsa": [0, "0" * 64]}}},
         ], "modlist_priority": ["First", "Second"]}
         self.nested = modops.StageReport("audit-new-trial")
-        self.gi = {"status": "NOT_READY", "blocker_count": 2,
+        self.gi = {"status": "NOT_READY", "blocker_count": 2, "truncated_lists": [],
                    "container_blocker_count": 2, "other_blocker_count": 0,
                    "blockers": [self.blocker("Second", "Bar.bsa"), self.blocker("First", "fOo.BsA")]}
         self.nested.sections["audit"] = {
@@ -138,7 +138,7 @@ class MaterializePackedAuditGateTests(unittest.TestCase):
                 self.assert_generation_refused()
 
     def test_refuses_other_blocker_hidden_beyond_display_cap(self):
-        self.use_many_containers(loose={"listed_all": False, "differing": 1})
+        self.use_many_containers(extra=("Pandora_Engine/mod/Code/blob.unknown",))
         self.assertEqual((self.gi["container_blocker_count"], self.gi["other_blocker_count"]), (125, 1))
         self.assertTrue(all(item.startswith("container input unresolved: ") for item in self.gi["blockers"]))
         self.assert_generation_refused()
@@ -182,15 +182,34 @@ class MaterializePackedAuditGateTests(unittest.TestCase):
         self.assert_generation_refused()
 
     def test_refuses_missing_or_ill_typed_counts(self):
-        for key in ("blocker_count", "container_blocker_count", "other_blocker_count"):
-            original = self.gi.pop(key)
-            with self.subTest(key=key, missing=True):
-                self.assert_generation_refused()
-            for value in (None, str(original), float(original), False, True, [], {}, -1):
-                with self.subTest(key=key, value=value):
-                    self.gi[key] = value
-                    self.assert_generation_refused()
-            self.gi[key] = original
+        for packed in (True, False):
+            if not packed:
+                for mod in self.receipt["mods"]:
+                    mod["inventory"]["files"] = {}
+                self.gi.update(blockers=[], blocker_count=0, container_blocker_count=0, other_blocker_count=0)
+            for key in ("blocker_count", "container_blocker_count", "other_blocker_count"):
+                original = self.gi.pop(key)
+                with self.subTest(packed=packed, key=key, missing=True):
+                    self.assert_generation_refused(packed)
+                for value in (None, str(original), float(original), False, True, [], {}, -1):
+                    with self.subTest(packed=packed, key=key, value=value):
+                        self.gi[key] = value
+                        self.assert_generation_refused(packed)
+                self.gi[key] = original
+
+    def test_refuses_missing_or_malformed_truncated_lists_in_both_modes(self):
+        for mod in self.receipt["mods"]:
+            mod["inventory"]["files"] = {}
+        self.gi.update(blockers=[], blocker_count=0, container_blocker_count=0, other_blocker_count=0)
+        for packed in (False, True):
+            del self.gi["truncated_lists"]
+            self.assert_generation_refused(packed)
+            for value in (None, "candidate", {}, [1], [[]], ["unknown"], ["candidate", "candidate"],
+                          ["discovery", "candidate"]):
+                with self.subTest(packed=packed, value=value):
+                    self.gi["truncated_lists"] = value
+                    self.assert_generation_refused(packed)
+            self.gi["truncated_lists"] = []
 
     def test_refuses_blocker_not_exactly_bound_to_receipt_file(self):
         original = self.gi["blockers"][0]
@@ -222,12 +241,75 @@ class MaterializePackedAuditGateTests(unittest.TestCase):
             with self.subTest(packed_inputs=packed_inputs):
                 self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed_inputs))
 
-    def test_flag_absent_zero_blockers_does_not_require_new_count_fields(self):
+    def test_flag_absent_zero_blockers_requires_exact_count_fields(self):
         self.gi.update(blockers=[], blocker_count=0)
         del self.gi["container_blocker_count"]
         del self.gi["other_blocker_count"]
-        self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=False))
+        self.assert_generation_refused(packed_inputs=False)
         self.assert_generation_refused()
+
+    def test_more_than_100_candidates_without_collisions_pass_in_both_modes(self):
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                files = {f"meshes/{n:03}.hkx": [1, "0" * 64] for n in range(125)}
+                if packed:
+                    files["Foo.bsa"] = [0, "0" * 64]
+                self.receipt["mods"][0]["inventory"]["files"] = files
+                self.receipt["mods"][1]["inventory"]["files"] = {}
+                verified = [{"id": "first", "folder": "First", "inventory": files, "dirs": []}]
+                gi, _ = modops.audit_generation_inputs(Path("unused"), verified, {}, [], ["First", "Second"])
+                self.gi.clear()
+                self.gi.update(gi)
+                self.assertEqual((gi["input_candidate_count"], len(gi["input_candidates"])), (125, 100))
+                self.assertEqual(gi["truncated_lists"], ["candidate"])
+                self.assertEqual((gi["blocker_count"], gi["container_blocker_count"], gi["other_blocker_count"]),
+                                 (int(packed), int(packed), 0))
+                self.assertIsNone(modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed))
+
+    def test_hidden_out_of_scope_candidate_collision_is_a_per_item_blocker_in_both_modes(self):
+        # A real overlap beyond the actual display cap, not a fabricated truncation flag.
+        common = {f"aaa/{n:05}.txt": [1, "0" * 64] for n in range(modops.AUDIT_OVERLAPS)}
+        path = "zzz/walk.hkx"
+        self.assertFalse(modops.tm_path_intersects_scope(modops.ni_key(path.split("/"))))
+        verified = []
+        for i, mod in enumerate(self.receipt["mods"]):
+            mod["inventory"]["files"] = common | {path: [1, str(i) * 64]}
+            verified.append({"id": str(i), "folder": mod["folder"], "inventory": mod["inventory"]["files"], "dirs": []})
+        sections = []
+        for cap in (modops.AUDIT_OVERLAPS, modops.AUDIT_OVERLAPS + 1):
+            with mock.patch.object(modops, "AUDIT_OVERLAPS", cap), mock.patch.object(modops, "report", return_value=modops.StageReport("test")):
+                loose = modops.audit_loose(verified, {"0": set(), "1": set()}, modops._AuditNotes())
+            self.assertEqual(loose["overlaps"], len(common) + 1)
+            self.assertEqual(loose["listed_all"], cap > len(common))
+            self.assertEqual(any(row["path"] == path for row in loose["entries"]), cap > len(common))
+            gi, _ = modops.audit_generation_inputs(Path("unused"), verified, loose, [], ["First", "Second"])
+            self.assertEqual(gi["loose_input_collisions"], [{"path": path, "outcome": "DIFFERS", "providers": ["First", "Second"]}])
+            self.assertEqual(gi["loose_input_collision_count"], 1)
+            self.assertEqual(gi["blockers"], [f"differing loose generator-input collision unresolved: {path}"])
+            self.assertEqual((gi["blocker_count"], gi["container_blocker_count"], gi["other_blocker_count"]), (1, 0, 1))
+            self.assertEqual(gi["truncated_lists"], [])
+            self.gi.clear()
+            self.gi.update(gi)
+            for packed in (False, True):
+                self.assert_generation_refused(packed)
+            sections.append(gi)
+        self.assertEqual(sections[0], sections[1])
+
+    def test_human_action_still_refuses_excluded_mesh_differences_in_both_modes(self):
+        self.gi.update(blockers=[], blocker_count=0, container_blocker_count=0, other_blocker_count=0)
+        for i, mod in enumerate(self.receipt["mods"]):
+            mod["inventory"]["files"] = {"meshes/excluded.nif": [1, str(i) * 64]}
+        self.nested.human_actions.append({"code": "AUDIT_LOOSE_DIFFERS"})
+        for packed in (False, True):
+            with self.subTest(packed=packed), self.assertRaises(modops.ModopsError) as caught:
+                modops.tm_audit_gate(self.nested, self.receipt, {}, packed_inputs=packed)
+            self.assertEqual(caught.exception.code, "MATERIALIZE_AUDIT_CODE")
+
+    def test_collision_paths_normalize_single_backslashes_in_files_and_directories(self):
+        self.receipt["mods"][0]["inventory"] = {"files": {"meshes\\a.hkx": [1, "0" * 64], "meshes\\clash": [1, "0" * 64]}, "dirs": []}
+        self.receipt["mods"][1]["inventory"] = {"files": {"meshes/a.hkx": [1, "1" * 64]}, "dirs": ["meshes\\clash"]}
+        self.assertEqual(modops.tm_audit_collision_paths(self.receipt), {
+            "differs": {modops.ni_key(["meshes", "a.hkx"])}, "clash": {modops.ni_key(["meshes", "clash"])}})
 
 
 class MaterializeNestedAuditTests(AuditFixture):

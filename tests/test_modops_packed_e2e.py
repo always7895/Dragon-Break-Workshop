@@ -147,6 +147,50 @@ class PackedE2EFixture(MatFixture):
 
 
 class PackedPipelineE2ETests(PackedE2EFixture):
+    def test_materialize_more_than_100_loose_candidates_in_both_modes(self):
+        payloads = {f"meshes/actors/character/behaviors/clip{n:03}.hkx": f"synthetic behavior {n}".encode()
+                    for n in range(125)}
+        ui = ui_files()
+        del ui["UI Mod/core/UI.esp"]
+        ui["UI Mod/core/ui-readme.txt"] = b"no plugin"
+        # An actual differing overlap is allowed only outside the materialized roots and candidate relevance.
+        outside = "textures/outside.dds"
+        self.installed(archives={
+            "ex.lib": ("ex.lib-1.0.0.zip", {"Lib 1.0/Foo.esp": tes4(), "Lib 1.0/" + outside: b"lib texture"}),
+            "ex.ui": ("ex.ui-1.0.0.zip", ui),
+            "ex.dll": ("ex.dll-1.0.0.zip", DLL_FILES | payloads | {outside: b"dll texture"}),
+        })
+        self.before = tree_hashes(self.mo2)
+        self.addCleanup(self.assert_trial_unchanged)
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                self.out = self.dir / ("many-packed" if packed else "many-loose")
+                options = ("--plan", str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"))
+                if packed:
+                    options += ("--packed-inputs",)
+                code, report, text = self.mat("many-" + str(packed), extra=options)
+                self.assertEqual(code, 0, "CODE DEFECT: display truncation blocked materialization\n" + text + json.dumps(report))
+                self.assertEqual(report["status"], "PASS")
+                materializer = report["materializer"]
+                gi = materializer["projection"]["source_binding"]["generation_inputs"]
+                self.assertEqual((gi["input_candidate_count"], len(gi["input_candidates"])), (125, 100))
+                self.assertEqual(gi["truncated_lists"], ["candidate"])
+                self.assertEqual(gi["blockers"], [])
+                self.assertEqual((gi["blocker_count"], gi["container_blocker_count"], gi["other_blocker_count"]), (0, 0, 0))
+                loose = materializer["audit"]["audit"]["loose_layer"]
+                self.assertEqual(loose["differing"], 1)
+                self.assertEqual([entry["path"] for entry in loose["entries"]], [outside])
+                self.assertNotIn("_generation_collisions", json.dumps(report))
+                receipt = materializer["receipt"]
+                self.assertEqual((receipt["schema"], receipt["status"]),
+                                 ("modops.trial-winning-inputs.v3" if packed else "modops.trial-winning-inputs.v1", "COMPLETE"))
+                self.assertEqual(receipt["destination"]["inventory"], {rel: [len(data), sha(data)] for rel, data in payloads.items()})
+                final = self.out / receipt["destination"]["folder"]
+                self.assertEqual(tree_hashes(final), {rel: sha(data) for rel, data in payloads.items()})
+                for flag in ("generation_ready", "runtime_ready", "accepted", "authorizes_generation"):
+                    self.assertIs(receipt[flag], False)
+                self.assert_trial_unchanged()
+
     def test_materialize_packed_inputs_extracts_decoded_hkx_and_default_refuses_bsa(self):
         payload = b"synthetic behavior\x00\xff" * 32
         self.packed_trial({BEHAVIOR: payload}, version=104, compressed=True)

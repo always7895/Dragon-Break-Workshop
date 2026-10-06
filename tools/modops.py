@@ -16780,11 +16780,16 @@ def audit_generation_inputs(mo2: Path, verified: list, loose: dict, hashes: list
     for candidate in relevant:
         parts = candidate.split("/")
         candidate_ancestors.update("/".join(parts[:n]) for n in range(1, len(parts) + 1))
+    # audit_loose carries the complete unreviewed key set outside its serializable report.
+    overlaps = getattr(loose, "_generation_collisions", None)
+    if overlaps is None:
+        # Complete standalone diagnostic inputs remain supported; a truncated display cannot stand in for the set.
+        if not loose.get("listed_all", True):
+            raise ValueError("complete loose collision keys are required")
+        overlaps = {ni_key(o["path"].split("/")): o for o in loose.get("entries", [])
+                    if o["outcome"] in ("DIFFERS", "FILE_FOLDER_CLASH")}
     collisions = []
-    for overlap in loose.get("entries", []):
-        if overlap["outcome"] not in ("DIFFERS", "FILE_FOLDER_CLASH"):
-            continue
-        overlap_key = ni_key(overlap["path"].split("/"))
+    for overlap_key, overlap in sorted(overlaps.items()):
         parts = overlap_key.split("/")
         affects_candidate = overlap_key in candidate_ancestors or any(
             "/".join(parts[:n]) in relevant for n in range(1, len(parts)))
@@ -16792,14 +16797,11 @@ def audit_generation_inputs(mo2: Path, verified: list, loose: dict, hashes: list
             collisions.append({"path": overlap["path"], "outcome": overlap["outcome"],
                                "providers": [p["folder"] for p in overlap["providers"]]})
             blockers.add(f"differing loose generator-input collision unresolved: {overlap['path']}")
-    if not loose.get("listed_all", True) and (loose.get("differing", 0) > loose.get("reviewed_differing", 0) or loose.get("file_folder_clashes", 0)):
-        blockers.add("loose collision listing is truncated; generator-input collision closure is incomplete")
-    # Bounded report lists; counts remain exact for all receipt inventories.
+    # Display bounds are diagnostic only; semantic blockers and counts cover all receipt inventories.
     limit = AUDIT_SHOWN
-    for seq, label in ((discovery, "discovery"), (files, "candidate"), (dirs, "directory"),
-                       (duplicate_codes, "duplicate code"), (collisions, "collision")):
-        if len(seq) > limit:
-            blockers.add(f"{label} diagnostics exceed the per-list report bound ({limit})")
+    truncated_lists = sorted(label for seq, label in (
+        (discovery, "discovery"), (files, "candidate"), (dirs, "directory"),
+        (duplicate_codes, "duplicate code"), (collisions, "collision")) if len(seq) > limit)
     return ({"status": "NOT_READY", "verification": "UNVERIFIED", "readiness": "NOT_READY",
              "provenance": "trial receipt inventories, content hashes and profile-derived MO2 priority; no external/live roots read",
              "priority_basis": priority_basis,
@@ -16811,6 +16813,7 @@ def audit_generation_inputs(mo2: Path, verified: list, loose: dict, hashes: list
              "native_patch_directories": dirs[:limit], "native_patch_directory_count": len(dirs),
              "duplicate_codes": duplicate_codes[:limit], "duplicate_code_count": len(duplicate_codes),
              "loose_input_collisions": collisions[:limit], "loose_input_collision_count": len(collisions),
+             "truncated_lists": truncated_lists,
              "blockers": sorted(blockers)[:limit], "blocker_count": len(blockers),
              "container_blocker_count": len(container_blockers),
              "other_blocker_count": len(blockers) - len(container_blockers),
@@ -16860,8 +16863,12 @@ def audit_loose(ranked: list, closure: dict, notes: _AuditNotes, intent=None) ->
                                                           "sha256": sha})
         for rel in v["dirs"]:
             folders[ni_key(rel.split("/"))].append(v["id"])
-    out = {"paths": len(providers), "overlaps": 0, "identical": 0, "differing": 0, "file_folder_clashes": 0, "by_class": {},
-           "entries": [], "listed_all": True}
+    class LooseLayer(dict):
+        """Only mapping entries serialize; the complete collision index is an internal handoff."""
+
+    out = LooseLayer(paths=len(providers), overlaps=0, identical=0, differing=0, file_folder_clashes=0,
+                     by_class={}, entries=[], listed_all=True)
+    out._generation_collisions = {}
     for key in sorted(providers):
         prov, clash = providers[key], sorted(set(folders.get(key, ())))
         if len(prov) < 2 and not clash:
@@ -16882,6 +16889,8 @@ def audit_loose(ranked: list, closure: dict, notes: _AuditNotes, intent=None) ->
             if recognized:  # the kind of the one admission that declared this exact member (a continuation can carry several kinds)
                 outcome = {"native": "REVIEWED_GENERATED_BEHAVIOR", "inline-plugin": "REVIEWED_GENERATED_INLINE"}.get(recognized, "REVIEWED_GENERATED_TABLE")
                 out["reviewed_differing"] = out.get("reviewed_differing", 0) + 1
+        if outcome in ("DIFFERS", "FILE_FOLDER_CLASH"):
+            out._generation_collisions[key] = {"path": winner["path"], "outcome": outcome, "providers": prov}
         out["overlaps"] += 1
         stats = out["by_class"].setdefault(cls, {"IDENTICAL": 0, "DIFFERS": 0, "FILE_FOLDER_CLASH": 0})
         stats[outcome] = stats.get(outcome, 0) + 1
@@ -18044,9 +18053,9 @@ def tm_audit_collision_paths(receipt: dict) -> dict[str, set[str]]:
     directories = collections.defaultdict(set)
     for mod in receipt.get("mods", []):
         for rel in mod.get("inventory", {}).get("dirs", []):
-            directories[ni_key(rel.replace("\\\\", "/").split("/"))].add(mod["folder"])
+            directories[ni_key(rel.replace("\\", "/").split("/"))].add(mod["folder"])
         for rel, pair in mod.get("inventory", {}).get("files", {}).items():
-            providers[ni_key(rel.replace("\\\\", "/").split("/"))].append((rel.replace("\\\\", "/"), pair, mod["folder"]))
+            providers[ni_key(rel.replace("\\", "/").split("/"))].append((rel.replace("\\", "/"), pair, mod["folder"]))
     result = {"differs": set(), "clash": set()}
     for key, rows in providers.items():
         if len(rows) > 1 and len({(row[1][0], row[1][1]) for row in rows}) > 1:
@@ -18093,22 +18102,25 @@ def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict, packed_i
     if doc.get("loose_layer", {}).get("priority") != "actual profile":
         raise ModopsError("MATERIALIZE_AUDIT_BINDING", "nested audit did not prove actual-profile priority")
     gi = doc.get("generation_inputs", {})
-    generation_blocked = gi.get("blocker_count") != 0
-    if packed_inputs:
-        # Exact counts cover the full audit; its bounded display need only be a unique, exact subset.
-        expected_blockers = {
-            f"container input unresolved: {mod['folder']}/{rel}; archive contents are not inventoried as loose generator inputs"
-            for mod in receipt.get("mods", []) for rel in mod.get("inventory", {}).get("files", {})
-            if tm_classify(rel, Path(rel).suffix.lower(), packed_inputs=True)[0] == "container"
-        }
-        listed = gi.get("blockers")
-        container_count, other_count = gi.get("container_blocker_count"), gi.get("other_blocker_count")
-        generation_blocked = (
-            any(type(gi.get(key)) is not int for key in ("blocker_count", "container_blocker_count", "other_blocker_count"))
-            or other_count != 0 or container_count != len(expected_blockers)
-            or gi.get("blocker_count") != container_count + other_count
-            or not isinstance(listed, list) or not all(isinstance(item, str) for item in listed)
-            or len(set(listed)) != len(listed) or not set(listed).issubset(expected_blockers))
+    if not isinstance(gi, dict):
+        raise ModopsError("MATERIALIZE_GENERATION_BLOCKER", "generation-input diagnostics are not a mapping")
+    # Exact counts cover the full audit; its bounded display need only be a unique, exact subset.
+    expected_blockers = {
+        f"container input unresolved: {mod['folder']}/{rel}; archive contents are not inventoried as loose generator inputs"
+        for mod in receipt.get("mods", []) for rel in mod.get("inventory", {}).get("files", {})
+        if tm_classify(rel, Path(rel).suffix.lower(), packed_inputs=True)[0] == "container"
+    } if packed_inputs else set()
+    listed, truncated = gi.get("blockers"), gi.get("truncated_lists")
+    container_count, other_count = gi.get("container_blocker_count"), gi.get("other_blocker_count")
+    generation_blocked = (
+        any(type(gi.get(key)) is not int for key in ("blocker_count", "container_blocker_count", "other_blocker_count"))
+        or other_count != 0 or container_count != len(expected_blockers)
+        or gi.get("blocker_count") != container_count + other_count
+        or not isinstance(listed, list) or not all(isinstance(item, str) for item in listed)
+        or len(set(listed)) != len(listed) or not set(listed).issubset(expected_blockers)
+        or not isinstance(truncated, list) or not all(isinstance(item, str) for item in truncated)
+        or truncated != sorted(set(truncated))
+        or not set(truncated).issubset({"discovery", "candidate", "directory", "duplicate code", "collision"}))
     if gi.get("status") != "NOT_READY" or generation_blocked:
         raise ModopsError("MATERIALIZE_GENERATION_BLOCKER", "generation-input diagnostics are not in the accepted NOT_READY state")
     for item in nested.findings:

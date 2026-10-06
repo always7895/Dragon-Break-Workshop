@@ -287,8 +287,12 @@ REVIEWED_SOURCE_SHA256 = {
     "audit_protected_roots": "1ab01aab7af6181fbcbbc9ac3a98bf26e66bd0b9067f9a6db499880bc770bd5d",
     # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: provider copying/packed staging.
     "cmd_materialize_trial_inputs": "eae69079c2e866a0a356bf999e87c3f8f22d72c931e427754f63f58b1ee659f4",
-    # private-evidence/reviews/e2e-tests-t1-20261006: exact packed blocker counts, bounded unique display subset.
-    "tm_audit_gate": "68c0abc58b21a3d9b74a58df1d4949b777bd94b987fa2f3f9e31076436b8ffeb",
+    # private-evidence/reviews/display-bounds-d1-20261006/PLAN-R2.md + IMPLEMENT-TASK.md:
+    # single-backslash normalization; prior collision-path pin stays in BASELINE_SOURCE_SHA256.
+    "tm_audit_collision_paths": "ce251fc23a5cfc5b9d93aac3e44e9999ca2d3770b80168600b7fdc2fbe4c1c9d",
+    # D1: typed counts and display-only truncated_lists in both modes; packed container subset rule retained.
+    # Prior e2e-tests-t1-20261006 pin: 68c0abc58b21a3d9b74a58df1d4949b777bd94b987fa2f3f9e31076436b8ffeb.
+    "tm_audit_gate": "7aabdb826238a81947af031b23eccdfae17f56e3a5879d8e7e47d0531b6ed752",
     # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: source schemas/blocks;
     # generation-packed-m2-20261006/RESULT.md: packed-gap deduplication.
     "tm_build_receipt": "000d3dcbbd54fbec536154221c668b1c95a179b32af46864e0ffd76b81daedfb",
