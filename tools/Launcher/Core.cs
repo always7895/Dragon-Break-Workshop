@@ -684,6 +684,40 @@ namespace SkyrimModOps
         }
     }
 
+    // The clock of one observation hand-over, read once at the explicit click and afterwards only compared, never renewed: the UTC time spelled
+    // yyyy-MM-ddTHH:mm:ss.fffZ beside Windows uptime in milliseconds (kernel32 GetTickCount64, an unsigned 64-bit value; Environment.TickCount64 does not
+    // exist on .NET Framework 4.x). tools/modops.py (ctypes) and Invoke-QaLaunch.ps1 (a fixed Add-Type) read the same two clocks, and both must stay
+    // within the lifetime, so a clock change, a restart or a long wait fails closed.
+    public static class OwnerClock
+    {
+        public const long LifetimeMs = 300000;
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern UInt64 GetTickCount64();
+
+        public static UInt64 UptimeMs() { return GetTickCount64(); }
+
+        // UTC truncated to whole milliseconds, the precision of the spelling below.
+        public static DateTime UtcNowMs()
+        {
+            DateTime now = DateTime.UtcNow;
+            return new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
+        }
+
+        public static string UtcText(DateTime utc) { return utc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture); }
+
+        // Null while both clocks are within the lifetime; otherwise the reason (a clock that went backwards, a restart, or the expiry).
+        public static string Refusal(DateTime startUtc, UInt64 startTick)
+        {
+            DateTime nowUtc = DateTime.UtcNow;
+            UInt64 nowTick = GetTickCount64();
+            if (nowUtc < startUtc) { return "the UTC clock is earlier than at the click"; }
+            if (nowTick < startTick) { return "Windows uptime is lower than at the click (a restart)"; }
+            if ((nowUtc - startUtc).TotalMilliseconds > LifetimeMs) { return "more than five minutes have passed (UTC)"; }
+            if (nowTick - startTick > (UInt64)LifetimeMs) { return "more than five minutes have passed (Windows uptime)"; }
+            return null;
+        }
+    }
+
     // A command's process, created suspended and put into the job before its first instruction, so nothing it starts can
     // escape Stop (Process.Start runs the child before it can be assigned; review 2026-09-28). stdout and stderr are pipes.
     public sealed class ChildProcess : IDisposable
@@ -705,7 +739,7 @@ namespace SkyrimModOps
         [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
         static extern bool CreateProcessW(string application, StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inherit,
                                           int flags, IntPtr environment, string directory, ref StartupInfo startup, out ProcessInformation info);
-        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
         static extern int ResumeThread(IntPtr thread);
         [System.Runtime.InteropServices.DllImport("kernel32.dll")]
         static extern bool TerminateProcess(IntPtr process, int code);
@@ -750,7 +784,15 @@ namespace SkyrimModOps
                 CloseHandle(pi.Thread); CloseHandle(pi.Process); outRead.Dispose(); errRead.Dispose();
                 throw;
             }
-            ResumeThread(pi.Thread);
+            if (ResumeThread(pi.Thread) == -1)  // (DWORD)-1: the thread never ran, so the start did not happen
+            {
+                int resumeError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                // Only the handle this call created, which already lies in the job: never a name or PID lookup and no wait. The caller's own job accounting
+                // decides whether anything is left; a failed start is never reported as a proven clean one.
+                TerminateProcess(pi.Process, 1);
+                CloseHandle(pi.Thread); CloseHandle(pi.Process); outRead.Dispose(); errRead.Dispose();
+                throw new System.ComponentModel.Win32Exception(resumeError);
+            }
             CloseHandle(pi.Thread);
             return new ChildProcess(pi.Process, pi.ProcessId, new StreamReader(new FileStream(outRead, FileAccess.Read), Encoding.UTF8),
                                     new StreamReader(new FileStream(errRead, FileAccess.Read), Encoding.UTF8));
@@ -1227,6 +1269,228 @@ namespace SkyrimModOps
 
     public static class Json
     {
+        // Parse captured bytes, never a path. This additive reader does not change the legacy file readers below.
+        // Callers retain responsibility for byte capture/hash binding and schema/provenance checks.
+        public static Dictionary<string, object> ParseStrictObject(byte[] bytes, int maxBytes, int maxDepth, int maxValues)
+        {
+            if (maxBytes <= 0 || maxBytes > 16 * 1024 * 1024) { throw new ArgumentOutOfRangeException("maxBytes"); }
+            if (maxDepth <= 0 || maxDepth > 64) { throw new ArgumentOutOfRangeException("maxDepth"); }
+            if (maxValues <= 0 || maxValues > 1000000) { throw new ArgumentOutOfRangeException("maxValues"); }
+            if (bytes == null || bytes.Length > maxBytes) { throw new FormatException("Invalid JSON byte buffer."); }
+            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+            { throw new FormatException("JSON BOM is not permitted."); }
+            string text;
+            try { text = new UTF8Encoding(false, true).GetString(bytes); }
+            catch (DecoderFallbackException) { throw new FormatException("Invalid JSON UTF-8."); }
+            return new StrictParser(text, maxDepth, maxValues).ReadRoot();
+        }
+
+        // No floating point coercion: retain the exact validated source lexeme, including exponent and negative zero.
+        public sealed class StrictNumber
+        {
+            readonly string text;
+            internal StrictNumber(string value) { text = value; }
+            public string Text { get { return text; } }
+            public bool TryGetInt64(out long value)
+            {
+                value = 0;
+                if (text.IndexOf('.') >= 0 || text.IndexOf('e') >= 0 || text.IndexOf('E') >= 0) { return false; }
+                return long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
+            }
+        }
+
+        sealed class StrictParser
+        {
+            readonly string text;
+            readonly int maxDepth;
+            int remaining, position;
+            const int MaxString = 1024 * 1024, MaxMembers = 4096, MaxNumber = 64;
+
+            internal StrictParser(string source, int depth, int values)
+            { text = source; maxDepth = depth; remaining = values; }
+
+            // Errors never quote source strings, keys, values or private paths.
+            static FormatException Invalid() { return new FormatException("Invalid or over-limit JSON document."); }
+            void Charge() { if (remaining <= 0) { throw Invalid(); } remaining--; }
+            void White()
+            {
+                while (position < text.Length)
+                {
+                    char c = text[position];
+                    if (c != ' ' && c != '\t' && c != '\r' && c != '\n') { break; }
+                    position++;
+                }
+            }
+            bool Take(char c)
+            {
+                if (position < text.Length && text[position] == c) { position++; return true; }
+                return false;
+            }
+            void Need(char c) { if (!Take(c)) { throw Invalid(); } }
+
+            internal Dictionary<string, object> ReadRoot()
+            {
+                White();
+                if (position >= text.Length || text[position] != '{') { throw Invalid(); }
+                Dictionary<string, object> result = (Dictionary<string, object>)Value(1);
+                White();
+                if (position != text.Length) { throw Invalid(); }
+                return result;
+            }
+
+            object Value(int depth)
+            {
+                // Check before recursive descent or creating a container/scalar.
+                if (depth > maxDepth) { throw Invalid(); }
+                Charge(); White();
+                if (position >= text.Length) { throw Invalid(); }
+                char c = text[position];
+                if (c == '{') { return ObjectValue(depth); }
+                if (c == '[') { return ArrayValue(depth); }
+                if (c == '"') { return StringValue(); }
+                if (c == 't') { Literal("true"); return true; }
+                if (c == 'f') { Literal("false"); return false; }
+                if (c == 'n') { Literal("null"); return null; }
+                if (c == '-' || Digit(c)) { return NumberValue(); }
+                throw Invalid();
+            }
+
+            Dictionary<string, object> ObjectValue(int depth)
+            {
+                Need('{'); White();
+                Dictionary<string, object> result = new Dictionary<string, object>(StringComparer.Ordinal);
+                if (Take('}')) { return result; }
+                while (true)
+                {
+                    if (result.Count >= MaxMembers) { throw Invalid(); }
+                    Charge(); // Object keys count separately from values, even when duplicate or invalid.
+                    string key = StringValue();
+                    if (result.ContainsKey(key)) { throw Invalid(); }
+                    White(); Need(':');
+                    object value = Value(depth + 1);
+                    result.Add(key, value);
+                    White();
+                    if (Take('}')) { return result; }
+                    Need(','); White(); // A trailing comma cannot start another string key.
+                }
+            }
+
+            List<object> ArrayValue(int depth)
+            {
+                Need('['); White();
+                List<object> result = new List<object>();
+                if (Take(']')) { return result; }
+                while (true)
+                {
+                    result.Add(Value(depth + 1));
+                    White();
+                    if (Take(']')) { return result; }
+                    Need(','); White();
+                }
+            }
+
+            void Literal(string value)
+            {
+                for (int i = 0; i < value.Length; i++) { Need(value[i]); }
+                // Container/root delimiters are checked by the enclosing reader.
+            }
+
+            static bool Digit(char c) { return c >= '0' && c <= '9'; }
+            void NumberAdvance(int start)
+            {
+                if (position - start >= MaxNumber) { throw Invalid(); }
+                position++;
+            }
+            StrictNumber NumberValue()
+            {
+                int start = position;
+                if (text[position] == '-') { NumberAdvance(start); }
+                if (position >= text.Length) { throw Invalid(); }
+                if (text[position] == '0') { NumberAdvance(start); }
+                else
+                {
+                    if (text[position] < '1' || text[position] > '9') { throw Invalid(); }
+                    do { NumberAdvance(start); } while (position < text.Length && Digit(text[position]));
+                }
+                if (position < text.Length && text[position] == '.')
+                {
+                    NumberAdvance(start);
+                    if (position >= text.Length || !Digit(text[position])) { throw Invalid(); }
+                    do { NumberAdvance(start); } while (position < text.Length && Digit(text[position]));
+                }
+                if (position < text.Length && (text[position] == 'e' || text[position] == 'E'))
+                {
+                    NumberAdvance(start);
+                    if (position < text.Length && (text[position] == '+' || text[position] == '-')) { NumberAdvance(start); }
+                    if (position >= text.Length || !Digit(text[position])) { throw Invalid(); }
+                    do { NumberAdvance(start); } while (position < text.Length && Digit(text[position]));
+                }
+                return new StrictNumber(text.Substring(start, position - start));
+            }
+
+            int HexUnit()
+            {
+                int value = 0;
+                for (int i = 0; i < 4; i++)
+                {
+                    if (position >= text.Length) { throw Invalid(); }
+                    char c = text[position++];
+                    int n = c >= '0' && c <= '9' ? c - '0' :
+                        c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+                    if (n < 0) { throw Invalid(); }
+                    value = value * 16 + n;
+                }
+                return value;
+            }
+
+            string StringValue()
+            {
+                Need('"');
+                StringBuilder value = new StringBuilder();
+                bool high = false;
+                while (position < text.Length)
+                {
+                    char c = text[position++];
+                    if (c == '"')
+                    {
+                        if (high) { throw Invalid(); }
+                        return value.ToString();
+                    }
+                    if (c < 0x20) { throw Invalid(); }
+                    if (c == '\\')
+                    {
+                        if (position >= text.Length) { throw Invalid(); }
+                        c = text[position++];
+                        switch (c)
+                        {
+                            case '"': case '\\': case '/': break;
+                            case 'b': c = '\b'; break;
+                            case 'f': c = '\f'; break;
+                            case 'n': c = '\n'; break;
+                            case 'r': c = '\r'; break;
+                            case 't': c = '\t'; break;
+                            case 'u': c = (char)HexUnit(); break;
+                            default: throw Invalid();
+                        }
+                    }
+                    // Validate decoded UTF-16, including pairs split across escape spellings.
+                    if (high)
+                    {
+                        if (!char.IsLowSurrogate(c)) { throw Invalid(); }
+                        high = false;
+                    }
+                    else
+                    {
+                        if (char.IsLowSurrogate(c)) { throw Invalid(); }
+                        high = char.IsHighSurrogate(c);
+                    }
+                    if (value.Length >= MaxString) { throw Invalid(); }
+                    value.Append(c);
+                }
+                throw Invalid();
+            }
+        }
+
         // UTF-8 only (with or without BOM), like tools/modops.py; null when the file is missing or not a JSON object.
         public static Dictionary<string, object> ReadObject(string path)
         {

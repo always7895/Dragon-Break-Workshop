@@ -343,6 +343,10 @@ class UnchangedCodeTests(unittest.TestCase):
             "ni_archive": "485c32412dd79affad750770dffcd6f34c82c532085f56992572c93324f19795",
             "_Acquirer": "ceae103c6bc0436cf42ad374ad32ea622783e150a3238ea1a193d5a7c04b428e",
         }
+        # private-evidence/reviews/game-data-provider-resume-20261004/RESULT.md and
+        # private-evidence/reviews/materializer-packed-20261006/RESULT.md: game-root and packed-option guards.
+        # Keep the historical pin; admit only this exact later body.
+        reviewed = {"tm_preflight_destinations": "a5dd1a4d5767a6ce4c36674447973e757cb8b53b77f293bf0d2fc51ced92ff93"}
         for name, digest in UNCHANGED_SOURCE_SHA256.items():
             with self.subTest(name):
                 text = ast.get_source_segment(self.source, self.nodes[name])
@@ -353,7 +357,7 @@ class UnchangedCodeTests(unittest.TestCase):
                         text = text.replace("_acq_io(" + argument + ")", argument)
                     if name == "ni_archive":
                         text = text.replace("  # internal archive I/O only; receipt/report paths retain their ordinary spelling", "")
-                self.assertEqual(sha(text.encode("utf-8")), digest)
+                self.assertEqual(sha(text.encode("utf-8")), reviewed.get(name, digest))
 
     def test_the_three_changed_functions_differ_from_their_pre_change_text(self):
         for name, digest in PRE_CHANGE_SOURCE_SHA256.items():

@@ -76,8 +76,11 @@ Duplicate candidate ids, folder names, known archive names, known archive hashes
 | `optional_dependencies` | Candidate ids to include where a selected candidate declares them as optional; other optional dependencies are listed as not included |
 | `pins` | `{category, candidate}`: the owner's explicit choice for a category |
 | `exclude` | Candidate ids never to select |
+| `exact_selection` (optional) | Nonempty unique candidate ids that must comprise the complete selection; other candidates are ineligible. Every requested id goes through the normal dependency/conflict/family/budget solver, not an unchecked append. |
 | `budgets` | `disk_mib`, `vram_mib`, `ram_mib` (each at most the hardware's figure), `full_plugins` (at most 254), `light_plugins` (at most 4096). The plugin budgets cover only the planned mods; keep room for the base game and generated outputs |
 | `search_limit` | Maximum number of search attempts (1 to 1,000,000) |
+
+The optional `exact_selection` extension and [lifecycle-trial continuation](CANDIDATE-LIFECYCLE.md) are unverified working-copy additions. An unknown/ineligible exact id or a required dependency outside the exact set blocks; the final chosen set must match exactly. Omitting the field preserves ordinary category-driven selection. It is not a review, rights or runtime bypass.
 
 ### Hardware
 

@@ -35,14 +35,29 @@ Subcommands:
   catalog-export write the profile's modlist as a reproducible catalog (order, kind, Nexus ids, archive, plugins)
   catalog-enrich resolve each Nexus entry's installed file and its 1K/2K/4K variants through the public API
   plan-modlist   plan a download list that rebuilds the catalog for the detected hardware tier
+  discover-candidates search/track public Nexus or GitHub candidates with explicit --fetch; preserve source snapshots and changes,
+                 never infer quality or select a file automatically; candidate-intake imports explicit choices as unreviewed
+  research-candidates with explicit --fetch, keep public author text (release notes, README/licence at the tag's commit, Nexus
+                 summary, file description, requirements) bound to exact catalogue rows; author assertions only, no review or rights;
+                 CAPTURED only when every row's source identity was confirmed and text kept, otherwise PARTIAL (never complete)
   plan-new-modlist choose a new modlist from a reviewed candidate catalogue, a request and hardware budgets; writes only the
                  plan, which authorizes no download or install
   acquire-new-modlist re-verify a new-modlist plan against its exact inputs, then check or (--execute) fetch its archives
                  into an owned cache, each bound to its expected SHA256; installs nothing
   install-new-modlist re-verify a COMPLETE acquisition, its plan and every archive, then check or (--execute) install it into
                  new plan-scoped mod folders and a new disposable trial profile; runs nothing else
+  patch-trial-overrides compute or (--execute) produce a source-bound WRLD field-forwarding artifact outside MO2;
+                 explicit donor/winner rules only, never installs or activates a plugin
   audit-new-trial read-only audit of one install receipt: its journal binding, the installed bytes, the trial profile as it
                  is now and loose-file overlaps by MO2 priority; writes only the report and authorizes nothing
+  trial-feedback offline reader of one trial-bound Invoke-QaLaunch folder (Windows, metadata and its named files only): the original
+                 verdict and an unqualified reassessment kept apart, the exact bytes read, receipt-declared SKSE leads; writes a new
+                 feedback document below private-evidence (or, on --launcher-evidence-root, the fixed launcher evidence folder), never
+                 runtime verification (docs/TRIAL-FEEDBACK.md)
+  inspect-trial-feedback read-only consistency check of one saved trial-feedback document and stage report against one saved launcher run state
+                 and its install receipt; writes nothing, authenticates nothing, exit 0 is not a feedback verdict (docs/TRIAL-FEEDBACK.md)
+  observe-trial-feedback one explicit bounded trial launch, unpinned v2 feedback and checked create-only association to a completed saved run;
+                 --inspect-session only checks that named session, never replays or repairs it; no runtime acceptance
   hardware       detect GPU/VRAM, CPU, RAM, display and free disk space, and derive the planning tier and frame cap
   settings-check compare effective SSE Display Tweaks values with the hardware; --apply writes them only when the owner has none
   status         at most 2 KB of JSON: guarded processes, list hashes, the open cycle, the last verdict, helpers
@@ -58,6 +73,7 @@ MO2, the game and the generators must not be running for commands that write pro
 from __future__ import annotations
 
 import argparse
+import base64
 import collections
 import configparser
 import csv
@@ -92,6 +108,28 @@ import xml.etree.ElementTree as ET
 import xml.parsers.expat
 import zlib
 from pathlib import Path, PureWindowsPath
+
+def toolkit_sibling(name):
+    """Load only a named bundled sibling, even under embedded Python's isolated ._pth."""
+    import importlib.util
+    if name not in ("nexus_mcp", "semantic_patch", "candidate_sources", "candidate_research", "candidate_review", "trial_localization", "artifact_intake",
+                    "container_layer", "localization_binary", "localization_inline", "localization_inline_intent", "generation_native", "generation_output", "generation_execution", "generation_package", "generation_host", "native_admission", "native_archive", "native_intent", "admission_continuation", "font_coverage", "trial_qa_native"):
+        raise ValueError("unsupported toolkit sibling")
+    path = Path(__file__).resolve().with_name(name + ".py")
+    module_key = "_modops_bundled_" + name
+    if module_key in sys.modules:
+        return sys.modules[module_key]
+    spec = importlib.util.spec_from_file_location(module_key, path)
+    module = importlib.util.module_from_spec(spec)
+    module._modops_api = sys.modules[__name__]
+    sys.modules[module_key] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(module_key, None)
+        raise
+    return module
+
 
 LOCAL_SETTINGS = Path(os.environ.get("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[1] / "config" / "local-settings.json")
 
@@ -499,19 +537,20 @@ RULES_DEFAULTS = {"translation_overlays": [], "translation_mod": "", "lod_last":
                   "never_delete": [], "update_cycle": list(CYCLE_STAGES), "qa_profile": "", "formal_profile": ""}
 
 
-def load_rules(path=None) -> dict:
+def load_rules(path=None, *, data: bytes | None = None) -> dict:
     """Owner decisions as data (mod names and globs only). Unknown keys, bad types or bad patterns fail closed.
 
     Only the default tracked file may be absent (defaults apply); a file named by --rules or MODOPS_RULES must exist.
     """
     explicit = path or os.environ.get("MODOPS_RULES")
     path = Path(explicit or RULES_FILE)
-    if not path.is_file():
+    if data is None and not path.is_file():
         if explicit:
             raise ModopsError("RULES_MISSING", f"rules file not found: {path}")
         return dict(RULES_DEFAULTS)
+    raw = path.read_bytes() if data is None else data
     try:
-        data = json.loads(path.read_bytes().decode("utf-8"))
+        data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ModopsError("RULES_INVALID", f"rules: {path.name}: {exc}") from None
     if not isinstance(data, dict) or data.get("schema") != "modops.rules.v1":
@@ -522,7 +561,7 @@ def load_rules(path=None) -> dict:
     rules = dict(RULES_DEFAULTS)
     for key, value in data.items():
         rules[key] = RULES_SCHEMA[key](value, key)
-    report().input(path)
+    report().inputs[str(path)] = hashlib.sha256(raw).hexdigest()
     return rules
 
 
@@ -2679,7 +2718,30 @@ def merge_translation_keys(base: bytes, updates: dict[str, str]) -> bytes:
 QUEUE_FIELDS = ("id", "file", "key", "source")
 
 
-def check_row(row, rules) -> list[str]:
+STRING_TABLE_FORMAT = "skyrim-string-table.v1"
+STRING_TABLE_PATH = re.compile(r"strings/[^/]+_english\.(strings|dlstrings|ilstrings)")
+
+
+def is_string_table_row(row) -> bool:
+    """A typed plugin string-table row of the explicit binary localization option: its own format tag, a Strings/ table path
+    and an eight-digit hexadecimal string id as its key. Never a loose Interface/Translations row."""
+    return (row.get("format") == STRING_TABLE_FORMAT and STRING_TABLE_PATH.fullmatch(row["file"].lower()) is not None
+            and re.fullmatch(r"[0-9A-F]{8}", row["key"]) is not None)
+
+
+INLINE_TEXT_FORMAT = "skyrim-plugin-inline-text.v1"
+INLINE_TEXT_FILE = re.compile(r'[^<>:"/\\|?*\x00-\x1f]+\.(esp|esm|esl)', re.IGNORECASE)
+INLINE_TEXT_KEY = re.compile(r"R\d{7}:F[0-9A-F]{8}:[A-Z0-9_]{4}\.[A-Z0-9]{4}:\d{4}:S\d{4}")
+
+
+def is_inline_text_row(row) -> bool:
+    """A typed inline-plugin-text row of the explicit inline option: its own format tag, one plugin file name and a record/field/line
+    key. One line of one allowlisted plugin text field; never a loose Interface/Translations row or a string-table row."""
+    return (row.get("format") == INLINE_TEXT_FORMAT and INLINE_TEXT_FILE.fullmatch(row["file"]) is not None
+            and INLINE_TEXT_KEY.fullmatch(row["key"]) is not None)
+
+
+def check_row(row, rules, string_tables=False) -> list[str]:
     if not isinstance(row, dict) or not all(isinstance(row.get(f), str) for f in QUEUE_FIELDS):
         return ["BAD_ROW"]
     if row["id"] != queue_id(row["file"], row["key"]):
@@ -2688,7 +2750,8 @@ def check_row(row, rules) -> list[str]:
         safe_rel(row["file"])
     except ModopsError:
         return ["BAD_FILE"]
-    if not is_translation_file(row["file"].lower()) and row["file"].lower() != "interface/translate_english.txt":
+    typed = string_tables and (is_string_table_row(row) or is_inline_text_row(row))  # only zhtw-translate of a receipt-bound queue; never zhtw-queue import
+    if not typed and not is_translation_file(row["file"].lower()) and row["file"].lower() != "interface/translate_english.txt":
         return ["BAD_FILE"]
     return validate_translation(row["source"], row.get("target"), rules)
 
@@ -3676,6 +3739,37 @@ def translate_batch(args, rows: list[dict], rules: dict, usage: dict, retry_erro
 def cmd_zhtw_translate(args):
     """Translate queue rows with a local OpenAI-compatible model, the Claude subscription or a Google account through the
     Gemini CLI; only rows that pass the validator are written."""
+    rules_path = getattr(args, "translation_rules", None) or args.rules
+    rules_sha = getattr(args, "rules_sha256", None)
+    if rules_sha:
+        if not rules_path or not re.fullmatch(r"[0-9a-f]{64}", rules_sha):
+            raise ModopsError("RULES_BINDING_INVALID", "a frozen rules hash requires an explicit rules file and lowercase SHA256")
+        with open(rules_path, "rb") as fh:
+            raw_rules = fh.read(NEW_PLAN_INPUT_LIMIT + 1)
+        if len(raw_rules) > NEW_PLAN_INPUT_LIMIT or hashlib.sha256(raw_rules).hexdigest() != rules_sha:
+            raise ModopsError("RULES_CHANGED", "rules no longer match the frozen translation input")
+        rules = load_rules(rules_path, data=raw_rules)
+    else:
+        rules = load_rules(rules_path)
+    input_sha = getattr(args, "input_sha256", None)
+    if input_sha:
+        if not re.fullmatch(r"[0-9a-f]{64}", input_sha):
+            raise ModopsError("QUEUE_BINDING_INVALID", "expected queue digest must be lowercase SHA256")
+        with open(args.in_file, "rb") as fh:
+            raw_rows = fh.read(NEW_PLAN_INPUT_LIMIT + 1)
+        if len(raw_rows) > NEW_PLAN_INPUT_LIMIT or hashlib.sha256(raw_rows).hexdigest() != input_sha:
+            raise ModopsError("QUEUE_CHANGED", "queue no longer matches the frozen translation input")
+        rows = [plan_input(args.in_file, "frozen translation row", data=line)[0] for line in raw_rows.splitlines()]
+        report().inputs[str(args.in_file)] = input_sha
+    else:
+        rows = [r for r in read_jsonl(Path(args.in_file)) if isinstance(r, dict)]
+    if any(not isinstance(r, dict) for r in rows) or (input_sha and len(rows) > 10000):
+        raise ModopsError("QUEUE_INVALID", "frozen queue must contain at most 10000 object rows")
+    bad = [r for r in rows if check_row(r | {"target": "字"}, rules, True) in (["BAD_ROW"], ["BAD_ID"], ["BAD_FILE"])]
+    if bad:
+        raise ModopsError("QUEUE_INVALID", f"{len(bad)} queue rows lack id/file/key/source or have a wrong id: {bad[:3]}")
+    if input_sha and len({r["id"] for r in rows}) != len(rows):
+        raise ModopsError("QUEUE_INVALID", "frozen queue contains duplicate ids")
     if args.endpoint == CLAUDE_SUBSCRIPTION:
         args.claude = check_claude_subscription(args.model, args.allow_remote)
     elif args.endpoint == GEMINI_SUBSCRIPTION:
@@ -3683,13 +3777,7 @@ def cmd_zhtw_translate(args):
     else:
         check_local_model(args.endpoint, args.model, args.allow_remote)
     if "skyrimse.exe" in [i.lower() for i in running_tools(tasklist_csv())]:
-        raise ModopsError("GAME_RUNNING", "SkyrimSE is running; translation waits so the model never competes with the game for VRAM",
-                          "DEFER")
-    rules = load_rules(args.rules)
-    rows = [r for r in read_jsonl(Path(args.in_file)) if isinstance(r, dict)]
-    bad = [r for r in rows if check_row(r | {"target": "字"}, rules) in (["BAD_ROW"], ["BAD_ID"], ["BAD_FILE"])]
-    if bad:
-        raise ModopsError("QUEUE_INVALID", f"{len(bad)} queue rows lack id/file/key/source or have a wrong id: {bad[:3]}")
+        raise ModopsError("GAME_RUNNING", "SkyrimSE is running; translation waits so the model never competes with the game for VRAM", "DEFER")
     usage = {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0, "cost_usd": 0}
     done = [r | {"target": r["source"]} for r in rows if is_untranslatable(r["source"], rules)]  # kept as is, never sent
     rows = [r for r in rows if not is_untranslatable(r["source"], rules)]
@@ -6616,6 +6704,3117 @@ def cmd_crash_triage(args):
     print(json.dumps(result, ensure_ascii=False, indent=1))
 
 
+# ---------------------------------------------------------------- trial-feedback
+# An offline, read-only reader of the evidence one trial-bound Invoke-QaLaunch run left in its output folder (docs/TRIAL-FEEDBACK.md).
+# It reads only the bytes it names: the launch folder's fixed files, the one install receipt, the formal-save baseline and an optional
+# rules file. It never reads the current modlist, a mod folder, the game, a save, a payload or the VFS, runs and attaches to nothing, and
+# writes only a new feedback document and an optional stage report below this checkout's private-evidence folder or, only on the explicit
+# --launcher-evidence-root, below the one fixed %LOCALAPPDATA%\SkyrimModOps\evidence folder. Every hash binds the
+# bytes read now, not the moment the producer wrote them; the evidence is unsigned and nothing is locked.
+# Two input modes: the pinned v1 mode (the caller supplies the result.json SHA256, optionally the verdict.json one, verified before any byte is
+# used) and the opt-in locally observed v2 mode (--locally-observed-inputs: no caller expectation, the digests of the bytes read are only
+# recorded; the document always holds the CALLER_INPUTS_UNPINNED gap and is never a clean result).
+
+TF_SCHEMA = "modops.trial-feedback.v1"
+TF_SCHEMA_OBSERVED = "modops.trial-feedback.v2"
+TF_OBSERVATION_SCHEMA = "modops.trial-feedback-input-observation.v1"
+TF_OBSERVED_BOUND = "locally observed at read time, unpinned (no caller expectation)"
+TF_DOMAIN_TOOLKIT = "toolkit-private-evidence"          # the default output domain: this checkout's private-evidence folder
+TF_DOMAIN_LAUNCHER = "launcher-localappdata-evidence"   # --launcher-evidence-root: %LOCALAPPDATA%\SkyrimModOps\evidence, nothing else
+TF_LABEL_TOOLKIT = "this checkout's private-evidence folder"
+TF_LABEL_LAUNCHER = "the launcher evidence folder (%LOCALAPPDATA%\\SkyrimModOps\\evidence)"
+TF_BUDGET = 512 << 20          # bytes read in one run
+TF_DEADLINE_S = 120            # monotonic seconds for reading and parsing
+TF_NATIVE_LIMIT = 64 << 20     # one native record
+TF_JSON_LIMIT = 32 << 20       # the formal-save baseline and the pilot summaries
+TF_DOC_LIMIT = 16 << 20        # result, verdict, pre-audit report, receipt and logs
+TF_RULES_LIMIT = 1 << 20
+TF_MAX_SCENARIOS, TF_MAX_CRASH_LOGS, TF_MAX_ENTRIES, TF_MAX_VALUES, TF_MAX_DEPTH = 32, 16, 4096, 200_000, 32
+TF_MAX_PATH = 1024             # one recorded path string
+TF_MAX_FINDINGS = 500
+TF_MAX_ROWS = 200              # rows of any table written to the feedback document
+TF_CLIP = 2048                 # characters of one diagnostic text kept in the document
+TF_STATUSES = ("PASS", "FAIL", "DEFER", "NEEDS_HUMAN")
+TF_HEX = re.compile(r"[0-9a-f]{64}")
+TF_TOOLKIT_REL = re.compile(r"tools/[A-Za-z0-9_.-]+\.py|scripts/(?:runtime|development)/[A-Za-z0-9_.-]+")
+TF_FLAGS = ("runtime_qualified", "runtime_ready", "accepted", "authorizes_write", "full_list_qualified", "authenticated",
+            "live_identity_verified", "public_export_permitted")
+TF_BINDING_KEYS = ("schema", "mo2_root", "receipt", "profile", "admission", "audit_report", "native_record", "formal_baseline", "scenarios",
+                   "toolkit", "profile_lists_match_audit", "runtime_ready", "accepted", "authorizes_write", "note")
+
+
+def tf_fail(code: str, msg: str, status: str = "FAIL"):
+    raise ModopsError("TRIALFEEDBACK_" + code, msg, status)
+
+
+def tf_key(path) -> str:
+    """The comparison key of a path: normalized, lower-case, one separator."""
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def tf_under(inner, outer) -> bool:
+    a, b = tf_key(inner), tf_key(outer)
+    return a == b or a.startswith(b.rstrip("\\") + "\\")
+
+
+def tf_overlap(a, b) -> bool:
+    return tf_under(a, b) or tf_under(b, a)
+
+
+class _TfRun:
+    """One trial-feedback run: the byte budget and deadline, the ledger of every byte read, and the observations (files read, folders
+    pinned) that are compared again before anything is published."""
+
+    def __init__(self):
+        self.deadline = time.monotonic() + TF_DEADLINE_S
+        self.left = TF_BUDGET
+        self.ledger, self.seen, self.dirs = [], {}, {}
+        self.gameplay, self.protected, self.named = [], [], []  # (label, tree), (label, tree), (label, file)
+        self.evidence = None
+        self.domain, self.label = TF_DOMAIN_TOOLKIT, TF_LABEL_TOOLKIT
+        # Launcher domain only: root_bounds are trees the selected root may neither contain nor lie in; root_inside are trees it may not equal or
+        # lie in (the launch folder and the baseline's folder: a common ancestor of those is allowed, since every destination is guarded against
+        # them separately)
+        self.root_bounds, self.root_inside = [], []
+
+    def tick(self):
+        if time.monotonic() > self.deadline:
+            tf_fail("DEADLINE", f"this run passed its {TF_DEADLINE_S} s limit; nothing was published")
+
+
+def tf_path(text, what: str) -> Path:
+    """An ordinary absolute local-drive path as a normalized Path, or a refusal: no UNC, device, extended-length or drive-relative
+    form, no stream, no trailing dot or space, no control, wildcard or reserved name and no ~digit short name."""
+    if not isinstance(text, str) or not text or len(text) > 240 or re.search(r"[\x00-\x1f\x7f]", text):
+        tf_fail("PATH_UNSUPPORTED", f"{what} is not a usable path text")
+    if _plan_path_spelling(text) or not re.match(r"[A-Za-z]:[\\/]", text):
+        tf_fail("PATH_UNSUPPORTED", f"{what} must be an ordinary absolute drive path (no UNC, device, drive-relative, stream or trailing "
+                "dot or space form)")
+    parts = re.split(r"[\\/]", text)[1:]
+    if parts and parts[-1] == "":
+        parts.pop()  # one trailing separator
+    for part in parts:
+        if (not part or part in (".", "..") or len(part) > 255 or re.search(r'[<>:"|?*]', part) or part[-1] in ". "
+                or NEW_PLAN_RESERVED.fullmatch(part) or re.search(r"~\d", part)):
+            tf_fail("PATH_UNSUPPORTED", f"{what} has a component that is not a plain Windows name")
+    return Path(os.path.normpath(text))
+
+
+def tf_lstat(path):
+    """os.lstat of path, or None only when it is absent; an uninspectable path refuses (inaccessible is not absent)."""
+    try:
+        return os.lstat(win_long(path))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        tf_fail("PATH_UNREADABLE", f"{Path(path).name or path} cannot be inspected ({exc.strerror or type(exc).__name__})")
+
+
+def tf_plain(path: Path, what: str):
+    """The lstat of path, or None when it is absent, once every existing ancestor and path itself is plain: no link, junction or other
+    reparse point, and every existing ancestor a folder. A missing ancestor makes everything below it absent."""
+    chain = [path, *path.parents][::-1]
+    last = None
+    for index, part in enumerate(chain):
+        st = tf_lstat(part)
+        if st is None:
+            return None
+        if _acq_is_link(st):
+            tf_fail("PATH_ALIAS", f"{what} is or lies below a link or reparse point: {part}")
+        if index < len(chain) - 1 and not stat.S_ISDIR(st.st_mode):
+            tf_fail("PATH_ALIAS", f"{what} lies below something that is not a folder: {part}")
+        last = st
+    return last
+
+
+def tf_checked(text, what: str):
+    """(path, lstat or None): an ordinary spelling, a path equal to its own resolved path (case-insensitively, so a SUBST drive, short
+    name, junction or network alias is refused instead of adopted) and a plain ancestry. Metadata only."""
+    path = tf_path(text, what)
+    try:
+        resolved = os.path.realpath(str(path))
+    except (OSError, ValueError, RuntimeError):
+        tf_fail("PATH_UNREADABLE", f"{what} cannot be resolved")
+    if tf_key(resolved) != tf_key(path):
+        tf_fail("PATH_ALIAS", f"{what} is not its own resolved path (alias, short name, junction, SUBST or network drive): {path}")
+    return path, tf_plain(path, what)
+
+
+def tf_dir(text, what: str):
+    """(path, lstat) of an existing plain folder."""
+    path, st = tf_checked(text, what)
+    if st is None or not stat.S_ISDIR(st.st_mode):
+        tf_fail("PATH_MISSING", f"{what} is not an existing plain folder: {path}")
+    return path, st
+
+
+def tf_read(run: _TfRun, path: Path, limit: int, what: str, role: str, digest: str | None = None) -> bytes:
+    """The bytes of one plain regular file with one name below a plain ancestry, charged against the byte budget before they are read
+    and read once through one handle whose identity and size must not change; hashed directly from these bytes and put in the ledger.
+    A caller digest is compared before the bytes are returned for any use."""
+    run.tick()
+    st = tf_plain(path, what)
+    if st is None:
+        tf_fail("INPUT_MISSING", f"{what} is absent: {path}")
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        tf_fail("INPUT_UNSAFE", f"{what} is not a plain regular file with one name: {path}")
+    if st.st_size > limit:
+        tf_fail("INPUT_TOO_LARGE", f"{what} is larger than {limit} bytes: {path}")
+    if st.st_size > run.left:
+        tf_fail("BUDGET", f"reading {what} would exceed the {TF_BUDGET} byte budget of this run")
+    run.left -= st.st_size
+    try:
+        with open(win_long(path), "rb") as fh:
+            before = os.fstat(fh.fileno())
+            data = fh.read(st.st_size + 1)
+            after = os.fstat(fh.fileno())
+    except OSError as exc:
+        tf_fail("INPUT_UNREADABLE", f"{what} cannot be read ({exc.strerror or type(exc).__name__}): {path}")
+    again = tf_plain(path, what)
+    if (again is None or (before.st_dev, before.st_ino) != (st.st_dev, st.st_ino) or len(data) != st.st_size or before.st_size != st.st_size
+            or after.st_size != st.st_size or after.st_mtime_ns != before.st_mtime_ns
+            or (again.st_dev, again.st_ino, again.st_size) != (st.st_dev, st.st_ino, st.st_size)):
+        tf_fail("INPUT_CHANGED", f"{what} changed or was replaced while it was read: {path}")
+    sha = hashlib.sha256(data).hexdigest()
+    if digest is not None and sha != digest:
+        tf_fail("HASH_MISMATCH", f"{what} has SHA256 {sha}, not the {digest} the caller expected; its bytes are not used")
+    run.ledger.append({"role": role, "path": str(path), "bytes": len(data), "sha256": sha, "caller_digest": digest, "bound_by": None})
+    run.seen[tf_key(path)] = (path, again.st_dev, again.st_ino, again.st_size, again.st_mtime_ns)
+    return data
+
+
+def tf_maybe_read(run: _TfRun, path: Path, limit: int, what: str, role: str):
+    """tf_read, or None when the path is absent."""
+    return None if tf_plain(path, what) is None else tf_read(run, path, limit, what, role)
+
+
+def tf_json(run: _TfRun, raw: bytes, what: str, bom: bool = False) -> dict:
+    """One strict JSON object: UTF-8 (one leading byte order mark only where the writer is PowerShell or the file is bounded input), no
+    duplicate key, no NaN or Infinity, no number beyond a double, no lone surrogate, at most TF_MAX_VALUES values and TF_MAX_DEPTH levels."""
+    if raw[:3] == b"\xef\xbb\xbf":
+        if not bom:
+            tf_fail("JSON_INVALID", f"{what} starts with a byte order mark")
+        raw = raw[3:]
+
+    def pairs(items):
+        obj = {}
+        for key, value in items:
+            if key in obj:
+                raise ValueError("duplicate key")
+            obj[key] = value
+        return obj
+
+    def number(text):
+        value = float(text) if any(c in text for c in ".eE") else int(text)
+        if not math.isfinite(float(value)):
+            raise ValueError("number beyond a double")
+        return value
+
+    def constant(text):
+        raise ValueError("not a JSON number")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_float=number, parse_int=number, parse_constant=constant)
+    except (ValueError, RecursionError, OverflowError):
+        tf_fail("JSON_INVALID", f"{what} is not strict UTF-8 JSON (duplicate keys, NaN or Infinity, numbers beyond a double, a second byte "
+                "order mark and malformed text are refused)")
+    if not isinstance(data, dict):
+        tf_fail("JSON_INVALID", f"{what} is not a JSON object")
+    count, stack = 0, [(data, 1)]
+    while stack:
+        value, depth = stack.pop()
+        count += 1
+        if count % 1024 == 0:
+            run.tick()
+        if count > TF_MAX_VALUES:
+            tf_fail("JSON_TOO_LARGE", f"{what} holds more than {TF_MAX_VALUES} values")
+        if isinstance(value, (dict, list)):
+            if depth > TF_MAX_DEPTH:
+                tf_fail("JSON_TOO_DEEP", f"{what} is nested deeper than {TF_MAX_DEPTH} levels")
+            if isinstance(value, dict):
+                for key in value:  # keys are checked for text but are not counted as values
+                    try:
+                        key.encode("utf-8")
+                    except UnicodeEncodeError:
+                        tf_fail("JSON_INVALID", f"{what} holds an unpaired surrogate")
+                stack.extend((item, depth + 1) for item in value.values())
+            else:
+                stack.extend((item, depth + 1) for item in value)
+        elif isinstance(value, str):
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                tf_fail("JSON_INVALID", f"{what} holds an unpaired surrogate")
+    return data
+
+
+def tf_listing(run: _TfRun, folder: Path) -> list[str]:
+    """The top-level names of the launch folder: a metadata listing only, bounded, no recursion and no file opened."""
+    names = []
+    try:
+        with os.scandir(win_long(folder)) as entries:
+            for entry in entries:
+                run.tick()
+                names.append(entry.name)
+                if len(names) > TF_MAX_ENTRIES:
+                    tf_fail("LISTING_TOO_LARGE", f"the launch folder holds more than {TF_MAX_ENTRIES} top-level entries")
+    except OSError as exc:
+        tf_fail("PATH_UNREADABLE", f"the launch folder cannot be listed ({exc.strerror or type(exc).__name__})")
+    return sorted(names)
+
+
+def tf_count(value) -> bool:
+    return type(value) is int and value >= 0
+
+
+def tf_int(value) -> bool:
+    return type(value) is int
+
+
+def tf_num(value) -> bool:
+    return type(value) in (int, float)
+
+
+def tf_hex(value) -> bool:
+    return type(value) is str and TF_HEX.fullmatch(value) is not None
+
+
+def tf_keys(value, keys) -> bool:
+    return type(value) is dict and set(value) == set(keys)
+
+
+def tf_strlist(value, limit: int, item: int = TF_MAX_PATH) -> bool:
+    return type(value) is list and len(value) <= limit and all(type(v) is str and len(v) <= item for v in value)
+
+
+def tf_safe_name(name) -> bool:
+    """One plain Windows file or folder name, the PowerShell producer's own rule."""
+    return (type(name) is str and 0 < len(name) <= 255 and name == name.strip() and not name.endswith(".") and name not in (".", "..")
+            and not re.search(r'[\x00-\x1f\\/:*?"<>|]', name) and not NEW_PLAN_RESERVED.fullmatch(name) and not re.search(r"~\d", name))
+
+
+def tf_record_path(value) -> bool:
+    """A recorded absolute drive path string; it is compared, never opened."""
+    return (type(value) is str and 3 <= len(value) <= TF_MAX_PATH and re.match(r"[A-Za-z]:[\\/]", value) is not None
+            and not re.search(r"[\x00-\x1f]", value))
+
+
+def tf_crash_name(name) -> bool:
+    return tf_safe_name(name) and fnmatch.fnmatchcase(name.lower(), "crash-*.log")
+
+
+def tf_clip(text) -> tuple[str, bool]:
+    """(text kept in the document, whether it was cut): only diagnostic text is ever cut, never a name or a path."""
+    text = str(text)
+    return (text[:TF_CLIP], True) if len(text) > TF_CLIP else (text, False)
+
+
+def tf_recheck(run: _TfRun) -> None:
+    """Every file this run read and every folder it pinned is still the same plain object; refuses otherwise. Not a lock."""
+    for path, dev, ino, size, mtime in run.seen.values():
+        st = tf_plain(path, "an input file")
+        if st is None or not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) != (dev, ino, size, mtime):
+            tf_fail("INPUT_CHANGED", f"{path.name} changed or was replaced after it was read; nothing is published")
+    for path, dev, ino in run.dirs.values():
+        st = tf_plain(path, "a pinned folder")
+        if st is None or not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != (dev, ino):
+            tf_fail("INPUT_CHANGED", f"the folder {path.name} changed or was replaced; nothing is published")
+
+
+def tf_launcher_expected() -> Path:
+    """The one launcher evidence folder this reader accepts: <LOCALAPPDATA environment value>\\SkyrimModOps\\evidence, by its ordinary spelling
+    only. It is an environment value, not an authenticated Windows Known Folder, and it may differ from the folder the launcher derives; no
+    registry or native call is made to hide a mismatch, and an unset, empty or unusable value refuses (no fallback to temp, app or any other
+    folder)."""
+    text = os.environ.get("LOCALAPPDATA")
+    if not text:
+        tf_fail("DOMAIN_UNAVAILABLE", "the LOCALAPPDATA environment value is not set; the launcher evidence folder is never guessed or replaced")
+    return tf_path(text, "the LOCALAPPDATA environment value") / "SkyrimModOps" / "evidence"
+
+
+def tf_root_ancestry(root: Path, label: str = "--launcher-evidence-root") -> None:
+    """Launcher domain only: refuses a folder (the selected root, or the parent of one output or report file; label names it in the message)
+    that is, or lies below, a detected Skyrim-ModOps toolkit or launcher payload ancestry, whichever version or checkout it is. Two scoped
+    checks: a SkyrimModOps component directly followed by an app component (case-insensitive, by text),
+    and, at the folder and every ancestor, a tools folder holding modops.py. Metadata probes only (lstat): no file is read, imported or executed,
+    and a link or reparse point at tools or modops.py is not followed and refuses, as does an uninspectable probe. It identifies exactly this
+    toolkit layout and the launcher's SkyrimModOps\\app payload layout, not arbitrary other code folders, and it authenticates nothing."""
+    names = [part.lower() for part in root.parts]
+    for first, second in zip(names, names[1:]):
+        if first == "skyrimmodops" and second == "app":
+            tf_fail("ROOT_IN_PROTECTED", f"{label} lies below a SkyrimModOps\\app launcher payload folder; retained evidence "
+                    "is never kept where a payload replacement can remove it")
+    for folder in (root, *root.parents):
+        tools = folder / "tools"
+        tools_st = tf_lstat(tools)
+        if tools_st is None:
+            continue
+        if _acq_is_link(tools_st):
+            tf_fail("ROOT_IN_PROTECTED", f"a tools entry in the ancestry of {label} is a link or reparse point and is not "
+                    f"followed: {tools}")
+        if not stat.S_ISDIR(tools_st.st_mode):
+            continue  # a plain file named tools cannot hold tools/modops.py
+        entry = tools / "modops.py"
+        entry_st = tf_lstat(entry)
+        if entry_st is None:
+            continue
+        if _acq_is_link(entry_st):
+            tf_fail("ROOT_IN_PROTECTED", f"a tools\\modops.py entry in the ancestry of {label} is a link or reparse point and "
+                    f"is not followed: {entry}")
+        tf_fail("ROOT_IN_PROTECTED", f"{label} is or lies below a Skyrim-ModOps toolkit root (tools\\modops.py exists in {folder}); "
+                "nothing is read from or written to it")
+
+
+def tf_select_launcher_root(run: _TfRun, text: str) -> None:
+    """Select --launcher-evidence-root as the output domain: its text must equal (normalized, case-insensitive, nothing resolved or adopted) the
+    fixed folder of tf_launcher_expected, it must already exist as a plain folder (never created), and it is pinned. A mismatch, including a
+    launcher whose own known-folder derivation differs from the environment, refuses."""
+    expected = tf_launcher_expected()
+    if tf_key(tf_path(text, "--launcher-evidence-root")) != tf_key(expected):
+        tf_fail("DOMAIN_MISMATCH", f"--launcher-evidence-root must be exactly {expected} (the LOCALAPPDATA environment value's SkyrimModOps\\evidence "
+                "folder); that value is not an authenticated Windows Known Folder, so any other path, including one the launcher derived differently, "
+                "is refused and never adopted")
+    root, st = tf_dir(text, "--launcher-evidence-root")
+    tf_root_ancestry(root)
+    payload = tf_checked(str(expected.parent / "app"), "the launcher payload tree")[0]
+    run.evidence, run.domain, run.label = root, TF_DOMAIN_LAUNCHER, TF_LABEL_LAUNCHER
+    run.dirs[tf_key(root)] = (root, st.st_dev, st.st_ino)
+    run.root_bounds = [("the running toolkit", Path(__file__).resolve().parents[1]), ("the launcher payload tree", payload)]
+
+
+def tf_root_check(run: _TfRun) -> None:
+    """Launcher domain only, by path text plus the metadata probes of tf_root_ancestry (no file content is read): the selected root is still the
+    fixed environment-derived folder, is not inside a detected Skyrim-ModOps toolkit or payload ancestry, overlaps no code, payload, gameplay or
+    formal-save tree in either direction, is not the launch folder or the baseline's folder or inside one, and is not an input file. Repeated
+    before every destination check."""
+    if run.domain != TF_DOMAIN_LAUNCHER:
+        return
+    if tf_key(run.evidence) != tf_key(tf_launcher_expected()):
+        tf_fail("DOMAIN_MISMATCH", "the LOCALAPPDATA environment value no longer names the selected launcher evidence folder; nothing is written")
+    tf_root_ancestry(run.evidence)
+    for label, tree in run.root_bounds:
+        if tf_overlap(run.evidence, tree):
+            tf_fail("ROOT_IN_PROTECTED", f"--launcher-evidence-root overlaps {label}; nothing is read from or written to it")
+    for label, tree in run.root_inside:
+        if tf_under(run.evidence, tree):
+            tf_fail("ROOT_IN_PROTECTED", f"--launcher-evidence-root is or lies inside {label}; nothing is written there")
+    for label, named in run.named:
+        if tf_key(run.evidence) == tf_key(named):
+            tf_fail("ROOT_IN_PROTECTED", f"--launcher-evidence-root is the same path as {label}")
+
+
+def tf_destination(run: _TfRun, path: Path, st, what: str) -> None:
+    """The checks of one new output file, repeated right before it is written: a fresh .json name directly in an existing plain folder
+    strictly below the one selected evidence root (this checkout's private-evidence folder, or the launcher evidence folder when
+    --launcher-evidence-root selected it), overlapping no protected tree and no input, and in no marker folder. In the launcher domain the
+    folder itself and each of its ancestors, including those below the root, also pass tf_root_ancestry."""
+    if path.suffix.lower() != ".json" or not tf_safe_name(path.name):
+        tf_fail("OUTPUT_UNSAFE", f"{what} must name a plain .json file")
+    if st is not None:
+        tf_fail("OUTPUT_EXISTS", f"{what} already exists; an existing file is never replaced")
+    parent = path.parent
+    pst = tf_plain(parent, f"the folder of {what}")
+    if pst is None or not stat.S_ISDIR(pst.st_mode):
+        tf_fail("OUTPUT_UNSAFE", f"the folder of {what} must already exist as a plain folder (no folder is created)")
+    tf_root_check(run)
+    if tf_key(parent) == tf_key(run.evidence) or not tf_under(parent, run.evidence):
+        tf_fail("OUTPUT_UNSAFE", f"{what} must lie in an existing folder below {run.label}")
+    if run.domain == TF_DOMAIN_LAUNCHER:
+        tf_root_ancestry(parent, f"the folder of {what}")  # every folder between the selected root and the destination, not only the root
+    for label, tree in run.protected:
+        if tf_overlap(path, tree):
+            tf_fail("OUTPUT_IN_PROTECTED", f"{what} overlaps {label}; nothing is written there")
+    for label, named in run.named:
+        if tf_key(path) == tf_key(named):
+            tf_fail("OUTPUT_UNSAFE", f"{what} is the same file as {label}")
+    ni_protected_ancestry_guard(dict.fromkeys(path.parents), "TRIALFEEDBACK", what)
+    pinned = run.dirs.setdefault(tf_key(parent), (parent, pst.st_dev, pst.st_ino))
+    if (pinned[1], pinned[2]) != (pst.st_dev, pst.st_ino):
+        tf_fail("INPUT_CHANGED", f"the folder of {what} was replaced; nothing is written")
+
+
+def tf_publish(run: _TfRun, path: Path, data: bytes, what: str) -> None:
+    """Publish a new file: every observation and destination check again, a new O_EXCL temporary file in the same folder, fsync, then a
+    rename that cannot replace. Only the temporary file this call created is removed on failure; an existing file is never touched."""
+    tf_recheck(run)
+    tf_destination(run, path, tf_plain(path, what), what)
+    temp = path.parent / f".{path.name}.{uuid.uuid4().hex}.tf-tmp"
+    created = False
+    try:
+        with ni_create(temp) as fh:
+            created = True
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if tf_plain(path, what) is not None:
+            tf_fail("OUTPUT_EXISTS", f"{what} appeared while it was prepared; an existing file is never replaced")
+        _acq_publish(temp, path)
+    except FileExistsError:
+        tf_fail("OUTPUT_EXISTS", f"{what} already exists; an existing file is never replaced")
+    except OSError as exc:
+        tf_fail("OUTPUT_NOT_WRITTEN", f"{what} could not be written ({exc.strerror or type(exc).__name__})")
+    finally:
+        if created:
+            try:
+                os.unlink(win_long(temp))
+            except OSError:
+                pass  # published (renamed away) or already gone: only this call's own temporary name was ever removed
+
+
+def tf_error(rows: list, code: str, detail: str) -> None:
+    """A consumer finding: something the producer's own verdict never judged, kept apart from the original and reassessed findings."""
+    if len(rows) > TF_MAX_ROWS:
+        return
+    if len(rows) == TF_MAX_ROWS:
+        rows.append({"code": "CONSUMER_FINDINGS_TRUNCATED", "detail": f"more than {TF_MAX_ROWS} consumer findings; the rest are not listed", "detail_cut": False})
+        return
+    text, cut = tf_clip(detail)
+    rows.append({"code": code, "detail": text, "detail_cut": cut})
+
+
+def tf_binding(b) -> None:
+    """Refuse unless b is the exact modops.qa-trial-binding.v1 the producer writes: its keys, scalar types and fixed flags."""
+    def bad(why):
+        tf_fail("BINDING_INVALID", f"trial_binding {why}")
+
+    def file_row(row, keys=("path", "bytes", "sha256")):
+        return tf_keys(row, keys) and tf_record_path(row["path"]) and ("bytes" not in row or tf_count(row["bytes"])) and tf_hex(row["sha256"])
+    if not tf_keys(b, TF_BINDING_KEYS) or b["schema"] != "modops.qa-trial-binding.v1":
+        bad("is not the exact modops.qa-trial-binding.v1 key set")
+    if b["profile_lists_match_audit"] is not True or any(b[k] is not False for k in ("runtime_ready", "accepted", "authorizes_write")):
+        bad("has other flags than profile_lists_match_audit true and runtime_ready, accepted and authorizes_write false")
+    if not tf_record_path(b["mo2_root"]) or type(b["note"]) is not str or len(b["note"]) > 4096:
+        bad("has a malformed MO2 root or note")
+    r = b["receipt"]
+    if not file_row(r, ("path", "bytes", "sha256", "install_id")) or type(r["install_id"]) is not str or not re.fullmatch(r"[0-9a-f]{12}", r["install_id"]):
+        bad("has a malformed receipt binding")
+    p = b["profile"]
+    if (not tf_keys(p, ("name", "dir_id")) or not tf_safe_name(p["name"])
+            or not (type(p["dir_id"]) is list and len(p["dir_id"]) == 2 and all(tf_count(v) for v in p["dir_id"]))):
+        bad("has a malformed profile name or dir_id (a rounded or non-integer folder id is refused, never coerced)")
+    if b["admission"] is not None and not file_row(b["admission"]):
+        bad("has a malformed admission binding")
+    if not file_row(b["audit_report"]) or not file_row(b["formal_baseline"]) or not file_row(b["native_record"], ("path", "sha256")):
+        bad("has a malformed audit report, native record or baseline binding")
+    scenarios = b["scenarios"]
+    if type(scenarios) is not list or len(scenarios) > TF_MAX_SCENARIOS:
+        bad(f"does not hold a list of at most {TF_MAX_SCENARIOS} scenarios")
+    stems = set()
+    for row in scenarios:
+        if not file_row(row, ("path", "sha256", "output_stem")) or not tf_safe_name(row["output_stem"]) or row["output_stem"].casefold() in stems:
+            bad("has a malformed scenario row or two scenarios with one output stem")
+        stems.add(row["output_stem"].casefold())
+    toolkit = b["toolkit"]
+    if type(toolkit) is not dict or not 0 < len(toolkit) <= 64 or any(
+            not (type(rel) is str and TF_TOOLKIT_REL.fullmatch(rel)) or not file_row(row) for rel, row in toolkit.items()):
+        bad("has a malformed toolkit table")
+    if "tools/modops.py" not in toolkit or "scripts/runtime/qa_pilot.py" not in toolkit:
+        bad("declares no tools/modops.py or scripts/runtime/qa_pilot.py")
+
+
+def tf_vision(value) -> bool:
+    if type(value) is str:
+        return value in ("LIFECYCLE_INCOMPLETE", "UNAVAILABLE", "NO_FRAMES", "FAILED")
+    return type(value) is list and len(value) <= TF_MAX_ENTRIES and all(
+        tf_keys(row, ("image", "health_bar", "compass", "menu_list", "white_textures"))
+        and all(v is None or (type(v) is str and len(v) <= TF_MAX_PATH) for v in row.values()) for row in value)
+
+
+def tf_saves_after(value) -> bool:
+    return (tf_keys(value, ("pass", "count", "added", "removed", "changed")) and type(value["pass"]) is bool and tf_count(value["count"])
+            and all(tf_strlist(value[k], TF_MAX_ENTRIES) for k in ("added", "removed", "changed")))
+
+
+def tf_lists_map(value) -> bool:
+    return (type(value) is dict and set(value) <= set(PROFILE_LISTS) and {"modlist.txt", "plugins.txt", "loadorder.txt"} <= set(value)
+            and all(tf_hex(v) for v in value.values()))
+
+
+TF_RESULT_COMMON = ("skipped_screenshots_unfocused", "skipped_screenshots_target_unavailable", "skipped_screenshots_not_ready", "profile", "started",
+                    "keep_running", "dialogs", "screenshots", "auto_frames_requested", "formal_saves_before", "profile_lists_sha256", "trial_binding")
+TF_RESULT_OWNER = TF_RESULT_COMMON + ("not_started", "owner_idle_s", "finished")
+TF_TELEMETRY = ("frames", "scene", "loaded", "rejected", "formal_saves_handoff", "trial_binding_failure")
+TF_RESULT_TYPES = {
+    "skipped_screenshots_unfocused": tf_count, "skipped_screenshots_target_unavailable": tf_count, "skipped_screenshots_not_ready": tf_count,
+    "profile": tf_safe_name, "started": lambda v: type(v) is str and 0 < len(v) <= 64,
+    "keep_running": lambda v: v is False, "auto_frames_requested": lambda v: v is False,
+    "dialogs": lambda v: type(v) is list and len(v) <= 100 and all(
+        tf_keys(d, ("at_s", "text")) and tf_count(d["at_s"]) and type(d["text"]) is str and len(d["text"]) <= 65536 for d in v),
+    "screenshots": lambda v: tf_strlist(v, TF_MAX_ENTRIES),
+    "formal_saves_before": lambda v: tf_keys(v, ("pass", "count")) and v["pass"] is True and tf_count(v["count"]),
+    "profile_lists_sha256": tf_lists_map, "trial_binding": lambda v: type(v) is dict,
+    "not_started": lambda v: v == "OWNER_ACTIVE", "owner_idle_s": lambda v: tf_num(v) and v >= 0,
+    "finished": lambda v: type(v) is str and 0 < len(v) <= 64,
+    "lifecycle_errors": lambda v: tf_strlist(v, 200, 65536), "launch_record": tf_record_path,
+    "pid": lambda v: tf_count(v) and v > 0, "creation_filetime": lambda v: tf_count(v) and v > 0,
+    "hwnd": lambda v: type(v) is str and re.fullmatch(r"0x[0-9A-F]{1,16}", v) is not None,
+    "exited_after_s": tf_count, "exit_code": lambda v: v is None or tf_int(v), "dialog_blocked_s": tf_count,
+    "target_capture_error": lambda v: type(v) is str and len(v) <= 65536,
+    "remaining": lambda v: tf_strlist(v, 64), "game_stop": lambda v: v in ("exited", "closed", "forced"),
+    "game_exit_code": lambda v: v is None or tf_int(v),
+    "stray_save_files_moved": lambda v: tf_strlist(v, TF_MAX_ENTRIES), "formal_root_new_files": lambda v: tf_strlist(v, TF_MAX_ENTRIES),
+    "formal_saves_after": tf_saves_after,
+    "crash_logs": lambda v: tf_strlist(v, TF_MAX_CRASH_LOGS, 255) and all(tf_crash_name(n) for n in v),
+    "vision": tf_vision, "white_textures_seen": tf_count, "verdict": lambda v: v in (*TF_STATUSES, "INVALID"),
+}
+# What a finished, non-deferred result lacks only through a recorded lifecycle failure: each missing one is a consumer finding.
+TF_RESULT_EXPECTED = ("remaining", "game_stop", "game_exit_code", "stray_save_files_moved", "formal_root_new_files", "formal_saves_after", "crash_logs", "vision")
+
+
+def tf_result_check(result: dict) -> None:
+    """Refuse a result.json with a telemetry or unmodelled key, a wrong scalar type or a missing common field."""
+    for key in result:
+        if (key.startswith("auto_frames_") and key != "auto_frames_requested") or key in TF_TELEMETRY:
+            tf_fail("RESULT_TELEMETRY", f"result.json carries {key!r}: frame, scene, handoff or fallback telemetry is outside this reader")
+        if key not in TF_RESULT_TYPES:
+            tf_fail("RESULT_UNMODELLED", f"result.json carries {key!r}, which this reader does not model")
+        if not TF_RESULT_TYPES[key](result[key]):
+            tf_fail("RESULT_INVALID", f"result.json {key!r} has a type or value this reader does not accept")
+    missing = [key for key in TF_RESULT_COMMON if key not in result]
+    if missing:
+        tf_fail("RESULT_INVALID", f"result.json lacks {missing}")
+
+
+def tf_status(findings: list, human: list) -> str:
+    """The status StageReport derives from findings and human actions (no rollback escalation exists in a verdict)."""
+    if any(f["severity"] == "error" for f in findings):
+        return "FAIL"
+    if any(f.get("escalate") == "DEFER" for f in findings):
+        return "DEFER"
+    return "NEEDS_HUMAN" if human else "PASS"
+
+
+def tf_findings(rows, what: str) -> list:
+    if type(rows) is not list or len(rows) > TF_MAX_FINDINGS:
+        tf_fail("VERDICT_INVALID", f"{what} findings are not a list of at most {TF_MAX_FINDINGS}")
+    base = {"code", "severity", "subject", "detail", "rule"}
+    for row in rows:
+        if (type(row) is not dict or not base <= set(row) <= base | {"escalate"} or type(row["code"]) is not str
+                or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,127}", row["code"]) or row["severity"] not in ("info", "warn", "error")
+                or type(row["subject"]) is not str or len(row["subject"]) > 4 * TF_MAX_PATH
+                or type(row["detail"]) is not str or len(row["detail"]) > 65536
+                or not (row["rule"] is None or (type(row["rule"]) is str and len(row["rule"]) <= 128))
+                or row.get("escalate") not in (None, "DEFER")):
+            tf_fail("VERDICT_INVALID", f"{what} holds a finding of another shape than a stage report finding")
+    return rows
+
+
+def tf_human(rows, what: str) -> list:
+    if type(rows) is not list or len(rows) > TF_MAX_FINDINGS:
+        tf_fail("VERDICT_INVALID", f"{what} human actions are not a list of at most {TF_MAX_FINDINGS}")
+    for row in rows:
+        if (type(row) is not dict or not {"code", "text"} <= set(row) <= {"code", "text", "url"} or type(row["code"]) is not str
+                or len(row["code"]) > 128 or type(row["text"]) is not str or len(row["text"]) > 65536
+                or not ("url" not in row or (type(row["url"]) is str and len(row["url"]) <= 4 * TF_MAX_PATH))):
+            tf_fail("VERDICT_INVALID", f"{what} holds a human action of another shape than a stage report human action")
+    return rows
+
+
+def tf_verdict_doc(v: dict, result: dict, launch: Path, pilots: list) -> str:
+    """Refuse unless v is a modops.qa-verdict.v1 of this result (profile, launch, lists), naming exactly the given pilots and deriving its
+    own status from its own findings; returns that status."""
+    def bad(why):
+        tf_fail("VERDICT_INVALID", f"verdict.json {why}")
+    if (not tf_keys(v, ("schema", "status", "profile", "created", "lists_sha256", "launch", "pilots", "frames", "findings", "human_actions"))
+            or v["schema"] != "modops.qa-verdict.v1"):
+        bad("is not the exact modops.qa-verdict.v1 key set")
+    if v["status"] not in TF_STATUSES:
+        bad("has another status than PASS, FAIL, DEFER or NEEDS_HUMAN")
+    if v["profile"] != result["profile"] or type(v["created"]) is not str or len(v["created"]) > 64:
+        bad("names another profile than the result, or has no creation time")
+    if v["lists_sha256"] != {k.lower(): s.lower() for k, s in result["profile_lists_sha256"].items()}:
+        bad("binds other profile lists than the result records")
+    if not tf_record_path(v["launch"]) or tf_key(v["launch"]) != tf_key(launch / "result.json"):
+        bad("names another launch result than result.json of this folder")
+    if v["pilots"] != pilots:
+        bad("names other pilots than the recorded qa-verdict argv")
+    if v["frames"] is not None:
+        bad("carries frame statistics, which this reader does not take")
+    findings, human = tf_findings(v["findings"], "verdict.json"), tf_human(v["human_actions"], "verdict.json")
+    if any(f["code"] == "LISTS_HASHED_AFTER_LAUNCH" for f in findings):
+        bad("binds profile lists hashed after the launch (the fallback is refused)")
+    if tf_status(findings, human) != v["status"]:
+        bad("states another status than its own findings and human actions derive")
+    return v["status"]
+
+
+def tf_match_argv(argv: list, expected: list, what: str) -> None:
+    """argv equals expected element for element: ('text', exact string) or ('path', a path compared by its normalized key)."""
+    if len(argv) != len(expected):
+        tf_fail("NATIVE_INVALID", f"{what} is not the exact form the producer passes")
+    for got, (kind, want) in zip(argv, expected):
+        if not (got == want if kind == "text" else tf_record_path(got) and tf_key(got) == tf_key(want)):
+            tf_fail("NATIVE_INVALID", f"{what} differs from the form the producer passes and the launch binding declares")
+
+
+# Every Reason Bounded-Native.ps1 can set; Invoke-QaRecordedNative records the whole result before it throws on any but the first two.
+TF_NATIVE_REASONS = ("PASS", "NONZERO_EXIT", "START_FAILED", "LIMITS_INVALID", "CLEANUP_UNPROVEN", "DEADLINE_EXCEEDED", "STDOUT_LIMIT", "STDERR_LIMIT",
+                     "DRAIN_TIMEOUT", "STDOUT_INVALID_UTF8", "STDERR_INVALID_UTF8")
+
+
+def tf_native_shape(rec, what: str, timeout: int):
+    """(argv, native result) of a native record in the exact form Invoke-QaRecordedNative writes, whether or not the run finished cleanly.
+    The executable text is recorded, never resolved or run."""
+    def bad(why):
+        tf_fail("NATIVE_INVALID", f"{what} {why}")
+    if not tf_keys(rec, ("executable", "argv", "timeout_seconds", "native_result")):
+        bad("does not have the exact record keys")
+    if type(rec["executable"]) is not str or not 0 < len(rec["executable"]) <= TF_MAX_PATH or not tf_strlist(rec["argv"], 512):
+        bad("has no executable text or a malformed argv")
+    if type(rec["timeout_seconds"]) is not int or rec["timeout_seconds"] != timeout:
+        bad(f"does not record the {timeout} s timeout")
+    result = rec["native_result"]
+    if type(result) is not dict or any(k not in result for k in ("Reason", "ExitCode", "RootProcessExited", "ProcessTreeClean")):
+        bad("holds no typed native result")
+    if (type(result["Reason"]) is not str or result["Reason"] not in TF_NATIVE_REASONS or not tf_int(result["ExitCode"])
+            or type(result["RootProcessExited"]) is not bool or type(result["ProcessTreeClean"]) is not bool):
+        bad("holds a native result of another shape than the bounded runner writes (a known Reason, an integer ExitCode, boolean process flags)")
+    return rec["argv"], result
+
+
+def tf_native_clean(result: dict) -> bool:
+    """The producer's own condition for a native run that finished: reason PASS or NONZERO_EXIT, root process exited, process tree clean."""
+    return result["Reason"] in ("PASS", "NONZERO_EXIT") and result["RootProcessExited"] is True and result["ProcessTreeClean"] is True
+
+
+def tf_native_record(rec, what: str, timeout: int):
+    """(argv, exit code) of a typed, cleanly finished bounded native record; the pre-audit and verdict records are never read more leniently."""
+    argv, result = tf_native_shape(rec, what, timeout)
+    if not tf_native_clean(result) or (result["Reason"] == "PASS") != (result["ExitCode"] == 0):
+        tf_fail("NATIVE_INVALID", f"{what} is not a cleanly finished native run (reason PASS or NONZERO_EXIT, root exited, process tree clean)")
+    return argv, result["ExitCode"]
+
+
+def tf_pilot_native(rec, what: str):
+    """(argv, exit code, unclean) of a pilot's native record: the same exact shape and, in the caller, argv as any record. A well-formed record of
+    a run that timed out, did not start or left its tree uncleaned is a recorded failure (unclean is its recorded result, never marked clean);
+    only a record that claims to have finished cleanly must also have an exit code that fits its reason."""
+    argv, result = tf_native_shape(rec, what, 1800)
+    if tf_native_clean(result):
+        if (result["Reason"] == "PASS") != (result["ExitCode"] == 0):
+            tf_fail("NATIVE_INVALID", f"{what} records a clean finish whose exit code contradicts its reason")
+        return argv, result["ExitCode"], None
+    return argv, result["ExitCode"], {"reason": result["Reason"], "exit_code": result["ExitCode"], "root_process_exited": result["RootProcessExited"],
+                                      "process_tree_clean": result["ProcessTreeClean"]}
+
+
+def tf_receipt_document(run: _TfRun, raw: bytes, target: Path, install_id: str) -> dict:
+    """The canonical install receipt of raw (already read, charged and in the ledger by the caller): strict JSON in the installer's exact serialization
+    and valid by audit_receipt_problem for this target and installation id. No binding is compared here; tf_receipt and the observation bootstrap add
+    their own."""
+    receipt = tf_json(run, raw, "the install receipt")
+    if receipt.get("schema") != NI_RECEIPT or plan_json_bytes(receipt) != raw:
+        tf_fail("RECEIPT_INVALID", f"the install receipt is not a {NI_RECEIPT} document in the installer's exact serialization")
+    try:
+        why = audit_receipt_problem(receipt, target, install_id)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, RecursionError):
+        why = "has a shape the receipt validator does not model"
+    if why:
+        tf_fail("RECEIPT_INVALID", f"the install receipt {why}")
+    return receipt
+
+
+def tf_receipt_capture(run: _TfRun, b: dict, target: Path, path: Path) -> tuple[dict, bytes]:
+    """The checked receipt AND its exact captured bytes: binding size/digest, canonical structure and profile comparisons are unchanged."""
+    row = b["receipt"]
+    raw = tf_read(run, path, TF_DOC_LIMIT, "the install receipt", "receipt")
+    if len(raw) != row["bytes"] or hashlib.sha256(raw).hexdigest() != row["sha256"]:
+        tf_fail("BINDING_MISMATCH", "the install receipt is not the bytes the launch binding names (size or SHA256)")
+    run.ledger[-1]["bound_by"] = "trial_binding.receipt"
+    receipt = tf_receipt_document(run, raw, target, row["install_id"])
+    profile = receipt["profile"]
+    if profile["name"] != b["profile"]["name"] or profile["dir_id"] != b["profile"]["dir_id"]:
+        tf_fail("BINDING_MISMATCH", "the receipt's profile name or dir_id differs from the launch binding")
+    return receipt, raw
+
+
+def tf_receipt(run: _TfRun, b: dict, target: Path, path: Path) -> dict:
+    """Existing receipt API: the checked parsed receipt only, with every binding comparison retained."""
+    return tf_receipt_capture(run, b, target, path)[0]
+
+
+def tf_baseline(run: _TfRun, path: Path) -> tuple[list, bytes]:
+    """(the roots of the explicit formal-save baseline, its bytes), read before result.json so that the roots protect against the launch folder
+    first; the roots are for protection only: no saved file is listed or read and no coverage is evaluated again. The bytes are compared with
+    the launch binding's size and SHA256 later, from this one read."""
+    raw = tf_read(run, path, TF_JSON_LIMIT, "the formal-save baseline", "formal_baseline")
+    roots = tf_json(run, raw, "the formal-save baseline", bom=True).get("roots")
+    if type(roots) is not list or not 1 <= len(roots) <= 64:
+        tf_fail("BASELINE_INVALID", "the formal-save baseline lists no roots, or more than 64")
+    found, seen = [], set()
+    for text in roots:
+        root, _ = tf_checked(text, "a formal-save baseline root")
+        if text.lower() != str(root).lower() or tf_key(root) in seen:
+            tf_fail("BASELINE_INVALID", f"a formal-save baseline root is not in its plain normalized spelling, or is listed twice: {root}")
+        seen.add(tf_key(root))
+        found.append(root)
+    return found, raw
+
+
+def tf_preaudit(run: _TfRun, b: dict, launch: Path, receipt: dict) -> tuple[dict, dict]:
+    """(the audit's profile file hashes, a summary) of the recorded pre-audit: the report and native record are the bytes the launch binding
+    names, the report is a PASS stage report with a PASS nested audit that binds this receipt and admission, and the native argv is the
+    producer's closed form. The admission is not opened: its proof is the recorded pre-audit assertion, not independently reverified."""
+    row, nrow, rr, adm = b["audit_report"], b["native_record"], b["receipt"], b["admission"]
+
+    def bad(why):
+        tf_fail("PREAUDIT_INVALID", f"the pre-audit report {why}")
+    raw = tf_read(run, launch / "trial-preaudit.json", TF_DOC_LIMIT, "the pre-audit report", "preaudit_report")
+    if len(raw) != row["bytes"] or hashlib.sha256(raw).hexdigest() != row["sha256"]:
+        tf_fail("BINDING_MISMATCH", "the pre-audit report is not the bytes the launch binding names (size or SHA256)")
+    run.ledger[-1]["bound_by"] = "trial_binding.audit_report"
+    doc = tf_json(run, raw, "the pre-audit report")
+    if doc.get("schema") != "modops.stage-report.v1" or doc.get("stage") != "audit-new-trial" or doc.get("status") != "PASS":
+        bad("is not a PASS stage report of audit-new-trial")
+    audit = doc.get("audit")
+    if type(audit) is not dict or audit.get("schema") != "modops.new-trial-audit.v1" or audit.get("result") != "PASS":
+        bad("holds no PASS modops.new-trial-audit.v1")
+    if any(audit.get(k) is not False for k in ("accepted", "runtime_ready", "authorizes_write")):
+        bad("does not state accepted, runtime_ready and authorizes_write as false")
+    bound = audit.get("receipt")
+    if (type(bound) is not dict or not tf_record_path(bound.get("path")) or tf_key(bound["path"]) != tf_key(rr["path"])
+            or not tf_count(bound.get("bytes")) or bound["bytes"] != rr["bytes"] or bound.get("sha256") != rr["sha256"]
+            or bound.get("install_id") != rr["install_id"] or bound.get("attempt") != receipt["attempt"] or bound.get("trial") != receipt["trial"]
+            or bound.get("journal") not in ("COMMITTED", "VERIFIED")):
+        bad("does not bind this exact receipt (path, bytes, SHA256, installation id, attempt, trial, journal)")
+    inputs = doc.get("inputs")
+    if type(inputs) is not dict:
+        bad("lists no inputs")
+
+    def declared(path_text):
+        hits = [value for key, value in inputs.items() if tf_key(key) == tf_key(path_text)]
+        return hits[0] if len(hits) == 1 else None
+    if declared(rr["path"]) != rr["sha256"]:
+        bad("inputs do not bind the receipt bytes")
+    intent = audit.get("generated_loose_intent")
+    if adm is None:
+        if "generated_loose_intent" in audit:
+            bad("claims an admission intent for a launch bound to none")
+    elif (declared(adm["path"]) != adm["sha256"] or type(intent) is not dict or intent.get("admission_sha256") != adm["sha256"]
+          or any(intent.get(k) is not False for k in ("review_assertions_authenticated", "runtime_ready", "accepted"))):
+        bad("does not bind the admission bytes and intent digest the launch binding declares")
+    profile = audit.get("profile")
+    shas = profile.get("sha256") if type(profile) is dict else None
+    if type(shas) is not dict:
+        bad("holds no profile file hash map")
+    lists = {}
+    for name, value in shas.items():
+        if not tf_safe_name(name) or not tf_hex(value):
+            bad("holds a malformed profile file hash")
+        if name.lower() in lists:
+            bad("names a profile file twice (case collision)")
+        lists[name.lower()] = value
+    if not {"modlist.txt", "plugins.txt", "loadorder.txt"} <= set(lists):
+        bad("has no hash for modlist.txt, plugins.txt or loadorder.txt")
+    nraw = tf_read(run, launch / "trial-preaudit.native.json", TF_NATIVE_LIMIT, "the pre-audit native record", "preaudit_native")
+    if hashlib.sha256(nraw).hexdigest() != nrow["sha256"]:
+        tf_fail("BINDING_MISMATCH", "the pre-audit native record is not the bytes the launch binding names (SHA256)")
+    run.ledger[-1]["bound_by"] = "trial_binding.native_record"
+    argv, code = tf_native_record(tf_json(run, nraw, "the pre-audit native record", bom=True), "the pre-audit native record", 900)
+    if code != 0:
+        tf_fail("NATIVE_INVALID", "the pre-audit native record does not record exit code 0")
+    expected = [("text", "-B"), ("path", b["toolkit"]["tools/modops.py"]["path"]), ("text", "--mo2"), ("path", b["mo2_root"]), ("text", "--report"),
+                ("path", row["path"]), ("text", "audit-new-trial"), ("text", "--target-mo2"), ("path", b["mo2_root"]), ("text", "--receipt"),
+                ("path", rr["path"])]
+    if adm is not None:
+        expected += [("text", "--admission"), ("path", adm["path"])]
+    tf_match_argv(argv, expected, "the pre-audit native argv")
+    return lists, {"stage_status": "PASS", "audit_result": "PASS", "journal": bound["journal"], "attempt": bound["attempt"], "trial": bound["trial"],
+                   "admission_proof": "recorded pre-audit assertion, not independently reverified" if adm is not None else "no admission bound"}
+
+
+def tf_verdict_argv(argv: list, b: dict, launch: Path, profile: str) -> tuple[list, list, str | None]:
+    """(pilot summary paths, expected-loaded names, install-report text) of the closed qa-verdict form Invoke-QaLaunch passes. Any other
+    flag (frames, scene, automatic capture), a repeated or misordered group or an empty group refuses."""
+    head = [("text", "-B"), ("path", b["toolkit"]["tools/modops.py"]["path"]), ("text", "--mo2"), ("path", b["mo2_root"]), ("text", "qa-verdict"),
+            ("text", "--launch"), ("path", str(launch / "result.json")), ("text", "--profile"), ("text", profile), ("text", "--out"),
+            ("path", str(launch / "verdict.pending.json"))]
+    if len(argv) < len(head):
+        tf_fail("NATIVE_INVALID", "the qa-verdict native argv is shorter than the producer's form")
+    tf_match_argv(argv[:len(head)], head, "the qa-verdict native argv")
+    rest, groups, position, index = argv[len(head):], ("--pilot", "--expect-loaded", "--install-report"), -1, 0
+    found = {}
+    while index < len(rest):
+        flag = rest[index]
+        if flag not in groups or groups.index(flag) <= position:
+            tf_fail("NATIVE_INVALID", "the qa-verdict native argv holds a flag outside the closed form (frames, scene, automatic capture, a repeat or another order)")
+        position = groups.index(flag)
+        index += 1
+        values = []
+        while index < len(rest) and not rest[index].startswith("--"):
+            values.append(rest[index])
+            index += 1
+        if not values or (flag == "--install-report" and len(values) != 1):
+            tf_fail("NATIVE_INVALID", f"the qa-verdict native argv gives {flag} no value or too many")
+        found[flag] = values
+    expect = found.get("--expect-loaded", [])
+    if len(expect) > 256 or any(not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]{1,255}', name) for name in expect):
+        tf_fail("NATIVE_INVALID", "the qa-verdict native argv holds an expected-loaded name that is not a plain file name, or too many")
+    return found.get("--pilot", []), expect, (found.get("--install-report") or [None])[0]
+
+
+def tf_identity(run: _TfRun, launch: Path, result: dict, b: dict, errors: list) -> dict:
+    """Cross-bind the recorded MO2 and game identity files with the result. They are unsigned recorded values: no process is queried,
+    attached to or trusted. An absent file is a consumer finding, a contradicting one a refusal."""
+    def bad(why):
+        tf_fail("IDENTITY_CONTRADICTION", why)
+    if tf_key(result["launch_record"]) != tf_key(launch / "launch-identity.json"):
+        bad("result.json names another launch identity file than launch-identity.json of this folder")
+    pid, created = result["pid"], result["creation_filetime"]
+    mo2_raw = tf_maybe_read(run, launch / "launch-identity.json", TF_DOC_LIMIT, "the MO2 launch identity", "mo2_identity")
+    game_raw = tf_maybe_read(run, launch / "launch-identity.json.game.json", TF_DOC_LIMIT, "the game launch identity", "game_identity")
+    mo2 = game = None
+    if mo2_raw is None:
+        tf_error(errors, "MO2_IDENTITY_MISSING", "launch-identity.json is absent although the result records a game process")
+    else:
+        mo2 = tf_json(run, mo2_raw, "the MO2 launch identity", bom=True)
+        if (not tf_keys(mo2, ("pid", "creation_filetime", "executable", "profile", "argv")) or not tf_count(mo2["pid"]) or mo2["pid"] == 0
+                or type(mo2["creation_filetime"]) is not str or not re.fullmatch(r"\d{1,20}", mo2["creation_filetime"])
+                or not tf_record_path(mo2["executable"]) or tf_key(mo2["executable"]) != tf_key(Path(b["mo2_root"]) / "ModOrganizer.exe")
+                or mo2["profile"] != result["profile"] or mo2["argv"] != ["-p", '"' + result["profile"] + '"', "run", "-e", '"SKSE"']):
+            bad("launch-identity.json is not the MO2 start of this profile and MO2 root")
+    if game_raw is None:
+        tf_error(errors, "GAME_IDENTITY_MISSING", "launch-identity.json.game.json is absent although the result records a game process")
+    else:
+        game = tf_json(run, game_raw, "the game launch identity", bom=True)
+        if (not tf_keys(game, ("pid", "creation_filetime", "executable", "profile", "mo2_pid", "mo2_creation_filetime")) or game["pid"] != pid
+                or type(game["pid"]) is not int or game["creation_filetime"] != str(created) or type(game["executable"]) is not str
+                or len(game["executable"]) > TF_MAX_PATH or game["profile"] != result["profile"] or not tf_count(game["mo2_pid"])
+                or type(game["mo2_creation_filetime"]) is not str
+                or (mo2 is not None and (game["mo2_pid"] != mo2["pid"] or game["mo2_creation_filetime"] != mo2["creation_filetime"]))):
+            bad("launch-identity.json.game.json does not match the result's process id, creation time, profile or the MO2 identity")
+    return {"recorded_only": True,
+            "mo2_process": None if mo2 is None else {k: mo2[k] for k in ("pid", "creation_filetime", "executable")},
+            "game_process": None if game is None else {k: game[k] for k in ("pid", "creation_filetime", "executable")}}
+
+
+def tf_pilots(run: _TfRun, launch: Path, result: dict, b: dict, ran: int, errors: list) -> tuple[list, list]:
+    """(pilots for judge_launch, document rows): every bound scenario is represented; one the run did not reach, or one that left no
+    summary, is a visible consumer finding and a missing pilot for the judge. A native record that contradicts the binding or, when it claims a
+    clean finish, the summary's outcome refuses; a well-formed one of a timeout, start failure or uncleaned tree is a consumer finding that keeps
+    its recorded reason, exit code and cleanup flags. Scenario, image and recording files are never opened."""
+    judged, rows = [], []
+    pilot_py = b["toolkit"]["scripts/runtime/qa_pilot.py"]["path"]
+    for index, scenario in enumerate(b["scenarios"]):
+        name = "pilot-" + scenario["output_stem"]
+        folder = launch / name
+        row = {"name": name, "scenario_sha256_bound": scenario["sha256"], "reached": index < ran, "summary": None, "native_exit_code": None,
+               "native_unclean": None}
+        rows.append(row)
+        if index >= ran:
+            tf_error(errors, "PILOT_NOT_RUN", f"{name}: the bound scenario is not in the recorded qa-verdict argv; the launch ended before it")
+            judged.append((name, None))
+            continue
+        raw = tf_maybe_read(run, folder / "pilot.json", TF_JSON_LIMIT, f"{name}/pilot.json", "pilot_summary")
+        native_raw = tf_maybe_read(run, launch / f"pilot-{index + 1}.native.json", TF_NATIVE_LIMIT, f"pilot-{index + 1}.native.json", "pilot_native")
+        summary, sha = None, None
+        if raw is None:
+            tf_error(errors, "PILOT_SUMMARY_MISSING", f"{name}/pilot.json is absent")
+        else:
+            doc = tf_json(run, raw, f"{name}/pilot.json", bom=True)
+            sha = doc.get("scenario_sha256")
+            capture = doc.get("frame_capture")
+            if (type(doc.get("result")) is not str or not 0 < len(doc["result"]) <= 64 or type(doc.get("scenario")) is not str
+                    or len(doc["scenario"]) > 256 or not tf_num(doc.get("seconds"))):
+                tf_fail("PILOT_INVALID", f"{name}/pilot.json has no scenario, result and seconds of the expected types")
+            if sha is not None and sha != scenario["sha256"]:
+                tf_fail("PILOT_CONTRADICTION", f"{name}/pilot.json records another scenario SHA256 than the launch binding")
+            if capture is not None and (type(capture) is not dict or capture.get("requested") is not False):
+                tf_fail("RESULT_TELEMETRY", f"{name}/pilot.json records a frame capture, which this reader does not take")
+            if sha is None and doc["result"] != "OWNER_ACTIVE":
+                tf_error(errors, "PILOT_SCENARIO_UNBOUND", f"{name}/pilot.json records no scenario SHA256")
+            summary = {"scenario": doc["scenario"], "result": doc["result"], "seconds": doc["seconds"]}
+            row["summary"] = dict(summary, scenario_sha256_recorded=sha)
+        if native_raw is None:
+            tf_error(errors, "PILOT_NATIVE_RECORD_MISSING", f"pilot-{index + 1}.native.json is absent")
+        else:
+            if "pid" not in result:
+                tf_fail("PILOT_CONTRADICTION", "a pilot ran although the result records no game process")
+            argv, code, unclean = tf_pilot_native(tf_json(run, native_raw, f"pilot-{index + 1}.native.json", bom=True), f"pilot-{index + 1}.native.json")
+            tf_match_argv(argv, [("text", "-B"), ("path", pilot_py), ("path", scenario["path"]), ("text", "--pid"), ("text", str(result["pid"])),
+                                 ("text", "--hwnd"), ("text", result.get("hwnd", "0x0")), ("text", "--creation-filetime"),
+                                 ("text", str(result["creation_filetime"])), ("text", "--out"), ("path", str(folder))], f"pilot-{index + 1}.native.json argv")
+            row["native_exit_code"] = code
+            if unclean is not None:
+                row["native_unclean"] = unclean
+                tf_error(errors, "PILOT_NATIVE_UNCLEAN", f"{name}: the recorded native run did not finish cleanly (reason {unclean['reason']}, exit code "
+                         f"{unclean['exit_code']}, root process exited {unclean['root_process_exited']}, process tree clean "
+                         f"{unclean['process_tree_clean']}); recorded as is, its outcome is not cross-checked")
+                consistent = True
+            elif summary is None:
+                consistent = code != 0
+            elif summary["result"] == "PASS":
+                consistent = code == 0
+            elif summary["result"] == "OWNER_ACTIVE" and sha is None:
+                consistent = code == 4
+            else:
+                consistent = code != 0
+            if not consistent:
+                tf_fail("PILOT_CONTRADICTION", f"pilot-{index + 1}.native.json records exit code {code}, which contradicts the pilot's outcome")
+        judged.append((name, summary))
+    return judged, rows
+
+
+# What judge_launch may read of a validated result: nothing of the telemetry, the deferral or the binding.
+TF_JUDGED = ("lifecycle_errors", "target_capture_error", "formal_saves_before", "formal_saves_after", "exited_after_s", "exit_code", "keep_running", "remaining",
+             "game_stop", "game_exit_code", "dialogs", "crash_logs", "formal_root_new_files", "stray_save_files_moved", "vision", "white_textures_seen")
+TF_CURRENT_STATE_CODES = ("LISTS_CHANGED_SINCE_LAUNCH",)  # an original finding about the profile as it was when qa-verdict ran, not about the recorded launch
+TF_LIMITS = (
+    ("no_lock", "Nothing was locked: every file was read once and observations are compared again before publication, but a file can still change in between."),
+    ("unsigned_evidence", "The launch result, verdict and supporting files are unsigned local files; nothing here authenticates them or proves a real game session happened."),
+    ("hashes_bind_bytes_read_now", "Every SHA256 binds the bytes read by this run now, not the moment or the process that wrote them; the original verdict and its supporting files are not hash-bound by the producer's result."),
+    ("not_judged_result_hash", "The result.json read now (with the caller's SHA256) is the final one, rewritten after qa-verdict judged an earlier copy of it; the reassessment judges the final bytes."),
+    ("timewindow_logs", "The SKSE and crash logs were copied by file time into the launch folder; they are evidence of a time window, not proof of one game process or of a cause."),
+    ("nonhermetic", "The toolkit hashes bind the listed bundled files only, not Python, .NET, the OS or site-packages; the recorded runs were not hermetic."),
+    ("no_live_state", "No current modlist, mod folder, game, save, payload or VFS was read and no process was queried; recorded process identities are values, not live ownership."),
+    ("unqualified_reassessment", "The reassessment re-runs the existing judge on recorded bytes; it is not runtime verification, acceptance, full-list qualification or permission to write anything."),
+    ("consistent_means_recorded_bytes", "Any 'consistent' result refers only to the supplied recorded bytes agreeing with each other."),
+    ("private_paths", "The document holds private absolute paths and recorded identities and is not permitted for public export."),
+    ("output_domain", "The output folder is the toolkit's private-evidence folder or, only when --launcher-evidence-root was given, the LOCALAPPDATA environment value's SkyrimModOps\\evidence folder; that value is not an authenticated Windows Known Folder and proves nothing about who owns the folder, and a root inside a detected Skyrim-ModOps toolkit root (tools\\modops.py) or SkyrimModOps\\app payload ancestry is refused (no other code folder is identified)."),
+    ("no_remediation", "Leads name receipt-declared plugin files only: a module the receipt does not declare is not a lead (the SKSE log, the crash logs and the original findings stay visible as evidence), and no expectation lead exists without a readable SKSE log; no ranking, rule, disable, update or removal is proposed."),
+)
+# The limits of a locally observed (v2) document: a new tuple, the shared one above is never changed. Only the result-hash row differs.
+TF_LIMITS_OBSERVED = tuple(
+    (code, "The final result.json bytes were locally observed with no prior caller expectation; these are not the earlier bytes judged by the producer."
+     if code == "not_judged_result_hash" else text) for code, text in TF_LIMITS)
+TF_UNPINNED_GAP = {"code": "CALLER_INPUTS_UNPINNED",
+                   "text": "--locally-observed-inputs: result.json and any verdict.json were only observed when read, with no SHA256 expectation from the caller, "
+                           "so nothing ties them to bytes the caller reviewed or to the original producer; this diagnostic is never a clean result"}
+
+
+def tf_soft_read(run: _TfRun, path: Path, limit: int, what: str, role: str, errors: list, code: str):
+    """tf_maybe_read, except that an oversize or unreadable file becomes a consumer finding (None); a link, alias or changing file refuses."""
+    try:
+        return tf_maybe_read(run, path, limit, what, role)
+    except ModopsError as exc:
+        if exc.code in ("TRIALFEEDBACK_INPUT_TOO_LARGE", "TRIALFEEDBACK_INPUT_UNREADABLE"):
+            tf_error(errors, code, str(exc))
+            return None
+        raise
+
+
+def tf_rules(run: _TfRun, path) -> tuple[dict, dict]:
+    """(rules for the reassessment, description): the explicit file, or a fresh copy of the built-in defaults with an empty known_rejected.
+    The global --rules and MODOPS_RULES are never read here."""
+    if path is None:
+        rules = dict(RULES_DEFAULTS)
+        rules["known_rejected"] = []
+        return rules, {"source": "built-in defaults with an empty known_rejected", "sha256": None}
+    raw = tf_read(run, path, TF_RULES_LIMIT, "the reassessment rules", "reassess_rules")
+    tf_json(run, raw, "the reassessment rules", bom=True)  # duplicate keys, number and shape limits; load_rules judges the content
+    rules = load_rules(path, data=raw[3:] if raw[:3] == b"\xef\xbb\xbf" else raw)
+    return rules, {"source": "explicit --reassess-rules file", "sha256": run.ledger[-1]["sha256"], "known_rejected": list(rules["known_rejected"])}
+
+
+def tf_declared_skse(receipt: dict) -> dict:
+    """{lower-case DLL file name: rows} of the SKSE plugins the receipt declares with a loading verdict (LOADS, LOADS_LISTED, LOADS_UNVERIFIED)."""
+    declared = {}
+    for mod in receipt["mods"]:
+        for entry in mod["skse"]:
+            if entry["verdict"] in LOADING:
+                dll = entry["file"].replace("\\", "/").rsplit("/", 1)[-1]
+                declared.setdefault(dll.lower(), []).append({"dll": dll, "mod_id": mod["id"], "folder": mod["folder"], "file": entry["file"], "verdict": entry["verdict"]})
+    return declared
+
+
+def tf_rows(rows: list) -> list:
+    """Findings for the document: identity fields whole, diagnostic text cut to TF_CLIP characters with a flag."""
+    out = []
+    for f in rows[:TF_MAX_FINDINGS]:
+        detail, cut = tf_clip(f["detail"])
+        out.append({"code": f["code"], "severity": f["severity"], "subject": f["subject"], "detail": detail, "detail_cut": cut, "rule": f["rule"],
+                    "escalate": f.get("escalate")})
+    return out
+
+
+def tf_human_rows(rows: list) -> list:
+    return [{"code": h["code"], "text": tf_clip(h["text"])[0], "text_cut": tf_clip(h["text"])[1]} for h in rows[:TF_MAX_FINDINGS]]
+
+
+def tf_recorded_lifecycle(result: dict) -> dict:
+    """The lifecycle fields an incomplete result recorded (already type-checked by tf_result_check), kept for the document: bounded, diagnostic text
+    cut with a flag, long lists cut with their total and an omitted count, and the keys the result lacks listed. Recorded and not judged: none
+    of it is reassessed or taken as clean or as an authoritative verdict."""
+    def listed(items, make):
+        return {"total": len(items), "rows_omitted": max(0, len(items) - TF_MAX_ROWS), "rows": [make(item) for item in items[:TF_MAX_ROWS]]}
+
+    def text(value):
+        kept, cut = tf_clip(value)
+        return {"text": kept, "text_cut": cut}
+    keys = ("lifecycle_errors", "target_capture_error", "dialogs", "crash_logs", "game_stop", "game_exit_code", "formal_saves_after")
+    out = {"label": "recorded in result.json and type-checked only; not judged, not reassessed and not read as clean", "absent": [k for k in keys if k not in result]}
+    if "lifecycle_errors" in result:
+        out["lifecycle_errors"] = listed(result["lifecycle_errors"], text)
+    if "target_capture_error" in result:
+        out["target_capture_error"] = text(result["target_capture_error"])
+    if "dialogs" in result:
+        out["dialogs"] = listed(result["dialogs"], lambda d: {"at_s": d["at_s"], **text(d["text"])})
+    if "crash_logs" in result:
+        out["crash_logs"] = listed(result["crash_logs"], str)
+    for key in ("game_stop", "game_exit_code"):
+        if key in result:
+            out[key] = result[key]
+    if "formal_saves_after" in result:
+        after = result["formal_saves_after"]
+        out["formal_saves_after"] = {"pass": after["pass"], "count": after["count"], **{k: listed(after[k], str) for k in ("added", "removed", "changed")}}
+    return out
+
+
+def tf_compare(original: list, reassessed: list) -> tuple[dict, bool]:
+    """The two finding sets side by side by (code, severity, subject), unordered; (table, whether they differ)."""
+    def keys(rows):
+        return {(f["code"], f["severity"], f["subject"]) for f in rows}
+    a, b = keys(original), keys(reassessed)
+
+    def table(items):
+        return [{"code": c, "severity": s, "subject": u} for c, s, u in sorted(items)][:TF_MAX_ROWS]
+    return ({"only_in_original": table(a - b), "only_in_reassessment": table(b - a), "in_both": len(a & b),
+             "original_current_state_findings_not_reproducible": table({k for k in a if k[0] in TF_CURRENT_STATE_CODES}),
+             "ordering": "none: original and reassessed statuses and findings are kept separate and are not ranked against each other"},
+            a != b)
+
+
+def tf_leads(declared: dict, rejected: list, missing: list, skse_log: dict | None, crashes: list) -> tuple[list, bool]:
+    """Deterministic leads from receipt-declared SKSE file names only: DLL names the SKSE log refused or the expectation did not see loaded,
+    and the non-system modules of probable crash-log frames. A name the receipt does not declare yields no lead (the log and crash-log
+    evidence stays in the document), and with no readable SKSE log there is no expectation lead: a missing log is not evidence that a DLL
+    did not load. No provider lookup, ranking, rule or remediation."""
+    basis = "time-window copy of the SKSE folder; not proof that this log belongs to this game process"
+    leads = []
+
+    def add(kind, module, evidence):
+        rows = declared.get(module.lower(), [])
+        if rows:
+            leads.append({"kind": kind, "module": module, "receipt_declared": True, "matching_mods": rows[:16], "all_matching_mods": len(rows),
+                          "ambiguous": len(rows) > 1, "evidence": evidence, "note": "a lead, not a cause"})
+    for line in rejected[:64]:
+        add("skse_log_refusal", refused_dll(line)[:255], {"log": "skse64.log", "sha256": skse_log and skse_log["sha256"], "line": tf_clip(line)[0], "basis": basis})
+    for name, sources in (missing[:64] if skse_log is not None else []):
+        add("expected_dll_not_loaded", name[:255], {"expectation_sources": sources, "log": "skse64.log", "sha256": skse_log["sha256"], "basis": basis})
+    for crash in crashes:
+        parsed = crash["parsed"]
+        if parsed is None:
+            continue
+        system = sorted({m for m in parsed["probable"] if name_matches(m, SYSTEM_MODULES)})[:32]
+        for module in list(dict.fromkeys(m for m in parsed["probable"] if not name_matches(m, SYSTEM_MODULES)))[:32]:
+            add("crash_log_module", module[:255], {"log": crash["name"], "sha256": crash["sha256"], "exception": tf_clip(parsed["exception"])[0],
+                                                   "system_modules_excluded": system, "basis": basis})
+    return leads[:TF_MAX_ROWS], len(leads) > TF_MAX_ROWS
+
+
+def tf_same_build(run: _TfRun, declared: str) -> dict:
+    """Whether this running toolkit file is the modops.py the launch declared. Provenance only: neither file is authenticated and the running
+    file is only hashed, never imported or executed here. Its bytes are read through tf_read, so the path, plain-file, size and budget checks
+    come first and every byte read is charged and in the ledger; a source that cannot pass them is not read and the provenance is unavailable."""
+    path = Path(__file__).resolve()
+    try:
+        tf_checked(str(path), "the running toolkit source")
+        tf_read(run, path, TF_JSON_LIMIT, "the running toolkit source", "running_consumer_source")
+    except ModopsError as exc:
+        if exc.code not in ("TRIALFEEDBACK_PATH_UNSUPPORTED", "TRIALFEEDBACK_INPUT_MISSING", "TRIALFEEDBACK_INPUT_UNSAFE", "TRIALFEEDBACK_INPUT_TOO_LARGE",
+                            "TRIALFEEDBACK_BUDGET", "TRIALFEEDBACK_INPUT_UNREADABLE"):
+            raise
+        return {"consumer_sha256": None, "declared_modops_sha256": declared, "same_build": None,
+                "meaning": f"the running source was not read ({exc.code}); provenance unavailable, not a statement about the build"}
+    sha = run.ledger[-1]["sha256"]
+    return {"consumer_sha256": sha, "declared_modops_sha256": declared, "same_build": sha == declared,
+            "meaning": "provenance only; the running file is hashed, never executed, and the comparison authenticates neither file"}
+
+
+def tf_report_writer(run: _TfRun, path: Path):
+    """The writer main() calls with the finished stage report: the same destination checks and no-replace publication as the document."""
+    def write(data):
+        try:
+            raw = plan_json_bytes(data)
+        except (UnicodeEncodeError, ValueError, TypeError):
+            tf_fail("OUTPUT_NOT_WRITTEN", "the stage report cannot be serialized")
+        tf_publish(run, path, raw, "--report")
+    return write
+
+
+def trial_feedback_guard(args):
+    """Argument checks that need no file. The report writer stays withheld (args.write_report is None) until cmd_trial_feedback has learned
+    every protected root, the formal-save baseline's own included, and has checked both destinations."""
+    args.write_report = None
+    if os.name != "nt":
+        tf_fail("WINDOWS_ONLY", "trial-feedback reads Windows evidence and paths and runs on Windows only")
+    observed = getattr(args, "locally_observed_inputs", False)
+    if type(observed) is not bool:
+        tf_fail("ARGS_INVALID", "--locally-observed-inputs is malformed")
+    supplied = {name: getattr(args, name, None) for name in ("expect_result_sha256", "expect_verdict_sha256")}
+    if observed:
+        if any(value is not None for value in supplied.values()):
+            tf_fail("ARGS_INVALID", "--locally-observed-inputs takes no --expect-result-sha256 or --expect-verdict-sha256; give the digests or the option, not both")
+    elif supplied["expect_result_sha256"] is None:
+        tf_fail("ARGS_INVALID", "give --expect-result-sha256 (the pinned mode) or --locally-observed-inputs (unpinned diagnostic), exactly one of them")
+    for name, value in supplied.items():
+        if value is not None and not tf_hex(value):
+            tf_fail("ARGS_INVALID", f"--{name.replace('_', '-')} must be 64 lowercase hex digits")
+    for name in ("target_mo2", "receipt", "launch_dir", "formal_baseline", "out", "reassess_rules", "report"):
+        text = getattr(args, name, None)
+        if text:
+            tf_path(text, "--" + name.replace("_", "-"))
+    if getattr(args, "launcher_evidence_root", None) is not None:  # an empty value refuses instead of meaning the default domain
+        tf_path(args.launcher_evidence_root, "--launcher-evidence-root")
+
+
+def cmd_trial_feedback(args):
+    """Read the evidence of one trial-bound Invoke-QaLaunch folder and write a diagnostic document: the original verdict and
+    an unqualified reassessment, kept apart, with the bytes read and deterministic receipt-owned leads. Exit 0 only for a successful
+    reassessment of consistent recorded bytes in the pinned mode; --locally-observed-inputs writes a modops.trial-feedback.v2 document that
+    holds the CALLER_INPUTS_UNPINNED gap and never exits 0. Never runtime verification."""
+    rep, run, errors, gaps = report(), _TfRun(), [], []
+    try:
+        tf_feedback(args, rep, run, errors, gaps)
+    finally:
+        for entry in run.ledger:
+            rep.inputs[entry["path"]] = entry["sha256"]
+
+
+def tf_feedback(args, rep, run: _TfRun, errors: list, gaps: list) -> None:
+    observed = getattr(args, "locally_observed_inputs", False) is True
+    expect_result, expect_verdict = getattr(args, "expect_result_sha256", None), getattr(args, "expect_verdict_sha256", None)
+    if observed == (expect_result is not None) or (observed and expect_verdict is not None):  # the guard's rule again, for a caller that skipped it
+        tf_fail("ARGS_INVALID", "exactly one of --expect-result-sha256 and --locally-observed-inputs is required, and the latter takes no expected digest")
+    # ---- paths: metadata only; a refusal in this block or the next publishes nothing, not even a failure report
+    target, target_st = tf_dir(args.target_mo2, "--target-mo2")
+    receipt_path, _ = tf_checked(args.receipt, "--receipt")
+    iid = receipt_path.parent.name
+    if (receipt_path.name != "receipt.json" or not re.fullmatch(r"[0-9a-f]{12}", iid)
+            or tf_key(receipt_path.parent.parent) != tf_key(target / "modops" / "new-installs")):
+        tf_fail("RECEIPT_LOCATION", "--receipt must be <--target-mo2>/modops/new-installs/<installation id>/receipt.json")
+    launch, launch_st = tf_dir(args.launch_dir, "--launch-dir")
+    baseline_path, _ = tf_checked(args.formal_baseline, "--formal-baseline")
+    rules_path = tf_checked(args.reassess_rules, "--reassess-rules")[0] if args.reassess_rules else None
+    out_path, out_st = tf_checked(args.out, "--out")
+    report_path, report_st = tf_checked(args.report, "--report") if args.report else (None, None)
+    for flag, path in (("--formal-baseline", baseline_path), ("--reassess-rules", rules_path)):
+        if path is not None and path.suffix.lower() != ".json":
+            tf_fail("PATH_UNSUPPORTED", f"{flag} must name a .json file")
+    if report_path is not None and tf_key(report_path) == tf_key(out_path):
+        tf_fail("OUTPUT_UNSAFE", "--report and --out are the same file")
+    for label, value, setting in (("the configured MO2 instance", DEFAULT_MO2, "MODOPS_MO2_ROOT or mo2_root"),
+                                  ("the configured game data folder", GAME_DATA, "MODOPS_GAME_DATA or game_data")):
+        if not isinstance(value, str) or not value:
+            tf_fail("SETTING_MISSING", f"{label} ({setting}) is not configured; protected roots are never guessed")
+    run.gameplay = [("the target MO2 instance", target),
+                    ("the configured MO2 instance", tf_checked(DEFAULT_MO2, "the configured MO2 instance")[0]),
+                    ("the configured game folder", tf_checked(str(Path(GAME_DATA).parent), "the configured game folder")[0]),
+                    ("the game's saves and settings folder", tf_checked(str(documents_dir() / "My Games" / "Skyrim Special Edition"),
+                                                                      "the game's saves and settings folder")[0])]
+    if isinstance(args.mo2, str) and args.mo2 and tf_key(args.mo2) != tf_key(DEFAULT_MO2):
+        run.gameplay.append(("--mo2", tf_checked(args.mo2, "--mo2")[0]))
+    default_baseline = ("the default formal-save baseline folder", tf_checked(str(FORMAL_BASELINE.parent), "the default formal-save baseline folder")[0])
+    run.protected = run.gameplay + [default_baseline]
+    launcher_root = getattr(args, "launcher_evidence_root", None)
+    if launcher_root is not None:
+        tf_select_launcher_root(run, launcher_root)
+    else:
+        run.evidence = tf_dir(str(Path(__file__).resolve().parents[1] / "private-evidence"), TF_LABEL_TOOLKIT)[0]
+    run.named = [("--receipt", receipt_path), ("--formal-baseline", baseline_path), ("the running toolkit source", Path(__file__).resolve())]
+    if rules_path is not None:
+        run.named.append(("--reassess-rules", rules_path))
+    for label, tree in run.gameplay:
+        if tf_overlap(launch, tree):
+            tf_fail("LAUNCH_IN_PROTECTED", f"--launch-dir overlaps {label}; nothing is read there")
+        if tf_under(baseline_path, tree) or (rules_path is not None and tf_under(rules_path, tree)):
+            tf_fail("INPUT_IN_PROTECTED", f"--formal-baseline and --reassess-rules must lie outside {label}")
+    run.dirs[tf_key(launch)] = (launch, launch_st.st_dev, launch_st.st_ino)
+    run.dirs[tf_key(target)] = (target, target_st.st_dev, target_st.st_ino)
+    if run.domain == TF_DOMAIN_LAUNCHER:
+        run.root_bounds = run.root_bounds + run.protected  # the gameplay trees and the default baseline folder
+        run.root_inside = [("the launch folder", launch)]
+        tf_root_check(run)
+    # ---- the explicit baseline is an argument: it is read and its roots learned first, and the launch folder is checked against every baseline
+    # root and folder before result.json is opened. Its bytes are compared with the launch binding later, from this one read.
+    roots, baseline_raw = tf_baseline(run, baseline_path)
+    baseline_entry = run.ledger[-1]
+    extras = [("the formal-save baseline's folder", baseline_path.parent)] + [("a formal-save baseline root", root) for root in roots]
+    for label, folder in [default_baseline] + extras:
+        if tf_overlap(launch, folder):
+            tf_fail("LAUNCH_IN_PROTECTED", f"--launch-dir overlaps {label}; result.json is not read")
+    for label, root in extras[1:]:
+        if rules_path is not None and tf_under(rules_path, root):
+            tf_fail("INPUT_IN_PROTECTED", f"--reassess-rules must lie outside {label}")
+    if run.domain == TF_DOMAIN_LAUNCHER:  # before result.json is opened, like every other baseline-derived protection
+        run.root_inside = run.root_inside + extras[:1]
+        run.root_bounds = run.root_bounds + extras[1:]
+        tf_root_check(run)
+    run.protected = run.protected + extras + [("the launch folder", launch)]
+    # ---- result.json: pinned mode compares the caller's digest before use; observed mode records only the locally read bytes
+    raw = tf_read(run, launch / "result.json", TF_DOC_LIMIT, "result.json", "launch_result", expect_result)  # None in the observed mode: nothing to compare
+    run.ledger[-1]["bound_by"] = TF_OBSERVED_BOUND if observed else "caller --expect-result-sha256"
+    result_observed = {"sha256": run.ledger[-1]["sha256"], "bytes": run.ledger[-1]["bytes"]}
+    result = tf_json(run, raw, "result.json", bom=True)
+    binding = result.get("trial_binding")
+    if binding is None:
+        tf_fail("NO_TRIAL_BINDING", ("the launch recorded TRIAL_BINDING_FAILED and holds no trial binding" if result.get("not_started") == "TRIAL_BINDING_FAILED"
+                                    else "result.json holds no trial_binding") + "; an unbound launch is never attached to a trial and no feedback document is written")
+    tf_binding(binding)
+    tf_result_check(result)
+    if tf_key(binding["mo2_root"]) != tf_key(target) or binding["profile"]["name"] != result["profile"]:
+        tf_fail("BINDING_MISMATCH", "the launch binding names another MO2 root or profile than --target-mo2 and result.json")
+    if tf_key(binding["receipt"]["path"]) != tf_key(receipt_path) or binding["receipt"]["install_id"] != iid:
+        tf_fail("BINDING_MISMATCH", "the launch binding names another receipt than --receipt")
+    if tf_key(binding["formal_baseline"]["path"]) != tf_key(baseline_path):
+        tf_fail("BINDING_MISMATCH", "the launch binding names another formal-save baseline than --formal-baseline")
+    if (tf_key(binding["audit_report"]["path"]) != tf_key(launch / "trial-preaudit.json")
+            or tf_key(binding["native_record"]["path"]) != tf_key(launch / "trial-preaudit.native.json")):
+        tf_fail("BINDING_MISMATCH", "--launch-dir is not the folder in which the binding says its pre-audit evidence was produced")
+    # ---- the bytes already read are the baseline the binding names; then both destinations are checked and the report writer is released
+    row = binding["formal_baseline"]
+    if len(baseline_raw) != row["bytes"] or baseline_entry["sha256"] != row["sha256"]:
+        tf_fail("BINDING_MISMATCH", "the formal-save baseline is not the bytes the launch binding names (size or SHA256)")
+    baseline_entry["bound_by"] = "trial_binding.formal_baseline"
+    tf_destination(run, out_path, out_st, "--out")
+    if report_path is not None:
+        tf_destination(run, report_path, report_st, "--report")
+        args.write_report = tf_report_writer(run, report_path)
+    # ---- receipt, pre-audit and lists: any contradiction refuses
+    receipt = tf_receipt(run, binding, target, receipt_path)
+    audit_lists, audit_summary = tf_preaudit(run, binding, launch, receipt)
+    lists = result["profile_lists_sha256"]
+    for name in ("modlist.txt", "plugins.txt", "loadorder.txt"):
+        if lists[name] != audit_lists[name]:
+            tf_fail("BINDING_MISMATCH", f"result.json records {name} bytes other than the audit passed")
+    if ("archives.txt" in lists) != ("archives.txt" in audit_lists):
+        tf_error(errors, "LISTS_ARCHIVES_PRESENCE", "archives.txt is recorded by only one of result.json and the audit")
+    elif "archives.txt" in lists and lists["archives.txt"] != audit_lists["archives.txt"]:
+        tf_fail("BINDING_MISMATCH", "result.json records archives.txt bytes other than the audit passed")
+    same_build = tf_same_build(run, binding["toolkit"]["tools/modops.py"]["sha256"])
+    binding_doc = {
+        "validated": ["result.json was read once and its SHA256 recorded as a local, unpinned read-time observation; no caller digest exists to compare" if observed
+                      else "result.json SHA256 equals the caller's digest", "exact modops.qa-trial-binding.v1 keys and types", "flags profile_lists_match_audit true; runtime_ready, accepted, authorizes_write false",
+                      "target, receipt, baseline and launch folder agree with the arguments", "receipt bytes, canonical form and structure; profile name and dir_id",
+                      "pre-audit report and native record bytes, PASS audit, receipt/admission binding and closed native argv", "result profile lists equal the audit's lists"],
+        "mo2_root": binding["mo2_root"], "profile": binding["profile"], "receipt": binding["receipt"], "audit_report": binding["audit_report"],
+        "native_record": binding["native_record"], "formal_baseline": binding["formal_baseline"], "admission": binding["admission"],
+        "scenarios": binding["scenarios"], "toolkit_declared": {rel: row["sha256"] for rel, row in sorted(binding["toolkit"].items())},
+        "toolkit_note": "declared hashes of bundled files are recorded only: no declared code path is opened, imported or executed. The running consumer source may be read "
+                        "explicitly, within the byte budget and the ledger, for bounded provenance only; it is never imported or executed here and the comparison gives "
+                        "no authenticity or same-build authority", "same_build": same_build, "preaudit": audit_summary,
+        "declared_flags": {"runtime_ready": False, "accepted": False, "authorizes_write": False, "profile_lists_match_audit": True}}
+    verdict_path, pending_path = launch / "verdict.json", launch / "verdict.pending.json"
+    has_pending = tf_plain(pending_path, "verdict.pending.json") is not None
+    verdict_raw, verdict_observed = None, None
+    if tf_plain(verdict_path, "verdict.json") is not None:
+        verdict_raw = tf_read(run, verdict_path, TF_DOC_LIMIT, "verdict.json", "verdict", expect_verdict)
+        if expect_verdict is not None:
+            run.ledger[-1]["bound_by"] = "caller --expect-verdict-sha256"
+        elif observed:
+            run.ledger[-1]["bound_by"] = TF_OBSERVED_BOUND
+            verdict_observed = {"sha256": run.ledger[-1]["sha256"], "bytes": run.ledger[-1]["bytes"]}
+    elif expect_verdict is not None:
+        tf_fail("VERDICT_EXPECTATION_UNMET", "--expect-verdict-sha256 was given but verdict.json is absent")
+    if observed:
+        gaps.append(dict(TF_UNPINNED_GAP))  # before every finish branch
+
+    def finish(status: str, outer: str, detail: str, sections: dict) -> None:
+        doc = {"schema": TF_SCHEMA_OBSERVED if observed else TF_SCHEMA, "feedback_status": status, "outer_status": outer, "flags": dict.fromkeys(TF_FLAGS, False),
+               "caller": {"expect_result_sha256": expect_result, "expect_verdict_sha256": expect_verdict,
+                          "reassess_rules": None if rules_path is None else str(rules_path),
+                          "output_domain": {"name": run.domain, "root": str(run.evidence),
+                                            "selected_by": "--launcher-evidence-root" if run.domain == TF_DOMAIN_LAUNCHER else "default",
+                                            "note": "a constrained location, not an authenticated Windows Known Folder, not proof of ownership and not a portable integration"}},
+               "binding": binding_doc}
+        if observed:
+            doc["input_observation"] = {
+                "schema": TF_OBSERVATION_SCHEMA, "mode": "locally-observed", "caller_pinned": False, "independent_verification": False,
+                "result": result_observed, "verdict": verdict_observed,
+                "note": "local read-time observations, no caller expectation, no original provenance or authority"}
+        doc.update(sections)
+        doc.update({"consumer_findings": errors, "gaps": gaps, "limits": [{"code": c, "text": t} for c, t in (TF_LIMITS_OBSERVED if observed else TF_LIMITS)],
+                    "bytes_read": {"total": TF_BUDGET - run.left, "budget": TF_BUDGET, "files": run.ledger}})
+        try:
+            data = plan_json_bytes(doc)
+        except (UnicodeEncodeError, ValueError, TypeError):
+            tf_fail("OUTPUT_NOT_WRITTEN", "the feedback document cannot be serialized")
+        tf_publish(run, out_path, data, "--out")
+        rep.outputs[str(out_path)] = hashlib.sha256(data).hexdigest()
+        print(f"trial-feedback: {status} ({outer}); {out_path}")
+        if outer == "FAIL":
+            rep.add("TRIAL_FEEDBACK_FAIL", "error", status, detail)
+        elif outer == "DEFER":
+            rep.add("TRIAL_FEEDBACK_OWNER_ACTIVE", "warn", status, detail, escalate="DEFER")
+        elif outer == "NEEDS_HUMAN":
+            rep.human("TRIAL_FEEDBACK_REVIEW", detail)
+
+    owner = "not_started" in result
+    if not owner and ("lifecycle_errors" not in result or "launch_record" not in result):
+        tf_fail("RESULT_INVALID", "result.json of a launch that started lacks lifecycle_errors or launch_record")
+    if owner and (set(result) != set(TF_RESULT_OWNER) or result["dialogs"] or result["screenshots"]):
+        tf_fail("RESULT_INVALID", "result.json is an owner deferral with other fields than the producer's deferral form")
+    # ---- the owner deferral and the incomplete runs: no game observation, nothing is rejudged
+    reasons = []
+    if has_pending:
+        reasons.append("verdict.pending.json is left over")
+    if verdict_raw is None:
+        reasons.append("verdict.json is absent")
+    if not owner:
+        if "finished" not in result:
+            reasons.append("result.json records no finish time")
+        if "verdict" not in result:
+            reasons.append("result.json records no final verdict")
+        elif result["verdict"] == "INVALID":
+            reasons.append("result.json records the verdict INVALID")
+    if reasons:
+        finish("INCOMPLETE_NO_AUTHORITATIVE_VERDICT", "NEEDS_HUMAN", "no authoritative verdict: " + "; ".join(reasons),
+               {"lifecycle": {"reasons": reasons, "owner_deferral_form": owner, "result_keys": sorted(result), "formal_saves_before": result["formal_saves_before"],
+                              "recorded_unjudged": tf_recorded_lifecycle(result)},
+                "original": {"status": None, "note": "no authoritative verdict.json: nothing is rejudged, no lead is derived and no clean flag is set"}})
+        return
+    if owner:
+        verdict = tf_json(run, verdict_raw, "verdict.json")
+        status = tf_verdict_doc(verdict, result, launch, [])
+        if status != "DEFER" or not any(f["code"] == "LAUNCH_NOT_STARTED" for f in verdict["findings"]):
+            tf_fail("VERDICT_INVALID", "verdict.json of an owner deferral is not a DEFER with a LAUNCH_NOT_STARTED finding")
+        finish("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", "the owner was at the PC: the game was not started, so there is no observation",
+               {"lifecycle": {"not_started": "OWNER_ACTIVE", "owner_idle_s": result["owner_idle_s"], "started": result["started"], "finished": result["finished"],
+                              "game_started": False, "formal_saves_before": result["formal_saves_before"]},
+                "original": {"status": status, "created": verdict["created"], "findings": tf_rows(verdict["findings"]), "human_actions": tf_human_rows(verdict["human_actions"]),
+                             "native_record": "none expected: the producer wrote this verdict directly in the owner-deferral branch"},
+                "reassessment": {"performed": False, "reason": "no game observation exists"}, "leads": {"rows": [], "reason": "no observation"}})
+        return
+    # ---- a complete observation: strict lifecycle, the original verdict, then the reassessment
+    verdict = tf_json(run, verdict_raw, "verdict.json")
+    native_raw = tf_read(run, launch / "verdict.native.json", TF_NATIVE_LIMIT, "verdict.native.json", "verdict_native")
+    argv, code = tf_native_record(tf_json(run, native_raw, "verdict.native.json", bom=True), "verdict.native.json", 120)
+    pilot_paths, expect_names, install_report = tf_verdict_argv(argv, binding, launch, result["profile"])
+    scenarios = binding["scenarios"]
+    if len(pilot_paths) > len(scenarios) or any(
+            not (tf_record_path(got) and tf_key(got) == tf_key(launch / ("pilot-" + s["output_stem"]) / "pilot.json")) for got, s in zip(pilot_paths, scenarios)):
+        tf_fail("NATIVE_INVALID", "the pilots of the recorded qa-verdict argv are not a prefix of the scenarios the launch binding declares")
+    ran = len(pilot_paths)
+    original = tf_verdict_doc(verdict, result, launch, ["pilot-" + s["output_stem"] for s in scenarios[:ran]])
+    if result["verdict"] != original or code != EXIT_CODES[original]:
+        tf_fail("NATIVE_INVALID", "result.json's verdict or the qa-verdict native exit code does not match verdict.json's status")
+    for key in TF_RESULT_EXPECTED:
+        if key not in result:
+            tf_error(errors, "RESULT_FIELD_MISSING", f"result.json lacks {key!r}; the lifecycle did not record it, so it is not read as clean")
+    if isinstance(result.get("vision"), list) and "white_textures_seen" not in result:
+        tf_error(errors, "RESULT_FIELD_MISSING", "result.json lacks 'white_textures_seen' for its vision answers")
+    if "pid" in result:
+        identity = tf_identity(run, launch, result, binding, errors)
+    else:
+        identity = None
+        tf_error(errors, "GAME_NOT_IDENTIFIED", "result.json records no game process, so no identity can be bound")
+    judged_pilots, pilot_rows = tf_pilots(run, launch, result, binding, ran, errors)
+    clean_close = (not result["lifecycle_errors"] and result.get("remaining") == [] and result.get("game_stop") == "closed" and result.get("game_exit_code") == 0
+                   and not any(k in result for k in ("exited_after_s", "dialog_blocked_s", "target_capture_error")))
+    if not clean_close:
+        tf_error(errors, "GAME_NOT_CLEANLY_CLOSED", f"game_stop={result.get('game_stop')!r}, game_exit_code={result.get('game_exit_code')!r}, "
+                 f"{len(result['lifecycle_errors'])} lifecycle errors, remaining={result.get('remaining')!r}")
+    names = tf_listing(run, launch)
+    on_disk = sorted(n for n in names if fnmatch.fnmatchcase(n.lower(), "crash-*.log"))
+    if len(on_disk) > TF_MAX_CRASH_LOGS or any(not tf_crash_name(n) for n in on_disk):
+        tf_fail("CRASH_LOG_LISTING", f"the launch folder holds more than {TF_MAX_CRASH_LOGS} crash logs or one with an unsafe name")
+    if "crash_logs" in result:
+        listed = [n.lower() for n in result["crash_logs"]]
+        if len(set(listed)) != len(listed) or sorted(listed) != sorted(n.lower() for n in on_disk):
+            tf_fail("CRASH_LOG_LISTING", "the crash logs on disk are not the ones result.json records")
+    skse_raw = tf_soft_read(run, launch / "skse64.log", TF_DOC_LIMIT, "skse64.log", "skse_log", errors, "SKSE_LOG_UNREADABLE")
+    skse_text = None if skse_raw is None else skse_raw.decode("utf-8", "replace")
+    skse_info = None if skse_raw is None else {"name": "skse64.log", "bytes": len(skse_raw), "sha256": run.ledger[-1]["sha256"]}
+    crashes = []
+    for name in on_disk:
+        crash_raw = tf_soft_read(run, launch / name, TF_DOC_LIMIT, name, "crash_log", errors, "CRASH_LOG_UNREADABLE")
+        if crash_raw is not None:
+            crashes.append({"name": name, "bytes": len(crash_raw), "sha256": run.ledger[-1]["sha256"], "parsed": parse_crash_log(crash_raw.decode("utf-8", "replace"))})
+    # ---- the reassessment: the unchanged judge on validated data, explicit rules, no frames, receipt and argv expectations by source
+    rules, rules_doc = tf_rules(run, rules_path)
+    declared = tf_declared_skse(receipt)
+    expectations = {key: {"dll": rows[0]["dll"], "sources": ["receipt-declared SKSE plugin with a loading verdict"]} for key, rows in declared.items()}
+    for name in expect_names:
+        expectations.setdefault(name.lower(), {"dll": name, "sources": []})["sources"].append("--expect-loaded of the recorded qa-verdict argv")
+    if install_report is not None:
+        gaps.append({"code": "INSTALL_REPORT_EXPECTATION_UNREPRODUCED",
+                     "text": f"the recorded qa-verdict was given --install-report {install_report!r}; it is not read (it depends on current mods), so the DLLs it expected are not reproduced"})
+    judge = StageReport("trial-feedback-reassessment")
+    try:
+        judge_launch(judge, {k: result[k] for k in TF_JUDGED if k in result}, skse_text, judged_pilots, None,
+                     dict.fromkeys(e["dll"] for e in expectations.values()), rules, None)
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        tf_fail("REASSESSMENT_FAILED", f"the judge could not evaluate the validated data ({type(exc).__name__})")
+    reassessed = judge.status
+    comparison, differs = tf_compare(verdict["findings"], judge.findings)
+    loaded, rejected = parse_skse_log(skse_text) if skse_text is not None else ([], [])
+    have = {d.lower() for d in loaded}
+    missing = [(e["dll"], e["sources"]) for key, e in sorted(expectations.items()) if key not in have]
+    leads, leads_cut = tf_leads(declared, rejected, missing, skse_info, crashes)
+    consistent = not observed and original == "PASS" and reassessed == "PASS" and not errors and not gaps and clean_close and not differs
+    if original == "FAIL" or reassessed == "FAIL":
+        status, outer, detail = "FAIL_RECORDED", "FAIL", f"the original verdict is {original} and the reassessment {reassessed}; neither is downgraded"
+    elif consistent:
+        status, outer, detail = "CONSISTENT_RECORDED_EVIDENCE", "PASS", ""
+    else:
+        status, outer = "NEEDS_HUMAN_REVIEW", "NEEDS_HUMAN"
+        detail = (f"original {original}, reassessment {reassessed}; {len(errors)} consumer findings, {len(gaps)} gaps, findings differ: {differs}, "
+                  f"clean close: {clean_close}; recorded evidence is not consistent enough to rely on")
+        if observed:
+            detail = "CALLER_INPUTS_UNPINNED: result.json and any verdict.json were only observed locally, with no caller digest; " + detail
+    vision = result.get("vision")
+    lifecycle = {
+        "started": result["started"], "finished": result["finished"], "keep_running": False, "game_stop": result.get("game_stop"), "game_exit_code": result.get("game_exit_code"),
+        "exited_after_s": result.get("exited_after_s"), "exit_code": result.get("exit_code"), "dialog_blocked_s": result.get("dialog_blocked_s"),
+        "target_capture_error": None if "target_capture_error" not in result else tf_clip(result["target_capture_error"])[0],
+        "lifecycle_errors": [tf_clip(t)[0] for t in result["lifecycle_errors"]], "remaining": result.get("remaining"), "clean_close": clean_close,
+        "dialogs": [{"at_s": d["at_s"], "text": tf_clip(d["text"])[0]} for d in result["dialogs"]], "screenshots": len(result["screenshots"]),
+        "skipped_screenshots": {k[len("skipped_screenshots_"):]: result[k] for k in result if k.startswith("skipped_screenshots_")},
+        "formal_saves_before": result["formal_saves_before"],
+        "formal_saves_after": None if "formal_saves_after" not in result else {k: (len(v) if isinstance(v, list) else v) for k, v in result["formal_saves_after"].items()},
+        "stray_save_files_moved": len(result.get("stray_save_files_moved", [])), "formal_root_new_files": len(result.get("formal_root_new_files", [])),
+        "crash_logs": result.get("crash_logs"), "identity": identity}
+    finish(status, outer, detail, {
+        "lifecycle": lifecycle,
+        "original": {"status": original, "created": verdict["created"], "pilots": verdict["pilots"], "findings": tf_rows(verdict["findings"]),
+                     "human_actions": tf_human_rows(verdict["human_actions"]), "native_exit_code": code, "expect_loaded_argv": expect_names,
+                     "install_report_argv": install_report,
+                     "limits": "judged an earlier copy of result.json and the profile lists as they were when qa-verdict ran; unsigned"},
+        "reassessment": {"status": reassessed, "qualified": False, "findings": tf_rows(judge.findings), "human_actions": tf_human_rows(judge.human_actions),
+                         "rules": rules_doc, "frames": None, "scene": None, "pilot_inputs": [n for n, _ in judged_pilots],
+                         "expectations": [expectations[key] for key in sorted(expectations)]},
+        "comparison": comparison | {"statuses_differ": original != reassessed, "findings_differ": differs, "consistent": consistent},
+        "pilots": pilot_rows,
+        "crash_logs": [{k: c[k] for k in ("name", "bytes", "sha256")} | {"readable_call_stack": c["parsed"] is not None} for c in crashes],
+        "skse_log": skse_info,
+        "leads": {"rows": leads, "truncated": leads_cut, "system_modules": list(SYSTEM_MODULES),
+                  "basis": "deterministic: only receipt-declared SKSE file names matched to refusal lines, unmet expectations (when a SKSE log was read) and non-system crash-log modules; unmatched names are not leads; no ranking, rule or remediation"},
+        "sidecar_notes": {"vision": {"answers": len(vision), "white_textures_seen": result.get("white_textures_seen"), "rows": vision[:TF_MAX_ROWS]} if isinstance(vision, list) else vision,
+                          "note": "vision answers are relayed as recorded by the sidecar at launch time; no image, frame or recording was read or re-evaluated"}})
+
+
+# ---------------------------------------------------------------- inspect-trial-feedback
+# A read-only consistency check of ONE saved trial-feedback document and its stage report against ONE saved launcher run state
+# (docs/TRIAL-FEEDBACK.md). It reads only: the explicit formal-save baseline (first, to learn its roots), the run state, the stage report,
+# the document and the one install receipt the run state names (through the unchanged tf_receipt). It opens no source, log, payload, pilot,
+# scenario or any other file the document declares, writes NOTHING (no document, no stage report, no folder), and authenticates nothing: the
+# report and the document come from one unsigned process, so a consistent forgery of both is possible. Exit 0 means only that the checked
+# bindings agree; even a recorded FAIL may be consistently associated, and v2 (unpinned) is never shown as clean.
+
+TI_TITLE = "inspect-trial-feedback: RECORD_ASSOCIATION_CHECKED"
+TI_MAX_LINES, TI_MAX_LINE, TI_MAX_LEADS = 200, 400, 150  # leads are cut early so the fixed closing lines always fit
+TI_ID32 = re.compile(r"[0-9a-f]{32}")
+TI_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
+TI_PAIRS = {"NO_OBSERVATION_OWNER_ACTIVE": "DEFER", "INCOMPLETE_NO_AUTHORITATIVE_VERDICT": "NEEDS_HUMAN", "FAIL_RECORDED": "FAIL",
+            "NEEDS_HUMAN_REVIEW": "NEEDS_HUMAN", "CONSISTENT_RECORDED_EVIDENCE": "PASS"}
+TI_ROLES = {"formal_baseline": 1, "launch_result": 1, "receipt": 1, "preaudit_report": 1, "preaudit_native": 1, "verdict": 1, "verdict_native": 1,
+            "mo2_identity": 1, "game_identity": 1, "pilot_summary": TF_MAX_SCENARIOS, "pilot_native": TF_MAX_SCENARIOS, "skse_log": 1,
+            "crash_log": TF_MAX_CRASH_LOGS, "reassess_rules": 1, "running_consumer_source": 1}
+TI_EARLY_ROLES = ("formal_baseline", "launch_result", "receipt", "preaudit_report", "preaudit_native", "verdict", "running_consumer_source")
+TI_FIXED_LEAVES = {"launch_result": "result.json", "verdict": "verdict.json", "verdict_native": "verdict.native.json",
+                   "preaudit_report": "trial-preaudit.json", "preaudit_native": "trial-preaudit.native.json", "mo2_identity": "launch-identity.json",
+                   "game_identity": "launch-identity.json.game.json", "skse_log": "skse64.log"}
+TI_REASONS = ("verdict.pending.json is left over", "verdict.json is absent", "result.json records no finish time", "result.json records no final verdict",
+              "result.json records the verdict INVALID")
+TI_BASIS = "time-window copy of the SKSE folder; not proof that this log belongs to this game process"
+TI_LEAD_KINDS = ("skse_log_refusal", "expected_dll_not_loaded", "crash_log_module")
+TI_RUN_MATERIALIZER_PACKED = "modops.launcher-new-modlist.v6"  # umbrella: materializer packed inputs or packed Interface translation
+TI_RUN_SCHEMAS = ("modops.launcher-new-modlist.v1", "modops.launcher-new-modlist.v2", "modops.launcher-new-modlist.v3",
+                  "modops.launcher-new-modlist.v4", "modops.launcher-new-modlist.v5", TI_RUN_MATERIALIZER_PACKED)
+TI_RUN_GAME_DATA = ("modops.launcher-new-modlist.v3", "modops.launcher-new-modlist.v5")
+TI_RUN_PACKED = ("modops.launcher-new-modlist.v4", "modops.launcher-new-modlist.v5")
+
+
+def ti_bad(why: str):
+    """A refusal with fixed text only: nothing the evidence says is ever echoed into a message."""
+    tf_fail("INSPECT_INCONSISTENT", f"the saved run, stage report and feedback document are not consistent: {why}")
+
+
+def ti_text(value, limit: int = 160) -> str:
+    """Evidence-derived text as one ASCII fragment: control and non-ASCII characters become escapes (so it cannot carry a line break, an escape
+    sequence or a lookalike), and it is cut to limit characters."""
+    text = ascii(str(value))[1:-1]
+    return text[:limit] + ("..." if len(text) > limit else "")
+
+
+def ti_is_text(value, limit: int) -> bool:
+    return type(value) is str and len(value) <= limit
+
+
+def ti_file_row(row, keys=("path", "bytes", "sha256")) -> bool:
+    return (tf_keys(row, keys) and tf_record_path(row["path"]) and ("bytes" not in row or tf_count(row["bytes"])) and tf_hex(row["sha256"])
+            and ("install_id" not in row or (type(row["install_id"]) is str and re.fullmatch(r"[0-9a-f]{12}", row["install_id"]) is not None)))
+
+
+def ti_saves_before(value) -> bool:
+    return tf_keys(value, ("pass", "count")) and value["pass"] is True and tf_count(value["count"])
+
+
+def ti_finding_rows(rows, escalations) -> list:
+    """The finding rows tf_rows writes into a document: identity fields, clipped detail, its cut flag and the escalation."""
+    if type(rows) is not list or len(rows) > TF_MAX_FINDINGS:
+        ti_bad("a findings table is not a list of at most the producer's limit")
+    for row in rows:
+        if (not tf_keys(row, ("code", "severity", "subject", "detail", "detail_cut", "rule", "escalate")) or type(row["code"]) is not str
+                or TI_CODE.fullmatch(row["code"]) is None or type(row["severity"]) is not str or row["severity"] not in ("info", "warn", "error")
+                or not ti_is_text(row["subject"], 4 * TF_MAX_PATH) or not ti_is_text(row["detail"], TF_CLIP) or type(row["detail_cut"]) is not bool
+                or not (row["rule"] is None or ti_is_text(row["rule"], 128)) or row["escalate"] not in escalations):
+            ti_bad("a findings table holds a row of another shape than the producer writes")
+    return rows
+
+
+def ti_human_rows(rows) -> list:
+    if type(rows) is not list or len(rows) > TF_MAX_FINDINGS:
+        ti_bad("a human-actions table is not a list of at most the producer's limit")
+    for row in rows:
+        if (not tf_keys(row, ("code", "text", "text_cut")) or not ti_is_text(row["code"], 128) or not ti_is_text(row["text"], TF_CLIP)
+                or type(row["text_cut"]) is not bool):
+            ti_bad("a human-actions table holds a row of another shape than the producer writes")
+    return rows
+
+
+def ti_derived(findings: list, human: list) -> str:
+    """The status StageReport derives from validated rows (an explicit skip cannot be derived and is therefore refused by the caller)."""
+    escalated = {f["escalate"] for f in findings}
+    if "ROLLBACK_FAILED" in escalated:
+        return "ROLLBACK_FAILED"
+    if any(f["severity"] == "error" for f in findings):
+        return "FAIL"
+    if "DEFER" in escalated:
+        return "DEFER"
+    return "NEEDS_HUMAN" if human else "PASS"
+
+
+def ti_binding(b, target: Path) -> None:
+    """Refuse unless b is the binding section the producer writes into a document (binding_doc of tf_feedback), exactly: not the raw launch binding."""
+    keys = ("validated", "mo2_root", "profile", "receipt", "audit_report", "native_record", "formal_baseline", "admission", "scenarios", "toolkit_declared",
+            "toolkit_note", "same_build", "preaudit", "declared_flags")
+    if not tf_keys(b, keys):
+        ti_bad("the document's binding section is not the producer's key set")
+    if (not tf_strlist(b["validated"], 32, 1024) or not tf_record_path(b["mo2_root"]) or tf_key(b["mo2_root"]) != tf_key(target)
+            or not ti_is_text(b["toolkit_note"], 8192) or type(b["preaudit"]) is not dict):
+        ti_bad("the document's binding names another MO2 root than --target-mo2 or has malformed text")
+    profile = b["profile"]
+    if (not tf_keys(profile, ("name", "dir_id")) or not tf_safe_name(profile["name"])
+            or not (type(profile["dir_id"]) is list and len(profile["dir_id"]) == 2 and all(tf_count(v) for v in profile["dir_id"]))):
+        ti_bad("the document's binding holds a malformed profile name or dir_id")
+    if (not ti_file_row(b["receipt"], ("path", "bytes", "sha256", "install_id")) or not ti_file_row(b["audit_report"]) or not ti_file_row(b["formal_baseline"])
+            or not ti_file_row(b["native_record"], ("path", "sha256")) or not (b["admission"] is None or ti_file_row(b["admission"]))):
+        ti_bad("the document's binding holds a malformed file row")
+    scenarios, stems = b["scenarios"], set()
+    if type(scenarios) is not list or len(scenarios) > TF_MAX_SCENARIOS:
+        ti_bad("the document's binding holds no list of at most the producer's scenario limit")
+    for row in scenarios:
+        if (not ti_file_row(row, ("path", "sha256", "output_stem")) or not tf_safe_name(row["output_stem"]) or row["output_stem"].casefold() in stems):
+            ti_bad("the document's binding holds a malformed scenario row")
+        stems.add(row["output_stem"].casefold())
+    toolkit = b["toolkit_declared"]
+    if (type(toolkit) is not dict or not 0 < len(toolkit) <= 64
+            or any(not (type(rel) is str and TF_TOOLKIT_REL.fullmatch(rel)) or not tf_hex(sha) for rel, sha in toolkit.items())
+            or "tools/modops.py" not in toolkit or "scripts/runtime/qa_pilot.py" not in toolkit):
+        ti_bad("the document's binding holds a malformed declared-toolkit table")
+    same = b["same_build"]
+    if (not tf_keys(same, ("consumer_sha256", "declared_modops_sha256", "same_build", "meaning")) or not (same["consumer_sha256"] is None or tf_hex(same["consumer_sha256"]))
+            or same["declared_modops_sha256"] != toolkit["tools/modops.py"] or not (same["same_build"] is None or type(same["same_build"]) is bool)
+            or not ti_is_text(same["meaning"], 2048)):
+        ti_bad("the document's binding holds a malformed same-build provenance row")
+    if b["declared_flags"] != {"runtime_ready": False, "accepted": False, "authorizes_write": False, "profile_lists_match_audit": True}:
+        ti_bad("the document's binding does not carry the producer's declared flags")
+
+
+def ti_place(row: dict, launch: Path) -> bool:
+    """Whether a ledger row names the file the producer reads in that role, by recorded text only: nothing is opened."""
+    role, path = row["role"], Path(row["path"])
+    if role in TI_FIXED_LEAVES:
+        return path.name == TI_FIXED_LEAVES[role] and tf_key(path.parent) == tf_key(launch)
+    if role == "crash_log":
+        return tf_crash_name(path.name) and tf_key(path.parent) == tf_key(launch)
+    if role == "pilot_native":
+        return re.fullmatch(r"pilot-[0-9]{1,3}\.native\.json", path.name) is not None and tf_key(path.parent) == tf_key(launch)
+    if role == "pilot_summary":
+        return (path.name == "pilot.json" and path.parent.name.startswith("pilot-") and tf_safe_name(path.parent.name)
+                and tf_key(path.parent.parent) == tf_key(launch))
+    return True
+
+
+def ti_lifecycle_complete(lc) -> bool:
+    """The lifecycle section of a complete observation: the producer's key set, types and its own clean-close derivation."""
+    keys = ("started", "finished", "keep_running", "game_stop", "game_exit_code", "exited_after_s", "exit_code", "dialog_blocked_s", "target_capture_error",
+            "lifecycle_errors", "remaining", "clean_close", "dialogs", "screenshots", "skipped_screenshots", "formal_saves_before", "formal_saves_after",
+            "stray_save_files_moved", "formal_root_new_files", "crash_logs", "identity")
+    if not tf_keys(lc, keys):
+        return False
+    if (not ti_is_text(lc["started"], 64) or not ti_is_text(lc["finished"], 64) or lc["keep_running"] is not False
+            or not (lc["game_stop"] is None or lc["game_stop"] in ("exited", "closed", "forced")) or not (lc["game_exit_code"] is None or tf_int(lc["game_exit_code"]))
+            or not (lc["exited_after_s"] is None or tf_count(lc["exited_after_s"])) or not (lc["exit_code"] is None or tf_int(lc["exit_code"]))
+            or not (lc["dialog_blocked_s"] is None or tf_count(lc["dialog_blocked_s"]))
+            or not (lc["target_capture_error"] is None or ti_is_text(lc["target_capture_error"], TF_CLIP))
+            or not tf_strlist(lc["lifecycle_errors"], 200, TF_CLIP) or not (lc["remaining"] is None or tf_strlist(lc["remaining"], 64))
+            or type(lc["clean_close"]) is not bool or type(lc["dialogs"]) is not list or not tf_count(lc["screenshots"])
+            or type(lc["skipped_screenshots"]) is not dict or not ti_saves_before(lc["formal_saves_before"])
+            or not (lc["formal_saves_after"] is None or type(lc["formal_saves_after"]) is dict) or not tf_count(lc["stray_save_files_moved"])
+            or not tf_count(lc["formal_root_new_files"]) or not (lc["crash_logs"] is None or tf_strlist(lc["crash_logs"], TF_MAX_CRASH_LOGS, 255))
+            or not (lc["identity"] is None or type(lc["identity"]) is dict)):
+        return False
+    derived = (not lc["lifecycle_errors"] and lc["remaining"] == [] and lc["game_stop"] == "closed" and lc["game_exit_code"] == 0
+               and lc["exited_after_s"] is None and lc["dialog_blocked_s"] is None and lc["target_capture_error"] is None)
+    return derived is lc["clean_close"]
+
+
+def ti_document(run: _TfRun, doc: dict, rep: dict, doc_raw: bytes, doc_path: Path, base_entry: dict, target: Path, receipt_path: Path, iid: str) -> dict:
+    """Every key set, type, fixed value and cross-binding of the document and the report, from their own bytes and the bytes the baseline read
+    just now produced. The receipt's own content and the leads are checked by the caller afterwards. Returns the facts to be displayed."""
+    schema = doc.get("schema")
+    if schema not in (TF_SCHEMA, TF_SCHEMA_OBSERVED):
+        ti_bad("the document is not a modops.trial-feedback v1 or v2")
+    observed = schema == TF_SCHEMA_OBSERVED
+    status, outer = doc.get("feedback_status"), doc.get("outer_status")
+    if type(status) is not str or TI_PAIRS.get(status) != outer:
+        ti_bad("the document's feedback_status and outer_status are not a pair the producer writes")
+    common = {"schema", "feedback_status", "outer_status", "flags", "caller", "binding", "consumer_findings", "gaps", "limits", "bytes_read"}
+    if observed:
+        common.add("input_observation")
+    owner, incomplete = status == "NO_OBSERVATION_OWNER_ACTIVE", status == "INCOMPLETE_NO_AUTHORITATIVE_VERDICT"
+    if owner:
+        extra = {"lifecycle", "original", "reassessment", "leads"}
+    elif incomplete:
+        extra = {"lifecycle", "original"}
+    else:
+        extra = {"lifecycle", "original", "reassessment", "comparison", "pilots", "crash_logs", "skse_log", "leads", "sidecar_notes"}
+    if set(doc) != common | extra:
+        ti_bad("the document's top-level keys are not the producer's key set for its status")
+    if not tf_keys(doc["flags"], TF_FLAGS) or any(v is not False for v in doc["flags"].values()):
+        ti_bad("the document's flags are not exactly the producer's flags, all false")
+    # ---- caller
+    caller = doc["caller"]
+    if not tf_keys(caller, ("expect_result_sha256", "expect_verdict_sha256", "reassess_rules", "output_domain")):
+        ti_bad("the document's caller section is not the producer's key set")
+    domain = caller["output_domain"]
+    if (not tf_keys(domain, ("name", "root", "selected_by", "note")) or domain["name"] != run.domain or type(domain["root"]) is not str
+            or tf_key(domain["root"]) != tf_key(run.evidence)
+            or domain["selected_by"] != ("--launcher-evidence-root" if run.domain == TF_DOMAIN_LAUNCHER else "default") or not ti_is_text(domain["note"], 2048)):
+        ti_bad("the document was written in another output domain or evidence root than this inspection's")
+    expect_result, expect_verdict, rules_text = caller["expect_result_sha256"], caller["expect_verdict_sha256"], caller["reassess_rules"]
+    if observed:
+        if expect_result is not None or expect_verdict is not None:
+            ti_bad("a v2 document records a caller digest")
+    elif not tf_hex(expect_result) or not (expect_verdict is None or tf_hex(expect_verdict)):
+        ti_bad("a v1 document records no valid caller digest")
+    if not (rules_text is None or tf_record_path(rules_text)):
+        ti_bad("the document records a malformed reassessment-rules path")
+    # ---- binding
+    ti_binding(doc["binding"], target)
+    binding = doc["binding"]
+    # ---- ledger
+    ledger = doc["bytes_read"]
+    if (not tf_keys(ledger, ("total", "budget", "files")) or ledger["budget"] != TF_BUDGET or not tf_count(ledger["total"]) or ledger["total"] > TF_BUDGET
+            or type(ledger["files"]) is not list or not 5 <= len(ledger["files"]) <= 160):
+        ti_bad("the document's byte ledger is not the producer's shape, budget or size")
+    by_role, paths, summed = {}, set(), 0
+    for row in ledger["files"]:
+        if (not tf_keys(row, ("role", "path", "bytes", "sha256", "caller_digest", "bound_by")) or type(row["role"]) is not str or row["role"] not in TI_ROLES
+                or not tf_record_path(row["path"]) or not tf_count(row["bytes"]) or not tf_hex(row["sha256"])
+                or not (row["caller_digest"] is None or tf_hex(row["caller_digest"])) or not (row["bound_by"] is None or ti_is_text(row["bound_by"], 256))):
+            ti_bad("the byte ledger holds a malformed row")
+        key = tf_key(row["path"])
+        if key in paths:
+            ti_bad("the byte ledger lists one path twice")
+        paths.add(key)
+        summed += row["bytes"]
+        by_role.setdefault(row["role"], []).append(row)
+    if any(len(rows) > TI_ROLES[role] for role, rows in by_role.items()) or summed > ledger["total"]:
+        ti_bad("the byte ledger holds more rows of a role than the producer reads, or its total is smaller than its rows")
+    for role in ("formal_baseline", "launch_result", "receipt", "preaudit_report", "preaudit_native"):
+        if len(by_role.get(role, [])) != 1:
+            ti_bad("the byte ledger lacks one of the baseline, result, receipt or pre-audit rows")
+    wanted = {"formal_baseline": (None, "trial_binding.formal_baseline"), "receipt": (None, "trial_binding.receipt"),
+              "preaudit_report": (None, "trial_binding.audit_report"), "preaudit_native": (None, "trial_binding.native_record"),
+              "launch_result": (None, TF_OBSERVED_BOUND) if observed else (expect_result, "caller --expect-result-sha256"),
+              "verdict": (None, TF_OBSERVED_BOUND) if observed else ((expect_verdict, "caller --expect-verdict-sha256") if expect_verdict is not None else (None, None))}
+    for role, rows in by_role.items():
+        want = wanted.get(role, (None, None))
+        for row in rows:
+            if (row["caller_digest"], row["bound_by"]) != want or (want[0] is not None and row["sha256"] != want[0]):
+                ti_bad("a byte ledger row carries another caller digest or binding than the producer records for its role")
+    if expect_verdict is not None and "verdict" not in by_role:
+        ti_bad("a verdict digest was expected but no verdict row was read")
+    result_row = by_role["launch_result"][0]
+    launch = Path(result_row["path"]).parent
+    for row in ledger["files"]:
+        if not ti_place(row, launch):
+            ti_bad("a byte ledger row names another file than the producer reads in its role")
+
+    def same(row, bound, with_bytes=True):
+        return tf_key(row["path"]) == tf_key(bound["path"]) and row["sha256"] == bound["sha256"] and (not with_bytes or row["bytes"] == bound["bytes"])
+    baseline_row = by_role["formal_baseline"][0]
+    if (not same(baseline_row, binding["formal_baseline"]) or tf_key(baseline_row["path"]) != tf_key(base_entry["path"])
+            or baseline_row["sha256"] != base_entry["sha256"] or baseline_row["bytes"] != base_entry["bytes"]):
+        ti_bad("the formal-save baseline read now is not the baseline the document's launch used (path, size or SHA256)")
+    if (not same(by_role["receipt"][0], binding["receipt"]) or tf_key(binding["receipt"]["path"]) != tf_key(receipt_path)
+            or binding["receipt"]["install_id"] != iid):
+        ti_bad("the document's receipt is not the receipt the run state names")
+    if not same(by_role["preaudit_report"][0], binding["audit_report"]) or not same(by_role["preaudit_native"][0], binding["native_record"], False):
+        ti_bad("the document's pre-audit rows differ from its binding")
+    source = by_role.get("running_consumer_source", [])
+    consumer = binding["same_build"]["consumer_sha256"]
+    if (consumer is None) != (not source) or (source and consumer != source[0]["sha256"]):
+        ti_bad("the document's same-build provenance does not match its ledger")
+    # ---- limits, consumer findings, gaps, observation
+    wanted_limits = TF_LIMITS_OBSERVED if observed else TF_LIMITS
+    limits = doc["limits"]
+    if (type(limits) is not list or len(limits) != len(wanted_limits)
+            or any(not tf_keys(row, ("code", "text")) or row["code"] != code or not ti_is_text(row["text"], 8192) for row, (code, _) in zip(limits, wanted_limits))):
+        ti_bad("the document's limits are not the producer's limit codes for its mode")
+    errors, gaps = doc["consumer_findings"], doc["gaps"]
+    if (type(errors) is not list or len(errors) > TF_MAX_ROWS + 1 or any(
+            not tf_keys(row, ("code", "detail", "detail_cut")) or type(row["code"]) is not str or TI_CODE.fullmatch(row["code"]) is None
+            or not ti_is_text(row["detail"], TF_CLIP) or type(row["detail_cut"]) is not bool for row in errors)):
+        ti_bad("the document's consumer findings are not rows of the producer's shape")
+    if (type(gaps) is not list or len(gaps) > 8 or any(
+            not tf_keys(row, ("code", "text")) or type(row["code"]) is not str or TI_CODE.fullmatch(row["code"]) is None or not ti_is_text(row["text"], 8192)
+            for row in gaps)):
+        ti_bad("the document's gaps are not rows of the producer's shape")
+    unpinned = [g for g in gaps if g["code"] == "CALLER_INPUTS_UNPINNED"]
+    if observed:
+        obs = doc["input_observation"]
+        verdict_rows = by_role.get("verdict", [])
+        if (not tf_keys(obs, ("schema", "mode", "caller_pinned", "independent_verification", "result", "verdict", "note")) or obs["schema"] != TF_OBSERVATION_SCHEMA
+                or obs["mode"] != "locally-observed" or obs["caller_pinned"] is not False or obs["independent_verification"] is not False
+                or obs["result"] != {"sha256": result_row["sha256"], "bytes": result_row["bytes"]}
+                or obs["verdict"] != ({"sha256": verdict_rows[0]["sha256"], "bytes": verdict_rows[0]["bytes"]} if verdict_rows else None)
+                or not ti_is_text(obs["note"], 2048)):
+            ti_bad("the v2 document's input observation does not match its ledger or its fixed unpinned values")
+        if len(unpinned) != 1 or gaps[0]["code"] != "CALLER_INPUTS_UNPINNED" or status == "CONSISTENT_RECORDED_EVIDENCE":
+            ti_bad("a v2 document lacks its CALLER_INPUTS_UNPINNED gap or claims consistent recorded evidence")
+    elif unpinned:
+        ti_bad("a v1 document holds the unpinned-input gap")
+    facts = {"observed": observed, "status": status, "outer": outer, "errors": errors, "gaps": gaps, "orig": None, "reass": None, "consistent": None, "statuses": None,
+             "reasons": None, "leads": None, "skse": None, "crash": {}}
+    # ---- the branch bodies
+    lc, original = doc["lifecycle"], doc["original"]
+    if owner or incomplete:
+        if set(by_role) - set(TI_EARLY_ROLES):
+            ti_bad("an early-branch document's ledger holds a file the producer does not read in that branch")
+    if owner:
+        if (not tf_keys(lc, ("not_started", "owner_idle_s", "started", "finished", "game_started", "formal_saves_before")) or lc["not_started"] != "OWNER_ACTIVE"
+                or not (tf_num(lc["owner_idle_s"]) and lc["owner_idle_s"] >= 0) or not ti_is_text(lc["started"], 64) or not ti_is_text(lc["finished"], 64)
+                or lc["game_started"] is not False or not ti_saves_before(lc["formal_saves_before"])):
+            ti_bad("the owner-deferral lifecycle is not the producer's form")
+        if (not tf_keys(original, ("status", "created", "findings", "human_actions", "native_record")) or original["status"] != "DEFER"
+                or not ti_is_text(original["created"], 64) or not ti_is_text(original["native_record"], 2048)):
+            ti_bad("the owner-deferral original verdict is not the producer's form")
+        findings, human = ti_finding_rows(original["findings"], (None, "DEFER")), ti_human_rows(original["human_actions"])
+        if ti_derived(findings, human) != "DEFER" or not any(f["code"] == "LAUNCH_NOT_STARTED" for f in findings) or "verdict" not in by_role:
+            ti_bad("the owner-deferral original is not a DEFER with a LAUNCH_NOT_STARTED finding over a read verdict.json")
+        if (not tf_keys(doc["reassessment"], ("performed", "reason")) or doc["reassessment"]["performed"] is not False
+                or not ti_is_text(doc["reassessment"]["reason"], 2048)
+                or not tf_keys(doc["leads"], ("rows", "reason")) or doc["leads"]["rows"] != [] or doc["leads"]["reason"] != "no observation"):
+            ti_bad("the owner-deferral reassessment or leads are not the producer's form")
+        facts["orig"] = "DEFER"
+        report_detail = "the owner was at the PC: the game was not started, so there is no observation"
+        want_findings = [{"code": "TRIAL_FEEDBACK_OWNER_ACTIVE", "severity": "warn", "subject": status, "detail": report_detail, "rule": None, "escalate": "DEFER"}]
+        want_human = []
+    elif incomplete:
+        if (not tf_keys(lc, ("reasons", "owner_deferral_form", "result_keys", "formal_saves_before", "recorded_unjudged"))
+                or type(lc["reasons"]) is not list or not lc["reasons"] or len(set(lc["reasons"])) != len(lc["reasons"])
+                or any(type(r) is not str or r not in TI_REASONS for r in lc["reasons"]) or type(lc["owner_deferral_form"]) is not bool
+                or not tf_strlist(lc["result_keys"], 128, 255) or lc["result_keys"] != sorted(lc["result_keys"]) or not ti_saves_before(lc["formal_saves_before"])
+                or type(lc["recorded_unjudged"]) is not dict or not ti_is_text(lc["recorded_unjudged"].get("label"), 1024)
+                or type(lc["recorded_unjudged"].get("absent")) is not list):
+            ti_bad("the incomplete-branch lifecycle is not the producer's form")
+        if lc["owner_deferral_form"] and any(r in lc["reasons"] for r in TI_REASONS[2:]):
+            ti_bad("an owner-deferral-form result cannot lack a finish time or final verdict")
+        if ("verdict.json is absent" in lc["reasons"]) != ("verdict" not in by_role):
+            ti_bad("the incomplete branch's absent-verdict reason does not match its ledger")
+        if (not tf_keys(original, ("status", "note")) or original["status"] is not None or not ti_is_text(original["note"], 2048)):
+            ti_bad("the incomplete-branch original is not the producer's form (no authoritative verdict)")
+        facts["reasons"] = lc["reasons"]
+        report_detail = "no authoritative verdict: " + "; ".join(lc["reasons"])
+        want_findings, want_human = [], [{"code": "TRIAL_FEEDBACK_REVIEW", "text": report_detail}]
+    else:
+        for role in ("verdict", "verdict_native"):
+            if len(by_role.get(role, [])) != 1:
+                ti_bad("a complete observation's ledger lacks its verdict or verdict native record")
+        if not ti_lifecycle_complete(lc):
+            ti_bad("the complete-observation lifecycle is not the producer's form or contradicts its own clean-close derivation")
+        if (not tf_keys(original, ("status", "created", "pilots", "findings", "human_actions", "native_exit_code", "expect_loaded_argv", "install_report_argv", "limits"))
+                or original["status"] not in TF_STATUSES or not ti_is_text(original["created"], 64) or not tf_strlist(original["pilots"], TF_MAX_SCENARIOS, 255)
+                or not tf_int(original["native_exit_code"]) or original["native_exit_code"] != EXIT_CODES[original["status"]]
+                or not tf_strlist(original["expect_loaded_argv"], 256, 255) or not (original["install_report_argv"] is None or ti_is_text(original["install_report_argv"], 2048))
+                or not ti_is_text(original["limits"], 2048)):
+            ti_bad("the original verdict section is not the producer's form")
+        stems = ["pilot-" + s["output_stem"] for s in binding["scenarios"]]
+        if original["pilots"] != stems[:len(original["pilots"])]:
+            ti_bad("the original verdict's pilots are not a prefix of the binding's scenarios")
+        orig_rows, orig_human = ti_finding_rows(original["findings"], (None, "DEFER")), ti_human_rows(original["human_actions"])
+        if ti_derived(orig_rows, orig_human) != original["status"]:
+            ti_bad("the original verdict states another status than its own findings derive")
+        reass = doc["reassessment"]
+        if (not tf_keys(reass, ("status", "qualified", "findings", "human_actions", "rules", "frames", "scene", "pilot_inputs", "expectations")) or reass["qualified"] is not False
+                or reass["frames"] is not None or reass["scene"] is not None or not tf_strlist(reass["pilot_inputs"], TF_MAX_SCENARIOS, 255)
+                or type(reass["expectations"]) is not list or any(
+                    not tf_keys(e, ("dll", "sources")) or not ti_is_text(e["dll"], 255) or not tf_strlist(e["sources"], 16, 512) for e in reass["expectations"])):
+            ti_bad("the reassessment section is not the producer's unqualified form")
+        reass_rows, reass_human = ti_finding_rows(reass["findings"], (None, "DEFER", "ROLLBACK_FAILED")), ti_human_rows(reass["human_actions"])
+        if len(reass_rows) == TF_MAX_FINDINGS:
+            # The producer stores only a prefix, but computes its status/comparison from the full findings.
+            # Even exactly-at-cap input is ambiguous: there is no producer truncation flag to distinguish it.
+            tf_fail("INSPECT_FINDINGS_AT_LIMIT", "reassessment findings reach the producer limit; status and comparison cannot be independently re-derived from a possibly truncated prefix")
+        if type(reass["status"]) is not str or ti_derived(reass_rows, reass_human) != reass["status"]:
+            ti_bad("the reassessment states another status than its own findings derive")
+        rules, rule_rows = reass["rules"], by_role.get("reassess_rules", [])
+        if type(rules) is not dict or not ti_is_text(rules.get("source"), 256):
+            ti_bad("the reassessment's rules description is malformed")
+        if rules_text is None:
+            if rule_rows or rules.get("source") != "built-in defaults with an empty known_rejected" or rules.get("sha256") is not None:
+                ti_bad("the reassessment records explicit rules the caller did not name")
+        elif (len(rule_rows) != 1 or tf_key(rule_rows[0]["path"]) != tf_key(rules_text) or rules.get("sha256") != rule_rows[0]["sha256"]
+              or rules.get("source") != "explicit --reassess-rules file"):
+            ti_bad("the reassessment's rules do not match the rules row in the ledger")
+        table, differs = tf_compare(orig_rows, reass_rows)
+        cmp = doc["comparison"]
+        if (not tf_keys(cmp, tuple(table) + ("statuses_differ", "findings_differ", "consistent")) or any(cmp[k] != table[k] for k in table)
+                or cmp["findings_differ"] is not differs or cmp["statuses_differ"] is not (original["status"] != reass["status"]) or type(cmp["consistent"]) is not bool):
+            ti_bad("the comparison section does not follow from the original and reassessed findings")
+        orig_status, reass_status = original["status"], reass["status"]
+        consistent = (not observed and orig_status == "PASS" and reass_status == "PASS" and not errors and not gaps and lc["clean_close"] and not differs)
+        want_status = ("FAIL_RECORDED" if orig_status == "FAIL" or reass_status == "FAIL"
+                       else "CONSISTENT_RECORDED_EVIDENCE" if consistent else "NEEDS_HUMAN_REVIEW")
+        if status != want_status or cmp["consistent"] is not consistent:
+            ti_bad("the feedback status does not follow from the recorded statuses, findings and clean-close derivation (an original FAIL is never downgraded)")
+        if not lc["clean_close"] and not any(e["code"] in ("GAME_NOT_CLEANLY_CLOSED", "CONSUMER_FINDINGS_TRUNCATED") for e in errors):
+            ti_bad("an unclean close has no consumer finding")
+        # the tables the leads and the display rely on
+        pilots = doc["pilots"]
+        if (type(pilots) is not list or len(pilots) != len(binding["scenarios"]) or any(
+                not tf_keys(p, ("name", "scenario_sha256_bound", "reached", "summary", "native_exit_code", "native_unclean")) or p["name"] != stem
+                or p["scenario_sha256_bound"] != s["sha256"] or type(p["reached"]) is not bool for p, stem, s in zip(pilots, stems, binding["scenarios"]))):
+            ti_bad("the pilots table does not follow the binding's scenarios")
+        crash_rows, crash_ledger = doc["crash_logs"], by_role.get("crash_log", [])
+        if (type(crash_rows) is not list or len(crash_rows) > TF_MAX_CRASH_LOGS or any(
+                not tf_keys(c, ("name", "bytes", "sha256", "readable_call_stack")) or not tf_crash_name(c["name"]) or not tf_count(c["bytes"]) or not tf_hex(c["sha256"])
+                or type(c["readable_call_stack"]) is not bool for c in crash_rows)):
+            ti_bad("the crash-log table is not the producer's form")
+        crashes = {c["name"]: c for c in crash_rows}
+        if len(crashes) != len(crash_rows) or {n: (c["bytes"], c["sha256"]) for n, c in crashes.items()} != {
+                Path(r["path"]).name: (r["bytes"], r["sha256"]) for r in crash_ledger}:
+            ti_bad("the crash-log table does not match the crash logs in the ledger")
+        if lc["crash_logs"] is not None and not set(n.lower() for n in lc["crash_logs"]) >= set(n.lower() for n in crashes):
+            ti_bad("the crash-log table names a log the result does not record")
+        skse, skse_rows = doc["skse_log"], by_role.get("skse_log", [])
+        if skse is None:
+            if skse_rows:
+                ti_bad("the SKSE log row is in the ledger but not in the document")
+        elif (not tf_keys(skse, ("name", "bytes", "sha256")) or skse["name"] != "skse64.log" or len(skse_rows) != 1 or skse["bytes"] != skse_rows[0]["bytes"]
+              or skse["sha256"] != skse_rows[0]["sha256"]):
+            ti_bad("the SKSE log section does not match its ledger row")
+        side = doc["sidecar_notes"]
+        if not tf_keys(side, ("vision", "note")) or not ti_is_text(side["note"], 2048):
+            ti_bad("the sidecar notes are not the producer's form")
+        facts.update(orig=orig_status, reass=reass_status, consistent=consistent, statuses=cmp["statuses_differ"], leads=doc["leads"], skse=skse, crash=crashes)
+        if orig_status == "FAIL" or reass_status == "FAIL":
+            report_detail = f"the original verdict is {orig_status} and the reassessment {reass_status}; neither is downgraded"
+            want_findings, want_human = [{"code": "TRIAL_FEEDBACK_FAIL", "severity": "error", "subject": status, "detail": report_detail, "rule": None}], []
+        elif consistent:
+            report_detail, want_findings, want_human = "", [], []
+        else:
+            report_detail = (f"original {orig_status}, reassessment {reass_status}; {len(errors)} consumer findings, {len(gaps)} gaps, findings differ: {differs}, "
+                             f"clean close: {lc['clean_close']}; recorded evidence is not consistent enough to rely on")
+            if observed:
+                report_detail = ("CALLER_INPUTS_UNPINNED: result.json and any verdict.json were only observed locally, with no caller digest; " + report_detail)
+            want_findings, want_human = [], [{"code": "TRIAL_FEEDBACK_REVIEW", "text": report_detail}]
+    # ---- the stage report: the exact key set StageReport.to_json writes, and the mapping finish() applies
+    if (not tf_keys(rep, ("schema", "stage", "status", "started", "finished", "inputs", "outputs", "findings", "human_actions", "rollback"))
+            or rep["schema"] != "modops.stage-report.v1" or rep["stage"] != "trial-feedback" or rep["status"] != outer or not ti_is_text(rep["started"], 64)
+            or not ti_is_text(rep["finished"], 64) or rep["rollback"] != {}):
+        ti_bad("the stage report is not a trial-feedback stage report with the document's outer status")
+    outputs = rep["outputs"]
+    if (type(outputs) is not dict or len(outputs) != 1 or tf_key(next(iter(outputs))) != tf_key(doc_path)
+            or next(iter(outputs.values())) != hashlib.sha256(doc_raw).hexdigest()):
+        ti_bad("the stage report's single output is not the document, or its SHA256 is not the SHA256 of the document bytes read now")
+    if rep["inputs"] != {row["path"]: row["sha256"] for row in ledger["files"]} or len(rep["inputs"]) != len(ledger["files"]):
+        ti_bad("the stage report's inputs are not the document's byte ledger")
+    if rep["findings"] != want_findings or rep["human_actions"] != want_human:
+        ti_bad("the stage report's findings or human actions are not the ones its outer status derives")
+    return facts
+
+
+def ti_leads(facts: dict, declared: dict) -> list:
+    """The leads of a complete observation, re-derived against the receipt just read: each module must be one the receipt declares, with exactly the
+    receipt's matching mods, and its evidence must name the SKSE or crash log the ledger holds. Returns the rows; any mismatch refuses."""
+    leads = facts["leads"]
+    if leads is None:
+        return []
+    rows = leads.get("rows") if type(leads) is dict else None
+    if (not tf_keys(leads, ("rows", "truncated", "system_modules", "basis")) or type(rows) is not list or len(rows) > TF_MAX_ROWS or type(leads["truncated"]) is not bool
+            or (leads["truncated"] and len(rows) != TF_MAX_ROWS) or not tf_strlist(leads["system_modules"], 64, 64) or not ti_is_text(leads["basis"], 2048)):
+        ti_bad("the leads section is not the producer's form")
+    skse, crashes = facts["skse"], facts["crash"]
+    for lead in rows:
+        if (not tf_keys(lead, ("kind", "module", "receipt_declared", "matching_mods", "all_matching_mods", "ambiguous", "evidence", "note"))
+                or type(lead["kind"]) is not str or lead["kind"] not in TI_LEAD_KINDS or not (type(lead["module"]) is str and 0 < len(lead["module"]) <= 255)
+                or lead["receipt_declared"] is not True or lead["note"] != "a lead, not a cause" or not tf_count(lead["all_matching_mods"])
+                or type(lead["ambiguous"]) is not bool or type(lead["evidence"]) is not dict):
+            ti_bad("a lead is not the producer's form")
+        mods = declared.get(lead["module"].lower())
+        if (not mods or lead["matching_mods"] != mods[:16] or lead["all_matching_mods"] != len(mods) or lead["ambiguous"] is not (len(mods) > 1)):
+            ti_bad("a lead names a module or matching mods the receipt does not declare")
+        ev, kind = lead["evidence"], lead["kind"]
+        if kind == "skse_log_refusal":
+            good = (tf_keys(ev, ("log", "sha256", "line", "basis")) and ev["log"] == "skse64.log" and skse is not None and ev["sha256"] == skse["sha256"]
+                    and ti_is_text(ev["line"], TF_CLIP) and ev["basis"] == TI_BASIS)
+        elif kind == "expected_dll_not_loaded":
+            good = (tf_keys(ev, ("expectation_sources", "log", "sha256", "basis")) and tf_strlist(ev["expectation_sources"], 16, 512) and ev["log"] == "skse64.log"
+                    and skse is not None and ev["sha256"] == skse["sha256"] and ev["basis"] == TI_BASIS)
+        else:
+            good = (tf_keys(ev, ("log", "sha256", "exception", "system_modules_excluded", "basis")) and type(ev["log"]) is str and ev["log"] in crashes
+                    and ev["sha256"] == crashes[ev["log"]]["sha256"] and ti_is_text(ev["exception"], TF_CLIP) and tf_strlist(ev["system_modules_excluded"], 32, 512)
+                    and ev["basis"] == TI_BASIS)
+        if not good:
+            ti_bad("a lead's evidence does not match the SKSE or crash log row of the ledger")
+    return rows
+
+
+def ti_receipt_scope(run: _TfRun, receipt: Path, target: Path, baseline_trees: list, inputs: list) -> None:
+    """The one exception to 'nothing is read inside a gameplay tree', for the receipt the run state names and nothing else: it may lie inside its OWN
+    target MO2 tree only. It must lie in no other gameplay tree, in no baseline protection (the default baseline folder, the baseline's folder and
+    roots), not in the evidence root and not on or under any input; its target's ancestors pass the same marker guard as every input."""
+    for label, tree in run.gameplay:
+        if tf_key(tree) != tf_key(target) and tf_overlap(receipt, tree):
+            tf_fail("RECEIPT_IN_PROTECTED", f"the receipt overlaps {label}; it is not read")
+    for label, tree in baseline_trees:
+        if tf_overlap(receipt, tree):
+            tf_fail("RECEIPT_IN_PROTECTED", f"the receipt overlaps {label}; it is not read")
+    if tf_overlap(receipt, run.evidence):
+        tf_fail("RECEIPT_IN_PROTECTED", "the receipt overlaps the evidence folder; it is not read")
+    for label, named in inputs:
+        if tf_overlap(receipt, named):
+            tf_fail("RECEIPT_COLLISION", f"the receipt is or overlaps {label}; it is not read")
+    ni_protected_ancestry_guard(dict.fromkeys(target.parents), "TRIALFEEDBACK", "the receipt's MO2 target")
+    folder, st = tf_dir(str(receipt.parent), "the receipt's folder")
+    run.dirs[tf_key(folder)] = (folder, st.st_dev, st.st_ino)
+    if run.domain == TF_DOMAIN_LAUNCHER:
+        tf_root_ancestry(folder, "the folder of the receipt")
+    run.named.append(("the receipt", receipt))
+    tf_root_check(run)
+
+
+def inspect_trial_feedback_guard(args):
+    """Argument checks that need no file. This command writes nothing: the report writer is withheld before anything else (so a refusal cannot
+    publish a stage report either) and the global --report is refused."""
+    args.write_report = None
+    if os.name != "nt":
+        tf_fail("WINDOWS_ONLY", "inspect-trial-feedback reads Windows evidence and paths and runs on Windows only")
+    if getattr(args, "report", None) is not None:
+        tf_fail("ARGS_INVALID", "inspect-trial-feedback writes nothing and publishes no stage report: do not give the global --report")
+    keys = []
+    for name in ("target_mo2", "run_state", "document", "feedback_report", "formal_baseline"):
+        text = getattr(args, name, None)
+        if not text:
+            tf_fail("ARGS_INVALID", "--" + name.replace("_", "-") + " is required")
+        path = tf_path(text, "--" + name.replace("_", "-"))
+        if name != "target_mo2":
+            keys.append(tf_key(path))
+    if len(set(keys)) != len(keys):
+        tf_fail("ARGS_INVALID", "--run-state, --document, --feedback-report and --formal-baseline must be four different files")
+    if getattr(args, "launcher_evidence_root", None) is not None:  # an empty value refuses instead of meaning the default domain
+        tf_path(args.launcher_evidence_root, "--launcher-evidence-root")
+
+
+def ti_capture(args, run: _TfRun) -> dict:
+    """Every check and read, in the order that keeps protection ahead of content. Returns the CHECKED facts only after every strict shape, byte, report,
+    document, run-state and receipt validation passed and the final deadline, root and observation rechecks held (nothing is printed, written or
+    parsed from output): the raw bytes and SHA256 of the run state, report, document and receipt, the parsed document, report and run state, the
+    baseline row, the document facts and the re-derived leads. ti_lines formats it; the orchestration (observe-trial-feedback) binds it."""
+    # ---- metadata only
+    target, target_st = tf_dir(args.target_mo2, "--target-mo2")
+    state_path, state_st = tf_checked(args.run_state, "--run-state")
+    doc_path, doc_st = tf_checked(args.document, "--document")
+    rep_path, rep_st = tf_checked(args.feedback_report, "--feedback-report")
+    base_path, base_st = tf_checked(args.formal_baseline, "--formal-baseline")
+    inputs = [("--run-state", state_path), ("--document", doc_path), ("--feedback-report", rep_path), ("--formal-baseline", base_path)]
+    for (flag, path), st in zip(inputs, (state_st, doc_st, rep_st, base_st)):
+        if path.suffix.lower() != ".json" or not tf_safe_name(path.name):
+            tf_fail("PATH_UNSUPPORTED", f"{flag} must name a plain .json file")
+        if st is None:
+            tf_fail("INPUT_MISSING", f"{flag} is absent")
+    for label, value, setting in (("the configured MO2 instance", DEFAULT_MO2, "MODOPS_MO2_ROOT or mo2_root"),
+                                  ("the configured game data folder", GAME_DATA, "MODOPS_GAME_DATA or game_data")):
+        if not isinstance(value, str) or not value:
+            tf_fail("SETTING_MISSING", f"{label} ({setting}) is not configured; protected roots are never guessed")
+    run.gameplay = [("the target MO2 instance", target),
+                    ("the configured MO2 instance", tf_checked(DEFAULT_MO2, "the configured MO2 instance")[0]),
+                    ("the configured game folder", tf_checked(str(Path(GAME_DATA).parent), "the configured game folder")[0]),
+                    ("the game's saves and settings folder", tf_checked(str(documents_dir() / "My Games" / "Skyrim Special Edition"),
+                                                                      "the game's saves and settings folder")[0])]
+    if isinstance(args.mo2, str) and args.mo2 and tf_key(args.mo2) != tf_key(DEFAULT_MO2):
+        run.gameplay.append(("--mo2", tf_checked(args.mo2, "--mo2")[0]))
+    default_baseline = ("the default formal-save baseline folder", tf_checked(str(FORMAL_BASELINE.parent), "the default formal-save baseline folder")[0])
+    run.protected = run.gameplay + [default_baseline]
+    launcher_root = getattr(args, "launcher_evidence_root", None)
+    if launcher_root is not None:
+        tf_select_launcher_root(run, launcher_root)
+    else:
+        run.evidence = tf_dir(str(Path(__file__).resolve().parents[1] / "private-evidence"), TF_LABEL_TOOLKIT)[0]
+    run.named = list(inputs) + [("the running toolkit source", Path(__file__).resolve())]
+    for label, tree in run.gameplay:
+        if tf_overlap(run.evidence, tree):
+            tf_fail("EVIDENCE_IN_PROTECTED", f"the evidence folder overlaps {label}; nothing is read")
+    # ---- placement of the four inputs, before any byte is read: not inside a gameplay tree (the baseline too), the run state and the feedback pair
+    # at their fixed places below the one evidence root
+    for label, path in inputs:
+        for tree_label, tree in run.gameplay:
+            if tf_under(path, tree):
+                tf_fail("INPUT_IN_PROTECTED", f"{label} lies inside {tree_label}; nothing is read")
+    run_dir = state_path.parent
+    if (state_path.name != "run.json" or TI_ID32.fullmatch(run_dir.name) is None or tf_key(run_dir.parent) != tf_key(run.evidence / "new-modlists")):
+        tf_fail("RUN_STATE_LOCATION", "--run-state must be <evidence folder>/new-modlists/<32 hex>/run.json")
+    doc_id, rep_id = re.fullmatch(r"trial-feedback-([0-9a-f]{32})\.json", doc_path.name), re.fullmatch(r"trial-feedback-([0-9a-f]{32})\.report\.json", rep_path.name)
+    feedback_dir = doc_path.parent
+    if (doc_id is None or rep_id is None or doc_id.group(1) != rep_id.group(1) or tf_key(feedback_dir) != tf_key(rep_path.parent)
+            or tf_key(feedback_dir) == tf_key(run.evidence) or not tf_under(feedback_dir, run.evidence)):
+        tf_fail("FEEDBACK_LOCATION", "--document and --feedback-report must be trial-feedback-<32 hex>.json and trial-feedback-<same id>.report.json in one existing "
+                "folder strictly below the evidence folder")
+    for label, path in inputs:
+        ni_protected_ancestry_guard(dict.fromkeys(path.parents), "TRIALFEEDBACK", label)
+    for label, folder in (("the run state's folder", run_dir), ("the feedback folder", feedback_dir), ("the baseline's folder", base_path.parent),
+                          ("--target-mo2", target)):
+        pinned, pinned_st = (target, target_st) if folder is target else tf_dir(str(folder), label)
+        run.dirs[tf_key(pinned)] = (pinned, pinned_st.st_dev, pinned_st.st_ino)
+    if run.domain == TF_DOMAIN_LAUNCHER:
+        for label, path in inputs:
+            tf_root_ancestry(path.parent, f"the folder of {label}")  # no input is read from a toolkit or payload tree
+        run.root_bounds = run.root_bounds + run.protected  # the gameplay trees and the default baseline folder
+        run.root_inside = [("the formal-save baseline's folder", base_path.parent)]
+        tf_root_check(run)
+    # ---- the explicit baseline first: its roots are learned, and the other three inputs are checked against them before any is opened. The baseline
+    # itself is never checked against its own folder or roots (that would be a self-overlap), only against the protections set up before its read.
+    roots, baseline_raw = tf_baseline(run, base_path)
+    baseline_entry = run.ledger[-1]
+    extras = [("the formal-save baseline's folder", base_path.parent)] + [("a formal-save baseline root", root) for root in roots]
+    for label, path in inputs[:3]:
+        for tree_label, tree in [default_baseline] + extras:
+            if tf_under(path, tree):
+                tf_fail("INPUT_IN_PROTECTED", f"{label} lies inside {tree_label}; it is not read")
+    if run.domain == TF_DOMAIN_LAUNCHER:
+        run.root_bounds = run.root_bounds + extras[1:]
+        tf_root_check(run)
+    run.protected = run.protected + extras
+    # ---- the run state
+    state_raw = tf_read(run, state_path, TF_DOC_LIMIT, "the saved run state", "run_state")
+    state_sha = run.ledger[-1]["sha256"]
+    state = tf_json(run, state_raw, "the saved run state")
+    if state.get("schema") not in TI_RUN_SCHEMAS:
+        tf_fail("RUN_STATE_INVALID", "the run state is not a launcher new-list state of a supported schema")
+    packed_schema = state["schema"] == TI_RUN_MATERIALIZER_PACKED
+    if (packed_schema != (state.get("materializer_packed_inputs") is True or state.get("localization_packed_interface") is True)
+            or ("materializer_packed_inputs" in state and state["materializer_packed_inputs"] is not True)
+            or ("localization_packed_interface" in state and state["localization_packed_interface"] is not True)):
+        tf_fail("RUN_STATE_INVALID", "the saved schema and frozen v6 packed options disagree")
+    if (state.get("localization_packed_interface") is True and
+            (type(state.get("localization_rules")) is not str or not state["localization_rules"])):
+        tf_fail("RUN_STATE_INVALID", "the frozen packed-interface choice requires a non-empty localization_rules string")
+    has_game_data = state["schema"] in TI_RUN_GAME_DATA or (packed_schema and state.get("game_data_provider") is True)
+    if ((packed_schema and type(state.get("game_data_provider")) is not bool)
+            or (has_game_data and state.get("game_data_provider") is not True)
+            or (not has_game_data and "game_data_provider" in state and state["game_data_provider"] is not False)):
+        tf_fail("RUN_STATE_INVALID", "the run state schema and frozen game-Data provider choice disagree")
+    has_packed_localization = state["schema"] in TI_RUN_PACKED or (packed_schema and state.get("localization_packed_precedence") is True)
+    if ((has_packed_localization and (state.get("localization_packed_precedence") is not True or state.get("localization_binary") is not True))
+            or (not has_packed_localization and "localization_packed_precedence" in state)):
+        tf_fail("RUN_STATE_INVALID", "the saved schema and frozen packed-precedence choice disagree")
+    if type(state.get("target_mo2")) is not str or tf_key(state["target_mo2"]) != tf_key(target):
+        tf_fail("RUN_STATE_MISMATCH", "the run state is bound to another MO2 target than --target-mo2")
+    if not tf_record_path(state.get("receipt_path")) or not tf_hex(state.get("receipt_sha256")):
+        tf_fail("RUN_STATE_INVALID", "the run state names no installation receipt (a valid path and SHA256 are required)")
+    if any(flag in state and state[flag] is not False for flag in ("runtime_qualified", "fully_automated")):
+        tf_fail("RUN_STATE_INVALID", "the run state claims runtime qualification or full automation")
+    receipt_path, _ = tf_checked(state["receipt_path"], "the run state's receipt path")
+    iid = receipt_path.parent.name
+    if (receipt_path.name != "receipt.json" or re.fullmatch(r"[0-9a-f]{12}", iid) is None
+            or tf_key(receipt_path.parent.parent) != tf_key(target / "modops" / "new-installs")):
+        tf_fail("RECEIPT_LOCATION", "the run state's receipt is not <--target-mo2>/modops/new-installs/<installation id>/receipt.json")
+    ti_receipt_scope(run, receipt_path, target, [default_baseline] + extras, inputs)  # proven before the receipt (or the report or document) is read
+    # ---- the stage report, then the document: strict canonical JSON, byte-bound to each other
+    rep_raw = tf_read(run, rep_path, TF_DOC_LIMIT, "the feedback stage report", "feedback_report")
+    rep_sha = run.ledger[-1]["sha256"]
+    report_doc = tf_json(run, rep_raw, "the feedback stage report")
+    doc_raw = tf_read(run, doc_path, TF_JSON_LIMIT, "the feedback document", "feedback_document")
+    doc_sha = run.ledger[-1]["sha256"]
+    doc = tf_json(run, doc_raw, "the feedback document")
+    if plan_json_bytes(report_doc) != rep_raw or plan_json_bytes(doc) != doc_raw:
+        tf_fail("INSPECT_INCONSISTENT", "the stage report or the document is not in the producer's exact serialization")
+    facts = ti_document(run, doc, report_doc, doc_raw, doc_path, baseline_entry, target, receipt_path, iid)
+    # ---- the receipt: the same tf_receipt comparisons, plus captured raw bytes; then the saved digest and receipt-declared leads
+    receipt, receipt_raw = tf_receipt_capture(run, doc["binding"], target, receipt_path)
+    receipt_sha, receipt_bytes = run.ledger[-1]["sha256"], run.ledger[-1]["bytes"]
+    if receipt_sha != state["receipt_sha256"] or receipt_sha != doc["binding"]["receipt"]["sha256"]:
+        tf_fail("INSPECT_INCONSISTENT", "the receipt read now is not the one the run state and the document name (SHA256)")
+    leads = ti_leads(facts, tf_declared_skse(receipt))
+    run.tick()
+    tf_root_check(run)
+    tf_recheck(run)  # the final budget, root and observation checks: nothing is returned for use after a refusal here
+    return {"state": state, "state_raw": state_raw, "state_sha": state_sha, "report": report_doc, "rep_raw": rep_raw, "rep_sha": rep_sha, "doc": doc,
+            "doc_raw": doc_raw, "doc_sha": doc_sha, "receipt": receipt, "receipt_raw": receipt_raw, "receipt_sha": receipt_sha,
+            "receipt_bytes": receipt_bytes, "receipt_path": receipt_path, "baseline_raw": baseline_raw,
+            "baseline": dict(baseline_entry), "iid": iid, "facts": facts, "leads": leads, "doc_path": doc_path, "rep_path": rep_path, "target": target}
+
+
+def ti_lines(cap: dict) -> list:
+    """The diagnostic lines of a checked capture, bounded and escaped, built completely before anything is printed."""
+    doc, facts, leads = cap["doc"], cap["facts"], cap["leads"]
+    state_sha, rep_sha, doc_sha, iid, receipt_sha = cap["state_sha"], cap["rep_sha"], cap["doc_sha"], cap["iid"], cap["receipt_sha"]
+
+    def codes(rows):
+        return ", ".join(ti_text(r["code"], 64) for r in rows[:20]) + (f", ... ({len(rows)} in all)" if len(rows) > 20 else "")
+    observed, status, outer = facts["observed"], facts["status"], facts["outer"]
+    lines = [TI_TITLE + "; unsigned; unauthenticated; not runtime verification or acceptance; no state adoption; exit 0 is not a feedback PASS",
+             "the run state, the stage report, the feedback document and the install receipt agree by the checks of this tool; the report and the document come from "
+             "one unsigned process, so a consistent forgery of both is not excluded",
+             f"sha256 of the bytes read now (observation only): run state {state_sha}; stage report {rep_sha}; document {doc_sha}",
+             f"install id {iid}; receipt sha256 {receipt_sha} (read now; equal to the run state and the document)",
+             f"document {doc['schema']} ({'locally observed, unpinned, never a clean result' if observed else 'pinned by the caller digests it records'}); "
+             f"feedback_status {status}; outer_status {outer}"]
+    if facts["orig"] is None:
+        lines.append("original verdict: none recorded (" + ("no observation: the owner was active" if status == "NO_OBSERVATION_OWNER_ACTIVE" else "no authoritative verdict") + ")")
+    else:
+        lines.append(f"original verdict status as recorded (earlier bytes, unqualified): {facts['orig']}")
+    if facts["reass"] is not None:
+        lines.append(f"reassessment status as recorded (unqualified, not runtime verification): {facts['reass']}; statuses differ: {facts['statuses']}; "
+                     f"comparison.consistent: {facts['consistent']}")
+    if status == "FAIL_RECORDED":
+        lines.append("a recorded FAIL is consistently associated here: it is not downgraded and exit 0 does not mean the feedback passed")
+    if facts["reasons"] is not None:
+        lines.append("incomplete because: " + "; ".join(ti_text(r, 120) for r in facts["reasons"]))
+    lines.append(f"consumer findings: {len(facts['errors'])}" + (" (" + codes(facts["errors"]) + ")" if facts["errors"] else ""))
+    lines.append(f"gaps: {len(facts['gaps'])}" + (" (" + codes(facts["gaps"]) + ")" if facts["gaps"] else ""))
+    if status == "NO_OBSERVATION_OWNER_ACTIVE":
+        lines.append("leads: no observation, no leads")
+    elif facts["leads"] is not None:
+        lines.append(f"leads re-derived against the receipt just read: {len(leads)} (a lead, not a cause; receipt-declared SKSE file names only)")
+        for lead in leads[:TI_MAX_LEADS]:
+            mods = ", ".join(f"{ti_text(m['mod_id'], 40)}:{ti_text(m['folder'], 80)}" for m in lead["matching_mods"][:4])
+            prefix = (f"lead {lead['kind']}; ambiguous: {'yes' if lead['ambiguous'] else 'no'}; "
+                      f"total matching mods: {lead['all_matching_mods']}; a lead, not a cause; ")
+            detail = (f"module {ti_text(lead['module'], 80)}; matching mod_id:folder {mods}"
+                      + (f" (+{lead['all_matching_mods'] - 4} more)" if lead["all_matching_mods"] > 4 else ""))
+            remaining = TI_MAX_LINE - len(prefix)
+            lines.append(prefix + (detail if len(detail) <= remaining else detail[:remaining - 3] + "..."))
+        if len(leads) > TI_MAX_LEADS:
+            lines.append(f"... {len(leads) - TI_MAX_LEADS} more leads are in the document and are not shown here")
+    lines += ["unsigned and unauthenticated evidence: status-only agreement is not authenticity, and nothing was applied, adopted, saved or written by this command",
+              "v2 documents are never clean; every flag in the document is false (runtime_qualified, accepted, authorizes_write and the rest)"]
+    return lines
+
+
+def ti_inspect(args, run: _TfRun) -> list:
+    """The finished diagnostic lines of ti_capture (every check and read first); prints nothing."""
+    return ti_lines(ti_capture(args, run))
+
+
+def cmd_inspect_trial_feedback(args):
+    """Check one saved trial-feedback document and report against one saved run state; print only after every check passed and the observations
+    were compared once more. Writes nothing. Exit 0 is record consistency only, never a feedback verdict, runtime verification or acceptance."""
+    run = _TfRun()
+    lines = ti_inspect(args, run)
+    run.tick()
+    tf_root_check(run)
+    tf_recheck(run)
+    shown = [line[:TI_MAX_LINE] for line in lines[:TI_MAX_LINES]]
+    if len(lines) > TI_MAX_LINES:
+        shown[-1] = f"output cut at {TI_MAX_LINES} lines"
+    print("\n".join(shown))
+
+
+# ---------------------------------------------------------------- observe-trial-feedback
+# One invocation owns the native -> unpinned feedback -> checked association transaction. Journals are create-only;
+# run.json is never adopted or changed. Inspection opens only the fixed session artifacts, not declared launch logs.
+TO_FLAGS = tuple(dict.fromkeys(TF_FLAGS + ("qualified", "promoted", "authorizes_cleanup", "authorizes_sync", "fully_automated")))
+TO_ATTACHED = {"NEEDS_HUMAN_REVIEW": ("DIAGNOSTICS_ATTACHED_NEEDS_HUMAN", 3),
+               "FAIL_RECORDED": ("RECORDED_FAILURE_ATTACHED", 1),
+               "NO_OBSERVATION_OWNER_ACTIVE": ("DEFERRED_ATTACHED", 4),
+               "INCOMPLETE_NO_AUTHORITATIVE_VERDICT": ("INCOMPLETE_ATTACHED", 3)}
+TO_TERMINALS = {phase: code for phase, code in TO_ATTACHED.values()} | {
+    "REFUSED": 1, "NATIVE_INCOMPLETE": 1, "ATTACHMENT_INCOMPLETE": 1}
+TO_LIMITS = {"timeout_seconds": 900, "stdout_bytes": 65536, "stderr_bytes": 65536, "settle_seconds": 15}
+TO_PIN_LIMITS = {"per_file_limit": TF_JSON_LIMIT, "total_limit": 80 << 20, "deadline_seconds": 60}
+TO_JOB = "Global\\SkyrimModOps-TrialQaObservation-v1"
+TO_NOTE = ("unsigned, unauthenticated, unqualified diagnostic association only; no state adoption, runtime PASS, promotion or write authority; "
+           "leads are not causes; the named job coordinates this new path only while its owning handle exists, not legacy/manual launchers "
+           "or post-close asynchronous termination; interrupted sessions are inspection-only, never replayed")
+
+
+# ---- the launcher's initial observe-once hand-over (docs/NEW-MODLIST-LAUNCHER.md): an optional PAIR of execution-only options, absent for every manual
+# execution. The launcher reads two clocks once at the explicit click (UTC and Windows uptime) and passes them unchanged; this command only compares them.
+# Both must be within the fixed lifetime at every boundary below, neither may lie in the future (a clock change or a restart), and nothing renews them.
+# The pair is never persisted by this code except as the argument of the recorded fixed command; inspection validates its spelling alone.
+TO_OWNER_LIFETIME_MS = 300000
+TO_OWNER_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")
+TO_OWNER_TICK = re.compile(r"0|[1-9][0-9]{0,19}")
+TO_LOG_TAIL, TO_LOG_LINES = 4096, 8
+
+
+def to_uptime_ms() -> int:
+    """Windows uptime in milliseconds: kernel32 GetTickCount64, an unsigned 64-bit value (the clock the launcher and the producer read as well)."""
+    import ctypes
+    call = ctypes.WinDLL("kernel32").GetTickCount64
+    call.restype = ctypes.c_uint64
+    call.argtypes = []
+    return int(call())
+
+
+def to_owner_shape(utc, tick, what: str, code: str = "ARGS_INVALID"):
+    """The pair as (aware datetime, int) when it has exactly the canonical spelling, else a refusal. Nothing is normalised, guessed or defaulted."""
+    if type(utc) is not str or TO_OWNER_UTC.fullmatch(utc) is None or type(tick) is not str or TO_OWNER_TICK.fullmatch(tick) is None or int(tick) >= 1 << 64:
+        tf_fail(code, f"{what}: the initial owner time must be exactly yyyy-MM-ddTHH:mm:ss.fffZ and the uptime an unsigned decimal of at most 64 bits")
+    import datetime
+    try:
+        moment = datetime.datetime.strptime(utc, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        tf_fail(code, f"{what}: the initial owner time is not a real UTC time")
+    return moment, int(tick)
+
+
+def to_owner_args(args):
+    """(utc text, tick text) when both options are given, None when neither is; a partial pair or a malformed value refuses."""
+    utc, tick = getattr(args, "initial_owner_utc", None), getattr(args, "initial_owner_tick_ms", None)
+    if utc is None and tick is None:
+        return None
+    if utc is None or tick is None:
+        tf_fail("ARGS_INVALID", "--initial-owner-utc and --initial-owner-tick-ms are given together or not at all")
+    to_owner_shape(utc, tick, "the initial owner options")
+    return utc, tick
+
+
+def to_owner_check(owner, where: str) -> None:
+    """Refuses unless BOTH clocks are within the lifetime now and neither original value lies in the future. No IO."""
+    moment, ticks = to_owner_shape(owner[0], owner[1], "the initial owner pair")
+    import datetime
+    now, uptime = datetime.datetime.now(datetime.timezone.utc), to_uptime_ms()
+    if moment > now or ticks > uptime:
+        tf_fail("OWNER_AUTHORIZATION_INVALID", f"the initial owner time or uptime lies in the future (a clock change or a restart); refused {where}")
+    if (now - moment) // datetime.timedelta(milliseconds=1) > TO_OWNER_LIFETIME_MS or uptime - ticks > TO_OWNER_LIFETIME_MS:
+        tf_fail("OWNER_AUTHORIZATION_EXPIRED", f"the initial owner authorization is older than {TO_OWNER_LIFETIME_MS // 1000} seconds; refused {where}")
+
+
+def to_owner_recheck(cap, where: str) -> None:
+    if cap.get("owner") is not None:
+        to_owner_check(cap["owner"], where)
+
+
+def to_owner_tail(owner) -> list:
+    """The fixed producer arguments of the paired variant (empty for the legacy command)."""
+    return [] if owner is None else ["-InitialOwnerUtc", owner[0], "-InitialOwnerTickMs", owner[1]]
+
+
+def to_recorded_owner(intent, cap):
+    """The paired variant the RECORDED initial intent names as its (utc text, tick text) pair, or None for the legacy command. Only the exact shape is
+    accepted. Inspection is historical: the pair is validated by spelling alone, never for present-day freshness, and nothing recorded here is used to
+    start or authorize anything. The variant is bound to the run folder's own name as the session id."""
+    native = intent.get("native") if type(intent) is dict else None
+    argv = native.get("argv") if type(native) is dict else None
+    if type(argv) is not list or ("-InitialOwnerUtc" not in argv and "-InitialOwnerTickMs" not in argv):
+        return None
+    at = argv.index("-InitialOwnerUtc") if "-InitialOwnerUtc" in argv else -1
+    if at < 0 or argv.count("-InitialOwnerUtc") != 1 or argv.count("-InitialOwnerTickMs") != 1 or at + 3 >= len(argv) or argv[at + 2] != "-InitialOwnerTickMs":
+        tf_fail("SESSION_INCONSISTENT", "the recorded initial owner arguments are not the exact paired variant")
+    utc, tick = argv[at + 1], argv[at + 3]
+    to_owner_shape(utc, tick, "the recorded initial intent", "SESSION_INCONSISTENT")
+    if cap["session_id"] != cap.get("run_id"):
+        tf_fail("SESSION_INCONSISTENT", "the paired variant needs the session id to be the run folder's own name")
+    return utc, tick
+
+
+def to_child_log(outcome) -> list:
+    """The bounded tail of the producer's own captured output, shown ONLY for a hand-over run so that a late refusal (for example an expired
+    authorization inside the producer) is visible. It is plain text from an unsigned child: never parsed, never used for a phase, exit code or
+    authorization, and nothing is read from disk. Control and non-ASCII characters are escaped and every line is cut. A capture that is incomplete or
+    truncated says so, and shows what was captured instead of asserting a cause."""
+    lines = [f"child log text from the producer (UNVERIFIED and UNSIGNED, NOT PARSED for any state; at most the last {TO_LOG_TAIL} bytes of each captured stream)"]
+    for name in ("stdout", "stderr"):
+        raw = base64.b64decode(outcome[name + "_b64"], validate=True)  # already checked against its size and SHA256 by to_native_blockers
+        note = "" if outcome[name + "_complete"] and not outcome[name + "_truncated"] else " (the capture is INCOMPLETE or TRUNCATED; shown as captured)"
+        rows = [r for r in raw[-TO_LOG_TAIL:].decode("utf-8", "replace").splitlines() if r.strip()][-TO_LOG_LINES:]
+        lines.append(f"child {name}: {len(raw)} bytes captured{note}" + ("" if rows else "; no text"))
+        lines += ["  | " + ti_text(r, 300) for r in rows]
+    if outcome["read_errors"]:
+        lines.append("capture errors: " + ti_text("; ".join(outcome["read_errors"]), 300))
+    return lines
+
+
+def observe_trial_feedback_guard(args):
+    args.write_report = None  # FIRST, including on refusal; this command never releases the global writer
+    if getattr(args, "report", None) is not None:
+        tf_fail("ARGS_INVALID", "observe-trial-feedback publishes its own fixed artifacts; do not give the global --report")
+    if os.name != "nt":
+        tf_fail("WINDOWS_ONLY", "observe-trial-feedback requires Windows")
+    execute, inspect, observed = (getattr(args, k, False) for k in ("execute", "inspect_session", "locally_observed_inputs"))
+    if any(type(v) is not bool for v in (execute, inspect, observed)) or execute == inspect or observed != execute:
+        tf_fail("ARGS_INVALID", "give --execute --locally-observed-inputs, or --inspect-session alone; there is no default action or replay")
+    owner = to_owner_args(args)  # the paired hand-over options or None; a partial pair or a malformed value refuses here
+    if owner is not None:
+        if inspect:
+            tf_fail("ARGS_INVALID", "--initial-owner-utc and --initial-owner-tick-ms are execution-only; --inspect-session reads them from the recorded intent")
+        to_owner_check(owner, "at the start, before any bootstrap or evidence read")
+    if type(getattr(args, "session_id", None)) is not str or TI_ID32.fullmatch(args.session_id) is None:
+        tf_fail("ARGS_INVALID", "--session-id must be exactly 32 lowercase hex digits")
+    if not tf_safe_name(getattr(args, "profile", None)):
+        tf_fail("ARGS_INVALID", "--profile must be an explicit plain profile name")
+    keys = []
+    for key in ("target_mo2", "run_state", "formal_baseline", "admission"):
+        text = getattr(args, key, None)
+        if text is None and key == "admission":
+            continue
+        path = tf_path(text, "--" + key.replace("_", "-"))
+        if key != "target_mo2":
+            keys.append(tf_key(path))
+    if len(keys) != len(set(keys)):
+        tf_fail("ARGS_INVALID", "run state, formal baseline and optional admission must be distinct files")
+    if getattr(args, "launcher_evidence_root", None) is not None:
+        tf_path(args.launcher_evidence_root, "--launcher-evidence-root")
+
+
+def to_paths(folder: Path, session_id: str) -> dict:
+    stem = "trial-observation-" + session_id
+    return {"intent": folder / (stem + ".intent.json"), "launch_intent": folder / (stem + ".launch.intent.json"),
+            "launch_outcome": folder / (stem + ".launch.outcome.json"), "feedback_intent": folder / (stem + ".feedback.intent.json"),
+            "association": folder / (stem + ".association.json"), "terminal": folder / (stem + ".terminal.json"),
+            "launch_dir": folder / ("trial-launch-" + session_id), "document": folder / ("trial-feedback-" + session_id + ".json"),
+            "feedback_report": folder / ("trial-feedback-" + session_id + ".report.json")}
+
+
+def to_input_scope(run, path, label):
+    for tree_label, tree in run.protected:
+        if tf_overlap(path, tree):
+            tf_fail("INPUT_IN_PROTECTED", f"{label} overlaps {tree_label}; it is not read")
+    ni_protected_ancestry_guard(dict.fromkeys(path.parents), "TRIALFEEDBACK", label)
+    if run.domain == TF_DOMAIN_LAUNCHER:
+        tf_root_ancestry(path.parent, "the folder of " + label)
+    tf_root_check(run)
+
+
+def to_launch_scope(run, path, fresh):
+    path, st = tf_checked(str(path), "the session launch folder")
+    tf_root_check(run)
+    if not tf_safe_name(path.name) or not tf_under(path.parent, run.evidence) or tf_key(path.parent) == tf_key(run.evidence):
+        tf_fail("LAUNCH_IN_PROTECTED", "the session launch folder must be strictly below the evidence folder")
+    for label, tree in run.protected:
+        if tf_overlap(path, tree):
+            tf_fail("LAUNCH_IN_PROTECTED", f"the session launch folder overlaps {label}")
+    if any(tf_overlap(path, named) for _, named in run.named):
+        tf_fail("LAUNCH_IN_PROTECTED", "the session launch folder overlaps an input")
+    ni_protected_ancestry_guard(dict.fromkeys(path.parents), "TRIALFEEDBACK", "the session launch folder")
+    if run.domain == TF_DOMAIN_LAUNCHER:
+        tf_root_ancestry(path.parent, "the session launch folder's parent")
+    if fresh and st is not None:
+        tf_fail("SESSION_EXISTS", "the session launch folder already exists, even if empty; use an explicit fresh session id")
+    if st is not None and not stat.S_ISDIR(st.st_mode):
+        tf_fail("PATH_UNSAFE", "the session launch folder is not a plain folder")
+
+
+def to_state(state, target):
+    if state.get("schema") not in TI_RUN_SCHEMAS:
+        tf_fail("RUN_STATE_INVALID", "unsupported saved-run schema")
+    schema = state["schema"]
+    packed_schema = schema == TI_RUN_MATERIALIZER_PACKED
+    if (packed_schema != (state.get("materializer_packed_inputs") is True or state.get("localization_packed_interface") is True)
+            or ("materializer_packed_inputs" in state and state["materializer_packed_inputs"] is not True)
+            or ("localization_packed_interface" in state and state["localization_packed_interface"] is not True)):
+        tf_fail("RUN_STATE_INVALID", "the saved schema and frozen v6 packed options disagree")
+    if (state.get("localization_packed_interface") is True and
+            (type(state.get("localization_rules")) is not str or not state["localization_rules"])):
+        tf_fail("RUN_STATE_INVALID", "the frozen packed-interface choice requires a non-empty localization_rules string")
+    has_game_data = schema in TI_RUN_GAME_DATA or (packed_schema and state.get("game_data_provider") is True)
+    if ((packed_schema and type(state.get("game_data_provider")) is not bool)
+            or (has_game_data and state.get("game_data_provider") is not True)
+            or (not has_game_data and "game_data_provider" in state and state["game_data_provider"] is not False)):
+        tf_fail("RUN_STATE_INVALID", "the saved schema and frozen game-Data provider choice disagree")
+    has_packed_localization = schema in TI_RUN_PACKED or (packed_schema and state.get("localization_packed_precedence") is True)
+    if ((has_packed_localization and (state.get("localization_packed_precedence") is not True or state.get("localization_binary") is not True))
+            or (not has_packed_localization and "localization_packed_precedence" in state)):
+        tf_fail("RUN_STATE_INVALID", "the saved schema and frozen packed-precedence choice disagree")
+    if state.get("phase") != "complete" or type(state.get("active")) is not dict or state["active"]:
+        tf_fail("RUN_NOT_TERMINAL", "only phase complete with an empty active object is supported; no pending attempt or authorization is consumed")
+    if "attempt" in state and not tf_count(state["attempt"]):
+        tf_fail("RUN_STATE_INVALID", "the historical attempt count is malformed")
+    if not tf_record_path(state.get("target_mo2")) or tf_key(state["target_mo2"]) != tf_key(target):
+        tf_fail("RUN_STATE_MISMATCH", "the saved run names another MO2 target")
+    if not tf_record_path(state.get("receipt_path")) or not tf_hex(state.get("receipt_sha256")):
+        tf_fail("RUN_STATE_INVALID", "the saved run lacks an installed receipt path and digest")
+    if any(k in state and state[k] is not False for k in TO_FLAGS):
+        tf_fail("RUN_STATE_INVALID", "the saved run claims qualification, acceptance, automation or write authority")
+    for key in ("prepare_inputs", "native_enabled", "native_continue", "native_invocation_intent", "localization_binary", "localization_inline",
+                "localization_packed_precedence", "localization_packed_interface", "localization_font_frozen", "admission_inline_intent",
+                "admission_continuation", "materializer_packed_inputs"):
+        if key in state and type(state[key]) is not bool:
+            tf_fail("RUN_STATE_INVALID", "a frozen saved-run option is not a boolean")
+    # attempt and native_invocation_intent are historical in a completed state, not pending authorization.
+    if state.get("native_enabled") is True and state.get("pipeline_not_autorun") is not True:
+        tf_fail("RUN_STATE_INVALID", "a native run lost pipeline_not_autorun")
+    if "pipeline_not_autorun" in state and state["pipeline_not_autorun"] is not True:
+        tf_fail("RUN_STATE_INVALID", "pipeline_not_autorun is not true")
+    if state.get("localization_binary") is True and state.get("localization_inline") is True:
+        tf_fail("RUN_STATE_INVALID", "the frozen localization modes conflict")
+    selector_keys = ("localization_inline_plugins", "localization_inline_plugins_frozen", "localization_inline_plugins_sha256")
+    selected = any(k in state for k in selector_keys)
+    if (schema == TI_RUN_SCHEMAS[0] and selected) or (schema == TI_RUN_SCHEMAS[1] and not selected):
+        tf_fail("RUN_STATE_INVALID", "the saved schema and frozen inline selector disagree")
+    if selected:
+        names = state.get(selector_keys[0])
+        if (not tf_strlist(names, 128, 255) or not names or state.get(selector_keys[1]) is not True
+                or state.get("localization_inline") is not True or names != sorted(set(names))
+                or any(n != n.lower() or not re.fullmatch(r"[\x20-\x7e]+\.(?:esp|esm|esl)", n) or not tf_safe_name(n)
+                       or n.startswith(".") for n in names)):
+            tf_fail("RUN_STATE_INVALID", "the frozen inline selector is malformed")
+        digest = hashlib.sha256(("modops.launcher-inline-plugins.v1\n" + "\n".join(names) + "\n").encode("utf-8")).hexdigest()
+        if state.get(selector_keys[2]) != digest:
+            tf_fail("RUN_STATE_INVALID", "the frozen inline selector digest differs")
+    if "game_data" in state and (type(state["game_data"]) is not str or
+                                  (state["game_data"] and tf_key(tf_path(state["game_data"], "the saved game data")) != tf_key(GAME_DATA))):
+        tf_fail("RUN_STATE_MISMATCH", "the saved game-data setting differs from the configured setting")
+
+
+def to_row(path, raw):
+    return {"path": str(path), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def to_bootstrap(args, run):
+    """Baseline FIRST; guard all existing inputs and all prospective artifacts before other content or publication."""
+    target, tst = tf_dir(args.target_mo2, "--target-mo2")
+    state_path, _ = tf_checked(args.run_state, "--run-state")
+    base_path, _ = tf_checked(args.formal_baseline, "--formal-baseline")
+    admission = tf_checked(args.admission, "--admission")[0] if args.admission is not None else None
+    inputs = [("--run-state", state_path), ("--formal-baseline", base_path)] + ([("--admission", admission)] if admission else [])
+    for label, path in inputs:
+        if path.suffix.lower() != ".json" or not tf_safe_name(path.name):
+            tf_fail("PATH_UNSUPPORTED", f"{label} must name a plain .json file")
+    for value in (DEFAULT_MO2, GAME_DATA):
+        if type(value) is not str or not value:
+            tf_fail("SETTING_MISSING", "configured MO2 and game data settings are required; protected roots are never guessed")
+    run.gameplay = [("the target MO2 instance", target), ("the configured MO2 instance", tf_checked(DEFAULT_MO2, "configured MO2")[0]),
+                    ("the configured game folder", tf_checked(str(Path(GAME_DATA).parent), "configured game folder")[0]),
+                    ("the game's saves and settings folder", tf_checked(str(documents_dir() / "My Games" / "Skyrim Special Edition"), "saves/settings")[0])]
+    if isinstance(args.mo2, str) and args.mo2 and tf_key(args.mo2) != tf_key(DEFAULT_MO2):
+        run.gameplay.append(("--mo2", tf_checked(args.mo2, "--mo2")[0]))
+    default = ("the default formal-save baseline folder", tf_checked(str(FORMAL_BASELINE.parent), "default baseline folder")[0])
+    run.protected = run.gameplay + [default]
+    if args.launcher_evidence_root is not None:
+        tf_select_launcher_root(run, args.launcher_evidence_root)
+    else:
+        root, rst = tf_dir(str(Path(__file__).resolve().parents[1] / "private-evidence"), TF_LABEL_TOOLKIT)
+        run.evidence = root
+        run.dirs[tf_key(root)] = (root, rst.st_dev, rst.st_ino)
+    run.named = inputs + [("the running toolkit source", Path(__file__).resolve())]
+    for label, tree in run.gameplay:
+        if tf_overlap(run.evidence, tree):
+            tf_fail("EVIDENCE_IN_PROTECTED", f"the evidence folder overlaps {label}")
+        for input_label, path in inputs:
+            if tf_under(path, tree):
+                tf_fail("INPUT_IN_PROTECTED", f"{input_label} lies inside {label}; nothing is read")
+    folder = state_path.parent
+    if state_path.name != "run.json" or TI_ID32.fullmatch(folder.name) is None or tf_key(folder.parent) != tf_key(run.evidence / "new-modlists"):
+        tf_fail("RUN_STATE_LOCATION", "--run-state must be <evidence folder>/new-modlists/<32 lowercase hex>/run.json")
+    owner = to_owner_args(args)  # None for every manual execution and for inspection
+    if owner is not None and args.session_id != folder.name:
+        tf_fail("ARGS_INVALID", "with an initial owner pair the session id must be the run folder's own name")
+    for label, path in inputs:
+        ni_protected_ancestry_guard(dict.fromkeys(path.parents), "TRIALFEEDBACK", label)
+        if run.domain == TF_DOMAIN_LAUNCHER:
+            tf_root_ancestry(path.parent, "the folder of " + label)
+    for label, path in (("run folder", folder), ("baseline folder", base_path.parent), ("target MO2", target)):
+        pinned, pst = (target, tst) if path == target else tf_dir(str(path), label)
+        run.dirs[tf_key(pinned)] = (pinned, pst.st_dev, pst.st_ino)
+    if run.domain == TF_DOMAIN_LAUNCHER:
+        run.root_bounds += run.protected
+        run.root_inside = [("the explicit baseline folder", base_path.parent)]
+        tf_root_check(run)
+    roots, base_raw = tf_baseline(run, base_path)  # the first content read
+    extras = [("the explicit formal-save baseline folder", base_path.parent)] + [("a formal-save baseline root", p) for p in roots]
+    run.protected += extras
+    if run.domain == TF_DOMAIN_LAUNCHER:
+        run.root_bounds += extras[1:]
+        tf_root_check(run)  # real baseline roots affect the root guards BEFORE any other content
+    for label, path in inputs:
+        if path != base_path:
+            to_input_scope(run, path, label)
+    paths = to_paths(folder, args.session_id)
+    for key, path in paths.items():
+        checked, st = tf_checked(str(path), "session " + key)
+        if key == "launch_dir":
+            to_launch_scope(run, checked, args.execute)
+        elif args.execute:
+            tf_destination(run, checked, st, "session " + key)
+        else:
+            to_input_scope(run, checked, "session " + key)
+        if any(tf_overlap(path, p) for _, p in inputs):
+            tf_fail("SESSION_COLLISION", "a session artifact overlaps an input")
+    state_raw = tf_read(run, state_path, TF_DOC_LIMIT, "saved run state", "run_state")
+    state = tf_json(run, state_raw, "saved run state")
+    to_state(state, target)
+    receipt_path, _ = tf_checked(state["receipt_path"], "saved receipt path")
+    iid = receipt_path.parent.name
+    if (receipt_path.name != "receipt.json" or re.fullmatch(r"[0-9a-f]{12}", iid) is None
+            or tf_key(receipt_path.parent.parent) != tf_key(target / "modops" / "new-installs")):
+        tf_fail("RECEIPT_LOCATION", "the saved receipt must be <target>/modops/new-installs/<12 hex>/receipt.json")
+    ti_receipt_scope(run, receipt_path, target, [default] + extras, inputs + [("session " + k, p) for k, p in paths.items()])
+    receipt_raw = tf_read(run, receipt_path, TF_DOC_LIMIT, "installed receipt", "receipt", state["receipt_sha256"])
+    receipt = tf_receipt_document(run, receipt_raw, target, iid)
+    if receipt["profile"]["name"] != args.profile:
+        tf_fail("PROFILE_MISMATCH", "--profile is not the exact profile name of the installed receipt")
+    frozen_path, frozen_sha = state.get("admission_manifest_path", ""), state.get("admission_manifest_sha256", "")
+    if type(frozen_path) is not str or type(frozen_sha) is not str:
+        tf_fail("RUN_STATE_INVALID", "the saved admission binding is malformed")
+    if frozen_path:
+        if admission is None or tf_key(tf_path(frozen_path, "saved admission")) != tf_key(admission) or not tf_hex(frozen_sha):
+            tf_fail("ADMISSION_MISMATCH", "supply --admission at the exact path and digest the saved run binds")
+    elif admission is not None or frozen_sha:
+        tf_fail("ADMISSION_MISMATCH", "no admission is bound by this saved run; an extra admission or orphan digest is refused")
+    admission_raw = None
+    if admission is not None:
+        to_input_scope(run, admission, "--admission")  # protection precedes read, including baseline-derived roots
+        if any(tf_overlap(admission, p) for p in (state_path, base_path, receipt_path)):
+            tf_fail("ADMISSION_MISMATCH", "admission overlaps another input")
+        admission_raw = tf_read(run, admission, TF_DOC_LIMIT, "saved admission", "admission", frozen_sha)
+        tf_json(run, admission_raw, "saved admission")  # pre-audit is still decisive for actual admission semantics
+    if state.get("native_enabled") is True:
+        if (not tf_record_path(state.get("native_baseline_path")) or tf_key(state["native_baseline_path"]) != tf_key(base_path)
+                or state.get("native_baseline_sha256") != hashlib.sha256(base_raw).hexdigest()):
+            tf_fail("BASELINE_MISMATCH", "the explicit baseline differs from the completed run's frozen native baseline")
+    captured = {"run_state": to_row(state_path, state_raw), "formal_baseline": to_row(base_path, base_raw),
+                "receipt": to_row(receipt_path, receipt_raw), "admission": None if admission is None else to_row(admission, admission_raw)}
+    run.tick()
+    tf_root_check(run)
+    tf_recheck(run)
+    return {"state": state, "state_raw": state_raw, "receipt": receipt, "receipt_raw": receipt_raw, "baseline_raw": base_raw,
+            "target": target, "paths": paths, "inputs": captured, "profile": args.profile, "session_id": args.session_id,
+            "domain": {"name": run.domain, "root": str(run.evidence)}, "owner": owner, "run_id": folder.name}
+
+
+def to_fresh(previous, *others):
+    """A NEW stage reader, not a deadline reset within a stage. Carry every earlier path observation forward."""
+    run = _TfRun()
+    for name in ("gameplay", "protected", "named", "root_bounds", "root_inside"):
+        setattr(run, name, list(getattr(previous, name)))
+    run.evidence, run.domain, run.label = previous.evidence, previous.domain, previous.label
+    for source in (previous,) + others:
+        for table in ("seen", "dirs"):
+            dest = getattr(run, table)
+            for key, value in getattr(source, table).items():
+                if key in dest and dest[key] != value:
+                    tf_fail("INPUT_CHANGED", "stage observations disagree; no continuation")
+                dest[key] = value
+    run.tick()
+    tf_root_check(run)
+    tf_recheck(run)
+    return run
+
+
+def to_publish(run, path, doc, what):
+    run.tick()
+    raw = plan_json_bytes(doc)
+    tf_publish(run, path, raw, what)
+    # Read back the actual published bytes, charged to THIS stage, not a model/assertion or a hash of intended bytes alone.
+    observed = tf_read(run, path, TF_JSON_LIMIT, what, "session_artifact", hashlib.sha256(raw).hexdigest())
+    if observed != raw:
+        tf_fail("OUTPUT_CHANGED", "a published session artifact differs from its intended bytes")
+    run.tick()
+    return to_row(path, observed)
+
+
+def to_command(cap, run):
+    toolkit, _ = tf_dir(str(Path(__file__).resolve().parents[1]), "the running toolkit")
+    script, sst = tf_checked(str(toolkit / "scripts" / "runtime" / "Invoke-QaLaunch.ps1"), "the fixed launch script")
+    windows, _ = tf_dir(str(WINDOWS_DIR), "the configured Windows directory")
+    shell, hst = tf_checked(str(windows / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"), "Windows PowerShell 5.1")
+    python, pyst = tf_checked(sys.executable, "the running Python executable")
+    for st in (sst, hst, pyst):
+        if st is None or not stat.S_ISREG(st.st_mode):
+            tf_fail("PRODUCER_UNAVAILABLE", "the fixed producer, Windows PowerShell or running Python is not a plain regular file")
+    # Windows' own executables can have servicing hardlinks. They are NOT frozen evidence inputs or claimed hermetic pins.
+    settings = tf_checked(str(LOCAL_SETTINGS), "the current local settings path")[0]
+    if any(tf_overlap(settings, path) for path in cap["paths"].values()):
+        tf_fail("SESSION_COLLISION", "a session artifact overlaps the toolkit settings path")
+    run.named.append(("the toolkit settings path", settings))
+    game = tf_checked(GAME_DATA, "the configured game data")[0]
+    paths, inputs = cap["paths"], cap["inputs"]
+    argv = [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script),
+            "-ProfileName", cap["profile"], "-OutDir", str(paths["launch_dir"]), "-FormalSavesBaseline", inputs["formal_baseline"]["path"],
+            "-TrialReceipt", inputs["receipt"]["path"]]
+    if inputs["admission"] is not None:
+        argv += ["-TrialAdmission", inputs["admission"]["path"]]
+    argv += to_owner_tail(cap.get("owner"))  # only the paired hand-over variant; the legacy command has none
+    argv += ["-KeepLogs"]
+    # Supported, selected NONSECRET overrides only. The helper replaces every stale ownership-contract variable itself.
+    env = {"MODOPS_MO2_ROOT": str(cap["target"]), "MODOPS_GAME_DATA": str(game), "MODOPS_EVIDENCE": str(run.evidence),
+           "MODOPS_LOCAL_SETTINGS": str(settings), "MODOPS_FORMAL_SAVES_BASELINE": inputs["formal_baseline"]["path"],
+           "MODOPS_PYTHON": str(python), "PSModulePath": None, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    return {"argv": argv, "working_directory": str(toolkit), "environment_overrides": env, "limits": dict(TO_LIMITS)}
+
+
+def to_feedback_args(cap, launcher_root):
+    return {"mo2": str(cap["target"]), "target_mo2": str(cap["target"]), "receipt": cap["inputs"]["receipt"]["path"],
+            "launch_dir": str(cap["paths"]["launch_dir"]), "formal_baseline": cap["inputs"]["formal_baseline"]["path"],
+            "out": str(cap["paths"]["document"]), "report": str(cap["paths"]["feedback_report"]), "reassess_rules": None,
+            "locally_observed_inputs": True, "expect_result_sha256": None, "expect_verdict_sha256": None,
+            "launcher_evidence_root": launcher_root}
+
+
+def to_initial(cap, command, feedback_args):
+    return {"schema": "modops.trial-observation-intent.v1", "session_id": cap["session_id"], "target_mo2": str(cap["target"]),
+            "profile": cap["profile"], "domain": cap["domain"], "paths": {k: str(p) for k, p in cap["paths"].items()},
+            "inputs": cap["inputs"], "stages": ["owned-native-observation", "unpinned-v2-feedback", "checked-durable-association"],
+            "native": command, "feedback": feedback_args, "pin_limits": dict(TO_PIN_LIMITS),
+            "flags": dict.fromkeys(TO_FLAGS, False), "note": TO_NOTE}
+
+
+def to_step(schema, cap, **bindings):
+    return {"schema": schema, "session_id": cap["session_id"], **bindings, "flags": dict.fromkeys(TO_FLAGS, False), "note": TO_NOTE}
+
+
+def to_charge_pins(run, session, before):
+    count = session.reread_bytes - before
+    if not tf_count(count) or count > run.left:
+        tf_fail("BUDGET", "native pin re-reads exceed this stage's actual reader budget")
+    run.left -= count
+    run.tick()
+
+
+def to_check_pins(run, session, count):
+    before = session.reread_bytes
+    try:
+        checked = session.recheck_pins(reread=False, deadline_seconds=60)
+    finally:
+        to_charge_pins(run, session, before)
+    if (not tf_keys(checked, ("checked", "mismatches", "reread_bytes_added")) or not tf_count(checked["checked"])
+            or checked["checked"] != count or checked["mismatches"] != [] or type(checked["mismatches"]) is not list
+            or type(checked["reread_bytes_added"]) is not int or checked["reread_bytes_added"] != 0):
+        tf_fail("PIN_CHANGED", "held input handles no longer prove the captured inputs")
+    tf_root_check(run)
+    tf_recheck(run)
+
+
+def to_native_blockers(outcome, command, session_id):
+    """Strict, bounded outcome shape plus the helper's progression rules; no stdout is parsed as state."""
+    keys = ("schema", "contract", "argv", "working_directory", "environment_overrides", "limits", "reason", "started", "assigned", "resumed",
+            "interrupted", "timed_out", "root_pid", "root_creation_filetime", "root_exited", "root_exited_naturally", "root_exit_code",
+            "root_exit_code_signed", "read_errors", "natural", "forced_termination", "cleanup_unproven", "errors", "elapsed_ms", "accepted",
+            "runtime_ready", "qualified", "authorizes_cleanup", "progression") + tuple(n + suffix for n in ("stdout", "stderr")
+            for suffix in ("_b64", "_bytes", "_sha256", "_complete", "_truncated"))
+    contract = {"job_name": TO_JOB, "version": "1", "session_id": session_id,
+                "environment": {"MODOPS_TRIAL_QA_JOB": TO_JOB, "MODOPS_TRIAL_QA_JOB_VERSION": "1", "MODOPS_TRIAL_QA_SESSION": session_id}}
+    if (not tf_keys(outcome, keys) or outcome["schema"] != "modops.trial-qa-native-outcome.v1" or outcome["contract"] != contract
+            or any(outcome[k] != command[k] for k in ("argv", "working_directory", "environment_overrides", "limits"))
+            or not tf_strlist(outcome["argv"], 32, TF_MAX_PATH) or type(outcome["environment_overrides"]) is not dict
+            or not tf_keys(outcome["limits"], TO_LIMITS) or any(type(v) is not int for v in outcome["limits"].values())):
+        tf_fail("OUTCOME_INVALID", "native outcome is not the exact session command, contract and bounded outcome schema")
+    for key in ("started", "assigned", "resumed", "interrupted", "timed_out", "root_exited", "root_exited_naturally", "cleanup_unproven"):
+        if type(outcome[key]) is not bool:
+            tf_fail("OUTCOME_INVALID", "a native outcome flag is not a boolean")
+    if any(outcome[k] is not False for k in ("accepted", "runtime_ready", "qualified", "authorizes_cleanup")):
+        tf_fail("OUTCOME_INVALID", "native outcome claims authority")
+    reasons = ("COMPLETED", "START_FAILED", "ASSIGN_FAILED", "RESUME_FAILED", "DEADLINE_EXCEEDED", "SETTLE_TIMEOUT", "OUTPUT_LIMIT",
+               "READ_FAILURE", "WAIT_FAILED", "ACCOUNTING_FAILURE", "CANCELLED", "NATIVE_EXCEPTION")
+    if (type(outcome["reason"]) is not str or outcome["reason"] not in reasons or not tf_count(outcome["elapsed_ms"])
+            or not tf_strlist(outcome["read_errors"], 32, 8192) or not tf_strlist(outcome["errors"], 32, 8192)):
+        tf_fail("OUTCOME_INVALID", "native outcome reason, elapsed time or errors are malformed")
+    for key in ("root_pid", "root_creation_filetime", "root_exit_code"):
+        if outcome[key] is not None and not tf_count(outcome[key]):
+            tf_fail("OUTCOME_INVALID", "native outcome root identity or exit code is malformed")
+    code = outcome["root_exit_code"]
+    signed = outcome["root_exit_code_signed"]
+    if (code is None and signed is not None) or (code is not None and
+            (code > 0xffffffff or not tf_int(signed) or signed != (code - (1 << 32) if code >= (1 << 31) else code))):
+        tf_fail("OUTCOME_INVALID", "native outcome signed and unsigned exit codes disagree")
+    natural, forced = outcome["natural"], outcome["forced_termination"]
+    if (not tf_keys(natural, ("observed", "state", "active_processes", "total_processes", "job_empty"))
+            or type(natural["observed"]) is not bool or type(natural["job_empty"]) is not bool
+            or natural["state"] not in ("NOT_OBSERVED", "EMPTY", "ACTIVE", "QUERY_FAILED")
+            or any(v is not None and not tf_count(v) for v in (natural["active_processes"], natural["total_processes"]))):
+        tf_fail("OUTCOME_INVALID", "natural job accounting has malformed types")
+    if (not tf_keys(forced, ("called", "reason", "method", "api_ok", "win32_error", "accounting_after", "job_empty_after", "waited_ms"))
+            or type(forced["called"]) is not bool or type(forced["job_empty_after"]) is not bool
+            or not (forced["api_ok"] is None or type(forced["api_ok"]) is bool) or not tf_count(forced["waited_ms"])
+            or not (forced["reason"] is None or ti_is_text(forced["reason"], 128))
+            or not (forced["method"] is None or forced["method"] in ("TerminateJobObject", "TerminateProcess(suspended root)"))
+            or not (forced["win32_error"] is None or tf_count(forced["win32_error"]))
+            or forced["accounting_after"] not in ("NOT_OBSERVED", "NO_JOB", "EMPTY", "ACTIVE", "QUERY_FAILED")):
+        tf_fail("OUTCOME_INVALID", "forced job accounting has malformed types")
+    for name in ("stdout", "stderr"):
+        if (not ti_is_text(outcome[name + "_b64"], 4 * ((TO_LIMITS[name + "_bytes"] + 2) // 3))
+                or not tf_count(outcome[name + "_bytes"]) or outcome[name + "_bytes"] > TO_LIMITS[name + "_bytes"]
+                or not tf_hex(outcome[name + "_sha256"]) or type(outcome[name + "_complete"]) is not bool
+                or type(outcome[name + "_truncated"]) is not bool):
+            tf_fail("OUTCOME_INVALID", "native bounded stream capture has malformed types")
+        try:
+            raw = base64.b64decode(outcome[name + "_b64"], validate=True)
+        except (ValueError, UnicodeError):
+            tf_fail("OUTCOME_INVALID", "native stream capture is not strict base64")
+        if len(raw) != outcome[name + "_bytes"] or hashlib.sha256(raw).hexdigest() != outcome[name + "_sha256"]:
+            tf_fail("OUTCOME_INVALID", "native stream size or digest differs")
+    blockers = []
+    if outcome["reason"] != "COMPLETED":
+        blockers.append("REASON_" + outcome["reason"])
+    for key in ("started", "assigned", "resumed"):
+        if not outcome[key]:
+            blockers.append("NOT_" + key.upper())
+    if not outcome["root_exited"] or not outcome["root_exited_naturally"] or code is None:
+        blockers.append("ROOT_NOT_NATURALLY_EXITED")
+    if not natural["job_empty"]:
+        blockers.append("JOB_TREE_NOT_NATURALLY_EMPTY")
+    if forced["called"]:
+        blockers.append("FORCED_TERMINATION")
+    for name in ("stdout", "stderr"):
+        if not outcome[name + "_complete"]:
+            blockers.append(name.upper() + "_INCOMPLETE")
+        if outcome[name + "_truncated"]:
+            blockers.append(name.upper() + "_TRUNCATED")
+    for key, label in (("timed_out", "TIMED_OUT"), ("interrupted", "INTERRUPTED"), ("read_errors", "READ_ERROR"),
+                       ("errors", "NATIVE_ERRORS"), ("cleanup_unproven", "CLEANUP_UNPROVEN")):
+        if outcome[key]:
+            blockers.append(label)
+    progression = outcome["progression"]
+    if (not tf_keys(progression, ("allowed", "blockers")) or type(progression["allowed"]) is not bool
+            or not tf_strlist(progression["blockers"], 32, 128) or progression["blockers"] != blockers
+            or progression["allowed"] is not (not blockers)):
+        tf_fail("OUTCOME_INVALID", "native progression does not follow from the raw outcome")
+    if not blockers and (natural["observed"] is not True or natural["state"] != "EMPTY" or
+                         type(natural["active_processes"]) is not int or natural["active_processes"] != 0 or
+                         not tf_count(natural["total_processes"]) or natural["total_processes"] < 1 or
+                         not outcome["root_pid"] or not outcome["root_creation_filetime"]):
+        tf_fail("OUTCOME_INVALID", "native progression lacks actual natural empty-tree accounting and root identity")
+    return blockers
+
+
+def to_feedback(cap, args_dict):
+    """The exact main stage/report ordering, in process and finished BEFORE any attachment inspection."""
+    args = argparse.Namespace(**args_dict)
+    rep, run, problem = StageReport("trial-feedback"), _TfRun(), None
+    _REPORTS.append(rep)
+    try:
+        trial_feedback_guard(args)
+        tf_feedback(args, rep, run, [], [])
+    except ModopsError as exc:
+        rep.record_error(exc)
+        problem = exc
+    except BaseException as exc:
+        rep.add("UNHANDLED" if isinstance(exc, Exception) else "INTERRUPTED", "error", detail=type(exc).__name__)
+        raise
+    finally:
+        for entry in run.ledger:
+            rep.inputs[entry["path"]] = entry["sha256"]
+        _REPORTS.remove(rep)
+        rep.finished = utc_now()
+        finished = rep.to_json()
+        if getattr(args, "write_report", None) is not None:
+            run.tick()
+            args.write_report(finished)  # canonical create-only publication, not deferred to outer main
+            run.tick()
+    if problem is not None:
+        raise problem  # refusal-only report/orphan document cannot become an association
+    if getattr(args, "write_report", None) is None or str(cap["paths"]["document"]) not in rep.outputs:
+        tf_fail("ATTACHMENT_INCOMPLETE", "feedback did not publish both the document and its finished report")
+    return run, rep.outputs[str(cap["paths"]["document"])], plan_json_bytes(finished)
+
+
+def to_inspect_args(cap, args):
+    return argparse.Namespace(mo2=str(cap["target"]), target_mo2=str(cap["target"]), run_state=cap["inputs"]["run_state"]["path"],
+                              formal_baseline=cap["inputs"]["formal_baseline"]["path"], document=str(cap["paths"]["document"]),
+                              feedback_report=str(cap["paths"]["feedback_report"]), launcher_evidence_root=args.launcher_evidence_root, report=None)
+
+
+def to_checked_bindings(cap, checked):
+    inputs, binding = cap["inputs"], checked["doc"]["binding"]
+    if (checked["state_raw"] != cap["state_raw"] or checked["receipt_raw"] != cap["receipt_raw"] or checked["baseline_raw"] != cap["baseline_raw"]
+            or checked["state_sha"] != inputs["run_state"]["sha256"] or len(checked["state_raw"]) != inputs["run_state"]["bytes"]
+            or checked["receipt_sha"] != inputs["receipt"]["sha256"] or checked["receipt_bytes"] != inputs["receipt"]["bytes"]
+            or tf_key(checked["receipt_path"]) != tf_key(inputs["receipt"]["path"]) or tf_key(checked["target"]) != tf_key(cap["target"])
+            or checked["doc"]["schema"] != TF_SCHEMA_OBSERVED or checked["facts"]["observed"] is not True
+            or checked["facts"]["status"] not in TO_ATTACHED
+            or binding["profile"] != {k: cap["receipt"]["profile"][k] for k in ("name", "dir_id")}
+            or binding["profile"]["name"] != cap["profile"] or binding["formal_baseline"] != inputs["formal_baseline"]
+            or binding["admission"] != inputs["admission"] or tf_key(binding["mo2_root"]) != tf_key(cap["target"])):
+        tf_fail("ASSOCIATION_MISMATCH", "checked feedback does not bind the original captured run, receipt, baseline, target, profile and admission")
+    result_rows = [r for r in checked["doc"]["bytes_read"]["files"] if r["role"] == "launch_result"]
+    if len(result_rows) != 1 or tf_key(result_rows[0]["path"]) != tf_key(cap["paths"]["launch_dir"] / "result.json"):
+        tf_fail("ASSOCIATION_MISMATCH", "checked feedback names a result outside this exact session launch folder")
+    if checked["doc_path"] != cap["paths"]["document"] or checked["rep_path"] != cap["paths"]["feedback_report"]:
+        tf_fail("ASSOCIATION_MISMATCH", "checked feedback names another document/report pair")
+
+
+def to_association(cap, checked, records):
+    facts = checked["facts"]
+    return to_step("modops.trial-observation-association.v1", cap, links={k: records[k] for k in
+                   ("intent", "launch_intent", "launch_outcome", "feedback_intent")}, inputs=cap["inputs"],
+                   document=to_row(checked["doc_path"], checked["doc_raw"]), feedback_report=to_row(checked["rep_path"], checked["rep_raw"]),
+                   target_mo2=str(cap["target"]), profile=cap["profile"], launch_dir=str(cap["paths"]["launch_dir"]),
+                   checked={"feedback_status": facts["status"], "outer_status": facts["outer"], "original": facts["orig"],
+                            "reassessment": facts["reass"], "consistent": facts["consistent"], "incomplete_reasons": facts["reasons"],
+                            "consumer_codes": [r["code"] for r in facts["errors"]], "gap_codes": [r["code"] for r in facts["gaps"]],
+                            "leads": checked["leads"]})
+
+
+def to_close_valid(record, pin_count, natural=False):
+    if (not tf_keys(record, ("job_acquired", "accounting_before", "forced", "cleanup_proven", "pins_closed", "close_errors", "job_handle_closed"))
+            or type(record["job_acquired"]) is not bool or not (record["cleanup_proven"] is None or type(record["cleanup_proven"]) is bool)
+            or not (record["job_handle_closed"] is None or type(record["job_handle_closed"]) is bool) or not tf_count(record["pins_closed"])
+            or not tf_strlist(record["close_errors"], 32, 8192) or record["accounting_before"] not in (None, "EMPTY", "ACTIVE", "QUERY_FAILED")):
+        tf_fail("CLEANUP_UNPROVEN", "native close record is absent or malformed; handle close is not cleanup proof")
+    if record["forced"] is not None:
+        forced = record["forced"]
+        if (not tf_keys(forced, ("called", "reason", "method", "api_ok", "win32_error", "accounting_after", "job_empty_after", "waited_ms"))
+                or forced["called"] is not True or forced["reason"] != "SESSION_CLOSE" or forced["method"] != "TerminateJobObject"
+                or type(forced["api_ok"]) is not bool or not (forced["win32_error"] is None or tf_count(forced["win32_error"]))
+                or type(forced["job_empty_after"]) is not bool or not tf_count(forced["waited_ms"])
+                or forced["accounting_after"] not in ("NO_JOB", "EMPTY", "ACTIVE", "QUERY_FAILED", "NOT_OBSERVED")
+                or forced["job_empty_after"] is not (forced["accounting_after"] == "EMPTY")):
+            tf_fail("CLEANUP_UNPROVEN", "native close's forced-cleanup record is malformed")
+    if not natural:
+        return
+    if (record["job_acquired"] is not True or record["accounting_before"] != "EMPTY" or record["forced"] is not None
+            or record["cleanup_proven"] is not True or record["job_handle_closed"] is not True
+            or record["pins_closed"] != pin_count or record["close_errors"]):
+        tf_fail("CLEANUP_UNPROVEN", "natural empty-tree close and complete handle cleanup were not observed; no successful terminal")
+
+
+def to_capture_lines(checked):
+    """Reuse the bounded TI facts formatter without claiming the executing orchestration wrote nothing."""
+    lines = ti_lines(checked)
+    lines[0] = ("observe-trial-feedback: FEEDBACK_CAPTURE_CHECKED; unsigned and unauthenticated; "
+                "not runtime verification or acceptance; no state adoption")
+    lines[-2] = ("unsigned and unauthenticated evidence; this capture adopted no run state; "
+                 "the orchestration wrote separate create-only journals, feedback and association only")
+    return lines
+
+
+def to_show(lines):
+    shown = [line[:TI_MAX_LINE] for line in lines[:TI_MAX_LINES]]
+    if len(lines) > TI_MAX_LINES:
+        shown[-1] = f"output cut at {TI_MAX_LINES} lines"
+    print("\n".join(shown))
+
+
+def to_execute(args, cap, run, command, feedback_args):
+    records, phase, code, checked, session, native, pin_count = {}, "REFUSED", 1, None, None, None, 0
+    problem, child_log = None, []
+    try:
+        to_owner_recheck(cap, "before the initial intent was published")
+        records["intent"] = to_publish(run, cap["paths"]["intent"], to_initial(cap, command, feedback_args), "initial observation intent")
+        native = toolkit_sibling("trial_qa_native")  # bundled fixed module; import alone performs no native work
+        session = native.NativeSession(cap["session_id"])
+        with session:
+            entries = [{"label": k, "path": r["path"], "size": r["bytes"], "sha256": r["sha256"]}
+                       for k, r in cap["inputs"].items() if r is not None]
+            before = session.reread_bytes
+            try:
+                pins = session.pin_inputs(entries, **TO_PIN_LIMITS)
+            finally:
+                to_charge_pins(run, session, before)  # also charge a failing/partial re-read
+            pin_count = len(entries)
+            to_check_pins(run, session, pin_count)
+            to_launch_scope(run, cap["paths"]["launch_dir"], True)
+            launch = to_step("modops.trial-observation-launch-intent.v1", cap, intent=records["intent"], native=command,
+                             pins=pins, ownership=session.acquire_record)
+            to_validate_launch(launch, cap, records["intent"], command)
+            records["launch_intent"] = to_publish(run, cap["paths"]["launch_intent"], launch, "launch intent")
+            # The last recheck sits BEFORE the phase moves: an expiry with no child started ends as REFUSED, which is what it is. The freshness is never renewed.
+            to_owner_recheck(cap, "before the producer was started")
+            phase = "NATIVE_INCOMPLETE"
+            outcome = session.run_producer(command["argv"], command["working_directory"], environment_overrides=command["environment_overrides"],
+                                           timeout_seconds=TO_LIMITS["timeout_seconds"], stdout_limit=TO_LIMITS["stdout_bytes"],
+                                           stderr_limit=TO_LIMITS["stderr_bytes"], settle_seconds=TO_LIMITS["settle_seconds"])
+            run = to_fresh(run)  # native wait is over; a separate persistence/feedback-boundary budget
+            phase = "ATTACHMENT_INCOMPLETE"  # failure to retain RAW outcome is ambiguity, never success
+            records["launch_outcome"] = to_publish(run, cap["paths"]["launch_outcome"], outcome, "raw native outcome")
+            phase = "NATIVE_INCOMPLETE"
+            blockers = to_native_blockers(outcome, command, cap["session_id"])
+            if native.progression_blockers(outcome) != blockers:
+                tf_fail("OUTCOME_INVALID", "native helper and caller progression rules disagree")
+            if cap.get("owner") is not None:
+                child_log = to_child_log(outcome)  # display only, after the raw outcome was retained and its structure and bytes checked
+            if blockers:
+                problem = ModopsError("TRIALFEEDBACK_NATIVE_INCOMPLETE", ", ".join(blockers) + "; cleanup_unproven=" + str(outcome["cleanup_unproven"]))
+            else:
+                to_check_pins(run, session, pin_count)
+                phase = "ATTACHMENT_INCOMPLETE"
+                step = to_step("modops.trial-observation-feedback-intent.v1", cap, links=dict(records), feedback=feedback_args)
+                records["feedback_intent"] = to_publish(run, cap["paths"]["feedback_intent"], step, "feedback intent")
+                feedback_run, expected_doc_sha, expected_report = to_feedback(cap, feedback_args)
+                run = to_fresh(run, feedback_run)  # separate association stage, with ALL preceding path observations
+                checked = ti_capture(to_inspect_args(cap, args), run)
+                to_checked_bindings(cap, checked)
+                if checked["doc_sha"] != expected_doc_sha or checked["rep_raw"] != expected_report:
+                    tf_fail("ASSOCIATION_MISMATCH", "captured document/report bytes are not the pair this invocation published")
+                run.protected.append(("this session's launch folder", cap["paths"]["launch_dir"]))
+                to_check_pins(run, session, pin_count)
+                records["association"] = to_publish(run, cap["paths"]["association"], to_association(cap, checked, records), "checked association")
+                phase, code = TO_ATTACHED[checked["facts"]["status"]]
+    except ModopsError as exc:
+        problem = exc
+        code = 1
+    except Exception as exc:
+        if native is not None and isinstance(exc, native.TrialQaNativeError):
+            problem = ModopsError("TRIALFEEDBACK_NATIVE_" + exc.code, ti_text(exc.message, TF_CLIP))
+        else:
+            problem = ModopsError("TRIALFEEDBACK_OBSERVATION_INTERRUPTED", "source transaction raised " + type(exc).__name__ + "; no continuation")
+        code = 1
+    except BaseException:
+        # With-session cleanup has already run; surviving intent(s) are inspection-only, never automatically replayed.
+        raise
+    close = session.close_record if session is not None else None
+    if close is not None:
+        try:
+            to_close_valid(close, pin_count, phase in {p for p, _ in TO_ATTACHED.values()})
+            if close["job_acquired"] is True and (close["cleanup_proven"] is not True or close["job_handle_closed"] is not True or close["close_errors"]):
+                tf_fail("CLEANUP_UNPROVEN", "session cleanup is explicitly unproven; no continuation")
+        except ModopsError as exc:
+            phase, code, problem = "NATIVE_INCOMPLETE", 1, exc
+    if not records:
+        to_show(["observe-trial-feedback: ATTACHMENT_INCOMPLETE; initial publication absent or ambiguous; no replay; no runtime PASS"])
+        if problem:
+            raise problem
+        tf_fail("ATTACHMENT_INCOMPLETE", "initial intent was not durably captured")
+    terminal = to_step("modops.trial-observation-terminal.v1", cap, phase=phase, exit_code=code, links=dict(records), close_record=close,
+                       issue=None if problem is None else {"code": problem.code, "detail": ti_text(str(problem), TF_CLIP)})
+    try:
+        run = to_fresh(run)  # terminal persistence after observed native close, not inferred from handle release
+        records["terminal"] = to_publish(run, cap["paths"]["terminal"], terminal, "session terminal")
+    except (ModopsError, OSError) as exc:
+        to_show(["observe-trial-feedback: ATTACHMENT_INCOMPLETE; terminal absent or ambiguous; earlier evidence retained; no replay; no runtime PASS"])
+        raise ModopsError("TRIALFEEDBACK_TERMINAL_NOT_WRITTEN", "terminal publication failed; inspect the named session only") from exc
+    rep = report()
+    rep.outputs.update({r["path"]: r["sha256"] for r in records.values()})
+    to_show([f"observe-trial-feedback: {phase}; exit {code}; session {cap['session_id']}", TO_NOTE] + child_log +
+            (to_capture_lines(checked) if checked is not None and phase in {p for p, _ in TO_ATTACHED.values()} else []) +
+            ["No overall runtime PASS. Interrupted sessions are inspection-only; an explicit retry needs a fresh session id."])
+    if problem:
+        rep.record_error(problem)
+    elif code == 3:
+        rep.human("TRIAL_OBSERVATION_UNQUALIFIED", "Attached unpinned v2 diagnostics need human review; no runtime acceptance.")
+    elif code == 4:
+        rep.add("TRIAL_OBSERVATION_DEFERRED", "warn", detail="Checked feedback records owner deferral, not observation.", escalate="DEFER")
+    elif code == 1:
+        rep.add("TRIAL_OBSERVATION_RECORDED_FAIL", "error", detail="The checked original or reassessment FAIL is retained, not downgraded.")
+    return code
+
+
+def to_read_session(run, path, what):
+    to_input_scope(run, path, what)
+    if tf_plain(path, what) is None:
+        return None
+    raw = tf_read(run, path, TF_JSON_LIMIT, what, "session_artifact")
+    doc = tf_json(run, raw, what)
+    if plan_json_bytes(doc) != raw:
+        tf_fail("SESSION_INCONSISTENT", "a session artifact is not in its canonical serialization")
+    return doc, to_row(path, raw)
+
+
+def to_validate_launch(launch, cap, intent_row, command):
+    expected = to_step("modops.trial-observation-launch-intent.v1", cap, intent=intent_row, native=command,
+                       pins=launch.get("pins"), ownership={"job_name": TO_JOB, "created_new": True, "kill_on_close": True, "breakaway": False})
+    if not tf_keys(launch, expected) or plan_json_bytes(launch) != plan_json_bytes(expected):
+        tf_fail("SESSION_INCONSISTENT", "launch intent links or ownership contract differ")
+    pins = launch["pins"]
+    inputs = [(k, r) for k, r in cap["inputs"].items() if r is not None]
+    if type(pins) is not list or len(pins) != len(inputs):
+        tf_fail("SESSION_INCONSISTENT", "launch intent's captured input pins are malformed")
+    for pin, (label, row) in zip(pins, inputs):
+        if (not tf_keys(pin, ("label", "path", "reread_bytes", "size", "sha256", "links", "volume_serial", "file_index", "last_write_filetime"))
+                or pin["label"] != label or pin["path"] != row["path"] or pin["sha256"] != row["sha256"]
+                or any(not tf_count(pin[k]) for k in ("reread_bytes", "size", "links", "volume_serial", "file_index", "last_write_filetime"))
+                or pin["links"] != 1 or pin["size"] != row["bytes"] or pin["reread_bytes"] != row["bytes"]):
+            tf_fail("SESSION_INCONSISTENT", "launch intent pins do not bind the captured inputs")
+
+
+def to_inspect_session(args, cap, run, command, feedback_args):
+    # Fixed artifact names only. No NativeSession, module load, locks, command, directory listing, repair or write.
+    saved, records = {}, {}
+    for key, path in cap["paths"].items():
+        if key in ("launch_dir", "document", "feedback_report"):
+            continue
+        captured = to_read_session(run, path, "session " + key)
+        if captured is not None:
+            saved[key], records[key] = captured
+    missing = [k for k in ("intent", "launch_intent", "launch_outcome", "feedback_intent", "association", "terminal") if k not in saved]
+    # The recorded command is either the legacy one or exactly the paired hand-over variant; the variant is rebuilt from the recorded pair (spelling
+    # only, no present-day expiry) and then compared byte for byte like the legacy command. Nothing here starts or authorizes anything.
+    owner = to_recorded_owner(saved["intent"], cap) if "intent" in saved else None
+    if owner is not None:
+        argv = list(command["argv"])
+        at = argv.index("-KeepLogs")
+        argv[at:at] = to_owner_tail(owner)
+        command = dict(command, argv=argv)
+    checked, blockers = None, None
+    if "intent" in saved and plan_json_bytes(saved["intent"]) != plan_json_bytes(to_initial(cap, command, feedback_args)):
+        tf_fail("SESSION_INCONSISTENT", "initial intent differs from guarded current inputs, paths, fixed command or modes")
+    if "launch_intent" in saved:
+        if "intent" not in saved:
+            tf_fail("SESSION_INCONSISTENT", "launch intent lacks its initial intent")
+        to_validate_launch(saved["launch_intent"], cap, records["intent"], command)
+    if "launch_outcome" in saved:
+        if "launch_intent" not in saved:
+            tf_fail("SESSION_INCONSISTENT", "native outcome lacks its launch intent")
+        blockers = to_native_blockers(saved["launch_outcome"], command, cap["session_id"])
+    if "feedback_intent" in saved:
+        if blockers != []:
+            tf_fail("SESSION_INCONSISTENT", "feedback intent lacks a complete naturally drained native outcome")
+        expected = to_step("modops.trial-observation-feedback-intent.v1", cap,
+                           links={k: records[k] for k in ("intent", "launch_intent", "launch_outcome")}, feedback=feedback_args)
+        if plan_json_bytes(saved["feedback_intent"]) != plan_json_bytes(expected):
+            tf_fail("SESSION_INCONSISTENT", "feedback intent links or unpinned caller mode differ")
+    pair = [tf_plain(cap["paths"][k], "session " + k) is not None for k in ("document", "feedback_report")]
+    if all(pair) and "feedback_intent" in saved:
+        checked = ti_capture(to_inspect_args(cap, args), run)  # same inspection budget, guarded bindings checked anew
+        to_checked_bindings(cap, checked)
+    if "association" in saved:
+        if checked is None or "feedback_intent" not in saved:
+            tf_fail("SESSION_INCONSISTENT", "association lacks checked document/report/step bindings")
+        if plan_json_bytes(saved["association"]) != plan_json_bytes(to_association(cap, checked, records)):
+            tf_fail("SESSION_INCONSISTENT", "association does not follow from the freshly checked bytes and facts")
+    terminal = saved.get("terminal")
+    if terminal is not None:
+        keys = ("schema", "session_id", "phase", "exit_code", "links", "close_record", "issue", "flags", "note")
+        if (not tf_keys(terminal, keys) or terminal["schema"] != "modops.trial-observation-terminal.v1" or terminal["session_id"] != cap["session_id"]
+                or type(terminal["phase"]) is not str or terminal["phase"] not in TO_TERMINALS
+                or type(terminal["exit_code"]) is not int or terminal["exit_code"] != TO_TERMINALS[terminal["phase"]]
+                or not tf_keys(terminal["flags"], TO_FLAGS) or any(v is not False for v in terminal["flags"].values()) or terminal["note"] != TO_NOTE
+                or not (terminal["issue"] is None or (tf_keys(terminal["issue"], ("code", "detail"))
+                        and ti_is_text(terminal["issue"]["code"], 128) and ti_is_text(terminal["issue"]["detail"], TF_CLIP + 3)))):
+            tf_fail("SESSION_INCONSISTENT", "terminal schema, flags, phase, exit or issue types differ")
+        if terminal["links"] != {k: r for k, r in records.items() if k != "terminal"}:
+            tf_fail("SESSION_INCONSISTENT", "terminal links do not bind exactly the artifacts present")
+        attached = terminal["phase"] in {p for p, _ in TO_ATTACHED.values()}
+        if attached:
+            if checked is None or missing or not all(pair) or blockers != [] or terminal["issue"] is not None:
+                tf_fail("SESSION_INCONSISTENT", "an attached terminal lacks the complete checked chain")
+            if (terminal["phase"], terminal["exit_code"]) != TO_ATTACHED[checked["facts"]["status"]]:
+                tf_fail("SESSION_INCONSISTENT", "terminal status does not follow from the checked feedback")
+        if terminal["close_record"] is not None:
+            to_close_valid(terminal["close_record"], sum(r is not None for r in cap["inputs"].values()), attached)
+        elif attached:
+            tf_fail("CLEANUP_UNPROVEN", "attached terminal lacks actual close accounting")
+    run.tick()
+    tf_root_check(run)
+    tf_recheck(run)
+    if terminal is not None and terminal["phase"] in ("REFUSED", "NATIVE_INCOMPLETE", "ATTACHMENT_INCOMPLETE"):
+        label, code = terminal["phase"], 1
+    elif terminal is None or missing or not all(pair):
+        label, code = "INTERRUPTED_OR_INCOMPLETE", 3
+    else:
+        label, code = "SESSION_RECORD_ASSOCIATION_CHECKED", 0
+    cleanup = ("unavailable (not inferred)" if "launch_outcome" not in saved else
+               "raw native cleanup_unproven=" + str(saved["launch_outcome"]["cleanup_unproven"]))
+    to_show([f"observe-trial-feedback --inspect-session: {label}; consistency exit {code}, NOT runtime acceptance or a feedback verdict",
+             "missing fixed journal links: " + (", ".join(missing) if missing else "none"),
+             "feedback document/report pair: " + ("present" if all(pair) else "absent or orphan; incomplete"),
+             "native cleanup observation: " + cleanup, TO_NOTE] + (ti_lines(checked) if checked is not None else []) +
+            ["No automatic completion, attachment, repair or replay. No overall runtime PASS."])
+    return code
+
+
+def cmd_observe_trial_feedback(args):
+    observe_trial_feedback_guard(args)  # also fail closed for an in-process caller that bypassed main's guard
+    run = _TfRun()
+    try:
+        cap = to_bootstrap(args, run)
+        command = to_command(cap, run)
+        feedback_args = to_feedback_args(cap, args.launcher_evidence_root)
+        if args.inspect_session:
+            return to_inspect_session(args, cap, run, command, feedback_args)
+        return to_execute(args, cap, run, command, feedback_args)
+    except ModopsError:
+        to_show(["observe-trial-feedback: REFUSED or incomplete; no execution authority, no replay and no runtime PASS; retain existing evidence"])
+        raise
+
+
 def ini_value(data: bytes, section: str, key: str) -> str | None:
     """The last `key` in `[section]` of an INI (names case-insensitive; a ' ;' or ' #' comment after the value is dropped)."""
     current, value = None, None
@@ -8375,7 +11574,7 @@ def plan_candidates(data) -> tuple[dict, dict]:
 
 def plan_request(data) -> dict:
     _pv_obj(data, "request", ("schema", "game_runtime", "target_resolution", "required_categories", "optional_categories",
-                              "optional_dependencies", "pins", "exclude", "budgets", "search_limit"))
+                              "optional_dependencies", "pins", "exclude", "budgets", "search_limit"), ("exact_selection",))
     if data["schema"] != NEW_PLAN_REQUEST:
         _pv_fail("request.schema", f"must be {NEW_PLAN_REQUEST}")
     _pv_str(data["game_runtime"], "request.game_runtime", NEW_PLAN_RUNTIME, 32)
@@ -8388,6 +11587,10 @@ def plan_request(data) -> dict:
         _pv_fail("request", "a category is either required or optional")
     _pv_list(data["optional_dependencies"], "request.optional_dependencies", 1024, _pv_id)
     _pv_list(data["exclude"], "request.exclude", 1024, _pv_id)
+    if "exact_selection" in data:
+        _pv_list(data["exact_selection"], "request.exact_selection", 5000, _pv_id, 1)
+        if set(data["exact_selection"]) & set(data["exclude"]):
+            _pv_fail("request.exact_selection", "an explicitly required candidate cannot also be excluded")
     _pv_list(data["pins"], "request.pins", 256, lambda p, w: (_pv_obj(p, w, ("category", "candidate")), _pv_id(p["category"], f"{w}.category"),
                                                                _pv_id(p["candidate"], f"{w}.candidate")))
     pinned = [p["category"] for p in data["pins"]]
@@ -8721,10 +11924,13 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
             if cid not in cands:
                 block(code, f"{cid} is not in the catalogue")
     wanted_optional = set(req["optional_dependencies"])
+    exact = set(req["exact_selection"]) if "exact_selection" in req else None
 
     reasons, obligations, optional_skipped = {}, {}, {}
     for cid, c in sorted(cands.items()):
         reasons[cid] = plan_static_reasons(c, req)
+        if exact is not None and cid not in exact:
+            reasons[cid].append("OUTSIDE_EXACT_SELECTION: not in the requested candidate set")
         obligations[cid], optional_skipped[cid] = [], []
         for j, dep in enumerate(c["dependencies"] if c["dependencies"] != "unknown" else []):
             alts, bad = [], []
@@ -8803,6 +12009,17 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
         slot_options.append(opts + ([] if required else [None]))
         categories.append({"category": cat, "required": required, "members": members, "pinned": pins.get(cat)})
 
+    if "exact_selection" in req:
+        for cid in sorted(req["exact_selection"]):
+            if cid not in cands:
+                block("EXACT_SELECTION_UNKNOWN", f"{cid}: no candidate with this id")
+            elif reasons[cid]:
+                block("EXACT_SELECTION_INELIGIBLE", f"{cid}: {'; '.join(reasons[cid])}")
+            # Internal root obligations force every requested candidate through the same
+            # dependency/family/conflict/budget solver, not an unchecked post-search append.
+            slots.append(("$candidate:" + cid, True))
+            slot_options.append([cid] if cid in cands and not reasons[cid] else [])
+
     wanted = wanted_optional & set(cands)
     for cid in sorted(wanted):  # a requested optional dependency needs an eligible candidate that declares it
         if reasons[cid]:
@@ -8835,6 +12052,9 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
                   f"plan with different candidates (only in one: {', '.join(only_one) or 'none'}; only in the other: "
                   f"{', '.join(only_other) or 'none'}); pin or exclude one, or record a reviewed difference")
 
+    if not blocked and "exact_selection" in req and set(search["order"]) != set(req["exact_selection"]):
+        block("EXACT_SELECTION_MISMATCH", "category or dependency resolution would add candidates outside the exact desired selection")
+
     def first_difference(win, lose):
         for key in NEW_PLAN_RANK:
             a, b = cands[win]["ranking"][key], cands[lose]["ranking"][key]
@@ -8851,9 +12071,11 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
             chosen = f["chosen"]
             if kind == "slot":
                 cat = slots[idx][0]
-                slot_pick[cat] = chosen
+                if not cat.startswith("$candidate:"):
+                    slot_pick[cat] = chosen
                 if chosen is not None:
-                    why[chosen].append(f"fills category {cat} (option {f['options'].index(chosen) + 1} of {len([o for o in f['options'] if o])})")
+                    why[chosen].append("explicit exact-selection obligation" if cat.startswith("$candidate:") else
+                                       f"fills category {cat} (option {f['options'].index(chosen) + 1} of {len([o for o in f['options'] if o])})")
                 label = f"category {cat}"
             else:
                 label = f"a dependency of {search['pending'][idx][0]}"
@@ -9222,8 +12444,380 @@ def candidate_intake(data, binding: dict) -> dict:
     return out
 
 
+DISCOVERY_REQUEST_SCHEMA = "modops.candidate-discovery-request.v1"
+DISCOVERY_SCHEMA = "modops.candidate-discovery.v1"
+
+
+def discovery_request(data):
+    _pv_obj(data, "discovery request", ("schema", "id", "queries"), ("watch_mod_ids", "selections", "max_calls", "deadline_s"))
+    _pv_enum(data["schema"], "discovery request.schema", (DISCOVERY_REQUEST_SCHEMA,))
+    token = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
+    _pv_str(data["id"], "discovery request.id", token)
+    def query(q, where):
+        _pv_obj(q, where, ("id", "query"), ("count",))
+        _pv_str(q["id"], where + ".id", token)
+        _pv_str(q["query"], where + ".query", limit=200)
+        _pv_int(q.get("count", 10), where + ".count", 1, 50)
+    _pv_list(data["queries"], "discovery request.queries", 20, query)
+    if len({q["id"] for q in data["queries"]}) != len(data["queries"]):
+        _pv_fail("discovery request.queries", "query ids must be unique")
+    watch = data.get("watch_mod_ids", [])
+    _pv_list(watch, "discovery request.watch_mod_ids", 50, lambda v, w: _pv_int(v, w, 1, 2**31-1))
+    def selection(s, where):
+        _pv_obj(s, where, ("id", "mod_id", "file_id", "family", "categories"))
+        for name in ("id", "family"):
+            _pv_str(s[name], where + "." + name, token)
+        for name in ("mod_id", "file_id"):
+            _pv_int(s[name], where + "." + name, 1, 2**31-1)
+        _pv_list(s["categories"], where + ".categories", 32, lambda v, w: _pv_str(v, w, token), minimum=1)
+    selections = data.get("selections", [])
+    _pv_list(selections, "discovery request.selections", 50, selection)
+    if len({s["id"] for s in selections}) != len(selections) or len({(s["mod_id"], s["file_id"]) for s in selections}) != len(selections):
+        _pv_fail("discovery request.selections", "selection ids and mod/file pairs must be unique")
+    if not data["queries"] and not watch and not selections:
+        _pv_fail("discovery request", "needs a query, a watched mod or an explicit file selection")
+    _pv_int(data.get("max_calls", 31), "discovery request.max_calls", 1, 121)
+    _pv_int(data.get("deadline_s", 180), "discovery request.deadline_s", 10, 600)
+    return data
+
+
+def discovery_destinations(args):
+    labels = ("request", "previous") if args.previous else ("request",)
+    plan_destinations(args, labels)
+
+
+def candidate_discovery_batch(request, binding, previous, previous_binding, fetch):
+    """One bounded capture across source-specific requests; never convert source rank to a selection."""
+    _pv_obj(request, "discovery batch", ("schema", "id", "sources"), ("max_calls",))
+    _pv_id(request["id"], "discovery batch.id")
+    _pv_list(request["sources"], "discovery batch.sources", 8, lambda value, where: None, minimum=1)
+    cap = _pv_int(request.get("max_calls", 121), "discovery batch.max_calls", 1, 121)
+    if type(fetch) is not bool:
+        _pv_fail("discovery batch.fetch", "must be boolean")
+    source_ids, total = [], 0
+    for source in request["sources"]:
+        if not isinstance(source, dict) or source.get("schema") not in (
+                DISCOVERY_REQUEST_SCHEMA, "modops.github-discovery-request.v1"):
+            _pv_fail("discovery batch.sources", "requires Nexus/GitHub requests, not nested batches")
+        _pv_id(source.get("id"), "discovery batch source.id")
+        source_ids.append(source["id"])
+        if source["schema"] == DISCOVERY_REQUEST_SCHEMA:
+            discovery_request(source)
+            total += source.get("max_calls", 31)
+        else:
+            _pv_obj(source, "GitHub discovery request", ("schema", "id", "github"))
+            toolkit_sibling("candidate_sources").request_input(sys.modules[__name__], source["github"])
+            total += source["github"].get("max_calls", 11)
+    if len(set(source_ids)) != len(source_ids) or total > cap:
+        _pv_fail("discovery batch.sources", "source ids must be unique and combined call budgets must fit max_calls")
+    old = {}
+    if previous is not None:
+        if (not isinstance(previous, dict) or previous.get("schema") != "modops.candidate-discovery-batch.v1" or
+                previous.get("request_id") != request["id"]):
+            _pv_fail("previous discovery batch", "batch schema or request id differs")
+        _pv_list(previous.get("sources"), "previous discovery batch.sources", 8, lambda value, where: None)
+        for snapshot in previous["sources"]:
+            if not isinstance(snapshot, dict):
+                _pv_fail("previous discovery batch.sources", "requires source snapshots")
+            sid = _pv_id(snapshot.get("request_id"), "previous discovery batch source.id")
+            if sid in old:
+                _pv_fail("previous discovery batch.sources", "duplicate source request id")
+            old[sid] = snapshot
+        if set(old) != set(source_ids):
+            _pv_fail("previous discovery batch", "source membership changed; create a new batch chain rather than dropping retained watches")
+    # Validate every child and previous snapshot before any source is contacted.
+    planned = [candidate_discovery(s, binding, old.get(s["id"]), previous_binding, False) for s in request["sources"]]
+    out = {"schema": "modops.candidate-discovery-batch.v1", "request_id": request["id"],
+           "captured_at": utc_now(), "qualification": "unreviewed", "fetch_requested": fetch,
+           "inputs": {"request": binding, "previous": previous_binding}, "status": "PLANNED",
+           "sources": [], "records": [], "changes": [], "logical_calls": 0, "errors": [],
+           "intake": None, "intake_gaps": [], "authorizes_download": False, "authorizes_install": False}
+    stopped, observations = False, []
+    for source, draft in zip(request["sources"], planned):
+        snapshot = draft
+        if fetch and not stopped:
+            try:
+                snapshot = candidate_discovery(source, binding, old.get(source["id"]), previous_binding, True)
+            except ModopsError as exc:
+                out["errors"].append({"source": source["id"], "code": exc.code, "detail": str(exc)[:1000]})
+                stopped = True
+        out["sources"].append(snapshot)
+        out["logical_calls"] += snapshot["logical_calls"]
+        out["records"].extend({"source": source["id"], "index": index} for index in range(len(snapshot["records"])))
+        out["changes"].extend({"source": source["id"], "change": change} for change in snapshot["changes"])
+        if snapshot["errors"]:
+            out["errors"].append({"source": source["id"], "code": "SOURCE_PARTIAL", "detail": "Consult child errors; later sources deferred."})
+            stopped = True
+        selections = source.get("selections", []) if source["schema"] == DISCOVERY_REQUEST_SCHEMA else source["github"].get("selections", [])
+        if selections:
+            if snapshot.get("intake") is None or snapshot.get("intake_gaps"):
+                out["intake_gaps"].append({"source": source["id"], "reason": "Explicit selections are incomplete; no partial batch intake."})
+            else:
+                observations.append({"observation": snapshot["intake"]})
+    if observations and not out["intake_gaps"]:
+        intake = {"schema": "modops.candidate-observation-batch.v1", "id": request["id"], "sources": observations}
+        try:
+            candidate_source_intake(intake, binding)
+            out["intake"] = intake
+        except ModopsError as exc:
+            out["intake_gaps"].append({"reason": str(exc)[:1000]})
+    if fetch:
+        out["status"] = "CAPTURED" if not out["errors"] and all(s["status"] == "CAPTURED" for s in out["sources"]) else "PARTIAL"
+    return out
+
+
+def nexus_discovery_query(query, variables=None, *, budget):
+    """One credential-free GraphQL POST through the existing bounded DNS/TLS/socket/JSON reader; no redirects/retries."""
+    url = "https://api.nexusmods.com/v2/graphql"
+    host, addresses = acquire_destination(url, budget)
+    response = None
+    try:
+        budget.left()
+        response = _acq_https(url, {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": ACQ_AGENT},
+                              addresses, budget, method="POST", body=json.dumps({"query": query, "variables": variables or {}}).encode("utf-8"))
+        _acq_answer(response, host, "public Nexus discovery metadata")
+        data = _acq_json(response, host, "public Nexus discovery metadata", budget)
+        budget.left()
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise _acq_net_stop(exc, host, "Nexus discovery answer", budget) from None
+    finally:
+        if response is not None:
+            response.close()
+    if not isinstance(data, dict) or data.get("errors") or not isinstance(data.get("data"), dict):
+        raise ModopsError("DISCOVERY_NEXUS_INVALID", "public Nexus metadata is not a successful GraphQL data object", "DEFER")
+    return data["data"]
+
+
+def candidate_discovery(request, binding, previous=None, previous_binding=None, fetch=False):
+    """Read-only bounded-count source tracking. Search rank is not quality; no file is selected implicitly."""
+    if isinstance(request, dict) and request.get("schema") == "modops.candidate-discovery-batch-request.v1":
+        return candidate_discovery_batch(request, binding, previous, previous_binding, fetch)
+    if isinstance(request, dict) and request.get("schema") == "modops.github-discovery-request.v1":
+        _pv_obj(request, "GitHub discovery request", ("schema", "id", "github"))
+        _pv_id(request["id"], "GitHub discovery request.id")
+        if type(fetch) is not bool:
+            _pv_fail("discovery.fetch", "must be a boolean")
+        if fetch and os.environ.get("MODOPS_GITHUB_OFFLINE") == "1":
+            raise ModopsError("DISCOVERY_OFFLINE", "--fetch is disabled by MODOPS_GITHUB_OFFLINE=1", "DEFER")
+        snapshot = toolkit_sibling("candidate_sources").capture(
+            sys.modules[__name__], request["github"], request["id"], binding, previous, fetch)
+        snapshot.update(captured_at=utc_now(), fetch_requested=fetch,
+                        inputs={"request": binding, "previous": previous_binding},
+                        authorizes_download=False, authorizes_install=False)
+        return snapshot
+    request = discovery_request(request)
+    if type(fetch) is not bool:
+        _pv_fail("discovery.fetch", "must be a boolean")
+    old, fingerprints, pending = {}, {}, []
+    if previous is not None:
+        if (not isinstance(previous, dict) or previous.get("schema") != DISCOVERY_SCHEMA or
+                previous.get("request_id") != request["id"] or not isinstance(previous.get("records"), list) or
+                len(previous["records"]) > 50):
+            _pv_fail("previous discovery", "must be a snapshot of the same request id with at most 50 records")
+        for row in previous["records"]:
+            if not isinstance(row, dict):
+                _pv_fail("previous discovery.records", "record must be an object")
+            mid = _pv_int(row.get("mod_id"), "previous discovery.mod_id", 1, 2**31-1)
+            _pv_str(row.get("metadata_sha256"), "previous discovery.metadata_sha256", re.compile(r"[0-9a-f]{64}"))
+            if mid in old:
+                _pv_fail("previous discovery.records", "duplicate mod id")
+            old[mid] = row
+        saved = previous.get("fingerprints", {})
+        if not isinstance(saved, dict) or len(saved) > 1000:
+            _pv_fail("previous discovery.fingerprints", "must contain at most 1000 mod fingerprints")
+        for key, digest in saved.items():
+            _pv_str(key, "previous discovery fingerprint id", re.compile(r"[1-9][0-9]{0,9}"))
+            _pv_int(int(key), "previous discovery fingerprint id", 1, 2**31-1)
+            _pv_str(digest, "previous discovery fingerprint", re.compile(r"[0-9a-f]{64}"))
+            fingerprints[int(key)] = digest
+        for mid, row in old.items():
+            if mid in fingerprints and fingerprints[mid] != row["metadata_sha256"]:
+                _pv_fail("previous discovery", "record and retained fingerprint disagree")
+            fingerprints[mid] = row["metadata_sha256"]
+        if len(fingerprints) > 1000:
+            _pv_fail("previous discovery", "combined record/fingerprint state exceeds 1000 mods")
+        pending = previous.get("unobserved_mod_ids", [])
+        _pv_list(pending, "previous discovery.unobserved_mod_ids", 1000, lambda v, w: _pv_int(v, w, 1, 2**31-1))
+    out = {"schema": DISCOVERY_SCHEMA, "request_id": request["id"], "captured_at": utc_now(),
+           "qualification": "unreviewed", "status": "PLANNED", "fetch_requested": fetch,
+           "inputs": {"request": binding, "previous": previous_binding}, "logical_calls": 0,
+           "queries": [], "records": [], "changes": [], "unobserved_mod_ids": [], "errors": [],
+           "fingerprints": {str(k): v for k, v in fingerprints.items()}, "omitted_mod_ids": [],
+           "intake": None, "intake_gaps": [], "authorizes_download": False, "authorizes_install": False,
+           "limits": {"calls": request.get("max_calls", 31), "mods": 50, "snapshot_bytes": NEW_PLAN_INPUT_LIMIT,
+                      "response_bytes": ACQ_JSON_LIMIT, "response_deadline_s": 30, "deadline_s": request.get("deadline_s", 180)},
+           "notes": ["Nexus public metadata only; no keys, login, download or installation.",
+                     "Search order/popularity are discovery hints, never quality or performance scores.",
+                     "Absent search results are not removals; previously observed ids remain watched.",
+                     "Each logical call is one bounded credential-free POST; no redirect or automatic retry.",
+                     "Raw normalized public payloads are UTF-8 JSON encoded as base64, not original HTTP bytes."]}
+    if not fetch:
+        out["unobserved_mod_ids"] = list(dict.fromkeys(pending + request.get("watch_mod_ids", []) +
+                                                       [s["mod_id"] for s in request.get("selections", [])] + sorted(fingerprints)))[:1000]
+        return out
+    if os.environ.get("MODOPS_NEXUS_OFFLINE") == "1":
+        raise ModopsError("DISCOVERY_OFFLINE", "--fetch is disabled by MODOPS_NEXUS_OFFLINE=1", "DEFER")
+    nexus_mcp = toolkit_sibling("nexus_mcp")  # absolute bundled path, not ambient sys.path
+    overall = _AcqBudget(request.get("deadline_s", 180), "Nexus discovery")
+    def call(func, params):
+        if out["logical_calls"] >= out["limits"]["calls"]:
+            raise ModopsError("DISCOVERY_CALL_LIMIT", "source query budget exhausted; narrow the request or refresh again", "DEFER")
+        out["logical_calls"] += 1
+        budget = _AcqBudget(30, "Nexus discovery response", within=overall)
+        budget.left()
+        return func(params, query_fn=lambda q, v=None: nexus_discovery_query(q, v, budget=budget))
+    def problem(exc, subject):
+        # repr escapes control characters; no credentials are used by these three public v2 operations.
+        out["errors"].append({"subject": subject, "code": getattr(exc, "code", "DISCOVERY_SOURCE_ERROR"),
+                              "detail": repr(exc)[:1000]})
+    mids = list(dict.fromkeys(pending + [s["mod_id"] for s in request.get("selections", [])] +
+                            request.get("watch_mod_ids", []) + sorted(fingerprints)))
+    matches = collections.defaultdict(list)
+    for query in request["queries"]:
+        try:
+            page = call(nexus_mcp.search_mods, {"query": query["query"], "count": query.get("count", 10)})
+            if not isinstance(page, dict) or not isinstance(page.get("mods"), list):
+                raise ValueError("malformed search page")
+            ids = []
+            for mod in page["mods"]:
+                mid = _pv_int(mod.get("modId"), "Nexus search.modId", 1, 2**31-1)
+                if mid not in mids:
+                    mids.append(mid)
+                ids.append(mid)
+                if query["id"] not in matches[mid]:
+                    matches[mid].append(query["id"])
+            out["queries"].append({"id": query["id"], "query": query["query"], "total": page.get("total"), "mod_ids": ids})
+        except Exception as exc:
+            problem(exc, "query:" + query["id"])
+            break  # do not continue hammering a failed/rate-limited source
+    out["omitted_mod_ids"], mids = mids[1000:], mids[:1000]
+    out["fingerprints"] = {str(mid): fingerprints[mid] for mid in mids if mid in fingerprints}
+    records = {}
+    for mid in mids[:50]:
+        if out["errors"]:
+            break
+        try:
+            mod = call(nexus_mcp.mod_info, {"mod_id": mid})
+            if not isinstance(mod, dict) or type(mod.get("modId")) is not int or mod["modId"] != mid:
+                raise ValueError("source returned another mod identity")
+            files = call(nexus_mcp.mod_files, {"mod_id": mid}) if mod.get("status") == "published" else {
+                "mod_id": mid, "files": [], "hidden_old_files": 0}
+            if files.get("mod_id") != mid or not isinstance(files.get("files"), list):
+                raise ValueError("source returned another file-list identity")
+            payload = json.dumps({"mod": mod, "files": files}, ensure_ascii=False, sort_keys=True,
+                                 separators=(",", ":"), allow_nan=False).encode("utf-8")
+            # Popularity counters are deliberately excluded from change/rereview decisions.
+            stable = {"mod": {k: v for k, v in mod.items() if k not in ("endorsements", "downloads")}, "files": files}
+            digest = hashlib.sha256(json.dumps(stable, ensure_ascii=False, sort_keys=True,
+                                              separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+            row = {"mod_id": mid, "url": f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}",
+                   "query_ids": matches[mid], "metadata_sha256": digest, "payload_sha256": hashlib.sha256(payload).hexdigest(),
+                   "payload_json_base64": base64.b64encode(payload).decode("ascii"),
+                   "review_required": True, "available": mod.get("status") == "published"}
+            out["records"].append(row)
+            # Keep room for the remaining envelope/intake. Never emit a snapshot the bounded reader cannot consume.
+            if len(plan_json_bytes(out)) > NEW_PLAN_INPUT_LIMIT // 2:
+                out["records"].pop()
+                raise ModopsError("DISCOVERY_SIZE_LIMIT", "snapshot metadata reached its byte budget", "DEFER")
+            records[mid] = (mod, files)
+            prior = fingerprints.get(mid)
+            kind = "new" if prior is None else "changed" if prior != digest else "unchanged"
+            out["changes"].append({"mod_id": mid, "kind": kind, "previous_sha256": prior,
+                                   "current_sha256": digest, "available": row["available"]})
+            out["fingerprints"][str(mid)] = digest
+        except Exception as exc:
+            problem(exc, "mod:" + str(mid))
+            break
+    out["unobserved_mod_ids"] = [mid for mid in mids if mid not in records]
+    entries = []
+    for selection in request.get("selections", []):
+        mid = selection["mod_id"]
+        if mid not in records:
+            out["intake_gaps"].append({"id": selection["id"], "reason": "mod was not observed in this capture"})
+            continue
+        mod, files = records[mid]
+        # Only the minimal original intake fields are projected. Full public text remains losslessly encoded above.
+        entry = {k: selection[k] for k in ("family", "categories")}
+        intake_files = {"mod_id": mid, "files": [{k: f.get(k) for k in ("fileId", "version", "category", "date", "archive", "url")}
+                                                 for f in files["files"]]}
+        entry.update(file_id=selection["file_id"], mod={k: mod.get(k) for k in ("modId", "name", "status", "url")}, files=intake_files)
+        entries.append(entry)
+    if entries and not out["intake_gaps"]:
+        intake = {"schema": "modops.nexus-candidate-observations.v1", "id": request["id"],
+                  "observed_on": datetime.datetime.now(datetime.timezone.utc).date().isoformat(), "entries": entries}
+        try:
+            # Reuse the real intake rules; do not guess a filename, file variant, compatibility or archive hash.
+            candidate_intake(intake, binding)
+            out["intake"] = intake
+        except ModopsError as exc:
+            out["intake_gaps"].append({"reason": str(exc)})
+    out["status"] = "PARTIAL" if out["errors"] or out["unobserved_mod_ids"] or out["omitted_mod_ids"] else "CAPTURED"
+    return out
+
+
+def cmd_discover_candidates(args):
+    if not hasattr(args, "write_out"):
+        discovery_destinations(args)
+    request, binding = plan_input(args.request, "discovery request")
+    report().inputs[str(args.request)] = binding["sha256"]
+    previous = previous_binding = None
+    if args.previous:
+        previous, previous_binding = plan_input(args.previous, "previous discovery", allow_null=True)
+        report().inputs[str(args.previous)] = previous_binding["sha256"]
+    snapshot = candidate_discovery(request, binding, previous, previous_binding, args.fetch)
+    # This also rejects malformed provider strings before publishing an unreadable follow-up input.
+    plan_input(args.out, "discovery output", allow_null=True, data=plan_json_bytes(snapshot))
+    args.write_out(snapshot)
+    report().sections["discovery"] = snapshot
+    report().output(args.out)
+    report().human("DISCOVERY_REVIEW_REQUIRED",
+                   "source capture only: review candidate facts and actual archives; no quality, compatibility or runtime approval")
+    if snapshot["status"] in ("PLANNED", "PARTIAL"):
+        report().add("DISCOVERY_INCOMPLETE", "warn", str(args.out), "capture is not complete; inspect errors and pending ids", escalate="DEFER")
+    print(f"{snapshot['status']}: {len(snapshot['records'])} observed mods; {len(snapshot['changes'])} change records -> {args.out}")
+
+
 def candidate_intake_destinations(args):
     plan_destinations(args, ("observations",))
+
+
+def candidate_source_intake(data, binding):
+    """Import source-specific observations, or a bounded cross-source envelope, never review them."""
+    sources = toolkit_sibling("candidate_sources")
+    if isinstance(data, dict) and data.get("schema") == "modops.candidate-discovery-batch.v1":
+        if (data.get("intake_gaps") or not isinstance(data.get("intake"), dict) or
+                data["intake"].get("schema") != "modops.candidate-observation-batch.v1"):
+            raise ModopsError("DISCOVERY_SELECTION_REQUIRED", "batch has no complete explicit selection intake", "NEEDS_HUMAN")
+        data = data["intake"]
+    if isinstance(data, dict) and data.get("schema") == "modops.candidate-observation-batch.v1":
+        _pv_obj(data, "observation batch", ("schema", "id", "sources"))
+        _pv_id(data["id"], "observation batch.id")
+        _pv_list(data["sources"], "observation batch.sources", 32,
+                 lambda value, where: _pv_obj(value, where, ("observation",)), minimum=1)
+        candidates = []
+        for row in data["sources"]:
+            observation = row["observation"]
+            if not isinstance(observation, dict) or observation.get("schema") not in (
+                    DISCOVERY_SCHEMA, sources.SCHEMA, sources.OBSERVATIONS, "modops.nexus-candidate-observations.v1"):
+                _pv_fail("observation batch.sources", "requires non-nested Nexus/GitHub observations or snapshots")
+            candidates.extend(candidate_source_intake(observation, binding)["candidates"])
+        catalogue = {"schema": NEW_PLAN_CANDIDATES,
+                     "catalogue": {"id": data["id"], "qualification": "unreviewed", "reviewed_on": "unknown",
+                                   "evidence": ["Cross-source capture SHA256 " + binding["sha256"] +
+                                                "; metadata only, no rights or compatibility approval"]},
+                     "candidates": candidates}
+        plan_candidates(catalogue)  # collisions refuse the whole batch; never silently prefer a source
+        return catalogue
+    if isinstance(data, dict) and data.get("schema") in (DISCOVERY_SCHEMA, sources.SCHEMA):
+        if not isinstance(data.get("intake"), dict) or data.get("intake_gaps"):
+            raise ModopsError("DISCOVERY_SELECTION_REQUIRED", "snapshot has no complete explicit selections; inspect intake_gaps", "NEEDS_HUMAN")
+        expected = sources.OBSERVATIONS if data["schema"] == sources.SCHEMA else "modops.nexus-candidate-observations.v1"
+        if data["intake"].get("schema") != expected:
+            _pv_fail("discovery intake", "source and observation schema differ")
+        data = data["intake"]  # keep complete snapshot/batch binding
+    return (sources.intake(sys.modules[__name__], data, binding)
+            if isinstance(data, dict) and data.get("schema") == sources.OBSERVATIONS
+            else candidate_intake(data, binding))
 
 
 def cmd_candidate_intake(args):
@@ -9231,10 +12825,299 @@ def cmd_candidate_intake(args):
         candidate_intake_destinations(args)
     data, binding = plan_input(args.observations, "observations", allow_null=True)
     report().inputs[str(args.observations)] = binding["sha256"]
-    catalogue = candidate_intake(data, binding)
+    catalogue = candidate_source_intake(data, binding)
     args.write_out(catalogue)
     report().human("CATALOGUE_UNREVIEWED", "captured identities only; complete evidence review before planning any installation")
     print(f"{args.out}: {len(catalogue['candidates'])} unreviewed candidates; planner will BLOCK, nothing acquired or installed")
+
+
+# ---------------------------------------------------------------- review-candidates
+
+def candidate_review_destinations(args):
+    try:
+        toolkit_sibling("candidate_review").destinations(sys.modules[__name__], args)
+    except ModopsError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise ModopsError("CANDIDATE_REVIEW_DESTINATION", "Review destinations could not be safely established (" + type(exc).__name__ + ")",
+                          "NEEDS_HUMAN") from None
+
+
+def cmd_review_candidates(args):
+    try:
+        return toolkit_sibling("candidate_review").run(sys.modules[__name__], args)
+    except ModopsError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise ModopsError("CANDIDATE_REVIEW_INVALID", "Review metadata could not be safely processed (" + type(exc).__name__ + ")",
+                          "NEEDS_HUMAN") from None
+
+
+def cmd_prepare_candidate_review(args):
+    try:
+        return toolkit_sibling("candidate_review").prepare(sys.modules[__name__], args)
+    except ModopsError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise ModopsError("CANDIDATE_REVIEW_INVALID", "Review draft could not be safely prepared (" + type(exc).__name__ + ")",
+                          "NEEDS_HUMAN") from None
+
+
+def candidate_research_destinations(args):
+    try:
+        toolkit_sibling("candidate_research").destinations(sys.modules[__name__], args)
+    except ModopsError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise ModopsError("CANDIDATE_RESEARCH_DESTINATION", "Research destinations could not be safely established (" + type(exc).__name__ + ")",
+                          "NEEDS_HUMAN") from None
+
+
+def cmd_research_candidates(args):
+    try:
+        return toolkit_sibling("candidate_research").run(sys.modules[__name__], args)
+    except ModopsError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise ModopsError("CANDIDATE_RESEARCH_INVALID", "Author-source research could not be safely processed (" + type(exc).__name__ + ")",
+                          "NEEDS_HUMAN") from None
+
+
+# ---------------------------------------------------------------- compose-candidates
+
+def composition_destinations(args):
+    plan_destinations(args, ("base", "addon", "request"))
+
+
+def compose_candidates(base, addon, request, bindings):
+    """Select exact source rows, never silently merge colliding identities or inherit catalogue approval."""
+    base_meta, base_rows = plan_candidates(base)
+    addon_meta, addon_rows = plan_candidates(addon)
+    _pv_obj(request, "composition request", ("schema", "id", "base_sha256", "addon_sha256", "base_ids", "addon_ids"))
+    _pv_enum(request["schema"], "composition request.schema", ("modops.candidate-composition-request.v1",))
+    _pv_id(request["id"], "composition request.id")
+    rows = []
+    for label, available in (("base", base_rows), ("addon", addon_rows)):
+        expected = _pv_str(request[label + "_sha256"], "composition request." + label + "_sha256", re.compile(r"[0-9a-f]{64}"))
+        if expected != bindings[label]["sha256"]:
+            raise ModopsError("COMPOSITION_SOURCE_CHANGED", label + " catalogue no longer matches the composition decision")
+        _pv_list(request[label + "_ids"], "composition request." + label + "_ids", 5000, _pv_id)
+        for cid in request[label + "_ids"]:
+            if cid not in available:
+                _pv_fail("composition request." + label + "_ids", cid + " is not present in that source")
+            rows.append(available[cid])
+    result = {"schema": NEW_PLAN_CANDIDATES,
+              "catalogue": {"id": request["id"], "qualification": "unreviewed", "reviewed_on": "unknown",
+                            "evidence": ["Composition request SHA256 " + bindings["request"]["sha256"],
+                                         "Base catalogue SHA256 " + bindings["base"]["sha256"] + "; qualification " + base_meta["qualification"],
+                                         "Addon catalogue SHA256 " + bindings["addon"]["sha256"] + "; qualification " + addon_meta["qualification"],
+                                         "Rows are copied unchanged; combined compatibility and catalogue approval are not inherited"]},
+              "candidates": sorted(rows, key=lambda c: c["id"])}
+    plan_candidates(result)
+    return result
+
+
+def cmd_compose_candidates(args):
+    if not hasattr(args, "write_out"):
+        composition_destinations(args)
+    values, bindings = {}, {}
+    for label in ("base", "addon", "request"):
+        values[label], bindings[label] = plan_input(getattr(args, label), "composition " + label)
+        report().inputs[str(getattr(args, label))] = bindings[label]["sha256"]
+    result = compose_candidates(values["base"], values["addon"], values["request"], bindings)
+    plan_input(args.out, "composed catalogue", data=plan_json_bytes(result))
+    args.write_out(result)
+    report().human("COMPOSITION_UNREVIEWED", "Exact candidate rows composed; combined catalogue still needs evidence review before planning installation")
+    print(f"{args.out}: {len(result['candidates'])} source-bound candidates, unreviewed; nothing installed")
+
+
+# ---------------------------------------------------------------- plan-candidate-lifecycle
+
+def lifecycle_destinations(args):
+    plan_destinations(args, ("before", "after", "request"))
+
+
+def candidate_lifecycle(before, after, request, bindings):
+    """Compare declared selections, never infer installed state or authorize live replacement."""
+    old_cat, old_all = plan_candidates(before)
+    new_cat, new_all = plan_candidates(after)
+    _pv_obj(request, "lifecycle request", ("schema", "id", "before_ids", "after_ids", "game_runtime", "save_policy"))
+    _pv_enum(request["schema"], "lifecycle request.schema", ("modops.candidate-lifecycle-request.v1",))
+    _pv_id(request["id"], "lifecycle request.id")
+    _pv_str(request["game_runtime"], "lifecycle request.game_runtime", NEW_PLAN_RUNTIME, 32)
+    _pv_enum(request["save_policy"], "lifecycle request.save_policy", ("new-game", "existing-saves"))
+    for field, catalogue in (("before_ids", old_all), ("after_ids", new_all)):
+        _pv_list(request[field], "lifecycle request." + field, 5000, _pv_id)
+        if len(set(request[field])) != len(request[field]) or any(cid not in catalogue for cid in request[field]):
+            _pv_fail("lifecycle request." + field, "requires unique ids present in the corresponding catalogue")
+    old = {cid: old_all[cid] for cid in request["before_ids"]}
+    new = {cid: new_all[cid] for cid in request["after_ids"]}
+    issues, operations = [], []
+    def issue(code, candidate, detail):
+        issues.append({"code": code, "candidate": candidate, "detail": detail})
+    def identity(c):
+        # Version equality alone does not establish identical content or install choices.
+        return {k: c[k] for k in ("version", "source", "install")}
+    changed_old = {cid for cid in old if cid not in new or identity(old[cid]) != identity(new[cid])}
+    changed_new = {cid for cid in new if cid not in old or identity(new[cid]) != identity(old[cid])}
+    removed, added = set(old) - set(new), set(new) - set(old)
+    for cid in sorted(set(old) & set(new)):
+        if cid in changed_new:
+            operations.append({"action": "replace-bytes", "before": [cid], "after": [cid],
+                               "family": new[cid]["family"], "lineage": "unproven", "carry_over": False})
+    families = sorted({old[cid]["family"] for cid in removed} | {new[cid]["family"] for cid in added})
+    for family in families:
+        prior = sorted(cid for cid in removed if old[cid]["family"] == family)
+        desired = sorted(cid for cid in added if new[cid]["family"] == family)
+        operations.append({"action": "replace-family" if prior and desired else "remove" if prior else "add",
+                           "before": prior, "after": desired, "family": family,
+                           "lineage": "unproven", "carry_over": False})
+    if old_cat["qualification"] != "owner-reviewed" or new_cat["qualification"] != "owner-reviewed":
+        issue("CATALOGUE_UNREVIEWED", None, "Both catalogues need independent fact review; source capture is insufficient.")
+    for cid, c in sorted(new.items()):
+        if c["ranking"] == "unreviewed":
+            issue("RANKING_UNREVIEWED", cid, "No evidence-backed selection assessment is present.")
+        if c["source"]["sha256"] == "unknown" or c["source"]["hash_trust"] == "unverified":
+            issue("ARCHIVE_UNVERIFIED", cid, "Archive identity is not verified.")
+        if c["cost"] != "free" or c["rights"]["acquire"] != "allowed":
+            issue("ACQUISITION_UNRESOLVED", cid, "Free acquisition rights are not established.")
+        if c["runtime"]["status"] == "unknown" or request["game_runtime"] not in c["runtime"]["supports"]:
+            issue("RUNTIME_UNRESOLVED", cid, "Target runtime support is not established.")
+        if c["skse"]["status"] == "unknown":
+            issue("SKSE_UNRESOLVED", cid, "Native plugin compatibility remains unresolved.")
+        for field in ("dependencies", "conflicts", "generators"):
+            if c[field] == "unknown":
+                issue(field.upper() + "_UNKNOWN", cid, "Unknown metadata cannot be treated as an empty list.")
+        if isinstance(c["dependencies"], list):
+            for dep in c["dependencies"]:
+                present = [r["id"] for r in dep["any_of"] if r["id"] in new and new[r["id"]]["version"] == r["version"]]
+                if not present and dep["kind"] == "required":
+                    issue("DEPENDENCY_BROKEN", cid, {"alternatives": dep["any_of"], "reason": dep["reason"]})
+        if isinstance(c["conflicts"], list):
+            for conflict in c["conflicts"]:
+                hits = sorted(other for other, target in new.items() if other != cid and
+                              (conflict.get("candidate") == other or conflict.get("family") == target["family"]))
+                if hits:
+                    issue("CONFLICT_PRESENT", cid, {"with": hits, "reason": conflict["reason"]})
+    # Invalidate dependent patches transitively, including dependencies in the old graph.
+    metadata_changed = {cid for cid in set(old) & set(new) if old[cid] != new[cid]}
+    impacted = changed_old | changed_new | metadata_changed
+    while True:
+        extra = {cid for catalogue in (old, new) for cid, c in catalogue.items()
+                 if isinstance(c["dependencies"], list) and any(
+                     ref["id"] in impacted for dep in c["dependencies"] for ref in dep["any_of"])}
+        if extra <= impacted:
+            break
+        impacted |= extra
+    generators = set()
+    for catalogue in (old, new):
+        for cid, c in catalogue.items():
+            if cid in impacted:
+                if c["generators"] == "unknown":
+                    issue("REGENERATION_UNKNOWN", cid, "Changed or dependent candidate has no generator inventory.")
+                else:
+                    generators.update(c["generators"])
+                if c["skse"]["plugins"] is not False:
+                    issue("NATIVE_REVIEW_REQUIRED", cid, "Native presence or compatibility requires independent review before a live operation.")
+    if operations and request["save_policy"] == "existing-saves":
+        issue("SAVE_MIGRATION_UNPROVEN", None, "No save compatibility is inferred from family, version or lineage. Preserve formal saves; use a new-game trial.")
+    if operations:
+        issue("LIVE_PLAN_REVIEW_REQUIRED", None, "Bind an actual inventory, snapshot and rollback plan before any live removal or replacement.")
+    return {"schema": "modops.candidate-lifecycle.v1", "id": request["id"], "inputs": bindings,
+            "status": "BLOCKED" if issues else "REVIEW_REQUIRED", "issues": issues, "operations": operations,
+            "impacted_candidates": sorted(impacted), "metadata_changed": sorted(metadata_changed), "regenerate": sorted(generators),
+            "save_policy": request["save_policy"], "authorizes_live_write": False, "authorizes_save_migration": False,
+            "next_steps": ["review evidence and resolve issues", "bind live inventory and snapshot/rollback plan",
+                           "independent high-risk plan review", "install in isolated new-game trial",
+                           "regenerate affected outputs", "runtime and protection verification"],
+            "notes": ["Catalogue selection is declared state, not an observed MO2 inventory.",
+                      "Family equivalence never proves same lineage; no automatic carry-over or deletion.",
+                      "No archive, profile, save, generator or game is changed by this plan."]}
+
+
+def cmd_plan_candidate_lifecycle(args):
+    if not hasattr(args, "write_out"):
+        lifecycle_destinations(args)
+    values, bindings = {}, {}
+    for name in ("before", "after", "request"):
+        values[name], bindings[name] = plan_input(getattr(args, name), "lifecycle " + name)
+        report().inputs[str(getattr(args, name))] = bindings[name]["sha256"]
+    result = candidate_lifecycle(values["before"], values["after"], values["request"], bindings)
+    plan_input(args.out, "lifecycle output", allow_null=True, data=plan_json_bytes(result))
+    args.write_out(result)
+    report().sections["candidate_lifecycle"] = result
+    report().output(args.out)
+    report().human("LIFECYCLE_REVIEW_REQUIRED", "Non-executing lifecycle proposal; no replacement or save migration authorized")
+    print(f"{result['status']}: {len(result['operations'])} proposed changes, {len(result['issues'])} issues -> {args.out}")
+
+
+def lifecycle_trial_destinations(args):
+    labels = ("before", "after", "lifecycle_request", "request")
+    catalogue_out = getattr(args, "catalogue_out", None)
+    namespace = getattr(args, "namespace", None)
+    if bool(catalogue_out) != bool(namespace):
+        raise ModopsError("LIFECYCLE_NAMESPACE_ARGUMENTS", "--catalogue-out and --namespace must be provided together")
+    if catalogue_out:
+        _pv_str(namespace, "lifecycle namespace", re.compile(r"[a-z0-9][a-z0-9_-]{0,39}"), 40)
+        plan_destinations(args, labels + ("catalogue_out",))
+        secondary = argparse.Namespace(**vars(args))
+        secondary.request_out, secondary.out, secondary.report = args.out, catalogue_out, None
+        plan_destinations(secondary, labels + ("request_out",))
+        args.write_catalogue = secondary.write_out
+    else:
+        plan_destinations(args, labels)
+
+
+def cmd_prepare_lifecycle_trial(args):
+    """Derive a normal planner request for a separate new-game trial, not a live replacement recipe."""
+    if not hasattr(args, "write_out"):
+        lifecycle_trial_destinations(args)
+    values, bindings = {}, {}
+    for label in ("before", "after", "lifecycle_request", "request"):
+        values[label], bindings[label] = plan_input(getattr(args, label), "lifecycle trial " + label)
+        report().inputs[str(getattr(args, label))] = bindings[label]["sha256"]
+    lifecycle = candidate_lifecycle(values["before"], values["after"], values["lifecycle_request"],
+                                    {"before": bindings["before"], "after": bindings["after"], "request": bindings["lifecycle_request"]})
+    template = plan_request(values["request"])
+    desired = values["lifecycle_request"]["after_ids"]
+    if lifecycle["save_policy"] != "new-game" or not desired:
+        raise ModopsError("LIFECYCLE_TRIAL_SCOPE", "a separate trial requires new-game policy and a nonempty desired selection", "NEEDS_HUMAN")
+    if template["game_runtime"] != values["lifecycle_request"]["game_runtime"]:
+        raise ModopsError("LIFECYCLE_RUNTIME_MISMATCH", "lifecycle and planner template target different game runtimes")
+    if "exact_selection" in template and set(template["exact_selection"]) != set(desired):
+        raise ModopsError("LIFECYCLE_SELECTION_MISMATCH", "existing exact-selection constraint disagrees with the desired lifecycle selection")
+    if any(pin["candidate"] not in desired for pin in template["pins"]) or set(template["exclude"]) & set(desired):
+        raise ModopsError("LIFECYCLE_SELECTION_MISMATCH", "template pins/exclusions disagree with the desired selection")
+    derived = dict(template, exact_selection=sorted(desired))
+    plan_request(derived)
+    plan_input(args.out, "derived trial request", data=plan_json_bytes(derived))
+    namespaced = None
+    if getattr(args, "catalogue_out", None):
+        # Duplicate the desired archive installations into fresh folder labels instead of
+        # reusing/modifying the producing trial's mods. Source identities and facts are unchanged.
+        catalogue = json.loads(json.dumps(values["after"]))
+        mappings = []
+        for candidate in catalogue["candidates"]:
+            label = "ModOps." + args.namespace + "." + hashlib.sha256(candidate["id"].encode("utf-8")).hexdigest()[:32]
+            _pv_file_name(label, "namespaced candidate folder")
+            mappings.append({"id": candidate["id"], "before": candidate["name"], "after": label})
+            candidate["name"] = label
+        # Preserve even a full evidence list; namespace provenance is carried by the bound preparation report.
+        plan_candidates(catalogue)  # approval is preserved, never upgraded; all original evidence retained
+        _, cat_binding = plan_input(args.catalogue_out, "namespaced catalogue", data=plan_json_bytes(catalogue))
+        args.write_catalogue(catalogue)
+        namespaced = {"namespace": args.namespace, "binding": cat_binding, "folders": mappings,
+                      "qualification": catalogue["catalogue"]["qualification"], "changes": "folder-labels-only"}
+    args.write_out(derived)
+    report().sections["lifecycle_trial"] = {"schema": "modops.lifecycle-trial-preparation.v1", "inputs": bindings,
+                                           "scope": "separate-new-game-trial", "desired_ids": sorted(desired),
+                                           "lifecycle": lifecycle, "namespaced_catalogue": namespaced,
+                                           "authorizes_live_replacement": False,
+                                           "authorizes_install": False, "authorizes_save_migration": False,
+                                           "next_command": "plan-new-modlist"}
+    report().add("LIFECYCLE_REQUEST_PREPARED", "info", str(args.out),
+                 "only a request was derived; ordinary planner/acquisition/installation checks still apply, original profiles remain untouched")
+    print(f"{args.out}: exact {len(desired)}-candidate new-game trial request; no replacement, installation or save mutation")
 
 
 # ---------------------------------------------------------------- acquire-new-modlist
@@ -9503,8 +13386,8 @@ class _AcqConnection(http.client.HTTPSConnection):
         raise error
 
 
-def _acq_https(url: str, headers: dict, addresses: list[str], budget) -> _AcqResponse:
-    """GET through http.client's own parsing on a budgeted socket. close() closes the response, the connection and the
+def _acq_https(url: str, headers: dict, addresses: list[str], budget, *, method="GET", body=None) -> _AcqResponse:
+    """GET (or a fixed-endpoint POST) through http.client's own parsing on a budgeted socket. close() closes the response, the connection and the
     socket, also when http.client had already handed the connection to the response."""
     parts = urllib.parse.urlsplit(url)
     conn = _AcqConnection(parts.hostname, addresses, budget)
@@ -9518,7 +13401,13 @@ def _acq_https(url: str, headers: dict, addresses: list[str], budget) -> _AcqRes
             if conn.acq_sock is not None:
                 conn.acq_sock.close_all()
     try:
-        conn.request("GET", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""), headers=headers)
+        target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        if method == "GET" and body is None:
+            conn.request("GET", target, headers=headers)  # existing GET transport/call contract unchanged
+        elif method == "POST" and isinstance(body, bytes):
+            conn.request("POST", target, body=body, headers=headers)
+        else:
+            raise ValueError("bounded transport supports GET or an explicit byte-body POST only")
         resp = conn.getresponse()
     except BaseException:
         close()
@@ -10737,9 +14626,11 @@ class _NiLimits:
         self.deadline, self.reserve = args.deadline_s, args.min_free_mib << 20
 
 
-def ni_stage(item: dict, cand: dict, sel: dict, archive: Path, work: Path, n: int, lim, runtime: str, install_id: str) -> dict:
+def ni_stage(item: dict, cand: dict, sel: dict, archive: Path, work: Path, n: int, lim, runtime: str, install_id: str, inline=None) -> dict:
     """Extract one verified archive under work, build its new mod folder in work/stage-<n> exactly as the plan says (FOMOD
-    answers or the one Data root), add meta.ini, and check paths, SKSE DLLs and plugin headers. Returns its record."""
+    answers or the one Data root), add meta.ini, and check paths, SKSE DLLs and plugin headers. Returns its record. With an explicit
+    inline-plugin intent (inline) the exact bound overlay plugins of this mod take no plugin slot of their own in the declared-count
+    check (the same-name plugin of their source holds it); every other plugin counts as always, and ni_load_order proves the pairs."""
     where = item["archive"]
     x, stage = work / f"x{n}", work / f"s{n}"
     before = sha256_file(archive)
@@ -10802,8 +14693,10 @@ def ni_stage(item: dict, cand: dict, sel: dict, archive: Path, work: Path, n: in
     if bool(skse) != cand["skse"]["plugins"]:
         ni_fail("INSTALL_SKSE_MISMATCH", f"{where}: the candidate says skse.plugins {cand['skse']['plugins']}, but the installed "
                 f"files have {len(skse)} SKSE plugin DLLs")
-    light = sum(p["light"] for p in plugins if p["name"].casefold() not in {b.casefold() for b in BASE_MASTERS})
-    full = sum(not p["light"] for p in plugins if p["name"].casefold() not in {b.casefold() for b in BASE_MASTERS})
+    slots = toolkit_sibling("localization_inline_intent").additional_plugins(
+        sys.modules[__name__], inline["plugins"] if inline is not None else None, item["id"], plugins, files)
+    light = sum(p["light"] for p in slots if p["name"].casefold() not in {b.casefold() for b in BASE_MASTERS})
+    full = sum(not p["light"] for p in slots if p["name"].casefold() not in {b.casefold() for b in BASE_MASTERS})
     res = sel["resources"]
     declared = (res["full_plugins"], res["light_plugins"])
     if (full, light) != declared and (res["basis"] == "measured" or full > declared[0] or light > declared[1]):
@@ -10831,10 +14724,13 @@ def ni_facts(root: Path, files, where: str) -> tuple[list, list]:
     return plugins, skse
 
 
-def ni_load_order(staged: list, plan: dict) -> list:
+def ni_load_order(staged: list, plan: dict, inline=None) -> list:
     """Plugins in a load order that the game keeps: master-flagged plugins first, every master before its dependents, then
-    install order. Missing, undeclared, cyclic or out-of-class masters refuse the install."""
+    install order. Missing, undeclared, cyclic or out-of-class masters refuse the install. A duplicate plugin name refuses it
+    too, except exactly the (source, same-name overlay) pairs of an explicit inline-plugin admission (inline), whose bytes and
+    header facts are checked here; the plugin then appears once, at its source's place."""
     after = {i["id"]: set(i["after"]) for i in plan["install_inputs"]}
+    by_id = {s["id"]: s for s in staged}
     closure = {}
     for cid in plan["install_order"]:
         seen, todo = set(), list(after[cid])
@@ -10853,9 +14749,14 @@ def ni_load_order(staged: list, plan: dict) -> list:
                 ni_fail("INSTALL_BASE_MASTER_OVERRIDE", f"{s['id']} ships {p['name']}, which would replace the base game master "
                         "of that name; this installer does not install base master replacements")
             if key in by_key:
+                if inline is not None and toolkit_sibling("localization_inline_intent").allow_duplicate(sys.modules[__name__], inline, p,
+                                                                                                       by_key[key], s, by_id):
+                    continue
                 ni_fail("INSTALL_PLUGIN_COLLISION", f"{p['name']} is installed by both {by_key[key]['cid']} and {s['id']}")
             by_key[key] = {"name": p["name"], "cid": s["id"], "index": index, "esm": p["esm"], "masters": p["masters"]}
             rows.append(by_key[key])
+    if inline is not None:
+        toolkit_sibling("localization_inline_intent").finish_install(sys.modules[__name__], inline)
     edges = {r["name"]: set() for r in rows}
     for r in rows:
         for m in r["masters"]:
@@ -10936,7 +14837,7 @@ def install_destinations(args):
         ni_fail("INSTALL_ARGS_INVALID", "--trial must be 1 to 40 letters, digits, spaces, dots, dashes or underscores, starting "
                 "and ending with a letter or digit")
     named = [(f"--{label.replace('_', '-')}", text) for label in ("report", "target_mo2", "plan", "candidates", "request",
-                                                                  "hardware", "manifest") if (text := getattr(args, label, None))]
+                                                                  "hardware", "manifest", "admission") if (text := getattr(args, label, None))]
     named += [("--ini-file", text) for text in args.ini_file]
     roots = ni_named_roots(named)
     protected = ni_protected_roots(Path(args.target_mo2))
@@ -10949,6 +14850,11 @@ def install_destinations(args):
         pass
     inputs = [(f"--{label}", Path(getattr(args, label))) for label in ("plan", "candidates", "request", "hardware", "manifest")]
     inputs += [("--ini-file", Path(t)) for t in args.ini_file]
+    if getattr(args, "admission", None):
+        inputs.append(("--admission", Path(args.admission)))
+        rows, native_roots = toolkit_sibling("admission_continuation").guard_protection(sys.modules[__name__], args.admission)
+        inputs += rows  # embedded admissions, retained packages and the original native files
+        protected += native_roots  # the original native artifact and execution folders
     ni_report_guard(args, "INSTALL", roots, protected, inputs)
     args.install_guarded = True
 
@@ -11314,13 +15220,13 @@ def ni_verify_receipt(ctx, state) -> dict:
     staged = []  # the byte-derived facts again, from the folders just verified against the inventories
     for m in receipt["mods"]:
         plugins, skse = ni_facts(ctx.mo2 / "mods" / m["folder"], m["inventory"]["files"], m["folder"])
-        staged.append({"id": m["id"], "plugins": plugins, "skse": skse, "inventory": m["inventory"]})
+        staged.append({"id": m["id"], "plugins": plugins, "skse": skse, "inventory": m["inventory"], "stage": ctx.mo2 / "mods" / m["folder"]})
     published = [("mod", m["folder"], m["dir_id"], m["inventory"]) for m in receipt["mods"]]
     published.append(("profile", ctx.profile, receipt["profile"]["dir_id"], receipt["profile"]["inventory"]))
     prior = receipt["target"].get("prestate_mod_folders") if isinstance(receipt.get("target"), dict) else None
     if not isinstance(prior, list) or not all(isinstance(n, str) for n in prior):
         prior = None
-    expect = ni_receipt(ctx, receipt["attempt"], staged, published, ni_load_order(staged, ctx.plan), {"mods": prior})
+    expect = ni_receipt(ctx, receipt["attempt"], staged, published, ni_load_order(staged, ctx.plan, ctx.inline), {"mods": prior})
     if hashlib.sha256(plan_json_bytes(expect)).hexdigest() != state["receipt_sha"]:
         ni_fail("INSTALL_RECEIPT_INVALID", "receipt.json is not the receipt this installer derives from the plan, the inputs and "
                 "the installed bytes (for example other FOMOD choices, dependencies, plugins, load order or gaps); it is kept "
@@ -11484,6 +15390,12 @@ def ni_verify_inputs(args) -> "_NiContext":
     for entry in plan["install_inputs"]:
         ctx.archives[entry["id"]] = ni_archive(ctx.cache, ctx.items[entry["id"]])
     ctx.ini = ni_ini_files(args.ini_file)
+    ctx.inline = None  # duplicate plugin names stay refused unless an explicit inline-plugin admission covers the exact pair
+    if getattr(args, "admission", None):
+        ctx.inline = toolkit_sibling("localization_inline_intent").load_install_intent(sys.modules[__name__], args, ctx)
+        report().inputs[str(args.admission)] = ctx.inline["sha256"]
+        for member_path, member_sha in ctx.inline["members"]:  # the earlier admissions it embeds, by their exact bytes
+            report().inputs[member_path] = member_sha
     return ctx
 
 
@@ -11582,6 +15494,10 @@ def ni_gaps(ctx, staged: list) -> list:
         gaps.append("SKSE_NOT_PROVEN: " + ", ".join(unverified) + " (only a launch shows that they load)")
     if ctx.plan["assumptions"]["game_runtime"] != "1.7.104":
         gaps.append("SKSE_VERDICT_RUNTIME: the SKSE loader verdicts model 1.7.104, not " + ctx.plan["assumptions"]["game_runtime"])
+    if getattr(ctx, "inline", None) is not None and ctx.inline["plugins"]:
+        gaps.append("INLINE_PLUGIN_OVERLAYS: " + str(len(ctx.inline["plugins"])) + " plugin file names are installed twice on purpose (a source and "
+                    "its same-name private overlay with only allowlisted inline text changed) under the admission's exact-byte intent; the profile lists "
+                    "each once. Record override chains, UTF-8 inline text rendering and runtime behavior are not verified")
     return gaps
 
 
@@ -11696,10 +15612,10 @@ def ni_transaction(ctx, args, lim):
         sel = {s["id"]: s for s in ctx.plan["selected"]}
         for n, entry in enumerate(ctx.plan["install_inputs"]):
             s = ni_stage(entry, ctx.cands[entry["id"]], sel[entry["id"]], ctx.archives[entry["id"]], work, n, lim,
-                         ctx.plan["assumptions"]["game_runtime"], ctx.install_id)
+                         ctx.plan["assumptions"]["game_runtime"], ctx.install_id, ctx.inline)
             staged.append(s)
             report().add("INSTALL_STAGED", "info", entry["id"], f"{len(s['inventory']['files'])} files, {len(s['plugins'])} plugins")
-        load_order = ni_load_order(staged, ctx.plan)
+        load_order = ni_load_order(staged, ctx.plan, ctx.inline)
         folders = [ctx.folders[c] for c in ctx.plan["install_order"]]
         for s in staged:
             for rel in s["inventory"]["files"]:
@@ -11965,6 +15881,103 @@ def audit_digest(path: Path, size: int) -> str:
     return h.hexdigest()
 
 
+def audit_plain_dir(path: Path, what: str):
+    """Inspect one folder without following its leaf; callers check its enclosing chain first."""
+    st = os.lstat(win_long(path))
+    if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+        raise _AuditShape(what + " is a link, a reparse point or not a folder")
+    return st
+
+
+def audit_mod_chain(mo2: Path, root: Path, root_id: list, rel_dirs=()):
+    """Check the plain MO2/mods/mod chain, its recorded mod identity and relative folders below it."""
+    audit_plain_dir(mo2, "the MO2 folder")
+    audit_plain_dir(mo2 / "mods", "the mods folder")
+    if root.parent != mo2 / "mods":
+        raise _AuditShape("its mod folder is not a folder directly inside that MO2 mods folder")
+    st = audit_plain_dir(root, "its mod folder")
+    if [st.st_dev, st.st_ino] != list(root_id):
+        raise _AuditShape("its mod folder is another folder object now")
+    path = root
+    for part in rel_dirs:
+        path = path / part
+        audit_plain_dir(path, "a folder on its path")
+
+
+def audit_child_chain(mo2: Path, parent_name: str, folder: Path, folder_id: list | None):
+    """Check a plain MO2/parent/child chain and, when supplied, the child's recorded identity."""
+    audit_plain_dir(mo2, "the MO2 folder")
+    parent = mo2 / parent_name
+    audit_plain_dir(parent, f"the {parent_name} folder")
+    if folder.parent != parent:
+        raise _AuditShape(f"its folder is not a folder directly inside that MO2 {parent_name} folder")
+    st = audit_plain_dir(folder, "its folder")
+    if folder_id is not None and [st.st_dev, st.st_ino] != list(folder_id):
+        raise _AuditShape("its folder is another folder object now")
+
+
+def audit_open_verified(mo2: Path, root: Path, root_id: list, rel: str, size: int):
+    """A binary handle on one verified installed file `rel` (`/`-separated) below the verified mod folder `root`, for a bounded
+    consumer that reads it itself (the container layer). The checked chain is: the target MO2 folder, its `mods` folder, the mod
+    folder (the same object), every folder below it, the leaf. The MO2 folder and its `mods` folder must both be plain folders,
+    never a link or reparse point, and `root` must be one folder directly inside that `mods` folder; the mod folder must still
+    be the same plain folder (root_id), every folder on the way a plain folder, and the file a plain file with one name, never a
+    link or reparse point, of exactly the verified size and the same object as inspected. The caller closes it. Raises
+    _AuditShape, _AuditChanged or OSError."""
+    parts = rel.split("/")
+    audit_mod_chain(mo2, root, root_id, parts[:-1])
+    path = root.joinpath(*parts)
+    st = os.lstat(win_long(path))
+    if _acq_is_link(st) or st.st_nlink != 1 or not stat.S_ISREG(st.st_mode):
+        raise _AuditShape("is a link, a reparse point, a file with another name or not a plain file")
+    if st.st_size != size:
+        raise _AuditChanged("is not the size that was verified there")
+    fh = open(win_long(path), "rb")
+    before = os.fstat(fh.fileno())
+    if (before.st_dev, before.st_ino) != (st.st_dev, st.st_ino) or before.st_size != size:
+        fh.close()
+        raise _AuditChanged("changed or was replaced as it was opened")
+    return fh
+
+
+def audit_read_verified(mo2: Path, root: Path, root_id: list, rel: str, hashes: list, limit: int, what: str) -> bytes:
+    """Bounded, charged installed-file bytes with fresh ancestry and identity checks; raises audit_read's failures."""
+    parts = rel.split("/")
+    st = os.lstat(win_long(root.joinpath(*parts)))
+    if _acq_is_link(st) or st.st_nlink != 1 or not stat.S_ISREG(st.st_mode):
+        raise _AuditShape("is a link, a reparse point, a file with another name or not a plain file")
+    if st.st_size > limit:
+        raise _AuditShape(f"is larger than {limit} bytes")
+    audit_charge(hashes, st.st_size, what)
+    with audit_open_verified(mo2, root, root_id, rel, st.st_size) as fh:
+        before = os.fstat(fh.fileno())
+        data = fh.read(st.st_size)
+        after = os.fstat(fh.fileno())
+    if (before.st_dev, before.st_ino) != (st.st_dev, st.st_ino) or before.st_size != st.st_size or len(data) != st.st_size \
+            or after.st_size != st.st_size:
+        raise _AuditChanged("changed or was replaced while it was read")
+    return data
+
+
+def audit_digest_verified(mo2: Path, root: Path, root_id: list, rel: str, size: int) -> str:
+    """SHA256 of exactly size bytes of one verified file opened by audit_open_verified (already charged); a short read or a size
+    change raises _AuditChanged. Never follows a link."""
+    fh = audit_open_verified(mo2, root, root_id, rel, size)
+    try:
+        h, left = hashlib.sha256(), size
+        while left:
+            block = fh.read(min(left, 1 << 20))
+            if not block:
+                raise _AuditChanged("shrank while it was read")
+            h.update(block)
+            left -= len(block)
+        if os.fstat(fh.fileno()).st_size != size:
+            raise _AuditChanged("changed size while it was read")
+    finally:
+        fh.close()
+    return h.hexdigest()
+
+
 def _audit_hex(value, digits: int = 64) -> bool:
     return isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{digits}}}", value) is not None
 
@@ -12095,12 +16108,31 @@ def audit_receipt_problem(r, mo2: Path, iid: str) -> str | None:
         return "has malformed profile INI bindings"
     if r["modlist_priority"] != [m["folder"] for m in reversed(mods)]:
         return "has another MO2 priority than its install order (later mods win)"
-    plugins = [pl["name"] for m in mods for pl in m["plugins"]]
-    if not _audit_strings(r["load_order"]) or sorted(map(name_key, r["load_order"])) != sorted(map(name_key, plugins)) \
-            or len(set(map(name_key, plugins))) != len(plugins):
+    plugins = [(pl["name"], m["id"], pl) for m in mods for pl in m["plugins"]]
+    plugin_keys = [name_key(name) for name, _, _ in plugins]
+    if not _audit_strings(r["load_order"]):
+        return "has a load order that is not exactly its plugins"
+    order = [name_key(name) for name in r["load_order"]]
+    if len(set(order)) != len(order) or set(order) != set(plugin_keys):  # one load-order entry per plugin name, whatever provides it
         return "has a load order that is not exactly its plugins"
     if not _audit_strings(r["gaps"]) or not _audit_strings(r["plan_gaps"]):
         return "has malformed gaps"
+    if len(set(plugin_keys)) != len(plugin_keys):
+        # A plugin name provided twice is shaped like nothing but an inline-plugin pair: two different mods, equal header facts, and
+        # the INLINE_PLUGIN_OVERLAYS gap that install-new-modlist writes with exactly that count. This is only a shape; whether a pair
+        # is reviewed and byte-proven is decided by the audit's plugin-order and inline-plugin checks, and without a checked intent
+        # every such duplicate is an AUDIT_PLUGIN_COLLISION there.
+        by_key = collections.defaultdict(list)
+        for key, (name, cid, pl) in zip(plugin_keys, plugins):
+            by_key[key].append((cid, pl))
+        pairs = [rows for rows in by_key.values() if len(rows) > 1]
+        if any(len(rows) != 2 or rows[0][0] == rows[1][0] or any(rows[0][1][k] != rows[1][1][k] for k in ("masters", "esm", "light"))
+               for rows in pairs):
+            return "lists a plugin name more than twice, twice in one mod, or twice with other header facts"
+        marks = [g for g in r["gaps"] if g.startswith("INLINE_PLUGIN_OVERLAYS: ")]
+        found = re.match(r"INLINE_PLUGIN_OVERLAYS: (\d+) plugin file names ", marks[0]) if len(marks) == 1 else None
+        if found is None or int(found.group(1)) != len(pairs):
+            return "lists duplicate plugin names without the one INLINE_PLUGIN_OVERLAYS gap that counts exactly them"
     return None
 
 
@@ -12329,7 +16361,7 @@ def audit_walk(root: Path, budget: list) -> dict:
     return {"files": dict(sorted(files.items())), "dirs": sorted(dirs)}
 
 
-def audit_profile_root(pdir: Path, dir_id: list):
+def audit_profile_root(mo2: Path, pdir: Path, dir_id: list):
     """Refuse unless the trial profile folder is, right now, the plain folder the receipt published (its folder id): a
     link or reparse point there is never listed or followed, and a replacement folder with the same contents is not it."""
     found = ni_lookup(pdir)
@@ -12337,27 +16369,30 @@ def audit_profile_root(pdir: Path, dir_id: list):
         ni_fail("AUDIT_PROFILE_MISSING" if found == "absent" else "AUDIT_PROFILE_UNREADABLE", f"profiles/{pdir.name} "
                 + ("is absent" if found == "absent" else "cannot be inspected; inaccessible is not absent"))
     try:
+        audit_child_chain(mo2, "profiles", pdir, None)
         pst = os.lstat(win_long(pdir))
+    except _AuditShape:
+        ni_fail("AUDIT_PROFILE_REPLACED", f"profiles/{pdir.name} or an enclosing folder is a link, a reparse point or not a folder")
     except OSError:
         ni_fail("AUDIT_PROFILE_UNREADABLE", f"profiles/{pdir.name} cannot be inspected; inaccessible is not absent")
     if _acq_is_link(pst) or not stat.S_ISDIR(pst.st_mode) or [pst.st_dev, pst.st_ino] != dir_id:
         ni_fail("AUDIT_PROFILE_REPLACED", f"profiles/{pdir.name} is a link, not a folder, or another folder than the one published")
 
 
-def audit_profile_snapshot(pdir: Path, dir_id: list, budget: list, hashes: list) -> dict:
+def audit_profile_snapshot(mo2: Path, pdir: Path, dir_id: list, budget: list, hashes: list) -> dict:
     """{name: entry} of the trial profile's top level, read without following anything, once the folder itself is the
     published one (checked before it is listed, after listing and after reading): every file by its bytes (at most 64 MiB
     each, charged against the byte budget before it is read), the saves folder by name, size and time, any other folder by
     its presence. A link, reparse point, hard-linked or special file, or an entry that cannot be listed, inspected or read
     refuses the audit; a file that changes while it is read is AUDIT_SNAPSHOT_CHANGED."""
     out = {}
-    audit_profile_root(pdir, dir_id)
+    audit_profile_root(mo2, pdir, dir_id)
     try:
         with os.scandir(win_long(pdir)) as it:
             entries = sorted(it, key=lambda e: e.name)
     except OSError as exc:
         ni_fail("AUDIT_PROFILE_UNREADABLE", f"the trial profile cannot be listed ({exc.strerror or type(exc).__name__})")
-    audit_profile_root(pdir, dir_id)
+    audit_profile_root(mo2, pdir, dir_id)
     budget[0] -= len(entries)
     if budget[0] < 0:
         ni_fail("AUDIT_LIMIT", "the trial has more folder entries than --max-files allows; nothing more is read")
@@ -12370,6 +16405,7 @@ def audit_profile_snapshot(pdir: Path, dir_id: list, budget: list, hashes: list)
             ni_fail("AUDIT_PROFILE_LINK", f"profile entry {e.name} is a link, a reparse point or a file with another name")
         if stat.S_ISDIR(st.st_mode) and e.name.casefold() == "saves":
             try:
+                audit_profile_root(mo2, pdir, dir_id)
                 out[e.name] = {"kind": "saves", "tree": audit_walk(Path(e.path), budget)}
             except _NiForeign as exc:
                 ni_fail("AUDIT_PROFILE_UNREADABLE", f"the profile's saves folder {exc}")
@@ -12377,6 +16413,7 @@ def audit_profile_snapshot(pdir: Path, dir_id: list, budget: list, hashes: list)
             out[e.name] = {"kind": "folder", "mtime_ns": st.st_mtime_ns}
         elif stat.S_ISREG(st.st_mode) and st.st_size <= NI_LISTING_LIMIT:
             try:
+                audit_profile_root(mo2, pdir, dir_id)
                 data = audit_read(Path(e.path), hashes, NI_LISTING_LIMIT, f"profile file {e.name}")
             except (_AuditShape, _AuditChanged):
                 ni_fail("AUDIT_SNAPSHOT_CHANGED", f"profile file {e.name} changed or was replaced while it was read")
@@ -12385,7 +16422,7 @@ def audit_profile_snapshot(pdir: Path, dir_id: list, budget: list, hashes: list)
             out[e.name] = {"kind": "file", "sha256": hashlib.sha256(data).hexdigest(), "data": data}
         else:
             ni_fail("AUDIT_PROFILE_UNREADABLE", f"profile entry {e.name} is a special entry or a file over 64 MiB")
-    audit_profile_root(pdir, dir_id)
+    audit_profile_root(mo2, pdir, dir_id)
     return out
 
 
@@ -12443,6 +16480,15 @@ def audit_mod(mo2: Path, m: dict, iid: str, budget: list, hashes: list, notes: _
         notes.error("AUDIT_ASSET_MISSING" if found == "absent" else "AUDIT_ASSET_UNREADABLE", label,
                     "the mod folder is absent" if found == "absent" else "the mod folder cannot be inspected; inaccessible is not absent")
         return None
+    try:
+        audit_mod_chain(mo2, path, m["dir_id"])
+    except _AuditShape:
+        notes.error("AUDIT_FOLDER_REPLACED", label, "its MO2 folder, mods folder or mod folder is a link, a reparse point, "
+                    "not a folder, or another folder object than the one published")
+        return None
+    except OSError:
+        notes.error("AUDIT_ASSET_UNREADABLE", label, "the mod folder cannot be inspected; inaccessible is not absent")
+        return None
     st = os.lstat(win_long(path))
     if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode) or [st.st_dev, st.st_ino] != m["dir_id"]:
         notes.error("AUDIT_FOLDER_REPLACED", label, "it is a link, not a folder, or another folder object than the one published")
@@ -12465,7 +16511,10 @@ def audit_mod(mo2: Path, m: dict, iid: str, budget: list, hashes: list, notes: _
         if rel in changed:
             continue
         try:
-            sha = audit_digest(path.joinpath(*rel.split("/")), walk["files"][rel][0])
+            sha = audit_digest_verified(mo2, path, m["dir_id"], rel, walk["files"][rel][0])
+        except _AuditShape as exc:
+            notes.error("AUDIT_ASSET_UNPROVEN", f"{label}/{rel}", f"{exc}")
+            return None
         except _AuditChanged as exc:
             notes.error("AUDIT_SNAPSHOT_CHANGED", f"{label}/{rel}", f"{exc}; this audit does not describe it")
             return None
@@ -12483,7 +16532,7 @@ def audit_mod(mo2: Path, m: dict, iid: str, budget: list, hashes: list, notes: _
         return None
     state = "IDENTICAL"
     if meta != inv["meta.ini"][1]:
-        why = audit_meta_identity(path / "meta.ini", m, iid, hashes)
+        why = audit_meta_identity(mo2, m, iid, hashes)
         if why:
             notes.error("AUDIT_META_IDENTITY_LOST", f"{label}/meta.ini", f"it was rewritten and {why}; this installation's "
                         "ownership of the folder is no longer provable")
@@ -12496,12 +16545,12 @@ def audit_mod(mo2: Path, m: dict, iid: str, budget: list, hashes: list, notes: _
             "inventory": inv, "dirs": m["inventory"]["dirs"]}
 
 
-def audit_meta_identity(path: Path, m: dict, iid: str, hashes: list) -> str | None:
+def audit_meta_identity(mo2: Path, m: dict, iid: str, hashes: list) -> str | None:
     """Why a rewritten meta.ini no longer carries this installation's identity, or None: [modops] newModlistInstall and
     candidate and [General] archiveSha256 as install-new-modlist wrote them (a value MO2 put in double quotes counts). It
     is read again, charged against the byte budget and bounded (at most 1 MiB)."""
     try:
-        data = audit_read(path, hashes, NI_INI_LIMIT, "meta.ini")
+        data = audit_read_verified(mo2, mo2 / "mods" / m["folder"], m["dir_id"], "meta.ini", hashes, NI_INI_LIMIT, "meta.ini")
     except (_AuditShape, _AuditChanged) as exc:
         return f"it {exc}"
     except OSError as exc:
@@ -12553,7 +16602,7 @@ def audit_plugin_facts(data: bytes, path: Path) -> dict:
             "light": bool(flags & 0x200) or suffix == ".esl"}
 
 
-def audit_facts(root: Path, files, hashes: list) -> tuple[list, list, list, list]:
+def audit_facts(mo2: Path, v: dict, files, hashes: list) -> tuple[list, list, list, list]:
     """(root plugins with their header facts, SKSE plugin DLL verdicts, unreadable plugin headers, files that changed
     since they were verified) of a verified mod folder, derived again by this auditor from the installed bytes. Every
     read is charged against the byte budget first. SKSE and plugin facts are parsed from bounded reads whose bytes must
@@ -12562,7 +16611,7 @@ def audit_facts(root: Path, files, hashes: list) -> tuple[list, list, list, list
     for rel in sorted(rel for rel in files if re.fullmatch(r"(?i)skse/plugins/[^/]+\.dll", rel)):
         size, sha = files[rel]
         try:
-            data = audit_read(root.joinpath(*rel.split("/")), hashes, size, rel)
+            data = audit_read_verified(mo2, v["path"], v["dir_id"], rel, hashes, size, rel)
             if hashlib.sha256(data).hexdigest() != sha:
                 raise _AuditChanged("has other bytes than the ones just verified")
             info = skse_plugin_info(_AuditBytes(rel.rsplit("/", 1)[-1], data))
@@ -12575,7 +16624,7 @@ def audit_facts(root: Path, files, hashes: list) -> tuple[list, list, list, list
     plugins, bad = [], []
     for rel in sorted(r for r in files if "/" not in r and Path(r).suffix.lower() in (".esp", ".esm", ".esl")):
         try:
-            data = audit_read(root / rel, hashes, files[rel][0], rel)
+            data = audit_read_verified(mo2, v["path"], v["dir_id"], rel, hashes, files[rel][0], rel)
             if hashlib.sha256(data).hexdigest() != files[rel][1]:
                 raise _AuditChanged("has other bytes than the ones just verified")
             plugins.append({"name": rel} | audit_plugin_facts(data, Path(rel)))
@@ -12586,10 +16635,10 @@ def audit_facts(root: Path, files, hashes: list) -> tuple[list, list, list, list
     return plugins, skse, bad, changed
 
 
-def audit_generation_inputs(verified: list, loose: dict, hashes: list, ranked_folders: list | None = None,
+def audit_generation_inputs(mo2: Path, verified: list, loose: dict, hashes: list, ranked_folders: list | None = None,
                             priority_basis: str = "unverified") -> tuple[dict, dict]:
     """Bounded diagnostic projection of already receipt-verified mod inventories. It does not prove usable inputs or
-    resolve provider precedence. Only discovery metadata is read, through audit_read, to detect obvious duplicate codes;
+    resolve provider precedence. Only discovery metadata is read, through audit_read_verified, to detect obvious duplicate codes;
     every such read is repeated before the report is accepted."""
     mods = {v["folder"]: v for v in verified}
     priorities = {folder: rank for rank, folder in enumerate(ranked_folders or [])}
@@ -12617,7 +16666,7 @@ def audit_generation_inputs(verified: list, loose: dict, hashes: list, ranked_fo
                         entry["info_file"] = {"path": info_rel, "bytes": size, "sha256": expected_sha,
                                               "source_binding": "receipt inventory SHA256"}
                         try:
-                            raw = audit_read(v["path"].joinpath(*info_rel.split("/")), hashes, NI_INI_LIMIT, info_rel)
+                            raw = audit_read_verified(mo2, v["path"], v["dir_id"], info_rel, hashes, NI_INI_LIMIT, info_rel)
                             digest = hashlib.sha256(raw).hexdigest()
                             if digest != expected_sha:
                                 raise _AuditChanged("differs from the receipt-bound inventory")
@@ -12740,7 +16789,7 @@ def audit_generation_inputs(verified: list, loose: dict, hashes: list, ranked_fo
             collisions.append({"path": overlap["path"], "outcome": overlap["outcome"],
                                "providers": [p["folder"] for p in overlap["providers"]]})
             blockers.add(f"differing loose generator-input collision unresolved: {overlap['path']}")
-    if not loose.get("listed_all", True) and (loose.get("differing", 0) or loose.get("file_folder_clashes", 0)):
+    if not loose.get("listed_all", True) and (loose.get("differing", 0) > loose.get("reviewed_differing", 0) or loose.get("file_folder_clashes", 0)):
         blockers.add("loose collision listing is truncated; generator-input collision closure is incomplete")
     # Bounded report lists; counts remain exact for all receipt inventories.
     limit = AUDIT_SHOWN
@@ -12792,11 +16841,12 @@ def audit_class(rel: str) -> str:
     return "other"
 
 
-def audit_loose(ranked: list, closure: dict, notes: _AuditNotes) -> dict:
+def audit_loose(ranked: list, closure: dict, notes: _AuditNotes, intent=None) -> dict:
     """The loose-file layer of the whole trial by actual MO2 priority (ranked is highest priority first): every path that
     more than one mod provides, with every provider, the winner and the providers' hashes. Byte-identical providers are
     redundant at this layer; differing bytes, or a path that is a file in one mod and a folder in another, need a person.
-    Plan dependency order is recorded as evidence only, never as permission to override."""
+    Plan dependency order is evidence, never permission. Separately typed explicit generated-table/native intent may
+    recognize only exact installed byte/provider/winner sets; raw differing counts and unrelated conflicts remain visible."""
     providers, folders = collections.defaultdict(list), collections.defaultdict(list)
     for v in ranked:
         for rel, (size, sha) in v["inventory"].items():
@@ -12823,9 +16873,13 @@ def audit_loose(ranked: list, closure: dict, notes: _AuditNotes) -> dict:
         else:
             outcome = "DIFFERS"
             out["differing"] += 1
+            recognized = toolkit_sibling("artifact_intake").check_loose_intent(sys.modules[__name__], intent, winner["path"], prov) if intent is not None else False
+            if recognized:  # the kind of the one admission that declared this exact member (a continuation can carry several kinds)
+                outcome = {"native": "REVIEWED_GENERATED_BEHAVIOR", "inline-plugin": "REVIEWED_GENERATED_INLINE"}.get(recognized, "REVIEWED_GENERATED_TABLE")
+                out["reviewed_differing"] = out.get("reviewed_differing", 0) + 1
         out["overlaps"] += 1
         stats = out["by_class"].setdefault(cls, {"IDENTICAL": 0, "DIFFERS": 0, "FILE_FOLDER_CLASH": 0})
-        stats[outcome] += 1
+        stats[outcome] = stats.get(outcome, 0) + 1
         evidence = [{"winner": winner["mod"], "loser": p["mod"], "relation":
                      "winner-depends-on-loser" if p["mod"] in closure[winner["mod"]] else
                      "loser-depends-on-winner" if winner["mod"] in closure[p["mod"]] else "undeclared"} for p in prov[1:]]
@@ -12855,6 +16909,7 @@ def audit_protected_roots(target: Path, hashes: list) -> list:
         if present == "unknown":
             ni_fail("AUDIT_OUTPUT_UNSAFE", "the target ModOrganizer.ini cannot be inspected; its game root cannot be verified")
         if present == "present":
+            audit_plain_dir(target, "the MO2 folder")
             data = audit_read(ini, hashes, NI_INI_LIMIT, "target ModOrganizer.ini", single=False)
             match = re.search(r"^gamePath=(?:@ByteArray\()?(.+?)\)?\s*$", data.decode("utf-8", "replace"), re.M)
             game = Path(match.group(1).replace("\\\\", "\\")) if match and match.group(1) else None
@@ -12888,6 +16943,18 @@ TM_OUTPUT_GAPS = ("BASE_GAME_CLOSURE_NOT_QUALIFIED", "TEMPLATE_CLOSURE_NOT_QUALI
 TM_PATH_LIMIT = 259
 TM_IDENT_NAME_LEN = len("0123456789ab-0123456789ab")
 TM_ATTEMPT_NAME_LEN = len("attempt-20200101T000000Z-deadbeef")
+TM_RECEIPT_V3 = "modops.trial-winning-inputs.v3"
+TM_RECEIPT_V4 = "modops.trial-winning-inputs.v4"
+TM_PACKED_MODE = "packed-inputs.v1"
+TM_PACKED_MODEL = "skyrim-se-archive-precedence.v1"
+TM_PACKED_ALLOWANCE = 4 << 40
+TM_PACKED_COMPARE = 0
+TM_PACKED_ENTRIES = 200_000
+TM_PACKED_BATCH_BYTES = 512 << 20
+TM_PACKED_BATCH_MEMBERS = 4096
+TM_PACKED_ALLOWED_CODES = TM_ALLOWED_CODES | {"AUDIT_CONTAINERS_NOT_PARSED"}
+TM_PACKED_GAPS = ("PACKED_INPUTS_MODELLED_UNQUALIFIED", "BASE_GAME_ARCHIVES_NOT_INVENTORIED",
+                  "ENGINE_ARCHIVE_INI_PRIORITY_MODELLED_NOT_VERIFIED", "GENERATOR_PACKED_READ_SEMANTICS_UNVERIFIED")
 
 
 def tm_hash_budget(args) -> list:
@@ -12978,7 +17045,17 @@ def tm_preflight_destinations(args):
                            ("max_copy_mib", 1, NEW_PLAN_MIB), ("min_free_mib", 0, NEW_PLAN_MIB)):
         if not low <= getattr(args, key) <= high:
             ni_fail("MATERIALIZE_ARGS_INVALID", f"--{key.replace('_', '-')} must be from {low} to {high}")
-    named = [(f"--{k.replace('_','-')}", str(getattr(args, k))) for k in ("target_mo2", "receipt", "plan", "candidates", "out_root", "report")
+    packed = getattr(args, "packed_inputs", False) is True
+    max_packed = getattr(args, "max_packed_mib", None)
+    if max_packed is not None and not packed:
+        ni_fail("MATERIALIZE_ARGS_INVALID", "--max-packed-mib requires --packed-inputs")
+    if packed:
+        if max_packed is None:
+            max_packed = 256
+        if type(max_packed) is not int or not 1 <= max_packed <= 4096:
+            ni_fail("MATERIALIZE_ARGS_INVALID", "--max-packed-mib must be from 1 to 4096")
+        args.max_packed_mib = max_packed
+    named = [(f"--{k.replace('_','-')}", str(getattr(args, k))) for k in ("target_mo2", "receipt", "plan", "candidates", "admission", "out_root", "report")
              if getattr(args, k, None)]
     roots = ni_named_roots(named)
     target = Path(args.target_mo2)
@@ -12995,8 +17072,12 @@ def tm_preflight_destinations(args):
         tm_report_marker_guard(original_report)
     guard_ns = argparse.Namespace(report=original_report, target_mo2=str(target), receipt=args.receipt,
                                   plan=getattr(args, "plan", None), candidates=getattr(args, "candidates", None))
-    ni_report_guard(guard_ns, "MATERIALIZE", roots, protected,
-                    [(f"--{k}", Path(getattr(args, k))) for k in ("receipt", "plan", "candidates") if getattr(args, k, None)])
+    guard_inputs = [(f"--{k}", Path(getattr(args, k))) for k in ("receipt", "plan", "candidates", "admission") if getattr(args, k, None)]
+    if getattr(args, "admission", None):  # the bundle, the original native files and the native artifact/execution folders too
+        rows, native_roots = toolkit_sibling("admission_continuation").guard_protection(sys.modules[__name__], args.admission)
+        guard_inputs += rows
+        protected += native_roots
+    ni_report_guard(guard_ns, "MATERIALIZE", roots, protected, guard_inputs)
     # Parent must already exist and each existing component must be an ordinary directory, never a link/reparse point.
     parent = out.parent
     if ni_lookup(parent) != "present":
@@ -13010,7 +17091,7 @@ def tm_preflight_destinations(args):
         if tm_contains(root, out) or tm_contains(out, root):
             ni_fail("MATERIALIZE_OUTPUT_IN_PROTECTED", f"--out-root overlaps {label}")
     for label, text in (("--receipt", args.receipt), ("--plan", getattr(args, "plan", None)),
-                        ("--candidates", getattr(args, "candidates", None))):
+                        ("--candidates", getattr(args, "candidates", None)), ("--admission", getattr(args, "admission", None))):
         if text and tm_contains(out, Path(text)):
             ni_fail("MATERIALIZE_OUTPUT_INPUT_OVERLAP", f"{label} and --out-root must be outside one another")
     # Refuse uninspectable or link ancestors including a not-yet-existing out-root's existing chain.
@@ -13019,12 +17100,385 @@ def tm_preflight_destinations(args):
         cursor = cursor.parent
     if ni_lookup(cursor) != "present" or not ni_plain_dir(cursor, "--out-root", "MATERIALIZE_OUTPUT_UNSAFE"):
         ni_fail("MATERIALIZE_OUTPUT_UNSAFE", "--out-root ancestry cannot be safely inspected")
+    if getattr(args, "game_data_provider", False) is True:
+        # Opt-in game-Data loose provider: the source root comes only from this target's ModOrganizer.ini and is bound here, after every
+        # destination guard and before any scope read. It may not overlap, in either direction, any root or file the materializer
+        # knows (the target and configured MO2, saves/settings, the formal-save folder, the output, the report, the inputs and the
+        # native artifact/execution folders of an admission); the game folder itself is the one protected root it is allowed to equal.
+        source = tm_game_data_source(args, protected, hashes)
+        others = [(label, root) for label, root in protected if label not in ("the target's game folder", "the configured game folder")]
+        others += [("--out-root", out)] + ([("--report", Path(original_report))] if original_report else []) + list(guard_inputs)
+        for label, other in others:
+            if tm_contains(other, source["game"]) or tm_contains(source["game"], other):
+                ni_fail("MATERIALIZE_GAME_DATA_OVERLAP", f"the game folder overlaps {label}; nothing is read from it")
+        args.materialize_protected = protected
+        args.materialize_game_data_binding = source["binding"]
+        args.materialize_game_data_chain = source["chain"]
     if original_report:
-        inputs = [(f"--{k}", Path(getattr(args, k))) for k in ("receipt", "plan", "candidates") if getattr(args, k, None)]
-        input_ids = {fid for _, path in inputs if (fid := _plan_file_id(path))}
+        input_ids = {fid for _, path in guard_inputs if (fid := _plan_file_id(path))}
         args.write_report = lambda data: plan_write(Path(original_report), plan_json_bytes(data), input_ids)
     args.materialize_guarded = True
     return {"protected": protected, "hash_budget": hashes}
+
+
+# ---- optional game-Data loose provider (modops.trial-winning-inputs.v2; opt-in, physical loose files only)
+#
+# Reads only the plain loose files of the three scope folders below the target MO2's own gamePath Data folder, under the one
+# invocation-wide entry, byte and time budget. No archive is opened, no registry or default location is consulted, nothing of the
+# game folder is ever written, and no right of any kind is derived: every row from here is UNKNOWN_RIGHTS and a nonempty external
+# row stops native execution later (generation_execution.source_rights). Without --game-data-provider none of this runs.
+
+TM_RECEIPT_V2 = "modops.trial-winning-inputs.v2"
+TM_GAME_DATA_MODE = "game-data-provider.v2"
+TM_GAME_DATA_KIND = "game-data"
+TM_GAME_DATA_KEY = "\x00game-data"  # an internal provider key no mod folder name can equal; never written to a receipt
+TM_GAME_DATA_TOP = ("Nemesis_Engine", "Pandora_Engine", "meshes")
+TM_GAME_DATA_EXE = "SkyrimSE.exe"
+TM_GAME_DATA_VIEW = "LOOSE_FILESYSTEM_ONLY"
+TM_GAME_DATA_PACKED = "PACKED_RESOURCES_NOT_READ"
+TM_GAME_DATA_DEADLINE_S = 1800
+TM_GAME_DATA_FILE_LIMIT = 64 << 20
+TM_GAME_DATA_GAPS = ("GAME_DATA_LOOSE_VIEW_NOT_USVFS_VIEW", "PACKED_RESOURCES_NOT_READ", "ENGINE_ARCHIVE_INI_PRIORITY_NOT_MODELLED",
+                     "PANDORA_API_READS_UNVERIFIED", "GAME_DATA_PROVENANCE_NOT_ESTABLISHED", "GAME_DATA_OBSERVATION_BOUNDED_NOT_COMPLETE")
+TM_GAME_DATA_RIGHTS_GAP = "EXTERNAL_PROVIDER_RIGHTS_UNKNOWN"
+TM_GAME_DATA_ALL_GAPS = frozenset((*TM_GAME_DATA_GAPS, TM_GAME_DATA_RIGHTS_GAP))
+
+
+def tm_norm(path) -> str:
+    return os.path.normcase(os.path.normpath(os.path.abspath(str(path))))
+
+
+def tm_classify(rel: str, suffix: str, packed_inputs: bool = False) -> tuple[str, str]:
+    """Shared loose scope rule; only an explicitly opted-in mod inventory may classify a top-level BSA as a container."""
+    low = rel.lower()
+    if packed_inputs and suffix == ".bsa" and "/" not in rel and "\\" not in rel:
+        return "container", ""
+    if suffix in (".bsa", ".ba2"):
+        return "refuse", "container"
+    if low.startswith(("nemesis_engine/", "pandora_engine/")) and not low.startswith(("nemesis_engine/mod/", "pandora_engine/mod/")):
+        return "refuse", "tool-payload-outside-mod"
+    if low.startswith("pandora_engine/mod/") and re.match(r"(?i)^Pandora_Engine/mod/[^/]+/native(?:/|$)", rel):
+        return "refuse", "native"
+    if not tm_in_scope(rel):
+        return "exclude", audit_class(rel)
+    if low.startswith("meshes/") and suffix in TM_MESH_EXCLUDED:
+        return "exclude", "meshes:" + suffix
+    if suffix not in TM_COPY_EXTENSIONS:
+        return "refuse", "unknown-or-extensionless"
+    return "copy", ""
+
+
+def tm_game_data_parse_ini(data: bytes) -> str:
+    """The one absolute local game folder the target's ModOrganizer.ini names, on the domain that is modelled exactly: strict UTF-8, a
+    single gamePath key in [General] (or before any section, which Qt reads as General), either plain or @ByteArray(...), the only
+    escape a doubled backslash, an absolute drive-letter path made of plain Windows names. Anything else (a repeat, another spelling
+    or section, a quoted or @Variant value, another escape, UNC, device, extended or relative forms) refuses; nothing is guessed."""
+    def refuse(why: str):
+        raise ModopsError("MATERIALIZE_GAME_DATA_INI", f"ModOrganizer.ini gamePath is not one unambiguous plain local path ({why}); "
+                          "no registry, Steam or default location is tried")
+    if b"\x00" in data:
+        refuse("NUL byte")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        refuse("not strict UTF-8")
+    if "\r" in text.replace("\r\n", ""):
+        refuse("a lone carriage return")
+    section, found = "General", []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        item = line.strip(" \t")
+        if not item or item.startswith(";"):
+            continue
+        header = re.fullmatch(r"\[([^\]]*)\]", item)
+        if header:
+            section = header.group(1)
+            continue
+        key, sep, value = item.partition("=")
+        if sep and key.strip(" \t").casefold() == "gamepath":
+            found.append((section, key.strip(" \t"), value.strip(" \t")))
+    if len(found) != 1 or found[0][:2] != ("General", "gamePath"):
+        refuse("absent, repeated, differently spelled or outside [General]")
+    value = found[0][2]
+    wrapped = re.fullmatch(r"@ByteArray\((.*)\)", value)
+    if not wrapped and value.startswith("@"):
+        refuse("a Qt value form other than @ByteArray")
+    raw = wrapped.group(1) if wrapped else value
+    out, i = [], 0
+    while i < len(raw):
+        if raw[i] == "\\":
+            if raw[i + 1:i + 2] != "\\":
+                refuse("an escape other than a doubled backslash")
+            out.append("\\")
+            i += 2
+        else:
+            out.append(raw[i])
+            i += 1
+    path = "".join(out)
+    if not path or len(path) > 200 or re.search(r'[\x00-\x1f\x7f<>"|?*]', path):
+        refuse("empty, too long, or holding control, wildcard or quote characters")
+    norm = path.replace("/", "\\")
+    if not re.match(r"[A-Za-z]:\\", norm):
+        refuse("not an absolute drive-letter path; UNC, device, extended and relative forms are not supported")
+    body = norm[3:]
+    if body.endswith("\\"):
+        body = body[:-1]
+    if not body:
+        refuse("a drive root")
+    try:
+        parts = ni_member(body.replace("\\", "/"), "game folder")
+    except ModopsError:
+        refuse("a component that is not a plain Windows name")
+    return norm[:3] + "\\".join(parts)
+
+
+def tm_game_data_check(chain: list) -> None:
+    """Every folder of the pinned game chain must still be the very plain folder first observed."""
+    for path, ident in chain:
+        try:
+            st = os.lstat(win_long(path))
+        except OSError:
+            raise ModopsError("MATERIALIZE_GAME_DATA_CHANGED", f"a game folder disappeared or cannot be inspected: {path}") from None
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != tuple(ident):
+            raise ModopsError("MATERIALIZE_GAME_DATA_CHANGED", f"a game folder changed identity or became a link: {path}")
+
+
+def tm_game_data_source(args, protected: list, hashes: list) -> dict:
+    """The game folder, only from the exact target's ModOrganizer.ini (one bounded charged read, plain file, identity-checked), agreeing
+    with the protected-root parser and a configured GAME_DATA, below plain folders only, with SkyrimSE.exe present (lstat only; no PE
+    or runtime identity claim). The binding is what every later reading must equal."""
+    target = Path(os.path.abspath(args.target_mo2))
+    ini = target / "ModOrganizer.ini"
+    try:
+        before = os.lstat(win_long(ini))
+        data = audit_read(ini, hashes, NI_INI_LIMIT, "target ModOrganizer.ini (game-Data provider)")
+        after = os.lstat(win_long(ini))
+    except FileNotFoundError:
+        raise ModopsError("MATERIALIZE_GAME_DATA_INI", "the target has no ModOrganizer.ini; no registry or default game location is used") from None
+    except (OSError, _AuditShape, _AuditChanged) as exc:
+        raise ModopsError("MATERIALIZE_GAME_DATA_INI", f"the target ModOrganizer.ini cannot be safely read ({type(exc).__name__})") from None
+    if (before.st_dev, before.st_ino, before.st_size) != (after.st_dev, after.st_ino, after.st_size):
+        raise ModopsError("MATERIALIZE_GAME_DATA_CHANGED", "the target ModOrganizer.ini changed while it was read")
+    game = Path(tm_game_data_parse_ini(data))
+    shared = [root for label, root in protected if label == "the target's game folder"]
+    if len(shared) != 1 or tm_norm(shared[0]) != tm_norm(game):
+        raise ModopsError("MATERIALIZE_GAME_DATA_INI", "the protected-root reader and the strict gamePath reader do not name the same game folder")
+    data_dir = game / "Data"
+    if isinstance(GAME_DATA, str) and GAME_DATA and tm_norm(GAME_DATA) != tm_norm(data_dir):
+        raise ModopsError("MATERIALIZE_GAME_DATA_INI", "the configured game Data folder is not the Data folder below the target's gamePath")
+    try:
+        chain = tm_plain_chain(data_dir)
+    except ModopsError as exc:
+        raise ModopsError("MATERIALIZE_GAME_DATA_UNSAFE", f"the game folder is not reached through plain folders ({exc})") from None
+    present = {os.path.normcase(str(p)) for p, _ in chain}
+    if any(os.path.normcase(os.path.abspath(str(need))) not in present for need in (game, data_dir)):
+        raise ModopsError("MATERIALIZE_GAME_DATA_UNSAFE", "the game folder or its Data folder is absent")
+    try:
+        exe = os.lstat(win_long(game / TM_GAME_DATA_EXE))
+    except OSError:
+        raise ModopsError("MATERIALIZE_GAME_DATA_UNSAFE", f"{TM_GAME_DATA_EXE} is absent or cannot be inspected in the game folder") from None
+    if _acq_is_link(exe) or not stat.S_ISREG(exe.st_mode):
+        raise ModopsError("MATERIALIZE_GAME_DATA_UNSAFE", f"{TM_GAME_DATA_EXE} is a link or not a plain file")
+    binding = {"ini": {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "id": [before.st_dev, before.st_ino]},
+               "game_root": str(game), "data": str(data_dir), "chain": [[str(p), list(i)] for p, i in chain],
+               "executable": {"name": TM_GAME_DATA_EXE, "state": "PRESENT_LSTAT_ONLY"}}
+    return {"game": game, "data": data_dir, "chain": chain, "binding": binding}
+
+
+def tm_game_data_entry_budget(args) -> list:
+    """The one entry budget of every game-Data walk of an invocation (--max-files), never replenished per walk."""
+    budget = getattr(args, "materialize_entry_budget", None)
+    if budget is None:
+        budget = args.materialize_entry_budget = [args.max_files]
+    return budget
+
+
+def tm_game_data_deadline(args) -> float:
+    deadline = getattr(args, "materialize_game_data_deadline", None)
+    if deadline is None:
+        deadline = args.materialize_game_data_deadline = time.monotonic() + TM_GAME_DATA_DEADLINE_S
+    return deadline
+
+
+def tm_game_data_hash(path: Path, st, rel: str, hashes: list) -> str:
+    audit_charge(hashes, st.st_size, f"game Data file {rel[:80]}")
+    try:
+        digest = audit_digest(path, st.st_size)
+        after = os.lstat(win_long(path))
+    except (OSError, _AuditChanged):
+        raise ModopsError("MATERIALIZE_GAME_DATA_CHANGED", f"a game Data file changed while it was hashed: {rel[:120]!r}") from None
+    if (after.st_dev, after.st_ino, after.st_size) != (st.st_dev, st.st_ino, st.st_size) or _acq_is_link(after):
+        raise ModopsError("MATERIALIZE_GAME_DATA_CHANGED", f"a game Data file changed while it was hashed: {rel[:120]!r}")
+    return digest
+
+
+def tm_game_data_walk(args, source: dict, hash_files: bool = True) -> dict:
+    """Bounded read-only walk of the three scope folders below Data. Unrelated top-level Data entries are only listed by name (charged),
+    never opened or hashed; no archive is read. Nemesis_Engine and Pandora_Engine are enumerated completely so payload outside mod/,
+    native folders, containers, unknown extensions, links, hard links, special entries and name ambiguity keep refusing as for mods; in
+    meshes only the current copy extensions are hashed (charged before each read) and the allowed exclusions are counted without a
+    read. Every visited entry, byte and the clock are charged to the invocation's shared budgets. hash_files=False is the metadata-only
+    repeat used for the final pre-publication recheck."""
+    hashes, budget, deadline = tm_hash_budget(args), tm_game_data_entry_budget(args), tm_game_data_deadline(args)
+    data = source["data"]
+    started = budget[0]
+
+    def unsafe(why: str):
+        raise ModopsError("MATERIALIZE_GAME_DATA_UNSAFE", f"game Data {why}")
+
+    def names_of(folder: Path) -> list:
+        names = []
+        try:
+            with os.scandir(win_long(folder)) as scan:
+                for entry in scan:
+                    budget[0] -= 1
+                    if budget[0] < 0:
+                        raise ModopsError("MATERIALIZE_LIMIT", "the game-Data walk exceeds the invocation's --max-files budget; nothing more is read")
+                    names.append(entry.name)
+        except OSError as exc:
+            unsafe(f"folder cannot be listed ({type(exc).__name__})")
+        return names
+
+    tm_game_data_check(source["chain"])
+    tm_deadline_check(deadline)
+    wanted = {name_key(name): name for name in TM_GAME_DATA_TOP}
+    spelled: dict = {}
+    for name in names_of(data):
+        key = name_key(name)
+        if key in wanted:
+            spelled.setdefault(key, []).append(name)
+    roots, files, dirs, excluded = {}, {}, [], collections.Counter()
+    listing = hashlib.sha256()
+    for canonical in TM_GAME_DATA_TOP:
+        found = spelled.get(name_key(canonical), [])
+        if len(found) > 1:
+            unsafe(f"holds two spellings of the scope folder {canonical}")
+        if not found:
+            roots[canonical] = {"state": "absent"}
+            continue
+        top = data / found[0]
+        try:
+            st = os.lstat(win_long(top))
+        except OSError:
+            unsafe(f"scope folder cannot be inspected: {found[0]}")
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+            unsafe(f"scope folder is a link, a reparse point or not a folder: {found[0]}")
+        roots[canonical] = {"state": "present", "name": found[0], "id": [st.st_dev, st.st_ino]}
+        dirs.append(found[0])
+        listing.update(f"D\0{found[0]}\0{st.st_dev}\0{st.st_ino}\n".encode("utf-8", "surrogatepass"))
+        stack = [(found[0], top)]
+        while stack:
+            rel_dir, folder = stack.pop()
+            tm_deadline_check(deadline)
+            names = names_of(folder)
+            seen: dict = {}
+            for entry_name in names:
+                if seen.setdefault(name_key(entry_name), entry_name) != entry_name:
+                    unsafe(f"holds names Windows stores as one ({rel_dir}/{entry_name[:60]!r})")
+            subfolders = []
+            for entry_name in sorted(names, key=lambda n: (name_key(n), n)):
+                rel = f"{rel_dir}/{entry_name}"
+                tm_deadline_check(deadline)
+                try:
+                    ni_member(rel, "game Data")
+                except ModopsError:
+                    unsafe(f"holds a name that is not a plain Windows path ({rel[:120]!r})")
+                path = folder / entry_name
+                try:
+                    st = os.lstat(win_long(path))
+                except OSError:
+                    unsafe(f"entry cannot be inspected ({rel[:120]!r})")
+                if _acq_is_link(st):
+                    unsafe(f"has a link or reparse point ({rel[:120]!r})")
+                if stat.S_ISDIR(st.st_mode):
+                    dirs.append(rel)
+                    listing.update(f"D\0{rel}\0{st.st_dev}\0{st.st_ino}\n".encode("utf-8", "surrogatepass"))
+                    subfolders.append((rel, path))
+                elif stat.S_ISREG(st.st_mode):
+                    if st.st_nlink != 1:
+                        unsafe(f"has a file with another name elsewhere ({rel[:120]!r})")
+                    verdict, why = tm_classify(rel, Path(rel).suffix.lower())
+                    listing.update(f"F\0{rel}\0{st.st_size}\0{st.st_dev}\0{st.st_ino}\0{verdict}\n".encode("utf-8", "surrogatepass"))
+                    if verdict == "exclude":
+                        excluded[why] += 1
+                    elif verdict == "refuse":
+                        files[rel] = [st.st_size, None]
+                    else:
+                        if st.st_size > TM_GAME_DATA_FILE_LIMIT:
+                            raise ModopsError("MATERIALIZE_LIMIT", f"a game Data file exceeds the {TM_GAME_DATA_FILE_LIMIT} byte per-file bound: {rel[:120]!r}")
+                        files[rel] = [st.st_size, tm_game_data_hash(path, st, rel, hashes) if hash_files else None]
+                else:
+                    unsafe(f"has a special entry ({rel[:120]!r})")
+            stack.extend(reversed(subfolders))
+    tm_game_data_check(source["chain"])
+    for canonical, row in roots.items():
+        if row["state"] == "present":
+            try:
+                st = os.lstat(win_long(data / row["name"]))
+            except OSError:
+                raise ModopsError("MATERIALIZE_GAME_DATA_CHANGED", f"scope folder disappeared during the walk: {canonical}") from None
+            if _acq_is_link(st) or [st.st_dev, st.st_ino] != row["id"]:
+                raise ModopsError("MATERIALIZE_GAME_DATA_CHANGED", f"scope folder changed identity during the walk: {canonical}")
+    files = dict(sorted(files.items()))
+    hashed = [pair for pair in files.values() if pair[1] is not None]
+    return {"roots": roots, "files": files, "dirs": sorted(dirs), "excluded_counts": dict(sorted(excluded.items())),
+            "listing_sha256": listing.hexdigest(), "entries": started - budget[0],
+            "hashed_files": len(hashed), "hashed_bytes": sum(pair[0] for pair in hashed),
+            "inventory_sha256": tm_inventory_sha(files) if hash_files else None}
+
+
+def tm_game_data_observe(args, hash_files: bool = True) -> dict:
+    """One complete reading: the source is re-resolved from the INI (charged) and must equal the first binding of this invocation, then
+    the scope is walked. Called before every projection and, metadata-only, just before publication."""
+    source = tm_game_data_source(args, args.materialize_protected, tm_hash_budget(args))
+    first = getattr(args, "materialize_game_data_binding", None)
+    if first is None:
+        raise ModopsError("MATERIALIZE_GAME_DATA_CHANGED", "the game-Data provider was not bound by the guarded preflight")
+    if first != source["binding"]:
+        raise ModopsError("MATERIALIZE_GAME_DATA_CHANGED", "ModOrganizer.ini, the game folder chain or the game folder changed since the first reading")
+    return {"source": source, "walk": tm_game_data_walk(args, source, hash_files)}
+
+
+def tm_game_data_summary(obs: dict, external_rows: int) -> dict:
+    """The receipt's game_data block: fixed non-claims, the bound source, the scope, the bounded observation and its digest. The
+    observation digest covers everything except the row count, which follows from it and the receipt's own inventories."""
+    source, walk = obs["source"], obs["walk"]
+    core = {"mode": TM_GAME_DATA_MODE, "view": TM_GAME_DATA_VIEW, "packed_resources": TM_GAME_DATA_PACKED,
+            "rights": "UNKNOWN_RIGHTS", "native_invocation": "REFUSED_IF_ANY_EXTERNAL_ROW",
+            "accepted": False, "authorizes_generation": False, "authorizes_redistribution": False,
+            "provider": {"kind": TM_GAME_DATA_KIND, "nominal_rank": "LOWEST", "precedence_resolved": False, "in_receipt_mods": False},
+            "source": source["binding"],
+            "scope": {"folders": list(TM_GAME_DATA_TOP), "roots": list(TM_ROOTS), "copied": sorted(TM_COPY_EXTENSIONS),
+                      "excluded": sorted(TM_MESH_EXCLUDED)},
+            "observed_roots": walk["roots"],
+            "walk": {"entries": walk["entries"], "files": len(walk["files"]), "dirs": len(walk["dirs"]),
+                     "excluded_counts": walk["excluded_counts"], "hashed_files": walk["hashed_files"], "hashed_bytes": walk["hashed_bytes"],
+                     "listing_sha256": walk["listing_sha256"], "inventory_sha256": walk["inventory_sha256"]}}
+    return core | {"observation_sha256": tm_inventory_sha(core), "external_rows": external_rows}
+
+
+def tm_game_data_publication_recheck(args, projection: dict) -> None:
+    """Just before publication: the INI, the pinned folder chain, the scope roots and the whole scope listing (identities included)
+    must still equal the bound observation. Metadata only; the bytes were hashed by the second full reading and by the copies."""
+    expected = projection["game_data"]
+    obs = tm_game_data_observe(args, hash_files=False)
+    if (obs["source"]["binding"] != expected["source"] or obs["walk"]["roots"] != expected["observed_roots"]
+            or obs["walk"]["listing_sha256"] != expected["walk"]["listing_sha256"]):
+        raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "the game Data scope, its identities or ModOrganizer.ini changed before publication")
+
+
+def tm_entry_source(mo2: Path, winner: dict, args) -> Path:
+    """The source path of one winner, selected by its validated kind and never by interpolating an identifier from a document."""
+    v2 = getattr(args, "game_data_provider", False) is True
+    typed = v2 or getattr(args, "packed_inputs", False) is True
+    kind = winner.get("kind") if typed else None
+    allowed = ("mod", TM_GAME_DATA_KIND) if v2 else ("mod",)
+    if typed and kind not in allowed or (not typed and "kind" in winner):
+        raise ModopsError("MATERIALIZE_SCOPE_REFUSED", "a winner has a provider kind this mode does not model")
+    if kind == TM_GAME_DATA_KIND:
+        ni_member(winner["src_rel"], "game Data source")
+        tm_game_data_check(args.materialize_game_data_chain)
+        return Path(args.materialize_game_data_binding["data"]).joinpath(*winner["src_rel"].split("/"))
+    return (mo2 / "mods" / winner["folder"]).joinpath(*winner["src_rel"].split("/"))
 
 
 def tm_in_scope(rel: str) -> bool:
@@ -13032,8 +17486,12 @@ def tm_in_scope(rel: str) -> bool:
     return any(k == ni_key(root.split("/")) or k.startswith(ni_key(root.split("/")) + "/") for root in TM_ROOTS)
 
 
-def tm_project(receipt: dict, profile_order: list[str], max_files: int, max_bytes: int) -> dict:
-    """Build the deterministic lexical projection and winner proofs from the complete, already-audited receipt inventory."""
+def tm_project(receipt: dict, profile_order: list[str], max_files: int, max_bytes: int, game_data: dict | None = None,
+               packed_inputs: bool = False) -> dict:
+    """Build the deterministic lexical projection and winner proofs from the complete, already-audited receipt inventory. With game_data
+    (the walk of the opt-in game-Data provider) its loose files join as one more provider of kind game-data at the lowest nominal rank:
+    not a catalogue mod, never in receipt.mods, no rights. It takes part in every filename, ancestor, file/folder and identical-byte
+    check, so differing bytes or ambiguous spellings refuse and no precedence between it and a mod is ever inferred."""
     if profile_order != receipt.get("modlist_priority"):
         raise ModopsError("MATERIALIZE_PROFILE_ORDER", "audited actual-profile priority does not equal receipt.modlist_priority")
     by_folder = {m["folder"]: m for m in receipt["mods"]}
@@ -13044,41 +17502,47 @@ def tm_project(receipt: dict, profile_order: list[str], max_files: int, max_byte
     ancestor_spellings: dict[str, str] = {}
     total_entries, exclusions = 0, collections.Counter()
     refused = []
+    v2 = game_data is not None
+    sources = []
     for mod in receipt["mods"]:
-        for rel in mod["inventory"].get("dirs", []):
-            total_entries += 1
-            if total_entries > max_files:
-                raise ModopsError("MATERIALIZE_LIMIT", "receipt inventories exceed --max-files")
+        ident = {"mod_id": mod["id"], "folder": mod["folder"]}
+        sources.append((mod["inventory"], mod["folder"], {"kind": "mod", **ident} if v2 or packed_inputs else ident,
+                        ranks[mod["folder"]], True))
+    if v2:
+        sources.append(({"files": game_data["files"], "dirs": game_data["dirs"]}, TM_GAME_DATA_KEY,
+                        {"kind": TM_GAME_DATA_KIND}, len(profile_order), False))
+        exclusions.update(game_data["excluded_counts"])
+    for inventory, source_key, ident, rank, counted in sources:
+        for rel in inventory.get("dirs", []):
+            if counted:
+                total_entries += 1
+                if total_entries > max_files:
+                    raise ModopsError("MATERIALIZE_LIMIT", "receipt inventories exceed --max-files")
             normalized_dir = rel.replace("\\", "/").rstrip("/")
             key_dir = ni_key(normalized_dir.split("/"))
-            directory_providers[key_dir].append((mod["folder"], normalized_dir))
+            directory_providers[key_dir].append((source_key, normalized_dir))
             if re.match(r"(?i)^Pandora_Engine/mod/[^/]+/native(?:/|$)", normalized_dir):
                 refused.append((normalized_dir, "native-directory"))
-        for rel, (size, digest) in mod["inventory"]["files"].items():
-            total_entries += 1
-            if total_entries > max_files:
-                raise ModopsError("MATERIALIZE_LIMIT", "receipt inventories exceed --max-files")
+        for rel, (size, digest) in inventory["files"].items():
+            if counted:
+                total_entries += 1
+                if total_entries > max_files:
+                    raise ModopsError("MATERIALIZE_LIMIT", "receipt inventories exceed --max-files")
             normalized = rel.replace("\\", "/")
             key = ni_key(normalized.split("/"))
             suffix = Path(normalized).suffix.lower()
-            if suffix in (".bsa", ".ba2"):
-                refused.append((normalized, "container"))
+            verdict, why = tm_classify(normalized, suffix, packed_inputs=packed_inputs and counted)
+            if verdict == "container":
+                exclusions["containers"] += 1
                 continue
-            if normalized.lower().startswith(("nemesis_engine/", "pandora_engine/")) and not normalized.lower().startswith(("nemesis_engine/mod/", "pandora_engine/mod/")):
-                refused.append((normalized, "tool-payload-outside-mod"))
+            if verdict == "refuse":
+                refused.append((normalized, why))
                 continue
-            if normalized.lower().startswith("pandora_engine/mod/") and re.match(r"(?i)^Pandora_Engine/mod/[^/]+/native(?:/|$)", normalized):
-                refused.append((normalized, "native"))
+            if verdict == "exclude":
+                exclusions[why] += 1
                 continue
-            if not tm_in_scope(normalized):
-                exclusions[audit_class(normalized)] += 1
-                continue
-            if normalized.lower().startswith("meshes/") and suffix in TM_MESH_EXCLUDED:
-                exclusions["meshes:" + suffix] += 1
-                continue
-            if suffix not in TM_COPY_EXTENSIONS:
-                refused.append((normalized, "unknown-or-extensionless"))
-                continue
+            if digest is None:
+                raise ModopsError("MATERIALIZE_GAME_DATA_UNSAFE", "a copied game Data file was not hashed; the projection needs the full reading")
             prior = spellings.setdefault(key, normalized)
             if prior != normalized:
                 refused.append((normalized, "case-spelling-collision"))
@@ -13089,8 +17553,7 @@ def tm_project(receipt: dict, profile_order: list[str], max_files: int, max_byte
                 prior_ancestor = ancestor_spellings.setdefault(ancestor_key, ancestor_spelling)
                 if prior_ancestor != ancestor_spelling:
                     refused.append((normalized, "ancestor-spelling-collision"))
-            providers[key].append({"mod_id": mod["id"], "folder": mod["folder"], "src_rel": normalized,
-                                   "bytes": size, "sha256": digest, "rank": ranks[mod["folder"]]})
+            providers[key].append({**ident, "src_rel": normalized, "bytes": size, "sha256": digest, "rank": rank})
     # Detect file/folder prefix clashes using indexed ancestors, not a cross-product.
     file_keys = set(providers)
     for key in file_keys:
@@ -13101,7 +17564,7 @@ def tm_project(receipt: dict, profile_order: list[str], max_files: int, max_byte
                 refused.append((spellings[key], "file-folder-clash"))
                 refused.append((spellings[ancestor], "file-folder-clash"))
         if key in directory_providers:
-            file_folders = {p["folder"] for p in providers[key]}
+            file_folders = {p.get("folder", TM_GAME_DATA_KEY) for p in providers[key]}
             if any(folder not in file_folders for folder, _ in directory_providers[key]):
                 refused.append((spellings[key], "file-folder-clash"))
     # A provider's file may collide with another provider's empty folder as well as with a file below that folder.
@@ -13110,7 +17573,7 @@ def tm_project(receipt: dict, profile_order: list[str], max_files: int, max_byte
         directory_folders = {folder for folder, _ in directory_rows}
         for i in range(1, len(parts) + 1):
             file_key = "/".join(parts[:i])
-            if file_key in providers and any(p["folder"] not in directory_folders for p in providers[file_key]):
+            if file_key in providers and any(p.get("folder", TM_GAME_DATA_KEY) not in directory_folders for p in providers[file_key]):
                 refused.append((spellings[file_key], "file-folder-clash"))
                 refused.append((directory_rows[0][1], "file-folder-clash"))
     # Audit overlap reports may truncate; complete inventory reconstruction is authoritative for scope classification.
@@ -13131,11 +17594,379 @@ def tm_project(receipt: dict, profile_order: list[str], max_files: int, max_byte
         if byte_total > max_bytes:
             raise ModopsError("MATERIALIZE_LIMIT", "projected bytes exceed --max-copy-mib")
         entries.append({"dest": winner["src_rel"], "bytes": winner["bytes"], "sha256": winner["sha256"],
-                        "outcome": outcome, "winner": {k: winner[k] for k in ("mod_id", "folder", "src_rel", "rank")},
+                        "outcome": outcome, "winner": {k: winner[k] for k in ("kind", "mod_id", "folder", "src_rel", "rank") if k in winner},
                         "providers": rows})
-    return {"scope": TM_SCOPE, "entries": entries, "excluded_counts": dict(sorted(exclusions.items())),
-            "file_count": len(entries), "bytes": byte_total,
-            "inventory": {e["dest"]: [e["bytes"], e["sha256"]] for e in entries}}
+    result = {"scope": TM_SCOPE, "entries": entries, "excluded_counts": dict(sorted(exclusions.items())),
+              "file_count": len(entries), "bytes": byte_total,
+              "inventory": {e["dest"]: [e["bytes"], e["sha256"]] for e in entries}}
+    if v2:  # every row with an external provider, shadowed or byte-identical ones included
+        result["external_rows"] = sum(1 for e in entries if any(p.get("kind") == TM_GAME_DATA_KIND for p in e["providers"]))
+    return result
+
+
+def tm_packed_charge(hashes: list, n: int, label: str) -> None:
+    if n < 0 or n > hashes[0]:
+        raise ModopsError("MATERIALIZE_LIMIT", f"packed input hash budget exhausted before {label}")
+    hashes[0] -= n
+
+
+def tm_packed_path(rel: str) -> tuple:
+    try:
+        return ni_member(rel, "packed materializer path")
+    except ModopsError:
+        raise ModopsError("MATERIALIZE_SCOPE_REFUSED", f"unsafe packed member or destination: {rel!r}") from None
+
+
+def tm_packed_rehash(context: dict, archive: dict) -> None:
+    v = context["by_folder"][archive["folder"]]
+    try:
+        tm_packed_charge(context["hashes"], archive["bytes"], "archive rehash " + archive["path"])
+        digest = audit_digest_verified(context["audit"]["mo2"], v["path"], v["dir_id"], archive["path"], archive["bytes"])
+    except (_AuditShape, _AuditChanged, OSError) as exc:
+        raise ModopsError("MATERIALIZE_SOURCE_CHANGED", f"packed archive {archive['path']} cannot be read as audited: {exc}") from None
+    if digest != archive["sha256"]:
+        raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "packed archive differs from the audited inventory: " + archive["path"])
+
+
+def tm_packed_model(audit_context: dict, args) -> dict:
+    """The localization precedent's allowance/change/budget order, using the materializer's invocation budget, not the audit's."""
+    cl, codec = toolkit_sibling("container_layer"), toolkit_sibling("localization_binary")
+    by_folder = {v["folder"]: v for v in audit_context["verified"]}
+    ranked = [by_folder[folder] for folder in audit_context["doc"]["profile"]["enabled"]]
+    context = {"audit": audit_context, "by_folder": by_folder, "codec": codec, "layer": cl,
+               "hashes": tm_hash_budget(args), "decoded": [args.max_packed_mib << 20]}
+    inis = {}
+    for name, entry in (audit_context["snapshot"][1] or {}).items():
+        if isinstance(entry, dict) and entry.get("kind") == "file" and name.casefold() in ("skyrim.ini", "skyrimcustom.ini"):
+            inis[name.casefold()] = entry.get("data")
+    digests, late = {}, []
+    allowance, exhausted = [TM_PACKED_ALLOWANCE], [False]
+
+    def charge_hash(n, label):
+        if n > allowance[0]:
+            raise cl.LayerLimit("model allowance")
+        if n > context["hashes"][0]:
+            exhausted[0] = True
+            raise cl.LayerLimit("hash budget")
+        allowance[0] -= n
+        context["hashes"][0] -= n
+
+    def open_verified(folder, rel):
+        v = by_folder[folder]
+        return audit_open_verified(audit_context["mo2"], v["path"], v["dir_id"], rel, v["inventory"][rel][0])
+
+    def key_filter(key):
+        return tm_classify(key, Path(key).suffix.lower(), packed_inputs=True)[0] in ("copy", "refuse")
+
+    refusal, layer = None, None
+    try:
+        ini = cl.parse_ini_lists(inis.get("skyrim.ini"), inis.get("skyrimcustom.ini"), ni_key)
+        layer = cl.analyse(codec=codec, ni_key=ni_key, ranked=ranked, active=audit_context["active"],
+                           active_plugins=audit_context["doc"]["profile"]["active_plugins"], base_masters=BASE_MASTERS,
+                           ini=ini, open_verified=open_verified, change_errors=(_AuditChanged, _AuditShape),
+                           charge_hash=charge_hash, hash_remaining=lambda: allowance[0], compare_bytes=TM_PACKED_COMPARE,
+                           max_entries=TM_PACKED_ENTRIES, digests=digests, late=late, key_filter=key_filter)
+    except cl.LayerLimit as exc:
+        refusal = "the archive precedence model reached its own bound: " + str(exc)[:160]
+    except cl.IniUnreadable as exc:
+        refusal = "the profile INI archive lists could not be read: " + str(exc)[:160]
+    except (_AuditShape, _AuditChanged, OSError) as exc:
+        raise ModopsError("MATERIALIZE_SOURCE_CHANGED", f"packed precedence sources could not be read: {exc}") from None
+    if late or layer is not None and layer["status"] == "INVALIDATED":
+        raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "packed precedence sources changed: " + (str(late[0])[:160] if late else "INVALIDATED"))
+    if exhausted[0]:
+        raise ModopsError("MATERIALIZE_LIMIT", "the hash budget cannot cover the packed precedence model")
+    for (folder, rel), (size, digest) in sorted(digests.items()):
+        tm_packed_rehash(context, {"folder": folder, "path": rel, "bytes": size, "sha256": digest})
+    if refusal is not None:
+        raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", refusal)
+    if not layer["listed_all"]:
+        raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", "the model's member-key listing is truncated")
+    if any(row["state"] in (cl.ST_UNSUPPORTED, cl.ST_NAME_CLASH) for row in layer["archives"]):
+        bad = next(row for row in layer["archives"] if row["state"] in (cl.ST_UNSUPPORTED, cl.ST_NAME_CLASH))
+        raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", f"{bad['path']}: {bad['state']} ({', '.join(bad['reasons'])})")
+    by_id = {v["id"]: (rank, v) for rank, v in enumerate(ranked)}
+    archives = {}
+    for row in layer["archives"]:
+        rank, v = by_id[row["mod"]]
+        size, digest = v["inventory"][row["path"]]
+        archives[(row["mod"], row["path"])] = {**row, "mod_id": row["mod"], "folder": v["folder"],
+                                               "bytes": size, "sha256": digest, "rank": rank}
+    module_hashes = {}
+    try:
+        for name, module in (("container_layer", cl), ("localization_binary", codec)):
+            raw = audit_read(Path(module.__file__), context["hashes"], NI_JOURNAL_LIMIT, "packed input module " + name)
+            module_hashes[name + "_sha256"] = hashlib.sha256(raw).hexdigest()
+    except (_AuditShape, _AuditChanged, OSError) as exc:
+        raise ModopsError("MATERIALIZE_SOURCE_CHANGED", f"packed input module could not be bound: {exc}") from None
+    except ModopsError as exc:
+        if exc.code != "AUDIT_LIMIT":
+            raise
+        raise ModopsError("MATERIALIZE_LIMIT", "the hash budget cannot bind the packed input modules") from None
+    context["open_verified"] = open_verified
+    context["archives"] = archives
+    # Never retain comparison/status/notes or counts.not_compared_reasons: they depend on remaining budget.
+    context["entries"] = [{k: row[k] for k in ("path", "outcome", "reasons", "winner", "providers")} for row in layer["entries"]]
+    context["summary"] = {"model": TM_PACKED_MODEL, "model_qualified": False, "runtime_ready": False,
+                          "accepted": False, "authorizes_generation": False, "assumptions": layer["assumptions"],
+                          "ini_lists": layer["ini_lists"], "external_ini_archives": layer["external_ini_archives"],
+                          "ini_sha256": {name: hashlib.sha256(inis[name.casefold()]).hexdigest()
+                                         if inis.get(name.casefold()) is not None else "absent"
+                                         for name in ("Skyrim.ini", "SkyrimCustom.ini")},
+                          "archives": [{k: row[k] for k in ("folder", "path", "bytes", "sha256", "state")}
+                                       for row in archives.values()],
+                          "entries_packed": 0, "entries_loose_over_packed": 0, "gaps": layer["gaps"],
+                          "max_packed_mib": args.max_packed_mib, "model_allowance": TM_PACKED_ALLOWANCE,
+                          "model_compare": TM_PACKED_COMPARE, "model_entries": TM_PACKED_ENTRIES,
+                          "batch_bytes": TM_PACKED_BATCH_BYTES, "batch_members": TM_PACKED_BATCH_MEMBERS, **module_hashes}
+    return context
+
+
+def tm_packed_extract(context: dict, archive: dict, members, on_member) -> None:
+    """Index one winning archive, then extract sorted canonical keys in bounded batches; retain no decoded bytes across calls.
+    The scan and prefix observations only plan work. The digest-bound whole index and decoded lengths must agree before callbacks."""
+    codec, cl = context["codec"], context["layer"]
+    label = archive["folder"] + "/" + archive["path"]
+    selected_label = "member index"
+
+    def charge(n, what):
+        tm_packed_charge(context["hashes"], n, label + ": " + what)
+
+    def signature(index):
+        return (index.version, index.flags,
+                [(m.path, m.stored, m.compressed, m.offset) for m in index.members])
+
+    try:
+        charge(36, "archive header")
+        with context["open_verified"](archive["folder"], archive["path"]) as source:
+            index = codec.scan_archive(source, archive["bytes"], charge)
+            if len(index.members) != archive["members"]:
+                raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", label + ": model and scan member counts differ")
+            by_key = {}
+            for member in index.members:
+                key = cl.container_key(member.path, ni_key)
+                if key in by_key:
+                    raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", label + ": duplicate canonical member " + key)
+                by_key[key] = member
+            planned = []
+            for key in sorted(members):
+                selected_label = key
+                member = by_key.get(key)
+                if member is None:
+                    raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", label + ": winning key is missing: " + key)
+                if member.stored > codec.MEMBER_LIMIT:
+                    raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", label + ": " + key + " exceeds the codec's 16 MiB member limit")
+                reservation = member.stored
+                if member.compressed:
+                    pos = member.offset
+                    prefix_size = 4
+                    if index.flags & codec.ARCHIVE_EMBED_NAMES:
+                        if member.stored < 1:
+                            raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", label + ": " + key + " lacks an embedded-name length")
+                        charge(1, "embedded-name length")
+                        source.seek(pos)
+                        raw = source.read(1)
+                        if len(raw) != 1:
+                            raise ModopsError("MATERIALIZE_SOURCE_CHANGED", label + ": embedded-name length read shortened: " + key)
+                        prefix_size += 1 + raw[0]
+                        pos += 1 + raw[0]
+                    if prefix_size > member.stored:
+                        raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", label + ": " + key + " lacks its compressed-size prefix")
+                    charge(4, "decoded-size prefix")
+                    source.seek(pos)
+                    raw = source.read(4)
+                    if len(raw) != 4:
+                        raise ModopsError("MATERIALIZE_SOURCE_CHANGED", label + ": decoded-size prefix read shortened: " + key)
+                    reservation = struct.unpack("<I", raw)[0]
+                    if not 1 <= reservation <= codec.TABLE_LIMIT:
+                        raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", label + ": " + key + " has an unsupported decoded-size prefix")
+                planned.append((key, member, reservation))
+        index_signature = signature(index)
+        batches, batch, reserved = [], [], 0
+        for item in planned:
+            cost = max(item[1].stored, item[2])
+            if batch and (len(batch) == TM_PACKED_BATCH_MEMBERS or reserved + cost > TM_PACKED_BATCH_BYTES):
+                batches.append(batch)
+                batch, reserved = [], 0
+            batch.append(item)
+            reserved += cost
+        if batch:
+            batches.append(batch)
+        for batch in batches:
+            selected_label = ", ".join(item[0] for item in batch)
+            requested = {member.key for _, member, _ in batch}
+            if sum(reservation for _, _, reservation in batch) > context["decoded"][0]:
+                raise ModopsError("MATERIALIZE_LIMIT", f"{label} [{selected_label}]: packed batch reservations exceed remaining --max-packed-mib in this pass")
+            charge(36, "archive header")
+            with context["open_verified"](archive["folder"], archive["path"]) as source:
+                bound, decoded = codec.extract_members(source, archive["bytes"], archive["sha256"], requested, charge,
+                                                       codec.Budget(TM_PACKED_BATCH_MEMBERS, TM_PACKED_BATCH_BYTES))
+            if signature(bound) != index_signature or set(decoded) != requested:
+                raise ModopsError("MATERIALIZE_SOURCE_CHANGED", label + ": bound archive index or returned key set differs")
+            for key, member, reservation in batch:
+                data = decoded[member.key]
+                if member.compressed and len(data) != reservation or not member.compressed and len(data) > reservation:
+                    raise ModopsError("MATERIALIZE_SOURCE_CHANGED", label + ": bound decoded length differs: " + key)
+            total = sum(len(data) for data in decoded.values())
+            if total > context["decoded"][0]:
+                raise ModopsError("MATERIALIZE_LIMIT", "decoded packed inputs exceed --max-packed-mib in this pass")
+            context["decoded"][0] -= total
+            for key, member, _ in batch:
+                # Only the member's own bound batch may supply spelling to a projection or writer.
+                on_member(bound.by_key[member.key], decoded[member.key])
+            data = None
+            decoded, bound = None, None
+    except ModopsError:
+        raise
+    except (_AuditShape, _AuditChanged, OSError) as exc:
+        raise ModopsError("MATERIALIZE_SOURCE_CHANGED", f"{label} [{selected_label}]: {exc}") from None
+    except codec.CodecError as exc:
+        code = ("MATERIALIZE_SOURCE_CHANGED" if exc.code in ("ARCHIVE_CHANGED", "ARCHIVE_MISSING") else
+                "MATERIALIZE_LIMIT" if exc.code == "ARCHIVE_BUDGET" else "MATERIALIZE_PACKED_UNRESOLVED")
+        raise ModopsError(code, f"{label} [{selected_label}]: {exc.code}: {exc}") from None
+    except (ValueError, KeyError, IndexError, struct.error) as exc:
+        raise ModopsError("MATERIALIZE_SOURCE_CHANGED", f"{label} [{selected_label}]: {exc}") from None
+
+
+def tm_packed_project(context: dict, projection: dict, receipt: dict, game_data: dict | None, args) -> None:
+    """Merge only resolved packed winners, preserving loose rows and applying written-destination collision rules."""
+    cl = context["layer"]
+    loose = {ni_key(e["dest"].split("/")): e for e in projection["entries"]}
+    groups = collections.defaultdict(dict)
+    packed_entries = []
+
+    def provider(row, key):
+        archive = context["archives"][(row["mod"], row["path"])]
+        return {"kind": "archive", "mod_id": archive["mod_id"], "folder": archive["folder"], "archive": archive["path"],
+                "archive_bytes": archive["bytes"], "archive_sha256": archive["sha256"], "rank": archive["rank"],
+                "load_rank": archive["load_rank"], "member_key": key}
+
+    # Refused content must fail even when its model outcome is unresolved or another provider wins.
+    refused = [(row["path"], tm_classify(row["path"], Path(row["path"]).suffix.lower(), packed_inputs=True)[1])
+               for row in context["entries"]
+               if tm_classify(row["path"], Path(row["path"]).suffix.lower(), packed_inputs=True)[0] == "refuse"]
+    if refused:
+        shown = ", ".join(f"{path} ({why})" for path, why in sorted(set(refused))[:20])
+        raise ModopsError("MATERIALIZE_SCOPE_REFUSED", f"{len(set(refused))} in-scope or forbidden path(s): {shown}")
+    for row in context["entries"]:
+        key, winner = row["path"], row["winner"]
+        entry = loose.get(key)
+        providers = [provider(p, key) for p in row["providers"] if p["kind"] == "archive"]
+        if entry and any(p.get("kind") == TM_GAME_DATA_KIND for p in entry["providers"]) and providers:
+            raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", key + ": packed plus game-Data loose precedence is not modelled")
+        if row["outcome"] == "LOOSE_OVER_PACKED":
+            if (not entry or not winner or winner["kind"] != "loose" or entry["winner"].get("kind") != "mod"
+                    or winner["mod"] != entry["winner"]["mod_id"]
+                    or winner["path"].replace("\\", "/") != entry["winner"]["src_rel"]):
+                raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", key + ": model and loose projection winners differ")
+            entry["providers"].extend(providers)
+            context["summary"]["entries_loose_over_packed"] += 1
+        elif row["outcome"] in ("PACKED_SINGLE", "PACKED_OVERRIDE") and winner and winner["kind"] == "archive":
+            if entry is not None:
+                raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", key + ": packed winner conflicts with a loose projection row")
+            groups[(winner["mod"], winner["path"])][key] = (row, providers)
+        else:
+            raise ModopsError("MATERIALIZE_PACKED_UNRESOLVED", key + ": " + row["outcome"])
+    for archive_key, members in sorted(groups.items()):
+        archive = context["archives"][archive_key]
+
+        def collect(member, data):
+            key = cl.container_key(member.path, ni_key)
+            row, providers = members[key]
+            original = member.path.replace("\\", "/")
+            tm_packed_path(original)
+            tm_packed_charge(context["hashes"], len(data), "decoded member hash " + original)
+            winner = provider(row["winner"], key)
+            winner.pop("member_key")
+            winner["member"] = original
+            packed_entries.append({"dest": original, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                                   "outcome": row["outcome"], "winner": winner, "providers": providers, "model": TM_PACKED_MODEL})
+
+        tm_packed_extract(context, archive, members, collect)
+    loose_ancestors = {}
+    for entry in projection["entries"]:
+        parts = entry["dest"].split("/")
+        for i in range(1, len(parts)):
+            loose_ancestors[ni_key(parts[:i])] = "/".join(parts[:i])
+    for entry in packed_entries:
+        parts = entry["dest"].split("/")
+        original_parts = list(parts)
+        for i in range(1, len(parts)):
+            established = loose_ancestors.get(ni_key(original_parts[:i]))
+            if established is not None:
+                parts[:i] = established.split("/")
+        entry["dest"] = "/".join(parts)
+        tm_packed_path(entry["dest"])
+    entries = sorted([*projection["entries"], *packed_entries], key=lambda e: ni_key(e["dest"].split("/")))
+    spellings, ancestors, refused = {}, {}, []
+    for entry in entries:
+        rel, parts = entry["dest"], entry["dest"].split("/")
+        key = ni_key(parts)
+        if spellings.setdefault(key, rel) != rel:
+            refused.append((rel, "case-spelling-collision"))
+        for i in range(1, len(parts)):
+            if ancestors.setdefault(ni_key(parts[:i]), "/".join(parts[:i])) != "/".join(parts[:i]):
+                refused.append((rel, "ancestor-spelling-collision"))
+    for key in spellings.keys() & ancestors.keys():
+        refused.append((spellings[key], "file-folder-clash"))
+    # Empty loose folders also establish file/folder collisions (but never packed ancestor spelling).
+    directories = [rel for mod in receipt["mods"] for rel in mod["inventory"].get("dirs", [])]
+    if game_data is not None:
+        directories.extend(game_data["dirs"])
+    packed_keys = {ni_key(e["dest"].split("/")) for e in packed_entries}
+    for directory in directories:
+        parts = directory.replace("\\", "/").rstrip("/").split("/")
+        for i in range(1, len(parts) + 1):
+            key = ni_key(parts[:i])
+            if key in packed_keys:
+                refused.append((spellings[key], "file-folder-clash"))
+    if refused:
+        shown = ", ".join(f"{path} ({why})" for path, why in sorted(set(refused))[:20])
+        raise ModopsError("MATERIALIZE_SCOPE_REFUSED", f"{len(set(refused))} in-scope or forbidden path(s): {shown}")
+    byte_total = sum(e["bytes"] for e in entries)
+    if len(entries) > args.max_files or byte_total > args.max_copy_mib << 20:
+        raise ModopsError("MATERIALIZE_LIMIT", "merged packed projection exceeds --max-files or --max-copy-mib")
+    context["summary"]["entries_packed"] = len(packed_entries)
+    projection.update({"entries": entries, "bytes": byte_total, "file_count": len(entries),
+                       "inventory": {e["dest"]: [e["bytes"], e["sha256"]] for e in entries},
+                       "packed_inputs": context["summary"]})
+
+
+def tm_packed_stage(args, projection: dict, stage: Path, hash_budget: list, copy_budget: list, ledger: dict, pins: list) -> None:
+    context = args.materialize_packed_context
+    context["decoded"] = [args.max_packed_mib << 20]
+    groups = collections.defaultdict(dict)
+    for entry in projection["entries"]:
+        winner = entry["winner"]
+        if winner.get("kind") == "archive":
+            groups[(winner["mod_id"], winner["archive"])][ni_key(winner["member"].split("/"))] = entry
+    for archive_key, members in sorted(groups.items()):
+        archive = context["archives"][archive_key]
+        tm_packed_rehash(context, archive)
+
+        def write(member, data):
+            entry = members[context["layer"].container_key(member.path, ni_key)]
+            if member.path.replace("\\", "/") != entry["winner"]["member"]:
+                raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "packed member spelling changed before staging")
+            parts = tm_packed_path(entry["dest"])
+            tm_packed_path(entry["winner"]["member"])
+            parent = stage
+            for segment in parts[:-1]:
+                parent = parent / segment
+                if ni_lookup(parent) == "absent":
+                    tm_mkdir_owned(parent, pins, ledger, pin=False)
+                elif ni_lookup(parent) != "present" or not ni_plain_dir(parent, str(parent), "MATERIALIZE_OUTPUT_UNPROVEN"):
+                    raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", "staging parent is not a plain folder")
+            tm_write_member(parent / parts[-1], data, entry["bytes"], entry["sha256"], hash_budget, copy_budget, ledger,
+                            pins, args.min_free_mib << 20, dest_rel=entry["dest"], member_rel=entry["winner"]["member"])
+
+        tm_packed_extract(context, archive, members, write)
+
+
+def tm_projection_schema(projection: dict) -> str:
+    if "packed_inputs" in projection:
+        return TM_RECEIPT_V4 if projection.get("game_data") is not None else TM_RECEIPT_V3
+    return TM_RECEIPT_V2 if projection.get("game_data") is not None else TM_RECEIPT
 
 
 def tm_source_binding(doc: dict, receipt: dict, nested: StageReport | None = None) -> dict:
@@ -13204,7 +18035,7 @@ def tm_path_intersects_scope(key: str) -> bool:
                or ni_key(root.split("/" )).startswith(key.rstrip("/") + "/") for root in TM_ROOTS)
 
 
-def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict) -> None:
+def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict, packed_inputs: bool = False) -> None:
     """Closed classification gate for unchanged nested audit outputs."""
     doc = nested.sections.get("audit")
     if not isinstance(doc, dict) or doc.get("result") not in ("PASS", "NEEDS_HUMAN") or any(f.get("severity") == "error" for f in nested.findings):
@@ -13212,6 +18043,9 @@ def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict) -> None:
     statuses = doc.get("statuses", {})
     expected = {"input_integrity": "PASS", "content_integrity": "PASS", "profile": "PASS", "plugin_order": "PASS",
                 "container_layer": "NOT_APPLICABLE"}
+    if packed_inputs and statuses.get("container_layer") in ("NOT_APPLICABLE", "NOT_ANALYSED"):
+        expected["container_layer"] = statuses["container_layer"]
+    allowed_codes = TM_PACKED_ALLOWED_CODES if packed_inputs else TM_ALLOWED_CODES
     if any(statuses.get(k) != v for k, v in expected.items()) or statuses.get("record_layer") not in ("NOT_APPLICABLE", "NOT_ANALYSED"):
         raise ModopsError("MATERIALIZE_AUDIT_STATUS", "nested audit status is outside the approved gate")
     if doc.get("invalidated") or doc.get("profile", {}).get("enabled") != receipt.get("modlist_priority"):
@@ -13225,7 +18059,7 @@ def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict) -> None:
         if item.get("severity") == "error":
             continue
         code = item.get("code")
-        if code not in TM_ALLOWED_CODES:
+        if code not in allowed_codes:
             raise ModopsError("MATERIALIZE_AUDIT_CODE", f"unapproved nested audit finding {code}")
         if code in ("AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH"):
             collisions = tm_audit_collision_paths(receipt)
@@ -13235,7 +18069,7 @@ def tm_audit_gate(nested: StageReport, receipt: dict, projection: dict) -> None:
                 raise ModopsError("MATERIALIZE_AUDIT_CODE", "loose overlap is not completely proven outside the materialized scope")
     for item in nested.human_actions:
         code = item.get("code")
-        if code not in TM_ALLOWED_CODES:
+        if code not in allowed_codes:
             raise ModopsError("MATERIALIZE_AUDIT_CODE", f"unapproved nested human action {code}")
         if code in ("AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH"):
             paths = tm_audit_collision_paths(receipt)["differs" if code == "AUDIT_LOOSE_DIFFERS" else "clash"]
@@ -13250,14 +18084,19 @@ def tm_nested_audit(args) -> tuple[StageReport, dict, dict, dict]:
     if lock_state != "absent":
         ni_fail("MATERIALIZE_INSTALL_LOCKED", "install-new-modlist lock is present or cannot be inspected")
     ns = argparse.Namespace(target_mo2=args.target_mo2, receipt=args.receipt, plan=getattr(args, "plan", None),
-                            candidates=getattr(args, "candidates", None), max_files=args.max_files,
+                            candidates=getattr(args, "candidates", None), admission=getattr(args, "admission", None), max_files=args.max_files,
                             max_hash_mib=args.max_hash_mib, report=None)
     outer = report()
+    packed = getattr(args, "packed_inputs", False) is True
+    allowed_codes = TM_PACKED_ALLOWED_CODES if packed else TM_ALLOWED_CODES
     nested = StageReport("audit-new-trial")
     _REPORTS.append(nested)
     try:
         audit_destinations(ns)
-        cmd_audit_new_trial(ns)
+        if packed:
+            context = audit_run_mapped(ns, capture=True)
+        else:
+            cmd_audit_new_trial(ns)
     except ModopsError as exc:
         outer.add("MATERIALIZE_AUDIT_REFUSED:" + exc.code, "error", detail=str(exc))
         raise
@@ -13279,18 +18118,32 @@ def tm_nested_audit(args) -> tuple[StageReport, dict, dict, dict]:
         receipt, binding = plan_input(receipt_path, "materializer receipt", limit=NI_JOURNAL_LIMIT, data=raw)
         if binding["sha256"] != doc.get("receipt", {}).get("sha256"):
             raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "receipt changed after the nested audit")
+        game_obs = tm_game_data_observe(args) if getattr(args, "game_data_provider", False) is True else None
+        if packed:
+            tm_audit_gate(nested, receipt, {}, packed_inputs=True)
         projection = tm_project(receipt, doc.get("profile", {}).get("enabled", []), args.max_files,
-                                 args.max_copy_mib << 20)
+                                 args.max_copy_mib << 20, game_obs["walk"] if game_obs else None, packed_inputs=packed)
+        if packed:
+            packed_context = tm_packed_model(context, args)
+            tm_packed_project(packed_context, projection, receipt, game_obs["walk"] if game_obs else None, args)
+            args.materialize_packed_context = packed_context
         if tm_longest_managed_path(args.out_root, [entry["dest"] for entry in projection["entries"]]) > TM_PATH_LIMIT:
             raise ModopsError("MATERIALIZE_PATH_LIMIT", f"a managed path below --out-root (final, staging or rollback layout) exceeds "
                               f"the Windows {TM_PATH_LIMIT}-character bound")
-        tm_audit_gate(nested, receipt, projection)
+        if not packed:
+            tm_audit_gate(nested, receipt, projection)
         projection["source_binding"] = tm_source_binding(doc, receipt, nested)
+        if packed:
+            projection["source_binding"]["packed_inputs"] = projection["packed_inputs"]
+        if game_obs is not None:
+            projection["game_data"] = tm_game_data_summary(game_obs, projection.pop("external_rows"))
+            projection["source_binding"]["game_data"] = {"mode": TM_GAME_DATA_MODE,
+                                                       "observation_sha256": projection["game_data"]["observation_sha256"]}
     except ModopsError:
         # A refusal that rests on the audit's own outcome carries the audit's codes into the outer report.
         for item in nested.findings + nested.human_actions:
             code = item.get("code")
-            if item.get("severity") == "error" or code not in TM_ALLOWED_CODES:
+            if item.get("severity") == "error" or code not in allowed_codes:
                 outer.add("MATERIALIZE_AUDIT_REFUSED:" + str(code), "error", detail=str(item.get("detail") or item.get("text") or ""))
         raise
     return nested, doc, receipt, projection
@@ -13364,6 +18217,60 @@ def tm_copy_bounded(src: Path, dest: Path, size: int, expected_sha: str, hash_bu
         raise
     except OSError as exc:
         raise ModopsError("MATERIALIZE_COPY_FAILED", f"bounded copy failed ({type(exc).__name__})") from None
+
+
+def tm_write_member(dest: Path, data: bytes, size: int, expected_sha: str, hash_budget: list, copy_budget: list,
+                    ledger: dict, pins: list | None = None, min_free_bytes: int = 0, *, dest_rel: str, member_rel: str) -> None:
+    """The bounded copier's ownership/order for already digest-bound decoded bytes; never resolve an archive as a loose source."""
+    if size < 0 or hash_budget[0] < size or copy_budget[0] < size:
+        raise ModopsError("MATERIALIZE_LIMIT", "copy/hash byte budget exhausted before member write")
+    try:
+        free = shutil.disk_usage(dest.parent).free
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_OUTPUT_UNSAFE", f"copy volume free space cannot be inspected ({type(exc).__name__})") from None
+    if free - size < min_free_bytes:
+        raise ModopsError("MATERIALIZE_SPACE", "copy would violate the requested free-space reserve")
+    hash_budget[0] -= size
+    copy_budget[0] -= size
+    pins = pins or []
+    tm_check_pins(pins)
+    if len(data) != size:
+        raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "decoded member size changed before staging")
+    try:
+        tm_check_owned_parents(dest, ledger)
+        tm_packed_path(member_rel)
+        tm_packed_path(dest_rel)
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            st = os.fstat(fd)
+            ledger[str(dest)] = ("file", st.st_dev, st.st_ino)
+        except BaseException:
+            os.close(fd)
+            raise
+        h = hashlib.sha256()
+        with os.fdopen(fd, "wb") as output:
+            view = memoryview(data)
+            for offset in range(0, size, 1 << 20):
+                block = view[offset:offset + (1 << 20)]
+                if output.write(block) != len(block):
+                    raise ModopsError("MATERIALIZE_COPY_FAILED", "short destination write")
+                h.update(block)
+            if h.hexdigest() != expected_sha:
+                raise ModopsError("MATERIALIZE_SOURCE_CHANGED", "decoded member digest changed before staging")
+            output.flush()
+            os.fsync(output.fileno())
+            dest_fd, dest_path = os.fstat(output.fileno()), os.lstat(dest)
+            if (dest_fd.st_size != size or dest_path.st_size != size or _acq_is_link(dest_path)
+                    or not stat.S_ISREG(dest_path.st_mode) or dest_path.st_nlink != 1
+                    or (dest_fd.st_dev, dest_fd.st_ino) != (st.st_dev, st.st_ino)
+                    or (dest_path.st_dev, dest_path.st_ino) != (st.st_dev, st.st_ino)):
+                raise ModopsError("MATERIALIZE_COPY_FAILED", "destination identity or size differs after member write")
+        tm_check_pins(pins)
+        tm_check_owned_parents(dest, ledger)
+    except ModopsError:
+        raise
+    except OSError as exc:
+        raise ModopsError("MATERIALIZE_COPY_FAILED", f"bounded member write failed ({type(exc).__name__})") from None
 
 
 def tm_deadline_check(deadline) -> None:
@@ -13825,6 +18732,13 @@ def tm_identity(args, binding: dict) -> tuple[dict, str]:
     identity = {"install_id": binding["install_id"], "receipt_sha256": binding["receipt_sha256"],
                 "receipt_journal_sha256": binding["journal_sha256"], "profile_list_sha256": binding["profile"]["list_sha256"],
                 "scope": TM_SCOPE, "materializer_sha256": sha256_file(Path(__file__))}
+    if "game_data" in binding:  # opt-in v2: the mode and the whole bound game-Data observation are part of what the identity names
+        identity |= {"schema": TM_RECEIPT_V2, "mode": binding["game_data"]["mode"],
+                     "game_data_observation_sha256": binding["game_data"]["observation_sha256"]}
+    if "packed_inputs" in binding:
+        identity |= {"schema": TM_RECEIPT_V4 if "game_data" in binding else TM_RECEIPT_V3,
+                     "mode": ([TM_GAME_DATA_MODE] if "game_data" in binding else []) + [TM_PACKED_MODE],
+                     "packed_inputs": binding["packed_inputs"]}
     mid = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
     return identity, mid
 
@@ -13956,18 +18870,28 @@ def tm_output_dirs(inv: dict) -> set[str]:
 def tm_build_receipt(args, nested: StageReport, doc: dict, receipt: dict, projection: dict,
                      identity: dict, mid: str, attempt: str, final_id: tuple[int, int]) -> dict:
     binding = projection["source_binding"]
+    packed_inputs = projection.get("packed_inputs")
+    allowed_codes = TM_PACKED_ALLOWED_CODES if packed_inputs is not None else TM_ALLOWED_CODES
     allowed_counts = collections.Counter()
     for f in nested.findings:
-        if f.get("severity") != "error" and f.get("code") in TM_ALLOWED_CODES:
+        if f.get("severity") != "error" and f.get("code") in allowed_codes:
             allowed_counts[f["code"]] += 1
     for h in nested.human_actions:
-        if h.get("code") in TM_ALLOWED_CODES:
+        if h.get("code") in allowed_codes:
             match = re.match(r"^(\d+) case\(s\)", h.get("text", ""))
             allowed_counts[h["code"]] = max(allowed_counts[h["code"]], int(match.group(1)) if match else 1)
     gaps = list(TM_OUTPUT_GAPS)
     if doc.get("statuses", {}).get("record_layer") == "NOT_ANALYSED":
         gaps.append("RECORDS_NOT_ANALYSED")
-    return {"schema": TM_RECEIPT, "status": "COMPLETE", "generation_ready": False, "runtime_ready": False,
+    game_data = projection.get("game_data")
+    if game_data is not None:
+        gaps += [*TM_GAME_DATA_GAPS, *([TM_GAME_DATA_RIGHTS_GAP] if game_data["external_rows"] else [])]
+    if packed_inputs is not None:
+        gaps.remove("CONTAINERS_REFUSED_NOT_ANALYSED")
+        for gap in (*TM_PACKED_GAPS, *packed_inputs["gaps"]):
+            if gap not in gaps:
+                gaps.append(gap)
+    receipt_doc = {"schema": tm_projection_schema(projection), "status": "COMPLETE", "generation_ready": False, "runtime_ready": False,
             "accepted": False, "authorizes_generation": False, "identity": identity, "mid": mid,
             "install": {"target": str(args.target_mo2), "install_id": receipt["install_id"],
                         "attempt": receipt["attempt"], "receipt_sha256": binding["receipt_sha256"],
@@ -13988,15 +18912,25 @@ def tm_build_receipt(args, nested: StageReport, doc: dict, receipt: dict, projec
                             "inventory_sha256": tm_inventory_sha(projection["inventory"])},
             "materializer": {"command": "materialize-trial-inputs", "sha256": sha256_file(Path(__file__))},
             "attempt": attempt, "gaps": gaps}
+    if game_data is not None:
+        receipt_doc["mode"] = TM_GAME_DATA_MODE
+        receipt_doc["game_data"] = game_data
+    if packed_inputs is not None:
+        receipt_doc["mode"] = ([TM_GAME_DATA_MODE] if game_data is not None else []) + [TM_PACKED_MODE]
+        receipt_doc["packed_inputs"] = packed_inputs
+        receipt_doc["scope"]["refused"].remove(".bsa")
+        receipt_doc["scope"]["refused"].append("nested .bsa and game-Data scope containers")
+        receipt_doc["scope"]["modelled"] = ["top-level trial-mod .bsa"]
+    return receipt_doc
 
 
-def tm_read_stored_receipt(path: Path, budget: list) -> dict:
+def tm_read_stored_receipt(path: Path, budget: list, schema: str = TM_RECEIPT) -> dict:
     raw, _ = tm_plain_file(path, TM_RECEIPT_LIMIT, "materializer receipt", budget)
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):
         raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "materializer receipt is malformed", "ROLLBACK_FAILED") from None
-    if not isinstance(doc, dict) or doc.get("schema") != TM_RECEIPT or plan_json_bytes(doc) != raw:
+    if not isinstance(doc, dict) or doc.get("schema") != schema or plan_json_bytes(doc) != raw:
         raise ModopsError("MATERIALIZE_STATE_UNKNOWN", "materializer receipt schema or serialization is invalid", "ROLLBACK_FAILED")
     return doc
 
@@ -14017,7 +18951,7 @@ def tm_verify_replay(args, state: dict, nested: StageReport, doc: dict, source_r
     if state["final_state"] != "present":
         raise ModopsError("MATERIALIZE_REPLAY_MISMATCH", "receipt exists but its published output is absent")
     stored = tm_read_stored_receipt(Path(args.out_root) / TM_STATE_NAME / f"{identity['install_id']}-{mid}" / "receipt.json",
-                                    tm_hash_budget(args))
+                                    tm_hash_budget(args), tm_projection_schema(projection))
     if plan_json_bytes(stored) != state["receipt_raw"]:
         raise ModopsError("MATERIALIZE_REPLAY_MISMATCH", "receipt changed between state classification and semantic read")
     receipt_digest = hashlib.sha256(state["receipt_raw"]).hexdigest()
@@ -14293,7 +19227,9 @@ def cmd_materialize_trial_inputs(args):
         report().skipped = True
         report().sections.setdefault("materializer", {}).update({"identity": identity, "mid": mid, "projection": projection,
                                                                      "state": "CHECK_ONLY", "readiness": False})
-        print(f"materialize-trial-inputs: check-only; {projection['file_count']} files / {projection['bytes']} bytes; no writes")
+        print(f"materialize-trial-inputs: check-only; {projection['file_count']} files / {projection['bytes']} bytes; no writes"
+              + (f"; game-Data loose provider v2, {projection['game_data']['external_rows']} external row(s), rights UNKNOWN"
+                 if projection.get("game_data") else ""))
         return 0
     # Bootstrap and lock only after every read-only gate and replay check has completed.
     _, boot_id, pins = tm_managed_root(out, True, pins, hash_budget)
@@ -14337,6 +19273,8 @@ def cmd_materialize_trial_inputs(args):
         tm_journal_append(journal, {"event": "STAGE_CREATED", "dir_id": list(stage_id)}, pins)
         copy_budget = [args.max_copy_mib << 20]
         for entry in projection["entries"]:
+            if getattr(args, "packed_inputs", False) is True and entry["winner"].get("kind") == "archive":
+                continue
             parts = entry["dest"].split("/")
             parent = stage
             for segment in parts[:-1]:
@@ -14345,11 +19283,12 @@ def cmd_materialize_trial_inputs(args):
                     tm_mkdir_owned(parent, pins, ledger, pin=False)
                 elif ni_lookup(parent) != "present" or not ni_plain_dir(parent, str(parent), "MATERIALIZE_OUTPUT_UNPROVEN"):
                     raise ModopsError("MATERIALIZE_OUTPUT_UNPROVEN", "staging parent is not a plain folder")
-            src = mo2 / "mods" / entry["winner"]["folder"]
-            src = src.joinpath(*entry["winner"]["src_rel"].split("/"))
+            src = tm_entry_source(mo2, entry["winner"], args)
             dst = parent / parts[-1]
             tm_copy_bounded(src, dst, entry["bytes"], entry["sha256"], hash_budget, copy_budget, ledger,
                             pins, args.min_free_mib << 20)
+        if getattr(args, "packed_inputs", False) is True:
+            tm_packed_stage(args, projection, stage, hash_budget, copy_budget, ledger, pins)
         # Fresh full audit after the copies; compare every receipt/profile/source binding and the exact projection.
         nested2, doc2, receipt2, projection2 = tm_nested_audit(args)
         tm_space_check(args, projection2, copied=True)
@@ -14371,6 +19310,8 @@ def cmd_materialize_trial_inputs(args):
         if ni_lookup(paths["final"]) != "absent":
             raise ModopsError("MATERIALIZE_DESTINATION_EXISTS", "final destination already exists")
         materialized = tm_build_receipt(args, nested2, doc2, receipt2, projection2, identity, mid, attempt_name, stage_id)
+        if projection.get("game_data") is not None:
+            tm_game_data_publication_recheck(args, projection)
         raw_receipt = plan_json_bytes(materialized)
         if len(raw_receipt) > TM_RECEIPT_LIMIT:
             raise ModopsError("MATERIALIZE_RECEIPT_LIMIT", "constructed receipt exceeds its bounded read limit")
@@ -14405,7 +19346,9 @@ def cmd_materialize_trial_inputs(args):
         report().sections.setdefault("materializer", {})["receipt"] = materialized
         tm_journal_append(journal, {"event": "COMMITTED", "receipt_sha256": digest}, pins)
         report().outputs[str(paths["receipt"])] = digest
-        print(f"materialize-trial-inputs: COMPLETE; {projection['file_count']} files / {projection['bytes']} bytes; readiness false")
+        print(f"materialize-trial-inputs: COMPLETE; {projection['file_count']} files / {projection['bytes']} bytes; readiness false"
+              + (f"; game-Data loose provider v2, {projection['game_data']['external_rows']} external row(s), rights UNKNOWN"
+                 if projection.get("game_data") else ""))
     except BaseException as exc:
         try:
             valid_events, _ = tm_journal_read(journal, identity, mid, hash_budget)
@@ -16354,6 +21297,14 @@ GX_INI_MAX = 65536
 GX_EXPECTED_MAX = 4096
 GX_CODE_MAX = 64
 GX_NAME_MAX = 128
+GX_BUILTIN_META_MAX = 4096
+GX_BUILTIN_FILES_MAX = 8
+GX_BUILTIN_BUDGET = GX_BUILTIN_META_MAX * GX_BUILTIN_FILES_MAX
+GX_BUILTIN_DEADLINE_S = 60
+GX_CODE_ASCII = re.compile(r"[\x20-\x7e]{1,%d}" % GX_CODE_MAX)
+GX_INI_KEY = re.compile(r"[\t\x20-\x7e]*")
+GX_NET_SPACE = "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+GX_XML_DECL = re.compile(r"<\?xml\s+version\s*=\s*(['\"])1\.0\1(?:\s+encoding\s*=\s*(['\"])utf-8\2)?(?:\s+standalone\s*=\s*(['\"])(?:yes|no)\3)?\s*\?>", re.I)
 GX_SETTINGS_MAX = 65536
 GX_ACTIVE_MAX = 1 << 20
 GX_META_BUDGET = 4 << 20
@@ -16489,30 +21440,35 @@ def gx_active_bytes(codes: list) -> bytes:
     return json.dumps(rows, indent=2).replace("\n", "\r\n").encode("utf-8")
 
 
-def gx_argv_contract(recipe: dict) -> dict:
+def gx_argv_contract(recipe: dict, engine_host=None) -> dict:
+    if engine_host is not None:
+        return toolkit_sibling("generation_host").argv_contract(sys.modules[__name__])
     tokens = [t.replace("{exe}", recipe["entry"]["exe"]) for t in GX_ARGV_TOKENS]
     return {"kind": "SNAPSHOT_NOT_EXECUTED", "tokens": tokens, "sha256": tm_inventory_sha(tokens)}
 
 
-def gx_env_contract() -> dict:
+def gx_env_contract(engine_host=None) -> dict:
     """The closed child environment as data only: which keys, which run-owned folders and constants. The system keys are copied
     by the later run phase from the orchestrator; nothing here is applied to any process."""
+    if engine_host is not None:
+        return toolkit_sibling("generation_host").env_contract(sys.modules[__name__])
     doc = {"kind": "SNAPSHOT_NOT_APPLIED", "system_keys": list(GX_ENV_SYSTEM), "path_value": GX_ENV_PATH,
            "run_owned": dict(sorted(GX_ENV_RUN.items())), "constants": dict(sorted(GX_ENV_CONST.items())),
            "other_keys": "DROPPED"}
     return doc | {"sha256": tm_inventory_sha(doc)}
 
 
-def gx_recipe_doc(recipe: dict) -> dict:
+def gx_recipe_doc(recipe: dict, engine_host=None) -> dict:
     """The pure recipe data of a context. Its digest is part of the context identity, so any change of these pins gives a
     new identity and never re-uses an old root."""
-    return {"schema": "modops.generation-recipe.v1", "stub": GX_STUB_NAME, "run_dirs": list(GX_RUN_DIRS),
+    doc = {"schema": "modops.generation-recipe.v1", "stub": GX_STUB_NAME, "run_dirs": list(GX_RUN_DIRS),
             "empty_dirs": list(GX_EMPTY_DIRS), "argv": gx_argv_contract(recipe), "environment": gx_env_contract(),
             "settings": {"file": GX_SETTINGS_NAME, "root_keys": ["app", "games"], "game_id": "SkyrimSE",
                          "game_keys": ["gameDataPath", "outputPath"], "style": "camelCase, indent 2, UTF-8, LF, final newline"},
             "active_mods": {"file": GX_ACTIVE_REL, "style": "indent 2, CRLF"}, "a0_pins_sha256": gx_pins_digest(),
             "limits": {"attempts": GX_ATTEMPTS_MAX, "ini": GX_INI_MAX, "mods": GX_EXPECTED_MAX, "settings": GX_SETTINGS_MAX,
                        "active_mods": GX_ACTIVE_MAX, "meta_budget": GX_META_BUDGET}}
+    return (doc if engine_host is None else toolkit_sibling("generation_host").recipe_doc(sys.modules[__name__], doc, engine_host))
 
 
 def gx_marker_guard(path, code: str, label: str) -> None:
@@ -16532,8 +21488,12 @@ def gx_marker_guard(path, code: str, label: str) -> None:
 # ---- inventory analysis (pure) and the bounded, strict info.ini reader
 
 def gx_ini_parse(data: bytes) -> dict:
-    """key=value lines of a sectionless ini with the semantics of ini_values on its accepted inputs, but strict: invalid UTF-8 or a
-    NUL byte is refused, never replaced."""
+    """key=value lines of a sectionless ini on the domain where the pinned NemesisModInfo.ParseMetadata is modelled exactly, and
+    strict outside it. The loader reads UTF-8 (a BOM selects another encoding), splits lines at CR, LF and CRLF only, splits each line
+    at every '=', keeps the second piece trimmed, lowercases and trims the first piece as the key and throws on a duplicate key (the
+    folder's mods are then dropped). Refused here instead of guessed: a NUL byte, invalid UTF-8, a line with more than one '=', a key
+    outside printable ASCII (the loader's ToLower and Trim follow the culture and Unicode whitespace), a key with an uppercase 'I'
+    (culture dependent lowercase) and a duplicate key. Only the value is trimmed with the .NET whitespace set."""
     if b"\x00" in data:
         raise ModopsError("GENERATION_INFO_UNREADABLE", "an info.ini holds a NUL byte")
     try:
@@ -16541,10 +21501,18 @@ def gx_ini_parse(data: bytes) -> dict:
     except UnicodeDecodeError:
         raise ModopsError("GENERATION_INFO_UNREADABLE", "an info.ini is not valid UTF-8") from None
     out = {}
-    for line in text.splitlines():
-        if "=" in line:
-            key, value = line.split("=", 1)
-            out.setdefault(key.strip().lower(), value.strip())
+    for line in re.split(r"\r\n|\r|\n", text):
+        if "=" not in line:
+            continue
+        if line.count("=") > 1:
+            raise ModopsError("GENERATION_INFO_UNREADABLE", "an info.ini line holds more than one '='; the loader cuts such a value, so it is not modelled")
+        key, value = line.split("=")
+        if not GX_INI_KEY.fullmatch(key) or "I" in key:
+            raise ModopsError("GENERATION_INFO_UNREADABLE", f"an info.ini key is not lowercase-safe printable ASCII: {ascii(key)[:40]}")
+        key = key.strip(" \t").lower()
+        if key in out:
+            raise ModopsError("GENERATION_INFO_UNREADABLE", f"an info.ini repeats the key {key[:40]!r}; the loader would drop the folder's mods")
+        out[key] = value.strip(GX_NET_SPACE)
     return out
 
 
@@ -16602,6 +21570,159 @@ def gx_inventory_plan(inventory: dict, max_files: int) -> dict:
             "bytes": total, "files": len(inventory), "dirs": sorted(dirs, key=lambda d: (d.count("/"), d))}
 
 
+def gx_code_ascii(code, what: str) -> str:
+    """A mod code on the one domain where codes are compared: 1 to GX_CODE_MAX printable ASCII characters. Any other code identity is
+    refused, because no equivalence between the engine's OrdinalIgnoreCase and Python's case tables is claimed beyond ASCII. Display
+    names are not affected."""
+    if not isinstance(code, str) or not GX_CODE_ASCII.fullmatch(code):
+        raise ModopsError("GENERATION_CODE_IDENTITY_UNSUPPORTED", f"{what} is not a 1 to {GX_CODE_MAX} character printable-ASCII code "
+                          f"({ascii(code)[:60]}); only ASCII code identities are compared")
+    return code
+
+
+def gx_pandora_xml_code(data: bytes) -> str:
+    """The code of a Pandora-format mod from its info.xml, on the domain where the pinned PandoraModInfo (XmlSerializer, root <mod> in
+    no namespace, string attribute code that defaults to \"Default\" when absent) and PandoraModInfoProvider (XmlReader.Create with DTDs
+    prohibited) are modelled: UTF-8 only, no DTD, root <mod> without a namespace and with no attribute but code, and at most one
+    plain text-only name, author and site child each and nothing else. Anything outside it is refused, never guessed."""
+    def refuse(why: str) -> ModopsError:
+        return ModopsError("GENERATION_BUILTIN_CODES_UNKNOWN", f"a built-in Pandora info.xml is not modelled ({why}); its code is not guessed")
+    if b"\x00" in data:
+        raise refuse("NUL byte")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise refuse("not valid UTF-8") from None
+    if text.startswith("<?xml") and not GX_XML_DECL.match(text):
+        raise refuse("XML declaration other than version 1.0 with UTF-8")
+    seen: dict = {"depth": 0, "children": set(), "code": None}
+
+    def start(name, attrs):
+        depth = seen["depth"]
+        seen["depth"] += 1
+        if depth == 0:
+            if name != "mod" or set(attrs) - {"code"}:
+                raise ValueError("root is not a plain <mod> with only a code attribute")
+            seen["code"] = attrs.get("code", "Default")
+        elif depth == 1:
+            if name not in ("name", "author", "site") or name in seen["children"] or attrs:
+                raise ValueError("unsupported or repeated child element")
+            seen["children"].add(name)
+        else:
+            raise ValueError("nested element")
+
+    def end(_name):
+        seen["depth"] -= 1
+
+    def chars(piece):
+        if seen["depth"] == 1 and piece.strip(" \t\r\n"):
+            raise ValueError("text directly inside <mod>")
+
+    def doctype(*_args):
+        raise ValueError("DTD")
+    parser = xml.parsers.expat.ParserCreate(namespace_separator=" ")
+    parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = start, end, chars
+    parser.StartDoctypeDeclHandler = parser.EntityDeclHandler = doctype
+    try:
+        parser.Parse(text, True)
+    except (ValueError, xml.parsers.expat.ExpatError) as exc:
+        raise refuse(f"{type(exc).__name__}: {str(exc)[:80]}") from None
+    if seen["code"] is None:
+        raise refuse("no root element")
+    try:
+        return gx_code_ascii(seen["code"], "the code of a built-in Pandora mod")
+    except ModopsError as exc:
+        raise refuse(str(exc)) from None
+
+
+def gx_builtin_bytes(path: Path, size: int, digest: str, budget: list) -> bytes:
+    """The bytes of one built-in metadata file of the verified tool payload: a plain single-link file below plain folders, read once
+    through the charged reader, equal to the recipe's size and digest; unverified bytes are never parsed."""
+    try:
+        gx_call(tm_plain_chain, path.parent)
+        data, _ = gx_call(tm_plain_file, path, GX_BUILTIN_META_MAX, "built-in mod metadata", budget)
+    except ModopsError as exc:
+        if exc.code == "GENERATION_STATE_UNKNOWN":
+            raise ModopsError("GENERATION_BUILTIN_CODES_UNKNOWN", "a built-in mod metadata file is missing or is not the plain single-link "
+                              "file of the pinned payload") from None
+        raise
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        raise ModopsError("GENERATION_BUILTIN_CODES_UNKNOWN", "a built-in mod metadata file differs from the pinned recipe's size or digest")
+    return data
+
+
+def gx_builtin_identities(tool: dict, recipe: dict, budget: list | None = None, deadline=None) -> list:
+    """[{format, path, size, sha256, code}] of every mod the pinned Pandora app brings itself, from the loader's folder rules in the
+    pinned source text (a direct child folder of Nemesis_Engine/mod holding info.ini, or of Pandora_Engine/mod holding info.xml) and
+    the real code of each, read from the file the recipe pins: a Pandora-format code is the XML attribute code (\"Default\" when
+    absent), a Nemesis code is the folder name and needs name, author and site (else the loader would code it \"Default\"). Only
+    recipe-listed files of the already verified payload are read, each once, bounded in size, bytes and time, and every byte must
+    equal the recipe. A missing, changed, oversize or unmodelled file refuses; an empty set is never assumed."""
+    inventory = recipe.get("inventory_map") if isinstance(recipe, dict) else None
+    payload = tool.get("payload") if isinstance(tool, dict) else None
+    if not isinstance(inventory, dict) or not isinstance(payload, (str, os.PathLike)):
+        raise ModopsError("GENERATION_BUILTIN_CODES_UNKNOWN", "the pinned recipe or tool record gives no inventory or payload, so the built-in mod codes are unknown")
+    budget = budget if budget is not None else [GX_BUILTIN_BUDGET]
+    deadline = deadline if deadline is not None else time.monotonic() + GX_BUILTIN_DEADLINE_S
+    found = []
+    for rel in inventory:
+        if not isinstance(rel, str):
+            raise ModopsError("GENERATION_BUILTIN_CODES_UNKNOWN", "the pinned recipe holds a path that is not text, so its built-in mod codes are unknown")
+        parts = rel.split("/")
+        low = [p.lower() for p in parts]
+        if len(parts) == 4 and low[1] == "mod" and ((low[0], low[3]) in (("nemesis_engine", "info.ini"), ("pandora_engine", "info.xml"))):
+            if not parts[2]:
+                raise ModopsError("GENERATION_BUILTIN_CODES_UNKNOWN", f"the pinned recipe holds an unnamed mod folder: {rel[:120]!r}")
+            found.append((rel, parts, "nemesis" if low[0] == "nemesis_engine" else "pandora"))
+    if not found:
+        raise ModopsError("GENERATION_BUILTIN_CODES_UNKNOWN", "the pinned recipe names no built-in mod (no Nemesis_Engine/mod/<code>/info.ini or "
+                          "Pandora_Engine/mod/<code>/info.xml); an empty set is never assumed")
+    if len(found) > GX_BUILTIN_FILES_MAX:
+        raise ModopsError("GENERATION_BUILTIN_CODES_UNKNOWN", f"the pinned recipe names {len(found)} built-in mod metadata files, more than {GX_BUILTIN_FILES_MAX}")
+    rows = []
+    for rel, parts, kind in sorted(found):
+        pair = inventory[rel]
+        if (not isinstance(pair, (list, tuple)) or len(pair) != 2 or type(pair[0]) is not int or not 0 < pair[0] <= GX_BUILTIN_META_MAX
+                or not isinstance(pair[1], str) or not re.fullmatch(r"[0-9a-f]{64}", pair[1])):
+            raise ModopsError("GENERATION_BUILTIN_CODES_UNKNOWN", f"the pinned recipe's entry for {rel[:120]!r} is malformed or larger than {GX_BUILTIN_META_MAX} bytes")
+        size, digest = pair
+        gx_deadline_check(deadline)
+        data = gx_builtin_bytes(Path(payload).joinpath(*parts), size, digest, budget)
+        gx_deadline_check(deadline)
+        if kind == "pandora":
+            code = gx_pandora_xml_code(data)
+        else:
+            try:
+                props = gx_ini_parse(data)
+            except ModopsError as exc:
+                raise ModopsError("GENERATION_BUILTIN_CODES_UNKNOWN", f"built-in {rel[:120]!r} is not modelled ({exc}); its code is not guessed") from None
+            missing = [k for k in ("name", "author", "site") if k not in props]
+            if missing:
+                raise ModopsError("GENERATION_BUILTIN_CODES_UNKNOWN", f"built-in {rel[:120]!r} lacks {missing}, so the loader would code it \"Default\"; "
+                                  "that is not modelled")
+            code = gx_code_ascii(parts[2], "the folder code of a built-in Nemesis mod")
+        rows.append({"format": kind, "path": rel, "size": size, "sha256": digest, "code": code})
+    return rows
+
+
+def gx_code_collision_guard(plan: dict, builtin: list) -> None:
+    """Refuses a materialized mod code equal to a built-in code of the pinned app (ASCII case-insensitive, over validated codes only;
+    a code outside printable ASCII is refused, not compared). The engine loads its own mods first and keeps the first of two equal
+    codes, so such a candidate would be dropped silently instead of being the input the context describes. A materialized code is
+    its folder name, which gx_expected_mods proves by requiring name, author and site in the copied info.ini. Nothing is renamed,
+    disabled or selected here."""
+    owned: dict[str, str] = {}
+    for row in builtin:
+        owned.setdefault(gx_code_ascii(row["code"], "a built-in mod code").lower(), row["code"])
+    candidates = [gx_code_ascii(code, "a materialized mod code") for code in plan["codes"]]
+    hits = sorted((code, owned[code.lower()]) for code in candidates if code.lower() in owned)
+    if hits:
+        shown = ", ".join(f"{code[:40]!r} = built-in {own[:40]!r}" for code, own in hits[:3])
+        raise ModopsError("GENERATION_CODE_BUILTIN_COLLISION",
+                          f"{len(hits)} materialized mod code(s) equal a built-in code of the pinned Pandora app, which would drop the "
+                          f"candidate silently: {shown}; rename or remove the mod before building a context")
+
+
 def gx_info_bytes(path: Path, size: int, digest: str, budget: list) -> bytes:
     """The bytes of one inventoried info.ini: bounded before any read, read once through the charged plain-file reader, and equal
     to the inventory's size and digest; unverified bytes are never parsed and the file is never read twice."""
@@ -16626,7 +21747,12 @@ def gx_expected_mods(plan: dict, data_root: Path, budget: list, deadline=None) -
         gx_deadline_check(deadline)
         data = gx_info_bytes(data_root.joinpath(*rel.split("/")), size, digest, budget)
         gx_deadline_check(deadline)
-        name = gx_ini_parse(data).get("name", code)
+        props = gx_ini_parse(data)
+        missing = [k for k in ("name", "author", "site") if k not in props]
+        if missing:
+            raise ModopsError("GENERATION_INFO_IDENTITY", f"the info.ini of Pandora code {code!r} lacks {missing}, so the loader would code the mod "
+                              "\"Default\" instead of its folder name")
+        name = props["name"]
         if not name or len(name) > GX_NAME_MAX or re.search(r"[\x00-\x1f\x7f]", name):
             raise ModopsError("GENERATION_INFO_UNREADABLE", f"the name of Pandora code {code!r} is empty, too long or has control characters")
         found.append({"code": code, "name": name})
@@ -16950,19 +22076,1458 @@ def gx_verify_context(paths: dict, cin: dict, bits: dict, budget: list, deadline
 
 # ---- inputs, authored bytes, the exact byte budget and the context receipt
 
-def gx_identity(tool: dict, source: dict, recipe: dict) -> tuple:
+def gx_source_modes(source: dict) -> tuple[bool, bool]:
+    """(game Data, packed inputs) from the accepted receipt schema, never from the presence of a mode field."""
+    schema = source.get("receipt", {}).get("schema")
+    return schema in (TM_RECEIPT_V2, TM_RECEIPT_V4), schema in (TM_RECEIPT_V3, TM_RECEIPT_V4)
+
+
+def gx_identity(tool: dict, source: dict, recipe: dict, engine_host=None) -> tuple:
     """(identity, gid): the digest of every input that decides what a context is. A different tool, materialization, pinned
     recipe or toolkit build gives a new gid, so an old root is never reused or repaired under a new identity."""
     identity = {"tool_receipt_sha256": tool["receipt_sha256"], "exe_sha256": tool["exe_sha256"],
                 "materializer_receipt_sha256": source["receipt_sha256"], "mid": source["mid"],
-                "recipe_sha256": tm_inventory_sha(gx_recipe_doc(recipe)), "modops_sha256": gx_self_sha()}
+                "recipe_sha256": tm_inventory_sha(gx_recipe_doc(recipe, engine_host)), "modops_sha256": gx_self_sha()}
+    if engine_host is not None:
+        identity |= {"mode": "original-managed-host-v1", "engine_host": toolkit_sibling("generation_host").reference(sys.modules[__name__], engine_host)}
+    game_data, packed = gx_source_modes(source)
+    if game_data or packed:
+        identity["source_mode"] = source["mode"]
+    if game_data:
+        identity["game_data_observation_sha256"] = source["game_data"]["observation_sha256"]
+    if packed:
+        identity["packed_inputs_sha256"] = tm_inventory_sha(source["receipt"]["packed_inputs"])
     return identity, tm_inventory_sha(identity)[:12]
 
 
-def gx_inputs(tool: dict, source: dict, recipe: dict, max_files: int) -> dict:
-    identity, gid = gx_identity(tool, source, recipe)
-    return {"recipe": recipe, "tool": tool, "source": source, "identity": identity, "gid": gid,
-            "plan": gx_inventory_plan(source["inventory"], max_files), "max_files": max_files}
+def gx_context_gaps(source: dict) -> list:
+    """Retain the fixed gaps, replacing the container gap only for packed sources, then the model and game-Data gaps."""
+    gaps = list(GX_CONTEXT_GAPS)
+    if gx_source_modes(source)[1]:
+        index = gaps.index("CONTAINERS_REFUSED_NOT_ANALYSED")
+        gaps[index:index + 1] = TM_PACKED_GAPS
+        gaps.extend(source["receipt"]["packed_inputs"]["gaps"])
+    return list(dict.fromkeys([*gaps, *[g for g in source.get("gaps", []) if g in TM_GAME_DATA_ALL_GAPS]]))
+
+
+def gx_source_ref(source: dict) -> dict:
+    """The materializer receipt and the explicit source modes' observation bindings recorded by a journal."""
+    ref = {"materializer_receipt_sha256": source["receipt_sha256"], "mid": source["mid"],
+           "install_receipt_sha256": source["install_receipt_sha256"]}
+    game_data, packed = gx_source_modes(source)
+    if game_data or packed:
+        ref["source_mode"] = source["mode"]
+    if game_data:
+        ref |= {"game_data_observation_sha256": source["game_data"]["observation_sha256"],
+                "external_rows": source["game_data"]["external_rows"]}
+    if packed:
+        ref["packed_inputs_sha256"] = tm_inventory_sha(source["receipt"]["packed_inputs"])
+    return ref
+
+
+def gx_inputs(tool: dict, source: dict, recipe: dict, max_files: int, budget: list | None = None, deadline=None, *,
+              native_output_expectations: bool = False, engine_host=None) -> dict:
+    """The optional budget and deadline are one invocation's allowance for built-in metadata, graph and conditional table reads;
+    without them one fixed allowance of GX_BUILTIN_BUDGET + GX_GRAPH_BUDGET + GX_TABLE_BUDGET bytes and the matching deadline is
+    created here and shared by them, and a supplied allowance is never replenished. The metadata paths, sizes and hashes are bound by the toolkit
+    hash (it contains the pinned recipe table) and by the verified tool receipt's inventory hash, not by the recipe digest. The
+    returned "builtin" rows are in-memory only: re-derived and re-verified on every invocation, never stored in context.json. The
+    template graph and target guard are transient. Ordinary preparation keeps conditional table reads. Explicit native expectation
+    mode parses both templates and collects private ordered projections for mandatory later reobservation, never receipt state."""
+    identity, gid = gx_identity(tool, source, recipe, engine_host)
+    plan = gx_inventory_plan(source["inventory"], max_files)
+    if budget is None:
+        budget = [GX_BUILTIN_BUDGET + GX_GRAPH_BUDGET + GX_TABLE_BUDGET]
+    if deadline is None:
+        deadline = time.monotonic() + GX_BUILTIN_DEADLINE_S + GX_GRAPH_DEADLINE_S + GX_TABLE_DEADLINE_S
+    builtin = gx_builtin_identities(tool, recipe, budget, deadline)
+    gx_code_collision_guard(plan, builtin)
+    graph = gx_template_graph(tool, recipe, budget, deadline)
+    targets = gx_graph_target_guard(source["inventory"], graph, deadline, dirs=plan["dirs"])
+    tables = targets["tables"]
+    expectations = ({"gid": gid, "animation": [], "sets": [], "clips": {}, "set_additions": {}}
+                    if native_output_expectations else None)
+    if native_output_expectations or tables["animationdata"] or tables["animationsetdata"]:
+        table_state = gx_table_state(budget, deadline)
+        if native_output_expectations or tables["animationdata"]:
+            template = gx_animation_data_template(tool, recipe, graph, table_state,
+                                                  projection=expectations["animation"] if expectations is not None else None)
+            gx_animation_data_inputs(source, tables["animationdata"], template, table_state,
+                                     projection=expectations["clips"] if expectations is not None else None)
+            if expectations is not None:
+                expectations.update({"clip_ids": template["used"], "motion_ids": template["motions"]})
+        if native_output_expectations or tables["animationsetdata"]:
+            template = gx_animation_set_template(tool, recipe, table_state,
+                                                 projection=expectations["sets"] if expectations is not None else None)
+            gx_animation_set_inputs(source, tables["animationsetdata"], template, table_state,
+                                    projection=expectations["set_additions"] if expectations is not None else None)
+        if expectations is not None:
+            gx_table_writer_domain(expectations, table_state)
+    result = {"recipe": recipe, "tool": tool, "source": source, "identity": identity, "gid": gid,
+              "plan": plan, "max_files": max_files, "builtin": builtin}
+    if engine_host is not None:
+        result["host"] = engine_host
+    if expectations is not None:
+        result["_table_expectations"] = expectations
+    return result
+
+
+def gx_input_coverage(cin: dict) -> dict:
+    """Advisory, in-memory summary of what the already verified inventories cover. It reads no file, hashes nothing and changes nothing;
+    it only counts names the verified tool and source inventories already hold. Counts are inventory only: every semantic row stays
+    UNVERIFIED, nothing here authorizes generation, and an ABSENT context is no proof that a context exists."""
+    tool_map, source_map = cin["recipe"]["inventory_map"], cin["source"]["inventory"]
+    game_data, packed = gx_source_modes(cin["source"])
+    if packed:
+        external_coverage = (("game Data loose files of the three scope folders (unknown rights); " if game_data else "") +
+                             "trial-mod BSA members resolved by the runtime-unqualified archive precedence model, opt-in v3/v4; " +
+                             ("game-Data archives" if game_data else "base-game archives") +
+                             " and virtual file system inputs are not read or qualified")
+    elif game_data:
+        external_coverage = ("only the loose files of the three scope folders below the game's Data folder were read (opt-in v2, unknown rights); "
+                             "no archive, engine archive/INI priority or virtual file system input is read or qualified")
+    else:
+        external_coverage = "no game data, archive or virtual file system input is read or qualified"
+    rows = []
+    for root in TM_ROOTS:
+        base = ni_key(root.split("/"))
+        sizes = [pair[0] for rel, pair in source_map.items()
+                 if (key := ni_key(rel.split("/"))) == base or key.startswith(base + "/")]
+        rows.append({"root": root, "files": len(sizes), "bytes": sum(sizes)})
+    return {
+        "status": "INVENTORY_ONLY", "semantic_closure": "UNVERIFIED", "authorizes_generation": False, "runtime_verified": False,
+        "binding": {"gid": cin["gid"], "tool_receipt_sha256": cin["tool"]["receipt_sha256"],
+                    "materializer_receipt_sha256": cin["source"]["receipt_sha256"]},
+        "tool_inventory": {"files": len(tool_map), "bytes": sum(pair[0] for pair in tool_map.values()),
+                           "note": "the full selected-tool inventory, not a template completeness count"},
+        "trial_inventory": rows,
+        "semantic": [
+            {"item": "tool-template-dependent input", "coverage": "UNVERIFIED", "requirement": "UNRESOLVED",
+             "reason": "template locations are not derived from the tool inventory"},
+            {"item": "HKX project and FNIS discovery", "coverage": "UNVERIFIED", "requirement": "UNRESOLVED",
+             "reason": "file names are derived from content that this summary does not parse"},
+            {"item": "alternate animation and OAR optional slots", "coverage": "UNVERIFIED",
+             "requirement": "UPSTREAM_OPTIONAL_OR_CONTEXT_DEPENDENT",
+             "reason": "the tool may skip missing optional animations without an error"},
+            {"item": "external game, archive and USVFS inputs", "coverage": "UNVERIFIED", "requirement": "UNRESOLVED",
+             "reason": external_coverage}],
+        "gaps": gx_context_gaps(cin["source"])}
+
+
+GX_TEMPLATE_BASE = "Pandora_Engine/Skyrim/Template"
+GX_TEMPLATE_LIST_REL = GX_TEMPLATE_BASE + "/vanilla_projectpaths.txt"
+GX_TEMPLATE_LIST_MAX = 65536
+GX_TEMPLATE_LINES_MAX = 1024
+GX_TEMPLATE_REFS_MAX = 1024
+GX_TEMPLATE_LINE_CHARS = 259
+GX_TEMPLATE_BLANK = " \t\v\f"  # the ASCII .NET whitespace that is not a line separator
+GX_ASCII_FOLD = {c: c + 32 for c in range(65, 91)}  # A-Z only: no Unicode case table is claimed to equal the engine's
+GX_TEMPLATE_SUBSET = ("UTF-8 with an optional initial BOM, strictly decoded, then ASCII only",
+                      "lines split at CRLF, LF and CR only; ASCII space, tab, vertical tab and form feed only lines are skipped",
+                      "no comment markers and no trimming of other lines: a nonblank line is one relative .hkx path",
+                      f"at most {GX_TEMPLATE_LINES_MAX} lines, {GX_TEMPLATE_REFS_MAX} references and {GX_TEMPLATE_LINE_CHARS} characters per line",
+                      "slash or backslash separators; absolute, drive, UNC, traversal, stream, device, wildcard, short-name, dot, "
+                      "empty-component, leading or trailing space and trailing-separator forms are refused",
+                      "names are matched lexically and ASCII case-insensitively against the verified recipe inventory only")
+GX_TEMPLATE_GAPS = ("HKX_DERIVED_DEPENDENCIES_NOT_PARSED", "BEHAVIOR_DIRECTORY_ENUMERATION_NOT_MODELLED",
+                    "FNIS_OAR_CONTENT_DISCOVERY_NOT_MODELLED", "PROJECT_IDENTIFIER_AND_TRANSITIVE_SEMANTICS_UNVERIFIED",
+                    "EXTERNAL_GAME_ARCHIVE_USVFS_NOT_QUALIFIED", "RUNTIME_NOT_QUALIFIED")
+
+
+def gx_template_refuse(why: str) -> ModopsError:
+    return ModopsError("GENERATION_TEMPLATE_LIST_UNSUPPORTED", f"vanilla_projectpaths.txt is outside the supported subset ({why}); this is a "
+                       "support refusal of the template-reference inspection, not a proven upstream format error")
+
+
+def gx_template_list_entry(recipe: dict) -> tuple:
+    """(size, sha256) the pinned recipe declares for the template project list: the exact entry, bounded and canonical. No other
+    list name is searched for and nothing is assumed when it is absent or malformed."""
+    inventory = recipe.get("inventory_map") if isinstance(recipe, dict) else None
+    pair = inventory.get(GX_TEMPLATE_LIST_REL) if isinstance(inventory, dict) else None
+    if (not isinstance(pair, (list, tuple)) or len(pair) != 2 or type(pair[0]) is not int or not 0 <= pair[0] <= GX_TEMPLATE_LIST_MAX
+            or not isinstance(pair[1], str) or not re.fullmatch(r"[0-9a-f]{64}", pair[1])):
+        raise ModopsError("GENERATION_TEMPLATE_LIST_ENTRY", f"the pinned recipe has no well-formed {GX_TEMPLATE_LIST_REL} entry of at most "
+                          f"{GX_TEMPLATE_LIST_MAX} bytes; no other list is searched for")
+    return pair[0], pair[1]
+
+
+def gx_template_list_bytes(tool: dict, size: int, digest: str, budget: list, deadline) -> bytes:
+    """The bytes of the template project list of the verified tool payload: plain folders and a plain single-link file, the folder
+    identities checked before and after the one charged read, equal to the recipe's size and digest. Unverified bytes are never parsed."""
+    payload = tool.get("payload") if isinstance(tool, dict) else None
+    if not isinstance(payload, (str, os.PathLike)):
+        raise ModopsError("GENERATION_TEMPLATE_LIST_UNSAFE", "the tool record gives no payload folder for the template project list")
+    path = Path(payload).joinpath(*GX_TEMPLATE_LIST_REL.split("/"))
+    gx_deadline_check(deadline)
+    try:
+        pins = gx_call(tm_plain_chain, path.parent)
+        gx_call(tm_check_pins, pins)
+        data, _ = gx_call(tm_plain_file, path, GX_TEMPLATE_LIST_MAX, "template project list", budget)
+        gx_call(tm_check_pins, pins)
+    except ModopsError as exc:
+        if exc.code in ("GENERATION_STATE_UNKNOWN", "GENERATION_IDENTITY_CHANGED"):
+            raise ModopsError("GENERATION_TEMPLATE_LIST_UNSAFE", "the template project list is missing, or it or its folders are not the plain "
+                              "single-link objects of the pinned payload, or they changed while it was read; nothing was written") from None
+        raise
+    gx_deadline_check(deadline)
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        raise ModopsError("GENERATION_TEMPLATE_LIST_CHANGED", "the template project list differs from the pinned recipe's size or digest; "
+                          "it is not parsed")
+    return data
+
+
+def gx_template_parse(data: bytes, deadline) -> list:
+    """[(line number, original text, normalized relative target, ASCII-folded key)] of the supported subset described by
+    GX_TEMPLATE_SUBSET. Anything outside it refuses the whole inspection. The line rules model StreamReader.ReadLine and the
+    whitespace-only skip of the pinned loader on this subset only; no .NET path join, normalization or case table is emulated."""
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise gx_template_refuse("not valid UTF-8") from None
+    if not text.isascii():
+        raise gx_template_refuse("non-ASCII text")
+    lines = re.split(r"\r\n|\r|\n", text)
+    if lines[-1] == "":  # a final terminator ends the last line; it does not start another
+        lines.pop()
+    if len(lines) > GX_TEMPLATE_LINES_MAX:
+        raise gx_template_refuse(f"more than {GX_TEMPLATE_LINES_MAX} lines")
+    rows: list = []
+    seen: dict[str, int] = {}
+    for number, line in enumerate(lines, 1):
+        gx_deadline_check(deadline)
+        if not line.strip(GX_TEMPLATE_BLANK):
+            continue
+        shown = f"line {number}: {ascii(line)[:60]}"
+        if len(line) > GX_TEMPLATE_LINE_CHARS:
+            raise gx_template_refuse(f"{shown} is longer than {GX_TEMPLATE_LINE_CHARS} characters")
+        if re.search(r"[\x00-\x1f\x7f]", line):
+            raise gx_template_refuse(f"{shown} holds a control character")
+        if line[0] == " " or line[-1] == " ":
+            raise gx_template_refuse(f"{shown} has leading or trailing whitespace")
+        if line[-1] in "/\\":
+            raise gx_template_refuse(f"{shown} ends in a separator")
+        try:
+            parts = ni_member(line, "template project list")
+        except ModopsError:
+            raise gx_template_refuse(f"{shown} is not a plain relative Windows path") from None
+        if any(part[0] == " " for part in parts):
+            raise gx_template_refuse(f"{shown} has a component with leading whitespace")
+        target = "/".join(parts)
+        key = target.translate(GX_ASCII_FOLD)
+        if not key.endswith(".hkx"):
+            raise gx_template_refuse(f"{shown} is not an .hkx path")
+        if key in seen:
+            raise gx_template_refuse(f"{shown} repeats the target of line {seen[key]}; identifier and duplicate semantics are not modelled")
+        seen[key] = number
+        if len(rows) >= GX_TEMPLATE_REFS_MAX:
+            raise gx_template_refuse(f"more than {GX_TEMPLATE_REFS_MAX} references")
+        rows.append((number, line, target, key))
+    return rows
+
+
+def gx_template_references(cin: dict, budget: list, deadline) -> dict:
+    """Advisory first-level report: the one pinned template project list, read once by this helper from the verified tool payload, and
+    whether each reference it names is an entry of the verified recipe inventory. Distinct from gx_input_coverage, which stays
+    inventory-only. This helper does not stat, open or read any referenced file, parses no HKX and executes or writes nothing; those
+    statements are about this inspection helper only. The earlier full selected-tool verification in the same command hashes every
+    payload inventory entry, including this list and the Template HKX files, as byte-integrity checks and not as reference or semantic
+    parsing. Membership in the inventory is neither presence on disk nor a native result, and nothing here is a closure: status stays
+    FIRST_LEVEL_INVENTORY_ONLY and semantic_closure UNVERIFIED even for an empty or all-present list. The report is not part of any
+    receipt or identity."""
+    recipe = cin["recipe"]
+    size, digest = gx_template_list_entry(recipe)
+    data = gx_template_list_bytes(cin["tool"], size, digest, budget, deadline)
+    parsed = gx_template_parse(data, deadline)
+    prefix = GX_TEMPLATE_BASE.translate(GX_ASCII_FOLD) + "/"
+    index: dict[str, list] = {}
+    outside = 0
+    for rel in recipe["inventory_map"]:
+        gx_deadline_check(deadline)
+        if not isinstance(rel, str) or rel[:len(prefix)].translate(GX_ASCII_FOLD) != prefix:
+            continue
+        if not rel.isascii():
+            outside += 1  # never promoted to a match: its engine-side case folding is not modelled
+            continue
+        index.setdefault(rel.translate(GX_ASCII_FOLD), []).append(rel)
+    rows, present = [], 0
+    for number, text, target, key in parsed:
+        gx_deadline_check(deadline)
+        matches = index.get(prefix + key, [])
+        row = {"line": number, "text": text, "target": target}
+        if len(matches) > 1:
+            raise gx_template_refuse(f"line {number}: {ascii(text)[:60]} matches {len(matches)} inventory names that differ only in ASCII case")
+        if matches:
+            pair = recipe["inventory_map"][matches[0]]
+            if (not isinstance(pair, (list, tuple)) or len(pair) != 2 or type(pair[0]) is not int or pair[0] < 0
+                    or not isinstance(pair[1], str) or not re.fullmatch(r"[0-9a-f]{64}", pair[1])):
+                raise gx_template_refuse(f"line {number}: the matching inventory entry is malformed")
+            present += 1
+            row.update({"inventory": "PRESENT_IN_VERIFIED_INVENTORY", "inventory_path": matches[0], "size": pair[0], "sha256": pair[1]})
+        else:
+            row["inventory"] = "NOT_IN_VERIFIED_INVENTORY"
+        rows.append(row)
+    return {
+        "status": "FIRST_LEVEL_INVENTORY_ONLY", "semantic_closure": "UNVERIFIED", "authorizes_generation": False, "runtime_verified": False,
+        "binding": {"gid": cin["gid"], "tool_receipt_sha256": cin["tool"]["receipt_sha256"]},
+        "list": {"path": GX_TEMPLATE_LIST_REL, "size": size, "sha256": digest,
+                 "declared_by": "the pinned selected-tool recipe", "observed": "read once by this helper from the verified payload; size and sha256 equal the declaration"},
+        "subset": list(GX_TEMPLATE_SUBSET),
+        "limits": {"list_bytes": GX_TEMPLATE_LIST_MAX, "lines": GX_TEMPLATE_LINES_MAX, "references": GX_TEMPLATE_REFS_MAX,
+                   "line_chars": GX_TEMPLATE_LINE_CHARS},
+        "references": len(rows), "present_in_verified_inventory": present, "not_in_verified_inventory": len(rows) - present,
+        "non_ascii_template_inventory_names_outside_match_domain": outside,
+        "rows": rows,
+        "note": ("the supported list names zero references; the semantic closure is still UNVERIFIED" if not rows else
+                 "inventory membership only: not presence on disk, not a native result, and this helper neither opened nor parsed the referenced files"),
+        "gaps": list(GX_TEMPLATE_GAPS)}
+
+
+# ---- template graph guard: a bounded reader of the project and character string chains, the project-identifier graph and the Nemesis
+# target check built on it. The reader is original code written from described format facts; it interprets only the fields it needs.
+
+GX_GRAPH_BUDGET = 64 << 20
+GX_GRAPH_DEADLINE_S = 60
+GX_TABLE_BUDGET = 64 << 20
+GX_TABLE_FILE_MAX = 4 << 20
+GX_TABLE_LINES_MAX = 200_000
+GX_TABLE_RECORDS_MAX = 100_000
+GX_TABLE_DEADLINE_S = 60
+GX_ANIMATION_DATA_REL = GX_TEMPLATE_BASE + "/animationdatasinglefile.txt"
+GX_ANIMATION_SET_REL = GX_TEMPLATE_BASE + "/animationsetdatasinglefile.txt"
+GX_HKX_MAX = 8 << 20
+GX_HKX_READS_MAX = 2 * GX_TEMPLATE_REFS_MAX
+GX_HKX_RECORDS_MAX = 100_000
+GX_HKX_MAGIC = bytes.fromhex("57e0e05710c0c010")
+GX_HKX_VERSION = b"hk_2010.2.0-r1"
+GX_HKX_NAME = re.compile(rb"[\x20-\x7e]{1,128}")
+GX_HKX_TEXT = re.compile(rb"[\x20-\x7e]{1,259}")
+GX_HKX_ROOT = "hkRootLevelContainer"
+GX_HKX_SECTION = 48
+GX_HKX_ZERO = bytes(8)
+
+
+def gx_hkx_refuse(why: str) -> ModopsError:
+    return ModopsError("GENERATION_TEMPLATE_GRAPH_UNSUPPORTED", f"a template HKX file is outside the supported string-chain subset ({why}); "
+                       "this is a support refusal of the reader, not a proven upstream format error")
+
+
+def gx_graph_refuse(why: str) -> ModopsError:
+    return ModopsError("GENERATION_TEMPLATE_GRAPH_UNSUPPORTED", f"the template project graph is outside the supported subset ({why}); "
+                       "this is a support refusal of the graph guard, not a proven upstream failure")
+
+
+def gx_hkx_table(data: bytes, start: int, stop: int, size: int, records: list, deadline) -> dict:
+    """One fixup table of a section as {source: destination} (a plain offset for the 8-byte local records, (section, offset) for the
+    12-byte global and virtual records). It holds floor(length / size) records and the rest must be 0xff; a record that is entirely
+    0xff is padding and may only form a suffix. A duplicate source, or a source of 0xffffffff in a record that is not padding,
+    refuses. Every record is charged to the per-graph record allowance before it is read."""
+    gx_deadline_check(deadline)
+    count = (stop - start) // size
+    records[0] += count
+    if records[0] > GX_HKX_RECORDS_MAX:
+        raise gx_hkx_refuse(f"more than {GX_HKX_RECORDS_MAX} fixup and class records in one graph")
+    tail = data[start + count * size:stop]
+    if tail.count(0xFF) != len(tail):
+        raise gx_hkx_refuse("a fixup table ends in bytes that are not 0xff padding")
+    blank, padded, out = b"\xff" * size, False, {}
+    for number in range(count):
+        if number % 4096 == 4095:
+            gx_deadline_check(deadline)
+        at = start + number * size
+        if data[at:at + size] == blank:
+            padded = True
+            continue
+        fields = struct.unpack_from("<2I" if size == 8 else "<3I", data, at)
+        if padded or fields[0] == 0xFFFFFFFF or fields[0] in out:
+            raise gx_hkx_refuse("a fixup table has a repeated source, a partial padding record or a record after padding")
+        out[fields[0]] = fields[1] if size == 8 else (fields[1], fields[2])
+    return out
+
+
+def gx_hkx_walk(data: bytes, kind: str, deadline, records: list) -> dict:
+    refuse = gx_hkx_refuse
+    size = len(data)
+    if not 0x40 <= size <= GX_HKX_MAX or data[:8] != GX_HKX_MAGIC:
+        raise refuse("size or magic bytes")
+    version, pointer, endian, padding, base, count = struct.unpack_from("<I4BI", data, 0x0C)
+    if version not in (8, 11) or (pointer, endian, base, count) != (8, 1, 1, 3) or padding not in (0, 1):
+        raise refuse("header fields (version 8 or 11, 8-byte pointers, little endian, base class 1, three sections)")
+    if data[0x28:0x36] != GX_HKX_VERSION or data[0x36] != 0:
+        raise refuse("layout version string")
+    shift = struct.unpack_from("<h", data, 0x3E)[0]
+    if shift not in (-1, 0, 16):
+        raise refuse("section table offset")
+    table = 0x50 if shift == 16 else 0x40
+    table_end = table + 3 * GX_HKX_SECTION
+    if table_end > size:
+        raise refuse("section table beyond the file")
+    sections, spans = [], []
+    for number in range(3):
+        at = table + number * GX_HKX_SECTION
+        if data[at + 19] != 0xFF:
+            raise refuse("section header separator")
+        start, local, glob, virt, export = struct.unpack_from("<5I", data, at + 20)  # the import and end words are never used
+        if not local <= glob <= virt <= export or start + export > size:
+            raise refuse("section offsets are not ordered inside the file")
+        sections.append((start, local, glob, virt, export))
+        if export:
+            spans.append((start, start + export))
+    edge = table_end
+    for low, high in sorted(spans):
+        if low < edge:
+            raise refuse("overlapping sections or a section inside the header")
+        edge = high
+    tables = [(gx_hkx_table(data, s + local, s + glob, 8, records, deadline), gx_hkx_table(data, s + glob, s + virt, 12, records, deadline),
+               gx_hkx_table(data, s + virt, s + export, 12, records, deadline)) for s, local, glob, virt, export in sections]
+    gx_deadline_check(deadline)
+    cn = data[sections[0][0]:sections[0][0] + sections[0][1]]
+    names, pos = {}, 0
+    while len(cn) - pos >= 6 and cn[pos + 4] == 9:
+        stop = cn.find(b"\0", pos + 5)
+        if stop < 0 or not GX_HKX_NAME.fullmatch(cn[pos + 5:stop]):
+            raise refuse("class name entry")
+        records[0] += 1
+        if records[0] > GX_HKX_RECORDS_MAX:
+            raise refuse(f"more than {GX_HKX_RECORDS_MAX} fixup and class records in one graph")
+        names[pos + 5] = cn[pos + 5:stop].decode("ascii")
+        pos = stop + 1
+    if cn[pos:].count(0xFF) != len(cn) - pos:
+        raise refuse("class name table ends in bytes that are not 0xff padding")
+    d = data[sections[2][0]:sections[2][0] + sections[2][1]]
+    end = len(d)
+    locals_, globs, virts = tables[2]
+    ranges: list = []
+
+    def slot(at: int, what: str, text: bool = False) -> None:
+        if at < 0 or at % 8 or at + 8 > end:
+            raise refuse(f"{what} is not an aligned slot inside the data section")
+        if d[at:at + 8] != GX_HKX_ZERO:
+            raise refuse(f"{what} holds a nonzero pointer slot")
+        if (at in globs or at in virts) if text else (at in locals_ or at in virts):
+            raise refuse(f"{what} has conflicting fixup kinds")
+
+    def u32(at: int, what: str) -> int:
+        if at < 0 or at + 4 > end:
+            raise refuse(f"{what} is outside the data section")
+        return struct.unpack_from("<I", d, at)[0]
+
+    def array(at: int, element: int, what: str, want=None, follow: bool = True):
+        slot(at, what)
+        number, capacity = u32(at + 8, what), u32(at + 12, what)
+        if capacity != number | 0x80000000 or (want is not None and number != want):
+            raise refuse(f"{what} has an unsupported array header or element count")
+        if not follow or not number:
+            return None
+        target = globs.get(at)
+        if target is None or target[0] != 2 or target[1] % 8 or target[1] + number * element > end:
+            raise refuse(f"{what} has no usable global fixup into the data section")
+        return target[1]
+
+    def follow(at: int, expected: str, span: int, what: str) -> int:
+        slot(at, what)
+        target = globs.get(at)
+        if target is None or target[0] != 2 or target[1] % 8 or target[1] + 8 + span > end:
+            raise refuse(f"{what} has no usable global fixup into the data section")
+        obj = target[1]
+        entry = virts.get(obj)
+        if entry is None or entry[0] != 0 or obj in locals_ or obj in globs or names.get(entry[1]) != expected:
+            raise refuse(f"{what} does not lead to an object of class {expected}")
+        ranges.append((obj, obj + 8 + span))
+        return obj + 8
+
+    def text(at: int, what: str) -> str:
+        slot(at, what, True)
+        dst = locals_.get(at)
+        stop = -1 if dst is None or dst >= end else d.find(b"\0", dst, min(end, dst + 260))
+        if stop < 0:
+            raise refuse(f"{what} has no local fixup to a terminated string of at most 259 bytes")
+        raw = d[dst:stop]
+        if not GX_HKX_TEXT.fullmatch(raw) or raw[:1] == b" " or raw[-1:] == b" ":
+            raise refuse(f"{what} is not non-empty printable ASCII without edge spaces")
+        return raw.decode("ascii")
+
+    root = virts.get(0)
+    if root is None or root[0] != 0 or 0 in locals_ or 0 in globs or names.get(root[1]) != GX_HKX_ROOT:
+        raise refuse("the object at offset 0 is not the root level container")
+    if end < 8 + 16:
+        raise refuse("data section too small for the root level container")
+    ranges.append((0, 8 + 16))
+    element = array(8, 24, "the root variants", want=1)  # the one namedVariant: name and class slots, then the variant pointer
+    ranges.append((element, element + 24))
+    slot(element, "the variant name", True)
+    slot(element + 8, "the variant class name", True)
+    if kind == "project":
+        body = follow(element + 16, "hkbProjectData", 40, "the project variant")
+        sbody = follow(body + 32, "hkbProjectStringData", 120, "the project string data")
+        listed = None
+        for number in range(4):
+            found = array(sbody + 16 + 16 * number, 8, "a project string array", want=1 if number == 2 else None, follow=number == 2)
+            listed = found if number == 2 else listed
+        for number in range(5):
+            slot(sbody + 80 + 8 * number, "a project string slot", True)
+        ranges.append((listed, listed + 8))
+        result = {"character": text(listed, "the character file name")}
+    else:
+        body = follow(element + 16, "hkbCharacterData", 160, "the character variant")
+        sbody = follow(body + 152, "hkbCharacterStringData", 192, "the character string data")
+        for number in range(9):
+            array(sbody + 16 + 16 * number, 8, "a character string array", follow=False)
+        result = {"rig": text(sbody + 168, "the rig name"), "behavior": text(sbody + 184, "the behavior file name")}
+    ranges.sort()
+    if any(later[0] < earlier[1] for earlier, later in zip(ranges, ranges[1:])):
+        raise refuse("consumed objects or arrays overlap or alias one another")
+    return result
+
+
+def gx_hkx_strings(data: bytes, kind: str, deadline, records: list) -> dict:
+    """The string chain of one verified template HKX file: {"character": file name} for a project file, {"rig": name, "behavior":
+    name} for a character file. Pure and bounded; it never runs a native program, builds objects or trusts unverified bytes, and it
+    checks only the header, section, fixup, class name and pointer facts on the chain it follows. A pass proves nothing about the rest
+    of the file. Any other layout refuses loudly. records is the per-graph [used] count of fixup and class records."""
+    if kind not in ("project", "character"):
+        raise gx_hkx_refuse(f"unknown file kind {kind!r}")
+    try:
+        return gx_hkx_walk(data, kind, deadline, records)
+    except (struct.error, IndexError, OverflowError, UnicodeDecodeError) as exc:
+        raise gx_hkx_refuse(f"unexpected malformed field ({type(exc).__name__})") from None
+
+
+def gx_plain_chain(path: Path) -> list[tuple[Path, tuple[int, int]]]:
+    """The complete plain folder chain of one table or graph input, from its root anchor through ``path`` itself.
+    ``tm_plain_chain`` intentionally skips folders that do not exist, so a partial pin list would leave an unparented folder
+    (a missing parent later replaced by a link to an outside directory) unpinned and never caught. A missing, repeated or
+    out-of-order ancestor sequence raises before anything is read; the complete pins are returned otherwise."""
+    parent = Path(os.path.abspath(path))
+    pins = gx_call(tm_plain_chain, parent)
+    if [pinned for pinned, _ in pins] != list(reversed(parent.parents)) + [parent]:
+        raise ModopsError("GENERATION_STATE_UNKNOWN", "the plain folder chain of a table input is incomplete, repeated or "
+                                                      "out of order; it is not read", "ROLLBACK_FAILED")
+    return pins
+
+
+def gx_graph_bytes(tool: dict, rel: str, size: int, digest: str, budget: list, local: list, deadline,
+                   max_bytes: int = GX_HKX_MAX) -> bytes:
+    """One recipe-listed template file of the verified payload, charged to the shared budget and the graph's own allowance before
+    it is read, once, below a complete chain of plain folders whose identities are checked before and after, equal to the
+    recipe's size and digest."""
+    payload = tool.get("payload") if isinstance(tool, dict) else None
+    if not isinstance(payload, (str, os.PathLike)):
+        raise ModopsError("GENERATION_TEMPLATE_GRAPH_UNSAFE", "the tool record gives no payload folder for the template graph")
+    path = Path(payload).joinpath(*rel.split("/"))
+    gx_deadline_check(deadline)
+    gx_call(audit_charge, local, size, "template graph file")
+    try:
+        pins = gx_plain_chain(path.parent)
+        gx_call(tm_check_pins, pins)
+        data, _ = gx_call(tm_plain_file, path, max_bytes, "template graph file", budget)
+        gx_call(tm_check_pins, pins)
+    except ModopsError as exc:
+        if exc.code in ("GENERATION_STATE_UNKNOWN", "GENERATION_IDENTITY_CHANGED"):
+            raise ModopsError("GENERATION_TEMPLATE_GRAPH_UNSAFE", f"{ascii(rel)[:120]} is missing, or it or its folders are not the plain "
+                              "single-link objects of the pinned payload, or they changed while it was read") from None
+        raise
+    gx_deadline_check(deadline)
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        raise ModopsError("GENERATION_TEMPLATE_GRAPH_CHANGED", f"{ascii(rel)[:120]} differs from the pinned recipe's size or digest; it is not parsed")
+    return data
+
+
+def gx_graph_index(recipe: dict, deadline) -> tuple:
+    """(folded template prefix, {folded path: [original paths]}, {folded folder: [(name, path)]}, folders that hold a non-ASCII name) of
+    the verified recipe inventory below the template folder. A non-ASCII name is never matched, but it marks its folder, so a
+    folder listing that could hide one refuses instead of being trusted."""
+    prefix = GX_TEMPLATE_BASE.translate(GX_ASCII_FOLD) + "/"
+    index: dict[str, list] = {}
+    by_dir: dict[str, list] = {}
+    odd: set = set()
+    for rel in recipe["inventory_map"]:
+        gx_deadline_check(deadline)
+        if not isinstance(rel, str) or rel[:len(prefix)].translate(GX_ASCII_FOLD) != prefix:
+            continue
+        folded = rel.translate(GX_ASCII_FOLD)
+        parent = folded.rpartition("/")[0]
+        if not rel.isascii():
+            odd.add(parent)
+            continue
+        index.setdefault(folded, []).append(rel)
+        by_dir.setdefault(parent, []).append((rel.rpartition("/")[2], rel))
+    return prefix, index, by_dir, odd
+
+
+def gx_graph_path(home: list, name: str, what: str) -> list:
+    """The parts of an .hkx name written inside a project or character file, joined below the project's own folder. The usual plain
+    Windows path rules apply, a leading space, a '~' short-name look and an uppercase 'I' in the file name (the engine's lowercase
+    follows the process culture) refuse."""
+    try:
+        parts = list(ni_member(name, what))
+    except ModopsError:
+        raise gx_graph_refuse(f"{what} {ascii(name)[:60]} is not a plain relative Windows path") from None
+    leaf = parts[-1]
+    if any(part[0] == " " for part in parts) or len(leaf) <= 4 or not leaf.translate(GX_ASCII_FOLD).endswith(".hkx") or "I" in leaf:
+        raise gx_graph_refuse(f"{what} {ascii(name)[:60]} is not a plain .hkx name without an uppercase 'I'")
+    return home + parts
+
+
+def gx_template_graph(tool: dict, recipe: dict, budget: list, deadline) -> dict:
+    """The project graph of the pinned template list: for every project the identifier I (the list file's stem, case kept), the
+    folder name D (its parent component), the character, skeleton and behavior files and the exact, case-sensitive file table F
+    (the behavior folder's direct .hkx children by lowercase stem, then the skeleton and character stems only when absent, then
+    I_skeleton and I_character, which may not collide), plus first-in-list-order claimant lists per folded file key and folder name.
+    Only the project and character files are read; the skeleton and behavior files are inventory members only. Reads share the
+    caller's budget and a graph allowance of GX_GRAPH_BUDGET bytes, and the deadline is the earlier of the caller's and
+    GX_GRAPH_DEADLINE_S from now. A parser or graph refusal is raised here, before any context writer runs, and nothing is skipped.
+    Refused graph-wide: a repeated identifier, a table collision, more than two projects in one project folder, one project holding
+    two keys equal under ASCII folding, an absent or case-ambiguous inventory member and anything outside the supported formats."""
+    now = time.monotonic() + GX_GRAPH_DEADLINE_S
+    deadline = now if deadline is None else min(deadline, now)
+    local, records, cache = [GX_GRAPH_BUDGET], [0], {}
+    size, digest = gx_template_list_entry(recipe)
+    gx_call(audit_charge, local, size, "template project list")
+    parsed = gx_template_parse(gx_template_list_bytes(tool, size, digest, budget, deadline), deadline)
+    if not parsed:
+        raise gx_graph_refuse("the supported project list names no project; an empty graph is never assumed")
+    prefix, index, by_dir, odd = gx_graph_index(recipe, deadline)
+
+    def resolve(parts: list, what: str) -> str:
+        matches = index.get(prefix + "/".join(parts).translate(GX_ASCII_FOLD), [])
+        if len(matches) != 1:
+            raise gx_graph_refuse(f"{what}: {ascii('/'.join(parts))[:80]} is {'absent from' if not matches else 'ambiguous in'} the verified recipe inventory")
+        return matches[0]
+
+    def chain(rel: str, kind: str) -> dict:
+        if (rel, kind) not in cache:
+            if len(cache) >= GX_HKX_READS_MAX:
+                raise gx_graph_refuse(f"more than {GX_HKX_READS_MAX} project and character files")
+            pair = recipe["inventory_map"][rel]
+            if (not isinstance(pair, (list, tuple)) or len(pair) != 2 or type(pair[0]) is not int or not 0 < pair[0] <= GX_HKX_MAX
+                    or not isinstance(pair[1], str) or not re.fullmatch(r"[0-9a-f]{64}", pair[1])):
+                raise gx_graph_refuse(f"the recipe entry of {ascii(rel)[:80]} is malformed or larger than {GX_HKX_MAX} bytes")
+            data = gx_graph_bytes(tool, rel, pair[0], pair[1], budget, local, deadline)
+            try:
+                cache[(rel, kind)] = gx_hkx_strings(data, kind, deadline, records)
+            except ModopsError as exc:
+                if exc.code != "GENERATION_TEMPLATE_GRAPH_UNSUPPORTED":
+                    raise
+                raise ModopsError(exc.code, f"{ascii(rel)[:80]}: {exc}", exc.status) from None
+        return cache[(rel, kind)]
+
+    projects = []
+    for number, line, target, _ in parsed:
+        gx_deadline_check(deadline)
+        where = f"line {number} {ascii(line)[:60]}"
+        parts = target.split("/")
+        if len(parts) < 2:
+            raise gx_graph_refuse(f"{where} has no project folder component")
+        home, folder, name = parts[:-1], parts[-2], parts[-1]
+        ident = name[:-4]
+        if not ident or "~" in ident or "I" in name or "I" in folder:
+            raise gx_graph_refuse(f"{where} has an empty or '~' identifier or an uppercase 'I' (culture-dependent lowercasing is not modelled)")
+        project = resolve(parts, where)
+        character = resolve(gx_graph_path(home, chain(project, "project")["character"], where + " character file"), where + " character file")
+        names = chain(character, "character")
+        skeleton = resolve(gx_graph_path(home, names["rig"], where + " rig file"), where + " rig file")
+        behavior = resolve(gx_graph_path(home, names["behavior"], where + " behavior file"), where + " behavior file")
+        folder_key = behavior.translate(GX_ASCII_FOLD).rpartition("/")[0]
+        if folder_key in odd:
+            raise gx_graph_refuse(f"{where}: the behavior folder holds a non-ASCII name, so its listing is not modelled")
+        files: dict[str, str] = {}
+        for child, rel in by_dir.get(folder_key, ()):
+            lowered = child.translate(GX_ASCII_FOLD)
+            dot = lowered.rfind(".")
+            extension = lowered[dot:] if dot >= 0 else ""
+            if extension.startswith(".hkx") and extension != ".hkx":
+                raise gx_graph_refuse(f"{where}: {ascii(child)[:60]} has an extension that starts with .hkx but is longer")
+            if extension != ".hkx":
+                continue
+            if dot == 0 or "I" in child:
+                raise gx_graph_refuse(f"{where}: {ascii(child)[:60]} has an empty stem or an uppercase 'I' (culture-dependent lowercasing is not modelled)")
+            if lowered[:dot] in files:
+                raise gx_graph_refuse(f"{where}: two behavior folder names share the stem {ascii(lowered[:dot])[:60]}")
+            files[lowered[:dot]] = rel
+        for rel in (skeleton, character):
+            leaf = rel.rpartition("/")[2]
+            if "I" in leaf:
+                raise gx_graph_refuse(f"{where}: {ascii(leaf)[:60]} has an uppercase 'I' (culture-dependent lowercasing is not modelled)")
+            files.setdefault(leaf[:-4].translate(GX_ASCII_FOLD), rel)
+        for suffix, rel in (("_skeleton", skeleton), ("_character", character)):
+            if ident + suffix in files:
+                raise gx_graph_refuse(f"{where}: the key {ascii(ident + suffix)[:60]} collides inside the project's own table")
+            files[ident + suffix] = rel
+        projects.append({"line": number, "ident": ident, "folder": folder, "dir": "/".join(home).translate(GX_ASCII_FOLD), "project": project,
+                         "character": character, "skeleton": skeleton, "behavior": behavior, "files": files})
+    idents: dict[str, int] = {}
+    file_claims: dict[str, list] = {}
+    folder_claims: dict[str, list] = {}
+    dir_counts: collections.Counter = collections.Counter()
+    for position, row in enumerate(projects):
+        gx_deadline_check(deadline)
+        folded = row["ident"].translate(GX_ASCII_FOLD)
+        if folded in idents:
+            raise gx_graph_refuse(f"lines {projects[idents[folded]]['line']} and {row['line']} share the project identifier {ascii(row['ident'])[:60]} "
+                                  "(ASCII case-insensitive)")
+        idents[folded] = position
+        own: set = set()
+        for key in row["files"]:
+            low = key.translate(GX_ASCII_FOLD)
+            if low in own:
+                raise gx_graph_refuse(f"line {row['line']}: two file keys of one project are equal under ASCII folding ({ascii(key)[:60]})")
+            own.add(low)
+            file_claims.setdefault(low, []).append(position)
+        folder_claims.setdefault(row["folder"].translate(GX_ASCII_FOLD), []).append(position)
+        dir_counts[row["dir"]] += 1
+        if dir_counts[row["dir"]] > 2:
+            raise gx_graph_refuse(f"more than two projects share the project folder {ascii(row['dir'])[:80]}")
+    return {"projects": projects, "files": file_claims, "folders": folder_claims, "list_sha256": digest, "reads": len(cache),
+            "graph_bytes": GX_GRAPH_BUDGET - local[0], "records": records[0]}
+
+
+def gx_graph_target_guard(inventory: dict, graph: dict, deadline=None, *, dirs=()) -> dict:
+    """Keep pack-file then project-folder precedence and their reviewed target rules. Only the fallback groups exact lowercase
+    table prefixes for subsequent content checks; fold-only prefixes refuse. Groups include files and represented directories,
+    even empty ones. They are transient input facts, not a stored permission or a semantic/native verdict."""
+    def refuse(where: str, why: str) -> ModopsError:
+        return ModopsError("GENERATION_TEMPLATE_TARGET_UNSUPPORTED", f"{ascii(where)[:140]}: {why}; this is a support refusal of the template-graph "
+                           "target guard, not a proven upstream failure, and nothing is renamed, skipped or selected")
+    projects = graph["projects"]
+    folders: dict[tuple, list] = {}
+    members: dict[tuple, list] = {}
+    directory_members: dict[tuple, list] = {}
+    tables = {"animationdata": [], "animationsetdata": []}
+    for rel in inventory:
+        gx_deadline_check(deadline)
+        parts = rel.split("/")
+        if len(parts) < 4 or parts[0].translate(GX_ASCII_FOLD) != "nemesis_engine" or parts[1].translate(GX_ASCII_FOLD) != "mod":
+            continue
+        if len(parts) == 4:
+            if parts[3].translate(GX_ASCII_FOLD) != "info.ini":
+                raise refuse(rel, "a file in a mod's root other than info.ini is not modelled")
+            continue
+        key = (parts[2], parts[3])
+        folders.setdefault(key, []).append(tuple(parts[4:]))
+        members.setdefault(key, []).append(rel)
+    for rel in dirs:
+        gx_deadline_check(deadline)
+        parts = rel.split("/")
+        if len(parts) < 4 or parts[0].translate(GX_ASCII_FOLD) != "nemesis_engine" or parts[1].translate(GX_ASCII_FOLD) != "mod":
+            continue
+        key = (parts[2], parts[3])
+        folders.setdefault(key, [])
+        directory_members.setdefault(key, []).append(tuple(parts[4:]))
+    seen: set = set()
+    packs = children = accounted = 0
+    for (code, n), rests in sorted(folders.items()):
+        gx_deadline_check(deadline)
+        where = f"Nemesis_Engine/mod/{code}/{n}"
+        fold = n.translate(GX_ASCII_FOLD)
+        if (code.translate(GX_ASCII_FOLD), fold) in seen:
+            raise refuse(where, "another folder of this mod has the same name under ASCII folding")
+        seen.add((code.translate(GX_ASCII_FOLD), fold))
+        if "~" in n or "I" in n:
+            raise refuse(where, "a folder name with '~' or an uppercase 'I' is not modelled (the loader's lowercasing follows the culture)")
+        pack = None
+        claimants = graph["files"].get(fold)
+        if claimants:
+            pack = projects[claimants[0]]["files"].get(fold)
+            if pack is None:
+                if any(fold in projects[c]["files"] for c in claimants[1:]):
+                    raise refuse(where, "only a later project holds this pack-file key; which target the loader takes is not modelled")
+            elif any(projects[c]["files"].get(fold) != pack for c in claimants):
+                raise refuse(where, "projects that share this pack-file key do not all resolve it to the same template file")
+        if pack is not None:
+            if any(len(rest) > 1 for rest in rests):
+                raise refuse(where, "a folder below a resolved pack-file target is not modelled")
+            packs += 1
+            accounted += len(rests)
+            continue
+        owners = graph["folders"].get(fold)
+        if not owners:
+            branch = next((prefix for prefix in ("animationsetdata", "animationdata") if fold.startswith(prefix)), None)
+            if branch is not None:
+                if not n.isascii() or not n.startswith(branch):
+                    raise gx_table_refuse(f"{where}: a non-ASCII or fold-only {branch} prefix is dropped by the loader")
+                tables[branch].append({"code": code, "folder": n, "path": where,
+                                       "files": members.get((code, n), []), "dirs": directory_members.get((code, n), [])})
+                accounted += len(rests)
+                continue
+            kind = "a plugin folder" if fold.startswith("plugin") else "a folder that names no template project folder or pack file"
+            raise refuse(where, f"{kind} is not modelled, so its mods may be dropped silently by the loader")
+        for rest in rests:
+            if len(rest) == 1:
+                raise refuse(f"{where}/{rest[0]}", "a file placed directly in a project folder is not modelled")
+        for child in sorted({rest[0] for rest in rests}):
+            target = projects[owners[0]]["files"].get(child)
+            if target is None or any(projects[c]["files"].get(child) != target for c in owners):
+                raise refuse(f"{where}/{child}", "this child folder is not an exact table key that every project of the folder resolves to one "
+                             "template file, so the loader may drop it silently")
+            children += 1
+        for rest in rests:
+            if len(rest) > 2:
+                raise refuse(f"{where}/{'/'.join(rest[:-1])}", "a folder below a resolved target is not modelled")
+            accounted += 1
+    return {"folders": len(folders), "pack_targets": packs, "project_children": children, "files": accounted, "tables": tables}
+
+
+# ---- conditional animation tables: original strict parsers of described text facts, never native/output validators
+
+def gx_table_refuse(why: str, template: bool = False) -> ModopsError:
+    code = "GENERATION_TEMPLATE_TABLE_UNSUPPORTED" if template else "GENERATION_TABLE_INPUT_UNSUPPORTED"
+    return ModopsError(code, f"{why}; outside the supported animation-table subset, not a proven upstream failure")
+
+
+def gx_table_limit(why: str) -> ModopsError:
+    return ModopsError("GENERATION_TABLE_LIMIT", why, "DEFER")
+
+
+def gx_table_state(budget: list, deadline) -> dict:
+    bound = time.monotonic() + GX_TABLE_DEADLINE_S
+    return {"budget": budget, "local": [GX_TABLE_BUDGET], "lines": 0, "records": 0, "cache": {},
+            "deadline": bound if deadline is None else min(bound, deadline)}
+
+
+def gx_table_tick(state: dict) -> None:
+    if time.monotonic() > state["deadline"]:
+        raise gx_table_limit("the conditional animation-table checks exceeded their bounded deadline")
+
+
+def gx_table_record(state: dict, what: str) -> None:
+    gx_table_tick(state)
+    if state["records"] >= GX_TABLE_RECORDS_MAX:
+        raise gx_table_limit(f"more than {GX_TABLE_RECORDS_MAX} aggregate table records ({what})")
+    state["records"] += 1
+
+
+def gx_table_records(state: dict, count: int, what: str) -> None:
+    """Reserve a bounded recipient expansion before creating its projected records."""
+    gx_table_tick(state)
+    if not 0 <= count <= GX_TABLE_RECORDS_MAX - state["records"]:
+        raise gx_table_limit(f"aggregate projected table records exceed {GX_TABLE_RECORDS_MAX} ({what})")
+    state["records"] += count
+
+
+def gx_table_binary32(line: str, refuse, *, output: bool = False) -> int:
+    """Exact decimal-rational to IEEE binary32, nearest/ties-even, including signed zero. No binary64 intermediate."""
+    if len(line) > 128:
+        refuse("decimal exceeds the 128-character limit")
+    pattern = r"(-?)([0-9]+)(?:\.([0-9]+))?"
+    if output:
+        pattern += r"(?:[eE]([+-]?[0-9]{1,3}))?"
+    match = re.fullmatch(pattern, line)
+    if match is None:
+        refuse("decimal is outside the supported numeric grammar")
+    fraction = match.group(3) or ""
+    digits = match.group(2) + fraction
+    if len(digits) > 128:
+        refuse("decimal coefficient exceeds 128 digits")
+    exponent_text = (match.group(4) or "0") if output else "0"
+    # Exponent digit width is checked by the regex before this bounded conversion.
+    exponent = int(exponent_text)
+    if abs(exponent) > 128:
+        refuse("explicit decimal exponent exceeds 128")
+    coefficient = int(digits)
+    sign = 0x80000000 if match.group(1) else 0
+    if coefficient == 0:
+        return sign
+    scale = len(fraction) - exponent  # bounded to [-128, 256] before powers are constructed
+    numerator, denominator = coefficient, 1
+    if scale >= 0:
+        denominator = 10 ** scale
+    else:
+        numerator *= 10 ** (-scale)
+    binary_exponent = numerator.bit_length() - denominator.bit_length()
+    if binary_exponent >= 0:
+        if numerator < denominator << binary_exponent:
+            binary_exponent -= 1
+    elif numerator << (-binary_exponent) < denominator:
+        binary_exponent -= 1
+    if binary_exponent > 127:
+        refuse("decimal rounds to nonfinite binary32")
+    spacing = -149 if binary_exponent < -126 else binary_exponent - 23
+    if spacing >= 0:
+        scaled_numerator, scaled_denominator = numerator, denominator << spacing
+    else:
+        scaled_numerator, scaled_denominator = numerator << (-spacing), denominator
+    significand, remainder = divmod(scaled_numerator, scaled_denominator)
+    twice = remainder * 2
+    if twice > scaled_denominator or (twice == scaled_denominator and significand & 1):
+        significand += 1
+    if binary_exponent < -126:
+        # Includes underflow-to-signed-zero and carry to the smallest normal.
+        return sign | significand
+    if significand == 1 << 24:
+        significand >>= 1
+        binary_exponent += 1
+    if binary_exponent > 127:
+        refuse("decimal rounds to nonfinite binary32")
+    return sign | ((binary_exponent + 127) << 23) | (significand - (1 << 23))
+
+
+def gx_table_crc(text: str, state: dict) -> int:
+    """Original direct reflected CRC arithmetic: init 0, polynomial 0xEDB88320, final XOR 0, no result byte swap."""
+    gx_table_tick(state)
+    used = state.get("crc_bytes", 0)
+    if len(text) > GX_TABLE_BUDGET - used:
+        raise gx_table_limit("bounded table CRC byte-work allowance exhausted")
+    state["crc_bytes"] = used + len(text)
+    remainder = 0
+    for byte in text.encode("ascii"):
+        gx_table_tick(state)
+        remainder ^= byte
+        for _ in range(8):
+            remainder = (remainder >> 1) ^ (0xEDB88320 if remainder & 1 else 0)
+    return remainder & 0xFFFFFFFF
+
+
+def gx_table_entry_triplet(line: str, state: dict) -> tuple:
+    directory, _, filename = line.rpartition("\\")
+    stem = filename.rpartition(".")[0]
+    return (gx_table_crc(directory.translate(GX_ASCII_FOLD), state),
+            gx_table_crc(stem.translate(GX_ASCII_FOLD), state), 7891816)
+
+
+class GxTableScanner:
+    """Incrementally scan bounded bytes with ReadLine CR/LF rules; charge every scan, including cached-byte reparses. Counts
+    cannot allocate storage and must fit the current section's remaining lines before any declared-count loop starts."""
+    def __init__(self, data: bytes, state: dict, where: str, template: bool = False, *, output: bool = False):
+        self.state, self.where, self.template, self.output = state, where, template, output
+        self.lines, self.pos = [], 0
+        gx_table_tick(state)
+        if len(data) > GX_TABLE_FILE_MAX:
+            raise gx_table_limit(f"{where}: text exceeds {GX_TABLE_FILE_MAX} bytes")
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise gx_table_refuse(f"{where}: not strict UTF-8", template) from None
+        start = 0
+        for match in re.finditer(r"\r\n|\r|\n", text):
+            self.append(text[start:match.start()])
+            start = match.end()
+        if start < len(text):
+            self.append(text[start:])
+        self.end = len(self.lines)
+        gx_table_tick(state)
+
+    def append(self, line: str) -> None:
+        gx_table_tick(self.state)
+        if self.state["lines"] >= GX_TABLE_LINES_MAX:
+            raise gx_table_limit(f"more than {GX_TABLE_LINES_MAX} aggregate table lines ({self.where})")
+        self.state["lines"] += 1
+        if re.search(r"[^\x20-\x7e]", line):
+            raise gx_table_refuse(f"{self.where}: line {len(self.lines) + 1} is non-ASCII or holds a forbidden control", self.template)
+        self.lines.append(line)
+
+    def fail(self, why: str):
+        raise gx_table_refuse(f"{self.where}: line {self.pos}: {why}", self.template)
+
+    def take(self, what: str, nonempty: bool = False) -> str:
+        gx_table_tick(self.state)
+        if self.pos >= self.end:
+            self.fail(f"missing {what}")
+        line = self.lines[self.pos]
+        self.pos += 1
+        if nonempty and not line.strip(" "):
+            self.fail(f"{what} must not be empty or space-only")
+        return line
+
+    def number(self, what: str, kind: str = "count") -> int:
+        line = self.take(what)
+        if kind == "uint32":
+            pattern, low, high = r"(?:0|[1-9][0-9]{0,9})", 0, 4294967295
+        elif kind == "signed":
+            pattern, low, high = r"-?(?:0|[1-9][0-9]{0,8})", -2147483648, 2147483647
+        else:
+            pattern, low, high = r"(?:0|[1-9][0-9]{0,8})", 0, 999999999
+        if not re.fullmatch(pattern, line):
+            self.fail(f"{what} is not canonical {kind} text")
+        value = int(line)
+        if not low <= value <= high:
+            self.fail(f"{what} is outside the {kind} range")
+        return value
+
+    def count(self, what: str, minimum: int = 0, width: int = 1) -> int:
+        value = self.number(what)
+        if value < minimum:
+            self.fail(f"{what} must be at least {minimum}")
+        if value > (self.end - self.pos) // width:
+            self.fail(f"{what} exceeds the lines remaining in this file or section")
+        return value
+
+    def decimal(self, what: str) -> int:
+        line = self.take(what)
+        return gx_table_binary32(line, lambda why: self.fail(f"{what}: {why}"), output=self.output)
+
+    def blanks(self) -> None:
+        while self.pos < self.end and self.lines[self.pos] == "":
+            self.take("zero-length separator")
+
+    def finish(self) -> None:
+        if not self.output:
+            self.blanks()
+        if self.pos != self.end:
+            self.fail("unconsumed non-empty line after the final block")
+
+
+def gx_table_bytes(owner: dict, rel: str, pair, state: dict, *, template: bool = False,
+                   owner_kind: str = "source") -> bytes:
+    """One inventory-bound read per invocation. Both budgets are charged before reading; cached bytes do not bypass parser
+    line/record charges. Template reads use the existing recipe-file reader with the tighter declared-size bound. Source reads
+    stay below source['final'], use ni_member (never pd_member), and pin the whole plain ancestor chain before and after."""
+    gx_table_tick(state)
+    if (not isinstance(pair, (list, tuple)) or len(pair) != 2 or type(pair[0]) is not int or pair[0] < 0
+            or not isinstance(pair[1], str) or not re.fullmatch(r"[0-9a-f]{64}", pair[1])):
+        raise gx_table_refuse(f"{rel}: malformed pinned table inventory entry", template)
+    size, digest = pair
+    if size > GX_TABLE_FILE_MAX:
+        raise gx_table_limit(f"{rel}: declared size exceeds {GX_TABLE_FILE_MAX} bytes; not read")
+    root = owner.get("payload" if template else "final")
+    if not isinstance(root, (str, os.PathLike)):
+        raise gx_table_refuse("the table owner gives no plain read root", template)
+    kind = "template" if template else owner_kind
+    if kind not in ("template", "source", "output"):
+        raise gx_table_refuse("unmodelled table owner kind", template)
+    key = (kind, os.path.abspath(root), rel, size, digest)
+    if key in state["cache"]:
+        return state["cache"][key]
+    if size > state["local"][0] or size > state["budget"][0]:
+        raise gx_table_limit(f"{rel}: local or shared table byte budget exhausted; not read")
+    try:
+        if template:
+            data = gx_graph_bytes(owner, rel, size, digest, state["budget"], state["local"], state["deadline"], max_bytes=size)
+        else:
+            parts = ni_member(rel, "materialized table input")
+            root = owner.get("final")
+            if not isinstance(root, (str, os.PathLike)):
+                raise gx_table_refuse("the materialized source gives no final root")
+            path = Path(root).joinpath(*parts)
+            gx_call(audit_charge, state["local"], size, "source table file")
+            pins = gx_plain_chain(path.parent)
+            gx_call(tm_check_pins, pins)
+            data, _ = gx_call(tm_plain_file, path, size, "source table file", state["budget"])
+            gx_call(tm_check_pins, pins)
+            if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+                raise gx_table_refuse(f"{rel}: source table bytes differ from the materialized size or SHA256")
+    except ModopsError as exc:
+        if exc.code in ("GENERATION_TABLE_INPUT_UNSUPPORTED", "GENERATION_TEMPLATE_TABLE_UNSUPPORTED", "GENERATION_TABLE_LIMIT"):
+            raise
+        if exc.code in ("GENERATION_HASH_BUDGET", "GENERATION_DEADLINE", "AUDIT_LIMIT"):
+            raise gx_table_limit(f"{rel}: bounded table read refused ({exc.code})") from None
+        raise gx_table_refuse(f"{rel}: pinned plain table read refused ({exc.code}: {exc})", template) from None
+    gx_table_tick(state)
+    state["cache"][key] = data
+    return data
+
+
+def gx_table_template_scanner(tool: dict, recipe: dict, rel: str, state: dict) -> GxTableScanner:
+    if rel not in (GX_ANIMATION_DATA_REL, GX_ANIMATION_SET_REL):
+        raise gx_table_refuse("a table reader requested an unmodelled template path", True)
+    inventory = recipe.get("inventory_map")
+    pair = inventory.get(rel) if isinstance(inventory, dict) else None
+    return GxTableScanner(gx_table_bytes(tool, rel, pair, state, template=True), state, rel, True)
+
+
+def gx_table_source_scanner(source: dict, rel: str, state: dict) -> GxTableScanner:
+    return GxTableScanner(gx_table_bytes(source, rel, source["inventory"].get(rel), state), state, rel)
+
+
+def gx_table_clip(scan: GxTableScanner, *, source: bool = False, projection=None) -> tuple:
+    gx_table_record(scan.state, "clip block")
+    name = scan.take("clip name", nonempty=source)
+    if source:
+        ident = scan.take("clip motion-file ID", nonempty=True)
+        try:
+            parts = ni_member(ident, "clip motion-file ID")
+            file_parts = ni_member(ident + ".txt", "clip sibling motion file")
+        except ModopsError:
+            scan.fail("clip ID is not a plain name component for a sibling .txt file")
+        if len(parts) != 1 or len(file_parts) != 1 or any(c in ident for c in "~/\\"):
+            scan.fail("clip ID must be one plain name component without a tilde or separator")
+    else:
+        ident = scan.number("clip ID")
+    values = tuple(scan.decimal(what) for what in ("playback speed", "crop start", "crop end"))
+    count = scan.count("trigger count")
+    triggers = [] if projection is not None else None
+    for _ in range(count):
+        line = scan.take("clip trigger", nonempty=True)
+        if triggers is not None:
+            triggers.append(line)
+    if projection is not None:
+        projection.append({"name": name, "id": ident, "floats": values, "triggers": tuple(triggers)})
+    return name, ident
+
+
+def gx_table_motion(scan: GxTableScanner, *, source: bool = False, projection=None):
+    gx_table_record(scan.state, "motion block")
+    ident = scan.take("discarded motion ID") if source else scan.number("motion ID")
+    duration = scan.decimal("motion duration")
+    texts = {} if projection is not None else None
+    for what, tokens in (("translation", 4), ("rotation", 5)):
+        count = scan.count(what + " count", minimum=1)
+        pattern = r"[0-9.+eE-]+(?: [0-9.+eE-]+){" + str(tokens - 1) + "}"
+        lines = [] if texts is not None else None
+        for _ in range(count):
+            line = scan.take(what + " token text")
+            if not re.fullmatch(pattern, line):
+                scan.fail(f"{what} requires exactly {tokens} single-space-separated syntax-only tokens")
+            if lines is not None:
+                lines.append(line)
+        if texts is not None:
+            texts[what] = tuple(lines)
+    if projection is not None:
+        projection.append({"id": ident, "duration": duration, "translations": texts["translation"], "rotations": texts["rotation"]})
+    return ident
+
+
+def gx_animation_data_template(tool: dict, recipe: dict, graph: dict, state: dict, *, projection=None) -> dict:
+    """Fully parse all named sections, including unloaded projects. Model stale active-project assignment, but retain as targets
+    only an own final assignment with flag 1 and parsed motion. ID sets are collision-preflight facts, not output predictions."""
+    scan = gx_table_template_scanner(tool, recipe, GX_ANIMATION_DATA_REL, state)
+    count = scan.count("project count", minimum=1)
+    names, seen = [], set()
+    for _ in range(count):
+        line = scan.take("project name .txt", nonempty=True)
+        name = line[:-4]
+        if (not line.endswith(".txt") or not name or name != name.strip(" ") or any(c in name for c in "/\\:.")):
+            scan.fail("project name must be a non-empty, dot-free name with exact .txt suffix and no edge spaces or separators")
+        fold = name.translate(GX_ASCII_FOLD)
+        if fold in seen:
+            scan.fail("project names repeat under ASCII folding")
+        seen.add(fold)
+        names.append((fold, name))
+    loaded = set()
+    for row in graph["projects"]:
+        gx_table_tick(state)
+        loaded.add(row["ident"].translate(GX_ASCII_FOLD))
+    active, assignments, used, motions = None, {}, set(), set()
+    for name, spelling in names:
+        gx_table_record(state, "animation-data project")
+        scan.blanks()
+        declared = scan.count("animation section line count")
+        gx_table_record(state, "animation section")
+        end = scan.end
+        scan.end = scan.pos + declared
+        if name in loaded:
+            active = name
+        lead = scan.number("animation lead value", "signed")
+        assets = scan.count("asset count")
+        asset_lines = [] if projection is not None else None
+        for _ in range(assets):
+            line = scan.take("asset line")
+            if asset_lines is not None:
+                asset_lines.append(line)
+        flag = scan.take("motion flag")
+        if flag not in ("0", "1"):
+            scan.fail("motion flag must be exactly 0 or 1")
+        clips = set()
+        clip_rows = [] if projection is not None else None
+        motion_rows = [] if projection is not None else None
+        while scan.pos < scan.end:
+            clip, ident = gx_table_clip(scan, projection=clip_rows)
+            clips.add(clip.translate(GX_ASCII_FOLD))
+            used.add(ident)
+            if scan.take("clip separator") != "":
+                scan.fail("a clip block must end in one zero-length separator")
+        scan.end = end
+        motion_parsed = False
+        if flag == "1":
+            scan.blanks()
+            declared = scan.count("motion section line count")
+            gx_table_record(state, "motion section")
+            end = scan.end
+            scan.end = scan.pos + declared
+            own_motions = set()
+            while scan.pos < scan.end:
+                ident = gx_table_motion(scan, projection=motion_rows)
+                if ident in own_motions:
+                    scan.fail("motion IDs repeat within one section")
+                own_motions.add(ident)
+                motions.add(ident)
+                if scan.take("motion separator") != "":
+                    scan.fail("a motion block must end in one zero-length separator")
+            scan.end = end
+            motion_parsed = True
+        if active is not None:
+            assignments[active] = {"name": name, "flag": flag, "motion": motion_parsed, "clips": clips}
+        if projection is not None:
+            projection.append({"name": spelling, "key": name, "lead": lead, "assets": tuple(asset_lines),
+                               "flag": int(flag), "clips": clip_rows, "motions": motion_rows})
+    scan.finish()
+    targets = {}
+    for ident, row in assignments.items():
+        gx_table_tick(state)
+        if row["name"] == ident and row["flag"] == "1" and row["motion"]:
+            targets[ident] = row["clips"]
+    return {"targets": targets, "used": used, "motions": motions}
+
+
+def gx_table_layout(group: dict, state: dict) -> tuple:
+    """Account for direct files and all represented child/deeper directories; no unsupported or empty directory disappears."""
+    direct, children = [], {}
+    for rest in group["dirs"]:
+        gx_table_tick(state)
+        if not rest:
+            continue
+        if len(rest) > 1:
+            raise gx_table_refuse(f"{group['path']}/{'/'.join(rest)}: deeper table folders are not modelled")
+        if not rest[0].isascii():
+            raise gx_table_refuse(f"{group['path']}: a table child folder is non-ASCII")
+        children.setdefault(rest[0], {})
+    for rel in group["files"]:
+        gx_table_tick(state)
+        rest = rel.split("/")[4:]
+        if any(not part.isascii() for part in rest):
+            raise gx_table_refuse(f"{rel}: table folder/file names must be ASCII")
+        if len(rest) == 1:
+            direct.append(rel)
+        elif len(rest) == 2:
+            files = children.setdefault(rest[0], {})
+            fold = rest[1].translate(GX_ASCII_FOLD)
+            if fold in files:
+                raise gx_table_refuse(f"{rel}: ambiguous sibling file names under ASCII folding")
+            files[fold] = rel
+        else:
+            raise gx_table_refuse(f"{rel}: deeper table files are not modelled")
+    return direct, children
+
+
+def gx_animation_data_inputs(source: dict, groups: list, template: dict, state: dict, *, projection=None) -> None:
+    codes, names, new_clips = set(), {}, 0
+    for group in groups:
+        gx_table_tick(state)
+        codes.add(group["code"].translate(GX_ASCII_FOLD))
+        if len(codes) > 1:
+            raise gx_table_refuse("animation-data inputs from more than one mod code use an unlocked ID allocator")
+        direct, children = gx_table_layout(group, state)
+        if direct:
+            raise gx_table_refuse(f"{direct[0]}: a direct animation-data file would be ignored")
+        for child, files in children.items():
+            gx_table_record(state, "animation-data input project")
+            ident, tilde, suffix = child.partition("~")
+            if not ident or (tilde and not suffix):
+                raise gx_table_refuse(f"{group['path']}/{child}: expected <ident> or <ident>~<non-empty suffix>")
+            project = ident.translate(GX_ASCII_FOLD)
+            if project not in template["targets"]:
+                raise gx_table_refuse(f"{group['path']}/{child}: no own final animation-data assignment with bound motion")
+            own_names = names.setdefault(project, set())
+            claimed = set()
+            for folded, rel in files.items():
+                gx_table_tick(state)
+                leaf = rel.rpartition("/")[2]
+                extension = leaf[leaf.rfind("."):].translate(GX_ASCII_FOLD) if "." in leaf else ""
+                if extension.startswith(".txt") and extension != ".txt":
+                    raise gx_table_refuse(f"{rel}: .txt-prefixed longer extension has unmodelled wildcard behavior")
+                if "~" not in leaf:
+                    continue
+                if extension != ".txt":
+                    raise gx_table_refuse(f"{rel}: a tilde-named file is not a .txt clip")
+                gx_table_record(state, "animation-data input entry")
+                scan = gx_table_source_scanner(source, rel, state)
+                clip_rows = [] if projection is not None else None
+                clip, motion_name = gx_table_clip(scan, source=True, projection=clip_rows)
+                scan.finish()
+                clip_key = clip.translate(GX_ASCII_FOLD)
+                if clip_key in template["targets"][project] or clip_key in own_names:
+                    raise gx_table_refuse(f"{rel}: clip name duplicates a template or input clip of this project under ASCII folding")
+                own_names.add(clip_key)
+                motion_key = (motion_name + ".txt").translate(GX_ASCII_FOLD)
+                motion_rel = files.get(motion_key)
+                if motion_rel is None or "~" in motion_rel.rpartition("/")[2]:
+                    raise gx_table_refuse(f"{rel}: no unique non-tilde sibling <ID>.txt motion file")
+                if motion_key in claimed:
+                    raise gx_table_refuse(f"{rel}: another clip already claims this sibling motion file")
+                claimed.add(motion_key)
+                motion_scan = gx_table_source_scanner(source, motion_rel, state)
+                motion_rows = [] if projection is not None else None
+                gx_table_motion(motion_scan, source=True, projection=motion_rows)
+                motion_scan.finish()
+                new_clips += 1
+                if projection is not None:
+                    projection.setdefault(project, {})[clip_key] = {"clip": clip_rows[0], "motion": motion_rows[0]}
+            for folded, rel in files.items():
+                gx_table_tick(state)
+                if "~" not in rel.rpartition("/")[2] and folded not in claimed:
+                    raise gx_table_refuse(f"{rel}: unclaimed animation-data file would be ignored")
+    # Only collision/range preflight for k free slots; no assertion of actual allocation values or input order.
+    candidate = 32767
+    for _ in range(new_clips):
+        gx_table_tick(state)
+        while candidate >= 0 and candidate in template["used"]:
+            gx_table_tick(state)
+            candidate -= 1
+        if candidate < 0:
+            raise gx_table_refuse("new animation-data clips would exhaust non-negative free ID slots")
+        if candidate in template["motions"]:
+            raise gx_table_refuse("a candidate free clip-ID slot collides with a template motion ID")
+        candidate -= 1
+
+
+def gx_table_set(scan: GxTableScanner, name: str, *, projection=None) -> None:
+    """Shared field grammar, with optional ordered collection; writer framing is handled separately by the output consumer."""
+    gx_table_record(scan.state, "animation set")
+    version = scan.take("set version")
+    if version != "V3":
+        scan.fail("only exact set version V3 is modelled")
+    row = {"name": name, "version": version, "triggers": [], "conditions": [], "attacks": [], "infos": []} if projection is not None else None
+    triggers = scan.count("set trigger count")
+    for _ in range(triggers):
+        value = scan.take("set trigger")
+        if row is not None:
+            row["triggers"].append(value)
+    conditions = scan.count("condition count", width=3)
+    for _ in range(conditions):
+        gx_table_record(scan.state, "condition")
+        value = (scan.take("condition name"), scan.number("condition value 1", "signed"), scan.number("condition value 2", "signed"))
+        if row is not None:
+            row["conditions"].append(value)
+    attacks = scan.count("attack count", width=3)
+    for _ in range(attacks):
+        gx_table_record(scan.state, "attack")
+        trigger = scan.take("attack trigger")
+        value = scan.number("attack value", "signed")
+        clips = scan.count("attack clip count")
+        clip_names = [] if row is not None else None
+        for _ in range(clips):
+            clip = scan.take("attack clip name")
+            if clip_names is not None:
+                clip_names.append(clip)
+        if row is not None:
+            row["attacks"].append((trigger, value, tuple(clip_names)))
+    infos = scan.count("info triplet count", width=3)
+    for _ in range(infos):
+        gx_table_record(scan.state, "info triplet")
+        value = tuple(scan.number(f"info uint32 {field + 1}", "uint32") for field in range(3))
+        if row is not None:
+            row["infos"].append(value)
+    if row is not None:
+        for field in ("triggers", "conditions", "attacks", "infos"):
+            row[field] = tuple(row[field])
+        projection.append(row)
+
+
+def gx_animation_set_template(tool: dict, recipe: dict, state: dict, *, projection=None) -> dict:
+    """Keep the membership return contract, optionally retaining every ordered baseline field and CRC triplet."""
+    scan = gx_table_template_scanner(tool, recipe, GX_ANIMATION_SET_REL, state)
+    count = scan.count("set-data project count", minimum=1)
+    keys, seen = [], set()
+    for _ in range(count):
+        path = scan.take("set-data project path", nonempty=True)
+        parts = path.split("\\")
+        if (any(not part or part != part.strip(" ") for part in parts) or ":" in path or "/" in path
+                or not parts[-1].endswith(".txt") or len(parts[-1]) <= 4):
+            scan.fail("project path must be relative backslash components without edge spaces, colon or slash, ending in <stem>.txt")
+        key = parts[-1][:-4]
+        fold = key.translate(GX_ASCII_FOLD)
+        if fold in seen:
+            scan.fail("set-data project keys repeat under ASCII folding")
+        seen.add(fold)
+        keys.append((key, path))
+    projects = {}
+    for key, path in keys:
+        gx_table_record(state, "set-data project")
+        count = scan.count("set count")
+        names, folds = [], set()
+        for _ in range(count):
+            name = scan.take("set name")
+            fold = name.translate(GX_ASCII_FOLD)
+            if fold in folds:
+                scan.fail("set names repeat under ASCII folding")
+            folds.add(fold)
+            names.append(name)
+        sets = [] if projection is not None else None
+        for name in names:
+            gx_table_set(scan, name, projection=sets)
+        projects[key] = folds
+        if projection is not None:
+            projection.append({"path": path, "key": key, "sets": sets})
+    scan.finish()
+    return projects
+
+
+def gx_animation_set_entries(source: dict, rel: str, state: dict, *, projection=None) -> int:
+    """Entry paths are data only: validate their strict domain, never open, copy or resolve the referenced animation files.
+    The return value is the number of validated entry lines of this file (0 for an empty file)."""
+    scan = gx_table_source_scanner(source, rel, state)
+    seen = set()
+    while scan.pos < scan.end:
+        line = scan.take("set input entry")
+        if line == "":
+            continue
+        gx_table_record(state, "set input entry")
+        if not line.strip(" "):
+            scan.fail("space-only input entry is not modelled")
+        if "/" in line or "\\\\" in line or line.endswith("\\"):
+            scan.fail("input entries require backslashes only without repeated or trailing separators")
+        try:
+            parts = ni_member(line, "set input entry data")
+        except ModopsError:
+            scan.fail("input entry is not a plain relative Windows path")
+        if len(parts) < 2 or len(parts[-1]) <= 4 or not parts[-1].translate(GX_ASCII_FOLD).endswith(".hkx"):
+            scan.fail("input entry requires a directory and a non-empty .hkx stem")
+        folded = line.translate(GX_ASCII_FOLD)
+        if folded in seen:
+            scan.fail("duplicate entry in one input file under ASCII folding")
+        seen.add(folded)
+        if projection is not None:
+            projection.append(gx_table_entry_triplet(line, state))
+    return len(seen)
+
+
+def gx_animation_set_inputs(source: dict, groups: list, template: dict, state: dict, *, projection=None) -> None:
+    fed = {}
+
+    def feed(key: str, sets, code: str, rel: str) -> None:
+        gx_table_tick(state)
+        recipients = []
+        for name in sets:
+            gx_table_tick(state)
+            target = (key, name)
+            if target in fed:
+                raise gx_table_refuse(f"{rel}: set {key!r}/{name!r} is fed by more than one input file or mod code")
+            if len(recipients) >= GX_TABLE_RECORDS_MAX:
+                raise gx_table_limit("set input recipient expansion exceeds the fixed cap")
+            fed[target] = (code, rel)
+            recipients.append(target)
+        sequence = [] if projection is not None else None
+        entries = gx_animation_set_entries(source, rel, state, projection=sequence)
+        if entries > 0 and not recipients:
+            raise gx_table_refuse(f"{rel}: the input file holds {entries} entry line(s) but project {key!r} has no set to "
+                                  "receive them; a populated set-data input with zero recipient sets is not accepted")
+        if projection is not None:
+            if entries and len(recipients) > GX_TABLE_RECORDS_MAX // entries:
+                raise gx_table_limit("set input projected triplet expansion exceeds the fixed cap")
+            gx_table_records(state, len(recipients) * entries, "recipient triplets")
+            ordered = tuple(sequence)
+            for target in recipients:
+                gx_table_tick(state)
+                projection[target] = ordered
+
+    for group in groups:
+        gx_table_tick(state)
+        direct, children = gx_table_layout(group, state)
+        if len(direct) > 1:
+            raise gx_table_refuse(f"{group['path']}: several top-level set-data files have unspecified first-file selection")
+        for rel in direct:
+            gx_table_tick(state)
+            leaf = rel.rpartition("/")[2]
+            if not leaf.endswith(".txt") or leaf[:-4] not in template:
+                raise gx_table_refuse(f"{rel}: top-level file must have exact .txt suffix and an exact template project key")
+            feed(leaf[:-4], template[leaf[:-4]], group["code"], rel)
+        for key, files in children.items():
+            gx_table_record(state, "set-data input project")
+            if key not in template:
+                raise gx_table_refuse(f"{group['path']}/{key}: child folder is not an exact template set-data project key")
+            for folded, rel in files.items():
+                gx_table_tick(state)
+                if folded not in template[key]:
+                    raise gx_table_refuse(f"{rel}: full file name is not a template set name under ASCII folding")
+                feed(key, (folded,), group["code"], rel)
+
+
+def gx_table_writer_domain(expectations: dict, state: dict) -> None:
+    """Known source-writer shapes that cannot have consistent strict framing refuse before any native clone."""
+    for row in expectations["animation"]:
+        gx_table_tick(state)
+        if not row["assets"] or (row["flag"] == 0 and row["clips"]):
+            raise ModopsError("GENERATION_OUTPUT_TABLE_UNSUPPORTED", "UNSUPPORTED_WRITER_LAYOUT: zero assets, or flag 0 with clips; "
+                              "the known writer's line framing is not supported and no output repair is attempted")
 
 
 def gx_bits(paths: dict, cin: dict) -> dict:
@@ -17020,16 +23585,22 @@ def gx_context_receipt(cin: dict, attempt: str, bits: dict, mods: list, observed
     verified clone and the recorded build observations. No readiness flag is ever true."""
     tool, source, recipe = cin["tool"], cin["source"], cin["recipe"]
     tree = gx_pre_inventory(cin, bits)
+    game_data, packed = gx_source_modes(source)
     return {
-        "schema": GX_CONTEXT_RECEIPT, "status": "COMPLETE", "gid": cin["gid"], "attempt": attempt, "identity": cin["identity"],
+        "schema": (GX_CONTEXT_RECEIPT if cin.get("host") is None else toolkit_sibling("generation_host").CONTEXT),
+        "status": "COMPLETE", "gid": cin["gid"], "attempt": attempt, "identity": cin["identity"],
+        **({} if cin.get("host") is None else {"engine_host": toolkit_sibling("generation_host").reference(sys.modules[__name__], cin["host"])}),
         "tool": {"receipt_sha256": tool["receipt_sha256"], "exe_sha256": tool["exe_sha256"], "exe": recipe["entry"]["exe"],
                  "inventory_sha256": tool["inventory_sha256"], "bundle_id": tool["bundle_id"], "origin": tool["origin"],
                  "attempt": tool["attempt"]},
         "source": {"materializer_receipt_sha256": source["receipt_sha256"], "mid": source["mid"], "identity": source["identity"],
                    "install_receipt_sha256": source["install_receipt_sha256"], "inventory_sha256": source["inventory_sha256"],
-                   "files": len(source["inventory"]), "bytes": cin["plan"]["bytes"], "gaps": list(source["gaps"])},
+                   "files": len(source["inventory"]), "bytes": cin["plan"]["bytes"], "gaps": list(source["gaps"])}
+                  | ({"mode": source["mode"]} if game_data or packed else {})
+                  | ({"game_data": source["game_data"]} if game_data else {})
+                  | ({"packed_inputs_sha256": tm_inventory_sha(source["receipt"]["packed_inputs"])} if packed else {}),
         "recipe": {"sha256": cin["identity"]["recipe_sha256"], "a0_pins_sha256": gx_pins_digest(), "a0_pins": len(GX_A0_PINS)},
-        "contract": {"argv": gx_argv_contract(recipe), "environment": gx_env_contract()},
+        "contract": {"argv": gx_argv_contract(recipe, cin.get("host")), "environment": gx_env_contract(cin.get("host"))},
         "run_tree": tree, "settings": {"size": bits["settings"]["size"], "sha256": bits["settings"]["sha256"]},
         "active_mods": {"size": bits["active"]["size"], "sha256": bits["active"]["sha256"], "codes": list(cin["plan"]["codes"])},
         "expected_mods": mods, "info_ini": {"count": len(cin["plan"]["info"]), "bytes": cin["plan"]["info_bytes"]},
@@ -17039,7 +23610,7 @@ def gx_context_receipt(cin: dict, attempt: str, bits: dict, mods: list, observed
         "observed": observed, "modops_sha256": cin["identity"]["modops_sha256"],
         "executed": False, "context_complete": True, "generation_ready": False, "runtime_ready": False, "accepted": False,
         "authorizes_generation": False, "published_into_trial": False,
-        "gaps": list(dict.fromkeys([*GX_CONTEXT_GAPS, *recipe["gaps"]]))}
+        "gaps": list(dict.fromkeys([*gx_context_gaps(source), *recipe["gaps"]]))}
 
 
 # ---- the attempt journal: strict grammar, size-prechecked appends
@@ -17086,8 +23657,7 @@ def gx_journal_read(path: Path, attempt: str, cin: dict, budget: list) -> tuple:
                   and tm_strict_equal(ev["identity"], cin["identity"]) and isinstance(ev["started"], str)
                   and tm_strict_equal(tool, {"receipt_sha256": cin["tool"]["receipt_sha256"], "exe_sha256": cin["tool"]["exe_sha256"],
                                              "bundle_id": cin["tool"]["bundle_id"]})
-                  and tm_strict_equal(source, {"materializer_receipt_sha256": cin["source"]["receipt_sha256"], "mid": cin["source"]["mid"],
-                                               "install_receipt_sha256": cin["source"]["install_receipt_sha256"]}))
+                  and tm_strict_equal(source, gx_source_ref(cin["source"])))
         elif name == "STAGED":
             ok = (hex64(ev["ledger_sha256"]) and all(type(ev[k]) is int and ev[k] >= 0 for k in ("files", "dirs", "bytes"))
                   and isinstance(ev["observed"], dict))
@@ -17371,11 +23941,24 @@ def gx_tool(root, recipe: dict) -> dict:
     return tool
 
 
+def gx_game_data_valid(stored: dict) -> bool:
+    """The shared v2/v4 game_data-block checks; receipt and identity modes are schema-specific."""
+    game_data = stored.get("game_data")
+    return (isinstance(game_data, dict) and game_data.get("mode") == TM_GAME_DATA_MODE
+            and stored["identity"].get("game_data_observation_sha256") == game_data.get("observation_sha256")
+            and type(game_data.get("external_rows")) is int and game_data["external_rows"] >= 0
+            and (game_data["external_rows"] > 0) == (TM_GAME_DATA_RIGHTS_GAP in stored["gaps"])
+            and set(TM_GAME_DATA_GAPS) <= set(stored["gaps"]))
+
+
 def gx_source(args) -> dict:
     """The committed, replay-verified materialization of the trial: the unchanged materializer is run in check mode as a library call
     under a nested report, which performs a fresh full audit and the bounded replay of the committed output in this very invocation."""
     ns = argparse.Namespace(target_mo2=args.target_mo2, receipt=args.receipt, plan=args.plan, candidates=args.candidates,
                             out_root=args.materialized_root, execute=False, max_files=args.audit_max_files,
+                            admission=getattr(args, "admission", None), game_data_provider=getattr(args, "game_data_provider", False) is True,
+                            **({"packed_inputs": True, "max_packed_mib": getattr(args, "max_packed_mib", None)}
+                               if getattr(args, "packed_inputs", False) is True else {}),
                             max_hash_mib=args.max_hash_mib, max_copy_mib=args.max_copy_mib, min_free_mib=0, report=None)
     outer, nested, saved = report(), StageReport("materialize-trial-inputs"), sys.stdout
     _REPORTS.append(nested)
@@ -17399,12 +23982,33 @@ def gx_source(args) -> dict:
         dest, install = stored["destination"], stored["install"]
         inventory = dest["inventory"]
         final = Path(os.path.abspath(args.materialized_root)) / dest["folder"]
+        game_data_enabled = ns.game_data_provider
+        packed = getattr(ns, "packed_inputs", False) is True
+        schema = ((TM_RECEIPT_V4 if game_data_enabled else TM_RECEIPT_V3) if packed else
+                  (TM_RECEIPT_V2 if game_data_enabled else TM_RECEIPT))
+        game_data = stored.get("game_data") if game_data_enabled else None
+        expected_mode = ([TM_GAME_DATA_MODE] if game_data_enabled else []) + [TM_PACKED_MODE] if packed else TM_GAME_DATA_MODE
+        packed_inputs = stored.get("packed_inputs") if packed else None
+        # Choice is explicit, never inferred. Nested replay normally refuses cross-mode identities before this defensive shape check.
         if (dest["folder"] != f"{stored['identity']['install_id']}-{stored['mid']}" or tm_inventory_sha(inventory) != dest["inventory_sha256"]
-                or not isinstance(inventory, dict) or not isinstance(stored["gaps"], list)):
+                or not isinstance(inventory, dict) or not isinstance(stored["gaps"], list)
+                or stored.get("schema") != schema or ("game_data" in stored) != game_data_enabled
+                or ("mode" in stored) != (game_data_enabled or packed)
+                or ((game_data_enabled or packed) and (stored["mode"] != expected_mode or stored["identity"].get("mode") != expected_mode))
+                or (game_data_enabled and not gx_game_data_valid(stored))
+                or (packed and (not isinstance(stored["mode"], list) or not isinstance(stored["identity"].get("mode"), list)
+                                or stored["identity"].get("schema") != stored["schema"] or not isinstance(packed_inputs, dict)
+                                or packed_inputs.get("model") != TM_PACKED_MODEL
+                                or any(packed_inputs.get(k) is not False for k in ("model_qualified", "runtime_ready", "accepted", "authorizes_generation"))
+                                or not isinstance(packed_inputs.get("gaps"), list)
+                                or not tm_strict_equal(stored["identity"].get("packed_inputs"), packed_inputs)
+                                or not set(TM_PACKED_GAPS) <= set(stored["gaps"])
+                                or "CONTAINERS_REFUSED_NOT_ANALYSED" in stored["gaps"]))):
             raise ValueError("inconsistent receipt")
         return {"final": final, "receipt": stored, "receipt_sha256": hashlib.sha256(plan_json_bytes(stored)).hexdigest(),
                 "mid": stored["mid"], "identity": stored["identity"], "install_receipt_sha256": install["receipt_sha256"],
-                "inventory": inventory, "inventory_sha256": dest["inventory_sha256"], "gaps": list(stored["gaps"])}
+                "inventory": inventory, "inventory_sha256": dest["inventory_sha256"], "gaps": list(stored["gaps"]),
+                "mode": stored["mode"] if game_data_enabled or packed else None, "game_data": game_data}
     except (KeyError, TypeError, ValueError):
         raise ModopsError("GENERATION_SOURCE_INVALID", "the materializer receipt has a shape this phase does not model") from None
 
@@ -17515,6 +24119,8 @@ def gx_prepare(cin: dict, gen_root, *, execute: bool, run_deadline_s: int = GX_R
     root and marker, lock, second observation under the lock, durable state folders, attempt and BEGIN, the run tree, STAGED,
     the receipt opener CONTEXT_VERIFIED, context.json, CONTEXT_COMMITTED. Before the opener a failure removes only what this attempt
     created and can still prove; from the opener on nothing is deleted."""
+    if cin.get("host") is not None:
+        toolkit_sibling("generation_host").recheck(sys.modules[__name__], cin["host"])
     root = Path(os.path.abspath(gen_root))
     recipe = cin["recipe"]
     run_end = time.monotonic() + run_deadline_s
@@ -17527,6 +24133,8 @@ def gx_prepare(cin: dict, gen_root, *, execute: bool, run_deadline_s: int = GX_R
     meta = [GX_META_BUDGET]
     state0 = gx_observe_state(paths0, cin, meta, [need0["total"]], None, min(run_end, time.monotonic() + GX_VERIFY_DEADLINE_S), pins)
     if state0["state"] == "READY":
+        if cin.get("host") is not None:
+            toolkit_sibling("generation_host").recheck(sys.modules[__name__], cin["host"])
         return {"state": "READY", "created": False, "gid": cin["gid"], "attempt": state0["attempt"],
                 "receipt_sha256": state0["receipt_sha256"], "journal_tail": state0["journal_tail"]}
     if state0["state"] != "ABSENT":
@@ -17570,8 +24178,7 @@ def gx_prepare(cin: dict, gen_root, *, execute: bool, run_deadline_s: int = GX_R
             gx_journal_append(paths["journal"], {
                 "event": "BEGIN", "schema": GX_JOURNAL, "gid": cin["gid"], "identity": cin["identity"],
                 "tool": {"receipt_sha256": tool["receipt_sha256"], "exe_sha256": tool["exe_sha256"], "bundle_id": tool["bundle_id"]},
-                "source": {"materializer_receipt_sha256": source["receipt_sha256"], "mid": source["mid"],
-                           "install_receipt_sha256": source["install_receipt_sha256"]},
+                "source": gx_source_ref(source),
                 "attempt": attempt, "started": utc_now()}, journal_pins, create_new=True)
             phase = "begun"
             built = gx_populate(paths, cin, bits, need, ledger, pins, dev, budget, copy_budget, run_end, min_free_bytes)
@@ -17582,6 +24189,8 @@ def gx_prepare(cin: dict, gen_root, *, execute: bool, run_deadline_s: int = GX_R
                                                  "files": tree["files"], "dirs": tree["dirs"], "bytes": tree["bytes"],
                                                  "observed": observed}, journal_pins)
             phase = "staged"
+            if cin.get("host") is not None:
+                toolkit_sibling("generation_host").recheck(sys.modules[__name__], cin["host"])
             receipt = gx_context_receipt(cin, attempt, bits, built["mods"], observed)
             raw_receipt = plan_json_bytes(receipt)
             if len(raw_receipt) > GX_RECEIPT_LIMIT:
@@ -17694,9 +24303,18 @@ def gx_preflight(args):
                            ("max_hash_mib", 1, NEW_PLAN_MIB), ("max_copy_mib", 1, 65_536), ("min_free_mib", 0, NEW_PLAN_MIB)):
         if not low <= getattr(args, key) <= high:
             ni_fail("GENERATION_ARGS_INVALID", f"--{key.replace('_', '-')} must be from {low} to {high}")
+    packed = getattr(args, "packed_inputs", False) is True
+    max_packed = getattr(args, "max_packed_mib", None)
+    if max_packed is not None and not packed:
+        ni_fail("GENERATION_ARGS_INVALID", "--max-packed-mib requires --packed-inputs")
+    if packed and max_packed is None:
+        args.max_packed_mib = 256  # effective materializer default; range validation stays in the nested materializer
+    # A paired, registered original host is a separate input, not a pd_recipe.
+    # Unknown/empty admission refuses before any context/report writer exists.
+    args._engine_host = toolkit_sibling("generation_host").select(sys.modules[__name__], args)
     tool_root = pandora_root(args.pandora_root)
     named = [(f"--{k.replace('_', '-')}", str(getattr(args, k))) for k in ("target_mo2", "receipt", "plan", "candidates", "materialized_root",
-                                                                          "gen_root", "report") if getattr(args, k, None)]
+                                                                          "gen_root", "admission", "report") if getattr(args, k, None)]
     roots = ni_named_roots(named + [("--pandora-root", str(tool_root))])
     raw = os.fspath(args.gen_root)
     if not raw or "\x00" in raw or any(c in raw for c in '<>"|?*'):
@@ -17712,7 +24330,11 @@ def gx_preflight(args):
         ni_fail("GENERATION_OUTPUT_UNSAFE", f"--gen-root ancestry cannot be resolved ({type(exc).__name__})")
     ni_protected_ancestry_guard(parents, "GENERATION", "--gen-root")
     protected = audit_protected_roots(Path(args.target_mo2), [8 << 20])
-    inputs = [(f"--{k.replace('_', '-')}", Path(getattr(args, k))) for k in ("receipt", "plan", "candidates") if getattr(args, k, None)]
+    inputs = [(f"--{k.replace('_', '-')}", Path(getattr(args, k))) for k in ("receipt", "plan", "candidates", "admission") if getattr(args, k, None)]
+    if getattr(args, "admission", None):  # the embedded admissions, retained packages and original native files are inputs too, before any report
+        rows, native_roots = toolkit_sibling("admission_continuation").guard_protection(sys.modules[__name__], args.admission)
+        inputs += rows
+        protected += native_roots  # the original native artifact and execution folders
     for label, other in protected + [("the materialized inputs root", Path(args.materialized_root)), ("the Pandora tool root", tool_root)]:
         if gx_call(tm_contains, other, root) or gx_call(tm_contains, root, other):
             ni_fail("GENERATION_OUTPUT_IN_PROTECTED", f"--gen-root overlaps {label}")
@@ -17722,7 +24344,7 @@ def gx_preflight(args):
     if not args.report:
         return
     guard_ns = argparse.Namespace(report=args.report, target_mo2=args.target_mo2, receipt=args.receipt, plan=args.plan,
-                                  candidates=args.candidates)
+                                  candidates=args.candidates, admission=getattr(args, "admission", None))
     ni_report_guard(guard_ns, "GENERATION", roots, protected, inputs)
     rp = Path(os.path.abspath(args.report))
     for label, folder in (("--gen-root", root), ("--materialized-root", Path(args.materialized_root)), ("the Pandora tool root", tool_root)):
@@ -17747,10 +24369,16 @@ def cmd_prepare_generation_context(args):
     """Check or (--execute) build one fresh, run-owned, Data-named generation context from the committed Pandora payload and the
     committed, replay-verified materialized trial inputs. Nothing is executed: no payload program, .NET host, compiler, probe, generator,
     MO2, game or network. Every readiness flag stays false; the environment contract is a snapshot only."""
+    engine_host = toolkit_sibling("generation_host").select(sys.modules[__name__], args)
     recipe = pd_recipe()
     tool = gx_tool(pandora_root(args.pandora_root), recipe)
     source = gx_source(args)
-    cin = gx_inputs(tool, source, recipe, args.max_files)
+    # built-in metadata, graph, conditional tables and the separate template report's one list share one fixed allowance
+    budget = [GX_BUILTIN_BUDGET + GX_GRAPH_BUDGET + GX_TABLE_BUDGET + GX_TEMPLATE_LIST_MAX]
+    deadline = time.monotonic() + GX_BUILTIN_DEADLINE_S + GX_GRAPH_DEADLINE_S + GX_TABLE_DEADLINE_S
+    cin = gx_inputs(tool, source, recipe, args.max_files, budget, deadline, engine_host=engine_host)
+    coverage = gx_input_coverage(cin)
+    template = gx_template_references(cin, budget, deadline)  # refuses before anything is written
     result = gx_prepare(cin, Path(args.gen_root), execute=args.execute, run_deadline_s=args.deadline_s,
                         max_copy_bytes=args.max_copy_mib << 20, min_free_bytes=args.min_free_mib << 20)
     section = report().sections.setdefault("generation", {})
@@ -17758,7 +24386,8 @@ def cmd_prepare_generation_context(args):
                     "receipt_sha256": result["receipt_sha256"], "journal_tail": result["journal_tail"],
                     "tool_receipt_sha256": tool["receipt_sha256"], "materializer_receipt_sha256": source["receipt_sha256"],
                     "executed": False, "generation_ready": False, "runtime_ready": False, "accepted": False,
-                    "authorizes_generation": False, "gaps": list(GX_CONTEXT_GAPS)})
+                    "authorizes_generation": False, "gaps": gx_context_gaps(source), "input_coverage": coverage,
+                    "template_references": template})
     if result["state"] == "ABSENT":
         report().skipped = True
         print("prepare-generation-context: check-only; no context exists for this identity; nothing was written; run with --execute to build it")
@@ -17772,32 +24401,102 @@ def cmd_prepare_generation_context(args):
     return 0
 
 
+def generation_execution_guard(args):
+    return toolkit_sibling("generation_execution").guard(sys.modules[__name__], args)
+
+
+def generation_package_guard(args):
+    return toolkit_sibling("generation_package").guard(sys.modules[__name__], args)
+
+
+def cmd_package_generation_output(args):
+    import zipfile
+    try:
+        return toolkit_sibling("generation_package").run(sys.modules[__name__], args)
+    except (_AuditShape, _AuditChanged, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
+        raise ModopsError("GENERATION_PACKAGE_INPUT_FAILED", f"native package operation refused: {type(exc).__name__}",
+                          "ROLLBACK_FAILED") from None
+
+
+def cmd_run_generation_context(args):
+    try:
+        return toolkit_sibling("generation_execution").run(sys.modules[__name__], args)
+    except (_AuditShape, _AuditChanged, OSError, ValueError, KeyError, TypeError) as exc:
+        raise ModopsError("GENERATION_EXECUTION_INPUT_FAILED", f"execution input/operation refused: {type(exc).__name__}",
+                          "ROLLBACK_FAILED") from None
+
+
 def audit_destinations(args):
     """Check every path of audit-new-trial before any input is read and before the report writer exists. Protected-root
     discovery has its own byte budget and reads ModOrganizer.ini through the bounded audit reader; inability to establish
     those roots aborts before report authorization. Remaining report checks match install-new-modlist."""
-    for key, lo, hi in (("max_files", 1, 100_000_000), ("max_hash_mib", 1, NEW_PLAN_MIB)):
-        if not lo <= getattr(args, key) <= hi:
+    for key, lo, hi in (("max_files", 1, 100_000_000), ("max_hash_mib", 1, NEW_PLAN_MIB), ("max_container_compare_mib", 1, 4096)):
+        if not lo <= getattr(args, key, 256) <= hi:
             ni_fail("AUDIT_ARGS_INVALID", f"--{key.replace('_', '-')} must be from {lo} to {hi}")
     hashes = [args.max_hash_mib << 20]
-    named = [(f"--{label.replace('_', '-')}", text) for label in ("report", "target_mo2", "receipt", "plan", "candidates")
+    named = [(f"--{label.replace('_', '-')}", text) for label in ("report", "target_mo2", "receipt", "plan", "candidates", "admission")
              if (text := getattr(args, label, None))]
     roots = ni_named_roots(named)
-    inputs = [(f"--{label}", Path(text)) for label in ("receipt", "plan", "candidates") if (text := getattr(args, label, None))]
+    inputs = [(f"--{label}", Path(text)) for label in ("receipt", "plan", "candidates", "admission") if (text := getattr(args, label, None))]
     protected = audit_protected_roots(Path(args.target_mo2), hashes)
+    if getattr(args, "admission", None):
+        rows, native_roots = toolkit_sibling("admission_continuation").guard_protection(sys.modules[__name__], args.admission)
+        inputs += rows  # embedded admissions, retained packages and the original native files
+        protected += native_roots  # the original native artifact and execution folders
     ni_report_guard(args, "AUDIT", roots, protected, inputs)
     args.audit_hash_budget = hashes
     args.audit_guarded = True
+
+
+def semantic_patch_destinations(args):
+    semantic_patch = toolkit_sibling("semantic_patch")
+    semantic_patch.destinations(sys.modules[__name__], args)
+
+
+def cmd_patch_trial_overrides(args):
+    semantic_patch = toolkit_sibling("semantic_patch")
+    try:
+        return semantic_patch.run(sys.modules[__name__], args)
+    except (_AuditShape, _AuditChanged, OSError, ValueError, KeyError, TypeError, struct.error, zlib.error) as exc:
+        raise ModopsError("SEMANTIC_INPUT_FAILED", f"source or artifact operation refused: {type(exc).__name__}: {exc}") from None
+
+
+def trial_localization_destinations(args):
+    toolkit_sibling("trial_localization").destinations(sys.modules[__name__], args)
+
+
+def cmd_trial_localization(args):
+    try:
+        return toolkit_sibling("trial_localization").run(sys.modules[__name__], args)
+    except (_AuditShape, _AuditChanged, OSError, ValueError, KeyError, TypeError, AttributeError, struct.error) as exc:
+        raise ModopsError("TRIAL_LOCALIZATION_INPUT_FAILED", f"source or artifact operation refused: {type(exc).__name__}: {exc}") from None
+
+
+def artifact_admission_destinations(args):
+    toolkit_sibling("artifact_intake").destinations(sys.modules[__name__], args)
+
+
+def cmd_admit_generated_artifact(args):
+    import zipfile
+    try:
+        return toolkit_sibling("artifact_intake").run(sys.modules[__name__], args)
+    except (_AuditShape, _AuditChanged, OSError, ValueError, KeyError, TypeError, AttributeError, struct.error, zipfile.BadZipFile, NotImplementedError) as exc:
+        raise ModopsError("ARTIFACT_ADMISSION_INPUT_FAILED", f"generated artifact admission refused: {type(exc).__name__}: {exc}") from None
 
 
 def cmd_audit_new_trial(args):
     """Read-only audit of one COMPLETE install-new-modlist receipt: the receipt and its journal, the installed bytes, the
     trial profile as it is now and the loose-file layer by actual MO2 priority. Writes nothing but --report; it locks,
     extracts, installs, generates, launches and changes nothing, and it authorizes no write, promotion or cleanup."""
+    audit_run_mapped(args)
+
+
+def audit_run_mapped(args, *, capture=False):
+    """The audit command's unchanged destination guard and exception mapping, also used by the opt-in materializer capture."""
     if not getattr(args, "audit_guarded", False):
         audit_destinations(args)
     try:
-        audit_run(args)
+        return audit_run(args, capture=True) if capture else audit_run(args)
     except (_AuditShape, _AuditChanged) as exc:
         raise ModopsError("AUDIT_SNAPSHOT_CHANGED", f"a file changed, or was no longer the plain file it was, while it was read "
                           f"({exc}); nothing was written but the report") from None
@@ -17971,16 +24670,26 @@ def audit_record_stream(data: bytes, plugin_name: str, masters: list, record_lim
     return rows
 
 
-def audit_record_projection(verified: list, facts: dict, active: list, hashes: list, limit: list, digests: dict) -> dict:
-    """Parse receipt-known active plugins in actual order and bind every parsed byte observation to inventory."""
-    providers, gaps = {}, []
+def audit_record_projection(mo2: Path, verified: list, facts: dict, active: list, hashes: list, limit: list, digests: dict,
+                            intent=None, proven=frozenset()) -> dict:
+    """Parse receipt-known active plugins in actual order and bind every parsed byte observation to inventory. A plugin name with
+    two providers is a gap, except an exact inline-plugin pair of a checked intent (`proven`: the name keys whose installed bytes
+    audit_installed just proved): its overlay, the VFS winner whose bytes are those proofs', is projected once under the plugin's
+    own name, origin and master context in place of the pair; every other duplicate stays a gap."""
+    providers, gaps, projected = {}, [], []
     decoded_limit, object_limit = [256 * 1024 * 1024], [250000]
+    pairs = intent.get("plugins", {}) if intent is not None and intent.get("inline") else {}
     by_plugin = {}
     for v in verified:
         for plugin in facts[v["id"]]["plugins"]:
             by_plugin.setdefault(name_key(plugin["name"]), []).append((v, plugin))
     for name in active:
         matches = by_plugin.get(name_key(name), [])
+        pair = pairs.get(name_key(name)) if name_key(name) in proven else None
+        if (pair is not None and len(matches) == 2 and {v["id"] for v, _ in matches} == {pair["source"]["mod"], pair["winner"]}
+                and all(matches[0][1][k] == matches[1][1][k] for k in ("masters", "esm", "light"))):
+            matches = [match for match in matches if match[0]["id"] == pair["winner"]]
+            projected.append(matches[0][1]["name"])
         if len(matches) != 1:
             gaps.append(f"{name}: {'not receipt-known' if not matches else 'duplicate provider'}")
             continue
@@ -17991,7 +24700,7 @@ def audit_record_projection(verified: list, facts: dict, active: list, hashes: l
             raise ValueError(f"{name}: record plugin exceeds 128 MiB diagnostic limit")
         path = v["path"] / rel
         digests[(v["folder"], rel)] = (path, size, expected)
-        raw = audit_read(path, hashes, size, f"record plugin {name}")
+        raw = audit_read_verified(mo2, v["path"], v["dir_id"], rel, hashes, size, f"record plugin {name}")
         digest = hashlib.sha256(raw).hexdigest()
         if digest != expected:
             raise _AuditChanged(f"{name} differs from verified inventory")
@@ -18028,12 +24737,17 @@ def audit_record_projection(verified: list, facts: dict, active: list, hashes: l
     for origin_key, origin in sorted(origins.items()):
         if origin_key not in known:
             gaps.append(f"{origin}: origin plugin file is outside the receipt-known active trial (base-game/CCC/external source not observed)")
-    return {"status": "RAW_CHAINS_ONLY", "chains": chains[:2000], "chain_count": len(chains),
-            "returned_chain_count": min(len(chains), 2000), "truncated": len(chains) > 2000, "gaps": gaps,
-            "note": "raw field occurrence bytes only; no semantic equality, complete game winner, patch correctness or runtime readiness"}
+    report_doc = {"status": "RAW_CHAINS_ONLY", "chains": chains[:2000], "chain_count": len(chains),
+                  "returned_chain_count": min(len(chains), 2000), "truncated": len(chains) > 2000, "gaps": gaps,
+                  "note": "raw field occurrence bytes only; no semantic equality, complete game winner, patch correctness or runtime readiness"}
+    if projected:  # only an audit with a checked inline-plugin intent has this key
+        report_doc["projected_inline_overlays"] = sorted(projected, key=str.casefold)
+        report_doc["note"] += ("; the overlay of each inline-plugin pair in projected_inline_overlays stands for its plugin (its source is "
+                               "not parsed separately)")
+    return report_doc
 
 
-def audit_run(args):
+def audit_run(args, *, capture=False):
     """The audit behind cmd_audit_new_trial, in this order: the receipt (location, serialization, shape); the trial
     profile's first snapshot; the state folder and the receipt's journal binding; the optional original inputs; every
     installed byte; the profile against the receipt; facts derived again from the bytes; the loose-file layer; the rest of
@@ -18057,7 +24771,7 @@ def audit_run(args):
     doc["auditor"]["same_build_as_producer"] = doc["auditor"]["sha256"] == receipt["installer"]["sha256"]
     mods, profile = receipt["mods"], receipt["profile"]["name"]
     pdir, pid = mo2 / "profiles" / profile, receipt["profile"]["dir_id"]
-    before = audit_profile_snapshot(pdir, pid, budget, hashes)  # the mutable profile first; compared again after every other read
+    before = audit_profile_snapshot(mo2, pdir, pid, budget, hashes)  # the mutable profile first; compared again after every other read
     names = {"mods": {m["folder"] for m in mods}, "profile": profile}
     raw = {}
     try:
@@ -18093,6 +24807,20 @@ def audit_run(args):
         declared["candidates"], originals["--candidates"] = audit_candidates(Path(args.candidates), receipt, hashes)
         st["candidate_declarations"] = "CHECKED"
     st["input_integrity"] = "PASS"
+    intent = toolkit_sibling("artifact_intake").audit_loose_intent(sys.modules[__name__], args, receipt, hashes) if getattr(args, "admission", None) else None
+    if intent is not None:
+        originals["--admission"] = (intent["path"], intent["sha256"])
+        for comp in intent["members"]:  # the embedded earlier admissions are read twice and bound into the snapshot like the admission itself
+            originals["--admission continuation " + comp["member"]] = (comp["path"], comp["sha256"])
+        count_key = {"native": "declared_native_files", "inline-plugin": "declared_inline_members",
+                     "composite": "declared_members"}.get(intent.get("kind"), "declared_tables")
+        doc["generated_loose_intent"] = {"admission_sha256": intent["sha256"], count_key: len(intent["expected"]),
+                                         "review_assertions_authenticated": False, "runtime_ready": False, "accepted": False}
+        if intent["members"]:  # a continuation: the earlier admissions this admission embeds, each validated with its own kind's proofs
+            doc["generated_loose_intent"]["continuation"] = {
+                "embedded_admissions": [{"sha256": comp["sha256"], "kind": comp["policy"], "generated": sorted(comp["generated"])}
+                                       for comp in intent["members"]],
+                "inline_pairs": len(intent["plugins"]), "native_outputs": len(intent["native_components"])}
 
     verified = [v for m in mods if (v := audit_mod(mo2, m, iid, budget, hashes, notes))]
     content_ok = len(verified) == len(mods)
@@ -18106,10 +24834,11 @@ def audit_run(args):
         closure[m["id"]] = set(m["after"]).union(*(closure[a] for a in m["after"]))
     active = audit_profile(before, receipt, notes, doc)
     st["profile"] = "FAIL" if doc["profile"]["errors"] else "NEEDS_HUMAN" if doc["profile"]["decisions"] else "PASS"
-    facts, late, generation_info, record_digests = {}, [], {}, {}
+    facts, late, generation_info, record_digests, proven_inline = {}, [], {}, {}, set()
+    container_digests = {}
     if content_ok:
         for v in verified:
-            plugins, skse, bad, changed = audit_facts(v["path"], v["inventory"], hashes)
+            plugins, skse, bad, changed = audit_facts(mo2, v, v["inventory"], hashes)
             facts[v["id"]] = {"plugins": plugins, "skse": skse}
             for b in bad:
                 notes.error("AUDIT_PLUGIN_MALFORMED", v["folder"], b)
@@ -18122,23 +24851,34 @@ def audit_run(args):
                 if d["verdict"] in ("REJECT", "LEGACY_SE_ONLY"):
                     notes.error("AUDIT_SKSE_REJECT", f"{v['folder']}/{d['file']}", f"SKSE 2.3.1 would refuse it on 1.7.104 "
                                 f"({d['detail'] or 'legacy SE-only plugin'})")
-        audit_plugin_order(verified, facts, active, closure, notes, doc)
+        audit_plugin_order(verified, facts, active, closure, notes, doc, intent)
         st["plugin_order"] = "FAIL" if doc["plugin_order"]["errors"] else "PASS"
-        audit_declarations(declared, facts, notes)
+        audit_declarations(declared, facts, notes, intent, verified)
+        if intent is not None and intent["native_components"]:  # a carried native output is never waived by a changed generator input
+            toolkit_sibling("admission_continuation").native_guard(sys.modules[__name__], intent, verified, notes)
         enabled, by_folder = doc["profile"].get("enabled", []), {v["folder"]: v for v in verified}
         order = enabled if sorted(enabled) == sorted(by_folder) else receipt["modlist_priority"]
-        doc["loose_layer"] = lo = audit_loose([by_folder[f] for f in order], closure, notes)
+        if intent is not None and intent["expected"] and order is not enabled:
+            ni_fail("AUDIT_ADMISSION_PRIORITY", "generated loose intent requires the actual complete receipt-known profile priority")
+        doc["loose_layer"] = lo = audit_loose([by_folder[f] for f in order], closure, notes, intent)
         doc["loose_layer"]["priority"] = "actual profile" if order is enabled else "receipt (the profile's differs; see profile)"
-        st["loose_layer"] = ("NEEDS_HUMAN" if lo["differing"] or lo["file_folder_clashes"] else
+        if intent is not None and intent.get("inline"):  # the whole same-name overlay proof again, from the installed bytes
+            proven_inline = toolkit_sibling("localization_inline_intent").audit_installed(sys.modules[__name__], intent, verified, hashes, notes, doc)
+        st["loose_layer"] = ("NEEDS_HUMAN" if lo["differing"] > lo.get("reviewed_differing", 0) or lo["file_folder_clashes"] else
+                             "REVIEWED_GENERATED_OVERLAPS" if lo.get("reviewed_differing", 0) else
                              "IDENTICAL_OVERLAPS_ONLY" if lo["identical"] else "NO_OVERLAP")
-        generation_inputs, generation_info = audit_generation_inputs(verified, lo, hashes, order,
+        generation_inputs, generation_info = audit_generation_inputs(mo2, verified, lo, hashes, order,
                                                                       "actual profile" if order is enabled else "receipt (profile mismatch)")
         doc["generation_inputs"] = generation_inputs
         containers = sorted(f"{v['folder']}/{rel}" for v in verified for rel in v["inventory"] if rel.lower().endswith((".bsa", ".ba2")))
         plugin_count = sum(len(f["plugins"]) for f in facts.values())
         doc["containers"] = containers
         st["container_layer"] = "NOT_ANALYSED" if containers else "NOT_APPLICABLE"
-        if getattr(args, "record_overrides", False):
+        if getattr(args, "record_overrides", False) and not plugin_count:
+            st["record_layer"] = "NOT_APPLICABLE"
+            doc["record_overrides"] = {"status": "NOT_APPLICABLE", "chains": [], "chain_count": 0,
+                                       "returned_chain_count": 0, "truncated": False, "gaps": []}
+        elif getattr(args, "record_overrides", False):
             st["record_layer"] = "NOT_ANALYSED"
             notes.human("AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", "record override diagnostics",
                         "raw chains only; semantic conflict analysis, patch correctness and runtime implications remain unanalysed")
@@ -18150,7 +24890,8 @@ def audit_run(args):
                             "record chains require a verified actual profile order; receipt order is not substituted")
             else:
                 try:
-                    record_report = audit_record_projection(verified, facts, active, hashes, budget, record_digests)
+                    record_report = audit_record_projection(mo2, verified, facts, active, hashes, budget, record_digests,
+                                                            intent if proven_inline else None, proven_inline)
                     doc["record_overrides"] = record_report
                     if record_report["gaps"]:
                         notes.human("AUDIT_RECORD_ORIGIN_GAPS", "; ".join(record_report["gaps"][:6]),
@@ -18164,9 +24905,65 @@ def audit_run(args):
                     notes.human("AUDIT_RECORDS_NOT_ANALYSED", "record stream", f"bounded parsing stopped ({type(exc).__name__})")
         else:
             st["record_layer"] = "NOT_ANALYSED" if plugin_count > 1 else "NOT_APPLICABLE"
-        if containers:
+        if containers and not getattr(args, "container_layer", False):
             notes.human("AUDIT_CONTAINERS_NOT_PARSED", f"{len(containers)} archives", "BSA/BA2 contents are not listed or compared "
                         "here; they can collide with loose files and with each other (" + ", ".join(containers[:6]) + ")")
+        elif getattr(args, "container_layer", False):
+            cl = toolkit_sibling("container_layer")
+            if not containers:
+                doc["container_layer"] = {"status": "NOT_APPLICABLE", "model": cl.MODEL_ID, "model_qualified": False, "complete": True,
+                                          "archives": [], "entries": [], "gaps": [], "runtime_ready": False, "accepted": False}
+            elif st["profile"] != "PASS" or st["plugin_order"] != "PASS":
+                st["container_layer"] = "NOT_ANALYSED"
+                doc["container_layer"] = {"status": "NOT_ANALYSED", "model": cl.MODEL_ID, "model_qualified": False, "complete": False,
+                                          "gaps": ["actual profile and plugin order are not qualified"],
+                                          "runtime_ready": False, "accepted": False}
+                notes.human("AUDIT_CONTAINERS_NOT_PARSED", f"{len(containers)} archives", "BSA/BA2 contents are not listed or compared "
+                            "here; they can collide with loose files and with each other (" + ", ".join(containers[:6]) + ")")
+                notes.human("AUDIT_CONTAINER_ORDER_UNQUALIFIED", "actual plugin order",
+                            "container precedence requires a verified actual profile and plugin order; receipt order is not substituted")
+                notes.human("AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED", "container layer", cl.NOTE_ALWAYS_DETAIL)
+            else:
+                ini_bytes = {name.casefold(): e["data"] for name, e in before.items()
+                             if e.get("kind") == "file" and name.casefold() in ("skyrim.ini", "skyrimcustom.ini")}
+
+                def opener(folder, rel):
+                    return audit_open_verified(mo2, by_folder[folder]["path"], by_folder[folder]["dir_id"], rel,
+                                               by_folder[folder]["inventory"][rel][0])
+
+                def charge(n, label):
+                    if n > hashes[0]:
+                        raise cl.LayerLimit(f"reading {label} would exceed --max-hash-mib")
+                    hashes[0] -= n
+                try:
+                    ini = cl.parse_ini_lists(ini_bytes.get("skyrim.ini"), ini_bytes.get("skyrimcustom.ini"), ni_key)
+                    layer = cl.analyse(codec=toolkit_sibling("localization_binary"), ni_key=ni_key,
+                                       ranked=[by_folder[f] for f in order], active=active,
+                                       active_plugins=doc["profile"].get("active_plugins", []), base_masters=BASE_MASTERS, ini=ini,
+                                       open_verified=opener, change_errors=(_AuditChanged, _AuditShape), charge_hash=charge,
+                                       hash_remaining=lambda: hashes[0], compare_bytes=args.max_container_compare_mib << 20,
+                                       max_entries=AUDIT_OVERLAPS, digests=container_digests, late=late)
+                    st["container_layer"] = layer["status"]
+                    doc["container_layer"] = {k: v for k, v in layer.items() if k != "notes"}
+                    for code, subject, detail in layer["notes"]:
+                        notes.human(code, subject or "container layer", detail)
+                    if not layer["listed_all"]:
+                        report().add("AUDIT_CONTAINER_ENTRIES_TRUNCATED", "warn", "container layer",
+                                     f"only the first {AUDIT_OVERLAPS} packed keys are listed; the counts cover all of them")
+                except cl.LayerLimit as exc:
+                    st["container_layer"] = "NOT_ANALYSED"
+                    doc["container_layer"] = {"status": "NOT_ANALYSED", "model": cl.MODEL_ID, "model_qualified": False, "complete": False,
+                                              "gaps": [f"bound exhausted: {str(exc)[:200]}"], "runtime_ready": False, "accepted": False}
+                    notes.human("AUDIT_CONTAINER_LIMIT", "container layer", "a container bound or the hash budget was exhausted; "
+                                "nothing partial is reported as analysed")
+                    notes.human("AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED", "container layer", cl.NOTE_ALWAYS_DETAIL)
+                except cl.IniUnreadable as exc:
+                    st["container_layer"] = "NOT_ANALYSED"
+                    doc["container_layer"] = {"status": "NOT_ANALYSED", "model": cl.MODEL_ID, "model_qualified": False, "complete": False,
+                                              "gaps": [f"profile INI unreadable: {str(exc)[:200]}"], "runtime_ready": False, "accepted": False}
+                    notes.human("AUDIT_CONTAINER_INI_UNREADABLE", "container layer",
+                                "the profile's Skyrim.ini or SkyrimCustom.ini cannot be parsed strictly; archive lists are unknown")
+                    notes.human("AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED", "container layer", cl.NOTE_ALWAYS_DETAIL)
         if plugin_count > 1 and not getattr(args, "record_overrides", False):
             notes.human("AUDIT_RECORDS_NOT_ANALYSED", f"{plugin_count} plugins", "record conflicts between the trial's plugins "
                         "are not parsed here; no record-level PASS follows from this audit")
@@ -18174,6 +24971,8 @@ def audit_run(args):
     audit_instance(seen_instance, iid, names["mods"], profile, notes, doc,
                    {ni_key(rel.split("/")) for v in verified for rel in v["inventory"]})
 
+    if intent is not None:
+        toolkit_sibling("artifact_intake").recheck_loose_intent(sys.modules[__name__], intent, hashes)
     # The second reading: everything the verdict rests on, charged again, with a fresh entry budget of the same size
     drift, limited, final = collections.defaultdict(list), [], [args.max_files]
     if late:
@@ -18194,16 +24993,24 @@ def audit_run(args):
 
     def rehash(path, limit, label, follow=False):
         return hashlib.sha256(audit_read(path, hashes, limit, label, follow=follow)).hexdigest()
-    again("profile", f"profiles/{profile}", lambda: audit_profile_snapshot(pdir, pid, final, hashes), before)
+    again("profile", f"profiles/{profile}", lambda: audit_profile_snapshot(mo2, pdir, pid, final, hashes), before)
     for v in verified:
-        again("content", f"mods/{v['folder']}", lambda v=v: audit_tree_again(v["path"], v["dir_id"], final), v["walk"])
+        again("content", f"mods/{v['folder']}", lambda v=v: audit_tree_again(mo2, v["path"], v["dir_id"], final), v["walk"])
     for (folder, rel), (path, size, digest) in record_digests.items():
+        v = next(v for v in verified if v["folder"] == folder)
         again("content", f"record plugin mods/{folder}/{rel}",
-              lambda path=path, size=size, rel=rel: hashlib.sha256(audit_read(path, hashes, size, f"record recheck {rel}")).hexdigest(), digest)
+              lambda v=v, size=size, rel=rel: hashlib.sha256(audit_read_verified(
+                  mo2, v["path"], v["dir_id"], rel, hashes, size, f"record recheck {rel}")).hexdigest(), digest)
+    for (folder, rel), (size, digest) in container_digests.items():
+        v = next(v for v in verified if v["folder"] == folder)
+        def reread_container(v=v, size=size, rel=rel):
+            audit_charge(hashes, size, f"container recheck {rel}")
+            return audit_digest_verified(mo2, v["path"], v["dir_id"], rel, size)
+        again("content", f"container archive mods/{folder}/{rel}", reread_container, digest)
     for (folder, rel), expected in generation_info.items():
         v = next(v for v in verified if v["folder"] == folder)
         def reread_generation_info(v=v, rel=rel):
-            raw = audit_read(v["path"].joinpath(*rel.split("/")), hashes, NI_INI_LIMIT, rel)
+            raw = audit_read_verified(mo2, v["path"], v["dir_id"], rel, hashes, NI_INI_LIMIT, rel)
             return hashlib.sha256(raw).hexdigest()
         again("content", f"mods/{folder}/{rel}", reread_generation_info, expected)
     again("input", "receipt.json", lambda: rehash(rpath, NI_JOURNAL_LIMIT, "receipt.json"), sha)
@@ -18223,16 +25030,27 @@ def audit_run(args):
     doc["gaps"] = audit_gaps(doc, receipt, facts, verified, declared)
     if any(drift.values()):
         audit_invalidate(doc, drift, limited, notes)
+    if intent is not None:
+        toolkit_sibling("artifact_intake").recheck_loose_intent(sys.modules[__name__], intent, hashes)
     doc["counts"] = notes.close()
     doc["result"] = "FAIL" if notes.failed() else "NEEDS_HUMAN" if report().human_actions else "PASS"
     print(f"{profile}: audit {doc['result']} - input {st['input_integrity']}, content {st['content_integrity']}, profile "
           f"{st['profile']}, loose layer {st['loose_layer']}, containers {st['container_layer']}, records {st['record_layer']}; "
           "global conflict analysis INCOMPLETE; not runtime-ready, not accepted, authorizes nothing")
+    if capture:
+        # Internal artifact producers reuse the full untruncated observations, not diagnostic report chains.
+        # The default audit API/output is unchanged; this context itself authorizes no mutation.
+        return {"doc": doc, "mo2": mo2, "verified": verified, "facts": facts, "active": active, "declared": declared,
+                "receipt": receipt, "receipt_sha256": sha, "hashes": hashes, "intent": intent, "proven_inline": proven_inline,
+                "snapshot": (sha, before, seen_state, seen_instance,
+                             [(v["id"], v["dir_id"], v["inventory"], v["walk"]) for v in verified],
+                             {label: digest for label, (_, digest) in originals.items()}, doc["auditor"]["sha256"])}
 
 
-def audit_tree_again(path: Path, dir_id: list, budget: list) -> dict:
+def audit_tree_again(mo2: Path, path: Path, dir_id: list, budget: list) -> dict:
     """The (size, time) walk of a verified mod folder at the second reading, once it is still the same plain folder: a
     link, reparse point or another folder object there is never listed or followed."""
+    audit_mod_chain(mo2, path, dir_id)
     st = os.lstat(win_long(path))
     if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode) or [st.st_dev, st.st_ino] != dir_id:
         raise _AuditShape("is a link, not a folder, or another folder object now")
@@ -18263,6 +25081,12 @@ def audit_invalidate(doc: dict, drift: dict, limited: list, notes: _AuditNotes):
     if "record_overrides" in doc and drift.keys() & {"input", "content", "profile", "mo2_ini", "overwrite"}:
         doc["record_overrides"]["status"] = "INVALIDATED"
         doc["record_overrides"]["invalidated_by"] = sorted(drift.keys() & {"input", "content", "profile", "mo2_ini", "overwrite"})
+    if isinstance(doc.get("container_layer"), dict) and drift.keys() & {"input", "content", "profile", "mo2_ini", "overwrite"}:
+        if st["container_layer"] not in ("FAIL", "NOT_EVALUATED", "NOT_SUPPLIED", "INVALIDATED"):
+            was.setdefault("container_layer", st["container_layer"])
+            st["container_layer"] = "INVALIDATED"
+        doc["container_layer"]["status"] = "INVALIDATED"
+        doc["container_layer"]["invalidated_by"] = sorted(drift.keys() & {"input", "content", "profile", "mo2_ini", "overwrite"})
     if drift.keys() & {"content", "profile", "input"} and "generation_inputs" in doc:
         doc["generation_inputs"]["status"] = "INVALIDATED"
         doc["generation_inputs"]["verification"] = "INVALIDATED"
@@ -18345,17 +25169,22 @@ def audit_candidates(path: Path, r: dict, hashes: list) -> tuple:
     return out, (path, binding["sha256"])
 
 
-def audit_declarations(declared: dict, facts: dict, notes: _AuditNotes):
+def audit_declarations(declared: dict, facts: dict, notes: _AuditNotes, intent=None, verified=()):
     """Declarations of the original inputs against the installed bytes: SKSE plugins and plugin counts (plan), SKSE
     plugins, families and declared conflicts (candidates). Only supplied, bound inputs are checked; nothing is assumed
-    for an input that was not given."""
+    for an input that was not given. With a supplied inline-plugin intent the exact bound overlay plugins take no plugin slot of
+    their own (their source's same-name plugin holds it), exactly as install-new-modlist counts them."""
+    pairs = intent.get("plugins") if intent is not None and intent.get("inline") else None
+    inventories = {v["id"]: v["inventory"] for v in verified}
     for cid, s in declared.get("plan", {}).items():
         f = facts[cid]
         if bool(f["skse"]) != s["skse_plugins"]:
             notes.error("AUDIT_DECLARATION_MISMATCH", cid, f"the plan declares skse_plugins {s['skse_plugins']}, the installed "
                         f"bytes have {len(f['skse'])} SKSE plugin DLLs")
-        light = sum(p["light"] for p in f["plugins"])
-        have, res = (len(f["plugins"]) - light, light), s["resources"]
+        slots = toolkit_sibling("localization_inline_intent").additional_plugins(
+            sys.modules[__name__], pairs, cid, f["plugins"], inventories.get(cid, {})) if pairs else f["plugins"]
+        light = sum(p["light"] for p in slots)
+        have, res = (len(slots) - light, light), s["resources"]
         want = (res["full_plugins"], res["light_plugins"])
         if have != want and (res["basis"] == "measured" or have[0] > want[0] or have[1] > want[1]):
             notes.error("AUDIT_DECLARATION_MISMATCH", cid, f"{have[0]} full and {have[1]} light plugins, the plan declares "
@@ -18490,12 +25319,15 @@ def audit_profile(snap: dict, r: dict, notes: _AuditNotes, doc: dict) -> list:
     return [n for n in active if name_key(n) not in base]
 
 
-def audit_plugin_order(verified: list, facts: dict, active: list, closure: dict, notes: _AuditNotes, doc: dict):
+def audit_plugin_order(verified: list, facts: dict, active: list, closure: dict, notes: _AuditNotes, doc: dict, intent=None):
     """Plugin facts of the whole trial, derived again from its bytes, against the active order: one mod per plugin name,
     no base master replacement, exactly the plugins found in the installed bytes active (whatever the receipt lists),
     every master a base master or a trial plugin of the same mod or one of its plan dependencies, active before its
-    dependent, and no master-flagged plugin that needs a non-master."""
-    errors = []
+    dependent, and no master-flagged plugin that needs a non-master. The one exception to one mod per plugin name is an
+    exact (source, same-name overlay) pair of a supplied inline-plugin intent with equal header facts; the source then stands
+    for the plugin in every master and order check, and the pairs are listed as intentional duplicates."""
+    errors, intentional = [], []
+    pairs = intent.get("plugins", {}) if intent is not None and intent.get("inline") else {}
 
     def err(code, subject, detail):
         errors.append(code)
@@ -18508,6 +25340,13 @@ def audit_plugin_order(verified: list, facts: dict, active: list, closure: dict,
             if key in base:
                 err("AUDIT_BASE_MASTER_OVERRIDE", p["name"], f"{v['id']} ships a base game master of that name")
             elif key in by_key:
+                pair, previous = pairs.get(key), by_key[key]
+                if (pair is not None and {previous[1], v["id"]} == {pair["source"]["mod"], pair["winner"]} and
+                        all(previous[0][k] == p[k] for k in ("masters", "esm", "light"))):
+                    intentional.append({"plugin": p["name"], "source": pair["source"]["mod"], "overlay": pair["winner"]})
+                    if v["id"] == pair["source"]["mod"]:
+                        by_key[key] = (p, v["id"])
+                    continue
                 err("AUDIT_PLUGIN_COLLISION", p["name"], f"installed by both {by_key[key][1]} and {v['id']}")
             by_key[key] = (p, v["id"])
     position = {name_key(n): i for i, n in enumerate(active)}
@@ -18537,6 +25376,11 @@ def audit_plugin_order(verified: list, facts: dict, active: list, closure: dict,
                 err("AUDIT_MASTER_ORDER", p["name"], f"needs {mst}, which is not active before it")
     doc["plugin_order"] = {"errors": errors, "active": active, "installed": sorted(p["name"] for p, _ in by_key.values()),
                            "masters": {p["name"]: p["masters"] for p, _ in by_key.values()}}
+    if intentional:
+        doc["plugin_order"]["intentional_duplicates"] = sorted(intentional, key=lambda item: item["plugin"].casefold())
+    missing_pairs = sorted(pair["path"] for key, pair in pairs.items() if not any(i["plugin"].casefold() == pair["path"].casefold() for i in intentional))
+    if missing_pairs:
+        err("AUDIT_INLINE_PAIR_MISSING", ", ".join(missing_pairs[:6]), "the inline-plugin intent names plugins that this trial does not install twice as reviewed")
 
 
 def audit_instance_observe(mo2: Path, budget: list, hashes: list) -> dict:
@@ -18547,21 +25391,30 @@ def audit_instance_observe(mo2: Path, budget: list, hashes: list) -> dict:
     out = {}
     ow = mo2 / "overwrite"
     try:
+        audit_plain_dir(mo2, "the MO2 folder")
         st = os.lstat(win_long(ow))
     except FileNotFoundError:
         out["overwrite"] = {"state": "absent"}
     except OSError:
         out["overwrite"] = {"state": "unknown"}
+    except _AuditShape as exc:
+        out["overwrite"] = {"state": "unproven", "why": str(exc)}
     else:
         if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
             out["overwrite"] = {"state": "unproven", "why": "is a link, a reparse point or not a folder"}
         else:
             try:
+                audit_plain_dir(mo2, "the MO2 folder")
                 out["overwrite"] = {"state": "present", "id": [st.st_dev, st.st_ino], "tree": audit_walk(ow, budget)}
             except _NiForeign as exc:
                 out["overwrite"] = {"state": "unproven", "why": str(exc)}
+            except _AuditShape as exc:
+                out["overwrite"] = {"state": "unproven", "why": str(exc)}
+            except OSError:
+                out["overwrite"] = {"state": "unknown"}
     ini = mo2 / "ModOrganizer.ini"
     try:
+        audit_plain_dir(mo2, "the MO2 folder")
         data = audit_read(ini, hashes, NI_INI_LIMIT, "ModOrganizer.ini", single=False)
     except FileNotFoundError:
         out["ini"] = {"state": "absent"}
@@ -18577,6 +25430,8 @@ def audit_instance_observe(mo2: Path, budget: list, hashes: list) -> dict:
     for kind in ("mods", "profiles"):
         names = []
         try:
+            audit_plain_dir(mo2, "the MO2 folder")
+            audit_plain_dir(mo2 / kind, f"the {kind} folder")
             with os.scandir(win_long(mo2 / kind)) as it:
                 for e in it:
                     budget[0] -= 1
@@ -18586,6 +25441,8 @@ def audit_instance_observe(mo2: Path, budget: list, hashes: list) -> dict:
             out["listings"][kind] = sorted(names)
         except OSError as exc:
             out["listings"][kind] = {"state": "unknown", "why": exc.strerror or type(exc).__name__}
+        except _AuditShape as exc:
+            out["listings"][kind] = {"state": "unknown", "why": str(exc)}
     return out
 
 
@@ -18599,7 +25456,7 @@ def audit_instance(seen: dict, iid: str, folders: set, profile: str, notes: _Aud
     if ow["state"] == "unknown":
         notes.error("AUDIT_OVERWRITE_UNREADABLE", "overwrite", "cannot be inspected; inaccessible is not absent")
     elif ow["state"] == "unproven":
-        notes.error("AUDIT_OVERWRITE_UNREADABLE", "overwrite", f"it {ow['why']}")
+        notes.error("AUDIT_OVERWRITE_UNREADABLE", "overwrite", f"cannot be verified ({ow['why']})")
     elif ow["state"] == "present":
         files = ow["tree"]["files"]
         out["overwrite_files"] = len(files)
@@ -19941,6 +26798,9 @@ def main(argv=None):
     p.add_argument("--remaining", help="where rows that fail validation go (default <in>.remaining.jsonl)")
     p.add_argument("--apply", action="store_true", help="write the translation mod (import)"); p.set_defaults(func=cmd_zhtw_queue)
     p = sub.add_parser("zhtw-translate"); p.add_argument("--in", dest="in_file", required=True); p.add_argument("--out", required=True)
+    p.add_argument("--translation-rules", help="explicit frozen rules file for a receipt-bound trial queue; otherwise use normal --rules")
+    p.add_argument("--input-sha256", help="require and consume exactly these queue bytes before any provider request")
+    p.add_argument("--rules-sha256", help="require and parse exactly these explicit rules bytes before any provider request")
     p.add_argument("--endpoint", default=os.environ.get("MODOPS_LLM_BASE_URL", ""),
                    help=f"OpenAI-compatible base URL, {CLAUDE_SUBSCRIPTION} for the Claude Code CLI on the owner's subscription, "
                    f"or {GEMINI_SUBSCRIPTION} for the Gemini CLI on the owner's Google account (MODOPS_LLM_BASE_URL)")
@@ -20025,11 +26885,63 @@ def main(argv=None):
     p = sub.add_parser("plan-modlist"); p.add_argument("--catalog", required=True); p.add_argument("--out", required=True)
     p.add_argument("--hardware", help="hardware JSON (default: detect now)"); p.add_argument("--tier", choices=list(TIER_RESOLUTIONS))
     p.set_defaults(func=cmd_plan_modlist)
-    p = sub.add_parser("candidate-intake", help="import saved Nexus observations as a blocked, unreviewed planner catalogue; no network")
-    p.add_argument("--observations", required=True, help="modops.nexus-candidate-observations.v1 JSON with explicit file selections")
+    p = sub.add_parser("discover-candidates", help="discover and refresh Nexus or GitHub candidates; explicit --fetch, no download or installation")
+    p.add_argument("--request", required=True, help="candidate discovery request JSON")
+    p.add_argument("--previous", help="previous snapshot of the same request/source chain; retain watched ids and report changes")
+    p.add_argument("--fetch", action="store_true", help="read public Nexus or GitHub metadata; otherwise write a no-network proposal")
+    p.add_argument("--out", required=True, help="new source snapshot JSON, never the request or previous snapshot")
+    p.add_argument("--target-mo2", help="protect this MO2 instance from discovery output writes")
+    p.set_defaults(func=cmd_discover_candidates, guard=discovery_destinations)
+    p = sub.add_parser("candidate-intake", help="import saved Nexus or GitHub observations as a blocked, unreviewed planner catalogue; no network")
+    p.add_argument("--observations", required=True, help="captured observations or a discovery snapshot with explicit file selections")
     p.add_argument("--out", required=True, help="unreviewed modops.new-modlist-candidates.v1 JSON")
     p.add_argument("--target-mo2", help="optional MO2 instance to protect from output writes; no profile is inspected")
     p.set_defaults(func=cmd_candidate_intake, guard=candidate_intake_destinations)
+    p = sub.add_parser("review-candidates", help="bind explicit owner/controller review evidence to an unreviewed catalogue; no research or installation")
+    p.add_argument("--candidates", required=True); p.add_argument("--review", required=True)
+    p.add_argument("--evidence-root", required=True); p.add_argument("--out", required=True); p.add_argument("--target-mo2")
+    p.set_defaults(func=cmd_review_candidates, guard=candidate_review_destinations, prepare=False)
+    p = sub.add_parser("prepare-candidate-review", help="write an incomplete, non-authorizing review draft with exact source row hashes; no approval, and research only from an explicitly captured --research snapshot")
+    p.add_argument("--candidates", required=True, help="unreviewed intake/composition catalogue")
+    p.add_argument("--out", required=True, help="new draft dossier JSON; attestation stays false until a human completes it")
+    p.add_argument("--provenance-index", help="modops.candidate-provenance-inputs.v1 JSON naming saved observations or owner-reviewed catalogues by relative path; needs --evidence-out")
+    p.add_argument("--evidence-out", help="new, absent folder that receives the exact source bytes used as evidence plus a bundle manifest; needs --provenance-index")
+    p.add_argument("--research", help="fetched research-candidates snapshot (CAPTURED, or PARTIAL kept labelled partial and unreviewed; never PLANNED) for these exact rows; makes a v2 draft and bundle, needs --provenance-index and --evidence-out")
+    p.add_argument("--target-mo2", help="optional MO2 instance to protect from output writes")
+    p.set_defaults(func=cmd_prepare_candidate_review, guard=candidate_review_destinations, prepare=True)
+    p = sub.add_parser("research-candidates", help="capture public author text (release notes, README/licence at the tag commit, Nexus summary/file description/requirements) for catalogue rows; explicit --fetch, no review, rights or compatibility inference; PARTIAL unless every row's source identity is confirmed with text")
+    p.add_argument("--candidates", required=True, help="unreviewed intake/composition catalogue; its bytes and row hashes are bound, never changed")
+    p.add_argument("--out", required=True, help="new research snapshot JSON; unreviewed, evidence only when captured")
+    p.add_argument("--fetch", action="store_true", help="read public GitHub and credential-free Nexus text for the exact selectors; otherwise write only a planned status")
+    p.add_argument("--max-calls", type=int, default=60, help="logical source calls for the whole run (1-200)")
+    p.add_argument("--deadline-s", type=int, default=240, help="wall-clock seconds for the whole run (10-900)")
+    p.add_argument("--target-mo2", help="optional MO2 instance to protect from output writes")
+    p.set_defaults(func=cmd_research_candidates, guard=candidate_research_destinations, prepare=True)
+
+    p = sub.add_parser("compose-candidates", help="compose exact hash-bound catalogue rows without inheriting review approval")
+    p.add_argument("--base", required=True)
+    p.add_argument("--addon", required=True)
+    p.add_argument("--request", required=True, help="composition request with source hashes and exact row ids")
+    p.add_argument("--out", required=True, help="new unreviewed combined catalogue")
+    p.add_argument("--target-mo2", help="protect this instance from output writes")
+    p.set_defaults(func=cmd_compose_candidates, guard=composition_destinations)
+    p = sub.add_parser("prepare-lifecycle-trial", help="derive an exact-selection request for an isolated new-game trial; never replace live data")
+    p.add_argument("--before", required=True)
+    p.add_argument("--after", required=True)
+    p.add_argument("--lifecycle-request", required=True)
+    p.add_argument("--request", required=True, help="normal planner request template, retaining budgets/categories/runtime")
+    p.add_argument("--out", required=True, help="new exact-selection planner request")
+    p.add_argument("--catalogue-out", help="optional renamed-folder copy of the desired catalogue; paired with --namespace")
+    p.add_argument("--namespace", help="unique run id for separate MO2 folder labels, never reuse/replace existing mods")
+    p.add_argument("--target-mo2", help="protect this instance from output writes")
+    p.set_defaults(func=cmd_prepare_lifecycle_trial, guard=lifecycle_trial_destinations)
+    p = sub.add_parser("plan-candidate-lifecycle", help="compare declared selections and plan replacement/save-risk/regeneration review; no live operations")
+    p.add_argument("--before", required=True, help="previous candidate catalogue JSON")
+    p.add_argument("--after", required=True, help="desired candidate catalogue JSON")
+    p.add_argument("--request", required=True, help="lifecycle request with before_ids, after_ids, runtime and save policy")
+    p.add_argument("--out", required=True, help="new lifecycle proposal JSON")
+    p.add_argument("--target-mo2", help="protect this instance from proposal output writes; no inventory is inferred")
+    p.set_defaults(func=cmd_plan_candidate_lifecycle, guard=lifecycle_destinations)
     p = sub.add_parser("plan-new-modlist", help="plan a new modlist from reviewed candidates, a request and hardware; plans only")
     p.add_argument("--candidates", required=True, help="modops.new-modlist-candidates.v1 JSON")
     p.add_argument("--request", required=True, help="modops.new-modlist-request.v1 JSON")
@@ -20056,6 +26968,8 @@ def main(argv=None):
     p.add_argument("--target-mo2", required=True, help="the MO2 instance the plan was made for and the trial is created in")
     p.add_argument("--trial", required=True, help="label of the new trial profile; the folders get a plan-scoped suffix")
     p.add_argument("--ini-file", nargs="*", default=[], help="approved Skyrim.ini / SkyrimPrefs.ini / SkyrimCustom.ini to seed the profile")
+    p.add_argument("--admission", help="explicit ADMITTED inline-plugin admission manifest (and the earlier admissions it embeds): the only thing that lets the "
+                                       "exact reviewed pairs of a source plugin and its same-name overlay share a plugin file name; every other duplicate still refuses the install")
     p.add_argument("--execute", action="store_true", help="install; without it nothing is extracted or written but the report")
     p.add_argument("--max-extract-mib", type=int, default=65536, help="largest unpacked size per archive (default %(default)s MiB)")
     p.add_argument("--max-files", type=int, default=200000, help="most entries per archive (default %(default)s)")
@@ -20068,27 +26982,152 @@ def main(argv=None):
     p.add_argument("--receipt", required=True, help="<target>/modops/new-installs/<installation id>/receipt.json")
     p.add_argument("--plan", help="optional: the original plan whose bytes the receipt binds, to cross-check mapping and declarations")
     p.add_argument("--candidates", help="optional: the original candidates file whose bytes the receipt binds, for SKSE, family and conflict declarations")
+    p.add_argument("--admission", help="explicit byte-bound generated intent (and the earlier admissions it embeds, each validated with its own kind's proofs); "
+                                       "never a general conflict waiver")
     p.add_argument("--max-files", type=int, default=2000000, help="most folder entries inspected (default %(default)s)")
     p.add_argument("--max-hash-mib", type=int, default=1048576, help="most bytes hashed (default %(default)s MiB)")
     p.add_argument("--record-overrides", action="store_true", help="report raw loose-plugin override chains; diagnostic only")
+    p.add_argument("--container-layer", action="store_true", help="report the packed (BSA) layer by a runtime-unqualified precedence "
+                                                                 "model; diagnostic only, never a PASS")
+    p.add_argument("--max-container-compare-mib", type=int, default=256, help="most decoded bytes reserved per container comparison "
+                                                                            "batch (default %(default)s MiB)")
     p.set_defaults(func=cmd_audit_new_trial, guard=audit_destinations)
+    p = sub.add_parser("trial-feedback", help="offline reader of one trial-bound Invoke-QaLaunch folder: the original verdict and an unqualified reassessment, apart, with exact bytes read and receipt-owned leads")
+    p.add_argument("--target-mo2", required=True, help="the MO2 instance the trial was installed into (its one receipt is the only file read there)")
+    p.add_argument("--receipt", required=True, help="<target>/modops/new-installs/<installation id>/receipt.json")
+    p.add_argument("--launch-dir", required=True, help="the Invoke-QaLaunch output folder, at the path its binding records")
+    modes = p.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--expect-result-sha256", help="pinned mode: 64 lowercase hex digits, the SHA256 the caller expects of the folder's result.json")
+    modes.add_argument("--locally-observed-inputs", action="store_true", default=False,
+                       help="unpinned diagnostic mode instead of --expect-result-sha256: result.json and any verdict.json are only observed when read; writes a modops.trial-feedback.v2 "
+                            "document with the CALLER_INPUTS_UNPINNED gap that is never a clean result and never exits 0; takes no expected digest")
+    p.add_argument("--expect-verdict-sha256", help="optional 64 lowercase hex digits expected of verdict.json (pinned mode only)")
+    p.add_argument("--formal-baseline", required=True, help="the formal-save baseline the binding names; its bytes are verified and its roots only protected")
+    p.add_argument("--reassess-rules", help="optional explicit modops.rules.v1 .json file for the reassessment (the global --rules and MODOPS_RULES are ignored)")
+    p.add_argument("--launcher-evidence-root", help="optional output domain, Windows only: exactly %%LOCALAPPDATA%%\\SkyrimModOps\\evidence (an existing plain folder, never created; any other path is refused); --out and --report must then lie in existing folders below it instead of below private-evidence")
+    p.add_argument("--out", required=True, help="a new .json feedback document in an existing folder below this checkout's private-evidence folder (or below --launcher-evidence-root when given)")
+    p.set_defaults(func=cmd_trial_feedback, guard=trial_feedback_guard)
+    p = sub.add_parser("inspect-trial-feedback", help="read-only consistency check of one saved trial-feedback document and stage report against one saved launcher run state; "
+                       "writes nothing, authenticates nothing, is not runtime verification")
+    p.add_argument("--target-mo2", required=True, help="the MO2 instance the trial was installed into (only its one receipt is read there)")
+    p.add_argument("--run-state", required=True, help="<evidence folder>/new-modlists/<32 hex>/run.json of the saved launcher run")
+    p.add_argument("--document", required=True, help="trial-feedback-<32 hex>.json, a document an earlier trial-feedback wrote")
+    p.add_argument("--feedback-report", required=True, help="trial-feedback-<same id>.report.json in the same folder (not the global --report, which is refused)")
+    p.add_argument("--formal-baseline", required=True, help="the formal-save baseline the document's launch used; read first, only its roots are used for protection")
+    p.add_argument("--launcher-evidence-root", help="optional evidence domain, Windows only: exactly %%LOCALAPPDATA%%\\SkyrimModOps\\evidence (the default is this checkout's private-evidence folder)")
+    p.set_defaults(func=cmd_inspect_trial_feedback, guard=inspect_trial_feedback_guard)
+    p = sub.add_parser("observe-trial-feedback", help="one explicit bounded native observation, unpinned v2 feedback and create-only checked association; never acceptance or replay")
+    for option in ("target-mo2", "run-state", "formal-baseline", "profile", "session-id"):
+        p.add_argument("--" + option, required=True)
+    modes = p.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--execute", action="store_true", help="start the fixed trial-bound producer ONCE; also requires --locally-observed-inputs")
+    modes.add_argument("--inspect-session", action="store_true", help="read-only inspection of the exact named session; never launch, attach, repair or resume")
+    p.add_argument("--locally-observed-inputs", action="store_true", help="explicit unpinned v2 diagnostics opt-in; execution only, never a clean result")
+    p.add_argument("--admission", help="required at the exact saved path/digest if the completed run binds an admission; otherwise refused")
+    p.add_argument("--initial-owner-utc", help="execution only, with --initial-owner-tick-ms: the launcher's click time, exactly yyyy-MM-ddTHH:mm:ss.fffZ (the initial opt-in hand-over; absent for a manual run)")
+    p.add_argument("--initial-owner-tick-ms", help="execution only, with --initial-owner-utc: Windows uptime in milliseconds (GetTickCount64) at that click; both clocks must be within 300 seconds at every boundary")
+    p.add_argument("--launcher-evidence-root", help="exactly %%LOCALAPPDATA%%\\SkyrimModOps\\evidence, existing and plain; otherwise toolkit private-evidence")
+    p.set_defaults(func=cmd_observe_trial_feedback, guard=observe_trial_feedback_guard)
+    p = sub.add_parser("admit-generated-artifact", help="apply exact-byte review declarations to private packages for a separate new-game trial")
+    for option in ("target-mo2", "receipt", "candidates", "artifact-root", "review", "request", "namespace", "out-root"):
+        p.add_argument("--" + option, required=True)
+    p.add_argument("--plan", help="optional original producing plan")
+    p.add_argument("--admission", help="the ADMITTED admission manifest the producing (--receipt) trial was installed from, when it was installed from one: the source audit "
+                                        "runs with it (a different file from --review and from the --artifact-root manifest), every earlier admission it embeds is "
+                                        "validated again, and the new admission carries their reviewed intent and exact packages forward; a producing trial that "
+                                        "already holds generated candidates is refused without it")
+    p.add_argument("--execute", action="store_true", help="publish only private catalogue/request artifacts; never install or activate")
+    p.add_argument("--max-files", type=int, default=2000000)
+    p.add_argument("--max-hash-mib", type=int, default=1048576)
+    p.set_defaults(func=cmd_admit_generated_artifact, guard=artifact_admission_destinations, record_overrides=False, container_layer=False)
+    for name in ("export-trial-localization", "build-trial-localization"):
+        p = sub.add_parser(name, help="receipt-bound loose translation queue or isolated zh-TW overlay; never activate")
+        p.add_argument("--target-mo2", required=True)
+        p.add_argument("--receipt", required=True)
+        p.add_argument("--candidates", required=True)
+        p.add_argument("--plan")
+        p.add_argument("--translation-rules", required=True)
+        p.add_argument("--admission", help="optional exact generated table intent for this source trial")
+        p.add_argument("--out-root", required=True, help="fresh private artifact directory, with existing parent")
+        p.add_argument("--execute", action="store_true", help="write isolated artifacts, never the trial or its profile")
+        p.add_argument("--max-files", type=int, default=2000000)
+        p.add_argument("--max-hash-mib", type=int, default=1048576)
+        p.add_argument("--binary-strings", action="store_true",
+                       help="also queue receipt-known plugin string tables (loose, or in the plugin's own <plugin>.bsa or <plugin> - Textures.bsa); "
+                            "needs --string-source-encoding")
+        p.add_argument("--string-source-encoding", choices=("utf-8", "windows-1252"),
+                       help="explicit source rule, no default and no locale detection: utf-8 = every string must be strict UTF-8; "
+                            "windows-1252 = strict UTF-8 first, Windows-1252 only for a string that is not valid UTF-8. Rebuilt tables and "
+                            "changed inline plugin text are UTF-8")
+        p.add_argument("--packed-precedence", action="store_true",
+                       help="with --binary-strings: break loose-plus-packed and multi-archive string-table ties by the runtime-unqualified "
+                            "archive precedence model; selections are marked")
+        p.add_argument("--packed-interface", action="store_true",
+                       help="in loose-only, --binary-strings or --inline-plugin-text mode: also model packed Interface/Translations English files "
+                            "and build loose overlays; runtime-unqualified, independent of --packed-precedence; repeat on export and build")
+        p.add_argument("--inline-plugin-text", action="store_true",
+                       help="instead of string tables: queue the allowlisted inline text fields of receipt-known non-localized plugins (names, "
+                            "descriptions, book text, quest logs/objectives, dialogue responses/prompts; multi-line values per line); a "
+                            "translated plugin becomes a same-name private overlay. Needs --string-source-encoding; exclusive with --binary-strings")
+        p.add_argument("--inline-plugin", action="append", dest="inline_plugins", metavar="PLUGIN",
+                       help="only with --inline-plugin-text, repeatable: read only this exact active receipt-known plugin file name (1-128 distinct ASCII "
+                            ".esm/.esp/.esl names of at most 255 characters, case-insensitive; no pattern, prefix or exclusion). Without it every "
+                            "eligible plugin is processed. An unknown or inactive name refuses the run, a name with several providers stays a gap, every "
+                            "unselected plugin is neither read nor translated (INLINE_PLUGIN_NOT_SELECTED), and the row, file and byte limits are unchanged; "
+                            "a partial-language run, never full-list coverage or acceptance. Build must repeat the queue's exact list")
+        p.add_argument("--font-selection", metavar="JSON",
+                       help="optional explicit static font inspection (modops.font-selection.v1: one receipt-relative Interface/ fontconfig and distinct aliases; no "
+                            "default is guessed): freezes the selection, the receipt-known loose config/library winners and the inspector bytes into the "
+                            "manifests and reports code-table membership of the corpus per selected alias. Export gives advisory SOURCE-text results, build "
+                            "binds the exact accepted translated rows and must be given the same file. Never glyph shapes, rendering, the game's real font "
+                            "selection, text-to-alias mapping or language acceptance; installs and changes no font")
+        if name == "build-trial-localization":
+            p.add_argument("--package", action="store_true", help="also create per-source private ZIPs and an unreviewed candidate catalogue; never activate")
+            p.add_argument("--queue-root", required=True)
+            p.add_argument("--translated", required=True, help="complete validator-passing JSONL output of zhtw-translate")
+        p.set_defaults(func=cmd_trial_localization, guard=trial_localization_destinations, record_overrides=False, container_layer=False)
+    p = sub.add_parser("patch-trial-overrides", help="build an isolated, source-bound WRLD field-forwarding artifact; never activate")
+    p.add_argument("--target-mo2", required=True)
+    p.add_argument("--receipt", required=True, help="the trial's install-new-modlist receipt")
+    p.add_argument("--candidates", required=True, help="the exact original catalogue, including modification-right evidence")
+    p.add_argument("--plan", help="optional original plan bound by the receipt")
+    p.add_argument("--patch-rules", required=True, help="explicit semantic-override-rules JSON")
+    p.add_argument("--admission", help="optional exact generated table intent for this source trial")
+    p.add_argument("--out-root", required=True, help="fresh artifact directory outside protected roots; parent must already exist")
+    p.add_argument("--execute", action="store_true", help="write the isolated artifact and final manifest, not the live modlist")
+    p.add_argument("--package", action="store_true", help="also create a local ZIP and unreviewed candidate catalogue for reviewed integration into a separate new trial")
+    p.add_argument("--max-files", type=int, default=2000000)
+    p.add_argument("--max-hash-mib", type=int, default=1048576)
+    p.set_defaults(func=cmd_patch_trial_overrides, guard=semantic_patch_destinations)
     p = sub.add_parser("materialize-trial-inputs", help="check or privately materialize receipt-bound lexical generator inputs")
     p.add_argument("--target-mo2", required=True)
     p.add_argument("--receipt", required=True)
     p.add_argument("--plan")
     p.add_argument("--candidates")
+    p.add_argument("--admission", help="optional exact generated table intent for the source audit")
     p.add_argument("--out-root", required=True, help="private owned output root outside every MO2/game/save root")
     p.add_argument("--execute", action="store_true", help="perform the bounded copy transaction; otherwise read-only check")
     p.add_argument("--max-files", type=int, default=2_000_000)
     p.add_argument("--max-hash-mib", type=int, default=1_048_576)
     p.add_argument("--max-copy-mib", type=int, default=65_536)
     p.add_argument("--min-free-mib", type=int, default=4_096)
+    p.add_argument("--game-data-provider", action="store_true",
+                   help="opt in (default off) to also read the PLAIN LOOSE files of Nemesis_Engine, Pandora_Engine and meshes below the target's own "
+                        "ModOrganizer.ini gamePath Data folder as the lowest-ranked provider (receipt v2). Never archives, no registry or default "
+                        "location, nothing of the game folder written; every such row has UNKNOWN rights and any nonempty one stops native execution "
+                        "later; differing bytes or ambiguous spellings refuse. Check and replay must repeat the option; a v1 root is never read as v2")
+    p.add_argument("--packed-inputs", action="store_true",
+                   help="explicitly model and extract trial-mod BSA input winners (receipt v3/v4); source-only, runtime-unqualified; "
+                        "repeat --packed-inputs and the same limit for downstream generation commands; launcher remains v1/v2-only")
+    p.add_argument("--max-packed-mib", type=int, default=None,
+                   help="decoded packed bytes per pass, 1 to 4096 MiB (default 256 with --packed-inputs; refused without it)")
     p.set_defaults(func=cmd_materialize_trial_inputs, guard=tm_preflight_destinations)
     p = sub.add_parser("prepare-generation-context", help="check or (--execute) build one fresh run-owned Data-named generation context from the committed Pandora payload and committed materialized trial inputs; nothing is executed (checkout-only, not in the launcher)")
     p.add_argument("--target-mo2", required=True, help="the MO2 instance the audited trial was installed into")
     p.add_argument("--receipt", required=True, help="<target>/modops/new-installs/<installation id>/receipt.json")
     p.add_argument("--plan")
     p.add_argument("--candidates")
+    p.add_argument("--admission", help="optional exact generated-table intent bound by the source materializer audit")
     p.add_argument("--materialized-root", required=True, help="the committed output root of materialize-trial-inputs for this trial")
     p.add_argument("--pandora-root", help="private tool root of ensure-pandora (also MODOPS_PANDORA_ROOT; defaults to the app-owned local-data folder)")
     p.add_argument("--gen-root", required=True, help="private owned generation root outside every MO2, game, save, tool and inputs root")
@@ -20099,7 +27138,80 @@ def main(argv=None):
     p.add_argument("--max-hash-mib", type=int, default=1_048_576, help="byte budget of the nested materializer check (default %(default)s MiB)")
     p.add_argument("--max-copy-mib", type=int, default=16_384, help="most bytes the context may copy, 1 to 65536 (default %(default)s MiB)")
     p.add_argument("--min-free-mib", type=int, default=4_096, help="free space the destination drive keeps (default %(default)s MiB)")
+    p.add_argument("--game-data-provider", action="store_true",
+                   help="the committed materialization was made with materialize-trial-inputs --game-data-provider (receipt v2): read and replay it as that mode "
+                        "(default off = a v1 root); a root of the other mode is refused, never upgraded")
+    p.add_argument("--packed-inputs", action="store_true",
+                   help="replay an explicitly packed materialization (receipt v3/v4); repeat at every generation command, never inferred")
+    p.add_argument("--max-packed-mib", type=int, default=None,
+                   help="same per-pass decoded limit as materialization, 1 to 4096 MiB (default 256 with --packed-inputs; refused without it)")
+    p.add_argument("--engine-host-root", help="separately qualified original host deployment; requires --engine-host-admission")
+    p.add_argument("--engine-host-admission", help="exact registered original host admission document; initially unavailable")
     p.set_defaults(func=cmd_prepare_generation_context, guard=gx_preflight)
+    p = sub.add_parser("run-generation-context", help="explicit-review isolated native candidate execution from a committed preparation context; never installs or activates output")
+    p.add_argument("--target-mo2", required=True)
+    p.add_argument("--receipt", required=True)
+    p.add_argument("--plan")
+    p.add_argument("--candidates")
+    p.add_argument("--admission", help="optional source generated-table intent")
+    p.add_argument("--materialized-root", required=True)
+    p.add_argument("--pandora-root")
+    p.add_argument("--gen-root", required=True, help="committed preparation context; remains unchanged")
+    p.add_argument("--execution-root", required=True, help="absent private output root; never reused, repaired or automatically deleted")
+    p.add_argument("--execution-review", help="exact-byte/evidence-bound isolated lexical execution review; required unless --describe-admission is used")
+    p.add_argument("--formal-baseline", default=os.environ.get("MODOPS_FORMAL_SAVES_BASELINE") or str(FORMAL_BASELINE))
+    p.add_argument("--execute", action="store_true", help="clone and execute after admission; otherwise inspect only")
+    p.add_argument("--inspect-completed", action="store_true", help="read-only exact reobservation of an existing completed root; never native replay")
+    p.add_argument("--describe-admission", action="store_true", help="read-only real input/destination/bound description for a missing review; no placeholder evidence or execution")
+    p.add_argument("--deadline-s", type=int, default=GX_RUN_DEADLINE_S, help="preparation/protection observation deadline")
+    p.add_argument("--native-timeout-s", type=int, default=1200)
+    p.add_argument("--protection-max-mib", type=int, default=1_048_576, help="shared pre/postflight protection hash budget")
+    p.add_argument("--max-files", type=int, default=GX_MAX_FILES)
+    p.add_argument("--audit-max-files", type=int, default=2_000_000)
+    p.add_argument("--max-hash-mib", type=int, default=1_048_576)
+    p.add_argument("--max-copy-mib", type=int, default=16_384)
+    p.add_argument("--min-free-mib", type=int, default=4_096)
+    p.add_argument("--game-data-provider", action="store_true",
+                   help="the committed materialization is a game-Data loose provider root (receipt v2); the same explicit choice as at preparation, never "
+                        "inferred. Any external game-Data row stops native execution (unknown rights)")
+    p.add_argument("--packed-inputs", action="store_true",
+                   help="replay the same explicit packed materialization as preparation (receipt v3/v4); never inferred")
+    p.add_argument("--max-packed-mib", type=int, default=None,
+                   help="same per-pass decoded limit as materialization, 1 to 4096 MiB (default 256 with --packed-inputs; refused without it)")
+    p.add_argument("--engine-host-root", help="same explicit host deployment as preparation; requires --engine-host-admission")
+    p.add_argument("--engine-host-admission", help="registered original host admission, never inherited from ensure-pandora")
+    p.set_defaults(func=cmd_run_generation_context, guard=generation_execution_guard)
+    p = sub.add_parser("package-generation-output", help="reobserve a completed native run and optionally build a separate unreviewed private ZIP/catalogue; no native replay or installation")
+    p.add_argument("--target-mo2", required=True)
+    p.add_argument("--receipt", required=True)
+    p.add_argument("--plan")
+    p.add_argument("--candidates", required=True)
+    p.add_argument("--admission")
+    p.add_argument("--materialized-root", required=True)
+    p.add_argument("--pandora-root")
+    p.add_argument("--gen-root", required=True)
+    p.add_argument("--execution-root", required=True)
+    p.add_argument("--execution-review", required=True)
+    p.add_argument("--formal-baseline", default=os.environ.get("MODOPS_FORMAL_SAVES_BASELINE") or str(FORMAL_BASELINE))
+    p.add_argument("--package-root", required=True, help="absent private artifact root outside all source/protected roots")
+    p.add_argument("--execute", dest="package_execute", action="store_true", help="write only the separate package root after read-only native-output reobservation")
+    p.add_argument("--deadline-s", type=int, default=GX_RUN_DEADLINE_S)
+    p.add_argument("--native-timeout-s", type=int, default=1200)
+    p.add_argument("--protection-max-mib", type=int, default=1_048_576)
+    p.add_argument("--max-files", type=int, default=GX_MAX_FILES)
+    p.add_argument("--audit-max-files", type=int, default=2_000_000)
+    p.add_argument("--max-hash-mib", type=int, default=1_048_576)
+    p.add_argument("--max-copy-mib", type=int, default=16_384)
+    p.add_argument("--min-free-mib", type=int, default=4_096)
+    p.add_argument("--game-data-provider", action="store_true",
+                   help="the committed materialization is a game-Data loose provider root (receipt v2); the same explicit choice as at preparation and execution")
+    p.add_argument("--packed-inputs", action="store_true",
+                   help="reobserve and record the same explicit packed materialization as preparation/execution (receipt v3/v4)")
+    p.add_argument("--max-packed-mib", type=int, default=None,
+                   help="same per-pass decoded limit as materialization, 1 to 4096 MiB (default 256 with --packed-inputs; refused without it)")
+    p.add_argument("--engine-host-root", help="preserve the paired host preparation/execution provenance")
+    p.add_argument("--engine-host-admission", help="same exact registered original host admission")
+    p.set_defaults(func=cmd_package_generation_output, guard=generation_package_guard, execute=False, inspect_completed=True)
     p = sub.add_parser("hardware"); p.add_argument("--json", help="also write the result here"); p.set_defaults(func=cmd_hardware)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
@@ -20123,12 +27235,14 @@ def main(argv=None):
     p = sub.add_parser("restore"); p.add_argument("snapshot"); p.add_argument("--only", nargs="*", help="restore only sources matching these globs")
     p.set_defaults(func=cmd_restore)
     args = ap.parse_args(argv)
+    if args.cmd == "observe-trial-feedback":
+        args.write_report = None  # even global-report refusal must never enter a generic writer or report path probe
     stage = StageReport(args.cmd)
     _REPORTS.append(stage)
     legacy = 0
     guard = getattr(args, "guard", None)  # checks the command's destinations first and supplies its report writer
     try:
-        if args.report and (not guard or _plan_path_spelling(str(args.report)) is None):  # a guarded command refuses other spellings itself
+        if args.cmd != "observe-trial-feedback" and args.report and (not guard or _plan_path_spelling(str(args.report)) is None):  # a guarded command refuses other spellings itself
             pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")
             gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")
         if guard:
@@ -20144,7 +27258,7 @@ def main(argv=None):
         _REPORTS.remove(stage)
         stage.finished = utc_now()
         refusal = None
-        if args.report and (not guard or _plan_path_spelling(str(args.report)) is None):  # the report may have been retargeted while the command ran; checked again before either writer
+        if args.cmd != "observe-trial-feedback" and args.report and (not guard or _plan_path_spelling(str(args.report)) is None):  # the report may have been retargeted while the command ran; checked again before either writer
             try:
                 pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")
                 gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")

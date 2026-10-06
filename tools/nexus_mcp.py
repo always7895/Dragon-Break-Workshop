@@ -17,8 +17,20 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import modops  # noqa: E402
+# The CLI injects its already-loaded API; standalone MCP loads only its bundled sibling.
+# Neither route adds the current directory or toolkit directory to isolated Python's path.
+if "_modops_api" in globals():
+    modops = _modops_api
+else:
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("_nexus_bundled_modops", Path(__file__).resolve().with_name("modops.py"))
+    modops = importlib.util.module_from_spec(_spec)
+    sys.modules[_spec.name] = modops
+    try:
+        _spec.loader.exec_module(modops)
+    except BaseException:
+        sys.modules.pop(_spec.name, None)
+        raise
 
 SERVER = {"name": "skyrim-modops-nexus", "version": "1"}
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -45,14 +57,14 @@ def day(ts) -> str | None:
     return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).date().isoformat() if isinstance(ts, (int, float)) else None
 
 
-def search_mods(args: dict) -> dict:
+def search_mods(args: dict, *, query_fn=None) -> dict:
     text = args.get("query")
     count = args.get("count", 10)
     if not isinstance(text, str) or not text.strip() or len(text) > 200:
         raise ToolError("query must be 1-200 characters")
     if type(count) is not int or not 1 <= count <= 50:
         raise ToolError("count must be an integer from 1 to 50")
-    data = modops.nexus_query(
+    data = (query_fn or modops.nexus_query)(
         "query($name: String!, $count: Int!) { mods(filter: {gameId: [{value: \"%d\", op: EQUALS}], name: [{value: $name, op: WILDCARD}]}, "
         "sort: [{endorsements: {direction: DESC}}], count: $count) { totalCount nodes { modId name version author summary updatedAt "
         "endorsements downloads } } }" % modops.NEXUS_GAME_ID, {"name": text.strip(), "count": count})
@@ -60,9 +72,9 @@ def search_mods(args: dict) -> dict:
     return {"total": page.get("totalCount"), "mods": [n | {"url": mod_url(n["modId"])} for n in page.get("nodes") or []]}
 
 
-def mod_info(args: dict) -> dict:
+def mod_info(args: dict, *, query_fn=None) -> dict:
     mid = mod_id_arg(args)
-    data = modops.nexus_query(
+    data = (query_fn or modops.nexus_query)(
         "query($id: ID!) { mod(modId: $id, gameId: %d) { modId name version author summary updatedAt createdAt endorsements downloads "
         "status adultContent modRequirements { nexusRequirements { nodes { modId modName url notes externalRequirement } } } } }"
         % modops.NEXUS_GAME_ID, {"id": str(mid)})
@@ -73,12 +85,12 @@ def mod_info(args: dict) -> dict:
     return mod | {"url": mod_url(mid), "requirements": reqs}
 
 
-def mod_files(args: dict) -> dict:
+def mod_files(args: dict, *, query_fn=None) -> dict:
     mid = mod_id_arg(args)
     old = args.get("include_old", False)
     if not isinstance(old, bool):
         raise ToolError("include_old must be true or false")
-    data = modops.nexus_query(
+    data = (query_fn or modops.nexus_query)(
         "query($id: ID!) { modFiles(modId: $id, gameId: %d) { fileId name version category date sizeInBytes uri } }" % modops.NEXUS_GAME_ID,
         {"id": str(mid)})
     files = sorted(data.get("modFiles") or [], key=lambda f: f.get("date") or 0)

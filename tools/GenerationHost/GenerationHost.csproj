@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Original source only. Qualification of SDK/imports/restore/source/runtime
+       is a separate prerequisite, not supplied by this project. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <UseAppHost>true</UseAppHost>
+    <PublishSingleFile>false</PublishSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishAot>false</PublishAot>
+    <AssemblyName>Modops.GenerationHost</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <RestoreLockedMode>true</RestoreLockedMode>
+  </PropertyGroup>
+  <!-- A separately qualified source project must be supplied explicitly. No
+       upstream pathname, package version or lock file is invented here. -->
+  <ItemGroup>
+    <ProjectReference Include="$(QualifiedEngineProject)" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <Target Name="RequireQualifiedSource" BeforeTargets="Restore;PrepareForBuild">
+    <Error Condition="'$(QualifiedEngineSourceRoot)' == '' Or '$(QualifiedEngineProject)' == ''"
+           Text="Explicit qualified v4 source root and project are required; product operations never build this host." />
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(QualifiedEngineSourceRoot)')) Or !$([System.IO.Path]::IsPathFullyQualified('$(QualifiedEngineProject)'))"
+           Text="Qualified source inputs must be absolute paths." />
+    <Error Condition="!Exists('$(QualifiedEngineProject)')" Text="Qualified engine project is unavailable." />
+    <PropertyGroup>
+      <QualifiedEngineRootPrefix>$([MSBuild]::EnsureTrailingSlash($([System.IO.Path]::GetFullPath('$(QualifiedEngineSourceRoot)'))))</QualifiedEngineRootPrefix>
+    </PropertyGroup>
+    <Error Condition="!$([System.IO.Path]::GetFullPath('$(QualifiedEngineProject)').StartsWith('$(QualifiedEngineRootPrefix)'))"
+           Text="Engine project must belong to the separately qualified source root, not a string-prefix sibling." />
+  </Target>
+</Project>

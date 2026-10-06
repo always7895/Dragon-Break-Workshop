@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -319,11 +320,11 @@ class AuditTests(AuditFixture):
                      "inventory": {"meshes/walk.hkx": [1, "0" * 64]}, "dirs": ["meshes"]}]
         clash = {"path": "meshes", "outcome": "FILE_FOLDER_CLASH",
                  "providers": [{"folder": "Candidate"}, {"folder": "Other"}]}
-        section, _ = modops.audit_generation_inputs(verified, {"entries": [clash], "listed_all": True,
+        section, _ = modops.audit_generation_inputs(self.mo2, verified, {"entries": [clash], "listed_all": True,
                                                                 "file_folder_clashes": 1}, [1 << 20])
         self.assertEqual(section["loose_input_collision_count"], 1)
         self.assertEqual(section["loose_input_collisions"][0]["path"], "meshes")
-        truncated, _ = modops.audit_generation_inputs(verified, {"entries": [], "listed_all": False,
+        truncated, _ = modops.audit_generation_inputs(self.mo2, verified, {"entries": [], "listed_all": False,
                                                                    "differing": 0, "file_folder_clashes": 1},
                                                        [1 << 20])
         self.assertTrue(any("collision listing is truncated" in blocker for blocker in truncated["blockers"]))
@@ -345,7 +346,7 @@ class AuditTests(AuditFixture):
         overlaps += [{"path": path, "outcome": "FILE_FOLDER_CLASH", "providers": [{"folder": "A"}]}
                      for path in ("meshes", "meshes/0.hkx/child", "meshes/0.hkx-other")]
         with mock.patch.object(modops, "ni_key", side_effect=lambda parts: CountedKey(original_key(parts))):
-            section, _ = modops.audit_generation_inputs(verified, {"entries": overlaps, "listed_all": True},
+            section, _ = modops.audit_generation_inputs(self.mo2, verified, {"entries": overlaps, "listed_all": True},
                                                         [1 << 20])
         self.assertEqual(section["input_candidate_count"], 50_000)
         self.assertEqual(section["loose_input_collision_count"], 2)
@@ -399,7 +400,7 @@ class AuditTests(AuditFixture):
         verified = [{"id": "fixture", "folder": "Synthetic", "path": Path("."),
                      "inventory": {f"meshes/{n:04}.hkx": [1, "0" * 64] for n in range(modops.AUDIT_SHOWN + 1)},
                      "dirs": []}]
-        section, _ = modops.audit_generation_inputs(verified, {"entries": [], "listed_all": True}, [1 << 20])
+        section, _ = modops.audit_generation_inputs(self.mo2, verified, {"entries": [], "listed_all": True}, [1 << 20])
         self.assertEqual(section["input_candidate_count"], modops.AUDIT_SHOWN + 1)
         self.assertEqual(len(section["input_candidates"]), modops.AUDIT_SHOWN)
         self.assertTrue(any("report bound" in blocker for blocker in section["blockers"]))
@@ -1429,6 +1430,57 @@ class AuditReportGuardTests(AuditFixture):
                 code, rep, text = self.audit()
                 self.assertEqual(code, 1, text)
                 self.assertIn(expect, self.codes(rep))
+
+
+class AdmissionProtectionTests(unittest.TestCase):
+    def test_native_inputs_and_roots_are_protected_directly_and_in_embedded_admissions(self):
+        continuation = modops.toolkit_sibling("admission_continuation")
+        for embedded in (False, True):
+            with self.subTest(embedded=embedded), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                bundle, artifact, execution, evidence = (root / name for name in ("bundle", "artifact", "execution", "evidence"))
+                for folder in (bundle, artifact, execution, evidence):
+                    folder.mkdir()
+                manifest = artifact / "manifest.json"
+                archive = artifact / "generated-native.zip"
+                marker = execution / modops.GENERATION_MARKER_NAME
+                receipt = execution / "execution.json"
+                outcome = evidence / "outcome.json"
+                native_files = {manifest, archive, marker, receipt, outcome}
+                for path in native_files:
+                    path.write_bytes(b"synthetic native input")
+                doc = {"schema": "modops.generated-artifact-admission.v1", "status": "ADMITTED",
+                       "local_archive_root": str(artifact),
+                       "native_bindings": [{"kind": kind, "path": str(path), "bytes": path.stat().st_size,
+                                            "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                                           for kind, path in (("archive", archive), ("execution-evidence", marker),
+                                                              ("execution-evidence", receipt), ("execution-evidence", outcome))]}
+                expected_files = native_files | {bundle / "catalogue.json", bundle / "request.json"}
+                if embedded:
+                    raw = modops.plan_json_bytes(doc)
+                    digest = hashlib.sha256(raw).hexdigest()
+                    member = continuation.member_name(0, digest)
+                    member_path = bundle / member
+                    member_path.parent.mkdir()
+                    member_path.write_bytes(raw)
+                    expected_files.add(member_path)
+                    doc = {"continuation": {"schema": continuation.SCHEMA,
+                                            "components": [{"index": 0, "member": member, "bytes": len(raw),
+                                                            "sha256": digest, "policy": "native", "generated": ["native"]}],
+                                            "packages": []}}
+                admission = bundle / "manifest.json"
+                admission.write_bytes(modops.plan_json_bytes(doc))
+                before = tree(root)
+                args = modops.argparse.Namespace(admission=str(admission))
+                names, roots = continuation.guard_inputs(modops, args)
+                self.assertEqual({Path(getattr(args, name)) for name in names}, expected_files)
+                self.assertEqual({path for _, path in roots}, {bundle, artifact, execution})
+                rows, protected = continuation.guard_protection(modops, str(admission))
+                self.assertEqual({path for _, path in rows}, expected_files)
+                self.assertEqual({path for _, path in protected}, {artifact, execution})
+                self.assertTrue(all(label == "--admission original native file" for label, path in rows if path in native_files))
+                self.assertNotIn(evidence, {path for _, path in protected})  # an evidence file does not protect its whole parent
+                self.assertEqual(tree(root), before)
 
 
 class AuditUnitTests(unittest.TestCase):

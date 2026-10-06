@@ -73,10 +73,57 @@ namespace SkyrimModOps
                 NewModlistStep audit = run.PrepareStep();
                 Check(audit.Command == "audit-new-trial" && audit.Arguments.Contains("--record-overrides") && audit.Arguments.Contains(receipt), "audit uses receipt and records raw overrides");
                 WriteReport(audit.ReportPath, "audit-new-trial", "FAIL", null, null);
-                Check(!run.CompleteStep(1, audit.ReportPath) && run.Phase == "complete" && run.LastMessage.Contains("FAIL") && run.LastMessage.Contains("no acceptance"), "audit is terminal even on failure and makes no acceptance claim");
-
+                // A failed audit stops progression, but is not a completed run eligible for observation hand-over.
+                // Only an explicit retry with a receipt-bound PASS may finish this no-optional-stages pipeline.
+                Check(!run.CompleteStep(1, audit.ReportPath) && run.Phase == "audit" && run.LastMessage.Contains("FAIL") &&
+                    run.CanResumeCurrentStep && !run.SealCompleted(), "failed audit stops progression and remains explicitly retryable, never completed/sealed");
+                CheckNoAcceptance(run);
                 NewModlistRun loaded = NewModlistRun.Load(run.StatePath, target, game);
-                Check(loaded.Phase == "complete" && loaded.ReceiptPath == receipt, "Load resumes fixed bindings and verifies accepted artifacts/reports");
+                Check(loaded.Phase == "audit" && loaded.ReceiptPath == receipt && loaded.CanResumeCurrentStep,
+                    "Load preserves the failed audit stop and fixed receipt binding");
+                run = loaded;
+
+                NewModlistStep bareAudit = run.PrepareStep();
+                Check(bareAudit.ReportPath != audit.ReportPath && Hash(audit.ReportPath) == BoundReportHash(run, audit.ReportPath),
+                    "explicit audit retry uses fresh evidence and preserves the failed report");
+                WriteReport(bareAudit.ReportPath, "audit-new-trial", "PASS", null, null);
+                Check(!run.CompleteStep(0, bareAudit.ReportPath) && run.Phase == "audit" && run.LastMessage.Contains("matching successful audit section"),
+                    "bare audit PASS cannot complete the pipeline");
+
+                NewModlistStep wrongReceiptAudit = run.PrepareStep();
+                WriteAuditReport(wrongReceiptAudit.ReportPath, Path.Combine(target, "other-receipt.json"), Hash(receipt));
+                Check(!run.CompleteStep(0, wrongReceiptAudit.ReportPath) && run.Phase == "audit" && run.LastMessage.Contains("does not bind"),
+                    "audit PASS for another receipt cannot complete the pipeline");
+                NewModlistStep wrongHashAudit = run.PrepareStep();
+                WriteAuditReport(wrongHashAudit.ReportPath, receipt, new string('0', 64));
+                Check(!run.CompleteStep(0, wrongHashAudit.ReportPath) && run.Phase == "audit" && run.LastMessage.Contains("does not bind"),
+                    "audit PASS with another receipt digest cannot complete the pipeline");
+                CheckNoAcceptance(run);
+
+                NewModlistStep passedAudit = run.PrepareStep();
+                WriteAuditReport(passedAudit.ReportPath, receipt, Hash(receipt));
+                Check(!run.CompleteStep(0, passedAudit.ReportPath) && run.Phase == "complete" && !run.CanResumeCurrentStep &&
+                    run.LastMessage.Contains("full automation is NOT established"), "receipt-bound audit PASS is terminal without optional stages and makes no acceptance claim");
+                CheckNoAcceptance(run);
+                loaded = NewModlistRun.Load(run.StatePath, target, game);
+                saved = Json.ReadObject(loaded.StatePath);
+                Check(loaded.Phase == "complete" && loaded.ReceiptPath == receipt &&
+                    object.Equals(saved["audit_report_path"], passedAudit.ReportPath) && object.Equals(saved["audit_report_sha256"], Hash(passedAudit.ReportPath)),
+                    "Load resumes fixed bindings and verifies accepted artifacts/reports");
+                foreach (string bound in new[] { plan.ArtifactPath, receipt, audit.ReportPath, passedAudit.ReportPath })
+                {
+                    byte[] original = File.ReadAllBytes(bound);
+                    try
+                    {
+                        File.AppendAllText(bound, "\n", new UTF8Encoding(false));
+                        bool refused = false;
+                        try { NewModlistRun.Load(run.StatePath, target, game); }
+                        catch (InvalidOperationException) { refused = true; }
+                        Check(refused, "Load refuses changed bound artifact/report: " + Path.GetFileName(bound));
+                    }
+                    finally { File.WriteAllBytes(bound, original); }
+                }
+                Check(NewModlistRun.Load(run.StatePath, target, game).Phase == "complete", "byte-exact restored fixtures resume again");
             }
             catch (Exception ex) { failures++; Console.Error.WriteLine("FAIL unexpected: " + ex); }
             finally
@@ -86,6 +133,32 @@ namespace SkyrimModOps
             }
             if (failures != 0) { Environment.ExitCode = 1; Console.Error.WriteLine(failures + " new-list check(s) failed"); }
             else Console.WriteLine("PASS normal new-list launcher flow, guarded command arguments, retry, receipt binding, audit terminal state, and resume bindings");
+        }
+        static void CheckNoAcceptance(NewModlistRun run)
+        {
+            var saved = Json.ReadObject(run.StatePath);
+            Check(object.Equals(saved["runtime_qualified"], false) && object.Equals(saved["fully_automated"], false),
+                "audit never grants runtime qualification or full automation");
+        }
+        static string BoundReportHash(NewModlistRun run, string path)
+        {
+            var saved = Json.ReadObject(run.StatePath);
+            foreach (object entry in (System.Collections.IEnumerable)saved["reports"])
+            {
+                var binding = (Dictionary<string, object>)entry;
+                if (object.Equals(binding["path"], path)) return Convert.ToString(binding["sha256"]);
+            }
+            return "";
+        }
+        static void WriteAuditReport(string path, string receipt, string sha256)
+        {
+            WriteReport(path, "audit-new-trial", "PASS", null, null);
+            var report = Json.ReadObject(path);
+            report["audit"] = new Dictionary<string, object> {
+                { "schema", "modops.new-trial-audit.v1" }, { "result", "PASS" },
+                { "receipt", new Dictionary<string, object> { { "path", receipt }, { "sha256", sha256 } } }
+            };
+            Json.WriteObject(path, report);
         }
         static void CompleteWithArtifact(NewModlistRun run, NewModlistStep step, string stage, string artifact, int code, string status, string schema)
         {

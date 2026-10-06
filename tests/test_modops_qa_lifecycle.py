@@ -41,6 +41,7 @@ class LaunchLifecycleTests(unittest.TestCase):
 $script:Mo2Root = $env:MODOPS_MO2_ROOT
 function Record($event) { [IO.File]::AppendAllText($env:QA_TEST_EVENTS,($event+"`n")) }
 function Get-QaMo2Root { $script:Mo2Root }
+function Get-QaOwnedContract { $null }
 function Get-ModOpsSetting($Name,$Key) { $null }
 function Test-QaLocalSaves($Path) { $true }
 function Get-QaOwnerIdleSeconds { 600.0 }
@@ -101,6 +102,8 @@ function Get-ChildItem([string]$LiteralPath,[switch]$File,[string]$Filter) {
                            MODOPS_NO_MODEL_CONFIG="1", MODOPS_NO_NEXUS_KEY="1", MODOPS_NEXUS_OFFLINE="1",
                            PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PSModulePath=str(ps.parent / "Modules"),
                            QA_TEST_EVENTS=str(events), QA_TEST_SKSE=str(skse))
+                for name in ("MODOPS_TRIAL_QA_JOB", "MODOPS_TRIAL_QA_JOB_VERSION", "MODOPS_TRIAL_QA_SESSION"):
+                    env.pop(name, None)
                 out = root / "run"
                 quote = lambda p: "'" + str(p).replace("'", "''") + "'"
                 command = ("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & " +

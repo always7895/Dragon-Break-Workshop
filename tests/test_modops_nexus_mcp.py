@@ -36,7 +36,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(all(t["annotations"]["readOnlyHint"] and t["inputSchema"]["additionalProperties"] is False for t in tools))
 
     def test_arguments_fail_closed(self):
-        with mock.patch.object(modops, "nexus_query", side_effect=AssertionError("no request for bad arguments")):
+        with mock.patch.object(nexus_mcp.modops, "nexus_query", side_effect=AssertionError("no request for bad arguments")):
             for name, args in [("nexus_mod", {"mod_id": "17230"}), ("nexus_mod", {"mod_id": True}), ("nexus_mod", {"mod_id": 0}),
                                ("nexus_mod", {"mod_id": 1, "extra": 1}), ("nexus_search_mods", {"query": " "}),
                                ("nexus_search_mods", {"query": "x", "count": 51}), ("nexus_mod_files", {"mod_id": 1, "include_old": "yes"}),
@@ -65,7 +65,7 @@ class ToolTests(unittest.TestCase):
         def query(q, variables=None):
             seen.append((q, variables))
             return {"mods": {"totalCount": 1, "nodes": [{"modId": 17230, "name": "SSE Engine Fixes"}]}}
-        with mock.patch.object(modops, "nexus_query", query):
+        with mock.patch.object(nexus_mcp.modops, "nexus_query", query):
             err, text = call("nexus_search_mods", {"query": 'Engine" } evil', "count": 3})
         self.assertFalse(err)
         self.assertNotIn("evil", seen[0][0])
@@ -77,8 +77,8 @@ class ToolTests(unittest.TestCase):
     UPDATES = {"file_updates": [{"old_file_id": 791424, "new_file_id": 799399}]}
 
     def successor(self, key, v1):
-        with mock.patch.object(modops, "nexus_query", lambda q, v=None: {"modFiles": self.FILES}), \
-                mock.patch.object(modops, "nexus_api_key", lambda: key), mock.patch.object(modops, "nexus_v1", v1):
+        with mock.patch.object(nexus_mcp.modops, "nexus_query", lambda q, v=None: {"modFiles": self.FILES}), \
+                mock.patch.object(nexus_mcp.modops, "nexus_api_key", lambda: key), mock.patch.object(nexus_mcp.modops, "nexus_v1", v1):
             err, text = call("nexus_file_successor", {"mod_id": 188551, "file_id": 791424})
         self.assertFalse(err, text)
         return json.loads(text)
@@ -92,7 +92,7 @@ class ToolTests(unittest.TestCase):
         self.assertIn("no Nexus API key", got["note"])
 
         def down(path, key):
-            raise modops.ModopsError("NEXUS_V1_HTTP", f"{path}: HTTP 503")
+            raise nexus_mcp.modops.ModopsError("NEXUS_V1_HTTP", f"{path}: HTTP 503")
         got = self.successor("k" * 20, down)
         self.assertEqual((got["successor"], got["basis"]), (None, "ambiguous"))
         self.assertIn("HTTP 503", got["note"])
@@ -105,7 +105,7 @@ class ToolTests(unittest.TestCase):
             return {"fileHash": [{"fileName": "a.7z", "gameId": 1704, "modFile": {"fileId": 5, "name": "Main", "version": "1", "category": "MAIN",
                                                                                    "modId": 9, "mod": {"name": "Mod"}}},
                                  {"fileName": "a.7z", "gameId": 110, "modFile": {"fileId": 6, "modId": 1}}]}
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(modops, "nexus_query", query):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(nexus_mcp.modops, "nexus_query", query):
             archive = Path(tmp) / "a.7z"
             archive.write_bytes(b"archive bytes")
             err, text = call("nexus_identify_archive", {"path": str(archive)})
@@ -130,7 +130,7 @@ class ToolTests(unittest.TestCase):
                                                         "human_actions": human, "args": {"mo2": tmp, "list": str(run / "download-list.json"),
                                                                                          "downloads": [str(downloads)]}}), encoding="utf-8")
             listed = {m: [{"fileId": f, "version": v, "file_name": None}] for m, f, v in ((11, 101, "1.1"), (22, 202, "2.1"))}
-            with mock.patch.object(modops, "nexus_files_of", lambda items: listed):
+            with mock.patch.object(nexus_mcp.modops, "nexus_files_of", lambda items: listed):
                 got = nexus_mcp.pending_downloads({}, Path(tmp) / "auto")
         self.assertEqual([(d["name"], d["downloaded"]) for d in got["downloads"]], [("A", "A 11 1.1 2026-09-20T10-00Z abc.7z"), ("B", None)])
         self.assertEqual(got["missing"], 1)

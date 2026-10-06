@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 from mo2fixture import modops, run, tree_hashes
-from test_modops_pandora import Case, CountingFile, Response, junction, RECIPE_ID, snapshot
+from test_modops_pandora import Case, CountingFile, Response, junction, RECIPE_ID, snapshot, synthetic_files
 from test_modops_materialize import MatFixture, codes_of
 from test_modops_newplan import tree
 
@@ -273,6 +274,39 @@ BASELINE_SOURCE_SHA256 = {
 }
 
 
+# Versioned allowances; retain every historical baseline above. Review records under private-evidence/reviews/.
+REVIEWED_SOURCE_SHA256 = {
+    # main's observe-trial-feedback report-marker exemption is covered by
+    # private-evidence/reviews/trial-feedback-orchestration-20261004/RESULT.md (observe slice; Astra PASS after repair).
+    # ADDED_INTAKE's "Nexus or GitHub observations" / "discovery snapshot" wording is present in the reviewed source
+    # private-evidence/reviews/admission-continuation-20261003/preimages/tools/modops.py
+    # (origin earlier; record not otherwise located). Other main changes are CLI registrations of the 2026-10-05/06 slices.
+    # Exact remaining bytes stay pinned; any further change fails, including changes to the exemption checked below.
+    "main@WORKTREE-20261006": "3bccabf44a69499b37f23ac44940d051fbbb722f20f271a7bef7eff0602c91b0",
+    # audit-ancestry-20261006/RESULT.md: check target MO2 ancestry before the INI read.
+    "audit_protected_roots": "1ab01aab7af6181fbcbbc9ac3a98bf26e66bd0b9067f9a6db499880bc770bd5d",
+    # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: provider copying/packed staging.
+    "cmd_materialize_trial_inputs": "eae69079c2e866a0a356bf999e87c3f8f22d72c931e427754f63f58b1ee659f4",
+    # materializer-packed-20261006/RESULT.md: explicit packed-mode audit allowance.
+    "tm_audit_gate": "0717895ae830d119b0bc9c71233061796b9c7e203e11a44d7d2f495621b7d748",
+    # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: source schemas/blocks;
+    # generation-packed-m2-20261006/RESULT.md: packed-gap deduplication.
+    "tm_build_receipt": "000d3dcbbd54fbec536154221c668b1c95a179b32af46864e0ffd76b81daedfb",
+    # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: source-mode bindings.
+    "tm_identity": "1a33abd8364e84216d1b4c6d693f76f6bf3c5bddf4ad96590cd7da28fbb952bc",
+    # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: game observation/packed capture.
+    "tm_nested_audit": "614a356702b78d81de1067e28d31d98d05aa05d9f13ff66e803d1d9b7e24e1fd",
+    # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: game-root/packed-option guards.
+    "tm_preflight_destinations": "a5dd1a4d5767a6ce4c36674447973e757cb8b53b77f293bf0d2fc51ced92ff93",
+    # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: provider kinds/packed classification.
+    "tm_project": "1711f9e5fa2d80b235bc215fa68b78878f1af666e4710b876811e23ee6c03964",
+    # game-data-provider-resume-20261004/RESULT.md: explicit expected receipt schema.
+    "tm_read_stored_receipt": "70b1d4b43bae688bf8f529ad45196a3e11f5c5559aaa217855ec3dc2ca5b7434",
+    # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: selected-schema replay.
+    "tm_verify_replay": "5e886663c897bb5086dbbd68c5a4d3dea61eb75411333368e3efaeb6b3a993b4",
+}
+
+
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -281,12 +315,80 @@ class Died(BaseException):
     """A process death: nothing in the context code may catch it as an ordinary failure."""
 
 
+def template_chain(kind: str) -> bytes:
+    """Invented packfile string chains for the real bounded graph reader; not executable/native-qualified HKX."""
+    assert kind in ("project", "character")
+    project = kind == "project"
+    classes = ("hkRootLevelContainer", "hkbProjectData" if project else "hkbCharacterData",
+               "hkbProjectStringData" if project else "hkbCharacterStringData")
+    names, name_offsets = bytearray(), []
+    for name in classes:
+        name_offsets.append(len(names) + 5)
+        names.extend(b"\0\0\0\0\x09" + name.encode("ascii") + b"\0")
+    string_object = 96 if project else 216
+    body = string_object + 8
+    data = bytearray(232 if project else 416)
+    struct.pack_into("<II", data, 16, 1, 0x80000001)  # root's one named variant at offset 24
+    globals_ = [(8, 2, 24), (40, 2, 48), (88 if project else 208, 2, string_object)]
+    for i in range(4 if project else 9):
+        count = 1 if project and i == 2 else 0
+        struct.pack_into("<II", data, body + 24 + 16 * i, count, count | 0x80000000)
+    if project:
+        globals_.append((body + 48, 2, 224))  # character-name array, then a local string fixup
+        strings = [(224, "character.hkx")]
+    else:
+        strings = [(body + 168, "skeleton.hkx"), (body + 184, "behaviors/a.hkx")]
+    locals_ = []
+    for slot, value in strings:
+        locals_.append((slot, len(data)))
+        data.extend(value.encode("ascii") + b"\0")
+    local_at = len(data)
+    data.extend(b"".join(struct.pack("<2I", *row) for row in locals_))
+    global_at = len(data)
+    data.extend(b"".join(struct.pack("<3I", *row) for row in globals_))
+    virtual_at = len(data)
+    data.extend(b"".join(struct.pack("<3I", obj, 0, name) for obj, name in
+                         zip((0, 48, string_object), name_offsets)))
+    header = bytearray(0x40 + 3 * 48)
+    header[:8] = bytes.fromhex("57e0e05710c0c010")
+    struct.pack_into("<I4BI", header, 0x0C, 8, 8, 1, 0, 1, 3)
+    header[0x28:0x36] = b"hk_2010.2.0-r1"
+    struct.pack_into("<h", header, 0x3E, -1)
+    start = len(header)
+    sections = ((start, len(names), len(names), len(names), len(names)),
+                (start + len(names), 0, 0, 0, 0),
+                (start + len(names), local_at, global_at, virtual_at, len(data)))
+    for i, row in enumerate(sections):
+        at = 0x40 + 48 * i
+        header[at + 19] = 0xFF
+        struct.pack_into("<5I", header, at + 20, *row)
+    return bytes(header + names + data)
+
+
+def generation_files() -> dict:
+    """Generation-only payload; Case pins every invented byte without changing Pandora's provisioning fixtures."""
+    files = synthetic_files()
+    del files["Pandora_Engine/mod/m/info.ini"]
+    files["Pandora_Engine/mod/m/info.xml"] = b'<mod code="builtin-m"><name>Built-in</name><author>Test</author><site>synthetic</site></mod>'
+    for code in ("snusnu", "tkds"):
+        files[f"Nemesis_Engine/mod/{code}/info.ini"] = f"name={code}\nauthor=Test\nsite=synthetic\n".encode()
+    base = modops.GX_TEMPLATE_BASE
+    files.update({modops.GX_TEMPLATE_LIST_REL: b"fixture/fixture.hkx\n",
+                  f"{base}/fixture/fixture.hkx": template_chain("project"),
+                  f"{base}/fixture/character.hkx": template_chain("character"),
+                  f"{base}/fixture/skeleton.hkx": b"synthetic inventory-only skeleton",
+                  f"{base}/fixture/behaviors/a.hkx": b"synthetic inventory-only behavior",
+                  modops.GX_ANIMATION_DATA_REL: b"1\nfixture.txt\n4\n0\n1\nasset.hkx\n1\n0\n"})
+    return files
+
+
 def source_files() -> dict:
     return {"meshes/actors/character/behaviors/a.hkx": b"behavior a\n" * 40,
-            "Nemesis_Engine/mod/abc/info.ini": b"name=Alpha Mod\nauthor=someone\n",
-            "Nemesis_Engine/mod/abc/animationdatasinglefile/x.txt": b"1\n",
-            "Nemesis_Engine/mod/def/info.ini": b"\xef\xbb\xbfName = Delta\r\n",
-            "Nemesis_Engine/mod/ghi/info.ini": b"author=nobody\n"}
+            "Nemesis_Engine/mod/abc/info.ini": b"name=Alpha Mod\nauthor=someone\nsite=synthetic\n",
+            "Nemesis_Engine/mod/abc/animationdatasinglefile/fixture/clip~abc.txt": b"Walk\nmotion\n1\n0\n0\n0\n",
+            "Nemesis_Engine/mod/abc/animationdatasinglefile/fixture/motion.txt": b"0\n1\n1\n0 0 0 0\n1\n0 0 0 0 1\n",
+            "Nemesis_Engine/mod/def/info.ini": b"\xef\xbb\xbfName = Delta\r\nauthor=Test\r\nsite=synthetic\r\n",
+            "Nemesis_Engine/mod/ghi/info.ini": b"name=ghi\nauthor=nobody\nsite=synthetic\n"}
 
 
 def make_source(base: Path, files: dict) -> dict:
@@ -348,7 +450,7 @@ class GenBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="gx-", dir=generation_temp_parent())).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.case = Case()
+        self.case = Case(files=generation_files())
         self.recipe = self.case.recipe
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
@@ -419,7 +521,8 @@ class GenBase(unittest.TestCase):
                       gen_root=str(self.root), execute=False, deadline_s=1800, max_files=1000, audit_max_files=2_000_000,
                       max_hash_mib=1_048_576, max_copy_mib=16_384, min_free_mib=0, report=None)
         values.update(over)
-        return mock.Mock(**values)
+        # Model absent optional CLI attributes faithfully; Mock invents truthy packed/host/admission options.
+        return modops.argparse.Namespace(**values)
 
 
 class RecordedWrites:
@@ -585,6 +688,12 @@ class UnchangedCodeTests(unittest.TestCase):
                    '            ni_fail(f"{prefix}_OUTPUT_UNSAFE", detail)\n')
     ADDED_MAIN = '            gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")\n'
     ADDED_MAIN_2 = '                gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")\n'
+    # Explicitly pin the three reviewed observe-trial-feedback exemption lines, including their comments.
+    ADDED_OBSERVE_REPORT_EXEMPTIONS = (
+        '        args.write_report = None  # even global-report refusal must never enter a generic writer or report path probe\n',
+        '        if args.cmd != "observe-trial-feedback" and args.report and (not guard or _plan_path_spelling(str(args.report)) is None):  # a guarded command refuses other spellings itself\n',
+        '        if args.cmd != "observe-trial-feedback" and args.report and (not guard or _plan_path_spelling(str(args.report)) is None):  # the report may have been retargeted while the command ran; checked again before either writer\n',
+    )
     # Admit only this opt-in diagnostic parser line; all guards and remaining main bytes stay pinned.
     ADDED_RECORDS = '    p.add_argument("--record-overrides", action="store_true", help="report raw loose-plugin override chains; diagnostic only")\n'
     # Independent review admission: require each exact automatic-frame declaration once; no hash regeneration.
@@ -593,8 +702,8 @@ class UnchangedCodeTests(unittest.TestCase):
         '    p.add_argument("--auto-frames-receipt", help="receipt from the owned PresentMon collector")\n',
     )
     # Later candidate-intake registration: admit exactly these parser bytes, not arbitrary main() changes.
-    ADDED_INTAKE = ('    p = sub.add_parser("candidate-intake", help="import saved Nexus observations as a blocked, unreviewed planner catalogue; no network")\n'
-                    '    p.add_argument("--observations", required=True, help="modops.nexus-candidate-observations.v1 JSON with explicit file selections")\n'
+    ADDED_INTAKE = ('    p = sub.add_parser("candidate-intake", help="import saved Nexus or GitHub observations as a blocked, unreviewed planner catalogue; no network")\n'
+                    '    p.add_argument("--observations", required=True, help="captured observations or a discovery snapshot with explicit file selections")\n'
                     '    p.add_argument("--out", required=True, help="unreviewed modops.new-modlist-candidates.v1 JSON")\n'
                     '    p.add_argument("--target-mo2", help="optional MO2 instance to protect from output writes; no profile is inspected")\n'
                     '    p.set_defaults(func=cmd_candidate_intake, guard=candidate_intake_destinations)\n')
@@ -614,13 +723,15 @@ class UnchangedCodeTests(unittest.TestCase):
             if name.endswith("@HEAD"):
                 continue
             with self.subTest(name):
-                self.assertEqual(sha(self.segment(name).encode("utf-8")), digest)
+                self.assertEqual(sha(self.segment(name).encode("utf-8")), REVIEWED_SOURCE_SHA256.get(name, digest))
 
     def test_the_two_shared_guards_changed_only_by_their_added_marker_lines(self):
         guard = self.segment("ni_protected_ancestry_guard")
         self.assertIn(self.ADDED_GUARD, guard)
         self.assertEqual(sha(guard.replace(self.ADDED_GUARD, "", 1).encode("utf-8")), BASELINE_SOURCE_SHA256["ni_protected_ancestry_guard@HEAD"])
         main = self.segment("main")
+        for exemption in self.ADDED_OBSERVE_REPORT_EXEMPTIONS:
+            self.assertEqual(main.splitlines(keepends=True).count(exemption), 1, exemption)
         self.assertEqual(main.count("gx_marker_guard("), 2)
         stripped = main.replace(self.ADDED_MAIN, "", 1).replace(self.ADDED_MAIN_2, "", 1)
         stripped, parsers = re.subn(r'    p = sub\.add_parser\("prepare-generation-context".*?guard=gx_preflight\)\n', "", stripped, flags=re.S)
@@ -632,14 +743,18 @@ class UnchangedCodeTests(unittest.TestCase):
         for declaration in self.ADDED_AUTO_FRAMES:
             self.assertEqual(stripped.count(declaration), 1)
             stripped = stripped.replace(declaration, "", 1)
-        self.assertEqual(sha(stripped.encode("utf-8")), BASELINE_SOURCE_SHA256["main@HEAD"])
+        self.assertEqual(sha(stripped.encode("utf-8")), REVIEWED_SOURCE_SHA256["main@WORKTREE-20261006"])
 
     def test_later_intake_registration_does_not_relax_guard_or_main_protection(self):
         original = self.segment
         main = original("main")
         for old, new in (("guard=candidate_intake_destinations", "guard=plan_destinations"),
                          (self.ADDED_INTAKE, self.ADDED_INTAKE.replace('required=True', 'required=False', 1)),
-                         (self.ADDED_MAIN, "")):
+                         (self.ADDED_MAIN, ""),
+                         ('            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")\n', ""),
+                         *((line, line.replace('args.cmd != "observe-trial-feedback"',
+                                               'args.cmd not in ("observe-trial-feedback", "candidate-intake")'))
+                           for line in self.ADDED_OBSERVE_REPORT_EXEMPTIONS[1:])):
             with self.subTest(mutation=old), mock.patch.object(self, "segment", side_effect=lambda name: main.replace(old, new, 1)
                                                              if name == "main" else original(name)):
                 with self.assertRaises(AssertionError):
@@ -740,8 +855,8 @@ class InfoReaderTests(GenBase):
         return mock.patch.object(modops, "tm_plain_file", spy)
 
     def test_ini_parse_equals_ini_values_on_every_accepted_input_and_refuses_what_it_would_replace(self):
-        corpus = [b"name=x\n", b"\xef\xbb\xbfNAME = Delta \r\n", b"a=1\na=2\n", b"empty=\n", b"k=v=w\n", b"; comment\n#c\nname=n\n", b"",
-                  b"name=a\rname=b\n", b"  spaced key = spaced value  \n", "name=\u6a19\u984c\n".encode("utf-8")]
+        corpus = [b"name=x\n", b"\xef\xbb\xbfNAME = Delta \r\n", b"empty=\n", b"; comment\n#c\nname=n\n", b"",
+                  b"  spaced key = spaced value  \n", "name=\u6a19\u984c\n".encode("utf-8")]
         for i, data in enumerate(corpus):
             with self.subTest(i):
                 path = self.tmp / f"ini{i}.ini"
@@ -749,6 +864,11 @@ class InfoReaderTests(GenBase):
                 self.assertEqual(modops.gx_ini_parse(data), modops.ini_values(path))
         for data in (b"name=\xff\xfe\n", b"na\x00me=x\n", b"name=\xed\xa0\x80\n", b"name=\xc3\n"):
             with self.subTest(data):
+                self.refused(lambda data=data: modops.gx_ini_parse(data), "GENERATION_INFO_UNREADABLE")
+
+    def test_duplicate_keys_and_multiple_equals_are_rejected_not_silently_reinterpreted(self):
+        for data in (b"a=1\na=2\n", b"name=a\rname=b\n", b"Name=a\nname=b\n", b"k=v=w\n"):
+            with self.subTest(data=data):
                 self.refused(lambda data=data: modops.gx_ini_parse(data), "GENERATION_INFO_UNREADABLE")
 
     def test_one_charged_read_returns_the_inventoried_bytes(self):
@@ -782,7 +902,7 @@ class InfoReaderTests(GenBase):
         with mock.patch.object(modops, "open", side_effect=AssertionError("opened"), create=True):
             self.refused(lambda: modops.gx_info_bytes(path, len(data), sha(data), [len(data) - 1]), "GENERATION_HASH_BUDGET")
 
-    def test_the_expected_names_come_from_one_read_of_each_clone_file_and_default_to_the_code(self):
+    def test_the_expected_names_come_from_one_read_of_each_clone_file_and_require_complete_metadata(self):
         data = self.tmp / "data"
         for rel, content in source_files().items():
             target = data.joinpath(*rel.split("/"))
@@ -794,12 +914,17 @@ class InfoReaderTests(GenBase):
             mods = modops.gx_expected_mods(plan, data, budget)
         self.assertEqual(mods, [{"code": "abc", "name": "Alpha Mod"}, {"code": "def", "name": "Delta"}, {"code": "ghi", "name": "ghi"}])
         self.assertEqual((budget, len(calls)), ([0], 3))
-        for label, content in (("empty", b"name=\n"), ("long", b"name=" + b"n" * 129 + b"\n"), ("control", b"name=a\x7fb\n")):
+        bad_names = [(label, content + b"author=Test\nsite=synthetic\n", "GENERATION_INFO_UNREADABLE") for label, content in
+                     (("empty", b"name=\n"), ("long", b"name=" + b"n" * 129 + b"\n"), ("control", b"name=a\x7fb\n"))]
+        missing = [("missing " + field, b"".join(line for line in b"name=Alpha\nauthor=Test\nsite=synthetic\n".splitlines(True)
+                                                if not line.startswith(field.encode() + b"=")), "GENERATION_INFO_IDENTITY")
+                   for field in ("name", "author", "site")]
+        for label, content, code in bad_names + missing + [("old author-only metadata", b"author=nobody\n", "GENERATION_INFO_IDENTITY")]:
             with self.subTest(label):
                 (data / "Nemesis_Engine" / "mod" / "abc" / "info.ini").write_bytes(content)
                 changed = dict(plan)
                 changed["info"] = [(c, r, len(content) if c == "abc" else s, sha(content) if c == "abc" else d) for c, r, s, d in plan["info"]]
-                self.refused(lambda changed=changed: modops.gx_expected_mods(changed, data, [1 << 20]), "GENERATION_INFO_UNREADABLE")
+                self.refused(lambda changed=changed: modops.gx_expected_mods(changed, data, [1 << 20]), code)
 
 
 class CopierTests(GenBase):
@@ -2460,6 +2585,58 @@ class ProtectionTests(GenBase):
         self.assertIn("GENERATION_", err)
 
 
+@unittest.skipUnless(WINDOWS, "generation destination guards require Windows")
+class PackageCommandTests(unittest.TestCase):
+    def test_existing_package_root_preserves_refusal_and_mapped_exit_through_main(self):
+        with tempfile.TemporaryDirectory(prefix="gx-", dir=generation_temp_parent()) as tmp:
+            root = Path(tmp).resolve()
+            package = root / "package"
+            package.mkdir()
+            (package / "sentinel").write_bytes(b"existing package must not change")
+            saves = root / "saves"
+            saves.mkdir()
+            save = saves / "synthetic.ess"
+            save.write_bytes(b"synthetic save")
+            baseline = root / "baseline.json"
+            baseline.write_bytes(modops.plan_json_bytes({
+                "roots": [str(saves)], "count": 1,
+                "files": [{"path": str(save), "bytes": len(save.read_bytes()), "sha256": sha(save.read_bytes())}]}))
+            evidence = root / "evidence.txt"
+            evidence.write_bytes(b"synthetic destination-guard evidence; not execution admission")
+            review = root / "review.json"
+            review.write_bytes(modops.plan_json_bytes({
+                "evidence": [{"file": evidence.name, "sha256": sha(evidence.read_bytes())}]}))
+            report = root / "report.json"
+            argv = ["--report", str(report), "package-generation-output"]
+            for key, path in (("target-mo2", root / "mo2"), ("receipt", root / "receipt.json"),
+                              ("candidates", root / "candidates.json"), ("materialized-root", root / "materialized"),
+                              ("pandora-root", root / "tool"), ("gen-root", root / "gen"),
+                              ("execution-root", root / "execution"), ("execution-review", review),
+                              ("formal-baseline", baseline), ("package-root", package)):
+                argv += ["--" + key, str(path)]
+            before = tree_hashes(root)
+            execution = modops.toolkit_sibling("generation_execution")
+            protected = [("synthetic MO2", root / "mo2"), ("synthetic formal saves", saves)]
+            # Keep the real CLI, destination guards and package run. Only host/user roots are synthetic;
+            # the existing-root refusal must precede any execution reobservation or native activity.
+            with mock.patch.object(modops, "audit_protected_roots", return_value=protected), \
+                    mock.patch.object(modops, "documents_dir", return_value=root / "Docs"), \
+                    mock.patch.dict(os.environ, {key: str(root / key) for key in ("LOCALAPPDATA", "TEMP", "USERPROFILE")}), \
+                    mock.patch.object(execution, "run", side_effect=AssertionError("must refuse before reobservation")) as native, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as stopped:
+                modops.main(argv)
+            native.assert_not_called()
+            result = json.loads(report.read_bytes())
+            self.assertEqual(result["status"], "ROLLBACK_FAILED")
+            self.assertEqual(stopped.exception.code, modops.EXIT_CODES[result["status"]])
+            self.assertIn("GENERATION_PACKAGE_ROOT_EXISTS", codes_of(result))
+            self.assertNotIn("UNHANDLED", codes_of(result))
+            after = tree_hashes(root)
+            del after[report.name]
+            self.assertEqual(after, before)
+
+
 class CommandTests(MatFixture):
     """The command over a real planner, installer and materializer (invented archives) and a real ensure-pandora root."""
 
@@ -2467,7 +2644,7 @@ class CommandTests(MatFixture):
         super().setUp()
         if not WINDOWS:
             self.skipTest("Windows only")
-        self.case = Case()
+        self.case = Case(files=generation_files())
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(mock.patch.dict(modops.PANDORA_RECIPES, {RECIPE_ID: self.case.recipe}))

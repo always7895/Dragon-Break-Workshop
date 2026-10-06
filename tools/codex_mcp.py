@@ -349,7 +349,7 @@ def handle(msg) -> dict | None:
         asked = params.get("protocolVersion")
         result = {"protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0], "capabilities": {"tools": {"listChanged": False}},
                   "serverInfo": SERVER, "instructions": "Codex review of a Skyrim-ModOps diff: codex_review_start, then "
-                  "codex_review_result until done. The review is advice; the JEV gate and the owner decide."}
+                  "codex_review_result until done. Independent review and safety/CI requirements remain mandatory under AGENTS.md; JEV is advisory only, and final acceptance belongs to the owner."}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

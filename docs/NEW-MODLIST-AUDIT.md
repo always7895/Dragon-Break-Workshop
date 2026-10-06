@@ -2,6 +2,8 @@
 
 `python tools/modops.py audit-new-trial` is a **read-only** consumer of one trial that [`install-new-modlist`](NEW-MODLIST-INSTALL.md) published. It reads the install receipt and its journal, the installed bytes and the trial profile as it is now, and it lists where the trial's mods overlap as loose files, by the profile's actual MO2 priority. It writes only its report.
 
+**Working-copy extension (unverified):** optional `--admission` can recognize explicitly reviewed generated translation-table intent. It is bounded to the exact installed provider bytes and current winner, not a general conflict waiver. See [generated-artifact admission](GENERATED-ARTIFACT-ADMISSION.md). No tests or runtime results qualify this addition yet.
+
 It does **not** change anything. It takes no lock, extracts nothing, installs, generates, launches, promotes and cleans nothing. Its report says `accepted: false`, `runtime_ready: false` and `authorizes_write: false` in every case. Its report is evidence for later stages (conflict review, generators, zh-TW, runtime QA, promotion), never permission to act.
 
 **No production catalogue exists.** Every trial in `tests/test_modops_newaudit.py` is installed by the real planner, acquirer and installer from invented synthetic archives in a temporary folder.
@@ -39,6 +41,8 @@ The audit never exits 5: it rolls nothing back.
   - The read itself is bounded to that size. It uses one handle that must be the inspected file object and must keep that size. A file that grows, shrinks or is replaced while it is read is `AUDIT_SNAPSHOT_CHANGED` and is never read past its size.
   - The first reading stops at `AUDIT_LIMIT`. A second reading that would exceed the budget cannot confirm the first, so it fails the audit with `AUDIT_LIMIT` and invalidates what it could not confirm (see step 10).
   - Plugin facts are parsed from one bounded read of the full plugin file. That read is charged at the verified file size, and its SHA256 must still match the inventory. A file that grows between inspection and reading is never read past the charged size and fails closed.
+
+**Source-only, untested ancestry hardening:** Hardened reads and inspections are limited to: content digests; `meta.ini`; SKSE/plugin facts; generation metadata; record projection reads and rereads; inline-plugin proof reads; container-layer reads (`audit_open_verified`); the profile folder, files and `saves` tree (names, sizes and times only for saves); `overwrite`; `ModOrganizer.ini`; `mods`/`profiles` listings; and second-reading rechecks of the items above (mod trees, record plugins, BSA/BA2 containers, generation metadata, profile, overwrite, `ModOrganizer.ini`, listings). For these accesses, the audit re-checks the applicable chain from the target MO2 folder, including `mods`/`profiles`, the recorded mod/profile folder identity and folders below it where applicable, refusing link/reparse ancestry observed at access time. The receipt, state folder and supplied inputs (`--plan`, `--candidates`, admission files) and the loose-intent recheck are re-read without this chain check. Installed-byte readers in `artifact_intake` / `admission_continuation` were not part of this change. The target MO2 folder is the trust anchor; its own ancestors are out of scope. These path-based checks are not race-free.
 
 ## Report destination
 
@@ -116,11 +120,11 @@ A refused report is never written. After the guard, refusals of the receipt or i
 
     | What changed | Set to FAIL | Set to `INVALIDATED` (unless already FAIL, not evaluated or not supplied) |
     |---|---|---|
-    | receipt, journals, state folder, `--plan`, `--candidates` | `input_integrity` | `content_integrity`, `profile`, `plugin_order`, `loose_layer`, `container_layer`, `record_layer`, `plan_mapping`, `candidate_declarations`, any `record_overrides` projection |
-    | a mod folder, or a file changed after verification | `content_integrity` | `plugin_order`, `loose_layer`, `container_layer`, `record_layer`, `plan_mapping`, `candidate_declarations`, any `record_overrides` projection |
-    | `ModOrganizer.ini` | none | `content_integrity`, `profile`, `plugin_order`, `loose_layer`, `container_layer`, `record_layer` and any `record_overrides` projection |
-    | the profile | `profile` | `plugin_order`, `loose_layer`, `record_layer` and any `record_overrides` projection |
-    | `overwrite` | none | `loose_layer`, any `record_overrides` projection |
+    | receipt, journals, state folder, `--plan`, `--candidates` | `input_integrity` | `content_integrity`, `profile`, `plugin_order`, `loose_layer`, `container_layer`, `record_layer`, `plan_mapping`, `candidate_declarations`, any `record_overrides` projection and any `container_layer` report |
+    | a mod folder, or a file changed after verification | `content_integrity` | `plugin_order`, `loose_layer`, `container_layer`, `record_layer`, `plan_mapping`, `candidate_declarations`, any `record_overrides` projection and any `container_layer` report |
+    | `ModOrganizer.ini` | none | `content_integrity`, `profile`, `plugin_order`, `loose_layer`, `container_layer`, `record_layer` and any `record_overrides` projection and any `container_layer` report |
+    | the profile | `profile` | `plugin_order`, `loose_layer`, `record_layer` and any `record_overrides` projection or `container_layer` report; `container_layer` only where `--container-layer` was given |
+    | `overwrite` | none | `loose_layer`, any `record_overrides` projection or `container_layer` report; `container_layer` only where `--container-layer` was given |
     | the `mods` or `profiles` listing | none | none (the overall result is still FAIL) |
 
     The first observations stay in the report as diagnostics only. `invalidated` names what changed and the statuses before invalidation, and the gaps add `OBSERVATIONS_INVALIDATED`.
@@ -165,10 +169,37 @@ Either way, the rule applies only to `meta.ini` and never to asset files. The in
 Every file of every verified mod except the root `meta.ini`, which MO2 keeps out of the virtual Data folder, is placed by the profile's actual priority, highest first. Every path that more than one mod provides is listed with every provider, its bytes and SHA256, the winner, and a class (`skse-dll`, `skse-config`, `script`, `native`, `plugin`, `container`, `interface`, `meshes`, `textures`, `sound`, `music`, `seq`, `strings`, `config`, `other`). Paths compare as NTFS does (case-insensitive by Windows' own table).
 
 - **`IDENTICAL`**: every provider has the same bytes. It is redundant at the loose layer and needs nothing.
-- **`DIFFERS`**: different bytes. It always needs a person (`AUDIT_LOOSE_DIFFERS`). This slice has **no automatic override policy**.
+- **`DIFFERS`**: different bytes without exact reviewed intent. It needs a person (`AUDIT_LOOSE_DIFFERS`). Filename/type/order alone never permits an override.
+- **`REVIEWED_GENERATED_TABLE`**: only an explicitly supplied generated loose-table intent matched every installed provider's identity/size/digest and the actual winner. Raw differences remain in `differing`; `reviewed_differing` separately counts recognized intent. Missing/stale/unobserved policy entries refuse the audit. This does not apply to records, scripts, DLLs, containers or file/folder clashes.
 - **`FILE_FOLDER_CLASH`**: a file in one mod and a folder of the same name in another. It needs a person.
 
-Each overlap records its ordering evidence: whether the winner depends on the loser in the plan, the reverse, or neither (`undeclared`). **A dependency is evidence, not permission.** A mod that depends on another and wins by priority is not thereby allowed to replace its bytes. This holds above all for scripts, SKSE DLLs and SKSE configuration, where order says nothing about safety. A later policy that allows specific overlaps needs its own review and must be explicit.
+Each overlap records its ordering evidence: whether the winner depends on the loser in the plan, the reverse, or neither (`undeclared`). **A dependency is evidence, not permission.** A mod that depends on another and wins by priority is not thereby allowed to replace its bytes. This holds above all for scripts, SKSE DLLs and SKSE configuration, where order says nothing about safety. The optional generated-table policy is explicit and byte/provider-bound; a catalogue-only review supplies no such permission. Other policies remain unimplemented.
+
+## Container layer (optional, source-only, runtime-unqualified model)
+
+`--container-layer` adds a packed-archive (BSA) precedence report to the same audit; `--max-container-compare-mib` (default 256) bounds the decoded bytes reserved per comparison batch. The launcher's audit step passes `--container-layer`. `tools/container_layer.py` is data-only and standard-library-only: every input (the ranked verified mods, the profile's INI snapshot bytes, the openers, the budget callbacks, the codec module) is injected by the audit. It reads no path of its own, writes nothing and runs nothing.
+
+The report is a **model, never an observation**: `model` is `skyrim-se-archive-precedence.v1`, `model_qualified`, `runtime_ready` and `accepted` are always false, and it lists the assumptions it rests on.
+
+- **A0** one canonical key (the key the loose layer uses) for loose inventory paths and archive member paths.
+- **A1** a non-clashing loose file shadows packed members at that key; a key at or below a loose `FILE_FOLDER_CLASH` - taken from the complete inventories and directory lists, never from truncated entries - leaves its packed members unresolved.
+- **A2** an archive file is a loose file: the archive the game could open is the loose winner of that name by actual MO2 priority, lower providers are `SHADOWED_ARCHIVE_FILE`, and an archive name at or below a loose clash is `ARCHIVE_NAME_CLASH`.
+- **A3** plugin association (`<stem>.bsa`, `<stem> - Textures.bsa`) is mapped over every active plugin before any decision: exactly one active trial plugin is `LOADED` with its load rank, more than one is `MULTI_ASSOCIATED`, two archives of one plugin providing one key are `AMBIGUOUS_SAME_PLUGIN`, and a later trial plugin's member over an earlier one is `PACKED_OVERRIDE`.
+- **A4** the three `[Archive]` lists (`sResourceArchiveList`, `sResourceArchiveList2`, `sArchiveToLoadInMemoryList`) are parsed strictly from the current profile snapshot, `SkyrimCustom.ini` over `Skyrim.ini`, the `[Archive]` section is found by its case-insensitive name (two sections that differ only by case refuse the audit), and only an option declared in that section itself counts - ConfigParser's special `[DEFAULT]` inheritance is disabled, so a literal `[DEFAULT]` section is an ordinary section and a key declared only there is absent from `[Archive]`; a named receipt archive is `INI_LISTED`; if any key is absent `ini_lists` is `INCOMPLETE`, every indexed archive carries `INI_DEFAULTS_UNKNOWN` and its keys stay unresolved (the plugin-rank result appears only as a `diagnostic_winner`, never as an outcome).
+- **A5** base-game, Creation Club, DLC and game-Data content is never inventoried; winners are among receipt-known providers only.
+- **A6** no archive is excluded because a plugin is absent from `plugins.txt`: anything not `LOADED`, `INI_LISTED` or `MULTI_ASSOCIATED` is `POTENTIALLY_LOADED` and indexed. The only positive exclusion is a Data-subfolder archive that no INI key names while the INI lists are complete: `NOT_LOADED_BY_MODEL`, reported as a gap.
+- **A7** `.ba2` archives and format refusals are `UNSUPPORTED_CONTAINER`; their member keys are never listed.
+- **A8** one deterministic primary state per archive (`UNSUPPORTED_CONTAINER` > `ARCHIVE_NAME_CLASH` > `SHADOWED_ARCHIVE_FILE` > `INI_LISTED` > `MULTI_ASSOCIATED` > `POTENTIALLY_LOADED` > `LOADED` > `NOT_LOADED_BY_MODEL`) and one per key (`UNRESOLVED_LOOSE_CLASH` > `LOOSE_OVER_PACKED` > `UNRESOLVED_INI_LISTED` > `UNRESOLVED_LOAD_ORDER` > `AMBIGUOUS_SAME_PLUGIN` > `PACKED_OVERRIDE` > `PACKED_SINGLE`), each with its complete reason set: every applicable fact is collected first and the first state or outcome in that order whose condition holds is the reported one. `counts` are per primary outcome, per reason, per archive state and per not-compared reason; where more than one provider exists the entry carries a comparison of `IDENTICAL`, `DIFFERS` or `NOT_COMPARED` and, for every packed provider of that key with no decoded digest, its reason (`BUDGET`, `RESERVATION`, `MEMBER_TOO_LARGE`, `MEMBER_MALFORMED:<code>`, or `NOT_SELECTED` when the 4,096-member cap stopped the selection).
+
+`statuses.container_layer` takes `NOT_APPLICABLE`, `NOT_ANALYSED` or `INVALIDATED`, or the layer's own result `NO_COLLISION`, `IDENTICAL_COLLISIONS_ONLY` or `NEEDS_HUMAN`.
+
+Bounds: 512 MiB of archive metadata over all archives, 2,000,000 members retained over all archives, at most one codec index in flight, every byte charged to `--max-hash-mib` (each pass charges its own header pre-read and the codec's own header read), at most 4,096 packed members selected for comparison, and each batch's decoded reservation kept under `--max-container-compare-mib` (a member that does not fit even an empty batch is never enqueued: it is `NOT_COMPARED` with reason `RESERVATION`). Listed entries use the audit's existing 20,000-key cap, with `listed_all` and a truncation warning.
+
+The failure classes stay apart. An **observed change** (a size that differs while the file is read, a short read before the verified size, an open or read failure, or the codec's `ARCHIVE_CHANGED`) is content drift: it enters the second-reading drift of step 10, so the audit invalidates the layers as usual and the layer is `INVALIDATED`; the detail of a codec error names the phase and the codec code (`PRE-DIGEST ARCHIVE_MISSING: ...`). A **structural** format refusal is `UNSUPPORTED_CONTAINER` - including an archive shorter than its 36-byte header, which is never read - or in a comparison batch of an already-indexed archive `NOT_COMPARED` with `MEMBER_MALFORMED:<code>`. An exhausted bound or an unparseable profile INI is `NOT_ANALYSED`, with nothing partial reported as analysed. Every archive the layer indexed is re-read and re-hashed in the second reading through the same verified no-link opener the layer reads with: the target MO2 folder and its `mods` folder are both checked to be plain folders and the mod folder must be one folder directly inside that `mods` folder; the mod folder must still be the same plain folder object, every folder below it a plain folder, and the file a plain file of exactly the verified size and the same object. The checked chain is the MO2 folder, its `mods` folder, the mod folder, every folder below it and the leaf: a link or reparse point anywhere on it - including a junction above the mod folder - is refused, never followed.
+
+**The verdict gate is unchanged.** Whenever containers exist and `--container-layer` is given, `AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED` is always a human note, so an audit with containers stays NEEDS_HUMAN exactly as before. Without the flag the output is what it was (`NOT_ANALYSED`, `AUDIT_CONTAINERS_NOT_PARSED`). With no container the layer is `NOT_APPLICABLE`; with a profile or plugin order that is not PASS it is `NOT_ANALYSED` and receipt order is never substituted.
+
+Gaps that stay open: base-game/CC/DLC archives are not inventoried, INI defaults outside the profile are unknown, the order within one plugin's archives and of unresolved archives is not modelled, and nothing here is runtime-qualified.
 
 ## Statuses and what they do not claim
 
@@ -180,8 +211,8 @@ The `audit` section of the report keeps these apart:
 | `content_integrity` | `PASS`, `METADATA_REWRITTEN`, `FAIL`, `NOT_EVALUATED`, `INVALIDATED` |
 | `profile` | `PASS`, `NEEDS_HUMAN`, `FAIL`, `NOT_EVALUATED`, `INVALIDATED` |
 | `plugin_order` | `PASS`, `FAIL`, `NOT_EVALUATED`, `INVALIDATED` |
-| `loose_layer` | `NO_OVERLAP`, `IDENTICAL_OVERLAPS_ONLY`, `NEEDS_HUMAN`, `NOT_EVALUATED` (not evaluated when any content check failed), `INVALIDATED` |
-| `container_layer` | `NOT_APPLICABLE` (the verified inventories hold no `.bsa`/`.ba2`), `NOT_ANALYSED` (they do; their contents are not parsed), `INVALIDATED` |
+| `loose_layer` | `NO_OVERLAP`, `IDENTICAL_OVERLAPS_ONLY`, `REVIEWED_GENERATED_OVERLAPS`, `NEEDS_HUMAN`, `NOT_EVALUATED` (not evaluated when any content check failed), `INVALIDATED` |
+| `container_layer` | `NOT_APPLICABLE` (the verified inventories hold no `.bsa`/`.ba2`), `NOT_ANALYSED` (they do and `--container-layer` is absent, or the actual profile/plugin order is not qualified, a bound was exhausted or a profile INI is unreadable), `NO_COLLISION`, `IDENTICAL_COLLISIONS_ONLY` or `NEEDS_HUMAN` (with `--container-layer`; never a runtime verdict; the audit stays NEEDS_HUMAN whenever containers exist), `INVALIDATED` (only where `--container-layer` was given: profile or `overwrite` drift never changes this status without the flag) |
 | `record_layer` | `NOT_APPLICABLE` (at most one trial plugin), `NOT_ANALYSED` (record semantics remain unanalysed, even when raw diagnostics are enabled), `INVALIDATED` |
 | `plan_mapping`, `candidate_declarations` | `CHECKED`, `NOT_SUPPLIED`, `INVALIDATED` |
 | `global_conflict_analysis` | always `INCOMPLETE` |
@@ -209,6 +240,6 @@ The gaps always include `RUNTIME_NOT_QUALIFIED`, `CONFLICT_RESOLUTION_NOT_PERFOR
 
 ## Not covered yet
 
-- Parsing BSA/BA2 contents, record-level conflict analysis, and any reviewed policy that allows specific differing overlaps.
+- BA2 contents, base-game/CC/DLC archives and a runtime-qualified archive precedence (the optional container layer indexes receipt-known BSA v104/v105 archives under an unqualified model only), record-level semantic conflict analysis, and reviewed overlap policies beyond the exact generated-table path.
 - Trial-scoped generator and translation outputs, a fresh-list orchestrator, runtime QA and promotion. The first building block towards generator inputs is [`materialize-trial-inputs`](TRIAL-WINNING-INPUTS.md), a private, receipt-bound copy of the winning loose behavior inputs of an audited trial; it is not generation readiness.
 - The launcher's [New modlist page](NEW-MODLIST-LAUNCHER.md) runs this audit with `--record-overrides` after a successful fresh-trial installation, and displays the real result without claiming semantic or runtime acceptance.
