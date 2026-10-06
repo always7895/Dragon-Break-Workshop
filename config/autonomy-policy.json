@@ -1,0 +1,29 @@
+{
+  "schema": "modops.autonomy-policy.v1",
+  "owner_amendment": {"heading": "## Autonomy amendment", "sha256": null},
+  "code_paths": {"autopilot": false, "automated_review": false, "network_capture": false,
+                 "observed_launch": false, "localization_admission": false},
+  "rights": {
+    "spdx": {
+      "MIT": "ALLOW", "BSD-2-Clause": "ALLOW", "BSD-3-Clause": "ALLOW", "Apache-2.0": "ALLOW", "MPL-2.0": "ALLOW",
+      "GPL-2.0": "ALLOW", "GPL-2.0-only": "ALLOW", "GPL-2.0-or-later": "ALLOW",
+      "GPL-3.0": "ALLOW", "GPL-3.0-only": "ALLOW", "GPL-3.0-or-later": "ALLOW",
+      "LGPL-2.1": "ALLOW", "LGPL-2.1-only": "ALLOW", "LGPL-2.1-or-later": "ALLOW",
+      "LGPL-3.0": "ALLOW", "LGPL-3.0-only": "ALLOW", "LGPL-3.0-or-later": "ALLOW",
+      "CC-BY-4.0": "ALLOW", "CC-BY-SA-4.0": "ALLOW"
+    },
+    "nexus_allowlist": [],
+    "github_allowlist": []
+  },
+  "acquisition": {
+    "routes": ["github_digest", "nexus_present"],
+    "data_extensions": ["esp", "esm", "esl", "nif", "dds", "tga", "png", "jpg", "bmp", "bsa", "ba2", "wav", "xwm", "fuz",
+                        "lip", "seq", "tri", "hkx", "bgsm", "bgem", "btr", "bto", "strings", "dlstrings", "ilstrings",
+                        "txt", "ini", "json", "xml", "md"],
+    "native_code_allowlist": [],
+    "scan": "required"
+  },
+  "owner_pins": {},
+  "caps": {"attempts": 10, "exclusions": 100, "stage_wall_seconds": 7200,
+           "download_bytes": 107374182400, "disk_bytes": 214748364800, "nexus_requests": 500}
+}

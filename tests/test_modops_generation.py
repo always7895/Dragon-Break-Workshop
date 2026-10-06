@@ -725,6 +725,11 @@ class UnchangedCodeTests(unittest.TestCase):
         '    p.add_argument("--packed", action="store_true", help="also discover loaded mod BSA translation files (runtime-unqualified)")\n',
         '    p.add_argument("--packed", action="store_true", help="include mod BSA translation files; required again when importing their bound rows")\n',
     )
+    # Autonomy S1 read-only status (private-evidence/reviews/autonomy-s1-20261007; PLAN-R4 §S1.7): exactly these parser bytes.
+    ADDED_AUTONOMY_STATUS = (
+        '    p = sub.add_parser("autonomy-status", help="read-only autonomy policy, unsigned-HEAD binding and consent status")\n',
+        '    p.add_argument("--json", help="also write the status JSON here"); p.set_defaults(func=cmd_autonomy_status)\n',
+    )
     # Later candidate-intake registration: admit exactly these parser bytes, not arbitrary main() changes.
     ADDED_INTAKE = ('    p = sub.add_parser("candidate-intake", help="import saved Nexus or GitHub observations as a blocked, unreviewed planner catalogue; no network")\n'
                     '    p.add_argument("--observations", required=True, help="captured observations or a discovery snapshot with explicit file selections")\n'
@@ -764,7 +769,7 @@ class UnchangedCodeTests(unittest.TestCase):
         stripped = stripped.replace(self.ADDED_INTAKE, "", 1)
         self.assertEqual(stripped.count(self.ADDED_RECORDS), 1)
         stripped = stripped.replace(self.ADDED_RECORDS, "", 1)
-        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED:
+        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS:
             self.assertEqual(stripped.splitlines(keepends=True).count(declaration), 1)
             stripped = stripped.replace(declaration, "", 1)
         self.assertEqual(sha(stripped.encode("utf-8")), REVIEWED_SOURCE_SHA256["main@WORKTREE-20261006"])
@@ -777,6 +782,8 @@ class UnchangedCodeTests(unittest.TestCase):
                          (self.ADDED_MAIN, ""),
                          *((line, line + '    p.add_argument("--unreviewed-packed-option", action="store_true")\n')
                            for line in self.ADDED_ZHTW_PACKED),
+                         *((line, line.replace('read-only', 'writable', 1)) for line in self.ADDED_AUTONOMY_STATUS[:1]),
+                         *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_AUTONOMY_STATUS[1:]),
                          ('            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")\n', ""),
                          *((line, line.replace('args.cmd != "observe-trial-feedback"',
                                                'args.cmd not in ("observe-trial-feedback", "candidate-intake")'))

@@ -1,0 +1,510 @@
+"""Disabled-by-default autonomy foundations. No network or consent writer.
+
+Only ExclusionLedger writes files. Consent and unsigned-HEAD bindings are procedural
+records, not authentication. The ledger checksum detects corruption, not authorship.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+POLICY_PATH = "config/autonomy-policy.json"
+POLICY_SCHEMA = "modops.autonomy-policy.v1"
+CONSENT_SCHEMA = "modops.autonomy-consent.v1"
+LEDGER_SCHEMA = "modops.autonomy-exclusions.v1"
+CODE_CONSENTS = {"autopilot": "autopilot", "automated_review": "autopilot",
+                 "network_capture": "network_capture", "observed_launch": "observed_launch",
+                 "localization_admission": "localization_admission"}
+CODE_EXTENSIONS = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf 7z zip rar".split())
+CAP_RANGES = {"attempts": (1, 50), "exclusions": (1, 500), "stage_wall_seconds": (60, 86400),
+              "download_bytes": (1, 2**40), "disk_bytes": (1, 2**42), "nexus_requests": (1, 2000)}
+# Drafts pending S0 owner approval. Text changes invalidate older recorded consents.
+CONSENT_STATEMENTS = {
+    "autopilot": "I allow Skyrim-ModOps to run the automatic pipeline (automated-policy candidate review, planning, acquisition from allowed routes with trusted hashes, installation and audit) into a new disposable trial profile only, without asking me at each step. Automated review never claims human review or measured quality. It never changes my formal profile or saves, never promotes, merges or releases, and never enters credentials.",
+    "network_capture": "I allow Skyrim-ModOps to fetch public author pages and API facts (GitHub, Nexus) for candidate discovery and rights checks within the configured request and byte caps, without asking me at each fetch. It never signs in, solves challenges or buys anything.",
+    "observed_launch": "I allow Skyrim-ModOps to launch Skyrim through Mod Organizer 2 on the disposable trial profile only for automated runtime checks, without asking me at each launch. It never launches my formal profile and never touches my formal saves, and it waits whenever I am using Skyrim or MO2.",
+    "localization_admission": "I allow Skyrim-ModOps to add machine translations that pass its deterministic checks into the disposable trial profile only, labelled QUALITY_UNVERIFIED. They are not linguistically reviewed.",
+}
+LIMITS = {
+    "consent": "Consent is a procedural record of the user's decision, not a defence against a process with the user's write access. No agent or CLI command writes consent; statements are drafts pending S0 owner approval.",
+    "amendment_bound": "amendment_bound binds the text of an unsigned HEAD commit: a procedural record, not authentication.",
+    "ledger": "self_sha256 detects corruption; it does not authenticate the ledger.",
+}
+
+
+class AutonomyPolicyError(ValueError):
+    def __init__(self, code, detail):
+        self.code, self.detail = code, detail
+        super().__init__(f"{code}: {detail}")
+
+
+class LedgerCorrupt(ValueError):
+    pass
+
+
+class CapReached(ValueError):
+    pass
+
+
+def _sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False).encode("utf-8")
+
+
+def _require(ok, detail):
+    if not ok:
+        raise ValueError(detail)
+
+
+def _object(value, keys, where):
+    _require(isinstance(value, dict) and set(value) == set(keys), where + ": wrong fields")
+
+
+def _text(value, low, high):
+    return isinstance(value, str) and low <= len(value) <= high
+
+
+def _match(pattern, value):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def _hex(value):
+    return _match(r"[0-9a-f]{64}", value)
+
+
+def _integer(value, low, high):
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def _pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        _require(key not in result, "duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError("non-finite JSON number")
+
+
+def _read(path, limit):
+    with Path(path).open("rb") as stream:
+        raw = stream.read(limit + 1)
+    _require(len(raw) <= limit, "file exceeds size limit")
+    return raw
+
+
+def _decode(raw):
+    _require(not raw.startswith(b"\xef\xbb\xbf"), "UTF-8 BOM refused")
+    value = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_reject_constant)
+    _canonical(value)  # also reject unpaired Unicode surrogates
+    return value
+
+
+def _list(value, low, high, where):
+    _require(isinstance(value, list) and low <= len(value) <= high, where + ": invalid list")
+
+
+def _validate_policy(p):
+    _object(p, ("schema", "owner_amendment", "code_paths", "rights", "acquisition", "owner_pins", "caps"), "policy")
+    _require(p["schema"] == POLICY_SCHEMA, "schema")
+    a = p["owner_amendment"]
+    _object(a, ("heading", "sha256"), "owner_amendment")
+    _require(_match(r"## [^\r\n]{1,117}", a["heading"]), "owner_amendment.heading")
+    _require(a["sha256"] is None or _hex(a["sha256"]), "owner_amendment.sha256")
+    _object(p["code_paths"], CODE_CONSENTS, "code_paths")
+    _require(all(isinstance(v, bool) for v in p["code_paths"].values()), "code_paths: booleans required")
+    r = p["rights"]
+    _object(r, ("spdx", "nexus_allowlist", "github_allowlist"), "rights")
+    _require(isinstance(r["spdx"], dict) and len(r["spdx"]) <= 200, "rights.spdx")
+    _require(all(_match(r"[A-Za-z0-9][A-Za-z0-9.+-]{0,63}", k) and v == "ALLOW"
+                 for k, v in r["spdx"].items()), "rights.spdx entry")
+    _list(r["nexus_allowlist"], 0, 1000, "nexus_allowlist")
+    seen = set()
+    for row in r["nexus_allowlist"]:
+        _object(row, ("mod_id",), "nexus_allowlist entry")
+        mid = row["mod_id"]
+        _require(_integer(mid, 1, 10**9), "nexus_allowlist.mod_id")
+        _require(mid not in seen, "duplicate nexus mod")
+        seen.add(mid)
+    _list(r["github_allowlist"], 0, 1000, "github_allowlist")
+    seen = set()
+    for repo in r["github_allowlist"]:
+        _require(_match(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}", repo), "github_allowlist entry")
+        _require(repo.lower() not in seen, "duplicate github repository")
+        seen.add(repo.lower())
+    a = p["acquisition"]
+    _object(a, ("routes", "data_extensions", "native_code_allowlist", "scan"), "acquisition")
+    _list(a["routes"], 1, 3, "routes")
+    _require(all(isinstance(v, str) and v in ("github_digest", "nexus_present", "nexus_premium")
+                 for v in a["routes"]), "routes entry")
+    _require(len(set(a["routes"])) == len(a["routes"]), "duplicate route")
+    _list(a["data_extensions"], 1, 100, "data_extensions")
+    _require(all(_match(r"[a-z0-9]{1,10}", v) and v not in CODE_EXTENSIONS for v in a["data_extensions"]),
+             "data_extensions entry")
+    _require(len(set(a["data_extensions"])) == len(a["data_extensions"]), "duplicate extension")
+    _list(a["native_code_allowlist"], 0, 1000, "native_code_allowlist")
+    seen = set()
+    for row in a["native_code_allowlist"]:
+        _object(row, ("source", "id"), "native_code_allowlist entry")
+        _require(row["source"] in ("github", "nexus") and _text(row["id"], 1, 140), "native_code_allowlist entry")
+        key = (row["source"], row["id"])
+        _require(key not in seen, "duplicate native code entry")
+        seen.add(key)
+    _require(a["scan"] in ("required", "not_performed_accepted"), "scan")
+    pins = p["owner_pins"]
+    _require(isinstance(pins, dict) and len(pins) <= 200, "owner_pins")
+    _require(all(_text(k, 1, 64) and _text(v, 1, 140) for k, v in pins.items()), "owner_pins entry")
+    _object(p["caps"], CAP_RANGES, "caps")
+    for key, (low, high) in CAP_RANGES.items():
+        _require(_integer(p["caps"][key], low, high), "caps." + key)
+
+
+def load_policy(path):
+    """Return (exact parsed bytes, validated policy); never read a policy twice."""
+    try:
+        raw = _read(path, 256 << 10)
+        policy = _decode(raw)
+        _validate_policy(policy)
+        return raw, policy
+    except FileNotFoundError as exc:
+        raise AutonomyPolicyError("POLICY_MISSING", "policy file is absent") from exc
+    except OSError as exc:
+        raise AutonomyPolicyError("POLICY_UNREADABLE", "policy file cannot be read") from exc
+    except (ValueError, RecursionError) as exc:
+        raise AutonomyPolicyError("POLICY_INVALID", "policy must satisfy the strict v1 schema and encoding: " + str(exc)) from exc
+
+
+def _git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=20, shell=False, check=True,
+                          env={k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}).stdout
+
+
+def developer_layer(root, policy_bytes, policy):
+    """Bind policy and amendment text to unsigned HEAD, never authenticate them."""
+    result = {"mode": "bundle", "amendment_bound": False, "amendment_section_sha256": None,
+              "amendment_reason": "BUNDLE_BUILD_STAMP_NOT_IMPLEMENTED"}
+    try:
+        root = Path(root).resolve()
+        top = _git(root, "rev-parse", "--show-toplevel").decode("utf-8").strip()
+        if not top or Path(top).resolve() != root:
+            return result
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return result
+    result["mode"] = "checkout"
+    try:
+        head_policy = _git(root, "cat-file", "blob", "HEAD:" + POLICY_PATH)
+    except (OSError, subprocess.SubprocessError):
+        result["amendment_reason"] = "HEAD_POLICY_UNREADABLE"
+        return result
+    policy_matches = head_policy == policy_bytes
+    try:
+        blob = _git(root, "cat-file", "blob", "HEAD:AGENTS.md")
+    except (OSError, subprocess.SubprocessError):
+        result["amendment_reason"] = "HEAD_AGENTS_UNREADABLE"
+        return result
+    lines = blob.split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
+    heading = policy["owner_amendment"]["heading"].encode("utf-8")
+    indices = [i for i, line in enumerate(lines) if line == heading]
+    if len(indices) != 1:
+        result["amendment_reason"] = "AMENDMENT_HEADING_MISSING" if not indices else "AMENDMENT_HEADING_DUPLICATED"
+        return result
+    start = indices[0]
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith(b"## ")), len(lines))
+    computed = _sha(b"".join(line + b"\n" for line in lines[start:end]))
+    result["amendment_section_sha256"] = computed
+    expected = policy["owner_amendment"]["sha256"]
+    reason = ("HEAD_POLICY_MISMATCH" if not policy_matches else "AMENDMENT_SHA256_UNSET" if expected is None else
+              "AMENDMENT_SHA256_MISMATCH" if expected != computed else "AMENDMENT_BOUND")
+    result.update(amendment_reason=reason, amendment_bound=reason == "AMENDMENT_BOUND")
+    return result
+
+
+def _consent_path():
+    if os.name != "nt":
+        return None
+    # KNOWNFOLDERID is a GUID in Windows in-memory byte order. Do not consult APPDATA.
+    import ctypes
+    from ctypes import wintypes
+    import uuid
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                    ("Data4", ctypes.c_ubyte * 8)]
+
+    pointer = ctypes.c_void_p()
+    try:
+        folder = GUID.from_buffer_copy(uuid.UUID("3EB685DB-65F9-4CF6-A03A-E3EF65729F3D").bytes_le)
+        shell = ctypes.WinDLL("shell32", use_last_error=True)
+        ole = ctypes.WinDLL("ole32", use_last_error=True)
+        get = shell.SHGetKnownFolderPath
+        get.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
+        get.restype = ctypes.c_long
+        free = ole.CoTaskMemFree
+        free.argtypes, free.restype = [ctypes.c_void_p], None
+        try:
+            # KF_FLAG_DONT_VERIFY: resolve only; never request folder creation.
+            if get(ctypes.byref(folder), 0x4000, None, ctypes.byref(pointer)) != 0 or not pointer.value:
+                return None
+            text = ctypes.wstring_at(pointer)
+            return Path(text) / "SkyrimModOps" / "autonomy-consent.json" if text else None
+        finally:
+            if pointer.value:
+                free(pointer)
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def load_consent(path):
+    """Read a procedural record. None resolves the real known folder; never writes."""
+    path = _consent_path() if path is None else Path(path)
+    result = {"consent_path_resolved": path is not None, "consent_sha256": None,
+              "consent_reason": "CONSENT_PATH_UNRESOLVED", "consents": {}}
+    reason = "CONSENT_PATH_UNRESOLVED"
+    data = None
+    if path is not None:
+        try:
+            raw = _read(path, 64 << 10)
+            candidate = _decode(raw)
+            _object(candidate, ("schema", "consents"), "consent")
+            _require(candidate["schema"] == CONSENT_SCHEMA, "consent schema")
+            consents = candidate["consents"]
+            _require(isinstance(consents, dict) and set(consents) <= set(CONSENT_STATEMENTS), "consent names")
+            for row in consents.values():
+                _object(row, ("granted", "statement_sha256", "at"), "consent entry")
+                _require(isinstance(row["granted"], bool) and _hex(row["statement_sha256"]) and _text(row["at"], 1, 64),
+                         "consent entry values")
+            data = candidate
+            result["consent_sha256"] = _sha(raw)
+            reason = "CONSENT_LOADED"
+        except FileNotFoundError:
+            reason = "CONSENT_ABSENT"
+        except OSError:
+            reason = "CONSENT_UNREADABLE"
+        except (ValueError, RecursionError):
+            reason = "CONSENT_MALFORMED"
+    result["consent_reason"] = reason
+    for name, statement in CONSENT_STATEMENTS.items():
+        row = data["consents"].get(name) if data is not None else None
+        state = reason if data is None else "CONSENT_ABSENT"
+        if row is not None:
+            state = ("CONSENT_STATEMENT_CHANGED" if row["statement_sha256"] != _sha(statement.encode("utf-8")) else
+                     "CONSENT_GRANTED" if row["granted"] is True else "CONSENT_NOT_GRANTED")
+        result["consents"][name] = {"granted": state == "CONSENT_GRANTED", "reason": state}
+    return result
+
+
+def code_path_status(name, snapshot):
+    """The reason-bearing counterpart of the boolean enabled() query."""
+    if not isinstance(name, str) or name not in CODE_CONSENTS:
+        return {"configured": False, "honoured": False, "reason": "UNKNOWN_CODE_PATH"}
+    return dict(snapshot["code_paths"][name])
+
+
+def enabled(name, *, root=None, consent_path=None):
+    if not isinstance(name, str) or name not in CODE_CONSENTS:
+        return False
+    return code_path_status(name, status(root=root, consent_path=consent_path))["honoured"]
+
+
+def status(root=None, consent_path=None):
+    root = Path(root) if root is not None else Path(__file__).resolve().parent.parent
+    result = {"policy_path": POLICY_PATH, "policy_sha256": None, "policy_error": None,
+              "limits": dict(LIMITS)}
+    policy = None
+    try:
+        raw, policy = load_policy(root / POLICY_PATH)
+        result["policy_sha256"] = _sha(raw)
+        result.update(developer_layer(root, raw, policy))
+    except AutonomyPolicyError as exc:
+        result["policy_error"] = {"code": exc.code, "detail": exc.detail}
+        # Mode is still diagnostic when the policy itself is invalid.
+        try:
+            top = _git(root, "rev-parse", "--show-toplevel").decode("utf-8").strip()
+            checkout = bool(top) and Path(top).resolve() == root.resolve()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            checkout = False
+        result.update(mode="checkout" if checkout else "bundle", amendment_bound=False,
+                      amendment_section_sha256=None, amendment_reason=exc.code)
+    result.update(load_consent(consent_path))
+    result["code_paths"] = {}
+    for name, consent in CODE_CONSENTS.items():
+        configured = policy["code_paths"][name] if policy is not None else False
+        state = result["consents"][consent]
+        reason = (result["policy_error"]["code"] if policy is None else
+                  result["amendment_reason"] if not result["amendment_bound"] else
+                  "CODE_PATH_DISABLED" if not configured else state["reason"] if not state["granted"] else "ENABLED")
+        result["code_paths"][name] = {"configured": configured, "honoured": reason == "ENABLED", "reason": reason}
+    count = sum(row["honoured"] for row in result["code_paths"].values())
+    result["autonomy"] = "ENABLED" if count == len(CODE_CONSENTS) else "PARTIAL" if count else "DISABLED"
+    return result
+
+
+@dataclass(frozen=True)
+class Outcome:
+    stage: str
+    exit_code: int
+    code: str | None
+    mods: tuple[str, ...]
+    facts: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Verdict:
+    kind: str
+    mod: str | None
+    reason: str
+
+
+FACTS = frozenset({"formal_save_changed", "protection_failed", "intent_ambiguous", "privacy_failed", "ledger_corrupt"})
+EXCLUDABLE = frozenset()
+
+
+def classify(outcome: Outcome) -> Verdict:
+    if (not isinstance(outcome, Outcome) or not _text(outcome.stage, 1, 64) or
+            not isinstance(outcome.exit_code, int) or isinstance(outcome.exit_code, bool) or
+            not (outcome.code is None or _text(outcome.code, 0, 64)) or
+            not isinstance(outcome.mods, tuple) or not all(isinstance(v, str) and v for v in outcome.mods) or
+            not isinstance(outcome.facts, frozenset) or not all(isinstance(v, str) for v in outcome.facts)):
+        return Verdict("HARD_STOP", None, "TYPE_VIOLATION")
+    if outcome.facts - FACTS:
+        return Verdict("HARD_STOP", None, "UNKNOWN_FACT")
+    if outcome.facts:
+        return Verdict("HARD_STOP", None, "FACT:" + sorted(outcome.facts)[0])
+    if outcome.exit_code == 0:
+        return Verdict("PASS", None, "EXIT_0")
+    if outcome.exit_code == 4:
+        return Verdict("DEFER", None, "EXIT_4")
+    if outcome.exit_code == 5:
+        return Verdict("HARD_STOP", None, "EXIT_5")
+    if outcome.exit_code == 3:
+        if (outcome.stage, outcome.code) in EXCLUDABLE and len(outcome.mods) == 1:
+            return Verdict("EXCLUDE", outcome.mods[0], "EXCLUDABLE")
+        return Verdict("FAIL", None, "NOT_EXCLUDABLE")
+    return Verdict("HARD_STOP", None, "EXIT_OTHER")
+
+
+class ExclusionLedger:
+    """Monotonic single-writer ledger. self_sha256 is corruption detection, not authentication."""
+    def __init__(self, path, *, dependents, category_of, required_categories, cap):
+        _require(isinstance(category_of, dict) and all(isinstance(k, str) and isinstance(v, str)
+                                                     for k, v in category_of.items()), "category_of types")
+        _require(isinstance(dependents, dict) and all(isinstance(k, str) and isinstance(v, frozenset) and
+                 all(isinstance(m, str) for m in v) for k, v in dependents.items()), "dependents types")
+        _require(isinstance(required_categories, frozenset) and all(isinstance(v, str) for v in required_categories),
+                 "required_categories types")
+        _require(_integer(cap, *CAP_RANGES["exclusions"]), "cap")
+        _require(set(dependents) <= set(category_of) and all(v <= set(category_of) for v in dependents.values()),
+                 "unknown dependent")
+        _require(required_categories <= set(category_of.values()), "unknown required category")
+        self.path = Path(path)
+        self._dependents, self._categories = dict(dependents), dict(category_of)
+        self._required, self._cap = required_categories, cap
+        self.inputs_sha256 = _sha(_canonical({"category_of": category_of,
+            "dependents": {k: sorted(v) for k, v in dependents.items()}, "required_categories": sorted(required_categories)}))
+        self._entries = []
+        try:
+            raw = _read(self.path, 4 << 20)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as exc:
+            raise LedgerCorrupt("ledger unreadable or oversized") from exc
+        try:
+            doc = _decode(raw)
+            _object(doc, ("schema", "inputs_sha256", "entries", "self_sha256"), "ledger")
+            _require(doc["schema"] == LEDGER_SCHEMA, "ledger schema")
+            _require(doc["inputs_sha256"] == self.inputs_sha256, "ledger inputs mismatch")
+            expected = _sha(_canonical({k: v for k, v in doc.items() if k != "self_sha256"}))
+            _require(doc["self_sha256"] == expected, "ledger checksum mismatch")
+            self._validate_entries(doc["entries"])
+            self._entries = doc["entries"]
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise LedgerCorrupt("invalid ledger: " + str(exc)) from exc
+
+    def _validate_entries(self, entries):
+        _list(entries, 0, self._cap, "ledger entries")
+        seen, roots = set(), set()
+        for seq, row in enumerate(entries):
+            _object(row, ("mod", "reason", "cascaded_from", "seq"), "ledger entry")
+            mod, reason, parent = row["mod"], row["reason"], row["cascaded_from"]
+            _require(isinstance(mod, str) and mod in self._categories and mod not in seen, "unknown or duplicate mod")
+            _require(_text(reason, 1, 500), "ledger reason")
+            _require(_integer(row["seq"], seq, seq), "ledger seq")
+            _require(parent is None or isinstance(parent, str) and parent in roots, "cascade must name an earlier root")
+            if parent is None:
+                roots.add(mod)
+            else:
+                _require(reason == "cascade:" + parent, "cascade reason")
+            seen.add(mod)
+        _require(all(self._dependents.get(mod, frozenset()) <= seen for mod in seen), "broken dependent closure")
+
+    def _document(self, entries):
+        return {"schema": LEDGER_SCHEMA, "inputs_sha256": self.inputs_sha256, "entries": entries}
+
+    def ledger_digest(self):
+        return _sha(_canonical(self._document(self._entries))), len(self._entries)
+
+    def _write(self, entries):
+        doc = self._document(entries)
+        doc["self_sha256"] = _sha(_canonical(doc))
+        raw = _canonical(doc)
+        _require(len(raw) <= 4 << 20, "ledger exceeds size limit")
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="wb", dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp",
+                                             delete=False) as stream:
+                temp = Path(stream.name)
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, self.path)
+        finally:
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    pass  # preserve the original write error; a failed temporary is not a ledger
+
+    def exclude(self, mod, reason):
+        excluded = {row["mod"] for row in self._entries}
+        _require(isinstance(mod, str) and mod in self._categories, "unknown mod")
+        _require(mod not in excluded, "direct re-exclusion")
+        _require(_text(reason, 1, 500), "reason must have 1..500 characters")
+        closure, pending = {mod}, [mod]
+        while pending:
+            current = pending.pop()
+            for child in self._dependents.get(current, frozenset()) - excluded - closure:
+                closure.add(child)
+                pending.append(child)
+        if len(excluded) + len(closure) > self._cap:
+            raise CapReached("exclusion cap includes the cascade")
+        added = [mod] + sorted(closure - {mod})
+        entries = self._entries + [{"mod": name, "reason": reason if name == mod else "cascade:" + mod,
+                                    "cascaded_from": None if name == mod else mod, "seq": len(self._entries) + i}
+                                   for i, name in enumerate(added)]
+        self._validate_entries(entries)
+        self._write(entries)
+        self._entries = entries  # only after os.replace succeeded
+        return added
+
+    def status(self):
+        remaining = set(self._categories) - {row["mod"] for row in self._entries}
+        if not remaining:
+            return "NOTHING_ELIGIBLE"
+        if self._required - {self._categories[mod] for mod in remaining}:
+            return "COVERAGE_LOST"
+        return "OK"

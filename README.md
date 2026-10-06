@@ -40,6 +40,16 @@ Owner decisions (FOMOD answers, keep-disabled mods, preserved config keys, gener
 
 Procedures: `.claude/skills/skyrim-mod-update` and `.claude/skills/skyrim-runtime-qa`.
 
+## Autonomy (disabled until owner amendment)
+
+`python -B tools/modops.py autonomy-status [--json PATH]` reports the strict policy,
+unsigned-HEAD amendment binding and installation consent without network access or
+running the pipeline. All five flags ship disabled; bundles cannot bind an amendment
+in S1. Consent statements are drafts pending S0 owner approval; no agent or CLI writes consent.
+Consent is a procedural record, not a defence against a process with the user's write
+access. `amendment_bound` binds text in an unsigned HEAD commit, not authenticated
+owner identity. The exclusion ledger's checksum detects corruption, not authorship.
+
 ## Packed translation files (existing modlist)
 
 `zhtw-check --packed` and `zhtw-queue export|import --packed` opt into mod BSA MCM/UI text

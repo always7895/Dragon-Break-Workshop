@@ -1,0 +1,676 @@
+"""Autonomy S1: offline synthetic fixtures only; no consent or live-data mutation."""
+import contextlib
+import copy
+from dataclasses import FrozenInstanceError, replace
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+from mo2fixture import modops, run
+from test_modops_newplan import cand, catalogue, dep, request
+import autonomy as a
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
+# Pinned so CI (where private-evidence is absent) still binds the shipped bytes to PLAN-R4 §S1.1 (S1 code review P3-1).
+DEFAULT_SHA256 = "6a28d59be89a70740d61ffefb4e2091d778ed41549c68bbfb70e6a408b76cfbe"
+# The literal consent statements of PLAN-R5 P3-5 (S1 code review P3-2); an edit makes recorded consents stale.
+STATEMENT_SHA256 = {
+    "autopilot": "495607b8ad969c0c7b7972299e8376b75ce25a620be2c3929b3e3693b4654678",
+    "network_capture": "c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e",
+    "observed_launch": "e6d118391832c90444e31b7ab8ad02168263f0cb0d9e9043c6e06b979817594e",
+    "localization_admission": "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e",
+}
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def canonical(doc):
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def policy():
+    return json.loads(DEFAULT)
+
+
+def consent():
+    return {"schema": a.CONSENT_SCHEMA, "consents": {
+        name: {"granted": True, "statement_sha256": sha(text.encode("utf-8")), "at": "2026-10-07"}
+        for name, text in a.CONSENT_STATEMENTS.items()}}
+
+
+class TempCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "input.json"
+
+    def put(self, doc, path=None):
+        path = path or self.path
+        path.write_bytes(canonical(doc))
+        return path
+
+
+class PolicyTests(TempCase):
+    def refuse(self, p):
+        self.put(p)
+        with self.assertRaises(a.AutonomyPolicyError) as caught:
+            a.load_policy(self.path)
+        self.assertEqual(caught.exception.code, "POLICY_INVALID")
+
+    def test_shipped_literal_and_defaults(self):
+        # Compare the authoritative fenced literal, including whitespace and final LF.
+        plan = ROOT / "private-evidence/reviews/autonomy-programme-20261006/PLAN-R4.md"
+        if plan.is_file():
+            literal = plan.read_bytes().split(b"```json\n", 1)[1].split(b"```", 1)[0]
+            self.assertEqual(DEFAULT, literal)
+        self.assertEqual(sha(DEFAULT), DEFAULT_SHA256)
+        self.assertNotIn(b"\r", DEFAULT)
+        self.assertFalse(DEFAULT.startswith(b"\xef\xbb\xbf"))
+        self.assertTrue(DEFAULT.endswith(b"\n"))
+        raw, p = a.load_policy(ROOT / a.POLICY_PATH)
+        self.assertEqual(raw, DEFAULT)
+        self.assertFalse(any(p["code_paths"].values()))
+        self.assertIsNone(p["owner_amendment"]["sha256"])
+        self.assertEqual(p["owner_pins"], {})
+        for name in ("nexus_allowlist", "github_allowlist"):
+            self.assertEqual(p["rights"][name], [])
+        self.assertEqual(p["acquisition"]["native_code_allowlist"], [])
+        self.assertNotIn("redistribute", p["rights"])
+
+    def test_unknown_and_missing_keys_at_every_fixed_level(self):
+        for path in ((), ("owner_amendment",), ("code_paths",), ("rights",), ("acquisition",), ("caps",)):
+            for operation in ("add", "remove", "wrong_type"):
+                with self.subTest(path=path, operation=operation):
+                    p = policy()
+                    node = p
+                    for key in path:
+                        node = node[key]
+                    if operation == "add":
+                        node["unexpected"] = False
+                    elif operation == "remove":
+                        del node[next(iter(node))]
+                    elif path:
+                        p[path[0]] = []
+                    else:
+                        p = []
+                    self.refuse(p)
+        for group, field, row in (("rights", "nexus_allowlist", {"mod_id": 1}),
+                                  ("acquisition", "native_code_allowlist", {"source": "github", "id": "a/b"})):
+            for value in (None, row | {"extra": 1}, {}):
+                p = policy()
+                p[group][field] = [value]
+                self.refuse(p)
+
+    def test_each_field_family_refusals(self):
+        cases = {
+            ("schema",): [None, "modops.autonomy-policy.v2"],
+            ("owner_amendment", "heading"): [None, "## ", "## " + "x" * 118, "## x\n", "## x\r", "# x"],
+            ("owner_amendment", "sha256"): [True, "A" * 64, "a" * 63, "a" * 64 + "\n"],
+            ("rights", "spdx"): [[], {"MIT": "EXCLUDE"}, {"MIT": True}, {"": "ALLOW"},
+                                  {"MIT\n": "ALLOW"}, {"a" * 65: "ALLOW"}, {str(i): "ALLOW" for i in range(201)}],
+            ("rights", "nexus_allowlist"): [{}, [{"mod_id": v} for v in range(1, 1002)],
+                                            [{"mod_id": 1}, {"mod_id": 1}]],
+            ("rights", "github_allowlist"): [{}, ["a/b"] * 1001, ["A/B", "a/b"], [None], ["a/b\n"],
+                                              ["a" * 40 + "/b"], ["a/" + "b" * 101], ["a/b/c"]],
+            ("acquisition", "routes"): [[], {}, [None], ["unknown"], ["github_digest", "github_digest"]],
+            ("acquisition", "data_extensions"): [[], {}, [None], ["ESP"], ["esp\n"], ["x" * 11], ["esp", "esp"],
+                                                 [str(i) for i in range(101)]],
+            ("acquisition", "native_code_allowlist"): [{}, [{"source": "nexus", "id": str(i)} for i in range(1001)],
+                                                       [{"source": "github", "id": "a"}] * 2],
+            ("acquisition", "scan"): [None, "optional"],
+            ("owner_pins",): [[], {"": "x"}, {"x" * 65: "a"}, {"x": ""}, {"x": True},
+                              {"x": "a" * 141}, {str(i): "x" for i in range(201)}],
+        }
+        for keys, values in cases.items():
+            for value in values:
+                with self.subTest(keys=keys, value=str(value)[:100]):
+                    p = policy()
+                    node = p
+                    for key in keys[:-1]:
+                        node = node[key]
+                    node[keys[-1]] = value
+                    self.refuse(p)
+        for name in a.CODE_CONSENTS:
+            for value in (0, 1, "true", None):
+                p = policy()
+                p["code_paths"][name] = value
+                self.refuse(p)
+        for ext in "dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf 7z zip rar".split():
+            p = policy()
+            p["acquisition"]["data_extensions"] = [ext]
+            self.refuse(p)
+        for value in (True, False, 0, 10**9 + 1, 1.0, "1"):
+            p = policy()
+            p["rights"]["nexus_allowlist"] = [{"mod_id": value}]
+            self.refuse(p)
+        for row in ({"source": "other", "id": "a"}, {"source": [], "id": "a"},
+                    {"source": "github", "id": ""}, {"source": "nexus", "id": "a" * 141},
+                    {"source": "nexus", "id": 1}):
+            p = policy()
+            p["acquisition"]["native_code_allowlist"] = [row]
+            self.refuse(p)
+
+    def test_caps_and_valid_boundaries(self):
+        for key, (low, high) in a.CAP_RANGES.items():
+            for value in (True, False, low - 1, high + 1, float(low), str(low), None):
+                with self.subTest(key=key, value=value):
+                    p = policy()
+                    p["caps"][key] = value
+                    self.refuse(p)
+            for value in (low, high):
+                p = policy()
+                p["caps"][key] = value
+                a.load_policy(self.put(p))
+        p = policy()
+        p["owner_amendment"] = {"heading": "## " + "x" * 117, "sha256": "a" * 64}
+        p["rights"] = {"spdx": {}, "nexus_allowlist": [{"mod_id": 1}, {"mod_id": 10**9}],
+                       "github_allowlist": ["A" * 39 + "/" + "b" * 100]}
+        p["acquisition"].update(routes=["nexus_premium"], scan="not_performed_accepted",
+                                native_code_allowlist=[{"source": "github", "id": "a" * 140}, {"source": "nexus", "id": "1"}])
+        p["owner_pins"] = {"a" * 64: "b" * 140}
+        a.load_policy(self.put(p))
+
+    def test_bytes_duplicates_size_missing_unreadable(self):
+        for raw in (b'{}', b'{"schema":1,"schema":2}', DEFAULT.replace(b'"attempts": 10', b'"attempts": 10, "attempts": 11'),
+                    b"\xef\xbb\xbf" + DEFAULT, b"\xff", b"[" * 1500, b"NaN", b'"\\ud800"', DEFAULT + b" " * (256 << 10)):
+            self.path.write_bytes(raw)
+            with self.assertRaises(a.AutonomyPolicyError) as caught:
+                a.load_policy(self.path)
+            self.assertEqual(caught.exception.code, "POLICY_INVALID")
+        self.path.write_bytes(DEFAULT + b" " * ((256 << 10) - len(DEFAULT)))
+        a.load_policy(self.path)
+        with self.assertRaises(a.AutonomyPolicyError) as caught:
+            a.load_policy(self.root / "missing")
+        self.assertEqual(caught.exception.code, "POLICY_MISSING")
+        with mock.patch.object(Path, "open", side_effect=PermissionError("private path")):
+            with self.assertRaises(a.AutonomyPolicyError) as caught:
+                a.load_policy(self.path)
+        self.assertEqual(caught.exception.code, "POLICY_UNREADABLE")
+        self.assertNotIn("private path", str(caught.exception))
+
+
+class DeveloperTests(TempCase):
+    def git(self, *args):
+        # Test writes are confined to this disposable repository, never the checkout.
+        return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, timeout=20,
+                              shell=False, env={k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}).stdout
+
+    def checkout(self, blob=b"# Contract\n## Autonomy amendment\nApproved.\n", expected=None, flags=False):
+        self.git("init", "--quiet")
+        self.git("config", "core.autocrlf", "false")
+        (self.root / "config").mkdir(exist_ok=True)
+        p = policy()
+        p["owner_amendment"]["sha256"] = expected or sha(b"## Autonomy amendment\nApproved.\n")
+        p["code_paths"] = dict.fromkeys(a.CODE_CONSENTS, flags)
+        raw = canonical(p)
+        (self.root / a.POLICY_PATH).write_bytes(raw)
+        (self.root / "AGENTS.md").write_bytes(blob)
+        self.git("add", "--", "AGENTS.md", a.POLICY_PATH)
+        self.git("-c", "user.name=Autonomy Test", "-c", "user.email=autonomy-test@local.invalid", "-c", "commit.gpgsign=false",
+                 "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "--allow-empty", "-m", "synthetic fixture")
+        return raw, p
+
+    def test_heading_hash_all_pinned_cases(self):
+        cases = [
+            (b"# Contract\n## Autonomy amendment\nApproved.\n", "AMENDMENT_BOUND"),
+            (b"# Contract\n## Autonomy amendment\nApproved.", "AMENDMENT_BOUND"),
+            (b"## Autonomy amendment\nApproved.\n## Later\nNot hashed.\n", "AMENDMENT_BOUND"),
+            (b"# Contract\n", "AMENDMENT_HEADING_MISSING"),
+            (b"## Autonomy amendment\nApproved.\n## Autonomy amendment\n", "AMENDMENT_HEADING_DUPLICATED"),
+            (b"## Autonomy amendment\r\nApproved.\r\n", "AMENDMENT_HEADING_MISSING"),
+        ]
+        for blob, reason in cases:
+            with self.subTest(blob=blob):
+                raw, p = self.checkout(blob)
+                result = a.developer_layer(self.root, raw, p)
+                self.assertEqual(result["mode"], "checkout")
+                self.assertEqual(result["amendment_reason"], reason)
+                self.assertEqual(result["amendment_bound"], reason == "AMENDMENT_BOUND")
+                self.assertEqual(result["amendment_section_sha256"], p["owner_amendment"]["sha256"] if reason == "AMENDMENT_BOUND" else None)
+
+    def test_mismatch_and_bundle(self):
+        raw, p = self.checkout()
+        result = a.developer_layer(self.root, raw + b"\n", p)
+        self.assertEqual(result["amendment_reason"], "HEAD_POLICY_MISMATCH")
+        self.assertFalse(result["amendment_bound"])
+        raw, p = self.checkout(expected="0" * 64)
+        self.assertEqual(a.developer_layer(self.root, raw, p)["amendment_reason"], "AMENDMENT_SHA256_MISMATCH")
+        nested = self.root / "nested"
+        nested.mkdir()
+        self.assertEqual(a.developer_layer(nested, raw, p)["mode"], "bundle")
+        self.assertEqual(a.developer_layer(nested, raw, p)["amendment_reason"], "BUNDLE_BUILD_STAMP_NOT_IMPLEMENTED")
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(a.developer_layer(tmp, raw, p)["amendment_reason"], "BUNDLE_BUILD_STAMP_NOT_IMPLEMENTED")
+        # Working-copy AGENTS changes do not replace the HEAD section.
+        (self.root / "AGENTS.md").write_bytes(b"uncommitted")
+        self.assertEqual(a.developer_layer(self.root, raw, p)["amendment_section_sha256"], sha(b"## Autonomy amendment\nApproved.\n"))
+
+    def test_bounded_git_environment_and_failures(self):
+        raw, p = self.checkout()
+        real = subprocess.run
+        with mock.patch.dict(os.environ, {"GIT_DIR": "bad", "git_work_tree": "bad"}), mock.patch.object(a.subprocess, "run", wraps=real) as call:
+            self.assertTrue(a.developer_layer(self.root, raw, p)["amendment_bound"])
+            for item in call.call_args_list:
+                self.assertIsInstance(item.args[0], list)
+                self.assertFalse(item.kwargs["shell"])
+                self.assertEqual(item.kwargs["timeout"], 20)
+                self.assertFalse(any(k.upper().startswith("GIT_") for k in item.kwargs["env"]))
+        for exc in (FileNotFoundError(), subprocess.TimeoutExpired("git", 20), subprocess.CalledProcessError(1, "git")):
+            with mock.patch.object(a, "_git", side_effect=exc):
+                self.assertFalse(a.developer_layer(self.root, raw, p)["amendment_bound"])
+        for index, reason in ((1, "HEAD_POLICY_UNREADABLE"), (2, "HEAD_AGENTS_UNREADABLE")):
+            outputs = [str(self.root).encode(), raw, b"irrelevant"]
+            outputs[index] = subprocess.CalledProcessError(1, "git")
+            with mock.patch.object(a, "_git", side_effect=outputs):
+                self.assertEqual(a.developer_layer(self.root, raw, p)["amendment_reason"], reason)
+
+    def test_enabled_mapping_status_and_read_once(self):
+        raw, p = self.checkout(flags=True)
+        cp = self.put(consent())
+        real_open = Path.open
+        policy_reads = []
+        def opening(path, *args, **kwargs):
+            if path == self.root / a.POLICY_PATH:
+                policy_reads.append(path)
+            return real_open(path, *args, **kwargs)
+        with mock.patch.object(Path, "open", opening):
+            full = a.status(root=self.root, consent_path=cp)
+        self.assertEqual(len(policy_reads), 1)
+        self.assertEqual(full["autonomy"], "ENABLED")
+        self.assertEqual(full["policy_path"], a.POLICY_PATH)
+        self.assertEqual(full["policy_sha256"], sha(raw))
+        for consent_name in a.CONSENT_STATEMENTS:
+            doc = consent()
+            doc["consents"][consent_name]["granted"] = False
+            self.put(doc)
+            result = a.status(root=self.root, consent_path=cp)
+            self.assertEqual(result["autonomy"], "PARTIAL")
+            for flag, required in a.CODE_CONSENTS.items():
+                expected = required != consent_name
+                self.assertEqual(result["code_paths"][flag]["honoured"], expected)
+                self.assertEqual(a.enabled(flag, root=self.root, consent_path=cp), expected)
+        self.assertFalse(a.enabled("unknown"))
+        self.assertFalse(a.enabled([]))
+        self.assertEqual(a.code_path_status("unknown", full)["reason"], "UNKNOWN_CODE_PATH")
+        self.checkout(flags=False)
+        self.put(consent())
+        off = a.status(root=self.root, consent_path=cp)
+        self.assertEqual(off["autonomy"], "DISABLED")
+        self.assertTrue(all(v["reason"] == "CODE_PATH_DISABLED" for v in off["code_paths"].values()))
+        (self.root / a.POLICY_PATH).write_bytes(b"{}")
+        self.assertEqual(a.status(root=self.root, consent_path=cp)["autonomy"], "DISABLED")
+        self.assertFalse(a.enabled("autopilot", root=self.root, consent_path=cp))
+
+
+class ConsentTests(TempCase):
+    def test_absent_unresolved_unreadable_and_valid(self):
+        result = a.load_consent(self.path)
+        self.assertEqual(result["consent_reason"], "CONSENT_ABSENT")
+        self.assertTrue(result["consent_path_resolved"])
+        with mock.patch.object(a, "_consent_path", return_value=None):
+            self.assertEqual(a.load_consent(None)["consent_reason"], "CONSENT_PATH_UNRESOLVED")
+        with mock.patch.object(Path, "open", side_effect=PermissionError()):
+            self.assertEqual(a.load_consent(self.path)["consent_reason"], "CONSENT_UNREADABLE")
+        self.put(consent())
+        result = a.load_consent(self.path)
+        self.assertEqual(result["consent_sha256"], sha(self.path.read_bytes()))
+        self.assertTrue(all(v["granted"] for v in result["consents"].values()))
+        self.assertNotIn(str(self.path), json.dumps(result))
+
+    def test_stale_false_and_absent_entries(self):
+        doc = consent()
+        doc["consents"]["autopilot"]["statement_sha256"] = "0" * 64
+        doc["consents"]["network_capture"]["granted"] = False
+        del doc["consents"]["observed_launch"]
+        result = a.load_consent(self.put(doc))["consents"]
+        self.assertEqual(result["autopilot"], {"granted": False, "reason": "CONSENT_STATEMENT_CHANGED"})
+        self.assertEqual(result["network_capture"]["reason"], "CONSENT_NOT_GRANTED")
+        self.assertEqual(result["observed_launch"]["reason"], "CONSENT_ABSENT")
+        self.assertTrue(result["localization_admission"]["granted"])
+
+    def test_whole_file_malformed(self):
+        mutations = [lambda d: d.update(extra=1), lambda d: d.pop("schema"), lambda d: d.update(schema="wrong"),
+                     lambda d: d.update(consents=[]), lambda d: d["consents"].update(automated_review=d["consents"]["autopilot"])]
+        for field, values in {"granted": [1, "true", None], "at": ["", "x" * 65, None],
+                              "statement_sha256": ["A" * 64, "0" * 63, "0" * 64 + "\n", None]}.items():
+            for value in values:
+                mutations.append(lambda d, field=field, value=value: d["consents"]["autopilot"].update({field: value}))
+        mutations += [lambda d: d["consents"]["autopilot"].update(extra=1),
+                      lambda d: d["consents"]["autopilot"].pop("at")]
+        for mutation in mutations:
+            doc = consent()
+            mutation(doc)
+            result = a.load_consent(self.put(doc))
+            self.assertEqual(result["consent_reason"], "CONSENT_MALFORMED")
+            self.assertFalse(any(v["granted"] for v in result["consents"].values()))
+        for raw in (b"\xef\xbb\xbf" + canonical(consent()), b"\xff", b"x" * ((64 << 10) + 1),
+                    b'{"schema":1,"schema":2}', canonical(consent()).replace(b'"granted":true', b'"granted":true,"granted":true', 1)):
+            self.path.write_bytes(raw)
+            self.assertEqual(a.load_consent(self.path)["consent_reason"], "CONSENT_MALFORMED")
+
+    def test_known_folder_not_environment_and_non_windows(self):
+        with mock.patch.object(a.os, "name", "posix"), mock.patch.dict(os.environ, {"APPDATA": str(self.root)}):
+            self.assertIsNone(a._consent_path())
+        if os.name == "nt":
+            with mock.patch.dict(os.environ, {"APPDATA": str(self.root)}):
+                resolved = a._consent_path()
+            self.assertIsNotNone(resolved)
+            self.assertNotEqual(resolved, self.root / "SkyrimModOps/autonomy-consent.json")
+
+
+class ClassificationTests(unittest.TestCase):
+    def test_full_table_and_frozen_types(self):
+        base = a.Outcome("stage", 0, None, (), frozenset())
+        self.assertEqual(a.EXCLUDABLE, frozenset())
+        for code, kind, reason in ((0, "PASS", "EXIT_0"), (4, "DEFER", "EXIT_4"), (5, "HARD_STOP", "EXIT_5"),
+                                   (3, "FAIL", "NOT_EXCLUDABLE"), (-1, "HARD_STOP", "EXIT_OTHER"), (2, "HARD_STOP", "EXIT_OTHER")):
+            for mods in ((), ("mod",), ("a", "b")):
+                result = a.classify(replace(base, exit_code=code, mods=mods))
+                self.assertEqual(result, a.Verdict(kind, None, reason))
+        with mock.patch.object(a, "EXCLUDABLE", frozenset({("stage", "ALLOW")})):
+            self.assertEqual(a.classify(replace(base, exit_code=3, code="ALLOW", mods=("mod",))),
+                             a.Verdict("EXCLUDE", "mod", "EXCLUDABLE"))
+            for mods in ((), ("a", "b")):
+                self.assertEqual(a.classify(replace(base, exit_code=3, code="ALLOW", mods=mods)).reason, "NOT_EXCLUDABLE")
+        for fact in a.FACTS:
+            for code in (0, 3, 4, 5, 99):
+                self.assertEqual(a.classify(replace(base, exit_code=code, facts=frozenset({fact}))),
+                                 a.Verdict("HARD_STOP", None, "FACT:" + fact))
+        self.assertEqual(a.classify(replace(base, facts=a.FACTS)).reason, "FACT:" + sorted(a.FACTS)[0])
+        self.assertEqual(a.classify(replace(base, facts=a.FACTS | {"unknown"})).reason, "UNKNOWN_FACT")
+        for obj in (base, a.classify(base)):
+            with self.assertRaises(FrozenInstanceError):
+                obj.reason = "changed"
+
+    def test_type_violations_first(self):
+        base = a.Outcome("stage", 0, None, (), frozenset())
+        for value in (None, {}, "outcome", ("stage", 0)):
+            self.assertEqual(a.classify(value), a.Verdict("HARD_STOP", None, "TYPE_VIOLATION"))
+        cases = {"stage": [None, "", "x" * 65, 1], "exit_code": [True, False, 0.0, "0", None],
+                 "code": [True, "x" * 65, {}], "mods": [[], ("",), (1,), "mod"],
+                 "facts": [set(), [], frozenset({1})]}
+        for field, values in cases.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.assertEqual(a.classify(replace(base, **{field: value})).reason, "TYPE_VIOLATION")
+        self.assertEqual(a.classify(replace(base, code="", stage="x" * 64)).kind, "PASS")
+
+
+class LedgerTests(TempCase):
+    def ledger(self, **over):
+        kwargs = {"dependents": {"root": frozenset({"z", "b"}), "z": frozenset({"a"}), "b": frozenset({"a"})},
+                  "category_of": dict.fromkeys(("root", "a", "b", "z"), "needed") | {"spare": "other"},
+                  "required_categories": frozenset({"needed"}), "cap": 5}
+        kwargs.update(over)
+        return a.ExclusionLedger(self.path, **kwargs)
+
+    def test_sorted_transitive_diamond_missing_digest_and_reexclude(self):
+        ledger = self.ledger()
+        self.assertFalse(self.path.exists())
+        inputs = {"category_of": dict.fromkeys(("root", "a", "b", "z"), "needed") | {"spare": "other"},
+                  "dependents": {"root": ["b", "z"], "z": ["a"], "b": ["a"]}, "required_categories": ["needed"]}
+        self.assertEqual(ledger.inputs_sha256, sha(canonical(inputs)))
+        empty = {"schema": a.LEDGER_SCHEMA, "inputs_sha256": sha(canonical(inputs)), "entries": []}
+        self.assertEqual(ledger.ledger_digest(), (sha(canonical(empty)), 0))
+        self.assertEqual(ledger.status(), "OK")
+        self.assertEqual(ledger.exclude("root", "unavailable"), ["root", "a", "b", "z"])
+        doc = json.loads(self.path.read_bytes())
+        self.assertEqual([r["seq"] for r in doc["entries"]], list(range(4)))
+        for row in doc["entries"][1:]:
+            self.assertEqual((row["reason"], row["cascaded_from"]), ("cascade:root", "root"))
+        self.assertEqual(ledger.ledger_digest(), (doc["self_sha256"], 4))
+        self.assertEqual(self.ledger().ledger_digest(), ledger.ledger_digest())
+        self.assertEqual(ledger.status(), "COVERAGE_LOST")
+        for mod in ("root", "a"):
+            with self.assertRaises(ValueError):
+                ledger.exclude(mod, "again")
+        ledger.exclude("spare", "last")
+        self.assertEqual(ledger.status(), "NOTHING_ELIGIBLE")
+
+    def test_skip_prior_cascade_cycles_and_status_precedence(self):
+        ledger = self.ledger()
+        ledger.exclude("a", "first")
+        self.assertEqual(ledger.exclude("root", "next"), ["root", "b", "z"])
+        self.assertEqual(self.ledger().ledger_digest(), ledger.ledger_digest())
+        other = self.root / "cycle.json"
+        cyclic = a.ExclusionLedger(other, dependents={"a": frozenset({"b"}), "b": frozenset({"a"})},
+                                   category_of={"a": "cat", "b": "cat"}, required_categories=frozenset({"cat"}), cap=2)
+        self.assertEqual(cyclic.exclude("b", "root"), ["b", "a"])
+        self.assertEqual(cyclic.status(), "NOTHING_ELIGIBLE")
+        self.assertEqual(a.ExclusionLedger(self.root / "empty", dependents={}, category_of={},
+                         required_categories=frozenset(), cap=1).status(), "NOTHING_ELIGIBLE")
+
+    def test_cap_records_nothing_and_write_failure_keeps_memory(self):
+        ledger = self.ledger(cap=3)
+        before = ledger.ledger_digest()
+        with self.assertRaises(a.CapReached):
+            ledger.exclude("root", "too many")
+        self.assertFalse(self.path.exists())
+        self.assertEqual(ledger.ledger_digest(), before)
+        ledger.exclude("spare", "one")
+        before, raw = ledger.ledger_digest(), self.path.read_bytes()
+        with self.assertRaises(a.CapReached):
+            ledger.exclude("root", "still too many")
+        self.assertEqual((ledger.ledger_digest(), self.path.read_bytes()), (before, raw))
+        for target in ("fsync", "replace"):
+            with mock.patch.object(a.os, target, side_effect=OSError("write failure")):
+                with self.assertRaises(OSError):
+                    ledger.exclude("a", "failed")
+            self.assertEqual((ledger.ledger_digest(), self.path.read_bytes()), (before, raw))
+        ledger.exclude("a", "successful retry")
+        self.assertEqual(self.ledger(cap=3).ledger_digest(), ledger.ledger_digest())
+
+    def test_invalid_inputs_and_exclude(self):
+        for kwargs in ({"dependents": {"foreign": frozenset()}}, {"dependents": {"root": frozenset({"foreign"})}},
+                       {"required_categories": frozenset({"foreign"})}, {"cap": True}, {"cap": 0}, {"cap": 501},
+                       {"category_of": []}, {"dependents": {"root": []}}, {"required_categories": set()}):
+            with self.assertRaises(ValueError):
+                self.ledger(**kwargs)
+        ledger = self.ledger()
+        for mod, reason in (("foreign", "x"), ([], "x"), ("root", ""), ("root", "x" * 501), ("root", 1)):
+            with self.assertRaises(ValueError):
+                ledger.exclude(mod, reason)
+        self.assertEqual(ledger.ledger_digest()[1], 0)
+
+    def test_every_load_invariant_even_with_recomputed_checksum(self):
+        self.ledger().exclude("root", "why")
+        valid = json.loads(self.path.read_bytes())
+        mutations = [lambda d: d.update(extra=1), lambda d: d.pop("entries"), lambda d: d.update(schema="wrong"),
+                     lambda d: d.update(entries={}), lambda d: d["entries"][0].update(extra=1),
+                     lambda d: d["entries"][0].pop("mod"), lambda d: d["entries"][0].update(mod="foreign"),
+                     lambda d: d["entries"][1].update(mod="root"), lambda d: d["entries"][0].update(mod=[]),
+                     lambda d: d["entries"][0].update(reason=""), lambda d: d["entries"][0].update(reason="x" * 501),
+                     lambda d: d["entries"][0].update(reason=1), lambda d: d["entries"][1].update(reason="wrong cascade"),
+                     lambda d: d["entries"][0].update(cascaded_from="root"),
+                     lambda d: d["entries"][0].update(cascaded_from="z"),
+                     lambda d: d["entries"][2].update(cascaded_from="a", reason="cascade:a"),
+                     lambda d: d["entries"][1].update(cascaded_from=[]),
+                     lambda d: d["entries"][0].update(seq=True), lambda d: d["entries"][0].update(seq=1),
+                     lambda d: d["entries"][0].update(seq=0.0), lambda d: d["entries"].pop(),
+                     lambda d: d.update(inputs_sha256="0" * 64)]
+        for i, mutation in enumerate(mutations):
+            with self.subTest(i=i):
+                doc = copy.deepcopy(valid)
+                mutation(doc)
+                doc["self_sha256"] = sha(canonical({k: v for k, v in doc.items() if k != "self_sha256"}))
+                self.put(doc)
+                with self.assertRaises(a.LedgerCorrupt):
+                    self.ledger()
+        self.put(valid)
+        with self.assertRaises(a.LedgerCorrupt):
+            self.ledger(cap=3)
+        with self.assertRaises(a.LedgerCorrupt):
+            self.ledger(required_categories=frozenset())
+        for raw in (b"\xef\xbb\xbf" + canonical(valid), b"\xff", b" " * ((4 << 20) + 1), b"[" * 1500,
+                    canonical(valid).replace(b'"seq":0', b'"seq":0,"seq":0'),
+                    canonical(valid | {"self_sha256": "0" * 64}), canonical(valid | {"self_sha256": True})):
+            self.path.write_bytes(raw)
+            with self.assertRaises(a.LedgerCorrupt):
+                self.ledger()
+        with mock.patch.object(Path, "open", side_effect=PermissionError()):
+            with self.assertRaises(a.LedgerCorrupt):
+                self.ledger()
+
+
+class ReviewGateTests(TempCase):
+    def test_candidate_review_accepts_then_refuses_review_kind(self):
+        bridge = modops.toolkit_sibling("candidate_review")
+        c = cand("example", ["weather"])
+        doc = catalogue([c], qualification="unreviewed")
+        doc["catalogue"].update(reviewed_on="unknown", evidence=["synthetic provenance"])
+        source = self.put(doc, self.root / "source.json")
+        inherited = catalogue([c], qualification="owner-reviewed")
+        inherited["catalogue"]["evidence"] = ["synthetic provenance"]
+        provenance = self.put(inherited, self.root / "provenance.json")
+        evidence = self.root / "evidence.txt"
+        evidence.write_bytes(b"Synthetic review, not real approval.")
+        replacement = copy.deepcopy(c)
+        for field in ("rights", "runtime", "skse", "resources", "ranking"):
+            replacement[field]["evidence"] = []
+        review = {"schema": bridge.SCHEMA, "id": "review", "catalogue_sha256": sha(source.read_bytes()),
+                  "catalogue_id": "reviewed-example", "reviewer": "synthetic test", "reviewed_on": "2026-09-29",
+                  "owner_review_attested": True,
+                  "evidence": [{"id": name, "path": path.name, "bytes": len(path.read_bytes()),
+                                "sha256": sha(path.read_bytes()), "kind": kind}
+                               for name, path, kind in (("evidence", evidence, "review-document"),
+                                                        ("provenance", provenance, "reviewed-catalogue"))],
+                  "candidates": [{"id": c["id"], "source_row_sha256": bridge.row_hash(modops, c),
+                                  "provenance": "provenance", "candidate": replacement,
+                                  "topics": {topic: {"references": ["evidence"], "assessment": "Synthetic test declaration"}
+                                             for topic in bridge.TOPICS}}]}
+        review_path = self.put(review)
+        outputs = []
+        args = types.SimpleNamespace(candidates=str(source), review=str(review_path), evidence_root=str(self.root),
+                                     out=str(self.root / "output.json"), candidate_review_guard=lambda: None,
+                                     write_out=outputs.append)
+        with contextlib.redirect_stdout(io.StringIO()):
+            bridge.run(modops, args)
+            self.assertEqual(outputs[0]["catalogue"]["qualification"], "owner-reviewed")
+            review["review_kind"] = "automated-policy"
+            self.put(review)
+            with self.assertRaisesRegex(modops.ModopsError, r"unknown.*review_kind") as caught:
+                bridge.run(modops, args)
+            self.assertEqual(caught.exception.code, "PLAN_INPUT_INVALID")
+        self.assertEqual(len(outputs), 1)
+
+    def test_artifact_intake_accepts_then_refuses_review_kind(self):
+        # Exercise the real review validator and byte-binding reader. Synthetic source
+        # audit/package observations replace unrelated MO2/package work, not review gates.
+        bridge = modops.toolkit_sibling("artifact_intake")
+        evidence = self.root / "evidence.txt"
+        evidence.write_bytes(b"synthetic review declarations")
+        ref = "sha256:" + sha(evidence.read_bytes())
+        base = catalogue([cand("base", ["weather"])], qualification="owner-reviewed")
+        base["catalogue"]["evidence"] = [ref]
+        addon = cand("addon", ["extra"], deps=[dep("base")])
+        def refs(node):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key == "evidence":
+                        node[key] = [ref]
+                    else:
+                        refs(value)
+            elif isinstance(node, list):
+                for value in node:
+                    refs(value)
+        refs(addon)
+        generated = catalogue([addon], qualification="unreviewed")
+        base_path = self.put(base, self.root / "base.json")
+        req_path = self.put(request(["weather"]), self.root / "request.json")
+        receipt = {"inputs": {"request": {"sha256": sha(req_path.read_bytes())},
+                              "candidates": {"sha256": sha(base_path.read_bytes())}}}
+        receipt_path = self.put(receipt, self.root / "receipt.json")
+        manifest = self.put({"schema": bridge.LOCAL_V1}, self.root / "manifest.json")
+        generated_sha = sha(canonical(generated))
+        review = {"schema": bridge.REVIEW, "id": "review", "reviewer": "synthetic test", "reviewed_on": "2026-01-01",
+                  "scope": "separate-new-game-catalogue-declarations", "artifact_sha256": sha(manifest.read_bytes()),
+                  "generated_catalogue_sha256": generated_sha, "source_catalogue_sha256": sha(base_path.read_bytes()),
+                  "source_receipt_sha256": sha(receipt_path.read_bytes()), "request_sha256": sha(req_path.read_bytes()),
+                  "selected_ids": ["base", "addon"], "evidence": [{"file": evidence.name, "sha256": sha(evidence.read_bytes())}],
+                  "combined_evidence": [ref], "candidates": [{"id": "addon", "facts": {k: addon[k] for k in bridge.FACTS}}]}
+        review_path = self.put(review)
+        args = types.SimpleNamespace(namespace="test", review=str(review_path), candidates=str(base_path), request=str(req_path),
+                                     receipt=str(receipt_path), artifact_root=str(self.root), out_root=str(self.root / "out"),
+                                     execute=False, semantic_guard=lambda: None, audit_hash_budget=[128 << 20],
+                                     admission_manifest_sha256=sha(manifest.read_bytes()))
+        context = {"receipt_sha256": sha(receipt_path.read_bytes()), "doc": {"auditor": {"sha256": sha(Path(modops.__file__).read_bytes())}},
+                   "verified": [{"id": "base"}], "snapshot": {}}
+        package = (generated, {"sha256": generated_sha}, {"addon": addon}, [], {"addon": {"base"}}, [])
+        stage = modops.StageReport("admit-generated-artifact")
+        with mock.patch.object(bridge, "audit", return_value=context), mock.patch.object(bridge, "package_inputs", return_value=package), \
+                mock.patch.object(modops.toolkit_sibling("admission_continuation"), "successor", return_value=None), \
+                mock.patch.object(modops.toolkit_sibling("trial_localization"), "publish"), \
+                mock.patch.object(modops, "report", return_value=stage), contextlib.redirect_stdout(io.StringIO()):
+            args.admission_review_sha256 = sha(review_path.read_bytes())
+            bridge.run(modops, args)
+            self.assertEqual(stage.sections["artifact_admission"]["status"], "PLANNED")
+            review["review_kind"] = "automated-policy"
+            self.put(review)
+            args.admission_review_sha256 = sha(review_path.read_bytes())  # avoid a vacuous REVIEW_CHANGED refusal
+            with self.assertRaisesRegex(modops.ModopsError, r"unknown.*review_kind") as caught:
+                bridge.run(modops, args)
+            self.assertEqual(caught.exception.code, "PLAN_INPUT_INVALID")
+
+
+class StatementPinTests(unittest.TestCase):
+    def test_consent_statements_are_the_pinned_r5_literals(self):
+        self.assertEqual({name: sha(text.encode("utf-8")) for name, text in a.CONSENT_STATEMENTS.items()}, STATEMENT_SHA256)
+
+
+class CommandTests(TempCase):
+    S = modops.toolkit_sibling("autonomy")  # the module instance the command actually uses
+
+    def test_isolated_python_subprocess_loads_the_bundled_sibling(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+        env["MODOPS_NO_MODEL_CONFIG"] = "1"
+        done = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools" / "modops.py"), "autonomy-status"], cwd=str(self.root),
+                              env=env, capture_output=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertTrue(done.stdout.replace(b"\r\n", b"\n").endswith(b"AUTONOMY=DISABLED\n"))
+    def cli(self, args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = run(args)
+        return code, out.getvalue()
+
+    def test_default_cli_readonly_relative_path_digest_and_optional_json_report(self):
+        with mock.patch.object(self.S, "_consent_path", return_value=None):
+            code, text = self.cli(["autonomy-status"])
+            self.assertEqual(code, 0)
+            self.assertTrue(text.endswith("AUTONOMY=DISABLED\n"))
+            doc = json.loads(text.rsplit("AUTONOMY=", 1)[0])
+            self.assertEqual(doc["policy_path"], "config/autonomy-policy.json")
+            self.assertIn("amendment_section_sha256", doc)
+            self.assertFalse(doc["amendment_bound"])
+            self.assertNotIn(str(ROOT), text)
+            self.assertIn("unsigned HEAD commit", text)
+            self.assertIn("procedural record", text)
+            report = self.root / "report.json"
+            code, text = self.cli(["--report", str(report), "autonomy-status", "--json", str(self.path)])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(self.path.read_bytes()), json.loads(report.read_bytes())["autonomy"])
+
+    def test_invalid_missing_unreadable_policy_cli_exit_two(self):
+        for error in ("POLICY_INVALID", "POLICY_MISSING", "POLICY_UNREADABLE"):
+            with mock.patch.object(self.S, "load_policy", side_effect=self.S.AutonomyPolicyError(error, "test refusal")), \
+                    mock.patch.object(self.S, "_consent_path", return_value=None):
+                code, text = self.cli(["autonomy-status"])
+            self.assertEqual(code, 2)
+            self.assertTrue(text.endswith("AUTONOMY=DISABLED\n"))
+            self.assertIn(error, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

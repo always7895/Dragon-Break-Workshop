@@ -113,7 +113,7 @@ def toolkit_sibling(name):
     """Load only a named bundled sibling, even under embedded Python's isolated ._pth."""
     import importlib.util
     if name not in ("nexus_mcp", "semantic_patch", "candidate_sources", "candidate_research", "candidate_review", "trial_localization", "artifact_intake",
-                    "container_layer", "localization_binary", "localization_inline", "localization_inline_intent", "generation_native", "generation_output", "generation_execution", "generation_package", "generation_host", "native_admission", "native_archive", "native_intent", "admission_continuation", "font_coverage", "trial_qa_native"):
+                    "container_layer", "localization_binary", "localization_inline", "localization_inline_intent", "generation_native", "generation_output", "generation_execution", "generation_package", "generation_host", "native_admission", "native_archive", "native_intent", "admission_continuation", "font_coverage", "trial_qa_native", "autonomy"):
         raise ValueError("unsupported toolkit sibling")
     path = Path(__file__).resolve().with_name(name + ".py")
     module_key = "_modops_bundled_" + name
@@ -27053,6 +27053,21 @@ def utf8_streams() -> None:
             pass
 
 
+def cmd_autonomy_status(args):
+    autonomy = toolkit_sibling("autonomy")  # embedded Python's isolated ._pth: never a bare import
+    result = autonomy.status()
+    report().sections["autonomy"] = result
+    if args.json:
+        write_json(Path(args.json), result)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print("AUTONOMY=" + result["autonomy"])
+    if result["policy_error"]:
+        report().add(result["policy_error"]["code"], "warn", "autonomy policy", result["policy_error"]["detail"])
+        report().skipped = True  # invalid policy: no enablement; preserve the CLI's usage-error exit 2
+        return 2
+    return 0
+
+
 def main(argv=None):
     utf8_streams()
     apply_model_config()  # the launcher's model choice, unless the environment names a model
@@ -27550,6 +27565,8 @@ def main(argv=None):
     p.add_argument("--only", nargs="*", help="restore only these mods"); p.add_argument("--force", action="store_true")
     p.add_argument("--allow-incomplete", action="store_true", help="restore a mod even when its backup lacks some files")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_restore_local)
+    p = sub.add_parser("autonomy-status", help="read-only autonomy policy, unsigned-HEAD binding and consent status")
+    p.add_argument("--json", help="also write the status JSON here"); p.set_defaults(func=cmd_autonomy_status)
     p = sub.add_parser("status"); p.add_argument("--cycle", help="cycle.json of the open update cycle")
     p.add_argument("--qa-profile"); p.add_argument("--formal-profile"); p.set_defaults(func=cmd_status)
     p = sub.add_parser("next"); p.add_argument("--cycle", help="cycle.json of the open update cycle"); p.set_defaults(func=cmd_next)
