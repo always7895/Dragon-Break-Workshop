@@ -127,7 +127,7 @@ def file_successor(args: dict) -> dict:
     return {"installed": brief(mine), "successor": brief(picked), "basis": why, "author_chain": chain, "note": note}
 
 
-def identify_archive(args: dict) -> dict:
+def identify_archive(args: dict, *, query_fn=None) -> dict:
     md5, path = args.get("md5"), args.get("path")
     if (md5 is None) == (path is None):
         raise ToolError("give exactly one of md5 or path")
@@ -142,7 +142,7 @@ def identify_archive(args: dict) -> dict:
         md5 = digest.hexdigest()
     if not isinstance(md5, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", md5):
         raise ToolError("md5 must be 32 hex digits")
-    data = modops.nexus_query(
+    data = (query_fn or modops.nexus_query)(
         "query($md5: String!) { fileHash(md5: $md5) { fileName fileSize gameId modFile { fileId name version category modId mod { name } } } }",
         {"md5": md5.lower()})
     hits = [h for h in data.get("fileHash") or [] if str(h.get("gameId")) == str(modops.NEXUS_GAME_ID)]

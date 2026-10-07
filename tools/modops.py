@@ -113,7 +113,7 @@ def toolkit_sibling(name):
     """Load only a named bundled sibling, even under embedded Python's isolated ._pth."""
     import importlib.util
     if name not in ("nexus_mcp", "semantic_patch", "candidate_sources", "candidate_research", "candidate_review", "trial_localization", "artifact_intake",
-                    "container_layer", "localization_binary", "localization_inline", "localization_inline_intent", "generation_native", "generation_output", "generation_execution", "generation_package", "generation_host", "native_admission", "native_archive", "native_intent", "admission_continuation", "font_coverage", "trial_qa_native", "autonomy", "autonomy_supply", "autonomy_synth"):
+                    "container_layer", "localization_binary", "localization_inline", "localization_inline_intent", "generation_native", "generation_output", "generation_execution", "generation_package", "generation_host", "native_admission", "native_archive", "native_intent", "admission_continuation", "font_coverage", "trial_qa_native", "autonomy", "autonomy_supply", "autonomy_synth", "autopilot"):
         raise ValueError("unsupported toolkit sibling")
     path = Path(__file__).resolve().with_name(name + ".py")
     module_key = "_modops_bundled_" + name
@@ -927,6 +927,65 @@ def cmd_skse_scan(args):
 
 
 # ---------------------------------------------------------------- nexus-check
+
+def nexus_query_once(query, variables=None, *, timeout, max_bytes=1 << 20):
+    """One credential-free HTTP attempt, no redirect/retry; return (wire bytes, JSON envelope).
+
+    The coordinator owns retries and durable accounting. Refusals carry response_bytes
+    (including partial/error bodies) and retryable; only transport failures retry.
+    max_bytes is a strict read ceiling, not a Content-Length trust assertion.
+    """
+    if not 0 < timeout <= 600 or type(max_bytes) is not int or not 1 <= max_bytes <= 16 << 20:
+        raise ValueError("invalid Nexus attempt bounds")
+    request = urllib.request.Request(NEXUS_API, data=json.dumps({"query": query, "variables": variables or {}}).encode("utf-8"),
+                                    headers={"Content-Type": "application/json", "User-Agent": "skyrim-modops/1"})
+    opener = urllib.request.build_opener(_NoRedirect)
+    chunks, size, response, status = [], 0, None, None
+    deadline = time.monotonic() + timeout
+    def refuse(code, retryable=False):
+        exc = ModopsError(code, "bounded Nexus metadata attempt refused", "DEFER")
+        exc.response_bytes, exc.retryable = size, retryable
+        raise exc
+    try:
+        try:
+            response = opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            response = exc  # Count error-body bytes too; HTTP failures are not transport retries.
+        status = response.code
+        while size < max_bytes:
+            if time.monotonic() >= deadline:
+                refuse("NEXUS_TRANSPORT", True)
+            try:
+                block = response.read(min(65536, max_bytes - size))
+            except http.client.IncompleteRead as exc:
+                size += len(exc.partial)
+                refuse("NEXUS_TRANSPORT", status == 200)
+            if not block:
+                break
+            size += len(block)
+            chunks.append(block)
+        exhausted = any(response.headers.get(k, "").strip() == "0" for k in
+                        ("x-ratelimit-remaining", "x-rl-remaining", "x-rl-hourly-remaining", "x-rl-daily-remaining"))
+        if status == 429 or exhausted:
+            refuse("NEXUS_RATE_LIMIT")
+        if size >= max_bytes:
+            refuse("NEXUS_RESPONSE_LIMIT")  # At the ceiling, refuse rather than read an unbudgeted extra byte.
+        if status != 200:
+            refuse("NEXUS_HTTP")
+        wire = b"".join(chunks)
+        try:
+            value = toolkit_sibling("autonomy")._decode(wire)
+        except (ValueError, UnicodeError, RecursionError):
+            refuse("NEXUS_JSON_INVALID")
+        if not isinstance(value, dict) or value.get("errors") or not isinstance(value.get("data"), dict):
+            refuse("NEXUS_GRAPHQL_INVALID")
+        return wire, value
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
+        refuse("NEXUS_TRANSPORT", status is None or status == 200)
+    finally:
+        if response is not None:
+            response.close()
+
 
 def nexus_query(query: str, variables: dict | None = None) -> dict:
     body = {"query": query} | ({"variables": variables} if variables else {})
@@ -11869,7 +11928,7 @@ def plan_candidates(data) -> tuple[dict, dict]:
     return cat, by_id
 
 
-def plan_request(data) -> dict:
+def plan_request(data, automated: bool = False) -> dict:
     _pv_obj(data, "request", ("schema", "game_runtime", "target_resolution", "required_categories", "optional_categories",
                               "optional_dependencies", "pins", "exclude", "budgets", "search_limit"), ("exact_selection",))
     if data["schema"] != NEW_PLAN_REQUEST:
@@ -11878,7 +11937,10 @@ def plan_request(data) -> dict:
     res = _pv_obj(data["target_resolution"], "request.target_resolution", ("width", "height"))
     for key in ("width", "height"):
         _pv_int(res[key], f"request.target_resolution.{key}", 1, 100000)
-    _pv_list(data["required_categories"], "request.required_categories", 256, _pv_id, 1)
+    # Only the separately qualified automated path may replace category coverage with an exact non-empty set.
+    # exact_selection is still fully validated below; a present but empty/malformed value never opens this gate.
+    _pv_list(data["required_categories"], "request.required_categories", 256, _pv_id,
+             0 if automated is True and "exact_selection" in data else 1)
     _pv_list(data["optional_categories"], "request.optional_categories", 256, _pv_id)
     if set(data["required_categories"]) & set(data["optional_categories"]):
         _pv_fail("request", "a category is either required or optional")
@@ -12202,36 +12264,20 @@ def plan_search(cands: dict, slots: list, slot_options: list, obligations: dict,
     return result
 
 
-def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings: dict, target: dict | None = None) -> dict:
-    """The modops.new-modlist-plan.v1 document for validated inputs. Pure and deterministic: the same input bytes and
-    planner give the same plan bytes. A plan never authorizes acquisition or install; BLOCKED plans select nothing."""
-    automated = catalogue["qualification"] == "automated-policy"
-    ranking_order = NEW_PLAN_AUTOMATED_RANK if automated else NEW_PLAN_RANK
-    if automated:
-        # Excluded identities retain category/pin/exclude membership, but never acquire invented safety facts.
+def plan_eligibility(catalogue: dict, cands: dict, req: dict, *, details: bool = False) -> dict | tuple:
+    """Pure eligibility for validated inputs, including excluded automated identities and dependency propagation.
+
+    The public result maps each ID to ordered reason codes (empty means eligible). The planner uses details=True
+    to retain the original reason text, dependency obligations and skipped-option explanations byte for byte;
+    both callers therefore use the same analysis, not parallel implementations. Conflicts and aggregate budgets
+    remain selection constraints, not individual eligibility reasons.
+    """
+    if catalogue["qualification"] == "automated-policy":
         cands = dict(cands)
         for row in catalogue["excluded_rows"]:
             cands[row["id"]] = {k: row[k] for k in ("id", "family", "categories")} | {"excluded": row["code"]}
-    blocked = []
-
-    def block(code, detail):
-        blocked.append({"code": code, "detail": detail})
-    if catalogue["qualification"] == "unreviewed":
-        block("CATALOGUE_UNREVIEWED", "discovery metadata is not a reviewed replacement or installation decision")
-    budgets = req["budgets"]
-    for key, have in (("vram_mib", hw["vram_mib"]), ("ram_mib", hw["ram_mib"]), ("disk_mib", hw["disk_free_mib"])):
-        if budgets[key] > have:
-            block("BUDGET_EXCEEDS_HARDWARE", f"the {key} budget {budgets[key]} is more than the hardware's {have}")
-    for p in req["pins"]:
-        if p["candidate"] not in cands or p["category"] not in cands[p["candidate"]]["categories"]:
-            block("PIN_INVALID", f"{p['candidate']} is not a catalogue candidate for {p['category']}")
-    for key, code in (("exclude", "EXCLUDE_UNKNOWN"), ("optional_dependencies", "OPTIONAL_UNKNOWN")):
-        for cid in req[key]:
-            if cid not in cands:
-                block(code, f"{cid} is not in the catalogue")
     wanted_optional = set(req["optional_dependencies"])
     exact = set(req["exact_selection"]) if "exact_selection" in req else None
-
     reasons, obligations, optional_skipped = {}, {}, {}
     for cid, c in sorted(cands.items()):
         reasons[cid] = plan_static_reasons(c, req)
@@ -12263,18 +12309,9 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
                 continue
             obligations[cid].append({"index": j, "kind": dep["kind"], "alts": alts})
 
-    def rank(cid):
-        if automated:
-            r = cands[cid]["ranking"]
-            return (0 if r["compatibility_recorded"] else 1, r["recorded_conflicts"],
-                    {"official": 0, "community": 1, "none": 2}[r["zh_tw_evidence"]])
-        return tuple(-cands[cid]["ranking"][k] for k in NEW_PLAN_RANK)
-
-    def ranked(ids):
-        return sorted(ids, key=lambda i: (rank(i), i))
-
     def eligible_alts(alts):
-        return ranked(a for a in alts if not reasons[a])
+        # The eligibility pass only tests emptiness or a sole witness; ranking cannot affect either.
+        return [a for a in alts if not reasons[a]]
 
     changed = True
     while changed:  # an ineligible dependency or a dependency loop without alternative makes its dependents ineligible
@@ -12307,6 +12344,53 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
             if indeg[cid]:
                 reasons[cid].append("DEPENDENCY_CYCLE: its required dependencies without an alternative form or lead into a cycle")
                 changed = True
+    if details:
+        return reasons, obligations, optional_skipped
+    return {cid: [reason.split(":", 1)[0] for reason in why] for cid, why in reasons.items()}
+
+
+def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings: dict, target: dict | None = None) -> dict:
+    """The modops.new-modlist-plan.v1 document for validated inputs. Pure and deterministic: the same input bytes and
+    planner give the same plan bytes. A plan never authorizes acquisition or install; BLOCKED plans select nothing."""
+    automated = catalogue["qualification"] == "automated-policy"
+    ranking_order = NEW_PLAN_AUTOMATED_RANK if automated else NEW_PLAN_RANK
+    if automated:
+        # Excluded identities retain category/pin/exclude membership, but never acquire invented safety facts.
+        cands = dict(cands)
+        for row in catalogue["excluded_rows"]:
+            cands[row["id"]] = {k: row[k] for k in ("id", "family", "categories")} | {"excluded": row["code"]}
+    blocked = []
+
+    def block(code, detail):
+        blocked.append({"code": code, "detail": detail})
+    if catalogue["qualification"] == "unreviewed":
+        block("CATALOGUE_UNREVIEWED", "discovery metadata is not a reviewed replacement or installation decision")
+    budgets = req["budgets"]
+    for key, have in (("vram_mib", hw["vram_mib"]), ("ram_mib", hw["ram_mib"]), ("disk_mib", hw["disk_free_mib"])):
+        if budgets[key] > have:
+            block("BUDGET_EXCEEDS_HARDWARE", f"the {key} budget {budgets[key]} is more than the hardware's {have}")
+    for p in req["pins"]:
+        if p["candidate"] not in cands or p["category"] not in cands[p["candidate"]]["categories"]:
+            block("PIN_INVALID", f"{p['candidate']} is not a catalogue candidate for {p['category']}")
+    for key, code in (("exclude", "EXCLUDE_UNKNOWN"), ("optional_dependencies", "OPTIONAL_UNKNOWN")):
+        for cid in req[key]:
+            if cid not in cands:
+                block(code, f"{cid} is not in the catalogue")
+    wanted_optional = set(req["optional_dependencies"])
+    reasons, obligations, optional_skipped = plan_eligibility(catalogue, cands, req, details=True)
+
+    def rank(cid):
+        if automated:
+            r = cands[cid]["ranking"]
+            return (0 if r["compatibility_recorded"] else 1, r["recorded_conflicts"],
+                    {"official": 0, "community": 1, "none": 2}[r["zh_tw_evidence"]])
+        return tuple(-cands[cid]["ranking"][k] for k in NEW_PLAN_RANK)
+
+    def ranked(ids):
+        return sorted(ids, key=lambda i: (rank(i), i))
+
+    def eligible_alts(alts):
+        return ranked(a for a in alts if not reasons[a])
 
     pins = {p["category"]: p["candidate"] for p in req["pins"]}
     slots = [(cat, True) for cat in req["required_categories"]] + [(cat, False) for cat in req["optional_categories"]]
@@ -12717,7 +12801,7 @@ def automated_plan_context(args, catalogue_bytes, data, binding, *, audit=False)
     syn = toolkit_sibling("autonomy_synth")
     request_bytes = read_input(args.request, "request")
     req, request_binding = plan_input(args.request, "request", data=request_bytes)
-    req = plan_request(req)
+    req = plan_request(req, automated=True)
     facts_bytes = read_input(args.facts, "facts")
     facts, facts_binding = plan_input(args.facts, "facts", allow_null=True, data=facts_bytes)
     source_inputs, sources = [("autonomy policy", policy_path)], {}

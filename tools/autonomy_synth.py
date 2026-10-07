@@ -293,7 +293,9 @@ def request_input(v):
     obj(v["target_resolution"], ("width", "height"))
     for n in v["target_resolution"].values():
         integer(n, 1, 100000)
-    for k, cap, minimum in (("required_categories", 256, 1), ("optional_categories", 256, 0),
+    # This validator is only for automated-policy synthesis. An exact selection replaces required categories,
+    # but still has to pass its own non-empty/unique-ID validation below.
+    for k, cap, minimum in (("required_categories", 256, 0 if "exact_selection" in v else 1), ("optional_categories", 256, 0),
                             ("optional_dependencies", 1024, 0), ("exclude", 1024, 0), ("exact_selection", 5000, 1)):
         if k in v:
             sequence(v[k], ident, cap, minimum)

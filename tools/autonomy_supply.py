@@ -485,7 +485,7 @@ def defender_scan(path, *, runner=None, timeout=900, delete_on_threat=False):
     return out
 
 
-def gate(row, path, research, policy, *, deps):
+def gate(row, path, research, policy, *, deps, acquisition_route=None):
     """deps supplies identify, runner, lister, bsa_reader, limits, work and optional stage_hook.
 
     Hooks are for deterministic fault injection, not production judgement. S3 must
@@ -513,7 +513,8 @@ def gate(row, path, research, policy, *, deps):
             return stop({"reasons": [v for v in r["evidence"] if v != "NEVER_REDISTRIBUTE"]})
         source = _obj(_obj(row).get("source"))
         route = _obj(source.get("retrieval"))
-        stage("route", lambda: {"route": route.get("route"), "quarantine": bool(quarantine(path))})
+        stage("route", lambda: {"route": route.get("route"), "quarantine": bool(quarantine(path))}
+              | ({"acquisition_route": acquisition_route} if acquisition_route is not None else {}))
         before = stage("hash", lambda: hash_archive(path, max_bytes))
         out["facts"].update(before)
         expected = source.get("sha256")
