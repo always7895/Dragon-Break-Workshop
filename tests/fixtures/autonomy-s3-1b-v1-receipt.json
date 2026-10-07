@@ -1,0 +1,219 @@
+{
+ "schema": "modops.new-modlist-install.v1",
+ "stage": "install",
+ "status": "COMPLETE",
+ "runtime_ready": false,
+ "accepted": false,
+ "install_id": "251932f91029",
+ "attempt": "attempt-20261007T000000Z-00000000",
+ "trial": "Golden Trial",
+ "target": {
+  "mo2": "MO2",
+  "prestate_mod_folders": []
+ },
+ "plan": {
+  "plan_id": "ca31681162e37aa52b0d0af0b02c0eaf5285492ee5e5920a08b3a92d6fd623c4",
+  "bytes": 9769,
+  "sha256": "18372857feae091fce5f17bc59675ad786008b10c2566ad9098649c41a88ed1f"
+ },
+ "manifest": {
+  "bytes": 4789,
+  "sha256": "5cfd2f8da883f5b45e8ec2a636a6a5fcc90861390baa31869b7c7e146c1c7407"
+ },
+ "inputs": {
+  "candidates": {
+   "file": "candidates.json",
+   "bytes": 10417,
+   "sha256": "a69fc3b5b686c6553272f5dad9a50622871f02c30e546fe72a64d1cb1c4e8d2b"
+  },
+  "request": {
+   "file": "request.json",
+   "bytes": 444,
+   "sha256": "29491745fd2610f437bdecdb6eef945c0b7fd1ae31e9a22c5ace08775f2cf40d"
+  },
+  "hardware": {
+   "file": "hardware.json",
+   "bytes": 254,
+   "sha256": "10dda68fa30e8d4a938f47e46cbe2d4d5446fa4aecb89902ed60e0bee3983242"
+  }
+ },
+ "installer": {
+  "command": "install-new-modlist",
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "catalogue": {
+  "id": "synthetic-test",
+  "qualification": "owner-reviewed",
+  "reviewed_on": "2026-09-29"
+ },
+ "profile": {
+  "name": "Golden Trial -nm-251932f91029",
+  "dir_id": [
+   0,
+   99
+  ],
+  "local_saves": true,
+  "local_settings": true,
+  "ini_files": [],
+  "inventory": {
+   "dirs": [
+    "saves"
+   ],
+   "files": {
+    "loadorder.txt": [
+     131,
+     "9649c8722c0debf46f205e706d45bd50cc40cb9abbc1aad249988e7c0cd22292"
+    ],
+    "modlist.txt": [
+     168,
+     "2d82f7db57c71fa196450592c27f982c34be8371eb1aa839c7dd24a61bd693c1"
+    ],
+    "plugins.txt": [
+     59,
+     "9962fbb07e4c40c4c39b6fe7cedf3f1527cdda5ad0a60d7d53a872b5ae52812d"
+    ],
+    "settings.ini": [
+     84,
+     "40196cc186af865412c5ef0f629355ad7bf96dcc61907d41df8c00ebfaf2c7fb"
+    ]
+   }
+  }
+ },
+ "mods": [
+  {
+   "id": "ex.lib-core",
+   "name": "Example ex.lib-core",
+   "version": "1.0.0",
+   "folder": "Example ex.lib-core -nm-251932f91029",
+   "dir_id": [
+    0,
+    1
+   ],
+   "archive": {
+    "file_name": "ex.lib-core-1.0.0.7z",
+    "sha256": "1c745944de6e4e3dafb8f0e0f0f094c7ebaf097e90f8e83d83b0baa8f30e9f24"
+   },
+   "fomod": "none",
+   "choices": [],
+   "after": [],
+   "plugins": [],
+   "skse": [],
+   "inventory": {
+    "dirs": [
+     "textures"
+    ],
+    "files": {
+     "meta.ini": [
+      25,
+      "c224ab9a785a5e350ec359c81025546df57b5aa735c1c44aed1ccc549f0a9786"
+     ],
+     "textures/fixture.dds": [
+      11,
+      "1c745944de6e4e3dafb8f0e0f0f094c7ebaf097e90f8e83d83b0baa8f30e9f24"
+     ]
+    }
+   }
+  },
+  {
+   "id": "ex.hud",
+   "name": "Example ex.hud",
+   "version": "1.0.0",
+   "folder": "Example ex.hud -nm-251932f91029",
+   "dir_id": [
+    0,
+    2
+   ],
+   "archive": {
+    "file_name": "ex.hud-1.0.0.7z",
+    "sha256": "e4538c1cc8524ca36780d14bec28c63644635d5126d2a6d64bcef1db1c9fb989"
+   },
+   "fomod": "answers",
+   "choices": [
+    "Main Files"
+   ],
+   "after": [
+    "ex.lib-core"
+   ],
+   "plugins": [],
+   "skse": [],
+   "inventory": {
+    "dirs": [
+     "textures"
+    ],
+    "files": {
+     "meta.ini": [
+      25,
+      "c224ab9a785a5e350ec359c81025546df57b5aa735c1c44aed1ccc549f0a9786"
+     ],
+     "textures/fixture.dds": [
+      6,
+      "e4538c1cc8524ca36780d14bec28c63644635d5126d2a6d64bcef1db1c9fb989"
+     ]
+    }
+   }
+  },
+  {
+   "id": "ex.sky-a",
+   "name": "Example ex.sky-a",
+   "version": "1.0.0",
+   "folder": "Example ex.sky-a -nm-251932f91029",
+   "dir_id": [
+    0,
+    3
+   ],
+   "archive": {
+    "file_name": "ex.sky-a-1.0.0.7z",
+    "sha256": "0f48cb6a791ada5c537035964c2a84b3629178c778e6bcfec7463fa0d05a0b5b"
+   },
+   "fomod": "none",
+   "choices": [],
+   "after": [
+    "ex.lib-core"
+   ],
+   "plugins": [],
+   "skse": [],
+   "inventory": {
+    "dirs": [
+     "textures"
+    ],
+    "files": {
+     "meta.ini": [
+      25,
+      "c224ab9a785a5e350ec359c81025546df57b5aa735c1c44aed1ccc549f0a9786"
+     ],
+     "textures/fixture.dds": [
+      8,
+      "0f48cb6a791ada5c537035964c2a84b3629178c778e6bcfec7463fa0d05a0b5b"
+     ]
+    }
+   }
+  }
+ ],
+ "modlist_priority": [
+  "Example ex.sky-a -nm-251932f91029",
+  "Example ex.hud -nm-251932f91029",
+  "Example ex.lib-core -nm-251932f91029"
+ ],
+ "load_order": [],
+ "gaps": [
+  "RUNTIME_NOT_QUALIFIED: the trial profile was never started; plugin master checks and hashes are not a runtime PASS, and this install is not runtime-ready or accepted",
+  "CONFLICTS_NOT_ANALYSED: file, record, asset and script conflicts between the installed mods are not analysed; a later mod in the install order wins loose-file overlaps by MO2 priority",
+  "GENERATORS_NOT_RUN: no generator (behaviour, LOD, shader cache, patchers) was run",
+  "ZH_TW_NOT_VERIFIED: Traditional Chinese strings, fonts, UI and MCM are not verified",
+  "PROFILE_NOT_PROMOTED: nothing was copied to the QA or formal profile; profile-sync was not run",
+  "MO2_REWRITES_LISTS: MO2 rewrites profile lists and may rewrite meta.ini when it opens the profile; a replay after that reports drift, not a no-op",
+  "CATALOGUE_REVIEW_DECLARED: the owner review, rights and expected hashes are the catalogue's claims",
+  "HASH_IS_NOT_AUTHENTICITY: a matching SHA256 shows these are the catalogue's bytes, not that they are safe",
+  "PROFILE_INI_NOT_SEEDED: no --ini-file was given; MO2 creates the profile's local INI files from the global ones, with a warning, when it first opens the profile"
+ ],
+ "plan_gaps": [
+  "ACQUISITION_NOT_AUTHORIZED: a plan authorizes no download or install",
+  "ARTIFACTS_NOT_VERIFIED: the planner fetched and hashed no archive; availability is unknown",
+  "CONFLICTS_NOT_ANALYSED: record, asset and script conflicts are outside this planner",
+  "RUNTIME_NOT_QUALIFIED: no frame time, stability or runtime PASS follows from a plan",
+  "CATALOGUE_REVIEW_DECLARED: the owner review is stated by the catalogue, not verified by the planner",
+  "RUNTIME_DOCUMENTED_ONLY: ex.lib-core, ex.hud, ex.sky-a",
+  "RESOURCES_ESTIMATED: ex.lib-core, ex.hud, ex.sky-a",
+  "ZH_TW_INCOMPLETE: ex.hud"
+ ]
+}

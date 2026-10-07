@@ -736,6 +736,25 @@ class UnchangedCodeTests(unittest.TestCase):
         '    p = sub.add_parser("autonomy-inspect", help="diagnostic only; not admission evidence"); p.add_argument("--archive", required=True)\n',
         '    p.add_argument("--nexus-mod", type=int); p.add_argument("--nexus-file", type=int); p.add_argument("--scan", action="store_true"); p.add_argument("--json"); p.set_defaults(func=cmd_autonomy_inspect)\n',
     )
+    # private-evidence/reviews/autonomy-s3-20261007/IMPLEMENT-S3-1b-TASK.md (planner slice): exact additions only;
+    # undo them and the guard dispatch to retain the original main digest, including every historical exemption.
+    ADDED_AUTOMATED_PLAN = (
+        '    p.add_argument("--facts", help="bound modops.autonomy-facts.v1 bundle (automated catalogues only)")\n',
+        '    p.add_argument("--sources", help="read-only directory of captures named by --facts (automated catalogues only)")\n',
+    )
+    # private-evidence/reviews/autonomy-s3-20261007/IMPLEMENT-S3-1b-PART2-TASK.md: acquire input additions only.
+    ADDED_AUTOMATED_ACQUIRE = (
+        '    p.add_argument("--facts", help="bound facts bundle for automated acquisition only")\n',
+        '    p.add_argument("--sources", help="read-only capture directory for automated acquisition only")\n',
+    )
+    # private-evidence/reviews/autonomy-s3-20261007/IMPLEMENT-S3-1b-PART3-TASK.md: exact install/audit inputs.
+    ADDED_AUTOMATED_INSTALL_AUDIT = (
+        '    p.add_argument("--facts", help="bound facts bundle for automated installation only")\n',
+        '    p.add_argument("--sources", help="read-only capture directory for automated installation only")\n',
+        '    p.add_argument("--facts", help="receipt-bound facts bundle for automated audit only")\n',
+        '    p.add_argument("--sources", help="read-only capture directory for automated audit only")\n',
+        '    p.add_argument("--request", help="receipt-bound request for automated catalogue recomputation only")\n',
+    )
     # Later candidate-intake registration: admit exactly these parser bytes, not arbitrary main() changes.
     ADDED_INTAKE = ('    p = sub.add_parser("candidate-intake", help="import saved Nexus or GitHub observations as a blocked, unreviewed planner catalogue; no network")\n'
                     '    p.add_argument("--observations", required=True, help="captured observations or a discovery snapshot with explicit file selections")\n'
@@ -775,9 +794,15 @@ class UnchangedCodeTests(unittest.TestCase):
         stripped = stripped.replace(self.ADDED_INTAKE, "", 1)
         self.assertEqual(stripped.count(self.ADDED_RECORDS), 1)
         stripped = stripped.replace(self.ADDED_RECORDS, "", 1)
-        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT:
+        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT:
             self.assertEqual(stripped.splitlines(keepends=True).count(declaration), 1)
             stripped = stripped.replace(declaration, "", 1)
+        guard = '    p.set_defaults(func=cmd_plan_new_modlist, guard=new_plan_destinations)\n'
+        self.assertEqual(stripped.count(guard), 1)
+        stripped = stripped.replace(guard, guard.replace("new_plan_destinations", "plan_destinations"), 1)
+        export_guard = 'p.set_defaults(func=cmd_catalog_export, guard=catalog_export_destinations)'
+        self.assertEqual(stripped.count(export_guard), 1)
+        stripped = stripped.replace(export_guard, 'p.set_defaults(func=cmd_catalog_export)', 1)
         self.assertEqual(sha(stripped.encode("utf-8")), REVIEWED_SOURCE_SHA256["main@WORKTREE-20261006"])
 
     def test_later_intake_registration_does_not_relax_guard_or_main_protection(self):
@@ -792,6 +817,9 @@ class UnchangedCodeTests(unittest.TestCase):
                          *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_AUTONOMY_STATUS[1:]),
                          *((line, line.replace('diagnostic only', 'admission', 1)) for line in self.ADDED_AUTONOMY_INSPECT[:1]),
                          *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_AUTONOMY_INSPECT[1:]),
+                         *((line, line + '    p.add_argument("--unbound-facts", action="store_true")\n') for line in self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT),
+                         ('guard=catalog_export_destinations', 'guard=plan_destinations'),
+                         ('guard=new_plan_destinations', 'guard=plan_destinations'),
                          ('            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")\n', ""),
                          *((line, line.replace('args.cmd != "observe-trial-feedback"',
                                                'args.cmd not in ("observe-trial-feedback", "candidate-intake")'))

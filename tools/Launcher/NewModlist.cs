@@ -709,6 +709,7 @@ namespace SkyrimModOps
             if (!Directory.Exists(target)) { throw new InvalidOperationException("MO2 target does not exist."); }
             if (game.Length != 0 && !Directory.Exists(game)) { throw new InvalidOperationException("Game data folder does not exist."); }
             CheckPlainFile(cat, "candidate catalogue"); CheckPlainFile(req, "request");
+            RefuseAutomatedCatalogueOrPlan(Json.ReadObject(cat));
             string label = Need(trial, "trial label").Trim();
             if (label.Length > 64 || label == "." || label == ".." || label.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
                 label.IndexOfAny(new[] { '/', '\\', ':', '\r', '\n' }) >= 0)
@@ -1401,6 +1402,13 @@ namespace SkyrimModOps
             Save(); return true;
         }
 
+        static void RefuseAutomatedCatalogueOrPlan(Dictionary<string, object> document)
+        {
+            if (document != null && (GetString(document, "schema") == "modops.new-modlist-candidates.automated-policy.v1" ||
+                (GetString(document, "schema") == "modops.new-modlist-plan.v1" && document.ContainsKey("review"))))
+                throw new InvalidOperationException("Automated-policy catalogues/plans are not supported by this launcher.");
+        }
+
         Dictionary<string, object> AcceptArtifact(Dictionary<string, object> report, string path, string schema, string pathKey, string hashKey)
         {
             string expectedHash = ReportOutputHash(report, path);
@@ -1408,6 +1416,7 @@ namespace SkyrimModOps
                 throw new InvalidOperationException("Stage report does not bind the expected output hash.");
             Dictionary<string, object> artifact = Json.ReadObject(path);
             if (artifact == null || GetString(artifact, "schema") != schema) throw new InvalidOperationException("Stage artifact has an unexpected schema.");
+            RefuseAutomatedCatalogueOrPlan(artifact);
             state[pathKey] = path; state[hashKey] = expectedHash;
             return artifact;
         }
@@ -1443,6 +1452,7 @@ namespace SkyrimModOps
             if (!File.Exists(candidates) || HashFile(candidates) != candidatesSha) throw new InvalidOperationException("Candidate catalogue changed since this run was created.");
             if (!File.Exists(request) || HashFile(request) != requestSha) throw new InvalidOperationException("Request changed since this run was created.");
             CheckPlainFile(candidates, "candidate catalogue"); CheckPlainFile(request, "request");
+            RefuseAutomatedCatalogueOrPlan(Json.ReadObject(candidates));
             if (PatchRules.Length != 0)
             {
                 CheckPlainFile(PatchRules, "semantic patch rules");
@@ -1587,6 +1597,7 @@ namespace SkyrimModOps
             if (p.Length == 0 && h.Length == 0) return;
             if (p.Length == 0 || h.Length != 64 || !File.Exists(p) || (File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0 || HashFile(p) != h) throw new InvalidOperationException("A bound stage artifact is missing, linked, or has changed: " + pkey);
             if (pkey != "receipt_path" && !IsWithin(runDir, p)) throw new InvalidOperationException("A stage artifact is outside this run folder: " + pkey);
+            if (pkey == "plan_path" || pkey == "derived_candidates_path") RefuseAutomatedCatalogueOrPlan(Json.ReadObject(p));
             if (pkey == "receipt_path")
             {
                 string expectedParent = Path.Combine(targetMo2, "modops", "new-installs");

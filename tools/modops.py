@@ -11313,8 +11313,50 @@ def catalog_kind(name: str, meta: dict, rules: dict) -> str:
     return "github" if GITHUB_RELEASE.match(meta.get("url") or "") else "local"
 
 
+def catalog_export_trial_guard(args):
+    """Refuse trial-only receipts of the profile or any exported trial mod, before report/output writes.
+
+    catalog-export consumes a profile, not a candidate JSON; inspect only receipt paths derived
+    from installer-scoped names, never scan the receipt store or treat metadata as owner review.
+    """
+    mo2 = Path(args.mo2)
+    try:
+        profile = args.profile or load_rules(args.rules)["qa_profile"]
+        _, lines, _ = read_modlist(mo2 / "profiles" / profile)
+    except (ModopsError, OSError, ValueError):
+        return  # leave ordinary export errors to cmd_catalog_export and its FAIL report
+    names = [profile] + [line[1:] for line in lines if line[:1] in ("+", "-") and not line.endswith("_separator")]
+    for iid in sorted({match[1] for name in names if (match := re.search(r" -nm-([0-9a-f]{12})$", name))}):
+        path = mo2 / "modops" / "new-installs" / iid / "receipt.json"
+        try:
+            receipt, _ = plan_input(path, "export trial receipt", limit=NI_JOURNAL_LIMIT)
+        except ModopsError:
+            continue  # a name alone is not an automated receipt; v1 exports need no receipt
+        refuse_automated_catalogue(receipt)
+
+
+def catalog_export_destinations(args):
+    args.write_report = None
+    def check_report():
+        if args.report:
+            if problem := _plan_path_spelling(str(args.report)):
+                raise ModopsError("PLAN_PATH_UNSUPPORTED", f"--report {problem}; use an ordinary path")
+            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")
+            gx_marker_guard(args.report, "GENERATION_REPORT_IN_ROOT", "--report")
+    check_report()
+    catalog_export_trial_guard(args)
+    def writer(data):
+        check_report()
+        catalog_export_trial_guard(args)  # recheck before the legacy report write as well
+        path = Path(args.report)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    args.write_report = writer
+
+
 def cmd_catalog_export(args):
     """Write the profile's modlist as a reproducible catalog: priority order, kind, Nexus ids, archive, plugins."""
+    catalog_export_trial_guard(args)
     mo2 = Path(args.mo2)
     rules = load_rules(args.rules)
     profile = args.profile or rules["qa_profile"]
@@ -11442,6 +11484,8 @@ def cmd_plan_modlist(args):
 
 NEW_PLAN_SCHEMA = "modops.new-modlist-plan.v1"
 NEW_PLAN_CANDIDATES = "modops.new-modlist-candidates.v1"
+NEW_PLAN_AUTOMATED = "modops.new-modlist-candidates.automated-policy.v1"
+NEW_PLAN_AUTOMATED_RANK = ("compatibility_recorded", "recorded_conflicts", "zh_tw_evidence")
 NEW_PLAN_REQUEST = "modops.new-modlist-request.v1"
 NEW_PLAN_HARDWARE = "modops.new-modlist-hardware.v1"
 NEW_PLAN_INPUT_LIMIT = 16 << 20
@@ -11772,9 +11816,27 @@ def _pv_candidate(c, where) -> dict:
     return c
 
 
+def refuse_automated_catalogue(data):
+    """Automated trial evidence is never an admission, continuation, human review or export input."""
+    if isinstance(data, dict) and (data.get("schema") == NEW_PLAN_AUTOMATED or
+            isinstance(data.get("catalogue"), dict) and data["catalogue"].get("qualification") == "automated-policy" or
+            isinstance(data.get("review"), dict) and data["review"].get("trial_only") is True):
+        raise ModopsError("AUTOMATED_CATALOGUE_NOT_ADMISSIBLE", "automated-policy evidence is trial-only; this path requires its separate review")
+
+
+def refuse_automated_inputs(args, labels=("candidates",)):
+    """Fail closed on unreadable/malformed inputs by design; callers must check all command paths before this read."""
+    for label in labels:
+        if path := getattr(args, label, None):
+            data, _ = plan_input(path, label, allow_null=True,
+                                 limit=NI_JOURNAL_LIMIT if label == "receipt" else None)
+            refuse_automated_catalogue(data)
+
+
 def plan_candidates(data) -> tuple[dict, dict]:
     """(catalogue, {id: candidate}) of a validated modops.new-modlist-candidates.v1 file. Duplicate ids, install folder
     names, archive names or archive hashes refuse the whole file: they would make acquisition or install ambiguous."""
+    refuse_automated_catalogue(data)
     _pv_obj(data, "candidates", ("schema", "catalogue", "candidates"))
     if data["schema"] != NEW_PLAN_CANDIDATES:
         _pv_fail("candidates.schema", f"must be {NEW_PLAN_CANDIDATES}")
@@ -11909,6 +11971,8 @@ def plan_target(mo2: Path) -> dict:
 
 def plan_static_reasons(c: dict, req: dict) -> list[str]:
     """Why a candidate can never be selected under this request, from its own data alone; empty when it can be."""
+    if "excluded" in c:
+        return [c["excluded"] + ": excluded by bound automated facts"] + (["EXCLUDED_BY_REQUEST"] if c["id"] in req["exclude"] else [])
     r = []
     if c["id"] in req["exclude"]:
         r.append("EXCLUDED_BY_REQUEST")
@@ -11974,9 +12038,9 @@ def plan_search(cands: dict, slots: list, slot_options: list, obligations: dict,
         if len(tried[cid]) < 8:
             tried[cid].add(why)
     conflict_ids = {cid: {d["candidate"] for d in c["conflicts"] if "candidate" in d}
-                    if c["conflicts"] != "unknown" else set() for cid, c in cands.items()}
+                    if "excluded" not in c and c["conflicts"] != "unknown" else set() for cid, c in cands.items()}
     conflict_fams = {cid: {d["family"] for d in c["conflicts"] if "family" in d}
-                     if c["conflicts"] != "unknown" else set() for cid, c in cands.items()}
+                     if "excluded" not in c and c["conflicts"] != "unknown" else set() for cid, c in cands.items()}
 
     def conflicting(a, b) -> bool:
         return (b in conflict_ids[a] or cands[b]["family"] in conflict_fams[a]
@@ -12141,6 +12205,13 @@ def plan_search(cands: dict, slots: list, slot_options: list, obligations: dict,
 def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings: dict, target: dict | None = None) -> dict:
     """The modops.new-modlist-plan.v1 document for validated inputs. Pure and deterministic: the same input bytes and
     planner give the same plan bytes. A plan never authorizes acquisition or install; BLOCKED plans select nothing."""
+    automated = catalogue["qualification"] == "automated-policy"
+    ranking_order = NEW_PLAN_AUTOMATED_RANK if automated else NEW_PLAN_RANK
+    if automated:
+        # Excluded identities retain category/pin/exclude membership, but never acquire invented safety facts.
+        cands = dict(cands)
+        for row in catalogue["excluded_rows"]:
+            cands[row["id"]] = {k: row[k] for k in ("id", "family", "categories")} | {"excluded": row["code"]}
     blocked = []
 
     def block(code, detail):
@@ -12167,12 +12238,16 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
         if exact is not None and cid not in exact:
             reasons[cid].append("OUTSIDE_EXACT_SELECTION: not in the requested candidate set")
         obligations[cid], optional_skipped[cid] = [], []
+        if "excluded" in c:
+            continue
         for j, dep in enumerate(c["dependencies"] if c["dependencies"] != "unknown" else []):
             alts, bad = [], []
             for ref in dep["any_of"]:
                 other = cands.get(ref["id"])
                 if other is None:
                     bad.append(f"{ref['id']} is not in the catalogue")
+                elif "excluded" in other:
+                    alts.append(ref["id"])  # propagation below reports DEPENDENCY_INELIGIBLE, never an invented version
                 elif other["version"] != ref["version"]:
                     bad.append(f"{ref['id']} is version {other['version']}, not {ref['version']}")
                 else:
@@ -12189,6 +12264,10 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
             obligations[cid].append({"index": j, "kind": dep["kind"], "alts": alts})
 
     def rank(cid):
+        if automated:
+            r = cands[cid]["ranking"]
+            return (0 if r["compatibility_recorded"] else 1, r["recorded_conflicts"],
+                    {"official": 0, "community": 1, "none": 2}[r["zh_tw_evidence"]])
         return tuple(-cands[cid]["ranking"][k] for k in NEW_PLAN_RANK)
 
     def ranked(ids):
@@ -12283,19 +12362,24 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
             label, first, other = search["tie"]
             only_one = sorted(set(search["plan"]) - set(search["other"]))
             only_other = sorted(set(search["other"]) - set(search["plan"]))
-            block("AMBIGUOUS_CHOICE", f"{label}: {first} and {other} have identical reviewed scores and both lead to a complete "
-                  f"plan with different candidates (only in one: {', '.join(only_one) or 'none'}; only in the other: "
-                  f"{', '.join(only_other) or 'none'}); pin or exclude one, or record a reviewed difference")
+            if automated:
+                block("AMBIGUOUS_CHOICE", f"{label}: {first} and {other}: equal automated-policy facts; resolve with an owner pin "
+                      "or the tied candidates are excluded; different minimal sets "
+                      f"(only in one: {', '.join(only_one) or 'none'}; only in the other: {', '.join(only_other) or 'none'})")
+            else:
+                block("AMBIGUOUS_CHOICE", f"{label}: {first} and {other} have identical reviewed scores and both lead to a complete "
+                      f"plan with different candidates (only in one: {', '.join(only_one) or 'none'}; only in the other: "
+                      f"{', '.join(only_other) or 'none'}); pin or exclude one, or record a reviewed difference")
 
     if not blocked and "exact_selection" in req and set(search["order"]) != set(req["exact_selection"]):
         block("EXACT_SELECTION_MISMATCH", "category or dependency resolution would add candidates outside the exact desired selection")
 
     def first_difference(win, lose):
-        for key in NEW_PLAN_RANK:
+        for key in ranking_order:
             a, b = cands[win]["ranking"][key], cands[lose]["ranking"][key]
             if a != b:
-                return f"{key} {a} > {b}"
-        return f"identical scores; {win} was already selected"
+                return f"{key} {a} preferred to {b}" if automated else f"{key} {a} > {b}"
+        return f"equal automated-policy facts; {win} was already selected" if automated else f"identical scores; {win} was already selected"
 
     why = collections.defaultdict(list)
     below = collections.defaultdict(list)
@@ -12352,7 +12436,7 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
     totals = {key: sum(res(cid)[key] for cid in order) for key in NEW_PLAN_BUDGETS}
     selected = [{"id": cid, "name": cands[cid]["name"], "version": cands[cid]["version"], "family": cands[cid]["family"],
                  "categories": cands[cid]["categories"], "why": why[cid],
-                 "ranking": {k: cands[cid]["ranking"][k] for k in NEW_PLAN_RANK},
+                 "ranking": dict(cands[cid]["ranking"]) if automated else {k: cands[cid]["ranking"][k] for k in NEW_PLAN_RANK},
                  "runtime": cands[cid]["runtime"]["status"], "skse_plugins": cands[cid]["skse"]["plugins"],
                  "zh_tw": cands[cid]["localization"]["zh_tw"], "resources": {k: res(cid)[k] for k in NEW_PLAN_BUDGETS + ("basis",)}}
                 for cid in order]
@@ -12396,7 +12480,21 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
             "ARTIFACTS_NOT_VERIFIED: the planner fetched and hashed no archive; availability is unknown",
             "CONFLICTS_NOT_ANALYSED: record, asset and script conflicts are outside this planner",
             "RUNTIME_NOT_QUALIFIED: no frame time, stability or runtime PASS follows from a plan"]
-    if catalogue["qualification"] == "synthetic":
+    if automated:
+        stages[-1]["detail"] = ("resource totals use content-byte accounting of the installed set, not runtime memory measurements; "
+                                "frame time, VRAM use, stability and visual quality are unmeasured until runtime QA on these exact files")
+        explanations = {
+            "CATALOGUE_AUTOMATED_POLICY": "reproduced from bound inputs under automated-policy; not human or owner review",
+            "QUALITY_UNASSESSED": "quality, stability, performance and integration UNASSESSED_AUTOMATED",
+            "RUNTIME_HEADER_CHECKED_ONLY": "SE headers checked only; not runtime qualification",
+            "RESOURCES_CONTENT_BYTES": "content-byte accounting of the installed set; not a runtime memory measurement",
+            "DEPENDENCIES_AUTHOR_DECLARED": "author-declared Nexus requirements plus plugin masters; declared, not verified",
+            "LOD_GRASS_UNMODELLED": "LOD and grass visual coherence are unmodelled",
+        }
+        gaps.extend(code + ": " + explanations.get(code, "reported by bound automated catalogue") for code in catalogue["gaps"])
+        gaps.append("AUTOMATED_OBSERVATIONS_PROCEDURAL: captured API observations and S2 gates are producer-authenticated only; "
+                    "same-user forgery remains possible; the bound scan is not repeated at install")
+    elif catalogue["qualification"] == "synthetic":
         gaps.append("CATALOGUE_SYNTHETIC: example data; never acquire or install from this plan")
     elif catalogue["qualification"] == "owner-reviewed":
         gaps.append("CATALOGUE_REVIEW_DECLARED: the owner review is stated by the catalogue, not verified by the planner")
@@ -12426,20 +12524,26 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
 
     planner_sha = sha256_file(Path(__file__))
     identity = json.dumps([NEW_PLAN_SCHEMA, planner_sha, bindings, target_out], sort_keys=True).encode("utf-8")
-    return {"schema": NEW_PLAN_SCHEMA, "plan_id": hashlib.sha256(identity).hexdigest(), "status": status,
+    result = {"schema": NEW_PLAN_SCHEMA, "plan_id": hashlib.sha256(identity).hexdigest(), "status": status,
             "authorizes_download_or_install": False, "planner": {"command": "plan-new-modlist", "sha256": planner_sha},
-            "inputs": bindings, "catalogue": {k: catalogue[k] for k in ("id", "qualification", "reviewed_on")},
+            "inputs": bindings, "catalogue": {k: catalogue[k] for k in ("id", "qualification", "generated_on" if automated else "reviewed_on")},
             "assumptions": {"game_runtime": req["game_runtime"], "target_resolution": req["target_resolution"], "hardware": hw,
                             "display_matches_target": (hw["display"]["width"], hw["display"]["height"]) ==
                             (req["target_resolution"]["width"], req["target_resolution"]["height"]),
                             "budgets": budgets, "category_priority": [c for c, _ in slots],
-                            "ranking_order": list(NEW_PLAN_RANK)},
+                            "ranking_order": list(ranking_order)},
             "search": {"status": search["status"], "attempts": search["nodes"], "limit": req["search_limit"],
                        "tie_check": search["tie_check"]},
             "blocked": blocked, "target": target_out, "categories": categories, "install_order": order, "selected": selected,
             "dependencies": [{"from": a, "to": b} for a, b in edges], "optional_dependencies_not_included": optional_not_included,
             "resource_totals": totals | {"basis": "sum of declared per-candidate figures; not a measurement"},
             "acquisition": acquisition, "install_inputs": install_inputs, "stages": stages, "gaps": gaps, "rejected": rejected}
+    if automated:
+        result["review"] = {"kind": "automated-policy", "trial_only": True,
+                            **{k: catalogue[k] for k in ("policy_sha256", "facts_sha256", "synthesizer_sha256")},
+                            "sources_sha256": bindings["sources"]["sha256"]}
+        result["resource_totals"]["basis"] = "sum of installed-set content-byte accounting; not a runtime memory measurement"
+    return result
 
 
 def _plan_path_key(path) -> str:
@@ -12529,23 +12633,22 @@ def plan_write(path: Path, data: bytes, input_ids: set):
     report().output(path)
 
 
-def plan_destinations(args, input_labels=("candidates", "request", "hardware")):
+def plan_destinations(args, input_labels=("candidates", "request", "hardware"), extra_inputs=()):
     """Check the --out and --report destinations of plan-new-modlist before any input is read: never inside --target-mo2,
     never an input, never each other, never a link or a hard-linked file. main() gets the report writer only once the report
     destination has passed, so a refused report is never written, not even by the final report. Every path is first checked
     for a refused Windows spelling, before either writer exists."""
-    for label in ("report", "out", "target_mo2") + input_labels:
-        text = getattr(args, label, None)
+    paths = [(label, getattr(args, label, None)) for label in ("report", "out", "target_mo2") + input_labels] + list(extra_inputs)
+    for label, text in paths:
         problem = _plan_path_spelling(str(text)) if text else None
         if problem:
             raise ModopsError("PLAN_PATH_UNSUPPORTED", f"--{label.replace('_', '-')} {problem}; use an ordinary path")
     if os.name == "nt":
-        roots = {_plan_namespace_root(text) for label in ("report", "out", "target_mo2") + input_labels
-                 if (text := getattr(args, label, None))}
+        roots = {_plan_namespace_root(text) for _, text in paths if text}
         if len(roots) > 1:
             raise ModopsError("PLAN_PATH_UNSUPPORTED", "all paths must resolve within local-drive namespaces or within one "
                               "UNC share; cross-namespace aliases cannot be verified, so neither output is written")
-    inputs = [(label, Path(getattr(args, label))) for label in input_labels]
+    inputs = [(label, Path(getattr(args, label))) for label in input_labels] + list(extra_inputs)
     input_ids = {fid for _, p in inputs if (fid := _plan_file_id(p))}
     target = Path(args.target_mo2).resolve() if args.target_mo2 else None
 
@@ -12570,18 +12673,130 @@ def plan_destinations(args, input_labels=("candidates", "request", "hardware")):
     args.write_out = writer(args.out)
 
 
+def automated_input_bytes(path, label):
+    """Bounded read retained for exact-byte synthesis; no output or directory creation."""
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read(NEW_PLAN_INPUT_LIMIT + 1)
+    except OSError as exc:
+        raise ModopsError("AUTOMATED_INPUT_INVALID", f"cannot read {label}: {type(exc).__name__}") from None
+    if len(raw) > NEW_PLAN_INPUT_LIMIT:
+        raise ModopsError("AUTOMATED_INPUT_INVALID", f"{label} exceeds the input byte limit")
+    return raw
+
+
+def automated_plan_context(args, catalogue_bytes, data, binding, *, audit=False):
+    """One enablement snapshot, policy agreement, then byte recomputation. No writers exist yet.
+
+    Used by plan, acquire, install and audit; audit supplies receipt-bound request bytes.
+    Request pins are consumed verbatim, never invented from traversal order or catalogue fields; the orchestrator is
+    responsible for deriving its bound request from policy.owner_pins.
+    """
+    autonomy = toolkit_sibling("autonomy")
+    snapshot = autonomy.status()
+    if not autonomy.code_path_status("automated_review", snapshot)["honoured"]:
+        raise ModopsError("AUTONOMY_DISABLED", "automated_review is not honoured", "NEEDS_HUMAN")
+    cat = data.get("catalogue")
+    if not isinstance(cat, dict) or snapshot["policy_sha256"] != cat.get("policy_sha256"):
+        raise ModopsError("AUTONOMY_POLICY_MISMATCH", "catalogue policy differs from the enablement snapshot", "NEEDS_HUMAN")
+    policy_path = Path(__file__).resolve().parent.parent / autonomy.POLICY_PATH
+    if audit:
+        audit_charge(args.automated_audit_budget, policy_path.stat().st_size, "autonomy policy")
+    try:
+        policy_bytes, policy = autonomy.load_policy(policy_path)
+    except autonomy.AutonomyPolicyError as exc:
+        raise ModopsError(exc.code, exc.detail) from None
+    if hashlib.sha256(policy_bytes).hexdigest() != snapshot["policy_sha256"]:
+        raise ModopsError("AUTONOMY_POLICY_MISMATCH", "policy changed after the enablement snapshot", "NEEDS_HUMAN")
+    if not all(getattr(args, label, None) for label in ("facts", "sources", "request")):
+        raise ModopsError("AUTOMATED_INPUT_INVALID", "automated catalogues require --facts, --sources and --request")
+    def read_input(path, label):
+        if audit:
+            return audit_read(Path(path), args.automated_audit_budget, NEW_PLAN_INPUT_LIMIT, label, follow=True)
+        return automated_input_bytes(path, label)
+    syn = toolkit_sibling("autonomy_synth")
+    request_bytes = read_input(args.request, "request")
+    req, request_binding = plan_input(args.request, "request", data=request_bytes)
+    req = plan_request(req)
+    facts_bytes = read_input(args.facts, "facts")
+    facts, facts_binding = plan_input(args.facts, "facts", allow_null=True, data=facts_bytes)
+    source_inputs, sources = [("autonomy policy", policy_path)], {}
+    try:
+        # Validate paths before opening any capture. Full facts validation follows in validate_automated.
+        refs = syn.obj(facts, ("schema", "captured_on", "policy_sha256", "request_sha256", "sources", "candidates"))["sources"]
+        syn.sequence(refs, lambda v: (syn.obj(v, ("file", "sha256")), syn.path(v["file"]), syn.text(v["sha256"], syn.HEX)))
+        root = Path(args.sources).resolve()
+        if not root.is_dir() or _plan_path_spelling(str(args.sources)):
+            raise ModopsError("AUTOMATED_INPUT_INVALID", "--sources must be an existing ordinary directory")
+        total = 0
+        for ref in refs:
+            source = root.joinpath(*ref["file"].split("/"))
+            if not source.resolve().is_relative_to(root):
+                raise ModopsError("AUTOMATED_INPUT_INVALID", "source escapes --sources")
+            raw = read_input(source, "source " + ref["file"])
+            total += len(raw)
+            if total > NEW_PLAN_INPUT_LIMIT:
+                raise ModopsError("AUTOMATED_INPUT_INVALID", "source captures exceed the combined input byte limit")
+            sources[ref["sha256"]] = raw
+            source_inputs.append(("source " + ref["file"], source))
+        verified = syn.validate_automated(catalogue_bytes, facts_bytes, sources, (policy_bytes, policy), (request_bytes, req))
+    except syn.SynthError as exc:
+        raise ModopsError(exc.code, str(exc)) from None
+    args.automated_policy = policy  # the bytes checked against this command's one status snapshot
+    args.automated_facts = facts  # retained, never re-opened after validation
+    bindings = {"candidates": binding, "request": request_binding, "facts": facts_binding,
+                "sources": {"sha256": syn.sha(syn.canonical(refs)), "files": refs}}
+    hw = None
+    if not audit:
+        hw, bindings["hardware"] = plan_input(args.hardware, "hardware")
+        hw = plan_hardware(hw)
+    return (verified["catalogue"], {c["id"]: c for c in verified["candidates"]}, req, hw, bindings), source_inputs
+
+
+def new_plan_destinations(args):
+    """Dispatch by schema after path checks; failed automated enablement/recompute writes not even a report."""
+    ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                    ("report", "out", "target_mo2", "candidates", "request", "hardware", "facts", "sources")
+                    if (text := getattr(args, label, None))])
+    try:
+        raw = automated_input_bytes(args.candidates, "candidates")
+        data, binding = plan_input(args.candidates, "candidates", allow_null=True, data=raw)
+    except ModopsError:
+        # No recognizable automated schema: retain v1's destination checks and reported parse/read refusal.
+        return plan_destinations(args)
+    if not isinstance(data, dict) or data.get("schema") != NEW_PLAN_AUTOMATED:
+        if getattr(args, "facts", None) or getattr(args, "sources", None):
+            raise ModopsError("PLAN_INPUT_INVALID", "--facts and --sources are only for automated catalogues")
+        return plan_destinations(args)
+    context, inputs = automated_plan_context(args, raw, data, binding)
+    # Captures are read-only, including unused paths under their directory and aliases to captured files.
+    root = Path(args.sources).resolve()
+    for label in ("out", "report"):
+        dest = getattr(args, label, None)
+        if dest and Path(dest).resolve().is_relative_to(root):
+            raise ModopsError("PLAN_OUTPUT_UNSAFE", f"--{label} must not be inside --sources")
+    plan_destinations(args, ("candidates", "request", "hardware", "facts"), inputs)
+    args.automated_plan_context = context
+
+
 def cmd_plan_new_modlist(args):
     """Plan a new modlist from a reviewed candidate catalogue, a request and a hardware description. Writes only --out
     (and --report), to destinations plan_destinations() has checked."""
     if not hasattr(args, "write_out"):
-        plan_destinations(args)
-    loaded, bindings = {}, {}
-    for label, path in (("candidates", args.candidates), ("request", args.request), ("hardware", args.hardware)):
-        loaded[label], bindings[label] = plan_input(path, label)
-        report().inputs[str(path)] = bindings[label]["sha256"]  # the bytes parsed, not a second read
-    catalogue, cands = plan_candidates(loaded["candidates"])
-    req = plan_request(loaded["request"])
-    hw = plan_hardware(loaded["hardware"])
+        new_plan_destinations(args)
+    if hasattr(args, "automated_plan_context"):
+        catalogue, cands, req, hw, bindings = args.automated_plan_context
+        for label in ("candidates", "request", "hardware", "facts"):
+            report().inputs[str(getattr(args, label))] = bindings[label]["sha256"]
+        report().add("CATALOGUE_AUTOMATED_POLICY", "info", detail="review_kind=automated-policy; trial-only; not human or owner review")
+    else:
+        loaded, bindings = {}, {}
+        for label, path in (("candidates", args.candidates), ("request", args.request), ("hardware", args.hardware)):
+            loaded[label], bindings[label] = plan_input(path, label)
+            report().inputs[str(path)] = bindings[label]["sha256"]  # the bytes parsed, not a second read
+        catalogue, cands = plan_candidates(loaded["candidates"])
+        req = plan_request(loaded["request"])
+        hw = plan_hardware(loaded["hardware"])
     target = plan_target(Path(args.target_mo2).resolve()) if args.target_mo2 else None
     plan = plan_new_modlist(catalogue, cands, req, hw, bindings, target)
     args.write_out(plan)
@@ -13069,6 +13284,10 @@ def cmd_candidate_intake(args):
 # ---------------------------------------------------------------- review-candidates
 
 def candidate_review_destinations(args):
+    ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                    ("report", "out", "target_mo2", "candidates", "review", "evidence_root",
+                     "provenance_index", "evidence_out", "research") if (text := getattr(args, label, None))])
+    refuse_automated_inputs(args)
     try:
         toolkit_sibling("candidate_review").destinations(sys.modules[__name__], args)
     except ModopsError:
@@ -13079,6 +13298,7 @@ def candidate_review_destinations(args):
 
 
 def cmd_review_candidates(args):
+    refuse_automated_inputs(args)
     try:
         return toolkit_sibling("candidate_review").run(sys.modules[__name__], args)
     except ModopsError:
@@ -13089,6 +13309,10 @@ def cmd_review_candidates(args):
 
 
 def cmd_prepare_candidate_review(args):
+    ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                    ("report", "out", "target_mo2", "candidates", "provenance_index", "evidence_out", "research")
+                    if (text := getattr(args, label, None))])
+    refuse_automated_inputs(args)
     try:
         return toolkit_sibling("candidate_review").prepare(sys.modules[__name__], args)
     except ModopsError:
@@ -13121,6 +13345,9 @@ def cmd_research_candidates(args):
 # ---------------------------------------------------------------- compose-candidates
 
 def composition_destinations(args):
+    ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                    ("report", "out", "target_mo2", "base", "addon", "request") if (text := getattr(args, label, None))])
+    refuse_automated_inputs(args, ("base", "addon"))
     plan_destinations(args, ("base", "addon", "request"))
 
 
@@ -13169,6 +13396,9 @@ def cmd_compose_candidates(args):
 # ---------------------------------------------------------------- plan-candidate-lifecycle
 
 def lifecycle_destinations(args):
+    ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                    ("report", "out", "target_mo2", "before", "after", "request") if (text := getattr(args, label, None))])
+    refuse_automated_inputs(args, ("before", "after"))
     plan_destinations(args, ("before", "after", "request"))
 
 
@@ -13287,6 +13517,10 @@ def cmd_plan_candidate_lifecycle(args):
 
 
 def lifecycle_trial_destinations(args):
+    ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                    ("report", "out", "target_mo2", "before", "after", "lifecycle_request", "request", "catalogue_out")
+                    if (text := getattr(args, label, None))])
+    refuse_automated_inputs(args, ("before", "after"))
     labels = ("before", "after", "lifecycle_request", "request")
     catalogue_out = getattr(args, "catalogue_out", None)
     namespace = getattr(args, "namespace", None)
@@ -13823,12 +14057,35 @@ def acquire_destinations(args):
     cache outside the target MO2 instance, its game folder, the configured MO2/game, the inputs, the outputs and the
     --local folders, and --manifest / --report outside the target and the cache, never an input, never each other and
     never a link or hard-linked file. main() gets the report writer only once the report destination has passed."""
+    ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                    ("report", "manifest", "cache", "target_mo2", "plan", "candidates", "request", "hardware", "facts", "sources")
+                    if (text := getattr(args, label, None))] + [("--local", text) for text in args.local])
+    automated_inputs = []
+    try:
+        raw = automated_input_bytes(args.candidates, "candidates")
+        data, binding = plan_input(args.candidates, "candidates", allow_null=True, data=raw)
+    except ModopsError:
+        data = None  # retain v1's guarded, reported input errors
+    if isinstance(data, dict) and data.get("schema") == NEW_PLAN_AUTOMATED:
+        context, sources = automated_plan_context(args, raw, data, binding)
+        # No writer/cache exists before enablement, policy agreement and catalogue recomputation.
+        args.automated_plan_context = context
+        automated_inputs = [("--facts", Path(args.facts))] + sources
+        source_root = Path(args.sources).resolve()
+        for label in ("cache", "manifest", "report"):
+            dest = getattr(args, label, None)
+            if dest and (_acq_within(dest, source_root) or (label == "cache" and _acq_within(source_root, dest))):
+                raise ModopsError("ACQUIRE_OUTPUT_UNSAFE", f"--{label} must not overlap --sources")
+    elif getattr(args, "facts", None) or getattr(args, "sources", None):
+        raise ModopsError("PLAN_INPUT_INVALID", "--facts and --sources are only for automated catalogues")
     for key, lo, hi in (("max_mib", 1, 1 << 20), ("deadline_s", 1, 86400), ("min_free_mib", 0, NEW_PLAN_MIB)):
         if not lo <= getattr(args, key) <= hi:
             raise ModopsError("ACQUIRE_ARGS_INVALID", f"--{key.replace('_', '-')} must be from {lo} to {hi}")
     named = [(f"--{label.replace('_', '-')}", text) for label in ("report", "manifest", "cache", "target_mo2", "plan", "candidates",
                                                                   "request", "hardware") if (text := getattr(args, label, None))]
-    named += [("--local", text) for text in args.local]
+    named += [("--local", text) for text in args.local] + automated_inputs
+    if automated_inputs:
+        named.append(("--sources", args.sources))
     for label, text in named:
         problem = _plan_path_spelling(str(text))
         if problem:
@@ -13836,7 +14093,7 @@ def acquire_destinations(args):
     if os.name == "nt" and len(roots := {_plan_namespace_root(text) for _, text in named}) > 1:
         raise ModopsError("PLAN_PATH_UNSUPPORTED", "all paths must resolve within local-drive namespaces or within one UNC "
                           "share; cross-namespace aliases cannot be verified, so nothing is written")
-    inputs = [(f"--{label}", Path(getattr(args, label))) for label in ("plan", "candidates", "request", "hardware")]
+    inputs = [(f"--{label}", Path(getattr(args, label))) for label in ("plan", "candidates", "request", "hardware")] + automated_inputs
     input_ids = {fid for _, p in inputs if (fid := _plan_file_id(p))}
     cache = Path(args.cache)
     protected = []
@@ -13919,14 +14176,19 @@ def verified_new_plan(args, plan, plan_binding, target, prefix: str, what: str) 
     """The check behind acquire_verified_plan for a plan already read: recompute it from the current inputs and `target`
     (a plan_target() summary, or None) and require the exact bytes. install-new-modlist passes a target summary without its
     own verified folders; error codes start with prefix."""
-    loaded, bindings = {}, {}
-    for label in ("candidates", "request", "hardware"):
-        path = getattr(args, label)
-        loaded[label], bindings[label] = plan_input(path, label)
-        report().inputs[str(path)] = bindings[label]["sha256"]
-    catalogue, cands = plan_candidates(loaded["candidates"])
-    req = plan_request(loaded["request"])
-    hw = plan_hardware(loaded["hardware"])
+    if hasattr(args, "automated_plan_context"):
+        catalogue, cands, req, hw, bindings = args.automated_plan_context
+        for label in ("candidates", "request", "hardware", "facts"):
+            report().inputs[str(getattr(args, label))] = bindings[label]["sha256"]
+    else:
+        loaded, bindings = {}, {}
+        for label in ("candidates", "request", "hardware"):
+            path = getattr(args, label)
+            loaded[label], bindings[label] = plan_input(path, label)
+            report().inputs[str(path)] = bindings[label]["sha256"]
+        catalogue, cands = plan_candidates(loaded["candidates"])
+        req = plan_request(loaded["request"])
+        hw = plan_hardware(loaded["hardware"])
     fresh = plan_new_modlist(catalogue, cands, req, hw, bindings, target)
     fresh_bytes = plan_json_bytes(fresh)
     if (len(fresh_bytes), hashlib.sha256(fresh_bytes).hexdigest()) != (plan_binding["bytes"], plan_binding["sha256"]):
@@ -13950,9 +14212,18 @@ def verified_new_plan(args, plan, plan_binding, target, prefix: str, what: str) 
     if fresh["status"] != "SELECTED":
         raise ModopsError(f"{prefix}_PLAN_BLOCKED", f"the plan is {fresh['status']}: " + "; ".join(
             b["code"] for b in fresh["blocked"]) + f"; nothing is {what}", "NEEDS_HUMAN")
+    automated = catalogue["qualification"] == "automated-policy"
+    def trusted(a):
+        if not automated:
+            return a["hash_trust"] in ("publisher-digest", "owner-verified")
+        route = a["retrieval"]["route"]
+        routes = args.automated_policy["acquisition"]["routes"]
+        return ((route == "github-release" and "github_digest" in routes and a["hash_trust"] == "publisher-digest")
+                or (route == "nexus" and bool({"nexus_present", "nexus_premium"} & set(routes))
+                    and a["hash_trust"] == "nexus-identity"))
     ids = [a["id"] for a in fresh["acquisition"]]
     if not ids or ids != fresh["install_order"] or any(
-            not re.fullmatch(r"[0-9a-f]{64}", a["sha256"]) or a["hash_trust"] not in ("publisher-digest", "owner-verified")
+            not re.fullmatch(r"[0-9a-f]{64}", a["sha256"]) or not trusted(a)
             or cands[a["id"]]["rights"]["acquire"] != "allowed" or cands[a["id"]]["cost"] != "free" for a in fresh["acquisition"]):
         raise ModopsError(f"{prefix}_PLAN_INCOMPLETE", "the plan lacks a trusted SHA256, acquisition right or free cost for an "
                           "archive, or its acquisition list does not match the install order")
@@ -14030,6 +14301,20 @@ class _Acquirer:
         self.cache, self.execute, self.local = cache, args.execute, local
         self.max_bytes, self.deadline, self.reserve = args.max_mib << 20, args.deadline_s, args.min_free_mib << 20
         self.halted, self.nexus_state = {}, None
+        self.automated_policy = getattr(args, "automated_policy", None)
+
+    def automated_route(self, item, *, fetching=False):
+        """The network operation must itself be in the bound policy; nexus_present is never download permission."""
+        if self.automated_policy is None:
+            return
+        route = item["retrieval"]["route"]
+        routes = set(self.automated_policy["acquisition"]["routes"])
+        allowed = ((route == "github-release" and "github_digest" in routes and item["hash_trust"] == "publisher-digest")
+                   or (route == "nexus" and item["hash_trust"] == "nexus-identity"
+                       and bool(routes & ({"nexus_premium"} if fetching else {"nexus_present", "nexus_premium"}))))
+        if not allowed:
+            raise _AcqStop("BLOCKED", "ACQUIRE_ROUTE_NOT_ALLOWED", "automated-policy does not permit this acquisition "
+                           "route/operation; nexus_present permits only an existing exact local/cache copy", "NEEDS_HUMAN")
 
     def folder(self, *parts) -> Path:
         path = self.cache
@@ -14175,6 +14460,7 @@ class _Acquirer:
         return self.download(resp, host, item, None, item["page_url"], budget)
 
     def github(self, item, r, budget):
+        self.automated_route(item, fetching=True)
         headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
         token = os.environ.get("GITHUB_TOKEN", "").strip()
         if re.fullmatch(r"[\x21-\x7e]{1,1024}", token):  # api.github.com only, redirects refused: never reaches a download host
@@ -14194,6 +14480,9 @@ class _Acquirer:
                            f"{item['file_name']}", "FAIL")
         asset = found[0]
         digest = asset.get("digest")
+        if self.automated_policy is not None and (not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)):
+            raise _AcqStop("BLOCKED", "ACQUIRE_DIGEST_MISSING", "GitHub no longer publishes a usable SHA256 for this asset; "
+                           "nothing was fetched", "NEEDS_HUMAN")
         if isinstance(digest, str) and digest.lower().startswith("sha256:") and digest[7:].lower() != item["sha256"]:
             raise _AcqStop("HASH_MISMATCH", "ACQUIRE_DIGEST_CONFLICT", f"GitHub publishes {digest[:71]} for {item['file_name']}, "
                            f"not the expected {item['sha256']}; nothing was fetched", "FAIL")
@@ -14206,6 +14495,7 @@ class _Acquirer:
         return self.download(resp, host, item, size if type(size) is int and size >= 0 else None, item["page_url"], budget)
 
     def nexus(self, item, r, budget):
+        self.automated_route(item, fetching=True)
         game, mid, fid = r["game"], r["mod_id"], r["file_id"]
         page = f"https://www.nexusmods.com/{game}/mods/{mid}?tab=files&file_id={fid}"
         if self.nexus_state is None:
@@ -14243,6 +14533,7 @@ class _Acquirer:
         r = item["retrieval"]
         base = {k: item[k] for k in ("id", "name", "version", "file_name", "sha256", "hash_trust")} | {"route": r["route"]}
         try:
+            self.automated_route(item)
             found, origin = self.cached(item), "cache"
             if found is None:
                 found, origin = self.from_local(item), "local"
@@ -14261,6 +14552,7 @@ class _Acquirer:
                 earlier = self.halted[provider]
                 raise _AcqStop("NOT_ATTEMPTED", "ACQUIRE_PROVIDER_HALTED", f"not asked: {provider} stopped earlier in this run "
                                f"({earlier.code}); rerun later", earlier.status, url=item["page_url"] if earlier.status == "NEEDS_HUMAN" else None)
+            self.automated_route(item, fetching=True)
             if not self.execute:
                 return base | {"state": "WOULD_FETCH", "status": "PASS", "code": "ACQUIRE_WOULD_FETCH",
                                "detail": f"--execute fetches it through the {r['route']} route" + (
@@ -14334,6 +14626,9 @@ def cmd_acquire_new_modlist(args):
             "GENERATORS_NOT_RUN: generators the candidates need are not run",
             "ZH_TW_NOT_VERIFIED: Traditional Chinese strings, fonts, UI and MCM are not verified",
             "RUNTIME_NOT_QUALIFIED: no runtime, performance or stability result follows from acquisition"]
+    if catalogue["qualification"] == "automated-policy":
+        gaps[0] = ("CATALOGUE_REVIEW_DECLARED: automated-policy, not human or owner review; quality, stability, performance "
+                   "and integration are UNASSESSED_AUTOMATED; trial-only")
     if not complete:
         gaps.insert(0, f"ACQUISITION_INCOMPLETE: {sum(r['state'] == 'ACQUIRED' for r in results)} of {len(results)} archives "
                     "are verified; install_inputs is empty until every one is")
@@ -14345,6 +14640,8 @@ def cmd_acquire_new_modlist(args):
                 "items": results,
                 "install_inputs": [i | {"archive_path": str(cache / by_id[i["id"]]["path"])} for i in plan["install_inputs"]]
                 if complete else [], "gaps": gaps}
+    if catalogue["qualification"] == "automated-policy":
+        manifest["review_kind"] = "automated-policy"
     args.write_manifest(manifest)
     print(f"{args.manifest}: {manifest['status']}, {sum(r['state'] == 'ACQUIRED' for r in results)} of {len(results)} archives "
           "verified in the cache; nothing was installed")
@@ -14909,7 +15206,7 @@ def ni_stage(item: dict, cand: dict, sel: dict, archive: Path, work: Path, n: in
             ni_fail("INSTALL_FOMOD_MISMATCH", f"{where} has a FOMOD installer, but the plan says fomod none")
         root = ni_data_root(x)
         placed = [(parts, path) for parts, path in ni_walk_files(root)]
-    elif item["fomod"] == "answers":
+    elif item["fomod"] in ("answers", "required-only"):
         if base is None:
             ni_fail("INSTALL_FOMOD_MISMATCH", f"{where} has no FOMOD installer, but the plan records answers for one")
         placed = ni_fomod(base, item["choose"], runtime)
@@ -15078,11 +15375,78 @@ def ni_ini_files(paths) -> list:
     return sorted(out, key=lambda e: e["name"])  # normalized: the receipt binds them in one order, whatever the argument order
 
 
+def automated_install_context(args):
+    """Schema dispatch without a writer. v1 keeps its existing guarded input-error path."""
+    ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                    ("report", "target_mo2", "plan", "candidates", "request", "hardware", "manifest", "admission", "facts", "sources")
+                    if (text := getattr(args, label, None))] + [("--ini-file", text) for text in args.ini_file])
+    try:
+        raw = automated_input_bytes(args.candidates, "candidates")
+        data, binding = plan_input(args.candidates, "candidates", allow_null=True, data=raw)
+    except ModopsError:
+        return []
+    if not isinstance(data, dict) or data.get("schema") != NEW_PLAN_AUTOMATED:
+        if getattr(args, "facts", None) or getattr(args, "sources", None):
+            ni_fail("PLAN_INPUT_INVALID", "--facts and --sources are only for automated catalogues")
+        return []
+    if getattr(args, "admission", None):
+        ni_fail("AUTOMATED_CATALOGUE_NOT_ADMISSIBLE", "automated-policy trials cannot use --admission")
+    context, sources = automated_plan_context(args, raw, data, binding)
+    args.automated_plan_context = context
+    inputs = [("--facts", Path(args.facts)), ("--sources", Path(args.sources))] + sources
+    for _, path in inputs:
+        if _acq_within(path, args.target_mo2) or _acq_within(args.target_mo2, path):
+            ni_fail("INSTALL_OUTPUT_UNSAFE", "the target must not overlap automated inputs or captures")
+    return inputs
+
+
+def ni_automated_facts(ctx, args):
+    """Recompute the bound facts before any report/transaction writer exists.
+
+    archive_facts requires a quarantine copy: only disposable, bounded scratch is written here,
+    never the cache or target. Hash mismatch refuses before creating even that scratch. The bound
+    scan/identity observations are retained, not re-issued or presented as authenticated evidence.
+    """
+    supply = toolkit_sibling("autonomy_supply")
+    rows = {row["id"]: row for row in args.automated_facts["candidates"]}
+    cap = min(supply.MAX_ARCHIVE, args.automated_policy["caps"]["download_bytes"])
+    lim = _NiLimits(args)
+    def mismatch(cid):
+        ni_fail("AUTOMATED_FACTS_MISMATCH", cid + ": cached archive hashes or recomputed installed-set facts differ from the bound bundle")
+    for cid, path in ctx.archives.items():
+        expected = {key: rows[cid]["gate"]["facts"][key] for key in ("sha256", "md5", "size")}
+        if supply.hash_archive(path, cap) != expected:
+            mismatch(cid)
+    for cid, path in ctx.archives.items():
+        expected = {key: rows[cid]["gate"]["facts"][key] for key in ("sha256", "md5", "size")}
+        with tempfile.TemporaryDirectory(prefix="modops-install-facts-", dir=args.automated_facts_scratch) as temp:
+            root = Path(temp)
+            if shutil.disk_usage(root).free < expected["size"] + lim.reserve:
+                ni_fail("INSTALL_DISK_LOW", "not enough space for the bounded archive-facts quarantine copy")
+            (root / supply.MARKER).write_bytes(b"automated install facts quarantine\n")
+            copied = root / ("archive" + path.suffix.lower())
+            with path.open("rb") as src, copied.open("xb") as dst:
+                size = 0
+                while block := src.read(min(ACQ_BLOCK, expected["size"] - size + 1)):
+                    size += len(block)
+                    if size > expected["size"]:
+                        mismatch(cid)
+                    dst.write(block)
+            if supply.hash_archive(copied, cap) != expected:
+                mismatch(cid)
+            kind = "zip" if path.suffix.lower() == ".zip" else "7z" if path.suffix.lower() == ".7z" else "rar"
+            observed = supply.archive_facts(copied, kind, args.automated_policy, work=root, limits=lim,
+                                           runtime=ctx.plan["assumptions"]["game_runtime"])
+            if observed != rows[cid]["archive_facts"] or supply.hash_archive(path, cap) != expected:
+                mismatch(cid)
+
+
 def install_destinations(args):
     """Check every path of install-new-modlist before any input is read and before the report writer exists: argument
     ranges, the trial label, ordinary spellings in one namespace (the implicit MO2, game and saves roots included), and a
     --report that is none of the inputs, is outside the target MO2 instance, every configured or inferred MO2 instance, game
     folder, saves folder and acquisition cache, and is no link or hard-linked file."""
+    automated_inputs = automated_install_context(args)
     for key, lo, hi in (("max_extract_mib", 1, 1 << 22), ("max_files", 1, 1_000_000), ("max_ratio", 1, 100_000),
                         ("deadline_s", 1, 86400), ("min_free_mib", 0, NEW_PLAN_MIB)):
         if not lo <= getattr(args, key) <= hi:
@@ -15092,7 +15456,7 @@ def install_destinations(args):
                 "and ending with a letter or digit")
     named = [(f"--{label.replace('_', '-')}", text) for label in ("report", "target_mo2", "plan", "candidates", "request",
                                                                   "hardware", "manifest", "admission") if (text := getattr(args, label, None))]
-    named += [("--ini-file", text) for text in args.ini_file]
+    named += [("--ini-file", text) for text in args.ini_file] + automated_inputs
     roots = ni_named_roots(named)
     protected = ni_protected_roots(Path(args.target_mo2))
     try:  # the manifest's cache, read leniently here only to protect it; the strict read comes later
@@ -15103,12 +15467,21 @@ def install_destinations(args):
     except ModopsError:
         pass
     inputs = [(f"--{label}", Path(getattr(args, label))) for label in ("plan", "candidates", "request", "hardware", "manifest")]
-    inputs += [("--ini-file", Path(t)) for t in args.ini_file]
+    inputs += [("--ini-file", Path(t)) for t in args.ini_file] + automated_inputs
+    if automated_inputs:
+        protected.append(("the read-only capture directory", Path(args.sources)))
     if getattr(args, "admission", None):
         inputs.append(("--admission", Path(args.admission)))
         rows, native_roots = toolkit_sibling("admission_continuation").guard_protection(sys.modules[__name__], args.admission)
         inputs += rows  # embedded admissions, retained packages and the original native files
         protected += native_roots  # the original native artifact and execution folders
+    if automated_inputs:
+        scratch = Path(tempfile.gettempdir())
+        if any(_acq_within(scratch, root) for _, root in protected):
+            ni_fail("INSTALL_OUTPUT_UNSAFE", "the temporary directory for archive-facts checks is inside a protected root")
+        args.automated_facts_scratch = scratch
+        # Catalogue recomputation and archive proof precede even report authorization.
+        args.automated_install_context = ni_verify_inputs(args)
     ni_report_guard(args, "INSTALL", roots, protected, inputs)
     args.install_guarded = True
 
@@ -15590,9 +15963,9 @@ def ni_unlock(ctx, lock: Path):
 
 
 def ni_verify_inputs(args) -> "_NiContext":
-    """Everything that must hold before any write, read-only: the target instance, the plan's exact bytes and its
-    recomputation from the current inputs and the target (without this installation's own verified folders), the COMPLETE
-    manifest field by field, the cache marker and every archive's size and SHA256, and the INI files."""
+    """Preflight before any durable write: target, exact plan recomputation, COMPLETE manifest, cache and INIs.
+    Automated trials additionally recompute archive facts in disposable quarantine scratch; no target/cache mutation.
+    The target summary omits only this installation's own verified folders."""
     ctx = _NiContext()
     if not ni_plain_dir(Path(args.target_mo2), "--target-mo2"):
         ni_fail("INSTALL_TARGET_INVALID", "--target-mo2 does not exist")
@@ -15642,7 +16015,14 @@ def ni_verify_inputs(args) -> "_NiContext":
     ctx.items = {i["id"]: i for i in man["items"]}
     ctx.archives = {}
     for entry in plan["install_inputs"]:
-        ctx.archives[entry["id"]] = ni_archive(ctx.cache, ctx.items[entry["id"]])
+        try:
+            ctx.archives[entry["id"]] = ni_archive(ctx.cache, ctx.items[entry["id"]])
+        except ModopsError as exc:
+            if catalogue["qualification"] == "automated-policy" and exc.code == "INSTALL_ARCHIVE_MISMATCH":
+                ni_fail("AUTOMATED_FACTS_MISMATCH", str(exc))
+            raise
+    if catalogue["qualification"] == "automated-policy":
+        ni_automated_facts(ctx, args)
     ctx.ini = ni_ini_files(args.ini_file)
     ctx.inline = None  # duplicate plugin names stay refused unless an explicit inline-plugin admission covers the exact pair
     if getattr(args, "admission", None):
@@ -15661,8 +16041,11 @@ def ni_manifest(man, plan: dict, plan_binding: dict, bindings: dict, cands: dict
         ni_fail("INSTALL_MANIFEST_INVALID", f"--manifest {why}; nothing is installed")
     if not isinstance(man, dict) or man.get("schema") != ACQ_SCHEMA:
         ni_fail("INSTALL_MANIFEST_UNSUPPORTED", f"--manifest is not a {ACQ_SCHEMA} document")
-    if set(man) != NI_MANIFEST_KEYS:
+    automated = plan["catalogue"]["qualification"] == "automated-policy"
+    if set(man) != NI_MANIFEST_KEYS | ({"review_kind"} if automated else set()):
         bad("has unknown or missing fields")
+    if automated and man["review_kind"] != "automated-policy":
+        bad("has another review kind")
     if man["status"] != "COMPLETE":
         ni_fail("INSTALL_MANIFEST_INCOMPLETE", "--manifest is not COMPLETE: acquire every archive first")
     p = man["plan"]
@@ -15740,6 +16123,10 @@ def ni_gaps(ctx, staged: list) -> list:
             "that reports drift, not a no-op",
             "CATALOGUE_REVIEW_DECLARED: the owner review, rights and expected hashes are the catalogue's claims",
             "HASH_IS_NOT_AUTHENTICITY: a matching SHA256 shows these are the catalogue's bytes, not that they are safe"]
+    if ctx.plan["catalogue"]["qualification"] == "automated-policy":
+        gaps[6] = ("CATALOGUE_REVIEW_DECLARED: automated-policy, not human or owner review; quality, stability, performance "
+                   "and integration are UNASSESSED_AUTOMATED; bound capture and scan records are procedural observations, "
+                   "not authenticated assertions; the scan is not repeated at install")
     if not ctx.ini:
         gaps.append("PROFILE_INI_NOT_SEEDED: no --ini-file was given; MO2 creates the profile's local INI files from the "
                     "global ones, with a warning, when it first opens the profile")
@@ -15769,7 +16156,7 @@ def cmd_install_new_modlist(args):
 
 
 def ni_command(args):
-    ctx = ni_verify_inputs(args)
+    ctx = args.automated_install_context if hasattr(args, "automated_install_context") else ni_verify_inputs(args)
     lim = _NiLimits(args)
     report().add("INSTALL_ID", "info", ctx.install_id, f"trial profile {ctx.profile}; state under modops/new-installs/"
                  f"{ctx.install_id}")
@@ -15799,10 +16186,12 @@ def ni_command(args):
             report().add("INSTALL_LOCK_PRESENT", "warn", str(lock), "--execute stops while this lock exists; if no run is active, "
                          "a person deletes it")
         report().skipped = True
-        report().add("INSTALL_CHECK_ONLY", "info", str(args.plan), "check only: nothing was extracted or written; run again with "
+        checked = ("automated archive facts recomputed in disposable scratch; no trial/cache writes"
+                   if ctx.catalogue["qualification"] == "automated-policy" else "nothing was extracted or written")
+        report().add("INSTALL_CHECK_ONLY", "info", str(args.plan), f"check only: {checked}; run again with "
                      "--execute to install into the new trial profile")
         print(f"check only: {len(ctx.plan['install_order'])} verified archives would install into new mod folders and the new "
-              f"trial profile {ctx.profile}; nothing was extracted or written")
+              f"trial profile {ctx.profile}; {checked}")
         return
     ni_execute(ctx, args, lim)
 
@@ -16018,6 +16407,7 @@ def ni_receipt(ctx, attempt, staged, published, load_order, pre) -> dict:
             "manifest": {k: ctx.manifest_binding[k] for k in ("bytes", "sha256")}, "inputs": ctx.bindings,
             "installer": {"command": "install-new-modlist", "sha256": ctx.plan["planner"]["sha256"]},
             "catalogue": ctx.plan["catalogue"],
+            **({"review": dict(ctx.plan["review"])} if "review" in ctx.plan else {}),
             "profile": {"name": ctx.profile, "dir_id": ids[("profile", ctx.profile)], "local_saves": True, "local_settings": True,
                         "ini_files": [{k: e[k] for k in ("name", "source", "bytes", "sha256")} for e in ctx.ini],
                         "inventory": next(inv for kind, _, _, inv in published if kind == "profile")},
@@ -16274,11 +16664,33 @@ def audit_inventory_problem(inv) -> str | None:
     return None
 
 
-def audit_receipt_problem(r, mo2: Path, iid: str) -> str | None:
+def automated_review_problem(r):
+    """Closed automated-only review and source-list binding shape; not enablement or authentication."""
+    review, inputs = r.get("review"), r.get("inputs")
+    keys = {"kind", "trial_only", "policy_sha256", "facts_sha256", "sources_sha256", "synthesizer_sha256"}
+    if not _audit_object(review, keys) or review["kind"] != "automated-policy" or review["trial_only"] is not True:
+        return True
+    if not all(_audit_hex(review[k]) for k in keys - {"kind", "trial_only"}) or not isinstance(inputs, dict):
+        return True
+    facts, sources = inputs.get("facts"), inputs.get("sources")
+    if not isinstance(facts, dict) or facts.get("sha256") != review["facts_sha256"] or not _audit_object(sources, ("sha256", "files")):
+        return True
+    syn = toolkit_sibling("autonomy_synth")
+    try:
+        syn.sequence(sources["files"], lambda v: (syn.obj(v, ("file", "sha256")), syn.path(v["file"]), syn.text(v["sha256"], syn.HEX)))
+    except syn.SynthError:
+        return True
+    return sources["sha256"] != review["sources_sha256"] or syn.sha(syn.canonical(sources["files"])) != sources["sha256"]
+
+
+def audit_receipt_problem(r, mo2: Path, iid: str, *, allow_automated=False) -> str | None:
     """Why r is not a COMPLETE modops.new-modlist-install.v1 receipt of the installation iid in mo2, checked field by field
     with exact key sets and types, or None. What the installer derives without a plan is derived again: the installation
     id, every folder name, dependencies before dependents, the MO2 priority and the load order's plugin set."""
-    if not _audit_object(r, AUDIT_RECEIPT_KEYS):
+    automated = isinstance(r, dict) and isinstance(r.get("catalogue"), dict) and r["catalogue"].get("qualification") == "automated-policy"
+    if automated and not allow_automated:
+        return "is automated-policy trial evidence; only an enabled automated audit may consume it"
+    if not _audit_object(r, AUDIT_RECEIPT_KEYS | ({"review"} if automated else set())):
         return "has unknown or missing fields"
     if (r["stage"], r["status"]) != ("install", "COMPLETE") or r["runtime_ready"] is not False or r["accepted"] is not False:
         return "is not a COMPLETE install stage with runtime_ready and accepted exactly false"
@@ -16297,15 +16709,18 @@ def audit_receipt_problem(r, mo2: Path, iid: str) -> str | None:
             or not _audit_hex(p["sha256"]) or not _audit_object(man, ("bytes", "sha256")) or not _audit_count(man["bytes"]) \
             or not _audit_hex(man["sha256"]):
         return "has a malformed plan or manifest binding"
-    if not _audit_object(inp, ("candidates", "request", "hardware")) or not all(
+    input_keys = {"candidates", "request", "hardware"} | ({"facts", "sources"} if automated else set())
+    if not _audit_object(inp, input_keys) or not all(
             _audit_object(b, ("file", "bytes", "sha256")) and isinstance(b["file"], str) and _audit_count(b["bytes"])
-            and _audit_hex(b["sha256"]) for b in inp.values()):
+            and _audit_hex(b["sha256"]) for key, b in inp.items() if key != "sources"):
         return "has malformed input bindings"
+    if automated and automated_review_problem(r):
+        return "has malformed automated review or facts/source bindings"
     if not _audit_object(r["installer"], ("command", "sha256")) or r["installer"]["command"] != "install-new-modlist" \
             or not _audit_hex(r["installer"]["sha256"]):
         return "has a malformed installer binding"
-    if not _audit_object(cat, ("id", "qualification", "reviewed_on")) or not all(isinstance(v, str) for v in cat.values()) \
-            or cat["qualification"] != "owner-reviewed":
+    if not _audit_object(cat, ("id", "qualification", "generated_on" if automated else "reviewed_on")) or not all(isinstance(v, str) for v in cat.values()) \
+            or cat["qualification"] != ("automated-policy" if automated else "owner-reviewed"):
         return "has a malformed catalogue, or one that is not owner-reviewed (a synthetic catalogue is never installed)"
     identity = json.dumps([NI_RECEIPT, p["sha256"], r["trial"], os.path.normcase(str(mo2))]).encode("utf-8")
     if hashlib.sha256(identity).hexdigest()[:12] != iid:
@@ -16329,7 +16744,7 @@ def audit_receipt_problem(r, mo2: Path, iid: str) -> str | None:
         if not _audit_dir_id(m["dir_id"]) or not _audit_object(a, ("file_name", "sha256")) or not isinstance(a["file_name"], str) \
                 or not _audit_hex(a["sha256"]):
             return f"{where} has a malformed folder id or archive"
-        if m["fomod"] not in ("none", "answers") or not _audit_strings(m["choices"]) or bool(m["choices"]) != (m["fomod"] == "answers"):
+        if m["fomod"] not in (("none", "answers", "required-only") if automated else ("none", "answers")) or not _audit_strings(m["choices"]) or bool(m["choices"]) != (m["fomod"] == "answers"):
             return f"{where} has malformed FOMOD answers"
         if not _audit_strings(m["after"]) or m["after"] != sorted(set(m["after"])) or not set(m["after"]) <= set(ids):
             return f"{where} has dependencies that are not earlier mods of this receipt"
@@ -24766,6 +25181,67 @@ def cmd_run_generation_context(args):
                           "ROLLBACK_FAILED") from None
 
 
+def automated_audit_context(args, hashes):
+    """Require explicit receipt-bound inputs and one enablement snapshot before report authorization."""
+    probe_hashes = [hashes[0]]  # schema/receipt dispatch must not spend v1's audit budget
+    data = None
+    if getattr(args, "candidates", None):
+        try:
+            raw = audit_read(Path(args.candidates), probe_hashes, NEW_PLAN_INPUT_LIMIT, "--candidates", follow=True)
+            data, binding = plan_input(args.candidates, "candidates", allow_null=True, data=raw)
+        except (ModopsError, _AuditShape, _AuditChanged, OSError):
+            pass  # v1 retains its guarded error reporting
+    if not isinstance(data, dict) or data.get("schema") != NEW_PLAN_AUTOMATED:
+        # Preserve v1's protection/budget order: ModOrganizer.ini is charged before any receipt read.
+        protected = audit_protected_roots(Path(args.target_mo2), hashes)
+        # A receipt-only audit must not bypass the automated gate by omitting --candidates.
+        try:
+            _, receipt, _, _, _ = audit_receipt_document(args, {}, probe_hashes)
+        except (ModopsError, _AuditShape, _AuditChanged, OSError):
+            receipt = None
+        if isinstance(receipt, dict) and isinstance(receipt.get("catalogue"), dict) and receipt["catalogue"].get("qualification") == "automated-policy":
+            if getattr(args, "admission", None):
+                ni_fail("AUTOMATED_CATALOGUE_NOT_ADMISSIBLE", "automated-policy trials cannot use --admission")
+            autonomy = toolkit_sibling("autonomy")
+            if not autonomy.code_path_status("automated_review", autonomy.status())["honoured"]:
+                ni_fail("AUTONOMY_DISABLED", "automated_review is not honoured", "NEEDS_HUMAN")
+            ni_fail("AUTOMATED_INPUT_INVALID", "automated audit requires --candidates, --plan, --request, --facts and --sources")
+        if any(getattr(args, label, None) for label in ("facts", "sources", "request")):
+            ni_fail("AUTOMATED_INPUT_INVALID", "automated audit inputs require an automated catalogue")
+        return [], protected
+    if getattr(args, "admission", None):
+        ni_fail("AUTOMATED_CATALOGUE_NOT_ADMISSIBLE", "automated-policy trials cannot use --admission")
+    audit_charge(hashes, len(raw), "--candidates")  # shared charging starts only for a confirmed automated kind
+    args.automated_audit_budget = hashes
+    context, sources = automated_plan_context(args, raw, data, binding, audit=True)
+    if not getattr(args, "plan", None):
+        ni_fail("AUTOMATED_INPUT_INVALID", "automated audit requires the receipt-bound --plan")
+    args.automated_audit_enabled = True  # only after enablement, policy agreement and exact recomputation
+    _, receipt, digest, _, _ = audit_receipt(args, {}, hashes)
+    meta, _, _, _, bindings = context
+    expected_review = {"kind": "automated-policy", "trial_only": True,
+                       **{k: meta[k] for k in ("policy_sha256", "facts_sha256", "synthesizer_sha256")},
+                       "sources_sha256": bindings["sources"]["sha256"]}
+    if receipt.get("review") != expected_review or any(receipt["inputs"].get(k) != v for k, v in bindings.items()):
+        ni_fail("AUDIT_CANDIDATES_OTHER", "automated recomputation inputs or review differ from the receipt bindings")
+    audit_plan(Path(args.plan), receipt, hashes)  # includes exact plan/receipt review agreement
+    inputs = [("--facts", Path(args.facts)), ("--request", Path(args.request))] + sources
+    originals = {}
+    for label, path in inputs:
+        raw_input = audit_read(path, hashes, NEW_PLAN_INPUT_LIMIT, label, follow=True)
+        original_sha = hashlib.sha256(raw_input).hexdigest()
+        expected = (bindings[label[2:]]["sha256"] if label.startswith("--") else
+                    meta["policy_sha256"] if label == "autonomy policy" else
+                    next(ref["sha256"] for ref in bindings["sources"]["files"] if "source " + ref["file"] == label))
+        if original_sha != expected:
+            ni_fail("AUDIT_SNAPSHOT_CHANGED", "automated input changed during recomputation: " + label)
+        originals[label] = (path, original_sha)
+    args.automated_plan_context = context
+    args.automated_audit_sha = digest
+    args.automated_audit_originals = originals
+    return inputs + [("--sources", Path(args.sources))], audit_protected_roots(Path(args.target_mo2), hashes)
+
+
 def audit_destinations(args):
     """Check every path of audit-new-trial before any input is read and before the report writer exists. Protected-root
     discovery has its own byte budget and reads ModOrganizer.ini through the bounded audit reader; inability to establish
@@ -24773,12 +25249,20 @@ def audit_destinations(args):
     for key, lo, hi in (("max_files", 1, 100_000_000), ("max_hash_mib", 1, NEW_PLAN_MIB), ("max_container_compare_mib", 1, 4096)):
         if not lo <= getattr(args, key, 256) <= hi:
             ni_fail("AUDIT_ARGS_INVALID", f"--{key.replace('_', '-')} must be from {lo} to {hi}")
-    hashes = [args.max_hash_mib << 20]
-    named = [(f"--{label.replace('_', '-')}", text) for label in ("report", "target_mo2", "receipt", "plan", "candidates", "admission")
+    named = [(f"--{label.replace('_', '-')}", text) for label in
+             ("report", "target_mo2", "receipt", "plan", "candidates", "admission", "request", "facts", "sources")
              if (text := getattr(args, label, None))]
     roots = ni_named_roots(named)
-    inputs = [(f"--{label}", Path(text)) for label in ("receipt", "plan", "candidates", "admission") if (text := getattr(args, label, None))]
-    protected = audit_protected_roots(Path(args.target_mo2), hashes)
+    hashes = [args.max_hash_mib << 20]
+    try:
+        automated_inputs, protected = automated_audit_context(args, hashes)
+    except (_AuditShape, _AuditChanged, OSError) as exc:
+        ni_fail("AUDIT_SNAPSHOT_CHANGED", "automated audit inputs could not be read safely: " + type(exc).__name__)
+    if automated_inputs:
+        roots = ni_named_roots(named + automated_inputs)
+    inputs = [(f"--{label}", Path(text)) for label in ("receipt", "plan", "candidates", "admission") if (text := getattr(args, label, None))] + automated_inputs
+    if automated_inputs:
+        protected.append(("the read-only capture directory", Path(args.sources)))
     if getattr(args, "admission", None):
         rows, native_roots = toolkit_sibling("admission_continuation").guard_protection(sys.modules[__name__], args.admission)
         inputs += rows  # embedded admissions, retained packages and the original native files
@@ -24789,11 +25273,16 @@ def audit_destinations(args):
 
 
 def semantic_patch_destinations(args):
+    ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                    ("report", "target_mo2", "receipt", "plan", "candidates", "admission", "patch_rules", "out_root")
+                    if (text := getattr(args, label, None))])
+    refuse_automated_inputs(args, ("candidates", "receipt"))
     semantic_patch = toolkit_sibling("semantic_patch")
     semantic_patch.destinations(sys.modules[__name__], args)
 
 
 def cmd_patch_trial_overrides(args):
+    refuse_automated_inputs(args, ("candidates", "receipt"))
     semantic_patch = toolkit_sibling("semantic_patch")
     try:
         return semantic_patch.run(sys.modules[__name__], args)
@@ -24802,10 +25291,15 @@ def cmd_patch_trial_overrides(args):
 
 
 def trial_localization_destinations(args):
+    ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                    ("report", "target_mo2", "receipt", "plan", "candidates", "admission", "out_root",
+                     "translation_rules", "font_selection", "queue_root", "translated") if (text := getattr(args, label, None))])
+    refuse_automated_inputs(args, ("candidates", "receipt"))
     toolkit_sibling("trial_localization").destinations(sys.modules[__name__], args)
 
 
 def cmd_trial_localization(args):
+    refuse_automated_inputs(args, ("candidates", "receipt"))
     try:
         return toolkit_sibling("trial_localization").run(sys.modules[__name__], args)
     except (_AuditShape, _AuditChanged, OSError, ValueError, KeyError, TypeError, AttributeError, struct.error) as exc:
@@ -24813,10 +25307,15 @@ def cmd_trial_localization(args):
 
 
 def artifact_admission_destinations(args):
+    ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                    ("report", "target_mo2", "receipt", "plan", "candidates", "admission", "out_root",
+                     "artifact_root", "review", "request") if (text := getattr(args, label, None))])
+    refuse_automated_inputs(args, ("candidates", "receipt"))
     toolkit_sibling("artifact_intake").destinations(sys.modules[__name__], args)
 
 
 def cmd_admit_generated_artifact(args):
+    refuse_automated_inputs(args, ("candidates", "receipt"))
     import zipfile
     try:
         return toolkit_sibling("artifact_intake").run(sys.modules[__name__], args)
@@ -24832,7 +25331,12 @@ def cmd_audit_new_trial(args):
 
 
 def audit_run_mapped(args, *, capture=False):
-    """The audit command's unchanged destination guard and exception mapping, also used by the opt-in materializer capture."""
+    """The audit command's destination guard and exception mapping, also used by the opt-in materializer capture."""
+    if capture:
+        ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
+                        ("report", "target_mo2", "receipt", "plan", "candidates", "admission", "request", "facts", "sources")
+                        if (text := getattr(args, label, None))])
+        refuse_automated_inputs(args, ("candidates", "receipt"))
     if not getattr(args, "audit_guarded", False):
         audit_destinations(args)
     try:
@@ -24848,10 +25352,11 @@ def audit_run_mapped(args, *, capture=False):
                           "nothing was written but the report") from None
 
 
-def audit_receipt(args, doc: dict, hashes: list) -> tuple:
-    """(target, receipt, its SHA256, its path, the installation id) once --receipt is exactly
+def audit_receipt_document(args, doc: dict, hashes: list) -> tuple:
+    """Read the receipt envelope for schema dispatch; this alone never qualifies its contents for consumption.
+    (target, receipt, its SHA256, its path, the installation id) once --receipt is exactly
     <target>/modops/new-installs/<id>/receipt.json, every folder on the way is a plain folder, and the receipt is a plain
-    file in install-new-modlist's exact serialization and shape for this target. Nothing elsewhere is read. The receipt
+    file in install-new-modlist's exact serialization. Nothing elsewhere is read. The receipt
     is read once, charged against the byte budget first and bounded."""
     given = Path(args.target_mo2)
     if not ni_plain_dir(given, "--target-mo2", "AUDIT_TARGET_INVALID"):
@@ -24892,7 +25397,13 @@ def audit_receipt(args, doc: dict, hashes: list) -> tuple:
         ni_fail("AUDIT_RECEIPT_UNSUPPORTED", f"receipt.json is not a {NI_RECEIPT} document; this auditor reads only that schema")
     if hashlib.sha256(plan_json_bytes(receipt)).hexdigest() != sha:
         ni_fail("AUDIT_RECEIPT_INVALID", "receipt.json is not in the exact serialization install-new-modlist writes; it was edited")
-    why = audit_receipt_problem(receipt, mo2, iid)
+    return mo2, receipt, sha, rpath, iid
+
+
+def audit_receipt(args, doc: dict, hashes: list) -> tuple:
+    """Read and validate the exact receipt shape; automated evidence is audit-only and disabled by default."""
+    mo2, receipt, sha, rpath, iid = audit_receipt_document(args, doc, hashes)
+    why = audit_receipt_problem(receipt, mo2, iid, allow_automated=getattr(args, "automated_audit_enabled", False))
     if why:
         ni_fail("AUDIT_RECEIPT_INVALID", f"receipt.json {why}")
     return mo2, receipt, sha, rpath, iid
@@ -25105,6 +25616,10 @@ def audit_run(args, *, capture=False):
     budget = [args.max_files]
     hashes = getattr(args, "audit_hash_budget", [args.max_hash_mib << 20])
     mo2, receipt, sha, rpath, iid = audit_receipt(args, doc, hashes)
+    if receipt["catalogue"]["qualification"] == "automated-policy":
+        if not hasattr(args, "automated_audit_sha") or sha != args.automated_audit_sha:
+            ni_fail("AUDIT_RECEIPT_INVALID", "automated receipt was not enabled and bound before report authorization, or changed")
+        doc["review_kind"] = "automated-policy"
     doc["receipt"] |= {"attempt": receipt["attempt"], "trial": receipt["trial"]}
     doc["producer"] = {"command": "install-new-modlist", "sha256": receipt["installer"]["sha256"],
                        "note": "the SHA256 the receipt claims for the modops.py that installed it: provenance, not authentication"}
@@ -25139,12 +25654,13 @@ def audit_run(args, *, capture=False):
                      "that line is not read, as the installer does not read it")
     for text in state["dangling"]:
         report().add("AUDIT_RECOVERY_UNREFERENCED", "warn", "state folder", f"{text}; the record proves nothing and is not used")
-    declared, originals = {}, {}
+    declared, originals = {}, dict(getattr(args, "automated_audit_originals", {}))
     if args.plan:
         declared["plan"], originals["--plan"] = audit_plan(Path(args.plan), receipt, hashes)
         st["plan_mapping"] = "CHECKED"
     if args.candidates:
-        declared["candidates"], originals["--candidates"] = audit_candidates(Path(args.candidates), receipt, hashes)
+        declared["candidates"], originals["--candidates"] = audit_candidates(Path(args.candidates), receipt, hashes,
+                                                                         getattr(args, "automated_plan_context", None))
         st["candidate_declarations"] = "CHECKED"
     st["input_integrity"] = "PASS"
     intent = toolkit_sibling("artifact_intake").audit_loose_intent(sys.modules[__name__], args, receipt, hashes) if getattr(args, "admission", None) else None
@@ -25454,6 +25970,9 @@ def audit_plan(path: Path, r: dict, hashes: list) -> tuple:
     report().inputs[str(path)] = binding["sha256"]
     if (binding["bytes"], binding["sha256"]) != (r["plan"]["bytes"], r["plan"]["sha256"]):
         ni_fail("AUDIT_PLAN_OTHER", "--plan is not the plan the receipt binds (its bytes or SHA256 differ); nothing of it is used")
+    automated = r["catalogue"]["qualification"] == "automated-policy"
+    if not isinstance(plan, dict) or (automated and (automated_review_problem(r) or plan.get("review") != r.get("review"))) or (not automated and "review" in plan):
+        ni_fail("AUDIT_PLAN_MISMATCH", "--plan review must agree with the automated receipt and is forbidden with v1 catalogues")
     mods = r["mods"]
     inputs = [{"id": m["id"], "name": m["name"], "version": m["version"], "archive": m["archive"]["file_name"],
                "sha256": m["archive"]["sha256"], "fomod": m["fomod"], "choose": m["choices"], "state": "enable", "after": m["after"]}
@@ -25470,7 +25989,7 @@ def audit_plan(path: Path, r: dict, hashes: list) -> tuple:
           and isinstance(sel, list) and [s.get("id") if isinstance(s, dict) else None for s in sel] == [m["id"] for m in mods]
           and all(type(s.get("skse_plugins")) is bool and isinstance(s.get("resources"), dict)
                   and all(_audit_count(s["resources"].get(k)) for k in ("full_plugins", "light_plugins"))
-                  and s["resources"].get("basis") in ("declared-estimate", "measured") for s in sel))
+                  and s["resources"].get("basis") in (("automated-content-bytes",) if automated else ("declared-estimate", "measured")) for s in sel))
     if not ok:
         ni_fail("AUDIT_PLAN_MISMATCH", "--plan has the bytes the receipt binds, but its install inputs, order, dependencies, "
                 "bindings, gaps or selections are not the receipt's (or not a shape this auditor reads); the receipt, its journal "
@@ -25478,7 +25997,7 @@ def audit_plan(path: Path, r: dict, hashes: list) -> tuple:
     return {s["id"]: s for s in sel}, (path, binding["sha256"])
 
 
-def audit_candidates(path: Path, r: dict, hashes: list) -> tuple:
+def audit_candidates(path: Path, r: dict, hashes: list, automated_context=None) -> tuple:
     """The original candidates file, used only when its exact bytes are the ones the receipt binds. Only the fields the
     declaration checks need are read, with their own strict shape; the planner is never run. It is read once, charged
     against the byte budget first and bounded. Returns ({id: candidate}, (its path, its SHA256))."""
@@ -25493,7 +26012,17 @@ def audit_candidates(path: Path, r: dict, hashes: list) -> tuple:
     bound = r["inputs"]["candidates"]
     if (binding["bytes"], binding["sha256"]) != (bound["bytes"], bound["sha256"]):
         ni_fail("AUDIT_CANDIDATES_OTHER", "--candidates is not the file the receipt binds (its bytes or SHA256 differ)")
-    listed = data.get("candidates") if isinstance(data, dict) and data.get("schema") == NEW_PLAN_CANDIDATES else None
+    if isinstance(data, dict) and data.get("schema") == NEW_PLAN_AUTOMATED:
+        if automated_context is None:
+            ni_fail("AUTONOMY_DISABLED", "automated audit requires the enabled, receipt-bound recomputation path", "NEEDS_HUMAN")
+        meta, cands, _, _, bindings = automated_context
+        if r["catalogue"]["qualification"] != "automated-policy" or bindings["candidates"] != binding:
+            ni_fail("AUDIT_CANDIDATES_OTHER", "automated catalogue differs from the enabled recomputation")
+        listed = list(cands.values())
+    else:
+        listed = data.get("candidates") if isinstance(data, dict) and data.get("schema") == NEW_PLAN_CANDIDATES else None
+        if r["catalogue"]["qualification"] == "automated-policy":
+            ni_fail("AUDIT_CANDIDATES_OTHER", "automated receipt requires an automated catalogue")
     out = {}
     for m in r["mods"]:
         same = [c for c in listed if isinstance(c, dict) and c.get("id") == m["id"]] if isinstance(listed, list) else []
@@ -27240,7 +27769,7 @@ def main(argv=None):
     p.add_argument("--qa-profile"); p.add_argument("--formal-profile"); p.add_argument("--no-runtime", action="store_true")
     p.add_argument("--downloads", nargs="*", help="folders install-list searches for Nexus archives")
     p.add_argument("--min-free-gb", type=float, default=10.0); p.set_defaults(func=cmd_auto)
-    p = sub.add_parser("catalog-export"); p.add_argument("--profile"); p.add_argument("--out", required=True); p.set_defaults(func=cmd_catalog_export)
+    p = sub.add_parser("catalog-export"); p.add_argument("--profile"); p.add_argument("--out", required=True); p.set_defaults(func=cmd_catalog_export, guard=catalog_export_destinations)
     p = sub.add_parser("catalog-enrich"); p.add_argument("catalog"); p.add_argument("--all", action="store_true", help="re-resolve every entry")
     p.add_argument("--write-meta", action="store_true", help="also record the ids of mods identified by archive in their meta.ini")
     p.set_defaults(func=cmd_catalog_enrich)
@@ -27310,7 +27839,9 @@ def main(argv=None):
     p.add_argument("--hardware", required=True, help="modops.new-modlist-hardware.v1 JSON or `hardware --json` output")
     p.add_argument("--out", required=True, help="the modops.new-modlist-plan.v1 JSON to write")
     p.add_argument("--target-mo2", help="MO2 instance the plan is for; only its mod folder names are read")
-    p.set_defaults(func=cmd_plan_new_modlist, guard=plan_destinations)
+    p.add_argument("--facts", help="bound modops.autonomy-facts.v1 bundle (automated catalogues only)")
+    p.add_argument("--sources", help="read-only directory of captures named by --facts (automated catalogues only)")
+    p.set_defaults(func=cmd_plan_new_modlist, guard=new_plan_destinations)
     p = sub.add_parser("acquire-new-modlist", help="re-verify a new-modlist plan, then check or (--execute) fetch its exact archives")
     p.add_argument("--plan", required=True, help="the modops.new-modlist-plan.v1 JSON exactly as plan-new-modlist wrote it")
     p.add_argument("--candidates", required=True); p.add_argument("--request", required=True); p.add_argument("--hardware", required=True)
@@ -27322,6 +27853,8 @@ def main(argv=None):
     p.add_argument("--max-mib", type=int, default=8192, help="largest archive accepted (default %(default)s MiB)")
     p.add_argument("--deadline-s", type=int, default=3600, help="wall-clock limit per archive: lookups, connections, API answers, redirects and body (default %(default)s s)")
     p.add_argument("--min-free-mib", type=int, default=2048, help="free space the cache drive keeps (default %(default)s MiB)")
+    p.add_argument("--facts", help="bound facts bundle for automated acquisition only")
+    p.add_argument("--sources", help="read-only capture directory for automated acquisition only")
     p.set_defaults(func=cmd_acquire_new_modlist, guard=acquire_destinations)
     p = sub.add_parser("install-new-modlist", help="install a COMPLETE acquisition into new mod folders and a new disposable trial profile")
     p.add_argument("--manifest", required=True, help="the COMPLETE modops.new-modlist-acquisition.v1 JSON")
@@ -27338,6 +27871,8 @@ def main(argv=None):
     p.add_argument("--max-ratio", type=int, default=1000, help="largest unpacked-to-archive size ratio (default %(default)s)")
     p.add_argument("--deadline-s", type=int, default=1800, help="wall-clock limit per 7-Zip run (default %(default)s s)")
     p.add_argument("--min-free-mib", type=int, default=4096, help="free space the MO2 drive keeps (default %(default)s MiB)")
+    p.add_argument("--facts", help="bound facts bundle for automated installation only")
+    p.add_argument("--sources", help="read-only capture directory for automated installation only")
     p.set_defaults(func=cmd_install_new_modlist, guard=install_destinations)
     p = sub.add_parser("audit-new-trial", help="read-only audit of one install-new-modlist receipt: its journal, the installed bytes, the trial profile and loose-file overlaps")
     p.add_argument("--target-mo2", required=True, help="the MO2 instance the trial was installed into")
@@ -27353,6 +27888,9 @@ def main(argv=None):
                                                                  "model; diagnostic only, never a PASS")
     p.add_argument("--max-container-compare-mib", type=int, default=256, help="most decoded bytes reserved per container comparison "
                                                                             "batch (default %(default)s MiB)")
+    p.add_argument("--facts", help="receipt-bound facts bundle for automated audit only")
+    p.add_argument("--sources", help="read-only capture directory for automated audit only")
+    p.add_argument("--request", help="receipt-bound request for automated catalogue recomputation only")
     p.set_defaults(func=cmd_audit_new_trial, guard=audit_destinations)
     p = sub.add_parser("trial-feedback", help="offline reader of one trial-bound Invoke-QaLaunch folder: the original verdict and an unqualified reassessment, apart, with exact bytes read and receipt-owned leads")
     p.add_argument("--target-mo2", required=True, help="the MO2 instance the trial was installed into (its one receipt is the only file read there)")

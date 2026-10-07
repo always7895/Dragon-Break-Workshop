@@ -361,6 +361,36 @@ class UnchangedCodeTests(unittest.TestCase):
         for name, digest in UNCHANGED_SOURCE_SHA256.items():
             with self.subTest(name):
                 text = ast.get_source_segment(self.source, self.nodes[name])
+                if name == "_Acquirer":
+                    # private-evidence/reviews/autonomy-s3-20261007/IMPLEMENT-S3-1b-PART2-TASK.md:
+                    # exact automated-only route/digest additions, then undo to the unchanged I/O-adapter pin below.
+                    self.assertEqual(sha(text.encode("utf-8")), "51e82292c714aaa34a5a37f05f979eac7192efe6368edaba312c42145f959fad")
+                    added = '''        self.automated_policy = getattr(args, "automated_policy", None)
+
+    def automated_route(self, item, *, fetching=False):
+        """The network operation must itself be in the bound policy; nexus_present is never download permission."""
+        if self.automated_policy is None:
+            return
+        route = item["retrieval"]["route"]
+        routes = set(self.automated_policy["acquisition"]["routes"])
+        allowed = ((route == "github-release" and "github_digest" in routes and item["hash_trust"] == "publisher-digest")
+                   or (route == "nexus" and item["hash_trust"] == "nexus-identity"
+                       and bool(routes & ({"nexus_premium"} if fetching else {"nexus_present", "nexus_premium"}))))
+        if not allowed:
+            raise _AcqStop("BLOCKED", "ACQUIRE_ROUTE_NOT_ALLOWED", "automated-policy does not permit this acquisition "
+                           "route/operation; nexus_present permits only an existing exact local/cache copy", "NEEDS_HUMAN")
+'''
+                    missing = '''        if self.automated_policy is not None and (not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)):
+            raise _AcqStop("BLOCKED", "ACQUIRE_DIGEST_MISSING", "GitHub no longer publishes a usable SHA256 for this asset; "
+                           "nothing was fetched", "NEEDS_HUMAN")
+'''
+                    for addition, count in ((added, 1), (missing, 1),
+                                            ("        self.automated_route(item, fetching=True)\n", 2),
+                                            ("            self.automated_route(item, fetching=True)\n", 1),
+                                            ("            self.automated_route(item)\n", 1)):
+                        # Count complete lines/blocks: the 8-space call is not the suffix of the 12-space call.
+                        self.assertEqual(("\n" + text).count("\n" + addition), count)
+                        text = ("\n" + text).replace("\n" + addition, "\n")[1:]
                 if name in io_adapters:
                     self.assertEqual(sha(text.encode("utf-8")), io_adapters[name])
                     text = text.replace("_acq_io(cache / ACQ_CACHE_MARKER).read_bytes()", "(cache / ACQ_CACHE_MARKER).read_bytes()")
@@ -382,6 +412,14 @@ class UnchangedCodeTests(unittest.TestCase):
                         self.assertEqual(text.count(call), 1)
                         text = text.replace(call, inline)
                 self.assertEqual(sha(text.encode("utf-8")), reviewed.get(name, digest))
+
+    def test_automated_acquisition_adapters_do_not_relax_the_historical_pin(self):
+        for old, new in (("self.automated_route(item)", "pass"),
+                         ('"ACQUIRE_DIGEST_MISSING"', '"ACQUIRE_MANUAL"'),
+                         ('{"nexus_premium"} if fetching', '{"nexus_present"} if fetching')):
+            with self.subTest(mutation=old), mock.patch.object(self, "source", self.source.replace(old, new, 1)):
+                with self.assertRaises(AssertionError):
+                    self.assertEqual(self.segment("_Acquirer"), "51e82292c714aaa34a5a37f05f979eac7192efe6368edaba312c42145f959fad")
 
     def test_the_three_changed_functions_differ_from_their_pre_change_text(self):
         for name, digest in PRE_CHANGE_SOURCE_SHA256.items():

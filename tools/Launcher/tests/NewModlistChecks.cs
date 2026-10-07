@@ -23,6 +23,7 @@ namespace SkyrimModOps
                 string cat = Write(Path.Combine(temp, "reviewed candidates.json"), "catalogue bytes");
                 string req = Write(Path.Combine(temp, "request.json"), "request bytes");
                 string local = Path.Combine(temp, "Downloads"); Directory.CreateDirectory(local);
+                CheckAutomatedRefusals(temp, target, game, cat, req, local);
                 NewModlistRun run = NewModlistRun.Create(target, game, cat, req, "Trial label", local);
                 Check(run.Phase == "hardware" && Directory.Exists(Path.GetDirectoryName(run.StatePath)), "Create makes fresh run under test evidence");
                 NewModlistStep hw = run.PrepareStep();
@@ -133,6 +134,33 @@ namespace SkyrimModOps
             }
             if (failures != 0) { Environment.ExitCode = 1; Console.Error.WriteLine(failures + " new-list check(s) failed"); }
             else Console.WriteLine("PASS normal new-list launcher flow, guarded command arguments, retry, receipt binding, audit terminal state, and resume bindings");
+        }
+        static void CheckAutomatedRefusals(string temp, string target, string game, string cat, string req, string local)
+        {
+            string automated = Write(Path.Combine(temp, "automated.json"), "{\"schema\":\"modops.new-modlist-candidates.automated-policy.v1\"}");
+            int before = Directory.GetDirectories(Places.Evidence).Length;
+            bool refused = false;
+            try { NewModlistRun.Create(target, game, automated, req, "Automatic", local); }
+            catch (InvalidOperationException ex) { refused = ex.Message.Contains("Automated-policy"); }
+            Check(refused && Directory.GetDirectories(Places.Evidence).Length == before, "automated catalogue refused before a run directory is created");
+            foreach (string value in new[] { "null", "{\"kind\":\"automated-policy\",\"trial_only\":true}" })
+            {
+                NewModlistRun run = NewModlistRun.Create(target, game, cat, req, "Review test", local);
+                NewModlistStep hw = run.PrepareStep();
+                CompleteWithArtifact(run, hw, "hardware", hw.ArtifactPath, 0, "PASS", "modops.hardware.v1");
+                NewModlistStep plan = run.PrepareStep();
+                Write(plan.ArtifactPath, "{\"schema\":\"modops.new-modlist-plan.v1\",\"status\":\"SELECTED\",\"review\":" + value + "}");
+                WriteReport(plan.ReportPath, "plan-new-modlist", "PASS", plan.ArtifactPath, null);
+                Check(!run.CompleteStep(0, plan.ReportPath) && run.Phase == "plan" && run.PlanPath.Length == 0 &&
+                    run.LastMessage.Contains("Automated-policy"), "SELECTED plan with review key refused before artifact acceptance: " + value);
+                var state = Json.ReadObject(run.StatePath);
+                state["plan_path"] = plan.ArtifactPath; state["plan_sha256"] = Hash(plan.ArtifactPath); state["phase"] = "acquire";
+                Json.WriteObject(run.StatePath, state);
+                refused = false;
+                try { NewModlistRun.Load(run.StatePath, target, game); }
+                catch (InvalidOperationException ex) { refused = ex.Message.Contains("Automated-policy"); }
+                Check(refused, "resume also refuses a hash-bound automated plan");
+            }
         }
         static void CheckNoAcceptance(NewModlistRun run)
         {
