@@ -534,8 +534,9 @@ class InstallAuditTests(unittest.TestCase):
         self.assertIn("automated-policy, not human or owner review", wording)
         self.assertIn("quality, stability, performance and integration are UNASSESSED_AUTOMATED", wording)
         self.assertNotIn("the owner review", raw(r).decode())
-        self.assertIsNotNone(modops.audit_receipt_problem(r, self.mo2, r["install_id"]))
-        self.assertIsNone(modops.audit_receipt_problem(r, self.mo2, r["install_id"], allow_automated=True))
+        self.assertEqual(modops.audit_receipt_problem(r, self.mo2.resolve(), r["install_id"]),
+                         "is automated-policy trial evidence; only an enabled automated audit may consume it")
+        self.assertIsNone(modops.audit_receipt_problem(r, self.mo2.resolve(), r["install_id"], allow_automated=True))
         plain_args = SimpleNamespace(target_mo2=str(self.mo2), receipt=str(self.receipt_path))
         with self.assertRaises(modops.ModopsError) as refused, \
                 mock.patch.object(modops, "report", return_value=modops.StageReport("receipt-consumer")):
@@ -684,7 +685,9 @@ class InstallAuditTests(unittest.TestCase):
                 bad.pop(key)
             else:
                 bad["inputs"].pop(key)
-            self.assertIsNotNone(modops.audit_receipt_problem(bad, self.mo2, r["install_id"], allow_automated=True))
+            # Resolved like audit_receipt_document does; exact reasons so check order cannot make this vacuous (ci-repair review P2).
+            self.assertEqual(modops.audit_receipt_problem(bad, self.mo2.resolve(), r["install_id"], allow_automated=True),
+                             "has unknown or missing fields" if key == "review" else "has malformed input bindings")
         with self.assertRaises(modops.ModopsError) as raised:
             modops.audit_candidates(self.catalogue, r, [16 << 20])
         self.assertEqual(raised.exception.code, "AUTONOMY_DISABLED")
