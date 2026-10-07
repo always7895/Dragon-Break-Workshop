@@ -113,7 +113,7 @@ def toolkit_sibling(name):
     """Load only a named bundled sibling, even under embedded Python's isolated ._pth."""
     import importlib.util
     if name not in ("nexus_mcp", "semantic_patch", "candidate_sources", "candidate_research", "candidate_review", "trial_localization", "artifact_intake",
-                    "container_layer", "localization_binary", "localization_inline", "localization_inline_intent", "generation_native", "generation_output", "generation_execution", "generation_package", "generation_host", "native_admission", "native_archive", "native_intent", "admission_continuation", "font_coverage", "trial_qa_native", "autonomy", "autonomy_supply"):
+                    "container_layer", "localization_binary", "localization_inline", "localization_inline_intent", "generation_native", "generation_output", "generation_execution", "generation_package", "generation_host", "native_admission", "native_archive", "native_intent", "admission_continuation", "font_coverage", "trial_qa_native", "autonomy", "autonomy_supply", "autonomy_synth"):
         raise ValueError("unsupported toolkit sibling")
     path = Path(__file__).resolve().with_name(name + ".py")
     module_key = "_modops_bundled_" + name

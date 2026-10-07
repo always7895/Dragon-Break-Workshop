@@ -820,3 +820,94 @@ def extract_members(fobj, size: int, expected_sha256: str, keys, charge, budget:
     if fobj.read(1) or digest.hexdigest() != expected_sha256 or index != len(requested_spans):
         fail("ARCHIVE_CHANGED", "archive bytes differ from the bound SHA-256")
     return archive, {m.key: _member_bytes(archive, m, spans[(m.offset, m.stored)]) for m in wanted}
+
+
+# ---------------------------------------------------------------- automated archive facts (additive, separate budget)
+
+class MemberHeaderBudget:
+    """Bounds for header observations, independent of string-table extraction.
+
+    Charge decoded sizes BEFORE reading a packed payload or allocating its output.
+    Aliases are charged per member, as they represent separate installed content.
+    The earlier NIF-specific bounds remain in addition to the aggregate decode cap.
+    """
+
+    def __init__(self, decoded=512 << 20, nif_members=4096, nif_bytes=256 << 20):
+        if any(type(v) is not int or v < 0 for v in (decoded, nif_members, nif_bytes)):
+            fail("BSA_DECODE_BUDGET", "invalid header budget")
+        self.decoded, self.nif_members, self.nif_bytes = decoded, nif_members, nif_bytes
+        self.exhausted = False
+
+    def take(self, stored, original, extension):
+        if self.exhausted or original > self.decoded:
+            self.exhausted = True
+            fail("BSA_DECODE_BUDGET", "aggregate decoded content exceeds 512 MiB or the supplied smaller budget")
+        if stored > MEMBER_LIMIT or original > MEMBER_LIMIT:
+            fail("MEMBER_BUDGET", "stored or decoded member exceeds MEMBER_LIMIT")
+        if extension in ("nif", "bto", "btr"):
+            if self.nif_members < 1 or original > self.nif_bytes:
+                fail("NIF_BUDGET", "NIF member count or decoded byte budget exceeded")
+            self.nif_members -= 1
+            self.nif_bytes -= original
+        self.decoded -= original
+
+
+def iter_member_headers(fobj, archive: Archive, *, budget=None, header_bytes=64):
+    """Yield {path, original_size, header, code} one member at a time.
+
+    The caller must first scan_archive with expected_sha256 on this same, owned
+    file. This iterator does not rescan/re-hash it; the caller owns the final
+    unchanged-file check. Only NIF/BTO/BTR/HKX/DDS payloads are decoded, using the
+    existing bounded, full-stream-checking codecs. At most one packed member and
+    one decoded member are transiently held; only header_bytes survive a yield.
+    Other members have their embedded name and original-size prefix checked, not
+    their compressed payload. Their sizes are prefix observations, not proof of
+    payload readability. Errors are explicit unknowns, never empty headers or zero
+    sizes. After aggregate exhaustion every remaining observation is unknown.
+    """
+    if type(header_bytes) is not int or not 0 <= header_bytes <= 4096:
+        fail("MEMBER_BUDGET", "header retention must be between 0 and 4096 bytes")
+    budget = budget if budget is not None else MemberHeaderBudget()
+    for member in archive.members:
+        result = {"path": member.path, "original_size": "unknown", "header": None, "code": None}
+        try:
+            if budget.exhausted:
+                fail("BSA_DECODE_BUDGET", "aggregate decoded budget was exhausted")
+            pos = member.offset
+            end = pos + member.stored
+            if archive.flags & ARCHIVE_EMBED_NAMES:
+                if pos == end:
+                    fail("MEMBER_NAME", "embedded name is missing")
+                length = _read_exact(fobj, pos, 1)[0]
+                pos += 1
+                if length > end - pos:
+                    fail("MEMBER_NAME", "embedded name runs past the member")
+                embedded = _ascii(_read_exact(fobj, pos, length), "embedded member name").replace("/", "\\")
+                if embedded.casefold() != member.key:
+                    fail("MEMBER_NAME", "embedded name differs from the member path")
+                pos += length
+            if member.compressed:
+                if end - pos < 5:
+                    fail("MEMBER_SIZE", "compressed member lacks its uncompressed size and data")
+                original = struct.unpack("<I", _read_exact(fobj, pos, 4))[0]
+                pos += 4
+                if original == 0:
+                    fail("MEMBER_SIZE", "compressed member has zero original size")
+            else:
+                original = end - pos
+            extension = member.name.rsplit(".", 1)[-1].lower()
+            if extension in ("nif", "bto", "btr", "hkx", "dds"):
+                budget.take(member.stored, original, extension)
+                if member.compressed:
+                    payload = _read_exact(fobj, pos, end - pos)
+                    decode = lz4_frame_decode if archive.version == 105 else zlib_decode
+                    decoded = decode(payload, original, limit=MEMBER_LIMIT)
+                    header = decoded[:header_bytes]
+                    del payload, decoded
+                else:
+                    header = _read_exact(fobj, pos, min(header_bytes, original))
+                result["header"] = header
+            result["original_size"] = original
+        except (CodecError, OSError) as exc:
+            result["code"] = exc.code if isinstance(exc, CodecError) else "ARCHIVE_UNREADABLE"
+        yield result

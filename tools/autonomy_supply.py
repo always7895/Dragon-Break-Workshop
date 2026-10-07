@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import tempfile
 import zipfile
@@ -551,6 +552,424 @@ def gate(row, path, research, policy, *, deps):
                 if "ARCHIVE_CHANGED" not in reasons:
                     reasons.append("ARCHIVE_CHANGED")
                 out.update(verdict="EXCLUDE", stage="rehash", reasons=reasons)
+    return out
+
+
+# S3-1a observations only. No admission, planner or command consumes these yet.
+NIF_LINE = b"Gamebryo File Format, Version 20.2.0.7\n"
+FACT_FIELDS = ("unpacked_bytes", "dds_bytes", "non_dds_bytes", "plugins", "bsa", "nif", "hkx",
+               "generator_inputs", "exterior", "installed_paths", "lod_grass_unmodelled")
+
+
+def plugin_header_facts(fobj, size):
+    """Bounded TES4/subrecord and top-level GRUP walker; never recurse or decompress.
+
+    HEDR's float32 is retained as raw u32 hex. Form version is the TES4 u16 at
+    offset 20. Group bodies are deliberately not validated by this header check.
+    """
+    def bad():
+        api.ni_fail("PLUGIN_UNREADABLE", "plugin header or top-level group is malformed or beyond the bounds")
+    def read(at, count):
+        if at < 0 or count < 0 or at + count > size:
+            bad()
+        try:
+            fobj.seek(at)
+            raw = fobj.read(count)
+        except (OSError, ValueError):
+            bad()
+        if len(raw) != count:
+            bad()
+        return raw
+    if type(size) is not int or size < 24:
+        bad()
+    try:
+        fobj.seek(0, 2)
+        actual_size = fobj.tell()
+    except (OSError, ValueError):
+        bad()
+    if actual_size != size:
+        bad()
+    head = read(0, 24)
+    length, flags = struct.unpack_from("<II", head, 4)
+    if head[:4] != b"TES4" or length > 1 << 20 or length > size - 24 or flags & 0x40000:
+        bad()
+    data = read(24, length)
+    pos, large, hedr, masters, seen = 0, None, None, [], set()
+    while pos < length:
+        if length - pos < 6:
+            bad()
+        tag, count = struct.unpack_from("<4sH", data, pos)
+        pos += 6
+        if not re.fullmatch(b"[A-Z0-9]{4}", tag):
+            bad()
+        if tag == b"XXXX":
+            if large is not None or count != 4 or pos + 4 > length:
+                bad()
+            large = struct.unpack_from("<I", data, pos)[0]
+            pos += 4
+            continue
+        count = count if large is None else large
+        large = None
+        if count > length - pos:
+            bad()
+        body = data[pos:pos + count]
+        pos += count
+        if tag == b"HEDR":
+            if hedr is not None or count != 12:
+                bad()
+            hedr = "0x%08X" % struct.unpack_from("<I", body)[0]
+        elif tag == b"MAST":
+            if not 2 <= count <= 256 or body[-1:] != b"\0" or b"\0" in body[:-1]:
+                bad()
+            try:
+                name = body[:-1].decode("ascii")
+                parts = api.ni_member(name, "plugin master")
+            except (UnicodeError, api.ModopsError):
+                bad()
+            if len(parts) != 1 or _extension(parts) not in ("esm", "esp", "esl") or name.casefold() in seen:
+                bad()
+            seen.add(name.casefold())
+            masters.append(name)
+    if large is not None or hedr is None:
+        bad()
+    groups, count, pos = set(), 0, 24 + length
+    while pos < size:
+        group = read(pos, 24)
+        span, label, kind = struct.unpack_from("<I4sI", group, 4)
+        count += 1
+        if (count > 4096 or group[:4] != b"GRUP" or span < 24 or span > size - pos
+                or kind != 0 or not re.fullmatch(b"[A-Z0-9_]{4}", label)):
+            bad()
+        groups.add(label.decode("ascii"))
+        pos += span
+    return {"masters": masters, "esm": bool(flags & 1), "light": bool(flags & 0x200),
+            "hedr_version": hedr, "form_version": struct.unpack_from("<H", head, 20)[0], "top_groups": sorted(groups)}
+
+
+def _nif_format(head):
+    if len(head) < len(NIF_LINE) + 17 or not head.startswith(NIF_LINE):
+        return "other"
+    version, endian, user, _, stream = struct.unpack_from("<IBIII", head, len(NIF_LINE))
+    if (version, endian, user) != (0x14020007, 1, 12):
+        return "other"
+    return {100: "se_format", 83: "le_format"}.get(stream, "other")
+
+
+def _hkx_format(head):
+    if len(head) < 20 or head[:8] != b"\x57\xe0\xe0\x57\x10\xc0\xc0\x10":
+        return "other"
+    return {8: "se_format", 4: "le_format"}.get(head[16], "other")
+
+
+def _facts_fomod(base, runtime):
+    """Derive forced answers, then validate with the installer's strict placement map."""
+    fact = {"present": True, "required_only": "unknown", "answers": None}
+    cfg = api.find_ci(base, "fomod/ModuleConfig.xml")
+    with cfg.open("rb") as stream:
+        tree = api.ni_fomod_xml(stream.read(api.NI_XML_LIMIT + 1))
+    # Conservatively refuse all conditions (also empty containers), flag writers,
+    # dependency-derived types and namespaces; never let ignored XML imply absence.
+    forbidden = {"flagDependency", "moduleDependencies", "gameDependency", "fileDependency", "dependencies",
+                 "conditionalFileInstalls", "conditionFlags", "flag", "dependencyType", "visible", "fommDependency"}
+    if tree.tag != "config" or any("}" in el.tag or el.tag in forbidden for el in tree.iter()):
+        return fact, None
+    answers, groups = [], []
+    for step in tree.iter("installStep"):
+        for group in step.iter("group"):
+            groups.append(group)
+            options = list(group.iter("plugin"))
+            types = []
+            for option in options:
+                descriptors = option.findall("typeDescriptor")
+                if len(descriptors) > 1:
+                    return fact, None
+                if not descriptors:
+                    types.append("Optional")
+                    continue
+                descriptor = descriptors[0]
+                if len(descriptor) != 1 or descriptor[0].tag != "type":
+                    return fact, None
+                types.append(descriptor[0].get("name", "Optional"))
+            if any(t not in ("Required", "NotUsable", "Optional", "Recommended") for t in types):
+                return fact, None
+            usable = [o for o, t in zip(options, types) if t != "NotUsable"]
+            kind = group.get("type", "SelectAny")
+            if kind == "SelectAll":
+                chosen = options  # strict mode refuses a NotUsable option, rather than silently omitting it
+            elif kind in ("SelectExactlyOne", "SelectAtLeastOne") and len(usable) == 1:
+                chosen = usable
+            elif all(t in ("Required", "NotUsable") for t in types):
+                chosen = [o for o, t in zip(options, types) if t == "Required"]
+            else:
+                return fact, None
+            label = step.get("name", "") + " / " + group.get("name", "") + " / "
+            answers.extend(label + o.get("name", "") for o in chosen)
+            if not chosen and kind != "SelectAll":
+                answers.append(label + "(none)")
+    if set(tree.iter("group")) != set(groups) or len(answers) > 64 or any(len(a) > 256 for a in answers):
+        return fact, None
+    # ni_fomod calls fomod_plan(strict) itself and also checks missing sources,
+    # ordering, unsupported attributes and equal-priority destination collisions.
+    placed = api.ni_fomod(base, answers, runtime)
+    return {"present": True, "required_only": not groups, "answers": answers}, placed
+
+
+def _facts_inspection(root, inventory, policy, row, limits):
+    """S2 rules on the single extracted tree; each BSA scanned once, index reused.
+
+    Unlike inspect_archive's pre-extraction gate, this observation can also check
+    magic for every 7-Zip-extracted loose member. No existing S2 function changes.
+    """
+    p = _policy(policy)[1]
+    result = {"verdict": "PASS", "reasons": [], "members": 0, "extensions": {}, "bsa": [], "sample": []}
+    indexes, configs = {}, []
+    allowlisted = _code_allowlisted(row, p)
+    def reject(code, name):
+        result["verdict"] = "EXCLUDE"
+        if code not in result["reasons"]:
+            result["reasons"].append(code)
+        if len(result["sample"]) < 20:
+            result["sample"].append({"name": name[:1024], "reason": code})
+    def member(parts, inner=False, prefix=""):
+        result["members"] += 1
+        if result["members"] > limits.max_files:
+            api.ni_fail("INSTALL_ARCHIVE_LIMIT", "aggregate outer and BSA member count exceeded")
+        ext = _extension(parts)
+        result["extensions"][ext] = result["extensions"].get(ext, 0) + 1
+        why = _member_reason(parts, p, allowlisted, inner)
+        if why:
+            reject(why, prefix + "/".join(parts))
+    codec = api.toolkit_sibling("localization_binary")
+    budget = Budget(limits.max_bytes)
+    files = inventory["files"]
+    if sum(Path(rel).suffix.lower() == ".bsa" for rel in files) > 64:
+        api.ni_fail("INSTALL_ARCHIVE_LIMIT", "more than 64 BSA members")
+    for rel, (size, digest) in files.items():
+        parts = api.ni_member(rel, "archive")
+        member(parts)
+        path = root.joinpath(*parts)
+        if len(parts) >= 2 and [p.lower() for p in parts[-2:]] == ["fomod", "moduleconfig.xml"]:
+            configs.append(parts)
+        if _extension(parts) == "bsa":
+            try:
+                with path.open("rb") as stream:
+                    index = codec.scan_archive(stream, size, budget, expected_sha256=digest)
+                indexes[api.ni_key(parts)] = index
+                result["bsa"].append({"name": rel, "files": len(index.members), "sha256": digest})
+                for inner in index.members:
+                    member(api.ni_member(inner.path, "BSA member"), True, rel + "::")
+            except codec.CodecError:
+                reject("BSA_UNINSPECTABLE", rel)
+        elif _extension(parts) != "ba2":
+            with path.open("rb") as stream:
+                if _disguised_archive(parts, stream.read(4)):
+                    reject("DISGUISED_ARCHIVE", rel)
+    if len(configs) > 1:
+        reject("FOMOD_AMBIGUOUS", "multiple fomod/ModuleConfig.xml members")
+    elif configs:
+        cfg = root.joinpath(*configs[0])
+        with cfg.open("rb") as stream:
+            tree = api.ni_fomod_xml(stream.read(api.NI_XML_LIMIT + 1))
+        for el in tree.iter():
+            tag = el.tag.rsplit("}", 1)[-1]
+            if tag not in ("file", "folder"):
+                continue
+            dest = el.get("destination") or (el.get("source", "") if tag == "file" else "")
+            try:
+                parts = api.ni_member(dest, "FOMOD destination") if dest or tag == "file" else ()
+                if tag != el.tag:
+                    raise ValueError
+                if tag == "file":
+                    source = api.ni_member(el.get("source", ""), "FOMOD source")
+                    ext = _extension(parts)
+                    if (_member_reason(parts, p, allowlisted) or ext != _extension(source)
+                            or (ext == "bsa" and api.ni_key(configs[0][:-2] + source) not in indexes)):
+                        raise ValueError
+            except (api.ModopsError, ValueError):
+                reject("FOMOD_DESTINATION", dest)
+    return result, indexes
+
+
+def _generator_rules(paths):
+    rules = set()
+    for path in paths:
+        low = path.casefold()
+        parts = low.split("/")
+        if low.startswith("meshes/actors/"):
+            if len(parts) >= 4 and parts[-2] == "behaviors" and low.endswith(".hkx"):
+                rules.add("meshes/actors/**/behaviors/*.hkx")
+            if "animations" in parts[2:-1]:
+                rules.add("meshes/actors/**/animations/**")
+            if low.endswith(".hkx"):
+                rules.add("meshes/actors/**/*.hkx")
+        for prefix, rule in (("nemesis_engine/", "Nemesis_Engine/**"), ("pandora_engine/", "Pandora_Engine/**"),
+                             ("meshes/animationdata/", "meshes/animationdata/**"),
+                             ("meshes/animationsetdata/", "meshes/animationsetdata/**")):
+            if low.startswith(prefix):
+                rules.add(rule)
+        if re.fullmatch(r"fnis_.*_list\.txt", parts[-1]):
+            rules.add("FNIS_*_List.txt")
+        if parts[-1].startswith("fnis") and low.endswith(".hkx"):
+            rules.add("**/FNIS*.hkx")
+        if low.startswith("meshes/") and "behavior" in parts[1:-1] and low.endswith(".hkx"):
+            rules.add("meshes/**/*.hkx with behavior component")
+        if low.endswith(".hkx"):
+            rules.add("**/*.hkx")
+    return sorted(rules)
+
+
+def archive_facts(path, kind, policy, *, work, limits=None, row=None, runtime="unknown"):
+    """Observe quarantine bytes over the installer's resolved destination set.
+
+    Unknowns are string sentinels except FOMOD answers (null by contract). Reasons
+    are stable codes, with no temporary paths or timestamps in the record. This is
+    NOT a gate: it does not identify, scan, acquire, admit or install anything.
+    BSA content sizes exclude container overhead; disk bytes count containers once
+    per installed destination. Plugins only count at the resolved Data root.
+    """
+    out = {"schema": "modops.autonomy-archive-facts.v1", "sha256": "unknown", "size": "unknown",
+           "facts_code_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+           "seven_zip_version": "not-used" if kind == "zip" else "unknown", "inspection": "unknown",
+           "fomod": {"present": "unknown", "required_only": "unknown", "answers": None}, "reasons": []}
+    out.update(dict.fromkeys(FACT_FIELDS, "unknown"))
+    before = None
+    def reason(code):
+        if code not in out["reasons"]:
+            out["reasons"].append(code)
+    try:
+        path, work = quarantine(path), Path(work)
+        limits = limits or api.ni_default_limits()
+        before = hash_archive(path, min(MAX_ARCHIVE, _policy(policy)[1]["caps"]["download_bytes"]))
+        out.update({k: before[k] for k in ("sha256", "size")})
+        suffix = path.suffix.lower()
+        if not ((kind == "zip" and suffix == ".zip") or (kind in ("7z", "rar", "Rar", "Rar5") and
+                suffix in api.NI_7Z_TYPES and (kind.lower().startswith("rar") if suffix == ".rar" else kind == "7z"))):
+            api.ni_fail("ARCHIVE_TYPE", "archive kind does not match a supported extension")
+        if kind != "zip":
+            exe = api.ensure_seven_zip(allow_bootstrap=False)
+            code, raw = api.newinstall_native([str(exe), "i"], limits.deadline, work)
+            match = re.search(rb"(?m)^7-Zip(?: \([^\r\n]*\))? ([0-9]+\.[0-9]+)[^\r\n]*", raw)
+            if code != 0 or match is None:
+                api.ni_fail("SEVEN_ZIP_VERSION_UNKNOWN", "7-Zip version could not be observed")
+            out["seven_zip_version"] = match[1].decode("ascii")
+        with tempfile.TemporaryDirectory(dir=work, prefix="facts-") as temp:
+            root = Path(temp) / "extracted"
+            if kind == "zip":
+                root.mkdir()
+                api.ni_extract_zip(path, root, limits, "archive", work)
+            else:
+                api.ni_extract_7z(path, root, limits, "archive", work)
+            inv = api.ni_inventory(root)
+            inspection, indexes = _facts_inspection(root, inv, policy, row, limits)
+            out["inspection"] = inspection
+            if inspection["verdict"] != "PASS":
+                for code in inspection["reasons"]:
+                    reason(code)
+                return out
+            base = api.ni_fomod_base(root)
+            if base is None:
+                out["fomod"] = {"present": False, "required_only": False, "answers": []}
+                placed = api.ni_walk_files(api.ni_data_root(root))
+            else:
+                out["fomod"] = {"present": True, "required_only": "unknown", "answers": None}
+                out["fomod"], placed = _facts_fomod(base, runtime)
+                if placed is None:
+                    reason("FOMOD_NONDETERMINISTIC")
+                    return out
+            if not placed:
+                api.ni_fail("INSTALL_EMPTY", "the resolved destination set is empty")
+            api.ni_layout([(parts, False) for parts, _ in placed], "resolved destinations")
+            if any(len(parts) == 1 and parts[0].lower() == "meta.ini" for parts, _ in placed):
+                api.ni_fail("INSTALL_LAYOUT_CONFLICT", "the destination set places MO2's meta.ini")
+            disk = sum(inv["files"][src.relative_to(root).as_posix()][0] for _, src in placed)
+            api.ni_limits(disk, len(placed) + 1, before["size"], limits, "resolved destinations", work,
+                          copies=1, what="to stage")
+            codec = api.toolkit_sibling("localization_binary")
+            decoded_budget = codec.MemberHeaderBudget()
+            expanded_count = len(placed) + sum(len(indexes[api.ni_key(src.relative_to(root).parts)].members)
+                                              for parts, src in placed if _extension(parts) == "bsa")
+            if expanded_count > limits.max_files:
+                api.ni_fail("INSTALL_ARCHIVE_LIMIT", "aggregate installed loose and BSA member count exceeded")
+            bsa_headers, plugins, bsas, paths = {}, [], [], set()
+            counts = {k: dict(checked=0, se_format=0, le_format=0, other=0) for k in ("nif", "hkx")}
+            unknown, dds, non_dds = set(), 0, 0
+            def content(parts, size, head, code=None):
+                nonlocal dds, non_dds
+                ext = _extension(parts)
+                if size == "unknown":
+                    unknown.update(("dds_bytes", "non_dds_bytes"))
+                elif ext == "dds":
+                    dds += size
+                else:
+                    non_dds += size
+                field = "nif" if ext in ("nif", "bto", "btr") else "hkx" if ext == "hkx" else None
+                if field:
+                    if code or head is None:
+                        unknown.add(field)
+                    else:
+                        counts[field]["checked"] += 1
+                        counts[field][(_nif_format if field == "nif" else _hkx_format)(head)] += 1
+                if code:
+                    reason(code)
+            for parts, src in sorted(placed, key=lambda pair: api.ni_key(pair[0])):
+                rel = "/".join(parts)
+                paths.add(rel.casefold())
+                size = inv["files"][src.relative_to(root).as_posix()][0]
+                ext = _extension(parts)
+                if ext == "bsa":
+                    index = indexes[api.ni_key(src.relative_to(root).parts)]
+                    bsas.append({"name": rel, "version": index.version, "files": len(index.members)})
+                    if src not in bsa_headers:
+                        with src.open("rb") as stream:
+                            bsa_headers[src] = list(codec.iter_member_headers(stream, index, budget=decoded_budget))
+                    for item in bsa_headers[src]:
+                        inner = api.ni_member(item["path"], "BSA member")
+                        # Treat packed names as Data-root-relative, even for a
+                        # nested BSA; no claim is made about its load activation.
+                        paths.add("/".join(inner).casefold())
+                        content(inner, item["original_size"], item["header"], item["code"])
+                    continue
+                with src.open("rb") as stream:
+                    head = stream.read(64)
+                    if len(parts) == 1 and ext in ("esm", "esp", "esl"):
+                        try:
+                            observed = plugin_header_facts(stream, size)
+                            observed["light"] = observed["light"] or ext == "esl"
+                            plugins.append({"name": rel} | observed)
+                        except api.ModopsError as exc:
+                            reason(exc.code)
+                            unknown.update(("plugins", "exterior", "lod_grass_unmodelled"))
+                content(parts, size, head)
+            out.update(unpacked_bytes=disk, dds_bytes=dds, non_dds_bytes=non_dds, plugins=plugins, bsa=bsas,
+                       nif=counts["nif"], hkx=counts["hkx"], installed_paths=sorted(paths),
+                       generator_inputs=_generator_rules(paths), exterior=any("WRLD" in p["top_groups"] for p in plugins),
+                       lod_grass_unmodelled=(any(set(p["top_groups"]) & {"STAT", "TREE", "GRAS", "LTEX"} for p in plugins)
+                           or any(p.startswith("textures/terrain/") or "lod" in p.split("/")[:-1] for p in paths)))
+            out.update(dict.fromkeys(unknown, "unknown"))
+            if api.ni_inventory(root) != inv:
+                api.ni_fail("ARCHIVE_CHANGED", "extracted bytes changed while facts were read")
+    except Exception as exc:
+        code = "INSTALL_ARCHIVE_UNSAFE" if isinstance(exc, api._NiForeign) else _error(exc)["reasons"][0]
+        reason(code)
+        out.update(dict.fromkeys(FACT_FIELDS, "unknown"))
+        if code == "ARCHIVE_CHANGED":
+            out["inspection"] = "unknown"
+            out["fomod"] = {"present": "unknown", "required_only": "unknown", "answers": None}
+        if code.startswith("INSTALL_FOMOD") or code.startswith("FOMOD_"):
+            out["fomod"]["answers"] = None
+            out["fomod"]["required_only"] = "unknown"
+    finally:
+        if before is not None:
+            try:
+                unchanged = hash_archive(quarantine(path)) == before
+            except Exception:
+                unchanged = False
+            if not unchanged:
+                reason("ARCHIVE_CHANGED")
+                out.update(dict.fromkeys(FACT_FIELDS, "unknown"))
+                out["inspection"] = "unknown"
+                out["fomod"] = {"present": "unknown", "required_only": "unknown", "answers": None}
+        out["reasons"].sort()
     return out
 
 
