@@ -72,6 +72,7 @@ namespace SkyrimModOps
                 File.WriteAllText(args[1], ping.Id.ToString());
                 return 0;
             }
+            if (args.Length != 1 || string.IsNullOrEmpty(args[0])) { Console.WriteLine("FAIL golden folder supplied"); return 1; }
             string root = Path.Combine(Path.GetTempPath(), "modops-launcher-tests-" + Guid.NewGuid().ToString("N"));
             try
             {
@@ -79,6 +80,9 @@ namespace SkyrimModOps
                 Settings(root);
                 JsonRules(root);
                 Autonomy(root);
+                AutopilotStops(root);
+                AutopilotInputs(root);
+                AutopilotSummaries(root, args[0]);
                 FullQa(root);
                 ObservedLaunch(root);
                 Orphans(root);
@@ -88,6 +92,276 @@ namespace SkyrimModOps
             finally { Directory.Delete(root, true); }
             Console.WriteLine(failures == 0 ? "LAUNCHER_CORE_TESTS=PASS" : "LAUNCHER_CORE_TESTS=FAIL " + failures);
             return failures == 0 ? 0 : 1;
+        }
+
+        static void AutopilotStops(string root)
+        {
+            string data = Path.Combine(root, "synthetic-data");
+            string stop = AutopilotRun.StopPath(data);
+            Check(stop == Path.Combine(data, "autopilot.stop"), "stop path equality under synthetic data");
+            Check(!AutopilotRun.PendingStop(data).Pending, "absent stop entry");
+            AutopilotRun.RequestStop(data);
+            Check(AutopilotRun.PendingStop(data).Pending && AutopilotRun.PendingStop(data).PlainFile && new FileInfo(stop).Length == 0,
+                "stop request creates an observed empty plain file");
+            File.WriteAllText(stop, "retain existing bytes");
+            Check(!Throws(() => AutopilotRun.RequestStop(data)) && File.ReadAllText(stop) == "retain existing bytes", "R3 A10 existing stop is never truncated");
+            File.SetAttributes(stop, FileAttributes.ReadOnly);
+            Check(!Throws(() => AutopilotRun.RequestStop(data)) && File.ReadAllText(stop) == "retain existing bytes", "R3 A10 existing read-only stop only verified");
+            File.SetAttributes(stop, FileAttributes.Normal);
+            Check(Throws(() => AutopilotRun.ClearStop(data, true)) && File.Exists(stop), "clear is refused during a run");
+            AutopilotRun.ClearStop(data, false);
+            Check(!AutopilotRun.PendingStop(data).Pending, "user clear removes only the stop file");
+            Directory.CreateDirectory(stop);
+            Check(AutopilotRun.PendingStop(data).Pending && !AutopilotRun.PendingStop(data).PlainFile, "a stop directory is pending");
+            Check(Throws(() => AutopilotRun.ClearStop(data, false)) && Directory.Exists(stop), "clear never deletes a stop directory");
+            Check(Throws(() => AutopilotRun.RequestStop(data)), "request never claims it wrote a directory");
+            string invalid = root + B + "bad<root";
+            Check(AutopilotRun.PendingStop(invalid).Pending && AutopilotRun.PendingStop(invalid).Error != null,
+                "uninspectable stop fails closed as pending/unreadable");
+            Check(Throws(() => AutopilotRun.RequestStop(invalid)) && Throws(() => AutopilotRun.ClearStop(invalid, false)),
+                "uninspectable stop cannot be requested or cleared");
+            string mutexName = @"Local\ModOps-Test-" + Guid.NewGuid().ToString("N");
+            using (LauncherMutex first = new LauncherMutex(mutexName))
+            {
+                bool secondAcquired = true;
+                System.Threading.Thread other = new System.Threading.Thread(delegate() {
+                    using (LauncherMutex second = new LauncherMutex(mutexName)) { secondAcquired = second.Acquired; }
+                });
+                other.Start(); other.Join();
+                Check(first.Acquired && !secondAcquired, "a second launcher thread cannot acquire the held synthetic mutex");
+            }
+            using (LauncherMutex third = new LauncherMutex(mutexName)) { Check(third.Acquired, "mutex released at window lifetime end"); }
+            AutopilotRun.Session s = AutopilotRun.NewSession(data, root, root, DateTime.UtcNow);
+            s.SummaryAbsent = true;
+            using (Process own = Process.GetCurrentProcess())
+            {
+                Dictionary<string, object> record = LauncherState.AutopilotRecord(s, own.Id, own.StartTime.ToUniversalTime());
+                using (Process alive = LauncherState.AutopilotProcess(record)) { Check(alive != null && alive.Id == own.Id, "orphan identity includes PID and creation time"); }
+                AutopilotRun.Session restored = LauncherState.AutopilotSession(record, data);
+                Check(restored.Orphan && restored.RunId == s.RunId && restored.SummaryPath == s.SummaryPath && restored.SummaryAbsent, "saved run paths are reconstructed under explicit data root");
+                record["created_utc"] = DateTime.UtcNow.AddDays(-1).ToString("o");
+                Check(LauncherState.AutopilotProcess(record) == null, "PID reuse is not treated as the orphan");
+                record["pid"] = 0;
+                Check(Throws(() => LauncherState.AutopilotProcess(record)), "ambiguous pre-dispatch reservation refuses new work");
+                record["run_id"] = "../elsewhere";
+                Check(Throws(() => LauncherState.AutopilotSession(record, data)), "saved run path traversal is refused");
+            }
+        }
+
+        static void AutopilotInputs(string root)
+        {
+            string data = Path.Combine(root, "synthetic-data"), config = Path.Combine(root, "config"), checkout = Path.Combine(root, "checkout");
+            DateTime now = new DateTime(2026, 10, 8, 1, 2, 3, 456, DateTimeKind.Utc);
+            HashSet<string> ids = new HashSet<string>(), labels = new HashSet<string>();
+            bool unique = true;
+            for (int i = 0; i < 1000; i++)
+            {
+                AutopilotRun.Session s = AutopilotRun.NewSession(data, root, root, now);
+                unique &= ids.Add(s.RunId) && labels.Add(s.Label) && s.StartedUtc == now && s.Label.Length <= 40 &&
+                    System.Text.RegularExpressions.Regex.IsMatch(s.Label, @"\AAuto-20261008-010203-[0-9a-f]{4}\z") &&
+                    System.Text.RegularExpressions.Regex.IsMatch(s.RunId, @"\Arun-20261008T010203456Z-[0-9a-f]{8}\z");
+                unique &= s.RunDir.StartsWith(Path.Combine(data, "autopilot") + B) && s.SummaryPath == s.RunDir + ".summary.json" &&
+                    !s.RunDir.StartsWith(config) && !s.RunDir.StartsWith(checkout);
+            }
+            Check(unique, "1000 same-instant labels and run ids are distinct, UTC, NI_LABEL-valid and outside config/checkout");
+            Check(AutopilotRun.NewSession(data, root, root, now.AddSeconds(1)).Label.StartsWith("Auto-20261008-010204-"), "next second has its own label");
+            AutopilotRun.Session argv = new AutopilotRun.Session { RunDir = @"C:\data root\run", Downloads = @"D:\", Target = @"E:\MO2 root\", Label = "Auto-test", SummaryPath = @"C:\data root\run.summary.json" };
+            Check(AutopilotRun.Arguments(argv) == "autopilot --run \"C:\\data root\\run\" --downloads \"D:\\\\\" --target-mo2 \"E:\\MO2 root\\\\\" --trial \"Auto-test\" --report \"C:\\data root\\run.summary.json\"",
+                "argv exact equality: one trailing report, spaces and trailing slashes");
+            Check(CommandLine.Quote("a\"b") == "\"a\\\"b\"", "shared quoting escapes embedded quotes");
+            AutopilotRun.Session fresh = AutopilotRun.NewSession(data, root, root, now);
+            Check(AutopilotRun.Fresh(fresh), "new run and summary must both be absent");
+            AutopilotRun.Prepare(fresh);
+            Check(fresh.SummaryAbsent && Directory.Exists(Path.GetDirectoryName(fresh.RunDir)) && !Directory.Exists(fresh.RunDir), "prepare creates only the plain parent");
+            File.WriteAllText(fresh.SummaryPath, "old");
+            Check(!AutopilotRun.Fresh(fresh) && Throws(() => AutopilotRun.Prepare(fresh)), "a stale summary prevents dispatch");
+            File.Delete(fresh.SummaryPath); Directory.CreateDirectory(fresh.RunDir);
+            Check(!AutopilotRun.Fresh(fresh), "an existing run prevents dispatch");
+            string mo2 = Path.Combine(root, "downloads-default"); Directory.CreateDirectory(Path.Combine(mo2, "downloads"));
+            Check(AutopilotRun.DefaultDownloads(mo2) == "", "unreadable MO2 INI has no guessed downloads default");
+            string ini = Path.Combine(mo2, "ModOrganizer.ini");
+            File.WriteAllText(ini, "[General]\ngamePath=x\n");
+            Check(AutopilotRun.DefaultDownloads(mo2) == Path.Combine(mo2, "downloads"), "default downloads only with no path settings");
+            using (FileStream writer = new FileStream(ini, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            { Check(AutopilotRun.DefaultDownloads(mo2) == Path.Combine(mo2, "downloads"), "R3 A21 downloads probe shares with an existing writer"); }
+            foreach (string setting in new[] { "download_directory", "base_directory", "Download_Directory" })
+            {
+                File.WriteAllText(ini, "[Settings]\n" + setting + "=\n");
+                Check(AutopilotRun.DefaultDownloads(mo2) == "", "explicit MO2 path setting needs folder selection: " + setting);
+            }
+            Check(!AutopilotRun.StartAllowed(null), "absent status disables Start");
+            Dictionary<string, object> paths = new Dictionary<string, object>();
+            Dictionary<string, object> status = new Dictionary<string, object> { { "code_paths", paths } };
+            foreach (string key in AutopilotRun.RequiredPaths) { paths[key] = new Dictionary<string, object> { { "honoured", true }, { "reason", "ENABLED" } }; }
+            Check(AutopilotRun.StartAllowed(status), "only all three honoured paths permit Start");
+            foreach (string key in AutopilotRun.RequiredPaths)
+            {
+                object saved = paths[key]; paths.Remove(key);
+                Check(!AutopilotRun.StartAllowed(status), "missing code path refuses: " + key);
+                foreach (object wrong in new object[] { false, "true", 1, null })
+                { paths[key] = new Dictionary<string, object> { { "honoured", wrong } }; Check(!AutopilotRun.StartAllowed(status), "non-true honoured refuses: " + key); }
+                paths[key] = new Dictionary<string, object>(); Check(!AutopilotRun.StartAllowed(status), "missing honoured refuses: " + key);
+                paths[key] = saved;
+            }
+            bool old = Lang.English;
+            foreach (bool english in new[] { false, true })
+            {
+                Lang.English = english;
+                foreach (string code in new[] { "ENABLED", "CODE_PATH_DISABLED", "BUNDLE_STAMP_MISSING", "BUNDLE_INVALID", "CONSENT_ABSENT", "CONSENT_NOT_GRANTED", "CONSENT_STATEMENT_CHANGED", "CONSENT_PATH_UNRESOLVED", "CONSENT_UNREADABLE", "CONSENT_MALFORMED", "UNKNOWN" })
+                { Check(!AutopilotRun.ReasonText(code).StartsWith("ap."), "translated closed reason " + code); }
+                foreach (string key in AutopilotRun.ReasonKeys) { Check(Lang.T(key) != key, "reason Lang key in both languages: " + key); }
+            }
+            Lang.English = old;
+        }
+
+        static string SummaryJson(string phase, string terminal, int exit, string code)
+        {
+            string earlier = phase == "EXISTING" ? "\"DEFER\"" : phase == "INTERRUPTED" ? "\"HARD_STOP\"" : "null";
+            return "{\"schema\":\"modops.autopilot-summary.v2\",\"honesty\":\"" + AutopilotRun.HONESTY + "\",\"phase\":\"" + phase +
+                "\",\"terminal\":" + (terminal == null ? "null" : "\"" + terminal + "\"") + ",\"recorded_terminal\":" + earlier +
+                ",\"exit\":" + exit + ",\"code\":\"" + code + "\",\"runtime\":\"NOT_RUN\",\"finalized\":" + (phase == "FINAL" ? "true" : "false") +
+                ",\"run_reusable\":false,\"details\":" + (code == "CAP_REACHED" ? "{\"bound\":\"attempts\",\"limit\":10}" : "null") +
+                ",\"formal_saves\":{\"status\":\"PASS\"},\"formal_baseline_source\":\"checkout\"}";
+        }
+
+        static Dictionary<string, object> ParseSummary(string text, int exit)
+        { return AutopilotRun.ParseSummary(Encoding.UTF8.GetBytes(text), exit); }
+
+        static void AutopilotSummaries(string root, string goldens)
+        {
+            string valid = SummaryJson("FINAL", "TRIAL_INSTALLED_AUDITED", 0, "TRIAL_INSTALLED_AUDITED");
+            Check(ParseSummary(valid, 0) != null, "exact summary v2 accepted");
+            Check(ParseSummary(valid, 3) == null, "summary exit must equal actual process exit");
+            List<string> bad = new List<string> {
+                valid.Replace("\"schema\":", "\"extra\":null,\"schema\":"), valid.Replace("\"runtime\":\"NOT_RUN\",", ""),
+                valid.Replace("\"exit\":0", "\"exit\":0,\"exit\":0"), valid.Replace("\"exit\":0", "\"exit\":0.0"),
+                valid.Replace("\"exit\":0", "\"exit\":false"), valid.Replace("\"exit\":0", "\"exit\":\"0\""),
+                valid.Replace("modops.autopilot-summary.v2", "modops.autopilot-summary.v1"), valid.Replace(AutopilotRun.HONESTY, "audited"),
+                valid.Replace("NOT_RUN", "PASS"), valid.Replace("\"phase\":\"FINAL\"", "\"phase\":\"UNKNOWN\""),
+                valid.Replace("\"code\":\"TRIAL_INSTALLED_AUDITED\"", "\"code\":\"UNKNOWN\""),
+                valid.Replace("\"terminal\":\"TRIAL_INSTALLED_AUDITED\"", "\"terminal\":\"DEFER\""),
+                valid.Replace("\"terminal\":\"TRIAL_INSTALLED_AUDITED\"", "\"terminal\":null"),
+                valid.Replace("\"recorded_terminal\":null", "\"recorded_terminal\":\"DEFER\""),
+                valid.Replace("\"finalized\":true", "\"finalized\":false"), valid.Replace("\"finalized\":true", "\"finalized\":1"),
+                valid.Replace("\"run_reusable\":false", "\"run_reusable\":true"), valid.Replace("\"run_reusable\":false", "\"run_reusable\":null"),
+                valid.Replace("\"details\":null", "\"details\":{}"), valid.Replace("\"status\":\"PASS\"", "\"status\":\"UNKNOWN\""),
+                valid.Replace("\"status\":\"PASS\"", "\"status\":\"PASS\",\"extra\":0"), valid.Replace("{\"status\":\"PASS\"}", "false"),
+                valid.Replace("\"formal_baseline_source\":\"checkout\"", "\"formal_baseline_source\":\"elsewhere\""),
+                "\ufeff" + valid, valid + new string(' ', 4097), valid.Replace("\"phase\":\"FINAL\"", "\"phase\":true") };
+            for (int i = 0; i < bad.Count; i++) { Check(ParseSummary(bad[i], 0) == null, "summary negative " + i); }
+            string refused = SummaryJson("REFUSED", "DEFER", 4, "STAGE_DEFER");
+            Check(ParseSummary(refused.Replace("\"run_reusable\":false", "\"run_reusable\":true"), 4) != null, "clean refused DEFER may be reusable (information only)");
+            foreach (string code in new[] { "AUTOPILOT_RUN_LOCKED", "FORMAL_SAVE_CHANGED", "FORMAL_SAVE_PROTECTION_FAILED", "AUTOPILOT_FILE_CHANGED", "AUTOPILOT_INTENT_AMBIGUOUS" })
+            { Check(ParseSummary(refused.Replace("STAGE_DEFER", code).Replace("\"run_reusable\":false", "\"run_reusable\":true"), 4) == null, "safety/run-lock refusal cannot be reusable: " + code); }
+            Check(ParseSummary(SummaryJson("REFUSED", "FAIL", 1, "FAIL").Replace("\"run_reusable\":false", "\"run_reusable\":true"), 1) == null, "other refused terminal cannot be reusable");
+            string existing = SummaryJson("EXISTING", null, 3, "AUTOPILOT_RUN_EXISTS"), interrupted = SummaryJson("INTERRUPTED", null, 1, "HARD_STOP_INTERRUPTED");
+            foreach (string text in new[] { existing.Replace("\"terminal\":null", "\"terminal\":\"DEFER\""), existing.Replace("\"recorded_terminal\":\"DEFER\"", "\"recorded_terminal\":null"), existing.Replace("AUTOPILOT_RUN_EXISTS", "DEFER"), existing.Replace("\"exit\":3", "\"exit\":4") })
+            { Check(ParseSummary(text, 3) == null, "existing summary invariants"); }
+            foreach (string text in new[] { interrupted.Replace("HARD_STOP_INTERRUPTED", "HARD_STOP"), interrupted.Replace("\"recorded_terminal\":\"HARD_STOP\"", "\"recorded_terminal\":\"DEFER\""), interrupted.Replace("\"exit\":1", "\"exit\":3"), interrupted.Replace("\"terminal\":null", "\"terminal\":\"HARD_STOP\"") })
+            { Check(ParseSummary(text, 1) == null, "interrupted summary invariants"); }
+            string refusal;
+            Check(AutopilotRun.ParseSummary(Encoding.UTF8.GetBytes(existing.Replace("\"exit\":3", "\"exit\":4")), 4, out refusal) == null && refusal == "EXISTING_EXIT", "R3 A26 EXISTING phase exit refusal");
+            Check(AutopilotRun.ParseSummary(Encoding.UTF8.GetBytes(interrupted.Replace("\"exit\":1", "\"exit\":3")), 3, out refusal) == null && refusal == "INTERRUPTED_EXIT", "R3 A26 INTERRUPTED phase exit refusal");
+            string cap = SummaryJson("FINAL", "CAP_REACHED", 3, "CAP_REACHED");
+            foreach (string text in new[] { cap.Replace("{\"bound\":\"attempts\",\"limit\":10}", "null"), cap.Replace("\"attempts\"", "\"unknown\""), cap.Replace("\"limit\":10", "\"limit\":-1"), cap.Replace("\"limit\":10", "\"limit\":1.0"), cap.Replace("\"limit\":10", "\"limit\":true"), cap.Replace("\"limit\":10", "\"limit\":10,\"extra\":0"), cap.Replace(",\"limit\":10", "") })
+            { Check(ParseSummary(text, 3) == null, "closed cap fields"); }
+            foreach (string lexeme in new[] { "-0", "00", "01", "+0", "0e0", "0E0" })
+            {
+                Check(ParseSummary(valid.Replace("\"exit\":0", "\"exit\":" + lexeme), 0) == null, "R3 A27 canonical exit refuses " + lexeme);
+                Check(ParseSummary(cap.Replace("\"limit\":10", "\"limit\":" + lexeme), 3) == null, "R3 A27 canonical limit refuses " + lexeme);
+            }
+            foreach (string formal in AutopilotRun.FORMAL_STATUSES) { Check(ParseSummary(valid.Replace("\"status\":\"PASS\"", "\"status\":\"" + formal + "\""), 0) != null, "formal status accepted: " + formal); }
+            foreach (string source in new[] { "\"checkout\"", "\"known_folder\"", "\"environment\"", "\"none\"", "null" })
+            { Check(ParseSummary(valid.Replace("\"formal_baseline_source\":\"checkout\"", "\"formal_baseline_source\":" + source), 0) != null, "closed baseline source: " + source); }
+            Check(ParseSummary(valid.Replace("{\"status\":\"PASS\"}", "null"), 0) != null, "no formal observation allowed");
+            AutopilotRun.Session s = AutopilotRun.NewSession(Path.Combine(root, "summary-data"), root, root, DateTime.UtcNow);
+            AutopilotRun.Prepare(s); File.WriteAllText(s.SummaryPath, valid, new UTF8Encoding(false));
+            Check(AutopilotRun.ReadSummary(s, 0) != null && AutopilotRun.ReadSummary(s, 4) == null, "reads only session summary with actual exit");
+            s.Orphan = true;
+            Check(AutopilotRun.ReadSummary(s, 1) != null && AutopilotRun.ReadSummary(s, -1) != null && AutopilotRun.ReadSummary(s, 120) != null, "R3 A5 orphan accepts bound valid summary despite lost stdout exit");
+            File.WriteAllText(s.SummaryPath, valid.Replace("\"exit\":0", "\"exit\":77"));
+            Check(AutopilotRun.ReadSummary(s, 77) == null, "R3 A5 orphan summary exit must belong to terminal values");
+            File.WriteAllText(s.SummaryPath, valid.Replace("NOT_RUN", "PASS"));
+            Check(AutopilotRun.ReadSummary(s, 1) == null, "R3 A5 orphan retains other summary rules");
+            File.WriteAllText(s.SummaryPath, valid);
+            s.Outcome = ParseSummary(valid, 0);
+            AutopilotRun.Session snapshot = s.Snapshot();
+            snapshot.RunId = "changed"; snapshot.Outcome["code"] = "changed";
+            AutopilotRun.Object(snapshot.Outcome, "formal_saves")["status"] = "changed";
+            Check(s.RunId != snapshot.RunId && Json.Str(s.Outcome, "code") == "TRIAL_INSTALLED_AUDITED" && AutopilotRun.FormalStatus(s.Outcome) == "PASS", "R3 A6 page snapshot cannot mutate host session or nested outcome");
+            s.SummaryAbsent = false;
+            Check(AutopilotRun.ReadSummary(s, 1) == null, "R3 A5 orphan still requires pre-start absence");
+            s.Orphan = false;
+            Check(AutopilotRun.ReadSummary(s, 0) == null, "summary not absent before dispatch is refused"); s.SummaryAbsent = true;
+            File.WriteAllText(s.SummaryPath, valid + new string(' ', 4097)); Check(AutopilotRun.ReadSummary(s, 0) == null, "oversize file refused before unbounded allocation");
+            File.Delete(s.SummaryPath); Directory.CreateDirectory(s.SummaryPath); Check(AutopilotRun.ReadSummary(s, 0) == null, "summary directory is not a plain file");
+            bool old = Lang.English;
+            foreach (bool english in new[] { true, false })
+            {
+                Lang.English = english;
+                foreach (KeyValuePair<string, int> terminal in AutopilotRun.TERMINAL_EXITS)
+                {
+                    Dictionary<string, object> d = ParseSummary(SummaryJson("FINAL", terminal.Key, terminal.Value, terminal.Key), terminal.Value);
+                    string text = AutopilotRun.ResultText(d, terminal.Value);
+                    Check(text.Contains(Lang.T("ap.result." + terminal.Key)), "R3 A8 exact terminal wording key " + terminal.Key);
+                    Check(d != null && !text.Contains("ap.") && !text.Contains("up to date") && !text.Contains("success") && !text.Contains("已是最新"), "honest terminal wording " + terminal.Key);
+                }
+                AutopilotRun.Session orphanResult = new AutopilotRun.Session { Orphan = true, ExitCode = 120, Outcome = ParseSummary(valid, 0) };
+                Check(AutopilotRun.ResultText(orphanResult) == Lang.T("ap.orphan.result") + "\n" + AutopilotRun.ResultText(orphanResult.Outcome, 0), "R3 A5 orphan result states its summary provenance");
+                orphanResult.Outcome = null;
+                Check(AutopilotRun.ResultText(orphanResult) == Lang.T("ap.orphan.noresult"), "R3 A20 unobserved orphan exit is not a crash claim");
+                Check(!AutopilotRun.ResultText(null, 5).Contains("()"), "R3 A11/A22 no empty rollback parentheses");
+                Dictionary<string, object> missingFormal = ParseSummary(SummaryJson("REFUSED", "HARD_STOP", 1, "AUTOPILOT_FILE_CHANGED").Replace("{\"status\":\"PASS\"}", "null"), 1);
+                Check(AutopilotRun.ResultText(missingFormal, 1) == Lang.F("ap.safety", "AUTOPILOT_FILE_CHANGED", AutopilotRun.FormalText("UNVERIFIED")), "R3 A11/A22 missing formal status is localized unverified");
+                Check(AutopilotRun.FormalText("UNVERIFIED") == (english ? "Formal saves: not verified" : "正式存檔：未驗證"), "R3 A16 unverified line names formal saves");
+                string audited = AutopilotRun.ResultText(ParseSummary(valid, 0), 0);
+                foreach (string clause in english ? new[] { "not a human review", "not runtime QA", "not FINAL_ACCEPT", "quality unassessed" } : new[] { "不是人工審查", "不是執行期 QA", "不是最終驗收（FINAL_ACCEPT）", "品質未評估" })
+                { Check(audited.Contains(clause), "exit zero honesty clause: " + clause); }
+                foreach (int exit in new[] { 0, 1, 2, 3, 4, 5, -1, 77 })
+                {
+                    string noSummary = AutopilotRun.ResultText(null, exit);
+                    string expected = exit == 5 ? Lang.T("ap.result.ROLLBACK_FAILED") : exit >= 0 && exit <= 4 ? Lang.T("ap.exit." + exit) : Lang.F("ap.exit.other", exit);
+                    Check(noSummary.Contains(expected) && noSummary.Contains(Lang.T("ap.noresult")), "R3 A8 exact no-summary wording " + exit);
+                    Check(!noSummary.Contains("ap.") && noSummary != audited, "no-summary exit wording " + exit);
+                }
+                Check(AutopilotRun.ResultText(ParseSummary(existing, 3), 3) == Lang.F("ap.earlier", "DEFER") && AutopilotRun.ResultText(ParseSummary(interrupted, 1), 1) == Lang.F("ap.earlier", "HARD_STOP"), "existing/interrupted label earlier terminal");
+                Check(AutopilotRun.ResultText(ParseSummary(refused.Replace("STAGE_DEFER", "AUTOPILOT_TARGET_LOCKED"), 4), 4).Contains(Lang.T("ap.lock")), "R3 A8 lock wording precedes DEFER");
+                Check(AutopilotRun.ResultText(ParseSummary(refused, 4), 4).Contains(Lang.T("ap.result.DEFER")), "R3 A8 stage defer wording");
+                foreach (string phase in new[] { "FINAL", "REFUSED" })
+                { Check(AutopilotRun.ResultText(ParseSummary(SummaryJson(phase, "ROLLBACK_FAILED", 5, "AUTOPILOT_SAFETY_FACT"), 5), 5).Contains(Lang.T("ap.result.ROLLBACK_FAILED")), "R3 A8 rollback precedence " + phase); }
+                Check(AutopilotRun.ResultText(ParseSummary(cap, 3), 3).Contains("attempts") && AutopilotRun.ResultText(ParseSummary(cap, 3), 3).Contains("10"), "cap bound and limit disclosed");
+                foreach (string code in AutopilotRun.SAFETY)
+                {
+                    Dictionary<string, object> d = ParseSummary(refused.Replace("STAGE_DEFER", code), 4);
+                    Check(AutopilotRun.Alarm(d, 4) && AutopilotRun.ResultText(d, 4) == Lang.F("ap.safety", code, AutopilotRun.FormalText("PASS")), "safety wording precedes DEFER: " + code);
+                }
+                foreach (string phase in new[] { "FINAL", "REFUSED" })
+                foreach (string formal in new[] { "PASS", "UNVERIFIED" })
+                {
+                    Dictionary<string, object> fact = ParseSummary(SummaryJson(phase, "HARD_STOP", 1, "AUTOPILOT_SAFETY_FACT").Replace("\"status\":\"PASS\"", "\"status\":\"" + formal + "\""), 1);
+                    Check(fact != null && AutopilotRun.Alarm(fact, 1) && AutopilotRun.ResultText(fact, 1) == Lang.F("ap.safety", "AUTOPILOT_SAFETY_FACT", AutopilotRun.FormalText(formal)), "R3 A7 in-run safety alarm and wording " + phase + "/" + formal);
+                }
+                foreach (string code in AutopilotRun.SAFETY)
+                {
+                    Dictionary<string, object> detail = ParseSummary(refused, 4);
+                    detail["details"] = new Dictionary<string, object> { { "code", code } };
+                    Check(AutopilotRun.Alarm(detail, 4) && AutopilotRun.ResultText(detail, 4) == Lang.F("ap.safety", code, AutopilotRun.FormalText("PASS")), "R3 A7 details safety alarm " + code);
+                }
+                Dictionary<string, object> changed = ParseSummary(valid.Replace("\"status\":\"PASS\"", "\"status\":\"CHANGED\""), 0);
+                Check(AutopilotRun.Alarm(changed, 0) && AutopilotRun.ResultText(changed, 0) == Lang.F("ap.safety", "TRIAL_INSTALLED_AUDITED", AutopilotRun.FormalText("CHANGED")), "CHANGED overrides audited wording");
+                Check(AutopilotRun.Alarm(null, 5) && AutopilotRun.Alarm(ParseSummary(SummaryJson("REFUSED", "ROLLBACK_FAILED", 5, "AUTOPILOT_SAFETY_FACT"), 5), 5), "rollback alarm with or without summary in REFUSED phase");
+                foreach (string status in AutopilotRun.FORMAL_STATUSES) { Check(!AutopilotRun.FormalText(status).StartsWith("ap."), "formal status wording: " + status); }
+            }
+            Lang.English = old;
+            Check(goldens != null, "golden folder supplied");
+            if (goldens != null)
+            {
+                foreach (string phase in new[] { "FINAL", "REFUSED", "EXISTING", "INTERRUPTED" })
+                {
+                    int exit = phase == "FINAL" ? 0 : phase == "REFUSED" ? 4 : phase == "EXISTING" ? 3 : 1;
+                    Check(AutopilotRun.ParseSummary(File.ReadAllBytes(Path.Combine(goldens, "autopilot-summary-" + phase + ".json")), exit) != null, "Python canonical golden phase " + phase);
+                }
+            }
         }
 
         static void QaProfile(string root)
@@ -321,6 +595,8 @@ namespace SkyrimModOps
                                                       "/c echo out %MODOPS_LAUNCHER_TEST% & echo err 1>&2 & exit 7", root, env, job);
                 string output = cmd.Output.ReadToEnd(), error = cmd.Error.ReadToEnd();
                 Check(cmd.WaitForExit() == 7, "the exit code comes back");
+                Check(cmd.HasExited && cmd.CreationTimeUtc.Kind == DateTimeKind.Utc && cmd.CreationTimeUtc <= DateTime.UtcNow,
+                    "R3 A1 own held handle retains creation time after exit");
                 Check(output.Trim() == "out value with spaces" && error.Trim() == "err", "stdout, stderr and the environment reach the command");
                 cmd.Dispose();
             }

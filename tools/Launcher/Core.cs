@@ -26,6 +26,75 @@ namespace SkyrimModOps
             { "nav.home", new[] { "首頁", "Home" } }, { "nav.advisor", new[] { "安裝模組", "Add a mod" } }, { "nav.newlist", new[] { "建立新配單", "New modlist" } }, { "nav.tools", new[] { "工具", "Tools" } },
             { "nav.models", new[] { "模型", "Models" } }, { "nav.qa", new[] { "實機測試", "Runtime QA" } }, { "nav.settings", new[] { "設定", "Settings" } },
             { "nav.autonomy", new[] { "自動化同意", "Automation consent" } },
+            { "nav.autopilot", new[] { "自動安裝（試用）", "Automatic install (trial)" } },
+            { "ap.intro", new[] { "只執行一次新的試用安裝與靜態稽核，不是首頁的全自動更新。不會自動重試、不做實機 QA、翻譯或升格。遊戲版本使用工具預設 1.7.104。", "One new trial install and static audit, not Home's automatic update. No automatic retry, runtime QA, localization or promotion. Uses the toolkit's default game version 1.7.104." } },
+            { "ap.target", new[] { "此執行會在這個 MO2 實例新增試用設定檔 <MO2>\\profiles\\<label> -nm-<id>、模組資料夾 <MO2>\\mods\\<name> -nm-<id>，以及 <MO2>\\modops\\new-installs\\ 內的安裝紀錄；無論結果如何都會保留。它不更改其他設定檔、其模組或你的存檔；MO2 本身會在所有設定檔中列出新資料夾（未勾選），下次開啟時可能寫入該設定檔的模組清單。中斷可能留下安裝鎖，只有你能移除。執行結束前請勿使用 MO2 或遊戲。", "A run adds a new trial profile <MO2>\\profiles\\<label> -nm-<id>, its new mod folders <MO2>\\mods\\<name> -nm-<id> and installer records under <MO2>\\modops\\new-installs\\ to this MO2 instance and leaves them there after any result. It never changes your other profiles, their mods or your saves; MO2 itself lists the new folders (unticked) in every profile and may write them into a profile's mod list when it next opens it. An interrupted run may leave the installer lock, which only you remove. Do not use MO2 or the game until the run ends." } },
+            { "ap.downloads", new[] { "下載資料夾（只讀取直接在此資料夾的壓縮檔，絕不寫入）", "Downloads folder (only archives directly in this folder are used; never written)" } },
+            { "ap.label", new[] { "每次開始時產生新的 Auto-UTC-隨機碼試用標籤與執行資料夾，不能編輯。", "Start generates a fresh Auto-UTC-random trial label and run folder; they cannot be edited." } },
+            { "ap.start", new[] { "開始新的試用安裝", "Start a new trial install" } },
+            { "ap.formal.prestart", new[] { "NOT_CONFIGURED：未設定正式存檔基準；執行時將不會檢查正式存檔雜湊。", "NOT_CONFIGURED: no formal-save baseline is configured; a run will not hash-check formal saves." } },
+            { "ap.downloads.invalid", new[] { "請先選擇存在的下載資料夾。", "Choose an existing downloads folder first." } },
+            { "ap.start.failed", new[] { "無法開始試用安裝，請查看下列原因。", "The trial install could not start; see the reason below." } },
+            { "ap.clear.failed", new[] { "無法清除停止要求；只能在沒有執行時清除一般檔案。", "Could not clear the stop request; only a plain file can be cleared, with no active run." } },
+            { "ap.status.busy", new[] { "另一項工作仍在執行，未檢查政策狀態；結束後請重新讀取狀態。", "Another task is running; policy status was not checked. Refresh when it ends." } },
+            { "ap.disabled", new[] { "尚未啟用", "Not enabled" } },
+            { "ap.reason.bundle", new[] { "此啟動器版本未綁定擁有者政策，無法在此版本啟用。", "This launcher build is not bound to the owner's policy; it cannot be enabled in this build." } },
+            { "ap.reason.policy", new[] { "擁有者尚未在政策中啟用此功能。", "The owner has not enabled this in the policy." } },
+            { "ap.reason.consent", new[] { "請在「自動化同意」頁授予對應同意（automated_review 也使用 autopilot 同意）。", "Grant the matching consent on the Automation consent page (automated_review also uses the autopilot consent)." } },
+            { "ap.reason.enabled", new[] { "政策與同意皆生效。", "Policy and consent are honoured." } },
+            { "ap.reason.other", new[] { "尚未啟用（{0}）。", "Not enabled ({0})." } },
+            { "ap.tools", new[] { "缺少受管理的 7-Zip：請在「工具」的自訂指令執行 ensure-tools（它會在 autopilot 的網路預算之外下載固定版本的 7-Zip）。", "Managed 7-Zip is missing: run ensure-tools from Tools > custom command (it downloads the pinned 7-Zip outside autopilot's network budget)." } },
+            { "ap.pending", new[] { "有待處理或無法讀取的停止要求，不能開始。", "A stop request is pending or unreadable; Start is refused." } },
+            { "ap.stop.requested", new[] { "已要求停止：目前階段結束後，在下一個檢查點停止（可能需要該階段的時間上限）；結果也可能是其他終止狀態。若本次執行先結束，停止要求會保留到你清除。", "Stop requested: the run stops at its next check after the current stage finishes (this can take up to the stage time limit); it may still end with another result. If the run finishes first, the request stays until you clear it." } },
+            { "ap.stop.failed", new[] { "無法記錄停止要求，執行仍在進行。請重試。", "The stop request could not be recorded; the run continues. Retry." } },
+            { "ap.stop.retry", new[] { "停止／重試停止要求", "Stop / retry stop request" } },
+            { "ap.clear", new[] { "清除停止要求", "Clear stop request" } },
+            { "ap.clear.confirm", new[] { "只清除此停止檔案？這也會讓在此視窗以外啟動的 autopilot 通過下一個檢查點繼續執行。", "Clear only this stop file? This also lets any autopilot started outside this window continue past its next check." } },
+            { "ap.close", new[] { "關閉會立即結束執行。若在階段內結束，該執行即為最終狀態 HARD_STOP_INTERRUPTED，絕不接續，並可能留下部分安裝的 -nm- 資料夾及 MO2 的 modops\\new-installs\\.install-new-modlist.lock；之後執行會以 AUTOPILOT_TARGET_LOCKED 延後。請改用「停止」讓執行在檢查點結束。確定要關閉並終止嗎？", "Closing ends the run now. If ended inside a stage, it is final (HARD_STOP_INTERRUPTED, never resumed) and may leave partially installed -nm- folders and the MO2 instance's modops\\new-installs\\.install-new-modlist.lock; later runs DEFER with AUTOPILOT_TARGET_LOCKED. Stop instead lets the run end at a check. Close and terminate?" } },
+            { "ap.window", new[] { "已有另一個 Skyrim ModOps 啟動器視窗，不能再啟動。", "Another Skyrim ModOps launcher window is already open; a second cannot start." } },
+            { "ap.orphan", new[] { "先前啟動器留下的執行仍在背景。禁止其他工作與清除停止要求；可按停止。每 5 秒檢查一次已記錄的程序，絕不依 PID 終止它。", "A run from an earlier launcher continues in the background. Other work and clearing Stop are blocked; you may request Stop. The recorded process is checked every 5 seconds and is never killed by PID." } },
+            { "ap.orphan.unknown", new[] { "先前的自動安裝可能仍在執行或已中斷，無法確認程序身分。請先自行確認沒有 autopilot 執行，再清除啟動器紀錄。", "An earlier automatic install run may still be running or was interrupted; its process identity cannot be confirmed. Check that no autopilot is running before clearing the launcher record." } },
+            { "ap.recovery", new[] { "我已確認：沒有 autopilot 執行", "I have checked: no autopilot is running" } },
+            { "ap.recovery.confirm", new[] { "你已自行確認沒有 autopilot 執行？這只會清除啟動器的執行紀錄，不會清除停止檔、目標檔案或安裝鎖。", "Have you checked that no autopilot is running? This clears only the launcher's run record, never the stop file, target files or install lock." } },
+            { "ap.orphan.close", new[] { "此視窗不擁有背景執行，絕不終止它。關閉會先要求停止，執行仍可能在背景繼續到下一個檢查點。要關閉嗎？", "This window does not own the background run and never kills it. Closing requests Stop first; the run may continue in the background until its next check. Close?" } },
+            { "ap.orphan.result", new[] { "此執行期間啟動器曾關閉；結果來自其摘要。", "The launcher was closed during this run; the result comes from its summary." } },
+            { "ap.orphan.noresult", new[] { "此執行在啟動器關閉期間結束；沒有可讀取的機器結果，請查看 REPORT.md。", "The run ended while the launcher was closed; no machine-readable result; see REPORT.md." } },
+            { "ap.running", new[] { "執行中，已經過 {0}。進度僅顯示於詳細紀錄。", "Running, elapsed {0}. Progress is limited to the Details log." } },
+            { "ap.noresult", new[] { "沒有可讀取的機器結果。", "No machine-readable result." } },
+            { "ap.seelog", new[] { "請查看詳細紀錄與 REPORT.md。", "See the log and REPORT.md." } },
+            { "ap.exit.0", new[] { "指令結束代碼為 0，但沒有機器可讀結果；不顯示為已通過稽核的試用安裝。", "The command exited 0 but wrote no machine-readable result; this is not shown as an audited trial." } },
+            { "ap.exit.1", new[] { "硬性停止或失敗：請查看紀錄。", "Hard stop or failure: see the log." } },
+            { "ap.exit.2", new[] { "參數錯誤：請查看紀錄。", "Usage error: see the log." } },
+            { "ap.exit.3", new[] { "在結果記錄前已被拒絕或停止：請查看紀錄。", "Refused or stopped before a result was recorded: see the log." } },
+            { "ap.exit.4", new[] { "已延後：請關閉 MO2／Skyrim／工具，然後開始新的執行。", "Deferred: close MO2/Skyrim/tools and start a new run." } },
+            { "ap.exit.5", new[] { "還原失敗：請立即查看紀錄。", "Rollback failed: read the log now." } },
+            { "ap.exit.other", new[] { "未預期的結束代碼 {0}；無法開始或當機：請查看紀錄。", "Unexpected exit {0}; could not start or crashed: see the log." } },
+            { "ap.safety", new[] { "安全錯誤：{0}；{1}。請立即查看紀錄，勿開始其他工作。", "Safety error: {0}; {1}. Read the log now; do not start other work." } },
+            { "ap.earlier", new[] { "執行資料夾已有先前執行，本次沒有開始新的執行。先前執行的終止狀態：{0}。", "The run folder already held a run; nothing new was started. Earlier run's recorded terminal: {0}." } },
+            { "ap.marker", new[] { "曾開始執行，現在為最終狀態；試用設定檔、模組資料夾與安裝鎖可能仍保留。", "A run was started and is final; its trial profile, mod folders and the install lock may remain." } },
+            { "ap.lock", new[] { "AUTOPILOT_TARGET_LOCKED：確認此 MO2 沒有任何 autopilot、安裝程式或其他啟動器視窗執行後，才可自行手動刪除下列安裝鎖。本頁絕不碰觸它。", "AUTOPILOT_TARGET_LOCKED: you may delete the install lock below by hand only after confirming that no autopilot, installer or other launcher window is running on this MO2 instance. This page never touches it." } },
+            { "ap.report", new[] { "開啟 REPORT.md", "Open REPORT.md" } },
+            { "ap.formal.PASS", new[] { "正式存檔雜湊未變", "Formal saves unchanged (hash check)" } },
+            { "ap.formal.NOT_CONFIGURED", new[] { "未設定正式存檔基準：未檢查正式存檔", "No formal-save baseline configured: formal saves were not checked" } },
+            { "ap.formal.UNVERIFIED", new[] { "正式存檔：未驗證", "Formal saves: not verified" } },
+            { "ap.formal.CHANGED", new[] { "正式存檔已變更：立即停止其他工作並查看紀錄", "Formal saves CHANGED: stop other work and read the log now" } },
+            { "ap.source", new[] { "結果記錄的正式存檔基準來源：{0}；run_reusable={1}（僅供參考，仍須新執行）。", "Summary's formal baseline source: {0}; run_reusable={1} (information only; still start a new run)." } },
+            { "ap.result.TRIAL_INSTALLED_AUDITED", new[] { "自動政策試用安裝：試用設定檔已安裝並通過靜態稽核——不是人工審查、不是執行期 QA、不是最終驗收（FINAL_ACCEPT），品質未評估；正式設定檔與存檔未被升格或同步，試用設定檔留在 MO2 供你檢查。", "Automated-policy trial install: trial profile installed and statically audited — not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed. Nothing was promoted or synced; the trial profile stays in MO2 for you to inspect." } },
+            { "ap.result.TRIAL_INSTALLED_AUDIT_INCOMPLETE", new[] { "試用設定檔已安裝，靜態稽核未完成；不是 PASS，未執行實機 QA。", "Trial profile installed, static audit incomplete; not PASS, runtime QA not run." } },
+            { "ap.result.ROLLBACK_FAILED", new[] { "還原失敗：試用安裝可能沒有完整還原，請立即查看紀錄。", "Rollback failed: the trial install may not have been rolled back; read the log now." } },
+            { "ap.result.HARD_STOP", new[] { "硬性停止：請查看紀錄，勿自動重試。", "Hard stop: see the log; do not retry automatically." } },
+            { "ap.result.FAIL", new[] { "失敗：請查看紀錄。", "Failed: see the log." } },
+            { "ap.result.DEFER", new[] { "已延後：請處理紀錄中的原因，再開始新的執行。", "Deferred: resolve the logged reason and start a new run." } },
+            { "ap.result.STOPPED", new[] { "已停止：若要繼續，請自行清除停止要求後開始新的執行。", "Stopped: to continue, clear the stop request yourself and start a new run." } },
+            { "ap.result.AUDIT_FINDINGS", new[] { "靜態稽核發現問題，請查看報告。", "Static audit findings: inspect the report." } },
+            { "ap.result.NOTHING_ELIGIBLE", new[] { "沒有符合資格的候選。", "Nothing eligible." } },
+            { "ap.result.OVER_BUDGET", new[] { "超出預算，沒有完成試用安裝。", "Over budget; trial install not completed." } },
+            { "ap.result.PINS_CONTRADICT", new[] { "固定候選互相矛盾，請查看紀錄。", "Candidate pins contradict; see the log." } },
+            { "ap.result.PIN_INVALID", new[] { "固定候選無效，請查看紀錄。", "Invalid candidate pin; see the log." } },
+            { "ap.result.ROUTE_WOULD_FETCH", new[] { "此路徑需要擷取，已拒絕。", "The route would fetch; refused." } },
+            { "ap.result.TOOL_MISSING", new[] { "缺少工具：請查看紀錄；若為 7-Zip，請到「工具」執行 ensure-tools。", "Tool missing: see the log; for 7-Zip, run ensure-tools from Tools." } },
+            { "ap.result.CAP_REACHED", new[] { "已達上限，未完成。", "Cap reached; not completed." } },
+            { "ap.result.AUTONOMY_DISABLED", new[] { "自動化尚未啟用；請查看政策與同意原因。", "Autonomy disabled; inspect the policy and consent reasons." } },
             { "autonomy.intro", new[] { "所有自動化功能預設停用；同意不等於啟用。autopilot 的同意也涵蓋 automated_review。擁有者已核准自動化修正案；每個功能仍須擁有者在政策中啟用。", "All autonomy paths ship disabled; consent is not enablement. The autopilot consent also covers automated_review. The owner approved the autonomy amendment; each path still needs the owner to enable it in the policy." } },
             { "autonomy.save", new[] { "儲存同意", "Save consent" } },
             { "autonomy.withdraw", new[] { "全部撤回", "Withdraw all" } },
@@ -223,6 +292,12 @@ namespace SkyrimModOps
         {
             string[] pair;
             return Text.TryGetValue(key, out pair) ? pair[English ? 1 : 0] : key;
+        }
+
+        public static string Both(string key)
+        {
+            string[] pair;
+            return Text.TryGetValue(key, out pair) ? pair[0] + "\n" + pair[1] : key;
         }
 
         public static string F(string key, params object[] args) { return string.Format(T(key), args); }
@@ -863,6 +938,20 @@ namespace SkyrimModOps
         [System.Runtime.InteropServices.DllImport("kernel32.dll")]
         static extern bool CloseHandle(IntPtr handle);
 
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
+
+        public DateTime CreationTimeUtc
+        {
+            get
+            {
+                long created, exited, kernel, user;
+                if (!GetProcessTimes(process, out created, out exited, out kernel, out user)) { throw new System.ComponentModel.Win32Exception(); }
+                return DateTime.FromFileTimeUtc(created);
+            }
+        }
+        public bool HasExited { get { return process != IntPtr.Zero && WaitForSingleObject(process, 0) == 0; } }
+
         IntPtr process;
         public readonly int Id;
         public readonly StreamReader Output, Error;
@@ -1121,6 +1210,22 @@ namespace SkyrimModOps
         }
     }
 
+    // Local Windows-session mutex, held on the UI thread for the window's entire lifetime.
+    public sealed class LauncherMutex : IDisposable
+    {
+        public const string Name = @"Local\SkyrimModOps.Launcher";
+        readonly Mutex mutex;
+        public readonly bool Acquired;
+        public LauncherMutex() : this(Name) { }
+        public LauncherMutex(string name)
+        {
+            mutex = new Mutex(false, name);
+            try { Acquired = mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { Acquired = true; }
+        }
+        public void Dispose() { if (Acquired) { mutex.ReleaseMutex(); } mutex.Dispose(); }
+    }
+
     // The launcher's own state: language and the Nexus key (DPAPI, current Windows user only).
     public static class LauncherState
     {
@@ -1140,6 +1245,52 @@ namespace SkyrimModOps
 
         public static Dictionary<string, object> Load() { return Json.ReadObject(Places.LauncherJson) ?? new Dictionary<string, object>(); }
         public static void Save(Dictionary<string, object> d) { Json.WriteObject(Places.LauncherJson, d); }
+
+        // Persist a reservation before dispatch, then replace PID=0 with the real child identity.
+        // A crash in that small interval is ambiguous and blocks all starts, rather than losing ownership.
+        public static Dictionary<string, object> AutopilotRecord(AutopilotRun.Session s, int pid, DateTime created)
+        {
+            return new Dictionary<string, object> { { "run_id", s.RunId }, { "pid", pid },
+                { "created_utc", created.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture) },
+                { "started_utc", s.StartedUtc.ToString("o", CultureInfo.InvariantCulture) },
+                { "label", s.Label }, { "target", s.Target }, { "downloads", s.Downloads }, { "summary_absent", s.SummaryAbsent } };
+        }
+
+        public static AutopilotRun.Session AutopilotSession(Dictionary<string, object> record, string dataRoot)
+        {
+            string id = Json.Str(record, "run_id");
+            if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"\Arun-\d{8}T\d{9}Z-[0-9a-f]{8}\z")) { throw new InvalidDataException("Invalid saved run identity."); }
+            DateTime started;
+            if (!DateTime.TryParseExact(Json.Str(record, "started_utc"), "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out started)
+                || started.Kind != DateTimeKind.Utc) { throw new InvalidDataException("Invalid saved start time."); }
+            object absent;
+            if (!record.TryGetValue("summary_absent", out absent) || !(absent is bool) || !(bool)absent) { throw new InvalidDataException("Unbound summary destination."); }
+            return new AutopilotRun.Session { RunId = id, RunDir = Path.Combine(dataRoot, "autopilot", id),
+                SummaryPath = Path.Combine(dataRoot, "autopilot", id + ".summary.json"), StartedUtc = started,
+                Label = Json.Str(record, "label"), Target = Json.Str(record, "target"), Downloads = Json.Str(record, "downloads"),
+                SummaryAbsent = true, Orphan = true };
+        }
+
+        // Holding a handle lets the replacement window obtain the actual exit code without PID-reuse guesses.
+        // An inaccessible/ambiguous record throws: callers retain the exclusion and do not read a summary.
+        public static Process AutopilotProcess(Dictionary<string, object> record)
+        {
+            object value;
+            DateTime created;
+            if (!record.TryGetValue("pid", out value) || !(value is int) || (int)value <= 0 ||
+                !DateTime.TryParseExact(Json.Str(record, "created_utc"), "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out created))
+            { throw new InvalidDataException("Ambiguous saved process identity; inspect the launcher state and running processes before proceeding."); }
+            Process p;
+            try { p = Process.GetProcessById((int)value); }
+            catch (ArgumentException) { return null; }
+            try
+            {
+                IntPtr handle = p.Handle;
+                if (p.StartTime.ToUniversalTime() != created.ToUniversalTime()) { p.Dispose(); return null; }
+                return p;
+            }
+            catch { p.Dispose(); throw; }
+        }
 
         public static string Protect(string secret)
         {

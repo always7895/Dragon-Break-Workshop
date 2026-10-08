@@ -160,9 +160,7 @@ namespace SkyrimModOps
         // folder of a drive ends with one).
         static string Quote(string value)
         {
-            int n = 0;
-            while (n < value.Length && value[value.Length - 1 - n] == '\\') { n++; }
-            return "\"" + value + new string('\\', n) + "\"";
+            return CommandLine.Quote(value);
         }
 
         delegate void Detector(TextBox box);

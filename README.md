@@ -79,7 +79,9 @@ The command exists but stays **off until the owner enables `autopilot`, `automat
 `network_capture` in the policy and the user consents**; no command grants either. It works only from already-downloaded archives. Bounded Nexus
 identity/facts lookups use the shared network budget; it never downloads mods or tools.
 Policies permitting Nexus Premium fetching are refused in this mode. Set `--runtime`
-for your target game (toolkit default: `1.7.104`). There is no launcher page or button yet.
+for your target game (toolkit default: `1.7.104`). The launcher's **Automatic install (trial) /
+自動安裝（試用）** page starts one downloads-only run with that default version; it is
+separate from Home's existing-list **Automatic update**.
 
 Do not change the target MO2 instance during a run, except its downloads folder. The
 supplied `--downloads` and MO2's configured download directory are excluded from the
@@ -138,7 +140,7 @@ interruption. See the log and `<run>/REPORT.md` if present; do not assume a miss
 summary means success. A `NOT_WRITTEN` warning preserves the invocation's code/exit.
 S6a's output contract is a fresh `<LocalAppData>/SkyrimModOps/autopilot/<run-id>.summary.json`
 and sibling `<run-id>` run directory, not the protected RoamingAppData baseline folder;
-the launcher page itself is not implemented yet.
+the page uses this layout in both checkout and bundle mode.
 
 `run_reusable` is informational, never permission for an automatic retry. It is true
 only for pre-journal DEFER/STOPPED when `--run` is absent or an empty plain directory,
@@ -164,6 +166,85 @@ target-relative `modops/new-installs/.install-new-modlist.lock`; autopilot never
 that retained lock. While it remains, new runs on the same target will DEFER with
 `AUTOPILOT_TARGET_LOCKED` until the user clears it after confirming no autopilot or
 installer is running. Status omits that lock advice when closure records its release.
+
+### Launcher: Automatic install (trial)
+
+Built and checked by synthetic non-UI tests and static pins only. The page has
+not been exercised in a running launcher or against a real MO2 instance in this slice;
+there is no runtime QA or owner acceptance. Exercising it still requires the owner to
+enable the paths and the installation user to grant consent.
+
+Start stays disabled until `autopilot`, `automated_review` and `network_capture` are all
+honoured. The page checks `autonomy-status` on open and again at each Start, showing the
+reason codes: `CODE_PATH_DISABLED` needs the owner to enable the policy; `CONSENT_*`
+needs the corresponding grant on **Automation consent** (`autopilot` also covers
+`automated_review`); `BUNDLE_*` means this build is not bound and cannot enable the path.
+It never writes policy or consent.
+
+The target is the configured MO2 instance, read-only on this page and captured at Start.
+Installation adds new `-nm-` trial/mod folders and records under `modops/new-installs`,
+not just a profile. Existing profiles, mods and saves are not changed by autopilot;
+MO2 itself may later add the new, unticked folders to other profiles' mod lists. Do not
+use MO2 or Skyrim until the run ends. Downloads are read-only, top-level archives only.
+The default is `<MO2>/downloads` only if it exists and `ModOrganizer.ini` has neither
+`download_directory` nor `base_directory`; otherwise choose the folder yourself.
+Managed 7-Zip must already exist (`MODOPS_7Z_ROOT` or LocalAppData
+`SkyrimModOps/tools/7zip`). If missing, run `ensure-tools` in **Tools > custom command**;
+that download is outside autopilot's network budget and never started by this page.
+
+Each click generates `run-<UTC yyyyMMddTHHmmssfffZ>-<8 hex>` and
+`Auto-<UTC yyyyMMdd-HHmmss>-<4 hex>` from one instant. Runs and sibling `.summary.json`
+files go below the LocalAppData known folder's `SkyrimModOps/autopilot`, never the
+checkout or RoamingAppData. Both destinations must be absent. Progress is elapsed time
+and **Details** only; the launcher does not poll the live journal.
+
+While autopilot runs, **any Stop button** requests a stop by writing the plain
+LocalAppData `SkyrimModOps/autopilot.stop` file if absent; an existing plain file is
+only verified, never rewritten or truncated. It never kills the job. The current
+stage must finish before the next check; a different terminal is still possible.
+The page reports a failed write and offers Retry, never a kill fallback. Any existing
+or unreadable stop entry blocks Start. **Clear stop request** is an explicit,
+confirmed click, unavailable during a run; it deletes only a plain stop file, not a
+directory or link. Clearing also allows CLI-started autopilots past their next check.
+The request persists until you clear it, even if the run finished first.
+
+Closing an owned run asks Yes/No (No default); No cancels closing without teardown.
+Yes requests Stop first, then kills the job: an in-stage interruption is final
+`HARD_STOP_INTERRUPTED`, never resumed, and partial folders and the install lock may
+remain. Windows shutdown requests Stop without prompting or blocking the close.
+The page **never deletes or offers to clear the target MO2 lock**. Only remove
+`<target>/modops/new-installs/.install-new-modlist.lock` by hand after confirming no
+autopilot, installer or other launcher window is using that instance.
+
+A lifetime `Local\SkyrimModOps.Launcher` mutex refuses a second window in the Windows
+session. A crash can leave autopilot running in the background. Launcher state records
+the run id, PID and process creation time; a replacement window blocks other starts
+and stop clearing while the same process lives, polls it every five seconds, and can
+request Stop but never kills it. An ambiguous reservation or inaccessible identity
+is shown as an earlier automatic install that may still be running or was interrupted,
+not as a process being polled. After manually checking that no autopilot is running,
+click **I have checked: no autopilot is running** and confirm. This
+clears only the launcher's record (`autopilot_run` in RoamingAppData
+`SkyrimModOps/launcher.json`), never the stop file, target files or install lock.
+A matching live process still blocks this recovery.
+
+For a restored orphan only, the summary's valid terminal exit may differ from the
+process exit (closing the launcher can break stdout). All other parser checks and the
+saved pre-start absence binding still apply. The page discloses: "the launcher was
+closed during this run; the result comes from its summary". If it left no valid summary:
+"the run ended while the launcher was closed; no machine-readable result; see REPORT.md".
+
+Only a valid v2 summary (agreeing with the actual exit except for that restored-orphan
+case) can show **trial profile installed
+and statically audited — not a human review, not runtime QA, not FINAL_ACCEPT; quality
+unassessed; nothing promoted or synced**. The summary's honesty, cap details, baseline
+source and formal-save status are shown; `NOT_CONFIGURED` means saves were **not checked**,
+`UNVERIFIED` means not verified, never protected. A bundle without a baseline warns
+before Start. Rollback failures, safety codes and changed formal saves raise an error;
+no timer restarts autopilot. Missing/unreadable summaries are normal for early refusals:
+read **Details** and `REPORT.md`, not an invented success message. DEFER/STOPPED always
+requires a new user-started run. There is no runtime QA, localization or automatic retry
+on this page. [Launcher details](docs/NEW-MODLIST-LAUNCHER.md#automatic-install-trial).
 
 ### S2 supply gates (diagnostic and autopilot admission)
 
@@ -208,8 +289,9 @@ redistribution is always excluded. The SPDX table lists **allowlistable licences
 permission grants. Modification needs a later evidence-bearing owner allowlist schema
 bound to the exact release and affected files; current bare source entries grant nothing.
 S3 must also re-check the final FOMOD placement map before staging. All autonomy paths
-remain off until the owner enables them in the policy; runtime QA, localization admission and
-the launcher entry are later slices.
+remain off until the owner enables them in the policy; runtime QA and localization
+admission are later slices. The launcher's **Automatic install (trial)** page is
+described above and also remains off until enabled.
 
 ## Packed translation files (existing modlist)
 

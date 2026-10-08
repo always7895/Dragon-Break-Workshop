@@ -1,6 +1,96 @@
 # Build a fresh trial from the launcher
 
-The **建立新配單 / New modlist** page connects hardware, planner, acquirer, new-trial installer and audit commands, with opt-in isolated input preparation, receipt-bound localization and semantic artifact production. **The pipeline extensions described here are source-only and unverified: no tests, builds or runtime qualification have been performed for them.** It does not send a new-list plan through the legacy update cycle. The old **Automatic update** still maintains the configured existing QA profile.
+The **建立新配單 / New modlist** page connects hardware, planner, acquirer, new-trial installer and audit commands, with opt-in isolated input preparation, receipt-bound localization and semantic artifact production. **The New modlist pipeline extensions described below (not the separate Automatic install page) are source-only and unverified: no tests, builds or runtime qualification have been performed for them.** It does not send a new-list plan through the legacy update cycle. The old **Automatic update** still maintains the configured existing QA profile.
+
+## Automatic install (trial)
+
+Built and checked by synthetic non-UI tests and static pins only. The page has
+not been exercised in a running launcher or against a real MO2 instance in this slice;
+there is no runtime QA or owner acceptance. Exercising it still requires the owner to
+enable the paths and the installation user to grant consent.
+
+The separate **自動安裝（試用） / Automatic install (trial)** page starts one downloads-only
+`autopilot` run, not the reviewed-catalogue chain below or Home's automatic update.
+It remains **off** until the owner enables `autopilot`, `automated_review` and
+`network_capture` and the user grants their consent. On open and before Start it checks
+all three paths: `CODE_PATH_DISABLED` means policy enablement is missing, `CONSENT_*`
+points to **Automation consent** (autopilot consent also covers automated review), and
+`BUNDLE_*` means this launcher build is not bound and cannot enable the path. No policy
+or consent is written by this page.
+
+The target is **Settings' MO2 root**, shown read-only and captured once per click. A run
+adds a new disposable `<MO2>/profiles/<label> -nm-<id>`, its new mod folders
+`<MO2>/mods/<name> -nm-<id>` and installer records under `<MO2>/modops/new-installs/`.
+They are not promoted or synced. Autopilot leaves existing profiles, mods and saves
+unchanged; MO2 itself lists the new folders unticked in every profile and may write
+them into a profile's mod list when next opened. Do not use MO2 or Skyrim during a run.
+The downloads picker is read-only to the pipeline, using only archives directly in
+that folder. `<MO2>/downloads` is the default only when the INI has neither
+`download_directory` nor `base_directory` and the folder exists; no path-setting values
+are interpreted by the launcher. Otherwise select the folder yourself.
+
+Start generates a non-editable `Auto-<UTC yyyyMMdd-HHmmss>-<4 hex>` label and
+`run-<UTC yyyyMMddTHHmmssfffZ>-<8 hex>` id. The run directory and sibling
+`<id>.summary.json` must both be absent, below the LocalAppData known folder's
+`SkyrimModOps/autopilot/`, not the checkout or RoamingAppData baseline folder.
+It uses game version **1.7.104**, no localization, no runtime QA and no automatic retry.
+Managed 7-Zip (`MODOPS_7Z_ROOT`, otherwise LocalAppData `SkyrimModOps/tools/7zip`) must
+already exist; if missing, the page points to `ensure-tools` in **Tools > custom command**,
+which downloads pinned 7-Zip outside autopilot's network budget. It never runs that
+command for you. Progress is elapsed time and **Details**, never live journal reads.
+
+**Stop is a request, not termination.** During autopilot, every Stop button in the
+launcher creates the empty plain LocalAppData `SkyrimModOps/autopilot.stop` file if
+absent, only verifies an existing plain file (never truncates it), never kills the job,
+and reports write/check failures with Retry. It is checked after the
+current stage, potentially taking the stage time limit; another terminal may result.
+The request remains until explicitly cleared. Any entry or unreadable stop path blocks
+Start. **Clear stop request** is visible for pending entries but refuses while running,
+and deletes only a plain file, never a directory/link. Its confirmation warns that
+clearing also lets autopilots started outside this window continue past their next check.
+
+Closing an owned run warns with **No default**; No cancels the close without teardown.
+Yes writes Stop first, then ends the job. An in-stage interruption is final
+`HARD_STOP_INTERRUPTED`, never resumed, and may leave partial `-nm-` folders and
+`<target>/modops/new-installs/.install-new-modlist.lock`, causing later
+`AUTOPILOT_TARGET_LOCKED` deferrals. **This page never touches that lock or offers a
+clear-lock button.** Only delete it by hand after confirming no autopilot, installer
+or other launcher window is running on the target. Windows shutdown requests Stop
+without prompting or blocking close.
+
+The lifetime `Local\SkyrimModOps.Launcher` mutex prevents a second launcher window in
+this Windows session. A launcher crash can leave the run in the background; the next
+window checks its saved run id/PID/creation time, blocks other starts and stop clearing,
+and polls that process every five seconds. It can request Stop but never kills the
+orphan. An unresolved identity/reservation instead says an earlier automatic install
+may still be running or was interrupted; it does not claim polling. Manually check
+that no autopilot is running, then click **I have checked: no autopilot is running**
+and confirm. This clears only the launcher's record (`autopilot_run` in RoamingAppData
+`SkyrimModOps/launcher.json`), never the stop file, target files or install lock.
+A matching live process still blocks recovery. This is not exclusion against arbitrary CLI tools.
+
+For a restored orphan, a summary with a valid terminal exit can be accepted even if
+its process exit differs: a lost stdout reader can change that exit. Every other
+parser check and the saved pre-start absence binding still applies. The page says
+"the launcher was closed during this run; the result comes from its summary".
+Without a valid summary it says "the run ended while the launcher was closed;
+no machine-readable result; see REPORT.md".
+
+After exit the page accepts only its own new, plain, bounded v2 summary whose exit
+matches the process, except for that restored-orphan case. It shows the report, cap details, honesty sentence and the
+summary's formal-save status/source, not a guess from launcher settings. `PASS` means
+hashes unchanged; `NOT_CONFIGURED` means **not checked**, and `UNVERIFIED` is not
+protection. A bundle with no baseline warns before Start. Changed saves, safety codes
+and rollback failures raise a modal error and stop repeats. Missing summaries are
+normal for early refusals: inspect **Details** and `REPORT.md` if present.
+
+Even exit 0 is only **an automated-policy trial install, installed and statically
+audited — not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed;
+nothing promoted or synced**. Incomplete audit is not PASS. Existing/interrupted
+summaries label their terminal as an earlier run's, not a new installation.
+DEFER/STOPPED means **start a new run yourself**; `run_reusable` is informational only.
+
+The remaining sections describe the separate **New modlist** page.
 
 ## Inputs
 
@@ -87,7 +177,7 @@ The remaining ordinary plan/acquire/install steps use those bound derived files.
 
 **Source-only: never built, tested or run.** A separate card, **Read trial feedback (diagnostics only)** / 讀取試驗回饋（僅診斷）, invokes the existing read-only [`trial-feedback`](TRIAL-FEEDBACK.md) reader with values you name (the connected observe/inspect pair at the end of this card is a separate, equally source-only entry: **Observe saved trial and retain UNPINNED feedback** / **Inspect retained trial observation (read-only)**): the trial install receipt, the `Invoke-QaLaunch` output folder, the existing output subfolder below the launcher evidence root (required and initially blank; nothing is created or read to check it), in the ordinary pinned mode the required SHA256 of `result.json` and an optional SHA256 of `verdict.json` (or, only by ticking the **Locally observed, unpinned diagnostic mode** box, which is unchecked on every start and never saved, no digest at all: both digest fields must then be blank after trimming, a stale value is refused rather than ignored or cleared, and the command carries `--locally-observed-inputs` and no `--expect-*` option; the toolkit then writes a `modops.trial-feedback.v2` document that records the digests of the bytes it read as local observations, always holds the `CALLER_INPUTS_UNPINNED` gap, is never a clean result and never exits 0), the formal-save baseline (required and initially blank; select it explicitly, and nothing is read to check it) and an optional reassessment rules file. The pickers are your own metadata selection: no selected file is inspected automatically. There is no digest calculation, no editable command text and no selectable output root (only an existing subfolder **below** the fixed root). The two destinations are derived - `trial-feedback-<guid>.json` and `trial-feedback-<guid>.report.json` - and are named only inside the **existing** subfolder **strictly below** the launcher's own evidence folder that you pick in the required **Existing output subfolder** field; the required root is shown on the page as text and is never itself a destination (a parent equal to the evidence root is refused, as the backend has always required). The page compares that choice as text only, through one string-only normalizer that never calls `Path.GetFullPath` and does no IO (separators become `\`, at most one terminal separator is accepted, the component spelling and case are kept, comparison is case-insensitive, and the evidence root plus exactly one separator must be a strict prefix). It refuses an empty interior component, `.` or `..`, a component ending in a dot or space, a colon after the drive, wildcard or device-invalid characters and any `~digit` short-name spelling, so such folders cannot be selected in this card; it never expands, resolves or canonicalizes an alias, and its normalization is not a filesystem proof. It creates no folder, never checks whether any input or output file exists, and reads, hashes and writes nothing. The toolkit proves the selected folder exists as a plain, unlinked, unprotected, non-marker folder immediately before writing and refuses otherwise; only in the packaged launcher (the `--launcher-evidence-root` domain) does it also refuse a folder inside a toolkit or payload tree; a checkout uses its own `private-evidence/` domain, which lies inside its own toolkit, so no toolkit or payload exclusion is claimed there. An evidence root with no usable subfolder is an explicit unsupported precondition, never auto-created.
 
-This card is not part of a new-list run: it starts no pipeline step, saves no state or setting, never attaches its output to a saved run, and never replays or resumes an earlier attempt (each click names new files, and unresolved files are retained). In a packaged launcher the command passes exactly that evidence folder as `--launcher-evidence-root`, and only after the page compares its own known-folder-derived spelling with the `LOCALAPPDATA` environment value's `SkyrimModOps\evidence` folder (ordinary rooted spelling, no control characters or quotes; both sides use the same string-only normalizer, so an environment value containing a `~digit` short name, a trailing dot or space or another refused spelling also stops here); a mismatch or missing value refuses before any child process starts, with no environment override and no payload fallback, and no claim about who owns the folder. In a checkout no such option is passed and the reader keeps its own `private-evidence/` domain. The page's path/digest checks are lexical only (an ordinary drive-rooted spelling, no control characters or quotes, at most 1024 characters per path, exactly 64 lowercase hex digits in the pinned mode, supplied text never re-cased; blank digests in the observed mode); every alias, device, reparse, size, baseline-first and protected-path guard stays in the toolkit, which is authoritative. What you get back is the raw process diagnostics plus the requested destination strings: exit 0 is not runtime verification or acceptance, output after a cancel or crash may be partial, a reader started before a closed window can outlive it, and the same-process busy gate does not lock other launcher instances. Launcher QA folders currently have no `TrialReceipt` and may be refused (the folder the explicit trial-bound observed launch below requests is the intended producer of one, but only as an unverified hint; nothing here proves it exists or holds a valid binding); the evidence is unsigned attach-time evidence, not original provenance; and the private paths in the output are not public-export material.
+This card is not part of a new-list run: it starts no pipeline step, saves no state or setting, never attaches its output to a saved run, and never replays or resumes an earlier attempt (each click names new files, and unresolved files are retained). In a packaged launcher the command passes exactly that evidence folder as `--launcher-evidence-root`, and only after the page compares its own known-folder-derived spelling with the `LOCALAPPDATA` environment value's `SkyrimModOps\evidence` folder (ordinary rooted spelling, no control characters or quotes; both sides use the same string-only normalizer, so an environment value containing a `~digit` short name, a trailing dot or space or another refused spelling also stops here); a mismatch or missing value refuses before any child process starts, with no environment override and no payload fallback, and no claim about who owns the folder. In a checkout no such option is passed and the reader keeps its own `private-evidence/` domain. The page's path/digest checks are lexical only (an ordinary drive-rooted spelling, no control characters or quotes, at most 1024 characters per path, exactly 64 lowercase hex digits in the pinned mode, supplied text never re-cased; blank digests in the observed mode); every alias, device, reparse, size, baseline-first and protected-path guard stays in the toolkit, which is authoritative. What you get back is the raw process diagnostics plus the requested destination strings: exit 0 is not runtime verification or acceptance, output after a cancel or crash may be partial, a reader started before a closed window can outlive it, and the busy gate is not a lock against CLI tools (the launcher now separately refuses a second window with its lifetime mutex). Launcher QA folders currently have no `TrialReceipt` and may be refused (the folder the explicit trial-bound observed launch below requests is the intended producer of one, but only as an unverified hint; nothing here proves it exists or holds a valid binding); the evidence is unsigned attach-time evidence, not original provenance; and the private paths in the output are not public-export material.
 
 **Inspect saved-run feedback (read-only) / 檢查已儲存的回饋（唯讀）.** Source-only, unbuilt and untested; never run. Saved-run schemas v1–v6 are supported. V6 requires at least one of `materializer_packed_inputs` or `localization_packed_interface` exactly true, each present key exactly true, and `game_data_provider` present as a strict boolean. The interface key requires `localization_rules` to be a nonempty string (all three localization modes); optional `localization_packed_precedence` is absent or exactly true with `localization_binary` true (a dropped precedence key inside v6 is not schema-detected). Both v6 packed keys must be absent in v1–v5, whose rules stay unchanged: v3/v5 require `game_data_provider` exactly true, and v1/v2/v4 require it absent or exactly false. v4/v5 require `localization_packed_precedence` exactly true with `localization_binary` exactly true (string tables); v1/v2/v3 require the packed key absent, never stored false. These same frozen-mode rules apply to the connected observe/inspect pair below, not to the separate feedback-document schema versions. A second button on the same card runs the toolkit's [`inspect-trial-feedback`](TRIAL-FEEDBACK.md#saved-run-inspection-inspect-trial-feedback) with a fixed argument list: the MO2 target from Settings, the run state file (the resume card's existing field), two new ephemeral pickers for the saved feedback document and its stage report, the formal-save baseline field above and, in a packaged launcher, the same `--launcher-evidence-root` as the manual reader (the known-folder-versus-`LOCALAPPDATA` check is one shared helper; the manual reader's behavior is unchanged). Only the lexical spelling checks and the busy and ready gates run in the page: it opens, hashes, lists, parses, creates and writes nothing, passes no global `--report` and no digest, and never saves or attaches anything to the run. The only view is the process diagnostics log, which the toolkit prints only after all of its checks passed; that text is unsigned and unauthenticated, not runtime verification or acceptance, not a durable attachment and not automatic QA production, remediation or continuation. Exit 0 only means the checked bindings agree, not that the feedback passed (a recorded FAIL can be consistently associated). There is no durable adoption, no remediation and no native continuation **for these two manual entries**; the connected pair described at the end of this card is a separate entry and does retain a checked, unsigned association of its own.
 
@@ -144,7 +234,7 @@ The child commands retain their own path guards, source/target verification, res
 - Select the saved `run.json` (the latest selected run is remembered) and choose **Verify inputs and resume**. The target/game settings and frozen inputs/artifacts must still match. A changed catalogue/request is a new plan, not a silent revision of an old run.
 - Successful hardware/planning stages are not repeated during normal resume. Installation retries use the backend's existing receipt/transaction replay, not a hand-built recovery routine. Materialization retries use the same private root and its backend replay/recovery checks. Semantic attempts use fresh artifact directories, never overwrite earlier output, and remain unaccepted.
 - Frozen semantic rules and prior report/manifest/plugin hashes are checked on resume. If source rules change, create a new run rather than silently alter the operation.
-- **Stop** or closing the window revokes later callbacks and ends the existing child job; it also revokes a live observe-once authorization (nothing is kept for a later click; another start needs another explicit tick). A stopped step can be attempted again through resume, with new evidence paths.
+- For this **New modlist** chain, **Stop** or closing the window revokes later callbacks and ends the existing child job; it also revokes a live observe-once authorization (nothing is kept for a later click; another start needs another explicit tick). A stopped step can be attempted again through resume, with new evidence paths. This does **not** describe an active **Automatic install (trial)** run: while autopilot is active every Stop button only writes the durable stop request, and only a confirmed close ends its owned job, as described above.
 - While the chain is active, another update/QA command cannot start between its steps. Changing settings does not silently redirect the running chain; it stops before the next stage.
 
 ## What completion means here

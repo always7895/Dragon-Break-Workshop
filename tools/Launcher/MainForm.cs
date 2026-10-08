@@ -33,7 +33,7 @@ namespace SkyrimModOps
         Label pageTitle;
         readonly Dictionary<string, NavButton> nav = new Dictionary<string, NavButton>();
         string page = "home";
-        static readonly string[] Pages = { "home", "advisor", "newlist", "tools", "models", "autonomy", "qa", "settings" };
+        static readonly string[] Pages = { "home", "advisor", "newlist", "tools", "models", "autonomy", "autopilot", "qa", "settings" };
 
         // automation: one update cycle driven to its end; auto, a mod install and a trial profile differ only in these
         bool autoMode;
@@ -51,7 +51,33 @@ namespace SkyrimModOps
         readonly System.Windows.Forms.Timer suiteTimer = new System.Windows.Forms.Timer();
 
         // True while a command runs, an update cycle is open or the automated checks have not ended.
-        bool Occupied { get { return busy || autoMode || suite != null || newList != null; } }
+        bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning; } }
+
+        bool autopilotRunning;
+        AutopilotRun.Session autopilotSession;
+        Process autopilotOrphan;
+        bool autopilotOrphanUnknown;
+        FormClosingEventArgs closingEvent;
+        readonly System.Windows.Forms.Timer autopilotPoll = new System.Windows.Forms.Timer { Interval = 5000 };
+        object autopilotStartToken = new object();
+        public bool AutopilotRunning { get { return autopilotRunning; } }
+        internal bool AutopilotOccupied { get { return Occupied; } }
+        internal bool AutopilotRecoveryAvailable { get { return autopilotOrphanUnknown && autopilotOrphan == null; } }
+        internal string AutopilotOrphanText { get { return Lang.T(autopilotOrphanUnknown ? "ap.orphan.unknown" : "ap.orphan"); } }
+        internal AutopilotRun.Session AutopilotSession { get { return autopilotSession == null ? null : autopilotSession.Snapshot(); } }
+        internal string AutopilotStopMessage { get; private set; }
+        sealed class AutopilotStartTicket
+        {
+            public readonly object Epoch;
+            public AutopilotStartTicket(object epoch) { Epoch = epoch; }
+        }
+        // A fresh per-click ticket without writing host state; Stop rotates its shared cancellation epoch.
+        internal object AutopilotStartToken() { return new AutopilotStartTicket(autopilotStartToken); }
+        internal bool AutopilotTokenValid(object token)
+        {
+            AutopilotStartTicket ticket = token as AutopilotStartTicket;
+            return ticket != null && object.ReferenceEquals(ticket.Epoch, autopilotStartToken);
+        }
 
         public MainForm()
         {
@@ -77,24 +103,39 @@ namespace SkyrimModOps
                 suiteWaiting = null;
                 if (run != null && run == suite) { ContinueSuite(run); }
             };
-            FormClosing += delegate
+            FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
+                if (autopilotRunning && !ConfirmAutopilotKill()) { e.Cancel = true; return; }
+                autopilotStartToken = new object();
                 RevokeObserve(NewListText("視窗關閉", "the window is closing"));  // the live authorization ends before any job does
                 newList = null;  // revoke fresh-list callbacks before ending its job
                 StopWatching();
                 if (suite != null) { suite.Stop(false); FinishSuite(suite); }  // its folder records the stop
-                KillRunning();
+                // Shutdown only records the request; an orphan is never ours to kill.
+                if (!autopilotRunning || (e.CloseReason != CloseReason.WindowsShutDown && !autopilotOrphanUnknown &&
+                    (autopilotSession == null || !autopilotSession.Orphan))) { KillRunning(); }
                 ClaudeSubscription.StopProbes();  // a sign-in check still running (its job also ends it if the launcher dies)
             };
             ResizeEnd += delegate { ResizeCards(); };  // a rebuild would drop unsaved input (review 2026-09-28)
+            autopilotPoll.Tick += delegate { PollAutopilot(); };
+            RestoreAutopilot();
             Build();
             Shown += delegate { Prepare(); };
         }
 
         // ------------------------------------------------------------------ shell
 
+        void DisposeAutopilotPage()
+        {
+            if (page == "autopilot" && pageFlow != null) { pageFlow.Dispose(); }
+        }
+
+        internal bool IsCurrentAutopilotPage(Control candidate)
+        { return page == "autopilot" && object.ReferenceEquals(pageFlow, candidate) && !candidate.IsDisposed && candidate.Parent == content && candidate.FindForm() == this; }
+
         void Build()
         {
+            DisposeAutopilotPage();
             SuspendLayout();
             Controls.Clear();
             nav.Clear();
@@ -134,7 +175,7 @@ namespace SkyrimModOps
             main.Controls.Add(content); main.Controls.Add(pageTitle); main.Controls.Add(logPanel); main.Controls.Add(status);
             Controls.Add(main); Controls.Add(side);
             ResumeLayout();
-            if (running == null && !autoMode) { SetState(Lang.T("state.ready")); }
+            if (running == null && !autoMode && !autopilotRunning) { SetState(Lang.T("state.ready")); }
             ShowPage(page);
         }
 
@@ -151,6 +192,7 @@ namespace SkyrimModOps
 
         public void ShowPage(string key)
         {
+            DisposeAutopilotPage();
             page = key;
             foreach (KeyValuePair<string, NavButton> kv in nav) { kv.Value.Selected = kv.Key == key; }
             pageTitle.Text = Lang.T("nav." + key);
@@ -167,6 +209,7 @@ namespace SkyrimModOps
                 case "tools": ToolsPage(pageFlow, w); break;
                 case "models": new ModelTab(this).Render(pageFlow, w); break;
                 case "autonomy": new AutonomyPage(this).Render(pageFlow, w); break;
+                case "autopilot": new AutopilotPage(this).Render(pageFlow, w); break;
                 case "qa": QaPage(pageFlow, w); break;
                 case "settings": SettingsPage(pageFlow, w); break;
                 default: HomePage(pageFlow, w); break;
@@ -261,7 +304,7 @@ namespace SkyrimModOps
                 }
             }
             catch (Exception ex) { Log("toolkit: " + ex.Message); ShowLog(); }
-            if (!File.Exists(Places.SettingsFile)) { AutoConfigure(); }
+            if (!autopilotRunning && !File.Exists(Places.SettingsFile)) { AutoConfigure(); }
             python = PythonRuntime.Find();
             if (python == null && MessageBox.Show(this, Lang.T("python.missing"), Lang.T("python.get"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
@@ -271,8 +314,8 @@ namespace SkyrimModOps
                     BeginInvoke(new Action(delegate { ShowPage(page); }));
                 });
             }
-            ShowPage("home");
-            ScheduleRepeat();
+            ShowPage(autopilotRunning ? "autopilot" : "home");
+            if (!autopilotRunning) { ScheduleRepeat(); }
         }
 
         // First run on a machine: find MO2 and the game; with exactly one profile, give it a QA copy, so "Start" works without
@@ -423,7 +466,7 @@ namespace SkyrimModOps
                 // an owned call must be the holder's and may not overlap its own previous, unconsumed one.
                 if (owner == null ? ownedOwner != null : (!object.ReferenceEquals(ownedOwner, owner) || ownedTicket != null)) { Log(Lang.T("busy")); return false; }
                 // while the full runtime test is between steps only its own next step may start
-                if (busy || (suite != null && !suiteStepStarting) || (owner == null && newList != null && !newListStepStarting)) { Log(Lang.T("busy")); return false; }
+                if (autopilotRunning || busy || (suite != null && !suiteStepStarting) || (owner == null && newList != null && !newListStepStarting)) { Log(Lang.T("busy")); return false; }
                 busy = true; cancelRequested = false;
                 if (owner != null) { ticket = new object(); ownedTicket = ticket; }
             }
@@ -431,11 +474,12 @@ namespace SkyrimModOps
             SetState(Lang.T("state.running"));
             ProcessStartInfo psi = Start(exe, args);
             if (pinned != null) { foreach (KeyValuePair<string, string> kv in pinned) { psi.EnvironmentVariables[kv.Key] = kv.Value; } }
+            bool isAutopilot = onExit == (Action<int>)AfterAutopilot;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 int code = -1;
                 Thread[] pumps = new Thread[0];
-                bool started = false, cancelled = false;
+                bool started = false, cancelled = false, childExited = false;
                 string startFailure = "";
                 try
                 {
@@ -448,10 +492,29 @@ namespace SkyrimModOps
                         p = ChildProcess.Start(exe, args, psi.WorkingDirectory, psi.EnvironmentVariables, job);  // in the job before it runs
                         running = p; started = true;
                     }
+                    if (isAutopilot)
+                    {
+                        try
+                        {
+                            DateTime created = p.CreationTimeUtc;
+                            Invoke(new Action(delegate {
+                                object reservation = null;
+                                try
+                                {
+                                    reservation = state["autopilot_run"];
+                                    state["autopilot_run"] = LauncherState.AutopilotRecord(autopilotSession, p.Id, created);
+                                    LauncherState.Save(state);
+                                }
+                                catch (Exception ex) { if (reservation != null) { state["autopilot_run"] = reservation; } LogAutopilotIdentityFailure(ex); }
+                            }));
+                        }
+                        catch (Exception ex) { LogAutopilotIdentityFailure(ex); }
+                    }
                     // The exit comes from the process handle, not from the end of its output: a descendant that inherited the pipes
                     // keeps them open (review 2026-09-28). Cleanup below ends such descendants, which closes the pipes.
                     Thread outPump = ChildProcess.Pump(p.Output, Log), errPump = ChildProcess.Pump(p.Error, Log);
-                    using (p) { code = p.WaitForExit(); }
+                    try { code = p.WaitForExit(); childExited = p.HasExited; }
+                    finally { if (!isAutopilot || childExited) { p.Dispose(); } }
                     pumps = new[] { outPump, errPump };
                 }
                 catch (OperationCanceledException ex) { cancelled = true; Log(ex.Message); }
@@ -459,12 +522,12 @@ namespace SkyrimModOps
                 bool cleanupObserved = false, cleanupProven = false;
                 lock (gate)
                 {
-                    running = null;
-                    if (job != null)
+                    if (!isAutopilot || !started || childExited) { running = null; }
+                    if (job != null && (!isAutopilot || !started || childExited))
                     {
                         // A failed or stopped command leaves nothing behind; only a successful hand-off such as the browser with the
                         // Nexus pages may outlive it (review 2026-09-28). The outcome of Terminate is what an owned call reports.
-                        if (!(keepAfterSuccess && code == 0))
+                        if (!(keepAfterSuccess && code == 0) && (!isAutopilot || !started || childExited))
                         {
                             cleanupObserved = true;
                             cleanupProven = job.Terminate(15000);
@@ -476,6 +539,9 @@ namespace SkyrimModOps
                 // the last lines after the job ended; a reader still held open by a kept process is left to finish alone
                 foreach (Thread t in pumps) { t.Join(5000); }
                 lock (gate) { busy = false; }
+                // Keep the reservation, job and exclusion if a started autopilot's exit was not proven.
+                // Only a confirmed close may end it; never publish an exit or free the instance on uncertainty.
+                if (isAutopilot && started && !childExited) { return; }
                 Log(Lang.F("exit.code", code, code >= 0 && code <= 5 ? Lang.T("exit." + code) : "?"));
                 if (code != 0 && code != 3 && code != 4) { ShowLog(); }
                 if (code == 0 || !autoMode) { SetState(Lang.T("state.ready")); }
@@ -492,6 +558,12 @@ namespace SkyrimModOps
             return true;
         }
 
+        void LogAutopilotIdentityFailure(Exception ex)
+        {
+            // Even a disposed UI/log must not prevent draining and waiting for the started child.
+            try { Log(ex.Message); } catch (Exception) { }
+        }
+
         void KillRunning()
         {
             lock (gate)  // the worker disposes the job under the same lock, so the handle stays valid here
@@ -505,6 +577,8 @@ namespace SkyrimModOps
 
         void StopAll()
         {
+            if (autopilotRunning) { RequestAutopilotStop(); return; }
+            autopilotStartToken = new object();
             RevokeObserve(NewListText("已按下停止", "Stop was pressed"));  // before the job is terminated, so no completion can still use the authorization
             newList = null;  // retain replayable artifacts, but revoke the stopped run's continuations
             autoMode = false;
@@ -525,6 +599,162 @@ namespace SkyrimModOps
             KillRunning();
             Log(Lang.T("stopped"));
             SetState(Lang.T("stopped"));
+        }
+
+        // ------------------------------------------------------------------ automatic trial install (never routed through the update cycle)
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            closingEvent = e;
+            base.OnFormClosing(e);
+        }
+
+        bool ConfirmAutopilotKill()
+        {
+            bool shutdown = closingEvent != null && closingEvent.CloseReason == CloseReason.WindowsShutDown;
+            if (autopilotOrphan != null || autopilotOrphanUnknown || (autopilotSession != null && autopilotSession.Orphan))
+            {
+                // We never own the orphan's job and never kill by PID. It continues in the background.
+                if (!shutdown && MessageBox.Show(this, Lang.T("ap.orphan.close"), Lang.T("nav.autopilot"), MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return false; }
+                RequestAutopilotStop();
+                return true;
+            }
+            if (!shutdown && MessageBox.Show(this, Lang.T("ap.close"), Lang.T("nav.autopilot"), MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return false; }
+            RequestAutopilotStop();
+            return true;
+        }
+
+        internal void ReadAutopilotStatus(Action<int, Dictionary<string, object>> done)
+        {
+            if (Occupied) { done(AutopilotRun.StatusBusy, null); return; }
+            string file = Path.Combine(Path.GetTempPath(), "modops-autopilot-status-" + Guid.NewGuid().ToString("N") + ".json");
+            Action remove = delegate { try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { } };
+            try
+            {
+                bool dispatched = RunModops("autonomy-status --json " + Quote(file), delegate(int exit) {
+                    Dictionary<string, object> status = null;
+                    try { if (exit == 0) { status = Json.ParseStrictObject(AutopilotRun.ReadPlain(file, 65536), 65536, 12, 2048); } }
+                    catch (Exception ex) { Log(ex.Message); }
+                    finally { remove(); }
+                    done(exit, status);
+                });
+                if (!dispatched) { remove(); done(AutopilotRun.StatusBusy, null); }
+            }
+            catch (Exception ex) { remove(); Log(ex.Message); done(-1, null); }
+        }
+
+        public bool StartAutopilot(AutopilotRun.Session s)
+        {
+            if (Occupied || AutopilotRun.PendingStop(Places.Data).Pending) { Log(Lang.T("busy")); return false; }
+            try
+            {
+                if (!Path.IsPathRooted(s.Target) || !Settings.IsMo2(s.Target)) { throw new IOException(Lang.T("settings.mo2bad")); }
+                AutopilotRun.Prepare(s);
+                autopilotSession = s.Snapshot();
+                AutopilotStopMessage = "";
+                state["autopilot_run"] = LauncherState.AutopilotRecord(s, 0, DateTime.UtcNow);
+                LauncherState.Save(state);
+                repeatTimer.Stop();
+                if (RunModops(AutopilotRun.Arguments(s), AfterAutopilot))
+                {
+                    autopilotRunning = true;
+                    return true;
+                }
+                state.Remove("autopilot_run"); LauncherState.Save(state);
+            }
+            catch (Exception ex) { Log(Lang.T("ap.start.failed") + "\n" + ex.Message); ShowLog(); }
+            return false;
+        }
+
+        public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request)
+        {
+            autopilotStartToken = new object();
+            if (action == AutopilotRun.StopAction.Clear)
+            {
+                if (autopilotRunning) { return; }
+                if (MessageBox.Show(this, Lang.T("ap.clear.confirm"), Lang.T("nav.autopilot"), MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }
+                try { AutopilotRun.ClearStop(Places.Data, autopilotRunning); AutopilotStopMessage = ""; }
+                catch (Exception ex) { AutopilotStopMessage = Lang.T("ap.clear.failed") + "\n" + ex.Message; Log(AutopilotStopMessage); ShowLog(); }
+                return;
+            }
+            if (action == AutopilotRun.StopAction.ForgetRecord)
+            {
+                if (!AutopilotRecoveryAvailable) { return; }
+                object saved = state["autopilot_run"];
+                // A matching live process is never dismissible, even after an earlier access failure.
+                try
+                {
+                    using (Process known = LauncherState.AutopilotProcess(saved as Dictionary<string, object>))
+                    { if (known != null && !known.HasExited) { return; } }
+                }
+                catch (Exception ex) { Log(ex.Message); } // unresolved: only the user's explicit check can clear it
+                if (MessageBox.Show(this, Lang.T("ap.recovery.confirm"), Lang.T("nav.autopilot"), MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }
+                try { state.Remove("autopilot_run"); LauncherState.Save(state); }
+                catch (Exception ex) { state["autopilot_run"] = saved; Log(ex.Message); ShowLog(); return; }
+                autopilotOrphanUnknown = false; autopilotRunning = false; autopilotSession = null; AutopilotStopMessage = "";
+                if (page == "autopilot") { ShowPage("autopilot"); }
+                return;
+            }
+            if (!autopilotRunning) { return; }
+            try { AutopilotRun.RequestStop(Places.Data); AutopilotStopMessage = Lang.T("ap.stop.requested"); }
+            catch (Exception ex) { AutopilotStopMessage = Lang.T("ap.stop.failed") + "\n" + ex.Message; }
+            Log(AutopilotStopMessage); SetState(AutopilotStopMessage); ShowLog();
+            // The page polls only this in-memory state, never the run journal.
+        }
+
+        void AfterAutopilot(int code)
+        {
+            autopilotRunning = false;
+            autopilotPoll.Stop();
+            if (autopilotOrphan != null) { autopilotOrphan.Dispose(); autopilotOrphan = null; }
+            if (autopilotSession != null)
+            {
+                autopilotSession.ExitCode = code;
+                autopilotSession.Outcome = AutopilotRun.ReadSummary(autopilotSession, code);
+                autopilotSession.Finished = true;
+            }
+            Dictionary<string, object> result = autopilotSession == null ? null : autopilotSession.Outcome;
+            bool alarm = AutopilotRun.Alarm(result, code);
+            if ((code != 0 && code != 3 && code != 4) || alarm) { repeatTimer.Stop(); }
+            try { state.Remove("autopilot_run"); LauncherState.Save(state); }
+            catch (Exception ex) { repeatTimer.Stop(); Log(ex.Message); }
+            string text = autopilotSession == null ? AutopilotRun.ResultText(result, code) : AutopilotRun.ResultText(autopilotSession);
+            Log(text); SetState(text);
+            if (alarm) { MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            if (page == "autopilot") { ShowPage("autopilot"); }
+        }
+
+        void RestoreAutopilot()
+        {
+            object saved;
+            if (!state.TryGetValue("autopilot_run", out saved)) { return; }
+            autopilotRunning = true;  // malformed or inaccessible state stays excluded
+            try
+            {
+                Dictionary<string, object> record = saved as Dictionary<string, object>;
+                if (record == null) { throw new InvalidDataException("Invalid autopilot launcher record."); }
+                autopilotSession = LauncherState.AutopilotSession(record, Places.Data);
+                autopilotOrphan = LauncherState.AutopilotProcess(record);
+                if (autopilotOrphan == null)
+                {
+                    // No observed process exit; R3 allows only a fully validated, pre-start-bound orphan summary.
+                    AfterAutopilot(-1);
+                    return;
+                }
+                autopilotPoll.Start();
+            }
+            catch (Exception ex) { autopilotOrphanUnknown = true; AutopilotStopMessage = Lang.T("ap.orphan.unknown") + "\n" + ex.Message; }
+        }
+
+        void PollAutopilot()
+        {
+            if (autopilotOrphan == null) { return; }
+            try { if (autopilotOrphan.HasExited) { AfterAutopilot(autopilotOrphan.ExitCode); } }
+            catch (Exception ex) { autopilotPoll.Stop(); autopilotOrphanUnknown = true; Log(ex.Message); }
         }
 
         // ------------------------------------------------------------------ automation
@@ -853,7 +1083,11 @@ namespace SkyrimModOps
             SetProcessDPIAware();  // crisp text on high-DPI screens instead of a stretched bitmap
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
+            using (LauncherMutex instance = new LauncherMutex())
+            {
+                if (!instance.Acquired) { MessageBox.Show(Lang.Both("ap.window"), "Skyrim ModOps"); return; }
+                Application.Run(new MainForm());
+            }
         }
     }
 }

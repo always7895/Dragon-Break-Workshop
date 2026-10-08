@@ -7233,5 +7233,86 @@ class SummaryV2Tests(ProtectionFixture):
             self.assertFalse(path.exists())
 
 
+class LauncherSummaryDriftPinTests(unittest.TestCase):
+    """S6a read-only source/golden pins; never resolves a Windows user folder."""
+
+    def test_csharp_closed_contract_copies_match_python(self):
+        import re
+        launcher = Path(__file__).resolve().parents[1] / "tools" / "Launcher"
+        source = (launcher / "AutopilotRun.cs").read_text(encoding="utf-8")
+
+        def strings(name):
+            body = re.search(r"\b" + name + r"\s*=\s*\{(.*?)\};", source, re.S)
+            self.assertIsNotNone(body, name)
+            values = re.findall(r'"([^"\\]*)"', body[1])
+            self.assertEqual(len(values), len(set(values)), name + " has duplicates")
+            return set(values)
+
+        self.assertEqual(re.search(r'HONESTY = "([^"\\]*)";', source)[1], ap.TerminalReport.HONESTY)
+        self.assertEqual(strings("SUMMARY_CODES"), set(ap.SUMMARY_CODES))
+        self.assertEqual(strings("CAP_BOUNDS"), set(ap.CAP_BOUNDS))
+        self.assertEqual(strings("SAFETY"), set(ap.SAFETY_FACTS))
+        body = re.search(r"TERMINAL_EXITS = .*?\{(.*?)\};", source, re.S)[1]
+        rows = re.findall(r'\{\s*"([A-Z_]+)",\s*(\d+)\s*\}', body)
+        self.assertEqual(len(rows), len(ap.TERMINAL_EXITS))
+        self.assertEqual({name: int(exit_code) for name, exit_code in rows}, ap.TERMINAL_EXITS)
+        # Extract the actual status tuple at the Python producer check, not a second Python copy.
+        producer = ast.parse(inspect.getsource(ap.summary_document))
+        statuses = [ast.literal_eval(node) for node in ast.walk(producer)
+                    if isinstance(node, ast.Tuple) and all(isinstance(v, ast.Constant) for v in node.elts)
+                    and any(isinstance(v, ast.Constant) and v.value == "UNVERIFIED" for v in node.elts)]
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(strings("FORMAL_STATUSES"), set(statuses[0]))
+
+    def test_committed_phase_goldens_are_exact_canonical_summaries(self):
+        folder = Path(__file__).resolve().parents[1] / "tools" / "Launcher" / "tests"
+        for phase, terminal, exit_code, code, recorded in (
+            ("FINAL", "TRIAL_INSTALLED_AUDITED", 0, "TRIAL_INSTALLED_AUDITED", None),
+            ("REFUSED", "DEFER", 4, "STAGE_DEFER", None),
+            ("EXISTING", None, 3, "AUTOPILOT_RUN_EXISTS", "DEFER"),
+            ("INTERRUPTED", None, 1, "HARD_STOP_INTERRUPTED", "HARD_STOP"),
+        ):
+            with self.subTest(phase=phase):
+                result = dict(phase=phase, terminal=terminal, exit=exit_code, code=code,
+                              recorded_terminal=recorded, runtime="NOT_RUN", finalized=phase == "FINAL",
+                              run_reusable=False, formal_saves={"status": "PASS"}, formal_baseline_source="checkout")
+                self.assertEqual((folder / f"autopilot-summary-{phase}.json").read_bytes(),
+                                 ap.canonical(ap.summary_document(result)))
+
+    def test_r3_launcher_docs_disclose_recovery_and_qualification(self):
+        root = Path(__file__).resolve().parents[1]
+        for name in ("README.md", "docs/NEW-MODLIST-LAUNCHER.md"):
+            text = (root / name).read_text(encoding="utf-8")
+            with self.subTest(path=name, item="A28"):
+                self.assertNotIn("the launcher entry are later slices", text)
+            with self.subTest(path=name, item="A29"):
+                self.assertIn("synthetic non-UI tests and static pins only", text)
+                self.assertIn("not been exercised in a running launcher or against a real MO2", text)
+            with self.subTest(path=name, item="A30"):
+                self.assertIn("I have checked: no autopilot is running", text)
+                self.assertIn("clears only the launcher's record", text)
+            with self.subTest(path=name, item="A5/A20"):
+                self.assertIn("the result comes from its summary", text)
+                self.assertIn("no machine-readable result; see REPORT.md", text)
+
+    def test_launcher_autopilot_lang_literals_have_both_languages(self):
+        import re
+        launcher = Path(__file__).resolve().parents[1] / "tools" / "Launcher"
+        core = (launcher / "Core.cs").read_text(encoding="utf-8")
+        entries = re.findall(r'\{ "(ap\.[^"]+|nav\.autopilot)", new\[\] \{ "((?:\\.|[^"\\])*)", "((?:\\.|[^"\\])*)" \} \}', core)
+        self.assertGreater(len(entries), 50)
+        mapping = {key: (zh, en) for key, zh, en in entries}
+        self.assertEqual(len(entries), len(mapping))
+        for key, pair in mapping.items():
+            self.assertTrue(all(pair), key)
+            self.assertFalse(any(term in text for text in pair for term in ("up to date", "success", "已是最新")), key)
+        for name in ("AutopilotRun.cs", "AutopilotPage.cs", "MainForm.cs"):
+            source = (launcher / name).read_text(encoding="utf-8")
+            for key in re.findall(r'Lang\.[TF]\("(ap\.[^"]+)"', source):
+                if key.endswith("."):
+                    continue  # dynamic closed tables are checked by CoreTests
+                self.assertIn(key, mapping)
+
+
 if __name__ == "__main__":
     unittest.main()
