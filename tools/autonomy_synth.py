@@ -793,13 +793,39 @@ def synthesize(facts_bytes, sources, policy, request):
             admitted.append(c)
     conflicts = {c["id"]: [] for c in admitted}
     paths = {c["id"]: {v.casefold() for v in c["archive_facts"]["installed_paths"]} for c in admitted}
+    # One inverted index over admitted facts, never request.exact_selection.
+    # installed_paths mixes loose files and packed members: prefix clashes are
+    # deliberately a conservative superset of the audit's loose-only clashes.
+    owners = {}
+    for cid, installed in paths.items():
+        for key in installed:
+            owners.setdefault(key, (set(), set()))[0].add(cid)
+            parts = key.split("/")
+            for end in range(1, len(parts)):
+                owners.setdefault("/".join(parts[:end]), (set(), set()))[1].add(cid)
+    clashes = {}
+    for key in sorted(owners):
+        files, folders = owners[key]
+        pairs = {tuple(sorted((left, right))) for left in files for right in folders if left != right}
+        for pair in pairs:
+            first, count = clashes.get(pair, (key, 0))
+            clashes[pair] = (first, count + 1)
     for index, c in enumerate(admitted):
         for d in admitted[index + 1:]:
             shared = sorted(paths[c["id"]] & paths[d["id"]])
+            clash = clashes.get((c["id"], d["id"]))
             if shared:
+                # Keep the existing overlap entry and reason byte-identical.
                 reason = f"installed path overlap: {shared[0]} (+{len(shared) - 1})"
-                for x, y in ((c, d), (d, c)):
-                    conflicts[x["id"]].append({"candidate": y["id"], "reason": reason})
+            elif clash:
+                key, count = clash
+                lead, tail = "installed file/folder clash: ", f" (+{count - 1})"
+                room = 512 - len(lead) - len(tail)
+                reason = lead + (key if len(key) <= room else key[:room - 3] + "...") + tail
+            else:
+                continue
+            for x, y in ((c, d), (d, c)):
+                conflicts[x["id"]].append({"candidate": y["id"], "reason": reason})
     rows, ev = [], ["Captured observations and S2 gates are producer-authenticated only; same-user forgery remains possible",
                    "Header checks and content-byte accounting are not runtime PASS"]
     gaps = {"CATALOGUE_AUTOMATED_POLICY", "QUALITY_UNASSESSED", "DEPENDENCIES_AUTHOR_DECLARED", "RUNTIME_HEADER_CHECKED_ONLY", "RESOURCES_CONTENT_BYTES"}

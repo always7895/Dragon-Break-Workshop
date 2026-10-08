@@ -2476,6 +2476,69 @@ def plan_downloads(artifacts, candidates, requirements, policy, captured_on, run
             "plan": plan, "plan_path": prefix + "/plan.json", "outcome": outcome}
 
 
+INI_SEED_SCHEMA = "modops.autopilot-ini-seed.v1"
+INI_SEED_SOURCE = "game:Skyrim_Default.ini"
+INI_SEED_REASONS = frozenset({"ABSENT", "NOT_PLAIN", "TOO_LARGE", "UNREADABLE", "INI_UNREADABLE", "LISTS_INCOMPLETE"})
+
+
+def read_trial_ini(game):
+    """Read only the game default, once and bounded; never look up a global/profile INI."""
+    if game is None:
+        return None, "ABSENT"
+    try:
+        source = checked_path(game) / "Skyrim_Default.ini"
+        st = source.lstat()
+        if api._acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return None, "NOT_PLAIN"
+        if st.st_size > api.NI_INI_LIMIT:
+            return None, "TOO_LARGE"
+        identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_nlink)
+        with source.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+                return None, "UNREADABLE"
+            if identity(opened) != identity(st) or not stat.S_ISREG(opened.st_mode):
+                return None, "UNREADABLE"
+            data = stream.read(api.NI_INI_LIMIT + 1)
+            if len(data) > api.NI_INI_LIMIT:
+                return None, "TOO_LARGE"
+            if identity(os.fstat(stream.fileno())) != identity(st) or identity(source.lstat()) != identity(st) or len(data) != st.st_size:
+                return None, "UNREADABLE"
+    except FileNotFoundError:
+        return None, "ABSENT"
+    except (Stop, api.ModopsError):
+        return None, "NOT_PLAIN"
+    except OSError:
+        return None, "UNREADABLE"
+    layer = api.toolkit_sibling("container_layer")
+    try:
+        complete = layer.parse_ini_lists(data, None, api.ni_key)["complete"]
+    except layer.IniUnreadable:
+        return None, "INI_UNREADABLE"
+    return (data, None) if complete else (None, "LISTS_INCOMPLETE")
+
+
+def ini_seed_record(raw):
+    """Closed, path-free provenance record; artifact bytes remain separately bound."""
+    doc = _decode(raw)
+    if (not isinstance(doc, dict) or set(doc) != {"schema", "source", "ini_files", "not_seeded"}
+            or doc["schema"] != INI_SEED_SCHEMA or doc["source"] != INI_SEED_SOURCE):
+        raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+    rows, reason = doc["ini_files"], doc["not_seeded"]
+    if reason is not None:
+        if not isinstance(reason, str) or reason not in INI_SEED_REASONS or rows != []:
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+    elif (not isinstance(rows, list) or len(rows) != 2
+          or any(not isinstance(row, dict) or set(row) != {"name", "source", "bytes", "sha256"}
+                 or row["name"] != name or row["source"] != name
+                 or type(row["bytes"]) is not int or not 0 <= row["bytes"] <= api.NI_INI_LIMIT
+                 or not api.toolkit_sibling("autonomy")._hex(row["sha256"])
+                 for row, name in zip(rows, ("Skyrim.ini", "SkyrimCustom.ini")))
+          or rows[1]["bytes"] != 0 or rows[1]["sha256"] != digest(b"")):
+        raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+    return doc
+
+
 class TrialStages:
     """Offline trial composition, NOT a run/resume controller or an authorization.
 
@@ -2483,7 +2546,7 @@ class TrialStages:
     guards. Each method takes a NEW attempt-scoped prefix; no listed output is
     overwritten. The installer alone owns its transaction, lock and rollback.
     """
-    def __init__(self, artifacts, plan_rel, hardware_rel, target, trial, policy, *, before_mutation, owner_active):
+    def __init__(self, artifacts, plan_rel, hardware_rel, target, trial, policy, *, before_mutation, owner_active, game=None):
         if not callable(before_mutation) or not callable(owner_active):
             raise Stop("AUTOPILOT_GUARD_MISSING")
         self.a, self.before_mutation, self.owner_active = artifacts, before_mutation, owner_active
@@ -2501,6 +2564,7 @@ class TrialStages:
         self.paths["candidates"] = f"{parent}/catalogue.json"
         self.sources = f"{parent}/sources"
         self.trial, self.install_exit_five = trial, False
+        self.game, self.ini_seed_rel = game, None
         self.plan, self.catalogue, self.rows = self.recheck()
         plan_sha = digest(artifacts.read(plan_rel))
         # Exact existing ni_verify_inputs identity algorithm, without invoking a
@@ -2654,8 +2718,35 @@ class TrialStages:
             archives.append(api.ni_archive(cache, item))
         return man, archives
 
+    def seed_ini(self, prefix):
+        if self.ini_seed_rel is None:
+            game = self.game if self.game is not None else api.mo2_game_dir(self.target)
+            data, reason = read_trial_ini(game)
+            rows = []
+            if reason is None:
+                for name, body in (("Skyrim.ini", data), ("SkyrimCustom.ini", b"")):
+                    self.a.put(f"{prefix}/ini/{name}", body, "install")
+                    rows.append({"name": name, "source": name, "bytes": len(body), "sha256": digest(body)})
+            rel = prefix + "/ini-seed.json"
+            self.a.json(rel, {"schema": INI_SEED_SCHEMA, "source": INI_SEED_SOURCE,
+                             "ini_files": rows, "not_seeded": reason}, "install")
+            self.ini_seed_rel = rel
+        return self.seed_binding()
+
+    def seed_binding(self):
+        if self.ini_seed_rel is None:
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+        doc = ini_seed_record(self.a.read(self.ini_seed_rel))
+        parent = self.ini_seed_rel.rsplit("/", 1)[0]
+        for row in doc["ini_files"]:
+            data = self.a.read(f"{parent}/ini/{row['name']}")
+            if len(data) != row["bytes"] or digest(data) != row["sha256"]:
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+        return doc["ini_files"]
+
     def install_trial(self, manifest_rel, prefix, *, probe=False, main=None, observe_target=None):
         self.mutation_check()  # a probe still writes disposable facts scratch
+        self.seed_ini(prefix)  # made once; the check-only probe uses the same copies
         with self.scope(prefix, installing=True):
             man, archives = self.verify_manifest(manifest_rel)
             supply = api.toolkit_sibling("autonomy_supply")
@@ -2684,6 +2775,10 @@ class TrialStages:
             args = self.args() + ["--manifest", str(self.a.path(manifest_rel)), "--trial", self.trial,
                                   "--max-extract-mib", str(limit_mib), "--max-files", str(max_files),
                                   "--deadline-s", str(min(86400, self.a.caps["stage_wall_seconds"]))]
+            seeded = self.seed_binding()
+            if seeded:
+                parent = self.ini_seed_rel.rsplit("/", 1)[0]
+                args.extend(["--ini-file", *[str(self.a.path(f"{parent}/ini/{row['name']}")) for row in seeded]])
             if not probe:
                 args.append("--execute")
             stage = "install-probe" if probe else "install"
@@ -2700,7 +2795,8 @@ class TrialStages:
             receipt = out["document"]
             if (receipt.get("plan", {}).get("sha256") != digest(self.a.read(self.paths["plan"]))
                     or receipt.get("manifest", {}).get("sha256") != digest(self.a.read(manifest_rel))
-                    or receipt.get("inputs") != self.plan["inputs"] or receipt.get("review") != self.plan["review"]):
+                    or receipt.get("inputs") != self.plan["inputs"] or receipt.get("review") != self.plan["review"]
+                    or receipt.get("profile", {}).get("ini_files") != self.seed_binding()):
                 raise Stop("AUTOPILOT_EVIDENCE_INVALID")
         out = self.finish(result, prefix, installed=True, validate=validate)
         return dict(out, receipt_path=prefix + "/receipt.json", outcome=result)
@@ -2715,7 +2811,14 @@ class TrialStages:
         def validate(out):
             desc = _decode(self.a.read(result))
             rep = _stage_report(self.a.read(desc["report"]), "audit-new-trial")
-            binding = out["document"].get("receipt", {})
+            doc = out["document"]
+            seeded = {row["name"]: "SEEDED_UNCHANGED" for row in self.seed_binding()}
+            layer = doc.get("container_layer", {})
+            if (doc.get("profile", {}).get("ini_files") != seeded
+                    or layer.get("status") not in (None, "NOT_APPLICABLE", "NOT_ANALYSED")
+                    and layer.get("ini_lists") != ("COMPLETE" if seeded else "INCOMPLETE")):
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+            binding = doc.get("receipt", {})
             if (rep["inputs"].get(str(self.install["path"])) != digest(expected) or binding.get("sha256") != digest(expected)
                     or binding.get("install_id") != self.install["install_id"] or binding.get("path") != str(self.install["path"])
                     or _read_created(self.install["path"], COMMAND_LIMIT) != expected):
@@ -3490,7 +3593,7 @@ class TerminalReport:
     @classmethod
     def project(cls, run, store, result, protections, *, interrupted=False, target_released=False):
         archives, exclusions, selected, gaps, findings = {}, {}, [], {"QUALITY_UNASSESSED", "DEPENDENCIES_AUTHOR_DECLARED"}, []
-        over_budget, ledger, stops = [], None, []
+        over_budget, ledger, stops, ini_seed = [], None, [], None
         completed_gates = {row["evidence"] for row in run["outcomes"]
                            if row["stage"] == "gate" and row["terminal"] is None}
         gate_stops = {f"stages/{row['sequence']:05d}-gate": row["code"] for row in run["outcomes"]
@@ -3538,6 +3641,10 @@ class TerminalReport:
                 selected, over_budget = doc["selected"], doc["over_budget"]
             elif re.fullmatch(r"stages/[0-9]{5}-(plan/plan|acquire/manifest|install/receipt)\.json", rel):
                 collect_gaps(_decode(store.read(rel)))
+            elif re.fullmatch(r"stages/[0-9]{5}-install/ini-seed\.json", rel):
+                ini_seed = ini_seed_record(store.read(rel))
+                if ini_seed["not_seeded"] is not None:
+                    gaps.add("TRIAL_INI_NOT_SEEDED:" + ini_seed["not_seeded"])
             elif re.fullmatch(r"stages/[0-9]{5}-audit/report\.json", rel):
                 rep = _stage_report(store.read(rel), "audit-new-trial")
                 findings = copy.deepcopy(rep["findings"] + rep["human_actions"])
@@ -3570,7 +3677,7 @@ class TerminalReport:
                 "excluded_candidates": [{"id": cid, "code": code, "evidence": sorted(refs)}
                                         for (cid, code), refs in sorted(exclusions.items())],
                 "stop_reasons": stops, "ledger": copy.deepcopy(ledger), "over_budget": copy.deepcopy(over_budget),
-                "gaps": sorted(gaps), "audit_findings": findings}
+                "gaps": sorted(gaps), "audit_findings": findings, "ini_seed": ini_seed}
 
     @classmethod
     def render(cls, doc):
@@ -3581,6 +3688,11 @@ class TerminalReport:
                  "Formal baseline source: " + text(doc["formal_baseline_source"]),
                  "Policy SHA256: " + doc["policy_sha256"], "Consent SHA256: " + doc["consent_sha256"],
                  "Counters: " + text(doc["counters"]), doc["accounting"], doc["next_action"],
+                 "", "## Trial INI seed", text(doc["ini_seed"]),
+                 ("Skyrim.ini values (including language and display) are game defaults, not the owner's settings. "
+                  "SkyrimCustom.ini is empty. MO2 copies the owner's global SkyrimPrefs.ini at first open. "
+                  "The container-layer result holds only for the audited INI bytes."
+                  if doc["ini_seed"] and doc["ini_seed"]["not_seeded"] is None else "No game-default INI seed was recorded."),
                  "", "## Selected", *["    " + text(v) for v in doc["selected"]], "", "## Excluded archives",
                  *["    " + text(v) for v in doc["excluded_archives"]], "", "## Excluded candidates",
                  *["    " + text(v) for v in doc["excluded_candidates"]], "", "## Stop reasons",
@@ -4627,7 +4739,8 @@ class DownloadsDriver:
                     or not isinstance(chosen, list) or [r.get("id") for r in chosen] != order):
                 raise Stop("AUTOPILOT_SELECTION_CHANGED")
             trial = TrialStages(a, self.document(out["evidence"])["artifact"], hardware_rel, target, self.inputs["trial"],
-                                self.policy, before_mutation=self.before_mutation, owner_active=self.owner_active)
+                                self.policy, before_mutation=self.before_mutation, owner_active=self.owner_active,
+                                game=self.game_data.parent)
         self.stage("plan", plan, inputs=[hardware_rel, resolution_rel, *plan_inputs], validate=selected)
         bound_inputs = [*trial.paths.values(), *[trial.sources + "/" + s["file"] for s in plan_sources]]
         _, acquired = self.stage("acquire", lambda prefix: trial.acquire(prefix, main=self.main)["outcome"], inputs=bound_inputs)

@@ -7314,5 +7314,265 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 self.assertIn(key, mapping)
 
 
+# S3-4n additions: no existing assertions or fixture bytes are changed.
+S34N_INI = (b"\xef\xbb\xbf[General]\r\nsLanguage=ENGLISH\r\n[Archive]\r\n"
+            b"sResourceArchiveList=Skyrim - Misc.bsa\r\nsResourceArchiveList2=\r\n"
+            b"sArchiveToLoadInMemoryList=\r\n")
+
+
+def s34n_bsa():
+    # The requested legacy bsa() builder omits lookup hashes/offsets. Fill only
+    # those metadata fields for this single-member fixture; do not change it.
+    import struct
+    from test_modops_zhtw import bsa
+    codec = modops.toolkit_sibling("localization_binary")
+    data = bytearray(bsa({"textures\\one.dds": b"synthetic"}))
+    struct.pack_into("I", data, 24, len(b"textures\0"))
+    struct.pack_into("Q", data, 36, codec.lookup_hash("textures", False))
+    struct.pack_into("Q", data, 52, 60 + len(b"one.dds\0"))
+    struct.pack_into("Q", data, 60 + 1 + len(b"textures\0"), codec.lookup_hash("one.dds", True))
+    return bytes(data)
+
+
+class TrialIniReaderTests(SourceFixture):
+    def setUp(self):
+        super().setUp()
+        self.game = self.root / "game"
+        self.game.mkdir()
+        self.source = self.game / "Skyrim_Default.ini"
+
+    def test_exact_bytes_checkout_and_bundle_no_global_ini_lookup(self):
+        self.source.write_bytes(S34N_INI)
+        paths = (Path(ap.__file__), Path(modops.toolkit_sibling("container_layer").__file__))
+        for toolkit in (self.root / "checkout", self.root / "bundle"):
+            tools = toolkit / "tools"
+            tools.mkdir(parents=True)
+            for path in paths:
+                shutil.copyfile(path, tools / path.name)
+            before = tree(self.root)
+            with self.subTest(toolkit=toolkit.name), mock.patch.object(modops, "__file__", str(tools / "modops.py")), \
+                    mock.patch.dict(modops.sys.modules):
+                for name in ("autopilot", "container_layer"):
+                    modops.sys.modules.pop("_modops_bundled_" + name, None)
+                loaded = modops.toolkit_sibling("autopilot")
+                self.assertEqual(Path(loaded.__file__), tools / "autopilot.py")
+                self.assertEqual(loaded.read_trial_ini(self.game), (S34N_INI, None))
+                self.assertEqual(Path(modops.toolkit_sibling("container_layer").__file__), tools / "container_layer.py")
+            self.assertEqual(tree(self.root), before)
+
+    def test_absent_not_plain_oversize_and_parser_refusals(self):
+        self.assertEqual(ap.read_trial_ini(self.game), (None, "ABSENT"))
+        self.source.mkdir()
+        self.assertEqual(ap.read_trial_ini(self.game), (None, "NOT_PLAIN"))
+        self.source.rmdir()
+        for data, reason in ((b"x" * ((1 << 20) + 1), "TOO_LARGE"),
+                             (b"[Archive]\nsResourceArchiveList=\n", "LISTS_INCOMPLETE"),
+                             (S34N_INI + b"sResourceArchiveList2=duplicate\n", "INI_UNREADABLE"),
+                             (b"\xff", "INI_UNREADABLE"), (b"[Archive]\n\0", "INI_UNREADABLE")):
+            with self.subTest(reason=reason, size=len(data)):
+                self.source.write_bytes(data)
+                self.assertEqual(ap.read_trial_ini(self.game), (None, reason))
+
+    def test_hardlink_and_link_ancestry_never_read(self):
+        self.source.write_bytes(S34N_INI)
+        other = self.game / "other.ini"
+        ap.os.link(self.source, other)
+        with mock.patch.object(Path, "open", side_effect=AssertionError("must refuse before open")):
+            self.assertEqual(ap.read_trial_ini(self.game), (None, "NOT_PLAIN"))
+        other.unlink()
+        real = Path.lstat
+        for linked in (self.game, self.source):
+            def reparse(path, *args, **kwargs):
+                st = real(path, *args, **kwargs)
+                if path == linked:
+                    return mock.Mock(st_mode=st.st_mode, st_nlink=1, st_file_attributes=0x400)
+                return st
+            with self.subTest(linked=linked.name), mock.patch.object(Path, "lstat", reparse), \
+                    mock.patch.object(Path, "open", side_effect=AssertionError("reparse must never be opened")):
+                self.assertEqual(ap.read_trial_ini(self.game), (None, "NOT_PLAIN"))
+
+    def test_unreadable_identity_change_and_bounded_single_read(self):
+        self.source.write_bytes(S34N_INI)
+        with mock.patch.object(Path, "open", side_effect=PermissionError("private path must not escape")):
+            self.assertEqual(ap.read_trial_ini(self.game), (None, "UNREADABLE"))
+        with mock.patch.object(ap.os, "fstat", return_value=mock.Mock(st_dev=-1, st_ino=-1)):
+            self.assertEqual(ap.read_trial_ini(self.game), (None, "UNREADABLE"))
+        opened = Path.open
+        streams = []
+        def watch(path, *args, **kwargs):
+            wrapped = mock.MagicMock(wraps=opened(path, *args, **kwargs))
+            wrapped.__enter__.return_value = wrapped
+            wrapped.__exit__.side_effect = lambda *args: wrapped.close()
+            streams.append(wrapped)
+            return wrapped
+        with mock.patch.object(Path, "open", watch):
+            self.assertEqual(ap.read_trial_ini(self.game), (S34N_INI, None))
+        self.assertEqual(len(streams), 1)
+        streams[0].read.assert_called_once_with((1 << 20) + 1)
+
+    def test_seed_record_refuses_unknown_reason_and_malformed_bindings(self):
+        valid = {"schema": "modops.autopilot-ini-seed.v1", "source": "game:Skyrim_Default.ini",
+                 "ini_files": [], "not_seeded": "ABSENT"}
+        for doc in (None, [], dict(valid, not_seeded="private/path"), dict(valid, source="other"),
+                    dict(valid, extra=True), dict(valid, not_seeded=None), dict(valid, ini_files=[{}])):
+            with self.subTest(doc=doc):
+                self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.ini_seed_record(ap.canonical(doc)))
+
+    def test_closed_seed_record_projection_unseeded_reasons(self):
+        for i, reason in enumerate(("ABSENT", "NOT_PLAIN", "TOO_LARGE", "UNREADABLE", "INI_UNREADABLE", "LISTS_INCOMPLETE")):
+            rel = f"stages/{i:05d}-install/ini-seed.json"
+            doc = {"schema": "modops.autopilot-ini-seed.v1", "source": "game:Skyrim_Default.ini",
+                   "ini_files": [], "not_seeded": reason}
+            self.store.json(rel, doc, "install")
+            run = {"files": [self.store.record(rel)], "outcomes": [], "ledger": None, "counters": {},
+                   "self_sha256": "a" * 64, "inputs": {}, "policy_sha256": "b" * 64, "consent_sha256": "c" * 64,
+                   "active": None}
+            report = ap.TerminalReport.project(run, self.store, {"terminal": "AUDIT_FINDINGS", "code": "AUDIT_FINDINGS"}, [])
+            self.assertIn("TRIAL_INI_NOT_SEEDED:" + reason, report["gaps"])
+
+
+class TrialIniStagesTests(ProtectionFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.prepared_ini = {}
+        for state in ("absent", "seeded", "orphan", "subfolder"):
+            f = cls()
+            f.class_fixture = True
+            f.setUp()
+            try:
+                if state != "absent":
+                    (f.game_data.parent / "Skyrim_Default.ini").write_bytes(S34N_INI)
+                name = {"orphan": "Orphan.bsa", "subfolder": "extra/Hidden.bsa"}.get(state, "One.bsa")
+                f.add(1, members={"One.esp": plugin(), name: s34n_bsa()})
+                rows = f.intake()
+                facts = [f.inspect(row) for row in rows]
+                f.assertEqual(facts[0]["gate"]["verdict"], "PASS", facts)
+                planned = f.plan_downloads(facts, {r["intake"]["id"]: r["requirements"] for r in rows})
+                f.trial = ap.TrialStages(f.store, planned["plan_path"], "hardware.json", f.mo2, "IniTrial", f.policy,
+                                        before_mutation=f.before, owner_active=f.active)
+                f.protected = tree(f.game_data.parent), tree(f.downloads), tree(f.mo2 / "profiles/Existing"), tree(f.saves)
+                f.acquired = f.trial.acquire("seed/acquire")
+                f.installed = f.trial.install_trial(f.acquired["manifest_path"], "seed/install")
+                f.audited = f.audit_trial(f.installed["receipt_path"], "seed/audit")
+                cls.prepared_ini[state] = f
+            finally:
+                if not f.doCleanups():
+                    raise AssertionError("INI prepared fixture cleanup failed")
+
+    def test_seeded_bsa_exact_terminal_binding_gaps_and_unchanged_game(self):
+        f = self.prepared_ini["seeded"]
+        doc = f.audited["document"]
+        self.assertEqual(f.audited["terminal"], "TRIAL_INSTALLED_AUDIT_INCOMPLETE")
+        self.assertLessEqual(set(f.audited["codes"]), ap.AUDIT_INCOMPLETE_CODES)
+        self.assertIn("AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED", f.audited["codes"])
+        self.assertEqual(doc["container_layer"]["ini_lists"], "COMPLETE")
+        self.assertEqual(doc["profile"]["ini_files"], {n: "SEEDED_UNCHANGED" for n in ("Skyrim.ini", "SkyrimCustom.ini")})
+        self.assertTrue(any(g.startswith("PROFILE_INI_UNQUALIFIED:") for g in doc["gaps"]))
+        self.assertFalse(any(g.startswith("PROFILE_INI_NOT_SEEDED:") for g in doc["gaps"]))
+        record = json.loads(f.store.read("seed/install/ini-seed.json"))
+        expected = [{"name": n, "source": n, "bytes": len(data), "sha256": ap.digest(data)}
+                    for n, data in (("Skyrim.ini", S34N_INI), ("SkyrimCustom.ini", b""))]
+        self.assertEqual(record, {"schema": "modops.autopilot-ini-seed.v1", "source": "game:Skyrim_Default.ini",
+                                  "ini_files": expected, "not_seeded": None})
+        self.assertEqual(f.installed["document"]["profile"]["ini_files"], expected)
+        for n, data in (("Skyrim.ini", S34N_INI), ("SkyrimCustom.ini", b"")):
+            self.assertEqual(f.store.read("seed/install/ini/" + n), data)
+            profile = f.mo2 / "profiles" / f.installed["document"]["profile"]["name"]
+            self.assertEqual((profile / n).read_bytes(), data)
+        self.assertFalse((profile / "SkyrimPrefs.ini").exists())
+        self.assertEqual((tree(f.game_data.parent), tree(f.downloads), tree(f.mo2 / "profiles/Existing"), tree(f.saves)), f.protected)
+
+    def test_unseeded_baseline_and_seeded_negative_controls(self):
+        for state in ("absent", "orphan"):
+            f = self.prepared_ini[state]
+            self.assertEqual(f.audited["terminal"], "AUDIT_FINDINGS")
+            self.assertIn("AUDIT_CONTAINER_UNRESOLVED", f.audited["codes"])
+            self.assertEqual(f.audited["document"]["container_layer"]["ini_lists"], "INCOMPLETE" if state == "absent" else "COMPLETE")
+        doc = self.prepared_ini["subfolder"].audited["document"]
+        self.assertTrue(any(g.startswith("NOT_LOADED_BY_MODEL:") and "hidden.bsa" in g.lower()
+                            for g in doc["container_layer"]["gaps"]))
+
+    def test_seed_reused_for_probe_even_if_source_disappears(self):
+        f = self.prepared_ini["seeded"]
+        source = f.game_data.parent / "Skyrim_Default.ini"
+        source.unlink()
+        before = tree(f.mo2)
+        try:
+            probed = f.trial.install_trial(f.acquired["manifest_path"], "seed/probe", probe=True)
+        finally:
+            source.write_bytes(S34N_INI)
+        self.assertIn("INSTALL_ALREADY_COMPLETE", probed["codes"])
+        self.assertEqual([row["name"] for row in probed["document"]["profile"]["ini_files"]], ["Skyrim.ini", "SkyrimCustom.ini"])
+        self.assertEqual(probed["document"]["profile"]["ini_files"], f.installed["document"]["profile"]["ini_files"])
+        self.assertEqual(tree(f.mo2), before)
+        self.assertFalse((f.run / "seed/probe/ini-seed.json").exists())
+
+    def test_changed_missing_or_extra_profile_ini_is_evidence_invalid(self):
+        f = self.prepared_ini["seeded"]
+        profile = f.mo2 / "profiles" / f.installed["document"]["profile"]["name"]
+        for i, (name, data) in enumerate((("Skyrim.ini", S34N_INI + b"; changed\n"),
+                                         ("SkyrimCustom.ini", b"[General]\nsLanguage=changed\n"),
+                                         ("Skyrim.ini", None), ("SkyrimPrefs.ini", b"[Display]\n"))):
+            path = profile / name
+            old = path.read_bytes() if path.exists() else None
+            try:
+                path.unlink(missing_ok=True) if data is None else path.write_bytes(data)
+                exc = self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: f.trial.audit(f.installed["receipt_path"], f"seed/drift{i}"))
+                self.assertEqual(exc.terminal, "HARD_STOP")
+            finally:
+                path.unlink(missing_ok=True) if old is None else path.write_bytes(old)
+
+    def test_adapter_rejects_install_and_audit_binding_disagreement(self):
+        f = self.prepared_ini["seeded"]
+        # Exercise the real adapter validators without rerunning the backend.
+        # Listed evidence is left unchanged; finish's parsed result is perturbed.
+        real_finish = ap.TrialStages.finish
+        for mode in ("receipt", "audit-ini", "audit-lists"):
+            def finish(trial, result, prefix, *, installed=False, validate=None):
+                out = copy.deepcopy(f.installed if installed else f.audited)
+                if mode == "receipt":
+                    out["document"]["profile"]["ini_files"] = []
+                elif mode == "audit-ini":
+                    out["document"]["profile"]["ini_files"] = {}
+                else:
+                    out["document"]["container_layer"]["ini_lists"] = "INCOMPLETE"
+                validate(out)
+                return out
+            command = "seed/install/command.json" if mode == "receipt" else "seed/audit/command.json"
+            with self.subTest(mode=mode), mock.patch.object(ap, "_command", return_value=command), \
+                    mock.patch.object(ap.TrialStages, "finish", finish):
+                self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: f.trial.install_trial(f.acquired["manifest_path"], "seed/bad", probe=True)
+                             if mode == "receipt" else f.trial.audit(f.installed["receipt_path"], "seed/bad"))
+        self.assertIs(ap.TrialStages.finish, real_finish)
+
+
+class TrialIniReportTests(ProtectionFixture):
+    observe = OwnedSessionTests.observe
+    driver_for = OwnedSessionTests.driver_for
+
+    def test_one_seeded_downloads_driver_report_and_bundle_disclosure(self):
+        (self.game_data.parent / "Skyrim_Default.ini").write_bytes(S34N_INI)
+        self.add(1, members={"One.esp": plugin(), "One.bsa": s34n_bsa()})
+        self.configure_baseline()
+        before = tree(self.game_data.parent), tree(self.downloads), tree(self.saves), tree(self.mo2 / "profiles/Existing")
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        with mock.patch.object(pipeline.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64}):
+            with ap.OwnedSession(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170", durable_close=True, reporting=True) as owned:
+                self.driver_for(owned).run()
+        report = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual(report["result"]["terminal"], "TRIAL_INSTALLED_AUDIT_INCOMPLETE")
+        self.assertEqual(report["runtime"], "NOT_RUN")
+        self.assertEqual(report["ini_seed"]["source"], "game:Skyrim_Default.ini")
+        self.assertEqual(report["ini_seed"]["ini_files"][0]["sha256"], ap.digest(S34N_INI))
+        text = (self.run / "REPORT.md").read_text(encoding="utf-8")
+        for phrase in ("game:Skyrim_Default.ini", ap.digest(S34N_INI), "game defaults", "SkyrimCustom.ini is empty",
+                       "global SkyrimPrefs.ini", "audited INI bytes"):
+            self.assertIn(phrase, text)
+        self.assertFalse(any(g.startswith("TRIAL_INI_NOT_SEEDED:") for g in report["gaps"]))
+        self.assertEqual((tree(self.game_data.parent), tree(self.downloads), tree(self.saves), tree(self.mo2 / "profiles/Existing")), before)
+        self.assertTrue(owned.result["finalized"])
+
+
 if __name__ == "__main__":
     unittest.main()

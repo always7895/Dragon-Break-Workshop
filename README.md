@@ -114,6 +114,33 @@ record source `checkout`, `known_folder`, `environment` or `none`; baseline path
 stay inside the private run evidence. The launcher STOP is also resolved through
 Windows' LocalAppData known folder, never the `LOCALAPPDATA` environment variable.
 
+The trial INI seed uses the game's own `Skyrim_Default.ini`, copied byte-for-byte as
+`Skyrim.ini`, plus an empty `SkyrimCustom.ini`. The run's listed `stages/<NNNNN>-install/ini-seed.json`
+records source `game:Skyrim_Default.ini`, each copy's SHA256 and size; the receipt and
+audit must match that seed. **Skyrim.ini values (including language and display) are
+game defaults, not the owner's settings.** No values come from another profile or
+Documents INIs. This deliberately differs from MO2's missing-INI default:
+`SkyrimCustom.ini` is already empty, so MO2 cannot copy global archive overrides into
+it; `SkyrimPrefs.ini` stays unseeded and MO2 copies the owner's global SkyrimPrefs.ini
+at first open. The container-layer result holds **only for the audited INI bytes**.
+
+An absent, unsafe, oversized, unreadable, malformed or incomplete default is not
+seeded. The report retains `TRIAL_INI_NOT_SEEDED:<reason>` with reason `ABSENT`,
+`NOT_PLAIN`, `TOO_LARGE`, `UNREADABLE`, `INI_UNREADABLE` or `LISTS_INCOMPLETE`; it never
+synthesizes archive lists. Seeded or unseeded INI-binding disagreements hard-stop.
+**Owner decision 4 (the seed source) remains open; all code paths remain off.**
+This recommendation can let BSA trials reach the incomplete-analysis terminal and
+therefore matters to a future item-(e) observed launch; enabling autopilot is not
+itself approval of the seed-source decision. S5 must check unchanged Skyrim.ini and
+SkyrimCustom.ini before and after any observed launch.
+
+Pre-install conflicts include shared installed paths and proper-prefix file/folder
+clashes. These use conservative casefold keys across both loose files and packed BSA
+members; they are not measured compatibility. Unpinned conflicting components are
+excluded as ties, an owner pin can keep one, and conflicting pins stop. Existing
+packed-member overlap checks are unchanged. Audit-driven `EXCLUDABLE` remains empty:
+there is no exclude/replan/reinstall loop or automatic crash exclusion.
+
 At best it ends at `TRIAL_INSTALLED_AUDITED`: **automated-policy trial install; not a human
 review, not runtime QA, not FINAL_ACCEPT; quality unassessed**. Plugins or other incomplete
 analysis can instead end at `TRIAL_INSTALLED_AUDIT_INCOMPLETE` or `AUDIT_FINDINGS`.

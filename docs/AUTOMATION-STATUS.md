@@ -4,7 +4,7 @@
 
 | Area | Implemented source path | Remaining boundary or functionality |
 |---|---|---|
-| Autonomy (S0–S3-3d) | Implemented source: policy/consent, supply gates, automated-policy synthesis and downloads-only `autopilot`; S3-3d adds fixed launcher-baseline protection, known-folder STOP, failure precedence and guarded summary v2. Source range `00db011a` through the S3-3d commit that delivers this row; independent exact-diff review and CI qualification are recorded in that commit's delivery evidence | **Every code path remains off.** No runtime or owner acceptance is claimed. Next slices: S6a (launcher), S3-4n, S6b (shared retry budget), S5a, S3a, S5b, S4. No resume, native generation, promotion or release authority |
+| Autonomy (S0–S3-4n source) | Policy/consent, supply gates, automated-policy synthesis and downloads-only `autopilot`; S3-3d adds fixed launcher-baseline protection, known-folder STOP, failure precedence and guarded summary v2; S6a adds the single-run launcher entry. S3-4n adds exact game-default Skyrim.ini plus empty SkyrimCustom.ini seeding, receipt/audit binding and pre-install file/folder clash facts. Synthetic and static qualification only | **Every code path remains off. Owner decision 4 (INI seed source) remains open.** No runtime or owner acceptance. EXCLUDABLE stays empty; no exclude/replan/reinstall loop. Next: S6b (shared retry budget), S5a, S3a, S5b, S4. No resume, native generation, promotion or release authority |
 | Existing-list updates | Existing `auto` / update-cycle / launcher resume | Human, deferred, rollback and runtime failures still stop; this is not the fresh-list pipeline |
 | Public source discovery | Nexus/GitHub single-source and bounded cross-source capture, retained watches, explicit asset selections | Other community adapters and exhaustive coverage are not implemented; no login or CAPTCHA automation |
 | Intake/provenance | Source-bound unreviewed catalogues; exact-row composition; explicit evidence/byte-bound generated-package admission into a separate trial | Review assertions are not authenticated and cannot be fabricated |
@@ -24,6 +24,23 @@
 The launcher explicitly records `fully_automated: false` and `runtime_qualified: false` for new runs. Its terminal state means only the selected limited pipeline ended. A failed/missing audit report cannot mark that pipeline complete. Materializer completion must bind the trial and private destination. A semantic artifact is retained by manifest/plugin hashes with `NEEDS_HUMAN`, not promoted as accepted. Optional native stages prepare a private tool/context and describe real bindings, stop for a real review, perform read-only admission, then stop again for a distinct one-invocation action. That action expires after five minutes and is not inherited on restart. Invocation intent is persisted before launch; an ambiguous restart can only inspect completed output, never replay native execution. Only verified unaccepted output may continue to private packaging/other selected isolated producers; installation needs its own separate-trial review.
 
 The optional game-Data loose provider is a separate, default-off, explicit input; nothing opts into it, and it never starts native admission or invocation or changes any formal-save or protection rule.
+
+## S5 observed-launch precondition: trial INI binding
+
+S3-4n's recommended seed copies the game's `Skyrim_Default.ini` exactly into trial
+`Skyrim.ini` and seeds `SkyrimCustom.ini` empty. Source, SHA256 and size are recorded;
+Skyrim.ini values are game defaults, not the owner's. SkyrimPrefs.ini is unseeded:
+MO2 copies the owner's global SkyrimPrefs.ini at first open. Missing/unsafe or
+strictly unreadable/incomplete defaults remain unseeded with a closed report gap.
+The seed-source decision remains open; enabling autopilot does not decide it.
+
+**S5 must refuse an observed launch unless Skyrim.ini and SkyrimCustom.ini remain
+`SEEDED_UNCHANGED`, checked before and after the launch.** Container-layer results
+hold only for those audited INI bytes. A complete seed can move a BSA trial to
+`TRIAL_INSTALLED_AUDIT_INCOMPLETE` (item (e)); it does not make the container model
+runtime-qualified or suppress real archive findings. S5 launch enforcement is a
+future slice, not implemented or authorized by this seed. Formal-save hashing,
+receipt binding, consent and all other launch gates remain required.
 
 ## Current development boundary
 
