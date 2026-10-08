@@ -1,4 +1,4 @@
-// One user-started disposable trial install. The host owns the run across navigation and language changes.
+// One user-started series of at most five disposable trial installs. The host owns the run across navigation and language changes.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -13,7 +13,7 @@ namespace SkyrimModOps
         FlowLayoutPanel page;
         Label status, live, stopText, inputError;
         TextBox downloads;
-        Button start, stop, clear, refresh;
+        Button start, stop, clear, refresh, cancel;
         Dictionary<string, object> policyStatus;
         bool checking;
         int generation;
@@ -23,7 +23,7 @@ namespace SkyrimModOps
         {
             this.host = host;
             AutopilotRun.Session session = host.AutopilotSession;
-            defaultDownloads = host.AutopilotRunning ? (session == null ? "" : session.Downloads) : AutopilotRun.DefaultDownloads(Settings.Load().Mo2Root);
+            defaultDownloads = host.AutopilotRunning || host.HasAutopilotSeries ? (session == null ? "" : session.Downloads) : AutopilotRun.DefaultDownloads(Settings.Load().Mo2Root);
         }
         bool Visible { get { return page != null && host.IsCurrentAutopilotPage(page); } }
 
@@ -33,16 +33,18 @@ namespace SkyrimModOps
             int inner = width - Ui.S(40);
             FlowLayoutPanel card = Theme.Card(flow, Lang.T("nav.autopilot"), width);
             card.Controls.Add(Theme.Muted(Lang.T("ap.intro"), inner));
+            card.Controls.Add(Theme.Muted(Lang.T("ap.series.rules"), inner));
+            card.Controls.Add(Theme.Muted(Lang.T("ap.series.cancel.note"), inner));
             card.Controls.Add(Theme.Muted(Lang.T("ap.target"), inner));
             AutopilotRun.Session session = host.AutopilotSession;
-            string target = host.AutopilotRunning && session != null ? session.Target : Settings.Load().Mo2Root;
+            string target = (host.AutopilotRunning || host.HasAutopilotSeries) && session != null ? session.Target : Settings.Load().Mo2Root;
             card.Controls.Add(Theme.Line(Lang.T("check.mo2") + ": " + target, Theme.Text, inner));
             if ((session == null || !session.Finished) && !Places.DevMode && !File.Exists(Places.Baseline))
             { card.Controls.Add(Theme.Line(Lang.T("ap.formal.prestart"), Theme.Bad, inner)); }
             card.Controls.Add(Theme.Muted(Lang.T("ap.downloads"), inner));
             downloads = new TextBox { Width = inner - Ui.S(130), ReadOnly = true, Text = defaultDownloads, Tag = "flex" };
             Button browse = Theme.Secondary(Lang.T("settings.browse"));
-            browse.Enabled = !host.AutopilotRunning;
+            browse.Enabled = !host.AutopilotRunning && !host.HasAutopilotSeries;
             browse.Click += delegate {
                 if (!Visible) { return; }
                 using (FolderBrowserDialog dialog = new FolderBrowserDialog { SelectedPath = downloads.Text })
@@ -60,6 +62,8 @@ namespace SkyrimModOps
             FlowLayoutPanel buttons = Theme.Row();
             start = Theme.Primary(Lang.T("ap.start")); start.Enabled = false; start.Click += delegate { Start(); };
             stop = Theme.Secondary(Lang.T("ap.stop.retry")); stop.Click += delegate { if (!Visible) { return; } host.RequestAutopilotStop(); UpdateLive(); };
+            cancel = Theme.Secondary(Lang.T("ap.series.cancel"));
+            cancel.Click += delegate { if (!Visible) { return; } host.CancelSeries(); UpdateLive(); };
             clear = Theme.Secondary(Lang.T("ap.clear"));
             clear.Click += delegate {
                 if (!Visible) { return; }
@@ -68,7 +72,7 @@ namespace SkyrimModOps
             };
             refresh = Theme.Secondary(Lang.T("autonomy.refresh")); refresh.Click += delegate { Refresh(null); };
             Button consent = Theme.Secondary(Lang.T("nav.autonomy")); consent.Click += delegate { if (Visible) { host.ShowPage("autonomy"); } };
-            buttons.Controls.Add(start); buttons.Controls.Add(stop); buttons.Controls.Add(clear); buttons.Controls.Add(refresh); buttons.Controls.Add(consent);
+            buttons.Controls.Add(start); buttons.Controls.Add(stop); buttons.Controls.Add(cancel); buttons.Controls.Add(clear); buttons.Controls.Add(refresh); buttons.Controls.Add(consent);
             card.Controls.Add(buttons);
             if (host.AutopilotRecoveryAvailable)
             {
@@ -85,6 +89,8 @@ namespace SkyrimModOps
                 UpdateLive();
             };
             page.Disposed += delegate { timer.Stop(); timer.Dispose(); };
+            host.AutopilotSeriesChanged += UpdateLive;
+            page.Disposed += delegate { host.AutopilotSeriesChanged -= UpdateLive; };
             timer.Start();
         }
 
@@ -92,7 +98,8 @@ namespace SkyrimModOps
         {
             if (!Visible) { return; }
             AutopilotRun.Entry pending = AutopilotRun.PendingStop(Places.Data);
-            stop.Enabled = host.AutopilotRunning;
+            stop.Enabled = host.AutopilotRunning || host.SeriesWaiting;
+            cancel.Enabled = host.HasAutopilotSeries;
             clear.Visible = pending.Pending; clear.Enabled = !host.AutopilotRunning;
             refresh.Enabled = !checking && !host.AutopilotOccupied;
             start.Enabled = !checking && !host.AutopilotOccupied && !pending.Pending && AutopilotRun.StartAllowed(policyStatus);
@@ -104,6 +111,7 @@ namespace SkyrimModOps
                     (s.Orphan ? "\n" + host.AutopilotOrphanText : "");
             }
             else { live.Text = ""; }
+            if (host.HasAutopilotSeries) { live.Text += "\n" + host.AutopilotSeriesText; }
         }
 
         void Refresh(Action<int, Dictionary<string, object>> continuation)
@@ -147,12 +155,13 @@ namespace SkyrimModOps
                 if (string.IsNullOrEmpty(seven)) { seven = Path.Combine(Places.Data, "tools", "7zip"); }
                 if (!Directory.Exists(seven)) { throw new IOException(Lang.T("ap.tools")); }
                 AutopilotRun.Session s = AutopilotRun.NewSession(Places.Data, target, downloads.Text, DateTime.UtcNow);
+                s.SeriesSpent = AutopilotRun.Spend.Zero;
                 if (AutopilotRun.PendingStop(Places.Data).Pending) { throw new IOException(Lang.T("ap.pending")); }
                 if (!AutopilotRun.Fresh(s)) { throw new IOException(Lang.F("qa.folderexists", s.RunDir)); }
                 Refresh(delegate(int exit, Dictionary<string, object> result) {
                     if (!host.AutopilotTokenValid(token) || exit != 0 || !AutopilotRun.StartAllowed(result) || host.AutopilotOccupied ||
                         AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s)) { return; }
-                    if (host.StartAutopilot(s)) { host.ShowPage("autopilot"); }
+                    if (host.StartAutopilot(s)) { host.BeginSeries(token, s); host.ShowPage("autopilot"); }
                 });
             }
             catch (Exception ex) { inputError.Text = Lang.T("ap.start.failed") + "\n" + ex.Message; host.Log(inputError.Text); host.ShowLog(); UpdateLive(); }
@@ -168,7 +177,7 @@ namespace SkyrimModOps
             if (d != null)
             {
                 card.Controls.Add(Theme.Muted(Json.Str(d, "honesty"), inner));
-                card.Controls.Add(Theme.Muted(Lang.F("ap.source", d["formal_baseline_source"] ?? "null", d["run_reusable"]), inner));
+                card.Controls.Add(Theme.Muted(Lang.F(s.SeriesNext ? "ap.source.series" : "ap.source", d["formal_baseline_source"] ?? "null", d["run_reusable"]), inner));
                 if (Json.Str(d, "code") == "AUTOPILOT_TARGET_LOCKED")
                 { card.Controls.Add(Theme.Muted(Path.Combine(s.Target, "modops", "new-installs", ".install-new-modlist.lock"), inner)); }
             }

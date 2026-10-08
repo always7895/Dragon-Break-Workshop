@@ -51,13 +51,26 @@ namespace SkyrimModOps
         readonly System.Windows.Forms.Timer suiteTimer = new System.Windows.Forms.Timer();
 
         // True while a command runs, an update cycle is open or the automated checks have not ended.
-        bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning; } }
+        bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning || seriesWaiting; } }
 
         bool autopilotRunning;
+        AutopilotSeries series;
+        bool seriesWaiting;
+        volatile bool autopilotStateSaveFailed;
+        System.Windows.Forms.Timer seriesTimer;
+        Stopwatch seriesClock;
+        TimeSpan? seriesQuietSince;
+        DateTime seriesNextCheck;
+        internal event Action AutopilotSeriesChanged;
+        internal bool SeriesWaiting { get { return seriesWaiting; } }
+        internal bool HasAutopilotSeries { get { return series != null; } }
+        internal string AutopilotSeriesText { get { return series == null ? "" : Lang.F("ap.series.run", series.Runs, AutopilotSeries.SERIES_MAX_RUNS) +
+            (seriesWaiting ? "\n" + Lang.F("ap.series.wait", seriesNextCheck.ToLocalTime().ToString("T", CultureInfo.CurrentCulture)) : ""); } }
         AutopilotRun.Session autopilotSession;
         Process autopilotOrphan;
         bool autopilotOrphanUnknown;
         FormClosingEventArgs closingEvent;
+        bool formClosed;
         readonly System.Windows.Forms.Timer autopilotPoll = new System.Windows.Forms.Timer { Interval = 5000 };
         object autopilotStartToken = new object();
         public bool AutopilotRunning { get { return autopilotRunning; } }
@@ -107,6 +120,7 @@ namespace SkyrimModOps
             {
                 if (autopilotRunning && !ConfirmAutopilotKill()) { e.Cancel = true; return; }
                 autopilotStartToken = new object();
+                EndSeries();
                 RevokeObserve(NewListText("視窗關閉", "the window is closing"));  // the live authorization ends before any job does
                 newList = null;  // revoke fresh-list callbacks before ending its job
                 StopWatching();
@@ -466,7 +480,7 @@ namespace SkyrimModOps
                 // an owned call must be the holder's and may not overlap its own previous, unconsumed one.
                 if (owner == null ? ownedOwner != null : (!object.ReferenceEquals(ownedOwner, owner) || ownedTicket != null)) { Log(Lang.T("busy")); return false; }
                 // while the full runtime test is between steps only its own next step may start
-                if (autopilotRunning || busy || (suite != null && !suiteStepStarting) || (owner == null && newList != null && !newListStepStarting)) { Log(Lang.T("busy")); return false; }
+                if (seriesWaiting || autopilotRunning || busy || (suite != null && !suiteStepStarting) || (owner == null && newList != null && !newListStepStarting)) { Log(Lang.T("busy")); return false; }
                 busy = true; cancelRequested = false;
                 if (owner != null) { ticket = new object(); ownedTicket = ticket; }
             }
@@ -562,6 +576,8 @@ namespace SkyrimModOps
         {
             // Even a disposed UI/log must not prevent draining and waiting for the started child.
             try { Log(ex.Message); } catch (Exception) { }
+            autopilotStateSaveFailed = true;
+            try { BeginInvoke(new Action(EndSeries)); } catch (Exception) { }
         }
 
         void KillRunning()
@@ -580,6 +596,7 @@ namespace SkyrimModOps
             if (autopilotRunning) { RequestAutopilotStop(); return; }
             autopilotStartToken = new object();
             RevokeObserve(NewListText("已按下停止", "Stop was pressed"));  // before the job is terminated, so no completion can still use the authorization
+            EndSeries();
             newList = null;  // retain replayable artifacts, but revoke the stopped run's continuations
             autoMode = false;
             retryTimer.Stop();
@@ -602,6 +619,12 @@ namespace SkyrimModOps
         }
 
         // ------------------------------------------------------------------ automatic trial install (never routed through the update cycle)
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            formClosed = true;
+            base.OnFormClosed(e);
+        }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
@@ -653,6 +676,7 @@ namespace SkyrimModOps
                 if (!Path.IsPathRooted(s.Target) || !Settings.IsMo2(s.Target)) { throw new IOException(Lang.T("settings.mo2bad")); }
                 AutopilotRun.Prepare(s);
                 autopilotSession = s.Snapshot();
+                autopilotStateSaveFailed = false;
                 AutopilotStopMessage = "";
                 state["autopilot_run"] = LauncherState.AutopilotRecord(s, 0, DateTime.UtcNow);
                 LauncherState.Save(state);
@@ -671,6 +695,7 @@ namespace SkyrimModOps
         public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request)
         {
             autopilotStartToken = new object();
+            EndSeries();
             if (action == AutopilotRun.StopAction.Clear)
             {
                 if (autopilotRunning) { return; }
@@ -720,16 +745,108 @@ namespace SkyrimModOps
             Dictionary<string, object> result = autopilotSession == null ? null : autopilotSession.Outcome;
             bool alarm = AutopilotRun.Alarm(result, code);
             if ((code != 0 && code != 3 && code != 4) || alarm) { repeatTimer.Stop(); }
-            try { state.Remove("autopilot_run"); LauncherState.Save(state); }
+            bool stateSaved = false;
+            try { state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true; }
             catch (Exception ex) { repeatTimer.Stop(); Log(ex.Message); }
+            ContinueSeries(code, stateSaved && !autopilotStateSaveFailed);
             string text = autopilotSession == null ? AutopilotRun.ResultText(result, code) : AutopilotRun.ResultText(autopilotSession);
             Log(text); SetState(text);
             if (alarm) { MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
             if (page == "autopilot") { ShowPage("autopilot"); }
         }
 
+        // S6b series region: UI-thread lifecycle only, separate from update-cycle timers.
+        internal void BeginSeries(object token, AutopilotRun.Session first)
+        {
+            if (!AutopilotTokenValid(token) || !autopilotRunning || autopilotStateSaveFailed ||
+                autopilotSession == null || autopilotSession.RunId != first.RunId) { EndSeries(); return; }
+            series = new AutopilotSeries(token, first);
+            if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); }
+        }
+
+        void EndSeries() { EndSeries(true); }
+
+        // refresh is false only for the member-exit path, where AfterAutopilot rebuilds the page itself.
+        void EndSeries(bool refresh)
+        {
+            bool hadSeries = series != null;
+            if (autopilotSession != null) { autopilotSession.SeriesNext = false; }
+            if (seriesTimer != null) { seriesTimer.Stop(); seriesTimer.Dispose(); seriesTimer = null; }
+            if (seriesClock != null) { seriesClock.Stop(); seriesClock = null; }
+            series = null; seriesWaiting = false;
+            seriesQuietSince = null;
+            if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); }
+            // The status bar must not keep the wait wording once no run is coming.
+            if (hadSeries && !autopilotRunning && autopilotSession != null && autopilotSession.Finished)
+            { try { SetState(AutopilotRun.ResultText(autopilotSession)); } catch (Exception) { } }
+            // Browse, the target line and the status text are set only when the page is built.
+            if (hadSeries && refresh) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }
+        }
+
+        void RefreshAutopilotPage()
+        {
+            if (page == "autopilot" && !IsDisposed && !Disposing && !formClosed && series == null) { ShowPage("autopilot"); }
+        }
+
+        internal void CancelSeries()
+        {
+            autopilotStartToken = new object(); EndSeries();
+        }
+
+        void ContinueSeries(int code, bool stateSaved)
+        {
+            if (series == null) { return; }
+            if (autopilotSession == null || autopilotSession.Orphan || autopilotSession.RunId != series.RunId || !stateSaved || code != 4 ||
+                !AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending ||
+                !series.Account(autopilotSession) || series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(false); return; }
+            seriesWaiting = true; seriesQuietSince = null; autopilotSession.SeriesNext = true;
+            seriesClock = Stopwatch.StartNew();
+            if (seriesTimer == null)
+            {
+                seriesTimer = new System.Windows.Forms.Timer { Interval = 30000 };
+                seriesTimer.Tick += delegate { SeriesTick(); };
+            }
+            seriesTimer.Start();
+            SeriesTick(); // first observation; never an immediate start without two quiet minutes
+        }
+
+        void SeriesTick()
+        {
+            if (series == null || !seriesWaiting) { return; }
+            if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; }
+            bool? guarded = null;
+            Process[] processes = null;
+            try
+            {
+                processes = Process.GetProcesses();
+                List<string> names = new List<string>();
+                foreach (Process process in processes) { names.Add(process.ProcessName); }
+                guarded = AutopilotRun.Guarded(names);
+            }
+            catch (Exception ex) { Log(ex.Message); }
+            finally { if (processes != null) { foreach (Process process in processes) { process.Dispose(); } } }
+            AutopilotRun.WaitResult decision = AutopilotRun.Wait(seriesClock.Elapsed, seriesQuietSince, guarded, out seriesQuietSince);
+            if (decision == AutopilotRun.WaitResult.End) { EndSeries(); return; }
+            seriesNextCheck = DateTime.UtcNow.AddSeconds(30); // display only; elapsed rules use Stopwatch
+            if (decision == AutopilotRun.WaitResult.Wait)
+            { if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); } return; }
+            try
+            {
+                AutopilotRun.Session next = series.Next(Places.Data, DateTime.UtcNow);
+                if (next == null) { EndSeries(); return; }
+                // Repeat both synchronous guards immediately before the only automatic dispatch.
+                if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; }
+                seriesWaiting = false; seriesTimer.Stop();
+                if (!StartAutopilot(next)) { EndSeries(); return; }
+                if (page == "autopilot") { ShowPage("autopilot"); }
+            }
+            catch (Exception ex) { EndSeries(); Log(ex.Message); }
+        }
+        // End S6b series region.
+
         void RestoreAutopilot()
         {
+            EndSeries();
             object saved;
             if (!state.TryGetValue("autopilot_run", out saved)) { return; }
             autopilotRunning = true;  // malformed or inaccessible state stays excluded

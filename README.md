@@ -80,8 +80,9 @@ The command exists but stays **off until the owner enables `autopilot`, `automat
 identity/facts lookups use the shared network budget; it never downloads mods or tools.
 Policies permitting Nexus Premium fetching are refused in this mode. Set `--runtime`
 for your target game (toolkit default: `1.7.104`). The launcher's **Automatic install (trial) /
-自動安裝（試用）** page starts one downloads-only run with that default version; it is
-separate from Home's existing-list **Automatic update**.
+自動安裝（試用）** page starts a downloads-only run with that default version, and at most five runs per Start
+through the capped automatic series below; it is separate from Home's existing-list
+**Automatic update**.
 
 Do not change the target MO2 instance during a run, except its downloads folder. The
 supplied `--downloads` and MO2's configured download directory are excluded from the
@@ -147,6 +148,17 @@ analysis can instead end at `TRIAL_INSTALLED_AUDIT_INCOMPLETE` or `AUDIT_FINDING
 `REPORT.md` and `report.json` in the run directory bind its terminal closure. Optional
 `--report` (global or subcommand form) writes a new, redacted
 `modops.autopilot-summary.v2` outside protected roots; its plain parent must exist.
+Launcher series members use `modops.autopilot-summary.v3` instead (the same keys plus
+`counters`: exactly the four series counters for FINAL, null for every other phase).
+The four optional `--series-spent-network-requests`, `--series-spent-network-bytes`,
+`--series-spent-nexus-requests`, `--series-spent-disk-bytes` flags are all-or-none,
+canonical non-negative integers through 2^42. They subtract earlier spend from the
+policy loaded by this member; they can never widen a cap. Spent at or above a cap
+refuses after the summary guard, before the claim, with `CAP_REACHED` and limit 0.
+An existing run directory (even empty) with these flags refuses `AUTOPILOT_SERIES_SPENT_INVALID`
+before the summary guard. A flagged run uses run.json v2 with fixed `series_spent`
+and the unchanged marker; its private report adds `series_spent`. Without the flags,
+run.json v1, private report and summary v2 contracts remain unchanged.
 It covers finalized runs, refusals after a successful preflight (including ownership
 setup and unfinalized closure), and readable existing/interrupted status with listed
 preflight evidence. Only this external summary may be added by status: the run,
@@ -169,12 +181,13 @@ S6a's output contract is a fresh `<LocalAppData>/SkyrimModOps/autopilot/<run-id>
 and sibling `<run-id>` run directory, not the protected RoamingAppData baseline folder;
 the page uses this layout in both checkout and bundle mode.
 
-`run_reusable` is informational, never permission for an automatic retry. It is true
+`run_reusable` alone never permits an automatic retry. In v2 it is true
 only for pre-journal DEFER/STOPPED when `--run` is absent or an empty plain directory,
 not for any safety failure, HARD_STOP, existing run or `AUTOPILOT_RUN_LOCKED`. Resolve
 the cause (close guarded tools or clear the requested STOP) before retrying; there is
 no earlier trial to audit. `AUTOPILOT_RUN_LOCKED` instead means another autopilot may
-be running this run: wait, or use a new empty `--run`.
+be running this run: wait, or use a new empty `--run`. A v3 exhausted-series-budget
+refusal also marks the empty run reusable, but CAP_REACHED never triggers a retry.
 
 **There is no resume.** After DEFER or STOPPED, start a new run with both a new `--run`
 directory and a new `--trial` label. An interrupted run is final (`HARD_STOP_INTERRUPTED`);
@@ -219,7 +232,35 @@ Managed 7-Zip must already exist (`MODOPS_7Z_ROOT` or LocalAppData
 `SkyrimModOps/tools/7zip`). If missing, run `ensure-tools` in **Tools > custom command**;
 that download is outside autopilot's network budget and never started by this page.
 
-Each click generates `run-<UTC yyyyMMddTHHmmssfffZ>-<8 hex>` and
+**Capped automatic series:** one user Start opens a fresh budget and at most five
+runs (four automatic dispatches, including refused starts). Only observed exit 4,
+DEFER with `NO_OBSERVATION_OWNER_ACTIVE` or `TOOLS_RUNNING`, a validated v3 FINAL
+or REFUSED/reusable summary, formal saves PASS/NOT_CONFIGURED and no alarm can retry.
+Missing summaries (including first-read owner activity), preflight-stage UNVERIFIED
+saves, restored/orphan runs, STOPPED, LOOKUP_FAILED, STAGE_DEFER, locks, caps and all
+other outcomes end the series. Every new member keeps the initial target/downloads
+but gets new paths and a new label. The launcher passes all four zero spend flags for
+the first member, then cumulative finalized counters; Python enforces the current
+policy minus that spend. Requests persist before transport; only finalized bytes are
+carried forward. The series list exists only in this window, not launcher.json.
+
+Before an automatic start it needs two quiet minutes of guarded-process observations,
+polled every 30 seconds; observation failure or six hours elapsed ends the series.
+Durations use a monotonic clock. During waits **every launcher command that runs through the shared command gate is
+blocked**: the update cycle, Tools, custom commands and autopilot status reads and the
+Models page's Gemini check (the Claude sign-in check and the model listing and test
+requests on the Models page are not gated; they never touch MO2). The page shows run k of 5 and the
+next check. **Cancel series** ends the wait/series without a stop file or a kill;
+a running member continues to its own end. Stop, Clear, recovery and window closure
+also end the series immediately, even if writing Stop fails; Stop while waiting acts
+as Cancel. Pending/unreadable stop entries end, never postpone, a retry.
+
+Owner **decision (g)** still gates acceptance: the persisted budget is each member's
+`series_spent` plus final counters under the policy in force; closing the window ends
+the series, and a new user Start is a fresh budget. Durable cross-start budgeting is
+not implemented. No policy enablement, runtime QA or acceptance is granted here.
+
+Each member generates `run-<UTC yyyyMMddTHHmmssfffZ>-<8 hex>` and
 `Auto-<UTC yyyyMMdd-HHmmss>-<4 hex>` from one instant. Runs and sibling `.summary.json`
 files go below the LocalAppData known folder's `SkyrimModOps/autopilot`, never the
 checkout or RoamingAppData. Both destinations must be absent. Progress is elapsed time
@@ -261,17 +302,20 @@ saved pre-start absence binding still apply. The page discloses: "the launcher w
 closed during this run; the result comes from its summary". If it left no valid summary:
 "the run ended while the launcher was closed; no machine-readable result; see REPORT.md".
 
-Only a valid v2 summary (agreeing with the actual exit except for that restored-orphan
-case) can show **trial profile installed
+Only a valid summary (v3, or v2 for a session without series spend as described below;
+agreeing with the actual exit except for that restored-orphan case) can show **trial profile installed
 and statically audited — not a human review, not runtime QA, not FINAL_ACCEPT; quality
 unassessed; nothing promoted or synced**. The summary's honesty, cap details, baseline
 source and formal-save status are shown; `NOT_CONFIGURED` means saves were **not checked**,
 `UNVERIFIED` means not verified, never protected. A bundle without a baseline warns
 before Start. Rollback failures, safety codes and changed formal saves raise an error;
-no timer restarts autopilot. Missing/unreadable summaries are normal for early refusals:
-read **Details** and `REPORT.md`, not an invented success message. DEFER/STOPPED always
-requires a new user-started run. There is no runtime QA, localization or automatic retry
-on this page. [Launcher details](docs/NEW-MODLIST-LAUNCHER.md#automatic-install-trial).
+no update-cycle timer restarts autopilot; only the capped series above starts automatic
+runs. A v2 summary is shown only for a restored run started by a launcher older than
+S6b (no series spend recorded), with its alarm; it never continues a series.
+Missing/unreadable summaries are normal for early refusals: read **Details** and
+`REPORT.md`, not an invented success message. Outside the closed series retry table
+above, DEFER/STOPPED requires a new user-started run. There is no runtime QA or
+localization on this page. [Launcher details](docs/NEW-MODLIST-LAUNCHER.md#automatic-install-trial).
 
 ### S2 supply gates (diagnostic and autopilot admission)
 

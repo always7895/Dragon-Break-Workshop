@@ -214,7 +214,8 @@ namespace SkyrimModOps
             Lang.English = old;
         }
 
-        static string SummaryJson(string phase, string terminal, int exit, string code)
+        // Retained literal v2 oracle; series parsing deliberately rejects it.
+        static string LegacySummaryJson(string phase, string terminal, int exit, string code)
         {
             string earlier = phase == "EXISTING" ? "\"DEFER\"" : phase == "INTERRUPTED" ? "\"HARD_STOP\"" : "null";
             return "{\"schema\":\"modops.autopilot-summary.v2\",\"honesty\":\"" + AutopilotRun.HONESTY + "\",\"phase\":\"" + phase +
@@ -227,16 +228,215 @@ namespace SkyrimModOps
         static Dictionary<string, object> ParseSummary(string text, int exit)
         { return AutopilotRun.ParseSummary(Encoding.UTF8.GetBytes(text), exit); }
 
+        // Distinct values per component, so a swapped or reordered mapping can never pass unseen.
+        static bool Is(AutopilotRun.Spend spend, long requests, long bytes, long nexus, long disk)
+        { return spend != null && spend.NetworkRequests == requests && spend.NetworkBytes == bytes && spend.NexusRequests == nexus && spend.DiskBytes == disk; }
+
+        static string SpendArgv(long requests, long bytes, long nexus, long disk)
+        {
+            return " --series-spent-network-requests " + requests + " --series-spent-network-bytes " + bytes +
+                " --series-spent-nexus-requests " + nexus + " --series-spent-disk-bytes " + disk;
+        }
+
+        static string ExhaustedJson(string bound, string limit, bool reusable, bool final)
+        {
+            string text = SeriesSummaryJson(final ? "FINAL" : "REFUSED", "CAP_REACHED", 3, "CAP_REACHED")
+                .Replace("{\"bound\":\"attempts\",\"limit\":10}", "{\"bound\":\"" + bound + "\",\"limit\":" + limit + "}");
+            return reusable ? text.Replace("\"run_reusable\":false", "\"run_reusable\":true") : text;
+        }
+
+        static void AutopilotSeriesChecks(string root, string goldens)
+        {
+            string final = SeriesSummaryJson("FINAL", "DEFER", 4, "TOOLS_RUNNING");
+            string refused = SeriesSummaryJson("REFUSED", "DEFER", 4, "TOOLS_RUNNING").Replace("\"run_reusable\":false", "\"run_reusable\":true");
+            Check(ParseSummary(final, 4) != null && ParseSummary(refused, 4) != null, "S6b v3 final and reusable refusal accepted");
+            Check(string.Join(",", AutopilotRun.SUMMARY_COUNTERS) == "network_requests,network_bytes,nexus_requests,disk_bytes", "S6b counter order is the constructor order");
+            AutopilotRun.Spend read;
+            Check(AutopilotRun.Spend.TryRead(AutopilotRun.Object(ParseSummary(final, 4), "counters"), out read) && Is(read, 1, 20, 300, 4000), "S6b TryRead maps every key to its own component");
+            Check(AutopilotRun.Spend.Zero.Arguments() == SpendArgv(0, 0, 0, 0) && read.Arguments() == SpendArgv(1, 20, 300, 4000), "S6b Arguments maps every component to its own flag");
+            Check(ParseSummary(LegacySummaryJson("FINAL", "DEFER", 4, "TOOLS_RUNNING"), 4) == null, "S6b v2 cannot authorize series");
+            string counters = "{\"network_requests\":1,\"network_bytes\":20,\"nexus_requests\":300,\"disk_bytes\":4000}";
+            foreach (string replacement in new[] { "null", "{}", counters.Replace("\"disk_bytes\":4000", "\"disk_bytes\":4000,\"extra\":0"),
+                counters.Replace(",\"disk_bytes\":4000", ""), counters.Replace("\"disk_bytes\":4000", "\"disk_bytes\":true") })
+            { Check(ParseSummary(final.Replace(counters, replacement), 4) == null, "S6b closed final counters " + replacement); }
+            foreach (string lexeme in new[] { "-1", "-0", "01", "1.0", "1e0", "\"7\"", "4398046511105" })
+            { Check(ParseSummary(final.Replace("\"disk_bytes\":4000", "\"disk_bytes\":" + lexeme), 4) == null, "S6b canonical counter " + lexeme); }
+            foreach (string phase in new[] { "REFUSED", "EXISTING", "INTERRUPTED" })
+            {
+                string text = phase == "REFUSED" ? refused : SeriesSummaryJson(phase, null, phase == "EXISTING" ? 3 : 1, phase == "EXISTING" ? "AUTOPILOT_RUN_EXISTS" : "HARD_STOP_INTERRUPTED");
+                Check(ParseSummary(text.Replace("\"counters\":null", "\"counters\":" + counters), phase == "REFUSED" ? 4 : phase == "EXISTING" ? 3 : 1) == null, "S6b nonfinal counters must be null " + phase);
+            }
+            // Exhaustive closed-code/formal/phase table, no clock or process access.
+            foreach (string code in AutopilotRun.SUMMARY_CODES)
+            foreach (string phase in new[] { "FINAL", "REFUSED" })
+            foreach (string formal in new[] { "PASS", "NOT_CONFIGURED", "UNVERIFIED", "CHANGED" })
+            foreach (bool reusable in new[] { false, true })
+            {
+                string text = SeriesSummaryJson(phase, "DEFER", 4, code).Replace("\"status\":\"PASS\"", "\"status\":\"" + formal + "\"");
+                if (reusable) { text = text.Replace("\"run_reusable\":false", "\"run_reusable\":true"); }
+                AutopilotRun.Session s = new AutopilotRun.Session { Finished = true, ExitCode = 4, Outcome = ParseSummary(text, 4) };
+                bool expected = (code == "TOOLS_RUNNING" || code == "NO_OBSERVATION_OWNER_ACTIVE") &&
+                    (formal == "PASS" || formal == "NOT_CONFIGURED") && (phase == "FINAL" ? !reusable : reusable);
+                Check(AutopilotRun.CanRetry(s) == expected, "S6b retry table " + code + phase + formal + reusable);
+            }
+            foreach (KeyValuePair<string, int> terminal in AutopilotRun.TERMINAL_EXITS)
+            {
+                AutopilotRun.Session s = new AutopilotRun.Session { Finished = true, ExitCode = terminal.Value,
+                    Outcome = ParseSummary(SeriesSummaryJson("FINAL", terminal.Key, terminal.Value, "TOOLS_RUNNING"), terminal.Value) };
+                Check(AutopilotRun.CanRetry(s) == (terminal.Key == "DEFER"), "S6b terminal table " + terminal.Key);
+            }
+            AutopilotRun.Session first = AutopilotRun.NewSession(Path.Combine(root, "series"), "target", "downloads", DateTime.UtcNow);
+            first.SeriesSpent = AutopilotRun.Spend.Zero;
+            string legacy = "autopilot --run " + CommandLine.Quote(first.RunDir) + " --downloads \"downloads\" --target-mo2 \"target\" --trial " +
+                CommandLine.Quote(first.Label) + " --report " + CommandLine.Quote(first.SummaryPath);
+            string zeros = " --series-spent-network-requests 0 --series-spent-network-bytes 0 --series-spent-nexus-requests 0 --series-spent-disk-bytes 0";
+            Check(AutopilotRun.Arguments(first) == legacy + zeros, "S6b first argv exact zero spend");
+            first.Finished = true; first.ExitCode = 4; first.Outcome = ParseSummary(final, 4);
+            object ticket = new object();
+            AutopilotSeries series = new AutopilotSeries(ticket, first);
+            Check(series.Account(first), "S6b finalized counters accepted");
+            Check(!series.Account(first), "S6b cannot account a member twice");
+            Check(Is(series.Total, 1, 20, 300, 4000), "S6b first member's counters are the total");
+            string second = final.Replace(counters, "{\"network_requests\":5,\"network_bytes\":60,\"nexus_requests\":700,\"disk_bytes\":8000}");
+            for (int k = 2; k <= 5; k++)
+            {
+                AutopilotRun.Session next = series.Next(Path.Combine(root, "series"), DateTime.UtcNow);
+                Check(next != null && series.Runs == k && next.Target == first.Target && next.Downloads == first.Downloads && next.RunId != first.RunId,
+                      "S6b every dispatch counted with pinned inputs " + k);
+                bool added = k > 2;  // the second member's counters join the total from the third dispatch on
+                Check(added ? Is(next.SeriesSpent, 6, 80, 1000, 12000) : Is(next.SeriesSpent, 1, 20, 300, 4000), "S6b dispatch spend is the exact sum of earlier counters " + k);
+                string expectedArgv = "autopilot --run " + CommandLine.Quote(next.RunDir) + " --downloads \"downloads\" --target-mo2 \"target\" --trial " +
+                    CommandLine.Quote(next.Label) + " --report " + CommandLine.Quote(next.SummaryPath) + (added ? SpendArgv(6, 80, 1000, 12000) : SpendArgv(1, 20, 300, 4000));
+                Check(AutopilotRun.Arguments(next) == expectedArgv, "S6b automatic argv exact cumulative spend " + k);
+                next.Finished = true; next.ExitCode = 4; next.Outcome = ParseSummary(k == 2 ? second : refused, 4);
+                Check(series.Account(next), "S6b member accounted " + k);
+            }
+            Check(series.Next(root, DateTime.UtcNow) == null && series.Runs == 5, "S6b five-run cap includes refused dispatches");
+            AutopilotSeries failed = new AutopilotSeries(ticket, first);
+            Check(failed.Account(first), "S6b other window series has its own user budget");
+            AutopilotRun.Session unsent = failed.Next(root, DateTime.UtcNow);
+            Check(failed.Runs == 2 && unsent != null && !failed.Account(unsent) && failed.Next(root, DateTime.UtcNow) == null,
+                  "S6b failed dispatch counted and cannot re-wait");
+            foreach (bool orphan in new[] { false, true })
+            foreach (int exit in new[] { -1, 0, 1, 2, 3, 4, 5 })
+            {
+                first.Orphan = orphan; first.ExitCode = exit;
+                Check(AutopilotRun.CanRetry(first) == (!orphan && exit == 4), "S6b observed exit required " + orphan + exit);
+            }
+            first.Orphan = false; first.ExitCode = 4; first.Finished = false;
+            Check(!AutopilotRun.CanRetry(first), "S6b unfinished member cannot retry");
+            Check(Throws(() => new AutopilotRun.Spend(-1, 0, 0, 0)) && Throws(() => new AutopilotRun.Spend(0, 0, 0, (1L << 42) + 1)), "S6b spent arithmetic bounds");
+            Check(Throws(() => new AutopilotRun.Spend(1L << 42, 0, 0, 0).Add(new AutopilotRun.Spend(1, 0, 0, 0))), "S6b addition never wraps or widens");
+            Check(new AutopilotRun.Spend(1, 2, 3, 4).Add(new AutopilotRun.Spend(4, 3, 2, 1)).DiskBytes == 5, "S6b componentwise addition");
+            Check(Is(new AutopilotRun.Spend(1, 2, 3, 4).Add(new AutopilotRun.Spend(40, 300, 2000, 10000)), 41, 302, 2003, 10004) &&
+                  Is(new AutopilotRun.Spend(40, 300, 2000, 10000).Add(new AutopilotRun.Spend(1, 2, 3, 4)), 41, 302, 2003, 10004), "S6b asymmetric addition keeps every component");
+            TimeSpan? quiet;
+            Check(AutopilotRun.Wait(TimeSpan.Zero, null, false, out quiet) == AutopilotRun.WaitResult.Wait && quiet == TimeSpan.Zero, "S6b first quiet observation does not start");
+            Check(AutopilotRun.Wait(TimeSpan.FromSeconds(119), quiet, false, out quiet) == AutopilotRun.WaitResult.Wait, "S6b before two minutes");
+            Check(AutopilotRun.Wait(TimeSpan.FromSeconds(120), quiet, false, out quiet) == AutopilotRun.WaitResult.Start, "S6b two quiet minutes");
+            Check(AutopilotRun.Wait(TimeSpan.FromSeconds(121), quiet, true, out quiet) == AutopilotRun.WaitResult.Wait && quiet == null, "S6b activity resets quiet duration");
+            Check(AutopilotRun.Wait(TimeSpan.FromHours(6), TimeSpan.Zero, false, out quiet) == AutopilotRun.WaitResult.End, "S6b six-hour expiry never starts");
+            Check(AutopilotRun.Wait(TimeSpan.Zero, null, null, out quiet) == AutopilotRun.WaitResult.End, "S6b observation failure ends");
+            Check(AutopilotRun.Wait(TimeSpan.FromSeconds(-1), null, false, out quiet) == AutopilotRun.WaitResult.End, "S6b negative monotonic interval ends");
+            foreach (string name in new[] { "modorganizer", "SKYRIMSE", "skse64_loader", "Pandora Behaviour Engine+", "PGPatcher", "SSEEdit64", "DynDOLODx64", "TexGenx64" })
+            { Check(AutopilotRun.Guarded(new[] { name }), "S6b guarded process " + name); }
+            Check(!AutopilotRun.Guarded(new[] { "python", "Pandora Behaviour Engine", "XSSEEdit", "otherSSEEdit" }), "S6b only glob wildcards, plus is literal");
+            Check(Throws(() => AutopilotRun.Guarded(null)) && Throws(() => AutopilotRun.Guarded(new string[] { null })), "S6b invalid observation refuses");
+            // The exhaustion refusal: a counter bound with limit 0 is the only reusable CAP_REACHED, and it never retries.
+            foreach (string bound in AutopilotRun.SUMMARY_COUNTERS)
+            {
+                Dictionary<string, object> exhausted = ParseSummary(ExhaustedJson(bound, "0", true, false), 3);
+                Check(exhausted != null && Json.Str(AutopilotRun.Object(exhausted, "details"), "bound") == bound && (bool)exhausted["run_reusable"], "S6b exhaustion refusal accepted " + bound);
+                Check(!AutopilotRun.CanRetry(new AutopilotRun.Session { Finished = true, ExitCode = 3, Outcome = exhausted }), "S6b exhaustion ends the series " + bound);
+            }
+            Check(ParseSummary(ExhaustedJson("attempts", "0", true, false), 3) == null, "S6b reusable CAP_REACHED outside the counters refused");
+            Check(ParseSummary(ExhaustedJson("disk_bytes", "1", true, false), 3) == null && ParseSummary(ExhaustedJson("disk_bytes", "10", true, false), 3) == null, "S6b reusable CAP_REACHED with a limit above zero refused");
+            Check(ParseSummary(ExhaustedJson("disk_bytes", "0", true, true), 3) == null, "S6b a finalized summary is never reusable");
+            Check(ParseSummary(ExhaustedJson("disk_bytes", "00", true, false), 3) == null && ParseSummary(ExhaustedJson("disk_bytes", "0.0", true, false), 3) == null, "S6b exhaustion limit is canonical");
+            Check(ParseSummary(SeriesSummaryJson("REFUSED", "FAIL", 1, "CAP_REACHED").Replace("{\"bound\":\"attempts\",\"limit\":10}", "{\"bound\":\"disk_bytes\",\"limit\":0}")
+                .Replace("\"run_reusable\":false", "\"run_reusable\":true"), 1) == null, "S6b exhaustion needs terminal CAP_REACHED");
+            // A disk remainder below the minimal reservation: a guarded, non-reusable refusal that also ends the series.
+            Dictionary<string, object> small = ParseSummary(ExhaustedJson("disk_bytes", "1000000", false, false), 3);
+            Check(small != null && !(bool)small["run_reusable"] && !AutopilotRun.CanRetry(new AutopilotRun.Session { Finished = true, ExitCode = 3, Outcome = small }), "S6b small disk remainder refusal ends the series");
+            if (goldens != null)
+            {
+                foreach (KeyValuePair<string, int> golden in new Dictionary<string, int> { { "FINAL", 4 }, { "FINAL-AUDITED", 0 }, { "REFUSED", 4 }, { "EXHAUSTED", 3 } })
+                {
+                    Dictionary<string, object> d = AutopilotRun.ParseSummary(File.ReadAllBytes(Path.Combine(goldens, "autopilot-summary-v3-" + golden.Key + ".json")), golden.Value);
+                    Check(d != null, "S6b v3 canonical golden " + golden.Key);
+                    AutopilotRun.Spend counted;
+                    if (golden.Key.StartsWith("FINAL", StringComparison.Ordinal))
+                    { Check(AutopilotRun.Spend.TryRead(AutopilotRun.Object(d, "counters"), out counted) && Is(counted, 1, 20, 300, 4000), "S6b v3 golden counters are the distinct per-component values " + golden.Key); }
+                    else if (d != null) { Check(d["counters"] == null && (bool)d["run_reusable"], "S6b v3 refusal golden reusable with null counters " + golden.Key); }
+                }
+                Dictionary<string, object> exhaustedGolden = AutopilotRun.ParseSummary(File.ReadAllBytes(Path.Combine(goldens, "autopilot-summary-v3-EXHAUSTED.json")), 3);
+                Check(exhaustedGolden != null && Json.Str(AutopilotRun.Object(exhaustedGolden, "details"), "bound") == "nexus_requests" &&
+                      !AutopilotRun.CanRetry(new AutopilotRun.Session { Finished = true, ExitCode = 3, Outcome = exhaustedGolden }), "S6b exhausted golden parses and never retries");
+                Check(AutopilotRun.ParseSummary(File.ReadAllBytes(Path.Combine(goldens, "autopilot-summary-v3-FINAL-AUDITED.json")), 4) == null, "S6b a golden's exit must match");
+            }
+        }
+
+        static string SeriesSummaryJson(string phase, string terminal, int exit, string code)
+        {
+            return LegacySummaryJson(phase, terminal, exit, code).Replace("modops.autopilot-summary.v2", "modops.autopilot-summary.v3").Replace("\"details\":",
+                "\"counters\":" + (phase == "FINAL" ? "{\"network_requests\":1,\"network_bytes\":20,\"nexus_requests\":300,\"disk_bytes\":4000}" : "null") + ",\"details\":");
+        }
+
+        static string SummaryJson(string phase, string terminal, int exit, string code)
+        { return SeriesSummaryJson(phase, terminal, exit, code); }
+
+        // A v2 summary is shown only for a session that carries no SeriesSpent; a series member never reads it.
+        static void AutopilotLegacySessions(string root)
+        {
+            string v2 = LegacySummaryJson("FINAL", "TRIAL_INSTALLED_AUDITED", 0, "TRIAL_INSTALLED_AUDITED");
+            string changed = v2.Replace("\"status\":\"PASS\"", "\"status\":\"CHANGED\"");
+            AutopilotRun.Session legacy = AutopilotRun.NewSession(Path.Combine(root, "legacy-data"), root, root, DateTime.UtcNow);
+            AutopilotRun.Prepare(legacy); File.WriteAllText(legacy.SummaryPath, changed, new UTF8Encoding(false));
+            Dictionary<string, object> shown = AutopilotRun.ReadSummary(legacy, 0);
+            Check(shown != null && Json.Str(shown, "schema") == "modops.autopilot-summary.v2" && AutopilotRun.Alarm(shown, 0), "S6b v2 summary of a session without SeriesSpent is shown with its alarm");
+            legacy.Finished = true; legacy.ExitCode = 4; legacy.Outcome = AutopilotRun.ReadSummary(legacy, 4);
+            Check(legacy.Outcome == null, "S6b v2 exit must equal the observed exit");
+            File.WriteAllText(legacy.SummaryPath, LegacySummaryJson("REFUSED", "DEFER", 4, "TOOLS_RUNNING").Replace("\"run_reusable\":false", "\"run_reusable\":true"), new UTF8Encoding(false));
+            legacy.Outcome = AutopilotRun.ReadSummary(legacy, 4);
+            Check(legacy.Outcome != null && !AutopilotRun.CanRetry(legacy), "S6b a v2 summary never reaches CanRetry");
+            legacy.Orphan = true; legacy.ExitCode = 120;
+            File.WriteAllText(legacy.SummaryPath, changed.Replace("\"exit\":0", "\"exit\":4").Replace("TRIAL_INSTALLED_AUDITED", "DEFER").Replace("\"code\":\"DEFER\"", "\"code\":\"TOOLS_RUNNING\""), new UTF8Encoding(false));
+            Dictionary<string, object> orphan = AutopilotRun.ReadSummary(legacy, 120);
+            Check(orphan != null && AutopilotRun.Alarm(orphan, 4), "S6b a restored pre-S6b orphan keeps its safety alarm");
+            File.WriteAllText(legacy.SummaryPath, SeriesSummaryJson("FINAL", "DEFER", 4, "TOOLS_RUNNING"), new UTF8Encoding(false));
+            Check(AutopilotRun.ReadSummary(legacy, 120) != null, "S6b a restored orphan of a flagged run still reads its v3 summary");
+            legacy.Orphan = false; legacy.SeriesSpent = AutopilotRun.Spend.Zero;
+            File.WriteAllText(legacy.SummaryPath, changed, new UTF8Encoding(false));
+            Check(AutopilotRun.ReadSummary(legacy, 0) == null, "S6b a series member never reads a v2 summary");
+            legacy.Orphan = true; legacy.SeriesSpent = null;
+            Check(AutopilotRun.ReadSummary(legacy, 120) != null, "S6b the same file is read once the session carries no SeriesSpent");
+            // CanRetry itself requires v3: a retryable v3 outcome whose only change is the schema must stop the series.
+            foreach (bool final in new[] { false, true })
+            {
+                string json = SeriesSummaryJson(final ? "FINAL" : "REFUSED", "DEFER", 4, "TOOLS_RUNNING");
+                if (!final) { json = json.Replace("\"run_reusable\":false", "\"run_reusable\":true"); }
+                Dictionary<string, object> retryable = ParseSummary(json, 4);
+                Check(retryable != null && AutopilotRun.CanRetry(new AutopilotRun.Session { Finished = true, ExitCode = 4, Outcome = retryable }), "S6b retryable v3 outcome retries " + (final ? "FINAL" : "REFUSED"));
+                foreach (string schema in new[] { "modops.autopilot-summary.v2", "modops.autopilot-summary.v9" })
+                {
+                    Dictionary<string, object> other = ParseSummary(json, 4);
+                    other["schema"] = schema;
+                    Check(!AutopilotRun.CanRetry(new AutopilotRun.Session { Finished = true, ExitCode = 4, Outcome = other }), "S6b CanRetry requires the v3 schema " + schema + (final ? " FINAL" : " REFUSED"));
+                }
+            }
+        }
+
         static void AutopilotSummaries(string root, string goldens)
         {
+            AutopilotSeriesChecks(root, goldens);
             string valid = SummaryJson("FINAL", "TRIAL_INSTALLED_AUDITED", 0, "TRIAL_INSTALLED_AUDITED");
-            Check(ParseSummary(valid, 0) != null, "exact summary v2 accepted");
+            Check(ParseSummary(valid, 0) != null, "exact summary v3 accepted");
             Check(ParseSummary(valid, 3) == null, "summary exit must equal actual process exit");
             List<string> bad = new List<string> {
                 valid.Replace("\"schema\":", "\"extra\":null,\"schema\":"), valid.Replace("\"runtime\":\"NOT_RUN\",", ""),
                 valid.Replace("\"exit\":0", "\"exit\":0,\"exit\":0"), valid.Replace("\"exit\":0", "\"exit\":0.0"),
                 valid.Replace("\"exit\":0", "\"exit\":false"), valid.Replace("\"exit\":0", "\"exit\":\"0\""),
-                valid.Replace("modops.autopilot-summary.v2", "modops.autopilot-summary.v1"), valid.Replace(AutopilotRun.HONESTY, "audited"),
+                valid.Replace("modops.autopilot-summary.v3", "modops.autopilot-summary.v1"), valid.Replace(AutopilotRun.HONESTY, "audited"),
                 valid.Replace("NOT_RUN", "PASS"), valid.Replace("\"phase\":\"FINAL\"", "\"phase\":\"UNKNOWN\""),
                 valid.Replace("\"code\":\"TRIAL_INSTALLED_AUDITED\"", "\"code\":\"UNKNOWN\""),
                 valid.Replace("\"terminal\":\"TRIAL_INSTALLED_AUDITED\"", "\"terminal\":\"DEFER\""),
@@ -284,6 +484,7 @@ namespace SkyrimModOps
             File.WriteAllText(s.SummaryPath, valid.Replace("NOT_RUN", "PASS"));
             Check(AutopilotRun.ReadSummary(s, 1) == null, "R3 A5 orphan retains other summary rules");
             File.WriteAllText(s.SummaryPath, valid);
+            AutopilotLegacySessions(root);
             s.Outcome = ParseSummary(valid, 0);
             AutopilotRun.Session snapshot = s.Snapshot();
             snapshot.RunId = "changed"; snapshot.Outcome["code"] = "changed";
@@ -353,13 +554,30 @@ namespace SkyrimModOps
                 foreach (string status in AutopilotRun.FORMAL_STATUSES) { Check(!AutopilotRun.FormalText(status).StartsWith("ap."), "formal status wording: " + status); }
             }
             Lang.English = old;
+            foreach (bool english in new[] { true, false })
+            {
+                bool previous = Lang.English; Lang.English = english;
+                AutopilotRun.Session waiting = new AutopilotRun.Session { Finished = true, ExitCode = 4, SeriesNext = true,
+                    Outcome = ParseSummary(SeriesSummaryJson("REFUSED", "DEFER", 4, "TOOLS_RUNNING").Replace("\"run_reusable\":false", "\"run_reusable\":true"), 4) };
+                string waitText = AutopilotRun.ResultText(waiting);
+                Check(waitText.Contains(Lang.T("ap.result.DEFER.series")) && !waitText.Contains(Lang.T("ap.result.DEFER")), "S6b waiting series says the series starts the next run");
+                waiting.SeriesNext = false;
+                Check(AutopilotRun.ResultText(waiting).Contains(Lang.T("ap.result.DEFER")) && !AutopilotRun.ResultText(waiting).Contains(Lang.T("ap.result.DEFER.series")), "S6b a finished series keeps the start-a-new-run wording");
+                foreach (string key in new[] { "ap.result.DEFER.series", "ap.source.series" })
+                { Check(!Lang.T(key).StartsWith("ap."), "S6b series wording exists in " + (english ? "English " : "Chinese ") + key); }
+                Check(!Lang.T("ap.source.series").StartsWith("ap.") && Lang.T("ap.source.series") != Lang.T("ap.source") && !Lang.T("ap.source.series").Contains("still start"), "S6b series source wording");
+                Lang.English = previous;
+            }
             Check(goldens != null, "golden folder supplied");
             if (goldens != null)
             {
                 foreach (string phase in new[] { "FINAL", "REFUSED", "EXISTING", "INTERRUPTED" })
                 {
                     int exit = phase == "FINAL" ? 0 : phase == "REFUSED" ? 4 : phase == "EXISTING" ? 3 : 1;
-                    Check(AutopilotRun.ParseSummary(File.ReadAllBytes(Path.Combine(goldens, "autopilot-summary-" + phase + ".json")), exit) != null, "Python canonical golden phase " + phase);
+                    byte[] golden = File.ReadAllBytes(Path.Combine(goldens, "autopilot-summary-" + phase + ".json"));
+                    Check(AutopilotRun.ParseSummary(golden, exit) == null, "S6b rejects legacy v2 golden for series " + phase);
+                    Check(AutopilotRun.ParseLegacySummary(golden, exit) != null, "Python canonical golden phase " + phase);
+                    Check(AutopilotRun.ParseLegacySummary(golden, exit == 0 ? 3 : 0) == null, "legacy golden exit must equal the observed exit " + phase);
                 }
             }
         }

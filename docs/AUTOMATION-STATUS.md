@@ -4,7 +4,7 @@
 
 | Area | Implemented source path | Remaining boundary or functionality |
 |---|---|---|
-| Autonomy (S0–S3-4n source) | Policy/consent, supply gates, automated-policy synthesis and downloads-only `autopilot`; S3-3d adds fixed launcher-baseline protection, known-folder STOP, failure precedence and guarded summary v2; S6a adds the single-run launcher entry. S3-4n adds exact game-default Skyrim.ini plus empty SkyrimCustom.ini seeding, receipt/audit binding and pre-install file/folder clash facts. Synthetic and static qualification only | **Every code path remains off. Owner decision 4 (INI seed source) remains open.** No runtime or owner acceptance. EXCLUDABLE stays empty; no exclude/replan/reinstall loop. Next: S6b (shared retry budget), S5a, S3a, S5b, S4. No resume, native generation, promotion or release authority |
+| Autonomy (S0–S6b source) | Policy/consent, supply gates, automated-policy synthesis and downloads-only `autopilot`; fixed launcher-baseline protection, known-folder STOP, failure precedence and guarded summaries. S3-4n adds exact game-default Skyrim.ini plus empty SkyrimCustom.ini seeding, receipt/audit binding and pre-install file/folder clash facts. S6b adds capped automatic new runs with shared spent-baseline budgets and summary v3 (legacy CLI v2 unchanged). Synthetic and static qualification only | **Every code path remains off. Owner decision 4 (INI seed source) and decision (g) (persisted series budget) remain open.** No runtime or owner acceptance. EXCLUDABLE stays empty; no exclude/replan/reinstall loop. Next: S5a, S3a, S5b, S4. No resume, native generation, promotion or release authority |
 | Existing-list updates | Existing `auto` / update-cycle / launcher resume | Human, deferred, rollback and runtime failures still stop; this is not the fresh-list pipeline |
 | Public source discovery | Nexus/GitHub single-source and bounded cross-source capture, retained watches, explicit asset selections | Other community adapters and exhaustive coverage are not implemented; no login or CAPTCHA automation |
 | Intake/provenance | Source-bound unreviewed catalogues; exact-row composition; explicit evidence/byte-bound generated-package admission into a separate trial | Review assertions are not authenticated and cannot be fabricated |
@@ -24,6 +24,33 @@
 The launcher explicitly records `fully_automated: false` and `runtime_qualified: false` for new runs. Its terminal state means only the selected limited pipeline ended. A failed/missing audit report cannot mark that pipeline complete. Materializer completion must bind the trial and private destination. A semantic artifact is retained by manifest/plugin hashes with `NEEDS_HUMAN`, not promoted as accepted. Optional native stages prepare a private tool/context and describe real bindings, stop for a real review, perform read-only admission, then stop again for a distinct one-invocation action. That action expires after five minutes and is not inherited on restart. Invocation intent is persisted before launch; an ambiguous restart can only inspect completed output, never replay native execution. Only verified unaccepted output may continue to private packaging/other selected isolated producers; installation needs its own separate-trial review.
 
 The optional game-Data loose provider is a separate, default-off, explicit input; nothing opts into it, and it never starts native admission or invocation or changes any formal-save or protection rule.
+
+## S6b launcher series boundary
+
+A user Start permits at most five fresh runs, counting even refused automatic
+dispatches. All members pass four `--series-spent-*` values: zero initially, then
+cumulative finalized counters. Python enforces current policy caps minus this
+baseline; run.json v2 and report.json retain `series_spent` while the bounded
+`modops.autopilot-summary.v3` carries counters only for FINAL. Unflagged CLI contracts
+stay run.json v1 / summary v2. No policy or consent changes are made by this slice.
+
+Only observed DEFER/4 with NO_OBSERVATION_OWNER_ACTIVE or TOOLS_RUNNING, accepted
+FINAL or REFUSED/reusable v3 evidence, PASS/NOT_CONFIGURED formal saves and no alarm
+can retry. Missing summaries, preflight UNVERIFIED, LOOKUP_FAILED, STAGE_DEFER,
+STOPPED, locks, caps and other outcomes end the series. It needs two quiet minutes
+of process observations, checked every 30 seconds; failures or six hours elapsed end
+it. **Cancel series** never kills or writes Stop; a running member continues.
+Commands through the shared launcher gate (update cycle, Tools, custom commands,
+autopilot status, the Models-page Gemini check) are blocked while waiting; the Claude
+sign-in check and Models-page model listing/test requests are not. Stop/Clear/recovery/closing also
+end the series. Restored/orphan runs never restart it. Target/downloads stay pinned.
+
+The list lives only in this window: closing it ends the series, so no further
+automatic run starts; a member already running (Windows shutdown, crash) may continue
+to its own end and is then shown only as a restored run. Owner
+decision (g) gates acceptance of the interpretation that each member's persisted
+`series_spent` plus final counters is the shared budget under the policy in force,
+and a user Start opens a fresh budget. Durable cross-start budgeting is not implemented.
 
 ## S5 observed-launch precondition: trial INI binding
 

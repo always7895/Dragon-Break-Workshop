@@ -27686,11 +27686,16 @@ def utf8_streams() -> None:
 
 
 def cmd_autopilot(args):
+    keys = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
+    spent = {k: vars(args).get("series_spent_" + k) for k in keys}
+    if any(v is not None for v in spent.values()) and any(v is None for v in spent.values()):
+        args.series_spent_error("--series-spent-* must be given all four or none")
     if not re.fullmatch(NEW_PLAN_RUNTIME, args.runtime):
         print("autopilot: --runtime must be a dotted game version", file=sys.stderr)
         return 2
     result = toolkit_sibling("autopilot").run_downloads(
-        args.run, args.downloads, args.target_mo2, args.trial, args.runtime, report=args.report)
+        args.run, args.downloads, args.target_mo2, args.trial, args.runtime, report=args.report,
+        **({"series_spent": spent} if all(v is not None for v in spent.values()) else {}))
     print(f"{result['terminal']}: {result['code']}; report: {result.get('report_path', 'not written')}")
     if result.get("summary") == "NOT_WRITTEN":
         print(f"warning: summary NOT_WRITTEN: {result['summary_error']}")
@@ -28234,7 +28239,13 @@ def main(argv=None):
     p.add_argument("--run", required=True); p.add_argument("--downloads", required=True); p.add_argument("--target-mo2", required=True); p.add_argument("--trial", required=True)
     p.add_argument("--runtime", default=version_text(RUNTIME_1_7_104), help="game runtime (default 1.7.104; specify your target version)")
     p.add_argument("--report", default=argparse.SUPPRESS, help="optional new redacted JSON summary outside protected roots; full reports stay in --run")
-    p.set_defaults(func=cmd_autopilot, guard=lambda args: setattr(args, "write_report", None))
+    def series_spent_integer(text):
+        if not re.fullmatch(r"0|[1-9][0-9]{0,12}", text) or int(text) > 1 << 42:
+            raise argparse.ArgumentTypeError("series spend must be a canonical integer from 0 through 2^42")
+        return int(text)
+    for counter in ("network-requests", "network-bytes", "nexus-requests", "disk-bytes"):
+        p.add_argument("--series-spent-" + counter, type=series_spent_integer, help="spend by earlier launcher series members; all four or none")
+    p.set_defaults(func=cmd_autopilot, guard=lambda args: setattr(args, "write_report", None), series_spent_error=p.error)
     p = sub.add_parser("autonomy-status", help="read-only autonomy policy, unsigned-HEAD binding and consent status")
     p.add_argument("--json", help="also write the status JSON here"); p.set_defaults(func=cmd_autonomy_status)
     p = sub.add_parser("status"); p.add_argument("--cycle", help="cycle.json of the open update cycle")

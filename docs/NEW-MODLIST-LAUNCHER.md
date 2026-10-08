@@ -9,8 +9,9 @@ not been exercised in a running launcher or against a real MO2 instance in this 
 there is no runtime QA or owner acceptance. Exercising it still requires the owner to
 enable the paths and the installation user to grant consent.
 
-The separate **自動安裝（試用） / Automatic install (trial)** page starts one downloads-only
-`autopilot` run, not the reviewed-catalogue chain below or Home's automatic update.
+The separate **自動安裝（試用） / Automatic install (trial)** page starts a downloads-only
+`autopilot` series of at most five runs (one user Start and four automatic dispatches),
+not the reviewed-catalogue chain below or Home's automatic update.
 It remains **off** until the owner enables `autopilot`, `automated_review` and
 `network_capture` and the user grants their consent. On open and before Start it checks
 all three paths: `CODE_PATH_DISABLED` means policy enablement is missing, `CONSENT_*`
@@ -33,7 +34,40 @@ Start generates a non-editable `Auto-<UTC yyyyMMdd-HHmmss>-<4 hex>` label and
 `run-<UTC yyyyMMddTHHmmssfffZ>-<8 hex>` id. The run directory and sibling
 `<id>.summary.json` must both be absent, below the LocalAppData known folder's
 `SkyrimModOps/autopilot/`, not the checkout or RoamingAppData baseline folder.
-It uses game version **1.7.104**, no localization, no runtime QA and no automatic retry.
+It uses game version **1.7.104**, no localization and no runtime QA.
+
+Each user Start opens a fresh budget. The first member passes all four
+`--series-spent-*` flags as zero; each automatic member passes cumulative finalized
+network requests/bytes, Nexus requests and disk reservations. Python subtracts these
+from the policy caps it actually loads. `series_spent` is fixed in that member's
+run.json v2 and private report; no series list is saved in launcher.json. Each retry
+keeps the initial target/downloads and uses a fresh run directory and trial label.
+Refused dispatches count against five; a failed dispatch ends the series.
+
+Only an observed exit 4 with DEFER / `NO_OBSERVATION_OWNER_ACTIVE` or `TOOLS_RUNNING`,
+a valid `modops.autopilot-summary.v3`, FINAL (with counters) or REFUSED/reusable
+(with null counters), formal saves PASS/NOT_CONFIGURED and no alarm can retry.
+First-read activity with no summary and preflight-stage UNVERIFIED protection end
+the series. STOPPED, LOOKUP_FAILED, STAGE_DEFER, locks, caps, missing/invalid summaries,
+restored/orphan sessions, save failures and unknown results never retry.
+It waits for two quiet minutes of guarded-process observations at 30-second checks;
+failed observation or six hours since the member ended stops the series. The clock
+is monotonic. The page shows run k of 5, owner/tools wait and next-check time.
+Every command through the shared launcher gate (update cycle, Tools/custom commands,
+autopilot status, the Models page's Gemini check) is blocked during a wait; the Claude
+sign-in check and the model listing and test requests on the Models page are not.
+
+**Cancel series** disposes the wait and prevents another automatic run, without a
+stop file or a kill. A running member continues to its own end; Stop requests its
+cooperative stop and also ends the series, even when the stop-file write fails.
+Stop during a wait acts as Cancel. Clear, recovery, any stop-token rotation and
+window closure end the series. Pending or unreadable stop entries end it at the
+retry decision or just before dispatch; they are never automatically cleared.
+
+Owner **decision (g)** gates acceptance of this reading of the persisted budget:
+`series_spent` plus the finalized member counters persists in each member; the
+in-memory series cannot survive the window, and a user Start is not a retry.
+Durable cross-start budgeting is a separate slice.
 Managed 7-Zip (`MODOPS_7Z_ROOT`, otherwise LocalAppData `SkyrimModOps/tools/7zip`) must
 already exist; if missing, the page points to `ensure-tools` in **Tools > custom command**,
 which downloads pinned 7-Zip outside autopilot's network budget. It never runs that
@@ -76,8 +110,10 @@ parser check and the saved pre-start absence binding still applies. The page say
 Without a valid summary it says "the run ended while the launcher was closed;
 no machine-readable result; see REPORT.md".
 
-After exit the page accepts only its own new, plain, bounded v2 summary whose exit
-matches the process, except for that restored-orphan case. It shows the report, cap details, honesty sentence and the
+After exit the page accepts only its own new, plain, bounded summary whose exit
+matches the process, except for that restored-orphan case: v3, or v2 for a session
+without series spend (a run restored from a launcher older than S6b), which it shows with
+its success text and alarms; series decisions use v3 only. It shows the report, cap details, honesty sentence and the
 summary's formal-save status/source, not a guess from launcher settings. `PASS` means
 hashes unchanged; `NOT_CONFIGURED` means **not checked**, and `UNVERIFIED` is not
 protection. A bundle with no baseline warns before Start. Changed saves, safety codes
@@ -88,7 +124,11 @@ Even exit 0 is only **an automated-policy trial install, installed and staticall
 audited — not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed;
 nothing promoted or synced**. Incomplete audit is not PASS. Existing/interrupted
 summaries label their terminal as an earlier run's, not a new installation.
-DEFER/STOPPED means **start a new run yourself**; `run_reusable` is informational only.
+Outside the closed retry table above, DEFER/STOPPED means **start a new run yourself**;
+`run_reusable` alone is never permission to retry. Legacy unflagged CLI runs retain
+summary v2. The page shows a v2 summary only for a restored run started by a launcher
+older than S6b (no series spend recorded); no series decision ever uses v2 or treats its
+absent counters as zero.
 
 The remaining sections describe the separate **New modlist** page.
 

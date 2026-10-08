@@ -14,7 +14,7 @@ if ($form -notmatch '(?s)if \(isAutopilot\)\s*\{\s*try\s*\{\s*DateTime created =
   throw 'R3 A1/A12: isolate child-handle identity/save failure and never terminate a started, unproven-exited autopilot'
 }
 $lifecycle = @(
-  'bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning; } }',
+  'bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning || seriesWaiting; } }',
   'public bool StartAutopilot(AutopilotRun.Session s)',
   'if (RunModops(AutopilotRun.Arguments(s), AfterAutopilot))',
   'RestoreAutopilot();',
@@ -174,6 +174,116 @@ if (-not $runSource.Contains('return "autopilot --run "') -or ([regex]::Matches(
     -not $form.Contains('Interval = 5000') -or -not $testSource.Contains('AutopilotStops(root);') -or
     -not $testSource.Contains('AutopilotInputs(root);') -or -not $testSource.Contains('AutopilotSummaries(root,')) { throw 'autopilot argv, status cleanup, orphan exclusion or test wiring missing' }
 'PASS S6a lifecycle, stop/close, orphan, synthetic-root and non-resuming dispatch pins'
+# S6b R3: site-scoped checks, each tested against deletion mutations, never source writes.
+function Get-SeriesRegion([string]$s) { [regex]::Match($s, 'internal void BeginSeries\(.*?(?= void RestoreAutopilot)').Value }
+function Test-SeriesPins([string]$source) {
+  $s = [regex]::Replace([regex]::Replace($source, '//[^\r\n]*', ''), '\s+', ' ')
+  $region = Get-SeriesRegion $s
+  if (-not $region -or $region -match 'KillRunning|ClearStop|RequestStop\(|ReadAutopilotStatus|retryTimer|RunCycleAgain|AfterCycle|Settings.Load') { return $false }
+  return Test-SeriesLiterals $source
+}
+function Test-SeriesLiterals([string]$source) {
+  $s = [regex]::Replace([regex]::Replace($source, '//[^\r\n]*', ''), '\s+', ' ')
+  $region = Get-SeriesRegion $s
+  if (-not $region) { return $false }
+  # Only the member-exit path (ContinueSeries) skips the posted refresh.
+  if ([regex]::Matches($s, 'EndSeries\(false\)').Count -ne 1 -or [regex]::Matches($s, 'EndSeries\(true\)').Count -ne 1) { return $false }
+  foreach ($required in @(
+    'autopilotStartToken = new object(); EndSeries(); RevokeObserve',
+    'RevokeObserve(NewListText("已按下停止", "Stop was pressed")); EndSeries();',
+    'public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request) { autopilotStartToken = new object(); EndSeries();',
+    'internal void CancelSeries() { autopilotStartToken = new object(); EndSeries(); }',
+    'bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning || seriesWaiting; } }',
+    'if (seriesWaiting || autopilotRunning || busy ||',
+    'if (seriesTimer != null) { seriesTimer.Stop(); seriesTimer.Dispose(); seriesTimer = null; }',
+    'series = null; seriesWaiting = false;',
+    'if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); }',
+    'ContinueSeries(code, stateSaved && !autopilotStateSaveFailed);',
+    'if (autopilotSession == null || autopilotSession.Orphan || autopilotSession.RunId != series.RunId || !stateSaved || code != 4 ||',
+    'if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; }',
+    'if (!StartAutopilot(next)) { EndSeries(); return; }',
+    'seriesTimer = new System.Windows.Forms.Timer { Interval = 30000 };',
+    'AutopilotRun.Session next = series.Next(Places.Data, DateTime.UtcNow);',
+    'autopilotStateSaveFailed = true;',
+    'BeginInvoke(new Action(EndSeries));',
+    'bool stateSaved = false; try { state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true; }',
+    'bool hadSeries = series != null;',
+    'void EndSeries() { EndSeries(true); }',
+'if (hadSeries && refresh) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }',
+'if (hadSeries && !autopilotRunning && autopilotSession != null && autopilotSession.Finished) { try { SetState(AutopilotRun.ResultText(autopilotSession)); } catch (Exception) { } }',
+'series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(false); return; }',
+'protected override void OnFormClosed(FormClosedEventArgs e) { formClosed = true; base.OnFormClosed(e); }',
+    'if (page == "autopilot" && !IsDisposed && !Disposing && !formClosed && series == null) { ShowPage("autopilot"); }',
+    'autopilotSession.SeriesNext = true;', 'autopilotSession.SeriesNext = false;'
+  )) { if (-not $s.Contains($required)) { return $false } }
+  $tick = [regex]::Match($region, 'void SeriesTick\(\).*').Value
+  if ($tick -notmatch '^void SeriesTick\(\) \{ if \(series == null \|\| !seriesWaiting\) \{ return; \} if \(!AutopilotTokenValid\(series.Ticket\) \|\| AutopilotRun.PendingStop\(Places.Data\).Pending\) \{ EndSeries\(\); return; \}' -or
+      $tick -notmatch 'if \(!AutopilotTokenValid\(series.Ticket\) \|\| AutopilotRun.PendingStop\(Places.Data\).Pending\) \{ EndSeries\(\); return; \} seriesWaiting = false; seriesTimer.Stop\(\); if \(!StartAutopilot\(') { return $false }
+  $decision = [regex]::Match($region, 'void ContinueSeries\(.*?(?= void SeriesTick)').Value
+  if ($decision -notmatch 'AutopilotTokenValid\(series.Ticket\).*AutopilotRun.PendingStop\(Places.Data\).Pending.*series.Account\(autopilotSession\)') { return $false }
+  return $true
+}
+if (-not (Test-SeriesPins $form)) { throw 'S6b series site pins missing' }
+$seriesFlat = [regex]::Replace([regex]::Replace($form, '//[^\r\n]*', ''), '\s+', ' ')
+foreach ($text in @(
+  'autopilotStartToken = new object(); EndSeries(); RevokeObserve',
+  'RevokeObserve(NewListText("已按下停止", "Stop was pressed")); EndSeries();',
+  'public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request) { autopilotStartToken = new object(); EndSeries();',
+  'internal void CancelSeries() { autopilotStartToken = new object(); EndSeries(); }',
+  'seriesTimer.Stop(); seriesTimer.Dispose(); seriesTimer = null;',
+  'series = null; seriesWaiting = false;',
+  'if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); }',
+  ' || seriesWaiting; } }', 'seriesWaiting || ',
+  'ContinueSeries(code, stateSaved && !autopilotStateSaveFailed);',
+  'autopilotSession.Orphan || ', 'autopilotSession.RunId != series.RunId || ', '!stateSaved || ', 'code != 4 ||',
+  'if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; }',
+  'seriesWaiting = false; seriesTimer.Stop();',
+  'if (!StartAutopilot(next)) { EndSeries(); return; }',
+  'AutopilotRun.Session next = series.Next(Places.Data, DateTime.UtcNow);',
+  'autopilotStateSaveFailed = true;', 'BeginInvoke(new Action(EndSeries));',
+  'bool stateSaved = false; try { state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true; }',
+  'bool hadSeries = series != null;',
+  'void EndSeries() { EndSeries(true); }',
+'if (hadSeries && refresh) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }',
+'if (hadSeries && !autopilotRunning && autopilotSession != null && autopilotSession.Finished) { try { SetState(AutopilotRun.ResultText(autopilotSession)); } catch (Exception) { } }',
+'series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(false); return; }',
+'protected override void OnFormClosed(FormClosedEventArgs e) { formClosed = true; base.OnFormClosed(e); }',
+  'if (page == "autopilot" && !IsDisposed && !Disposing && !formClosed && series == null) { ShowPage("autopilot"); }',
+  'autopilotSession.SeriesNext = true;', 'autopilotSession.SeriesNext = false;'
+)) {
+  $replacement = if ($text.Contains('EndSeries();')) { $text.Replace('EndSeries();', '') } else { '' }
+  $mutant = $seriesFlat.Replace($text, $replacement)
+  if ($mutant -eq $seriesFlat) { throw "S6b mutation did not hit: $text" }
+  if (Test-SeriesPins $mutant) { throw "S6b mutation survived: $text" }
+}
+foreach ($row in @(
+  @('void SeriesTick() { if (series == null || !seriesWaiting) { return; } if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; }', 'void SeriesTick() { if (series == null || !seriesWaiting) { return; }'),
+  @('if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; } seriesWaiting = false;', 'seriesWaiting = false;'),
+  @('bool stateSaved = false; try {', 'bool stateSaved = true; try {'),
+  @('LauncherState.Save(state); stateSaved = true; }', 'stateSaved = true; LauncherState.Save(state); }'),
+  @('state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true;', 'stateSaved = true; state.Remove("autopilot_run"); LauncherState.Save(state);')
+)) {
+  $mutant = $seriesFlat.Replace($row[0], $row[1])
+  if ($mutant -eq $seriesFlat -or (Test-SeriesPins $mutant)) { throw 'S6b individual tick-guard deletion survived or missed' }
+}
+foreach ($forbidden in @('KillRunning', 'ClearStop', 'RequestStop(', 'ReadAutopilotStatus', 'retryTimer', 'RunCycleAgain', 'AfterCycle', 'Settings.Load')) {
+  foreach ($anchor in @(
+    @('bool? guarded = null;', ($forbidden + '; bool? guarded = null;')),
+    @('series = null; seriesWaiting = false; seriesQuietSince = null;', ('series = null; seriesWaiting = false; seriesQuietSince = null; ' + $forbidden + ';')))) {
+    $mutant = $seriesFlat.Replace($anchor[0], $anchor[1])
+    if ($mutant -eq $seriesFlat) { throw "S6b forbidden-region anchor missed: $($anchor[0])" }
+    # No required literal sees the token, so the region check is the only condition that can reject it.
+    if (-not (Test-SeriesLiterals $mutant)) { throw "S6b forbidden-region mutant also breaks a required literal: $forbidden" }
+    if (Test-SeriesPins $mutant) { throw "S6b forbidden-region mutation survived: $forbidden at $($anchor[0])" }
+  }
+}
+foreach ($text in @('stop.Enabled = host.AutopilotRunning || host.SeriesWaiting;',
+    'cancel.Enabled = host.HasAutopilotSeries;', 'host.CancelSeries();', 'host.AutopilotSeriesText',
+    's.SeriesSpent = AutopilotRun.Spend.Zero;', 'host.BeginSeries(token, s);',
+    'Lang.F(s.SeriesNext ? "ap.source.series" : "ap.source"')) {
+  if (-not $pageSource.Contains($text)) { throw "S6b page pin missing: $text" }
+}
+'PASS S6b series rotation, wait/start, accounting, exclusion and page pins with deletion mutations'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw "csc.exe not found at $csc" }
 $out = Join-Path ([IO.Path]::GetTempPath()) ('modops-launcher-tests-' + [guid]::NewGuid().ToString('N') + '.exe')

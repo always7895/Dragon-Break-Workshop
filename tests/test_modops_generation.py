@@ -742,7 +742,14 @@ class UnchangedCodeTests(unittest.TestCase):
         '    p.add_argument("--run", required=True); p.add_argument("--downloads", required=True); p.add_argument("--target-mo2", required=True); p.add_argument("--trial", required=True)\n',
         '    p.add_argument("--runtime", default=version_text(RUNTIME_1_7_104), help="game runtime (default 1.7.104; specify your target version)")\n',
         '    p.add_argument("--report", default=argparse.SUPPRESS, help="optional new redacted JSON summary outside protected roots; full reports stay in --run")\n',
-        '    p.set_defaults(func=cmd_autopilot, guard=lambda args: setattr(args, "write_report", None))\n',
+        # S6b R3 exact parser body; textual undo retains the qualified main hash.
+        '    def series_spent_integer(text):\n',
+        '        if not re.fullmatch(r"0|[1-9][0-9]{0,12}", text) or int(text) > 1 << 42:\n',
+        '            raise argparse.ArgumentTypeError("series spend must be a canonical integer from 0 through 2^42")\n',
+        '        return int(text)\n',
+        '    for counter in ("network-requests", "network-bytes", "nexus-requests", "disk-bytes"):\n',
+        '        p.add_argument("--series-spent-" + counter, type=series_spent_integer, help="spend by earlier launcher series members; all four or none")\n',
+        '    p.set_defaults(func=cmd_autopilot, guard=lambda args: setattr(args, "write_report", None), series_spent_error=p.error)\n',
     )
     # private-evidence/reviews/autonomy-s3-20261007/IMPLEMENT-S3-1b-TASK.md (planner slice): exact additions only;
     # undo them and the guard dispatch to retain the original main digest, including every historical exemption.

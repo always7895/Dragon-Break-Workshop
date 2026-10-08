@@ -49,6 +49,40 @@ class Stop(Exception):
         self.details = details
 
 
+SUMMARY_COUNTERS = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
+SERIES_LIMIT = 1 << 42
+
+
+def valid_series_spent(value):
+    return (isinstance(value, dict) and set(value) == set(SUMMARY_COUNTERS)
+            and all(type(v) is int and 0 <= v <= SERIES_LIMIT for v in value.values()))
+
+
+def effective_caps(policy_caps, series_spent):
+    """The sole budget transformation; the bound policy itself is never edited."""
+    if series_spent is None:
+        return policy_caps
+    if not valid_series_spent(series_spent):
+        raise Stop("AUTOPILOT_SERIES_SPENT_INVALID")
+    return {k: max(0, v - series_spent.get(k, 0)) for k, v in policy_caps.items()}
+
+
+def policy_caps(policy, series_spent=None):
+    return effective_caps(policy[1]["caps"], series_spent)
+
+
+def document_caps(policy, doc):
+    if not isinstance(doc, dict):
+        raise Stop("AUTOPILOT_RUN_INVALID")
+    if doc.get("schema") == "modops.autopilot-run.v2":
+        if not valid_series_spent(doc.get("series_spent")):
+            raise Stop("AUTOPILOT_RUN_INVALID")
+        return policy_caps(policy, doc["series_spent"])
+    if "series_spent" in doc:  # only a v2 document may carry a baseline
+        raise Stop("AUTOPILOT_RUN_INVALID")
+    return policy_caps(policy, None)
+
+
 def plain_chain(path):
     for parent in reversed((path, *path.parents)):
         if not api.ni_plain_dir(parent, "autopilot owned directory", "AUTOPILOT_PATH_UNSAFE"):
@@ -468,7 +502,7 @@ class DownloadsPreflight:
     Existing-profile timestamps detect activity, NOT a substitute for that lock.
     """
     @classmethod
-    def inspect(cls, run, downloads, target, trial, runtime):
+    def inspect(cls, run, downloads, target, trial, runtime, *, series_spent=None):
         self = cls()
         autonomy = api.toolkit_sibling("autonomy")
         self.toolkit = checked_path(Path(autonomy.__file__).resolve().parents[1])
@@ -480,6 +514,8 @@ class DownloadsPreflight:
             raise Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, details=disabled)
         try:
             self.policy = autonomy.load_policy(self.toolkit / autonomy.POLICY_PATH)
+            self.series_spent = copy.deepcopy(series_spent)
+            self.caps = policy_caps(self.policy, self.series_spent)
             self.run = checked_path(run, absent=True)
             self.downloads, self.target = checked_path(downloads), checked_path(target)
             self.target_spelling = Path(os.path.abspath(target))  # lexical only, for MO2 download ancestry
@@ -493,7 +529,7 @@ class DownloadsPreflight:
             if local is None or not local.is_absolute():
                 raise Stop("AUTOPILOT_STOP_UNREADABLE")
             self.launcher_stop = checked_path(Path(local) / "SkyrimModOps", absent=True) / "autopilot.stop"
-            self.deadline = time.monotonic() + self.policy[1]["caps"]["stage_wall_seconds"]
+            self.deadline = time.monotonic() + self.caps["stage_wall_seconds"]
             self.tick()
             for sub in ("mods", "profiles"):
                 checked_path(self.target / sub)
@@ -526,8 +562,12 @@ class DownloadsPreflight:
             plain_chain(self.run.parent)
             if api.ni_lookup(self.run) != "absent" and any(self.run.iterdir()):
                 raise Stop("AUTOPILOT_RUN_NOT_EMPTY")
-            if 2 * RUN_LIMIT + len(RUN_MARKER_BYTES) > self.policy[1]["caps"]["disk_bytes"]:
-                raise cap_reached("disk_bytes", self.policy[1]["caps"]["disk_bytes"])
+            # With a spent baseline every disk shortfall, from exhaustion to a
+            # remainder below the minimal reservation, is refused after the summary
+            # guard, in __enter__, rather than losing the guarded refusal here.
+            if (self.series_spent is None
+                    and 2 * RUN_LIMIT + len(RUN_MARKER_BYTES) > self.caps["disk_bytes"]):
+                raise cap_reached("disk_bytes", self.caps["disk_bytes"])
             with offline_seven_zip():
                 pass
             self.check()
@@ -597,7 +637,7 @@ class DownloadsPreflight:
         checked_path(self.launcher_stop.parent, absent=True)
         if self.deadline is not None and time.monotonic() > self.deadline:
             raise Stop("CAP_REACHED", "CAP_REACHED", 3,
-                       details={"bound": "stage_wall_seconds", "limit": self.policy[1]["caps"]["stage_wall_seconds"]})
+                       details={"bound": "stage_wall_seconds", "limit": self.caps["stage_wall_seconds"]})
 
     def protected_path(self, path, *, absent=True):
         # Only baseline-declared save roots and their chain get the cloud exception.
@@ -699,12 +739,12 @@ class DownloadsPreflight:
         # Closure must still observe the target after STOP. Caps during closure
         # are fatal because the target cannot be finalized unverified.
         previous = self.deadline
-        limit = time.monotonic() + self.policy[1]["caps"]["stage_wall_seconds"]
+        limit = time.monotonic() + self.caps["stage_wall_seconds"]
         self.deadline = min(value for value in (previous, deadline, limit) if value is not None)
         def tick():
             if time.monotonic() > self.deadline:
                 raise Stop("CAP_REACHED", "HARD_STOP" if final else "CAP_REACHED", 1 if final else 3,
-                           details={"bound": "stage_wall_seconds", "limit": self.policy[1]["caps"]["stage_wall_seconds"]})
+                           details={"bound": "stage_wall_seconds", "limit": self.caps["stage_wall_seconds"]})
             if not final:
                 self.tick()
         try:
@@ -742,7 +782,7 @@ class DownloadsPreflight:
     def _formal_verify(self, *, final):
         # Failure sealing still checks saves after STOP, but never without a bound.
         previous, check = self.deadline, self.formal.check
-        self.deadline = time.monotonic() + self.policy[1]["caps"]["stage_wall_seconds"]
+        self.deadline = time.monotonic() + self.caps["stage_wall_seconds"]
         self.formal.check = self.protection_tick if final else self.tick
         try:
             return self.formal.verify()
@@ -784,7 +824,8 @@ class PreflightEvidence:
     @classmethod
     def publish(cls, preflight, artifacts, prefix):
         preflight.before_mutation()
-        if artifacts.root != preflight.run or artifacts.caps != preflight.policy[1]["caps"]:
+        if (artifacts.root != preflight.run or artifacts.caps != policy_caps(preflight.policy, preflight.series_spent)
+                or artifacts.series_spent != preflight.series_spent):
             raise Stop("AUTOPILOT_INPUTS_CHANGED")
         doc = copy.deepcopy(preflight.observed)
         if doc != cls.observation(preflight):
@@ -815,7 +856,8 @@ class PreflightEvidence:
             snapshot["code_paths"] = {k: {"honoured": True} for k in ("autopilot", "automated_review", "network_capture")}
             # Shape/digest validation only, never a status() snapshot or grant.
             RunJournal.bindings(snapshot, (policy_raw, policy), doc["inputs"])
-            if policy["caps"] != artifacts.caps or digest(artifacts.read(parent + "/ModOrganizer.ini")) != doc["ini_sha256"]:
+            if (effective_caps(policy["caps"], artifacts.series_spent) != artifacts.caps
+                    or digest(artifacts.read(parent + "/ModOrganizer.ini")) != doc["ini_sha256"]):
                 raise ValueError("preflight bytes")
             keys = ("downloads", "target", "toolkit", "game", "game_data", "mods", "profiles", "run_parent")
             syn.obj(doc["roots"], keys)
@@ -1146,8 +1188,8 @@ class RunOwnership:
             raise Stop("AUTOPILOT_INPUTS_CHANGED")
         if TargetOwnership.entries_for(self.p) != self.p.target_folders:
             self.p.target_changed()
-        if 2 * RUN_LIMIT + len(RUN_MARKER_BYTES) + len(self.raw) > self.p.policy[1]["caps"]["disk_bytes"]:
-            raise cap_reached("disk_bytes", self.p.policy[1]["caps"]["disk_bytes"])
+        if 2 * RUN_LIMIT + len(RUN_MARKER_BYTES) + len(self.raw) > self.p.caps["disk_bytes"]:
+            raise cap_reached("disk_bytes", self.p.caps["disk_bytes"])
         plain_chain(self.root.parent)
         if api.ni_lookup(self.root) != "absent":
             plain_chain(self.root)
@@ -1222,12 +1264,13 @@ class Artifacts:
     Disk accounting is cumulative full-copy bytes (including temporary work), which
     conservatively bounds the peak even after disposable files have been removed.
     """
-    def __init__(self, root, files, counters, caps, *, checkpoint, check, failure_check=None):
+    def __init__(self, root, files, counters, caps, *, checkpoint, check, failure_check=None, series_spent=None):
         supplied = Path(os.path.abspath(root))
         plain_chain(supplied)  # Do not resolve away a reparse point.
         self.root = supplied.resolve()  # Expand ordinary 8.3 TMP ancestry, not member names.
         api.ni_named_roots([("run", self.root)])
         self.files, self.counters, self.caps = files, counters, caps
+        self.series_spent = copy.deepcopy(series_spent)
         self.checkpoint, self.check = checkpoint, check
         self.failure_check = failure_check or check
         self._reservation = self._rollback_reserve = None
@@ -2289,10 +2332,10 @@ def default_plugin_slots(game_data, check):
         raise Stop("AUTOPILOT_BASE_PLUGINS_UNKNOWN") from None
 
 
-def planning_request(hardware, policy, counters, default_plugins, runtime, ids):
-    policy = api.toolkit_sibling("autonomy_synth").bound(policy)[1]
+def planning_request(hardware, policy, counters, default_plugins, runtime, ids, *, series_spent=None):
+    caps = policy_caps(api.toolkit_sibling("autonomy_synth").bound(policy), series_spent)
     hw = api.plan_hardware(hardware)
-    budgets = {"disk_mib": min(hw["disk_free_mib"], max(0, policy["caps"]["disk_bytes"] - counters.get("disk_bytes", 0)) >> 20),
+    budgets = {"disk_mib": min(hw["disk_free_mib"], max(0, caps["disk_bytes"] - counters.get("disk_bytes", 0)) >> 20),
                "vram_mib": hw["vram_mib"], "ram_mib": hw["ram_mib"],
                **{k: api.NEW_PLAN_ENGINE[k] - default_plugins["counts"][k] for k in api.NEW_PLAN_ENGINE}}
     req = {"schema": api.NEW_PLAN_REQUEST, "game_runtime": runtime,
@@ -2430,9 +2473,9 @@ def plan_downloads(artifacts, candidates, requirements, policy, captured_on, run
     artifacts.check()
     policy = api.toolkit_sibling("autonomy_synth").bound(policy)  # retain exact load_policy bytes, not a re-encoding
     config = policy[1]
-    if config["caps"] != artifacts.caps:
+    if policy_caps(policy, artifacts.series_spent) != artifacts.caps:
         raise Stop("AUTOPILOT_POLICY_MISMATCH")
-    if config["caps"]["attempts"] < 2:
+    if artifacts.caps["attempts"] < 2:
         raise Stop("POLICY_ATTEMPTS_TOO_LOW", "CAP_REACHED", 3)
     owner_pins(config["owner_pins"])
     ids = [c["id"] for c in candidates]
@@ -2442,7 +2485,7 @@ def plan_downloads(artifacts, candidates, requirements, policy, captured_on, run
         raise Stop("AUTOPILOT_RESOLUTION_INVALID")
     hardware = _decode(artifacts.read(hardware_rel))
     defaults = default_plugin_slots(game_data, artifacts.check)
-    req = planning_request(hardware, policy, artifacts.counters, defaults, runtime, ids)
+    req = planning_request(hardware, policy, artifacts.counters, defaults, runtime, ids, series_spent=artifacts.series_spent)
     first = artifacts.attempt()
     artifacts.json(f"a{first}/default-plugins.json", defaults, "request")
     bootstrap = synthesize_attempt(artifacts, first, req, candidates, requirements, policy, captured_on)
@@ -2575,7 +2618,7 @@ class TrialStages:
     def recheck(self):
         a = self.a
         a.check()
-        if self.policy[1]["caps"] != a.caps:
+        if policy_caps(self.policy, a.series_spent) != a.caps:
             raise Stop("AUTOPILOT_POLICY_MISMATCH")
         routes = self.policy[1]["acquisition"]["routes"]
         if "nexus_premium" in routes or "nexus_present" not in routes:
@@ -3035,12 +3078,13 @@ class RunJournal:
                 or not re.fullmatch(api.toolkit_sibling("autonomy_synth").RUNTIME, inputs["runtime"])
                 or any(not Path(inputs[k]).is_absolute() for k in ("downloads", "target"))):
             raise Stop("AUTOPILOT_INPUT_INVALID")
-        if policy[1]["caps"]["attempts"] < 2:
+        if policy_caps(policy)["attempts"] < 2:
             raise Stop("POLICY_ATTEMPTS_TOO_LOW", "CAP_REACHED", 3)
         return policy
 
     @classmethod
-    def create(cls, root, snapshot, policy, inputs, *, preflight, check, ownership=None, finalization=False, reporting=False):
+    def create(cls, root, snapshot, policy, inputs, *, preflight, check, ownership=None, finalization=False, reporting=False,
+               series_spent=None):
         # No policy/consent writer, and no production default for either guard.
         if not callable(preflight) or not callable(check):
             raise Stop("AUTOPILOT_GUARD_MISSING")
@@ -3060,7 +3104,10 @@ class RunJournal:
             plain_chain(root)
             if any(root.iterdir()):
                 raise Stop("AUTOPILOT_RUN_NOT_EMPTY")
-        caps = policy[1]["caps"]
+        caps = policy_caps(policy, series_spent)
+        for key in SUMMARY_COUNTERS:
+            if caps[key] <= 0:
+                raise cap_reached(key, 0)
         # run.json uses a reusable pair of bounded metadata slots (old + temp).
         # Reservation precedes even marker creation and survives every rewrite.
         if (type(finalization) is not bool or finalization and ownership is None
@@ -3083,6 +3130,8 @@ class RunJournal:
                       "active": None, "outcomes": [], "terminal": None,
                       "run_owner": ownership.binding() if ownership is not None else None, "protections": [],
                       "finalization": reservation}
+        if series_spent is not None:
+            self.state.update(schema="modops.autopilot-run.v2", series_spent=copy.deepcopy(series_spent))
         self.state["counters"]["disk_bytes"] = reserve
         root.mkdir(exist_ok=True)
         plain_chain(root)
@@ -3093,7 +3142,7 @@ class RunJournal:
         self._atomic(root / RUN_MARKER, RUN_MARKER_BYTES)
         self.checkpoint()
         self.artifacts = Artifacts(self.root, self.state["files"], self.state["counters"], self.caps,
-                                   checkpoint=self.checkpoint, check=self.check, failure_check=self.check_failure_write)
+                                   checkpoint=self.checkpoint, check=self.check, failure_check=self.check_failure_write, series_spent=series_spent)
         return self
 
     def check_failure_write(self):
@@ -3158,6 +3207,8 @@ class RunJournal:
             if self._head is not None:
                 previous = _decode(self._head)
                 fixed = ("schema", "policy_sha256", "consent_sha256", "inputs", "started", "captured_on", "run_owner", "finalization")
+                if previous["schema"] == "modops.autopilot-run.v2":
+                    fixed += ("series_spent",)
                 count = len(previous["outcomes"])
                 advanced = len(doc["outcomes"]) - count
                 if (any(doc[k] != previous[k] for k in fixed)
@@ -3184,9 +3235,12 @@ class RunJournal:
         try:
             autonomy._object(doc, ("schema", "policy_sha256", "consent_sha256", "inputs", "started", "captured_on",
                              "stage", "attempt", "counters", "ledger", "files", "active", "outcomes", "terminal", "self_sha256",
-                             "run_owner", "protections", "finalization"), "run")
+                             "run_owner", "protections", "finalization") +
+                             (("series_spent",) if doc.get("schema") == "modops.autopilot-run.v2" else ()), "run")
+            if doc["schema"] == "modops.autopilot-run.v2" and not valid_series_spent(doc["series_spent"]):
+                raise ValueError("series spent")
             body = {k: v for k, v in doc.items() if k != "self_sha256"}
-            if (doc["schema"] != RUN_SCHEMA or doc["self_sha256"] != digest(canonical(body))
+            if (doc["schema"] not in (RUN_SCHEMA, "modops.autopilot-run.v2") or doc["self_sha256"] != digest(canonical(body))
                     or not all(autonomy._hex(doc[k]) for k in ("policy_sha256", "consent_sha256"))
                     or datetime.datetime.fromisoformat(doc["started"]).utcoffset() != datetime.timedelta(0)
                     or datetime.date.fromisoformat(doc["captured_on"]).isoformat() != doc["started"][:10]
@@ -3318,12 +3372,14 @@ class RunJournal:
             doc = _decode(_read_created(root / "run.json", RUN_LIMIT))
         except OSError:
             raise Stop("AUTOPILOT_RUN_INVALID") from None
-        cls._validate(doc, policy[1]["caps"])
+        caps = document_caps(policy, doc)
+        cls._validate(doc, caps)
         if any(doc[k] != snapshot[k] for k in ("policy_sha256", "consent_sha256")) or doc["inputs"] != inputs:
             raise Stop("AUTOPILOT_INPUTS_CHANGED")
         def no_write():
             raise Stop("AUTOPILOT_INSPECTION_ONLY")
-        store = Artifacts(root, doc["files"], doc["counters"], policy[1]["caps"], checkpoint=no_write, check=lambda: None)
+        store = Artifacts(root, doc["files"], doc["counters"], caps, checkpoint=no_write, check=lambda: None,
+                          series_spent=doc.get("series_spent"))
         for record in doc["files"]:
             store.read(record["path"])
         for row in doc["outcomes"]:
@@ -3663,6 +3719,7 @@ class TerminalReport:
                 "runtime": "NOT_RUN", "honesty": cls.HONESTY, "downloads": cls.DOWNLOADS,
                 "inputs": copy.deepcopy(run["inputs"]), "policy_sha256": run["policy_sha256"],
                 "consent_sha256": run["consent_sha256"], "counters": counters,
+                **({"series_spent": copy.deepcopy(run["series_spent"])} if "series_spent" in run else {}),
                 "counter_semantics": "LOWER_BOUNDS" if interrupted else "PERSISTED",
                 "accounting": (f"at least {counters['network_requests']} requests; bytes of an interrupted attempt unknown"
                                if interrupted else "Persisted cumulative counters; disk bytes are conservative reservations."),
@@ -3977,7 +4034,8 @@ class RunClosure:
         raw = _read_created(root / cls.NAME, cls.LIMIT)
         doc = _decode(raw)
         cls.validate(doc, run)
-        store = Artifacts(root, run["files"], run["counters"], policy[1]["caps"], checkpoint=lambda: None, check=lambda: None)
+        store = Artifacts(root, run["files"], run["counters"], document_caps(policy, run), checkpoint=lambda: None,
+                          check=lambda: None, series_spent=run.get("series_spent"))
         formal = None
         if doc["preflight"] is not None:
             formal = PreflightEvidence.read(store, doc["preflight"])["formal"]
@@ -4100,7 +4158,8 @@ class ResumeInspection:
     def store(root, run, policy):
         def refuse():
             raise Stop("AUTOPILOT_INSPECTION_ONLY")
-        return Artifacts(root, run["files"], run["counters"], policy[1]["caps"], checkpoint=refuse, check=lambda: None)
+        return Artifacts(root, run["files"], run["counters"], document_caps(policy, run), checkpoint=refuse,
+                         check=lambda: None, series_spent=run.get("series_spent"))
 
     @classmethod
     def inspect(cls, root, snapshot, policy, inputs):
@@ -4143,7 +4202,7 @@ class ResumeInspection:
             return decision("FINAL", "AUTOPILOT_FINAL", closure=closure)
         if (closure["terminal"], closure["code"]) != (run["terminal"], last["code"]):
             return decision("FINAL", "AUTOPILOT_FINAL", closure=closure)
-        if run["counters"]["attempts"] >= policy[1]["caps"]["attempts"]:
+        if run["counters"]["attempts"] >= document_caps(policy, run)["attempts"]:
             return decision("REFUSE", "CAP_REACHED", closure=closure)
         # Historical clean-boundary classification only; never execution permission.
         return {"action": "CLEAN_BOUNDARY", "eligible": True, "authorizes_execution": False,
@@ -4166,8 +4225,8 @@ SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset(
 ).split())
 
 
-def summary_document(result):
-    """Closed, path-free v2 projection. An unknown value is never exported."""
+def summary_document(result, *, series=False):
+    """Closed path-free projection: legacy v2, or v3 for a spent-baseline run."""
     phase = "FINAL" if result.get("finalized") is True else result.get("phase")
     terminal = result.get("terminal") if phase in ("FINAL", "REFUSED") else None
     recorded = (result.get("recorded_terminal") if phase == "EXISTING" else "HARD_STOP" if phase == "INTERRUPTED" else None)
@@ -4181,14 +4240,20 @@ def summary_document(result):
             or phase in ("FINAL", "REFUSED") and (terminal not in TERMINAL_EXITS or TERMINAL_EXITS[terminal] != exit_code)
             or phase == "EXISTING" and (recorded not in TERMINAL_EXITS or code != "AUTOPILOT_RUN_EXISTS" or exit_code != 3)
             or phase == "INTERRUPTED" and (code != "HARD_STOP_INTERRUPTED" or exit_code != 1)
-            or reusable and (phase != "REFUSED" or terminal not in ("DEFER", "STOPPED")
+            or reusable and (phase != "REFUSED" or not (terminal in ("DEFER", "STOPPED")
+                             or series and terminal == code == "CAP_REACHED" and details is not None
+                                and details["bound"] in SUMMARY_COUNTERS and details["limit"] == 0)
                              or code in SAFETY_FACTS or code == "AUTOPILOT_RUN_LOCKED")
             or code == "CAP_REACHED" and details is None
             or formal is not None and (not isinstance(formal, dict) or formal.get("status") not in
                                        ("PASS", "NOT_CONFIGURED", "CHANGED", "UNVERIFIED"))
             or source not in (None, "checkout", "known_folder", "environment", "none")):
         raise Stop("AUTOPILOT_SUMMARY_INVALID")
-    return {"schema": "modops.autopilot-summary.v2", "honesty": TerminalReport.HONESTY,
+    counters = result.get("counters") if phase == "FINAL" else None
+    if series and phase == "FINAL" and not valid_series_spent(counters):
+        raise Stop("AUTOPILOT_SUMMARY_INVALID")
+    return {"schema": "modops.autopilot-summary.v3" if series else "modops.autopilot-summary.v2",
+            **({"counters": copy.deepcopy(counters)} if series else {}), "honesty": TerminalReport.HONESTY,
             "phase": phase, "terminal": terminal, "recorded_terminal": recorded, "exit": exit_code, "code": code,
             "runtime": "NOT_RUN", "finalized": phase == "FINAL", "run_reusable": reusable, "details": details,
             "formal_saves": {"status": formal["status"]} if formal is not None else None, "formal_baseline_source": source}
@@ -4215,7 +4280,7 @@ def _empty_run(run):
         return False  # reuse information never overrides a path/protection refusal
 
 
-def summary_destination(preflight, text):
+def summary_destination(preflight, text, *, series=False):
     """Optional redacted CLI summary, never a second copy of private run evidence.
 
     The complete preflight guard (live or listed) and exclusive creation apply to
@@ -4234,7 +4299,7 @@ def summary_destination(preflight, text):
         api.ni_report_guard(args, "AUTOPILOT", roots, protected, [])
     validate()
     def publish(result):
-        raw = canonical(summary_document(result))
+        raw = canonical(summary_document(result, series=series))
         if len(raw) > 4096:
             raise Stop("AUTOPILOT_REPORT_LIMIT")
         validate()
@@ -4247,7 +4312,7 @@ def summary_destination(preflight, text):
     return publish
 
 
-def run_downloads(run, downloads, target, trial, runtime, *, report=None, **test_seams):
+def run_downloads(run, downloads, target, trial, runtime, *, report=None, series_spent=None, **test_seams):
     """Fresh execution or read-only status of an existing marked run. No resume.
 
     Fresh reports are closure-bound; no finalized result precedes verified release.
@@ -4272,6 +4337,8 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, **test
         return result
     try:
         root = checked_path(run, absent=True)
+        if series_spent is not None and (not valid_series_spent(series_spent) or api.ni_lookup(root) != "absent"):
+            raise Stop("AUTOPILOT_SERIES_SPENT_INVALID")
         if api.ni_lookup(root / RUN_MARKER) != "absent":
             existing = True
             autonomy = api.toolkit_sibling("autonomy")
@@ -4303,10 +4370,10 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, **test
                     except Exception as exc:
                         summary_error = getattr(exc, "code", "AUTOPILOT_REPORT_WRITE_FAILED")
             return reported(result)
-        owned = OwnedSession(run, downloads, target, trial, runtime, durable_close=True, reporting=True)
+        owned = OwnedSession(run, downloads, target, trial, runtime, durable_close=True, reporting=True, series_spent=series_spent)
         if report is not None:
             try:
-                summary = summary_destination(owned.p, report)
+                summary = summary_destination(owned.p, report, **({"series": True} if series_spent is not None else {}))
                 canonical_only = summary is None
             except Exception as exc:
                 summary_error = getattr(exc, "code", "AUTOPILOT_REPORT_WRITE_FAILED")
@@ -4342,12 +4409,17 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, **test
                         details = {**(details or {}), "after": stop.code}
                     stop = Stop(kept["code"], kept["terminal"], kept["exit"], details=details)
             prerun = not existing and (owned is None or owned.j is None)
-            reusable = (prerun and stop.terminal in ("DEFER", "STOPPED") and stop.code not in SAFETY_FACTS
+            exhausted = (series_spent is not None and stop.terminal == stop.code == "CAP_REACHED"
+                         and stop.details is not None and stop.details.get("bound") in SUMMARY_COUNTERS
+                         and stop.details.get("limit") == 0)
+            reusable = (prerun and (stop.terminal in ("DEFER", "STOPPED") or exhausted) and stop.code not in SAFETY_FACTS
                         and stop.code != "AUTOPILOT_RUN_LOCKED" and _empty_run(run))
             advice = TerminalReport.NEW_RUN if stop.terminal in ("DEFER", "STOPPED") else None
             if prerun:
                 start = "Nothing was written" if owned is None or owned.run_lease.phase == "new" else "No run was started"
-                ending = "the same empty --run may be reused." if reusable else "use a new empty --run."
+                # The flags refuse every existing run directory, so a flagged run is never reused.
+                ending = ("the same empty --run may be reused."
+                          if reusable and series_spent is None else "use a new empty --run.")
                 advice = {"DEFER": start + "; resolve the refusal (close MO2, the game and tools), then run again; " + ending,
                           "STOPPED": start + "; clear the requested STOP (<run>/STOP or the launcher's autopilot.stop), then run again; " + ending}.get(stop.terminal)
             if stop.code == "AUTOPILOT_RUN_LOCKED":
@@ -4363,6 +4435,16 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, **test
                 result.update(formal_saves=copy.deepcopy(formal), formal_baseline_source=owned.p.formal.source)
             return reported(result)
     result = dict(owned.result, report_path=str(owned.p.run / "REPORT.md"), run_reusable=False)
+    if series_spent is not None and result.get("finalized") is True:
+        # Use the final persisted journal, not an adapter's in-memory counters.
+        try:
+            final = RunJournal.inspect(owned.p.run, owned.p.snapshot, owned.p.policy, owned.p.inputs)
+            result["counters"] = {k: final["counters"][k] for k in SUMMARY_COUNTERS}
+        except Exception as exc:
+            # The run is already final; unreadable counters only forfeit the summary.
+            # canonical_only is kept: the closure already published report.json.
+            summary = None
+            summary_error = getattr(exc, "code", "AUTOPILOT_RUN_INVALID")
     if result["terminal"] in ("DEFER", "STOPPED"):
         result["next_action"] = TerminalReport.advice(result)
     return reported(result)
@@ -4380,13 +4462,13 @@ class OwnedSession:
     """
     SCHEMA = "modops.autopilot-owned.v1"
 
-    def __init__(self, run, downloads, target, trial, runtime, *, durable_close=False, reporting=False):
+    def __init__(self, run, downloads, target, trial, runtime, *, durable_close=False, reporting=False, series_spent=None):
         # Exactly one real snapshot, with no caller-supplied authorization/guards.
         if type(durable_close) is not bool or type(reporting) is not bool or reporting and not durable_close:
             raise Stop("AUTOPILOT_INPUT_INVALID")
         self.reporting = reporting
         self.durable_close, self.result, self._closure_started = durable_close, None, False
-        self.p = DownloadsPreflight.inspect(run, downloads, target, trial, runtime)
+        self.p = DownloadsPreflight.inspect(run, downloads, target, trial, runtime, series_spent=series_spent)
         self.run_lease = RunOwnership(self.p)
         self.j, self.lease, self.preflight_rel, self.ownership_rel = None, None, None, None
         self.started, self.closed = False, False
@@ -4397,17 +4479,20 @@ class OwnedSession:
         self.started = True
         try:
             self.bindings()
+            for key in SUMMARY_COUNTERS:
+                if self.p.caps[key] <= 0:
+                    raise cap_reached(key, 0)
             # Include closure's reusable metadata slots BEFORE even the run claim.
             if self.durable_close:
                 if os.name != "nt":
                     raise Stop("AUTOPILOT_PLATFORM_UNQUALIFIED")
                 if (2 * RUN_LIMIT + len(RUN_MARKER_BYTES) + len(self.run_lease.raw)
-                        + RunClosure.reservation(self.reporting)["bytes"] > self.p.policy[1]["caps"]["disk_bytes"]):
-                    raise cap_reached("disk_bytes", self.p.policy[1]["caps"]["disk_bytes"])
+                        + RunClosure.reservation(self.reporting)["bytes"] > self.p.caps["disk_bytes"]):
+                    raise cap_reached("disk_bytes", self.p.caps["disk_bytes"])
             self.run_lease.acquire()
             self.j = RunJournal.create(self.p.run, self.p.snapshot, self.p.policy, self.p.inputs,
                                        preflight=self.p.before_mutation, check=self.check, ownership=self.run_lease,
-                                       finalization=self.durable_close, reporting=self.reporting)
+                                       finalization=self.durable_close, reporting=self.reporting, series_spent=self.p.series_spent)
             self.j.perform("preflight", lambda prefix: PreflightEvidence.publish(self.p, self.j.artifacts, prefix),
                            completion_check=self.p.completion)
             self.preflight_rel = self.j.state["outcomes"][-1]["evidence"]
@@ -4569,7 +4654,7 @@ class DownloadsDriver:
             raise Stop("AUTOPILOT_GUARD_MISSING")
         self.j, self.a = journal, journal.artifacts
         self.policy = api.toolkit_sibling("autonomy_synth").bound(policy)
-        if (digest(self.policy[0]) != journal.state["policy_sha256"] or self.policy[1]["caps"] != journal.caps):
+        if (digest(self.policy[0]) != journal.state["policy_sha256"] or document_caps(self.policy, journal.state) != journal.caps):
             raise Stop("AUTOPILOT_POLICY_MISMATCH")
         self.inputs = copy.deepcopy(journal.state["inputs"])
         self.game_data = Path(game_data)
@@ -4685,7 +4770,8 @@ class DownloadsDriver:
             if not values:
                 raise Stop("NOTHING_ELIGIBLE", "NOTHING_ELIGIBLE", 3)
             defaults = default_plugin_slots(self.game_data, a.check)
-            req = planning_request(self.document(hardware_rel), self.policy, a.counters, defaults, runtime, [c["id"] for c in values])
+            req = planning_request(self.document(hardware_rel), self.policy, a.counters, defaults, runtime, [c["id"] for c in values],
+                                   series_spent=a.series_spent)
             attempt = a.attempt()
             a.json(f"{prefix}/a{attempt}/default-plugins.json", defaults, "request")
             synthesize_attempt(a, attempt, req, values, requirements, self.policy, captured_on, namespace=prefix)
