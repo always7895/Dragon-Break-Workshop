@@ -4,10 +4,12 @@ No live network, MO2, scanner or native execution. No coordinator/runtime claim.
 Existing S3-1b golden fixtures are deliberately not updated.
 """
 import ast
+import contextlib
 import copy
 import inspect
 import io
 import json
+import shutil
 import tempfile
 import unittest
 import urllib.error
@@ -269,9 +271,19 @@ supply = modops.toolkit_sibling("autonomy_supply")
 
 
 class SourceFixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Path-independent archive bytes are reusable; each test still gets a
+        # private file and actual hashes/inspection. No gate result is mocked.
+        cls.archive_bytes = {}
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
+        if getattr(self, "class_fixture", False):
+            type(self).addClassCleanup(self.tmp.cleanup)
+        else:
+            self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.run = self.root / "run"
         self.downloads = self.root / "downloads"
@@ -287,6 +299,21 @@ class SourceFixture(unittest.TestCase):
         self.transport = mock.Mock(side_effect=self.wire)
         self.wait = mock.Mock()
         self.adapter = ap.NexusAdapter(self.store, query_once=self.transport, wait=self.wait)
+
+    def copy_prepared(self, fixture):
+        self.run = self.root / "prepared-run"
+        self.mo2 = self.root / "prepared-target"
+        shutil.copytree(fixture.run, self.run)
+        shutil.copytree(fixture.mo2, self.mo2)
+        self.snapshot, self.inputs = copy.deepcopy((fixture.snapshot, fixture.inputs))
+        doc = ap.RunJournal.inspect(self.run, self.snapshot, self.policy, self.inputs)
+        self.store = ap.Artifacts(self.run, doc["files"], doc["counters"], self.policy["caps"],
+                                  checkpoint=lambda: self.fail("historical copy must not checkpoint"), check=self.check)
+        # Original paths/IDs/hashes are NEVER rebound. These private historical
+        # copies support artifact checks, NOT ownership or execution/resume.
+        self.assertEqual((tree(self.run), tree(self.mo2)), fixture.prepared_tree)
+        self.addCleanup(lambda: self.assertEqual((tree(fixture.run), tree(fixture.mo2)), fixture.prepared_tree))
+        return self.store
 
     def wire(self, query, variables, **bounds):
         self.assertEqual(bounds["timeout"], 60)
@@ -306,15 +333,21 @@ class SourceFixture(unittest.TestCase):
         fid = fid or mid * 10
         name = name or f"{mid}-{fid}.zip"
         path = self.downloads / name
-        with zipfile.ZipFile(path, "w") as out:
-            for member, value in (members or {f"textures/{mid}-{fid}.dds": f"data-{mid}-{fid}".encode()}).items():
-                out.writestr(member, value)
+        entries = tuple((member, value.encode() if isinstance(value, str) else bytes(value))
+                        for member, value in (members or {f"textures/{mid}-{fid}.dds": f"data-{mid}-{fid}".encode()}).items())
+        if entries not in self.archive_bytes:
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as out:
+                for member, value in entries:
+                    out.writestr(zipfile.ZipInfo(member, (2026, 10, 7, 0, 0, 0)), value)
+            self.archive_bytes[entries] = buffer.getvalue()
+        path.write_bytes(self.archive_bytes[entries])
         h = supply.hash_archive(path)
         self.hits[h["md5"]] = [{"gameId": modops.NEXUS_GAME_ID, "fileName": name, "fileSize": h["size"],
                                 "modFile": {"modId": mid, "fileId": fid, "name": "File", "version": "1.0",
                                             "category": category, "mod": {"name": mod_name or f"Mod {mid}"}}}]
         self.mods[mid] = {"modId": mid, "name": mod_name or f"Mod {mid}", "status": "published",
-                          "modRequirements": {"nexusRequirements": {"nodes": []}}}
+                          "modRequirements": {"nexusRequirements": {"totalCount": 0, "nodes": []}}}
         self.listings.setdefault(mid, []).append({"fileId": fid, "name": "File", "version": "1.0", "category": category,
                                                  "date": 1700000000, "sizeInBytes": h["size"],
                                                  "uri": name if archive_name else "storage/subdir/name.zip"})
@@ -342,6 +375,19 @@ class SourceFixture(unittest.TestCase):
 
 
 class ArtifactTests(SourceFixture):
+    def test_prepared_archives_reuse_bytes_not_mutable_download_files(self):
+        first = self.add(name="first.zip")
+        expected = first.read_bytes()
+        first.write_bytes(b"test-only corruption")
+        with mock.patch.object(zipfile, "ZipFile", side_effect=AssertionError("prepared ZIP must be reused")):
+            second = self.add(name="second.zip")
+        self.assertEqual(second.read_bytes(), expected)
+        self.assertEqual(first.read_bytes(), b"test-only corruption")
+        self.assertNotEqual(modops.ni_file_id(first), modops.ni_file_id(second))
+        with zipfile.ZipFile(second) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(archive.read("textures/1-10.dds"), b"data-1-10")
+
     def test_immutable_listed_artifacts_and_new_store_reuse(self):
         self.store.put("s1/facts.json", b"hello", "facts")
         first = copy.deepcopy(self.files)
@@ -575,20 +621,81 @@ class IntakeTests(SourceFixture):
         self.add()
         nr = self.mods[1]["modRequirements"]["nexusRequirements"]
         nr["nodes"] = [{"modId": 1}, {"modId": 2}, {"modId": "3"}, {"modId": "2"}]
+        nr["totalCount"] = 4
         rows = self.intake()
         self.assertEqual(rows[0]["requirements"], {"mod_id": 1, "required_mod_ids": [2, 3], "external": False})
         self.assertEqual(self.mods[1]["modRequirements"]["nexusRequirements"], nr)  # adapter never mutates the cached raw capture
         for value in ("01", "0", -1, True, 1.5, None, "10000000000", "2147483648"):
-            projected = ap.project_requirements({"modRequirements": {"nexusRequirements": {"nodes": [{"modId": value}]}}}, 1)
+            projected = ap.project_requirements({"modRequirements": {"nexusRequirements": {"totalCount": 1, "nodes": [{"modId": value}]}}}, 1)
             self.assertTrue(projected["external"])
-        for payload in ({}, {"modRequirements": None}, {"modRequirements": {"nexusRequirements": {"nodes": [None]}}},
-                        {"modRequirements": {"nexusRequirements": {"nodes": [], "pageInfo": None}}},
+        for payload in ({}, {"modRequirements": None}, {"modRequirements": {"nexusRequirements": {"totalCount": 1, "nodes": [None]}}},
+                        {"modRequirements": {"nexusRequirements": {"totalCount": 0, "nodes": [], "pageInfo": None}}},
                         {"modRequirements": {"nexusRequirements": {"nodes": [], "totalCount": 2}}},
-                        {"modRequirements": {"nexusRequirements": {"nodes": [], "pageInfo": {"hasNextPage": True}}}}):
-            self.assertEqual(ap.project_requirements(payload, 1), "unknown")
+                        {"modRequirements": {"nexusRequirements": {"totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": True}}}},
+                        {"modRequirements": {"nexusRequirements": {"totalCount": 0, "nodes": [], "truncated": True}}}):
+            with self.subTest(payload=payload):
+                self.assertEqual(ap.project_requirements(payload, 1), "unknown")
         self.assertEqual(ap.project_requirements({"modRequirements": {"nexusRequirements": {
-            "nodes": [{"modId": 2, "externalRequirement": True}, {"url": "external"}]}}}, 1),
+            "totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": False}}}}, 1),
+            {"mod_id": 1, "required_mod_ids": [], "external": False})
+        self.assertEqual(ap.project_requirements({"modRequirements": {"nexusRequirements": {
+            "totalCount": 2, "nodes": [{"modId": 2, "externalRequirement": True}, {"url": "external"}]}}}, 1),
             {"mod_id": 1, "required_mod_ids": [2], "external": True})
+
+    def test_missing_count_is_unknown_and_capture_has_no_false_flattened_claim(self):
+        self.add()
+        del self.mods[1]["modRequirements"]["nexusRequirements"]["totalCount"]
+        self.assertEqual(self.intake()[0]["requirements"], "unknown")
+        cap = json.loads(self.store.read("s1/captures/1.json"))
+        self.assertNotIn("requirements", cap["mod"])
+        self.assertEqual(cap["requirements"], "unknown")
+        query = next(c.args[0] for c in self.transport.call_args_list if "mod(modId:" in c.args[0])
+        self.assertIn("nexusRequirements { totalCount nodes", query)
+        for count in (None, True, "0", -1):
+            self.assertEqual(ap.project_requirements({"modRequirements": {"nexusRequirements": {
+                "nodes": [], "totalCount": count}}}, 1), "unknown")
+
+    def test_r7_out_of_range_file_dates_exclude_only_affected_mods(self):
+        for mid in (1, 2, 3):
+            self.add(mid)
+        self.listings[1][0]["date"] = 10**12
+        self.listings[2][0]["date"] = 1e300
+        rows = self.intake()
+        self.assertEqual({row["mod_id"]: row["status"] for row in rows},
+                         {1: "CAPTURE_INVALID", 2: "CAPTURE_INVALID", 3: "IDENTIFIED"})
+
+    def test_r7_files_query_io_and_validation_errors_are_not_capture_exclusions(self):
+        self.add()
+        query = self.adapter.query
+        for error in (OSError("synthetic cache write failure"), ValueError("synthetic checkpoint failure")):
+            def failed(text, variables=None):
+                if "modFiles" in text:
+                    raise error
+                return query(text, variables)
+            with self.subTest(error=type(error).__name__), mock.patch.object(self.adapter, "query", side_effect=failed):
+                with self.assertRaises(type(error)) as caught:
+                    self.intake()
+                self.assertIs(caught.exception, error)
+
+    def test_bad_capture_excludes_only_affected_mod(self):
+        for mid in range(1, 7):
+            self.add(mid)
+        self.mods[1] = None
+        self.mods[2] = ["bad shape"]
+        self.listings[3] = [None]
+        del self.listings[4][0]["name"]
+        self.listings[5][0]["fileId"] = None
+        rows = self.intake()
+        self.assertEqual([r["status"] for r in rows], ["CAPTURE_INVALID"] * 5 + ["IDENTIFIED"])
+        for mid in range(1, 6):
+            self.assertEqual(json.loads(self.store.read(f"s1/captures/{mid}.json")),
+                             {"mod_id": mid, "status": "CAPTURE_INVALID"})
+
+    def test_capture_budget_and_defer_are_not_archive_exclusions(self):
+        self.add()
+        for index, exc in enumerate((ap.Stop("CAP_REACHED", "CAP_REACHED", 3), ap.Stop("LOOKUP_FAILED", "DEFER", 4))):
+            with mock.patch.object(self.adapter, "capture", side_effect=exc):
+                self.assertIs(self.stopped(exc.code, lambda: self.intake(prefix=f"fail{index}")), exc)
 
     def test_missing_requirements_capture_stays_unknown(self):
         self.add()
@@ -691,6 +798,30 @@ class GateFactsTests(SourceFixture):
         self.policy["caps"]["disk_bytes"] = self.counters["disk_bytes"] + row["size"] + 10000
         with mock.patch.object(modops, "ni_extract_zip", side_effect=AssertionError("cap before extraction")):
             self.stopped("CAP_REACHED", lambda: self.inspect(row))
+
+    def test_r7_folder_listing_charges_zero_and_real_zip_gate_passes(self):
+        self.add(members={"textures/": b"", "textures/x.dds": b"d" * 100})
+        row = self.intake()[0]
+        observed, charges, pending = [], [], []
+        real_listing, real_charge = supply.list_archive, self.store.charge
+        def listing(path, lim, work):
+            value = real_listing(path, lim, work)
+            self.assertEqual(value, ("zip", [(('textures',), None), (('textures', 'x.dds'), 100)]))
+            observed.append(lim.max_bytes)
+            pending.append(True)
+            return value
+        def charge(size):
+            if pending:
+                pending.pop()
+                charges.append(size)
+            return real_charge(size)
+        with mock.patch.object(supply, "list_archive", side_effect=listing), \
+                mock.patch.object(self.store, "charge", side_effect=charge):
+            candidate = self.inspect(row)
+        self.assertEqual(candidate["gate"]["verdict"], "PASS")
+        self.assertEqual(observed, [modops.ni_default_limits().max_bytes])
+        self.assertEqual(charges, [400])
+        self.assertFalse(pending)
 
     def test_seven_zip_offline_scope_never_uses_default_bootstrap(self):
         root = self.root / "tool"
@@ -1492,10 +1623,7 @@ class TrialStageTests(TrialFixture):
         self.prepare_trial()
         left = self.counters["disk_bytes"]
         original = self.policy["caps"]["disk_bytes"]
-        self.policy["caps"]["disk_bytes"] = left
-        # Policy bytes must stay bound: changing caps invalidates this context;
-        # simulate spent bytes instead, as a resumed run would.
-        self.policy["caps"]["disk_bytes"] = original
+        # Spend the budget without altering the bound policy bytes.
         self.counters["disk_bytes"] = original
         main = mock.Mock(side_effect=AssertionError("cap must prevent dispatch"))
         self.stopped("CAP_REACHED", lambda: self.trial.acquire("a2/acquire1", main=main))
@@ -1598,6 +1726,4602 @@ class TrialStageTests(TrialFixture):
             exc = self.stopped("TOOL_MISSING", lambda: self.trial.install_trial(acquired["manifest_path"], "a2/install1"))
         self.assertEqual(exc.exit_code, 3)
         self.assertEqual(tree(self.mo2), before)
+
+
+class JournalTests(PlanningFixture):
+    def setUp(self):
+        super().setUp()
+        self.snapshot = {"policy_sha256": ap.digest(ap.canonical(self.policy)), "consent_sha256": "c" * 64,
+                         "code_paths": {k: {"honoured": True, "reason": "synthetic"}
+                                        for k in ("autopilot", "automated_review", "network_capture")}}
+        self.inputs = {"downloads": str(self.downloads), "target": str(self.mo2), "trial": "Synthetic", "runtime": "1.6.1170"}
+        self.preflight = mock.Mock()
+
+    def create(self):
+        self.journal = ap.RunJournal.create(self.run, self.snapshot, self.policy, self.inputs,
+                                            preflight=self.preflight, check=self.check)
+        self.store = self.journal.artifacts
+        self.files, self.counters = self.store.files, self.store.counters
+        self.adapter = ap.NexusAdapter(self.store, query_once=self.durable_wire, wait=self.wait)
+        return self.journal
+
+    def durable_wire(self, query, variables, **bounds):
+        current = json.loads((self.run / "run.json").read_bytes())
+        self.assertGreater(current["counters"]["network_requests"], 0)
+        self.assertIsNotNone(current["active"])
+        self.checkpoints.append((current["files"], current["counters"]))
+        return self.wire(query, variables, **bounds)
+
+    def inspect_journal(self):
+        return ap.RunJournal.inspect(self.run, self.snapshot, self.policy, self.inputs)
+
+    def identify_stage(self):
+        def operation(prefix):
+            ap.identify_downloads(self.downloads, self.adapter, self.store, prefix)
+            return prefix + "/identify.json"
+        return self.journal.perform("identify", operation)
+
+    def test_disabled_missing_guard_and_small_cap_refused_before_any_write(self):
+        for key in self.snapshot["code_paths"]:
+            self.snapshot["code_paths"][key]["honoured"] = False
+        exc = self.stopped("AUTONOMY_DISABLED", self.create)
+        self.assertEqual(set(exc.details), {"autopilot", "automated_review", "network_capture"})
+        self.assertEqual(tree(self.run), [])
+        self.preflight.assert_not_called()
+        for key in self.snapshot["code_paths"]:
+            self.snapshot["code_paths"][key]["honoured"] = True
+        self.stopped("AUTOPILOT_GUARD_MISSING", lambda: ap.RunJournal.create(self.run, self.snapshot, self.policy,
+                     self.inputs, preflight=None, check=self.check))
+        self.policy["caps"]["disk_bytes"] = ap.RUN_LIMIT
+        self.snapshot["policy_sha256"] = ap.digest(ap.canonical(self.policy))
+        self.stopped("CAP_REACHED", self.create)
+        self.assertEqual(tree(self.run), [])
+
+    def test_nonempty_or_incomplete_run_not_adopted_and_missing_parent_not_created(self):
+        (self.run / "unrelated").write_bytes(b"keep")
+        before = tree(self.run)
+        self.stopped("AUTOPILOT_RUN_NOT_EMPTY", self.create)
+        self.assertEqual(tree(self.run), before)
+        (self.run / "unrelated").unlink()
+        (self.run / ap.RUN_MARKER).write_bytes(ap.RUN_MARKER_BYTES)
+        self.stopped("AUTOPILOT_RUN_NOT_EMPTY", self.create)
+        self.stopped("AUTOPILOT_RUN_INVALID", self.inspect_journal)
+        self.stopped("AUTOPILOT_PATH_UNSAFE", lambda: ap.RunJournal.create(self.root / "missing/run", self.snapshot,
+                     self.policy, self.inputs, preflight=self.preflight, check=self.check))
+        self.assertFalse((self.root / "missing").exists())
+
+    def test_atomic_self_hash_and_reserved_metadata_slots(self):
+        real_replace, real_fsync = ap.os.replace, ap.os.fsync
+        events = []
+        def replace(src, dest):
+            self.assertEqual(events[-1], "fsync")
+            events.append(Path(dest).name)
+            return real_replace(src, dest)
+        def fsync(fd):
+            events.append("fsync")
+            return real_fsync(fd)
+        with mock.patch.object(ap.os, "replace", side_effect=replace), mock.patch.object(ap.os, "fsync", side_effect=fsync):
+            journal = self.create()
+            journal.checkpoint()
+        self.assertEqual(events, ["fsync", ap.RUN_MARKER, "fsync", "run.json", "fsync", "run.json"])
+        doc = self.inspect_journal()
+        self.assertEqual(doc["self_sha256"], ap.digest(ap.canonical({k: v for k, v in doc.items() if k != "self_sha256"})))
+        self.assertEqual(doc["counters"]["disk_bytes"], 2 * ap.RUN_LIMIT + len(ap.RUN_MARKER_BYTES))
+        self.assertEqual(doc["captured_on"], doc["started"][:10])
+        self.assertEqual(list(self.run.glob(".run-write-*")), [])
+        self.preflight.assert_called_once()
+
+    def test_real_identify_intake_lifecycle_persists_intent_counters_and_outcomes(self):
+        self.create()
+        self.add(1)
+        self.add(2)
+        self.mods[2] = None
+        before = tree(self.downloads), tree(self.mo2)
+        with mock.patch.object(pipeline.autonomy, "classify", wraps=pipeline.autonomy.classify) as classified:
+            ids = self.identify_stage()["document"]
+            identify_rel = self.journal.state["outcomes"][0]["evidence"]
+            def intake_stage(prefix):
+                active = self.inspect_journal()["active"]
+                self.assertEqual(active["stage"], "intake")
+                self.assertEqual(active["inputs"], [self.store.record(identify_rel)])
+                ap.intake_downloads(ids, self.adapter, self.store, prefix, self.journal.state["captured_on"], {})
+                return prefix + "/intake.json"
+            result = self.journal.perform("intake", intake_stage, inputs=[identify_rel])
+        self.assertEqual([r["status"] for r in result["document"]], ["IDENTIFIED", "CAPTURE_INVALID"])
+        doc = self.inspect_journal()
+        self.assertIsNone(doc["active"])
+        self.assertIsNone(doc["terminal"])
+        self.assertEqual([r["stage"] for r in doc["outcomes"]], ["identify", "intake"])
+        self.assertEqual([c.args[0].stage for c in classified.call_args_list], ["identify", "intake"])
+        self.assertEqual(doc["counters"]["network_requests"], 5)
+        for row in doc["outcomes"]:
+            self.assertEqual(row["report_sha256"], ap.digest(self.store.read(row["evidence"])))
+        self.assertEqual((tree(self.downloads), tree(self.mo2)), before)
+
+    def test_exception_and_stop_are_durable_no_progress_after_terminal(self):
+        journal = self.create()
+        exc = self.stopped("LOOKUP_FAILED", lambda: journal.perform("identify", mock.Mock(side_effect=ap.Stop("LOOKUP_FAILED", "DEFER", 4))))
+        self.assertEqual(exc.exit_code, 4)
+        doc = self.inspect_journal()
+        self.assertEqual((doc["terminal"], doc["outcomes"][0]["classification"]["kind"]), ("DEFER", "DEFER"))
+        self.assertIsNone(doc["active"])
+        never = mock.Mock()
+        self.stopped("AUTOPILOT_FINAL", lambda: journal.perform("identify", never))
+        never.assert_not_called()  # a DEFER is not permission for an ad-hoc in-memory retry
+
+    def test_unexpected_exception_becomes_classified_final_hard_stop(self):
+        journal = self.create()
+        self.stopped("AUTOPILOT_STAGE_EXCEPTION", lambda: journal.perform("capture", mock.Mock(side_effect=KeyError("synthetic"))))
+        doc = self.inspect_journal()
+        self.assertEqual(doc["terminal"], "HARD_STOP")
+        self.assertEqual(doc["outcomes"][0]["classification"]["kind"], "HARD_STOP")
+
+    def test_interruption_retains_active_and_original_manifest_binding(self):
+        journal = self.create()
+        self.store.put("manifest.json", b"original manifest", "acquire")
+        def interrupted(prefix):
+            active = self.inspect_journal()["active"]
+            self.assertEqual(active["stage"], "install")
+            self.assertEqual(active["inputs"], [self.store.record("manifest.json")])
+            raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            journal.perform("install", interrupted, inputs=["manifest.json"])
+        doc = self.inspect_journal()
+        self.assertEqual(doc["active"]["stage"], "install")
+        self.assertEqual(doc["outcomes"], [])
+        self.stopped("AUTOPILOT_INTENT_AMBIGUOUS", lambda: journal.begin("install"))
+        self.assertEqual(self.inspect_journal(), doc)
+
+    def test_guard_trips_after_stage_only_reserved_failure_checkpoint_is_written(self):
+        journal = self.create()
+        def operation(prefix):
+            self.check.side_effect = ap.Stop("FORMAL_SAVE_CHANGED")
+            return prefix + "/never.json"
+        self.stopped("AUTOPILOT_SAFETY_FACT", lambda: journal.perform("quarantine", operation))
+        doc = self.inspect_journal()
+        self.assertEqual(doc["terminal"], "HARD_STOP")
+        self.assertEqual(doc["outcomes"][0]["classification"]["reason"], "FACT:formal_save_changed")
+        self.assertEqual(doc["files"], [])
+
+    def test_failed_atomic_checkpoint_preserves_old_state_and_poisoned_instance(self):
+        journal = self.create()
+        before = (self.run / "run.json").read_bytes()
+        with mock.patch.object(ap.os, "replace", side_effect=OSError("synthetic replace failure")), self.assertRaises(OSError):
+            journal.begin("install")
+        self.assertEqual((self.run / "run.json").read_bytes(), before)
+        self.assertIsNone(self.inspect_journal()["active"])
+        self.stopped("AUTOPILOT_JOURNAL_UNUSABLE", journal.checkpoint)
+        self.stopped("AUTOPILOT_JOURNAL_UNUSABLE", lambda: journal.begin("identify"))
+        self.assertEqual(list(self.run.glob(".run-write-*")), [])
+
+    def test_checkpoint_refuses_external_run_change_and_inspection_detects_listed_drift(self):
+        journal = self.create()
+        self.store.put("listed.json", b"exact", "facts")
+        (self.run / "listed.json").write_bytes(b"other")
+        self.stopped("AUTOPILOT_FILE_CHANGED", self.inspect_journal)
+        (self.run / "listed.json").write_bytes(b"exact")
+        (self.run / "run.json").write_bytes(b"{}")
+        self.stopped("AUTOPILOT_RUN_CHANGED", journal.checkpoint)
+        self.stopped("AUTOPILOT_RUN_INVALID", self.inspect_journal)
+
+    def test_policy_consent_input_drift_and_rechecksummed_structural_corruption(self):
+        self.create()
+        saved = copy.deepcopy(self.snapshot)
+        self.snapshot["consent_sha256"] = "d" * 64
+        self.stopped("AUTOPILOT_INPUTS_CHANGED", self.inspect_journal)
+        self.snapshot = saved
+        self.inputs["trial"] = "Other"
+        self.stopped("AUTOPILOT_INPUTS_CHANGED", self.inspect_journal)
+        self.inputs["trial"] = "Synthetic"
+        original = json.loads((self.run / "run.json").read_bytes())
+        for change in (lambda d: d["counters"].update(network_requests=True),
+                       lambda d: d.update(attempt=1), lambda d: d.update(terminal="HARD_STOP"),
+                       lambda d: d.update(unknown="field"), lambda d: d.update(active={"bad": "intent"})):
+            doc = copy.deepcopy(original)
+            change(doc)
+            doc["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in doc.items() if k != "self_sha256"}))
+            (self.run / "run.json").write_bytes(ap.canonical(doc))
+            self.stopped("AUTOPILOT_RUN_INVALID", self.inspect_journal)
+
+    def test_hardware_command_lifecycle_is_bound_to_exact_command_and_output(self):
+        journal = self.create()
+        with mock.patch.object(modops, "read_gpus", return_value=[{"name": "Synthetic", "vram_bytes": 8 << 30}]), \
+                mock.patch.object(modops, "read_display", return_value={"width": 1920, "height": 1080, "refresh_hz": 60}), \
+                mock.patch.object(modops, "read_memory_bytes", return_value=16 << 30), \
+                mock.patch.object(modops, "read_cpu", return_value={"name": "Synthetic", "logical_cores": 4}), \
+                mock.patch.object(modops, "GAME_DATA", str(self.game_data)), \
+                mock.patch.object(modops.shutil, "disk_usage", return_value=mock.Mock(free=100 << 30)):
+            out = journal.perform("hardware", lambda prefix: ap.planning_command(self.store, "hardware", ["--mo2", str(self.mo2)],
+                                  prefix, prefix + "/hardware.json"))
+        doc = self.inspect_journal()
+        self.assertEqual(out["document"]["schema"], "modops.hardware.v1")
+        outcome = doc["outcomes"][0]
+        command = json.loads(self.store.read(outcome["evidence"]))
+        self.assertEqual(outcome["report_sha256"], ap.digest(self.store.read(command["report"])))
+        self.assertEqual(outcome["code"], "HARDWARE_COMPLETE")
+
+    def test_unknown_internal_status_and_old_evidence_cannot_advance(self):
+        journal = self.create()
+        self.store.json("old.json", [], "identify")
+        self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: journal.perform("identify", lambda prefix: "old.json"))
+        self.assertEqual(self.inspect_journal()["terminal"], "HARD_STOP")
+
+    def test_internal_tables_accept_captures_gates_facts_synthesis_and_refuse_unlisted(self):
+        self.create().begin("intake")
+        self.add()
+        rows = self.intake()
+        candidate = self.inspect(rows[0])
+        for stage, path in (("identify", "s1/identify.json"), ("intake", "s1/intake.json"),
+                            ("capture", "s1/captures/1.json"), ("gate", "s1/gates/nexus.1.10.1.json"),
+                            ("gate", "s1/gates/nexus.1.10.2.json"), ("facts", "s1/archive-facts/nexus.1.10.json")):
+            self.assertEqual(ap.internal_outcome(self.store, stage, path)["classification"]["kind"], "PASS")
+        req = exact_request(candidate["id"])
+        req["optional_categories"] = [ap.CATEGORY]
+        ap.synthesize_attempt(self.store, 1, req, [candidate], {candidate["id"]: rows[0]["requirements"]}, self.policy, "2026-10-07")
+        self.assertEqual(ap.internal_outcome(self.store, "synthesize", "a1/catalogue.json")["code"], "SYNTHESIS_COMPLETE")
+        bad = copy.deepcopy(rows)
+        bad[0]["status"] = "SURPRISE"
+        self.store.json("bad.json", bad, "intake")
+        self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.internal_outcome(self.store, "intake", "bad.json"))
+        for stage in ("quarantine", "resolve"):
+            self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.internal_outcome(self.store, stage, "bad.json"))
+        for stage in ("report", "unknown"):
+            self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: ap.internal_outcome(self.store, stage, "bad.json"))
+
+    def test_command_refusal_keeps_report_exit_and_classification_not_pipeline_exit(self):
+        journal = self.create()
+        def tools_open(argv):
+            report_path = Path(argv[argv.index("--report") + 1])
+            report = modops.StageReport("acquire-new-modlist")
+            report.add("TOOLS_RUNNING", "error", "synthetic", "MO2 open")
+            report_path.write_bytes(raw(report.to_json()))
+            return 1
+        self.stopped("TOOLS_RUNNING", lambda: journal.perform("acquire", lambda prefix:
+                     ap._command(self.store, "acquire", [], prefix, prefix + "/manifest.json",
+                                 main=tools_open, dispatch_check=self.check)))
+        doc = self.inspect_journal()
+        row = doc["outcomes"][0]
+        self.assertEqual((row["exit"], row["terminal"], row["classification"]["kind"]), (1, "DEFER", "HARD_STOP"))
+        command = json.loads(self.store.read(row["evidence"]))
+        self.assertEqual(row["report_sha256"], ap.digest(self.store.read(command["report"])))
+
+    def test_unknown_stop_label_cannot_create_an_unlisted_terminal(self):
+        journal = self.create()
+        self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: journal.perform("capture",
+                     mock.Mock(side_effect=ap.Stop("SURPRISE", "DEFER", 4))))
+        doc = self.inspect_journal()
+        self.assertEqual(doc["terminal"], "HARD_STOP")
+        self.assertEqual(doc["outcomes"][0]["classification"]["kind"], "HARD_STOP")
+
+    def test_r7_failure_table_refuses_audit_success_and_unlisted_defer_stops(self):
+        for terminal in ("TRIAL_INSTALLED_AUDITED", "TRIAL_INSTALLED_AUDIT_INCOMPLETE", "AUDIT_FINDINGS", "DEFER"):
+            with self.subTest(terminal=terminal):
+                self.run = self.root / ("failure-" + terminal)
+                journal = self.create()
+                self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: journal.perform("capture",
+                    mock.Mock(side_effect=ap.Stop(terminal, terminal, ap.TERMINAL_EXITS[terminal]))))
+                doc = self.inspect_journal()
+                row = doc["outcomes"][-1]
+                self.assertEqual((doc["terminal"], row["exit"], row["classification"]["kind"]),
+                                 ("HARD_STOP", 1, "HARD_STOP"))
+                self.assertIsNone(row["evidence"])
+
+    def test_counter_reset_poisons_checkpoint(self):
+        journal = self.create()
+        self.store.put("retained.json", b"exact", "facts")
+        before = (self.run / "run.json").read_bytes()
+        self.counters["disk_bytes"] -= 1
+        self.stopped("AUTOPILOT_RUN_CHANGED", journal.checkpoint)
+        self.assertEqual((self.run / "run.json").read_bytes(), before)
+        self.assertEqual(self.inspect_journal()["files"][0]["path"], "retained.json")
+
+    def test_removed_file_record_poisons_checkpoint_without_changing_durable_bytes(self):
+        journal = self.create()
+        self.store.put("retained.json", b"exact", "facts")
+        self.store.put("second.json", b"other", "facts")
+        before = (self.run / "run.json").read_bytes()
+        self.files.pop(0)
+        self.stopped("AUTOPILOT_RUN_CHANGED", journal.checkpoint)
+        self.assertEqual((self.run / "run.json").read_bytes(), before)
+        self.assertEqual([row["path"] for row in self.inspect_journal()["files"]], ["retained.json", "second.json"])
+        self.stopped("AUTOPILOT_JOURNAL_UNUSABLE", journal.checkpoint)
+        self.assertEqual((self.run / "run.json").read_bytes(), before)
+
+    def test_changed_bound_policy_rejected_without_writes(self):
+        self.create()
+        before = tree(self.run)
+        self.policy["owner_pins"] = {"another.feature": "keep"}
+        self.snapshot["policy_sha256"] = ap.digest(ap.canonical(self.policy))
+        self.stopped("AUTOPILOT_INPUTS_CHANGED", self.inspect_journal)
+        self.assertEqual(tree(self.run), before)
+
+    def test_internal_gate_lookup_failure_defers_not_excludes(self):
+        self.create()
+        self.store.json("lookup.json", {"verdict": "EXCLUDE", "stage": "identity", "reasons": ["LOOKUP_FAILED"], "facts": {}}, "gate")
+        exc = self.stopped("LOOKUP_FAILED", lambda: ap.internal_outcome(self.store, "gate", "lookup.json"))
+        self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+
+    def test_monotonic_ledger_binding_persisted_and_no_reset(self):
+        journal = self.create()
+        sources, reqs = self.candidates(3, unknown=[2])
+        req = ap.planning_request(self.hw, self.policy, self.counters,
+                                 ap.default_plugin_slots(self.game_data, self.check), "1.6.1170", [c["id"] for c in sources])
+        cat = ap.synthesize_attempt(self.store, 1, req, sources, reqs, self.policy, "2026-10-07")
+        resolved = ap.resolve_candidates(self.store, cat, req, {}, "a1")
+        journal.bind_resolution("a1/resolution.json")
+        binding = self.inspect_journal()["ledger"]
+        self.assertEqual(binding["sha256"], resolved["ledger"]["sha256"])
+        self.assertEqual(binding["inputs_sha256"], resolved["ledger"]["inputs_sha256"])
+        removed = copy.deepcopy(resolved)
+        ledger = removed["ledger"]
+        ledger.update(entries=[], snapshots=[])
+        ledger["sha256"] = ap.digest(ap.canonical({"schema": pipeline.autonomy.LEDGER_SCHEMA,
+                                                  "inputs_sha256": ledger["inputs_sha256"], "entries": []}))
+        self.store.json("reset.json", removed, "resolve")
+        self.stopped("AUTOPILOT_LEDGER_INVALID", lambda: journal.bind_resolution("reset.json"))
+        self.assertEqual(self.inspect_journal()["ledger"], binding)
+
+
+class DriverTests(TrialFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # One real full pipeline for assertions about already-recorded artifacts.
+        # Live interruption/mutation tests below still execute their own pipeline.
+        f = cls()
+        f.class_fixture = True
+        f.setUp()
+        try:
+            f.add(1)
+            f.add(2)
+            f.protected_before = tree(f.downloads), tree(f.mo2 / "profiles/Existing"), tree(f.game_data)
+            driver = f.build()
+            f.planning_stages = []
+            original = modops.plan_new_modlist
+            def planned(*args, **kwargs):
+                f.planning_stages.append(f.inspect_journal()["active"]["stage"])
+                return original(*args, **kwargs)
+            with mock.patch.object(modops, "plan_new_modlist", side_effect=planned):
+                f.result = driver.run()
+            f.prepared_tree = tree(f.run), tree(f.mo2)
+            cls.prepared = f
+        finally:
+            # Restore all process/provider/tool patches now, not after the class.
+            # Only the synthetic files remain alive through addClassCleanup.
+            if not f.doCleanups():
+                raise AssertionError("prepared driver fixture cleanup failed")
+
+    def prepared_copy(self):
+        return self.copy_prepared(self.prepared)
+
+    create = JournalTests.create
+    durable_wire = JournalTests.durable_wire
+    inspect_journal = JournalTests.inspect_journal
+
+    def setUp(self):
+        super().setUp()
+        self.preflight = mock.Mock()
+        self.inputs = {"downloads": str(self.downloads), "target": str(self.mo2), "trial": "Synthetic", "runtime": "1.6.1170"}
+        self.dispatches = []
+        for patch in (mock.patch.object(modops, "read_gpus", return_value=[{"name": "Synthetic", "vram_bytes": 8 << 30}]),
+                      mock.patch.object(modops, "read_display", return_value={"width": 1920, "height": 1080, "refresh_hz": 60}),
+                      mock.patch.object(modops, "read_memory_bytes", return_value=16 << 30),
+                      mock.patch.object(modops, "read_cpu", return_value={"name": "Synthetic", "logical_cores": 4}),
+                      mock.patch.object(modops, "GAME_DATA", str(self.game_data)),
+                      mock.patch.object(modops.shutil, "disk_usage", return_value=mock.Mock(free=100 << 30))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def build(self, **kwargs):
+        from test_modops_autonomy_supply import runner
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        self.snapshot = {"policy_sha256": ap.digest(ap.canonical(self.policy)), "consent_sha256": "c" * 64,
+                         "code_paths": {k: {"honoured": True, "reason": "synthetic"}
+                                        for k in ("autopilot", "automated_review", "network_capture")}}
+        self.create()
+        def main(argv):
+            current = self.inspect_journal()
+            self.assertIsNotNone(current["active"])
+            self.assertEqual(len(current["outcomes"]) + 1, current["active"]["sequence"])
+            self.dispatches.append((current["active"]["stage"], argv))
+            return modops.main(argv)
+        options = {"before_mutation": self.before, "owner_active": self.active, "query_once": self.durable_wire,
+                   "wait": self.wait, "runner": runner(), "main": main}
+        options.update(kwargs)
+        self.driver = ap.DownloadsDriver(self.journal, self.policy, self.game_data, **options)
+        return self.driver
+
+    def test_full_fresh_driver_durable_edges_exact_plan_manifest_receipt_and_protection(self):
+        f = self.prepared
+        self.prepared_copy()
+        before = f.protected_before
+        driver, result = f.driver, f.result
+        # One planner command; acquire/install independently revalidate it.
+        self.assertEqual(f.planning_stages, ["plan", "acquire", "install"])
+        self.assertEqual((result["terminal"], result["exit"]), ("TRIAL_INSTALLED_AUDITED", 0))
+        doc = self.inspect_journal()
+        stages = [r["stage"] for r in doc["outcomes"]]
+        self.assertEqual(stages, ["hardware", "identify", "capture", "capture", "intake"] +
+                         ["quarantine", "gate", "gate", "facts"] * 2 +
+                         ["synthesize", "resolve", "synthesize", "plan", "acquire", "install", "audit"])
+        self.assertEqual([stage for stage, _ in f.dispatches], ["hardware", "plan", "acquire", "install", "audit"])
+        self.assertEqual((doc["counters"]["attempts"], doc["counters"]["network_requests"]), (2, 6))
+        self.assertEqual(doc["counters"]["download_bytes"], 0)
+        self.assertIsNone(doc["active"])
+        for row in doc["outcomes"]:
+            self.assertEqual(row["classification"]["kind"], "PASS")
+            self.assertTrue(row["evidence"].startswith(f"stages/{row['sequence']:05d}-{row['stage']}/"))
+        plan, manifest, receipt = (driver.document(result[k]) for k in ("plan", "manifest", "receipt"))
+        self.assertEqual(plan["install_order"], ["nexus.1.10", "nexus.2.20"])
+        self.assertEqual(receipt["manifest"]["sha256"], ap.digest(self.store.read(result["manifest"])))
+        self.assertEqual(receipt["plan"]["sha256"], ap.digest(self.store.read(result["plan"])))
+        self.assertEqual([i["origin"] for i in manifest["items"]], ["local", "local"])
+        self.assertEqual(receipt["inputs"], plan["inputs"])
+        self.assertFalse(receipt["accepted"])
+        self.assertFalse(receipt["runtime_ready"])
+        self.assertEqual((tree(f.downloads), tree(f.mo2 / "profiles/Existing"), tree(f.game_data)), before)
+        before = tree(f.run), tree(f.mo2)
+        self.stopped("AUTOPILOT_FINAL", driver.run)
+        self.assertEqual((tree(f.run), tree(f.mo2)), before)
+
+    def test_plugin_trial_has_durable_audit_incomplete_not_runtime_pass(self):
+        self.add(members={"One.esp": plugin()})
+        result = self.build().run()
+        self.assertEqual((result["terminal"], result["exit"]), ("TRIAL_INSTALLED_AUDIT_INCOMPLETE", 3))
+        last = self.inspect_journal()["outcomes"][-1]
+        self.assertEqual((last["exit"], last["classification"]["kind"]), (3, "FAIL"))
+
+    def test_unidentified_duplicate_capture_invalid_and_code_archives_remain_reportable(self):
+        path = self.add(1)
+        (self.downloads / "duplicate.zip").write_bytes(path.read_bytes())
+        unknown = self.add(2)
+        del self.hits[supply.hash_archive(unknown)["md5"]]
+        self.add(3)
+        self.mods[3] = None
+        self.add(4, members={"scripts/excluded.pex": b"not executed"})
+        before = tree(self.downloads)
+        driver = self.build()
+        result = driver.run()
+        rows = driver.document(result["intake"])
+        self.assertEqual([r["status"] for r in rows], ["IDENTIFIED", "NOT_FOUND", "CAPTURE_INVALID", "IDENTIFIED", "DUPLICATE_ARCHIVE"])
+        self.assertEqual(driver.document(result["plan"])["install_order"], ["nexus.1.10"])
+        resolution = driver.document(result["resolution"])
+        self.assertEqual([(r["mod"], r["reason"]) for r in resolution["ledger"]["entries"]], [("nexus.4.40", "CODE_CONTENT")])
+        self.assertEqual(self.inspect_journal()["ledger"]["sha256"], resolution["ledger"]["sha256"])
+        invalid_sha = supply.hash_archive(self.downloads / "3-30.zip")["sha256"]
+        self.assertFalse((self.run / "q" / invalid_sha).exists())
+        quarantines = [driver.document(row["evidence"]) for row in self.inspect_journal()["outcomes"]
+                       if row["stage"] == "quarantine" and row["evidence"] is not None]
+        self.assertTrue(quarantines)  # the real driver did quarantine eligible archives
+        self.assertNotIn(invalid_sha, [row["sha256"] for row in quarantines])
+        self.assertEqual(tree(self.downloads), before)
+
+    def test_threat_deletes_only_disposable_copy_with_valid_listed_history(self):
+        from test_modops_autonomy_supply import runner, scan_record
+        path = self.add()
+        sha = supply.hash_archive(path)["sha256"]
+        before = tree(self.downloads), tree(self.mo2)
+        driver = self.build(runner=runner(scan_record(exit_code=2, reason="NONZERO_EXIT", threats=["Synthetic.Test"])))
+        self.stopped("NOTHING_ELIGIBLE", driver.run)
+        doc = self.inspect_journal()
+        self.assertEqual(doc["terminal"], "NOTHING_ELIGIBLE")
+        self.assertFalse((self.run / "q" / sha / path.name).exists())
+        ledger = driver.document(doc["ledger"]["resolution"])["ledger"]
+        self.assertEqual(ledger["entries"][0]["reason"], "THREAT")
+        self.assertEqual((tree(self.downloads), tree(self.mo2)), before)
+        self.assertEqual([s for s, _ in self.dispatches], ["hardware"])
+
+    def test_unpinned_overlap_tie_excludes_all_and_never_plans(self):
+        for mid in (1, 2):
+            self.add(mid, members={"textures/shared.dds": str(mid).encode()})
+        driver = self.build()
+        self.stopped("NOTHING_ELIGIBLE", driver.run)
+        doc = self.inspect_journal()
+        self.assertEqual(doc["counters"]["exclusions"], 2)
+        resolved = driver.document(doc["ledger"]["resolution"])
+        self.assertEqual([e["reason"] for e in resolved["ledger"]["entries"]], ["TIE_UNPINNED"] * 2)
+        self.assertEqual(len(resolved["ledger"]["snapshots"]), 2)
+        self.assertEqual(doc["outcomes"][-1]["evidence"], doc["ledger"]["resolution"])
+        self.assertEqual([s for s, _ in self.dispatches], ["hardware"])
+
+    def test_owner_pin_keeps_only_conflict_free_selection(self):
+        self.pins(1)
+        for mid in (1, 2):
+            self.add(mid, members={"textures/shared.dds": str(mid).encode()})
+        driver = self.build()
+        result = driver.run()
+        self.assertEqual(driver.document(result["plan"])["install_order"], ["nexus.1.10"])
+        self.assertEqual(driver.document(result["resolution"])["ledger"]["entries"][0]["reason"], "CONFLICT_WITH_OWNER_PIN")
+
+    def test_contradictory_pins_are_terminal_before_second_synthesis_or_plan(self):
+        self.pins(1, 2)
+        for mid in (1, 2):
+            self.add(mid, members={"textures/shared.dds": str(mid).encode()})
+        self.stopped("PINS_CONTRADICT", self.build().run)
+        doc = self.inspect_journal()
+        self.assertEqual((doc["terminal"], doc["counters"]["attempts"]), ("PINS_CONTRADICT", 1))
+        self.assertEqual([s for s, _ in self.dispatches], ["hardware"])
+
+    def test_empty_downloads_terminal_durable_without_invalid_empty_request(self):
+        self.stopped("NOTHING_ELIGIBLE", self.build().run)
+        doc = self.inspect_journal()
+        self.assertEqual(doc["terminal"], "NOTHING_ELIGIBLE")
+        self.assertEqual(doc["counters"]["attempts"], 0)
+        self.assertFalse(any(r["path"].endswith("request.json") for r in doc["files"]))
+
+    def test_network_defer_durable_at_capture_not_a_candidate_exclusion(self):
+        self.add()
+        driver = self.build()
+        error = modops.ModopsError("NEXUS_RATE_LIMIT", "synthetic")
+        error.response_bytes = 0
+        original = driver.adapter.query_once
+        def wire(query, variables, **kw):
+            if "modFiles(" in query:
+                raise error
+            return original(query, variables, **kw)
+        driver.adapter.query_once = wire
+        self.stopped("LOOKUP_FAILED", driver.run)
+        doc = self.inspect_journal()
+        self.assertEqual((doc["stage"], doc["terminal"], doc["counters"]["network_requests"]), ("capture", "DEFER", 3))
+        self.assertEqual(doc["outcomes"][-1]["classification"]["kind"], "DEFER")
+        self.wait.assert_not_called()
+        self.stopped("AUTOPILOT_FINAL", driver.run)  # resume remains a separate unimplemented operation
+
+    def test_quarantine_protection_failure_prevents_copy_and_is_classified(self):
+        self.add()
+        self.before.side_effect = ap.Stop("FORMAL_SAVE_CHANGED")
+        self.stopped("AUTOPILOT_SAFETY_FACT", self.build().run)
+        doc = self.inspect_journal()
+        self.assertEqual(doc["stage"], "quarantine")
+        self.assertEqual(doc["outcomes"][-1]["classification"]["reason"], "FACT:formal_save_changed")
+        self.assertFalse((self.run / "q").exists())
+
+    def test_partial_run_and_missing_guard_cannot_be_reentered(self):
+        driver = self.build()
+        before = tree(self.run)
+        self.stopped("AUTOPILOT_GUARD_MISSING", lambda: ap.DownloadsDriver(self.journal, self.policy, self.game_data,
+                     before_mutation=None, owner_active=self.active))
+        self.assertEqual(tree(self.run), before)
+        self.journal.begin("identify")
+        before = tree(self.run)
+        self.stopped("AUTOPILOT_INTENT_AMBIGUOUS", driver.run)
+        self.assertEqual(tree(self.run), before)
+        self.assertEqual(self.dispatches, [])
+
+    def test_synthesis_row_drift_is_rejected_before_plan(self):
+        self.add()
+        driver = self.build()
+        original = syn.synthesize
+        calls = []
+        def changed(*args, **kwargs):
+            result = original(*args, **kwargs)
+            calls.append(1)
+            if len(calls) == 2:
+                doc = syn.decode(result)
+                doc["candidates"][0]["resources"]["disk_mib"] += 1
+                result = ap.canonical(doc)
+            return result
+        with mock.patch.object(syn, "synthesize", side_effect=changed):
+            self.stopped("AUTOPILOT_SYNTHESIS_CHANGED", driver.run)
+        self.assertEqual(self.inspect_journal()["terminal"], "HARD_STOP")
+        self.assertEqual([s for s, _ in self.dispatches], ["hardware"])
+
+    def test_selected_mismatch_rejected_before_acquire(self):
+        self.add()
+        driver = self.build()
+        original = modops.plan_new_modlist
+        def changed(*args, **kwargs):
+            doc = original(*args, **kwargs)
+            doc.update(install_order=[], selected=[])
+            return doc
+        with mock.patch.object(modops, "plan_new_modlist", side_effect=changed):
+            self.stopped("AUTOPILOT_SELECTION_CHANGED", driver.run)
+        self.assertEqual(self.inspect_journal()["terminal"], "HARD_STOP")
+        self.assertEqual([s for s, _ in self.dispatches], ["hardware", "plan"])
+
+    def test_interrupted_install_retains_exact_original_inputs_no_automatic_replay(self):
+        self.add()
+        driver = self.build()
+        with mock.patch.object(modops, "ni_stage", side_effect=KeyboardInterrupt()), \
+                mock.patch.object(modops, "ni_after_failure"), self.assertRaises(KeyboardInterrupt):
+            driver.run()
+        doc = self.inspect_journal()
+        self.assertEqual(doc["active"]["stage"], "install")
+        refs = {r["path"]: r for r in doc["active"]["inputs"]}
+        acquired = driver.document(doc["outcomes"][-1]["evidence"])
+        self.assertEqual(refs[acquired["artifact"]], self.store.record(acquired["artifact"]))
+        journals = list(self.mo2.glob("modops/new-installs/*/attempt-*/journal.jsonl"))
+        self.assertEqual(len(journals), 1)
+        self.assertEqual([json.loads(line)["event"] for line in journals[0].read_text().splitlines()], ["BEGIN"])
+        before = tree(self.mo2), tree(self.run)
+        self.stopped("AUTOPILOT_INTENT_AMBIGUOUS", driver.run)
+        self.assertEqual((tree(self.mo2), tree(self.run)), before)
+
+    def test_disk_cap_before_command_dispatch_is_durable(self):
+        self.add()
+        driver = self.build()
+        self.store.charge(self.policy["caps"]["disk_bytes"] - self.counters["disk_bytes"])
+        self.stopped("CAP_REACHED", driver.run)
+        doc = self.inspect_journal()
+        self.assertEqual((doc["stage"], doc["terminal"]), ("hardware", "CAP_REACHED"))
+        self.assertEqual(self.dispatches, [])
+        self.assertFalse((self.run / "q").exists())
+
+    def test_guard_stop_during_hash_is_durable_without_transport_or_quarantine(self):
+        self.add()
+        driver = self.build()
+        original = ap.hash_download
+        def stopped(*args, **kwargs):
+            self.check.side_effect = ap.Stop("STOPPED", "STOPPED", 3)
+            return original(*args, **kwargs)
+        with mock.patch.object(ap, "hash_download", side_effect=stopped):
+            self.stopped("STOPPED", driver.run)
+        doc = self.inspect_journal()
+        self.assertEqual((doc["stage"], doc["terminal"]), ("identify", "STOPPED"))
+        self.assertEqual(doc["counters"]["network_requests"], 0)
+        self.assertFalse((self.run / "q").exists())
+
+    def test_actual_install_tools_refusal_remains_defer_without_install(self):
+        self.add()
+        driver = self.build()
+        def closed(*args, **kwargs):
+            if self.journal.state["active"]["stage"] == "install":
+                raise modops.ModopsError("TOOLS_RUNNING", "synthetic")
+        before = tree(self.mo2)
+        with mock.patch.object(modops, "require_tools_closed", side_effect=closed):
+            self.stopped("TOOLS_RUNNING", driver.run)
+        doc = self.inspect_journal()
+        self.assertEqual((doc["stage"], doc["terminal"]), ("install", "DEFER"))
+        self.assertEqual((doc["outcomes"][-1]["exit"], doc["outcomes"][-1]["classification"]["kind"]), (1, "HARD_STOP"))
+        self.assertEqual(tree(self.mo2), before)
+
+    def test_manifest_postvalidation_failure_never_records_acquire_success(self):
+        self.add()
+        driver = self.build()
+        with mock.patch.object(ap.TrialStages, "verify_manifest", side_effect=ap.Stop("AUTOPILOT_EVIDENCE_INVALID")):
+            self.stopped("AUTOPILOT_EVIDENCE_INVALID", driver.run)
+        doc = self.inspect_journal()
+        self.assertEqual((doc["stage"], doc["terminal"]), ("acquire", "HARD_STOP"))
+        self.assertEqual(doc["outcomes"][-1]["classification"]["kind"], "HARD_STOP")
+        self.assertNotIn("install", [s for s, _ in self.dispatches])
+
+    def test_over_budget_stops_at_resolution_no_second_synthesis_or_plan(self):
+        for mid in (1, 2, 3):
+            self.add(mid)
+        driver = self.build()
+        original = ap.planning_request
+        def limited(*args, **kwargs):
+            req = original(*args, **kwargs)
+            req["budgets"]["disk_mib"] = 2  # each row=1; total=3
+            return req
+        with mock.patch.object(ap, "planning_request", side_effect=limited):
+            exc = self.stopped("OVER_BUDGET", driver.run)
+        self.assertEqual(exc.details["over_budget"], [{"key": "disk_mib", "total": 3, "budget": 2}])
+        doc = self.inspect_journal()
+        self.assertEqual((doc["stage"], doc["terminal"], doc["counters"]["attempts"]), ("resolve", "OVER_BUDGET", 1))
+        self.assertEqual(doc["counters"]["exclusions"], 0)
+        self.assertEqual(doc["ledger"]["resolution"], doc["outcomes"][-1]["evidence"])
+        self.assertEqual([s for s, _ in self.dispatches], ["hardware"])
+
+    def test_quarantine_table_rejects_changed_copy_and_unbound_marker(self):
+        self.prepared_copy()
+        out = next(r for r in self.inspect_journal()["outcomes"] if r["stage"] == "quarantine")
+        rel = out["evidence"]
+        doc = json.loads(self.store.read(rel))
+        self.assertEqual(ap.internal_outcome(self.store, "quarantine", rel)["code"], "QUARANTINE_COMPLETE")
+        self.store.path(doc["archive"]).write_bytes(b"changed disposable archive")
+        self.stopped("ARCHIVE_CHANGED", lambda: ap.internal_outcome(self.store, "quarantine", rel))
+        # Listed history remains inspectable; archive bytes are deliberately disposable.
+        self.assertEqual(self.inspect_journal()["terminal"], "TRIAL_INSTALLED_AUDITED")
+        self.store.path(doc["marker"]).write_bytes(b"changed marker")
+        self.stopped("AUTOPILOT_FILE_CHANGED", self.inspect_journal)
+
+    def test_each_ledger_update_is_bound_before_next_exclusion(self):
+        self.add(1, members={"scripts/one.pex": b"excluded"})
+        self.add(2, members={"scripts/two.pex": b"excluded"})
+        self.add(3)
+        driver = self.build()
+        original = self.journal.bind_resolution
+        observed = []
+        def bound(rel):
+            original(rel)
+            doc = self.inspect_journal()
+            self.assertEqual(doc["active"]["stage"], "resolve")
+            self.assertEqual(doc["ledger"]["resolution"], rel)
+            observed.append(len(driver.document(rel)["ledger"]["entries"]))
+        with mock.patch.object(self.journal, "bind_resolution", side_effect=bound):
+            driver.run()
+        self.assertEqual(observed, [1, 2, 2])
+
+
+class ProtectionFixture(TrialFixture):
+    create = JournalTests.create
+    durable_wire = JournalTests.durable_wire
+    inspect_journal = JournalTests.inspect_journal
+    build = DriverTests.build
+
+    def setUp(self):
+        super().setUp()
+        self.preflight = mock.Mock()
+        self.inputs = {"downloads": str(self.downloads), "target": str(self.mo2), "trial": "Synthetic", "runtime": "1.6.1170"}
+        self.dispatches = []
+        self.toolkit = self.root / "toolkit"
+        self.toolkit.mkdir()
+        self.local = self.root / "local"
+        self.local.mkdir()
+        self.baseline = self.toolkit / "private-evidence/project-final/runtime-preflight/FORMAL-SAVES.json"
+        self.saves = self.root / "formal-saves"
+        self.saves.mkdir()
+        self.save = self.saves / "formal.ess"
+        self.save.write_bytes(b"synthetic formal save: never a real save")
+        (self.mo2 / "ModOrganizer.ini").write_text("[General]\ngamePath=" + str(self.game_data.parent) + "\n", encoding="utf-8")
+        self.process = mock.Mock(return_value=mock.Mock(stdout='"python.exe","1234","Console","1","100 K"\n'))
+        def snapshot():
+            return {"policy_sha256": ap.digest(ap.canonical(self.policy)), "consent_sha256": "c" * 64,
+                    "code_paths": {k: {"honoured": True, "reason": "synthetic"}
+                                   for k in ("autopilot", "automated_review", "network_capture")}}
+        for patch in (mock.patch.object(pipeline.autonomy, "status", side_effect=snapshot),
+                      mock.patch.object(pipeline.autonomy, "__file__", str(self.toolkit / "tools/autonomy.py")),
+                      mock.patch.object(modops, "FORMAL_BASELINE", self.baseline),
+                      mock.patch.object(modops, "DEFAULT_MO2", str(self.mo2)),
+                      mock.patch.object(modops, "GAME_DATA", str(self.game_data)),
+                      mock.patch.object(modops, "documents_dir", return_value=self.root / "documents"),
+                      mock.patch.dict(ap.os.environ, {"LOCALAPPDATA": str(self.local)}),
+                      mock.patch.object(ap.subprocess, "run", self.process),
+                      mock.patch.object(modops, "read_gpus", return_value=[{"name": "Synthetic", "vram_bytes": 8 << 30}]),
+                      mock.patch.object(modops, "read_display", return_value={"width": 1920, "height": 1080, "refresh_hz": 60}),
+                      mock.patch.object(modops, "read_memory_bytes", return_value=16 << 30),
+                      mock.patch.object(modops, "read_cpu", return_value={"name": "Synthetic", "logical_cores": 4}),
+                      mock.patch.object(modops.shutil, "disk_usage", return_value=mock.Mock(free=100 << 30))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def baseline_doc(self):
+        return {"roots": [str(self.saves)], "count": 1, "files": [
+            {"path": str(self.save), "bytes": self.save.stat().st_size, "sha256": ap.digest(self.save.read_bytes()).upper()}]}
+
+    def configure_baseline(self, value=None, *, bom=False):
+        self.baseline.parent.mkdir(parents=True, exist_ok=True)
+        self.baseline.write_bytes((b"\xef\xbb\xbf" if bom else b"") + ap.canonical(value if value is not None else self.baseline_doc()))
+
+    def inspect_preflight(self, **kwargs):
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        return ap.DownloadsPreflight.inspect(kwargs.pop("run", self.run), kwargs.pop("downloads", self.downloads),
+                                            kwargs.pop("target", self.mo2), "Synthetic", "1.6.1170", **kwargs)
+
+    def guarded_driver(self):
+        p = self.inspect_preflight()
+        self.check.side_effect = p.check
+        return p, self.build(before_mutation=p.before_mutation, owner_active=p.owner_active, completion_check=p.completion)
+
+
+class PreflightTests(ProtectionFixture):
+    def test_root_guard_resolves_once_per_distinct_root_without_pairwise_filesystem_reads(self):
+        p = self.inspect_preflight()
+        roots = {p.run, p.downloads, p.target, *(path for _, path in p.protected)}
+        with mock.patch.object(ap, "checked_path", wraps=ap.checked_path) as checked, \
+                mock.patch.object(modops, "_acq_within", side_effect=AssertionError("roots already checked/resolved")):
+            p.root_check()
+        calls = [(call.args[0], call.kwargs) for call in checked.call_args_list]
+        self.assertEqual(len(calls), len(roots) + 3)
+        self.assertEqual(calls[:len(roots)], [(path, {"absent": path not in (p.downloads, p.target)})
+                         for path in dict.fromkeys([p.run, p.downloads, p.target, *(path for _, path in p.protected)])])
+        self.assertEqual(calls[len(roots):], [(p.target / part, {"absent": True}) for part in ("mods", "modops", "profiles")])
+
+    def test_root_guard_never_reuses_filesystem_observations_across_calls(self):
+        p = self.inspect_preflight()
+        p.root_check()
+        hidden = self.root / "preserved-downloads"
+        self.downloads.rename(hidden)
+        try:
+            self.stopped("AUTOPILOT_PATH_UNSAFE", p.root_check)
+        finally:
+            hidden.rename(self.downloads)
+        original, ident = modops._acq_is_link, self.downloads.stat().st_ino
+        with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == ident or original(st)):
+            self.stopped("AUTOPILOT_PATH_UNSAFE", p.root_check)
+        p.root_check()
+        with mock.patch.object(modops, "ni_named_roots", side_effect=modops.ModopsError("PLAN_PATH_UNSUPPORTED", "synthetic namespace drift")):
+            with self.assertRaises(modops.ModopsError) as caught:
+                p.root_check()
+        self.assertEqual(caught.exception.code, "PLAN_PATH_UNSUPPORTED")
+
+    def test_root_guard_containment_uses_component_boundaries_and_canonical_case(self):
+        p = self.inspect_preflight()
+        # A lexical prefix is NOT ancestry, including absent protected roots.
+        p.protected.append(("lookalike", self.root / "run-other"))
+        p.root_check()
+        p.protected.append(("same root", Path(str(self.run).upper())))
+        self.stopped("AUTOPILOT_ROOT_OVERLAP", p.root_check)
+
+    def test_single_snapshot_readonly_bundle_roots_game_and_pinned_tool(self):
+        before = tree(self.root)
+        with mock.patch.object(pipeline.autonomy, "status", wraps=pipeline.autonomy.status) as snapshot:
+            p = self.inspect_preflight()
+        snapshot.assert_called_once_with()
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual(p.game_data, self.game_data)
+        self.assertEqual(p.formal.last["status"], "NOT_CONFIGURED")
+        self.assertEqual(p.defaults["counts"]["full_plugins"], len(modops.BASE_MASTERS))
+        modops._seven_zip_download.assert_not_called()
+        self.assertFalse((self.mo2 / "modops").exists())
+        self.process.assert_called_with(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                                        check=True, timeout=5, shell=False)
+
+    def test_disabled_reports_all_reasons_without_touching_paths(self):
+        snapshot = {"code_paths": {k: {"honoured": False, "reason": "CODE_PATH_DISABLED"}
+                                   for k in ("autopilot", "automated_review", "network_capture")}}
+        before = tree(self.root)
+        with mock.patch.object(pipeline.autonomy, "status", return_value=snapshot):
+            exc = self.stopped("AUTONOMY_DISABLED", lambda: self.inspect_preflight(run=self.root / "missing/run"))
+        self.assertEqual(set(exc.details), set(snapshot["code_paths"]))
+        self.assertEqual(tree(self.root), before)
+        self.process.assert_not_called()
+
+    def test_policy_routes_pins_and_attempts_refuse_before_writes(self):
+        for field, value, code in (("owner_pins", {"autopilot.bad": "keep"}, "PIN_INVALID"),
+                                   ("acquisition", dict(self.policy["acquisition"], routes=["nexus_premium"]), "ROUTE_WOULD_FETCH"),
+                                   ("caps", dict(self.policy["caps"], attempts=1), "POLICY_ATTEMPTS_TOO_LOW")):
+            original = self.policy[field]
+            self.policy[field] = value
+            (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+            before = tree(self.root)
+            self.stopped(code, self.inspect_preflight)
+            self.assertEqual(tree(self.root), before)
+            self.policy[field] = original
+        self.process.assert_not_called()
+
+    def test_tool_missing_and_unknown_game_refuse_without_bootstrap(self):
+        with mock.patch.object(modops, "_seven_zip_managed_valid", return_value=None):
+            self.stopped("TOOL_MISSING", self.inspect_preflight)
+        modops._seven_zip_download.assert_not_called()
+        (self.mo2 / "ModOrganizer.ini").write_bytes(b"[General]\n")
+        self.stopped("AUTOPILOT_GAME_UNKNOWN", self.inspect_preflight)
+        self.assertEqual(tree(self.run), [])
+
+    def test_run_overlap_protected_ancestry_and_nonempty_refused(self):
+        self.configure_baseline()
+        for parent in (self.downloads, self.mo2, self.game_data, self.toolkit, self.saves):
+            with self.subTest(parent=parent):
+                self.stopped("AUTOPILOT_ROOT_OVERLAP", lambda: self.inspect_preflight(run=parent / "run"))
+                self.assertFalse((parent / "run").exists())
+        inferred = self.root / "other-mo2"
+        inferred.mkdir()
+        (inferred / "ModOrganizer.ini").write_bytes(b"fixture")
+        exc = self.stopped("AUTOPILOT_PREFLIGHT_INVALID", lambda: self.inspect_preflight(run=inferred / "run"))
+        self.assertEqual(exc.details["cause"], "AUTOPILOT_OUTPUT_IN_TARGET")
+        (self.run / "unrelated").write_bytes(b"keep")
+        before = tree(self.run)
+        self.stopped("AUTOPILOT_RUN_NOT_EMPTY", self.inspect_preflight)
+        self.assertEqual(tree(self.run), before)
+
+    def test_reparse_ancestor_and_namespace_spelling_are_checked_before_resolution(self):
+        link = self.root / "alias"
+        link.mkdir()
+        original = modops._acq_is_link
+        ident = link.stat().st_ino
+        with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == ident or original(st)):
+            self.stopped("AUTOPILOT_PATH_UNSAFE", lambda: self.inspect_preflight(run=link / "new"))
+        for text in (str(self.root / "trailing. "), str(self.run) + ":ads", "\\\\?\\" + str(self.run)):
+            with self.subTest(text=text), self.assertRaises((ap.Stop, modops.ModopsError)):
+                self.inspect_preflight(run=text)
+        self.assertEqual(tree(link), [])
+
+    def test_process_activity_and_unreadable_or_malformed_observation_fail_closed(self):
+        self.process.return_value.stdout = '"ModOrganizer.exe","888","Console","1","100 K"\n'
+        exc = self.stopped("NO_OBSERVATION_OWNER_ACTIVE", self.inspect_preflight)
+        self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+        for output in ("", "garbage", '"SkyrimSE.exe","not a PID","x","1","0"'):
+            self.process.return_value.stdout = output
+            self.stopped("AUTOPILOT_PROCESS_CHECK_FAILED", self.inspect_preflight)
+        self.process.side_effect = ap.subprocess.TimeoutExpired("tasklist", 5)
+        self.stopped("AUTOPILOT_PROCESS_CHECK_FAILED", self.inspect_preflight)
+        self.assertEqual(tree(self.run), [])
+
+    def test_stop_files_checked_before_processes_and_modlist_drift_defers(self):
+        (self.run / "STOP").write_bytes(b"")
+        self.stopped("STOPPED", self.inspect_preflight)
+        self.process.assert_not_called()
+        (self.run / "STOP").unlink()
+        p = self.inspect_preflight()
+        p.launcher_stop.parent.mkdir()
+        p.launcher_stop.write_bytes(b"")
+        self.stopped("STOPPED", p.check)
+        p.launcher_stop.unlink()
+        path = self.mo2 / "profiles/Existing/modlist.txt"
+        path.write_bytes(path.read_bytes() + b"# synthetic owner edit\n")
+        self.stopped("NO_OBSERVATION_OWNER_ACTIVE", p.check)
+
+    def test_target_writes_cannot_enter_a_broad_formal_save_root(self):
+        # Use a nonempty MO2 as formal baseline: actual hashes still have to match.
+        doc = {"roots": [str(self.mo2)], "files": []}
+        for path in self.mo2.rglob("*"):
+            if path.is_file():
+                doc["files"].append({"path": str(path), "sha256": ap.digest(path.read_bytes()), "bytes": path.stat().st_size})
+        doc["count"] = len(doc["files"])
+        self.configure_baseline(doc)
+        before = tree(self.mo2)
+        self.stopped("AUTOPILOT_TARGET_PROTECTED", self.inspect_preflight)
+        self.assertEqual(tree(self.mo2), before)
+        self.assertEqual(tree(self.run), [])
+
+    def test_r7_ini_drift_with_owner_activity_is_defer(self):
+        p = self.inspect_preflight()
+        (self.mo2 / "ModOrganizer.ini").write_bytes(b"owner rewriting ini")
+        self.process.return_value.stdout = '"ModOrganizer.exe","888","Console","1","100 K"\n'
+        exc = self.stopped("NO_OBSERVATION_OWNER_ACTIVE", p.check)
+        self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+        exc = self.stopped("NO_OBSERVATION_OWNER_ACTIVE", self.inspect_preflight)
+        self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+
+    def test_r7_ini_read_race_is_mapped_at_the_current_activity_observation(self):
+        p = self.inspect_preflight()
+        read = modops.tf_read
+        for active in (False, True):
+            for fresh in (False, True):
+                self.process.return_value.stdout = '"python.exe","1234","Console","1","100 K"\n'
+                def changed(reader, path, *args, **kwargs):
+                    if path == self.mo2 / "ModOrganizer.ini":
+                        if active:
+                            self.process.return_value.stdout = '"ModOrganizer.exe","888","Console","1","100 K"\n'
+                        raise modops.ModopsError("TRIALFEEDBACK_INPUT_CHANGED", "synthetic ini read race")
+                    return read(reader, path, *args, **kwargs)
+                with self.subTest(active=active, fresh=fresh), mock.patch.object(modops, "tf_read", side_effect=changed):
+                    exc = self.stopped("NO_OBSERVATION_OWNER_ACTIVE" if active else "AUTOPILOT_INPUTS_CHANGED",
+                                       self.inspect_preflight if fresh else p.check)
+                    self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4) if active else ("HARD_STOP", 1))
+
+    def test_r8_first_ini_read_keeps_missing_oversized_unreadable_causes(self):
+        ini = self.mo2 / "ModOrganizer.ini"
+        original, opened = ini.read_bytes(), open
+        cases = {"missing": "TRIALFEEDBACK_INPUT_MISSING", "oversized": "TRIALFEEDBACK_INPUT_TOO_LARGE",
+                 "unreadable": "TRIALFEEDBACK_INPUT_UNREADABLE"}
+        for mode, cause in cases.items():
+            for active in (False, True):
+                with self.subTest(mode=mode, active=active), contextlib.ExitStack() as stack:
+                    ini.write_bytes(original)
+                    self.process.return_value.stdout = ('"ModOrganizer.exe","888","Console","1","100 K"\n' if active
+                                                        else '"python.exe","1234","Console","1","100 K"\n')
+                    if mode == "missing":
+                        ini.unlink()
+                    elif mode == "oversized":
+                        stack.enter_context(mock.patch.object(modops, "NI_INI_LIMIT", 1))
+                    else:
+                        def unreadable(path, *args, **kwargs):
+                            if Path(str(path).removeprefix("\\\\?\\")) == ini:
+                                raise PermissionError("synthetic first-read denial")
+                            return opened(path, *args, **kwargs)
+                        stack.enter_context(mock.patch("builtins.open", side_effect=unreadable))
+                    exc = self.stopped("AUTOPILOT_PREFLIGHT_INVALID", self.inspect_preflight)
+                    self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+                    self.assertEqual(exc.details, {"cause": cause})
+                    self.assertEqual(tree(self.run), [])
+        ini.write_bytes(original)
+
+    def test_game_configuration_drift_and_stop_inspection_failure_refuse(self):
+        p = self.inspect_preflight()
+        original = modops.ni_lookup
+        with mock.patch.object(modops, "ni_lookup", side_effect=lambda path: "unknown" if Path(path) == self.run / "STOP" else original(path)):
+            self.stopped("AUTOPILOT_STOP_UNREADABLE", p.check)
+        (self.mo2 / "ModOrganizer.ini").write_bytes(b"[General]\ngamePath=other\n")
+        self.stopped("AUTOPILOT_INPUTS_CHANGED", p.check)
+
+    def test_r7_fresh_preflight_has_no_resume_parameter_or_inspection_state(self):
+        self.assertNotIn("resume", inspect.signature(ap.DownloadsPreflight.inspect).parameters)
+        p = self.inspect_preflight()
+        self.assertNotIn("inspected", vars(p))
+        before = tree(self.root)
+        claim = ap.RunOwnership(p)
+        self.assertEqual(claim.phase, "new")
+        self.assertEqual(tree(self.root), before)
+
+
+class FormalSaveTests(ProtectionFixture):
+    @contextlib.contextmanager
+    def cloud_metadata(self, paths, *, attributes=0x420, tag=0x9000201A, expose=False, symlink=False):
+        # DirEntry exposes the cloud tag; lstat may hide it or expose only the bit.
+        paths = {Path(path) for path in paths}
+        scandir, lstat, os_stat = ap.os.scandir, ap.os.lstat, ap.os.stat
+        def changed(st, path, *, raw):
+            if Path(str(path).removeprefix("\\\\?\\")) not in paths:
+                return st
+            values = {k: getattr(st, k) for k in dir(st) if k.startswith("st_")}
+            values.update(st_file_attributes=attributes, st_reparse_tag=tag if raw else 0)
+            if symlink:
+                values["st_mode"] = ap.stat.S_IFLNK | 0o777
+            return type("CloudStat", (), values)()
+        class Entry:
+            def __init__(self, entry):
+                self.entry, self.name = entry, entry.name
+            def stat(self, *, follow_symlinks=True):
+                return changed(self.entry.stat(follow_symlinks=follow_symlinks), self.entry.path, raw=True)
+            def __getattr__(self, name):
+                return getattr(self.entry, name)
+        @contextlib.contextmanager
+        def listing(path):
+            with scandir(path) as entries:
+                yield (Entry(entry) for entry in entries)
+        with mock.patch.object(ap.os, "scandir", side_effect=listing), \
+                mock.patch.object(ap.os, "lstat", side_effect=lambda path, *a, **k: changed(lstat(path, *a, **k), path, raw=False) if expose else lstat(path, *a, **k)), \
+                mock.patch.object(ap.os, "stat", side_effect=lambda path, *a, **k: changed(os_stat(path, *a, **k), path, raw=False) if expose else os_stat(path, *a, **k)):
+            yield
+
+    def test_r7_resident_cloud_saves_use_direntry_tags_in_both_placeholder_modes(self):
+        doc = self.baseline_doc()
+        doc["files"][0]["local_resident_cloud_reparse_tag"] = "0x9000201a"
+        self.configure_baseline(doc)
+        before = tree(self.saves), self.baseline.read_bytes()
+        for expose in (False, True):
+            with self.subTest(expose=expose), self.cloud_metadata([self.save], expose=expose):
+                p = self.inspect_preflight()
+                self.assertEqual(p.formal.last["status"], "PASS")
+                self.assertEqual(p.before_mutation()["status"], "PASS")
+                self.assertEqual(p.completion()["files"], 1)
+                if expose:
+                    self.stopped("AUTOPILOT_FILE_UNSAFE", lambda: ap.plain_file(self.save))
+        self.assertEqual((tree(self.saves), self.baseline.read_bytes()), before)
+
+    def test_r7_cloud_save_root_chain_is_formal_only(self):
+        self.configure_baseline()
+        with self.cloud_metadata([self.saves, self.save], expose=True):
+            p = self.inspect_preflight()
+            self.assertEqual(p.before_mutation()["status"], "PASS")
+            self.assertEqual(p.completion()["status"], "PASS")
+            self.stopped("AUTOPILOT_PATH_UNSAFE", lambda: ap.checked_path(self.saves))
+
+    def test_r7_cloud_save_without_recorded_tag_still_passes(self):
+        self.configure_baseline()
+        with self.cloud_metadata([self.save]):
+            self.assertEqual(self.inspect_preflight().completion()["status"], "PASS")
+
+    def test_r7_cloud_unsafe_attributes_tags_and_symlinks_refuse_before_open(self):
+        doc = self.baseline_doc()
+        doc["files"][0]["local_resident_cloud_reparse_tag"] = "0x9000201a"
+        self.configure_baseline(doc)
+        p = self.inspect_preflight()
+        cases = [dict(attributes=0x420 | bit) for bit in (0x1000, 0x40000, 0x400000)]
+        cases += [dict(tag=0xB000201A), dict(tag=0x9000301A), dict(tag=0xA0000003), dict(symlink=True)]
+        original = Path.open
+        def unopened(path, *args, **kwargs):
+            self.assertNotEqual(path, self.save, "unsafe metadata must refuse BEFORE opening a save")
+            return original(path, *args, **kwargs)
+        for case in cases:
+            with self.subTest(case=case), self.cloud_metadata([self.save], **case), \
+                    mock.patch.object(Path, "open", autospec=True, side_effect=unopened):
+                self.stopped("FORMAL_SAVE_PROTECTION_FAILED", p.completion)
+                self.assertEqual(p.formal.last["status"], "UNVERIFIED")
+                self.stopped("FORMAL_SAVE_PROTECTION_FAILED", self.inspect_preflight)
+
+    def test_r8_noncloud_nonsurrogate_tags_refuse_without_recorded_tag(self):
+        self.configure_baseline()
+        p = self.inspect_preflight()
+        added = self.saves / "added.ess"
+        opened = Path.open
+        for tag in (0x80000013, 0x80000017, 0x8000001B, 0):
+            for extra in (False, True):
+                with self.subTest(tag=hex(tag), added=extra):
+                    added.unlink(missing_ok=True)
+                    member = added if extra else self.save
+                    if extra:
+                        added.write_bytes(b"synthetic unbaselined member")
+                    def unopened(path, *args, **kwargs):
+                        self.assertNotEqual(path, member, "non-cloud member must not be opened")
+                        return opened(path, *args, **kwargs)
+                    with self.cloud_metadata([member], tag=tag), \
+                            mock.patch.object(Path, "open", autospec=True, side_effect=unopened):
+                        self.stopped("FORMAL_SAVE_PROTECTION_FAILED", p.completion)
+                        self.stopped("FORMAL_SAVE_PROTECTION_FAILED", self.inspect_preflight)
+
+    def test_r8_unsafe_formal_root_and_subdirectory_chain_refused(self):
+        subdir = self.saves / "subfolder"
+        subdir.mkdir()
+        self.configure_baseline()
+        p = self.inspect_preflight()
+        cases = [dict(attributes=0x420 | bit) for bit in (0x1000, 0x40000, 0x400000)]
+        cases += [dict(tag=0xA0000003), dict(tag=0x80000013), dict(symlink=True)]
+        for directory in (self.saves, subdir):
+            for expose in (False, True):
+                for case in cases:
+                    with self.subTest(directory=directory.name, expose=expose, case=case), \
+                            self.cloud_metadata([directory], expose=expose, **case):
+                        self.stopped("FORMAL_SAVE_PROTECTION_FAILED", p.completion)
+                        self.stopped("FORMAL_SAVE_PROTECTION_FAILED", self.inspect_preflight)
+
+    def test_r8_saves_and_settings_formal_branch_accepts_only_safe_cloud_chain(self):
+        settings = self.root / "documents/My Games/Skyrim Special Edition"
+        self.saves = settings / "Saves"
+        self.saves.mkdir(parents=True)
+        self.save = self.saves / "formal.ess"
+        self.save.write_bytes(b"synthetic Documents formal save")
+        self.configure_baseline()
+        with self.cloud_metadata([settings], expose=True):
+            p = self.inspect_preflight()
+            self.assertIn(settings, p.formal_protected)
+            self.assertIn(("the game's saves and settings folder", settings), p.protected)
+            self.assertEqual(p.before_mutation()["status"], "PASS")
+            self.assertEqual(p.completion()["status"], "PASS")
+        with self.cloud_metadata([settings], tag=0xA0000003, expose=True):
+            self.stopped("FORMAL_SAVE_PROTECTION_FAILED", p.completion)
+            self.stopped("FORMAL_SAVE_PROTECTION_FAILED", self.inspect_preflight)
+
+    def test_r8_formal_member_attributes_refuse_before_resolve_or_native_open(self):
+        import ntpath
+        self.configure_baseline()
+        p = self.inspect_preflight()
+        added = self.saves / "added.ess"
+        added.write_bytes(b"synthetic added save")
+        resolve, opened = Path.resolve, Path.open
+        for member in (self.save, added):
+            for bit in (0x1000, 0x40000, 0x400000):
+                with self.subTest(member=member.name, bit=bit), contextlib.ExitStack() as stack:
+                    stack.enter_context(self.cloud_metadata([member], attributes=0x420 | bit))
+                    def untouched(path, function, *args, **kwargs):
+                        self.assertNotEqual(Path(str(path).removeprefix("\\\\?\\")), member,
+                                            "unsafe DirEntry must refuse before resolve/open")
+                        return function(path, *args, **kwargs)
+                    stack.enter_context(mock.patch.object(Path, "resolve", autospec=True,
+                        side_effect=lambda path, *a, **k: untouched(path, resolve, *a, **k)))
+                    stack.enter_context(mock.patch.object(Path, "open", autospec=True,
+                        side_effect=lambda path, *a, **k: untouched(path, opened, *a, **k)))
+                    if hasattr(ntpath, "_getfinalpathname"):
+                        native = ntpath._getfinalpathname
+                        stack.enter_context(mock.patch.object(ntpath, "_getfinalpathname",
+                            side_effect=lambda path: untouched(path, native)))
+                    self.stopped("FORMAL_SAVE_PROTECTION_FAILED", p.completion)
+                    self.assertEqual(p.formal.last["status"], "UNVERIFIED")
+
+    def test_checkout_missing_unreadable_and_bundle_present_invalid_are_not_unconfigured(self):
+        (self.toolkit / "private-evidence").mkdir()
+        self.stopped("FORMAL_BASELINE_INVALID", self.inspect_preflight)
+        self.configure_baseline()
+        with mock.patch.object(modops, "tf_baseline", side_effect=OSError("unreadable")):
+            self.stopped("FORMAL_BASELINE_INVALID", self.inspect_preflight)
+        self.baseline.write_bytes(b"not JSON")
+        self.stopped("FORMAL_BASELINE_INVALID", self.inspect_preflight)
+        self.assertEqual(tree(self.run), [])
+
+    def test_existing_reader_bom_hashes_and_single_baseline_resolution(self):
+        self.configure_baseline(bom=True)
+        before = tree(self.saves), self.baseline.read_bytes()
+        with mock.patch.object(modops, "tf_baseline", wraps=modops.tf_baseline) as reader:
+            p = self.inspect_preflight()
+        reader.assert_called_once()
+        with mock.patch.object(modops, "FORMAL_BASELINE", self.root / "different"):
+            self.assertEqual(p.before_mutation()["status"], "PASS")
+            self.assertEqual(p.completion()["baseline_sha256"], ap.digest(before[1]))
+        self.assertEqual((tree(self.saves), self.baseline.read_bytes()), before)
+
+    def test_malformed_file_bindings_count_duplicates_and_outside_roots_refused(self):
+        original = self.baseline_doc()
+        mutations = [lambda d: d.update(count=True), lambda d: d.update(count=0),
+                     lambda d: d.update(count=2, files=d["files"] * 2),
+                     lambda d: d["files"][0].update(path=str(self.root / "outside.ess")),
+                     lambda d: d["files"][0].update(sha256="bad"),
+                     lambda d: d["files"][0].update(bytes=-1)]
+        for mutate in mutations:
+            doc = copy.deepcopy(original)
+            mutate(doc)
+            self.configure_baseline(doc)
+            self.stopped("FORMAL_BASELINE_INVALID", self.inspect_preflight)
+        self.assertEqual(tree(self.run), [])
+
+    def test_added_removed_changed_save_and_baseline_bytes_are_detected(self):
+        self.configure_baseline()
+        original = self.save.read_bytes()
+        p = self.inspect_preflight()
+        self.save.write_bytes(b"changed")
+        self.stopped("FORMAL_SAVE_CHANGED", p.before_mutation)
+        self.save.write_bytes(original)
+        self.save.unlink()
+        self.stopped("FORMAL_SAVE_CHANGED", p.completion)
+        self.save.write_bytes(original)
+        extra = self.saves / "unexpected.skse"
+        extra.write_bytes(b"added")
+        self.stopped("FORMAL_SAVE_CHANGED", p.completion)
+        extra.unlink()
+        self.assertEqual(p.completion()["status"], "PASS")
+        self.baseline.write_bytes(self.baseline.read_bytes() + b" ")
+        self.stopped("FORMAL_SAVE_CHANGED", p.completion)
+
+    def test_absent_bundle_baseline_becoming_configured_is_not_silently_adopted(self):
+        p = self.inspect_preflight()
+        self.configure_baseline()
+        self.stopped("FORMAL_SAVE_CHANGED", p.completion)
+
+    def test_save_reparse_and_hardlink_metadata_refuse(self):
+        self.configure_baseline()
+        p = self.inspect_preflight()
+        real = ap.plain_file
+        def hardlink(path, **kwargs):
+            if Path(path) == self.save:
+                raise ap.Stop("AUTOPILOT_FILE_UNSAFE")
+            return real(path, **kwargs)
+        with mock.patch.object(ap, "plain_file", side_effect=hardlink):
+            self.stopped("FORMAL_SAVE_PROTECTION_FAILED", p.completion)
+        ident, original = self.save.stat().st_ino, modops._acq_is_link
+        with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == ident or original(st)):
+            self.stopped("FORMAL_SAVE_PROTECTION_FAILED", p.completion)
+
+    def test_actual_hardlink_and_deleted_baseline_invalidate_protection_status(self):
+        self.configure_baseline()
+        p = self.inspect_preflight()
+        alias = self.root / "synthetic-save-alias"
+        ap.os.link(self.save, alias)
+        self.stopped("FORMAL_SAVE_PROTECTION_FAILED", p.completion)
+        self.assertEqual(p.formal.last["status"], "UNVERIFIED")
+        alias.unlink()
+        self.assertEqual(p.completion()["status"], "PASS")
+        self.baseline.unlink()
+        self.stopped("FORMAL_SAVE_PROTECTION_FAILED", p.completion)
+        self.assertEqual(p.formal.last["status"], "UNVERIFIED")
+
+    def _drift_at_mutation(self, wanted):
+        self.configure_baseline()
+        self.add()
+        p, driver = self.guarded_driver()
+        begin = self.journal.begin
+        def changed(stage, inputs=()):
+            prefix = begin(stage, inputs)
+            if stage == wanted:
+                self.save.write_bytes(b"synthetic interference before mutation")
+            return prefix
+        with mock.patch.object(self.journal, "begin", side_effect=changed):
+            self.stopped("AUTOPILOT_SAFETY_FACT", driver.run)
+        doc = self.inspect_journal()
+        self.assertEqual((doc["stage"], doc["terminal"]), (wanted, "HARD_STOP"))
+        self.assertEqual(doc["outcomes"][-1]["classification"]["reason"], "FACT:formal_save_changed")
+        self.assertEqual(p.formal.last["status"], "CHANGED")
+        self.assertNotIn(wanted, [s for s, _ in self.dispatches])
+        self.assertFalse(list(self.mo2.glob("modops/new-installs/*/receipt.json")))
+
+    def test_actual_save_drift_prevents_quarantine(self):
+        self._drift_at_mutation("quarantine")
+        self.assertFalse((self.run / "q").exists())
+
+    def test_actual_save_drift_prevents_acquisition(self):
+        self._drift_at_mutation("acquire")
+        self.assertFalse((self.run / "cache").exists())
+
+    def test_actual_save_drift_prevents_install(self):
+        self._drift_at_mutation("install")
+
+    def test_real_guards_hash_before_mutations_and_completion_without_save_writes(self):
+        self.configure_baseline()
+        self.add()
+        before = tree(self.saves), self.baseline.read_bytes(), tree(self.downloads)
+        p, driver = self.guarded_driver()
+        stages = []
+        verify = p.formal.verify
+        def tracked():
+            stages.append(self.journal.state["active"]["stage"])
+            return verify()
+        with mock.patch.object(p.formal, "verify", side_effect=tracked):
+            result = driver.run()
+        self.assertEqual(result["terminal"], "TRIAL_INSTALLED_AUDITED")
+        for stage in ("quarantine", "acquire", "install", "audit"):
+            self.assertIn(stage, stages)
+        self.assertEqual(stages[-1], "audit")
+        self.assertEqual((tree(self.saves), self.baseline.read_bytes(), tree(self.downloads)), before)
+
+    def test_actual_save_drift_at_completion_overrides_audit_success_before_terminal(self):
+        self.configure_baseline()
+        self.add()
+        p, driver = self.guarded_driver()
+        original = driver.main
+        def changed(argv):
+            try:
+                return original(argv)
+            finally:  # main exits through SystemExit, captured by the command adapter
+                if self.journal.state["active"]["stage"] == "audit":
+                    self.save.write_bytes(b"synthetic interference")
+        driver.main = changed
+        self.stopped("AUTOPILOT_SAFETY_FACT", driver.run)
+        doc = self.inspect_journal()
+        self.assertEqual((doc["stage"], doc["terminal"]), ("audit", "HARD_STOP"))
+        self.assertEqual(doc["outcomes"][-1]["classification"]["reason"], "FACT:formal_save_changed")
+        self.assertFalse(any(r["terminal"] == "TRIAL_INSTALLED_AUDITED" for r in doc["outcomes"]))
+
+    def test_save_drift_overrides_boundary_stop_and_no_quarantine_starts(self):
+        self.configure_baseline()
+        self.add()
+        p, driver = self.guarded_driver()
+        finish = self.journal._finish
+        def changed(out, evidence):
+            finish(out, evidence)
+            if out["code"] == "INTAKE_COMPLETE":
+                self.save.write_bytes(b"synthetic interference")
+                (self.run / "STOP").write_bytes(b"")
+        with mock.patch.object(self.journal, "_finish", side_effect=changed):
+            self.stopped("AUTOPILOT_SAFETY_FACT", driver.run)
+        last = self.inspect_journal()["outcomes"][-1]
+        self.assertEqual((last["stage"], last["classification"]["reason"]), ("guard", "FACT:formal_save_changed"))
+        self.assertFalse((self.run / "q").exists())
+
+
+class BoundaryTests(ProtectionFixture):
+    def test_real_boundary_stop_has_guard_observation_not_next_stage_intent(self):
+        self.add()
+        p, driver = self.guarded_driver()
+        finish = self.journal._finish
+        def stopped(out, evidence):
+            finish(out, evidence)
+            if out["code"] == "IDENTIFY_COMPLETE":
+                (self.run / "STOP").write_bytes(b"")
+        with mock.patch.object(self.journal, "_finish", side_effect=stopped):
+            self.stopped("STOPPED", driver.run)
+        doc = self.inspect_journal()
+        self.assertEqual([r["stage"] for r in doc["outcomes"]], ["hardware", "identify", "guard"])
+        self.assertEqual(doc["terminal"], "STOPPED")
+        self.assertIsNone(doc["active"])
+        self.assertFalse(any("capture" in r["path"] for r in doc["files"]))
+        self.assertEqual([s for s, _ in self.dispatches], ["hardware"])
+
+    def test_between_stage_listed_drift_is_sealed_without_dispatch(self):
+        driver = self.build()
+        finish = self.journal._finish
+        def changed(out, evidence):
+            finish(out, evidence)
+            if out["code"] == "HARDWARE_COMPLETE":
+                self.store.path(evidence).write_bytes(b"changed")
+        with mock.patch.object(self.journal, "_finish", side_effect=changed):
+            self.stopped("AUTOPILOT_SAFETY_FACT", driver.run)
+        # Listed drift intentionally makes inspect refuse; inspect the durable
+        # journal structure separately, never adopt the corrupt evidence.
+        doc = json.loads((self.run / "run.json").read_bytes())
+        ap.RunJournal._validate(doc, self.policy["caps"])
+        self.assertEqual((doc["stage"], doc["terminal"]), ("guard", "HARD_STOP"))
+        self.assertEqual(doc["outcomes"][-1]["classification"]["reason"], "FACT:protection_failed")
+        self.stopped("AUTOPILOT_FILE_CHANGED", self.inspect_journal)
+        self.assertEqual([s for s, _ in self.dispatches], ["hardware"])
+
+    def test_cooperative_stage_deadline_caps_before_next_write_and_resets_scope(self):
+        self.build()
+        clock = [0]
+        def operation(prefix):
+            self.store.json(prefix + "/identify.json", [], "identify")
+            clock[0] = self.policy["caps"]["stage_wall_seconds"] + 1
+            self.store.check()
+            self.fail("deadline failed to stop")
+        with mock.patch.object(ap.time, "monotonic", side_effect=lambda: clock[0]):
+            self.stopped("CAP_REACHED", lambda: self.journal.perform("identify", operation))
+        doc = self.inspect_journal()
+        self.assertEqual((doc["stage"], doc["terminal"]), ("identify", "CAP_REACHED"))
+        self.assertIsNone(self.journal._deadline)
+        self.assertEqual(self.dispatches, [])
+
+    def test_completion_refusal_cannot_downgrade_original_hard_stop(self):
+        self.build()
+        protection = mock.Mock(side_effect=ap.Stop("STOPPED", "STOPPED", 3))
+        self.stopped("AUTOPILOT_SAFETY_FACT", lambda: self.journal.perform("identify",
+                     mock.Mock(side_effect=ap.Stop("AUTOPILOT_FILE_CHANGED")), completion_check=protection))
+        doc = self.inspect_journal()
+        self.assertEqual(doc["terminal"], "HARD_STOP")
+        self.assertEqual(doc["outcomes"][-1]["classification"]["reason"], "FACT:protection_failed")
+        protection.assert_called_once()
+        for value in (None, {}, {"status": "PASS", "baseline_sha256": None, "files": 0},
+                      {"status": "NOT_CONFIGURED", "baseline_sha256": None, "files": 1}):
+            self.stopped("FORMAL_SAVE_PROTECTION_FAILED", lambda: ap.RunJournal._completion(lambda: value))
+
+    def test_formal_completion_remains_bounded_after_stop(self):
+        self.configure_baseline()
+        p = self.inspect_preflight()
+        (self.run / "STOP").write_bytes(b"")
+        # STOP does not skip protection, but an expired protection deadline fails closed.
+        clock = iter((0, self.policy["caps"]["stage_wall_seconds"] + 1))
+        with mock.patch.object(ap.time, "monotonic", side_effect=lambda: next(clock)):
+            self.stopped("FORMAL_SAVE_PROTECTION_FAILED", p.completion)
+        self.assertEqual(p.formal.last["status"], "UNVERIFIED")
+        self.assertIsNone(p.deadline)
+
+    def test_boundary_owner_activity_defers_and_existing_terminal_is_immutable(self):
+        self.add()
+        p, driver = self.guarded_driver()
+        self.process.return_value.stdout = '"SkyrimSE.exe","999","Console","1","100 K"\n'
+        self.stopped("NO_OBSERVATION_OWNER_ACTIVE", driver.run)
+        doc = self.inspect_journal()
+        self.assertEqual((doc["stage"], doc["terminal"]), ("guard", "DEFER"))
+        self.assertEqual(doc["outcomes"][-1]["classification"]["kind"], "DEFER")
+        self.assertEqual(self.dispatches, [])
+        before = tree(self.run)
+        self.stopped("AUTOPILOT_FINAL", driver.run)
+        self.stopped("AUTOPILOT_FINAL", lambda: self.journal.seal(ap.Stop("STOPPED", "STOPPED", 3)))
+        self.assertEqual(tree(self.run), before)
+
+
+class PreflightEvidenceTests(ProtectionFixture):
+    def bind(self):
+        p = self.inspect_preflight()
+        self.snapshot = p.snapshot
+        self.check.side_effect = p.check
+        self.create()
+        out = self.journal.perform("preflight", lambda prefix: ap.PreflightEvidence.publish(p, self.store, prefix),
+                                   completion_check=p.completion)
+        return p, self.journal.state["outcomes"][-1]["evidence"], out
+
+    def test_configured_exact_preimages_are_listed_and_stage_bound(self):
+        self.configure_baseline(bom=True)
+        before = tree(self.saves), tree(self.mo2), tree(self.downloads)
+        p, rel, out = self.bind()
+        doc = self.inspect_journal()
+        self.assertEqual(out["code"], "PREFLIGHT_COMPLETE")
+        self.assertEqual(doc["outcomes"][0]["report_sha256"], ap.digest(self.store.read(rel)))
+        prefix = rel.rsplit("/", 1)[0]
+        self.assertEqual(self.store.read(prefix + "/formal-baseline.json"), self.baseline.read_bytes())
+        self.assertEqual(self.store.read(prefix + "/ModOrganizer.ini"), (self.mo2 / "ModOrganizer.ini").read_bytes())
+        self.assertEqual(self.store.read(prefix + "/policy.json"), ap.canonical(self.policy))
+        self.assertEqual(out["document"]["formal"]["baseline_sha256"], ap.digest(self.baseline.read_bytes()))
+        self.assertEqual(ap.PreflightEvidence.verify(p, self.store, rel)["status"], "PASS")
+        self.assertEqual((tree(self.saves), tree(self.mo2), tree(self.downloads)), before)
+        self.assertEqual(pipeline.autonomy.status.call_count, 1)
+
+    def test_bundle_absence_is_explicit_and_no_empty_baseline_is_fabricated(self):
+        p, rel, out = self.bind()
+        self.assertFalse(any(r["path"].endswith("formal-baseline.json") for r in self.files))
+        self.assertEqual(out["document"]["formal"], {"path": str(self.baseline), "configured": False, "roots": [],
+                                                    "baseline_sha256": None, "files": 0})
+        self.assertEqual(ap.PreflightEvidence.verify(p, self.store, rel)["status"], "NOT_CONFIGURED")
+
+    def test_listed_preimages_are_never_adopted_after_change(self):
+        self.configure_baseline()
+        p, rel, _ = self.bind()
+        path = self.store.path(rel.rsplit("/", 1)[0] + "/formal-baseline.json")
+        path.write_bytes(path.read_bytes() + b" ")
+        self.stopped("AUTOPILOT_FILE_CHANGED", lambda: ap.PreflightEvidence.verify(p, self.store, rel))
+        self.stopped("AUTOPILOT_FILE_CHANGED", self.inspect_journal)
+
+    def test_fresh_completion_refuses_valid_rebaseline_of_changed_save(self):
+        self.configure_baseline()
+        p, rel, _ = self.bind()
+        self.save.write_bytes(b"changed synthetic save")
+        self.configure_baseline()  # synthetic adversarial re-baseline, never a product operation
+        before = tree(self.root)
+        self.stopped("FORMAL_SAVE_CHANGED", p.completion)
+        self.assertEqual(tree(self.root), before)
+
+    def test_original_root_identity_survives_plain_directory_replacement(self):
+        p = self.inspect_preflight()
+        old = self.root / "downloads-preimage"
+        self.downloads.rename(old)
+        self.downloads.mkdir()
+        self.snapshot = p.snapshot
+        self.create()
+        self.stopped("AUTOPILOT_INPUTS_CHANGED", lambda: ap.PreflightEvidence.publish(p, self.store, "binding"))
+        self.assertEqual(self.files, [])
+
+    def test_policy_and_game_default_drift_refuse_against_original_evidence(self):
+        p, rel, _ = self.bind()
+        policy_path = self.root / "policy.json"
+        old = policy_path.read_bytes()
+        policy_path.write_bytes(old + b" ")
+        self.stopped("AUTOPILOT_INPUTS_CHANGED", lambda: ap.PreflightEvidence.verify(p, self.store, rel))
+        policy_path.write_bytes(old)
+        # This binding covers default names/light flags and counts, not game-file hashes.
+        (self.game_data / modops.BASE_MASTERS[0]).write_bytes(plugin(flags=0x201))
+        with self.assertRaises((ap.Stop, modops.ModopsError)):
+            ap.PreflightEvidence.verify(p, self.store, rel)
+
+    def test_closed_preflight_table_refuses_missing_and_malformed_members(self):
+        p, rel, _ = self.bind()
+        good = json.loads(self.store.read(rel))
+        for i, mutate in enumerate((lambda d: d.update(schema="other"),
+                                    lambda d: d["roots"]["target"].update(identity=[True, 2]),
+                                    lambda d: d["formal"].update(configured=True),
+                                    lambda d: d.update(consent_sha256="bad"))):
+            value = copy.deepcopy(good)
+            mutate(value)
+            # Sibling projection alone cannot redirect to unlisted preimages.
+            target = rel.rsplit("/", 1)[0] + f"/invalid-{i}.json"
+            self.store.json(target, value, "preflight")
+            with self.assertRaises(ap.Stop):
+                ap.internal_outcome(self.store, "preflight", target)
+
+
+    def test_observation_must_bind_this_journal_not_just_a_valid_snapshot(self):
+        p = self.inspect_preflight()
+        self.snapshot = dict(p.snapshot, consent_sha256="d" * 64)
+        self.create()
+        self.stopped("AUTOPILOT_INPUTS_CHANGED", lambda: self.journal.perform("preflight",
+                     lambda prefix: ap.PreflightEvidence.publish(p, self.store, prefix)))
+        doc = self.inspect_journal()
+        self.assertEqual(doc["terminal"], "HARD_STOP")
+        self.assertEqual(doc["outcomes"][-1]["code"], "AUTOPILOT_INPUTS_CHANGED")
+
+    def test_self_rehashed_preflight_outcome_cannot_lose_its_bound_evidence(self):
+        _, _, _ = self.bind()
+        doc = self.inspect_journal()
+        for mutate in (lambda d: d["outcomes"][0].update(evidence=None),
+                       lambda d: d["outcomes"][0].update(report_sha256="0" * 64),
+                       lambda d: d["outcomes"][0].update(code="IDENTIFY_COMPLETE")):
+            value = copy.deepcopy(doc)
+            mutate(value)
+            value["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in value.items() if k != "self_sha256"}))
+            self.stopped("AUTOPILOT_RUN_INVALID", lambda: ap.RunJournal._validate(value, self.policy["caps"]))
+
+
+class OwnershipTests(ProtectionFixture):
+    def prepare_trial(self, **kwargs):
+        result = super().prepare_trial(**kwargs)
+        self.trial = ap.TrialStages(self.store, result["plan_path"], "hardware.json", self.mo2, "Synthetic", self.policy,
+                                    before_mutation=self.before, owner_active=self.active)
+        return result
+
+    def own(self, *, durable=False):
+        self.p = self.inspect_preflight()
+        if durable:
+            self.snapshot = self.p.snapshot
+            self.check.side_effect = self.p.check
+            self.create()
+            self.journal.begin("preflight")
+        self.lease = ap.TargetOwnership(self.p, self.store)
+        self.lease.acquire()
+        def release():
+            if self.lease.phase in ("held", "installed") and self.lease.path.exists():
+                self.lease.release()
+        self.addCleanup(release)
+        return self.lease
+
+    def test_actual_installer_lock_excludes_competitors_and_is_durably_charged(self):
+        before = tree(self.downloads), tree(self.mo2 / "profiles"), tree(self.saves)
+        lease = self.own(durable=True)
+        self.assertEqual(lease.path.name, modops.NI_LOCK)
+        doc = self.inspect_journal()
+        self.assertEqual(doc["counters"]["disk_bytes"], 2 * ap.RUN_LIMIT + len(ap.RUN_MARKER_BYTES) + len(lease.raw))
+        other = ap.TargetOwnership(self.p, self.store)
+        exc = self.stopped("AUTOPILOT_TARGET_LOCKED", other.acquire)
+        self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+        ctx = mock.Mock(mo2=self.mo2, root=lease.path.parent / "123456abcdef", install_id="123456abcdef")
+        with self.assertRaises(modops.ModopsError) as caught:
+            modops.ni_lock(ctx)
+        self.assertEqual(caught.exception.code, "INSTALL_LOCKED")
+        self.assertEqual(lease.path.read_bytes(), lease.raw)
+        self.assertEqual((tree(self.downloads), tree(self.mo2 / "profiles"), tree(self.saves)), before)
+        lease.release()
+        self.assertFalse(lease.path.exists())
+        lease.release()  # explicit idempotent release, never a fresh lock adoption
+        self.stopped("AUTOPILOT_OWNERSHIP_INVALID", lease.acquire)
+
+    def test_stale_same_pid_lock_is_never_stolen_or_removed(self):
+        p = self.inspect_preflight()
+        lease = ap.TargetOwnership(p, self.store)
+        lease.path.parent.mkdir(parents=True)
+        raw = ap.canonical({"pid": ap.os.getpid(), "run": str(self.run)})
+        lease.path.write_bytes(raw)
+        before = tree(self.root)
+        self.stopped("AUTOPILOT_TARGET_LOCKED", lease.acquire)
+        self.assertEqual(tree(self.root), before)
+
+    def test_stop_activity_and_budget_refuse_before_lock_write(self):
+        p = self.inspect_preflight()
+        lease = ap.TargetOwnership(p, self.store)
+        (self.run / "STOP").write_bytes(b"")
+        self.stopped("STOPPED", lease.acquire)
+        (self.run / "STOP").unlink()
+        self.process.return_value.stdout = '"ModOrganizer.exe","888","Console","1","100 K"\n'
+        self.stopped("NO_OBSERVATION_OWNER_ACTIVE", lease.acquire)
+        self.process.return_value.stdout = '"python.exe","888","Console","1","100 K"\n'
+        self.store.counters["disk_bytes"] = self.policy["caps"]["disk_bytes"]
+        self.stopped("CAP_REACHED", lease.acquire)
+        self.assertFalse((self.mo2 / "modops").exists())
+
+    def test_creation_race_preserves_winner_and_never_refunds_reservation(self):
+        p = self.inspect_preflight()
+        lease = ap.TargetOwnership(p, self.store)
+        create = modops.ni_create
+        def raced(path):
+            path.write_bytes(b"other owner won")
+            return create(path)
+        with mock.patch.object(modops, "ni_create", side_effect=raced):
+            self.stopped("AUTOPILOT_TARGET_LOCKED", lease.acquire)
+        self.assertEqual(lease.path.read_bytes(), b"other owner won")
+        self.assertEqual(self.store.counters["disk_bytes"], len(lease.raw))
+
+    def test_race_after_claim_rechecks_activity_and_releases_only_own_lock(self):
+        p = self.inspect_preflight()
+        lease = ap.TargetOwnership(p, self.store)
+        original = ap.os.fsync
+        def interfered(fd):
+            original(fd)
+            (self.mo2 / "profiles/Unexpected").mkdir()
+        with mock.patch.object(ap.os, "fsync", side_effect=interfered):
+            exc = self.stopped("AUTOPILOT_TARGET_CHANGED", lease.acquire)
+            self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+        self.assertFalse(lease.path.exists())
+        self.assertTrue((self.mo2 / "profiles/Unexpected").exists())
+
+    def test_partial_lock_write_is_not_adopted_or_deleted(self):
+        p = self.inspect_preflight()
+        lease = ap.TargetOwnership(p, self.store)
+        with mock.patch.object(ap.os, "fsync", side_effect=OSError("synthetic interrupted lock flush")):
+            with self.assertRaises(OSError):
+                lease.acquire()
+        self.assertTrue(lease.path.exists())
+        self.assertEqual(lease.phase, "new")
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", lease.release)
+
+    def test_lock_changed_bytes_are_never_deleted_even_when_pid_matches(self):
+        lease = self.own()
+        lease.path.write_bytes(b"foreign replacement")
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", lease.check)
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", lease.release)
+        self.assertEqual(lease.path.read_bytes(), b"foreign replacement")
+        lease.phase = "abandoned"  # fixture cleanup must not delete the foreign file
+
+    def test_identical_bytes_at_a_different_identity_do_not_prove_ownership(self):
+        lease = self.own()
+        aside = lease.path.with_name("old-lock")
+        lease.path.rename(aside)  # retain original inode so it cannot be reused
+        lease.path.write_bytes(lease.raw)
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", lease.check)
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", lease.release)
+        self.assertEqual(lease.path.read_bytes(), lease.raw)
+        lease.phase = "abandoned"
+
+    def test_unexpected_new_profiles_mods_and_replaced_parents_are_refused(self):
+        lease = self.own()
+        for sub in ("profiles", "mods"):
+            path = self.mo2 / sub / "Unexpected"
+            path.mkdir()
+            exc = self.stopped("AUTOPILOT_TARGET_CHANGED", lease.check)
+            self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+            path.rmdir()
+        old = self.mo2 / "mods-old"
+        (self.mo2 / "mods").rename(old)
+        (self.mo2 / "mods").mkdir()
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", lease.check)
+        (self.mo2 / "mods").rmdir()
+        old.rename(self.mo2 / "mods")
+        lease.check()
+
+    def r8_entries_change_rule(self, point):
+        p = self.inspect_preflight()
+        lease = ap.TargetOwnership(p, self.store)
+        if point == "check":
+            lease.acquire()
+            self.addCleanup(lambda: lease.release() if lease.phase == "held" else None)
+        if point == "verify":
+            rel = ap.PreflightEvidence.publish(p, self.store, "r8-preflight")
+        for active in (False, True):
+            changed, probes = [], []
+            entries, owner = ap.TargetOwnership.entries_for, ap.DownloadsPreflight.owner_active
+            def raced(preflight):
+                value = entries(preflight)
+                value["profiles"]["SyntheticNewProfile"] = [0, 0]
+                changed.append(True)
+                return value
+            def activity(preflight, *, final=False):
+                if changed:
+                    probes.append(final)
+                    return active
+                return owner(preflight, final=final)
+            operations = {"inspect": self.inspect_preflight, "acquire": lease.acquire,
+                          "check": lease.check, "run": ap.RunOwnership(p).acquire,
+                          "verify": lambda: ap.PreflightEvidence.verify(p, self.store, rel)}
+            before = tree(self.run), tree(self.mo2)
+            with self.subTest(point=point, active=active), \
+                    mock.patch.object(ap.TargetOwnership, "entries_for", side_effect=raced), \
+                    mock.patch.object(ap.DownloadsPreflight, "owner_active", activity):
+                exc = self.stopped("NO_OBSERVATION_OWNER_ACTIVE" if active else "AUTOPILOT_TARGET_CHANGED",
+                                   operations[point])
+                self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4) if active else ("HARD_STOP", 1))
+                self.assertEqual(probes, [False])
+                self.assertEqual((tree(self.run), tree(self.mo2)), before)
+
+    def test_r8_entries_mismatch_at_inspect_uses_owner_rule(self):
+        self.r8_entries_change_rule("inspect")
+
+    def test_r8_entries_mismatch_at_evidence_verify_uses_owner_rule(self):
+        self.r8_entries_change_rule("verify")
+
+    def test_r8_entries_mismatch_at_target_acquire_uses_owner_rule(self):
+        self.r8_entries_change_rule("acquire")
+
+    def test_r8_entries_mismatch_at_lease_check_uses_owner_rule(self):
+        self.r8_entries_change_rule("check")
+
+    def test_r8_entries_mismatch_at_run_acquire_uses_owner_rule(self):
+        self.r8_entries_change_rule("run")
+
+    def test_real_installer_borrows_same_lock_without_unlock_gap(self):
+        lease = self.own()
+        self.prepare_trial()
+        self.trial.before_mutation = lambda: (lease.check(), self.p.before_mutation())
+        acquired = self.trial.acquire("owned/acquire")
+        original_lock, original_unlock = modops.ni_lock, modops.ni_unlock
+        transaction = modops.ni_transaction
+        def locked(ctx, args, lim):
+            self.assertEqual(lease.phase, "installing")
+            self.assertIs(lease.borrowed, ctx)
+            self.assertEqual(lease.path.read_bytes(), lease.raw)
+            self.assertEqual(modops.ni_file_id(lease.path), lease.identity)
+            return transaction(ctx, args, lim)
+        with mock.patch.object(modops, "ni_transaction", side_effect=locked):
+            with lease.installer_scope(self.trial):
+                installed = self.trial.install_trial(acquired["manifest_path"], "owned/install")
+                self.assertTrue(lease.path.exists())
+                lease.check()
+        self.assertEqual((modops.ni_lock, modops.ni_unlock), (original_lock, original_unlock))
+        self.assertEqual(lease.phase, "installed")
+        self.assertIsNone(lease.borrowed)
+        self.assertEqual(lease.bound["profile"], installed["document"]["profile"]["name"])
+        audited = self.audit_trial(installed["receipt_path"], "owned/audit")
+        self.assertEqual(audited["terminal"], "TRIAL_INSTALLED_AUDITED")
+        lease.check()
+        lease.release()
+        self.assertFalse(lease.path.exists())
+
+    def test_scope_rejects_wrong_backend_context_nested_scope_and_early_release(self):
+        lease = self.own()
+        self.prepare_trial()
+        original = modops.ni_lock, modops.ni_unlock
+        with lease.installer_scope(self.trial):
+            ctx = mock.Mock(mo2=self.root / "not-target")
+            self.stopped("AUTOPILOT_OWNERSHIP_INVALID", lambda: modops.ni_lock(ctx))
+            self.stopped("AUTOPILOT_OWNERSHIP_INVALID", lease.release)
+            with self.assertRaises(ap.Stop) as caught:
+                with lease.installer_scope(self.trial):
+                    self.fail("nested scope admitted")
+            self.assertEqual(caught.exception.code, "AUTOPILOT_OWNERSHIP_INVALID")
+        self.assertEqual((modops.ni_lock, modops.ni_unlock), original)
+        self.assertEqual(lease.phase, "held")
+
+    def test_scope_restores_backend_on_interruption_without_adopting_a_trial(self):
+        lease = self.own()
+        self.prepare_trial()
+        original = modops.ni_lock, modops.ni_unlock
+        with self.assertRaises(KeyboardInterrupt):
+            with lease.installer_scope(self.trial):
+                raise KeyboardInterrupt()
+        self.assertEqual((modops.ni_lock, modops.ni_unlock), original)
+        self.assertTrue(lease.path.exists())
+        self.assertFalse((self.mo2 / "profiles" / lease.bound["profile"]).exists())
+
+    def test_backend_rollback_failure_retains_lease_and_restores_adapters(self):
+        lease = self.own()
+        self.prepare_trial()
+        acquired = self.trial.acquire("owned/acquire")
+        original = modops.ni_lock, modops.ni_unlock
+        with mock.patch.object(modops, "ni_stage", side_effect=modops.ModopsError("INSTALL_VERIFY_FAILED", "synthetic")), \
+                mock.patch.object(modops, "ni_take_back", return_value=([], ["synthetic protection failure"])) as rollback:
+            with lease.installer_scope(self.trial):
+                exc = self.stopped("ROLLBACK_FAILED", lambda: self.trial.install_trial(acquired["manifest_path"], "owned/install"))
+        self.assertEqual((exc.terminal, exc.exit_code), ("ROLLBACK_FAILED", 5))
+        rollback.assert_called_once()
+        self.assertEqual((modops.ni_lock, modops.ni_unlock), original)
+        self.assertEqual(lease.path.read_bytes(), lease.raw)
+        self.assertIsNone(lease.borrowed)
+        lease.release()
+
+    def test_stop_does_not_prevent_releasing_only_our_lock(self):
+        lease = self.own()
+        (self.run / "STOP").write_bytes(b"")
+        self.stopped("STOPPED", lease.check)
+        lease.release()
+        self.assertFalse(lease.path.exists())
+        self.assertTrue((self.run / "STOP").exists())
+
+    def test_new_profile_between_preflight_and_claim_is_not_adopted(self):
+        p = self.inspect_preflight()
+        (self.mo2 / "profiles/Unexpected").mkdir()
+        lease = ap.TargetOwnership(p, self.store)
+        exc = self.stopped("AUTOPILOT_TARGET_CHANGED", lease.acquire)
+        self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+        self.assertFalse(lease.path.exists())
+        self.assertFalse((self.mo2 / "modops").exists())
+
+    def test_locked_target_is_a_durable_defer_not_unlisted_failure(self):
+        p = self.inspect_preflight()
+        self.snapshot = p.snapshot
+        self.create()
+        lease = ap.TargetOwnership(p, self.store)
+        lease.path.parent.mkdir(parents=True)
+        lease.path.write_bytes(b"other owner")
+        self.stopped("AUTOPILOT_TARGET_LOCKED", lambda: self.journal.perform("preflight", lambda prefix: lease.acquire(),
+                     completion_check=p.completion))
+        doc = self.inspect_journal()
+        self.assertEqual((doc["terminal"], doc["outcomes"][-1]["exit"]), ("DEFER", 4))
+        self.assertEqual(doc["outcomes"][-1]["classification"]["kind"], "DEFER")
+        self.assertEqual(lease.path.read_bytes(), b"other owner")
+
+    def test_trial_path_checks_formal_roots_then_detects_new_profile_activity(self):
+        lease = self.own()
+        self.prepare_trial()
+        profile = self.mo2 / "profiles" / (self.trial.trial + " -nm-" + self.trial.install["install_id"])
+        self.p.formal.roots.append(profile / "saves")
+        self.stopped("AUTOPILOT_TARGET_PROTECTED", lambda: lease.bind_trial(self.trial))
+        self.p.formal.roots.pop()
+        profile.mkdir()
+        exc = self.stopped("AUTOPILOT_TARGET_CHANGED", lambda: lease.bind_trial(self.trial))
+        self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+        self.assertIsNone(lease.bound)
+
+
+class RunOwnershipTests(ProtectionFixture):
+    def claim(self):
+        self.p = self.inspect_preflight()
+        self.claimed = ap.RunOwnership(self.p).acquire()
+        self.addCleanup(lambda: self.claimed.release() if self.claimed.phase == "held" else None)
+        return self.claimed
+
+    def owned_journal(self):
+        lease = self.claim()
+        return ap.RunJournal.create(self.run, self.p.snapshot, self.p.policy, self.p.inputs,
+            preflight=self.p.before_mutation, check=self.p.check, ownership=lease)
+
+    def test_claim_precedes_every_journal_write_and_is_charged_once(self):
+        real_replace = ap.os.replace
+        events = []
+        def replace(src, dest):
+            self.claimed.verify()
+            events.append(Path(dest).name)
+            return real_replace(src, dest)
+        with mock.patch.object(ap.os, "replace", side_effect=replace):
+            journal = self.owned_journal()
+        doc = ap.RunJournal.inspect(self.run, self.p.snapshot, self.p.policy, self.p.inputs)
+        self.assertEqual(events, [ap.RUN_MARKER, "run.json"])
+        self.assertEqual(doc["run_owner"], self.claimed.binding())
+        self.assertEqual(doc["counters"]["disk_bytes"], 2 * ap.RUN_LIMIT + len(ap.RUN_MARKER_BYTES) + len(self.claimed.raw))
+        before = tree(self.run)
+        self.stopped("AUTOPILOT_RUN_NOT_EMPTY", lambda: ap.RunJournal.create(self.run, self.p.snapshot, self.p.policy,
+                     self.p.inputs, preflight=self.p.before_mutation, check=self.p.check, ownership=self.claimed))
+        self.assertEqual(tree(self.run), before)
+        journal.checkpoint()
+
+    def test_lock_cannot_be_adopted_without_live_object_or_after_release(self):
+        lease = self.claim()
+        self.stopped("AUTOPILOT_RUN_NOT_EMPTY", lambda: ap.RunJournal.create(self.run, self.p.snapshot, self.p.policy,
+                     self.p.inputs, preflight=self.p.before_mutation, check=self.p.check))
+        lease.release()
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", lambda: ap.RunJournal.create(self.run, self.p.snapshot, self.p.policy,
+                     self.p.inputs, preflight=self.p.before_mutation, check=self.p.check, ownership=lease))
+        self.assertEqual(tree(self.run), [])
+
+    def test_foreign_claim_blocks_failure_checkpoints_and_is_never_deleted(self):
+        journal = self.owned_journal()
+        original = (self.run / "run.json").read_bytes()
+        self.claimed.path.write_bytes(b"foreign")
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", journal.checkpoint)
+        self.assertTrue(journal._broken)
+        self.assertEqual((self.run / "run.json").read_bytes(), original)
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", self.claimed.release)
+        self.assertEqual(self.claimed.path.read_bytes(), b"foreign")
+        self.claimed.phase = "abandoned"
+
+    def test_same_bytes_new_inode_do_not_authorize_journal_write(self):
+        journal = self.owned_journal()
+        original = (self.run / "run.json").read_bytes()
+        self.claimed.path.rename(self.run / "old-lock")
+        self.claimed.path.write_bytes(self.claimed.raw)
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", journal.checkpoint)
+        self.assertEqual((self.run / "run.json").read_bytes(), original)
+        self.claimed.phase = "abandoned"
+
+    def test_exclusive_create_race_preserves_winner_and_no_marker(self):
+        p = self.inspect_preflight()
+        claim = ap.RunOwnership(p)
+        create = modops.ni_create
+        def raced(path):
+            path.write_bytes(b"winner")
+            return create(path)
+        with mock.patch.object(modops, "ni_create", side_effect=raced):
+            exc = self.stopped("AUTOPILOT_RUN_LOCKED", claim.acquire)
+        self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+        self.assertEqual(claim.path.read_bytes(), b"winner")
+        self.assertFalse((self.run / ap.RUN_MARKER).exists())
+
+    def test_partial_flush_leaves_unadoptable_claim(self):
+        p = self.inspect_preflight()
+        claim = ap.RunOwnership(p)
+        with mock.patch.object(ap.os, "fsync", side_effect=OSError("synthetic partial flush")), self.assertRaises(OSError):
+            claim.acquire()
+        self.assertEqual(claim.phase, "new")
+        self.assertTrue(claim.path.exists())
+        self.stopped("AUTOPILOT_RUN_NOT_EMPTY", lambda: ap.RunOwnership(p).acquire())
+        self.assertFalse((self.run / "run.json").exists())
+
+    def test_prepublication_unrelated_file_is_not_adopted_or_removed(self):
+        p = self.inspect_preflight()
+        claim = ap.RunOwnership(p)
+        fsync = ap.os.fsync
+        def raced(fd):
+            fsync(fd)
+            (self.run / "other").write_bytes(b"keep")
+        with mock.patch.object(ap.os, "fsync", side_effect=raced):
+            self.stopped("AUTOPILOT_RUN_NOT_EMPTY", claim.acquire)
+        self.assertFalse(claim.path.exists())
+        self.assertEqual((self.run / "other").read_bytes(), b"keep")
+        self.assertFalse((self.run / ap.RUN_MARKER).exists())
+
+    def test_cap_counts_claim_before_first_write(self):
+        p = self.inspect_preflight()
+        p.policy[1]["caps"]["disk_bytes"] = 2 * ap.RUN_LIMIT + len(ap.RUN_MARKER_BYTES)
+        claim = ap.RunOwnership(p)
+        self.stopped("CAP_REACHED", claim.acquire)
+        self.assertEqual(tree(self.run), [])
+
+    def test_absent_run_created_stop_safe_release_and_no_more_checkpoint(self):
+        self.run.rmdir()
+        journal = self.owned_journal()
+        (self.run / "STOP").write_bytes(b"")
+        self.stopped("STOPPED", journal.check)
+        self.claimed.release()
+        before = tree(self.run)
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", journal.checkpoint)
+        self.assertEqual(tree(self.run), before)
+
+
+class OwnedSessionTests(ProtectionFixture):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(pipeline.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64})
+        self.consent = patch.start()
+        self.addCleanup(patch.stop)
+
+    def session(self):
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        return ap.OwnedSession(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+
+    def observe(self, owned):
+        self.journal, self.snapshot = owned.j, owned.p.snapshot
+        self.store, self.files, self.counters = owned.j.artifacts, owned.j.state["files"], owned.j.state["counters"]
+        return self.inspect_journal()
+
+    def driver_for(self, owned, **options):
+        from test_modops_autonomy_supply import runner
+        self.observe(owned)
+        def main(argv):
+            self.dispatches.append((self.inspect_journal()["active"]["stage"], argv))
+            return modops.main(argv)
+        return owned.driver(query_once=self.durable_wire, wait=self.wait, runner=runner(), main=options.get("main", main))
+
+    def test_owned_check_runs_actual_preflight_once_with_or_without_target_lease(self):
+        owned = self.session()
+        with owned:
+            with mock.patch.object(owned.p, "check", wraps=owned.p.check) as checked, \
+                    mock.patch.object(owned.run_lease, "verify", wraps=owned.run_lease.verify) as run_check, \
+                    mock.patch.object(owned.lease, "check", wraps=owned.lease.check) as target_check:
+                owned.check()
+            checked.assert_called_once_with()
+            run_check.assert_called_once_with()
+            target_check.assert_called_once_with()
+            # A bootstrap without the target claim still performs the real
+            # preflight check; skipping duplicate work is not skipping guards.
+            lease = owned.lease
+            owned.lease = None
+            try:
+                with mock.patch.object(owned.p, "check", wraps=owned.p.check) as checked:
+                    owned.check()
+                checked.assert_called_once_with()
+                (self.run / "STOP").write_bytes(b"")
+                self.stopped("STOPPED", owned.check)
+            finally:
+                owned.lease = lease
+            self.stopped("STOPPED", owned.check)
+
+    def test_full_owned_bootstrap_real_trial_borrow_and_durable_protection(self):
+        self.configure_baseline(bom=True)
+        self.add()
+        before = tree(self.downloads), tree(self.saves), tree(self.mo2 / "profiles/Existing"), tree(self.game_data)
+        with self.session() as owned:
+            boot = self.observe(owned)
+            self.assertEqual([r["stage"] for r in boot["outcomes"]], ["preflight", "ownership"])
+            self.assertEqual(pipeline.autonomy.status.call_count, 1)
+            driver = self.driver_for(owned)
+            result = driver.run()
+            self.assertEqual((result["terminal"], result["exit"]), ("TRIAL_INSTALLED_AUDITED", 0))
+            owned.run_lease.verify()
+            owned.lease.check()
+            self.assertEqual(owned.lease.phase, "installed")
+            doc = self.inspect_journal()
+            log = doc["protections"]
+            for stage in ("ownership", "quarantine", "acquire", "install"):
+                self.assertTrue(any(r["stage"] == stage and r["when"] == "before_mutation" for r in log), stage)
+            self.assertEqual((log[-1]["stage"], log[-1]["when"], log[-1]["status"]), ("audit", "completion", "PASS"))
+            self.assertTrue(all(r["baseline_sha256"] == ap.digest(self.baseline.read_bytes()) for r in log))
+            self.assertEqual([r["sequence"] for r in log], list(range(1, len(log) + 1)))
+            scope = next(r for r in self.files if r["path"].endswith("/target-scope.json"))
+            bound = json.loads(self.store.read(scope["path"]))
+            self.assertEqual(bound["trial"]["install_id"], json.loads(self.store.read(result["receipt"]))["install_id"])
+            self.assertEqual(bound["ownership"], owned.ownership_rel)
+        self.assertFalse(owned.run_lease.path.exists())
+        self.assertFalse(owned.lease.path.exists())
+        self.assertEqual((tree(self.downloads), tree(self.saves), tree(self.mo2 / "profiles/Existing"), tree(self.game_data)), before)
+        # Read-only historical inspection does NOT require a currently held lock.
+        self.assertEqual(self.inspect_journal(), doc)
+        self.assertFalse((self.run / "report.json").exists())
+
+    def test_bundle_absence_log_is_explicit_not_invented_pass(self):
+        self.add()
+        with self.session() as owned:
+            self.driver_for(owned).run()
+            self.assertTrue(all(r["status"] == "NOT_CONFIGURED" and r["baseline_sha256"] is None for r in self.inspect_journal()["protections"]))
+
+    def test_disabled_snapshot_writes_nothing_and_never_claims(self):
+        snapshot = {"code_paths": {}}
+        before = tree(self.run), tree(self.mo2)
+        with mock.patch.object(pipeline.autonomy, "status", return_value=snapshot):
+            self.stopped("AUTONOMY_DISABLED", self.session)
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+
+    def test_exact_bootstrap_cannot_be_used_as_general_restart_or_guard_bypass(self):
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            driver.before_mutation = mock.Mock()
+            before = tree(self.run)
+            self.stopped("AUTOPILOT_INTENT_AMBIGUOUS", driver.run)
+            self.assertEqual(tree(self.run), before)
+            driver.before_mutation = owned.before_mutation
+            self.journal.begin("hardware")
+            before = tree(self.run)
+            self.stopped("AUTOPILOT_INTENT_AMBIGUOUS", driver.run)
+            self.assertEqual(tree(self.run), before)
+            self.assertEqual(self.dispatches, [])
+
+    def test_partial_bootstrap_refuses_extra_listed_evidence(self):
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            self.store.json("extra.json", {}, "other")
+            self.stopped("AUTOPILOT_INTENT_AMBIGUOUS", driver.run)
+            self.assertEqual(self.dispatches, [])
+
+    def test_target_contention_is_durable_and_run_claim_is_released(self):
+        lock = self.mo2 / "modops/new-installs" / modops.NI_LOCK
+        lock.parent.mkdir(parents=True)
+        lock.write_bytes(b"other controller")
+        owned = self.session()
+        self.stopped("AUTOPILOT_TARGET_LOCKED", owned.__enter__)
+        doc = self.observe(owned)
+        self.assertEqual((doc["stage"], doc["terminal"]), ("ownership", "DEFER"))
+        self.assertEqual(lock.read_bytes(), b"other controller")
+        self.assertFalse(owned.run_lease.path.exists())
+        self.assertEqual(doc["protections"][-1]["when"], "completion")
+
+    def test_changed_consent_blocks_every_claim_before_mutation(self):
+        owned = self.session()
+        self.consent.return_value = {"consent_sha256": "d" * 64}
+        self.stopped("AUTOPILOT_INPUTS_CHANGED", owned.__enter__)
+        self.assertFalse((self.mo2 / "modops").exists())
+        self.assertFalse(owned.run_lease.path.exists())
+        self.assertIsNone(owned.j)
+        self.assertFalse((self.run / "run.json").exists())
+
+    def test_save_change_before_mutation_and_after_stop_is_logged_and_classified(self):
+        self.configure_baseline()
+        self.add()
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            original = ap.quarantine_copy
+            def changed(*args, **kwargs):
+                self.save.write_bytes(b"synthetic outside interference")
+                return original(*args, **kwargs)
+            with mock.patch.object(ap, "quarantine_copy", side_effect=changed):
+                self.stopped("AUTOPILOT_SAFETY_FACT", driver.run)
+            doc = self.inspect_journal()
+            self.assertEqual(doc["outcomes"][-1]["classification"]["reason"], "FACT:formal_save_changed")
+            self.assertEqual([r["status"] for r in doc["protections"][-2:]], ["CHANGED", "CHANGED"])
+            self.assertFalse((self.run / "q").exists())
+
+    def test_boundary_stop_logs_completion_without_product_dispatch(self):
+        self.configure_baseline()
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            # Admission succeeds; STOP arrives on the first stage begin check.
+            admit = owned.admit
+            def stopped(value):
+                admit(value)
+                (self.run / "STOP").write_bytes(b"")
+            with mock.patch.object(owned, "admit", side_effect=stopped):
+                self.stopped("STOPPED", driver.run)
+            doc = self.inspect_journal()
+            self.assertEqual((doc["stage"], doc["terminal"]), ("guard", "STOPPED"))
+            self.assertEqual((doc["protections"][-1]["status"], doc["protections"][-1]["when"]), ("PASS", "completion"))
+            self.assertEqual(self.dispatches, [])
+        self.assertFalse(owned.run_lease.path.exists())
+
+    def test_completion_save_drift_cannot_admit_audit_success(self):
+        self.configure_baseline()
+        self.add()
+        with self.session() as owned:
+            def main(argv):
+                try:
+                    return modops.main(argv)
+                finally:
+                    if "audit-new-trial" in argv:
+                        self.save.write_bytes(b"synthetic interference at completion")
+            driver = self.driver_for(owned, main=main)
+            self.stopped("AUTOPILOT_SAFETY_FACT", driver.run)
+            doc = self.inspect_journal()
+            self.assertEqual(doc["terminal"], "HARD_STOP")
+            self.assertEqual(doc["protections"][-1]["status"], "CHANGED")
+            self.assertEqual(doc["outcomes"][-1]["classification"]["reason"], "FACT:formal_save_changed")
+
+    def test_protection_history_cannot_be_rewritten(self):
+        with self.session() as owned:
+            self.observe(owned)
+            original = (self.run / "run.json").read_bytes()
+            self.journal.state["protections"][0]["when"] = "completion"
+            self.stopped("AUTOPILOT_RUN_CHANGED", self.journal.checkpoint)
+            self.assertEqual((self.run / "run.json").read_bytes(), original)
+        # New run is not opened: this test intentionally preserves the poisoned state.
+
+    def test_inspection_rejects_rehashed_protection_binding_drift(self):
+        with self.session() as owned:
+            doc = self.observe(owned)
+            for change in (lambda d: d["protections"][0].update(baseline_sha256="0" * 64, status="PASS"),
+                           lambda d: d["protections"][0].update(intent=999),
+                           lambda d: d["run_owner"].update(identity=[True, 1])):
+                value = copy.deepcopy(doc)
+                change(value)
+                value["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in value.items() if k != "self_sha256"}))
+                (self.run / "run.json").write_bytes(ap.canonical(value))
+                with self.assertRaises(ap.Stop):
+                    self.inspect_journal()
+            (self.run / "run.json").write_bytes(ap.canonical(doc))
+
+    def test_interrupt_retains_claims_original_install_intent_and_restores_backend(self):
+        self.add()
+        owned = self.session()
+        lock, unlock = modops.ni_lock, modops.ni_unlock
+        with self.assertRaises(KeyboardInterrupt):
+            with owned:
+                driver = self.driver_for(owned)
+                with mock.patch.object(modops, "ni_stage", side_effect=KeyboardInterrupt()), mock.patch.object(modops, "ni_after_failure"):
+                    driver.run()
+        self.assertEqual((modops.ni_lock, modops.ni_unlock), (lock, unlock))
+        doc = self.inspect_journal()
+        self.assertEqual(doc["active"]["stage"], "install")
+        self.assertIsNone(doc["terminal"])
+        self.assertTrue(any(r["path"].endswith("/manifest.json") for r in doc["active"]["inputs"]))
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertTrue(owned.lease.path.exists())
+        self.stopped("AUTOPILOT_RUN_NOT_EMPTY", self.session)
+        # Do not steal or clean these claims: TemporaryDirectory owns the synthetic fixture.
+
+    def test_stop_already_present_after_bootstrap_seals_without_hardware(self):
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            (self.run / "STOP").write_bytes(b"")
+            self.stopped("STOPPED", driver.run)
+            self.assertEqual(self.inspect_journal()["terminal"], "STOPPED")
+            self.assertEqual(self.dispatches, [])
+
+    def test_changed_policy_at_boundary_prevents_hardware_and_is_durable(self):
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            path = self.root / "policy.json"
+            path.write_bytes(path.read_bytes() + b" ")
+            self.stopped("AUTOPILOT_INPUTS_CHANGED", driver.run)
+            doc = self.inspect_journal()
+            self.assertEqual((doc["stage"], doc["terminal"]), ("hardware", "HARD_STOP"))
+            self.assertEqual(self.dispatches, [])
+
+    def test_missing_tool_after_bootstrap_never_bootstraps_or_dispatches(self):
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            with mock.patch.object(modops, "_seven_zip_managed_valid", return_value=None):
+                self.stopped("TOOL_MISSING", driver.run)
+            self.assertEqual(self.inspect_journal()["terminal"], "TOOL_MISSING")
+            self.assertEqual(self.dispatches, [])
+            modops._seven_zip_download.assert_not_called()
+
+    def test_actual_trial_scope_is_listed_before_backend_borrows_lock(self):
+        self.add()
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            original = modops.ni_transaction
+            seen = []
+            def transaction(ctx, args, lim):
+                doc = self.inspect_journal()
+                prefix = doc["active"]["prefix"]
+                scope = json.loads(self.store.read(prefix + "/target-scope.json"))
+                self.assertEqual(scope["trial"]["root"], str(ctx.root))
+                self.assertEqual(scope["trial"]["profile"], ctx.profile)
+                self.assertEqual(scope["trial"]["folders"], ctx.folders)
+                self.assertEqual(owned.lease.path.read_bytes(), owned.lease.raw)
+                self.assertEqual(modops.ni_file_id(owned.lease.path), owned.lease.identity)
+                seen.append(ctx.install_id)
+                return original(ctx, args, lim)
+            with mock.patch.object(modops, "ni_transaction", side_effect=transaction):
+                driver.run()
+            self.assertEqual(seen, [owned.lease.bound["install_id"]])
+
+    def test_postterminal_protection_is_not_an_ad_hoc_finalization(self):
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            self.stopped("NOTHING_ELIGIBLE", driver.run)
+            before = tree(self.run)
+            self.stopped("AUTOPILOT_INTENT_AMBIGUOUS", owned.completion)
+            self.stopped("AUTOPILOT_FINAL", driver.run)
+            self.assertEqual(tree(self.run), before)
+
+    def test_owned_outcome_must_keep_namespace_code_and_digest(self):
+        with self.session() as owned:
+            doc = self.observe(owned)
+            for mutate in (lambda d: d["outcomes"][1].update(evidence=None),
+                           lambda d: d["outcomes"][1].update(report_sha256="0" * 64),
+                           lambda d: d["outcomes"][1].update(code="PREFLIGHT_COMPLETE")):
+                value = copy.deepcopy(doc)
+                mutate(value)
+                value["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in value.items() if k != "self_sha256"}))
+                self.stopped("AUTOPILOT_RUN_INVALID", lambda: ap.RunJournal._validate(value, self.policy["caps"]))
+
+    def test_failed_release_is_not_suppressed_by_a_provisional_audit_success(self):
+        self.add()
+        owned = self.session()
+        with self.assertRaises(ap.Stop) as caught:
+            with owned:
+                self.assertEqual(self.driver_for(owned).run()["terminal"], "TRIAL_INSTALLED_AUDITED")
+                owned.lease.path.write_bytes(b"foreign lock after audit")
+        self.assertEqual(caught.exception.code, "AUTOPILOT_OWNERSHIP_LOST")
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertEqual(owned.lease.path.read_bytes(), b"foreign lock after audit")
+        self.assertFalse(owned.closed)
+        self.assertFalse((self.run / "report.json").exists())
+
+
+class RunClosureTests(ProtectionFixture):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(pipeline.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64})
+        self.consent = patch.start()
+        self.addCleanup(patch.stop)
+
+    def session(self):
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        return ap.OwnedSession(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170", durable_close=True)
+
+    observe = OwnedSessionTests.observe
+    driver_for = OwnedSessionTests.driver_for
+
+    def inspect_close(self, owned):
+        return ap.RunClosure.inspect(self.run, owned.p.snapshot, owned.p.policy, owned.p.inputs)
+
+    def stopped_run(self, owned):
+        driver = self.driver_for(owned)
+        (self.run / "STOP").write_bytes(b"")
+        self.stopped("STOPPED", driver.run)
+
+    def closure(self):
+        return json.loads((self.run / ap.RunClosure.NAME).read_bytes())
+
+    def rewrite_closure(self, doc):
+        doc["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in doc.items() if k != "self_sha256"}))
+        (self.run / ap.RunClosure.NAME).write_bytes(ap.canonical(doc))
+
+    def test_r7_bundle_stop_inside_verify_is_not_a_sticky_safety_failure(self):
+        self.add()
+        with self.session() as owned:
+            original, hit = owned.p._formal_verify, []
+            def verify(*, final):
+                if not final and not hit:
+                    hit.append(True)
+                    (self.run / "STOP").write_bytes(b"")
+                return original(final=final)
+            with mock.patch.object(owned.p, "_formal_verify", side_effect=verify):
+                exc = self.stopped("STOPPED", self.driver_for(owned).run)
+            self.assertEqual((exc.terminal, exc.exit_code), ("STOPPED", 3))
+            self.assertTrue(hit)
+            self.assertEqual(owned.j.state["terminal"], "STOPPED")
+            self.assertEqual(owned.p.formal.last["status"], "NOT_CONFIGURED")
+        self.assertEqual((owned.result["terminal"], owned.result["exit"], owned.result["finalized"]), ("STOPPED", 3, True))
+        self.assertEqual(owned.result["formal_saves"]["status"], "NOT_CONFIGURED")
+        self.assertFalse((self.run / ap.RunOwnership.NAME).exists())
+        self.assertFalse(owned.lease.path.exists())
+
+    def test_full_entry_finalizes_only_after_atomic_release_without_postrelease_write(self):
+        self.configure_baseline(bom=True)
+        self.add()
+        owned = self.session()
+        with owned:
+            result = self.driver_for(owned).run()
+            self.assertEqual(result["terminal"], "TRIAL_INSTALLED_AUDITED")
+            original_run = (self.run / "run.json").read_bytes()
+            self.assertEqual(self.inspect_close(owned)["phase"], "NOT_STARTED")
+            replace, rename = ap.os.replace, ap.os.rename
+            events = []
+            def replace_checked(src, dst):
+                owned.run_lease.verify()
+                events.append(("write", Path(dst).name))
+                return replace(src, dst)
+            def release_checked(src, dst):
+                owned.run_lease.verify()
+                closure = self.closure()
+                self.assertEqual(closure["events"][-1]["phase"], "RUN_RELEASE_INTENT")
+                self.assertFalse(owned.lease.path.exists())
+                self.assertFalse(self.inspect_close(owned)["finalized"])
+                events.append(("release", Path(dst).name))
+                return rename(src, dst)
+            with mock.patch.object(ap.os, "replace", side_effect=replace_checked), mock.patch.object(ap.os, "rename", side_effect=release_checked):
+                owned.close()
+        self.assertEqual(events[-1], ("release", ap.RunClosure.RELEASE))
+        self.assertEqual([e[0] for e in events], ["write"] * 4 + ["release"])
+        self.assertEqual((self.run / "run.json").read_bytes(), original_run)
+        self.assertEqual(self.inspect_close(owned), owned.result)
+        self.assertTrue(owned.result["finalized"])
+        self.assertEqual((owned.result["terminal"], owned.result["exit"], owned.result["runtime"]), ("TRIAL_INSTALLED_AUDITED", 0, "NOT_RUN"))
+        proof = self.run / ap.RunClosure.RELEASE
+        self.assertEqual(proof.read_bytes(), owned.run_lease.raw)
+        self.assertEqual(modops.ni_file_id(proof), owned.run_lease.identity)
+        self.assertFalse(owned.run_lease.path.exists())
+        self.assertEqual(owned.result["formal_saves"]["status"], "PASS")
+        self.assertFalse((self.run / "report.json").exists())
+
+    def test_wrapper_returns_finalized_no_candidates_refusal_and_bundle_status(self):
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170",
+                                  query_once=self.durable_wire, wait=self.wait)
+        self.assertTrue(result["finalized"])
+        self.assertEqual((result["terminal"], result["exit"]), ("NOTHING_ELIGIBLE", 3))
+        self.assertEqual(result["formal_saves"], {"status": "NOT_CONFIGURED", "baseline_sha256": None, "files": 0})
+        self.assertEqual(pipeline.autonomy.status.call_count, 1)
+
+    def test_real_fresh_wrapper_returns_audited_only_after_verified_closure(self):
+        from test_modops_autonomy_supply import runner
+        self.add()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        before = tree(self.downloads), tree(self.game_data), tree(self.mo2 / "profiles/Existing")
+        snapshot = pipeline.autonomy.status.side_effect
+        stages = []
+        def observed_snapshot():
+            path = self.run / "run.json"
+            stages.append(json.loads(path.read_bytes())["active"]["stage"] if path.exists() else "preflight")
+            return snapshot()
+        with mock.patch.object(pipeline.autonomy, "status", side_effect=observed_snapshot):
+            result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170",
+                                      query_once=self.durable_wire, wait=self.wait, runner=runner())
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"]), (True, "TRIAL_INSTALLED_AUDITED", 0), result)
+        self.assertEqual((tree(self.downloads), tree(self.game_data), tree(self.mo2 / "profiles/Existing")), before)
+        # One coordinator snapshot; the backend's mandatory independent checks remain.
+        self.assertEqual(stages, ["preflight", "plan", "acquire", "install", "audit"])
+        self.assertFalse((self.run / ap.RunOwnership.NAME).exists())
+        self.assertTrue((self.run / ap.RunClosure.RELEASE).exists())
+        self.assertFalse((self.mo2 / "modops/new-installs" / modops.NI_LOCK).exists())
+
+    def assert_r7_durable_failure(self, result, stage, backend_exit):
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"]), (True, "HARD_STOP", 1), result)
+        doc = ap.RunJournal.inspect(self.run, pipeline.autonomy.status(), self.policy, self.inputs)
+        row = doc["outcomes"][-1]
+        self.assertIsNone(doc["active"])
+        self.assertEqual((doc["terminal"], row["stage"], row["exit"]), ("HARD_STOP", stage, 1))
+        self.assertNotEqual(row["classification"]["kind"], "PASS")
+        self.assertEqual(row["code"], "AUTOPILOT_OUTCOME_UNLISTED")
+        commands = [r for r in doc["files"] if r["stage"] == stage and r["path"].endswith("/command.json")]
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(json.loads((self.run / commands[0]["path"]).read_bytes())["exit"], backend_exit)
+        self.assertFalse((self.run / ap.RunOwnership.NAME).exists())
+        self.assertTrue((self.run / ap.RunClosure.RELEASE).is_file())
+        self.assertFalse((self.mo2 / "modops/new-installs" / modops.NI_LOCK).exists())
+        report = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual((report["result"]["terminal"], report["result"]["exit"]), ("HARD_STOP", 1))
+        self.assertIn("HARD_STOP", (self.run / "REPORT.md").read_text(encoding="utf-8"))
+
+    def test_r7_plan_blocked_exit_three_is_durable_hard_stop(self):
+        from test_modops_autonomy_supply import runner
+        self.add()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        def blocked(argv):
+            if "plan-new-modlist" not in argv:
+                return modops.main(argv)
+            report = modops.StageReport("plan-new-modlist")
+            report.human("BUDGET_EXCEEDS_HARDWARE", "synthetic BLOCKED plan")
+            output = Path(argv[argv.index("--out") + 1])
+            output.write_bytes(raw({"schema": modops.NEW_PLAN_SCHEMA, "status": "BLOCKED",
+                                    "blocked": [{"code": "BUDGET_EXCEEDS_HARDWARE"}]}))
+            report.outputs[str(output)] = ap.digest(output.read_bytes())
+            Path(argv[argv.index("--report") + 1]).write_bytes(raw(report.to_json()))
+            return 3
+        result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170",
+                                  query_once=self.durable_wire, wait=self.wait, runner=runner(), main=blocked)
+        self.assert_r7_durable_failure(result, "plan", 3)
+
+    def test_r7_nonlocal_acquire_exit_zero_is_durable_hard_stop(self):
+        from test_modops_autonomy_supply import runner
+        self.add()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        acquired = modops._Acquirer.acquired
+        def wrong(run, base, item, found, origin):
+            return dict(acquired(run, base, item, found, origin), origin="nexus")
+        with mock.patch.object(modops._Acquirer, "acquired", wrong):
+            result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170",
+                                      query_once=self.durable_wire, wait=self.wait, runner=runner())
+        self.assert_r7_durable_failure(result, "acquire", 0)
+
+    def r8_classified_failure(self, interference):
+        from test_modops_autonomy_supply import runner
+        self.add()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        acquired, outcome = modops._Acquirer.acquired, ap.autopilot_outcome
+        classified = []
+        def wrong(run, base, item, found, origin):
+            return dict(acquired(run, base, item, found, origin), origin="nexus")
+        def finishing(artifacts, result, **kwargs):
+            try:
+                return outcome(artifacts, result, **kwargs)
+            except ap.Stop as exc:
+                if json.loads(artifacts.read(result))["stage"] == "acquire":
+                    classified.append((exc.code, exc.terminal, exc.exit_code))
+                    if interference == "stop":
+                        (self.run / "STOP").write_bytes(b"synthetic after classification")
+                    else:
+                        self.process.return_value.stdout = '"ModOrganizer.exe","4567","Console","1","100 K"\n'
+                raise
+        with mock.patch.object(modops._Acquirer, "acquired", wrong), \
+                mock.patch.object(ap, "autopilot_outcome", side_effect=finishing):
+            result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170",
+                                      query_once=self.durable_wire, wait=self.wait, runner=runner())
+        self.assertEqual(classified, [("AUTOPILOT_OUTCOME_UNLISTED", "HARD_STOP", 1)])
+        self.assert_r7_durable_failure(result, "acquire", 0)
+        run = json.loads((self.run / "run.json").read_bytes())
+        records = [r for r in run["files"] if r["stage"] == "acquire" and r["path"].endswith("/outcome.json")]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(json.loads((self.run / records[0]["path"]).read_bytes())["terminal"], "HARD_STOP")
+        report = json.loads((self.run / "report.json").read_bytes())
+        self.assertNotEqual(report["next_action"], ap.TerminalReport.NEW_RUN)
+
+    def test_r8_classified_failure_survives_finish_stop(self):
+        self.r8_classified_failure("stop")
+
+    def test_r8_classified_failure_survives_finish_owner_activity(self):
+        self.r8_classified_failure("owner")
+
+    def r7_rollback_run(self, interference):
+        from test_modops_autonomy_supply import runner
+        self.add()
+        self.configure_baseline()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        outcome = ap.autopilot_outcome
+        def finishing(artifacts, result, **kwargs):
+            desc = json.loads(artifacts.read(result))
+            if interference == "finish-stop" and desc["stage"] == "install":
+                (self.run / "STOP").write_bytes(b"synthetic finish STOP")
+            return outcome(artifacts, result, **kwargs)
+        def failed_rollback(*args, **kwargs):
+            if interference == "stop":
+                (self.run / "STOP").write_bytes(b"synthetic rollback STOP")
+            elif interference == "owner":
+                self.process.return_value.stdout = '"ModOrganizer.exe","4567","Console","1","100 K"\n'
+            elif interference == "formal":
+                self.save.write_bytes(b"synthetic changed save during rollback")
+            return [], ["synthetic protection failure"]
+        check = ap.RunJournal.check
+        def expired(journal):
+            if (interference == "deadline" and journal.state["active"] is not None
+                    and journal.state["active"]["stage"] == "install" and rollback.called):
+                journal._deadline = 0
+            return check(journal)
+        with mock.patch.object(modops, "ni_stage", side_effect=modops.ModopsError("INSTALL_VERIFY_FAILED", "synthetic")), \
+                mock.patch.object(modops, "ni_take_back", side_effect=failed_rollback) as rollback, \
+                mock.patch.object(ap, "autopilot_outcome", side_effect=finishing), \
+                mock.patch.object(ap.RunJournal, "check", expired):
+            result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170",
+                                      query_once=self.durable_wire, wait=self.wait, runner=runner())
+        rollback.assert_called_once()
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"]), (True, "ROLLBACK_FAILED", 5), result)
+        self.assertFalse(result.get("next_action"))
+        doc = ap.RunJournal.inspect(self.run, pipeline.autonomy.status(), self.policy, self.inputs)
+        row = doc["outcomes"][-1]
+        self.assertEqual((doc["terminal"], row["stage"], row["terminal"], row["exit"]),
+                         ("ROLLBACK_FAILED", "install", "ROLLBACK_FAILED", 5))
+        self.assertIsNone(doc["active"])
+        self.assertNotIn("audit", [r["stage"] for r in doc["outcomes"]])
+        for name in ("command", "report", "outcome"):
+            records = [r for r in doc["files"] if r["stage"] == "install" and r["path"].endswith("/" + name + ".json")]
+            self.assertEqual(len(records), 1, name)
+            value = json.loads((self.run / records[0]["path"]).read_bytes())
+            self.assertEqual(value["status"] if name == "report" else value["exit"], "ROLLBACK_FAILED" if name == "report" else 5)
+        report = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual((report["result"]["terminal"], report["result"]["exit"]), ("ROLLBACK_FAILED", 5))
+        self.assertEqual(report["next_action"], "No runtime QA or acceptance is implied.")
+        self.assertIn("ROLLBACK_FAILED", (self.run / "REPORT.md").read_text(encoding="utf-8"))
+        self.assertFalse((self.run / ap.RunOwnership.NAME).exists())
+        self.assertTrue((self.run / ap.RunClosure.RELEASE).is_file())
+        self.assertFalse((self.mo2 / "modops/new-installs" / modops.NI_LOCK).exists())
+        if interference == "formal":
+            self.assertEqual(result["formal_saves"]["status"], "CHANGED")
+            for value in (row, result, report["result"]):
+                self.assertEqual(value["code"], "AUTOPILOT_SAFETY_FACT")
+                self.assertEqual(value["classification"]["reason"], "FACT:formal_save_changed")
+
+    def test_r7_install_rollback_failure_survives_stop_after_dispatch(self):
+        self.r7_rollback_run("stop")
+
+    def test_r7_install_rollback_failure_survives_owner_activity_after_dispatch(self):
+        self.r7_rollback_run("owner")
+
+    def test_r7_install_rollback_failure_survives_completion_formal_change(self):
+        self.r7_rollback_run("formal")
+
+    def test_r7_install_rollback_failure_survives_outcome_write_stop(self):
+        self.r7_rollback_run("finish-stop")
+
+    def test_r7_install_rollback_failure_survives_post_dispatch_deadline(self):
+        self.r7_rollback_run("deadline")
+
+    def r8_rollback_run(self, interference):
+        from test_modops_autonomy_supply import runner
+        self.add()
+        self.configure_baseline()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        command, put = ap._command, ap.Artifacts.put
+        stores, refused, charges, removed = [], [], [], []
+        def dispatch(artifacts, stage, *args, **kwargs):
+            if stage == "install":
+                stores.append(artifacts)
+            return command(artifacts, stage, *args, **kwargs)
+        def failed_rollback(*args, **kwargs):
+            if interference == "disk":
+                a = stores[0]
+                a.charge(a.caps["disk_bytes"] - a.counters["disk_bytes"] - 64)
+                charges.append(a.counters["disk_bytes"])
+            elif interference == "ini":
+                with (self.mo2 / "ModOrganizer.ini").open("ab") as stream:
+                    stream.write(b"\n[Geometry]\nsynthetic=changed\n")
+            elif interference == "formal":
+                self.save.write_bytes(b"synthetic R8 changed save")
+            return [], ["synthetic rollback protection failure"]
+        def binding(store, rel, body, stage):
+            if stage == "install" and rel.endswith("/" + ("outcome" if interference == "missing-report" else interference) + ".json"):
+                refused.append(rel)
+                if interference == "command":
+                    raise PermissionError("synthetic binding denied")
+                raise ap.Stop("AUTOPILOT_FILE_CHANGED" if interference == "report" else "CAP_REACHED",
+                              "HARD_STOP" if interference == "report" else "CAP_REACHED",
+                              1 if interference == "report" else 3)
+            return put(store, rel, body, stage)
+        def backend(argv):
+            try:
+                return modops.main(argv)
+            except SystemExit as exc:
+                if interference == "missing-report" and "install-new-modlist" in argv:
+                    self.assertEqual(exc.code, 5)
+                    Path(argv[argv.index("--report") + 1]).unlink()
+                    removed.append(True)
+                raise
+        with mock.patch.object(ap, "_command", side_effect=dispatch), \
+                mock.patch.object(ap.Artifacts, "put", binding), \
+                mock.patch.object(modops, "ni_stage", side_effect=modops.ModopsError("INSTALL_VERIFY_FAILED", "synthetic")), \
+                mock.patch.object(modops, "ni_take_back", side_effect=failed_rollback) as rollback:
+            result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170",
+                                      query_once=self.durable_wire, wait=self.wait, runner=runner(), main=backend)
+        rollback.assert_called_once()
+        if interference == "missing-report":
+            self.assertEqual(removed, [True])
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"]), (True, "ROLLBACK_FAILED", 5), result)
+        run = ap.RunJournal.inspect(self.run, pipeline.autonomy.status(), self.policy, self.inputs)
+        row = run["outcomes"][-1]
+        report = json.loads((self.run / "report.json").read_bytes())
+        for value in (row, result, report["result"], self.closure()["events"][-1]["result"]):
+            self.assertEqual((value["terminal"], value["exit"]), ("ROLLBACK_FAILED", 5))
+            if interference in ("formal", "report"):
+                self.assertEqual(value["code"], "AUTOPILOT_SAFETY_FACT")
+                self.assertEqual(value["classification"]["reason"],
+                                 "FACT:formal_save_changed" if interference == "formal" else "FACT:protection_failed")
+        self.assertNotIn("audit", [r["stage"] for r in run["outcomes"]])
+        self.assertIn("ROLLBACK_FAILED", (self.run / "REPORT.md").read_text(encoding="utf-8"))
+        self.assertFalse((self.run / ap.RunOwnership.NAME).exists())
+        self.assertFalse((self.mo2 / "modops/new-installs" / modops.NI_LOCK).exists())
+        self.assertTrue((self.run / ap.RunClosure.RELEASE).is_file())
+        if interference == "disk":
+            self.assertEqual(len(charges), 1)
+            self.assertEqual(run["counters"]["disk_bytes"], charges[0])
+            for name in ("report", "command", "outcome"):
+                self.assertEqual(len([r for r in run["files"] if r["stage"] == "install"
+                                      and r["path"].endswith("/" + name + ".json")]), 1)
+        if interference in ("report", "command", "outcome", "missing-report"):
+            self.assertEqual(len(refused), 1)
+            self.assertFalse((self.run / refused[0]).exists())
+            self.assertNotIn(refused[0], [r["path"] for r in run["files"]])
+
+    def test_r8_exit_five_binding_has_reserved_disk_headroom(self):
+        self.r8_rollback_run("disk")
+
+    def test_r8_exit_five_survives_inactive_ini_change(self):
+        self.r8_rollback_run("ini")
+
+    def test_r8_exit_five_keeps_formal_save_fact(self):
+        self.r8_rollback_run("formal")
+
+    def test_r8_exit_five_keeps_binding_safety_fact(self):
+        self.r8_rollback_run("report")
+
+    def test_r8_exit_five_survives_binding_exception(self):
+        self.r8_rollback_run("command")
+
+    def test_r8_exit_five_survives_outcome_write_refusal(self):
+        self.r8_rollback_run("outcome")
+
+    def test_r8_exit_five_stays_observed_when_report_missing_and_failure_write_refuses(self):
+        self.r8_rollback_run("missing-report")
+
+    def r8_durable_cap(self, bound):
+        from test_modops_autonomy_supply import runner
+        self.add()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        scan, command, now, run_downloads = ap.TargetObservation.scan, ap._command, ap.time.monotonic, ap.run_downloads
+        scans, dispatched, results, clock = [], [], [], [None]
+        limit = 2 if bound == "target_entries" else self.policy["caps"][bound]
+        def scanning(*args, **kwargs):
+            scans.append(True)
+            if bound == "target_entries" and len(scans) == 2:
+                with mock.patch.object(ap.TargetObservation, "MAX_ENTRIES", limit):
+                    return scan(*args, **kwargs)
+            return scan(*args, **kwargs)
+        def dispatch(artifacts, stage, *args, **kwargs):
+            if stage == "install":
+                if bound == "disk_bytes":
+                    artifacts.charge(artifacts.caps["disk_bytes"] - artifacts.counters["disk_bytes"])
+                elif bound == "stage_wall_seconds":
+                    clock[0] = now() + limit + 1
+            return command(artifacts, stage, *args, **kwargs)
+        def backend(argv):
+            dispatched.append(argv)
+            return modops.main(argv)
+        def run(*args, **kwargs):
+            result = run_downloads(*args, **kwargs, query_once=self.durable_wire, wait=self.wait, runner=runner(), main=backend)
+            results.append(result)
+            return result
+        output = io.StringIO()
+        args = mock.Mock(run=self.run, downloads=self.downloads, target_mo2=self.mo2,
+                         trial="Synthetic", runtime="1.6.1170", report=None)
+        with mock.patch.object(ap.TargetObservation, "scan", side_effect=scanning), \
+                mock.patch.object(ap, "_command", side_effect=dispatch), \
+                mock.patch.object(ap.time, "monotonic", side_effect=lambda: now() if clock[0] is None else clock[0]), \
+                mock.patch.object(ap, "run_downloads", side_effect=run), contextlib.redirect_stdout(output):
+            self.assertEqual(modops.cmd_autopilot(args), 3)
+        result = results[0]
+        self.assertEqual((result["finalized"], result["terminal"]), (True, "CAP_REACHED"), result)
+        journal = ap.RunJournal.inspect(self.run, pipeline.autonomy.status(), self.policy, self.inputs)
+        report = json.loads((self.run / "report.json").read_bytes())
+        expected = {"bound": bound, "limit": limit}
+        for value in (result, journal["outcomes"][-1], report["result"], *(e["result"] for e in self.closure()["events"])):
+            self.assertEqual(value.get("details"), expected)
+        for text in (output.getvalue(), (self.run / "REPORT.md").read_text(encoding="utf-8")):
+            self.assertIn(json.dumps(expected, sort_keys=True), text)
+        self.assertFalse(any("install-new-modlist" in argv or "audit-new-trial" in argv for argv in dispatched))
+        for bad in ({"bound": str(self.root), "limit": limit}, {"bound": bound, "limit": True},
+                    {"bound": bound, "limit": limit, "path": str(self.root)}):
+            invalid = copy.deepcopy(journal)
+            invalid["outcomes"][-1]["details"] = bad
+            invalid["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in invalid.items() if k != "self_sha256"}))
+            self.stopped("AUTOPILOT_RUN_INVALID", lambda: ap.RunJournal._validate(invalid, self.policy["caps"]))
+
+    def test_r8_inrun_entry_cap_details_reach_journal_closure_reports_cli(self):
+        self.r8_durable_cap("target_entries")
+
+    def test_r8_inrun_deadline_details_reach_journal_closure_reports_cli(self):
+        self.r8_durable_cap("stage_wall_seconds")
+
+    def test_r8_inrun_disk_cap_details_reach_journal_closure_reports_cli(self):
+        self.r8_durable_cap("disk_bytes")
+
+    def test_r7_failure_writer_retains_ownership_journal_and_budget_guards(self):
+        with self.session() as owned:
+            self.observe(owned)
+            owned.j.begin("install")
+            writer = self.store.failure_writer()
+            before = copy.deepcopy(owned.j.state)
+            owned.run_lease.path.write_bytes(b"foreign claim")
+            self.stopped("AUTOPILOT_OWNERSHIP_LOST", lambda: writer.put("fatal.json", b"failure", "install"))
+            self.assertFalse((self.run / "fatal.json").exists())
+            owned.run_lease.path.write_bytes(owned.run_lease.raw)
+            run_raw = (self.run / "run.json").read_bytes()
+            (self.run / "run.json").write_bytes(b"foreign journal")
+            self.stopped("AUTOPILOT_RUN_CHANGED", lambda: writer.put("fatal.json", b"failure", "install"))
+            self.assertFalse((self.run / "fatal.json").exists())
+            (self.run / "run.json").write_bytes(run_raw)
+            cap = writer.caps["disk_bytes"]
+            writer.caps["disk_bytes"] = writer.counters["disk_bytes"]
+            try:
+                exc = self.stopped("CAP_REACHED", lambda: writer.put("fatal.json", b"failure", "install"))
+                self.assertFalse(ap._cooperative_refusal(exc))  # disk is not a cooperative deadline
+                self.assertFalse((self.run / "fatal.json").exists())
+            finally:
+                writer.caps["disk_bytes"] = cap
+            self.assertEqual(owned.j.state, before)
+            self.assertEqual((self.run / "run.json").read_bytes(), run_raw)
+            owned.j._failure(ap.Stop("ROLLBACK_FAILED", "ROLLBACK_FAILED", 5), None, owned.completion)
+        self.assertEqual((owned.result["finalized"], owned.result["terminal"], owned.result["exit"]),
+                         (True, "ROLLBACK_FAILED", 5))
+
+    def test_constructor_formal_failure_is_unfinalized_without_invented_evidence(self):
+        self.baseline.parent.mkdir(parents=True)
+        before = tree(self.run), tree(self.mo2)
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"]), (False, "HARD_STOP", 1))
+        self.assertNotIn("formal_saves", result)
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+
+    def test_initial_disabled_entry_is_not_reported_finalized_and_writes_nothing(self):
+        before = tree(self.run), tree(self.mo2)
+        with mock.patch.object(pipeline.autonomy, "status", return_value={"code_paths": {}}):
+            result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"]), (False, "AUTONOMY_DISABLED", 3))
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+
+    def test_stop_closes_with_protection_and_keeps_terminal_bytes_immutable(self):
+        self.configure_baseline()
+        with self.session() as owned:
+            self.stopped_run(owned)
+            raw = (self.run / "run.json").read_bytes()
+            counters = copy.deepcopy(owned.j.state["counters"])
+        self.assertEqual((self.run / "run.json").read_bytes(), raw)
+        self.assertEqual(owned.j.state["counters"], counters)
+        self.assertEqual((owned.result["finalized"], owned.result["terminal"]), (True, "STOPPED"))
+        self.assertEqual(owned.result["formal_saves"]["status"], "PASS")
+        self.assertEqual(self.dispatches, [])
+        self.assertEqual([e["phase"] for e in self.closure()["events"]], list(ap.RunClosure.PHASES))
+
+    def test_target_release_failure_durably_overrides_audit_without_rewriting_it(self):
+        self.add()
+        owned = self.session()
+        with self.assertRaises(ap.Stop):
+            with owned:
+                self.driver_for(owned).run()
+                raw = (self.run / "run.json").read_bytes()
+                owned.lease.path.write_bytes(b"foreign")
+        result = self.inspect_close(owned)
+        self.assertEqual((result["finalized"], result["phase"], result["terminal"], result["exit"]), (False, "FAILED", "HARD_STOP", 1))
+        self.assertEqual((self.run / "run.json").read_bytes(), raw)
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertEqual(owned.lease.path.read_bytes(), b"foreign")
+        self.assertFalse((self.run / ap.RunClosure.RELEASE).exists())
+        self.assertFalse(owned.closed)
+
+    def test_run_release_failure_records_failed_and_does_not_claim_success(self):
+        owned = self.session()
+        with self.assertRaises(OSError):
+            with owned:
+                self.stopped_run(owned)
+                with mock.patch.object(ap.os, "rename", side_effect=OSError("synthetic denied rename")):
+                    owned.close()
+        result = self.inspect_close(owned)
+        self.assertEqual((result["finalized"], result["phase"], result["terminal"]), (False, "FAILED", "HARD_STOP"))
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertFalse(owned.lease.path.exists())
+
+    def test_fsync_failure_cannot_finalize_or_release_claims(self):
+        owned = self.session().__enter__()
+        self.stopped_run(owned)
+        raw = (self.run / "run.json").read_bytes()
+        with mock.patch.object(ap.os, "fsync", side_effect=OSError("synthetic closure fsync failure")), self.assertRaises(OSError):
+            owned.close()
+        self.assertEqual((self.run / "run.json").read_bytes(), raw)
+        self.assertEqual(self.inspect_close(owned)["phase"], "NOT_STARTED")
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertTrue(owned.lease.path.exists())
+        self.assertFalse((self.run / ap.RunClosure.RELEASE).exists())
+        self.stopped("AUTOPILOT_CLOSE_CHANGED", owned.close)
+
+    def test_close_metadata_cannot_be_restarted_after_failure(self):
+        owned = self.session().__enter__()
+        self.stopped_run(owned)
+        with mock.patch.object(owned.lease, "release", side_effect=OSError("synthetic refusal")), self.assertRaises(OSError):
+            owned.close()
+        before = tree(self.run)
+        self.stopped("AUTOPILOT_CLOSE_CHANGED", owned.close)
+        self.assertEqual(tree(self.run), before)
+        self.assertTrue(owned.lease.path.exists())
+
+    def test_interruption_before_release_is_incomplete_never_finalized(self):
+        owned = self.session()
+        with self.assertRaises(KeyboardInterrupt):
+            with owned:
+                self.stopped_run(owned)
+                with mock.patch.object(ap.os, "rename", side_effect=KeyboardInterrupt()):
+                    owned.close()
+        result = self.inspect_close(owned)
+        self.assertEqual((result["finalized"], result["phase"], result["terminal"]), (False, "RUN_RELEASE_INTENT", "HARD_STOP"))
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertFalse(owned.lease.path.exists())
+        self.assertFalse((self.run / ap.RunClosure.RELEASE).exists())
+
+    def test_interruption_after_actual_rename_has_read_only_release_proof(self):
+        owned = self.session()
+        rename = ap.os.rename
+        def interrupted(src, dst):
+            rename(src, dst)
+            raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            with owned:
+                self.stopped_run(owned)
+                with mock.patch.object(ap.os, "rename", side_effect=interrupted):
+                    owned.close()
+        before = tree(self.run), tree(self.mo2)
+        result = self.inspect_close(owned)
+        self.assertEqual((result["finalized"], result["terminal"]), (True, "STOPPED"))
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+        self.assertFalse(owned.closed)  # durable proof, not forged live ownership
+
+    def test_interruption_at_each_metadata_phase_preserves_nonfinal_history(self):
+        # Reuse isolated synthetic roots without ever reclaiming an old claim.
+        for phase in ap.RunClosure.PHASES:
+            with self.subTest(phase=phase):
+                self.run = self.root / ("run-" + phase)
+                self.run.mkdir()
+                # Prior interrupted target claim is preserved under its old path;
+                # each case has its own synthetic MO2 clone.
+                if phase != ap.RunClosure.PHASES[0]:
+                    import shutil
+                    next_mo2 = self.root / ("mo2-" + phase)
+                    shutil.copytree(self.mo2, next_mo2, ignore=shutil.ignore_patterns("modops"))
+                    self.mo2 = next_mo2
+                    self.inputs["target"] = str(self.mo2)
+                owned = self.session()
+                publish = ap.RunClosure.publish
+                def interrupted(obj, current, *args):
+                    publish(obj, current, *args)
+                    if current == phase:
+                        raise KeyboardInterrupt()
+                with self.assertRaises(KeyboardInterrupt):
+                    with owned:
+                        self.stopped_run(owned)
+                        with mock.patch.object(ap.RunClosure, "publish", interrupted):
+                            owned.close()
+                result = self.inspect_close(owned)
+                self.assertEqual((result["finalized"], result["phase"]), (False, phase))
+                self.assertTrue(owned.run_lease.path.exists())
+
+    def test_save_change_during_target_release_wins_over_stop_and_is_durable(self):
+        self.configure_baseline()
+        with self.session() as owned:
+            self.stopped_run(owned)
+            original = owned.lease.release
+            def changed():
+                original()
+                self.save.write_bytes(b"synthetic changed during release")
+            with mock.patch.object(owned.lease, "release", side_effect=changed):
+                owned.close()
+        result = owned.result
+        self.assertTrue(result["finalized"])
+        self.assertEqual(result["terminal"], "HARD_STOP")
+        self.assertEqual(result["formal_saves"]["status"], "CHANGED")
+        self.assertEqual(result["classification"]["reason"], "FACT:formal_save_changed")
+        self.assertEqual(owned.j.state["terminal"], "STOPPED")
+
+    def test_new_baseline_cannot_be_adopted_at_close(self):
+        with self.session() as owned:
+            self.stopped_run(owned)
+            self.configure_baseline()
+        self.assertEqual(owned.result["terminal"], "HARD_STOP")
+        self.assertEqual(owned.result["formal_saves"]["status"], "CHANGED")
+        self.assertEqual(owned.result["classification"]["reason"], "FACT:formal_save_changed")
+
+    def test_missing_original_preflight_never_manufactures_formal_pass(self):
+        owned = self.session()
+        with mock.patch.object(ap.PreflightEvidence, "publish", side_effect=ap.Stop("AUTOPILOT_INPUTS_CHANGED")):
+            self.stopped("AUTOPILOT_INPUTS_CHANGED", owned.__enter__)
+        self.assertTrue(owned.result["finalized"])
+        self.assertEqual((owned.result["terminal"], owned.result["formal_saves"]["status"]), ("HARD_STOP", "UNVERIFIED"))
+        self.assertIsNone(self.closure()["preflight"])
+        self.assertIsNone(self.closure()["target_lock"])
+
+    def r7_preflight_refusal(self, point, refusal, *, change_save=False):
+        self.configure_baseline()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        protected = tree(self.saves), tree(self.mo2), tree(self.downloads)
+        calls = []
+        begin, publish = ap.RunJournal.begin, ap.PreflightEvidence.publish
+        def interfere():
+            calls.append(point)
+            if change_save:
+                self.save.write_bytes(b"synthetic changed during preflight")
+            if refusal == "STOPPED":
+                (self.run / "STOP").write_bytes(b"synthetic preflight STOP")
+            elif refusal == "DEFER":
+                self.process.return_value.stdout = '"ModOrganizer.exe","4567","Console","1","100 K"\n'
+            else:
+                raise ap.Stop(refusal, refusal, 3)
+        def guarded_begin(journal, stage, inputs=()):
+            if point == "begin" and stage == "preflight":
+                interfere()
+            return begin(journal, stage, inputs)
+        def guarded_publish(preflight, artifacts, prefix):
+            if point == "publish":
+                interfere()
+            return publish(preflight, artifacts, prefix)
+        with mock.patch.object(ap.RunJournal, "begin", guarded_begin), \
+                mock.patch.object(ap.PreflightEvidence, "publish", side_effect=guarded_publish), \
+                mock.patch.object(modops, "main", side_effect=AssertionError("no product dispatch")):
+            result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        self.assertEqual(calls, [point])
+        expected = ("HARD_STOP", 1, "AUTOPILOT_SAFETY_FACT") if change_save else (
+            refusal, 4 if refusal == "DEFER" else 3,
+            "NO_OBSERVATION_OWNER_ACTIVE" if refusal == "DEFER" else refusal)
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), expected, result)
+        self.assertTrue(result["finalized"])
+        doc = ap.RunJournal.inspect(self.run, pipeline.autonomy.status(), self.policy, self.inputs)
+        self.assertIsNone(doc["active"])
+        self.assertEqual(len(doc["outcomes"]), 1)
+        row = doc["outcomes"][0]
+        self.assertEqual((row["stage"], row["terminal"], row["exit"], row["code"]), ("preflight", *expected))
+        if change_save:
+            self.assertEqual(row["classification"]["reason"], "FACT:formal_save_changed")
+        else:
+            self.assertFalse(row["classification"]["reason"].startswith("FACT:"))
+            self.assertEqual((tree(self.saves), tree(self.mo2), tree(self.downloads)), protected)
+        unknown = {"status": "UNVERIFIED", "baseline_sha256": None, "files": 0}
+        self.assertEqual(result["formal_saves"], unknown)
+        closure = self.closure()
+        self.assertIsNone(closure["preflight"])
+        self.assertIsNone(closure["target_lock"])
+        self.assertEqual([e["phase"] for e in closure["events"]], list(ap.RunClosure.PHASES))
+        for event in closure["events"]:
+            self.assertEqual(event["protection"], unknown)
+            self.assertEqual((event["result"]["terminal"], event["result"]["exit"]), expected[:2])
+        self.assertFalse((self.run / ap.RunOwnership.NAME).exists())
+        self.assertTrue((self.run / ap.RunClosure.RELEASE).is_file())
+        self.assertFalse((self.mo2 / "modops/new-installs" / modops.NI_LOCK).exists())
+        report = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual(report["formal_saves"], unknown)
+        self.assertEqual((report["result"]["terminal"], report["result"]["exit"]), expected[:2])
+        if change_save:
+            for value in (result, report["result"], *(e["result"] for e in closure["events"])):
+                self.assertEqual(value["classification"]["reason"], "FACT:formal_save_changed")
+            self.assertIn("FACT:formal_save_changed", (self.run / "REPORT.md").read_text(encoding="utf-8"))
+        if not change_save and refusal in ("DEFER", "STOPPED"):
+            self.assertEqual(result["next_action"], ap.TerminalReport.NEW_RUN)
+            self.assertEqual(report["next_action"], ap.TerminalReport.NEW_RUN)
+            self.assertIn(ap.TerminalReport.NEW_RUN, (self.run / "REPORT.md").read_text(encoding="utf-8"))
+        before = tree(self.run), tree(self.mo2)
+        policy = (ap.canonical(self.policy), self.policy)
+        self.assertTrue(ap.RunClosure.inspect(self.run, pipeline.autonomy.status(), policy, self.inputs)["finalized"])
+        status = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        self.assertEqual((status["code"], status["recorded_terminal"]), ("AUTOPILOT_RUN_EXISTS", expected[0]))
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+        return doc, closure
+
+    def test_r7_preflight_begin_stop_keeps_durable_stopped_unverified(self):
+        self.r7_preflight_refusal("begin", "STOPPED")
+
+    def test_r7_preflight_begin_owner_keeps_durable_defer_unverified(self):
+        self.r7_preflight_refusal("begin", "DEFER")
+
+    def test_r7_preflight_publish_stop_keeps_durable_stopped_unverified(self):
+        self.r7_preflight_refusal("publish", "STOPPED")
+
+    def test_r7_preflight_publish_owner_keeps_durable_defer_unverified(self):
+        self.r7_preflight_refusal("publish", "DEFER")
+
+    def test_r7_preflight_cap_keeps_durable_cap_unverified(self):
+        self.r7_preflight_refusal("publish", "CAP_REACHED")
+
+    def test_r7_preflight_tool_missing_keeps_durable_refusal_unverified(self):
+        self.r7_preflight_refusal("publish", "TOOL_MISSING")
+
+    def test_r7_preflight_completion_safety_fact_still_overrides_stop(self):
+        self.r7_preflight_refusal("publish", "STOPPED", change_save=True)
+
+    def test_r7_preflight_unverified_exception_is_narrow(self):
+        run, closure = self.r7_preflight_refusal("publish", "STOPPED")
+        for change in (lambda r: r["outcomes"][0].update(stage="guard"),
+                       lambda r: r["outcomes"].append(copy.deepcopy(r["outcomes"][0])),
+                       lambda r: r["outcomes"][0]["classification"].update(reason="FACT:protection_failed")):
+            value = copy.deepcopy(run)
+            change(value)
+            self.stopped("AUTOPILOT_CLOSE_INVALID", lambda: ap.RunClosure.validate(closure, value))
+        for status in ("PASS", "NOT_CONFIGURED", "CHANGED"):
+            value = copy.deepcopy(closure)
+            for event in value["events"]:
+                event["protection"].update(status=status, baseline_sha256="a" * 64 if status == "PASS" else None)
+            value["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in value.items() if k != "self_sha256"}))
+            self.stopped("AUTOPILOT_CLOSE_INVALID", lambda: ap.RunClosure.validate(value, run))
+
+    def test_foreign_target_contention_releases_only_owned_run_claim(self):
+        lock = self.mo2 / "modops/new-installs" / modops.NI_LOCK
+        lock.parent.mkdir(parents=True)
+        lock.write_bytes(b"another owner")
+        owned = self.session()
+        self.stopped("AUTOPILOT_TARGET_LOCKED", owned.__enter__)
+        self.assertEqual((owned.result["finalized"], owned.result["terminal"], owned.result["exit"]), (True, "DEFER", 4))
+        self.assertIsNone(self.closure()["target_lock"])
+        self.assertEqual(lock.read_bytes(), b"another owner")
+
+    def test_lost_run_claim_prevents_all_closure_writes(self):
+        owned = self.session().__enter__()
+        self.stopped_run(owned)
+        owned.run_lease.path.write_bytes(b"foreign run owner")
+        before = tree(self.run)
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", owned.close)
+        self.assertEqual(tree(self.run), before)
+        self.assertFalse((self.run / ap.RunClosure.NAME).exists())
+        self.assertTrue(owned.lease.path.exists())
+
+    def test_reservation_precedes_initial_claim_even_at_low_cap(self):
+        owned = self.session()
+        owned.p.policy[1]["caps"]["disk_bytes"] = 2 * ap.RUN_LIMIT + len(ap.RUN_MARKER_BYTES) + len(owned.run_lease.raw)
+        with mock.patch.object(owned, "bindings"):
+            self.stopped("CAP_REACHED", owned.__enter__)
+        self.assertEqual(tree(self.run), [])
+        self.assertFalse((self.mo2 / "modops").exists())
+
+    def test_exact_closure_reservation_and_no_counter_reset(self):
+        with self.session() as owned:
+            self.observe(owned)
+            doc = owned.j.state
+            self.assertEqual(doc["finalization"], ap.RunClosure.RESERVATION)
+            self.assertGreaterEqual(doc["counters"]["disk_bytes"], 2 * ap.RUN_LIMIT + len(ap.RUN_MARKER_BYTES)
+                                    + len(owned.run_lease.raw) + 2 * ap.RunClosure.LIMIT)
+            self.stopped_run(owned)
+            counters = copy.deepcopy(doc["counters"])
+        self.assertEqual(owned.j.state["counters"], counters)
+        self.assertLess((self.run / ap.RunClosure.NAME).stat().st_size, ap.RunClosure.LIMIT)
+        before = tree(self.run)
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", owned.j.checkpoint)
+        self.assertEqual(tree(self.run), before)
+
+    def test_release_destination_race_never_overwrites_a_foreign_receipt(self):
+        owned = self.session().__enter__()
+        self.stopped_run(owned)
+        rename = ap.os.rename
+        def raced(src, dst):
+            Path(dst).write_bytes(b"foreign release receipt")
+            return rename(src, dst)
+        with mock.patch.object(ap.os, "rename", side_effect=raced), self.assertRaises(FileExistsError):
+            owned.close()
+        self.assertEqual((self.run / ap.RunClosure.RELEASE).read_bytes(), b"foreign release receipt")
+        self.assertTrue(owned.run_lease.path.exists())
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", lambda: self.inspect_close(owned))
+
+    def test_release_proof_replaced_with_identical_bytes_is_not_ownership(self):
+        with self.session() as owned:
+            self.stopped_run(owned)
+        proof = self.run / ap.RunClosure.RELEASE
+        raw = proof.read_bytes()
+        proof.rename(self.run / "preserved-proof")
+        proof.write_bytes(raw)
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", lambda: self.inspect_close(owned))
+
+    def test_both_claim_and_proof_cannot_be_finalized(self):
+        with self.session() as owned:
+            self.stopped_run(owned)
+        owned.run_lease.path.write_bytes(owned.run_lease.raw)
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", lambda: self.inspect_close(owned))
+
+    def test_rehashed_invalid_closure_shapes_and_safety_downgrade_are_refused(self):
+        with self.session() as owned:
+            self.stopped_run(owned)
+        original = self.closure()
+        changes = [lambda d: d.update(run_sha256="0" * 64),
+                   lambda d: d["events"].reverse(),
+                   lambda d: d["events"][-1]["result"].update(terminal="TRIAL_INSTALLED_AUDITED", exit=0),
+                   lambda d: d["events"][-1]["protection"].update(status="PASS", baseline_sha256="0" * 64),
+                   lambda d: d.update(target_lock=None),
+                   lambda d: d["events"][-1].update(phase="OTHER")]
+        for change in changes:
+            value = copy.deepcopy(original)
+            change(value)
+            self.rewrite_closure(value)
+            self.stopped("AUTOPILOT_CLOSE_INVALID", lambda: self.inspect_close(owned))
+        self.rewrite_closure(original)
+        self.assertTrue(self.inspect_close(owned)["finalized"])
+
+    def test_fatal_terminal_cannot_be_downgraded_by_stop_and_rollback_keeps_exit_five(self):
+        for terminal, exit_code in (("HARD_STOP", 1), ("FAIL", 1), ("ROLLBACK_FAILED", 5)):
+            original = {"terminal": terminal, "exit": exit_code, "code": "ORIGINAL",
+                        "classification": {"kind": "HARD_STOP", "reason": "original"}}
+            self.assertEqual(ap.RunClosure.outcome(original, ap.Stop("STOPPED", "STOPPED", 3)), original)
+            safety = ap.RunClosure.outcome(original, ap.Stop("FORMAL_SAVE_CHANGED"))
+            self.assertEqual(safety["classification"]["reason"], "FACT:formal_save_changed")
+            self.assertEqual(safety["exit"], exit_code)
+
+    def test_stop_after_audit_is_not_finalized_as_audit_success(self):
+        self.add()
+        with self.session() as owned:
+            self.driver_for(owned).run()
+            (self.run / "STOP").write_bytes(b"")
+        self.assertEqual(owned.j.state["terminal"], "TRIAL_INSTALLED_AUDITED")
+        self.assertEqual((owned.result["finalized"], owned.result["terminal"], owned.result["exit"]), (True, "STOPPED", 3))
+
+    def test_policy_drift_during_target_release_is_rechecked(self):
+        self.add()
+        with self.session() as owned:
+            self.driver_for(owned).run()
+            release = owned.lease.release
+            def drift():
+                release()
+                path = self.root / "policy.json"
+                path.write_bytes(path.read_bytes() + b" ")
+            with mock.patch.object(owned.lease, "release", side_effect=drift):
+                owned.close()
+        self.assertEqual(owned.result["terminal"], "HARD_STOP")
+        self.assertEqual(owned.result["code"], "AUTOPILOT_INPUTS_CHANGED")
+
+    def test_finalizer_never_closes_an_active_install_or_creates_replay_permission(self):
+        owned = self.session().__enter__()
+        self.observe(owned)
+        owned.j.begin("install")
+        before = tree(self.run), tree(self.mo2)
+        self.stopped("AUTOPILOT_INTENT_AMBIGUOUS", owned.close)
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertTrue(owned.lease.path.exists())
+
+
+class TargetActivityTests(ProtectionFixture):
+    session = RunClosureTests.session
+    driver_for = OwnedSessionTests.driver_for
+    observe = OwnedSessionTests.observe
+    inspect_close = RunClosureTests.inspect_close
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(pipeline.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def existing_file(self, rel="mods/Existing/textures/deep/file.dds"):
+        path = self.mo2 / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"original")
+        return path
+
+    def change_preserving_metadata(self, path):
+        before = path.stat()
+        path.write_bytes(b"modified")
+        ap.os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual((path.stat().st_size, path.stat().st_mtime_ns), (before.st_size, before.st_mtime_ns))
+
+    def scan(self):
+        try:
+            return ap.TargetObservation.scan(self.mo2, lambda: None)
+        except ap.Stop as exc:
+            self.fail(f"stable fixture refused: {exc.code}: {exc.details}")
+
+    def test_r7_target_scan_reads_metadata_not_contents(self):
+        path = self.existing_file()
+        with mock.patch.object(Path, "open", side_effect=AssertionError("target observation must not read file contents")):
+            original = self.scan()
+        path.write_bytes(b"metadata changed size")
+        self.assertNotEqual(self.scan(), original)
+
+    def test_r7_target_download_subtrees_are_excluded(self):
+        supplied = self.mo2 / "incoming"
+        supplied.mkdir()
+        configured = self.mo2 / "configured-downloads"
+        configured.mkdir()
+        ini = self.mo2 / "ModOrganizer.ini"
+        ini.write_bytes(ini.read_bytes() + b"[Settings]\ndownload_directory=%BASE_DIR%/configured-downloads\n")
+        p = self.inspect_preflight(downloads=supplied)
+        for root in (supplied, configured):
+            (root / "in-progress.zip").write_bytes(b"legitimate downloading")
+            (root / "new-folder").mkdir()
+        self.assertEqual(p.target_activity(), p.target_observation)
+
+    def test_r8_download_base_directory_matches_mo2_and_not_instance_default(self):
+        ini = self.mo2 / "ModOrganizer.ini"
+        original = ini.read_bytes()
+        default = self.mo2 / "downloads"
+        default.mkdir()
+        for base in (self.root / "external-data", self.mo2 / "shared-data"):
+            for configured in (None, "%BASE_DIR%/custom-dl"):
+                with self.subTest(base=base.name, configured=configured):
+                    expected = base / ("downloads" if configured is None else "custom-dl")
+                    expected.mkdir(parents=True)
+                    settings = "[Settings]\nbase_directory=" + base.as_posix() + "\n"
+                    if configured:
+                        settings += "download_directory=" + configured + "\n"
+                    ini.write_bytes(original + settings.encode("utf-8"))
+                    p = self.inspect_preflight()
+                    # R8 N17 excludes/protects the configured path only inside the target.
+                    self.assertEqual(p.mo2_downloads, expected.resolve() if base.parent == self.mo2 else None)
+                    (expected / "legitimate.zip").write_bytes(b"downloading")
+                    self.assertEqual(p.target_activity(), p.target_observation)
+                    path = default / "not-mo2-download.zip"
+                    path.write_bytes(b"must remain observed")
+                    self.stopped("AUTOPILOT_TARGET_CHANGED", p.target_activity)
+                    path.unlink()
+
+    def test_r8_external_mo2_downloads_are_not_resolved_or_protected(self):
+        ini = self.mo2 / "ModOrganizer.ini"
+        original, checked = ini.read_bytes(), ap.checked_path
+        outside = self.root / "external-downloads"
+        outside.mkdir()
+        candidates = (outside, self.root / "100%external", Path(r"\\synthetic.invalid\mo2-downloads"))
+        for candidate in candidates:
+            with self.subTest(candidate=str(candidate)):
+                ini.write_bytes(original + ("[Settings]\ndownload_directory=" + candidate.as_posix() + "\n").encode("utf-8"))
+                def untouched(path, *args, **kwargs):
+                    self.assertNotEqual(Path(path), candidate, "outside MO2 downloads must not be resolved or inspected")
+                    return checked(path, *args, **kwargs)
+                with mock.patch.object(ap, "checked_path", side_effect=untouched):
+                    p = self.inspect_preflight()
+                    self.assertIsNone(p.mo2_downloads)
+                    self.assertNotIn("MO2 downloads", [label for label, _ in p.protected])
+                    self.assertEqual(p.target_activity(), p.target_observation)
+        ini.write_bytes(original)
+        self.stopped("AUTOPILOT_ROOT_OVERLAP", lambda: self.inspect_preflight(run=self.downloads / "nested-run"))
+        inside = self.mo2 / "unsafe-downloads"
+        inside.mkdir()
+        ini.write_bytes(original + b"[Settings]\ndownload_directory=%BASE_DIR%/unsafe-downloads\n")
+        identity, link = inside.stat().st_ino, modops._acq_is_link
+        with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == identity or link(st)):
+            self.stopped("AUTOPILOT_PATH_UNSAFE", self.inspect_preflight)
+
+    def test_r7_target_entry_bound_is_cap_reached_with_limit(self):
+        self.assertEqual(ap.TargetObservation.MAX_ENTRIES, 1000000)
+        p = self.inspect_preflight()
+        with mock.patch.object(ap.TargetObservation, "MAX_ENTRIES", 2):
+            for final in (False, True):
+                with self.subTest(final=final):
+                    exc = self.stopped("CAP_REACHED", lambda: p.target_activity(final=final))
+                    self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1) if final else ("CAP_REACHED", 3))
+                    self.assertEqual(exc.details, {"bound": "target_entries", "limit": 2})
+
+    def test_r8_preinstall_observation_uses_remaining_deadline_and_never_dispatches_late(self):
+        self.add()
+        clock, dispatched, deadlines = [100.0], [], []
+        real_command, scan = ap._command, ap.TargetObservation.scan
+        with mock.patch.object(ap.time, "monotonic", side_effect=lambda: clock[0]):
+            with self.session() as owned:
+                limit = owned.j.caps["stage_wall_seconds"]
+                def command(artifacts, stage, *args, **kwargs):
+                    if stage == "install":
+                        clock[0] += limit * 0.3
+                    return real_command(artifacts, stage, *args, **kwargs)
+                def observe(*args, **kwargs):
+                    value = scan(*args, **kwargs)
+                    if not deadlines:
+                        deadlines.append((owned.p.deadline, owned.j._deadline))
+                        clock[0] += limit * 0.9
+                    return value
+                def backend(argv):
+                    dispatched.append(argv)
+                    return modops.main(argv)
+                with mock.patch.object(ap, "_command", side_effect=command), \
+                        mock.patch.object(ap.TargetObservation, "scan", side_effect=observe):
+                    self.stopped("CAP_REACHED", self.driver_for(owned, main=backend).run)
+        self.assertTrue(owned.result["finalized"])
+        self.assertEqual((owned.result["terminal"], owned.result["exit"]), ("CAP_REACHED", 3))
+        self.assertFalse(any("install-new-modlist" in argv for argv in dispatched))
+        self.assertEqual(len(deadlines), 1)
+        self.assertEqual(*deadlines[0])
+
+    def test_r8_closure_target_change_deadline_is_not_a_formal_save_fact(self):
+        path = self.existing_file()
+        p = self.inspect_preflight()
+        path.write_bytes(b"changed target metadata")
+        clock, limit = [100.0], self.policy["caps"]["stage_wall_seconds"]
+        def slow_owner():
+            clock[0] += limit + 1
+            return []
+        with mock.patch.object(ap.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(ap, "owner_processes", side_effect=slow_owner):
+            exc = self.stopped("CAP_REACHED", lambda: p.target_activity(final=True))
+        self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+        self.assertEqual(exc.details, {"bound": "stage_wall_seconds", "limit": limit})
+        self.assertIsNone(p.deadline)
+        prior = {"terminal": "TRIAL_INSTALLED_AUDITED", "exit": 0, "code": "TRIAL_INSTALLED_AUDITED",
+                 "classification": {"kind": "PASS", "reason": "EXIT_0"}}
+        result = ap.RunClosure.outcome(prior, exc)
+        self.assertEqual((result["code"], result["terminal"], result["exit"]), ("CAP_REACHED", "HARD_STOP", 1))
+        self.assertNotIn("FACT:", result["classification"]["reason"])
+        final = dict(prior, terminal="HARD_STOP", exit=1, code="AUTOPILOT_TARGET_CHANGED")
+        self.assertEqual(ap.RunClosure.outcome(final, exc), final)
+
+    def test_r7_target_deadline_is_cap_reached_except_final_closure(self):
+        p = self.inspect_preflight()
+        limit = self.policy["caps"]["stage_wall_seconds"]
+        for final in (False, True):
+            with self.subTest(final=final), mock.patch.object(ap.time, "monotonic", side_effect=[0, limit + 1]):
+                exc = self.stopped("CAP_REACHED", lambda: p.target_activity(final=final))
+                self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1) if final else ("CAP_REACHED", 3))
+                self.assertEqual(exc.details, {"bound": "stage_wall_seconds", "limit": limit})
+            self.assertIsNone(p.deadline)
+
+    def test_r7_vanished_listed_entry_uses_single_owner_activity_rule(self):
+        path = self.existing_file("z-later.txt")
+        original = Path.lstat
+        for active in (False, True):
+            for final in (False, True):
+                path.write_bytes(b"original")
+                p = self.inspect_preflight()
+                changed = []
+                def vanished(node):
+                    if node == path and not changed:
+                        changed.append(True)
+                        path.unlink()
+                    return original(node)
+                with self.subTest(active=active, final=final), mock.patch.object(Path, "lstat", autospec=True, side_effect=vanished), \
+                        mock.patch.object(p, "owner_active", return_value=active) as owner:
+                    code = "NO_OBSERVATION_OWNER_ACTIVE" if active else "AUTOPILOT_TARGET_CHANGED"
+                    exc = self.stopped(code, lambda: p.target_activity(final=final))
+                    self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4) if active else ("HARD_STOP", 1))
+                    owner.assert_called_once()
+                    self.assertEqual(owner.call_args.args, ())
+                    self.assertEqual(set(owner.call_args.kwargs), {"final", "check"})
+                    self.assertEqual(owner.call_args.kwargs["final"], final)
+                    self.assertTrue(callable(owner.call_args.kwargs["check"]))
+                self.assertTrue(changed)
+
+    def test_r7_listed_entry_type_change_is_a_changed_observation(self):
+        path = self.existing_file("z-type.txt")
+        p = self.inspect_preflight()
+        original, changed = Path.lstat, []
+        def replaced(node):
+            if node == path and not changed:
+                changed.append(True)
+                path.unlink()
+                path.mkdir()
+            return original(node)
+        with mock.patch.object(Path, "lstat", autospec=True, side_effect=replaced):
+            exc = self.stopped("AUTOPILOT_TARGET_CHANGED", p.target_activity)
+        self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+
+    def test_r7_metadata_drift_before_install_dispatch_prevents_install(self):
+        path = self.existing_file()
+        self.add()
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            main = driver.main
+            def command(argv):
+                try:
+                    return main(argv)
+                finally:
+                    if "acquire-new-modlist" in argv:
+                        path.write_bytes(b"changed nonowned metadata before install")
+            driver.main = command
+            self.stopped("AUTOPILOT_TARGET_CHANGED", driver.run)
+            self.assertNotIn("install", [s for s, _ in self.dispatches])
+            self.assertFalse(list(self.mo2.glob("modops/new-installs/*/receipt.json")))
+        self.assertEqual((owned.result["terminal"], owned.result["exit"], owned.result["finalized"]), ("HARD_STOP", 1, True))
+
+    def test_r7_complete_run_has_only_preflight_preinstall_and_closure_scans(self):
+        self.add(members={"textures/": b"", "textures/folder.dds": b"data"})
+        scans, dispatches = [], []
+        original = ap.TargetObservation.scan
+        def scan(*args, **kwargs):
+            scans.append(list(dispatches))
+            return original(*args, **kwargs)
+        with mock.patch.object(ap.TargetObservation, "scan", side_effect=scan):
+            with self.session() as owned:
+                driver = self.driver_for(owned)
+                main = driver.main
+                def command(argv):
+                    dispatches.append(next(a for a in argv if a in ("hardware", "plan-new-modlist", "acquire-new-modlist",
+                                                                   "install-new-modlist", "audit-new-trial")))
+                    return main(argv)
+                driver.main = command
+                driver.run()
+        self.assertEqual(owned.result["terminal"], "TRIAL_INSTALLED_AUDITED")
+        self.assertEqual(scans, [[], ["hardware", "plan-new-modlist", "acquire-new-modlist"],
+                                ["hardware", "plan-new-modlist", "acquire-new-modlist", "install-new-modlist", "audit-new-trial"]])
+
+    def test_freshly_written_files_have_stable_read_observations(self):
+        path = self.mo2 / "fresh.txt"
+        for i in range(100):
+            path.write_bytes(str(i).encode())
+            self.assertEqual(self.scan(), self.scan())
+
+    def test_metadata_mutations_in_every_nonowned_namespace_are_detected(self):
+        paths = [self.existing_file(rel) for rel in ("mods/Existing/textures/deep/file.dds",
+                 "profiles/Existing/plugins.txt", "profiles/Existing/saves/nested/file.ess",
+                 "modops/new-installs/previous/receipt.json", "staging/old.zip", "logs/session.log", "custom.ini")]
+        for path in paths:
+            with self.subTest(path=path.relative_to(self.mo2)):
+                p = self.inspect_preflight()
+                path.write_bytes(b"changed metadata")
+                exc = self.stopped("AUTOPILOT_TARGET_CHANGED", p.target_activity)
+                self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+
+    def test_r7_metadata_observation_does_not_claim_same_size_time_byte_detection(self):
+        path = self.existing_file()
+        p = self.inspect_preflight()
+        self.change_preserving_metadata(path)
+        self.assertEqual(p.target_activity(), p.target_observation)
+
+    def test_add_remove_rename_and_empty_directory_changes_are_not_ignored(self):
+        path = self.existing_file()
+        p = self.inspect_preflight()
+        path.unlink()
+        self.stopped("AUTOPILOT_TARGET_CHANGED", p.target_activity)
+        path.write_bytes(b"original")
+        p = self.inspect_preflight()
+        path.rename(path.with_name("renamed.dds"))
+        self.stopped("AUTOPILOT_TARGET_CHANGED", p.target_activity)
+        p = self.inspect_preflight()
+        (path.parent / "empty-new-folder").mkdir()
+        self.stopped("AUTOPILOT_TARGET_CHANGED", p.target_activity)
+
+    def test_same_bytes_at_another_inode_are_not_the_original_file(self):
+        for name in ("mods/Existing/textures/deep/file.dds", "custom.ini"):
+            with self.subTest(path=name):
+                path = self.existing_file(name)
+                p = self.inspect_preflight()
+                stamp, parent = path.stat(), path.parent.stat()
+                retained = self.root / (path.name + ".retained-original")
+                path.rename(retained)
+                path.write_bytes(b"original")
+                ap.os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                ap.os.utime(path.parent, ns=(parent.st_atime_ns, parent.st_mtime_ns))
+                current, current_parent = path.stat(), path.parent.stat()
+                self.assertEqual((current_parent.st_atime_ns, current_parent.st_mtime_ns),
+                                 (parent.st_atime_ns, parent.st_mtime_ns))
+                self.assertNotEqual(current.st_ino, stamp.st_ino)
+                self.assertEqual(tuple(getattr(current, key) for key in ("st_dev", "st_size", "st_mtime_ns", "st_nlink")),
+                                 tuple(getattr(stamp, key) for key in ("st_dev", "st_size", "st_mtime_ns", "st_nlink")))
+                self.assertEqual(path.read_bytes(), retained.read_bytes())
+                self.stopped("AUTOPILOT_TARGET_CHANGED", p.target_activity)
+
+    def test_actual_hardlink_reparse_metadata_and_unreadable_target_refuse(self):
+        path = self.existing_file()
+        p = self.inspect_preflight()
+        alias = self.root / "other-link"
+        ap.os.link(path, alias)
+        self.stopped("AUTOPILOT_ACTIVITY_UNKNOWN", p.target_activity)
+        alias.unlink()
+        identity, original = path.stat().st_ino, modops._acq_is_link
+        with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == identity or original(st)):
+            self.stopped("AUTOPILOT_ACTIVITY_UNKNOWN", p.target_activity)
+        with mock.patch.object(ap.os, "scandir", side_effect=PermissionError("synthetic inaccessible tree")):
+            self.stopped("AUTOPILOT_ACTIVITY_UNKNOWN", p.target_activity)
+
+    def test_bounded_tree_enumeration_stop_and_deadline_checks(self):
+        self.existing_file()
+        p = self.inspect_preflight()
+        with mock.patch.object(ap.TargetObservation, "MAX_ENTRIES", 2):
+            self.stopped("CAP_REACHED", p.target_activity)
+        (self.run / "STOP").write_bytes(b"")
+        self.stopped("STOPPED", p.target_activity)
+        self.assertEqual(p.target_activity(final=True), p.target_observation)
+        with mock.patch.object(ap.time, "monotonic", side_effect=[0, self.policy["caps"]["stage_wall_seconds"] + 1]):
+            self.stopped("CAP_REACHED", lambda: p.target_activity(final=True))
+        self.assertIsNone(p.deadline)
+
+    def test_mutation_during_metadata_read_and_directory_walk_refuse(self):
+        path = self.existing_file("deep.bin")
+        path.write_bytes(b"x" * ((1 << 20) + 2))
+        changed, reads = False, 0
+        original = Path.lstat
+        def lstat(node):
+            nonlocal reads
+            value = original(node)
+            if node == path:
+                reads += 1
+            return value
+        def check():
+            nonlocal changed
+            if reads and not changed:
+                changed = True
+                path.write_bytes(b"changed during metadata scan")
+        with mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat):
+            self.stopped("AUTOPILOT_TARGET_CHANGED", lambda: ap.TargetObservation.scan(self.mo2, check))
+        self.assertTrue(changed)
+        scan = ap.os.scandir
+        changed = False
+        def raced(root):
+            nonlocal changed
+            if Path(root) == self.mo2 / "profiles" and not changed:
+                changed = True
+                (self.mo2 / "unexpected-after-root-enumeration").mkdir()
+            return scan(root)
+        with mock.patch.object(ap.os, "scandir", side_effect=raced):
+            self.stopped("AUTOPILOT_TARGET_CHANGED", lambda: ap.TargetObservation.scan(self.mo2, lambda: None))
+
+    def test_preflight_binds_compact_metadata_observation_and_ownership_containers(self):
+        self.existing_file()
+        with self.session() as owned:
+            doc = ap.PreflightEvidence.read(owned.j.artifacts, owned.preflight_rel)
+            self.assertEqual(doc["target_observation"], owned.p.target_observation)
+            claim = ap.OwnedSession.read_ownership(owned.j.artifacts, owned.ownership_rel)
+            self.assertEqual(set(claim["target_containers"]), {"modops", "modops/new-installs"})
+            self.assertEqual(claim["target_containers"], owned.target_containers())
+            self.assertEqual(owned.p.target_activity(owned.lease), doc["target_observation"])
+            self.stopped("NOTHING_ELIGIBLE", self.driver_for(owned).run)
+        self.assertTrue(owned.result["finalized"])
+        self.assertEqual(owned.p.target_activity(owned.lease, final=True), doc["target_observation"])
+
+    def test_closed_target_observation_schema_refuses_malformed_bindings(self):
+        value = self.scan()
+        for key, bad in (("schema", "other"), ("sha256", "bad"), ("entries", True), ("entries", 0), ("bytes", -1)):
+            with self.subTest(key=key, value=bad):
+                with self.assertRaises(ValueError):
+                    ap.TargetObservation.validate(dict(value, **{key: bad}))
+        with self.session() as owned:
+            doc = ap.PreflightEvidence.read(owned.j.artifacts, owned.preflight_rel)
+            doc["target_observation"]["bytes"] = -1
+            owned.j.artifacts.json("bad/preflight.json", doc, "preflight")
+            self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.PreflightEvidence.read(owned.j.artifacts, "bad/preflight.json"))
+            # The test deliberately adds listed evidence, so never admit it as a fresh bootstrap.
+            owned.j.seal(ap.Stop("SYNTHETIC_TEST_END"), completion_check=owned.completion)
+
+    def test_preclaim_modlist_drift_writes_no_run_claim_or_target_lock(self):
+        path = self.existing_file("profiles/Existing/modlist.txt")
+        owned = self.session()
+        path.write_bytes(b"owner modlist change")
+        before = tree(self.run), tree(self.mo2)
+        self.stopped("NO_OBSERVATION_OWNER_ACTIVE", owned.__enter__)
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+
+    def test_boundary_modlist_drift_never_dispatches_the_next_product_stage(self):
+        path = self.existing_file("profiles/Existing/modlist.txt")
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            path.write_bytes(b"owner modlist change")
+            self.stopped("NO_OBSERVATION_OWNER_ACTIVE", driver.run)
+            self.assertEqual(self.dispatches, [])
+            self.assertEqual(owned.j.state["outcomes"][-1]["stage"], "guard")
+        self.assertEqual((owned.result["finalized"], owned.result["terminal"]), (True, "DEFER"))
+        self.assertEqual(self.inspect_close(owned), owned.result)
+
+    def test_lease_creation_recheck_catches_modlist_drift_and_releases_only_own_claim(self):
+        path = self.existing_file("profiles/Existing/modlist.txt")
+        p = self.inspect_preflight()
+        lease = ap.TargetOwnership(p, self.store)
+        fsync = ap.os.fsync
+        def changed(fd):
+            fsync(fd)
+            path.write_bytes(b"modified")
+        with mock.patch.object(ap.os, "fsync", side_effect=changed):
+            self.stopped("NO_OBSERVATION_OWNER_ACTIVE", lease.acquire)
+        self.assertFalse(lease.path.exists())
+        self.assertEqual(path.read_bytes(), b"modified")
+
+    def test_created_containers_never_mask_unowned_children_or_existing_subtrees(self):
+        self.existing_file("modops/new-installs/previous/receipt.json")
+        with self.session() as owned:
+            self.assertEqual(owned.target_containers(), {})
+            path = self.mo2 / "modops/new-installs/previous/receipt.json"
+            path.write_bytes(b"changed metadata")
+            self.stopped("AUTOPILOT_TARGET_CHANGED", lambda: owned.p.target_activity(owned.lease))
+            owned.j.seal(ap.Stop("AUTOPILOT_TARGET_CHANGED"), completion_check=owned.completion)
+        self.assertEqual(owned.result["terminal"], "HARD_STOP")
+
+    def test_full_install_scope_is_exact_and_drift_after_audit_cannot_finalize_success(self):
+        path = self.existing_file()
+        self.add()
+        with self.session() as owned:
+            self.driver_for(owned).run()
+            before = (self.run / "run.json").read_bytes()
+            scope = owned.lease.activity_scope()
+            self.assertEqual(set(scope["trees"]), {
+                *(f"mods/{v}" for v in owned.lease.bound["folders"].values()),
+                "profiles/" + owned.lease.bound["profile"], "modops/new-installs/" + owned.lease.bound["install_id"]})
+            self.assertEqual(owned.p.target_activity(owned.lease), owned.p.target_observation)
+            path.write_bytes(b"changed metadata")
+        self.assertEqual((self.run / "run.json").read_bytes(), before)
+        self.assertEqual(owned.j.state["terminal"], "TRIAL_INSTALLED_AUDITED")
+        self.assertEqual((owned.result["finalized"], owned.result["terminal"], owned.result["exit"]), (True, "HARD_STOP", 1))
+
+    def test_nonowned_addition_during_release_is_caught_even_after_stop(self):
+        with self.session() as owned:
+            (self.run / "STOP").write_bytes(b"")
+            self.stopped("STOPPED", self.driver_for(owned).run)
+            release = owned.lease.release
+            def changed():
+                release()
+                (self.mo2 / "modops/new-installs/not-ours.txt").write_bytes(b"foreign")
+            with mock.patch.object(owned.lease, "release", side_effect=changed):
+                owned.close()
+        self.assertEqual(owned.j.state["terminal"], "STOPPED")
+        self.assertEqual((owned.result["finalized"], owned.result["terminal"]), (True, "HARD_STOP"))
+        self.assertEqual(owned.result["code"], "AUTOPILOT_TARGET_CHANGED")
+        self.assertEqual((self.mo2 / "modops/new-installs/not-ours.txt").read_bytes(), b"foreign")
+
+    def _drift_before_mutation(self, stage):
+        path = self.existing_file("profiles/Existing/modlist.txt")
+        self.add()
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            begin = owned.j.begin
+            def changed(name, inputs=()):
+                prefix = begin(name, inputs)
+                if name == stage:
+                    path.write_bytes(b"owner modlist change")
+                return prefix
+            with mock.patch.object(owned.j, "begin", side_effect=changed):
+                self.stopped("NO_OBSERVATION_OWNER_ACTIVE", driver.run)
+            self.assertEqual(owned.j.state["stage"], stage)
+            self.assertNotIn(stage, [s for s, _ in self.dispatches])
+            self.assertFalse(list(self.mo2.glob("modops/new-installs/*/receipt.json")))
+        self.assertEqual((owned.result["finalized"], owned.result["terminal"]), (True, "DEFER"))
+
+    def test_modlist_drift_before_quarantine_prevents_copy(self):
+        self._drift_before_mutation("quarantine")
+        self.assertFalse((self.run / "q").exists())
+
+    def test_modlist_drift_before_acquire_prevents_cache_write(self):
+        self._drift_before_mutation("acquire")
+        self.assertFalse((self.run / "cache").exists())
+
+    def test_modlist_drift_before_install_prevents_target_write(self):
+        self._drift_before_mutation("install")
+
+    def test_lock_is_reverified_after_full_scan_before_accepting_observation(self):
+        p = self.inspect_preflight()
+        lease = ap.TargetOwnership(p, self.store).acquire()
+        scan = ap.TargetObservation.scan
+        def changed(*args, **kwargs):
+            value = scan(*args, **kwargs)
+            lease.path.write_bytes(b"foreign claim after scan")
+            return value
+        with mock.patch.object(ap.TargetObservation, "scan", side_effect=changed):
+            self.stopped("AUTOPILOT_OWNERSHIP_LOST", lambda: p.target_activity(lease))
+        self.stopped("AUTOPILOT_OWNERSHIP_LOST", lease.release)
+        self.assertEqual(lease.path.read_bytes(), b"foreign claim after scan")
+
+    def test_formal_save_safety_cannot_be_downgraded_by_target_activity(self):
+        self.configure_baseline()
+        path = self.existing_file()
+        with self.session() as owned:
+            (self.run / "STOP").write_bytes(b"")
+            self.stopped("STOPPED", self.driver_for(owned).run)
+            self.save.write_bytes(b"changed formal save")
+            self.change_preserving_metadata(path)
+        self.assertEqual(owned.result["terminal"], "HARD_STOP")
+        self.assertEqual(owned.result["classification"]["reason"], "FACT:formal_save_changed")
+
+
+class TerminalReportTests(ProtectionFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        f = cls()
+        f.class_fixture = True
+        f.setUp()
+        try:
+            with f.session() as owned:
+                f.stopped_run(owned)
+            f.owned = owned
+            f.prepared_tree = tree(f.run), tree(f.mo2)
+            cls.prepared_stop = f
+        finally:
+            if not f.doCleanups():
+                raise AssertionError("prepared report fixture cleanup failed")
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(pipeline.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    observe = OwnedSessionTests.observe
+    driver_for = OwnedSessionTests.driver_for
+    stopped_run = RunClosureTests.stopped_run
+    inspect_close = RunClosureTests.inspect_close
+    closure = RunClosureTests.closure
+    rewrite_closure = RunClosureTests.rewrite_closure
+
+    def session(self):
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        return ap.OwnedSession(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170", durable_close=True, reporting=True)
+
+    def report(self):
+        return json.loads((self.run / "report.json").read_bytes())
+
+    def test_full_report_bound_to_closure_with_all_protections_and_immutable_terminal(self):
+        self.configure_baseline()
+        self.add()
+        before = tree(self.downloads), tree(self.saves), tree(self.mo2 / "profiles/Existing"), tree(self.game_data)
+        with self.session() as owned:
+            self.driver_for(owned).run()
+            run_raw = (self.run / "run.json").read_bytes()
+            counters = copy.deepcopy(owned.j.state["counters"])
+            rename = ap.os.rename
+            events = []
+            def watched(src, dst):
+                owned.run_lease.verify()
+                events.append(Path(dst).name)
+                if Path(dst).name == ap.RunClosure.RELEASE:
+                    self.assertEqual([r["path"] for r in self.closure()["reports"]], ["report.json", "REPORT.md"])
+                    self.assertFalse(self.inspect_close(owned)["finalized"])
+                return rename(src, dst)
+            with mock.patch.object(ap.os, "rename", side_effect=watched):
+                owned.close()
+        self.assertEqual(events, ["report.json", "REPORT.md", ap.RunClosure.RELEASE])
+        self.assertEqual((self.run / "run.json").read_bytes(), run_raw)
+        report = self.report()
+        self.assertEqual(report["counters"], counters)
+        self.assertEqual(report["policy_sha256"], owned.p.snapshot["policy_sha256"])
+        self.assertEqual(report["consent_sha256"], "c" * 64)
+        self.assertEqual(report["honesty"], ap.TerminalReport.HONESTY)
+        self.assertEqual(report["runtime"], "NOT_RUN")
+        self.assertEqual(report["formal_saves"]["status"], "PASS")
+        self.assertEqual(report["protection_observations"], owned.j.state["protections"] + [e["protection"] for e in self.closure()["events"]])
+        self.assertEqual(report["result"]["terminal"], "TRIAL_INSTALLED_AUDITED")
+        self.assertTrue(owned.result["finalized"])
+        self.assertEqual(report["selected"], ["nexus.1.10"])
+        self.assertEqual(report["excluded_archives"], [])
+        self.assertEqual(report["excluded_candidates"], [])
+        self.assertTrue({"QUALITY_UNASSESSED", "DEPENDENCIES_AUTHOR_DECLARED"} <= set(report["gaps"]))
+        for record in owned.j.state["files"]:
+            if record["path"].endswith(("/plan.json", "/manifest.json", "/receipt.json", "/audit.json")):
+                evidence = json.loads(owned.j.artifacts.read(record["path"]))
+                for gap in evidence.get("gaps", []) + evidence.get("plan_gaps", []) + evidence.get("audit", {}).get("gaps", []):
+                    self.assertIn(gap, report["gaps"])
+        self.assertTrue(any(g.startswith("GENERATORS_NOT_RUN:") for g in report["gaps"]))
+        self.assertTrue(any(g.startswith("AUTOMATED_OBSERVATIONS_PROCEDURAL:") for g in report["gaps"]))
+        md = (self.run / "REPORT.md").read_bytes()
+        self.assertEqual(md, ap.TerminalReport.render(report))
+        self.assertIn(ap.TerminalReport.DOWNLOADS, md.decode())
+        self.assertIn("requires verified closure", md.decode())
+        self.assertEqual((tree(self.downloads), tree(self.saves), tree(self.mo2 / "profiles/Existing"), tree(self.game_data)), before)
+
+    def test_exclusions_include_unidentified_gate_and_ledger_without_losing_codes(self):
+        self.add(10, 20, members={"textures/shared.dds": b"one"})
+        self.add(11, 21, members={"textures/shared.dds": b"two"})
+        self.add(12, 22, members={"SKSE/Plugins/bad.dll": b"code"})
+        unknown = self.downloads / "unidentified.zip"
+        with zipfile.ZipFile(unknown, "w") as z:
+            z.writestr("textures/other.dds", b"unknown")
+        with self.session() as owned:
+            self.stopped("NOTHING_ELIGIBLE", self.driver_for(owned).run)
+        report = self.report()
+        self.assertEqual(report["selected"], [])
+        self.assertIn(("unidentified.zip", "NOT_FOUND"), [(r["file"], r["code"]) for r in report["excluded_archives"]])
+        codes = {(r["id"], r["code"]) for r in report["excluded_candidates"]}
+        self.assertTrue({("nexus.10.20", "TIE_UNPINNED"), ("nexus.11.21", "TIE_UNPINNED"), ("nexus.12.22", "CODE_CONTENT")} <= codes)
+        self.assertTrue(report["ledger"]["entries"])
+        self.assertTrue(all(r["evidence"] for r in report["excluded_candidates"]))
+
+    def r7_gate_refusal_report(self, mode):
+        self.add()
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            if mode == "lookup":
+                identify = driver.adapter.identify
+                def failed(*args, **kwargs):
+                    if owned.j.state["active"]["stage"] == "gate":
+                        raise ap.Stop("LOOKUP_FAILED", "DEFER", 4)
+                    return identify(*args, **kwargs)
+                patch = mock.patch.object(driver.adapter, "identify", side_effect=failed)
+                code, terminal, exit_code = "LOOKUP_FAILED", "DEFER", 4
+            else:
+                listing = supply.list_archive
+                def oversized(*args, **kwargs):
+                    kind, entries = listing(*args, **kwargs)
+                    return kind, [(parts, 1 << 40 if size is not None else None) for parts, size in entries]
+                patch = mock.patch.object(supply, "list_archive", side_effect=oversized)
+                code, terminal, exit_code = "CAP_REACHED", "CAP_REACHED", 3
+            with patch:
+                self.stopped(code, driver.run)
+        self.assertEqual((owned.result["terminal"], owned.result["exit"], owned.result["finalized"]),
+                         (terminal, exit_code, True))
+        report = self.report()
+        self.assertEqual(report["excluded_candidates"], [])
+        stopped = report["stop_reasons"]
+        self.assertEqual(len(stopped), 1)
+        self.assertEqual((stopped[0]["id"], stopped[0]["code"]), ("nexus.1.10", code))
+        self.assertEqual(stopped[0]["gate_reasons"], ["LOOKUP_FAILED" if mode == "lookup" else "INTERNAL_ERROR"])
+        self.assertEqual(len(stopped[0]["evidence"]), 1)
+        self.assertIn(stopped[0]["evidence"][0], [r["path"] for r in owned.j.state["files"]])
+        self.assertIn("## Stop reasons", (self.run / "REPORT.md").read_text())
+
+    def test_r7_gate_lookup_refusal_is_reported_as_stop_not_exclusion(self):
+        self.r7_gate_refusal_report("lookup")
+
+    def test_r7_gate_cap_refusal_is_reported_as_stop_not_exclusion(self):
+        self.r7_gate_refusal_report("cap")
+
+    def test_plugin_incomplete_findings_are_gaps_not_runtime_pass(self):
+        self.add(10, 20, members={"Example.esp": plugin()})
+        with self.session() as owned:
+            self.driver_for(owned).run()
+        report = self.report()
+        self.assertEqual(report["result"]["terminal"], "TRIAL_INSTALLED_AUDIT_INCOMPLETE")
+        self.assertTrue(report["audit_findings"])
+        self.assertIn("AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", report["gaps"])
+        self.assertEqual(report["runtime"], "NOT_RUN")
+
+    def test_stop_report_and_not_configured_are_explicit(self):
+        f = self.prepared_stop
+        doc = f.report()
+        self.assertTrue(f.inspect_close(f.owned)["finalized"])
+        self.assertEqual(doc["result"]["terminal"], "STOPPED")
+        self.assertEqual(doc["formal_saves"], {"status": "NOT_CONFIGURED", "baseline_sha256": None, "files": 0})
+        self.assertEqual(f.dispatches, [])
+
+    def test_report_bytes_and_self_rehashed_false_projection_refuse(self):
+        with self.session() as owned:
+            self.stopped_run(owned)
+        path = self.run / "report.json"
+        original, closure = path.read_bytes(), self.closure()
+        path.write_bytes(original + b" ")
+        self.stopped("AUTOPILOT_FILE_CHANGED", lambda: self.inspect_close(owned))
+        changed = json.loads(original)
+        changed["runtime"] = "PASS"
+        raw = ap.canonical(changed)
+        path.write_bytes(raw)
+        closure["reports"][0].update(sha256=ap.digest(raw), bytes=len(raw))
+        self.rewrite_closure(closure)
+        self.stopped("AUTOPILOT_REPORT_INVALID", lambda: self.inspect_close(owned))
+
+    def test_markdown_drift_refuses_even_when_json_is_unchanged(self):
+        with self.session() as owned:
+            self.stopped_run(owned)
+        path = self.run / "REPORT.md"
+        path.write_bytes(path.read_bytes() + b"changed")
+        self.stopped("AUTOPILOT_FILE_CHANGED", lambda: self.inspect_close(owned))
+
+    def test_private_copy_does_not_forge_preflight_or_live_release_identity(self):
+        f = self.prepared_stop
+        self.assertTrue(f.inspect_close(f.owned)["finalized"])
+        self.run = self.root / "prepared-run"
+        self.mo2 = self.root / "prepared-target"
+        shutil.copytree(f.run, self.run)
+        shutil.copytree(f.mo2, self.mo2)
+        self.assertEqual((tree(self.run), tree(self.mo2)), f.prepared_tree)
+        self.assertNotEqual(modops.ni_file_id(self.run), modops.ni_file_id(f.run))
+        self.assertNotEqual(modops.ni_file_id(self.run / ap.RunClosure.RELEASE),
+                            modops.ni_file_id(f.run / ap.RunClosure.RELEASE))
+        # The earlier absolute preflight binding already refuses relocation.
+        # Do not rewrite it or mock the later inode proof to speed up tests.
+        self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: self.inspect_close(f.owned))
+        self.assertEqual((tree(f.run), tree(f.mo2)), f.prepared_tree)
+        self.assertTrue(f.inspect_close(f.owned)["finalized"])
+
+    def test_existing_report_never_adopted_or_overwritten(self):
+        owned = self.session().__enter__()
+        self.stopped_run(owned)
+        foreign = self.run / "report.json"
+        foreign.write_bytes(b"foreign")
+        self.stopped("AUTOPILOT_UNLISTED_FILE", owned.close)
+        self.assertEqual(foreign.read_bytes(), b"foreign")
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertFalse((self.run / ap.RunClosure.RELEASE).exists())
+        self.assertFalse(self.inspect_close(owned)["finalized"])
+
+    def test_report_destination_race_keeps_foreign_bytes(self):
+        owned = self.session().__enter__()
+        self.stopped_run(owned)
+        rename = ap.os.rename
+        def raced(src, dst):
+            if Path(dst).name == "report.json":
+                Path(dst).write_bytes(b"foreign race")
+            return rename(src, dst)
+        with mock.patch.object(ap.os, "rename", side_effect=raced), self.assertRaises(FileExistsError):
+            owned.close()
+        self.assertEqual((self.run / "report.json").read_bytes(), b"foreign race")
+        self.assertTrue(owned.run_lease.path.exists())
+
+    def test_report_limit_and_reservation_precede_release_and_first_claim(self):
+        owned = self.session()
+        cap = 2 * ap.RUN_LIMIT + len(ap.RUN_MARKER_BYTES) + len(owned.run_lease.raw) + 2 * ap.RunClosure.LIMIT
+        owned.p.policy[1]["caps"]["disk_bytes"] = cap
+        with mock.patch.object(owned, "bindings"):
+            self.stopped("CAP_REACHED", owned.__enter__)
+        self.assertEqual(tree(self.run), [])
+
+    def test_budget_report_names_totals_without_dropping_candidates(self):
+        for mid in (1, 2, 3):
+            self.add(mid)
+        original = ap.planning_request
+        def limited(*args, **kwargs):
+            req = original(*args, **kwargs)
+            req["budgets"]["disk_mib"] = 2
+            return req
+        with self.session() as owned:
+            with mock.patch.object(ap, "planning_request", side_effect=limited):
+                self.stopped("OVER_BUDGET", self.driver_for(owned).run)
+        doc = self.report()
+        self.assertEqual(doc["over_budget"], [{"key": "disk_mib", "total": 3, "budget": 2}])
+        self.assertEqual(doc["selected"], ["nexus.1.10", "nexus.2.20", "nexus.3.30"])
+        self.assertEqual(doc["excluded_candidates"], [])
+        self.assertEqual([s for s, _ in self.dispatches], ["hardware"])
+
+    def test_save_change_during_release_is_in_report_not_old_pass(self):
+        self.configure_baseline()
+        with self.session() as owned:
+            self.stopped_run(owned)
+            release = owned.lease.release
+            def changed():
+                release()
+                self.save.write_bytes(b"synthetic change")
+            with mock.patch.object(owned.lease, "release", side_effect=changed):
+                owned.close()
+        doc = self.report()
+        self.assertEqual(doc["formal_saves"]["status"], "CHANGED")
+        self.assertEqual(doc["result"]["classification"]["reason"], "FACT:formal_save_changed")
+        self.assertEqual(doc["result"]["terminal"], "HARD_STOP")
+        self.assertTrue(any(r["status"] == "PASS" for r in doc["protection_observations"]))
+
+    def test_publication_limit_does_not_release_or_mutate_terminal_counters(self):
+        owned = self.session().__enter__()
+        self.stopped_run(owned)
+        raw = (self.run / "run.json").read_bytes()
+        with mock.patch.object(ap.TerminalReport, "render", return_value=b"x" * (ap.TerminalReport.LIMIT + 1)):
+            self.stopped("AUTOPILOT_REPORT_LIMIT", owned.close)
+        self.assertEqual((self.run / "run.json").read_bytes(), raw)
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertFalse((self.run / "report.json").exists())
+
+    def test_crash_between_reports_cannot_finalize_or_implicitly_continue(self):
+        owned = self.session().__enter__()
+        self.stopped_run(owned)
+        rename = ap.os.rename
+        def crash(src, dst):
+            rename(src, dst)
+            if Path(dst).name == "report.json":
+                raise KeyboardInterrupt()
+        with mock.patch.object(ap.os, "rename", side_effect=crash), self.assertRaises(KeyboardInterrupt):
+            owned.close()
+        self.assertTrue((self.run / "report.json").exists())
+        self.assertFalse((self.run / "REPORT.md").exists())
+        self.assertFalse(self.inspect_close(owned)["finalized"])
+        outcome = ap.ResumeInspection.inspect(self.run, owned.p.snapshot, owned.p.policy, owned.p.inputs)
+        self.assertEqual(outcome["code"], "HARD_STOP_INTERRUPTED")
+        self.assertFalse(outcome["eligible"])
+
+    def test_r7_failed_release_intent_keeps_hash_bound_reports_and_interrupted_status(self):
+        owned = self.session().__enter__()
+        self.stopped_run(owned)
+        replace, calls = ap.os.replace, []
+        def failed(src, dst):
+            if Path(dst).name == ap.RunClosure.NAME:
+                calls.append(True)
+                if len(calls) == 4:
+                    raise PermissionError("synthetic release intent replace failure")
+            return replace(src, dst)
+        with mock.patch.object(ap.os, "replace", side_effect=failed), self.assertRaises(PermissionError):
+            owned.close()
+        self.assertEqual([e["phase"] for e in self.closure()["events"]],
+                         ["PREPARED", "TARGET_RELEASE_INTENT", "TARGET_RELEASED", "FAILED"])
+        self.assertEqual([r["path"] for r in self.closure()["reports"]], ["report.json", "REPORT.md"])
+        before = tree(self.root)
+        result = self.inspect_close(owned)
+        self.assertEqual((result["finalized"], result["phase"]), (False, "FAILED"))
+        status = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        self.assertEqual((status["code"], status["exit"]), ("HARD_STOP_INTERRUPTED", 1))
+        self.assertIn("new trial label", status["next_action"])
+        self.assertFalse(owned.lease.path.exists())
+        self.assertNotIn(ap.TargetOwnership.LOCK_GUIDANCE, status["next_action"])
+        self.assertNotIn(ap.TargetOwnership.LOCK_GUIDANCE, status["report"]["next_action"])
+        self.assertEqual(tree(self.root), before)
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertFalse((self.run / ap.RunClosure.RELEASE).exists())
+        (self.run / "REPORT.md").write_bytes(b"changed conditional report")
+        self.stopped("AUTOPILOT_FILE_CHANGED", lambda: self.inspect_close(owned))
+
+    def test_r7_missing_or_changed_listed_reports_refuse_readonly_with_file_changed(self):
+        with self.session() as owned:
+            self.stopped_run(owned)
+        for name in ("report.json", "REPORT.md"):
+            path = self.run / name
+            original = path.read_bytes()
+            for mode in ("missing", "changed"):
+                with self.subTest(name=name, mode=mode):
+                    if mode == "missing":
+                        path.unlink()
+                    else:
+                        path.write_bytes(original + b"changed")
+                    before = tree(self.root)
+                    result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170",
+                                              report=self.root / "never-written.json")
+                    self.assertEqual((result["code"], result["terminal"], result["exit"]),
+                                     ("AUTOPILOT_FILE_CHANGED", "HARD_STOP", 1))
+                    self.assertEqual(tree(self.root), before)
+                    path.write_bytes(original)
+        self.assertTrue(self.inspect_close(owned)["finalized"])
+
+    def test_release_failure_keeps_reports_conditional_and_closure_authoritative(self):
+        owned = self.session().__enter__()
+        self.stopped_run(owned)
+        rename = ap.os.rename
+        def fail(src, dst):
+            if Path(dst).name == ap.RunClosure.RELEASE:
+                raise OSError("synthetic release failure")
+            return rename(src, dst)
+        with mock.patch.object(ap.os, "rename", side_effect=fail), self.assertRaises(OSError):
+            owned.close()
+        result = self.inspect_close(owned)
+        self.assertEqual((result["finalized"], result["terminal"]), (False, "HARD_STOP"))
+        self.assertEqual(self.report()["result"]["terminal"], "STOPPED")
+        self.assertEqual(self.report()["finalization"], ap.TerminalReport.CONDITIONAL)
+
+
+class ResumeInspectionTests(ProtectionFixture):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(pipeline.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    session = TerminalReportTests.session
+    observe = OwnedSessionTests.observe
+    driver_for = OwnedSessionTests.driver_for
+    stopped_run = RunClosureTests.stopped_run
+
+    def inspect_resume(self, owned):
+        return ap.ResumeInspection.inspect(self.run, owned.p.snapshot, owned.p.policy, owned.p.inputs)
+
+    def test_r7_present_live_claim_status_has_wait_or_interrupted_caveat(self):
+        with self.session() as owned:
+            before = tree(self.root)
+            status = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+            self.assertEqual((status["code"], status["exit"]), ("HARD_STOP_INTERRUPTED", 1))
+            caveat = "if another autopilot process is still running this run, wait for it to finish; otherwise the run was interrupted and is final"
+            self.assertIn(caveat, status["report"]["next_action"])
+            self.assertIn(caveat, status["next_action"])
+            self.assertEqual(tree(self.root), before)
+            owned.run_lease.verify()
+            owned.lease.verify_lock()
+            self.stopped_run(owned)
+
+    def test_r7_interrupted_lock_guidance_and_next_fresh_run_name_retained_lock(self):
+        owned = self.session()
+        with self.assertRaises(KeyboardInterrupt), owned:
+            raise KeyboardInterrupt()
+        before = tree(self.root)
+        status = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        guidance = status["report"]["next_action"]
+        self.assertIn("modops/new-installs/.install-new-modlist.lock", guidance)
+        self.assertIn("AUTOPILOT_TARGET_LOCKED", guidance)
+        self.assertIn("autopilot never removes it", guidance)
+        self.assertIn("no autopilot or installer is running", guidance)
+        self.assertEqual(tree(self.root), before)
+        new_run = self.root / "new-run"
+        result = ap.run_downloads(new_run, self.downloads, self.mo2, "New trial", "1.6.1170")
+        self.assertEqual((result["terminal"], result["exit"], result["code"], result["finalized"]),
+                         ("DEFER", 4, "AUTOPILOT_TARGET_LOCKED", True))
+        report = json.loads((new_run / "report.json").read_bytes())
+        for text in (result["next_action"], report["next_action"], (new_run / "REPORT.md").read_text()):
+            self.assertIn("modops/new-installs/.install-new-modlist.lock", text)
+            self.assertIn("autopilot never removes it", text)
+            self.assertIn("no autopilot or installer is running", text)
+        self.assertEqual(owned.lease.path.read_bytes(), owned.lease.raw)
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertFalse((new_run / ap.RunOwnership.NAME).exists())
+        before = tree(self.root)
+        status = ap.run_downloads(new_run, self.downloads, self.mo2, "New trial", "1.6.1170")
+        self.assertIn("modops/new-installs/.install-new-modlist.lock", status["next_action"])
+        self.assertEqual(tree(self.root), before)
+
+    def r7_locked_run_with_closure_change(self, change):
+        self.configure_baseline()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        lock = self.mo2 / "modops/new-installs" / modops.NI_LOCK
+        lock.parent.mkdir(parents=True)
+        lock.write_bytes(b"synthetic foreign target claim")
+        protection = ap.RunClosure.protection
+        calls = []
+        def changed(closure):
+            calls.append(True)
+            if len(calls) == 1:
+                if change == "STOPPED":
+                    (self.run / "STOP").write_bytes(b"synthetic STOP during closure")
+                else:
+                    self.save.write_bytes(b"synthetic changed save during closure")
+            return protection(closure)
+        with mock.patch.object(ap.RunClosure, "protection", changed), \
+                mock.patch.object(modops, "main", side_effect=AssertionError("no product dispatch")):
+            result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(result["finalized"])
+        self.assertEqual((result["terminal"], result["exit"]), (change, 3 if change == "STOPPED" else 1))
+        if change == "HARD_STOP":
+            self.assertEqual(result["code"], "AUTOPILOT_SAFETY_FACT")
+            self.assertEqual(result["classification"]["reason"], "FACT:formal_save_changed")
+            self.assertEqual(result["formal_saves"]["status"], "CHANGED")
+        doc = ap.RunJournal.inspect(self.run, pipeline.autonomy.status(), self.policy, self.inputs)
+        self.assertEqual((doc["terminal"], doc["outcomes"][-1]["code"]), ("DEFER", "AUTOPILOT_TARGET_LOCKED"))
+        self.assertNotIn("AUTOPILOT_TARGET_LOCKED", ap.ResumeInspection.DEFER_CODES)
+        self.assertEqual(lock.read_bytes(), b"synthetic foreign target claim")
+        self.assertFalse((self.run / ap.RunOwnership.NAME).exists())
+        self.assertTrue((self.run / ap.RunClosure.RELEASE).is_file())
+        report = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual(report["result"]["terminal"], change)
+        self.assertIn('"terminal": "' + change + '"', (self.run / "REPORT.md").read_text(encoding="utf-8"))
+        before = tree(self.root)
+        with mock.patch.object(modops, "main", side_effect=AssertionError("status must not dispatch")):
+            status = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        self.assertEqual((status["terminal"], status["recorded_terminal"], status["code"], status["exit"]),
+                         (change, change, "AUTOPILOT_RUN_EXISTS", 3))
+        self.assertEqual(status["report_path"], str(self.run / "REPORT.md"))
+        self.assertEqual(tree(self.root), before)
+
+    def test_r7_locked_run_status_uses_closure_stop_not_journal_defer(self):
+        self.r7_locked_run_with_closure_change("STOPPED")
+
+    def test_r7_locked_run_status_uses_closure_safety_fact_not_journal_defer(self):
+        self.r7_locked_run_with_closure_change("HARD_STOP")
+
+    def test_every_active_stage_is_final_and_read_only_including_old_replay_safe_stages(self):
+        owned = self.session().__enter__()
+        self.observe(owned)
+        # Generate each active-stage input independently; no inspector claims it.
+        for stage in sorted(ap.RUN_STAGES):
+            with self.subTest(stage=stage):
+                saved = owned.j._head
+                owned.j.begin(stage)
+                before = tree(self.run), tree(self.mo2)
+                with mock.patch.object(modops, "main", side_effect=AssertionError("no probe/replay")):
+                    out = self.inspect_resume(owned)
+                self.assertEqual((out["action"], out["terminal"], out["code"]), ("FINAL", "HARD_STOP_INTERRUPTED", "HARD_STOP_INTERRUPTED"))
+                self.assertEqual(out["classification"]["reason"], "FACT:intent_ambiguous")
+                self.assertFalse(out["eligible"])
+                self.assertEqual(out["report"]["install_probe"], "NOT_RUN")
+                self.assertEqual(out["report"]["formal_saves"]["status"], "UNVERIFIED")
+                self.assertIn("new trial label", out["report"]["next_action"])
+                self.assertEqual((tree(self.run), tree(self.mo2)), before)
+                # Test-only restoration to generate the next independent input.
+                (self.run / "run.json").write_bytes(saved)
+                owned.j._head, owned.j.state = saved, json.loads(saved)
+                owned.j.artifacts.files, owned.j.artifacts.counters = owned.j.state["files"], owned.j.state["counters"]
+
+    def test_interrupted_transport_reports_persisted_minimum_without_fresh_budget(self):
+        self.add()
+        owned = self.session()
+        def interrupted(*args, **kwargs):
+            raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            with owned:
+                driver = self.driver_for(owned)
+                driver.adapter.query_once = interrupted
+                driver.run()
+        before = tree(self.run), tree(self.mo2)
+        out = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        self.assertEqual(out["terminal"], "HARD_STOP_INTERRUPTED")
+        self.assertEqual(out["counters"]["network_requests"], 1)
+        self.assertEqual(out["counters"]["network_bytes"], 0)
+        self.assertEqual(out["report"]["accounting"], "at least 1 requests; bytes of an interrupted attempt unknown")
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+        self.assertFalse((self.run / "report.json").exists())
+
+    def test_clean_stopped_is_status_only_and_requires_a_new_run(self):
+        with self.session() as owned:
+            self.stopped_run(owned)
+        before = tree(self.run), tree(self.mo2)
+        out = self.inspect_resume(owned)
+        self.assertEqual(out["action"], "CLEAN_BOUNDARY")
+        self.assertTrue(out["eligible"])
+        self.assertFalse(out["authorizes_execution"])
+        result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        self.assertEqual(result["code"], "AUTOPILOT_RUN_EXISTS")
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+
+    def test_clean_lookup_defer_is_eligible_without_repeating_network(self):
+        self.add()
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            def limited(*args, **kwargs):
+                error = modops.ModopsError("NEXUS_RATE_LIMIT", "synthetic")
+                error.response_bytes = 7
+                raise error
+            driver.adapter.query_once = limited
+            self.stopped("LOOKUP_FAILED", driver.run)
+        before = tree(self.run), tree(self.mo2)
+        out = self.inspect_resume(owned)
+        self.assertTrue(out["eligible"])
+        self.assertEqual(out["counters"]["network_requests"], 1)
+        self.assertEqual(out["counters"]["network_bytes"], 7)
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+
+    def test_final_terminals_never_become_resume_candidates(self):
+        with self.session() as owned:
+            self.observe(owned)
+            error = owned.j.seal(ap.Stop("ORIGINAL"), completion_check=owned.completion)
+            self.assertEqual(error.code, "ORIGINAL")
+        out = self.inspect_resume(owned)
+        self.assertEqual((out["eligible"], out["code"]), (False, "AUTOPILOT_FINAL"))
+
+    def test_closure_stop_after_audit_cannot_resume_completed_trial(self):
+        self.add()
+        with self.session() as owned:
+            self.driver_for(owned).run()
+            (self.run / "STOP").write_bytes(b"")
+        self.assertEqual(owned.result["terminal"], "STOPPED")
+        self.assertEqual(self.inspect_resume(owned)["code"], "AUTOPILOT_FINAL")
+
+    def test_real_torn_install_is_final_without_probe_execute_or_claim_recovery(self):
+        self.add()
+        owned = self.session()
+        with self.assertRaises(KeyboardInterrupt):
+            with owned:
+                driver = self.driver_for(owned)
+                with mock.patch.object(modops, "ni_stage", side_effect=KeyboardInterrupt()), mock.patch.object(modops, "ni_after_failure"):
+                    driver.run()
+        run = self.inspect_journal()
+        self.assertEqual(run["active"]["stage"], "install")
+        manifest = next(r for r in run["active"]["inputs"] if r["path"].endswith("/manifest.json"))
+        self.assertEqual(ap.digest((self.run / manifest["path"]).read_bytes()), manifest["sha256"])
+        before = tree(self.run), tree(self.mo2)
+        with mock.patch.object(modops, "main", side_effect=AssertionError("no backend dispatch")):
+            result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        self.assertEqual(result["code"], "HARD_STOP_INTERRUPTED")
+        self.assertEqual(result["counters"], run["counters"])
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+        self.assertTrue(owned.run_lease.path.exists())
+        self.assertTrue(owned.lease.path.exists())
+
+    def test_real_committed_install_still_never_continues_to_audit_on_interruption(self):
+        self.add()
+        owned = self.session()
+        def interrupt_after_install(argv):
+            try:
+                return modops.main(argv)
+            finally:
+                if "install-new-modlist" in argv:
+                    raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            with owned:
+                self.driver_for(owned, main=interrupt_after_install).run()
+        run = self.inspect_journal()
+        self.assertEqual(run["active"]["stage"], "install")
+        receipt = owned.lease.bound["root"] / "receipt.json"
+        self.assertEqual(json.loads(receipt.read_bytes())["status"], "COMPLETE")
+        before = tree(self.run), tree(self.mo2)
+        with mock.patch.object(modops, "main", side_effect=AssertionError("no replay/probe/audit")):
+            result = self.inspect_resume(owned)
+        self.assertEqual(result["code"], "HARD_STOP_INTERRUPTED")
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["report"]["install_probe"], "NOT_RUN")
+        self.assertEqual((tree(self.run), tree(self.mo2)), before)
+
+    def test_actual_tools_refusal_is_clean_boundary_not_interrupted_install(self):
+        self.add()
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            def tools(*args, **kwargs):
+                if owned.j.state["active"]["stage"] == "install":
+                    raise modops.ModopsError("TOOLS_RUNNING", "synthetic")
+            with mock.patch.object(modops, "require_tools_closed", side_effect=tools):
+                self.stopped("TOOLS_RUNNING", driver.run)
+        out = self.inspect_resume(owned)
+        self.assertTrue(out["eligible"])
+        self.assertFalse(out["authorizes_execution"])
+        self.assertIsNone(owned.j.state["active"])
+        self.assertEqual(owned.j.state["outcomes"][-1]["exit"], 1)
+
+    def test_consent_and_listed_drift_refuse_before_status_decision(self):
+        with self.session() as owned:
+            self.stopped_run(owned)
+        snapshot = dict(owned.p.snapshot, consent_sha256="d" * 64)
+        self.stopped("AUTOPILOT_INPUTS_CHANGED", lambda: ap.ResumeInspection.inspect(self.run, snapshot, owned.p.policy, owned.p.inputs))
+        record = owned.j.state["files"][0]
+        (self.run / record["path"]).write_bytes(b"changed")
+        self.stopped("AUTOPILOT_FILE_CHANGED", lambda: self.inspect_resume(owned))
+
+
+class ProductTests(ProtectionFixture):
+    """R6 fresh-run/CLI gaps; one class-prepared full pipeline, no live services."""
+    session = TerminalReportTests.session
+    observe = OwnedSessionTests.observe
+    driver_for = OwnedSessionTests.driver_for
+    stopped_run = RunClosureTests.stopped_run
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(pipeline.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def cli(self, argv):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr, self.assertRaises(SystemExit) as exit:
+            modops.main(argv)
+        return exit.exception.code, stdout.getvalue(), stderr.getvalue()
+
+    def argv(self, **options):
+        values = dict(run=self.run, downloads=self.downloads, **{"target-mo2": self.mo2}, trial="Synthetic", runtime="1.6.1170")
+        values.update(options)
+        return ["autopilot", *[word for key, value in values.items() for word in ("--" + key, str(value))]]
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from test_modops_autonomy_supply import runner
+        f = cls()
+        f.class_fixture = True
+        f.setUp()
+        try:
+            f.add()
+            f.configure_baseline()
+            f.summary = f.root / "summary.json"
+            f.first_run = f.run
+            f.protected_before = tree(f.downloads), tree(f.saves), tree(f.mo2 / "profiles/Existing"), tree(f.game_data)
+            before = tree(f.root)
+            f.process.return_value.stdout = '"ModOrganizer.exe","888","Console","1","100 K"\n'
+            f.deferred = f.cli(f.argv(report=f.summary))
+            f.assertEqual(f.deferred[0], 4, f.deferred)
+            f.assertEqual(tree(f.root), before)
+            f.first_tree = tree(f.first_run)
+            f.process.return_value.stdout = '"synthetic.exe","1","Console","1","0"\n'
+            f.run = f.root / "new-run"
+            entry = ap.run_downloads
+            def synthetic(*args, **kwargs):
+                return entry(*args, **kwargs, query_once=f.durable_wire, wait=f.wait, runner=runner())
+            f.summary_reservations, f.summary_events = [], []
+            charge, command = ap.Artifacts.charge, ap._command
+            def charged(store, size):
+                before_charge = store.counters["disk_bytes"]
+                value = charge(store, size)
+                if size == 4096:
+                    persisted = json.loads((store.root / "run.json").read_bytes())["counters"]["disk_bytes"]
+                    f.summary_reservations.append((before_charge, store.counters["disk_bytes"], persisted))
+                    f.summary_events.append("reserve")
+                return value
+            def dispatched(store, stage, *args, **kwargs):
+                f.summary_events.append(stage)
+                return command(store, stage, *args, **kwargs)
+            with mock.patch.object(ap, "run_downloads", side_effect=synthetic), \
+                    mock.patch.object(ap.Artifacts, "charge", charged), mock.patch.object(ap, "_command", side_effect=dispatched):
+                f.completed = f.cli(f.argv(trial="Fresh", report=f.summary))
+            f.assertEqual(f.completed[0], 0, f.completed)
+            f.prepared_tree = tree(f.run), tree(f.mo2)
+            cls.prepared = f
+            cls.addClassCleanup(lambda: f.assertEqual((tree(f.run), tree(f.mo2)), f.prepared_tree))
+        finally:
+            if not f.doCleanups():
+                raise AssertionError("prepared product fixture cleanup failed")
+
+    def test_mo2_defer_then_second_fresh_run_completes_without_touching_first(self):
+        f = self.prepared
+        self.assertIn("NO_OBSERVATION_OWNER_ACTIVE", f.deferred[1])
+        self.assertIn("TRIAL_INSTALLED_AUDITED", f.completed[1])
+        self.assertIn(str(f.run / "REPORT.md"), f.completed[1])
+        self.assertEqual(tree(f.first_run), f.first_tree)
+        self.assertEqual((tree(f.downloads), tree(f.saves), tree(f.mo2 / "profiles/Existing"), tree(f.game_data)), f.protected_before)
+        doc = json.loads((f.run / "run.json").read_bytes())
+        self.assertEqual(doc["inputs"]["trial"], "Fresh")
+        self.assertFalse((f.run / ap.RunOwnership.NAME).exists())
+        self.assertTrue((f.run / ap.RunClosure.RELEASE).exists())
+
+    def test_optional_summary_is_redacted_reserved_and_not_a_runtime_claim(self):
+        f = self.prepared
+        raw = f.summary.read_bytes()
+        summary = json.loads(raw)
+        self.assertEqual(summary["schema"], "modops.autopilot-summary.v1")
+        self.assertEqual((summary["terminal"], summary["exit"], summary["finalized"]), ("TRIAL_INSTALLED_AUDITED", 0, True))
+        self.assertEqual(summary["runtime"], "NOT_RUN")
+        self.assertEqual(summary["honesty"], ap.TerminalReport.HONESTY)
+        self.assertEqual(set(summary), {"schema", "honesty", "terminal", "exit", "code", "runtime", "finalized"})
+        for value in summary.values():
+            self.assertNotIn(ap.os.path.normcase(str(f.root)), ap.os.path.normcase(str(value)))
+        self.assertNotIn(json.dumps(str(f.root))[1:-1], raw.decode())
+        self.assertLessEqual(len(raw), 4096)
+        self.assertEqual(len(f.summary_reservations), 1)
+        before_charge, after_charge, persisted = f.summary_reservations[0]
+        self.assertEqual(after_charge - before_charge, 4096)
+        self.assertEqual(persisted, after_charge)
+        self.assertGreaterEqual(json.loads((f.run / "run.json").read_bytes())["counters"]["disk_bytes"], persisted)
+        self.assertEqual(f.summary_events, ["reserve", "hardware", "plan", "acquire", "install", "audit"])
+        with mock.patch.object(ap.OwnedSession, "__init__", side_effect=AssertionError("status cannot claim")):
+            result = ap.run_downloads(f.run, f.downloads, f.mo2, "Fresh", "1.6.1170", report=self.root / "not-written.json")
+        self.assertEqual((result["code"], result["exit"], result["recorded_terminal"]), ("AUTOPILOT_RUN_EXISTS", 3, "TRIAL_INSTALLED_AUDITED"))
+        self.assertFalse((self.root / "not-written.json").exists())
+
+    def test_r7_summary_failure_preserves_finalized_terminal_and_cli_warning(self):
+        from test_modops_autonomy_supply import runner
+        self.add()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        destination, run_driver = ap.summary_destination, ap.DownloadsDriver.run
+        for terminal, code, exit_code in (("ROLLBACK_FAILED", "ROLLBACK_FAILED", 5),
+                                         ("DEFER", "NO_OBSERVATION_OWNER_ACTIVE", 4),
+                                         ("STOPPED", "STOPPED", 3),
+                                         ("TRIAL_INSTALLED_AUDITED", "TRIAL_INSTALLED_AUDITED", 0)):
+            with self.subTest(terminal=terminal):
+                self.run = self.root / terminal
+                summary_path = self.root / (terminal + ".json")
+                sealed, returned = [], []
+                def refuse(driver):
+                    if exit_code == 0:
+                        return run_driver(driver)
+                    raise driver.j.seal(ap.Stop(code, terminal, exit_code), completion_check=driver.completion_check)
+                def failing_summary(preflight, text):
+                    publish = destination(preflight, text)
+                    def fail(result):
+                        sealed.append(copy.deepcopy(result))
+                        if exit_code == 0:
+                            with mock.patch.object(ap, "_read_created", return_value=b"synthetic read-back mismatch"):
+                                publish(result)
+                        else:
+                            with mock.patch.object(ap.os, "fsync", side_effect=OSError("synthetic summary fsync")):
+                                publish(result)
+                    return fail
+                entry = ap.run_downloads
+                def captured(*args, **kwargs):
+                    result = entry(*args, **kwargs, query_once=self.durable_wire, wait=self.wait, runner=runner())
+                    returned.append(result)
+                    return result
+                with mock.patch.object(ap.DownloadsDriver, "run", refuse), \
+                        mock.patch.object(ap, "summary_destination", side_effect=failing_summary), \
+                        mock.patch.object(ap, "run_downloads", side_effect=captured):
+                    cli = self.cli(self.argv(report=summary_path))
+                self.assertEqual(cli[0], exit_code, cli)
+                self.assertEqual(len(sealed), 1)
+                result = returned[0]
+                for key in ("terminal", "exit", "code", "finalized", "phase", "classification", "formal_saves", "report_path"):
+                    self.assertEqual(result[key], sealed[0][key], key)
+                self.assertTrue(result["finalized"])
+                summary_code = "AUTOPILOT_FILE_CHANGED" if exit_code == 0 else "AUTOPILOT_REPORT_WRITE_FAILED"
+                self.assertEqual((result["summary"], result["summary_error"]), ("NOT_WRITTEN", summary_code))
+                self.assertIn("warning: summary NOT_WRITTEN: " + summary_code, cli[1])
+                report = json.loads((self.run / "report.json").read_bytes())
+                self.assertEqual((report["result"]["terminal"], report["result"]["exit"]), (terminal, exit_code))
+                self.assertTrue((self.run / ap.RunClosure.RELEASE).exists())
+                self.assertFalse((self.run / ap.RunOwnership.NAME).exists())
+                if terminal in ("DEFER", "STOPPED"):
+                    self.assertEqual(result["next_action"], ap.TerminalReport.NEW_RUN)
+
+    def test_r7_preflight_refusal_advice_has_no_nonexistent_trial_or_audit(self):
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        self.run = self.root / "absent-run"
+        for mode in ("owner", "stop"):
+            with self.subTest(mode=mode):
+                if mode == "owner":
+                    self.process.return_value.stdout = '"ModOrganizer.exe","888","Console","1","100 K"\n'
+                else:
+                    self.process.return_value.stdout = '"synthetic.exe","1","Console","1","0"\n'
+                    stop = self.local / "SkyrimModOps/autopilot.stop"
+                    stop.parent.mkdir(parents=True, exist_ok=True)
+                    stop.write_bytes(b"synthetic stop only")
+                before = tree(self.root)
+                result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+                self.assertEqual(result["exit"], 4 if mode == "owner" else 3)
+                self.assertFalse(result["finalized"])
+                self.assertFalse(self.run.exists())
+                self.assertEqual(tree(self.root), before)
+                self.assertIn("Nothing was written", result["next_action"])
+                self.assertIn("run again", result["next_action"])
+                self.assertNotIn("trial", result["next_action"])
+                self.assertNotIn("audit-new-trial", result["next_action"])
+                self.assertIn("tools" if mode == "owner" else "STOP", result["next_action"])
+
+    def test_r8_enter_refusal_advice_has_no_nonexistent_trial_or_audit(self):
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        stop = self.local / "SkyrimModOps/autopilot.stop"
+        stop.parent.mkdir(parents=True, exist_ok=True)
+        for point, cls, name in (("bindings", ap.OwnedSession, "bindings"),
+                                 ("acquire", ap.RunOwnership, "acquire"),
+                                 ("create", ap.RunJournal, "create")):
+            for mode in ("owner", "stop"):
+                with self.subTest(point=point, mode=mode):
+                    self.run = self.root / (point + "-" + mode)
+                    self.process.return_value.stdout = '"synthetic.exe","1","Console","1","0"\n'
+                    stop.unlink(missing_ok=True)
+                    original, calls = getattr(cls, name), []
+                    before = tree(self.root)
+                    def refuse(*args, **kwargs):
+                        calls.append(True)
+                        if mode == "owner":
+                            self.process.return_value.stdout = '"ModOrganizer.exe","888","Console","1","100 K"\n'
+                        else:
+                            stop.write_bytes(b"synthetic stop only")
+                        return original(*args, **kwargs)
+                    with mock.patch.object(cls, name, side_effect=refuse) if point == "create" else mock.patch.object(cls, name, refuse):
+                        result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+                    self.assertEqual(calls, [True])
+                    self.assertEqual(result["exit"], 4 if mode == "owner" else 3)
+                    self.assertFalse(result["finalized"])
+                    self.assertFalse((self.run / ap.RUN_MARKER).exists())
+                    self.assertFalse((self.run / "run.json").exists())
+                    self.assertFalse((self.run / ap.RunOwnership.NAME).exists())
+                    if point == "create":
+                        self.assertTrue(self.run.is_dir())
+                        self.assertEqual(list(self.run.iterdir()), [])
+                        self.run.rmdir()  # only the empty synthetic directory created in this case
+                    else:
+                        self.assertFalse(self.run.exists())
+                    stop.unlink(missing_ok=True)
+                    self.assertEqual(tree(self.root), before)
+                    self.assertIn("run again", result["next_action"])
+                    self.assertNotIn("trial", result["next_action"])
+                    self.assertNotIn("audit-new-trial", result["next_action"])
+                    self.assertIn("tools" if mode == "owner" else "STOP", result["next_action"])
+                    self.process.return_value.stdout = '"synthetic.exe","1","Console","1","0"\n'
+                    self.inspect_preflight()  # the same empty --run remains usable
+
+    def test_existing_finished_cli_status_is_read_only(self):
+        f = self.prepared
+        before = tree(f.root)
+        result = self.cli(f.argv(trial="Fresh", report=self.root / "not-written.json"))
+        self.assertEqual(result[0], 3, result)
+        self.assertIn("AUTOPILOT_RUN_EXISTS", result[1])
+        self.assertIn("TRIAL_INSTALLED_AUDITED", result[1])
+        self.assertIn("new trial label", result[1])
+        self.assertEqual(tree(f.root), before)
+        self.assertFalse((self.root / "not-written.json").exists())
+
+    def test_parser_exact_options_default_runtime_and_exit_mapping(self):
+        for code in (0, 1, 3, 4, 5):
+            with self.subTest(code=code), mock.patch.object(ap, "run_downloads", return_value={
+                    "terminal": "SYNTHETIC", "code": "SYNTHETIC_CODE", "exit": code, "report_path": "REPORT.md"}) as call:
+                args = self.argv(report=self.root / "not-written.json")
+                result = self.cli(args)
+                self.assertEqual(result[0], code)
+                self.assertIn("SYNTHETIC: SYNTHETIC_CODE; report: REPORT.md", result[1])
+                call.assert_called_once_with(str(self.run), str(self.downloads), str(self.mo2), "Synthetic", "1.6.1170",
+                                             report=str(self.root / "not-written.json"))
+        with mock.patch.object(ap, "run_downloads", return_value={"terminal": "SYNTHETIC", "code": "X", "exit": 0}) as call:
+            self.assertEqual(self.cli(self.argv()[:-2])[0], 0)
+            self.assertEqual(call.call_args.args[-1], "1.7.104")
+        self.assertFalse((self.root / "not-written.json").exists())
+        with mock.patch.object(ap, "run_downloads", side_effect=AssertionError("invalid usage must not execute")):
+            for extra in (["--resume"], ["--execute"], ["--offline"], ["--enable"], ["--runt", "1.6.1170"]):
+                self.assertEqual(self.cli(self.argv() + extra)[0], 2, extra)
+            self.assertEqual(self.cli(self.argv(runtime="unknown"))[0], 2)
+            for missing in ("--run", "--downloads", "--target-mo2", "--trial"):
+                args = self.argv()
+                at = args.index(missing)
+                del args[at:at + 2]
+                self.assertEqual(self.cli(args)[0], 2, missing)
+        self.assertEqual(modops._REPORTS, [])
+
+    def test_disabled_cli_even_with_global_or_local_report_writes_nothing(self):
+        before = tree(self.root)
+        with mock.patch.object(pipeline.autonomy, "status", return_value={"code_paths": {}}):
+            for args in (self.argv(report=self.root / "not-written.json"),
+                         ["--report", str(self.root / "not-written.json"), *self.argv()]):
+                result = self.cli(args)
+                self.assertEqual(result[0], 3, result)
+                self.assertIn("AUTONOMY_DISABLED", result[1])
+                self.assertIn("network_capture", result[1])
+                self.assertEqual(tree(self.root), before)
+
+    def test_optional_report_destinations_refuse_before_any_run_write(self):
+        self.configure_baseline()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        existing = self.root / "exists.json"
+        existing.write_bytes(b"do not replace")
+        paths = [(existing, "AUTOPILOT_REPORT_EXISTS"), (self.root / "missing/report.json", "AUTOPILOT_PATH_UNSAFE")]
+        paths += [(path, "AUTOPILOT_OUTPUT_IN_TARGET") for path in (
+            self.downloads / "report.json", self.mo2 / "report.json", self.run / "other.json",
+            self.toolkit / "report.json", self.saves / "summary.json")]
+        for path, code in paths:
+            with self.subTest(path=path):
+                before = tree(self.root)
+                result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170", report=path)
+                self.assertEqual(result["exit"], 1, result)
+                self.assertEqual(result["code"], code, result)
+                self.assertFalse(result["finalized"])
+                self.assertEqual(tree(self.root), before)
+        self.assertEqual(existing.read_bytes(), b"do not replace")
+
+    def test_readable_terminals_and_exhausted_budget_map_to_existing_not_execution(self):
+        (self.run / ap.RUN_MARKER).write_bytes(ap.RUN_MARKER_BYTES)
+        before = tree(self.root)
+        for terminal in ap.TERMINAL_EXITS:
+            with self.subTest(terminal=terminal), mock.patch.object(ap.ResumeInspection, "inspect", return_value={
+                    "code": "CAP_REACHED" if terminal == "CAP_REACHED" else "AUTOPILOT_FINAL",
+                    "terminal": "HARD_STOP", "recorded_terminal": terminal}), \
+                    mock.patch.object(ap.OwnedSession, "__init__", side_effect=AssertionError("never execute existing runs")):
+                result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+                self.assertEqual((result["code"], result["exit"], result["recorded_terminal"]), ("AUTOPILOT_RUN_EXISTS", 3, terminal))
+                self.assertEqual(tree(self.root), before)
+        for code, exit in (("AUTOPILOT_INPUTS_CHANGED", 1), ("AUTOPILOT_FILE_CHANGED", 1),
+                           ("AUTOPILOT_RUN_INVALID", 1), ("AUTOPILOT_RUN_LOCKED", 4)):
+            with mock.patch.object(ap.ResumeInspection, "inspect", side_effect=ap.Stop(code, "DEFER" if exit == 4 else "HARD_STOP", exit)):
+                result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+                self.assertEqual((result["code"], result["exit"]), (code, exit))
+                self.assertEqual(tree(self.root), before)
+
+    def test_unverifiable_closure_and_changed_listed_file_write_no_summary(self):
+        with self.session() as owned:
+            self.stopped_run(owned)
+        (self.run / ap.RunClosure.RELEASE).unlink()  # synthetic interrupted release
+        before = tree(self.root)
+        out = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170", report=self.root / "none.json")
+        self.assertEqual((out["code"], out["exit"]), ("HARD_STOP_INTERRUPTED", 1))
+        self.assertEqual(out["report"]["install_probe"], "NOT_RUN")
+        self.assertIn("audit-new-trial", out["report"]["next_action"])
+        self.assertEqual(tree(self.root), before)
+        (self.run / owned.j.state["files"][0]["path"]).write_bytes(b"changed")
+        before = tree(self.root)
+        out = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
+        self.assertEqual((out["code"], out["exit"]), ("AUTOPILOT_FILE_CHANGED", 1))
+        self.assertEqual(tree(self.root), before)
+
+    def test_stop_and_deadline_during_backend_never_start_next_stage(self):
+        for mode in ("stop", "deadline"):
+            with self.subTest(mode=mode):
+                self.run = self.root / mode
+                elapsed, commands = [100.0], []
+                def backend(argv):
+                    commands.append(argv)
+                    try:
+                        return modops.main(argv)
+                    finally:
+                        if mode == "stop":
+                            (self.run / "STOP").write_bytes(b"")
+                        else:
+                            elapsed[0] += self.policy["caps"]["stage_wall_seconds"] + 1
+                with mock.patch.object(ap.time, "monotonic", side_effect=lambda: elapsed[0]):
+                    out = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170", main=backend)
+                self.assertEqual(out["terminal"], "STOPPED" if mode == "stop" else "CAP_REACHED", out)
+                self.assertTrue(out["finalized"], out)
+                self.assertEqual(len(commands), 1)
+                doc = json.loads((self.run / "run.json").read_bytes())
+                self.assertEqual(doc["counters"]["network_requests"], 0)
+                self.assertNotIn("identify", [r["stage"] for r in doc["outcomes"]])
 
 
 if __name__ == "__main__":

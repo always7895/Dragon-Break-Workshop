@@ -76,7 +76,7 @@ def mod_info(args: dict, *, query_fn=None) -> dict:
     mid = mod_id_arg(args)
     data = (query_fn or modops.nexus_query)(
         "query($id: ID!) { mod(modId: $id, gameId: %d) { modId name version author summary updatedAt createdAt endorsements downloads "
-        "status adultContent modRequirements { nexusRequirements { nodes { modId modName url notes externalRequirement } } } } }"
+        "status adultContent modRequirements { nexusRequirements { totalCount nodes { modId modName url notes externalRequirement } } } } }"
         % modops.NEXUS_GAME_ID, {"id": str(mid)})
     mod = data.get("mod")
     if not mod:

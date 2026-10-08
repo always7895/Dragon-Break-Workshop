@@ -67,7 +67,63 @@ with the user's write access. `amendment_bound` binds text in an unsigned HEAD c
 not authenticated owner identity. The exclusion ledger's checksum detects corruption,
 not authorship.
 
-### S2 supply gates (not wired into the pipeline)
+### Downloads-only autopilot (off until S0)
+
+```text
+python -B tools/modops.py autopilot --run <new-dir> --downloads <dir> --target-mo2 <dir> --trial <new-label> [--runtime <x.y.z>] [--report <path>]
+```
+
+The command exists but stays **off until the owner amendment and the user's consent**;
+no command grants either. It works only from already-downloaded archives. Bounded Nexus
+identity/facts lookups use the shared network budget; it never downloads mods or tools.
+Policies permitting Nexus Premium fetching are refused in this mode. Set `--runtime`
+for your target game (toolkit default: `1.7.104`). There is no launcher page or button yet.
+
+Do not change the target MO2 instance during a run, except its downloads folder. The
+supplied `--downloads` and MO2's configured download directory are excluded from the
+non-owned target observation when inside the target. MO2's `%BASE_DIR%` means its
+`base_directory` setting (the instance folder by default). A configured MO2 download
+folder outside the target is not inspected or protected by autopilot; the run directory
+must still stay outside the supplied `--downloads`. Archives used by autopilot are
+copied and SHA256-bound in the run's quarantine. The target observation checks names and metadata, not file
+contents, at preflight, immediately before install dispatch and at closure. It does
+not establish byte equality. Its limit is **1,000,000 non-owned entries**; an entry or
+stage-time bound gives `CAP_REACHED` (exit 3), or HARD_STOP (exit 1) at final closure,
+which cannot be finalized as successful without completing that observation. Cap
+refusals retain their bound and limit in the journal, closure, reports and CLI output.
+
+At best it ends at `TRIAL_INSTALLED_AUDITED`: **automated-policy trial install; not a human
+review, not runtime QA, not FINAL_ACCEPT; quality unassessed**. Plugins or other incomplete
+analysis can instead end at `TRIAL_INSTALLED_AUDIT_INCOMPLETE` or `AUDIT_FINDINGS`.
+`REPORT.md` and `report.json` in the run directory bind its terminal closure. Optional
+`--report` writes a new, redacted JSON summary outside protected roots (its parent must
+exist), or names the canonical `<run>/report.json`; it never exports private run paths.
+Preflight refusals and existing-run inspections write nothing, even with `--report`.
+Failure to write the optional summary prints a `NOT_WRITTEN` warning but preserves the
+finalized run's terminal and exit code; the run-directory reports remain authoritative.
+A refusal before any journaled run was created, including during ownership setup,
+can be retried with the same empty `--run` after its cause is resolved (close guarded
+tools or clear the requested STOP); it has no earlier trial to audit.
+
+**There is no resume.** After DEFER or STOPPED, start a new run with both a new `--run`
+directory and a new `--trial` label. An interrupted run is final (`HARD_STOP_INTERRUPTED`);
+its persisted counters are lower bounds and its install probe is `NOT_RUN`. Inspect the
+trial profile, for example with `audit-new-trial`; no install is replayed. An existing
+marked run directory is read-only status (`AUTOPILOT_RUN_EXISTS`, exit 3, for a readable
+finished run; interrupted state exits 1). Earlier evidence and trial profiles are left
+as they are. Exit 0 means audited trial only; 1 failure, 2 usage, 3 needs a person,
+4 DEFER, and 5 rollback failure. An observed install exit 5 remains rollback failure
+even if binding its evidence or a later check refuses; no refused write is bypassed.
+
+A present run claim cannot distinguish a live process from an interruption: if another
+autopilot process is still running that run, wait for it to finish; otherwise the run
+was interrupted and is final. An interrupted run or another installer may retain the
+target-relative `modops/new-installs/.install-new-modlist.lock`; autopilot never removes
+that retained lock. While it remains, new runs on the same target will DEFER with
+`AUTOPILOT_TARGET_LOCKED` until the user clears it after confirming no autopilot or
+installer is running. Status omits that lock advice when closure records its release.
+
+### S2 supply gates (diagnostic and autopilot admission)
 
 `python -B tools/modops.py autonomy-inspect --archive PATH [--nexus-mod N --nexus-file N] [--scan] [--json OUT]`
 inspects its own temporary quarantine copy and checks the original's hash before and after.

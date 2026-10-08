@@ -27685,6 +27685,23 @@ def utf8_streams() -> None:
             pass
 
 
+def cmd_autopilot(args):
+    if not re.fullmatch(NEW_PLAN_RUNTIME, args.runtime):
+        print("autopilot: --runtime must be a dotted game version", file=sys.stderr)
+        return 2
+    result = toolkit_sibling("autopilot").run_downloads(
+        args.run, args.downloads, args.target_mo2, args.trial, args.runtime, report=args.report)
+    print(f"{result['terminal']}: {result['code']}; report: {result.get('report_path', 'not written')}")
+    if result.get("summary") == "NOT_WRITTEN":
+        print(f"warning: summary NOT_WRITTEN: {result['summary_error']}")
+    if result.get("next_action"):
+        print(result["next_action"])
+    if result.get("report") or result.get("details"):
+        print(json.dumps(result.get("report") or result["details"], ensure_ascii=True, sort_keys=True))
+    code = result.get("exit")
+    return code if type(code) is int and code in (0, 1, 3, 4, 5) else 1
+
+
 def cmd_autonomy_inspect(args):
     return toolkit_sibling("autonomy_supply").diagnostic(args)
 
@@ -28213,6 +28230,11 @@ def main(argv=None):
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_restore_local)
     p = sub.add_parser("autonomy-inspect", help="diagnostic only; not admission evidence"); p.add_argument("--archive", required=True)
     p.add_argument("--nexus-mod", type=int); p.add_argument("--nexus-file", type=int); p.add_argument("--scan", action="store_true"); p.add_argument("--json"); p.set_defaults(func=cmd_autonomy_inspect)
+    p = sub.add_parser("autopilot", allow_abbrev=False, help="downloads-only trial autopilot; disabled until owner amendment and user consent; no resume")
+    p.add_argument("--run", required=True); p.add_argument("--downloads", required=True); p.add_argument("--target-mo2", required=True); p.add_argument("--trial", required=True)
+    p.add_argument("--runtime", default=version_text(RUNTIME_1_7_104), help="game runtime (default 1.7.104; specify your target version)")
+    p.add_argument("--report", default=argparse.SUPPRESS, help="optional new redacted JSON summary outside protected roots; full reports stay in --run")
+    p.set_defaults(func=cmd_autopilot, guard=lambda args: setattr(args, "write_report", None))
     p = sub.add_parser("autonomy-status", help="read-only autonomy policy, unsigned-HEAD binding and consent status")
     p.add_argument("--json", help="also write the status JSON here"); p.set_defaults(func=cmd_autonomy_status)
     p = sub.add_parser("status"); p.add_argument("--cycle", help="cycle.json of the open update cycle")

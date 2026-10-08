@@ -1,14 +1,16 @@
-"""Downloads-mode building blocks; no CLI or live coordinator entry point yet.
+"""Downloads-only autopilot: guarded fresh runs and read-only existing-run status.
 
-The eventual coordinator supplies preflight, exclusive ownership, durable checkpoint
-and stop/protection callbacks. These primitives never enable autonomy. Trial-stage
-helpers require explicit mutation guards; there is still no production coordinator.
-All evidence reads use the caller's bound file list; quarantine/work are disposable.
+Run/target leases, formal-save protection and non-owned metadata observations guard
+stage/write/closure boundaries. Terminal reports bind verified closure and release.
+There is no resume, claim recovery or interrupted-install probe. These helpers
+never enable autonomy. Evidence reads use the bound file list; work is disposable.
 """
 from __future__ import annotations
 
 import contextlib
 import copy
+import csv
+import datetime
 import hashlib
 import io
 import json
@@ -16,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import tempfile
 import time
 
@@ -52,29 +55,1121 @@ def plain_chain(path):
             raise Stop("AUTOPILOT_PATH_UNSAFE")
 
 
-def plain_file(path):
-    plain_chain(path.parent)
+def formal_stat(path):
+    """Use FindFirstFile/DirEntry metadata: lstat may disguise cloud reparse tags."""
+    if path == path.parent:
+        return path.lstat()
+    with os.scandir(path.parent) as entries:
+        for i, entry in enumerate(entries):
+            if i >= 200000:
+                raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+            if os.path.normcase(entry.name) == os.path.normcase(path.name):
+                return entry.stat(follow_symlinks=False)
+    raise FileNotFoundError(str(path))
+
+
+def formal_safe(st, *, directory=False, cloud_tag=None):
+    """Only resident, non-name-surrogate cloud entries get the formal-save exception."""
+    tag, attrs = getattr(st, "st_reparse_tag", 0), getattr(st, "st_file_attributes", 0)
+    if (stat.S_ISLNK(st.st_mode) or tag & 0x20000000 or attrs & (0x1000 | 0x40000 | 0x400000)
+            or not (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode))):
+        return False
+    if api._acq_is_link(st):
+        return (tag & 0xFFFF0FFF) == 0x9000001A and (cloud_tag is None or tag == cloud_tag)
+    return True
+
+
+def plain_file(path, *, formal=False, cloud_tag=None):
+    if formal:
+        checked_path(path.parent, formal=True)
+        raw = formal_stat(path)
+        if not formal_safe(raw, cloud_tag=cloud_tag):
+            raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+    else:
+        plain_chain(path.parent)
     st = path.lstat()
-    if api._acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+    if (api._acq_is_link(st) and not (formal and api._acq_is_link(raw))
+            or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1):
         raise Stop("AUTOPILOT_FILE_UNSAFE")
     return st
 
 
+def checked_path(text, *, directory=True, absent=False, formal=False):
+    """Check supplied ancestry BEFORE resolving ordinary 8.3 aliases; never follow reparses."""
+    api.ni_named_roots([("autopilot path", text)])
+    path = Path(text)
+    if (not str(text) or ".." in path.parts or path.drive and not path.is_absolute()):
+        raise Stop("AUTOPILOT_PATH_UNSAFE")
+    path = Path(os.path.abspath(path))
+    missing = False
+    for node in reversed((path, *path.parents)):
+        presence = api.ni_lookup(node)
+        if presence == "unknown":
+            raise Stop("AUTOPILOT_PATH_UNSAFE")
+        if presence == "absent":
+            missing = True
+            continue
+        st = node.lstat()
+        unsafe = (not formal_safe(formal_stat(node), directory=node != path or directory)
+                  if formal else api._acq_is_link(st))
+        if (missing or unsafe or (node != path or directory) and not stat.S_ISDIR(st.st_mode)
+                or node == path and not directory and (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1)):
+            raise Stop("AUTOPILOT_PATH_UNSAFE")
+    if missing and not absent:
+        raise Stop("AUTOPILOT_PATH_UNSAFE")
+    resolved = path.resolve()
+    # Member checks after expansion accept the runner's ordinary short TMP, not
+    # reserved Windows names, streams, trailing spaces or wildcard components.
+    for part in resolved.parts[1:]:
+        api.ni_member(part, "autopilot path")
+    return resolved
+
+
+def check_stops(run, launcher_stop):
+    # Any entry (even an unsafe link/directory) at a STOP path means stop. An
+    # uninspectable control also refuses; it can never mean "not requested".
+    for path in (Path(run) / "STOP", launcher_stop):
+        presence = api.ni_lookup(path)
+        if presence == "present":
+            raise Stop("STOPPED", "STOPPED", 3)
+        if presence != "absent":
+            raise Stop("AUTOPILOT_STOP_UNREADABLE")
+
+
+def owner_processes():
+    """Existing ni_* process patterns, with a bounded and fail-closed observation."""
+    try:
+        result = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                                check=True, timeout=5, shell=False)
+        rows = list(csv.reader(io.StringIO(result.stdout), strict=True))
+        if (not rows or any(len(r) != 5 or not r[0] or not r[1].isdigit() for r in rows)):
+            raise ValueError("tasklist shape")
+        return api.running_tools(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, csv.Error):
+        raise Stop("AUTOPILOT_PROCESS_CHECK_FAILED") from None
+
+
+class FormalSaves:
+    """Read-only bounded baseline binding, with resident-cloud support only for saves.
+
+    Reuses tf_baseline/tf_read/tf_json; only its plain-root refusal has a local
+    adapter. Every file is hashed, including additions, with streaming identity
+    and one-link checks. The baseline itself never gets the cloud exception.
+    """
+    @staticmethod
+    def path_check(text, *, directory=True):
+        path = api.tf_path(text, "formal save")
+        try:
+            resolved = checked_path(path, directory=directory, absent=True, formal=True)
+        except Stop as exc:
+            if exc.code == "AUTOPILOT_PATH_UNSAFE":
+                raise Stop("FORMAL_SAVE_PROTECTION_FAILED") from exc
+            raise
+        if api.tf_key(path) != api.tf_key(resolved):
+            raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+        return resolved
+
+    @classmethod
+    def baseline_read(cls, reader, path):
+        try:
+            return api.tf_baseline(reader, path)
+        except api.ModopsError as exc:
+            if exc.code != "TRIALFEEDBACK_PATH_ALIAS":
+                raise
+        # tf_baseline's root helper rejects ALL reparse points. Keep its exact
+        # byte reader and spelling/count/duplicate checks, but qualify cloud roots.
+        raw = api.tf_read(reader, path, api.TF_JSON_LIMIT, "formal-save baseline", "formal_baseline")
+        roots = api.tf_json(reader, raw, "formal-save baseline", bom=True).get("roots")
+        if type(roots) is not list or not 1 <= len(roots) <= 64:
+            raise ValueError("baseline roots")
+        found, seen = [], set()
+        for text in roots:
+            reader.tick()
+            root = cls.path_check(text)
+            if text.lower() != str(root).lower() or api.tf_key(root) in seen:
+                raise ValueError("baseline roots")
+            seen.add(api.tf_key(root))
+            found.append(root)
+        return found, raw
+    def __init__(self, toolkit_root, baseline, *, check):
+        self.check = check
+        self.path = checked_path(baseline, directory=False, absent=True)
+        private = checked_path(Path(toolkit_root) / "private-evidence", absent=True)
+        self.configured = api.ni_lookup(private) != "absent" or api.ni_lookup(self.path) != "absent"
+        self.roots, self.expected, self.raw, self.cloud_tags = [], {}, None, {}
+        self.last = {"status": "NOT_CONFIGURED", "baseline_sha256": None, "files": 0}
+        if not self.configured:
+            return
+        try:
+            reader = api._TfRun()
+            reader.tick = check
+            self.roots, self.raw = self.baseline_read(reader, self.path)
+            self.roots = [self.path_check(str(root)) for root in self.roots]
+            value = api.tf_json(reader, self.raw, "formal-save baseline", bom=True)
+            files = value.get("files")
+            if (not isinstance(files, list) or len(files) > 200000 or type(value.get("count")) is not int
+                    or value["count"] != len(files)):
+                raise ValueError("baseline files")
+            for row in files:
+                check()
+                if not isinstance(row, dict) or not isinstance(row.get("path"), str):
+                    raise ValueError("baseline file")
+                path = self.path_check(row["path"], directory=False)
+                key = api._acq_key(path)
+                tag = row.get("local_resident_cloud_reparse_tag")
+                if tag is not None:
+                    if not isinstance(tag, str) or not re.fullmatch(r"0x[0-9a-fA-F]{8}", tag):
+                        raise ValueError("baseline cloud tag")
+                    self.cloud_tags[key] = int(tag, 16)
+                if api.ni_lookup(path) != "absent" and not formal_safe(formal_stat(path), cloud_tag=self.cloud_tags.get(key)):
+                    raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+                size, sha = row.get("bytes"), row.get("sha256")
+                if (key in self.expected or not any(path != r and api._acq_within(path, r) for r in self.roots)
+                        or "bytes" in row and (type(size) is not int or size < 0)
+                        or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha)):
+                    raise ValueError("baseline file binding")
+                self.expected[key] = (size, sha.lower())
+        except (OSError, ValueError, KeyError, TypeError, api.ModopsError):
+            raise Stop("FORMAL_BASELINE_INVALID") from None
+        self.verify()
+
+    def verify(self):
+        try:
+            self.check()
+            if not self.configured:
+                if api.ni_lookup(self.path) != "absent":
+                    raise Stop("FORMAL_SAVE_CHANGED")
+                self.last = {"status": "NOT_CONFIGURED", "baseline_sha256": None, "files": 0}
+                return copy.deepcopy(self.last)
+            reader = api._TfRun()
+            reader.tick = self.check
+            if api.tf_read(reader, self.path, api.TF_JSON_LIMIT, "formal-save baseline", "formal_baseline") != self.raw:
+                raise Stop("FORMAL_SAVE_CHANGED")
+            current, visited, count = {}, set(), 0
+            pending = list(self.roots)
+            while pending:
+                self.check()
+                root = checked_path(pending.pop(), absent=True, formal=True)
+                if api.ni_lookup(root) == "absent":
+                    continue
+                key = api._acq_key(root)
+                if key in visited:  # overlapping declared roots are not double-counted
+                    continue
+                visited.add(key)
+                with os.scandir(root) as entries:
+                    for entry in entries:
+                        self.check()
+                        count += 1
+                        if count > 200000:
+                            raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+                        api.ni_member(entry.name, "formal-save member")
+                        path = root / entry.name
+                        st = entry.stat(follow_symlinks=False)
+                        if not formal_safe(st, directory=stat.S_ISDIR(st.st_mode)):
+                            raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+                        # The root is already resolved. Do not follow a member's
+                        # reparse point just to look up its baseline tag.
+                        member_key = os.path.normcase(str(path))
+                        tag = self.cloud_tags.get(member_key)
+                        if not formal_safe(st, directory=stat.S_ISDIR(st.st_mode), cloud_tag=tag):
+                            raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+                        if stat.S_ISDIR(st.st_mode):
+                            pending.append(path)
+                            continue
+                        before = plain_file(path, formal=True, cloud_tag=tag)
+                        sha, size = hashlib.sha256(), 0
+                        with path.open("rb") as stream:
+                            opened = os.fstat(stream.fileno())
+                            if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+                                raise Stop("FORMAL_SAVE_CHANGED")
+                            while True:
+                                self.check()
+                                block = stream.read(1 << 20)
+                                if not block:
+                                    break
+                                size += len(block)
+                                if size > before.st_size:
+                                    raise Stop("FORMAL_SAVE_CHANGED")
+                                sha.update(block)
+                            after = os.fstat(stream.fileno())
+                        again = plain_file(path, formal=True, cloud_tag=tag)
+                        attrs = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
+                        if size != before.st_size or any(getattr(s, k) != getattr(before, k) for s in (after, again) for k in attrs):
+                            raise Stop("FORMAL_SAVE_CHANGED")
+                        current[member_key] = (size, sha.hexdigest())
+            if (set(current) != set(self.expected) or any(current[k][1] != v[1] or v[0] is not None and current[k][0] != v[0]
+                                                        for k, v in self.expected.items())):
+                raise Stop("FORMAL_SAVE_CHANGED")
+            self.last = {"status": "PASS", "baseline_sha256": digest(self.raw), "files": len(current)}
+            return copy.deepcopy(self.last)
+        except Stop as exc:
+            self.last = {"status": "CHANGED" if exc.code == "FORMAL_SAVE_CHANGED" else "UNVERIFIED",
+                         "baseline_sha256": digest(self.raw) if self.raw is not None else None, "files": len(self.expected)}
+            if exc.code in ("AUTOPILOT_PATH_UNSAFE", "AUTOPILOT_FILE_UNSAFE"):
+                raise Stop("FORMAL_SAVE_PROTECTION_FAILED") from exc
+            raise
+        except (OSError, ValueError, api.ModopsError):
+            self.last = {"status": "UNVERIFIED", "baseline_sha256": digest(self.raw) if self.raw is not None else None,
+                         "files": len(self.expected)}
+            raise Stop("FORMAL_SAVE_PROTECTION_FAILED") from None
+
+
+class TargetObservation:
+    """Bounded metadata observation, never a read of target file contents.
+
+    Non-owned rows bind path/type/size/mtime/identity/link count. Structural
+    parents of owned or excluded children bind identity only: our own child
+    writes change their size/mtime/link count. Their children are still scanned.
+    Only the exact live lease scope and configured download trees are omitted.
+    """
+    SCHEMA = "modops.autopilot-target-observation.v1"
+    MAX_ENTRIES = 1000000
+
+    @classmethod
+    def scan(cls, root, check, *, trees=(), files=(), containers=(), mutable=()):
+        sha, count, total, visited = hashlib.sha256(), 0, 0, 1
+        trees, files, containers, mutable = set(trees), set(files), set(containers), set(mutable)
+        attrs = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_nlink")
+        def stamp(st, names=attrs):
+            return tuple(getattr(st, k) for k in names)
+        def add(row):
+            nonlocal count
+            count += 1
+            sha.update(canonical(row))
+            sha.update(b"\n")
+        path = root
+        try:
+            plain_chain(root)
+            pending = [(root, None, None)]
+            while pending:
+                check()
+                path, original, expected_type = pending.pop()
+                rel = path.relative_to(root).as_posix()
+                if rel in files:
+                    continue  # the exact lease lock is verified separately
+                st = path.lstat()
+                if api._acq_is_link(st):
+                    raise Stop("AUTOPILOT_ACTIVITY_UNKNOWN")
+                if expected_type is not None and stat.S_IFMT(st.st_mode) != expected_type:
+                    raise Stop("AUTOPILOT_TARGET_CHANGED")
+                if original is not None:
+                    before, names = original
+                    if stamp(st) != before:
+                        if rel not in mutable or stamp(st, ("st_dev", "st_ino")) != before[:2]:
+                            raise Stop("AUTOPILOT_TARGET_CHANGED")
+                        with os.scandir(path) as entries:
+                            current = set()
+                            for entry in entries:
+                                check()
+                                child = (path / entry.name).relative_to(root).as_posix()
+                                if child not in trees and child not in files and child not in containers:
+                                    current.add(entry.name)
+                                if len(current) > cls.MAX_ENTRIES:
+                                    raise Stop("CAP_REACHED", "CAP_REACHED", 3, details={"bound": "target_entries", "limit": cls.MAX_ENTRIES})
+                        if current != names:
+                            raise Stop("AUTOPILOT_TARGET_CHANGED")
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    if rel in trees:
+                        continue
+                    if rel not in containers:
+                        add([rel, "dir", *stamp(st, ("st_dev", "st_ino") if rel in mutable else attrs)])
+                    before = stamp(st)
+                    children, keys, names = [], set(), set()
+                    with os.scandir(path) as entries:
+                        for entry in entries:
+                            check()
+                            child = (path / entry.name).relative_to(root).as_posix()
+                            if child in files:
+                                continue
+                            if child not in trees:
+                                visited += 1
+                                if visited > cls.MAX_ENTRIES:
+                                    raise Stop("CAP_REACHED", "CAP_REACHED", 3, details={"bound": "target_entries", "limit": cls.MAX_ENTRIES})
+                            if len(api.ni_member(entry.name, "target activity member")) != 1:
+                                raise Stop("AUTOPILOT_ACTIVITY_UNKNOWN")
+                            key = api.ni_key(entry.name)
+                            if key in keys:
+                                raise Stop("AUTOPILOT_ACTIVITY_UNKNOWN")
+                            keys.add(key)
+                            if child not in containers and child not in trees:
+                                names.add(entry.name)
+                            try:
+                                kind = stat.S_IFMT(entry.stat(follow_symlinks=False).st_mode)
+                            except (FileNotFoundError, NotADirectoryError):
+                                raise Stop("AUTOPILOT_TARGET_CHANGED") from None
+                            children.append((path / entry.name, kind))
+                    pending.append((path, (before, names), stat.S_IFDIR))
+                    pending.extend((p, None, kind) for p, kind in sorted(children, key=lambda row: row[0].name, reverse=True))
+                    continue
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or rel in trees or rel in containers:
+                    raise Stop("AUTOPILOT_ACTIVITY_UNKNOWN")
+                check()
+                again = path.lstat()
+                if api._acq_is_link(again):
+                    raise Stop("AUTOPILOT_ACTIVITY_UNKNOWN")
+                if not stat.S_ISREG(again.st_mode):
+                    raise Stop("AUTOPILOT_TARGET_CHANGED")
+                if again.st_nlink != 1:
+                    raise Stop("AUTOPILOT_ACTIVITY_UNKNOWN")
+                if stamp(again) != stamp(st):
+                    raise Stop("AUTOPILOT_TARGET_CHANGED")
+                total += st.st_size
+                add([rel, "file", *stamp(st)])
+        except (FileNotFoundError, NotADirectoryError):
+            raise Stop("AUTOPILOT_TARGET_CHANGED" if path != root else "AUTOPILOT_ACTIVITY_UNKNOWN") from None
+        except (OSError, ValueError, api.ModopsError):
+            raise Stop("AUTOPILOT_ACTIVITY_UNKNOWN") from None
+        return {"schema": cls.SCHEMA, "sha256": sha.hexdigest(), "entries": count, "bytes": total}
+
+    @classmethod
+    def validate(cls, value):
+        api.toolkit_sibling("autonomy_synth").obj(value, ("schema", "sha256", "entries", "bytes"))
+        if (value["schema"] != cls.SCHEMA or not api.toolkit_sibling("autonomy")._hex(value["sha256"])
+                or type(value["entries"]) is not int or not 1 <= value["entries"] <= cls.MAX_ENTRIES
+                or type(value["bytes"]) is not int or value["bytes"] < 0):
+            raise ValueError("target observation")
+
+
+class DownloadsPreflight:
+    """Read-only production observations, not exclusive ownership or authorization.
+
+    No run/target/consent file is written here. OwnedSession binds these
+    observations durably and acquires run ownership before RunJournal.create.
+    Existing-profile timestamps detect activity, NOT a substitute for that lock.
+    """
+    @classmethod
+    def inspect(cls, run, downloads, target, trial, runtime):
+        self = cls()
+        autonomy = api.toolkit_sibling("autonomy")
+        self.toolkit = checked_path(Path(autonomy.__file__).resolve().parents[1])
+        self.snapshot = autonomy.status()  # exactly one coordinator snapshot
+        paths = self.snapshot.get("code_paths", {})
+        disabled = {k: paths.get(k, {}).get("reason", "MISSING") for k in ("autopilot", "automated_review", "network_capture")
+                    if paths.get(k, {}).get("honoured") is not True}
+        if disabled:
+            raise Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, details=disabled)
+        try:
+            self.policy = autonomy.load_policy(self.toolkit / autonomy.POLICY_PATH)
+            self.run = checked_path(run, absent=True)
+            self.downloads, self.target = checked_path(downloads), checked_path(target)
+            self.inputs = {"downloads": str(self.downloads), "target": str(self.target), "trial": trial, "runtime": runtime}
+            RunJournal.bindings(self.snapshot, self.policy, self.inputs)
+            owner_pins(self.policy[1]["owner_pins"])
+            routes = self.policy[1]["acquisition"]["routes"]
+            if "nexus_premium" in routes or "nexus_present" not in routes:
+                raise Stop("ROUTE_WOULD_FETCH", "ROUTE_WOULD_FETCH", 3)
+            local = os.environ.get("LOCALAPPDATA")
+            if not local or not Path(local).is_absolute():
+                raise Stop("AUTOPILOT_STOP_UNREADABLE")
+            self.launcher_stop = checked_path(Path(local) / "SkyrimModOps", absent=True) / "autopilot.stop"
+            self.deadline = time.monotonic() + self.policy[1]["caps"]["stage_wall_seconds"]
+            self.tick()
+            for sub in ("mods", "profiles"):
+                checked_path(self.target / sub)
+            self.modlists = self.modlist_stamps()
+            self.ini = self.read_ini()
+            self.mo2_downloads = self.download_directory()
+            try:
+                game = api.mo2_game_dir(self.target)
+            except OSError:
+                self.ini_changed()
+            if game is None or not game.is_absolute():
+                raise Stop("AUTOPILOT_GAME_UNKNOWN")
+            self.game = checked_path(game)
+            self.game_data = checked_path(self.game / "Data")
+            if self.read_ini() != self.ini:
+                self.ini_changed()
+            # Resolve FORMAL_BASELINE once; changing the module/global later must
+            # not redirect subsequent save checks to a newly chosen baseline.
+            self.formal = FormalSaves(self.toolkit, api.FORMAL_BASELINE, check=self.tick)
+            protected = api.ni_protected_roots(self.target)
+            self.formal_protected = set(self.formal.roots) | {
+                path for label, path in protected if label == "the game's saves and settings folder"
+                and any(api._acq_within(root, path) for root in self.formal.roots)}
+            self.protected = [(label, self.protected_path(path)) for label, path in protected]
+            if self.mo2_downloads is not None:
+                self.protected.append(("MO2 downloads", self.mo2_downloads))
+            self.protected += [("downloads", self.downloads), ("toolkit", self.toolkit), ("target game", self.game),
+                               ("baseline folder", self.formal.path.parent), *(('formal saves', p) for p in self.formal.roots)]
+            self.root_check()
+            plain_chain(self.run.parent)
+            if api.ni_lookup(self.run) != "absent" and any(self.run.iterdir()):
+                raise Stop("AUTOPILOT_RUN_NOT_EMPTY")
+            if 2 * RUN_LIMIT + len(RUN_MARKER_BYTES) > self.policy[1]["caps"]["disk_bytes"]:
+                raise cap_reached("disk_bytes", self.policy[1]["caps"]["disk_bytes"])
+            with offline_seven_zip():
+                pass
+            self.check()
+            self.defaults = default_plugin_slots(self.game_data, self.tick)
+            self.target_folders = TargetOwnership.entries_for(self)
+            if set(self.target_folders["profiles"]) != set(self.modlists):
+                self.target_changed()
+            self.target_observation = self.target_activity()
+            self.observed = PreflightEvidence.observation(self)
+            self.deadline = None  # journal owns subsequent per-stage deadlines
+            return self
+        except (OSError, ValueError, TypeError, api.ModopsError) as exc:
+            raise Stop("AUTOPILOT_PREFLIGHT_INVALID", details={"cause": getattr(exc, "code", type(exc).__name__)}) from None
+
+    def download_directory(self):
+        def setting(name):
+            values = re.findall(r"^" + name + r"=(.*?)\r?$", self.ini.decode("utf-8-sig"), re.M)
+            if len(values) > 1:
+                raise Stop("AUTOPILOT_PREFLIGHT_INVALID")
+            text = values[0].strip().strip('"') if values else ""
+            if text.startswith("@ByteArray(") and text.endswith(")"):
+                text = text[11:-1]
+            return text.replace("\\\\", "\\")
+        base = Path(setting("base_directory") or self.target)
+        if not base.is_absolute():
+            base = self.target / base
+        text = (setting("download_directory") or "%BASE_DIR%/downloads").replace("%BASE_DIR%", str(base))
+        path = Path(text)
+        if not path.is_absolute():
+            path = self.target / path
+        path = Path(os.path.abspath(path))  # lexical only: no outside-target filesystem access
+        if path != self.target and self.target not in path.parents:
+            return None
+        if "%" in text:
+            raise Stop("AUTOPILOT_PREFLIGHT_INVALID")
+        path = checked_path(path, absent=True)
+        if path == self.target:
+            raise Stop("AUTOPILOT_TARGET_PROTECTED")
+        return path
+
+    def protection_tick(self):
+        # Formal protection must still run after STOP or an owner-activity refusal.
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+
+    def tick(self):
+        check_stops(self.run, self.launcher_stop)
+        checked_path(self.launcher_stop.parent, absent=True)
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise Stop("CAP_REACHED", "CAP_REACHED", 3,
+                       details={"bound": "stage_wall_seconds", "limit": self.policy[1]["caps"]["stage_wall_seconds"]})
+
+    def protected_path(self, path, *, absent=True):
+        # Only baseline-declared save roots and their chain get the cloud exception.
+        if path in self.formal_protected:
+            return checked_path(path, absent=absent, formal=True)
+        return checked_path(path, absent=absent)
+
+    def root_check(self):
+        named = [("run", self.run), ("downloads", self.downloads), ("target", self.target), *self.protected]
+        api.ni_named_roots(named)
+        # Resolve each root in this observation once, after checking its complete
+        # ancestry. Containment below uses these fresh canonical keys, not a
+        # second filesystem resolution for every pair. Nothing is cached across
+        # guard calls: a new reparse, alias or missing input must still refuse.
+        resolved = {path: os.path.normcase(str(self.protected_path(path, absent=path not in (self.downloads, self.target))))
+                    for path in dict.fromkeys(path for _, path in named)}
+        def within(inner, outer):
+            return inner == outer or inner.startswith(outer.rstrip("\\/") + os.sep)
+        for _, path in self.protected:
+            if within(resolved[self.run], resolved[path]) or within(resolved[path], resolved[self.run]):
+                raise Stop("AUTOPILOT_ROOT_OVERLAP")
+        api.ni_protected_ancestry_guard((self.run, *self.run.parents), "AUTOPILOT", "run")
+        # A configured target is not permission to install into downloads, the
+        # toolkit/game, or a broadly declared formal-save root. Existing profile
+        # save subfolders are allowed: the installer never touches old profiles.
+        bounds = [self.downloads, self.toolkit, self.game, self.formal.path.parent, *self.formal.roots]
+        if self.mo2_downloads is not None:
+            bounds.append(self.mo2_downloads)
+        for root in bounds:
+            if root not in resolved:
+                resolved[root] = os.path.normcase(str(checked_path(root, absent=True)))
+        for part in ("mods", "modops", "profiles"):
+            dest = os.path.normcase(str(checked_path(self.target / part, absent=True)))
+            for root in bounds:
+                if within(dest, resolved[root]) or part != "profiles" and within(resolved[root], dest):
+                    raise Stop("AUTOPILOT_TARGET_PROTECTED")
+
+    def modlist_stamps(self, *, check=None):
+        check = check or self.tick
+        result = {}
+        root = self.target / "profiles"
+        plain_chain(root)
+        for i, profile in enumerate(root.iterdir()):
+            check()
+            if i >= 10000:
+                raise Stop("AUTOPILOT_ACTIVITY_UNKNOWN")
+            plain_chain(profile)
+            path = profile / "modlist.txt"
+            if api.ni_lookup(path) == "absent":
+                result[profile.name] = None
+            else:
+                st = plain_file(path)
+                result[profile.name] = tuple(getattr(st, k) for k in ("st_dev", "st_ino", "st_size", "st_mtime_ns"))
+        return result
+
+    def owner_active(self, *, final=False, check=None):
+        processes = owner_processes()
+        current = self.modlist_stamps(check=check or (self.protection_tick if final else self.tick))
+        # Cheap per-boundary observations; non-owned metadata is scanned only
+        # at preflight, immediately before install dispatch, and at closure.
+        return bool(processes) or any(current.get(k) != v or k not in current for k, v in self.modlists.items())
+
+    def ini_changed(self):
+        if self.owner_active():
+            raise Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
+        raise Stop("AUTOPILOT_INPUTS_CHANGED")
+
+    def read_ini(self):
+        bound = hasattr(self, "ini")
+        if bound and self.owner_active():
+            raise Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
+        try:
+            raw = api.tf_read(api._TfRun(), self.target / "ModOrganizer.ini", api.NI_INI_LIMIT, "MO2 configuration", "mo2")
+        except (OSError, api.ModopsError) as exc:
+            if bound or getattr(exc, "code", None) == "TRIALFEEDBACK_INPUT_CHANGED":
+                self.ini_changed()
+            raise  # first-read missing/size/access refusals retain their cause
+        if not bound and self.owner_active():
+            raise Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
+        return raw
+
+    def check(self):
+        self.tick()
+        self.root_check()
+        if self.read_ini() != self.ini:
+            self.ini_changed()
+
+    def target_changed(self, *, final=False, check=None):
+        if check is not None:
+            check()
+        active = self.owner_active(final=final, **({"check": check} if check is not None else {}))
+        if check is not None:
+            check()
+        if active:
+            raise Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
+        raise Stop("AUTOPILOT_TARGET_CHANGED")
+
+    def target_activity(self, lease=None, *, final=False, deadline=None):
+        # Closure must still observe the target after STOP. Caps during closure
+        # are fatal because the target cannot be finalized unverified.
+        previous = self.deadline
+        limit = time.monotonic() + self.policy[1]["caps"]["stage_wall_seconds"]
+        self.deadline = min(value for value in (previous, deadline, limit) if value is not None)
+        def tick():
+            if time.monotonic() > self.deadline:
+                raise Stop("CAP_REACHED", "HARD_STOP" if final else "CAP_REACHED", 1 if final else 3,
+                           details={"bound": "stage_wall_seconds", "limit": self.policy[1]["caps"]["stage_wall_seconds"]})
+            if not final:
+                self.tick()
+        try:
+            scope = lease.activity_scope() if lease is not None else {}
+            trees = list(scope.get("trees", ()))
+            mutable = {".", "mods", "profiles", "modops", "modops/new-installs"}
+            for path in (self.downloads, self.mo2_downloads):
+                if path is not None and path != self.target and api._acq_within(path, self.target):
+                    trees.append(path.relative_to(self.target).as_posix())
+                    mutable.update(p.relative_to(self.target).as_posix() for p in path.parents
+                                   if p == self.target or api._acq_within(p, self.target))
+            scope.update(trees=trees, mutable=mutable)
+            current = TargetObservation.scan(self.target, tick, **scope)
+            if lease is not None and lease.phase in ("held", "installing", "installed"):
+                lease.verify_lock()
+            if hasattr(self, "target_observation") and current != self.target_observation:
+                raise Stop("AUTOPILOT_TARGET_CHANGED")
+            return current
+        except Stop as exc:
+            if exc.code == "AUTOPILOT_TARGET_CHANGED":
+                self.target_changed(final=final, check=tick)
+            elif final and exc.code == "CAP_REACHED":
+                raise Stop("CAP_REACHED", details=exc.details) from exc
+            raise
+        finally:
+            self.deadline = previous
+
+    def before_mutation(self):
+        self.check()
+        return self._formal_verify(final=False)
+
+    def completion(self):
+        return self._formal_verify(final=True)
+
+    def _formal_verify(self, *, final):
+        # Failure sealing still checks saves after STOP, but never without a bound.
+        previous, check = self.deadline, self.formal.check
+        self.deadline = time.monotonic() + self.policy[1]["caps"]["stage_wall_seconds"]
+        self.formal.check = self.protection_tick if final else self.tick
+        try:
+            return self.formal.verify()
+        finally:
+            self.deadline, self.formal.check = previous, check
+
+
+class PreflightEvidence:
+    """Immutable observations, not a replacement snapshot or resume authorization.
+
+    Only listed bytes are read. Comparison with the original observation happens
+    before live rechecking, so a new baseline/target cannot silently become the
+    preimage of an interrupted run. RunJournal.protect records actual subsequent
+    observations; a baseline preimage alone is not terminal protection proof.
+    """
+    SCHEMA = "modops.autopilot-preflight.v1"
+
+    @staticmethod
+    def observation(preflight):
+        p = preflight
+        roots = {k: getattr(p, k) for k in ("downloads", "target", "toolkit", "game", "game_data")}
+        roots.update(mods=p.target / "mods", profiles=p.target / "profiles", run_parent=p.run.parent)
+        identities = {}
+        for name, path in roots.items():
+            plain_chain(path)
+            identities[name] = {"path": str(path), "identity": api.ni_file_id(path)}
+        return {"schema": PreflightEvidence.SCHEMA, "inputs": copy.deepcopy(p.inputs), "run": str(p.run),
+                "policy_sha256": digest(p.policy[0]), "consent_sha256": p.snapshot["consent_sha256"],
+                "roots": identities, "launcher_stop": str(p.launcher_stop),
+                "protected": [[label, str(path)] for label, path in p.protected],
+                "ini_sha256": digest(p.ini), "default_plugins": copy.deepcopy(p.defaults),
+                "target_folders": copy.deepcopy(p.target_folders), "target_observation": copy.deepcopy(p.target_observation),
+                "modlists": {k: list(v) if v is not None else None for k, v in p.modlists.items()},
+                "formal": {"path": str(p.formal.path), "configured": p.formal.configured,
+                           "roots": [str(r) for r in p.formal.roots],
+                           "baseline_sha256": digest(p.formal.raw) if p.formal.raw is not None else None,
+                           "files": len(p.formal.expected)}}
+
+    @classmethod
+    def publish(cls, preflight, artifacts, prefix):
+        preflight.before_mutation()
+        if artifacts.root != preflight.run or artifacts.caps != preflight.policy[1]["caps"]:
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        doc = copy.deepcopy(preflight.observed)
+        if doc != cls.observation(preflight):
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        artifacts.put(prefix + "/policy.json", preflight.policy[0], "preflight")
+        artifacts.put(prefix + "/ModOrganizer.ini", preflight.ini, "preflight")
+        if preflight.formal.raw is not None:
+            artifacts.put(prefix + "/formal-baseline.json", preflight.formal.raw, "preflight")
+        rel = prefix + "/preflight.json"
+        artifacts.json(rel, doc, "preflight")
+        cls.verify(preflight, artifacts, rel)
+        return rel
+
+    @classmethod
+    def read(cls, artifacts, rel):
+        doc = _decode(artifacts.read(rel))
+        parent = rel.rsplit("/", 1)[0]
+        syn = api.toolkit_sibling("autonomy_synth")
+        try:
+            syn.obj(doc, ("schema", "inputs", "run", "policy_sha256", "consent_sha256", "roots", "launcher_stop",
+                          "protected", "ini_sha256", "default_plugins", "target_folders", "target_observation", "modlists", "formal"))
+            TargetObservation.validate(doc["target_observation"])
+            if doc["schema"] != cls.SCHEMA or doc["run"] != str(artifacts.root):
+                raise ValueError("preflight binding")
+            policy_raw = artifacts.read(parent + "/policy.json")
+            policy = _decode(policy_raw)
+            snapshot = {k: doc[k] for k in ("policy_sha256", "consent_sha256")}
+            snapshot["code_paths"] = {k: {"honoured": True} for k in ("autopilot", "automated_review", "network_capture")}
+            # Shape/digest validation only, never a status() snapshot or grant.
+            RunJournal.bindings(snapshot, (policy_raw, policy), doc["inputs"])
+            if policy["caps"] != artifacts.caps or digest(artifacts.read(parent + "/ModOrganizer.ini")) != doc["ini_sha256"]:
+                raise ValueError("preflight bytes")
+            keys = ("downloads", "target", "toolkit", "game", "game_data", "mods", "profiles", "run_parent")
+            syn.obj(doc["roots"], keys)
+            for name, row in doc["roots"].items():
+                syn.obj(row, ("path", "identity"))
+                if (not isinstance(row["path"], str) or not Path(row["path"]).is_absolute()
+                        or not isinstance(row["identity"], list) or len(row["identity"]) != 2
+                        or any(type(v) is not int or v < 0 for v in row["identity"])):
+                    raise ValueError("root identity")
+            root = lambda name: Path(doc["roots"][name]["path"])
+            if (any(str(root(k)) != doc["inputs"][k] for k in ("downloads", "target"))
+                    or root("mods") != root("target") / "mods" or root("profiles") != root("target") / "profiles"
+                    or root("game_data") != root("game") / "Data" or root("run_parent") != artifacts.root.parent
+                    or not isinstance(doc["launcher_stop"], str) or not Path(doc["launcher_stop"]).is_absolute()
+                    or not isinstance(doc["protected"], list) or any(not isinstance(r, list) or len(r) != 2
+                       or any(not isinstance(v, str) or not v for v in r) or not Path(r[1]).is_absolute() for r in doc["protected"])
+                    or not isinstance(doc["default_plugins"], dict) or not isinstance(doc["modlists"], dict)):
+                raise ValueError("preflight paths")
+            defaults = doc["default_plugins"]
+            syn.obj(defaults, ("counts", "plugins"))
+            syn.obj(defaults["counts"], ("full_plugins", "light_plugins"))
+            if (any(type(v) is not int or not 0 <= v <= api.NEW_PLAN_ENGINE[k] for k, v in defaults["counts"].items())
+                    or not isinstance(defaults["plugins"], list) or len(defaults["plugins"]) > sum(api.NEW_PLAN_ENGINE.values())):
+                raise ValueError("default plugins")
+            seen, counts = set(), {"full_plugins": 0, "light_plugins": 0}
+            for row in defaults["plugins"]:
+                syn.obj(row, ("name", "light"))
+                if (len(api.ni_member(row["name"], "default plugin")) != 1 or type(row["light"]) is not bool
+                        or api.name_key(row["name"]) in seen or Path(row["name"]).suffix.lower() not in (".esm", ".esp", ".esl")):
+                    raise ValueError("default plugin")
+                seen.add(api.name_key(row["name"]))
+                counts["light_plugins" if row["light"] else "full_plugins"] += 1
+            if counts != defaults["counts"] or not {api.name_key(n) for n in api.BASE_MASTERS} <= seen:
+                raise ValueError("default counts")
+            syn.obj(doc["target_folders"], ("mods", "profiles"))
+            for rows in doc["target_folders"].values():
+                if not isinstance(rows, dict) or len(rows) > 10000:
+                    raise ValueError("target folders")
+                for name, identity in rows.items():
+                    if (len(api.ni_member(name, "target folder")) != 1 or not isinstance(identity, list) or len(identity) != 2
+                            or any(type(v) is not int or v < 0 for v in identity)):
+                        raise ValueError("target folder identity")
+            if set(doc["target_folders"]["profiles"]) != set(doc["modlists"]):
+                raise ValueError("profile observation raced")
+            for name, stamp in doc["modlists"].items():
+                if len(api.ni_member(name, "profile")) != 1 or stamp is not None and (
+                        not isinstance(stamp, list) or len(stamp) != 4 or any(type(v) is not int or v < 0 for v in stamp)):
+                    raise ValueError("modlist stamps")
+            formal = doc["formal"]
+            syn.obj(formal, ("path", "configured", "roots", "baseline_sha256", "files"))
+            if (not isinstance(formal["path"], str) or not Path(formal["path"]).is_absolute()
+                    or type(formal["configured"]) is not bool or type(formal["files"]) is not int
+                    or not 0 <= formal["files"] <= 200000 or not isinstance(formal["roots"], list)
+                    or any(not isinstance(r, str) or not Path(r).is_absolute() for r in formal["roots"])):
+                raise ValueError("formal binding")
+            if formal["configured"]:
+                raw = artifacts.read(parent + "/formal-baseline.json")
+                baseline = api.tf_json(api._TfRun(), raw, "listed formal baseline", bom=True)
+                if (digest(raw) != formal["baseline_sha256"] or baseline.get("count") != formal["files"]
+                        or baseline.get("roots") != formal["roots"]):
+                    raise ValueError("formal preimage")
+            elif formal != {"path": formal["path"], "configured": False, "roots": [], "baseline_sha256": None, "files": 0}:
+                raise ValueError("unconfigured baseline")
+        except (ValueError, KeyError, TypeError, api.ModopsError):
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
+        return doc
+
+    @classmethod
+    def verify(cls, preflight, artifacts, rel):
+        if cls.read(artifacts, rel) != preflight.observed or preflight.observed != cls.observation(preflight):
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        preflight.check()
+        if TargetOwnership.entries_for(preflight) != preflight.target_folders:
+            preflight.target_changed()
+        autonomy = api.toolkit_sibling("autonomy")
+        if autonomy.load_policy(preflight.toolkit / autonomy.POLICY_PATH)[0] != preflight.policy[0]:
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        if default_plugin_slots(preflight.game_data, preflight.tick) != preflight.defaults:
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        return preflight.before_mutation()
+
+
+class TargetOwnership:
+    """Exclusive cooperative MO2 lease using the installer's actual O_EXCL lock.
+
+    Never steals an old lock, even for our PID. A process crash leaves it for
+    explicit recovery; PID guessing is not ownership. This does not lock out MO2
+    itself, so process/activity/protection checks remain mandatory. It also does
+    not acquire the run directory: callers still need the owned lifecycle.
+    """
+    LOCK_GUIDANCE = ("An interrupted run or another installer holds modops/new-installs/.install-new-modlist.lock; "
+                     "autopilot never removes it. A new run on the same target will DEFER with AUTOPILOT_TARGET_LOCKED "
+                     "until the user clears that lock after confirming no autopilot or installer is running.")
+
+    def __init__(self, preflight, artifacts):
+        if not isinstance(preflight, DownloadsPreflight) or artifacts.root != preflight.run:
+            raise Stop("AUTOPILOT_GUARD_MISSING")
+        self.p, self.a = preflight, artifacts
+        self.path = preflight.target / "modops/new-installs" / api.NI_LOCK
+        self.raw = canonical({"schema": "modops.autopilot-ownership.v1", "pid": os.getpid(),
+                              "run": str(artifacts.root), "token": os.urandom(32).hex()})
+        self.identity, self.parents, self.bound, self.borrowed = None, {}, None, None
+        self.phase, self._scope = "new", False
+        self.entries = None
+        self.created_dirs = set()
+
+    @staticmethod
+    def entries_for(preflight):
+        result = {}
+        for sub in ("mods", "profiles"):
+            root = preflight.target / sub
+            plain_chain(root)
+            rows = {}
+            with os.scandir(root) as entries:
+                for i, entry in enumerate(entries):
+                    preflight.tick()
+                    if i >= 10000:
+                        raise Stop("AUTOPILOT_ACTIVITY_UNKNOWN")
+                    if len(api.ni_member(entry.name, "target folder")) != 1:
+                        raise Stop("AUTOPILOT_PATH_UNSAFE")
+                    path = root / entry.name
+                    plain_chain(path)
+                    rows[entry.name] = api.ni_file_id(path)
+            result[sub] = rows
+        return result
+
+    def acquire(self):
+        if self.phase != "new":
+            raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
+        self.p.before_mutation()  # all read-only preconditions before target writes
+        if self.p.observed != PreflightEvidence.observation(self.p):
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        self.entries = copy.deepcopy(self.p.target_folders)
+        current = self.entries_for(self.p)
+        if self.entries != current:
+            self.p.target_changed()
+        self.parents = {str(p): api.ni_file_id(p) for p in (self.p.target, self.p.target / "mods", self.p.target / "profiles")}
+        if api.ni_lookup(self.path) != "absent":
+            raise Stop("AUTOPILOT_TARGET_LOCKED", "DEFER", 4, details={"message": self.LOCK_GUIDANCE})
+        self.a.charge(len(self.raw))  # cumulative, durable reservation before O_EXCL
+        for path in (self.path.parent.parent, self.path.parent):
+            checked_path(path, absent=True)
+            if api.ni_lookup(path) == "absent":
+                path.mkdir()
+                self.created_dirs.add(path.relative_to(self.p.target).as_posix())
+            plain_chain(path)
+            self.parents[str(path)] = api.ni_file_id(path)
+        try:
+            with api.ni_create(self.path) as stream:
+                st = os.fstat(stream.fileno())
+                identity = [st.st_dev, st.st_ino]
+                stream.write(self.raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except FileExistsError:
+            raise Stop("AUTOPILOT_TARGET_LOCKED", "DEFER", 4, details={"message": self.LOCK_GUIDANCE}) from None
+        # An incomplete write is never adopted/deleted. Recovery must inspect it.
+        self.identity, self.phase = identity, "held"
+        try:
+            self.check()
+        except BaseException:
+            self.release()
+            raise
+        return self
+
+    def verify_lock(self):
+        if self.phase not in ("held", "installing", "installed"):
+            raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+        try:
+            for text, identity in self.parents.items():
+                path = Path(text)
+                plain_chain(path)
+                if api.ni_file_id(path) != identity:
+                    raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+            before = plain_file(self.path)
+            if ([before.st_dev, before.st_ino] != self.identity or before.st_size != len(self.raw)
+                    or self.path.read_bytes() != self.raw or api.ni_file_id(self.path) != self.identity):
+                raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+        except (OSError, api.ModopsError):
+            raise Stop("AUTOPILOT_OWNERSHIP_LOST") from None
+
+    def check(self):
+        self.verify_lock()
+        self.p.check()
+        current = self.entries_for(self.p)
+        if self.phase in ("installing", "installed"):
+            for sub, names in self.bound["allowed"].items():
+                for name in names:
+                    current[sub].pop(name, None)
+        if current != self.entries:
+            self.p.target_changed()
+
+    def activity_scope(self):
+        if self.phase not in ("held", "installing", "installed", "released"):
+            return {}
+        if self.phase != "released":
+            self.verify_lock()
+        for text, identity in self.parents.items():
+            plain_chain(Path(text))
+            if api.ni_file_id(Path(text)) != identity:
+                raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+        trees = []
+        if self.phase in ("installing", "installed", "released") and self.bound is not None:
+            trees = [f"{sub}/{name}" for sub, names in self.bound["allowed"].items() for name in names]
+            trees.append(self.bound["root"].relative_to(self.p.target).as_posix())
+        return {"trees": trees, "containers": self.created_dirs,
+                "files": [self.path.relative_to(self.p.target).as_posix()] if self.phase != "released" else []}
+
+    def bind_trial(self, trial):
+        self.check()
+        if (self.bound is not None or self.phase != "held" or trial.target != self.p.target or trial.a is not self.a
+                or trial.trial != self.p.inputs["trial"] or trial.policy[0] != self.p.policy[0]):
+            raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
+        trial.recheck()
+        if trial.plan["assumptions"]["game_runtime"] != self.p.inputs["runtime"]:
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        plan_sha = digest(trial.a.read(trial.paths["plan"]))
+        iid = digest(json.dumps([api.NI_RECEIPT, plan_sha, trial.trial, os.path.normcase(str(self.p.target))]).encode("utf-8"))[:12]
+        if trial.install != {"install_id": iid, "path": self.path.parent / iid / "receipt.json"}:
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+        folders, profile = api.ni_names(trial.plan, {r["id"]: r for r in trial.plan["install_inputs"]}, iid, trial.trial)
+        allowed = {"mods": list(folders.values()), "profiles": [profile]}
+        for sub, names in allowed.items():
+            if len({api.name_key(n) for n in names}) != len(names):
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+            for name in names:
+                path = checked_path(self.p.target / sub / name, absent=True)
+                if api.ni_lookup(path) != "absent":
+                    raise Stop("AUTOPILOT_TARGET_CHANGED")
+                if any(api._acq_within(path, r) or api._acq_within(r, path) for r in self.p.formal.roots):
+                    raise Stop("AUTOPILOT_TARGET_PROTECTED")
+        root = self.path.parent / iid
+        if api.ni_lookup(root) != "absent":
+            raise Stop("AUTOPILOT_TARGET_CHANGED")
+        self.bound = {"install_id": iid, "root": root, "plan_sha256": plan_sha, "folders": folders,
+                      "profile": profile, "allowed": allowed}
+
+    @contextlib.contextmanager
+    def installer_scope(self, trial, *, on_bound=None):
+        """Borrow our live lock only for this exact fresh trial; never unlock/relock a gap.
+
+        The backend transaction, input validation, receipt validation and rollback
+        remain unchanged. Scoped adapters are restored even on BaseException.
+        Other contexts and nested use refuse, rather than bypassing ni_lock.
+        """
+        if self._scope or self.bound is not None:
+            raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
+        self.bind_trial(trial)
+        if on_bound is not None:
+            on_bound(copy.deepcopy(self.bound))
+        original_lock, original_unlock = api.ni_lock, api.ni_unlock
+        def borrow(ctx):
+            self.check()
+            b = self.bound
+            if (self.borrowed is not None or self.phase != "held" or ctx.mo2 != self.p.target
+                    or ctx.root != b["root"] or ctx.install_id != b["install_id"]
+                    or ctx.plan_binding["sha256"] != b["plan_sha256"] or ctx.folders != b["folders"] or ctx.profile != b["profile"]):
+                raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
+            self.p.before_mutation()
+            self.borrowed, self.phase, ctx.lock_bytes = ctx, "installing", self.raw
+            return self.path
+        def give_back(ctx, lock):
+            if ctx is not self.borrowed or lock != self.path or ctx.lock_bytes != self.raw:
+                raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+            self.verify_lock()
+            self.borrowed, self.phase = None, "installed"
+        self._scope = True
+        api.ni_lock, api.ni_unlock = borrow, give_back
+        try:
+            yield
+        finally:
+            api.ni_lock, api.ni_unlock = original_lock, original_unlock
+            self._scope = False
+            if self.borrowed is not None:
+                raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+            self.verify_lock()
+
+    def release(self):
+        if self.phase == "released":
+            return
+        if self.borrowed is not None or self._scope:
+            raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
+        self.verify_lock()  # no STOP/process check: release only our exact file
+        self.path.unlink()
+        self.phase = "released"
+        if api.ni_lookup(self.path) != "absent":
+            raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+
+
+class RunOwnership:
+    """Fresh-run O_EXCL claim, acquired before marker/journal publication.
+
+    An interrupted or foreign claim is never adopted, even at the same PID.
+    This is a cooperative lease, not a same-user security boundary. The initial
+    claim is budgeted in memory before creating it, then charged in the first
+    durable journal. A crash in that window is incomplete creation, not resume.
+    """
+    NAME = ".modops-autopilot.lock"
+    SCHEMA = "modops.autopilot-run-owner.v1"
+
+    def __init__(self, preflight):
+        if not isinstance(preflight, DownloadsPreflight):
+            raise Stop("AUTOPILOT_GUARD_MISSING")
+        self.p, self.root = preflight, preflight.run
+        self.path = self.root / self.NAME
+        self.raw = canonical({"schema": self.SCHEMA, "run": str(self.root), "pid": os.getpid(),
+                              "token": os.urandom(32).hex(), "policy_sha256": digest(preflight.policy[0]),
+                              "consent_sha256": preflight.snapshot["consent_sha256"], "inputs": preflight.inputs})
+        self.phase, self.identity, self.parents = "new", None, {}
+
+    def acquire(self):
+        if self.phase != "new":
+            raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
+        self.p.before_mutation()
+        if self.p.observed != PreflightEvidence.observation(self.p):
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        if TargetOwnership.entries_for(self.p) != self.p.target_folders:
+            self.p.target_changed()
+        if 2 * RUN_LIMIT + len(RUN_MARKER_BYTES) + len(self.raw) > self.p.policy[1]["caps"]["disk_bytes"]:
+            raise cap_reached("disk_bytes", self.p.policy[1]["caps"]["disk_bytes"])
+        plain_chain(self.root.parent)
+        if api.ni_lookup(self.root) != "absent":
+            plain_chain(self.root)
+            if any(self.root.iterdir()):
+                raise Stop("AUTOPILOT_RUN_NOT_EMPTY")
+        else:
+            # Do not accept a directory that raced our absence check.
+            try:
+                self.root.mkdir()
+            except FileExistsError:
+                raise Stop("AUTOPILOT_RUN_NOT_EMPTY") from None
+        self.parents = {str(p): api.ni_file_id(p) for p in (self.root.parent, self.root)}
+        try:
+            with api.ni_create(self.path) as stream:
+                st = os.fstat(stream.fileno())
+                identity = [st.st_dev, st.st_ino]
+                stream.write(self.raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except FileExistsError:
+            raise Stop("AUTOPILOT_RUN_LOCKED", "DEFER", 4) from None
+        # A partial/unflushed claim is retained; we cannot prove ownership of it.
+        self.identity, self.phase = identity, "held"
+        try:
+            self.fresh()
+            self.p.before_mutation()
+        except BaseException:
+            self.release()
+            raise
+        return self
+
+    def verify(self):
+        if self.phase != "held":
+            raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+        try:
+            for text, identity in self.parents.items():
+                plain_chain(Path(text))
+                if api.ni_file_id(Path(text)) != identity:
+                    raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+            st = plain_file(self.path)
+            if ([st.st_dev, st.st_ino] != self.identity or st.st_size != len(self.raw)
+                    or self.path.read_bytes() != self.raw or api.ni_file_id(self.path) != self.identity):
+                raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+        except (OSError, api.ModopsError):
+            raise Stop("AUTOPILOT_OWNERSHIP_LOST") from None
+
+    def fresh(self):
+        self.verify()
+        if set(p.name for p in self.root.iterdir()) != {self.NAME}:
+            raise Stop("AUTOPILOT_RUN_NOT_EMPTY")
+
+    def binding(self):
+        self.verify()
+        return {"path": self.NAME, "sha256": digest(self.raw), "bytes": len(self.raw),
+                "identity": list(self.identity), "root_identity": self.parents[str(self.root)]}
+
+    def release(self):
+        if self.phase == "released":
+            return
+        self.verify()  # release remains possible after STOP; never delete a foreign claim
+        self.path.unlink()
+        self.phase = "released"
+        if api.ni_lookup(self.path) != "absent":
+            raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+
+
 class Artifacts:
-    """Immutable artifacts and conservative disk accounting, bound by a future run.json.
+    """Immutable artifacts and conservative disk accounting, optionally bound by RunJournal.
 
     root must already be owned/preflighted. checkpoint persists counters and files
     atomically in the coordinator; it is REQUIRED, never silently a no-op in a run.
     Disk accounting is cumulative full-copy bytes (including temporary work), which
     conservatively bounds the peak even after disposable files have been removed.
     """
-    def __init__(self, root, files, counters, caps, *, checkpoint, check):
+    def __init__(self, root, files, counters, caps, *, checkpoint, check, failure_check=None):
         supplied = Path(os.path.abspath(root))
         plain_chain(supplied)  # Do not resolve away a reparse point.
         self.root = supplied.resolve()  # Expand ordinary 8.3 TMP ancestry, not member names.
         api.ni_named_roots([("run", self.root)])
         self.files, self.counters, self.caps = files, counters, caps
         self.checkpoint, self.check = checkpoint, check
+        self.failure_check = failure_check or check
+        self._reservation = self._rollback_reserve = None
         keys = [api.ni_key(api.ni_member(r["path"], "artifact")) for r in files]
         if len(set(keys)) != len(keys):
             raise Stop("AUTOPILOT_FILE_CHANGED")
@@ -103,8 +1198,17 @@ class Artifacts:
     def charge(self, size):
         if type(size) is not int or size < 0:
             raise Stop("AUTOPILOT_ACCOUNTING_INVALID")
+        if self._reservation is not None:
+            # This allowance was charged and checkpointed before dispatch. It
+            # covers only fatal install evidence, never another operation.
+            if self.counters.get("disk_bytes", 0) > self.caps["disk_bytes"]:
+                raise cap_reached("disk_bytes", self.caps["disk_bytes"])
+            if size > self._reservation[0]:
+                raise cap_reached("rollback_binding_bytes", COMMAND_LIMIT + 3 * REPORT_LIMIT)
+            self._reservation[0] -= size
+            return
         if self.counters.get("disk_bytes", 0) + size > self.caps["disk_bytes"]:
-            raise Stop("CAP_REACHED", "CAP_REACHED", 3)
+            raise cap_reached("disk_bytes", self.caps["disk_bytes"])
         self.counters["disk_bytes"] = self.counters.get("disk_bytes", 0) + size
         self.checkpoint()  # Reserve before creating/copying bytes; never refund an ambiguous write.
 
@@ -114,7 +1218,7 @@ class Artifacts:
         if type(count) is not int or count < 0:
             raise Stop("AUTOPILOT_ACCOUNTING_INVALID")
         if count >= self.caps["attempts"]:
-            raise Stop("CAP_REACHED", "CAP_REACHED", 3)
+            raise cap_reached("attempts", self.caps["attempts"])
         self.counters["attempts"] = count + 1
         self.checkpoint()
         return count + 1
@@ -166,13 +1270,27 @@ class Artifacts:
     def json(self, rel, value, stage):
         return self.put(rel, canonical(value), stage)
 
+    def failure_writer(self, *, reservation=None):
+        """Bind an already-observed fatal result, never authorize another stage.
+
+        Ownership/integrity, immutable publication and checkpoints still apply.
+        Bytes debit either the normal budget or a pre-dispatch charged allowance;
+        standalone stores without a failure guard retain their ordinary check.
+        """
+        self.failure_check()
+        writer = Artifacts(self.root, self.files, self.counters, self.caps,
+                           checkpoint=self.checkpoint, check=self.failure_check)
+        writer._reservation = reservation
+        return writer
+
 
 class NexusAdapter:
     """Only this adapter spends Nexus/network budgets, including gate lookups.
 
     A failed attempt is counted before transport. Successful raw envelopes alone
-    are cached. Interrupted accounting requires the future active-stage guard;
-    an in-memory object or a test callback is not a durable run on its own.
+    are cached. R5 interrupted runs never continue; persisted request counts are
+    lower bounds and interrupted response bytes remain unknown. An in-memory
+    object or a test callback is not a durable run on its own.
     """
     def __init__(self, artifacts, *, query_once=None, wait=None):
         self.artifacts = artifacts
@@ -201,8 +1319,9 @@ class NexusAdapter:
             a.check()
             c, caps = a.counters, a.caps
             left = caps["network_bytes"] - c.get("network_bytes", 0)
-            if left <= 0 or any(c.get(k, 0) >= caps[k] for k in ("network_requests", "nexus_requests")):
-                raise Stop("CAP_REACHED", "CAP_REACHED", 3)
+            for bound in ("network_bytes", "network_requests", "nexus_requests"):
+                if c.get(bound, 0) >= caps[bound]:
+                    raise cap_reached(bound, caps[bound])
             if attempt:
                 a.attempt()
             for k in ("network_requests", "nexus_requests"):
@@ -218,7 +1337,7 @@ class NexusAdapter:
                 c["network_bytes"] = c.get("network_bytes", 0) + size
                 a.checkpoint()
                 if exc.code == "NEXUS_RESPONSE_LIMIT" and limit == left:
-                    raise Stop("CAP_REACHED", "CAP_REACHED", 3) from None
+                    raise cap_reached("network_bytes", caps["network_bytes"]) from None
                 if exc.code == "NEXUS_TRANSPORT" and getattr(exc, "retryable", False) and attempt < 2:
                     # Fixed total waits, interruptible once a second.
                     for _ in range((5, 15)[attempt]):
@@ -254,7 +1373,21 @@ class NexusAdapter:
                     data["mod"]["modRequirements"] = None
             return data
         mod = self.mcp.mod_info({"mod_id": mod_id}, query_fn=query)
-        files = self.mcp.mod_files({"mod_id": mod_id, "include_old": True}, query_fn=self.query)
+        mod.pop("requirements", None)  # only the completeness-checked projection below is evidence
+        query_failed = False
+        def files_query(query, variables):
+            nonlocal query_failed
+            try:
+                return self.query(query, variables)
+            except (OSError, ValueError, OverflowError):
+                query_failed = True
+                raise
+        try:
+            files = self.mcp.mod_files({"mod_id": mod_id, "include_old": True}, query_fn=files_query)
+        except (OSError, ValueError, OverflowError):
+            if query_failed:
+                raise  # network-cache publication/checkpoint failures remain fatal
+            raise self.mcp.ToolError("file date out of range") from None
         return {"mod": mod, "files": files, "requirements": project_requirements(observed.get("mod"), mod_id)}
 
 
@@ -274,7 +1407,7 @@ def project_requirements(mod, mod_id):
     nodes, info = page.get("nodes"), page.get("pageInfo", {})
     if (not isinstance(nodes, list) or len(nodes) > 5000 or any(not isinstance(n, dict) for n in nodes)
             or not isinstance(info, dict) or page.get("truncated") or info.get("hasNextPage")
-            or ("totalCount" in page and page["totalCount"] != len(nodes))):
+            or type(page.get("totalCount")) is not int or page["totalCount"] != len(nodes)):
         return "unknown"
     ids, external = set(), False
     for node in nodes:
@@ -310,7 +1443,7 @@ def hash_download(path, cap, check):
     sha, md5, size = hashlib.sha256(), hashlib.md5(usedforsecurity=False), 0
     with path.open("rb") as stream:
         if os.fstat(stream.fileno()).st_size > cap:
-            raise Stop("CAP_REACHED", "CAP_REACHED", 3)
+            raise cap_reached("download_bytes", cap)
         while True:
             check()
             block = stream.read(min(1 << 20, cap - size + 1))
@@ -318,7 +1451,7 @@ def hash_download(path, cap, check):
                 break
             size += len(block)
             if size > cap:
-                raise Stop("CAP_REACHED", "CAP_REACHED", 3)
+                raise cap_reached("download_bytes", cap)
             sha.update(block)
             md5.update(block)
     return {"sha256": sha.hexdigest(), "md5": md5.hexdigest(), "size": size}
@@ -330,7 +1463,7 @@ def identify_downloads(downloads, adapter, artifacts, prefix):
     archives = sorted((p for p in root.iterdir() if p.suffix.lower() in (".zip", ".7z", ".rar")),
                       key=lambda p: (p.name.casefold(), p.name))
     if len(archives) > MAX_ARCHIVES:
-        raise Stop("CAP_REACHED", "CAP_REACHED", 3)
+        raise cap_reached("archives", MAX_ARCHIVES)
     rows, seen = [], set()
     supply = api.toolkit_sibling("autonomy_supply")
     for path in archives:
@@ -357,15 +1490,34 @@ def identify_downloads(downloads, adapter, artifacts, prefix):
     return rows
 
 
-def intake_downloads(identified, adapter, artifacts, prefix, captured_on, pins):
-    """All-members ambiguity/collision rules, before any quarantine copy."""
+def capture_mod(mod_id, adapter, artifacts, rel):
+    """One mod, one listed capture; budget/STOP exceptions are never exclusions."""
+    artifacts.check()
+    try:
+        cap = adapter.capture(mod_id)
+        if (not isinstance(cap, dict) or set(cap) != {"mod", "files", "requirements"} or not isinstance(cap["mod"], dict)
+                or not isinstance(cap["files"], dict) or not isinstance(cap["files"]["files"], list)
+                or any(not isinstance(f, dict) or canonical_id(f.get("fileId")) is None for f in cap["files"]["files"])
+                or canonical_id(cap["mod"].get("modId")) != mod_id or cap["files"].get("mod_id") != mod_id):
+            raise TypeError("malformed capture")
+    except (api.toolkit_sibling("nexus_mcp").ToolError, KeyError, TypeError, AttributeError):
+        cap = {"mod_id": mod_id, "status": "CAPTURE_INVALID"}
+    artifacts.json(rel, cap, "capture")
+    return cap
+
+
+def intake_downloads(identified, adapter, artifacts, prefix, captured_on, pins, *, captures=None):
+    """All-members rules. A driver supplies read-back captures to avoid a hidden stage."""
     file_pins, conflict_pins = owner_pins(pins)
-    rows, captures = copy.deepcopy(identified), {}
-    for mid in sorted({r["mod_id"] for r in rows if r["status"] == "IDENTIFIED"}):
-        artifacts.check()
-        cap = adapter.capture(mid)
-        artifacts.json(f"{prefix}/captures/{mid}.json", cap, "capture")
-        captures[mid] = cap
+    rows = copy.deepcopy(identified)
+    mids = sorted({r["mod_id"] for r in rows if r["status"] == "IDENTIFIED"})
+    if captures is None:
+        captures = {mid: capture_mod(mid, adapter, artifacts, f"{prefix}/captures/{mid}.json") for mid in mids}
+    if set(captures) != set(mids):
+        raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+    for row in rows:
+        if row["status"] == "IDENTIFIED" and captures[row["mod_id"]].get("status") == "CAPTURE_INVALID":
+            row["status"] = "CAPTURE_INVALID"
     for row in rows:
         if row["status"] != "IDENTIFIED":
             continue
@@ -495,81 +1647,97 @@ def unknown_archive():
             "reasons": [], **dict.fromkeys(supply.FACT_FIELDS, "unknown")}
 
 
-def gate_and_facts(row, adapter, artifacts, prefix, policy, runtime, *, before_mutation, runner=None):
-    """Real two-pass gate. Threat deletion is confined to its marked disposable copy."""
+def gate_pass(row, adapter, artifacts, prefix, policy, pass_no, *, runner=None):
+    """A single gate pass, with its own durable-driver intent and evidence namespace."""
+    if pass_no not in (1, 2):
+        raise Stop("AUTOPILOT_GATE_INVALID")
     supply = api.toolkit_sibling("autonomy_supply")
     cid = row["intake"]["id"]
+    qpath = artifacts.path(f"q/{row['sha256']}/{row['intake']['source']['file_name']}")
     work = artifacts.path(f"work/{prefix}/{cid}/anchor", mkdir=True).parent
-    with offline_seven_zip():
-        qpath = quarantine_copy(row, artifacts, before_mutation=before_mutation)
-        limits = api.ni_default_limits()
-        left = artifacts.caps["disk_bytes"] - artifacts.counters.get("disk_bytes", 0)
-        # Inspection writes only listed BSA/FOMOD members; facts extracts the
-        # archive once. Decoded BSA headers are in memory, not another disk tree.
-        # Charge four listing-sized full copies BEFORE the first extraction.
-        limits.max_bytes = min(limits.max_bytes, left // 4)
-        failures = []
-        def lister(path, lim, workdir):
-            try:
-                artifacts.check()
-                listing_limits = copy.copy(lim)
-                listing_limits.max_bytes = api.ni_default_limits().max_bytes
-                kind, entries = supply.list_archive(path, listing_limits, workdir)
-                total = sum(size or 0 for _, size in entries)
-                if total > lim.max_bytes:
-                    raise Stop("CAP_REACHED", "CAP_REACHED", 3)
-                artifacts.charge(total * 4)
-                return kind, entries
-            except Stop as exc:
-                failures.append(exc)  # S2 catches Exception; never turn a cap/STOP into an exclusion.
-                raise
-        deps = {"identify": adapter.identify, "work": work, "limits": limits, "runner": runner, "lister": lister}
-        intake = row["intake"]
-        for pass_no in (1, 2):
+    limits, failures = api.ni_default_limits(), []
+    def lister(path, lim, workdir):
+        try:
             artifacts.check()
-            adapter.pending_stop = None
-            record = supply.gate(intake, qpath, None, policy, deps=deps, acquisition_route="nexus_present")
-            artifacts.json(f"{prefix}/gates/{cid}.{pass_no}.json", record, "gate")
-            if adapter.pending_stop is not None:
-                raise adapter.pending_stop
-            if failures:
-                raise failures[0]
-            if "INTERNAL_ERROR" in record["reasons"]:
-                raise Stop("AUTOPILOT_GATE_INVALID")
-            if "LOOKUP_FAILED" in record["reasons"]:
-                raise Stop("LOOKUP_FAILED", "DEFER", 4)
-            if "ARCHIVE_CHANGED" in record["reasons"] and not record["facts"].get("scan", {}).get("deleted"):
-                raise Stop("ARCHIVE_CHANGED")
-            if record["verdict"] == "EXCLUDE":
-                codes = set(record["reasons"])
-                deleted = record["facts"].get("scan", {}).get("deleted") is True
-                if (not codes or codes - GATE_EXCLUSIONS - ({"ARCHIVE_CHANGED"} if deleted else set())
-                        or ("THREAT" in codes and not deleted)):
-                    raise Stop("AUTOPILOT_GATE_INVALID")
-                return {"id": cid, "intake": row["intake"], "gate": record, "archive_facts": unknown_archive()}
-            if pass_no == 1:
-                if record["verdict"] != "IDENTIFIED_AWAITING_REBIND" or record["facts"]["sha256"] != row["sha256"]:
-                    raise Stop("AUTOPILOT_REBIND_INVALID")
-                intake = copy.deepcopy(intake)
-                intake["source"].update(sha256=row["sha256"], hash_trust="nexus-identity")
-            elif record["verdict"] != "PASS":
-                raise Stop("AUTOPILOT_GATE_INVALID")
-        artifacts.check()
+            kind, entries = supply.list_archive(path, lim, workdir)
+            total = sum(size for _, size in entries if size is not None)  # None is a directory, not an unknown file size.
+            artifacts.charge(total * 4)
+            return kind, entries
+        except Stop as exc:
+            failures.append(exc)  # S2 catches Exception; never exclude on a cap/STOP.
+            raise
+    intake = copy.deepcopy(row["intake"])
+    if pass_no == 2:
+        intake["source"].update(sha256=row["sha256"], hash_trust="nexus-identity")
+    deps = {"identify": adapter.identify, "work": work, "limits": limits, "runner": runner, "lister": lister}
+    artifacts.check()
+    adapter.pending_stop = None
+    with offline_seven_zip():
+        record = supply.gate(intake, qpath, None, policy, deps=deps, acquisition_route="nexus_present")
+    artifacts.json(f"{prefix}/gates/{cid}.{pass_no}.json", record, "gate")
+    if adapter.pending_stop is not None:
+        raise adapter.pending_stop
+    if failures:
+        raise failures[0]
+    if "INTERNAL_ERROR" in record["reasons"]:
+        raise Stop("AUTOPILOT_GATE_INVALID")
+    if "LOOKUP_FAILED" in record["reasons"]:
+        raise Stop("LOOKUP_FAILED", "DEFER", 4)
+    if "ARCHIVE_CHANGED" in record["reasons"] and not record["facts"].get("scan", {}).get("deleted"):
+        raise Stop("ARCHIVE_CHANGED")
+    if record["verdict"] == "EXCLUDE":
+        codes = set(record["reasons"])
+        deleted = record["facts"].get("scan", {}).get("deleted") is True
+        if (not codes or codes - GATE_EXCLUSIONS - ({"ARCHIVE_CHANGED"} if deleted else set())
+                or ("THREAT" in codes and not deleted)):
+            raise Stop("AUTOPILOT_GATE_INVALID")
+    elif (record["verdict"] != ("IDENTIFIED_AWAITING_REBIND" if pass_no == 1 else "PASS")
+          or any(record["facts"].get(k) != row[k] for k in ("sha256", "md5", "size"))):
+        raise Stop("AUTOPILOT_REBIND_INVALID")
+    return record
+
+
+def inspect_facts(row, record, artifacts, prefix, policy, runtime):
+    """Archive facts after the gate; excluded archives have explicitly unknown facts."""
+    supply = api.toolkit_sibling("autonomy_supply")
+    cid = row["intake"]["id"]
+    artifacts.check()
+    if record["verdict"] == "EXCLUDE":
+        facts = unknown_archive()
+    elif record["verdict"] == "PASS":
+        qpath = artifacts.path(f"q/{row['sha256']}/{row['intake']['source']['file_name']}")
+        work = artifacts.path(f"work/{prefix}/{cid}/anchor", mkdir=True).parent
+        intake = copy.deepcopy(row["intake"])
+        intake["source"].update(sha256=row["sha256"], hash_trust="nexus-identity")
         kind = "zip" if qpath.suffix.lower() == ".zip" else ("7z" if qpath.suffix.lower() == ".7z" else "rar")
-        facts = supply.archive_facts(qpath, kind, policy, work=work, limits=limits, row=intake, runtime=runtime)
-        artifacts.json(f"{prefix}/archive-facts/{cid}.json", facts, "facts")
-        if ("ARCHIVE_CHANGED" in facts["reasons"] or facts["sha256"] not in ("unknown", row["sha256"])
-                or facts["size"] not in ("unknown", row["size"])):
-            raise Stop("ARCHIVE_CHANGED")
-        if "INTERNAL_ERROR" in facts["reasons"]:
-            raise Stop("AUTOPILOT_FACTS_INVALID")
-        return {"id": cid, "intake": row["intake"], "gate": record, "archive_facts": facts}
+        with offline_seven_zip():
+            facts = supply.archive_facts(qpath, kind, policy, work=work, limits=api.ni_default_limits(), row=intake, runtime=runtime)
+    else:
+        raise Stop("AUTOPILOT_FACTS_INVALID")
+    artifacts.json(f"{prefix}/archive-facts/{cid}.json", facts, "facts")
+    if ("ARCHIVE_CHANGED" in facts["reasons"] or facts["sha256"] not in ("unknown", row["sha256"])
+            or facts["size"] not in ("unknown", row["size"])):
+        raise Stop("ARCHIVE_CHANGED")
+    if "INTERNAL_ERROR" in facts["reasons"]:
+        raise Stop("AUTOPILOT_FACTS_INVALID")
+    return facts
 
 
-def synthesize_attempt(artifacts, attempt, request, candidates, requirements, policy, captured_on):
-    """Request first; immutable sources/facts/catalogue per attempt. Does not plan."""
+def gate_and_facts(row, adapter, artifacts, prefix, policy, runtime, *, before_mutation, runner=None):
+    """Compatibility composition; the durable driver dispatches each operation separately."""
+    with offline_seven_zip():
+        quarantine_copy(row, artifacts, before_mutation=before_mutation)
+    record = gate_pass(row, adapter, artifacts, prefix, policy, 1, runner=runner)
+    if record["verdict"] != "EXCLUDE":
+        record = gate_pass(row, adapter, artifacts, prefix, policy, 2, runner=runner)
+    facts = inspect_facts(row, record, artifacts, prefix, policy, runtime)
+    return {"id": row["intake"]["id"], "intake": row["intake"], "gate": record, "archive_facts": facts}
+
+
+def synthesize_attempt(artifacts, attempt, request, candidates, requirements, policy, captured_on, *, namespace=None):
+    """Request first; a<N> is nested under the stage namespace when driven durably."""
     syn = api.toolkit_sibling("autonomy_synth")
-    prefix = f"a{attempt}"
+    prefix = f"{namespace}/a{attempt}" if namespace is not None else f"a{attempt}"
     rbytes = canonical(request)
     syn.request_input(request)
     artifacts.put(prefix + "/request.json", rbytes, "request")
@@ -610,6 +1778,47 @@ FINAL_FAILURES = frozenset({"FAIL", "HARD_STOP", "ROLLBACK_FAILED"})
 COMMAND_SCHEMA = "modops.autopilot-command.v1"
 COMMAND_LIMIT = 16 << 20
 REPORT_LIMIT = 1 << 20
+
+
+CAP_BOUNDS = frozenset({"target_entries", "stage_wall_seconds", "disk_bytes", "attempts", "network_requests",
+    "nexus_requests", "network_bytes", "download_bytes", "archives", "exclusions", "prestate_bytes",
+    "install_files", "extract_mib", "run_bytes", "rollback_binding_bytes"})
+
+
+def cap_reached(bound, limit):
+    return Stop("CAP_REACHED", "CAP_REACHED", 3, details={"bound": bound, "limit": limit})
+
+
+def _cap_fields(code, details):
+    # Closed, path-free diagnostics only. Never project arbitrary Stop details.
+    if (code == "CAP_REACHED" and isinstance(details, dict) and set(details) == {"bound", "limit"}
+            and isinstance(details["bound"], str) and details["bound"] in CAP_BOUNDS
+            and type(details["limit"]) is int and details["limit"] >= 0):
+        return {"details": dict(details)}
+    return {}
+
+
+def _cooperative_refusal(exc):
+    return (isinstance(exc, Stop) and (
+        (exc.code, exc.terminal, exc.exit_code) in (("STOPPED", "STOPPED", 3),
+            ("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4))
+        or (exc.code, exc.terminal, exc.exit_code) == ("CAP_REACHED", "CAP_REACHED", 3)
+        and isinstance(exc.details, dict) and exc.details.get("bound") == "stage_wall_seconds"))
+
+
+def _rollback_failure(refused):
+    """An observed install exit 5 survives every subsequent evidence refusal."""
+    if isinstance(refused, Stop) and (refused.terminal, refused.exit_code) == ("ROLLBACK_FAILED", 5):
+        return refused
+    code = refused.code if isinstance(refused, Stop) else "AUTOPILOT_STAGE_EXCEPTION"
+    safety = code.startswith("FORMAL_SAVE_") or code in ("AUTOPILOT_FILE_CHANGED", "AUTOPILOT_INTENT_AMBIGUOUS")
+    return Stop(code if safety else "ROLLBACK_FAILED", "ROLLBACK_FAILED", 5, details={"after": code})
+
+
+def _failure_outcome(writer, desc, result, prefix, exc):
+    writer.json(prefix + "/outcome.json", {"stage": desc["stage"], "attempt": writer.counters.get("attempts", 0),
+                "exit": desc["exit"], "code": exc.code, "terminal": exc.terminal, "details": exc.details,
+                "command": result, "report_sha256": digest(writer.read(desc["report"])) if desc["report"] else None}, desc["stage"])
 
 
 class _BoundedText(io.StringIO):
@@ -712,6 +1921,13 @@ def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt
     # Final immutable copies below are charged separately by Artifacts.put.
     report_limit = COMMAND_LIMIT if stage == "audit" else REPORT_LIMIT
     artifacts.charge(2 * (COMMAND_LIMIT + report_limit))
+    if stage == "install":
+        # Reserve receipt, report, command and failure outcome before main().
+        # The shared allowance is consumed only after an observed exit 5; it is
+        # never refunded or made available to later stages.
+        size = COMMAND_LIMIT + 3 * REPORT_LIMIT
+        artifacts.charge(size)
+        artifacts._rollback_reserve = [size]
     artifacts.check()
     if dispatch_check is not None:
         dispatch_check()
@@ -740,31 +1956,55 @@ def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt
         intact = len(api._REPORTS) == len(expected) and all(a is b for a, b in zip(api._REPORTS, expected))
         api._REPORTS[:] = stack
         if not intact:
-            raise Stop("AUTOPILOT_REPORT_STACK_CHANGED")
+            refused = Stop("AUTOPILOT_REPORT_STACK_CHANGED")
+            if stage == "install" and type(code) is int and code == 5:
+                raise _rollback_failure(refused) from refused
+            raise refused
     code = 0 if code is None else code
     if type(code) is not int or code not in (0, 1, 2, 3, 4, 5):
         raise Stop("AUTOPILOT_COMMAND_EXIT_INVALID")
-    artifacts.check()
-    if time.monotonic() - started > artifacts.caps["stage_wall_seconds"]:
-        raise Stop("CAP_REACHED", "CAP_REACHED", 3)
-    # local_setting/argparse can exit before a report exists. Preserve the exit,
-    # but never invent a PASS report or let an absent report authorize progress.
-    result = {"schema": COMMAND_SCHEMA, "stage": stage, "exit": code, "report": None, "artifact": None,
-              "output_key": str(output), "stdout": stdout.getvalue(), "stderr": stderr.getvalue()}
-    for path, rel, key, limit in ((report_path, report_rel, "report", report_limit),
-                                   (output, artifact_rel, "artifact", COMMAND_LIMIT)):
-        if key == "artifact" and stage in ("install", "install-probe"):
-            # A refusal must not cause a speculative read of a pre-existing target
-            # receipt. Read it only when this invocation explicitly binds it.
-            if result["report"] is None:
-                continue
-            rep = _stage_report(artifacts.read(result["report"]), command)
-            if str(path) not in rep["outputs"]:
-                continue
-        if api.ni_lookup(path) != "absent":
-            artifacts.put(rel, _read_created(path, limit), stage)
-            result[key] = rel
-    artifacts.json(result_rel, result, stage)
+    def postflight():
+        artifacts.check()
+        if time.monotonic() - started > artifacts.caps["stage_wall_seconds"]:
+            raise Stop("CAP_REACHED", "CAP_REACHED", 3,
+                       details={"bound": "stage_wall_seconds", "limit": artifacts.caps["stage_wall_seconds"]})
+    rollback_failed = stage == "install" and code == 5
+    if not rollback_failed:
+        postflight()
+    try:
+        writer = artifacts.failure_writer(reservation=artifacts._rollback_reserve) if rollback_failed else artifacts
+        # local_setting/argparse can exit before a report exists. Preserve the
+        # exit, never invent a PASS or let an absent report authorize progress.
+        result = {"schema": COMMAND_SCHEMA, "stage": stage, "exit": code, "report": None, "artifact": None,
+                  "output_key": str(output), "stdout": stdout.getvalue(), "stderr": stderr.getvalue()}
+        for path, rel, key, limit in ((report_path, report_rel, "report", report_limit),
+                                       (output, artifact_rel, "artifact", COMMAND_LIMIT)):
+            if key == "artifact" and stage in ("install", "install-probe"):
+                # Never speculatively read a pre-existing target receipt.
+                if result["report"] is None:
+                    continue
+                rep = _stage_report(artifacts.read(result["report"]), command)
+                if str(path) not in rep["outputs"]:
+                    continue
+            if api.ni_lookup(path) != "absent":
+                writer.put(rel, _read_created(path, limit), stage)
+                result[key] = rel
+        writer.json(result_rel, result, stage)
+        if rollback_failed:
+            try:
+                postflight()
+            except Exception as refused:
+                stop = _rollback_failure(refused)
+                # Keep the already-bound command's fatal outcome when safe to
+                # publish it. A refused write is never retried or bypassed.
+                _failure_outcome(writer, result, result_rel, prefix, stop)
+                raise stop from refused
+    except Exception as refused:
+        if rollback_failed:
+            stop = _rollback_failure(refused)
+            if stop is not refused:
+                raise stop from refused
+        raise
     return result_rel
 
 
@@ -962,12 +2202,12 @@ def planning_request(hardware, policy, counters, default_plugins, runtime, ids):
     return api.plan_request(req, automated=True)
 
 
-def resolve_candidates(artifacts, catalogue, request, pins, prefix):
+def resolve_candidates(artifacts, catalogue, request, pins, prefix, *, on_update=None, stop_on_terminal=True):
     """Monotonic eligibility/conflict fixpoint using the existing single-category ledger.
 
     Scratch ledger is NEW, never recovered here. Each update gets an immutable
-    listed snapshot for the future coordinator to bind/recover; no shared/v1
-    ledger semantics change. Synthesized dependencies are single required edges.
+    listed snapshot; on_update binds it durably before the next exclusion. Ledger
+    recovery remains separate. Synthesized dependencies are single required edges.
     """
     syn, autonomy = api.toolkit_sibling("autonomy_synth"), api.toolkit_sibling("autonomy")
     doc = syn.validate_structure(catalogue)
@@ -1003,7 +2243,7 @@ def resolve_candidates(artifacts, catalogue, request, pins, prefix):
             return
         artifacts.check()
         if not exclusion_cap:
-            raise Stop("CAP_REACHED", "CAP_REACHED", 3)
+            raise cap_reached("exclusions", artifacts.caps["exclusions"])
         # Conservative scratch bound: at most 200 rows, IDs <= 128 chars,
         # reason <= 500, plus JSON escaping/metadata. Immutable copy charged too.
         bound = 2048 * (len(ids) + 1)
@@ -1011,7 +2251,7 @@ def resolve_candidates(artifacts, catalogue, request, pins, prefix):
         try:
             added = ledger.exclude(cid, reason)
         except autonomy.CapReached:
-            raise Stop("CAP_REACHED", "CAP_REACHED", 3) from None
+            raise cap_reached("exclusions", artifacts.caps["exclusions"]) from None
         remaining.difference_update(added)
         raw = _read_created(path, bound)
         rel = f"{prefix}/ledger-{len(snapshots) + 1}.json"
@@ -1019,6 +2259,14 @@ def resolve_candidates(artifacts, catalogue, request, pins, prefix):
         snapshots.append(rel)
         artifacts.counters["exclusions"] = previous_exclusions + ledger.ledger_digest()[1]
         artifacts.checkpoint()
+        if on_update is not None:
+            binding = f"{prefix}/ledger-binding-{len(snapshots)}.json"
+            artifacts.json(binding, {"ledger": ledger_value()}, "resolve")
+            on_update(binding)
+
+    def ledger_value():
+        return {"sha256": ledger.ledger_digest()[0], "inputs_sha256": ledger.inputs_sha256,
+                "snapshots": list(snapshots), "entries": copy.deepcopy(ledger._entries)}
 
     while remaining:
         artifacts.check()
@@ -1062,12 +2310,13 @@ def resolve_candidates(artifacts, catalogue, request, pins, prefix):
     over = [{"key": k, "total": totals[k], "budget": request["budgets"][k]} for k in api.NEW_PLAN_BUDGETS
             if totals[k] > request["budgets"][k]]
     result = {"selected": sorted(remaining), "void_pins": sorted(pinned - remaining), "resource_totals": totals,
-              "over_budget": over, "ledger": {"sha256": ledger.ledger_digest()[0], "inputs_sha256": ledger.inputs_sha256,
-                                             "snapshots": snapshots, "entries": copy.deepcopy(ledger._entries)}}
+              "over_budget": over, "ledger": ledger_value()}
     artifacts.json(prefix + "/resolution.json", result, "resolve")
-    if not remaining:
+    if on_update is not None:
+        on_update(prefix + "/resolution.json")
+    if stop_on_terminal and not remaining:
         raise Stop("NOTHING_ELIGIBLE", "NOTHING_ELIGIBLE", 3, details=result)
-    if over:
+    if stop_on_terminal and over:
         raise Stop("OVER_BUDGET", "OVER_BUDGET", 3, details=result)
     return result
 
@@ -1217,10 +2466,19 @@ class TrialStages:
                 except (api.ModopsError, OSError, ValueError, KeyError, TypeError) as exc:
                     raise Stop("AUTOPILOT_EVIDENCE_INVALID", details={"cause": getattr(exc, "code", type(exc).__name__)}) from None
         except Stop as exc:
-            self.a.json(prefix + "/outcome.json", {"stage": desc["stage"], "attempt": self.a.counters.get("attempts", 0),
-                        "exit": desc["exit"], "code": exc.code, "terminal": exc.terminal, "details": exc.details,
-                        "command": result, "report_sha256": digest(self.a.read(desc["report"])) if desc["report"] else None}, desc["stage"])
-            raise
+            rollback_failed = (desc["stage"] == "install" and desc["exit"] == 5
+                               or exc.terminal == "ROLLBACK_FAILED" and exc.exit_code == 5)
+            if rollback_failed:
+                exc = _rollback_failure(exc)
+            final = exc.terminal in FINAL_FAILURES and TERMINAL_EXITS.get(exc.terminal) == exc.exit_code
+            try:
+                writer = self.a.failure_writer(reservation=self.a._rollback_reserve if rollback_failed else None) if final else self.a
+                _failure_outcome(writer, desc, result, prefix, exc)
+            except Exception as refused:
+                if rollback_failed:
+                    raise _rollback_failure(refused) from refused
+                raise
+            raise exc
         self.a.json(prefix + "/outcome.json", {k: v for k, v in out.items() if k != "document"}
                     | {"command": result, "attempt": self.a.counters.get("attempts", 0)}, desc["stage"])
         return out
@@ -1239,7 +2497,7 @@ class TrialStages:
                 self.a.check()
                 value = old_prestate(*args, **kwargs)
                 if len(api.plan_json_bytes(value)) > COMMAND_LIMIT:
-                    raise Stop("CAP_REACHED", "CAP_REACHED", 3)
+                    raise cap_reached("prestate_bytes", COMMAND_LIMIT)
                 return value
             tempfile.tempdir, api.ni_prestate = str(work), bounded_prestate
             try:
@@ -1289,7 +2547,7 @@ class TrialStages:
             archives.append(api.ni_archive(cache, item))
         return man, archives
 
-    def install_trial(self, manifest_rel, prefix, *, probe=False, main=None):
+    def install_trial(self, manifest_rel, prefix, *, probe=False, main=None, observe_target=None):
         self.mutation_check()  # a probe still writes disposable facts scratch
         with self.scope(prefix, installing=True):
             man, archives = self.verify_manifest(manifest_rel)
@@ -1305,8 +2563,10 @@ class TrialStages:
             placed = [self.rows[cid]["archive_facts"] for cid in self.plan["install_order"]]
             limit_mib = max(1, (max([*sizes, *(r["unpacked_bytes"] for r in placed)]) + (1 << 20) - 1) >> 20)
             max_files = max(1, entries + sum(len(r["installed_paths"]) + 1 for r in placed))
-            if max_files > 200000 or limit_mib > 65536:
-                raise Stop("CAP_REACHED", "CAP_REACHED", 3)
+            if max_files > 200000:
+                raise cap_reached("install_files", 200000)
+            if limit_mib > 65536:
+                raise cap_reached("extract_mib", 65536)
             # Archive-facts quarantine copy + extraction, installer extraction +
             # staged mapping. All three are bounded by the same CLI byte limit.
             # Include generous per-entry inventory/journal/receipt overhead and
@@ -1320,8 +2580,13 @@ class TrialStages:
             if not probe:
                 args.append("--execute")
             stage = "install-probe" if probe else "install"
+            def dispatch_check():
+                self.mutation_check()
+                if observe_target is not None:
+                    observe_target()
+                self.a.check()  # observation time and run-claim drift precede main()
             result = _command(self.a, stage, args, prefix, prefix + "/receipt.json", main=main,
-                              receipt_path=self.install["path"], dispatch_check=self.mutation_check)
+                              receipt_path=self.install["path"], dispatch_check=dispatch_check)
         def validate(out):
             receipt = out["document"]
             if (receipt.get("plan", {}).get("sha256") != digest(self.a.read(self.paths["plan"]))
@@ -1348,3 +2613,1778 @@ class TrialStages:
                 raise Stop("AUTOPILOT_EVIDENCE_INVALID")
         out = self.finish(result, prefix, validate=validate)
         return dict(out, audit_path=prefix + "/audit.json", outcome=result)
+
+
+RUN_SCHEMA = "modops.autopilot-run.v1"
+RUN_MARKER = ".modops-autopilot"
+RUN_MARKER_BYTES = b"modops.autopilot-run.v1\n"
+RUN_LIMIT = 8 << 20
+COUNTERS = frozenset({"network_requests", "nexus_requests", "network_bytes", "download_bytes",
+                      "disk_bytes", "exclusions", "attempts"})
+IDENTIFY_CODES = frozenset({"IDENTIFIED", "NOT_FOUND", "AMBIGUOUS", "DUPLICATE_ARCHIVE"})
+INTAKE_CODES = IDENTIFY_CODES | frozenset({"CAPTURE_INVALID", "FILE_NOT_MAIN", "MOD_FILES_AMBIGUOUS",
+                                        "ARCHIVE_NAME_UNKNOWN", "NAME_COLLISION", "PLAN_INPUT_INVALID"})
+INTERNAL_CODES = {"ownership": "OWNERSHIP_COMPLETE", "preflight": "PREFLIGHT_COMPLETE", "identify": "IDENTIFY_COMPLETE", "capture": "CAPTURE_COMPLETE", "intake": "INTAKE_COMPLETE",
+                  "quarantine": "QUARANTINE_COMPLETE", "gate": "GATE_COMPLETE", "facts": "FACTS_COMPLETE",
+                  "synthesize": "SYNTHESIS_COMPLETE", "resolve": "RESOLUTION_COMPLETE"}
+RUN_STAGES = frozenset(COMMANDS) | frozenset(INTERNAL_CODES) | {"quarantine", "resolve", "report", "guard"}
+TERMINAL_EXITS = {"HARD_STOP": 1, "FAIL": 1, "ROLLBACK_FAILED": 5, "DEFER": 4,
+                  "TRIAL_INSTALLED_AUDITED": 0, **dict.fromkeys(("TRIAL_INSTALLED_AUDIT_INCOMPLETE", "AUDIT_FINDINGS",
+                  "NOTHING_ELIGIBLE", "OVER_BUDGET", "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH",
+                  "TOOL_MISSING", "STOPPED", "CAP_REACHED", "AUTONOMY_DISABLED"), 3)}
+
+
+def _quarantine_document(artifacts, doc):
+    """Validate immutable copy evidence separately from its disposable payload."""
+    syn = api.toolkit_sibling("autonomy_synth")
+    syn.obj(doc, ("schema", "candidate", "archive", "marker", "sha256", "md5", "size"))
+    if (doc["schema"] != "modops.autopilot-quarantine.v1"
+            or not isinstance(doc["candidate"], str)
+            or not re.fullmatch(r"nexus\.[1-9][0-9]{0,9}\.[1-9][0-9]{0,9}", doc["candidate"])
+            or not re.fullmatch(r"[0-9a-f]{64}", doc["sha256"])
+            or not re.fullmatch(r"[0-9a-f]{32}", doc["md5"])
+            or type(doc["size"]) is not int or doc["size"] < 0):
+        raise ValueError("quarantine identity")
+    supply = api.toolkit_sibling("autonomy_supply")
+    parts = api.ni_member(doc["archive"], "quarantine")
+    parent = f"q/{doc['sha256']}"
+    if (len(parts) != 3 or "/".join(parts[:2]) != parent
+            or doc["marker"] != parent + "/" + supply.MARKER
+            or artifacts.read(doc["marker"]) != b"modops autopilot quarantine\n"):
+        raise ValueError("quarantine path")
+    return doc
+
+
+def internal_outcome(artifacts, stage, evidence_rel):
+    """Closed read-back table for internal evidence, not classifier EXCLUDABLE.
+
+    Quarantine success binds the current disposable copy; later threat deletion
+    is not drift of a listed immutable artifact. Reports have no success row yet.
+    """
+    if stage not in INTERNAL_CODES:
+        raise Stop("AUTOPILOT_OUTCOME_UNLISTED")
+    raw = artifacts.read(evidence_rel)
+    doc = _decode(raw)
+    syn = api.toolkit_sibling("autonomy_synth")
+    def requirements(value, mid):
+        if value != "unknown":
+            syn.obj(value, ("mod_id", "required_mod_ids", "external"))
+            syn.integer(value["mod_id"], 1, 2**31 - 1)
+            syn.sequence(value["required_mod_ids"], lambda v: syn.integer(v, 1, 2**31 - 1), 5000)
+            syn.boolean(value["external"])
+            if value["mod_id"] != mid:
+                raise ValueError("requirements identity")
+    try:
+        if stage == "ownership":
+            doc = OwnedSession.read_ownership(artifacts, evidence_rel)
+        elif stage == "preflight":
+            doc = PreflightEvidence.read(artifacts, evidence_rel)
+        elif stage in ("identify", "intake"):
+            allowed = IDENTIFY_CODES if stage == "identify" else INTAKE_CODES
+            if not isinstance(doc, list) or len(doc) > MAX_ARCHIVES:
+                raise ValueError("archive rows")
+            seen = set()
+            for row in doc:
+                if (not isinstance(row, dict) or row.get("status") not in allowed
+                        or not isinstance(row.get("file"), str) or len(api.ni_member(row["file"], "archive")) != 1
+                        or not re.fullmatch(r"[0-9a-f]{64}", row.get("sha256", ""))
+                        or not re.fullmatch(r"[0-9a-f]{32}", row.get("md5", ""))
+                        or type(row.get("size")) is not int or row["size"] < 0):
+                    raise ValueError("archive identity")
+                key = api.name_key(row["file"])
+                if key in seen:
+                    raise ValueError("duplicate archive name")
+                seen.add(key)
+                if row["status"] == "IDENTIFIED":
+                    if any(canonical_id(row.get(k)) is None for k in ("mod_id", "file_id")):
+                        raise ValueError("Nexus identity")
+                    if stage == "intake":
+                        syn.intake(row["intake"])
+                        if row["intake"]["id"] != f"nexus.{row['mod_id']}.{row['file_id']}":
+                            raise ValueError("intake identity")
+                        requirements(row["requirements"], row["mod_id"])
+        elif stage == "capture":
+            if isinstance(doc, dict) and set(doc) == {"mod_id", "status"}:
+                if canonical_id(doc["mod_id"]) is None or doc["status"] != "CAPTURE_INVALID":
+                    raise ValueError("capture exclusion")
+            elif (not isinstance(doc, dict) or set(doc) != {"mod", "files", "requirements"}
+                    or not isinstance(doc["mod"], dict) or "requirements" in doc["mod"]
+                    or not isinstance(doc["files"], dict) or not isinstance(doc["files"].get("files"), list)
+                    or any(not isinstance(f, dict) or canonical_id(f.get("fileId")) is None for f in doc["files"]["files"])):
+                raise ValueError("capture shape")
+            else:
+                mid = canonical_id(doc["mod"].get("modId"))
+                if mid is None or doc["files"].get("mod_id") != mid:
+                    raise ValueError("capture identity")
+                requirements(doc["requirements"], mid)
+        elif stage == "gate":
+            syn.gate_input(doc)
+            if "LOOKUP_FAILED" in doc["reasons"]:
+                raise Stop("LOOKUP_FAILED", "DEFER", 4)
+            if doc["verdict"] == "IDENTIFIED_AWAITING_REBIND" and doc["reasons"] != ["IDENTIFIED_AWAITING_REBIND"]:
+                raise ValueError("rebind reason")
+            if doc["verdict"] == "EXCLUDE":
+                deleted = doc["facts"].get("scan", {}).get("deleted") is True
+                reasons = set(doc["reasons"])
+                if (not reasons or reasons - GATE_EXCLUSIONS - ({"ARCHIVE_CHANGED"} if deleted else set())
+                        or "THREAT" in reasons and not deleted):
+                    raise ValueError("gate exclusion")
+            elif doc["verdict"] not in ("PASS", "IDENTIFIED_AWAITING_REBIND"):
+                raise ValueError("gate verdict")
+        elif stage == "facts":
+            syn.archive_input(doc)
+            if {"ARCHIVE_CHANGED", "INTERNAL_ERROR"} & set(doc["reasons"]):
+                raise ValueError("facts failure")
+        elif stage == "synthesize":
+            syn.validate_structure(doc)
+        elif stage == "quarantine":
+            _quarantine_document(artifacts, doc)
+            supply = api.toolkit_sibling("autonomy_supply")
+            path = supply.quarantine(artifacts.path(doc["archive"]))
+            if hash_download(path, min(supply.MAX_ARCHIVE, artifacts.caps["download_bytes"]), artifacts.check) != {
+                    k: doc[k] for k in ("sha256", "md5", "size")}:
+                raise Stop("ARCHIVE_CHANGED")
+        elif stage == "resolve":
+            syn.obj(doc, ("selected", "void_pins", "resource_totals", "over_budget", "ledger"))
+            for key in ("selected", "void_pins"):
+                if (not isinstance(doc[key], list) or any(not isinstance(v, str) for v in doc[key])
+                        or doc[key] != sorted(set(doc[key])) or len(doc[key]) > MAX_ARCHIVES):
+                    raise ValueError("resolution IDs")
+            if (not isinstance(doc["resource_totals"], dict) or set(doc["resource_totals"]) != set(api.NEW_PLAN_BUDGETS)
+                    or any(type(v) is not int or v < 0 for v in doc["resource_totals"].values())
+                    or not isinstance(doc["over_budget"], list)):
+                raise ValueError("resolution totals")
+            for row in doc["over_budget"]:
+                syn.obj(row, ("key", "total", "budget"))
+                if (row["key"] not in api.NEW_PLAN_BUDGETS or type(row["total"]) is not int
+                        or row["total"] != doc["resource_totals"][row["key"]] or type(row["budget"]) is not int
+                        or not 0 <= row["budget"] < row["total"]):
+                    raise ValueError("resolution budget")
+            ledger = doc["ledger"]
+            syn.obj(ledger, ("sha256", "inputs_sha256", "snapshots", "entries"))
+            if (not isinstance(ledger["entries"], list) or not isinstance(ledger["snapshots"], list)
+                    or len(ledger["entries"]) > artifacts.counters["exclusions"]
+                    or not re.fullmatch(r"[0-9a-f]{64}", ledger["inputs_sha256"])):
+                raise ValueError("resolution ledger")
+            body = {"schema": api.toolkit_sibling("autonomy").LEDGER_SCHEMA,
+                    "inputs_sha256": ledger["inputs_sha256"], "entries": ledger["entries"]}
+            if digest(canonical(body)) != ledger["sha256"]:
+                raise ValueError("resolution digest")
+            if ledger["entries"]:
+                if _decode(artifacts.read(ledger["snapshots"][-1])) != dict(body, self_sha256=ledger["sha256"]):
+                    raise ValueError("resolution snapshot")
+            elif ledger["snapshots"]:
+                raise ValueError("empty ledger")
+            if not doc["selected"]:
+                raise Stop("NOTHING_ELIGIBLE", "NOTHING_ELIGIBLE", 3, details=doc)
+            if doc["over_budget"]:
+                raise Stop("OVER_BUDGET", "OVER_BUDGET", 3, details=doc)
+    except (ValueError, TypeError, KeyError, IndexError, api.ModopsError):
+        raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
+    autonomy = api.toolkit_sibling("autonomy")
+    code = INTERNAL_CODES[stage]
+    verdict = autonomy.classify(autonomy.Outcome(stage, 0, code, (), frozenset()))
+    if verdict.kind != "PASS":
+        raise Stop("AUTOPILOT_OUTCOME_UNLISTED")
+    return {"stage": stage, "exit": 0, "code": code, "terminal": None, "report_sha256": digest(raw),
+            "classification": {"kind": verdict.kind, "reason": verdict.reason}, "document": doc}
+
+
+class RunJournal:
+    """Durable single-writer lifecycle kernel, NOT production preflight or a CLI.
+
+    The caller must supply preflight/ownership and per-stage protection checks.
+    This class cannot acquire MO2 ownership or authorize mutation. inspect() is
+    read-only: no resume/retry dispatch is implemented. An interrupted active
+    intent is retained verbatim. R5 forbids its replay, including install.
+    """
+    @staticmethod
+    def bindings(snapshot, policy, inputs):
+        try:
+            policy = api.toolkit_sibling("autonomy_synth").bound(policy)
+            api.toolkit_sibling("autonomy")._validate_policy(policy[1])
+        except (ValueError, TypeError, KeyError):
+            raise Stop("AUTOPILOT_POLICY_MISMATCH") from None
+        if (not isinstance(snapshot, dict) or snapshot.get("policy_sha256") != digest(policy[0])
+                or not isinstance(snapshot.get("consent_sha256"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", snapshot["consent_sha256"])):
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        paths = snapshot.get("code_paths")
+        if not isinstance(paths, dict) or any(not isinstance(v, dict) for v in paths.values()):
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        disabled = {k: snapshot.get("code_paths", {}).get(k, {}).get("reason", "MISSING")
+                    for k in ("autopilot", "automated_review", "network_capture")
+                    if snapshot.get("code_paths", {}).get(k, {}).get("honoured") is not True}
+        if disabled:
+            raise Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, details=disabled)
+        if (not isinstance(inputs, dict) or set(inputs) != {"downloads", "target", "trial", "runtime"}
+                or not all(isinstance(v, str) and v for v in inputs.values())
+                or not api.NI_LABEL.fullmatch(inputs["trial"]) or api.NEW_PLAN_RESERVED.fullmatch(inputs["trial"])
+                or not re.fullmatch(api.toolkit_sibling("autonomy_synth").RUNTIME, inputs["runtime"])
+                or any(not Path(inputs[k]).is_absolute() for k in ("downloads", "target"))):
+            raise Stop("AUTOPILOT_INPUT_INVALID")
+        if policy[1]["caps"]["attempts"] < 2:
+            raise Stop("POLICY_ATTEMPTS_TOO_LOW", "CAP_REACHED", 3)
+        return policy
+
+    @classmethod
+    def create(cls, root, snapshot, policy, inputs, *, preflight, check, ownership=None, finalization=False, reporting=False):
+        # No policy/consent writer, and no production default for either guard.
+        if not callable(preflight) or not callable(check):
+            raise Stop("AUTOPILOT_GUARD_MISSING")
+        policy = cls.bindings(snapshot, policy, inputs)
+        preflight()
+        check()
+        root = Path(os.path.abspath(root))
+        plain_chain(root.parent)
+        api.ni_named_roots([("run", root.resolve())])
+        if ownership is not None:
+            if (not isinstance(ownership, RunOwnership) or ownership.root != root.resolve()
+                    or ownership.p.inputs != inputs or ownership.p.policy != policy
+                    or ownership.p.snapshot != snapshot):
+                raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
+            ownership.fresh()
+        elif api.ni_lookup(root) != "absent":
+            plain_chain(root)
+            if any(root.iterdir()):
+                raise Stop("AUTOPILOT_RUN_NOT_EMPTY")
+        caps = policy[1]["caps"]
+        # run.json uses a reusable pair of bounded metadata slots (old + temp).
+        # Reservation precedes even marker creation and survives every rewrite.
+        if (type(finalization) is not bool or finalization and ownership is None
+                or type(reporting) is not bool or reporting and not finalization):
+            raise Stop("AUTOPILOT_GUARD_MISSING")
+        reservation = RunClosure.reservation(reporting) if finalization else None
+        reserve = (2 * RUN_LIMIT + len(RUN_MARKER_BYTES) + (len(ownership.raw) if ownership is not None else 0)
+                   + (reservation["bytes"] if reservation else 0))
+        if reserve > caps["disk_bytes"]:
+            raise cap_reached("disk_bytes", caps["disk_bytes"])
+        self = cls()
+        self.root, self.caps, self._check = root.resolve(), copy.deepcopy(caps), check
+        self._head, self._broken, self._deadline = None, False, None
+        self._ownership = ownership
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self.state = {"schema": RUN_SCHEMA, "policy_sha256": snapshot["policy_sha256"],
+                      "consent_sha256": snapshot["consent_sha256"], "inputs": copy.deepcopy(inputs),
+                      "started": now, "captured_on": now[:10], "stage": None, "attempt": 0,
+                      "counters": dict.fromkeys(COUNTERS, 0), "ledger": None, "files": [],
+                      "active": None, "outcomes": [], "terminal": None,
+                      "run_owner": ownership.binding() if ownership is not None else None, "protections": [],
+                      "finalization": reservation}
+        self.state["counters"]["disk_bytes"] = reserve
+        root.mkdir(exist_ok=True)
+        plain_chain(root)
+        # The marker is also published from a flushed temporary. A crash between
+        # marker and run.json is incomplete creation, never an adoptable run.
+        if ownership is not None:
+            ownership.fresh()
+        self._atomic(root / RUN_MARKER, RUN_MARKER_BYTES)
+        self.checkpoint()
+        self.artifacts = Artifacts(self.root, self.state["files"], self.state["counters"], self.caps,
+                                   checkpoint=self.checkpoint, check=self.check, failure_check=self.check_failure_write)
+        return self
+
+    def check_failure_write(self):
+        """No cooperative guards: only fatal-result evidence may use this path."""
+        if self._broken:
+            raise Stop("AUTOPILOT_JOURNAL_UNUSABLE")
+        if self._ownership is not None:
+            self._ownership.verify()
+        if (self._head is None or _read_created(self.root / "run.json", RUN_LIMIT) != self._head
+                or _read_created(self.root / RUN_MARKER, len(RUN_MARKER_BYTES)) != RUN_MARKER_BYTES):
+            raise Stop("AUTOPILOT_RUN_CHANGED")
+        self._validate(_decode(self._head), self.caps)
+
+    def check(self):
+        if self._ownership is not None:
+            self._ownership.verify()
+        self._check()
+        if self._deadline is not None and time.monotonic() > self._deadline:
+            raise Stop("CAP_REACHED", "CAP_REACHED", 3,
+                       details={"bound": "stage_wall_seconds", "limit": self.caps["stage_wall_seconds"]})
+
+    def _atomic(self, path, raw):
+        if self._ownership is not None:
+            self._ownership.verify()
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=self.root, prefix=".run-write-", delete=False) as stream:
+                temp = Path(stream.name)
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            plain_chain(self.root)
+            if self._ownership is not None:
+                self._ownership.verify()
+            os.replace(temp, path)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+
+    def checkpoint(self):
+        if self._broken:
+            raise Stop("AUTOPILOT_JOURNAL_UNUSABLE")
+        try:
+            if self._ownership is not None:
+                self._ownership.verify()
+            plain_chain(self.root)
+            if _read_created(self.root / RUN_MARKER, len(RUN_MARKER_BYTES)) != RUN_MARKER_BYTES:
+                raise Stop("AUTOPILOT_RUN_INVALID")
+            path = self.root / "run.json"
+            if self._head is None:
+                if api.ni_lookup(path) != "absent":
+                    raise Stop("AUTOPILOT_RUN_CHANGED")
+            elif _read_created(path, RUN_LIMIT) != self._head:
+                raise Stop("AUTOPILOT_RUN_CHANGED")
+            self.state["attempt"] = self.state["counters"]["attempts"]
+            body = {k: v for k, v in self.state.items() if k != "self_sha256"}
+            doc = dict(body, self_sha256=digest(canonical(body)))
+            raw = canonical(doc)
+            if len(raw) > RUN_LIMIT:
+                raise cap_reached("run_bytes", RUN_LIMIT)
+            self._validate(doc, self.caps)
+            if self._head is not None:
+                previous = _decode(self._head)
+                fixed = ("schema", "policy_sha256", "consent_sha256", "inputs", "started", "captured_on", "run_owner", "finalization")
+                count = len(previous["outcomes"])
+                advanced = len(doc["outcomes"]) - count
+                if (any(doc[k] != previous[k] for k in fixed)
+                        or any(doc["counters"][k] < previous["counters"][k] for k in COUNTERS)
+                        or doc["files"][:len(previous["files"])] != previous["files"]
+                        or doc["protections"][:len(previous["protections"])] != previous["protections"]
+                        or doc["outcomes"][:count] != previous["outcomes"] or advanced not in (0, 1)
+                        or previous["terminal"] is not None and doc != previous
+                        or advanced and (previous["active"] is None or doc["active"] is not None
+                                         or doc["outcomes"][-1]["stage"] != previous["active"]["stage"])
+                        or not advanced and previous["active"] is not None and doc["active"] != previous["active"]):
+                    raise Stop("AUTOPILOT_RUN_CHANGED")
+            self._atomic(path, raw)
+            self._head = raw
+            self.state["self_sha256"] = doc["self_sha256"]
+        except BaseException:
+            # Never continue with in-memory counters/intent ahead of durable state.
+            self._broken = True
+            raise
+
+    @staticmethod
+    def _validate(doc, caps):
+        autonomy = api.toolkit_sibling("autonomy")
+        try:
+            autonomy._object(doc, ("schema", "policy_sha256", "consent_sha256", "inputs", "started", "captured_on",
+                             "stage", "attempt", "counters", "ledger", "files", "active", "outcomes", "terminal", "self_sha256",
+                             "run_owner", "protections", "finalization"), "run")
+            body = {k: v for k, v in doc.items() if k != "self_sha256"}
+            if (doc["schema"] != RUN_SCHEMA or doc["self_sha256"] != digest(canonical(body))
+                    or not all(autonomy._hex(doc[k]) for k in ("policy_sha256", "consent_sha256"))
+                    or datetime.datetime.fromisoformat(doc["started"]).utcoffset() != datetime.timedelta(0)
+                    or datetime.date.fromisoformat(doc["captured_on"]).isoformat() != doc["started"][:10]
+                    or doc["stage"] is not None and doc["stage"] not in RUN_STAGES):
+                raise ValueError("run binding")
+            autonomy._object(doc["inputs"], ("downloads", "target", "trial", "runtime"), "inputs")
+            if not all(isinstance(v, str) and v for v in doc["inputs"].values()):
+                raise ValueError("inputs")
+            autonomy._object(doc["counters"], COUNTERS, "counters")
+            if (any(type(v) is not int or not 0 <= v <= caps[k] for k, v in doc["counters"].items())
+                    or type(doc["attempt"]) is not int or doc["attempt"] != doc["counters"]["attempts"]
+                    or doc["counters"]["disk_bytes"] < 2 * RUN_LIMIT + len(RUN_MARKER_BYTES)):
+                raise ValueError("counters")
+            if not isinstance(doc["files"], list) or len(doc["files"]) > 20000:
+                raise ValueError("files")
+            names = set()
+            for r in doc["files"]:
+                autonomy._object(r, ("path", "sha256", "bytes", "stage"), "file")
+                parts = api.ni_member(r["path"], "artifact")
+                key = api.ni_key(parts)
+                if ("/".join(parts) != r["path"] or key in names or parts[0].casefold() in
+                        ("run.json", RUN_MARKER, RunOwnership.NAME, RunClosure.NAME, RunClosure.RELEASE, "report.json", "report.md")
+                        or not autonomy._hex(r["sha256"]) or type(r["bytes"]) is not int or r["bytes"] < 0
+                        or not isinstance(r["stage"], str) or not r["stage"]):
+                    raise ValueError("file binding")
+                names.add(key)
+            if sum(r["bytes"] for r in doc["files"]) > doc["counters"]["disk_bytes"]:
+                raise ValueError("uncharged files")
+            records = {r["path"]: r for r in doc["files"]}
+            if not isinstance(doc["outcomes"], list) or len(doc["outcomes"]) > 10000:
+                raise ValueError("outcomes")
+            for seq, row in enumerate(doc["outcomes"], 1):
+                autonomy._object(row, ("sequence", "stage", "attempt", "exit", "code", "report_sha256", "terminal",
+                                      "classification", "evidence") + (("details",) if "details" in row else ()), "outcome")
+                if "details" in row and _cap_fields(row["code"], row["details"]) != {"details": row["details"]}:
+                    raise ValueError("cap details")
+                if (type(row["sequence"]) is not int or row["sequence"] != seq or row["stage"] not in RUN_STAGES
+                        or type(row["attempt"]) is not int or not 0 <= row["attempt"] <= doc["attempt"]
+                        or type(row["exit"]) is not int or row["exit"] not in (0, 1, 2, 3, 4, 5)
+                        or not autonomy._match(r"[A-Z][A-Z0-9_]{0,63}", row["code"])
+                        or row["terminal"] is not None and TERMINAL_EXITS.get(row["terminal"]) != row["exit"]
+                           and not (row["terminal"] == "DEFER" and row["exit"] == 1 and row["code"] in
+                                    ("TOOLS_RUNNING", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED"))
+                        or row["report_sha256"] is not None and not autonomy._hex(row["report_sha256"])
+                        or row["stage"] == "guard" and (row["terminal"] is None or row["evidence"] is not None or row["report_sha256"] is not None)
+                        or row["evidence"] is not None and row["evidence"] not in records):
+                    raise ValueError("outcome binding")
+                autonomy._object(row["classification"], ("kind", "reason"), "classification")
+                if (row["classification"]["kind"] not in ("PASS", "FAIL", "DEFER", "HARD_STOP")
+                        or not isinstance(row["classification"]["reason"], str)):
+                    raise ValueError("classification")
+                if row["stage"] in ("preflight", "ownership") and row["terminal"] is None and (
+                        row["exit"] != 0 or row["code"] != INTERNAL_CODES[row["stage"]] or row["classification"]["kind"] != "PASS"
+                        or not isinstance(row["evidence"], str) or not row["evidence"].startswith(f"stages/{seq:05d}-{row['stage']}/")
+                        or row["report_sha256"] != records[row["evidence"]]["sha256"]):
+                    raise ValueError("preflight/ownership outcome")
+                if row["stage"] == "ownership" and row["terminal"] is None and (
+                        seq != 2 or doc["run_owner"] is None or doc["outcomes"][0]["stage"] != "preflight"
+                        or doc["outcomes"][0]["terminal"] is not None):
+                    raise ValueError("ownership bootstrap")
+            active = doc["active"]
+            if active is not None:
+                autonomy._object(active, ("sequence", "stage", "attempt", "prefix", "inputs"), "active")
+                if (type(active["sequence"]) is not int or active["sequence"] != len(doc["outcomes"]) + 1
+                        or active["stage"] != doc["stage"] or active["stage"] not in RUN_STAGES
+                        or type(active["attempt"]) is not int or not 0 <= active["attempt"] <= doc["attempt"]
+                        or active["prefix"] != f"stages/{active['sequence']:05d}-{active['stage']}"
+                        or not isinstance(active["inputs"], list) or active["stage"] == "guard" and active["inputs"]
+                        or any(not isinstance(r, dict) or r != records.get(r.get("path")) for r in active["inputs"])):
+                    raise ValueError("active intent")
+            owner = doc["run_owner"]
+            if owner is not None:
+                autonomy._object(owner, ("path", "sha256", "bytes", "identity", "root_identity"), "run owner")
+                if (owner["path"] != RunOwnership.NAME or not autonomy._hex(owner["sha256"])
+                        or type(owner["bytes"]) is not int or not 1 <= owner["bytes"] <= 65536
+                        or doc["counters"]["disk_bytes"] < 2 * RUN_LIMIT + len(RUN_MARKER_BYTES) + owner["bytes"]
+                        or any(not isinstance(owner[k], list) or len(owner[k]) != 2
+                               or any(type(v) is not int or v < 0 for v in owner[k]) for k in ("identity", "root_identity"))):
+                    raise ValueError("run owner binding")
+            if doc["finalization"] is not None and (doc["finalization"] not in (RunClosure.reservation(False), RunClosure.reservation(True)) or owner is None
+                    or doc["counters"]["disk_bytes"] < 2 * RUN_LIMIT + len(RUN_MARKER_BYTES) + owner["bytes"] + doc["finalization"]["bytes"]):
+                raise ValueError("finalization reservation")
+            protections = doc["protections"]
+            if not isinstance(protections, list) or len(protections) > 2048:
+                raise ValueError("protection log")
+            previous_intent = 0
+            for seq, row in enumerate(protections, 1):
+                autonomy._object(row, ("sequence", "intent", "stage", "when", "preflight", "status", "baseline_sha256", "files"), "protection")
+                intent = row["intent"]
+                intents = [*doc["outcomes"], *([active] if active else [])]
+                if (row["sequence"] != seq or type(row["sequence"]) is not int or type(intent) is not int
+                        or not previous_intent <= intent <= len(intents) or intent < 1
+                        or row["stage"] != intents[intent - 1]["stage"]
+                        or row["when"] not in ("before_mutation", "completion")
+                        or row["preflight"] not in records
+                        or type(row["files"]) is not int or not 0 <= row["files"] <= 200000
+                        or not (row["status"] == "NOT_CONFIGURED" and row["baseline_sha256"] is None and row["files"] == 0
+                                or row["status"] in ("PASS", "CHANGED", "UNVERIFIED") and
+                                (autonomy._hex(row["baseline_sha256"]) or row["status"] != "PASS" and row["baseline_sha256"] is None))):
+                    raise ValueError("protection binding")
+                previous_intent = intent
+            if any(r["terminal"] is not None for r in doc["outcomes"][:-1]):
+                raise ValueError("progress after terminal")
+            if doc["outcomes"] and doc["outcomes"][-1]["terminal"] != doc["terminal"]:
+                raise ValueError("lost terminal")
+            if doc["terminal"] is not None:
+                if (active is not None or not doc["outcomes"] or doc["outcomes"][-1]["terminal"] != doc["terminal"]
+                        or doc["terminal"] not in TERMINAL_EXITS):
+                    raise ValueError("terminal")
+            ledger = doc["ledger"]
+            if ledger is not None:
+                autonomy._object(ledger, ("sha256", "inputs_sha256", "resolution"), "ledger")
+                if (not all(autonomy._hex(ledger[k]) for k in ("sha256", "inputs_sha256"))
+                        or ledger["resolution"] not in records):
+                    raise ValueError("ledger binding")
+        except (ValueError, TypeError, KeyError, AttributeError, api.ModopsError):
+            raise Stop("AUTOPILOT_RUN_INVALID") from None
+
+    @classmethod
+    def inspect(cls, root, snapshot, policy, inputs):
+        """Validate durable state and every listed byte, without claiming a resume."""
+        policy = cls.bindings(snapshot, policy, inputs)
+        root = Path(os.path.abspath(root))
+        plain_chain(root)
+        root = root.resolve()
+        try:
+            if _read_created(root / RUN_MARKER, len(RUN_MARKER_BYTES)) != RUN_MARKER_BYTES:
+                raise Stop("AUTOPILOT_RUN_INVALID")
+            doc = _decode(_read_created(root / "run.json", RUN_LIMIT))
+        except OSError:
+            raise Stop("AUTOPILOT_RUN_INVALID") from None
+        cls._validate(doc, policy[1]["caps"])
+        if any(doc[k] != snapshot[k] for k in ("policy_sha256", "consent_sha256")) or doc["inputs"] != inputs:
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        def no_write():
+            raise Stop("AUTOPILOT_INSPECTION_ONLY")
+        store = Artifacts(root, doc["files"], doc["counters"], policy[1]["caps"], checkpoint=no_write, check=lambda: None)
+        for record in doc["files"]:
+            store.read(record["path"])
+        for row in doc["outcomes"]:
+            if row["stage"] == "preflight" and row["terminal"] is None:
+                observed = PreflightEvidence.read(store, row["evidence"])
+                if (row["code"] != "PREFLIGHT_COMPLETE" or row["exit"] != 0
+                        or row["report_sha256"] != digest(store.read(row["evidence"]))
+                        or any(observed[k] != doc[k] for k in ("inputs", "policy_sha256", "consent_sha256"))):
+                    raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        for row in doc["outcomes"]:
+            if row["stage"] == "ownership" and row["terminal"] is None:
+                owned = OwnedSession.read_ownership(store, row["evidence"])
+                if (row["code"] != "OWNERSHIP_COMPLETE" or row["exit"] != 0
+                        or row["report_sha256"] != digest(store.read(row["evidence"]))
+                        or owned["run_owner"] != doc["run_owner"] or owned["preflight"] != doc["outcomes"][0]["evidence"]):
+                    raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        for row in doc["protections"]:
+            preimage = PreflightEvidence.read(store, row["preflight"])
+            formal = preimage["formal"]
+            if (row["baseline_sha256"] != formal["baseline_sha256"] or row["files"] != formal["files"]
+                    or row["status"] == "NOT_CONFIGURED" and formal["configured"]
+                    or row["status"] == "PASS" and not formal["configured"]
+                    or any(preimage[k] != doc[k] for k in ("inputs", "policy_sha256", "consent_sha256"))):
+                raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        if doc["ledger"] is not None:
+            value = _decode(store.read(doc["ledger"]["resolution"]))
+            ledger = value.get("ledger", {}) if isinstance(value, dict) else {}
+            if any(ledger.get(k) != doc["ledger"][k] for k in ("sha256", "inputs_sha256")):
+                raise Stop("AUTOPILOT_LEDGER_INVALID")
+        if _decode(_read_created(root / "run.json", RUN_LIMIT)) != doc:
+            raise Stop("AUTOPILOT_RUN_CHANGED")
+        return doc
+
+    def protect(self, preflight, preflight_rel, *, final=False):
+        """Durably record an actual hash observation, including failure after STOP.
+
+        Uses the pre-reserved metadata slots, not an artifact write with a disabled
+        STOP check. Never edits baseline bytes, creates authorization, or records a
+        mutable FormalSaves.last value as successful proof. No post-terminal append.
+        """
+        if self.state["terminal"] is not None or self.state["active"] is None or self._broken:
+            raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
+        if len(self.state["protections"]) >= 2048:
+            raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+        observed = PreflightEvidence.read(self.artifacts, preflight_rel)
+        if (observed != preflight.observed or observed != PreflightEvidence.observation(preflight)
+                or any(observed[k] != self.state[k] for k in ("inputs", "policy_sha256", "consent_sha256"))):
+            raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+        formal = observed["formal"]
+        error = None
+        try:
+            value = preflight.completion() if final else preflight.before_mutation()
+            self._completion(lambda: value)
+        except Exception as exc:
+            error = exc
+            value = {"status": "CHANGED" if isinstance(exc, Stop) and exc.code == "FORMAL_SAVE_CHANGED" else "UNVERIFIED",
+                     "baseline_sha256": formal["baseline_sha256"], "files": formal["files"]}
+        if value["baseline_sha256"] != formal["baseline_sha256"] or value["files"] != formal["files"]:
+            raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+        active = self.state["active"]
+        self.state["protections"].append(dict(value, sequence=len(self.state["protections"]) + 1,
+            intent=active["sequence"], stage=active["stage"], when="completion" if final else "before_mutation", preflight=preflight_rel))
+        self.checkpoint()
+        if error is not None:
+            raise error
+        return copy.deepcopy(value)
+
+    def bind_resolution(self, resolution_rel):
+        """Bind a monotonic listed ledger snapshot; never recreate or reset one."""
+        value = _decode(self.artifacts.read(resolution_rel))
+        try:
+            ledger = value["ledger"]
+            entries = ledger["entries"]
+            autonomy = api.toolkit_sibling("autonomy")
+            if (not autonomy._hex(ledger["inputs_sha256"]) or not isinstance(entries, list)
+                    or len(entries) > self.state["counters"]["exclusions"]):
+                raise ValueError("ledger")
+            body = {"schema": autonomy.LEDGER_SCHEMA, "inputs_sha256": ledger["inputs_sha256"], "entries": entries}
+            if digest(canonical(body)) != ledger["sha256"]:
+                raise ValueError("ledger digest")
+            if entries:
+                snapshot = _decode(self.artifacts.read(ledger["snapshots"][-1]))
+                if snapshot != dict(body, self_sha256=ledger["sha256"]):
+                    raise ValueError("ledger snapshot")
+            elif ledger["snapshots"]:
+                raise ValueError("empty ledger snapshots")
+            previous = self.state["ledger"]
+            if previous is not None:
+                old = _decode(self.artifacts.read(previous["resolution"]))["ledger"]
+                if old["inputs_sha256"] != ledger["inputs_sha256"] or entries[:len(old["entries"])] != old["entries"]:
+                    raise ValueError("non-monotonic ledger")
+        except (ValueError, TypeError, KeyError, IndexError):
+            raise Stop("AUTOPILOT_LEDGER_INVALID") from None
+        self.state["ledger"] = {"sha256": ledger["sha256"], "inputs_sha256": ledger["inputs_sha256"], "resolution": resolution_rel}
+        self.checkpoint()
+
+    def _idle(self):
+        if self._broken:
+            raise Stop("AUTOPILOT_JOURNAL_UNUSABLE")
+        if self.state["terminal"] is not None:
+            raise Stop("AUTOPILOT_FINAL")  # every terminal requires a new run
+        if self.state["active"] is not None:
+            raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
+
+    def begin(self, stage, inputs=()):
+        self._idle()
+        self.check()
+        if stage not in RUN_STAGES or not isinstance(inputs, (list, tuple)) or len(set(inputs)) != len(inputs):
+            raise Stop("AUTOPILOT_COMMAND_INVALID")
+        for rel in inputs:
+            self.artifacts.read(rel)
+        return self._intent(stage, inputs)
+
+    def _intent(self, stage, inputs):
+        seq = len(self.state["outcomes"]) + 1
+        prefix = f"stages/{seq:05d}-{stage}"
+        self.state["stage"] = stage
+        self.state["active"] = {"sequence": seq, "stage": stage, "attempt": self.state["attempt"], "prefix": prefix,
+                                "inputs": [copy.deepcopy(self.artifacts.record(rel)) for rel in inputs]}
+        self.checkpoint()  # durable intent BEFORE operation or any command dispatch
+        return prefix
+
+    def _finish(self, out, evidence):
+        active = self.state["active"]
+        row = {k: out[k] for k in ("exit", "code", "report_sha256", "terminal", "classification")}
+        row.update(_cap_fields(out["code"], out.get("details")))
+        row.update(sequence=active["sequence"], stage=active["stage"], attempt=self.state["counters"]["attempts"], evidence=evidence)
+        self.state["outcomes"].append(row)
+        self.state.update(active=None, terminal=row["terminal"])
+        self.checkpoint()  # outcome BEFORE another stage may begin
+
+    def seal(self, exc, *, completion_check=None):
+        """Record a boundary refusal without an intent/dispatch for the next product stage."""
+        self._idle()
+        self._intent("guard", ())  # pre-reserved journal metadata only; bypass the tripped guard
+        return self._failure(exc, None, completion_check)
+
+    @staticmethod
+    def _completion(check):
+        if check is None:
+            return
+        try:
+            value = check()
+            if (not isinstance(value, dict) or set(value) != {"status", "baseline_sha256", "files"}
+                    or type(value["files"]) is not int or not 0 <= value["files"] <= 200000
+                    or not (value["status"] == "NOT_CONFIGURED" and value["baseline_sha256"] is None and value["files"] == 0
+                            or value["status"] == "PASS" and api.toolkit_sibling("autonomy")._hex(value["baseline_sha256"]))):
+                raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+        except Exception as exc:
+            if isinstance(exc, Stop) and exc.code in ("FORMAL_SAVE_CHANGED", "FORMAL_SAVE_PROTECTION_FAILED"):
+                raise
+            raise Stop("FORMAL_SAVE_PROTECTION_FAILED") from exc
+
+    def _failure(self, exc, evidence, completion_check):
+        rollback_failed = isinstance(exc, Stop) and exc.terminal == "ROLLBACK_FAILED" and exc.exit_code == 5
+        try:
+            self._completion(completion_check)
+        except Stop as protection:
+            exc = protection  # only a safety fact can override the original refusal
+        stop = exc if isinstance(exc, Stop) else Stop("AUTOPILOT_STAGE_EXCEPTION", details={"type": type(exc).__name__})
+        facts = {"FORMAL_SAVE_CHANGED": "formal_save_changed", "AUTOPILOT_INTENT_AMBIGUOUS": "intent_ambiguous",
+                 "AUTOPILOT_FILE_CHANGED": "protection_failed", "FORMAL_SAVE_PROTECTION_FAILED": "protection_failed"}
+        safety = frozenset({facts[stop.code]}) if stop.code in facts else frozenset()
+        autonomy = api.toolkit_sibling("autonomy")
+        detail = stop.details if isinstance(stop.details, dict) else {}
+        stage = self.state["active"]["stage"]
+        allowed = (stop.terminal in FINAL_FAILURES or stop.code == stop.terminal and stop.terminal in
+                   ("STOPPED", "CAP_REACHED", "TOOL_MISSING", "NOTHING_ELIGIBLE", "OVER_BUDGET",
+                    "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH", "AUTONOMY_DISABLED")
+                   or stop.terminal == "DEFER" and stop.code in ("LOOKUP_FAILED", "STAGE_DEFER", "TOOLS_RUNNING", "AUTOPILOT_TARGET_LOCKED", "AUTOPILOT_RUN_LOCKED",
+                       "NO_OBSERVATION_OWNER_ACTIVE", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED")
+                   or stop.code == "POLICY_ATTEMPTS_TOO_LOW" and stop.terminal == "CAP_REACHED")
+        if safety or not allowed or TERMINAL_EXITS.get(stop.terminal) != stop.exit_code:
+            stop = Stop("AUTOPILOT_SAFETY_FACT" if safety else "AUTOPILOT_OUTCOME_UNLISTED",
+                        "ROLLBACK_FAILED" if rollback_failed and safety else "HARD_STOP",
+                        5 if rollback_failed and safety else 1)
+        detail = stop.details if isinstance(stop.details, dict) else {}
+        # Only the listed exit-1 DEFER rows retain a backend exit here. All
+        # other failure rows carry the terminal's pipeline exit; command.json
+        # and outcome.json retain the backend observation, including exit zero.
+        row_exit = (1 if stop.terminal == "DEFER" and detail.get("exit") == 1 and stop.code in
+                    ("TOOLS_RUNNING", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED") else TERMINAL_EXITS[stop.terminal])
+        verdict = autonomy.classify(autonomy.Outcome(stage, row_exit, stop.code, (), safety))
+        self._finish({"exit": row_exit, "code": stop.code, "terminal": stop.terminal,
+                      "report_sha256": detail.get("report_sha256") if stage != "guard" else None,
+                      "classification": {"kind": verdict.kind, "reason": verdict.reason},
+                      **_cap_fields(stop.code, stop.details)},
+                     evidence if isinstance(evidence, str) and self.artifacts.record(evidence) else None)
+        return stop
+
+    def perform(self, stage, operation, *, inputs=(), owner_active=None, expected_install=None, validate=None, completion_check=None):
+        """Durable intent, guarded operation, post-validation, protection, then outcome.
+
+        BaseException interruptions retain active verbatim. Deadlines are cooperative
+        in our loops and checked after synchronous calls, NOT preemptive cancellation.
+        TrialStages' post-validation must not be bypassed by a bare command call.
+        """
+        self._idle()  # an old interrupted/terminal observation is never overwritten
+        self._deadline = time.monotonic() + self.caps["stage_wall_seconds"]
+        evidence, completed = None, False
+        try:
+            prefix = self.begin(stage, inputs)
+            evidence = operation(prefix)
+            self.check()
+            if not isinstance(evidence, str) or not evidence.startswith(prefix + "/"):
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+            out = (autopilot_outcome(self.artifacts, evidence, owner_active=owner_active, expected_install=expected_install)
+                   if stage in COMMANDS else internal_outcome(self.artifacts, stage, evidence))
+            if out["stage"] != stage:
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+            if stage == "preflight" and any(out["document"][k] != self.state[k] for k in ("inputs", "policy_sha256", "consent_sha256")):
+                raise Stop("AUTOPILOT_INPUTS_CHANGED")
+            if stage == "ownership" and (out["document"]["run_owner"] != self.state["run_owner"]
+                    or len(self.state["outcomes"]) != 1 or self.state["outcomes"][0]["stage"] != "preflight"
+                    or out["document"]["preflight"] != self.state["outcomes"][0]["evidence"]):
+                raise Stop("AUTOPILOT_INPUTS_CHANGED")
+            if validate is not None:
+                validate(out)
+            if out["terminal"] is not None and completion_check is not None:
+                completed = True
+                self._completion(completion_check)
+            self.check()  # validation/protection time is part of the stage too
+        except Exception as exc:
+            if self._broken:
+                raise
+            finish = None if completed else completion_check
+            if stage == "preflight" and self.state["active"] is None and not self.state["outcomes"]:
+                # The bootstrap begin check refused before publish. Record that
+                # preflight refusal, not an indistinguishable later-stage guard.
+                # Reserved metadata only; the operation is never dispatched.
+                self._intent("preflight", ())
+            stop = (self.seal(exc, completion_check=finish) if self.state["active"] is None
+                    else self._failure(exc, evidence, finish))
+            if stop is exc:
+                raise
+            raise stop from exc
+        finally:
+            self._deadline = None
+        self._finish(out, evidence)
+        return out
+
+
+class TerminalReport:
+    """Deterministic projection of listed evidence, not a new success authority.
+
+    Reports are immutable, bounded and reserved before the run's first write.
+    They are prepared before run release. Only the separately verified closure
+    proof finalizes their proposed result; a stale report never masks close failure.
+    """
+    SCHEMA = "modops.autopilot-report.v1"
+    LIMIT = 1 << 20
+    HONESTY = "automated-policy trial install; not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed"
+    DOWNLOADS = "autopilot writes nothing in the downloads folder"
+    CONDITIONAL = "Prepared while owned; final result requires verified closure and release proof. Closure failure overrides this report."
+    NEW_RUN = "Start a new run with a new trial label and run directory; leave the earlier trial as the installer left it. Inspect the trial profile with audit-new-trial; install_probe: NOT_RUN."
+
+    CLAIM_CAVEAT = "if another autopilot process is still running this run, wait for it to finish; otherwise the run was interrupted and is final"
+
+    @classmethod
+    def advice(cls, result, *, interrupted=False, target_claim=False):
+        text = cls.NEW_RUN if interrupted or result["terminal"] in ("DEFER", "STOPPED") else "No runtime QA or acceptance is implied."
+        if result["code"] == "AUTOPILOT_TARGET_LOCKED" or interrupted and target_claim:
+            text += " " + TargetOwnership.LOCK_GUIDANCE
+        return text
+
+    @classmethod
+    def project(cls, run, store, result, protections, *, interrupted=False, target_released=False):
+        archives, exclusions, selected, gaps, findings = {}, {}, [], {"QUALITY_UNASSESSED", "DEPENDENCIES_AUTHOR_DECLARED"}, []
+        over_budget, ledger, stops = [], None, []
+        completed_gates = {row["evidence"] for row in run["outcomes"]
+                           if row["stage"] == "gate" and row["terminal"] is None}
+        gate_stops = {f"stages/{row['sequence']:05d}-gate": row["code"] for row in run["outcomes"]
+                      if row["stage"] == "gate" and row["terminal"] is not None}
+        def exclude(cid, code, evidence):
+            exclusions.setdefault((cid, code), set()).add(evidence)
+        def collect_gaps(doc):
+            if isinstance(doc, dict):
+                for key, value in doc.items():
+                    if key in ("gaps", "plan_gaps"):
+                        if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+                            raise Stop("AUTOPILOT_REPORT_INVALID")
+                        gaps.update(value)
+                    else:
+                        collect_gaps(value)
+            elif isinstance(doc, list):
+                for value in doc:
+                    collect_gaps(value)
+        for record in run["files"]:
+            rel = record["path"]
+            # Only the coordinator's exact stage outputs, never scratch/orphans.
+            match = re.fullmatch(r"stages/[0-9]{5}-(identify|intake)/(identify|intake)\.json", rel)
+            if match and match[1] == match[2]:
+                for row in _decode(store.read(rel)):
+                    if row["status"] != "IDENTIFIED":
+                        key = (row["file"], row["sha256"], row["status"])
+                        archives.setdefault(key, set()).add(rel)
+            elif re.fullmatch(r"stages/[0-9]{5}-gate/gates/nexus\.[0-9]+\.[0-9]+\.[12]\.json", rel):
+                doc = _decode(store.read(rel))
+                if doc["verdict"] == "EXCLUDE":
+                    cid = rel.rsplit("/", 1)[1].rsplit(".", 2)[0]
+                    if rel in completed_gates:
+                        for code in doc["reasons"]:
+                            exclude(cid, code, rel)
+                    else:
+                        stops.append({"id": cid, "code": gate_stops.get(rel.split("/gates/", 1)[0], result["code"]),
+                                      "gate_reasons": doc["reasons"], "evidence": [rel]})
+            elif re.fullmatch(r"stages/[0-9]{5}-synthesize/a[0-9]+/catalogue\.json", rel):
+                doc = api.toolkit_sibling("autonomy_synth").validate_structure(_decode(store.read(rel)))
+                gaps.update(doc["catalogue"]["gaps"])
+                for row in doc["catalogue"]["excluded"]:
+                    exclude(row["id"], row["code"], rel)
+            elif re.fullmatch(r"stages/[0-9]{5}-resolve/resolution\.json", rel):
+                doc = _decode(store.read(rel))
+                selected, over_budget = doc["selected"], doc["over_budget"]
+            elif re.fullmatch(r"stages/[0-9]{5}-(plan/plan|acquire/manifest|install/receipt)\.json", rel):
+                collect_gaps(_decode(store.read(rel)))
+            elif re.fullmatch(r"stages/[0-9]{5}-audit/report\.json", rel):
+                rep = _stage_report(store.read(rel), "audit-new-trial")
+                findings = copy.deepcopy(rep["findings"] + rep["human_actions"])
+                collect_gaps(rep.get("audit", {}))
+                gaps.update(row["code"] for row in rep["human_actions"])
+        if run["ledger"] is not None:
+            ledger = _decode(store.read(run["ledger"]["resolution"]))["ledger"]
+            for row in ledger["entries"]:
+                exclude(row["mod"], row["reason"], run["ledger"]["resolution"])
+        latest = protections[-1] if protections else {"status": "UNVERIFIED", "baseline_sha256": None, "files": 0}
+        counters = copy.deepcopy(run["counters"])
+        return {"schema": cls.SCHEMA, "run_sha256": run["self_sha256"], "result": copy.deepcopy(result),
+                "finalization": cls.CONDITIONAL, "closure": RunClosure.NAME, "release_proof": RunClosure.RELEASE,
+                "runtime": "NOT_RUN", "honesty": cls.HONESTY, "downloads": cls.DOWNLOADS,
+                "inputs": copy.deepcopy(run["inputs"]), "policy_sha256": run["policy_sha256"],
+                "consent_sha256": run["consent_sha256"], "counters": counters,
+                "counter_semantics": "LOWER_BOUNDS" if interrupted else "PERSISTED",
+                "accounting": (f"at least {counters['network_requests']} requests; bytes of an interrupted attempt unknown"
+                               if interrupted else "Persisted cumulative counters; disk bytes are conservative reservations."),
+                "interrupted": interrupted, "next_action": cls.advice(result, interrupted=interrupted,
+                    target_claim=not target_released and (
+                        any(row["stage"] == "ownership" and row["terminal"] is None for row in run["outcomes"])
+                        or bool(run["active"] and run["active"]["stage"] == "ownership"))),
+                "install_probe": "NOT_RUN", "formal_saves": copy.deepcopy(latest),
+                "protection_observations": copy.deepcopy(protections), "selected": sorted(selected),
+                "excluded_archives": [{"file": f, "sha256": sha, "code": code, "evidence": sorted(refs)}
+                                      for (f, sha, code), refs in sorted(archives.items())],
+                "excluded_candidates": [{"id": cid, "code": code, "evidence": sorted(refs)}
+                                        for (cid, code), refs in sorted(exclusions.items())],
+                "stop_reasons": stops, "ledger": copy.deepcopy(ledger), "over_budget": copy.deepcopy(over_budget),
+                "gaps": sorted(gaps), "audit_findings": findings}
+
+    @classmethod
+    def render(cls, doc):
+        # JSON quoting keeps filenames/codes from becoming executable Markdown/HTML.
+        text = lambda value: json.dumps(value, ensure_ascii=True, sort_keys=True)
+        lines = ["# Autopilot terminal report", "", cls.HONESTY, "", cls.DOWNLOADS + ".", "", cls.CONDITIONAL,
+                 "", "Result: " + text(doc["result"]), "Runtime: NOT_RUN", "Formal saves: " + text(doc["formal_saves"]),
+                 "Policy SHA256: " + doc["policy_sha256"], "Consent SHA256: " + doc["consent_sha256"],
+                 "Counters: " + text(doc["counters"]), doc["accounting"], doc["next_action"],
+                 "", "## Selected", *["    " + text(v) for v in doc["selected"]], "", "## Excluded archives",
+                 *["    " + text(v) for v in doc["excluded_archives"]], "", "## Excluded candidates",
+                 *["    " + text(v) for v in doc["excluded_candidates"]], "", "## Stop reasons",
+                 *["    " + text(v) for v in doc["stop_reasons"]], "", "## Gaps", *["    " + text(v) for v in doc["gaps"]],
+                 "", "## Aggregate budget exceedances", *["    " + text(v) for v in doc["over_budget"]],
+                 "", "## Audit findings", *["    " + text(v) for v in doc["audit_findings"]],
+                 "", "## Protection observations", *["    " + text(v) for v in doc["protection_observations"]]]
+        return ("\n".join(lines) + "\n").encode("utf-8")
+
+    @classmethod
+    def publish(cls, closure, result, protection):
+        j, o = closure.j, closure.o
+        protections = [*j.state["protections"], *[e["protection"] for e in closure.doc["events"]], protection]
+        doc = cls.project(j.state, j.artifacts, result, protections)
+        files = {"report.json": canonical(doc), "REPORT.md": cls.render(doc)}
+        if any(len(raw) > cls.LIMIT for raw in files.values()):
+            raise Stop("AUTOPILOT_REPORT_LIMIT")
+        records = []
+        for name, raw in files.items():
+            o.run_lease.verify()
+            dest, temp = j.root / name, None
+            if api.ni_lookup(dest) != "absent":
+                raise Stop("AUTOPILOT_UNLISTED_FILE")
+            try:
+                with tempfile.NamedTemporaryFile(dir=j.root, prefix=".report-write-", delete=False) as stream:
+                    temp = Path(stream.name)
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                o.run_lease.verify()
+                # Windows non-replacing rename: never adopt/overwrite a report.
+                os.rename(temp, dest)
+            finally:
+                if temp is not None:
+                    temp.unlink(missing_ok=True)
+            if _read_created(dest, cls.LIMIT) != raw:
+                raise Stop("AUTOPILOT_FILE_CHANGED")
+            records.append({"path": name, "sha256": digest(raw), "bytes": len(raw)})
+        return records
+
+    @classmethod
+    def verify(cls, root, run, closure, store):
+        records = closure["reports"]
+        if records is None:
+            if closure["events"][-1]["phase"] == "RUN_RELEASE_INTENT":
+                raise Stop("AUTOPILOT_REPORT_MISSING")
+            return
+        if (not isinstance(records, list) or len(records) != 2
+                or [r.get("path") if isinstance(r, dict) else None for r in records] != ["report.json", "REPORT.md"]):
+            raise Stop("AUTOPILOT_REPORT_INVALID")
+        raw = {}
+        for row in records:
+            if (set(row) != {"path", "sha256", "bytes"} or type(row["bytes"]) is not int
+                    or not 0 < row["bytes"] <= cls.LIMIT or not api.toolkit_sibling("autonomy")._hex(row["sha256"])):
+                raise Stop("AUTOPILOT_REPORT_INVALID")
+            try:
+                value = _read_created(root / row["path"], cls.LIMIT)
+            except OSError:
+                raise Stop("AUTOPILOT_FILE_CHANGED") from None
+            if len(value) != row["bytes"] or digest(value) != row["sha256"]:
+                raise Stop("AUTOPILOT_FILE_CHANGED")
+            raw[row["path"]] = value
+        events = closure["events"]
+        if len(events) == 4 and events[3]["phase"] == "FAILED":
+            # Report bytes are still bound, but the release-intent projection
+            # never became durable. This is incomplete closure, not bad reports.
+            return
+        if len(events) < 4 or events[3]["phase"] != "RUN_RELEASE_INTENT":
+            raise Stop("AUTOPILOT_REPORT_INVALID")
+        expected = cls.project(run, store, events[3]["result"], [*run["protections"], *[e["protection"] for e in events[:4]]])
+        if raw["report.json"] != canonical(expected) or raw["REPORT.md"] != cls.render(expected):
+            raise Stop("AUTOPILOT_REPORT_INVALID")
+
+
+class RunClosure:
+    """Opt-in closure journal; the product-stage journal remains immutable.
+
+    Reserve both metadata slots before first write. Publish release intent while
+    holding the run claim, then rename that exact claim to RELEASE (Windows
+    rename never replaces an existing destination). The inode/bytes at RELEASE
+    plus absence of the claim are the release proof. No write follows release.
+    An intent without that proof is NOT finalized; interruption is not recovery
+    permission. This is a cooperative same-user protocol, like the backend lock.
+    """
+    SCHEMA = "modops.autopilot-closure.v1"
+    NAME = ".modops-autopilot-close.json"
+    RELEASE = ".modops-autopilot-released"
+    LIMIT = 1 << 20
+    RESERVATION = {"path": NAME, "release": RELEASE, "bytes": 2 * LIMIT}
+    PHASES = ("PREPARED", "TARGET_RELEASE_INTENT", "TARGET_RELEASED", "RUN_RELEASE_INTENT")
+
+    @classmethod
+    def reservation(cls, reporting):
+        # Two immutable report files plus their temporary slots, reserved before
+        # the terminal makes run.json/counters immutable. No fresh budget at close.
+        return (dict(cls.RESERVATION, bytes=2 * cls.LIMIT + 4 * TerminalReport.LIMIT, reports=True)
+                if reporting else copy.deepcopy(cls.RESERVATION))
+
+    def __init__(self, owned):
+        self.o, self.j = owned, owned.j
+        self.path, self.head = owned.p.run / self.NAME, None
+        self.doc = None
+
+    @staticmethod
+    def outcome(previous, error=None):
+        result = {k: copy.deepcopy(previous[k]) for k in ("terminal", "exit", "code", "classification")}
+        result.update(_cap_fields(previous["code"], previous.get("details")))
+        # Backend observation exit may be 1 for a DEFER; closure reports the
+        # pipeline exit without rewriting that original observation.
+        result["exit"] = TERMINAL_EXITS[result["terminal"]]
+        if error is None:
+            return result
+        stop = error if isinstance(error, Stop) else Stop("AUTOPILOT_CLOSE_EXCEPTION")
+        if (stop.code, stop.terminal, stop.exit_code) == (result["code"], result["terminal"], result["exit"]):
+            return result  # the already-classified driver refusal is not a new closure outcome
+        facts = {"FORMAL_SAVE_CHANGED": "formal_save_changed", "FORMAL_SAVE_PROTECTION_FAILED": "protection_failed"}
+        safety = frozenset({facts[stop.code]}) if stop.code in facts else frozenset()
+        prior_fact = result["classification"]["reason"].removeprefix("FACT:")
+        if safety and result["code"] == "AUTOPILOT_SAFETY_FACT" and prior_fact in facts.values():
+            safety |= frozenset({prior_fact})
+        if result["terminal"] in FINAL_FAILURES and not safety:
+            return result
+        allowed = (stop.terminal in FINAL_FAILURES or stop.code == stop.terminal and stop.terminal in
+                   ("STOPPED", "CAP_REACHED", "TOOL_MISSING")
+                   or stop.terminal == "DEFER" and stop.code == "NO_OBSERVATION_OWNER_ACTIVE")
+        if safety or not allowed or TERMINAL_EXITS.get(stop.terminal) != stop.exit_code:
+            stop = Stop("AUTOPILOT_SAFETY_FACT" if safety else "AUTOPILOT_CLOSE_EXCEPTION")
+        autonomy = api.toolkit_sibling("autonomy")
+        verdict = autonomy.classify(autonomy.Outcome("closure", stop.exit_code, stop.code, (), safety))
+        return {"terminal": "ROLLBACK_FAILED" if result["terminal"] == "ROLLBACK_FAILED" else stop.terminal,
+                "exit": 5 if result["terminal"] == "ROLLBACK_FAILED" else stop.exit_code, "code": stop.code,
+                "classification": {"kind": verdict.kind, "reason": verdict.reason},
+                **_cap_fields(stop.code, stop.details)}
+
+    @staticmethod
+    def preflight_refusal(run):
+        """Only a single non-safety bootstrap refusal can close unverified."""
+        rows = run["outcomes"]
+        return (len(rows) == 1 and rows[0]["stage"] == "preflight"
+                and rows[0]["terminal"] in ("DEFER", "STOPPED", "CAP_REACHED", "TOOL_MISSING")
+                and rows[0]["code"] != "AUTOPILOT_SAFETY_FACT"
+                and not rows[0]["classification"]["reason"].startswith("FACT:"))
+
+    def protection(self):
+        # No STOP check here: finite completion protection also runs after STOP.
+        fallback = {"status": "UNVERIFIED", "baseline_sha256": None, "files": 0}
+        try:
+            if self.o.preflight_rel is None:
+                if self.preflight_refusal(self.j.state):
+                    # No durable preimage means UNVERIFIED, never PASS. Its
+                    # absence alone is not a safety fact for a refused bootstrap.
+                    return fallback, None
+                raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+            observed = PreflightEvidence.read(self.j.artifacts, self.o.preflight_rel)
+            formal = observed["formal"]
+            fallback.update(baseline_sha256=formal["baseline_sha256"], files=formal["files"])
+            if (observed != self.o.p.observed or observed != PreflightEvidence.observation(self.o.p)
+                    or any(observed[k] != self.j.state[k] for k in ("inputs", "policy_sha256", "consent_sha256"))):
+                raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+            value = self.o.p.completion()
+            RunJournal._completion(lambda: value)
+            if value["baseline_sha256"] != formal["baseline_sha256"] or value["files"] != formal["files"]:
+                raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+            return value, None
+        except Exception as exc:
+            changed = isinstance(exc, Stop) and exc.code == "FORMAL_SAVE_CHANGED"
+            fallback["status"] = "CHANGED" if changed else "UNVERIFIED"
+            return fallback, Stop("FORMAL_SAVE_CHANGED" if changed else "FORMAL_SAVE_PROTECTION_FAILED")
+
+    def publish(self, phase, result, protection):
+        self.o.run_lease.verify()
+        if (_read_created(self.j.root / "run.json", RUN_LIMIT) != self.j._head
+                or _read_created(self.j.root / RUN_MARKER, len(RUN_MARKER_BYTES)) != RUN_MARKER_BYTES):
+            raise Stop("AUTOPILOT_RUN_CHANGED")
+        if self.head is None:
+            if api.ni_lookup(self.path) != "absent":
+                raise Stop("AUTOPILOT_CLOSE_CHANGED")
+        elif _read_created(self.path, self.LIMIT) != self.head:
+            raise Stop("AUTOPILOT_CLOSE_CHANGED")
+        doc = copy.deepcopy(self.doc)
+        doc["events"].append({"phase": phase, "result": result, "protection": protection})
+        doc["self_sha256"] = digest(canonical({k: v for k, v in doc.items() if k != "self_sha256"}))
+        raw = canonical(doc)
+        if len(raw) > self.LIMIT:
+            raise Stop("AUTOPILOT_CLOSE_INVALID")
+        self.validate(doc, self.j.state)
+        self.j._atomic(self.path, raw)
+        self.head, self.doc = raw, doc
+
+    @classmethod
+    def validate(cls, doc, run):
+        syn, autonomy = api.toolkit_sibling("autonomy_synth"), api.toolkit_sibling("autonomy")
+        try:
+            reporting = run["finalization"] == cls.reservation(True)
+            syn.obj(doc, ("schema", "run_sha256", "preflight", "target_lock", "events", "self_sha256") + (("reports",) if reporting else ()))
+            if (run["finalization"] not in (cls.reservation(False), cls.reservation(True)) or run["terminal"] is None or run["active"] is not None
+                    or doc["schema"] != cls.SCHEMA or doc["run_sha256"] != run["self_sha256"]
+                    or doc["self_sha256"] != digest(canonical({k: v for k, v in doc.items() if k != "self_sha256"}))):
+                raise ValueError("closure binding")
+            preflights = [r["evidence"] for r in run["outcomes"] if r["stage"] == "preflight" and r["terminal"] is None]
+            if doc["preflight"] != (preflights[0] if preflights else None):
+                raise ValueError("closure preflight")
+            lock = doc["target_lock"]
+            if lock is not None:
+                syn.obj(lock, ("path", "sha256", "bytes", "identity"))
+                if (lock["path"] != str(Path(run["inputs"]["target"]) / "modops/new-installs" / api.NI_LOCK)
+                        or not autonomy._hex(lock["sha256"]) or type(lock["bytes"]) is not int or not 1 <= lock["bytes"] <= 65536
+                        or not isinstance(lock["identity"], list) or len(lock["identity"]) != 2
+                        or any(type(v) is not int or v < 0 for v in lock["identity"])):
+                    raise ValueError("closure target claim")
+            events = doc["events"]
+            if not isinstance(events, list) or not 1 <= len(events) <= 5:
+                raise ValueError("closure events")
+            prior = cls.outcome(run["outcomes"][-1])
+            for i, event in enumerate(events):
+                syn.obj(event, ("phase", "result", "protection"))
+                phase, result, protection = event["phase"], event["result"], event["protection"]
+                if not (i < 4 and phase == cls.PHASES[i] or phase == "FAILED" and i == len(events) - 1):
+                    raise ValueError("closure order")
+                syn.obj(result, ("terminal", "exit", "code", "classification") + (("details",) if "details" in result else ()))
+                if "details" in result and _cap_fields(result["code"], result["details"]) != {"details": result["details"]}:
+                    raise ValueError("cap details")
+                syn.obj(result["classification"], ("kind", "reason"))
+                if (result["terminal"] not in TERMINAL_EXITS or type(result["exit"]) is not int
+                        or result["exit"] != TERMINAL_EXITS[result["terminal"]]
+                        or not autonomy._match(r"[A-Z][A-Z0-9_]{0,63}", result["code"])
+                        or result["classification"]["kind"] not in ("PASS", "FAIL", "DEFER", "HARD_STOP")
+                        or not isinstance(result["classification"]["reason"], str)
+                        or prior["terminal"] in FINAL_FAILURES and result != prior and not (
+                            result["terminal"] == ("ROLLBACK_FAILED" if prior["terminal"] == "ROLLBACK_FAILED" else "HARD_STOP")
+                            and result["code"] == "AUTOPILOT_SAFETY_FACT" and result["classification"]["kind"] == "HARD_STOP"
+                            and result["classification"]["reason"] in ("FACT:formal_save_changed", "FACT:protection_failed"))
+                        or result["terminal"].startswith("TRIAL_INSTALLED") and result != prior
+                        or result["exit"] == 0 and result != prior
+                        or phase == "FAILED" and result["terminal"] not in FINAL_FAILURES):
+                    raise ValueError("closure outcome")
+                syn.obj(protection, ("status", "baseline_sha256", "files"))
+                if (protection["status"] not in ("PASS", "NOT_CONFIGURED", "CHANGED", "UNVERIFIED")
+                        or type(protection["files"]) is not int or not 0 <= protection["files"] <= 200000
+                        or protection["baseline_sha256"] is not None and not autonomy._hex(protection["baseline_sha256"])
+                        or protection["status"] == "PASS" and protection["baseline_sha256"] is None
+                        or protection["status"] == "NOT_CONFIGURED" and (protection["baseline_sha256"] is not None or protection["files"])
+                        or protection["status"] in ("CHANGED", "UNVERIFIED") and result["terminal"] not in FINAL_FAILURES and not (
+                            protection["status"] == "UNVERIFIED" and doc["preflight"] is None and cls.preflight_refusal(run)
+                            and result["terminal"] in ("DEFER", "STOPPED", "CAP_REACHED", "TOOL_MISSING")
+                            and result["code"] != "AUTOPILOT_SAFETY_FACT" and not result["classification"]["reason"].startswith("FACT:"))
+                        or doc["preflight"] is None and protection != {"status": "UNVERIFIED", "baseline_sha256": None, "files": 0}
+                        or i in (1, 2) and phase != "FAILED" and any(event[k] != events[i - 1][k] for k in ("result", "protection"))):
+                    raise ValueError("closure protection")
+                if result != prior:
+                    reason = result["classification"]["reason"]
+                    facts = frozenset({reason[5:]}) if result["code"] == "AUTOPILOT_SAFETY_FACT" and reason in (
+                        "FACT:formal_save_changed", "FACT:protection_failed") else frozenset()
+                    verdict = autonomy.classify(autonomy.Outcome("closure", result["exit"], result["code"], (), facts))
+                    if (result["classification"] != {"kind": verdict.kind, "reason": verdict.reason}
+                            or not (result["terminal"] in FINAL_FAILURES or result["code"] == result["terminal"] and
+                                    result["terminal"] in ("STOPPED", "CAP_REACHED", "TOOL_MISSING")
+                                    or result["terminal"] == "DEFER" and result["code"] == "NO_OBSERVATION_OWNER_ACTIVE")
+                            or result["code"] == "AUTOPILOT_SAFETY_FACT" and not facts):
+                        raise ValueError("unlisted closure outcome")
+                prior = result
+        except (ValueError, KeyError, TypeError, AttributeError, api.ModopsError):
+            raise Stop("AUTOPILOT_CLOSE_INVALID") from None
+
+    @classmethod
+    def inspect(cls, root, snapshot, policy, inputs):
+        """Read-only finalization verdict; never repairs, claims or replays."""
+        run = RunJournal.inspect(root, snapshot, policy, inputs)
+        root = Path(root).resolve()
+        if run["finalization"] not in (cls.reservation(False), cls.reservation(True)):
+            raise Stop("AUTOPILOT_CLOSE_UNCONFIGURED")
+        if api.ni_lookup(root / cls.NAME) == "absent":
+            return {"finalized": False, "phase": "NOT_STARTED", "runtime": "NOT_RUN",
+                    "terminal": "HARD_STOP", "exit": 1, "code": "AUTOPILOT_CLOSE_INCOMPLETE"}
+        raw = _read_created(root / cls.NAME, cls.LIMIT)
+        doc = _decode(raw)
+        cls.validate(doc, run)
+        store = Artifacts(root, run["files"], run["counters"], policy[1]["caps"], checkpoint=lambda: None, check=lambda: None)
+        if doc["preflight"] is not None:
+            formal = PreflightEvidence.read(store, doc["preflight"])["formal"]
+            for event in doc["events"]:
+                p = event["protection"]
+                if (p["baseline_sha256"] != formal["baseline_sha256"] or p["files"] != formal["files"]
+                        or p["status"] == "PASS" and not formal["configured"]
+                        or p["status"] == "NOT_CONFIGURED" and formal["configured"]):
+                    raise Stop("AUTOPILOT_CLOSE_INVALID")
+        ownership = [r for r in run["outcomes"] if r["stage"] == "ownership" and r["terminal"] is None]
+        if ownership and OwnedSession.read_ownership(store, ownership[0]["evidence"])["target_lock"] != doc["target_lock"]:
+            raise Stop("AUTOPILOT_CLOSE_INVALID")
+        if run["finalization"] == cls.reservation(True):
+            TerminalReport.verify(root, run, doc, store)
+        last = doc["events"][-1]
+        result = dict(copy.deepcopy(last["result"]), finalized=False, phase=last["phase"], runtime="NOT_RUN",
+                      formal_saves=copy.deepcopy(last["protection"]), closure_sha256=digest(raw),
+                      target_released=doc["target_lock"] is None or any(e["phase"] == "TARGET_RELEASED" for e in doc["events"]))
+        proof = root / cls.RELEASE
+        if api.ni_lookup(proof) != "absent":
+            owner = run["run_owner"]
+            if (last["phase"] != "RUN_RELEASE_INTENT" or api.ni_lookup(root / RunOwnership.NAME) != "absent"
+                    or api.ni_file_id(root) != owner["root_identity"] or api.ni_file_id(proof) != owner["identity"]
+                    or digest(_read_created(proof, owner["bytes"])) != owner["sha256"]):
+                raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+            result.update(finalized=True, phase="RELEASED")
+        elif last["phase"] != "FAILED":
+            result.pop("details", None)
+            result.update(terminal="HARD_STOP", exit=1, code="AUTOPILOT_CLOSE_INCOMPLETE",
+                          classification={"kind": "HARD_STOP", "reason": "FACT:intent_ambiguous"})
+        if (_read_created(root / cls.NAME, cls.LIMIT) != raw
+                or _decode(_read_created(root / "run.json", RUN_LIMIT)) != run):
+            raise Stop("AUTOPILOT_RUN_CHANGED")
+        return result
+
+    def boundary_result(self, result, *, observe=False):
+        try:
+            self.o.boundary()
+        except Exception as exc:
+            result = self.outcome(result, exc)
+        # One closure observation, after target release, also covers interference
+        # during release. It runs even after a cooperative STOP/activity refusal.
+        if observe:
+            try:
+                self.o.p.target_activity(self.o.lease, final=True)
+            except Exception as exc:
+                result = self.outcome(result, exc)
+        return result
+
+    def finish(self, *, error=None):
+        o, j = self.o, self.j
+        if (j._broken or j.state["terminal"] is None or j.state["active"] is not None
+                or j.state["finalization"] not in (self.reservation(False), self.reservation(True)) or os.name != "nt"):
+            raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
+        inspected = RunJournal.inspect(j.root, o.p.snapshot, o.p.policy, o.p.inputs)
+        if inspected != _decode(j._head):
+            raise Stop("AUTOPILOT_RUN_CHANGED")
+        held = o.lease is not None and o.lease.phase in ("held", "installing", "installed")
+        lock = ({"path": str(o.lease.path), "sha256": digest(o.lease.raw), "bytes": len(o.lease.raw),
+                 "identity": copy.deepcopy(o.lease.identity)} if held else None)
+        self.doc = {"schema": self.SCHEMA, "run_sha256": inspected["self_sha256"], "preflight": o.preflight_rel,
+                    "target_lock": lock, "events": []}
+        if o.reporting:
+            self.doc["reports"] = None
+        result = self.outcome(inspected["outcomes"][-1], error)
+        protection, failed = self.protection()
+        result = self.outcome(result, failed)
+        try:
+            # STOP/activity/byte checks can change a provisional audit result,
+            # but never prevent completion hashing or verified lock release.
+            result = self.boundary_result(result)
+            self.publish("PREPARED", result, protection)
+            self.publish("TARGET_RELEASE_INTENT", result, protection)
+            if held:
+                o.lease.release()
+            self.publish("TARGET_RELEASED", result, protection)
+            protection, failed = self.protection()  # include interference during release
+            result = self.outcome(result, failed)
+            result = self.boundary_result(result, observe=True)
+            if o.reporting:
+                self.doc["reports"] = TerminalReport.publish(self, result, protection)
+            self.publish("RUN_RELEASE_INTENT", result, protection)
+            o.run_lease.verify()
+            proof = j.root / self.RELEASE
+            if api.ni_lookup(proof) != "absent":
+                raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+            # Atomic, NO replacement on Windows. The claim itself becomes the
+            # receipt; there is no unowned post-release write or extra copy.
+            os.rename(o.run_lease.path, proof)
+            o.run_lease.phase = "released"
+        except Exception as exc:
+            # If ownership is gone or journal bytes drifted, even failure writes
+            # are prohibited. Preserve the incomplete intent for inspection.
+            o.run_lease.verify()
+            result = self.outcome(result, Stop("AUTOPILOT_RELEASE_FAILED"))
+            self.publish("FAILED", result, protection)
+            raise exc
+        result = self.inspect(j.root, o.p.snapshot, o.p.policy, o.p.inputs)
+        if not result["finalized"]:
+            raise Stop("AUTOPILOT_RELEASE_FAILED")
+        return result
+
+
+class ResumeInspection:
+    """Read-only historical inspection; the legacy name grants no execution.
+
+    No lock reclamation, stage replay or install probe. Interruptions are final;
+    even a clean boundary is status only and requires a new run to do more work.
+    """
+    DEFER_CODES = frozenset({"NO_OBSERVATION_OWNER_ACTIVE", "TOOLS_RUNNING", "LOOKUP_FAILED",
+                             "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED"})
+
+    @staticmethod
+    def store(root, run, policy):
+        def refuse():
+            raise Stop("AUTOPILOT_INSPECTION_ONLY")
+        return Artifacts(root, run["files"], run["counters"], policy[1]["caps"], checkpoint=refuse, check=lambda: None)
+
+    @classmethod
+    def inspect(cls, root, snapshot, policy, inputs):
+        run = RunJournal.inspect(root, snapshot, policy, inputs)
+        root = Path(root).resolve()
+        def decision(action, code, *, interrupted=False, closure=None):
+            terminal = "HARD_STOP_INTERRUPTED" if interrupted else "HARD_STOP"
+            autonomy = api.toolkit_sibling("autonomy")
+            facts = frozenset({"intent_ambiguous"}) if interrupted else frozenset()
+            verdict = autonomy.classify(autonomy.Outcome("status", 1, code, (), facts))
+            value = {"terminal": terminal, "exit": 1, "code": code,
+                     "classification": {"kind": verdict.kind, "reason": verdict.reason}}
+            # No fresh protection claim during read-only refusal. Retain all old
+            # observations, explicitly followed by UNVERIFIED current protection.
+            protections = copy.deepcopy(run["protections"])
+            if closure is not None and "formal_saves" in closure:
+                protections.append(copy.deepcopy(closure["formal_saves"]))
+            prior = protections[-1] if protections else {}
+            protections.append({"status": "UNVERIFIED", "baseline_sha256": prior.get("baseline_sha256"), "files": prior.get("files", 0)})
+            report = TerminalReport.project(run, cls.store(root, run, policy), value, protections, interrupted=interrupted,
+                                            target_released=bool(closure and closure.get("target_released")))
+            if interrupted and api.ni_lookup(root / RunOwnership.NAME) != "absent":
+                report["next_action"] = TerminalReport.CLAIM_CAVEAT + ". " + report["next_action"]
+            advice = report["next_action"] if interrupted else TerminalReport.advice(dict(closure or value, terminal="DEFER"))
+            return dict(value, action=action, eligible=False, finalized=False, runtime="NOT_RUN", report=report, next_action=advice,
+                        recorded_terminal=closure["terminal"] if closure else run["terminal"],
+                        run_sha256=run["self_sha256"], counters=copy.deepcopy(run["counters"]))
+        # This precedes closure/target access and applies to EVERY stage, including
+        # the old nominally replay-safe ones and install-probe itself.
+        if run["active"] is not None or run["terminal"] is None:
+            return decision("FINAL", "HARD_STOP_INTERRUPTED", interrupted=True)
+        closure = RunClosure.inspect(root, snapshot, policy, inputs)
+        if not closure["finalized"]:
+            return decision("FINAL", "HARD_STOP_INTERRUPTED", interrupted=True, closure=closure)
+        if run["terminal"] not in ("DEFER", "STOPPED"):
+            return decision("FINAL", "AUTOPILOT_FINAL", closure=closure)
+        last = run["outcomes"][-1]
+        if not (run["terminal"] == "STOPPED" and last["code"] == "STOPPED"
+                or run["terminal"] == "DEFER" and last["code"] in cls.DEFER_CODES):
+            return decision("FINAL", "AUTOPILOT_FINAL", closure=closure)
+        if (closure["terminal"], closure["code"]) != (run["terminal"], last["code"]):
+            return decision("FINAL", "AUTOPILOT_FINAL", closure=closure)
+        if run["counters"]["attempts"] >= policy[1]["caps"]["attempts"]:
+            return decision("REFUSE", "CAP_REACHED", closure=closure)
+        # Historical clean-boundary classification only; never execution permission.
+        return {"action": "CLEAN_BOUNDARY", "eligible": True, "authorizes_execution": False,
+                "run_sha256": run["self_sha256"], "terminal": run["terminal"],
+                "counters": copy.deepcopy(run["counters"]), "closure": closure}
+
+def summary_destination(preflight, text):
+    """Optional redacted CLI summary, never a second copy of private run evidence.
+
+    Reuse the install/audit destination guard and exclusive creation. Existing
+    runs and preflight refusals never reach this function or any report writer.
+    """
+    path = checked_path(text, directory=False, absent=True)
+    if path == preflight.run / "report.json":
+        return None  # the canonical closure-bound JSON is already published
+    def validate():
+        plain_chain(path.parent)
+        if api.ni_lookup(path) != "absent":
+            raise Stop("AUTOPILOT_REPORT_EXISTS")
+        args = api.argparse.Namespace(report=str(path))
+        protected = [("run", preflight.run), ("target", preflight.target), *preflight.protected]
+        roots = api.ni_named_roots([("report", path), *protected])
+        api.ni_report_guard(args, "AUTOPILOT", roots, protected, [])
+    validate()
+    def publish(result):
+        raw = canonical({"schema": "modops.autopilot-summary.v1", "honesty": TerminalReport.HONESTY,
+                         **{k: result[k] for k in ("terminal", "exit", "code", "runtime", "finalized")}})
+        if len(raw) > 4096:
+            raise Stop("AUTOPILOT_REPORT_LIMIT")
+        validate()
+        with api.ni_create(path) as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if _read_created(path, 4096) != raw:
+            raise Stop("AUTOPILOT_FILE_CHANGED")
+    return publish
+
+
+def run_downloads(run, downloads, target, trial, runtime, *, report=None, **test_seams):
+    """Fresh execution or read-only status of an existing marked run. No resume.
+
+    Fresh reports are closure-bound; no finalized result precedes verified release.
+    Refusals and existing-run status write nothing, including their in-memory
+    interruption report. No claim is reclaimed and no install probe is run.
+    """
+    owned, summary, existing = None, None, False
+    try:
+        root = checked_path(run, absent=True)
+        if api.ni_lookup(root / RUN_MARKER) != "absent":
+            existing = True
+            autonomy = api.toolkit_sibling("autonomy")
+            snapshot = autonomy.status()
+            toolkit = checked_path(Path(autonomy.__file__).resolve().parents[1])
+            policy = autonomy.load_policy(toolkit / autonomy.POLICY_PATH)
+            inputs = {"downloads": str(checked_path(downloads)), "target": str(checked_path(target)),
+                      "trial": trial, "runtime": runtime}
+            decision = ResumeInspection.inspect(root, snapshot, policy, inputs)
+            if decision.get("code") == "HARD_STOP_INTERRUPTED":
+                return decision
+            recorded = decision.get("recorded_terminal", decision["terminal"])
+            return {"finalized": False, "phase": "EXISTING", "terminal": recorded,
+                    "recorded_terminal": recorded, "exit": 3, "code": "AUTOPILOT_RUN_EXISTS",
+                    "runtime": "NOT_RUN", "report_path": str(root / "REPORT.md"),
+                    "next_action": decision.get("next_action", TerminalReport.advice(dict(decision.get("closure", {"code": "AUTOPILOT_RUN_EXISTS"}), terminal="DEFER")))}
+        owned = OwnedSession(run, downloads, target, trial, runtime, durable_close=True, reporting=True)
+        if report is not None:
+            summary = summary_destination(owned.p, report)
+        with owned:
+            if summary is not None:
+                try:
+                    owned.j.artifacts.charge(4096)  # bounded optional output, reserved before product dispatch
+                except Exception as exc:
+                    raise owned.j.seal(exc, completion_check=owned.completion) from exc
+            owned.driver(**test_seams).run()
+    except Exception as exc:
+        if owned is None or not owned.closed or owned.result is None:
+            stop = exc if isinstance(exc, Stop) else Stop(getattr(exc, "code", "AUTOPILOT_STAGE_EXCEPTION"))
+            advice = TerminalReport.NEW_RUN if stop.terminal in ("DEFER", "STOPPED") else None
+            if not existing and (owned is None or owned.j is None):
+                start = "Nothing was written" if owned is None or owned.run_lease.phase == "new" else "No run was started"
+                advice = {"DEFER": start + "; resolve the refusal (close MO2, the game and tools), then run again; the same empty --run may be reused.",
+                          "STOPPED": start + "; clear the requested STOP (<run>/STOP or the launcher's autopilot.stop), then run again; the same empty --run may be reused."}.get(stop.terminal)
+            return {"finalized": False, "phase": "REFUSED", "terminal": stop.terminal, "exit": stop.exit_code,
+                    "code": stop.code, "runtime": "NOT_RUN", "details": stop.details, "next_action": advice}
+    result = dict(owned.result, report_path=str(owned.p.run / "REPORT.md"))
+    if summary is not None and result["finalized"]:
+        try:
+            summary(result)
+        except Exception as exc:
+            # Optional output cannot replace the verified, finalized run result.
+            result.update(summary="NOT_WRITTEN", summary_error=(exc.code if isinstance(exc, Stop)
+                          else "AUTOPILOT_REPORT_WRITE_FAILED"))
+    if result["terminal"] in ("DEFER", "STOPPED"):
+        result["next_action"] = TerminalReport.advice(result)
+    return result
+
+
+class OwnedSession:
+    """Fresh, guarded bootstrap and lease scope for the downloads entry.
+
+    Use as a context manager, then construct driver() inside it. The driver audit
+    result is provisional until scope exit succeeds. durable_close opts into the
+    reserved RunClosure protocol used by run_downloads; legacy compositions remain
+    provisional. reporting adds immutable closure-bound reports. No orphan
+    recovery or execution resume exists. BaseException retains both claims and
+    the active intent; R5 forbids replay and reports a final interrupted refusal.
+    """
+    SCHEMA = "modops.autopilot-owned.v1"
+
+    def __init__(self, run, downloads, target, trial, runtime, *, durable_close=False, reporting=False):
+        # Exactly one real snapshot, with no caller-supplied authorization/guards.
+        if type(durable_close) is not bool or type(reporting) is not bool or reporting and not durable_close:
+            raise Stop("AUTOPILOT_INPUT_INVALID")
+        self.reporting = reporting
+        self.durable_close, self.result, self._closure_started = durable_close, None, False
+        self.p = DownloadsPreflight.inspect(run, downloads, target, trial, runtime)
+        self.run_lease = RunOwnership(self.p)
+        self.j, self.lease, self.preflight_rel, self.ownership_rel = None, None, None, None
+        self.started, self.closed = False, False
+
+    def __enter__(self):
+        if self.started or self.closed:
+            raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
+        self.started = True
+        try:
+            self.bindings()
+            # Include closure's reusable metadata slots BEFORE even the run claim.
+            if self.durable_close and (os.name != "nt" or 2 * RUN_LIMIT + len(RUN_MARKER_BYTES)
+                    + len(self.run_lease.raw) + RunClosure.reservation(self.reporting)["bytes"] > self.p.policy[1]["caps"]["disk_bytes"]):
+                raise Stop("AUTOPILOT_PLATFORM_UNQUALIFIED" if os.name != "nt" else "CAP_REACHED",
+                           "HARD_STOP" if os.name != "nt" else "CAP_REACHED", 1 if os.name != "nt" else 3)
+            self.run_lease.acquire()
+            self.j = RunJournal.create(self.p.run, self.p.snapshot, self.p.policy, self.p.inputs,
+                                       preflight=self.p.before_mutation, check=self.check, ownership=self.run_lease,
+                                       finalization=self.durable_close, reporting=self.reporting)
+            self.j.perform("preflight", lambda prefix: PreflightEvidence.publish(self.p, self.j.artifacts, prefix),
+                           completion_check=self.p.completion)
+            self.preflight_rel = self.j.state["outcomes"][-1]["evidence"]
+            self.lease = TargetOwnership(self.p, self.j.artifacts)
+            def claim(prefix):
+                self.before_mutation()
+                self.lease.acquire()
+                rel = prefix + "/ownership.json"
+                self.j.artifacts.json(rel, {"schema": self.SCHEMA, "preflight": self.preflight_rel,
+                    "run_owner": self.run_lease.binding(), "target_containers": self.target_containers(),
+                    "target_lock": {"path": str(self.lease.path),
+                        "sha256": digest(self.lease.raw), "bytes": len(self.lease.raw), "identity": self.lease.identity}}, "ownership")
+                return rel
+            self.j.perform("ownership", claim, inputs=[self.preflight_rel], completion_check=self.completion)
+            self.ownership_rel = self.j.state["outcomes"][-1]["evidence"]
+            self.bootstrap_files = copy.deepcopy(self.j.state["files"])
+            return self
+        except Exception as exc:
+            # Terminal observations remain immutable. A close error is never
+            # suppressed to return a successful driver result.
+            self.close(error=exc)
+            raise
+
+    @classmethod
+    def read_ownership(cls, artifacts, rel):
+        doc = _decode(artifacts.read(rel))
+        syn = api.toolkit_sibling("autonomy_synth")
+        try:
+            syn.obj(doc, ("schema", "preflight", "run_owner", "target_lock", "target_containers"))
+            if doc["schema"] != cls.SCHEMA:
+                raise ValueError("owned schema")
+            preflight = PreflightEvidence.read(artifacts, doc["preflight"])
+            owner, lock = doc["run_owner"], doc["target_lock"]
+            containers = doc["target_containers"]
+            if (not isinstance(containers, dict) or not set(containers) <= {"modops", "modops/new-installs"}
+                    or any(not isinstance(v, list) or len(v) != 2 or any(type(n) is not int or n < 0 for n in v)
+                           for v in containers.values())):
+                raise ValueError("owned target containers")
+            syn.obj(owner, ("path", "sha256", "bytes", "identity", "root_identity"))
+            syn.obj(lock, ("path", "sha256", "bytes", "identity"))
+            if (owner["path"] != RunOwnership.NAME or lock["path"] != str(Path(preflight["inputs"]["target"]) / "modops/new-installs" / api.NI_LOCK)):
+                raise ValueError("owned paths")
+            for row in (owner, lock):
+                if (not api.toolkit_sibling("autonomy")._hex(row["sha256"]) or type(row["bytes"]) is not int
+                        or not 1 <= row["bytes"] <= 65536 or not isinstance(row["identity"], list) or len(row["identity"]) != 2
+                        or any(type(v) is not int or v < 0 for v in row["identity"])):
+                    raise ValueError("owned identity")
+            if (not isinstance(owner["root_identity"], list) or len(owner["root_identity"]) != 2
+                    or any(type(v) is not int or v < 0 for v in owner["root_identity"])):
+                raise ValueError("owned root")
+        except (ValueError, KeyError, TypeError, api.ModopsError):
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
+        return doc
+
+    def check(self):
+        self.run_lease.verify()
+        if self.lease is not None and self.lease.phase in ("held", "installing", "installed"):
+            self.lease.check()  # includes p.check, then the target-folder observation
+        else:
+            self.p.check()
+
+    def target_containers(self):
+        return {rel: self.lease.parents[str(self.p.target / rel)] for rel in sorted(self.lease.created_dirs)}
+
+    def bindings(self):
+        autonomy = api.toolkit_sibling("autonomy")
+        if (autonomy.load_policy(self.p.toolkit / autonomy.POLICY_PATH)[0] != self.p.policy[0]
+                or autonomy.load_consent(None)["consent_sha256"] != self.p.snapshot["consent_sha256"]
+                or default_plugin_slots(self.p.game_data, self.p.tick) != self.p.defaults):
+            raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        with offline_seven_zip():
+            pass
+
+    def boundary(self):
+        self.check()
+        self.bindings()
+
+    def before_mutation(self):
+        self.boundary()
+        if self.preflight_rel is None:
+            raise Stop("AUTOPILOT_GUARD_MISSING")
+        return self.j.protect(self.p, self.preflight_rel)
+
+    def completion(self):
+        return self.j.protect(self.p, self.preflight_rel, final=True)
+
+    def driver(self, *, query_once=None, wait=None, runner=None, main=None):
+        if self.j is None or self.ownership_rel is None or self.closed:
+            raise Stop("AUTOPILOT_GUARD_MISSING")
+        return DownloadsDriver(self.j, self.p.policy, self.p.game_data, before_mutation=self.before_mutation,
+            owner_active=self.p.owner_active, completion_check=self.completion, bootstrap=self,
+            query_once=query_once, wait=wait, runner=runner, main=main)
+
+    def admit(self, driver):
+        # This exact in-memory bootstrap only. A token/path on its own is NOT a
+        # restart permission, and no old hardware/identify edge may be skipped.
+        if (self.closed or driver.j is not self.j or driver.before_mutation != self.before_mutation
+                or driver.owner_active != self.p.owner_active or driver.completion_check != self.completion
+                or driver.game_data != self.p.game_data or self.j.state["active"] is not None
+                or self.j.state["terminal"] is not None or self.j.state["files"] != self.bootstrap_files
+                or [(r["stage"], r["evidence"], r["terminal"]) for r in self.j.state["outcomes"]] !=
+                   [("preflight", self.preflight_rel, None), ("ownership", self.ownership_rel, None)]):
+            raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
+    def verify_bootstrap(self):
+        doc = self.read_ownership(self.j.artifacts, self.ownership_rel)
+        self.check()
+        if (doc["run_owner"] != self.run_lease.binding() or doc["target_containers"] != self.target_containers()
+                or doc["target_lock"]["sha256"] != digest(self.lease.raw)
+                or doc["target_lock"]["identity"] != self.lease.identity or self.lease.phase != "held"):
+            raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+
+    def installer_scope(self, trial, prefix):
+        def bound(value):
+            value["root"] = str(value["root"])
+            self.j.artifacts.json(prefix + "/target-scope.json", {"schema": "modops.autopilot-target-scope.v1",
+                "ownership": self.ownership_rel, "preflight": self.preflight_rel, "trial": value}, "install")
+        return self.lease.installer_scope(trial, on_bound=bound)
+
+    def close(self, *, error=None):
+        if self.closed:
+            return
+        if self.durable_close and self.j is not None:
+            if self._closure_started:
+                raise Stop("AUTOPILOT_CLOSE_CHANGED")
+            self._closure_started = True
+            self.result = RunClosure(self).finish(error=error)
+            self.closed = True
+            return
+        # No PID reclamation or best-effort removal. A partial/foreign claim is
+        # retained; an error here blocks the caller from accepting a result.
+        if self.lease is not None and self.lease.phase in ("held", "installing", "installed"):
+            self.lease.release()
+        if self.run_lease.phase == "held":
+            self.run_lease.release()
+        self.closed = True
+
+    def __exit__(self, kind, value, tb):
+        if kind is not None and not issubclass(kind, Exception):
+            return False  # actual interruption: preserve claims/active, do not pretend closure
+        if self.durable_close and self._closure_started:
+            return False  # preserve the first closure failure; never implicitly retry it
+        self.close(error=value)
+        return False
+
+
+class DownloadsDriver:
+    """Ordered fresh-run driver with durable edges, NOT a production entry point.
+
+    Requires the caller's already-owned/preflighted journal, game Data and guards.
+    OwnedSession supplies the exact guarded fresh bootstrap; bare compatibility
+    callers still need their own guards. run_downloads owns final reporting.
+    No resume is provided. A test callback is not authorization. Re-entry refuses.
+    """
+    def __init__(self, journal, policy, game_data, *, before_mutation, owner_active,
+                 query_once=None, wait=None, runner=None, main=None, completion_check=None, bootstrap=None):
+        if (not isinstance(journal, RunJournal) or not callable(before_mutation) or not callable(owner_active)
+                or completion_check is not None and not callable(completion_check)):
+            raise Stop("AUTOPILOT_GUARD_MISSING")
+        self.j, self.a = journal, journal.artifacts
+        self.policy = api.toolkit_sibling("autonomy_synth").bound(policy)
+        if (digest(self.policy[0]) != journal.state["policy_sha256"] or self.policy[1]["caps"] != journal.caps):
+            raise Stop("AUTOPILOT_POLICY_MISMATCH")
+        self.inputs = copy.deepcopy(journal.state["inputs"])
+        self.game_data = Path(game_data)
+        self.before_mutation, self.owner_active = before_mutation, owner_active
+        self.adapter = NexusAdapter(self.a, query_once=query_once, wait=wait)
+        self.runner, self.main, self.completion_check = runner, main, completion_check
+        self.bootstrap = bootstrap
+
+    def stage(self, name, operation, *, inputs=(), validate=None, expected_install=None):
+        if self.bootstrap is not None:
+            self.bootstrap.check()
+        evidence = None
+        def guarded(prefix):
+            nonlocal evidence
+            if self.bootstrap is not None:
+                self.bootstrap.boundary()
+            evidence = operation(prefix)
+            if self.bootstrap is not None:
+                self.bootstrap.boundary()
+            return evidence
+        def postvalidate(out):
+            if validate is not None:
+                validate(dict(out, evidence=evidence))
+        out = self.j.perform(name, guarded, inputs=inputs, validate=postvalidate,
+                             owner_active=self.owner_active, expected_install=expected_install, completion_check=self.completion_check)
+        return out, self.j.state["outcomes"][-1]["evidence"]
+
+    def document(self, rel):
+        return _decode(self.a.read(rel))
+
+    def run(self):
+        j, a = self.j, self.a
+        if j._broken:
+            raise Stop("AUTOPILOT_JOURNAL_UNUSABLE")
+        if j.state["terminal"] is not None:
+            raise Stop("AUTOPILOT_FINAL")
+        if self.bootstrap is not None:
+            self.bootstrap.admit(self)
+        elif j.state["active"] is not None or j.state["outcomes"] or a.files:
+            raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")  # not an implicit restart/resume
+        try:
+            if self.bootstrap is not None:
+                self.bootstrap.verify_bootstrap()
+            return self._run()
+        except Exception as exc:
+            if j._broken or j.state["terminal"] is not None or j.state["active"] is not None:
+                raise
+            raise j.seal(exc, completion_check=self.completion_check) from exc
+
+    def _run(self):
+        j, a = self.j, self.a
+        target, runtime = self.inputs["target"], self.inputs["runtime"]
+        captured_on, pins = j.state["captured_on"], self.policy[1]["owner_pins"]
+        _, hw_command = self.stage("hardware", lambda prefix: planning_command(
+            a, "hardware", ["--mo2", target], prefix, prefix + "/hardware.json", main=self.main))
+        hardware_rel = self.document(hw_command)["artifact"]
+
+        def identify(prefix):
+            owner_pins(pins)
+            identify_downloads(self.inputs["downloads"], self.adapter, a, prefix)
+            return prefix + "/identify.json"
+        _, identified_rel = self.stage("identify", identify)
+        capture_paths = {}
+        for mid in sorted({r["mod_id"] for r in self.document(identified_rel) if r["status"] == "IDENTIFIED"}):
+            def capture_one(prefix):
+                rel = f"{prefix}/captures/{mid}.json"
+                capture_mod(mid, self.adapter, a, rel)
+                return rel
+            _, capture_paths[mid] = self.stage("capture", capture_one, inputs=[identified_rel])
+        def intake(prefix):
+            intake_downloads(self.document(identified_rel), self.adapter, a, prefix, captured_on, pins,
+                             captures={mid: self.document(rel) for mid, rel in capture_paths.items()})
+            return prefix + "/intake.json"
+        _, intake_rel = self.stage("intake", intake, inputs=[identified_rel, *capture_paths.values()])
+        candidate_edges = []
+        for row in self.document(intake_rel):
+            if row["status"] != "IDENTIFIED":
+                continue
+            cid = row["intake"]["id"]
+            def quarantine(prefix):
+                qpath = quarantine_copy(row, a, before_mutation=self.before_mutation)
+                rel = prefix + "/quarantine.json"
+                marker = qpath.parent / api.toolkit_sibling("autonomy_supply").MARKER
+                a.json(rel, {"schema": "modops.autopilot-quarantine.v1", "candidate": cid,
+                             "archive": qpath.relative_to(a.root).as_posix(), "marker": marker.relative_to(a.root).as_posix(),
+                             **{k: row[k] for k in ("sha256", "md5", "size")}}, "quarantine")
+                return rel
+            _, quarantine_rel = self.stage("quarantine", quarantine, inputs=[intake_rel])
+            gate_rel = None
+            for pass_no in (1, 2):
+                def gate_one(prefix):
+                    # The copy is disposable, but each pass rechecks its identity;
+                    # do not use a cached success to skip a missing/changed copy.
+                    internal_outcome(a, "quarantine", quarantine_rel)
+                    gate_pass(row, self.adapter, a, prefix, self.policy, pass_no, runner=self.runner)
+                    return f"{prefix}/gates/{cid}.{pass_no}.json"
+                _, gate_rel = self.stage("gate", gate_one, inputs=[intake_rel, quarantine_rel] + ([gate_rel] if gate_rel else []))
+                if self.document(gate_rel)["verdict"] == "EXCLUDE":
+                    break
+            def facts(prefix):
+                inspect_facts(row, self.document(gate_rel), a, prefix, self.policy, runtime)
+                return f"{prefix}/archive-facts/{cid}.json"
+            _, facts_rel = self.stage("facts", facts, inputs=[intake_rel, gate_rel])
+            candidate_edges.append((cid, gate_rel, facts_rel))
+
+        def candidates():
+            rows = {r["intake"]["id"]: r for r in self.document(intake_rel) if r["status"] == "IDENTIFIED"}
+            return ([{"id": cid, "intake": rows[cid]["intake"], "gate": self.document(g), "archive_facts": self.document(f)}
+                     for cid, g, f in candidate_edges], {cid: rows[cid]["requirements"] for cid in rows})
+        synth_inputs = [hardware_rel, intake_rel, *[p for _, g, f in candidate_edges for p in (g, f)]]
+        def synthesize_first(prefix):
+            values, requirements = candidates()
+            if not values:
+                raise Stop("NOTHING_ELIGIBLE", "NOTHING_ELIGIBLE", 3)
+            defaults = default_plugin_slots(self.game_data, a.check)
+            req = planning_request(self.document(hardware_rel), self.policy, a.counters, defaults, runtime, [c["id"] for c in values])
+            attempt = a.attempt()
+            a.json(f"{prefix}/a{attempt}/default-plugins.json", defaults, "request")
+            synthesize_attempt(a, attempt, req, values, requirements, self.policy, captured_on, namespace=prefix)
+            return f"{prefix}/a{attempt}/catalogue.json"
+        _, first_rel = self.stage("synthesize", synthesize_first, inputs=synth_inputs)
+        first_prefix = first_rel.rsplit("/", 1)[0]
+        request_rel = first_prefix + "/request.json"
+        def resolve(prefix):
+            resolve_candidates(a, self.document(first_rel), self.document(request_rel), pins, prefix,
+                               on_update=j.bind_resolution, stop_on_terminal=False)
+            return prefix + "/resolution.json"
+        _, resolution_rel = self.stage("resolve", resolve, inputs=[first_rel, request_rel])
+
+        def synthesize_second(prefix):
+            values, requirements = candidates()
+            req = dict(self.document(request_rel), exact_selection=self.document(resolution_rel)["selected"])
+            attempt = a.attempt()
+            synthesize_attempt(a, attempt, req, values, requirements, self.policy, captured_on, namespace=prefix)
+            return f"{prefix}/a{attempt}/catalogue.json"
+        def stable(out):
+            def normalized(doc):
+                value = copy.deepcopy(doc)
+                for key in ("id", "facts_sha256"):
+                    value["catalogue"].pop(key)
+                return canonical(value)
+            if normalized(out["document"]) != normalized(self.document(first_rel)):
+                raise Stop("AUTOPILOT_SYNTHESIS_CHANGED")
+        _, second_rel = self.stage("synthesize", synthesize_second,
+                                   inputs=[*synth_inputs, first_rel, request_rel, resolution_rel], validate=stable)
+        second_prefix = second_rel.rsplit("/", 1)[0]
+        # The plan keeps the established sibling layout required by TrialStages.
+        # Copy exact listed input bytes INTO its new intent namespace, rather
+        # than allowing a command to publish outside its active stage prefix.
+        plan_sources = self.document(second_prefix + "/facts.json")["sources"]
+        plan_inputs = [second_prefix + "/" + n for n in ("request.json", "facts.json", "catalogue.json")]
+        plan_inputs += [second_prefix + "/sources/" + s["file"] for s in plan_sources]
+        trial = None
+        def plan(prefix):
+            for rel in plan_inputs:
+                a.put(prefix + rel[len(second_prefix):], a.read(rel), "plan")
+            args = ["--candidates", str(a.path(prefix + "/catalogue.json")),
+                    "--request", str(a.path(prefix + "/request.json")), "--hardware", str(a.path(hardware_rel)),
+                    "--facts", str(a.path(prefix + "/facts.json")), "--sources", str(a.path(prefix + "/sources/anchor").parent),
+                    "--target-mo2", target]
+            return planning_command(a, "plan", args, prefix, prefix + "/plan.json", main=self.main)
+        def selected(out):
+            nonlocal trial
+            doc, wanted = out["document"], self.document(resolution_rel)["selected"]
+            order, chosen = doc.get("install_order"), doc.get("selected")
+            if (not isinstance(order, list) or len(order) != len(set(order)) or set(order) != set(wanted)
+                    or not isinstance(chosen, list) or [r.get("id") for r in chosen] != order):
+                raise Stop("AUTOPILOT_SELECTION_CHANGED")
+            trial = TrialStages(a, self.document(out["evidence"])["artifact"], hardware_rel, target, self.inputs["trial"],
+                                self.policy, before_mutation=self.before_mutation, owner_active=self.owner_active)
+        self.stage("plan", plan, inputs=[hardware_rel, resolution_rel, *plan_inputs], validate=selected)
+        bound_inputs = [*trial.paths.values(), *[trial.sources + "/" + s["file"] for s in plan_sources]]
+        _, acquired = self.stage("acquire", lambda prefix: trial.acquire(prefix, main=self.main)["outcome"], inputs=bound_inputs)
+        manifest_rel = self.document(acquired)["artifact"]
+        def install(prefix):
+            scope = self.bootstrap.installer_scope(trial, prefix) if self.bootstrap is not None else contextlib.nullcontext()
+            with scope:
+                observe = (lambda: self.bootstrap.p.target_activity(self.bootstrap.lease, deadline=self.j._deadline)) if self.bootstrap is not None else None
+                return trial.install_trial(manifest_rel, prefix, main=self.main, observe_target=observe)["outcome"]
+        _, installed = self.stage("install", install, inputs=[*bound_inputs, manifest_rel], expected_install=trial.install)
+        receipt_rel = self.document(installed)["artifact"]
+        audited, _ = self.stage("audit", lambda prefix: trial.audit(receipt_rel, prefix, main=self.main)["outcome"],
+                                inputs=[*bound_inputs, manifest_rel, receipt_rel])
+        return {"terminal": audited["terminal"], "exit": TERMINAL_EXITS[audited["terminal"]],
+                "plan": trial.paths["plan"], "manifest": manifest_rel, "receipt": receipt_rel,
+                "intake": intake_rel, "resolution": resolution_rel}
