@@ -738,7 +738,7 @@ class UnchangedCodeTests(unittest.TestCase):
     )
     # S3-3b R6 product integration: remove only these exact new parser lines; retain the historical main pin.
     ADDED_AUTOPILOT = (
-        '    p = sub.add_parser("autopilot", allow_abbrev=False, help="downloads-only trial autopilot; disabled until owner amendment and user consent; no resume")\n',
+        '    p = sub.add_parser("autopilot", allow_abbrev=False, help="downloads-only trial autopilot; off until the owner enables it in the policy and the user consents; no resume")\n',
         '    p.add_argument("--run", required=True); p.add_argument("--downloads", required=True); p.add_argument("--target-mo2", required=True); p.add_argument("--trial", required=True)\n',
         '    p.add_argument("--runtime", default=version_text(RUNTIME_1_7_104), help="game runtime (default 1.7.104; specify your target version)")\n',
         '    p.add_argument("--report", default=argparse.SUPPRESS, help="optional new redacted JSON summary outside protected roots; full reports stay in --run")\n',

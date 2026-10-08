@@ -21,7 +21,10 @@ import autonomy as a
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
 # PLAN-R3 (autonomy-s1b-20261007): v2 replaces v1; retain the authoritative literal comparison and CI pin.
-DEFAULT_SHA256 = "4285ee4f6444d6db47345519c0b094ce1d2144488dbc43302352b1d06a9c07d9"
+# Owner approval of the S0 amendment (2026-10-08, autonomy-programme-20261006/OWNER-APPROVAL-S0.md) binds
+# owner_amendment.sha256 to the committed AGENTS.md section; nothing else in the literal changes.
+DEFAULT_SHA256 = "cf28ceecc52de6709f45b15391e567f332c56f63981329be7d4f63be8542cb8e"
+AMENDMENT_SHA256 = "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd442a85b5"
 # The literal consent statements of PLAN-R5 P3-5 (S1 code review P3-2); an edit makes recorded consents stale.
 STATEMENT_SHA256 = {
     # autonomy-s1b-20261007/PLAN-R3.md P3-h supersedes the R5 and R2 autopilot literals.
@@ -76,7 +79,10 @@ class PolicyTests(TempCase):
         plan = ROOT / "private-evidence/reviews/autonomy-s1b-20261007/PLAN-R3.md"
         if plan.is_file():
             literal = plan.read_bytes().split(b"```json\n", 1)[1].split(b"```", 1)[0]
-            self.assertEqual(DEFAULT, literal)
+            unset = b'"owner_amendment": {"heading": "## Autonomy amendment", "sha256": null}'
+            self.assertEqual(literal.count(unset), 1)
+            bound = unset.replace(b"null", b'"' + AMENDMENT_SHA256.encode() + b'"')
+            self.assertEqual(DEFAULT, literal.replace(unset, bound))
         self.assertEqual(sha(DEFAULT), DEFAULT_SHA256)
         self.assertNotIn(b"\r", DEFAULT)
         self.assertFalse(DEFAULT.startswith(b"\xef\xbb\xbf"))
@@ -84,7 +90,17 @@ class PolicyTests(TempCase):
         raw, p = a.load_policy(ROOT / a.POLICY_PATH)
         self.assertEqual(raw, DEFAULT)
         self.assertFalse(any(p["code_paths"].values()))
-        self.assertIsNone(p["owner_amendment"]["sha256"])
+        self.assertEqual(p["owner_amendment"]["sha256"], AMENDMENT_SHA256)
+        agents = ROOT / "AGENTS.md"
+        if agents.is_file():
+            # Same section rule as autonomy.developer_layer, over the working-tree file.
+            lines = agents.read_bytes().split(b"\n")
+            if lines[-1] == b"":
+                lines.pop()
+            starts = [i for i, line in enumerate(lines) if line == p["owner_amendment"]["heading"].encode()]
+            self.assertEqual(len(starts), 1)
+            end = next((i for i in range(starts[0] + 1, len(lines)) if lines[i].startswith(b"## ")), len(lines))
+            self.assertEqual(sha(b"".join(line + b"\n" for line in lines[starts[0]:end])), AMENDMENT_SHA256)
         self.assertEqual(p["owner_pins"], {})
         for name in ("nexus_allowlist", "github_allowlist"):
             self.assertEqual(p["rights"][name], [])
@@ -368,6 +384,7 @@ class DeveloperTests(TempCase):
 class BundleTests(TempCase):
     def test_reasons_in_order_and_bound(self):
         p = policy()
+        p["owner_amendment"]["sha256"] = None  # the shipped policy is bound since S0; this walk starts unset
         raw = canonical(p)
         stamp_path = self.root / a.BUILD_PATH
         stamp_path.parent.mkdir()
@@ -899,7 +916,19 @@ class CommandTests(TempCase):
             doc = json.loads(text.rsplit("AUTONOMY=", 1)[0])
             self.assertEqual(doc["policy_path"], "config/autonomy-policy.json")
             self.assertIn("amendment_section_sha256", doc)
-            self.assertFalse(doc["amendment_bound"])
+            # Since S0 (2026-10-08) a checkout whose HEAD policy is the shipped one binds; any other state does not.
+            try:
+                head_policy = self.S._git(ROOT, "cat-file", "blob", "HEAD:" + self.S.POLICY_PATH)
+            except (OSError, subprocess.SubprocessError):
+                head_policy = None
+            if doc["mode"] == "checkout" and head_policy == DEFAULT:
+                self.assertEqual(doc["amendment_reason"], "AMENDMENT_BOUND")
+                self.assertTrue(doc["amendment_bound"])
+                self.assertEqual(doc["amendment_section_sha256"], AMENDMENT_SHA256)
+            else:
+                self.assertFalse(doc["amendment_bound"])
+                if doc["mode"] == "checkout":
+                    self.assertEqual(doc["amendment_reason"], "HEAD_POLICY_MISMATCH")
             self.assertNotIn("consent_statements", doc)  # S1b PLAN-R2 P3-1: statements only in --json
             self.assertNotIn(self.S.CONSENT_STATEMENTS["autopilot"], text)
             self.assertNotIn(str(ROOT), text)

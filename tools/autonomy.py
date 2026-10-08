@@ -28,7 +28,7 @@ CODE_EXTENSIONS = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex p
 CAP_RANGES = {"attempts": (1, 50), "exclusions": (1, 500), "stage_wall_seconds": (60, 86400),
               "download_bytes": (1, 2**40), "disk_bytes": (1, 2**42), "nexus_requests": (1, 2000),
               "network_requests": (1, 20000), "network_bytes": (1, 2**40)}
-# Drafts pending S0 owner approval. Text changes invalidate older recorded consents.
+# Consent statements (S0 approved 2026-10-08). Text changes invalidate older recorded consents.
 CONSENT_STATEMENTS = {
     # Exact literal: autonomy-s1b-20261007/PLAN-R3.md (supersedes R2).
     "autopilot": "I allow Skyrim-ModOps to run the automatic pipeline (automated-policy candidate review, planning, acquisition, installation and audit) into a new disposable trial profile only, without asking me at each step. Acquisition uses only GitHub files whose bytes match their published SHA256 digest, or Nexus files that are already downloaded or that my Premium account can download through its API key; Nexus files are quarantined, matched to the planned mod and file by Nexus (an identity check, not a cryptographic integrity proof) and hashed before use. Automated review never claims human review or measured quality. It never changes my formal profile or saves, never promotes, merges or releases, and never enters credentials.",
@@ -37,7 +37,7 @@ CONSENT_STATEMENTS = {
     "localization_admission": "I allow Skyrim-ModOps to add machine translations that pass its deterministic checks into the disposable trial profile only, labelled QUALITY_UNVERIFIED. They are not linguistically reviewed.",
 }
 LIMITS = {
-    "consent": "Consent is a procedural record of the user's decision, not a defence against a process with the user's write access. No agent or CLI command writes consent; statements are drafts pending S0 owner approval.",
+    "consent": "Consent is a procedural record of the user's decision, not a defence against a process with the user's write access. No agent or CLI command writes consent.",
     "amendment_bound": "amendment_bound binds the text of an unsigned HEAD commit: a procedural record, not authentication.",
     "ledger": "self_sha256 detects corruption; it does not authenticate the ledger.",
     "bundle_stamp": "The bundle stamp records a build-time check that the committed policy and AGENTS.md section matched HEAD and the payload was clean; it is a procedural record, not authentication. A same-user process can forge the stamp, the policy and the consent together, or drop a stamp file into the unpacked toolkit folder.",

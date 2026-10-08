@@ -26,7 +26,7 @@ namespace SkyrimModOps
             { "nav.home", new[] { "首頁", "Home" } }, { "nav.advisor", new[] { "安裝模組", "Add a mod" } }, { "nav.newlist", new[] { "建立新配單", "New modlist" } }, { "nav.tools", new[] { "工具", "Tools" } },
             { "nav.models", new[] { "模型", "Models" } }, { "nav.qa", new[] { "實機測試", "Runtime QA" } }, { "nav.settings", new[] { "設定", "Settings" } },
             { "nav.autonomy", new[] { "自動化同意", "Automation consent" } },
-            { "autonomy.intro", new[] { "所有自動化功能預設停用；同意不等於啟用。autopilot 的同意也涵蓋 automated_review。聲明仍是待擁有者核准 S0 的草案。", "All autonomy paths ship disabled; consent is not enablement. The autopilot consent also covers automated_review. Statements remain drafts pending S0 owner approval." } },
+            { "autonomy.intro", new[] { "所有自動化功能預設停用；同意不等於啟用。autopilot 的同意也涵蓋 automated_review。擁有者已核准 S0 修正案；每個功能仍須擁有者在政策中啟用。", "All autonomy paths ship disabled; consent is not enablement. The autopilot consent also covers automated_review. The owner approved the S0 amendment; each path still needs the owner to enable it in the policy." } },
             { "autonomy.save", new[] { "儲存同意", "Save consent" } },
             { "autonomy.withdraw", new[] { "全部撤回", "Withdraw all" } },
             { "autonomy.refresh", new[] { "重新讀取狀態", "Refresh status" } },

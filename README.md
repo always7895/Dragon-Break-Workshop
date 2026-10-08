@@ -40,11 +40,12 @@ Owner decisions (FOMOD answers, keep-disabled mods, preserved config keys, gener
 
 Procedures: `.claude/skills/skyrim-mod-update` and `.claude/skills/skyrim-runtime-qa`.
 
-## Autonomy (disabled until owner amendment)
+## Autonomy (each path off until the owner enables it)
 
 `python -B tools/modops.py autonomy-status [--json PATH]` reports the strict v2 policy,
 unsigned-HEAD amendment binding and installation consent without network access or
-running the pipeline. All five flags still ship disabled and the amendment hash is unset.
+running the pipeline. All five flags still ship disabled; the amendment hash is bound to the owner-approved
+AGENTS.md section (2026-10-08).
 The v2 policy requires scanning and shared request/byte caps across acquisition routes.
 
 The launcher's **Automation consent / 自動化同意** page displays Python's current statement
@@ -53,8 +54,9 @@ those hashes; the English text is authoritative. Only your **Save consent** clic
 your choices to the RoamingAppData `SkyrimModOps/autonomy-consent.json`; **Withdraw all**
 clears all grants even if status or statements cannot be read. A stale statement is not
 pre-checked. The `autopilot` consent also covers `automated_review`. Saving consent does
-not enable a disabled code path. Statements remain drafts pending S0 owner approval;
-no agent or CLI writes consent.
+not enable a disabled code path. The owner approved the autonomy amendment on 2026-10-08;
+every code path still stays disabled until the owner enables it in the policy, and no agent
+or CLI writes consent.
 
 Build-Launcher includes `config/autonomy-build.json` only when the committed policy and
 AGENTS.md amendment bind and the staged payload matches HEAD (the rules' known profile-name
@@ -67,14 +69,14 @@ with the user's write access. `amendment_bound` binds text in an unsigned HEAD c
 not authenticated owner identity. The exclusion ledger's checksum detects corruption,
 not authorship.
 
-### Downloads-only autopilot (off until S0)
+### Downloads-only autopilot (off until enabled)
 
 ```text
 python -B tools/modops.py autopilot --run <new-dir> --downloads <dir> --target-mo2 <dir> --trial <new-label> [--runtime <x.y.z>] [--report <path>]
 ```
 
-The command exists but stays **off until the owner amendment and the user's consent**;
-no command grants either. It works only from already-downloaded archives. Bounded Nexus
+The command exists but stays **off until the owner enables `autopilot`, `automated_review` and
+`network_capture` in the policy and the user consents**; no command grants either. It works only from already-downloaded archives. Bounded Nexus
 identity/facts lookups use the shared network budget; it never downloads mods or tools.
 Policies permitting Nexus Premium fetching are refused in this mode. Set `--runtime`
 for your target game (toolkit default: `1.7.104`). There is no launcher page or button yet.
@@ -166,7 +168,8 @@ redistribution is always excluded. The SPDX table lists **allowlistable licences
 permission grants. Modification needs a later evidence-bearing owner allowlist schema
 bound to the exact release and affected files; current bare source entries grant nothing.
 S3 must also re-check the final FOMOD placement map before staging. All autonomy paths
-remain off pending the owner amendment and subsequent wiring/qualification.
+remain off until the owner enables them in the policy; runtime QA, localization admission and
+the launcher entry are later slices.
 
 ## Packed translation files (existing modlist)
 
