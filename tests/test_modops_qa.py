@@ -686,7 +686,8 @@ class PilotIdleGateTests(unittest.TestCase):
             with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
                 env = dict(os.environ, MODOPS_QA_IDLE_S=bad, MODOPS_FORMAL_SAVES_BASELINE="")
                 done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-ProfileName", "QA",
-                                       "-OutDir", tmp, "-Pilot", "continue-walk-save.json"], env=env, capture_output=True, text=True, timeout=120)
+                                       "-OutDir", tmp, "-Pilot", "continue-walk-save.json"], env=env, capture_output=True, text=True,
+                                      errors="replace", timeout=120)  # any console code page: the message is ASCII
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn("MODOPS_QA_IDLE_S must be a finite number", done.stdout + done.stderr)
 
