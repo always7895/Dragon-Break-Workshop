@@ -633,6 +633,52 @@ class ConsentTests(TempCase):
             self.assertNotEqual(resolved, self.root / "SkyrimModOps/autonomy-consent.json")
 
 
+class KnownFolderTests(TempCase):
+    @unittest.skipUnless(os.name == "nt", "Windows known-folder ABI")
+    def test_s33d_guid_bytes_flags_free_and_consent_share_one_resolver(self):
+        import ctypes
+        import uuid
+        self.assertEqual(a.FOLDERID_LocalAppData, "F1B32785-6FBA-4FCF-9D55-7B8E7F157091")
+        self.assertEqual(a.FOLDERID_RoamingAppData, "3EB685DB-65F9-4CF6-A03A-E3EF65729F3D")
+        buffer = ctypes.create_unicode_buffer(str(self.root))
+        ids, frees = [], []
+        def get(folder, flags, token, out):
+            ids.append(ctypes.string_at(folder, 16))
+            self.assertEqual(flags, 0x4000)  # KF_FLAG_DONT_VERIFY, never CREATE
+            self.assertIsNone(token)
+            ctypes.cast(out, ctypes.POINTER(ctypes.c_void_p)).contents.value = ctypes.addressof(buffer)
+            return 0
+        shell = mock.Mock(SHGetKnownFolderPath=mock.Mock(side_effect=get))
+        ole = mock.Mock(CoTaskMemFree=mock.Mock(side_effect=lambda pointer: frees.append(pointer.value)))
+        with mock.patch.object(ctypes, "WinDLL", side_effect=lambda name, **kw: {"shell32": shell, "ole32": ole}[name]):
+            self.assertEqual(a._local_appdata(), self.root)
+            self.assertEqual(a._roaming_appdata(), self.root)
+            self.assertEqual(a._consent_path(), self.root / "SkyrimModOps/autonomy-consent.json")
+        self.assertEqual(ids, [uuid.UUID(guid).bytes_le for guid in
+                              (a.FOLDERID_LocalAppData, a.FOLDERID_RoamingAppData, a.FOLDERID_RoamingAppData)])
+        self.assertEqual(frees, [ctypes.addressof(buffer)] * 3)
+        with mock.patch.object(a, "_known_folder", return_value=None):
+            self.assertIsNone(a._consent_path())
+            self.assertIsNone(a._local_appdata())
+
+    @unittest.skipUnless(os.name == "nt", "Windows paths only; no real folder/file is opened")
+    def test_s33d_real_local_resolver_matches_csidl_and_not_roaming(self):
+        import ctypes
+        buffer = ctypes.create_unicode_buffer(32768)
+        shell = ctypes.WinDLL("shell32", use_last_error=True)
+        get = shell.SHGetFolderPathW
+        get.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint, ctypes.c_wchar_p]
+        get.restype = ctypes.c_long
+        self.assertEqual(get(None, 0x1C, None, 0, buffer), 0)
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.root), "APPDATA": str(self.root)}):
+            local, roaming = a._local_appdata(), a._roaming_appdata()
+        self.assertIsNotNone(local)
+        self.assertIsNotNone(roaming)
+        self.assertEqual(os.path.normcase(str(local)), os.path.normcase(buffer.value))
+        self.assertNotEqual(os.path.normcase(str(local)), os.path.normcase(str(roaming)))
+        self.assertNotEqual(local, self.root)
+
+
 class ClassificationTests(unittest.TestCase):
     def test_full_table_and_frozen_types(self):
         base = a.Outcome("stage", 0, None, (), frozenset())
@@ -888,6 +934,13 @@ class ReviewGateTests(TempCase):
 
 
 class StatementPinTests(unittest.TestCase):
+    def test_s33d_launcher_intro_names_the_autonomy_amendment(self):
+        text = (ROOT / "tools/Launcher/Core.cs").read_text(encoding="utf-8-sig")
+        line = next(line for line in text.splitlines() if '"autonomy.intro"' in line)
+        self.assertIn("擁有者已核准自動化修正案", line)
+        self.assertIn("the autonomy amendment", line)
+        self.assertNotIn("S0", line)
+
     def test_consent_statements_are_the_pinned_r5_and_r3_literals(self):
         self.assertEqual({name: sha(text.encode("utf-8")) for name, text in a.CONSENT_STATEMENTS.items()}, STATEMENT_SHA256)
 
@@ -898,7 +951,14 @@ class CommandTests(TempCase):
     def test_isolated_python_subprocess_loads_the_bundled_sibling(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
         env["MODOPS_NO_MODEL_CONFIG"] = "1"
-        done = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools" / "modops.py"), "autonomy-status"], cwd=str(self.root),
+        # -I still proves sibling loading with no toolkit on sys.path, but the
+        # child must not open the real user's known-folder consent file.
+        bootstrap = ("import importlib.util,sys; "
+                     "s=importlib.util.spec_from_file_location('isolated_modops',sys.argv[1]); "
+                     "m=importlib.util.module_from_spec(s); sys.modules[s.name]=m; s.loader.exec_module(m); "
+                     "a=m.toolkit_sibling('autonomy'); a._consent_path=lambda:None; "
+                     "m.main(['autonomy-status'])")
+        done = subprocess.run([sys.executable, "-I", "-B", "-c", bootstrap, str(ROOT / "tools" / "modops.py")], cwd=str(self.root),
                               env=env, capture_output=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         self.assertTrue(done.stdout.replace(b"\r\n", b"\n").endswith(b"AUTONOMY=DISABLED\n"))
@@ -929,6 +989,8 @@ class CommandTests(TempCase):
                 self.assertFalse(doc["amendment_bound"])
                 if doc["mode"] == "checkout":
                     self.assertEqual(doc["amendment_reason"], "HEAD_POLICY_MISMATCH")
+                else:
+                    self.assertEqual(doc["amendment_reason"], "BUNDLE_STAMP_MISSING")
             self.assertNotIn("consent_statements", doc)  # S1b PLAN-R2 P3-1: statements only in --json
             self.assertNotIn(self.S.CONSENT_STATEMENTS["autopilot"], text)
             self.assertNotIn(str(ROOT), text)

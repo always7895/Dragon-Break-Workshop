@@ -85,27 +85,67 @@ Do not change the target MO2 instance during a run, except its downloads folder.
 supplied `--downloads` and MO2's configured download directory are excluded from the
 non-owned target observation when inside the target. MO2's `%BASE_DIR%` means its
 `base_directory` setting (the instance folder by default). A configured MO2 download
-folder outside the target is not inspected or protected by autopilot; the run directory
-must still stay outside the supplied `--downloads`. Archives used by autopilot are
+folder lexically outside the target is not inspected or protected by autopilot. An
+ancestor of the target or a non-canonical spelling (`~<digit>`, device prefix, trailing
+dot/space or stream) refuses without probing an outside folder. SUBST, junction and
+`\\localhost` aliases remain an accepted residual. The run directory must still stay
+outside the supplied `--downloads`. Archives used by autopilot are
 copied and SHA256-bound in the run's quarantine. The target observation checks names and metadata, not file
 contents, at preflight, immediately before install dispatch and at closure. It does
 not establish byte equality. Its limit is **1,000,000 non-owned entries**; an entry or
 stage-time bound gives `CAP_REACHED` (exit 3), or HARD_STOP (exit 1) at final closure,
 which cannot be finalized as successful without completing that observation. Cap
-refusals retain their bound and limit in the journal, closure, reports and CLI output.
+refusals retain their bound and limit in CLI output and guarded summaries, including
+pre-run reservation refusals; journaled refusals also retain them in the journal,
+closure and run-directory reports.
+
+Formal-save protection chooses its baseline once at preflight. A toolkit with
+`private-evidence/` uses its project `FORMAL-SAVES.json`; an unknown lookup or unsafe
+entry fails closed, and the environment is never read for this choice. Without that
+folder (including a linked checkout or CI), it uses the fixed Windows RoamingAppData
+known-folder file `SkyrimModOps/FORMAL-SAVES.json`. A nonempty
+`MODOPS_FORMAL_SAVES_BASELINE` must resolve to that same file, never a different
+baseline. A missing file with the variable unset is `NOT_CONFIGURED`; an explicit
+missing baseline, an unreadable/invalid baseline or an unresolved known folder is
+HARD_STOP. Autopilot never creates or rebases a baseline. Preflight v2 and reports
+record source `checkout`, `known_folder`, `environment` or `none`; baseline paths
+stay inside the private run evidence. The launcher STOP is also resolved through
+Windows' LocalAppData known folder, never the `LOCALAPPDATA` environment variable.
 
 At best it ends at `TRIAL_INSTALLED_AUDITED`: **automated-policy trial install; not a human
 review, not runtime QA, not FINAL_ACCEPT; quality unassessed**. Plugins or other incomplete
 analysis can instead end at `TRIAL_INSTALLED_AUDIT_INCOMPLETE` or `AUDIT_FINDINGS`.
 `REPORT.md` and `report.json` in the run directory bind its terminal closure. Optional
-`--report` writes a new, redacted JSON summary outside protected roots (its parent must
-exist), or names the canonical `<run>/report.json`; it never exports private run paths.
-Preflight refusals and existing-run inspections write nothing, even with `--report`.
-Failure to write the optional summary prints a `NOT_WRITTEN` warning but preserves the
-finalized run's terminal and exit code; the run-directory reports remain authoritative.
-A refusal before any journaled run was created, including during ownership setup,
-can be retried with the same empty `--run` after its cause is resolved (close guarded
-tools or clear the requested STOP); it has no earlier trial to audit.
+`--report` (global or subcommand form) writes a new, redacted
+`modops.autopilot-summary.v2` outside protected roots; its plain parent must exist.
+It covers finalized runs, refusals after a successful preflight (including ownership
+setup and unfinalized closure), and readable existing/interrupted status with listed
+preflight evidence. Only this external summary may be added by status: the run,
+target, downloads and recorded protected roots stay unchanged. A status summary is
+guarded by the protected set recorded when that run started, not today's baseline
+folder or newly added save roots. Use the LocalAppData sibling layout below, never
+a newly protected location. `<run>/report.json` is a canonical-output alias only for
+a finalized fresh run, never a refusal/status summary.
+The closed v2 document is at most 4096 bytes and contains no paths. Consumers key on
+`(phase, code)`: phases are `FINAL`, `REFUSED`, `EXISTING`, `INTERRUPTED`; `terminal`
+is null for status, which uses `recorded_terminal`. Only `FINAL` has `finalized: true`.
+It also reports cap details, formal-save status and `formal_baseline_source`.
+
+There is **no machine-readable result** for usage errors, unguarded early refusals
+(including disabled autonomy, preflight inspection failures and early STOP/activity),
+inspection-raised failures, a refused destination, summary write failure or a process
+interruption. See the log and `<run>/REPORT.md` if present; do not assume a missing
+summary means success. A `NOT_WRITTEN` warning preserves the invocation's code/exit.
+S6a's output contract is a fresh `<LocalAppData>/SkyrimModOps/autopilot/<run-id>.summary.json`
+and sibling `<run-id>` run directory, not the protected RoamingAppData baseline folder;
+the launcher page itself is not implemented yet.
+
+`run_reusable` is informational, never permission for an automatic retry. It is true
+only for pre-journal DEFER/STOPPED when `--run` is absent or an empty plain directory,
+not for any safety failure, HARD_STOP, existing run or `AUTOPILOT_RUN_LOCKED`. Resolve
+the cause (close guarded tools or clear the requested STOP) before retrying; there is
+no earlier trial to audit. `AUTOPILOT_RUN_LOCKED` instead means another autopilot may
+be running this run: wait, or use a new empty `--run`.
 
 **There is no resume.** After DEFER or STOPPED, start a new run with both a new `--run`
 directory and a new `--trial` label. An interrupted run is final (`HARD_STOP_INTERRUPTED`);

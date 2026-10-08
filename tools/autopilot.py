@@ -193,9 +193,38 @@ class FormalSaves:
         return found, raw
     def __init__(self, toolkit_root, baseline, *, check):
         self.check = check
-        self.path = checked_path(baseline, directory=False, absent=True)
-        private = checked_path(Path(toolkit_root) / "private-evidence", absent=True)
-        self.configured = api.ni_lookup(private) != "absent" or api.ni_lookup(self.path) != "absent"
+        self.private = Path(toolkit_root) / "private-evidence"
+        try:
+            # P2-D mode, not autonomy.status's git mode. Unknown/link/reparse
+            # private evidence is checkout and must never fall back to the bundle.
+            checkout = api.ni_lookup(self.private) != "absent"
+            checked_path(self.private, absent=not checkout)
+            if checkout:
+                self.path = checked_path(baseline, directory=False)
+                self.configured, self.source = True, "checkout"
+            else:
+                folder = api.toolkit_sibling("autonomy")._roaming_appdata()
+                if folder is None or not folder.is_absolute():
+                    raise Stop("FORMAL_BASELINE_INVALID")
+                self.path = checked_path(folder / "SkyrimModOps/FORMAL-SAVES.json", directory=False, absent=True)
+                supplied = os.environ.get("MODOPS_FORMAL_SAVES_BASELINE")
+                if supplied:
+                    try:
+                        same = (Path(supplied).is_absolute()
+                                and os.path.normcase(str(Path(supplied).resolve())) == os.path.normcase(str(self.path)))
+                    except (OSError, ValueError, RuntimeError):
+                        same = False
+                    if not same:
+                        raise Stop("FORMAL_BASELINE_SOURCE_MISMATCH")
+                present = api.ni_lookup(self.path)
+                if present == "unknown" or supplied and present == "absent":
+                    raise Stop("FORMAL_BASELINE_INVALID")
+                self.configured = present != "absent"
+                self.source = ("environment" if supplied else "known_folder") if self.configured else "none"
+        except (Stop, OSError, ValueError, api.ModopsError) as exc:
+            if isinstance(exc, Stop) and exc.code == "FORMAL_BASELINE_SOURCE_MISMATCH":
+                raise
+            raise Stop("FORMAL_BASELINE_INVALID") from exc
         self.roots, self.expected, self.raw, self.cloud_tags = [], {}, None, {}
         self.last = {"status": "NOT_CONFIGURED", "baseline_sha256": None, "files": 0}
         if not self.configured:
@@ -237,7 +266,7 @@ class FormalSaves:
         try:
             self.check()
             if not self.configured:
-                if api.ni_lookup(self.path) != "absent":
+                if api.ni_lookup(self.path) != "absent" or api.ni_lookup(self.private) != "absent":
                     raise Stop("FORMAL_SAVE_CHANGED")
                 self.last = {"status": "NOT_CONFIGURED", "baseline_sha256": None, "files": 0}
                 return copy.deepcopy(self.last)
@@ -453,14 +482,15 @@ class DownloadsPreflight:
             self.policy = autonomy.load_policy(self.toolkit / autonomy.POLICY_PATH)
             self.run = checked_path(run, absent=True)
             self.downloads, self.target = checked_path(downloads), checked_path(target)
+            self.target_spelling = Path(os.path.abspath(target))  # lexical only, for MO2 download ancestry
             self.inputs = {"downloads": str(self.downloads), "target": str(self.target), "trial": trial, "runtime": runtime}
             RunJournal.bindings(self.snapshot, self.policy, self.inputs)
             owner_pins(self.policy[1]["owner_pins"])
             routes = self.policy[1]["acquisition"]["routes"]
             if "nexus_premium" in routes or "nexus_present" not in routes:
                 raise Stop("ROUTE_WOULD_FETCH", "ROUTE_WOULD_FETCH", 3)
-            local = os.environ.get("LOCALAPPDATA")
-            if not local or not Path(local).is_absolute():
+            local = autonomy._local_appdata()
+            if local is None or not local.is_absolute():
                 raise Stop("AUTOPILOT_STOP_UNREADABLE")
             self.launcher_stop = checked_path(Path(local) / "SkyrimModOps", absent=True) / "autopilot.stop"
             self.deadline = time.monotonic() + self.policy[1]["caps"]["stage_wall_seconds"]
@@ -480,8 +510,8 @@ class DownloadsPreflight:
             self.game_data = checked_path(self.game / "Data")
             if self.read_ini() != self.ini:
                 self.ini_changed()
-            # Resolve FORMAL_BASELINE once; changing the module/global later must
-            # not redirect subsequent save checks to a newly chosen baseline.
+            # Bind the checkout or fixed launcher baseline once. Neither a later
+            # environment change nor a new resolver result may redirect protection.
             self.formal = FormalSaves(self.toolkit, api.FORMAL_BASELINE, check=self.tick)
             protected = api.ni_protected_roots(self.target)
             self.formal_protected = set(self.formal.roots) | {
@@ -513,14 +543,27 @@ class DownloadsPreflight:
             raise Stop("AUTOPILOT_PREFLIGHT_INVALID", details={"cause": getattr(exc, "code", type(exc).__name__)}) from None
 
     def download_directory(self):
+        def spelling(text):
+            normalized = text.replace("\\", "/")
+            parts = [part for part in normalized.split("/") if part]
+            if (normalized.startswith(("//?/", "//./", "//??/"))
+                    or normalized.startswith("//") and parts and parts[0] in ("?", ".", "??")):
+                raise Stop("AUTOPILOT_ROOT_OVERLAP")
+            components = (part for part in parts if not re.fullmatch(r"[A-Za-z]:", part))
+            if any(re.search(r"~[0-9]", part) or part not in (".", "..") and part.endswith((".", " "))
+                   or ":" in part for part in components):
+                raise Stop("AUTOPILOT_ROOT_OVERLAP")
         def setting(name):
             values = re.findall(r"^" + name + r"=(.*?)\r?$", self.ini.decode("utf-8-sig"), re.M)
             if len(values) > 1:
                 raise Stop("AUTOPILOT_PREFLIGHT_INVALID")
-            text = values[0].strip().strip('"') if values else ""
+            text = values[0].strip('"') if values else ""
             if text.startswith("@ByteArray(") and text.endswith(")"):
                 text = text[11:-1]
-            return text.replace("\\\\", "\\")
+            spelling(text)
+            text = text.replace("\\\\", "\\")  # QSettings unescape precedes classification too
+            spelling(text)
+            return text
         base = Path(setting("base_directory") or self.target)
         if not base.is_absolute():
             base = self.target / base
@@ -528,8 +571,14 @@ class DownloadsPreflight:
         path = Path(text)
         if not path.is_absolute():
             path = self.target / path
+        spelling(str(path))
         path = Path(os.path.abspath(path))  # lexical only: no outside-target filesystem access
-        if path != self.target and self.target not in path.parents:
+        key = os.path.normcase(str(path))
+        def within(inner, outer):
+            return inner == outer or inner.startswith(outer.rstrip("\\/") + os.sep)
+        if any(within(os.path.normcase(str(target)), key) for target in (self.target, self.target_spelling)):
+            raise Stop("AUTOPILOT_TARGET_PROTECTED")
+        if not within(key, os.path.normcase(str(self.target))):
             return None
         if "%" in text:
             raise Stop("AUTOPILOT_PREFLIGHT_INVALID")
@@ -709,7 +758,7 @@ class PreflightEvidence:
     preimage of an interrupted run. RunJournal.protect records actual subsequent
     observations; a baseline preimage alone is not terminal protection proof.
     """
-    SCHEMA = "modops.autopilot-preflight.v1"
+    SCHEMA = "modops.autopilot-preflight.v2"
 
     @staticmethod
     def observation(preflight):
@@ -727,7 +776,7 @@ class PreflightEvidence:
                 "ini_sha256": digest(p.ini), "default_plugins": copy.deepcopy(p.defaults),
                 "target_folders": copy.deepcopy(p.target_folders), "target_observation": copy.deepcopy(p.target_observation),
                 "modlists": {k: list(v) if v is not None else None for k, v in p.modlists.items()},
-                "formal": {"path": str(p.formal.path), "configured": p.formal.configured,
+                "formal": {"path": str(p.formal.path), "configured": p.formal.configured, "source": p.formal.source,
                            "roots": [str(r) for r in p.formal.roots],
                            "baseline_sha256": digest(p.formal.raw) if p.formal.raw is not None else None,
                            "files": len(p.formal.expected)}}
@@ -816,8 +865,12 @@ class PreflightEvidence:
                         not isinstance(stamp, list) or len(stamp) != 4 or any(type(v) is not int or v < 0 for v in stamp)):
                     raise ValueError("modlist stamps")
             formal = doc["formal"]
-            syn.obj(formal, ("path", "configured", "roots", "baseline_sha256", "files"))
+            syn.obj(formal, ("path", "configured", "source", "roots", "baseline_sha256", "files"))
+            project_baseline = root("toolkit") / "private-evidence/project-final/runtime-preflight/FORMAL-SAVES.json"
             if (not isinstance(formal["path"], str) or not Path(formal["path"]).is_absolute()
+                    or formal["source"] not in ("checkout", "known_folder", "environment", "none")
+                    or (formal["source"] == "none") != (formal["configured"] is False)
+                    or (formal["source"] == "checkout") != (os.path.normcase(formal["path"]) == os.path.normcase(str(project_baseline)))
                     or type(formal["configured"]) is not bool or type(formal["files"]) is not int
                     or not 0 <= formal["files"] <= 200000 or not isinstance(formal["roots"], list)
                     or any(not isinstance(r, str) or not Path(r).is_absolute() for r in formal["roots"])):
@@ -828,7 +881,7 @@ class PreflightEvidence:
                 if (digest(raw) != formal["baseline_sha256"] or baseline.get("count") != formal["files"]
                         or baseline.get("roots") != formal["roots"]):
                     raise ValueError("formal preimage")
-            elif formal != {"path": formal["path"], "configured": False, "roots": [], "baseline_sha256": None, "files": 0}:
+            elif formal != {"path": formal["path"], "configured": False, "source": "none", "roots": [], "baseline_sha256": None, "files": 0}:
                 raise ValueError("unconfigured baseline")
         except (ValueError, KeyError, TypeError, api.ModopsError):
             raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
@@ -1033,16 +1086,24 @@ class TargetOwnership:
                 raise Stop("AUTOPILOT_OWNERSHIP_LOST")
             self.verify_lock()
             self.borrowed, self.phase = None, "installed"
-        self._scope = True
+        self._scope, pending = True, None
         api.ni_lock, api.ni_unlock = borrow, give_back
         try:
             yield
+        except Stop as exc:
+            pending = exc
+            raise
         finally:
             api.ni_lock, api.ni_unlock = original_lock, original_unlock
             self._scope = False
-            if self.borrowed is not None:
-                raise Stop("AUTOPILOT_OWNERSHIP_LOST")
-            self.verify_lock()
+            try:
+                if self.borrowed is not None:
+                    raise Stop("AUTOPILOT_OWNERSHIP_LOST")
+                self.verify_lock()
+            except Exception as refused:
+                if pending is not None:
+                    raise pending from refused  # exact earlier Stop, including its evidence
+                raise
 
     def release(self):
         if self.phase == "released":
@@ -1798,12 +1859,8 @@ def _cap_fields(code, details):
     return {}
 
 
-def _cooperative_refusal(exc):
-    return (isinstance(exc, Stop) and (
-        (exc.code, exc.terminal, exc.exit_code) in (("STOPPED", "STOPPED", 3),
-            ("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4))
-        or (exc.code, exc.terminal, exc.exit_code) == ("CAP_REACHED", "CAP_REACHED", 3)
-        and isinstance(exc.details, dict) and exc.details.get("bound") == "stage_wall_seconds"))
+SAFETY_FACTS = {"FORMAL_SAVE_CHANGED": "formal_save_changed", "FORMAL_SAVE_PROTECTION_FAILED": "protection_failed",
+                "AUTOPILOT_FILE_CHANGED": "protection_failed", "AUTOPILOT_INTENT_AMBIGUOUS": "intent_ambiguous"}
 
 
 def _rollback_failure(refused):
@@ -1811,8 +1868,46 @@ def _rollback_failure(refused):
     if isinstance(refused, Stop) and (refused.terminal, refused.exit_code) == ("ROLLBACK_FAILED", 5):
         return refused
     code = refused.code if isinstance(refused, Stop) else "AUTOPILOT_STAGE_EXCEPTION"
-    safety = code.startswith("FORMAL_SAVE_") or code in ("AUTOPILOT_FILE_CHANGED", "AUTOPILOT_INTENT_AMBIGUOUS")
-    return Stop(code if safety else "ROLLBACK_FAILED", "ROLLBACK_FAILED", 5, details={"after": code})
+    details = copy.deepcopy(refused.details) if isinstance(refused, Stop) and isinstance(refused.details, dict) else {}
+    if code not in SAFETY_FACTS:
+        details["after"] = code
+    return Stop(code if code in SAFETY_FACTS else "ROLLBACK_FAILED", "ROLLBACK_FAILED", 5, details=details or None)
+
+
+def _keep_failure(earlier, later, *, rollback_failed=False):
+    """Earliest safety fact, observed exit 5, classified fatal result, then refusal.
+
+    Completion formal-save facts are handled explicitly at journal/closure sites.
+    This selects an exception; callers chain it from the refused operation and
+    never retry that operation or relax its write guards.
+    """
+    if isinstance(earlier, Stop) and earlier.code in SAFETY_FACTS:
+        kept = earlier
+    elif isinstance(later, Stop) and later.code in SAFETY_FACTS:
+        kept = later
+    elif rollback_failed:
+        kept = _rollback_failure(later)
+    elif isinstance(earlier, Stop) and earlier.terminal in FINAL_FAILURES:
+        kept = earlier
+    else:
+        return later
+    if rollback_failed:
+        kept = _rollback_failure(kept)
+    if isinstance(earlier, Stop) and isinstance(earlier.details, dict):
+        # Carry the bound report even when a later safety code takes precedence.
+        kept.details = {**earlier.details, **(kept.details or {})}
+        if kept.code in SAFETY_FACTS:
+            kept.details.pop("after", None)
+    return kept
+
+
+def _bind_failure_report(stop, artifacts, report_rel):
+    record = artifacts.record(report_rel)
+    if record is not None:
+        # This is the digest already bound at write time, not adoption of bytes
+        # that may have changed since then. Validation still refuses those bytes.
+        stop.details = {**(stop.details or {}), "report_sha256": record["sha256"]}
+    return stop
 
 
 def _failure_outcome(writer, desc, result, prefix, exc):
@@ -1885,7 +1980,8 @@ def planning_command(artifacts, stage, args, prefix, artifact_rel, *, main=None)
     return _command(artifacts, stage, args, prefix, artifact_rel, main=main)
 
 
-def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt_path=None, dispatch_check=None):
+def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt_path=None, dispatch_check=None,
+             on_exit_five=None):
     """Bounded in-process main(argv), fresh scratch outputs -> atomic listed bytes.
 
     The caller supplies a preflighted target and check callback. Scratch is never
@@ -1969,6 +2065,8 @@ def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt
             raise Stop("CAP_REACHED", "CAP_REACHED", 3,
                        details={"bound": "stage_wall_seconds", "limit": artifacts.caps["stage_wall_seconds"]})
     rollback_failed = stage == "install" and code == 5
+    if rollback_failed and on_exit_five is not None:
+        on_exit_five()
     if not rollback_failed:
         postflight()
     try:
@@ -1994,14 +2092,16 @@ def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt
             try:
                 postflight()
             except Exception as refused:
-                stop = _rollback_failure(refused)
-                # Keep the already-bound command's fatal outcome when safe to
-                # publish it. A refused write is never retried or bypassed.
-                _failure_outcome(writer, result, result_rel, prefix, stop)
+                stop = _bind_failure_report(_rollback_failure(refused), artifacts, report_rel)
+                # Keep the earlier fact if its outcome write is refused too.
+                try:
+                    _failure_outcome(writer, result, result_rel, prefix, stop)
+                except Exception as later:
+                    raise _keep_failure(stop, later, rollback_failed=True) from later
                 raise stop from refused
     except Exception as refused:
         if rollback_failed:
-            stop = _rollback_failure(refused)
+            stop = _bind_failure_report(_rollback_failure(refused), artifacts, report_rel)
             if stop is not refused:
                 raise stop from refused
         raise
@@ -2400,7 +2500,7 @@ class TrialStages:
                       **{k: f"{parent}/{k}.json" for k in ("candidates", "request", "facts")}}
         self.paths["candidates"] = f"{parent}/catalogue.json"
         self.sources = f"{parent}/sources"
-        self.trial = trial
+        self.trial, self.install_exit_five = trial, False
         self.plan, self.catalogue, self.rows = self.recheck()
         plan_sha = digest(artifacts.read(plan_rel))
         # Exact existing ni_verify_inputs identity algorithm, without invoking a
@@ -2456,7 +2556,12 @@ class TrialStages:
 
     def finish(self, result, prefix, *, installed=False, validate=None):
         """Immutable outcome record before advancing; active intent belongs to run.json."""
-        desc = _decode(self.a.read(result))
+        try:
+            desc = _decode(self.a.read(result))
+        except Exception as refused:
+            if installed and self.install_exit_five:
+                raise _bind_failure_report(_rollback_failure(refused), self.a, prefix + "/report.json") from refused
+            raise
         try:
             out = autopilot_outcome(self.a, result, owner_active=self.owner_active,
                                     expected_install=self.install if installed else None)
@@ -2470,14 +2575,16 @@ class TrialStages:
                                or exc.terminal == "ROLLBACK_FAILED" and exc.exit_code == 5)
             if rollback_failed:
                 exc = _rollback_failure(exc)
+            exc = _bind_failure_report(exc, self.a, prefix + "/report.json")
             final = exc.terminal in FINAL_FAILURES and TERMINAL_EXITS.get(exc.terminal) == exc.exit_code
             try:
                 writer = self.a.failure_writer(reservation=self.a._rollback_reserve if rollback_failed else None) if final else self.a
                 _failure_outcome(writer, desc, result, prefix, exc)
             except Exception as refused:
-                if rollback_failed:
-                    raise _rollback_failure(refused) from refused
-                raise
+                kept = _keep_failure(exc, refused, rollback_failed=rollback_failed)
+                if kept is refused:
+                    raise refused from exc
+                raise kept from refused
             raise exc
         self.a.json(prefix + "/outcome.json", {k: v for k, v in out.items() if k != "document"}
                     | {"command": result, "attempt": self.a.counters.get("attempts", 0)}, desc["stage"])
@@ -2585,8 +2692,10 @@ class TrialStages:
                 if observe_target is not None:
                     observe_target()
                 self.a.check()  # observation time and run-claim drift precede main()
+            self.install_exit_five = False
             result = _command(self.a, stage, args, prefix, prefix + "/receipt.json", main=main,
-                              receipt_path=self.install["path"], dispatch_check=dispatch_check)
+                              receipt_path=self.install["path"], dispatch_check=dispatch_check,
+                              on_exit_five=lambda: setattr(self, "install_exit_five", True))
         def validate(out):
             receipt = out["document"]
             if (receipt.get("plan", {}).get("sha256") != digest(self.a.read(self.paths["plan"]))
@@ -3270,11 +3379,10 @@ class RunJournal:
         try:
             self._completion(completion_check)
         except Stop as protection:
-            exc = protection  # only a safety fact can override the original refusal
+            protection.details = copy.deepcopy(exc.details) if isinstance(exc, Stop) else None
+            exc = protection  # completion formal-save facts override earlier observations
         stop = exc if isinstance(exc, Stop) else Stop("AUTOPILOT_STAGE_EXCEPTION", details={"type": type(exc).__name__})
-        facts = {"FORMAL_SAVE_CHANGED": "formal_save_changed", "AUTOPILOT_INTENT_AMBIGUOUS": "intent_ambiguous",
-                 "AUTOPILOT_FILE_CHANGED": "protection_failed", "FORMAL_SAVE_PROTECTION_FAILED": "protection_failed"}
-        safety = frozenset({facts[stop.code]}) if stop.code in facts else frozenset()
+        safety = frozenset({SAFETY_FACTS[stop.code]}) if stop.code in SAFETY_FACTS else frozenset()
         autonomy = api.toolkit_sibling("autonomy")
         detail = stop.details if isinstance(stop.details, dict) else {}
         stage = self.state["active"]["stage"]
@@ -3285,9 +3393,11 @@ class RunJournal:
                        "NO_OBSERVATION_OWNER_ACTIVE", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED")
                    or stop.code == "POLICY_ATTEMPTS_TOO_LOW" and stop.terminal == "CAP_REACHED")
         if safety or not allowed or TERMINAL_EXITS.get(stop.terminal) != stop.exit_code:
+            if safety:
+                detail = {k: v for k, v in detail.items() if k != "after"}
             stop = Stop("AUTOPILOT_SAFETY_FACT" if safety else "AUTOPILOT_OUTCOME_UNLISTED",
                         "ROLLBACK_FAILED" if rollback_failed and safety else "HARD_STOP",
-                        5 if rollback_failed and safety else 1)
+                        5 if rollback_failed and safety else 1, details=copy.deepcopy(detail) if safety else None)
         detail = stop.details if isinstance(stop.details, dict) else {}
         # Only the listed exit-1 DEFER rows retain a backend exit here. All
         # other failure rows carry the terminal's pipeline exit; command.json
@@ -3438,6 +3548,8 @@ class TerminalReport:
             for row in ledger["entries"]:
                 exclude(row["mod"], row["reason"], run["ledger"]["resolution"])
         latest = protections[-1] if protections else {"status": "UNVERIFIED", "baseline_sha256": None, "files": 0}
+        preflights = [r["evidence"] for r in run["outcomes"] if r["stage"] == "preflight" and r["terminal"] is None]
+        source = PreflightEvidence.read(store, preflights[0])["formal"]["source"] if preflights else None
         counters = copy.deepcopy(run["counters"])
         return {"schema": cls.SCHEMA, "run_sha256": run["self_sha256"], "result": copy.deepcopy(result),
                 "finalization": cls.CONDITIONAL, "closure": RunClosure.NAME, "release_proof": RunClosure.RELEASE,
@@ -3451,7 +3563,7 @@ class TerminalReport:
                     target_claim=not target_released and (
                         any(row["stage"] == "ownership" and row["terminal"] is None for row in run["outcomes"])
                         or bool(run["active"] and run["active"]["stage"] == "ownership"))),
-                "install_probe": "NOT_RUN", "formal_saves": copy.deepcopy(latest),
+                "install_probe": "NOT_RUN", "formal_saves": copy.deepcopy(latest), "formal_baseline_source": source,
                 "protection_observations": copy.deepcopy(protections), "selected": sorted(selected),
                 "excluded_archives": [{"file": f, "sha256": sha, "code": code, "evidence": sorted(refs)}
                                       for (f, sha, code), refs in sorted(archives.items())],
@@ -3466,6 +3578,7 @@ class TerminalReport:
         text = lambda value: json.dumps(value, ensure_ascii=True, sort_keys=True)
         lines = ["# Autopilot terminal report", "", cls.HONESTY, "", cls.DOWNLOADS + ".", "", cls.CONDITIONAL,
                  "", "Result: " + text(doc["result"]), "Runtime: NOT_RUN", "Formal saves: " + text(doc["formal_saves"]),
+                 "Formal baseline source: " + text(doc["formal_baseline_source"]),
                  "Policy SHA256: " + doc["policy_sha256"], "Consent SHA256: " + doc["consent_sha256"],
                  "Counters: " + text(doc["counters"]), doc["accounting"], doc["next_action"],
                  "", "## Selected", *["    " + text(v) for v in doc["selected"]], "", "## Excluded archives",
@@ -3572,7 +3685,7 @@ class RunClosure:
         self.doc = None
 
     @staticmethod
-    def outcome(previous, error=None):
+    def outcome(previous, error=None, *, completion=False):
         result = {k: copy.deepcopy(previous[k]) for k in ("terminal", "exit", "code", "classification")}
         result.update(_cap_fields(previous["code"], previous.get("details")))
         # Backend observation exit may be 1 for a DEFER; closure reports the
@@ -3581,13 +3694,19 @@ class RunClosure:
         if error is None:
             return result
         stop = error if isinstance(error, Stop) else Stop("AUTOPILOT_CLOSE_EXCEPTION")
+        if (stop.terminal, stop.exit_code) == ("ROLLBACK_FAILED", 5):
+            result.update(terminal="ROLLBACK_FAILED", exit=5)
         if (stop.code, stop.terminal, stop.exit_code) == (result["code"], result["terminal"], result["exit"]):
             return result  # the already-classified driver refusal is not a new closure outcome
-        facts = {"FORMAL_SAVE_CHANGED": "formal_save_changed", "FORMAL_SAVE_PROTECTION_FAILED": "protection_failed"}
-        safety = frozenset({facts[stop.code]}) if stop.code in facts else frozenset()
+        safety = frozenset({SAFETY_FACTS[stop.code]}) if stop.code in SAFETY_FACTS else frozenset()
         prior_fact = result["classification"]["reason"].removeprefix("FACT:")
-        if safety and result["code"] == "AUTOPILOT_SAFETY_FACT" and prior_fact in facts.values():
-            safety |= frozenset({prior_fact})
+        if result["code"] == "AUTOPILOT_SAFETY_FACT" and prior_fact in SAFETY_FACTS.values():
+            if not (completion and stop.code in ("FORMAL_SAVE_CHANGED", "FORMAL_SAVE_PROTECTION_FAILED")):
+                return result  # earliest fact, unless completion has a formal-save fact
+            if prior_fact in ("formal_save_changed", "protection_failed"):
+                # Missing closure evidence cannot erase an already observed
+                # save change; preserve the original formal-fact precedence.
+                safety |= frozenset({prior_fact})
         if result["terminal"] in FINAL_FAILURES and not safety:
             return result
         allowed = (stop.terminal in FINAL_FAILURES or stop.code == stop.terminal and stop.terminal in
@@ -3607,7 +3726,8 @@ class RunClosure:
         """Only a single non-safety bootstrap refusal can close unverified."""
         rows = run["outcomes"]
         return (len(rows) == 1 and rows[0]["stage"] == "preflight"
-                and rows[0]["terminal"] in ("DEFER", "STOPPED", "CAP_REACHED", "TOOL_MISSING")
+                and (rows[0]["terminal"] in ("DEFER", "STOPPED", "CAP_REACHED", "TOOL_MISSING")
+                     or (rows[0]["terminal"], rows[0]["code"]) == ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED"))
                 and rows[0]["code"] != "AUTOPILOT_SAFETY_FACT"
                 and not rows[0]["classification"]["reason"].startswith("FACT:"))
 
@@ -3699,7 +3819,7 @@ class RunClosure:
                         or prior["terminal"] in FINAL_FAILURES and result != prior and not (
                             result["terminal"] == ("ROLLBACK_FAILED" if prior["terminal"] == "ROLLBACK_FAILED" else "HARD_STOP")
                             and result["code"] == "AUTOPILOT_SAFETY_FACT" and result["classification"]["kind"] == "HARD_STOP"
-                            and result["classification"]["reason"] in ("FACT:formal_save_changed", "FACT:protection_failed"))
+                            and result["classification"]["reason"] in {"FACT:" + fact for fact in SAFETY_FACTS.values()})
                         or result["terminal"].startswith("TRIAL_INSTALLED") and result != prior
                         or result["exit"] == 0 and result != prior
                         or phase == "FAILED" and result["terminal"] not in FINAL_FAILURES):
@@ -3719,8 +3839,8 @@ class RunClosure:
                     raise ValueError("closure protection")
                 if result != prior:
                     reason = result["classification"]["reason"]
-                    facts = frozenset({reason[5:]}) if result["code"] == "AUTOPILOT_SAFETY_FACT" and reason in (
-                        "FACT:formal_save_changed", "FACT:protection_failed") else frozenset()
+                    facts = (frozenset({reason[5:]}) if result["code"] == "AUTOPILOT_SAFETY_FACT"
+                             and reason in {"FACT:" + fact for fact in SAFETY_FACTS.values()} else frozenset())
                     verdict = autonomy.classify(autonomy.Outcome("closure", result["exit"], result["code"], (), facts))
                     if (result["classification"] != {"kind": verdict.kind, "reason": verdict.reason}
                             or not (result["terminal"] in FINAL_FAILURES or result["code"] == result["terminal"] and
@@ -3746,6 +3866,7 @@ class RunClosure:
         doc = _decode(raw)
         cls.validate(doc, run)
         store = Artifacts(root, run["files"], run["counters"], policy[1]["caps"], checkpoint=lambda: None, check=lambda: None)
+        formal = None
         if doc["preflight"] is not None:
             formal = PreflightEvidence.read(store, doc["preflight"])["formal"]
             for event in doc["events"]:
@@ -3762,6 +3883,7 @@ class RunClosure:
         last = doc["events"][-1]
         result = dict(copy.deepcopy(last["result"]), finalized=False, phase=last["phase"], runtime="NOT_RUN",
                       formal_saves=copy.deepcopy(last["protection"]), closure_sha256=digest(raw),
+                      formal_baseline_source=formal["source"] if formal is not None else None,
                       target_released=doc["target_lock"] is None or any(e["phase"] == "TARGET_RELEASED" for e in doc["events"]))
         proof = root / cls.RELEASE
         if api.ni_lookup(proof) != "absent":
@@ -3811,19 +3933,23 @@ class RunClosure:
             self.doc["reports"] = None
         result = self.outcome(inspected["outcomes"][-1], error)
         protection, failed = self.protection()
-        result = self.outcome(result, failed)
+        result = self.outcome(result, failed, completion=True)
+        o.closure_result, o.closure_protection = result, copy.deepcopy(protection)
         try:
             # STOP/activity/byte checks can change a provisional audit result,
             # but never prevent completion hashing or verified lock release.
             result = self.boundary_result(result)
+            o.closure_result = result
             self.publish("PREPARED", result, protection)
             self.publish("TARGET_RELEASE_INTENT", result, protection)
             if held:
                 o.lease.release()
             self.publish("TARGET_RELEASED", result, protection)
             protection, failed = self.protection()  # include interference during release
-            result = self.outcome(result, failed)
+            result = self.outcome(result, failed, completion=True)
+            o.closure_result, o.closure_protection = result, copy.deepcopy(protection)
             result = self.boundary_result(result, observe=True)
+            o.closure_result = result
             if o.reporting:
                 self.doc["reports"] = TerminalReport.publish(self, result, protection)
             self.publish("RUN_RELEASE_INTENT", result, protection)
@@ -3838,8 +3964,9 @@ class RunClosure:
         except Exception as exc:
             # If ownership is gone or journal bytes drifted, even failure writes
             # are prohibited. Preserve the incomplete intent for inspection.
+            o.closure_result = self.outcome(result, exc)
             o.run_lease.verify()
-            result = self.outcome(result, Stop("AUTOPILOT_RELEASE_FAILED"))
+            result = self.outcome(o.closure_result, Stop("AUTOPILOT_RELEASE_FAILED"))
             self.publish("FAILED", result, protection)
             raise exc
         result = self.inspect(j.root, o.p.snapshot, o.p.policy, o.p.inputs)
@@ -3911,11 +4038,76 @@ class ResumeInspection:
                 "run_sha256": run["self_sha256"], "terminal": run["terminal"],
                 "counters": copy.deepcopy(run["counters"]), "closure": closure}
 
+SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset({
+    "HARD_STOP_INTERRUPTED", "FORMAL_BASELINE_INVALID", "FORMAL_BASELINE_SOURCE_MISMATCH", "ARCHIVE_CHANGED",
+    "POLICY_ATTEMPTS_TOO_LOW", "LOOKUP_FAILED", "NO_OBSERVATION_OWNER_ACTIVE", "STAGE_DEFER", "TOOLS_RUNNING",
+    "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED"}) | frozenset("AUTOPILOT_" + name for name in (
+    "ACCOUNTING_INVALID ACTIVITY_UNKNOWN ARTIFACT_MISSING BASE_PLUGINS_UNKNOWN CLOSE_CHANGED CLOSE_EXCEPTION "
+    "CLOSE_INCOMPLETE CLOSE_INVALID CLOSE_UNCONFIGURED COMMAND_EXIT_INVALID COMMAND_INVALID COMMAND_OUTPUT_LIMIT "
+    "EVIDENCE_INVALID FACTS_INVALID FILE_CHANGED FILE_UNSAFE FINAL GAME_UNKNOWN GATE_INVALID GUARD_MISSING "
+    "IDENTITY_INVALID INPUT_INVALID INPUTS_CHANGED INSPECTION_ONLY INTENT_AMBIGUOUS JOURNAL_UNUSABLE LEDGER_INVALID "
+    "NETWORK_INVALID OUTCOME_UNLISTED OWNERSHIP_INVALID OWNERSHIP_LOST PATH_UNSAFE PLATFORM_UNQUALIFIED "
+    "POLICY_MISMATCH PREFLIGHT_INVALID PROCESS_CHECK_FAILED REBIND_INVALID RELEASE_FAILED REPORT_EXISTS "
+    "REPORT_INVALID REPORT_LIMIT REPORT_MISSING REPORT_STACK_CHANGED REPORT_WRITE_FAILED RESOLUTION_INVALID "
+    "ROOT_OVERLAP RUN_CHANGED RUN_EXISTS RUN_INVALID RUN_LOCKED RUN_NOT_EMPTY SAFETY_FACT SELECTION_CHANGED "
+    "STAGE_EXCEPTION STOP_UNREADABLE SYNTHESIS_CHANGED TARGET_CHANGED TARGET_LOCKED TARGET_PROTECTED UNLISTED_FILE"
+).split())
+
+
+def summary_document(result):
+    """Closed, path-free v2 projection. An unknown value is never exported."""
+    phase = "FINAL" if result.get("finalized") is True else result.get("phase")
+    terminal = result.get("terminal") if phase in ("FINAL", "REFUSED") else None
+    recorded = (result.get("recorded_terminal") if phase == "EXISTING" else "HARD_STOP" if phase == "INTERRUPTED" else None)
+    code, exit_code = result.get("code"), result.get("exit")
+    formal = result.get("formal_saves")
+    source, reusable = result.get("formal_baseline_source"), result.get("run_reusable", False)
+    details = _cap_fields(code, result.get("details")).get("details")
+    if (phase not in ("FINAL", "REFUSED", "EXISTING", "INTERRUPTED") or code not in SUMMARY_CODES
+            or type(exit_code) is not int or result.get("runtime") != "NOT_RUN"
+            or type(result.get("finalized")) is not bool or type(reusable) is not bool
+            or phase in ("FINAL", "REFUSED") and (terminal not in TERMINAL_EXITS or TERMINAL_EXITS[terminal] != exit_code)
+            or phase == "EXISTING" and (recorded not in TERMINAL_EXITS or code != "AUTOPILOT_RUN_EXISTS" or exit_code != 3)
+            or phase == "INTERRUPTED" and (code != "HARD_STOP_INTERRUPTED" or exit_code != 1)
+            or reusable and (phase != "REFUSED" or terminal not in ("DEFER", "STOPPED")
+                             or code in SAFETY_FACTS or code == "AUTOPILOT_RUN_LOCKED")
+            or code == "CAP_REACHED" and details is None
+            or formal is not None and (not isinstance(formal, dict) or formal.get("status") not in
+                                       ("PASS", "NOT_CONFIGURED", "CHANGED", "UNVERIFIED"))
+            or source not in (None, "checkout", "known_folder", "environment", "none")):
+        raise Stop("AUTOPILOT_SUMMARY_INVALID")
+    return {"schema": "modops.autopilot-summary.v2", "honesty": TerminalReport.HONESTY,
+            "phase": phase, "terminal": terminal, "recorded_terminal": recorded, "exit": exit_code, "code": code,
+            "runtime": "NOT_RUN", "finalized": phase == "FINAL", "run_reusable": reusable, "details": details,
+            "formal_saves": {"status": formal["status"]} if formal is not None else None, "formal_baseline_source": source}
+
+
+def summary_guard(root, run, policy):
+    """Build only from this run's validated, listed preflight; never inspect live saves."""
+    rows = [r for r in run["outcomes"] if r["stage"] == "preflight" and r["terminal"] is None]
+    if not rows:
+        return None
+    doc = PreflightEvidence.read(ResumeInspection.store(root, run, policy), rows[0]["evidence"])
+    return api.argparse.Namespace(run=Path(doc["run"]), target=Path(doc["inputs"]["target"]),
+        protected=[*((label, Path(path)) for label, path in doc["protected"]),
+                   ("baseline folder", Path(doc["formal"]["path"]).parent),
+                   *(("formal saves", Path(path)) for path in doc["formal"]["roots"])],
+        formal_baseline_source=doc["formal"]["source"])
+
+
+def _empty_run(run):
+    try:
+        path = checked_path(run, absent=True)
+        return api.ni_lookup(path) == "absent" or not any(path.iterdir())
+    except Exception:
+        return False  # reuse information never overrides a path/protection refusal
+
+
 def summary_destination(preflight, text):
     """Optional redacted CLI summary, never a second copy of private run evidence.
 
-    Reuse the install/audit destination guard and exclusive creation. Existing
-    runs and preflight refusals never reach this function or any report writer.
+    The complete preflight guard (live or listed) and exclusive creation apply to
+    every external summary. No weaker guard exists for early/inspection refusals.
     """
     path = checked_path(text, directory=False, absent=True)
     if path == preflight.run / "report.json":
@@ -3930,8 +4122,7 @@ def summary_destination(preflight, text):
         api.ni_report_guard(args, "AUTOPILOT", roots, protected, [])
     validate()
     def publish(result):
-        raw = canonical({"schema": "modops.autopilot-summary.v1", "honesty": TerminalReport.HONESTY,
-                         **{k: result[k] for k in ("terminal", "exit", "code", "runtime", "finalized")}})
+        raw = canonical(summary_document(result))
         if len(raw) > 4096:
             raise Stop("AUTOPILOT_REPORT_LIMIT")
         validate()
@@ -3948,10 +4139,25 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, **test
     """Fresh execution or read-only status of an existing marked run. No resume.
 
     Fresh reports are closure-bound; no finalized result precedes verified release.
-    Refusals and existing-run status write nothing, including their in-memory
-    interruption report. No claim is reclaimed and no install probe is run.
+    Refusals/status may write one guarded external summary, never run evidence.
+    No claim is reclaimed and no install probe is run. Early refusals have no
+    complete destination guard and therefore cannot write a summary.
     """
     owned, summary, existing = None, None, False
+    summary_error, canonical_only = "AUTOPILOT_SUMMARY_UNGUARDED", False
+    def reported(result):
+        if report is not None:
+            if summary is None:
+                if not (canonical_only and result["finalized"]):
+                    result.update(summary="NOT_WRITTEN", summary_error=(
+                        "AUTOPILOT_REPORT_CANONICAL_ONLY_FINAL" if canonical_only else summary_error))
+            else:
+                try:
+                    summary(result)
+                except Exception as exc:
+                    # Optional output never replaces the invocation's outcome.
+                    result.update(summary="NOT_WRITTEN", summary_error=getattr(exc, "code", "AUTOPILOT_REPORT_WRITE_FAILED"))
+        return result
     try:
         root = checked_path(run, absent=True)
         if api.ni_lookup(root / RUN_MARKER) != "absent":
@@ -3964,15 +4170,35 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, **test
                       "trial": trial, "runtime": runtime}
             decision = ResumeInspection.inspect(root, snapshot, policy, inputs)
             if decision.get("code") == "HARD_STOP_INTERRUPTED":
-                return decision
-            recorded = decision.get("recorded_terminal", decision["terminal"])
-            return {"finalized": False, "phase": "EXISTING", "terminal": recorded,
-                    "recorded_terminal": recorded, "exit": 3, "code": "AUTOPILOT_RUN_EXISTS",
-                    "runtime": "NOT_RUN", "report_path": str(root / "REPORT.md"),
-                    "next_action": decision.get("next_action", TerminalReport.advice(dict(decision.get("closure", {"code": "AUTOPILOT_RUN_EXISTS"}), terminal="DEFER")))}
+                result = dict(decision, phase="INTERRUPTED", run_reusable=False)
+            else:
+                recorded = decision.get("recorded_terminal", decision["terminal"])
+                result = {"finalized": False, "phase": "EXISTING", "terminal": recorded,
+                          "recorded_terminal": recorded, "exit": 3, "code": "AUTOPILOT_RUN_EXISTS",
+                          "runtime": "NOT_RUN", "run_reusable": False, "report_path": str(root / "REPORT.md"),
+                          "next_action": decision.get("next_action", TerminalReport.advice(dict(
+                              decision.get("closure", {"code": "AUTOPILOT_RUN_EXISTS"}), terminal="DEFER")))}
+            if report is not None:
+                # An inspection refusal, even on this second consistency read,
+                # goes to the outer write-free handler with its own code/exit.
+                historical = RunJournal.inspect(root, snapshot, policy, inputs)
+                guard = summary_guard(root, historical, policy)
+                if guard is not None:
+                    result.update(formal_saves={"status": "UNVERIFIED"}, formal_baseline_source=guard.formal_baseline_source)
+                    try:
+                        summary = summary_destination(guard, report)
+                        canonical_only = summary is None
+                    except Exception as exc:
+                        summary_error = getattr(exc, "code", "AUTOPILOT_REPORT_WRITE_FAILED")
+            return reported(result)
         owned = OwnedSession(run, downloads, target, trial, runtime, durable_close=True, reporting=True)
         if report is not None:
-            summary = summary_destination(owned.p, report)
+            try:
+                summary = summary_destination(owned.p, report)
+                canonical_only = summary is None
+            except Exception as exc:
+                summary_error = getattr(exc, "code", "AUTOPILOT_REPORT_WRITE_FAILED")
+                raise
         with owned:
             if summary is not None:
                 try:
@@ -3983,24 +4209,51 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, **test
     except Exception as exc:
         if owned is None or not owned.closed or owned.result is None:
             stop = exc if isinstance(exc, Stop) else Stop(getattr(exc, "code", "AUTOPILOT_STAGE_EXCEPTION"))
+            kept = None
+            if owned is not None and owned.j is not None and owned.j.state["outcomes"]:
+                prior = getattr(owned, "closure_result", owned.j.state["outcomes"][-1])
+                error = getattr(owned, "closure_error", None)
+                if (prior["terminal"] is None and isinstance(error, Stop)
+                        and (error.terminal, error.exit_code) == ("ROLLBACK_FAILED", 5)):
+                    # Binding may break the journal before its install row exists.
+                    # Preserve the observed failure, without inventing a durable row.
+                    autonomy = api.toolkit_sibling("autonomy")
+                    facts = frozenset({SAFETY_FACTS[error.code]}) if error.code in SAFETY_FACTS else frozenset()
+                    verdict = autonomy.classify(autonomy.Outcome("closure", 5, error.code, (), facts))
+                    prior = {"terminal": "ROLLBACK_FAILED", "exit": 5,
+                             "code": "AUTOPILOT_SAFETY_FACT" if facts else error.code,
+                             "classification": {"kind": verdict.kind, "reason": verdict.reason}}
+                if prior["terminal"] is not None:
+                    kept = RunClosure.outcome(prior, stop)
+                    details = copy.deepcopy(kept.get("details"))
+                    if kept["terminal"] == "ROLLBACK_FAILED" and kept["code"] != "AUTOPILOT_SAFETY_FACT":
+                        details = {**(details or {}), "after": stop.code}
+                    stop = Stop(kept["code"], kept["terminal"], kept["exit"], details=details)
+            prerun = not existing and (owned is None or owned.j is None)
+            reusable = (prerun and stop.terminal in ("DEFER", "STOPPED") and stop.code not in SAFETY_FACTS
+                        and stop.code != "AUTOPILOT_RUN_LOCKED" and _empty_run(run))
             advice = TerminalReport.NEW_RUN if stop.terminal in ("DEFER", "STOPPED") else None
-            if not existing and (owned is None or owned.j is None):
+            if prerun:
                 start = "Nothing was written" if owned is None or owned.run_lease.phase == "new" else "No run was started"
-                advice = {"DEFER": start + "; resolve the refusal (close MO2, the game and tools), then run again; the same empty --run may be reused.",
-                          "STOPPED": start + "; clear the requested STOP (<run>/STOP or the launcher's autopilot.stop), then run again; the same empty --run may be reused."}.get(stop.terminal)
-            return {"finalized": False, "phase": "REFUSED", "terminal": stop.terminal, "exit": stop.exit_code,
-                    "code": stop.code, "runtime": "NOT_RUN", "details": stop.details, "next_action": advice}
-    result = dict(owned.result, report_path=str(owned.p.run / "REPORT.md"))
-    if summary is not None and result["finalized"]:
-        try:
-            summary(result)
-        except Exception as exc:
-            # Optional output cannot replace the verified, finalized run result.
-            result.update(summary="NOT_WRITTEN", summary_error=(exc.code if isinstance(exc, Stop)
-                          else "AUTOPILOT_REPORT_WRITE_FAILED"))
+                ending = "the same empty --run may be reused." if reusable else "use a new empty --run."
+                advice = {"DEFER": start + "; resolve the refusal (close MO2, the game and tools), then run again; " + ending,
+                          "STOPPED": start + "; clear the requested STOP (<run>/STOP or the launcher's autopilot.stop), then run again; " + ending}.get(stop.terminal)
+            if stop.code == "AUTOPILOT_RUN_LOCKED":
+                advice = "another autopilot may be running this run; wait for it, or use a new empty --run."
+            result = {"finalized": False, "phase": "REFUSED", "terminal": stop.terminal, "exit": stop.exit_code,
+                      "code": stop.code, "runtime": "NOT_RUN", "details": stop.details, "next_action": advice,
+                      "run_reusable": reusable, **({"classification": kept["classification"]} if kept is not None else {})}
+            if owned is not None:
+                # Pre-mutation hashes are not completion evidence. Once a journal
+                # exists, only the closure's own observation may be projected.
+                formal = (owned.p.formal.last if owned.j is None else
+                          getattr(owned, "closure_protection", {"status": "UNVERIFIED"}))
+                result.update(formal_saves=copy.deepcopy(formal), formal_baseline_source=owned.p.formal.source)
+            return reported(result)
+    result = dict(owned.result, report_path=str(owned.p.run / "REPORT.md"), run_reusable=False)
     if result["terminal"] in ("DEFER", "STOPPED"):
         result["next_action"] = TerminalReport.advice(result)
-    return result
+    return reported(result)
 
 
 class OwnedSession:
@@ -4033,10 +4286,12 @@ class OwnedSession:
         try:
             self.bindings()
             # Include closure's reusable metadata slots BEFORE even the run claim.
-            if self.durable_close and (os.name != "nt" or 2 * RUN_LIMIT + len(RUN_MARKER_BYTES)
-                    + len(self.run_lease.raw) + RunClosure.reservation(self.reporting)["bytes"] > self.p.policy[1]["caps"]["disk_bytes"]):
-                raise Stop("AUTOPILOT_PLATFORM_UNQUALIFIED" if os.name != "nt" else "CAP_REACHED",
-                           "HARD_STOP" if os.name != "nt" else "CAP_REACHED", 1 if os.name != "nt" else 3)
+            if self.durable_close:
+                if os.name != "nt":
+                    raise Stop("AUTOPILOT_PLATFORM_UNQUALIFIED")
+                if (2 * RUN_LIMIT + len(RUN_MARKER_BYTES) + len(self.run_lease.raw)
+                        + RunClosure.reservation(self.reporting)["bytes"] > self.p.policy[1]["caps"]["disk_bytes"]):
+                    raise cap_reached("disk_bytes", self.p.policy[1]["caps"]["disk_bytes"])
             self.run_lease.acquire()
             self.j = RunJournal.create(self.p.run, self.p.snapshot, self.p.policy, self.p.inputs,
                                        preflight=self.p.before_mutation, check=self.check, ownership=self.run_lease,
@@ -4166,6 +4421,7 @@ class OwnedSession:
             if self._closure_started:
                 raise Stop("AUTOPILOT_CLOSE_CHANGED")
             self._closure_started = True
+            self.closure_error = error
             self.result = RunClosure(self).finish(error=error)
             self.closed = True
             return

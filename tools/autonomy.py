@@ -269,7 +269,12 @@ def developer_layer(root, policy_bytes, policy, *, head="HEAD", consult_stamp=Tr
     return result
 
 
-def _consent_path():
+FOLDERID_RoamingAppData = "3EB685DB-65F9-4CF6-A03A-E3EF65729F3D"
+FOLDERID_LocalAppData = "F1B32785-6FBA-4FCF-9D55-7B8E7F157091"
+
+
+def _known_folder(folder_id):
+    """Resolve a Windows known folder without creation or environment fallback."""
     if os.name != "nt":
         return None
     # KNOWNFOLDERID is a GUID in Windows in-memory byte order. Do not consult APPDATA.
@@ -283,7 +288,7 @@ def _consent_path():
 
     pointer = ctypes.c_void_p()
     try:
-        folder = GUID.from_buffer_copy(uuid.UUID("3EB685DB-65F9-4CF6-A03A-E3EF65729F3D").bytes_le)
+        folder = GUID.from_buffer_copy(uuid.UUID(folder_id).bytes_le)
         shell = ctypes.WinDLL("shell32", use_last_error=True)
         ole = ctypes.WinDLL("ole32", use_last_error=True)
         get = shell.SHGetKnownFolderPath
@@ -296,12 +301,25 @@ def _consent_path():
             if get(ctypes.byref(folder), 0x4000, None, ctypes.byref(pointer)) != 0 or not pointer.value:
                 return None
             text = ctypes.wstring_at(pointer)
-            return Path(text) / "SkyrimModOps" / "autonomy-consent.json" if text else None
+            return Path(text) if text else None
         finally:
             if pointer.value:
                 free(pointer)
     except (OSError, ValueError, AttributeError):
         return None
+
+
+def _roaming_appdata():
+    return _known_folder(FOLDERID_RoamingAppData)
+
+
+def _local_appdata():
+    return _known_folder(FOLDERID_LocalAppData)
+
+
+def _consent_path():
+    folder = _roaming_appdata()
+    return folder / "SkyrimModOps" / "autonomy-consent.json" if folder is not None else None
 
 
 def load_consent(path):
