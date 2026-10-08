@@ -105,7 +105,7 @@ class ClaudeSubscriptionTests(unittest.TestCase):
         self.scenario = {"log": str(self.tmp / "calls.jsonl"), "auth": AUTH, "calls": [self.ok(self.answers("拿取 %d 件物品", "開啟"))],
                          "auth_user_settings": AUTH | {"authMethod": "api_key", "subscriptionType": None}}
         self.policy_key = r"SOFTWARE\SkyrimModOpsTests" + "\\" + uuid.uuid4().hex
-        clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("ANTHROPIC_", "MODOPS_LLM_"))}
+        clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("ANTHROPIC_", "MODOPS_LLM_", "CLAUDE"))}
         self.stack = contextlib.ExitStack()
         self.stack.enter_context(mock.patch.dict(os.environ, clean, clear=True))
         self.stack.enter_context(mock.patch.object(modops, "MODEL_CONFIG", self.config))
@@ -243,6 +243,15 @@ class ClaudeSubscriptionTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_AGENT_SDK_VERSION": "1"}):
             self.assertEqual(self.translate()[0], 0)  # Claude Code's own session variables are dropped, not refused
         self.assertEqual(self.requests()[0]["env"], ENV)
+
+    def test_claude_code_session_variables_are_dropped_config_dir_kept(self):
+        inherited = {"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ID": "x", "CLAUDE_EFFORT": "max",
+                     "CLAUDE_PID": "123", "CLAUDE_FUTURE_SETTING": "1", "CLAUDE_CONFIG_DIR": str(self.tmp / "cfg")}
+        with mock.patch.dict(os.environ, inherited):
+            self.assertEqual(self.translate()[0], 0)  # session variables are dropped, not refused
+        auth, req = self.calls()
+        self.assertEqual(auth["env"], sorted(ENV + ["CLAUDE_CONFIG_DIR"]))  # only the sign-in location passes through
+        self.assertEqual(req["env"], sorted(ENV + ["CLAUDE_CONFIG_DIR"]))
 
     def test_only_a_claude_ai_subscription_sign_in(self):
         for over, expected in (({"loggedIn": False}, (3, "CLAUDE_NOT_SIGNED_IN")), ({"loggedIn": "true"}, (3, "CLAUDE_NOT_SIGNED_IN")),

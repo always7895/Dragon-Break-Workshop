@@ -3273,14 +3273,17 @@ def claude_cli() -> list[str]:
 
 def claude_env() -> dict:
     """The CLI's environment. A variable that could replace the subscription sign-in with an API key, a token or another
-    provider is refused, never silently dropped; Claude Code's own session variables (set when this runs inside Claude
-    Code) are dropped."""
+    provider is refused, never silently dropped. Every other inherited Claude Code variable (CLAUDECODE, CLAUDE_CODE_*,
+    CLAUDE_AGENT_SDK* and the session variables newer Claude Code versions export, such as CLAUDE_EFFORT or CLAUDE_PID)
+    is dropped, except CLAUDE_CONFIG_DIR, which only selects which claude.ai sign-in the CLI reads; auth status still
+    verifies that sign-in."""
     bad = sorted(k for k, v in os.environ.items() if v and (k.upper().startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))
                                                          or k.upper() in ("CLAUDE_CODE_OAUTH_TOKEN", "MODOPS_LLM_API_KEY")))
     if bad:
         raise ModopsError("CLAUDE_ENV_OVERRIDE", "these variables could send the requests to an API key or another provider "
                           "instead of the subscription; unset them: " + ", ".join(bad))
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("ANTHROPIC_", "CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_AGENT_SDK"))}
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("ANTHROPIC_", "CLAUDE")) or k.upper() == "CLAUDE_CONFIG_DIR"}
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     env["CLAUDE_CODE_DISABLE_FAST_MODE"] = "1"
     # every CLI call, `auth status` included, reads only managed settings (refused below) and --settings: an API key or a
