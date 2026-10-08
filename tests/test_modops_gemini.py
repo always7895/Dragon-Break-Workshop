@@ -98,7 +98,8 @@ class GeminiSubscriptionTests(unittest.TestCase):
         (self.home / ".gemini").mkdir(parents=True)
         self.creds(CREDS)
         self.scenario = {"log": str(self.tmp / "calls.jsonl"), "out": [reply(self.answers("拿取 %d 件物品", "寄到 @home"))]}
-        clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("GOOGLE_", "GEMINI_", "MODOPS_LLM_", "CODE_ASSIST_"))}
+        clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("GOOGLE_", "GEMINI_", "MODOPS_LLM_", "CODE_ASSIST_",
+                                                                                  "NO_COLOR", "NO_BROWSER", "DEBUG", "NODE_", "OPENSSL_", "SSL"))}
         self.stack = contextlib.ExitStack()
         self.stack.enter_context(mock.patch.dict(os.environ, clean, clear=True))
         self.stack.enter_context(mock.patch.object(modops, "MODEL_CONFIG", self.config))

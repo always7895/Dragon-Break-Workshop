@@ -66,9 +66,16 @@ jobs:
       - name: Public privacy regression tests
         shell: powershell
         run: python -B .\scripts\test_check_public_privacy.py
+      # The parallel runner runs exactly the tests of `python -B -m unittest discover -s tests -p "test_modops*.py"` (the serial
+      # command in AGENTS.md "Build and test" stays valid and equivalent) and fails on any missing, duplicated or extra test id.
+      # Equivalence is per discovery module (order, fixtures, load_tests by fallback, module state); state shared across modules through
+      # helper modules is outside it, and the local final checks keep the full serial run to expose such a mismatch.
+      # The parent pins its paths, never imports a test module and plans from a planner subprocess's JSON. Test modules are trusted,
+      # non-adversarial project code; deliberate import-time monkeypatching of unittest or of the runner, state shared between
+      # discovery modules and order dependence between them are accepted residual, outside the guarantee.
       - name: Modlist tool tests
         shell: powershell
-        run: python -B -m unittest discover -s tests -p "test_modops*.py" -v
+        run: python -B scripts/development/run_tests_parallel.py --workers 6 --show-logs
       - name: Python syntax
         shell: powershell
         run: |

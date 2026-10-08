@@ -1,0 +1,5 @@
+{
+ "schema": "modops.test-shard-classes.v1",
+ "modules": ["test_modops_autopilot"],
+ "reason": "classes use per-test temporary folders and patched environments and share no module-level mutable state; reviewed 2026-10-09"
+}
