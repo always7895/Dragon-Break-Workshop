@@ -563,7 +563,7 @@ namespace SkyrimModOps
                 Check(waitText.Contains(Lang.T("ap.result.DEFER.series")) && !waitText.Contains(Lang.T("ap.result.DEFER")), "S6b waiting series says the series starts the next run");
                 waiting.SeriesNext = false;
                 Check(AutopilotRun.ResultText(waiting).Contains(Lang.T("ap.result.DEFER")) && !AutopilotRun.ResultText(waiting).Contains(Lang.T("ap.result.DEFER.series")), "S6b a finished series keeps the start-a-new-run wording");
-                foreach (string key in new[] { "ap.result.DEFER.series", "ap.source.series" })
+                foreach (string key in new[] { "ap.result.DEFER.series", "ap.source.series", "ap.series.ended" })
                 { Check(!Lang.T(key).StartsWith("ap."), "S6b series wording exists in " + (english ? "English " : "Chinese ") + key); }
                 Check(!Lang.T("ap.source.series").StartsWith("ap.") && Lang.T("ap.source.series") != Lang.T("ap.source") && !Lang.T("ap.source.series").Contains("still start"), "S6b series source wording");
                 Lang.English = previous;

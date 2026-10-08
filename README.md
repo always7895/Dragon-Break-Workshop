@@ -310,8 +310,9 @@ source and formal-save status are shown; `NOT_CONFIGURED` means saves were **not
 `UNVERIFIED` means not verified, never protected. A bundle without a baseline warns
 before Start. Rollback failures, safety codes and changed formal saves raise an error;
 no update-cycle timer restarts autopilot; only the capped series above starts automatic
-runs. A v2 summary is shown only for a restored run started by a launcher older than
-S6b (no series spend recorded), with its alarm; it never continues a series.
+runs. A v2 summary is shown only for a session without series spend (a restored run,
+whose launcher record does not carry series spend, or an older launcher's run), with its
+alarm; it never continues a series.
 Missing/unreadable summaries are normal for early refusals: read **Details** and
 `REPORT.md`, not an invented success message. Outside the closed series retry table
 above, DEFER/STOPPED requires a new user-started run. There is no runtime QA or

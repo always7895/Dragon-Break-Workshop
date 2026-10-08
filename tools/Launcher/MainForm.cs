@@ -71,6 +71,9 @@ namespace SkyrimModOps
         bool autopilotOrphanUnknown;
         FormClosingEventArgs closingEvent;
         bool formClosed;
+        bool closingHandled;  // set once FormClosing is not cancelled; cleared when a pending Windows shutdown is aborted
+        bool inMemberExit;  // AfterAutopilot rebuilds the page itself, so EndSeries must not post a second rebuild
+        const int WM_ENDSESSION = 0x0016;
         readonly System.Windows.Forms.Timer autopilotPoll = new System.Windows.Forms.Timer { Interval = 5000 };
         object autopilotStartToken = new object();
         public bool AutopilotRunning { get { return autopilotRunning; } }
@@ -620,6 +623,12 @@ namespace SkyrimModOps
 
         // ------------------------------------------------------------------ automatic trial install (never routed through the update cycle)
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_ENDSESSION && m.WParam == IntPtr.Zero) { closingHandled = false; }
+            base.WndProc(ref m);
+        }
+
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             formClosed = true;
@@ -630,6 +639,7 @@ namespace SkyrimModOps
         {
             closingEvent = e;
             base.OnFormClosing(e);
+            if (!e.Cancel) { closingHandled = true; }
         }
 
         bool ConfirmAutopilotKill()
@@ -748,7 +758,9 @@ namespace SkyrimModOps
             bool stateSaved = false;
             try { state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true; }
             catch (Exception ex) { repeatTimer.Stop(); Log(ex.Message); }
-            ContinueSeries(code, stateSaved && !autopilotStateSaveFailed);
+            inMemberExit = true;
+            try { ContinueSeries(code, stateSaved && !autopilotStateSaveFailed); }
+            finally { inMemberExit = false; }
             string text = autopilotSession == null ? AutopilotRun.ResultText(result, code) : AutopilotRun.ResultText(autopilotSession);
             Log(text); SetState(text);
             if (alarm) { MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
@@ -764,10 +776,7 @@ namespace SkyrimModOps
             if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); }
         }
 
-        void EndSeries() { EndSeries(true); }
-
-        // refresh is false only for the member-exit path, where AfterAutopilot rebuilds the page itself.
-        void EndSeries(bool refresh)
+        void EndSeries()
         {
             bool hadSeries = series != null;
             if (autopilotSession != null) { autopilotSession.SeriesNext = false; }
@@ -777,15 +786,15 @@ namespace SkyrimModOps
             seriesQuietSince = null;
             if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); }
             // The status bar must not keep the wait wording once no run is coming.
-            if (hadSeries && !autopilotRunning && autopilotSession != null && autopilotSession.Finished)
-            { try { SetState(AutopilotRun.ResultText(autopilotSession)); } catch (Exception) { } }
+            if (hadSeries && !autopilotRunning)
+            { try { SetState(autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession) : Lang.T("ap.series.ended")); } catch (Exception) { } }
             // Browse, the target line and the status text are set only when the page is built.
-            if (hadSeries && refresh) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }
+            if (hadSeries && !inMemberExit) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }
         }
 
         void RefreshAutopilotPage()
         {
-            if (page == "autopilot" && !IsDisposed && !Disposing && !formClosed && series == null) { ShowPage("autopilot"); }
+            if (page == "autopilot" && !IsDisposed && !Disposing && !closingHandled && !formClosed && series == null) { ShowPage("autopilot"); }
         }
 
         internal void CancelSeries()
@@ -798,7 +807,7 @@ namespace SkyrimModOps
             if (series == null) { return; }
             if (autopilotSession == null || autopilotSession.Orphan || autopilotSession.RunId != series.RunId || !stateSaved || code != 4 ||
                 !AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending ||
-                !series.Account(autopilotSession) || series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(false); return; }
+                !series.Account(autopilotSession) || series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(); return; }
             seriesWaiting = true; seriesQuietSince = null; autopilotSession.SeriesNext = true;
             seriesClock = Stopwatch.StartNew();
             if (seriesTimer == null)

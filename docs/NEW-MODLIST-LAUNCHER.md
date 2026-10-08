@@ -112,7 +112,8 @@ no machine-readable result; see REPORT.md".
 
 After exit the page accepts only its own new, plain, bounded summary whose exit
 matches the process, except for that restored-orphan case: v3, or v2 for a session
-without series spend (a run restored from a launcher older than S6b), which it shows with
+without series spend (a restored run, whose launcher record does not carry series spend,
+or an older launcher's run), which it shows with
 its success text and alarms; series decisions use v3 only. It shows the report, cap details, honesty sentence and the
 summary's formal-save status/source, not a guess from launcher settings. `PASS` means
 hashes unchanged; `NOT_CONFIGURED` means **not checked**, and `UNVERIFIED` is not
@@ -126,8 +127,9 @@ nothing promoted or synced**. Incomplete audit is not PASS. Existing/interrupted
 summaries label their terminal as an earlier run's, not a new installation.
 Outside the closed retry table above, DEFER/STOPPED means **start a new run yourself**;
 `run_reusable` alone is never permission to retry. Legacy unflagged CLI runs retain
-summary v2. The page shows a v2 summary only for a restored run started by a launcher
-older than S6b (no series spend recorded); no series decision ever uses v2 or treats its
+summary v2. The page shows a v2 summary only for a session without series spend (a
+restored run, whose launcher record does not carry series spend, or an older launcher's
+run); no series decision ever uses v2 or treats its
 absent counters as zero.
 
 The remaining sections describe the separate **New modlist** page.

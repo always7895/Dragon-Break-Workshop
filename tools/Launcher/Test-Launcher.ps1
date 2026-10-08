@@ -73,7 +73,7 @@ function Test-AutopilotPin([string]$source, [string]$name) {
       $closing = [regex]::Match($flatSource, 'FormClosing \+= delegate\(object sender, FormClosingEventArgs e\) \{.*?(?= \};)').Value
       $onClosing = [regex]::Match($flatSource, 'protected override void OnFormClosing\(FormClosingEventArgs e\) \{.*?(?= bool ConfirmAutopilotKill)').Value
       $stop = [regex]::Match($flatSource, 'public void RequestAutopilotStop\(.*?(?= void AfterAutopilot)').Value
-      return ($onClosing -eq 'protected override void OnFormClosing(FormClosingEventArgs e) { closingEvent = e; base.OnFormClosing(e); }' -and
+      return ($onClosing -eq 'protected override void OnFormClosing(FormClosingEventArgs e) { closingEvent = e; base.OnFormClosing(e); if (!e.Cancel) { closingHandled = true; } }' -and
         $confirm.StartsWith('bool ConfirmAutopilotKill() { bool shutdown = closingEvent != null && closingEvent.CloseReason == CloseReason.WindowsShutDown; if (autopilotOrphan != null || autopilotOrphanUnknown || (autopilotSession != null && autopilotSession.Orphan)) {') -and
         $confirm.Contains('if (!shutdown && MessageBox.Show(this, Lang.T("ap.orphan.close"), Lang.T("nav.autopilot"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return false; } RequestAutopilotStop(); return true; } if (!shutdown && MessageBox.Show(this, Lang.T("ap.close"), Lang.T("nav.autopilot"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return false; } RequestAutopilotStop(); return true; }') -and
         $closing.StartsWith('FormClosing += delegate(object sender, FormClosingEventArgs e) { if (autopilotRunning && !ConfirmAutopilotKill()) { e.Cancel = true; return; }') -and
@@ -186,8 +186,8 @@ function Test-SeriesLiterals([string]$source) {
   $s = [regex]::Replace([regex]::Replace($source, '//[^\r\n]*', ''), '\s+', ' ')
   $region = Get-SeriesRegion $s
   if (-not $region) { return $false }
-  # Only the member-exit path (ContinueSeries) skips the posted refresh.
-  if ([regex]::Matches($s, 'EndSeries\(false\)').Count -ne 1 -or [regex]::Matches($s, 'EndSeries\(true\)').Count -ne 1) { return $false }
+  # No bool overload: the member-exit path is the inMemberExit field.
+  if ([regex]::Matches($s, 'EndSeries\(false\)|EndSeries\(true\)|bool refresh').Count -ne 0) { return $false }
   foreach ($required in @(
     'autopilotStartToken = new object(); EndSeries(); RevokeObserve',
     'RevokeObserve(NewListText("已按下停止", "Stop was pressed")); EndSeries();',
@@ -208,12 +208,16 @@ function Test-SeriesLiterals([string]$source) {
     'BeginInvoke(new Action(EndSeries));',
     'bool stateSaved = false; try { state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true; }',
     'bool hadSeries = series != null;',
-    'void EndSeries() { EndSeries(true); }',
-'if (hadSeries && refresh) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }',
-'if (hadSeries && !autopilotRunning && autopilotSession != null && autopilotSession.Finished) { try { SetState(AutopilotRun.ResultText(autopilotSession)); } catch (Exception) { } }',
-'series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(false); return; }',
+    'inMemberExit = true; try { ContinueSeries(code, stateSaved && !autopilotStateSaveFailed); } finally { inMemberExit = false; }',
+'if (hadSeries && !inMemberExit) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }',
+'if (hadSeries && !autopilotRunning) { try { SetState(autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession) : Lang.T("ap.series.ended")); } catch (Exception) { } }',
+'autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession)',
+': Lang.T("ap.series.ended")',
+'series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(); return; }',
 'protected override void OnFormClosed(FormClosedEventArgs e) { formClosed = true; base.OnFormClosed(e); }',
-    'if (page == "autopilot" && !IsDisposed && !Disposing && !formClosed && series == null) { ShowPage("autopilot"); }',
+'base.OnFormClosing(e); if (!e.Cancel) { closingHandled = true; }',
+'if (m.Msg == WM_ENDSESSION && m.WParam == IntPtr.Zero) { closingHandled = false; }',
+    'if (page == "autopilot" && !IsDisposed && !Disposing && !closingHandled && !formClosed && series == null) { ShowPage("autopilot"); }',
     'autopilotSession.SeriesNext = true;', 'autopilotSession.SeriesNext = false;'
   )) { if (-not $s.Contains($required)) { return $false } }
   $tick = [regex]::Match($region, 'void SeriesTick\(\).*').Value
@@ -243,12 +247,16 @@ foreach ($text in @(
   'autopilotStateSaveFailed = true;', 'BeginInvoke(new Action(EndSeries));',
   'bool stateSaved = false; try { state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true; }',
   'bool hadSeries = series != null;',
-  'void EndSeries() { EndSeries(true); }',
-'if (hadSeries && refresh) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }',
-'if (hadSeries && !autopilotRunning && autopilotSession != null && autopilotSession.Finished) { try { SetState(AutopilotRun.ResultText(autopilotSession)); } catch (Exception) { } }',
-'series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(false); return; }',
+  'inMemberExit = true; try { ContinueSeries(code, stateSaved && !autopilotStateSaveFailed); } finally { inMemberExit = false; }',
+'if (hadSeries && !inMemberExit) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }',
+'if (hadSeries && !autopilotRunning) { try { SetState(autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession) : Lang.T("ap.series.ended")); } catch (Exception) { } }',
+'autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession)',
+': Lang.T("ap.series.ended")',
+'series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(); return; }',
 'protected override void OnFormClosed(FormClosedEventArgs e) { formClosed = true; base.OnFormClosed(e); }',
-  'if (page == "autopilot" && !IsDisposed && !Disposing && !formClosed && series == null) { ShowPage("autopilot"); }',
+'base.OnFormClosing(e); if (!e.Cancel) { closingHandled = true; }',
+'if (m.Msg == WM_ENDSESSION && m.WParam == IntPtr.Zero) { closingHandled = false; }',
+  'if (page == "autopilot" && !IsDisposed && !Disposing && !closingHandled && !formClosed && series == null) { ShowPage("autopilot"); }',
   'autopilotSession.SeriesNext = true;', 'autopilotSession.SeriesNext = false;'
 )) {
   $replacement = if ($text.Contains('EndSeries();')) { $text.Replace('EndSeries();', '') } else { '' }
