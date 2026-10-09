@@ -739,7 +739,8 @@ class UnchangedCodeTests(unittest.TestCase):
     # S3-3b R6 product integration: remove only these exact new parser lines; retain the historical main pin.
     ADDED_AUTOPILOT = (
         '    p = sub.add_parser("autopilot", allow_abbrev=False, help="downloads-only trial autopilot; off until the owner enables it in the policy and the user consents; no resume")\n',
-        '    p.add_argument("--run", required=True); p.add_argument("--downloads", required=True); p.add_argument("--target-mo2", required=True); p.add_argument("--trial", required=True)\n',
+        # S5a-3: the four run options are no longer argparse-required; cmd_autopilot enforces them (same message) unless --verify-launch-marker is given.
+        '    p.add_argument("--run"); p.add_argument("--downloads"); p.add_argument("--target-mo2"); p.add_argument("--trial")\n',
         '    p.add_argument("--runtime", default=version_text(RUNTIME_1_7_104), help="game runtime (default 1.7.104; specify your target version)")\n',
         '    p.add_argument("--report", default=argparse.SUPPRESS, help="optional new redacted JSON summary outside protected roots; full reports stay in --run")\n',
         # S6b R3 exact parser body; textual undo retains the qualified main hash.
@@ -758,6 +759,11 @@ class UnchangedCodeTests(unittest.TestCase):
         '    p.add_argument("--for-mark", action="store_true", help="check only: the marker must be absent; print the values a marker would hold")\n',
         '    p.add_argument("--json", help="check only: write the verdicts here"); p.add_argument("--out", help="tree only: new manifest file")\n',
         '    p.set_defaults(func=cmd_dedicated_instance, guard=dedicated_instance_guard)\n',
+    )
+    # S5a-3 (private-evidence/reviews/autonomy-s5a-20261009): the read-only launch-marker verification options of `autopilot`; exactly these bytes.
+    ADDED_VERIFY_LAUNCH_MARKER = (
+        '    p.add_argument("--verify-launch-marker", metavar="RUN_DIR", help="read-only: verify the pending launch-restore marker against this run\'s launch plan; takes only --session and --json")\n',
+        '    p.add_argument("--session", help="with --verify-launch-marker: the producer\'s proven owned-job session"); p.add_argument("--json", help="with --verify-launch-marker: new file for the verdict")\n',
     )
     # private-evidence/reviews/autonomy-s3-20261007/IMPLEMENT-S3-1b-TASK.md (planner slice): exact additions only;
     # undo them and the guard dispatch to retain the original main digest, including every historical exemption.
@@ -817,7 +823,7 @@ class UnchangedCodeTests(unittest.TestCase):
         stripped = stripped.replace(self.ADDED_INTAKE, "", 1)
         self.assertEqual(stripped.count(self.ADDED_RECORDS), 1)
         stripped = stripped.replace(self.ADDED_RECORDS, "", 1)
-        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_DEDICATED_INSTANCE + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT:
+        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_DEDICATED_INSTANCE + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT:
             self.assertEqual(stripped.splitlines(keepends=True).count(declaration), 1)
             stripped = stripped.replace(declaration, "", 1)
         guard = '    p.set_defaults(func=cmd_plan_new_modlist, guard=new_plan_destinations)\n'
@@ -841,7 +847,7 @@ class UnchangedCodeTests(unittest.TestCase):
                          *((line, line.replace('diagnostic only', 'admission', 1)) for line in self.ADDED_AUTONOMY_INSPECT[:1]),
                          *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_AUTONOMY_INSPECT[1:]),
                          *((line, line + '    p.add_argument("--unbound-facts", action="store_true")\n') for line in self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT),
-                         *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_DEDICATED_INSTANCE),
+                         *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_DEDICATED_INSTANCE + self.ADDED_VERIFY_LAUNCH_MARKER),
                          ('guard=catalog_export_destinations', 'guard=plan_destinations'),
                          ('guard=new_plan_destinations', 'guard=plan_destinations'),
                          ('            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")\n', ""),

@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -602,8 +603,9 @@ class TargetObservation:
     MAX_ENTRIES = 1000000
 
     @classmethod
-    def scan(cls, root, check, *, trees=(), files=(), containers=(), mutable=()):
+    def scan(cls, root, check, *, trees=(), files=(), containers=(), mutable=(), rows=False):
         sha, count, total, visited = hashlib.sha256(), 0, 0, 1
+        listing = [] if rows else None  # S5a-3: the canonical rows themselves, same order; the digest and the default return are unchanged
         trees, files, containers, mutable = set(trees), set(files), set(containers), set(mutable)
         attrs = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_nlink")
         def stamp(st, names=attrs):
@@ -613,6 +615,8 @@ class TargetObservation:
             count += 1
             sha.update(canonical(row))
             sha.update(b"\n")
+            if listing is not None:
+                listing.append(row)
         path = root
         try:
             plain_chain(root)
@@ -696,7 +700,7 @@ class TargetObservation:
             raise Stop("AUTOPILOT_TARGET_CHANGED" if path != root else "AUTOPILOT_ACTIVITY_UNKNOWN") from None
         except (OSError, ValueError, api.ModopsError):
             raise Stop("AUTOPILOT_ACTIVITY_UNKNOWN") from None
-        return {"schema": cls.SCHEMA, "sha256": sha.hexdigest(), "entries": count, "bytes": total}
+        return {"schema": cls.SCHEMA, "sha256": sha.hexdigest(), "entries": count, "bytes": total, **({"rows": listing} if rows else {})}
 
     @classmethod
     def validate(cls, value):
@@ -5058,3 +5062,924 @@ class DownloadsDriver:
         return {"terminal": audited["terminal"], "exit": TERMINAL_EXITS[audited["terminal"]],
                 "plan": trial.paths["plan"], "manifest": manifest_rel, "receipt": receipt_rel,
                 "intake": intake_rel, "resolution": resolution_rel}
+
+
+# ---------------------------------------------------------------- S5a-3: launch snapshot, restore engine, recovery guard, binding validator
+# OFF: nothing in a live path calls these; S5a-4b wires them and S5a-3b adds the owner-started recovery. There is NO automatic restore after a
+# crash, regression, protection failure, malformed evidence or unknown outcome (ASTRA-5): LaunchRestore.settle restores only after a clean outcome
+# (CLEAN_OUTCOMES, a closed list) and every blocker keeps the pending marker and writes nothing to the instance.
+LAUNCH_PLAN_SCHEMA = "modops.autopilot-launch-plan.v1"
+SNAPSHOT_SCHEMA = "modops.autopilot-launch-snapshot.v1"
+RESTORE_RECORD_SCHEMA = "modops.autopilot-restore-record.v1"
+OUTCOME_SCHEMA = "modops.autopilot-runtime-outcome.v1"
+MARKER_CHECK_SCHEMA = "modops.autopilot-launch-marker-check.v1"
+MARKER_REL = "modops/launch-restore-pending.json"
+MARKER_KEYS = frozenset({"run", "snapshot_sha256", "root_id", "launch_plan_sha256"})
+PLAN_PATH = re.compile(r"stages/[0-9]{5}-runtime-prepare/launch-plan\.json")
+SNAPSHOT_MAX_FILES, SNAPSHOT_MAX_BYTES = 512, 96 << 20
+REMOVE_MAX_ENTRIES, REMOVE_HASH_FILE, REMOVE_HASH_BUDGET = 10000, 16 << 20, 256 << 20
+EVIDENCE_MAX_FILES, EVIDENCE_MAX_BYTES = 64, 32 << 20
+TRIAL_MAX_ENTRIES = 50000
+RESTORE_POLL = 10
+SESSION_RE = re.compile(r"[0-9a-f]{32}")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+DEC_ID = re.compile(r"(?:0|[1-9][0-9]{0,19})")
+# Pre-restore rows (Table R/F) after which the instance may be restored: (row, terminal, code). Every other row, including an unknown or malformed one, is a blocker.
+CLEAN_OUTCOMES = frozenset({("R7", "DEFER", "RUNTIME_OWNER_ACTIVE"), ("R8", "DEFER", "STEAM_NOT_RUNNING"), ("R8", "DEFER", "RUNTIME_SESSION_LOCKED"),
+                            ("F6", "DEFER", "RUNTIME_OWNER_INTERFERED"), ("F9", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY")})
+RESTORE_PENDING_GUIDANCE = "launch-restore-pending.json exists: do not clear the lock; run Restore the dedicated MO2 instance first."
+
+
+def _hex_ok(value):
+    return isinstance(value, str) and HEX64.fullmatch(value) is not None
+
+
+def _root_id_ok(value):
+    return isinstance(value, list) and len(value) == 2 and all(isinstance(v, str) and DEC_ID.fullmatch(v) for v in value)
+
+
+def _stamp(st):
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_nlink]
+
+
+def _rows_digest(rows):
+    sha = hashlib.sha256()
+    for row in rows:
+        sha.update(canonical(row))
+        sha.update(b"\n")
+    return sha.hexdigest()
+
+
+def launch_plan_problem(plan):
+    """The fixed code of the first defect of a launch-plan document (strict, closed key sets), else None."""
+    try:
+        if (not isinstance(plan, dict) or set(plan) != {"schema", "session", "argv", "env", "out_dir", "snapshot", "rows_sha256", "launch_inputs_sha256",
+                                                          "pins", "marker_descriptor"} or plan["schema"] != LAUNCH_PLAN_SCHEMA):
+            return "PLAN_SHAPE"
+        if not isinstance(plan["session"], str) or not SESSION_RE.fullmatch(plan["session"]):
+            return "PLAN_SESSION"
+        argv, env, snap, pins, desc = plan["argv"], plan["env"], plan["snapshot"], plan["pins"], plan["marker_descriptor"]
+        if (not isinstance(argv, list) or not 1 <= len(argv) <= 64 or any(not isinstance(a, str) or len(a) > 4096 for a in argv)
+                or not isinstance(env, dict) or len(env) > 64
+                or any(not isinstance(k, str) or not 0 < len(k) <= 128 or v is not None and (not isinstance(v, str) or len(v) > 32767) for k, v in env.items())
+                or not isinstance(plan["out_dir"], str) or not 0 < len(plan["out_dir"]) <= 260):
+            return "PLAN_FIELDS"
+        if (not isinstance(snap, dict) or set(snap) != {"bundle_sha256", "manifest_sha256"} or not all(_hex_ok(v) for v in snap.values())
+                or not _hex_ok(plan["rows_sha256"]) or not _hex_ok(plan["launch_inputs_sha256"])):
+            return "PLAN_HASHES"
+        if (not isinstance(pins, list) or len(pins) > 16 or any(not isinstance(p, dict) or set(p) != {"path", "sha256", "bytes"} or not isinstance(p["path"], str)
+                                                                or not _hex_ok(p["sha256"]) or type(p["bytes"]) is not int or p["bytes"] < 0 for p in pins)):
+            return "PLAN_PINS"
+        if (not isinstance(desc, dict) or set(desc) != {"run", "snapshot_sha256", "root_id"} or not isinstance(desc["run"], str) or not desc["run"]
+                or len(desc["run"]) > 1024 or desc["snapshot_sha256"] != snap["manifest_sha256"] or not _root_id_ok(desc["root_id"])):
+            return "PLAN_DESCRIPTOR"
+    except (KeyError, TypeError):
+        return "PLAN_SHAPE"
+    return None
+
+
+def build_launch_plan(*, run, root_id, session, argv, env, out_dir, bundle_sha256, manifest_sha256, rows_sha256, launch_inputs_sha256, pins):
+    """The canonical bytes of the launch plan, serialized ONCE (ASTRA-2). The plan carries the marker DESCRIPTOR {run, snapshot_sha256, root_id}, never the
+    marker body or its own digest: the runtime intent binds sha256(these bytes) and the marker is the descriptor plus that digest (marker_from_plan)."""
+    plan = {"schema": LAUNCH_PLAN_SCHEMA, "session": session, "argv": argv, "env": env, "out_dir": out_dir,
+            "snapshot": {"bundle_sha256": bundle_sha256, "manifest_sha256": manifest_sha256}, "rows_sha256": rows_sha256,
+            "launch_inputs_sha256": launch_inputs_sha256, "pins": pins,
+            "marker_descriptor": {"run": str(run), "snapshot_sha256": manifest_sha256, "root_id": list(root_id)}}
+    if launch_plan_problem(plan) is not None:
+        raise Stop("RUNTIME_PLAN_INVALID")
+    return canonical(plan)
+
+
+def marker_from_plan(raw):
+    """The pending marker of frozen plan bytes: the plan's descriptor plus the plan's SHA256. The plan is never rewritten."""
+    plan = _decode(raw)
+    if launch_plan_problem(plan) is not None:
+        raise Stop("RUNTIME_PLAN_INVALID")
+    return dict(plan["marker_descriptor"], launch_plan_sha256=digest(raw))
+
+
+def runtime_outcome_problem(doc):
+    """The fixed code of the first defect of a runtime outcome document (S5a-4b writes it; recovery validates it), else None."""
+    try:
+        if (not isinstance(doc, dict) or set(doc) != {"schema", "launch_plan_sha256", "marker_descriptor", "session", "pre_restore", "marker_disposition",
+                                                      "restore_record_sha256", "facts", "reasons", "codes", "paths"} or doc["schema"] != OUTCOME_SCHEMA):
+            return "OUTCOME_SHAPE"
+        pre, facts, desc = doc["pre_restore"], doc["facts"], doc["marker_descriptor"]
+        if (not _hex_ok(doc["launch_plan_sha256"]) or not isinstance(doc["session"], str) or not SESSION_RE.fullmatch(doc["session"])
+                or not isinstance(desc, dict) or set(desc) != {"run", "snapshot_sha256", "root_id"} or not _hex_ok(desc["snapshot_sha256"])
+                or not isinstance(desc["run"], str) or not _root_id_ok(desc["root_id"])
+                or not isinstance(pre, dict) or set(pre) != {"table", "row", "code"} or any(not isinstance(v, str) for v in pre.values())
+                or not isinstance(facts, dict) or set(facts) != {"stop_seen", "owner_seen", "deadline_exceeded"} or any(type(v) is not bool for v in facts.values())
+                or doc["marker_disposition"] not in ("RETAINED", "REMOVED_AFTER_VERIFIED_RESTORE")
+                or (doc["marker_disposition"] == "RETAINED") != (doc["restore_record_sha256"] is None)
+                or doc["restore_record_sha256"] is not None and not _hex_ok(doc["restore_record_sha256"])):
+            return "OUTCOME_FIELDS"
+        for key, limit in (("reasons", 64), ("codes", 64), ("paths", 256)):
+            if not isinstance(doc[key], list) or len(doc[key]) > limit or any(not isinstance(v, str) or len(v) > 1024 for v in doc[key]):
+                return "OUTCOME_LISTS"
+    except (KeyError, TypeError):
+        return "OUTCOME_SHAPE"
+    return None
+
+
+class LaunchRestore:
+    """Snapshot, restore and verify the dedicated MO2 instance around ONE observed launch.
+
+    Classes (first match on the relative path; NTFS name comparison): COPY = ModOrganizer.ini, root *.ini, logs/**, plugins/**/__pycache__/*.pyc
+    (restored from one bundle); DELETE-NEW = a new entry under overwrite/, logs/, crashDumps/, webcache/ or any plugins/**/__pycache__, and at the
+    root ModOrganizer.ini.lock, *.tmp and the .modops-tmp / .modops-restore-tmp names of a COPY path (removed); TRIAL-OWNED trees are outside the
+    rows and are only observed (trial_observation); everything else is IMMUTABLE and any change of it is Table S row S6 before a single write.
+    Every write goes through _path: a relative path of a closed class, joined to the verified root, with a plain ancestry checked again
+    immediately before the write; a link is removed as the link itself and never descended. webcache is never opened."""
+    NEW_DIRS = frozenset({"OVERWRITE", "LOGS", "CRASHDUMPS", "WEBCACHE"})
+    ROOT_NEW = frozenset({"MODORGANIZER.INI.LOCK"})  # plus the Qt temp names once S5a-3m has measured them
+    SUFFIXES = (".MODOPS-TMP", ".MODOPS-RESTORE-TMP")
+
+    @staticmethod
+    def keys(rel):
+        return [api.name_key(p) for p in rel.split("/")]
+
+    @classmethod
+    def is_copy(cls, rel):
+        k = cls.keys(rel)
+        if len(k) == 1:
+            return k[0].endswith(".INI")
+        return k[0] == "LOGS" or k[0] == "PLUGINS" and len(k) >= 3 and "__PYCACHE__" in k[1:-1] and k[-1].endswith(".PYC")
+
+    @classmethod
+    def is_new(cls, rel):
+        k = cls.keys(rel)
+        if k[0] in cls.NEW_DIRS or k[0] == "PLUGINS" and "__PYCACHE__" in k[1:] or api.name_key(rel) == api.name_key(MARKER_REL + ".modops-tmp"):
+            return True
+        if len(k) == 1:
+            return k[0] in cls.ROOT_NEW or k[0].endswith(".TMP") or any(k[0].endswith(s) and cls.is_copy(rel[:-len(s)]) for s in cls.SUFFIXES)
+        return False
+
+    @staticmethod
+    def parts(rel):
+        names = api.ni_member(rel, "launch path")
+        if "/".join(names) != rel:
+            raise Stop("RUNTIME_RESTORE_PATH")
+        return names
+
+    @classmethod
+    def _read(cls, path, row, check):
+        """The bytes of a plain file whose lstat stamp equals `row` before and after the chunked read (a check before the open, per chunk and at EOF)."""
+        long = api.win_long(path)
+        check()
+        before = os.lstat(long)
+        if api._acq_is_link(before) or not stat.S_ISREG(before.st_mode) or _stamp(before) != list(row[2:7]):
+            raise Stop("RUNTIME_SNAPSHOT_CHANGED")
+        chunks, size = [], 0
+        with open(long, "rb") as stream:
+            while True:
+                check()
+                block = stream.read(1 << 20)
+                if not block:
+                    break
+                size += len(block)
+                if size > before.st_size:
+                    raise Stop("RUNTIME_SNAPSHOT_CHANGED")
+                chunks.append(block)
+        if size != before.st_size or _stamp(os.lstat(long)) != _stamp(before):
+            raise Stop("RUNTIME_SNAPSHOT_CHANGED")
+        return b"".join(chunks)
+
+    @classmethod
+    def manifest_problem(cls, manifest, bundle=None):
+        """The fixed code of the first defect of a snapshot manifest (and of its bundle bytes when given), else None. Strict and closed."""
+        try:
+            if (not isinstance(manifest, dict) or set(manifest) != {"schema", "root_id", "observation", "rows_sha256", "files", "bundle_bytes", "bundle_sha256",
+                                                                      "trial"} or manifest["schema"] != SNAPSHOT_SCHEMA):
+                return "MANIFEST_SHAPE"
+            TargetObservation.validate(manifest["observation"])
+            files = manifest["files"]
+            if (not _root_id_ok(manifest["root_id"]) or not _hex_ok(manifest["rows_sha256"]) or not _hex_ok(manifest["bundle_sha256"])
+                    or not isinstance(files, list) or len(files) > SNAPSHOT_MAX_FILES or type(manifest["bundle_bytes"]) is not int
+                    or not 0 <= manifest["bundle_bytes"] <= SNAPSHOT_MAX_BYTES or manifest["trial"] is not None and not isinstance(manifest["trial"], dict)):
+                return "MANIFEST_FIELDS"
+            offset, seen = 0, set()
+            for f in files:
+                if (not isinstance(f, dict) or set(f) != {"path", "bytes", "sha256", "offset", "mtime_ns"} or not isinstance(f["path"], str)
+                        or type(f["bytes"]) is not int or f["bytes"] < 0 or type(f["offset"]) is not int or f["offset"] != offset
+                        or type(f["mtime_ns"]) is not int or f["mtime_ns"] < 0 or not _hex_ok(f["sha256"])):
+                    return "MANIFEST_FILE"
+                cls.parts(f["path"])
+                key = api.name_key(f["path"])
+                if key in seen or not cls.is_copy(f["path"]):
+                    return "MANIFEST_PATH"
+                seen.add(key)
+                offset += f["bytes"]
+            if offset != manifest["bundle_bytes"]:
+                return "MANIFEST_BYTES"
+            if bundle is not None and (len(bundle) != offset or digest(bundle) != manifest["bundle_sha256"]
+                                       or any(digest(bundle[f["offset"]:f["offset"] + f["bytes"]]) != f["sha256"] for f in files)):
+                return "BUNDLE_MISMATCH"
+        except (ValueError, KeyError, TypeError, Stop, api.ModopsError):
+            return "MANIFEST_INVALID"
+        return None
+
+    @classmethod
+    def snapshot(cls, root, rows, observation, check, *, trial=None):
+        """(bundle bytes, manifest) of the COPY files named by the preimage `rows` (one `disk_bytes` charge for the bundle, the caller's). At most 512
+        files and 96 MiB; every file is read in chunks and must still have its row's stamp afterwards. `observation` is the preimage digest document."""
+        root, files, chunks, total = Path(root), [], [], 0
+        if _rows_digest(rows) != observation.get("sha256") or len(rows) != observation.get("entries"):
+            raise Stop("RUNTIME_SNAPSHOT_INVALID")  # the rows ARE the preimage observation (p.target_observation)
+        for row in rows:
+            check()
+            if row[1] != "file" or not cls.is_copy(row[0]):
+                continue
+            if len(files) >= SNAPSHOT_MAX_FILES or total + row[4] > SNAPSHOT_MAX_BYTES:
+                raise Stop("RUNTIME_SNAPSHOT_LIMIT")
+            raw = cls._read(root.joinpath(*cls.parts(row[0])), row, check)
+            files.append({"path": row[0], "bytes": len(raw), "sha256": digest(raw), "offset": total, "mtime_ns": row[5]})
+            chunks.append(raw)
+            total += len(raw)
+        bundle = b"".join(chunks)
+        manifest = {"schema": SNAPSHOT_SCHEMA, "root_id": api.dedicated_root_id(root), "rows_sha256": digest(canonical(rows)), "files": files,
+                    "observation": {k: observation[k] for k in ("schema", "sha256", "entries", "bytes")}, "bundle_bytes": total,
+                    "bundle_sha256": digest(bundle), "trial": trial}
+        if cls.manifest_problem(manifest, bundle) is not None:
+            raise Stop("RUNTIME_SNAPSHOT_INVALID")
+        return bundle, manifest
+
+    @classmethod
+    def observe(cls, root, check, scope):
+        """The row-level scan with the pending marker exempt (it is a run-owned entry of the modops/ name set). Same digest as p.target_observation."""
+        kw = dict(scope)
+        kw["files"] = set(kw.get("files", ())) | {MARKER_REL}
+        return TargetObservation.scan(Path(root), check, rows=True, **kw)
+
+    @classmethod
+    def trial_observation(cls, root, trial, iid, check):
+        """TRIAL-OWNED metadata (never restored, observed before and after): the profile folder file by file (sha256 within bounds), and every -nm-<iid>
+        mod folder and modops/new-installs/<iid> as one aggregate. A link refuses."""
+        root, count, hashed = Path(root), [0], [0]
+
+        def walk(path, rel, rows, hashes):
+            check()
+            count[0] += 1
+            if count[0] > TRIAL_MAX_ENTRIES:
+                raise Stop("RUNTIME_TRIAL_LIMIT")
+            st = os.lstat(api.win_long(path))
+            if api._acq_is_link(st):
+                raise Stop("RUNTIME_TRIAL_UNSAFE")
+            if stat.S_ISDIR(st.st_mode):
+                rows.append([rel, "dir"])
+                with os.scandir(api.win_long(path)) as it:
+                    names = sorted(e.name for e in it)
+                for name in names:
+                    walk(path / name, rel + "/" + name, rows, hashes)
+            elif stat.S_ISREG(st.st_mode):
+                sha = None
+                if hashes and st.st_size <= REMOVE_HASH_FILE and hashed[0] + st.st_size <= REMOVE_HASH_BUDGET:
+                    sha, hashed[0] = digest(cls._read(path, [rel, "file", *_stamp(st)], check)), hashed[0] + st.st_size
+                rows.append([rel, "file", st.st_size, st.st_mtime_ns, sha])
+            else:
+                raise Stop("RUNTIME_TRIAL_UNSAFE")
+        profile, trees = [], {}
+        if api.ni_lookup(root / "profiles" / trial) == "present":
+            walk(root / "profiles" / trial, trial, profile, True)
+        trees_at = [(f"modops/new-installs/{iid}", root / "modops" / "new-installs" / iid)]
+        if api.ni_lookup(root / "mods") == "present":
+            with os.scandir(api.win_long(root / "mods")) as it:
+                trees_at += [(f"mods/{e.name}", root / "mods" / e.name) for e in sorted(it, key=lambda e: e.name) if e.name.endswith(f" -nm-{iid}")]
+        for rel, path in trees_at:
+            if api.ni_lookup(path) == "present":
+                rows = []
+                walk(path, rel, rows, False)
+                trees[rel] = {"entries": len(rows), "sha256": digest(canonical(rows))}
+        return {"profile": profile, "trees": trees}
+
+    @staticmethod
+    def trial_changes(before, after):
+        """The sorted names that differ between two trial observations (what the later Table F maps to LISTS_*, INI and profile-change rows)."""
+        b, a = {r[0]: r for r in before["profile"]}, {r[0]: r for r in after["profile"]}
+        return ([f"profile:{k}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+                + [f"tree:{k}" for k in sorted(set(before["trees"]) | set(after["trees"])) if before["trees"].get(k) != after["trees"].get(k)])
+
+    @staticmethod
+    def marker_problem(marker):
+        if (not isinstance(marker, dict) or set(marker) != MARKER_KEYS or not isinstance(marker["run"], str) or not 0 < len(marker["run"]) <= 1024
+                or not _hex_ok(marker["snapshot_sha256"]) or not _hex_ok(marker["launch_plan_sha256"]) or not _root_id_ok(marker["root_id"])):
+            return "MARKER_MALFORMED"
+        return None
+
+    @classmethod
+    def read_marker(cls, root):
+        """The strictly validated pending marker of `root`: Stop RUNTIME_MARKER_INVALID when it is missing, not a plain file or malformed."""
+        try:
+            doc = _decode(api._dedicated_plain_file(Path(root).joinpath(*api.LAUNCH_RESTORE_PENDING), 4096))
+        except (OSError, ValueError, Stop):
+            raise Stop("RUNTIME_MARKER_INVALID") from None
+        if cls.marker_problem(doc) is not None:
+            raise Stop("RUNTIME_MARKER_INVALID")
+        return doc
+
+    @classmethod
+    def write_marker(cls, root, marker):
+        """Create-only and atomic (temp name, then os.rename, which refuses an existing marker). The first mutation of a launch; only S5a-4b and tests call it."""
+        if cls.marker_problem(marker) is not None:
+            raise Stop("RUNTIME_MARKER_INVALID")
+        folder = Path(root) / "modops"
+        plain_chain(folder)
+        final, temp = api.win_long(folder / "launch-restore-pending.json"), api.win_long(folder / "launch-restore-pending.json.modops-tmp")
+        try:
+            with open(temp, "xb") as stream:
+                stream.write(canonical(marker))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.rename(temp, final)
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
+
+    @classmethod
+    def remove_marker(cls, root, marker):
+        """Remove the marker if and only if it is still exactly `marker`; the LAST step of a verified restore."""
+        if cls.read_marker(root) != marker:
+            raise Stop("RUNTIME_MARKER_INVALID")
+        os.unlink(api.win_long(Path(root).joinpath(*api.LAUNCH_RESTORE_PENDING)))
+        if api.ni_lookup(Path(root).joinpath(*api.LAUNCH_RESTORE_PENDING)) != "absent":
+            raise Stop("RUNTIME_MARKER_INVALID")
+
+    def __init__(self, root, manifest, rows, scope, *, check, bundle=None, ini=None, read_ini=None, marker=None, protected=(), census=None,
+                 sleep=time.sleep, clock=time.monotonic):
+        self.root = Path(os.path.abspath(str(root)))
+        for folder in protected:  # the formal-save roots, the configured real MO2 instance and the game folder are never written (SAFETY-9)
+            if api.dedicated_overlap(self.root, folder):
+                raise Stop("RUNTIME_RESTORE_PROTECTED")
+        self.manifest, self.rows, self.scope, self.bundle, self.marker = manifest, rows, dict(scope), bundle, marker
+        self.ini, self.read_ini, self._check, self._census = ini, read_ini, check, census
+        self._sleep, self._clock, self._deadline, self.files = sleep, clock, None, {}
+
+    def tick(self):
+        self._check()
+        if self._deadline is not None and self._clock() > self._deadline:
+            raise Stop("RUNTIME_RESTORE_BUDGET")
+
+    def _path(self, rel):
+        if rel == ".":
+            return self.root
+        path = self.root.joinpath(*self.parts(rel))
+        plain_chain(path.parent)
+        return path
+
+    def _observe(self):
+        return self.observe(self.root, self.tick, self.scope)
+
+    def _bind(self):
+        problem = self.manifest_problem(self.manifest, self.bundle)
+        if problem is not None or self.bundle is None:
+            raise Stop("RUNTIME_RESTORE_BUNDLE")
+        self.files = {f["path"]: f for f in self.manifest["files"]}
+
+    # -- Table S rows S3-S7 and the closed gate in front of them ------------------------------------------------------------------------------
+
+    @staticmethod
+    def close_problem(close):
+        """S1: the owned-process teardown is not proven."""
+        if not isinstance(close, dict):
+            return True
+        forced = close.get("forced")
+        return (close.get("job_acquired") is not True or close.get("cleanup_proven") is not True or close.get("close_errors") != []
+                or bool(forced) and (not isinstance(forced, dict) or forced.get("accounting_after") != "EMPTY"))
+
+    @staticmethod
+    def pre_restore_row(pre):
+        """(row, terminal, code, clean) of the classified pre-restore row. Clean ONLY when (row, terminal, code) is in CLEAN_OUTCOMES; a malformed or
+        unknown row is a blocker (never a flag a caller can pass)."""
+        if not isinstance(pre, dict) or set(pre) != {"table", "row", "terminal", "code"} or any(not isinstance(v, str) for v in pre.values()):
+            return "MALFORMED", "HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", False
+        key = (pre["row"], pre["terminal"], pre["code"])
+        if key not in CLEAN_OUTCOMES and pre["terminal"] not in ("HARD_STOP", "ROLLBACK_FAILED"):
+            return "MALFORMED", "HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", False
+        return (*key, key in CLEAN_OUTCOMES)
+
+    def capture_evidence(self, publish):
+        """Step 3, read-only for the instance: new or changed files under logs/ and crashDumps/ (at most 64 files and 32 MiB, plain paths, webcache
+        excluded) are handed to `publish("evidence/<path>", bytes)`; any new or changed crashDumps entry is reported in crash_dumps."""
+        pre = {r[0]: r for r in self.rows}
+        picked, total, omitted, crash = [], 0, 0, []
+        for row in self._observe()["rows"]:
+            k = self.keys(row[0])
+            if k[0] not in ("LOGS", "CRASHDUMPS") or pre.get(row[0]) == row:
+                continue
+            if k[0] == "CRASHDUMPS":
+                crash.append(row[0])
+            if row[1] != "file":
+                continue
+            if len(picked) >= EVIDENCE_MAX_FILES or total + row[4] > EVIDENCE_MAX_BYTES:
+                omitted += 1
+                continue
+            raw = self._read(self._path(row[0]), row, self.tick)
+            publish("evidence/" + row[0], raw)
+            picked.append({"path": row[0], "bytes": len(raw), "sha256": digest(raw)})
+            total += len(raw)
+        return {"files": picked, "crash_dumps": sorted(crash), "omitted": omitted}
+
+    def plan(self, live):
+        """The class-checked diff of the live rows against the preimage rows: restore, remove (top-most new entries), their parents and the unscoped
+        paths (`bad`: an IMMUTABLE change, an unknown new entry, a vanished or retyped entry). Nothing is written."""
+        pre, now = {r[0]: r for r in self.rows}, {r[0]: r for r in live}
+        restore, new, bad = [], [], []
+        for rel in sorted(set(pre) | set(now)):
+            a, b = pre.get(rel), now.get(rel)
+            if a == b or a is not None and b is not None and a[1] == b[1] == "dir":
+                continue  # an unchanged row, or a folder whose stamp changed (judged below)
+            if a is not None and a[1] == "file" and (b is None or b[1] == "file"):
+                (restore if self.is_copy(rel) and rel in self.files else bad).append(rel)
+            elif a is None:
+                (new if self.is_new(rel) else bad).append(rel)
+            else:
+                bad.append(rel)
+        newset = set(new)
+        parent = lambda rel: rel.rpartition("/")[0] or "."
+        tops = [rel for rel in new if parent(rel) not in newset]
+        # A folder whose stamp changed is benign only where class members can live (the root, a DELETE-NEW zone, the parent of a COPY file, a plugins/
+        # folder that may gain a __pycache__): it is then listed as a parent, so a re-run after an interrupted restore is explained too. Any other is IMMUTABLE.
+        zone = {".", *(parent(f) for f in self.files)}
+        stamped = [rel for rel in sorted(set(pre) & set(now)) if pre[rel] != now[rel] and pre[rel][1] == now[rel][1] == "dir"]
+        bad += [rel for rel in stamped if rel not in zone and not self.is_new(rel) and self.keys(rel)[0] != "PLUGINS"]
+        parents = sorted({parent(rel) for rel in [*restore, *tops]} | {rel for rel in stamped if rel not in bad})
+        return {"restore": restore, "remove": tops, "remove_count": len(new), "parents": parents, "bad": sorted(set(bad))}
+
+    def _write_copy(self, rel, data, entry):
+        path = self._path(rel)
+        long, temp = api.win_long(path), api.win_long(path.with_name(path.name + ".modops-restore-tmp"))
+        self.tick()
+        with contextlib.suppress(FileNotFoundError):  # a stale temp of an interrupted restore is a DELETE-NEW name: replace it
+            st = os.lstat(temp)
+            if api._acq_is_link(st) or not stat.S_ISREG(st.st_mode):
+                raise Stop("RUNTIME_RESTORE_PATH")
+            os.unlink(temp)
+        with contextlib.suppress(FileNotFoundError):
+            _plain = os.lstat(long)
+            if api._acq_is_link(_plain) or not stat.S_ISREG(_plain.st_mode) or _plain.st_nlink != 1:
+                raise Stop("RUNTIME_RESTORE_PATH")
+        try:
+            with open(temp, "xb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.utime(temp, ns=(entry["mtime_ns"], entry["mtime_ns"]))
+            self.tick()
+            plain_chain(path.parent)  # again immediately before the replace
+            os.replace(temp, long)
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
+        st = os.lstat(long)
+        if api._acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise Stop("RUNTIME_RESTORE_PATH")
+        return _stamp(st)
+
+    def _remove(self, path, rel, out, budget):
+        self.tick()
+        long = api.win_long(path)
+        try:
+            st = os.lstat(long)
+        except FileNotFoundError:
+            return  # already gone (for example a stale temp the restore itself replaced)
+        if len(out) >= REMOVE_MAX_ENTRIES:
+            raise Stop("RUNTIME_RESTORE_UNSCOPED")
+        if api._acq_is_link(st):  # the link itself, never what it points at
+            out.append({"path": rel, "kind": "link", "bytes": 0, "sha256": None})
+            (os.rmdir if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_DIRECTORY else os.unlink)(long)
+        elif stat.S_ISDIR(st.st_mode):
+            with os.scandir(long) as it:
+                names = sorted(e.name for e in it)
+            for name in names:
+                self._remove(path / name, rel + "/" + name, out, budget)
+            out.append({"path": rel, "kind": "dir", "bytes": 0, "sha256": None})
+            os.rmdir(long)
+        elif stat.S_ISREG(st.st_mode):
+            sha = None  # sha256 only within bounds, and never for webcache (name and size only)
+            if self.keys(rel)[0] != "WEBCACHE" and st.st_size <= REMOVE_HASH_FILE and budget[0] >= st.st_size:
+                sha, budget[0] = digest(self._read(path, [rel, "file", *_stamp(st)], self.tick)), budget[0] - st.st_size
+            out.append({"path": rel, "kind": "file", "bytes": st.st_size, "sha256": sha})
+            os.unlink(long)  # a locked or read-only file is never forced: it surfaces as S5 and the marker stays
+        else:
+            raise Stop("RUNTIME_RESTORE_PATH")
+
+    def apply(self, plan):
+        """COPY restore (temp + os.replace), then DELETE-NEW removal; the frozen restore record. Only settle calls this, after a clean outcome."""
+        record = {"schema": RESTORE_RECORD_SCHEMA, "root_id": self.manifest["root_id"], "snapshot_sha256": digest(canonical(self.manifest)),
+                  "restored": [], "removed": [], "parents": []}
+        for rel in plan["restore"]:
+            entry = self.files[rel]
+            stamp = self._write_copy(rel, self.bundle[entry["offset"]:entry["offset"] + entry["bytes"]], entry)
+            record["restored"].append({"path": rel, "bytes": entry["bytes"], "sha256": entry["sha256"], "stamp": stamp})
+        budget = [REMOVE_HASH_BUDGET]
+        for rel in plan["remove"]:
+            self._remove(self._path(rel), rel, record["removed"], budget)
+        for rel in plan["parents"]:
+            st = os.lstat(api.win_long(self._path(rel)))
+            if api._acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+                raise Stop("RUNTIME_RESTORE_PATH")
+            record["parents"].append({"path": rel, "stamp": _stamp(st)})
+        return record
+
+    @staticmethod
+    def record_problem(record):
+        try:
+            if (not isinstance(record, dict) or set(record) != {"schema", "root_id", "snapshot_sha256", "restored", "removed", "parents"}
+                    or record["schema"] != RESTORE_RECORD_SCHEMA or not _root_id_ok(record["root_id"]) or not _hex_ok(record["snapshot_sha256"])):
+                return "RECORD_SHAPE"
+            for key in ("restored", "removed", "parents"):
+                if not isinstance(record[key], list) or len(record[key]) > REMOVE_MAX_ENTRIES + SNAPSHOT_MAX_FILES:
+                    return "RECORD_SHAPE"
+            for r in record["restored"]:
+                if (not isinstance(r, dict) or set(r) != {"path", "bytes", "sha256", "stamp"} or not isinstance(r["path"], str) or type(r["bytes"]) is not int
+                        or not _hex_ok(r["sha256"]) or not isinstance(r["stamp"], list) or len(r["stamp"]) != 5 or any(type(v) is not int for v in r["stamp"])):
+                    return "RECORD_RESTORED"
+            for r in record["parents"]:
+                if (not isinstance(r, dict) or set(r) != {"path", "stamp"} or not isinstance(r["path"], str) or not isinstance(r["stamp"], list)
+                        or len(r["stamp"]) != 5 or any(type(v) is not int for v in r["stamp"])):
+                    return "RECORD_PARENTS"
+            for r in record["removed"]:
+                if (not isinstance(r, dict) or set(r) != {"path", "kind", "bytes", "sha256"} or not isinstance(r["path"], str)
+                        or r["kind"] not in ("file", "dir", "link") or type(r["bytes"]) is not int or r["sha256"] is not None and not _hex_ok(r["sha256"])):
+                    return "RECORD_REMOVED"
+        except (KeyError, TypeError):
+            return "RECORD_SHAPE"
+        return None
+
+    def verify_restored(self, record):
+        """ASTRA-11, in this order, reading only: (1) the live restored-file bytes against the snapshot hashes, (2) the live metadata of every restored path
+        and parent folder against the frozen record, (3) the name set of every COPY/DELETE-NEW folder against the snapshot, and only then (4) the observation
+        with exactly the rows the record lists normalized to their preimage rows against the preimage digest; every other row stays an exact comparison;
+        (5) read_ini() == the preflight INI. Returns the fixed code of the first defect, else None. Used after the restore, as R6 and again at closure."""
+        try:
+            if self.manifest_problem(self.manifest) is not None or self.record_problem(record) is not None:
+                return "RECORD_INVALID"
+            self.files = {f["path"]: f for f in self.manifest["files"]}
+            pre = {r[0]: r for r in self.rows}
+            if (record["root_id"] != self.manifest["root_id"] or record["snapshot_sha256"] != digest(canonical(self.manifest))
+                    or any(pre.get(r["path"], (None, None))[1] != "dir" for r in record["parents"])):
+                return "RECORD_FOREIGN"
+            for r in record["restored"]:
+                f = self.files.get(r["path"])
+                if f is None or (r["bytes"], r["sha256"]) != (f["bytes"], f["sha256"]):
+                    return "RECORD_FOREIGN"
+                st = os.lstat(api.win_long(self._path(r["path"])))
+                if (api._acq_is_link(st) or not stat.S_ISREG(st.st_mode)
+                        or digest(self._read(self._path(r["path"]), [r["path"], "file", *_stamp(st)], self.tick)) != f["sha256"]):
+                    return "RESTORED_BYTES"
+            for r in [*record["restored"], *record["parents"]]:
+                self.tick()
+                if _stamp(os.lstat(api.win_long(self._path(r["path"])))) != r["stamp"]:
+                    return "RESTORED_METADATA"
+            children = {}
+            for rel in pre:
+                if rel == ".":
+                    continue
+                children.setdefault(rel.rpartition("/")[0] or ".", set()).add(rel.rpartition("/")[2])
+            exempt = set(self.scope.get("trees", ())) | set(self.scope.get("files", ())) | set(self.scope.get("containers", ())) | {MARKER_REL}
+            folders = {r["path"] for r in record["parents"]} | {rel for rel, r in pre.items() if r[1] == "dir" and self.is_new(rel)}
+            for rel in sorted(folders):
+                self.tick()
+                with os.scandir(api.win_long(self._path(rel))) as it:
+                    names = {e.name for e in it if (rel + "/" + e.name if rel != "." else e.name) not in exempt}
+                if names != children.get(rel, set()):
+                    return "NAME_SET"
+            allowed = {r["path"] for r in [*record["restored"], *record["parents"]]}
+            live = self._observe()["rows"]
+            if _rows_digest([pre[r[0]] if r[0] in allowed and r[0] in pre else r for r in live]) != self.manifest["observation"]["sha256"]:
+                return "OBSERVATION"
+            if len(live) != self.manifest["observation"]["entries"]:
+                return "OBSERVATION"
+            if self.read_ini is None or self.ini is None or self.read_ini() != self.ini:
+                return "INI_CHANGED"
+        except Stop as exc:
+            return exc.code if exc.code == "RUNTIME_RESTORE_BUDGET" else "OBSERVATION_UNAVAILABLE"
+        except (OSError, ValueError, KeyError, TypeError, api.ModopsError):
+            return "VERIFY_UNAVAILABLE"
+        return None
+
+    def settle(self, *, close, formal, pre_restore, publish, recovery=False, facts=None):
+        """Table S. S1, S2 and S2b are decided before any restore write; a blocker (every row but the clean ones of CLEAN_OUTCOMES) keeps the marker,
+        publishes diagnostics through `publish(name, bytes)` and writes NOTHING to the instance (ASTRA-5). Recovery (owner-started, S5a-3b) skips S1 and
+        S2b because it exists for retained blockers; it still requires a proven formal state, an empty complete census and the marker."""
+        def done(row, code=None, terminal=None, exit_code=0, marker="RETAINED", alarm=False, **more):
+            result = {"row": row, "code": code, "terminal": terminal, "exit": exit_code, "marker": marker, "alarm": alarm, "recovery": recovery,
+                      "restore_record_sha256": None, "reasons": [], "facts": facts or {}, "published": True}
+            result.update(more)
+            if row != "S7":
+                try:
+                    publish("launch-restore-result.json", canonical(result))
+                except Exception:
+                    result["published"] = False
+            return result
+        if not recovery and self.close_problem(close):
+            return done("S1", "RUNTIME_CLEANUP_UNPROVEN", "ROLLBACK_FAILED", 5)
+        status = formal.get("status") if isinstance(formal, dict) else None
+        if status != "PASS":
+            return done("S2", "FORMAL_SAVE_CHANGED" if status == "CHANGED" else "FORMAL_SAVE_PROTECTION_FAILED", "HARD_STOP", 1, alarm=True, safety=True)
+        if not recovery:
+            row, terminal, code, clean = self.pre_restore_row(pre_restore)
+            if not clean:
+                return done("S2b", code, terminal, TERMINAL_EXITS.get(terminal, 1), pre_restore=row)
+        try:  # an exception before step 6 is S3
+            if self.marker is None or self.read_marker(self.root) != self.marker:
+                return done("S3", "RUNTIME_RESTORE_BLOCKED", "HARD_STOP", 1, alarm=True, reasons=["MARKER"])
+            end = self._clock() + RESTORE_WAIT
+            while True:
+                census = (self._census or guarded_census)()
+                if not isinstance(census, dict) or census.get("complete") is not True:
+                    return done("S3", "RUNTIME_RESTORE_BLOCKED", "HARD_STOP", 1, alarm=True, reasons=["CENSUS_INCOMPLETE"])
+                if not census.get("matches"):
+                    break
+                if self._clock() >= end:
+                    return done("S4", "RUNTIME_RESTORE_DEFERRED", "HARD_STOP", 1, alarm=True)
+                self._check()  # the post-launch check only: no STOP, no stage deadline
+                self._sleep(RESTORE_POLL)
+        except Exception as exc:
+            return done("S3", "RUNTIME_RESTORE_BLOCKED", "HARD_STOP", 1, alarm=True, reasons=[getattr(exc, "code", type(exc).__name__)])
+        self._deadline = self._clock() + RESTORE_BUDGET
+        try:  # from step 6 on, an exception is S5
+            self._bind()
+            try:
+                plan = self.plan(self._observe()["rows"])
+            except Stop as exc:
+                if exc.code == "RUNTIME_RESTORE_BUDGET":
+                    raise
+                return done("S6", "RUNTIME_RESTORE_UNSCOPED", "ROLLBACK_FAILED", 5, reasons=[exc.code])
+            if plan["bad"] or plan["remove_count"] > REMOVE_MAX_ENTRIES:
+                return done("S6", "RUNTIME_RESTORE_UNSCOPED", "ROLLBACK_FAILED", 5, paths=plan["bad"][:256], remove_count=plan["remove_count"])
+            record = self.apply(plan)
+            raw = canonical(record)
+            publish("restore-record.json", raw)
+            problem = self.verify_restored(record)
+            if problem is not None:
+                return done("S5", "RUNTIME_RESTORE_FAILED", "ROLLBACK_FAILED", 5, reasons=[problem])
+            self.remove_marker(self.root, self.marker)  # LAST
+        except Exception as exc:
+            return done("S5", "RUNTIME_RESTORE_FAILED", "ROLLBACK_FAILED", 5, reasons=[getattr(exc, "code", type(exc).__name__)])
+        finally:
+            self._deadline = None
+        return done("S7", None, None, 0, marker="REMOVED", restore_record_sha256=digest(raw))
+
+    # -- the launch binding validator (ASTRA-1, ASTRA-4) --------------------------------------------------------------------------------------
+
+    @classmethod
+    def binding_problem(cls, run_dir, marker, *, session=None, mode, root=None):
+        """The fixed code of the first reason the pending `marker` is NOT bound, else None. Read-only and bounded; any surprise is a problem, never a pass.
+        mode "live" (the producer; needs `session`) and "interrupted" (recovery of a dead run) require the run's verified ACTIVE runtime intent to list the
+        launch plan; "finalized" (recovery of a blocker) requires the run's durable runtime outcome document, which retains the same plan binding.
+        With `session`, the plan's session must equal it. The run is verified with the journal's own structural validator (self digest, schema, files,
+        outcomes, intent), caps lifted: this is not an authorization check and needs no consent or policy."""
+        try:
+            return cls._binding_problem(run_dir, marker, session, mode, root)
+        except Exception:
+            return "BINDING_UNVERIFIABLE"
+
+    @classmethod
+    def _listed(cls, run, doc, rel):
+        record = next((r for r in doc["files"] if r["path"] == rel), None)
+        if record is None:
+            return None
+        try:
+            path = run.joinpath(*rel.split("/"))
+            plain_chain(path.parent)
+            if plain_file(path).st_size != record["bytes"] or record["bytes"] > REPORT_LIMIT:
+                return None
+            raw = path.read_bytes()
+        except (Stop, OSError):
+            return None
+        return raw if len(raw) == record["bytes"] and digest(raw) == record["sha256"] else None
+
+    @classmethod
+    def _binding_problem(cls, run_dir, marker, session, mode, root):
+        if mode not in ("live", "interrupted", "finalized"):
+            return "MODE_INVALID"
+        if cls.marker_problem(marker) is not None:
+            return "MARKER_MALFORMED"
+        if mode == "live" and session is None:
+            return "SESSION_REQUIRED"
+        if session is not None and not (isinstance(session, str) and SESSION_RE.fullmatch(session)):
+            return "SESSION_INVALID"
+        run = Path(os.path.abspath(str(run_dir)))
+        plain_chain(run)
+        if os.path.normcase(os.path.realpath(marker["run"])) != os.path.normcase(os.path.realpath(run)):  # 8.3 and long spellings are one run
+            return "RUN_FOREIGN"
+        if _read_created(run / RUN_MARKER, len(RUN_MARKER_BYTES)) != RUN_MARKER_BYTES:
+            return "RUN_INVALID"
+        try:
+            doc = _decode(_read_created(run / "run.json", RUN_LIMIT))
+            RunJournal._validate(doc, dict.fromkeys(COUNTERS, 1 << 62))
+        except (Stop, OSError):
+            return "RUN_INVALID"
+        target = Path(os.path.abspath(doc["inputs"]["target"]))
+        if root is not None and api.dedicated_root_id(Path(root)) != api.dedicated_root_id(target):
+            return "ROOT_FOREIGN"
+        current = api.dedicated_root_id(target)
+        try:
+            dedicated = api.dedicated_marker_read(target)
+        except api.ModopsError:
+            return "DEDICATED_MARKER_INVALID"
+        if marker["root_id"] != current or dedicated["root_id"] != current or os.path.normcase(dedicated["root"]) != os.path.normcase(str(target)):
+            return "ROOT_FOREIGN"
+        found = [r for r in doc["files"] if r["sha256"] == marker["launch_plan_sha256"] and PLAN_PATH.fullmatch(r["path"])]
+        if len(found) != 1:
+            return "PLAN_STALE"
+        raw = cls._listed(run, doc, found[0]["path"])
+        if raw is None:
+            return "PLAN_CHANGED"
+        plan = _decode(raw)
+        if launch_plan_problem(plan) is not None:
+            return "PLAN_INVALID"
+        if plan["marker_descriptor"] != {k: marker[k] for k in ("run", "snapshot_sha256", "root_id")}:
+            return "DESCRIPTOR_MISMATCH"
+        if session is not None and plan["session"] != session:
+            return "SESSION_FOREIGN"
+        if mode in ("live", "interrupted"):
+            active = doc["active"]
+            if doc["terminal"] is not None or active is None or active["stage"] != "runtime":
+                return "INTENT_MISSING"
+            if found[0] not in active["inputs"]:
+                return "INTENT_FOREIGN"
+            return None
+        rows = [r for r in doc["outcomes"] if r["stage"] == "runtime"]
+        if doc["active"] is not None or doc["terminal"] is None or len(rows) != 1:
+            return "OUTCOME_MISSING"
+        outcome_raw = cls._listed(run, doc, f"stages/{rows[0]['sequence']:05d}-runtime/runtime-outcome.json")
+        if outcome_raw is None:
+            return "OUTCOME_MISSING"
+        outcome = _decode(outcome_raw)
+        if runtime_outcome_problem(outcome) is not None:
+            return "OUTCOME_INVALID"
+        if (outcome["launch_plan_sha256"] != marker["launch_plan_sha256"] or outcome["marker_descriptor"] != plan["marker_descriptor"]
+                or outcome["session"] != plan["session"] or outcome["marker_disposition"] != "RETAINED"):
+            return "OUTCOME_FOREIGN"
+        return None
+
+
+def verify_launch_marker_command(run_dir, session, json_out):
+    """modops.py autopilot --verify-launch-marker <run dir> --session <id> --json <file>: read-only, writes only its create-only JSON verdict
+    (outside every protected folder, checked before the evaluation and again before the write). Exit 0 when the marker is bound, 1 when it is not."""
+    root = api.AUTOPILOT_MO2_ROOT
+    if not isinstance(root, str) or not root or not session or not json_out:
+        print("autopilot --verify-launch-marker: needs --session, --json and a configured autopilot_mo2_root", file=sys.stderr)
+        return 2
+    api.dedicated_output_check(json_out, root)
+    try:
+        problem = LaunchRestore.binding_problem(run_dir, LaunchRestore.read_marker(root), session=session, mode="live", root=root)
+    except Stop as exc:
+        problem = exc.code
+    doc = {"schema": MARKER_CHECK_SCHEMA, "ok": problem is None, "mode": "live", "problem": problem, "session": session, "run": os.path.abspath(str(run_dir))}
+    api.dedicated_publish(json_out, root, canonical(doc) + b"\n")
+    print("launch marker: " + ("bound" if problem is None else problem))
+    return 0 if problem is None else 1
+
+
+class RecoveryGuard:
+    """The exclusive, target-identity-bound, process-lifetime recovery guard (ASTRA-4): a named kernel mutex keyed by the dedicated root's identity. Runtime
+    holds it from before the marker is written through its disposition; recovery refuses a live holder and takes it before any write. It is acquired
+    without waiting and the OS releases it when the holder's process ends (an abandoned mutex counts as free: the holder died). A process census or a
+    launcher 'Occupied' state is not ownership. It touches no file and no lock of an installer or run."""
+    NAMESPACE = "Global"
+    held = {}
+
+    def __init__(self, name, handle):
+        self.name, self.handle = name, handle
+
+    @classmethod
+    def mutex_name(cls, root_id):
+        if not _root_id_ok(root_id):
+            raise Stop("RUNTIME_RECOVERY_GUARD_UNAVAILABLE")
+        return f"{cls.NAMESPACE}\\SkyrimModOps-LaunchRecovery-v1-" + digest(canonical(list(root_id)))[:32]
+
+    @classmethod
+    def acquire(cls, root_id):
+        """The guard, or None when a live holder (another process, or this one) has it. Any failure to ask is Stop RUNTIME_RECOVERY_GUARD_UNAVAILABLE."""
+        if os.name != "nt":
+            raise Stop("RUNTIME_RECOVERY_GUARD_UNAVAILABLE")
+        name = cls.mutex_name(root_id)
+        if name in cls.held:
+            return None
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.argtypes, k32.CreateMutexW.restype = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR], wintypes.HANDLE
+        k32.WaitForSingleObject.argtypes, k32.WaitForSingleObject.restype = [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = k32.CreateMutexW(None, False, name)
+        if not handle:
+            raise Stop("RUNTIME_RECOVERY_GUARD_UNAVAILABLE")
+        state = k32.WaitForSingleObject(handle, 0)
+        if state in (0, 0x80):  # WAIT_OBJECT_0, WAIT_ABANDONED
+            cls.held[name] = handle
+            return cls(name, handle)
+        k32.CloseHandle(handle)
+        if state == 0x102:  # WAIT_TIMEOUT: a live holder
+            return None
+        raise Stop("RUNTIME_RECOVERY_GUARD_UNAVAILABLE")
+
+    def release(self):
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.ReleaseMutex.argtypes = k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        if self.held.pop(self.name, None) is not None:
+            k32.ReleaseMutex(self.handle)
+            k32.CloseHandle(self.handle)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def outside_registry(check=lambda: None):
+    """{key: {value name: text}} of HKCU\\Software\\Mod Organizer*, the nxm ProgID and its URL association (bounded; tests replace this function)."""
+    import winreg
+    out, count = {}, [0]
+
+    def walk(path):
+        check()
+        try:
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
+        except FileNotFoundError:
+            return
+        with key:
+            count[0] += 1
+            if count[0] > 5000:
+                raise Stop("RUNTIME_CENSUS_LIMIT")
+            values, index = {}, 0
+            while True:
+                try:
+                    name, data, _kind = winreg.EnumValue(key, index)
+                except OSError:
+                    break
+                values[name] = repr(data)
+                index += 1
+            out[path] = values
+            subs, index = [], 0
+            while True:
+                try:
+                    subs.append(winreg.EnumKey(key, index))
+                except OSError:
+                    break
+                index += 1
+        for sub in sorted(subs):
+            walk(path + "\\" + sub)
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Software") as software:
+        index, names = 0, []
+        while True:
+            try:
+                names.append(winreg.EnumKey(software, index))
+            except OSError:
+                break
+            index += 1
+    for name in sorted(names):
+        if name.casefold().startswith("mod organizer"):
+            walk("Software\\" + name)
+    walk("Software\\Classes\\nxm")
+    walk("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\nxm")
+    return out
+
+
+def outside_census(my_games, local_appdata, *, registry=None, check=lambda: None):
+    """The read-only census of what an MO2 launch could write OUTSIDE the instance (SAFETY-6): the SHA256 of My Games Skyrim.ini, SkyrimPrefs.ini and
+    SkyrimCustom.ini, the name set of the My Games game root (not recursive; SKSE and Saves are covered by the formal baseline and the SKSE copy), the
+    registry values of outside_registry, and the name/size/mtime set of %LOCALAPPDATA%\\ModOrganizer. Taken before the marker and again at evidence
+    capture; any difference is Table R row R1b and is never restored automatically."""
+    games, census = Path(my_games), {"inis": {}, "names": [], "registry": (registry or outside_registry)(check), "modorganizer": []}
+    for name in ("Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"):
+        check()
+        try:
+            census["inis"][name] = digest(api._dedicated_plain_file(games / name, 64 << 20))
+        except FileNotFoundError:
+            census["inis"][name] = None
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        with os.scandir(api.win_long(games)) as it:
+            census["names"] = sorted(e.name for e in it if e.name.casefold() not in ("skse", "saves"))
+    base, stack = Path(local_appdata) / "ModOrganizer", []
+    if api.ni_lookup(base) == "present":
+        stack = [(base, "")]
+    while stack:
+        folder, prefix = stack.pop()
+        with os.scandir(api.win_long(folder)) as it:
+            for entry in sorted(it, key=lambda e: e.name):
+                check()
+                st = entry.stat(follow_symlinks=False)
+                census["modorganizer"].append([prefix + entry.name, "dir" if stat.S_ISDIR(st.st_mode) else "file", st.st_size, st.st_mtime_ns])
+                if len(census["modorganizer"]) > 20000:
+                    raise Stop("RUNTIME_CENSUS_LIMIT")
+                if stat.S_ISDIR(st.st_mode) and not api._acq_is_link(st):
+                    stack.append((folder / entry.name, prefix + entry.name + "/"))
+    census["modorganizer"].sort()
+    return census
+
+
+def outside_changes(before, after):
+    """The sorted names that differ between two outside censuses; a malformed pair is reported as ['MALFORMED'] (never as 'unchanged')."""
+    keys = {"inis", "names", "registry", "modorganizer"}
+    if not (isinstance(before, dict) and isinstance(after, dict) and set(before) == set(after) == keys):
+        return ["MALFORMED"]
+    changed = [f"inis:{k}" for k in sorted(set(before["inis"]) | set(after["inis"])) if before["inis"].get(k) != after["inis"].get(k)]
+    changed += [f"registry:{k}" for k in sorted(set(before["registry"]) | set(after["registry"])) if before["registry"].get(k) != after["registry"].get(k)]
+    return changed + [k for k in ("names", "modorganizer") if before[k] != after[k]]

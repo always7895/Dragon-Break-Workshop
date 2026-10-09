@@ -28486,6 +28486,16 @@ def utf8_streams() -> None:
 
 
 def cmd_autopilot(args):
+    given = vars(args).get  # a hand-built namespace (as tests build it) simply lacks the options it does not set
+    if given("verify_launch_marker") is not None:  # S5a-3: read-only marker verification; no run, no other option
+        if any(given(k) is not None for k in ("run", "downloads", "target_mo2", "trial", "report")):
+            args.series_spent_error("--verify-launch-marker takes only --session and --json")
+        return toolkit_sibling("autopilot").verify_launch_marker_command(given("verify_launch_marker"), given("session"), given("json"))
+    missing = [f"--{k}" for k in ("run", "downloads", "target-mo2", "trial") if given(k.replace("-", "_")) is None]
+    if missing:
+        args.series_spent_error("the following arguments are required: " + ", ".join(missing))
+    if given("session") is not None or given("json") is not None:
+        args.series_spent_error("--session and --json are only valid with --verify-launch-marker")
     keys = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
     spent = {k: vars(args).get("series_spent_" + k) for k in keys}
     if any(v is not None for v in spent.values()) and any(v is None for v in spent.values()):
@@ -29041,7 +29051,9 @@ def main(argv=None):
     p = sub.add_parser("autonomy-inspect", help="diagnostic only; not admission evidence"); p.add_argument("--archive", required=True)
     p.add_argument("--nexus-mod", type=int); p.add_argument("--nexus-file", type=int); p.add_argument("--scan", action="store_true"); p.add_argument("--json"); p.set_defaults(func=cmd_autonomy_inspect)
     p = sub.add_parser("autopilot", allow_abbrev=False, help="downloads-only trial autopilot; off until the owner enables it in the policy and the user consents; no resume")
-    p.add_argument("--run", required=True); p.add_argument("--downloads", required=True); p.add_argument("--target-mo2", required=True); p.add_argument("--trial", required=True)
+    p.add_argument("--run"); p.add_argument("--downloads"); p.add_argument("--target-mo2"); p.add_argument("--trial")
+    p.add_argument("--verify-launch-marker", metavar="RUN_DIR", help="read-only: verify the pending launch-restore marker against this run's launch plan; takes only --session and --json")
+    p.add_argument("--session", help="with --verify-launch-marker: the producer's proven owned-job session"); p.add_argument("--json", help="with --verify-launch-marker: new file for the verdict")
     p.add_argument("--runtime", default=version_text(RUNTIME_1_7_104), help="game runtime (default 1.7.104; specify your target version)")
     p.add_argument("--report", default=argparse.SUPPRESS, help="optional new redacted JSON summary outside protected roots; full reports stay in --run")
     def series_spent_integer(text):
