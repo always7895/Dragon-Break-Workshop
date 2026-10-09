@@ -947,9 +947,26 @@ class GuardTests(unittest.TestCase):
         code = ("import os, sys\nREAL = [os.path.normcase(p) for p in %r]\n"
                 "def hook(event, args):\n    if event == 'open' and isinstance(args[0], str) and any(os.path.normcase(os.path.abspath(args[0])).startswith(r) for r in REAL):\n"
                 "        os._exit(97)\nsys.addaudithook(hook)\nsys.path.insert(0, %r)\nimport modops\nap = modops.toolkit_sibling('autopilot')\n"
-                "import threading\nbox = []\nrun = lambda: box.append(ap.RecoveryGuard.acquire(%r))\n"
-                "if %r:\n    th = threading.Thread(target=run)\n    th.start()\n    th.join()\nelse:\n    run()\n"
-                "print(('ABANDONED' if %r else 'HELD') if box[0] else 'BUSY', flush=True)\nsys.stdin.readline()\n") % (real, str(ROOT / "tools"), root_id, threaded, threaded)
+                "import threading\nbox = []\nrun = lambda: box.append(ap.RecoveryGuard.acquire(%r))\nfailure = None\n"
+                # The holder's thread ends without releasing. Python's join() returns before the OS has finished the thread, and the kernel marks the mutex abandoned only
+                # then, so the zero-timeout acquire of the test could see a live holder (WAIT_TIMEOUT). The thread takes the mutex itself (as before: the first use of ctypes
+                # happens in it) and parks on an event; the main thread then opens a SYNCHRONIZE handle to it while it cannot exit, releases it, and after join() waits for
+                # the thread object itself to be signalled before it reports ABANDONED. No sleep and no retry: if the handle or the wait fails it prints THREAD_WAIT_FAILED.
+                "if %r:\n    acquired, opened = threading.Event(), threading.Event()\n"
+                "    def hold():\n        try:\n            run()\n        finally:\n            acquired.set()\n        opened.wait(30)\n"
+                "    th = threading.Thread(target=hold)\n    th.start()\n    acquired.wait(30)\n"
+                "    import ctypes\n    from ctypes import wintypes\n    k32 = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+                "    k32.OpenThread.argtypes, k32.OpenThread.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE\n"
+                "    k32.WaitForSingleObject.argtypes, k32.WaitForSingleObject.restype = [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD\n"
+                "    k32.CloseHandle.argtypes = [wintypes.HANDLE]\n"
+                "    handle = None\n"
+                "    try:\n        handle = k32.OpenThread(0x00100000, False, th.native_id)  # SYNCHRONIZE\n    except Exception:\n        handle = None\n"
+                "    if not handle:\n        failure = 'THREAD_WAIT_FAILED'\n"
+                "    opened.set()\n    th.join()\n"
+                "    if handle:\n        if k32.WaitForSingleObject(handle, 10000) != 0:  # WAIT_OBJECT_0: the thread object is signalled, its mutexes are abandoned\n            failure = 'THREAD_WAIT_FAILED'\n"
+                "        k32.CloseHandle(handle)\n"
+                "else:\n    run()\n"
+                "print(failure or (('ABANDONED' if %r else 'HELD') if box[0] else 'BUSY'), flush=True)\nsys.stdin.readline()\n") % (real, str(ROOT / "tools"), root_id, threaded, threaded)
         sandbox = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, sandbox, ignore_errors=True)
         env = dict(os.environ, MODOPS_LOCAL_SETTINGS=str(sandbox / "no-such-settings.json"), MODOPS_NO_MODEL_CONFIG="1", MODOPS_NO_NEXUS_KEY="1",
@@ -985,7 +1002,7 @@ class GuardTests(unittest.TestCase):
 
     def test_a_guard_whose_holding_thread_died_is_abandoned_and_reacquired(self):
         proc, state = self.child(self.root_id, threaded=True)  # the holder's thread ends without releasing; its process lives on
-        self.assertEqual(state, "ABANDONED")
+        self.assertEqual(state, "ABANDONED", "THREAD_WAIT_FAILED: the child could not wait for its holder thread to end, so nothing was proved")
         again = ap.RecoveryGuard.acquire(self.root_id)
         self.assertIsNotNone(again, "an abandoned mutex (WAIT_ABANDONED) is a dead holder")
         again.release()
