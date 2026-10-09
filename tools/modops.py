@@ -17623,7 +17623,13 @@ def ni_receipt(ctx, attempt, staged, published, load_order, pre) -> dict:
 # inventories loose-file overlaps by the profile's actual MO2 priority. It writes only its report and authorizes nothing.
 
 AUDIT_SCHEMA = "modops.new-trial-audit.v1"
-AUDIT_RECEIPT_KEYS = {"schema", "stage", "status", "runtime_ready", "accepted", "install_id", "attempt", "trial", "target", "plan",
+# The seven global incomplete-analysis classes of AGENTS.md "Autonomy amendment" (e), the only audit codes that do not stop the launch
+# of a trial profile. The set is not policy data: tools/autopilot.py aliases AUDIT_INCOMPLETE_CODES to this very object and the
+# PowerShell mirror in scripts/runtime/Invoke-QaLaunch.ps1 repeats the literals; tests/test_modops_audit_gate.py pins all three.
+AUDIT_LAUNCH_PASSABLE = frozenset({"AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", "AUDIT_RECORD_ORDER_UNQUALIFIED", "AUDIT_RECORD_ORIGIN_GAPS",
+                                   "AUDIT_RECORDS_NOT_ANALYSED", "AUDIT_CONTAINERS_NOT_PARSED", "AUDIT_CONTAINER_ORDER_UNQUALIFIED",
+                                   "AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED"})
+AUDIT_RECEIPT_KEYS ={"schema", "stage", "status", "runtime_ready", "accepted", "install_id", "attempt", "trial", "target", "plan",
                       "manifest", "inputs", "installer", "catalogue", "profile", "mods", "modlist_priority", "load_order", "gaps",
                       "plan_gaps"}
 AUDIT_MOD_KEYS = {"id", "name", "version", "folder", "dir_id", "archive", "fomod", "choices", "after", "plugins", "skse", "inventory"}
@@ -17838,6 +17844,145 @@ def _audit_object(value, keys) -> bool:
 
 def _audit_dir_id(value) -> bool:
     return isinstance(value, list) and len(value) == 2 and all(_audit_count(v) for v in value)
+
+
+# ---------------------------------------------------------------- the launch gate of an audit (S5a-1; no live caller yet)
+# AGENTS.md "Autonomy amendment" (e) and ASTRA-9. Both functions only check documents (and, for the seeded INIs, two plain files):
+# they write nothing and authorize nothing, and nothing calls them yet (Table A is wired in S5a-4b). Their PowerShell mirrors in
+# scripts/runtime/Invoke-QaLaunch.ps1 (Test-QaTrialAuditLaunchGate, Test-QaTrialSeedIniBinding) are pinned against them by
+# tests/test_modops_audit_gate.py.
+
+AUDIT_GATE_KEYS = ("schema", "stage", "status", "started", "finished", "inputs", "outputs", "findings", "human_actions", "rollback")
+AUDIT_GATE_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+AUDIT_GATE_STRUCTURE = ("BLOCKED", ("STRUCTURE",))
+AUDIT_GATE_MISMATCH = ("BLOCKED", ("HUMAN_FINDING_MISMATCH",))
+
+
+def audit_launch_gate(report_doc, exit_code) -> tuple:
+    """(verdict, blocking_codes) for launching the trial profile of one audit-new-trial stage report, from the report alone.
+    Verdicts: LAUNCHABLE_PASS (PASS, exit 0, no finding and no human action); LAUNCHABLE_INCOMPLETE (NEEDS_HUMAN, exit 3, nothing
+    blocking, and the codes of the human actions are exactly the codes of the findings); BLOCKED otherwise, with the sorted codes
+    that block it. A finding blocks when its code is not one of the seven AUDIT_LAUNCH_PASSABLE classes, when its severity is not
+    "warn" (info and error block too), or when it carries an escalation; a human action blocks when its code is not passable.
+    STRUCTURE stands for a report that is not exactly the stage report of this audit (closed key sets, exact types, a status
+    derived again from the rows, exit equal to that status's exit, a nested audit of the right schema whose result is the status
+    and whose accepted, runtime_ready and authorizes_write are exactly False); HUMAN_FINDING_MISMATCH for human actions and
+    findings that do not name the same codes. The nested audit's statuses and gaps are reported elsewhere and never read here."""
+    if type(report_doc) is not dict or "audit" not in report_doc:
+        return AUDIT_GATE_STRUCTURE
+    rep = report_doc
+    if not set(AUDIT_GATE_KEYS) <= set(rep) <= {*AUDIT_GATE_KEYS, "audit"}:
+        return AUDIT_GATE_STRUCTURE
+    if (rep["schema"] != "modops.stage-report.v1" or rep["stage"] != "audit-new-trial" or type(rep["status"]) is not str
+            or type(rep["findings"]) is not list or type(rep["human_actions"]) is not list
+            or not all(type(rep[k]) is dict for k in ("inputs", "outputs", "rollback"))
+            or not all(type(rep[k]) is str and rep[k] for k in ("started", "finished"))):
+        return AUDIT_GATE_STRUCTURE
+    finding_keys = {"code", "severity", "subject", "detail", "rule"}
+    for row in rep["findings"]:
+        if (type(row) is not dict or not finding_keys <= set(row) <= {*finding_keys, "escalate"}
+                or type(row["code"]) is not str or AUDIT_GATE_CODE.fullmatch(row["code"]) is None
+                or type(row["severity"]) is not str or row["severity"] not in ("info", "warn", "error")
+                or type(row["subject"]) is not str or type(row["detail"]) is not str
+                or not (row["rule"] is None or type(row["rule"]) is str)
+                or not (row.get("escalate") is None or row["escalate"] in ("DEFER", "ROLLBACK_FAILED"))):
+            return AUDIT_GATE_STRUCTURE
+    for row in rep["human_actions"]:
+        if (type(row) is not dict or not {"code", "text"} <= set(row) <= {"code", "text", "url"}
+                or type(row["code"]) is not str or AUDIT_GATE_CODE.fullmatch(row["code"]) is None or type(row["text"]) is not str
+                or ("url" in row and type(row["url"]) is not str)):
+            return AUDIT_GATE_STRUCTURE
+    findings, humans, status = rep["findings"], [row["code"] for row in rep["human_actions"]], rep["status"]
+    escalated = {row.get("escalate") for row in findings}
+    derived = ("ROLLBACK_FAILED" if "ROLLBACK_FAILED" in escalated else "FAIL" if any(row["severity"] == "error" for row in findings)
+               else "DEFER" if "DEFER" in escalated else "NEEDS_HUMAN" if humans else "PASS")
+    audit = rep["audit"]
+    if (status != derived or type(exit_code) is not int or exit_code != EXIT_CODES[status] or type(audit) is not dict
+            or audit.get("schema") != AUDIT_SCHEMA or audit.get("result") != status
+            or any(audit.get(key) is not False for key in ("accepted", "runtime_ready", "authorizes_write"))):
+        return AUDIT_GATE_STRUCTURE
+    blocking = {row["code"] for row in findings if row["code"] not in AUDIT_LAUNCH_PASSABLE or row["severity"] != "warn"
+                or row.get("escalate") is not None}
+    blocking.update(code for code in humans if code not in AUDIT_LAUNCH_PASSABLE)
+    if blocking:
+        return "BLOCKED", tuple(sorted(blocking))
+    if status == "PASS" and not findings and not humans:
+        return "LAUNCHABLE_PASS", ()
+    if status == "NEEDS_HUMAN" and humans and set(humans) == {row["code"] for row in findings}:
+        return "LAUNCHABLE_INCOMPLETE", ()
+    return AUDIT_GATE_MISMATCH
+
+
+# ASTRA-9: Skyrim.ini and SkyrimCustom.ini of a launched trial profile are the files the installer seeded, byte for byte.
+AUDIT_SEED_INIS = (("Skyrim.ini", "SKYRIM_INI"), ("SkyrimCustom.ini", "SKYRIM_CUSTOM_INI"))
+AUDIT_SEED_LISTING = 1000  # top-level entries of a trial profile folder that are listed; a profile has a few dozen
+_AUDIT_ASCII_LOWER = {code: code + 32 for code in range(65, 91)}
+
+
+def seed_ini_launch_problem(receipt, audit_doc, profile_dir) -> str | None:
+    """None, or one fixed reason code, when the trial profile in profile_dir may not be launched because Skyrim.ini and
+    SkyrimCustom.ini are not both the files the pinned receipt seeded. Both must be seeded by the receipt (profile.ini_files names
+    them with their size and SHA256), the audit document must report both SEEDED_UNCHANGED, and the two files must exist by that
+    exact spelling in the profile folder as plain files (never a link, reparse point or cloud placeholder) of exactly the seeded
+    size and SHA256, read now. The audit document's statuses and gaps, a SEEDED_UNCHANGED that predates a later change, and a file
+    that matches again after a SEEDED_CHANGED never stand in for the files. Reasons: RECEIPT_INVALID, AUDIT_INVALID, then for each
+    file <SKYRIM_INI|SKYRIM_CUSTOM_INI>_<UNSEEDED|AUDIT_STATUS|MISSING|SPELLING|UNREADABLE|CHANGED>, and PROFILE_NOT_PLAIN,
+    PROFILE_LISTING_LIMIT. SkyrimPrefs.ini is the game's to rewrite and is not part of the binding. A hard link is the audit's to
+    refuse (AUDIT_PROFILE_LINK); this check cannot see link counts in the PowerShell mirror and so does not use them either."""
+    seeds = None
+    if type(receipt) is dict and type(receipt.get("profile")) is dict and type(receipt["profile"].get("ini_files")) is list:
+        seeds = {}
+        for entry in receipt["profile"]["ini_files"]:
+            if (type(entry) is not dict or set(entry) != {"name", "source", "bytes", "sha256"} or type(entry["name"]) is not str
+                    or entry["name"] not in NI_INI_NAMES.values() or entry["name"] in seeds or type(entry["source"]) is not str
+                    or type(entry["bytes"]) is not int or not 0 <= entry["bytes"] <= NI_INI_LIMIT or not _audit_hex(entry["sha256"])):
+                seeds = None
+                break
+            seeds[entry["name"]] = entry
+    if seeds is None:
+        return "RECEIPT_INVALID"
+    profile = audit_doc.get("profile") if type(audit_doc) is dict else None
+    states = profile.get("ini_files") if type(profile) is dict else None
+    if (type(audit_doc) is not dict or audit_doc.get("schema") != AUDIT_SCHEMA or type(states) is not dict
+            or not all(type(key) is str and type(value) is str for key, value in states.items())):
+        return "AUDIT_INVALID"
+    for name, token in AUDIT_SEED_INIS:
+        if name not in seeds:
+            return token + "_UNSEEDED"
+        if states.get(name) != "SEEDED_UNCHANGED":
+            return token + "_AUDIT_STATUS"
+    try:
+        text = os.fspath(profile_dir)
+        if re.match(r"[A-Za-z]:[\\/]", text) is None:  # a local drive path, as the PowerShell mirror requires
+            return "PROFILE_NOT_PLAIN"
+        root = Path(text)
+        if qa_plain_problem(root) is not None or not stat.S_ISDIR(os.lstat(win_long(root)).st_mode):
+            return "PROFILE_NOT_PLAIN"
+        names = []
+        with os.scandir(win_long(root)) as listing:
+            for entry in listing:
+                names.append(entry.name)
+                if len(names) > AUDIT_SEED_LISTING:
+                    return "PROFILE_LISTING_LIMIT"
+    except (OSError, TypeError, ValueError):
+        return "PROFILE_NOT_PLAIN"
+    for name, token in AUDIT_SEED_INIS:
+        seeded = seeds[name]
+        if name not in names:
+            folded = name.translate(_AUDIT_ASCII_LOWER)
+            return token + ("_SPELLING" if any(other.translate(_AUDIT_ASCII_LOWER) == folded for other in names) else "_MISSING")
+        try:
+            st = os.lstat(win_long(root / name))
+            if _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or getattr(st, "st_file_attributes", 0) & QA_CLOUD_ATTRIBUTES:
+                return token + "_UNREADABLE"
+            if st.st_size != seeded["bytes"]:
+                return token + "_CHANGED"
+            data = audit_read(root / name, [NI_INI_LIMIT], NI_INI_LIMIT, name, single=False)
+        except (_AuditShape, _AuditChanged, ModopsError, OSError):
+            return token + "_UNREADABLE"
+        if len(data) != seeded["bytes"] or hashlib.sha256(data).hexdigest() != seeded["sha256"]:
+            return token + "_CHANGED"
+    return None
 
 
 def audit_inventory_problem(inv) -> str | None:

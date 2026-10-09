@@ -630,6 +630,182 @@ function Assert-QaTrialListBinding([System.Collections.IDictionary]$Lists, [hash
     if ((Get-FileHash -LiteralPath $ini -Algorithm SHA256).Hash.ToLowerInvariant() -cne $AuditProfile['settings.ini']) { throw 'profile settings.ini differs from the audited bytes' }
   }
 }
+# S5a-1 (no caller yet; the automated mode of S5a-2b is the first): the seven audit codes that do not stop the launch of a trial profile
+# (AGENTS.md, Autonomy amendment (e)). An exact copy of modops.AUDIT_LAUNCH_PASSABLE; tests/test_modops_audit_gate.py pins the list.
+$script:QaAuditLaunchPassable = @(
+  'AUDIT_CONTAINERS_NOT_PARSED', 'AUDIT_CONTAINER_ORDER_UNQUALIFIED', 'AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED', 'AUDIT_RECORDS_NOT_ANALYSED',
+  'AUDIT_RECORD_ORDER_UNQUALIFIED', 'AUDIT_RECORD_ORIGIN_GAPS', 'AUDIT_RECORD_SEMANTICS_NOT_ANALYSED'
+)
+# S5a-1 (no caller yet): the mirror of modops.audit_launch_gate. $Report is the parsed audit-new-trial stage report (a JSON object read with
+# ConvertFrom-QaTrialJson) and $Exit its process exit code. Returns [pscustomobject]@{ verdict; blocking } with the verdicts LAUNCHABLE_PASS,
+# LAUNCHABLE_INCOMPLETE or BLOCKED and the ordinally sorted blocking codes of the Python function. Exact types and ordinal compares only:
+# a value that is not exactly what the audit writes is STRUCTURE, never coerced. Only the seven passable classes, as warn findings with a
+# human action each, may be present; info and error findings, escalations and every other code block.
+function Test-QaTrialAuditLaunchGate($Report, $Exit) {
+  $structure = [pscustomobject]@{ verdict = 'BLOCKED'; blocking = [string[]]@('STRUCTURE') }
+  $keys = { param($Object) , [string[]]@($Object.PSObject.Properties | ForEach-Object { $_.Name }) }
+  # The one property of exactly this spelling (JSON member names are case-insensitive in PowerShell), or $null when absent, ambiguous or spelled otherwise.
+  $prop = {
+    param($Object, [string]$Name)
+    $found = @($Object.PSObject.Properties | Where-Object { [string]::Equals($_.Name, $Name, [StringComparison]::OrdinalIgnoreCase) })
+    if ($found.Count -eq 1 -and [string]::Equals($found[0].Name, $Name, [StringComparison]::Ordinal)) { return $found[0] }
+    return $null
+  }
+  if ($Report -isnot [pscustomobject]) { return $structure }
+  $required = 'schema', 'stage', 'status', 'started', 'finished', 'inputs', 'outputs', 'findings', 'human_actions', 'rollback'
+  $reportKeys = & $keys $Report
+  foreach ($key in $required + 'audit') { if ($reportKeys -cnotcontains $key) { return $structure } }
+  foreach ($key in $reportKeys) { if ($required -cnotcontains $key -and $key -cne 'audit') { return $structure } }
+  $status = $Report.status
+  if (-not (Test-QaTrialString $Report.schema 'modops.stage-report.v1') -or -not (Test-QaTrialString $Report.stage 'audit-new-trial') -or $status -isnot [string]) { return $structure }
+  foreach ($key in 'started', 'finished') { if ($Report.$key -isnot [string] -or $Report.$key.Length -eq 0) { return $structure } }
+  foreach ($key in 'inputs', 'outputs', 'rollback') { if ($Report.$key -isnot [pscustomobject]) { return $structure } }
+  if ($Report.findings -isnot [array] -or $Report.human_actions -isnot [array]) { return $structure }
+  $findingKeys = 'code', 'severity', 'subject', 'detail', 'rule'
+  $findings = @()
+  foreach ($row in $Report.findings) {
+    if ($row -isnot [pscustomobject]) { return $structure }
+    $rowKeys = & $keys $row
+    foreach ($key in $findingKeys) { if ($rowKeys -cnotcontains $key) { return $structure } }
+    foreach ($key in $rowKeys) { if ($findingKeys -cnotcontains $key -and $key -cne 'escalate') { return $structure } }
+    $escalate = $null
+    if ($rowKeys -ccontains 'escalate') { $escalate = $row.escalate }
+    if ($row.code -isnot [string] -or $row.code -cnotmatch '^[A-Z][A-Z0-9_]{0,63}\z' -or $row.severity -isnot [string] -or
+        ('info', 'warn', 'error') -cnotcontains $row.severity -or $row.subject -isnot [string] -or $row.detail -isnot [string] -or
+        ($null -ne $row.rule -and $row.rule -isnot [string]) -or
+        ($null -ne $escalate -and ($escalate -isnot [string] -or ('DEFER', 'ROLLBACK_FAILED') -cnotcontains $escalate))) { return $structure }
+    $findings += , [pscustomobject]@{ code = $row.code; severity = $row.severity; escalate = $escalate }
+  }
+  $humans = @()
+  foreach ($row in $Report.human_actions) {
+    if ($row -isnot [pscustomobject]) { return $structure }
+    $rowKeys = & $keys $row
+    foreach ($key in 'code', 'text') { if ($rowKeys -cnotcontains $key) { return $structure } }
+    foreach ($key in $rowKeys) { if (('code', 'text', 'url') -cnotcontains $key) { return $structure } }
+    if ($row.code -isnot [string] -or $row.code -cnotmatch '^[A-Z][A-Z0-9_]{0,63}\z' -or $row.text -isnot [string] -or
+        ($rowKeys -ccontains 'url' -and $row.url -isnot [string])) { return $structure }
+    $humans += $row.code
+  }
+  # The status is derived again from the rows, as StageReport.status does.
+  $rolledBack = $false; $failed = $false; $deferred = $false
+  foreach ($finding in $findings) {
+    if ($finding.escalate -ceq 'ROLLBACK_FAILED') { $rolledBack = $true }
+    if ($finding.escalate -ceq 'DEFER') { $deferred = $true }
+    if ($finding.severity -ceq 'error') { $failed = $true }
+  }
+  $derived = if ($rolledBack) { 'ROLLBACK_FAILED' } elseif ($failed) { 'FAIL' } elseif ($deferred) { 'DEFER' } elseif ($humans.Count) { 'NEEDS_HUMAN' } else { 'PASS' }
+  $expectedExit = switch -CaseSensitive ($derived) { 'PASS' { 0 } 'FAIL' { 1 } 'NEEDS_HUMAN' { 3 } 'DEFER' { 4 } 'ROLLBACK_FAILED' { 5 } }
+  if (-not (Test-QaTrialString $status $derived) -or ($Exit -isnot [int] -and $Exit -isnot [long]) -or [long]$Exit -ne $expectedExit) { return $structure }
+  $audit = $Report.audit
+  if ($audit -isnot [pscustomobject]) { return $structure }
+  $schema = & $prop $audit 'schema'
+  $result = & $prop $audit 'result'
+  if ($null -eq $schema -or -not (Test-QaTrialString $schema.Value 'modops.new-trial-audit.v1') -or $null -eq $result -or -not (Test-QaTrialString $result.Value $status)) { return $structure }
+  foreach ($flag in 'accepted', 'runtime_ready', 'authorizes_write') {
+    $member = & $prop $audit $flag
+    if ($null -eq $member -or $member.Value -isnot [bool] -or $member.Value) { return $structure }
+  }
+  $blocking = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+  foreach ($finding in $findings) {
+    if ($script:QaAuditLaunchPassable -cnotcontains $finding.code -or $finding.severity -cne 'warn' -or $null -ne $finding.escalate) { [void]$blocking.Add($finding.code) }
+  }
+  foreach ($code in $humans) { if ($script:QaAuditLaunchPassable -cnotcontains $code) { [void]$blocking.Add($code) } }
+  if ($blocking.Count) {
+    $sorted = [string[]]@($blocking)
+    [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    return [pscustomobject]@{ verdict = 'BLOCKED'; blocking = $sorted }
+  }
+  if ($derived -ceq 'PASS' -and $findings.Count -eq 0 -and $humans.Count -eq 0) { return [pscustomobject]@{ verdict = 'LAUNCHABLE_PASS'; blocking = [string[]]@() } }
+  if ($derived -ceq 'NEEDS_HUMAN') {
+    $warned = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($finding in $findings) { [void]$warned.Add($finding.code) }
+    $named = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($code in $humans) { [void]$named.Add($code) }
+    if ($named.SetEquals($warned)) { return [pscustomobject]@{ verdict = 'LAUNCHABLE_INCOMPLETE'; blocking = [string[]]@() } }
+  }
+  return [pscustomobject]@{ verdict = 'BLOCKED'; blocking = [string[]]@('HUMAN_FINDING_MISMATCH') }
+}
+# S5a-1 (ASTRA-9, no caller yet): the mirror of modops.seed_ini_launch_problem. Skyrim.ini and SkyrimCustom.ini of the trial profile must be
+# the files the pinned receipt seeded: seeded by the receipt, SEEDED_UNCHANGED in the audit, and present in $ProfileDir by that exact spelling
+# as plain files of exactly the seeded size and SHA256, read now (call it again immediately before Start-QaGame). $Receipt and $Audit are
+# parsed JSON objects (the pinned receipt, the nested audit). Returns $null, or the same fixed reason string as the Python function. The audit's
+# statuses and gaps never stand in for the files.
+function Test-QaTrialSeedIniBinding($Receipt, $Audit, [string]$ProfileDir) {
+  $keys = { param($Object) , [string[]]@($Object.PSObject.Properties | ForEach-Object { $_.Name }) }
+  $prop = {
+    param($Object, [string]$Name)
+    $found = @($Object.PSObject.Properties | Where-Object { [string]::Equals($_.Name, $Name, [StringComparison]::OrdinalIgnoreCase) })
+    if ($found.Count -eq 1 -and [string]::Equals($found[0].Name, $Name, [StringComparison]::Ordinal)) { return $found[0] }
+    return $null
+  }
+  $seedNames = 'Skyrim.ini', 'SkyrimPrefs.ini', 'SkyrimCustom.ini'
+  $seeds = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::Ordinal)
+  $listed = $null
+  if ($Receipt -is [pscustomobject]) {
+    $profileMember = & $prop $Receipt 'profile'
+    if ($null -ne $profileMember -and $profileMember.Value -is [pscustomobject]) {
+      $listMember = & $prop $profileMember.Value 'ini_files'
+      if ($null -ne $listMember -and $listMember.Value -is [array]) { $listed = $listMember.Value }
+    }
+  }
+  if ($null -eq $listed) { return 'RECEIPT_INVALID' }
+  foreach ($entry in $listed) {
+    $valid = $entry -is [pscustomobject]
+    if ($valid) {
+      $entryKeys = & $keys $entry
+      $valid = $entryKeys.Count -eq 4
+      foreach ($key in 'name', 'source', 'bytes', 'sha256') { if ($entryKeys -cnotcontains $key) { $valid = $false } }
+    }
+    if ($valid) {
+      $valid = $entry.name -is [string] -and ($seedNames -ccontains $entry.name) -and -not $seeds.ContainsKey($entry.name) -and $entry.source -is [string] -and
+        ($entry.bytes -is [int] -or $entry.bytes -is [long]) -and $entry.bytes -ge 0 -and $entry.bytes -le 1048576 -and
+        $entry.sha256 -is [string] -and $entry.sha256 -cmatch '^[0-9a-f]{64}\z'
+    }
+    if (-not $valid) { return 'RECEIPT_INVALID' }
+    $seeds[$entry.name] = $entry
+  }
+  $states = $null
+  if ($Audit -is [pscustomobject]) {
+    $schemaMember = & $prop $Audit 'schema'
+    $profileMember = & $prop $Audit 'profile'
+    if ($null -ne $schemaMember -and (Test-QaTrialString $schemaMember.Value 'modops.new-trial-audit.v1') -and $null -ne $profileMember -and $profileMember.Value -is [pscustomobject]) {
+      $iniMember = & $prop $profileMember.Value 'ini_files'
+      if ($null -ne $iniMember -and $iniMember.Value -is [pscustomobject]) { $states = $iniMember.Value }
+    }
+  }
+  if ($null -eq $states) { return 'AUDIT_INVALID' }
+  foreach ($state in $states.PSObject.Properties) { if ($state.Value -isnot [string]) { return 'AUDIT_INVALID' } }
+  $files = @(@{ name = 'Skyrim.ini'; token = 'SKYRIM_INI' }, @{ name = 'SkyrimCustom.ini'; token = 'SKYRIM_CUSTOM_INI' })
+  foreach ($file in $files) {
+    if (-not $seeds.ContainsKey($file.name)) { return $file.token + '_UNSEEDED' }
+    $stateMember = & $prop $states $file.name
+    if ($null -eq $stateMember -or -not (Test-QaTrialString $stateMember.Value 'SEEDED_UNCHANGED')) { return $file.token + '_AUDIT_STATUS' }
+  }
+  if ($ProfileDir -cnotmatch '^[A-Za-z]:[\\/]') { return 'PROFILE_NOT_PLAIN' }
+  try {
+    Assert-QaTrialPlainPath $ProfileDir 'profile folder'
+    if (-not [IO.Directory]::Exists($ProfileDir) -or ([int][IO.File]::GetAttributes($ProfileDir) -band 0x441000) -ne 0) { return 'PROFILE_NOT_PLAIN' }
+    $entries = [IO.Directory]::GetFileSystemEntries($ProfileDir)
+  } catch { return 'PROFILE_NOT_PLAIN' }
+  if ($entries.Count -gt 1000) { return 'PROFILE_LISTING_LIMIT' }
+  $names = @($entries | ForEach-Object { [IO.Path]::GetFileName($_) })
+  foreach ($file in $files) {
+    $seed = $seeds[$file.name]
+    if ($names -cnotcontains $file.name) {
+      foreach ($other in $names) { if ([string]::Equals($other, $file.name, [StringComparison]::OrdinalIgnoreCase)) { return $file.token + '_SPELLING' } }
+      return $file.token + '_MISSING'
+    }
+    $path = Join-Path $ProfileDir $file.name
+    try {
+      $attributes = [IO.File]::GetAttributes($path)
+      if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or ($attributes -band [IO.FileAttributes]::Directory) -ne 0 -or ([int]$attributes -band 0x441000) -ne 0) { return $file.token + '_UNREADABLE' }
+      if ((New-Object IO.FileInfo $path).Length -ne $seed.bytes) { return $file.token + '_CHANGED' }
+      $data = Read-QaTrialFile $path 1048576 $file.name $false
+    } catch { return $file.token + '_UNREADABLE' }
+    if ($data.Length -ne $seed.bytes -or (Get-QaTrialSha256 $data) -cne $seed.sha256) { return $file.token + '_CHANGED' }
+  }
+  return $null
+}
 # A failure after the output folder and result object exist: recorded, then the script ends before any game call.
 function Stop-QaTrialBinding([string]$Reason) {
   $result.not_started = 'TRIAL_BINDING_FAILED'

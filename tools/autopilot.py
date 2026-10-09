@@ -2367,9 +2367,7 @@ COMMANDS = dict(PLANNING_COMMANDS, acquire=("acquire-new-modlist", "--manifest",
                 install=("install-new-modlist", None, api.NI_RECEIPT),
                 **{"install-probe": ("install-new-modlist", None, api.NI_RECEIPT),
                    "audit": ("audit-new-trial", None, api.AUDIT_SCHEMA)})
-AUDIT_INCOMPLETE_CODES = frozenset({"AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", "AUDIT_RECORD_ORDER_UNQUALIFIED",
-    "AUDIT_RECORD_ORIGIN_GAPS", "AUDIT_RECORDS_NOT_ANALYSED", "AUDIT_CONTAINERS_NOT_PARSED",
-    "AUDIT_CONTAINER_ORDER_UNQUALIFIED", "AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED"})
+AUDIT_INCOMPLETE_CODES = api.AUDIT_LAUNCH_PASSABLE  # one shared object: the (e) classes (modops.audit_launch_gate)
 FINAL_FAILURES = frozenset({"FAIL", "HARD_STOP", "ROLLBACK_FAILED"})
 COMMAND_SCHEMA = "modops.autopilot-command.v1"
 COMMAND_LIMIT = 16 << 20
