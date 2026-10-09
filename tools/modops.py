@@ -7572,6 +7572,265 @@ def tf_result_check(result: dict) -> None:
         tf_fail("RESULT_INVALID", f"result.json lacks {missing}")
 
 
+# ---------------------------------------------------------------- S5a-2b: the automated owned mode of Invoke-QaLaunch.ps1 (read-only constants and readers; OFF)
+# `Invoke-QaLaunch.ps1 -TrialAutomatedInputs` is built only by the autopilot (S5a-4b), and the producer's own policy gate refuses while observed_launch
+# is off. This block holds the producer's closed key lists, enums and shapes once; tests/test_modops_qa_trial.py pins the script's literals to it.
+# tf_binding and tf_result_check above are unchanged and still refuse binding v2 and every automated-only key.
+
+QA_AUTOMATED_INPUTS_SCHEMA = "modops.qa-trial-automated-inputs.v1"
+QA_BINDING_V2_SCHEMA = "modops.qa-trial-binding.v2"
+QA_EVIDENCE_SCHEMA = "modops.qa-trial-evidence-manifest.v1"
+QA_REFUSAL_PREFIX = "modops-trial-refused-v1"
+QA_EVIDENCE_PREFIX = "modops-trial-evidence-v1"
+QA_EVIDENCE_LINE = re.compile(r"modops-trial-evidence-v1 [ -~]*")
+QA_REFUSAL_REASONS = ("CONTRACT", "ARGS", "IDLE_THRESHOLD", "MARKER_BINDING", "DEDICATED", "DISABLED", "PATH", "COVERAGE", "INPUTS")
+QA_BINDING_REASONS = ("COVERAGE", "PATH", "PREAUDIT_BLOCKED", "PREAUDIT_DRIFT", "PREAUDIT_TIMEOUT", "INPUTS_CHANGED", "DEDICATED", "DISABLED", "SEED_INI", "OTHER")
+QA_FORMAL_UNVERIFIED = ("FILE_LIMIT", "DEADLINE", "BASELINE_CHANGED", "ERROR")
+QA_NOT_STARTED = ("OWNER_ACTIVE", "OWNER_PROCESS_RUNNING", "STEAM_NOT_RUNNING", "SESSION_LOCKED", "TRIAL_BINDING_FAILED", "FORMAL_PRECHECK_FAILED")
+QA_PRESTART_NOT_STARTED = QA_NOT_STARTED[:5]
+QA_EVIDENCE_EXITS = (0, 1, 3, 4)
+QA_VARIANTS = ("early-owner-refusal", "formal-precheck-failure", "pre-start-not-started", "started")
+# The key lists of the four explicit result variants (ASTRA-10). The early owner refusal and the formal-precheck failure are exactly TF_RESULT_OWNER
+# minus the two keys of a launch that never reached its pre-audit.
+TF_AUTOMATED_EARLY = tuple(k for k in TF_RESULT_OWNER if k not in ("trial_binding", "profile_lists_sha256"))
+TF_AUTOMATED_PRESTART_OPTIONAL = ("profile_lists_sha256", "trial_binding", "trial_binding_failure", "trial_binding_reason")
+TF_AUTOMATED_STARTED_REQUIRED = TF_RESULT_COMMON + ("lifecycle_errors", "launch_record", "finished", "screenshots_skipped", "stray_save_move")
+TF_AUTOMATED_STARTED_OPTIONAL = ("pid", "creation_filetime", "exited_after_s", "exit_code", "dialog_blocked_s", "target_capture_error", "remaining", "game_stop",
+                                 "game_exit_code", "stray_save_files_moved", "formal_root_new_files", "formal_saves_after", "formal_unverified_reason", "crash_logs",
+                                 "vision", "verdict", "remaining_owned", "remaining_foreign", "remaining_unknown", "steam_in_job", "owner_input_at_s",
+                                 "game_parent", "startup_refusal")
+TF_AUTOMATED_TELEMETRY = tuple(k for k in TF_TELEMETRY if k != "trial_binding_failure")
+
+
+def _qa_game_parent(v) -> bool:
+    return tf_keys(v, ("pid", "image")) and tf_count(v["pid"]) and v["pid"] > 0 and type(v["image"]) is str and 0 < len(v["image"]) <= TF_MAX_PATH
+
+
+TF_RESULT_AUTOMATED_TYPES = {
+    **TF_RESULT_TYPES,
+    "formal_saves_before": lambda v: tf_keys(v, ("pass", "count")) and type(v["pass"]) is bool and tf_count(v["count"]),
+    "not_started": lambda v: type(v) is str and v in QA_NOT_STARTED,
+    "game_stop": lambda v: v in ("exited", "closed", "forced", "untouched"),
+    "remaining_owned": lambda v: tf_strlist(v, 64), "remaining_foreign": lambda v: tf_strlist(v, 64), "remaining_unknown": lambda v: tf_strlist(v, 64),
+    "steam_in_job": lambda v: tf_strlist(v, 16),
+    "stray_save_move": lambda v: v == "SKIPPED_AUTOMATED", "screenshots_skipped": lambda v: v == "NO_VISION_AUTOMATED",
+    "owner_input_at_s": tf_count, "game_parent": _qa_game_parent, "startup_refusal": lambda v: v == "OWNER_PROCESS_RUNNING",
+    "trial_binding_failure": lambda v: type(v) is str and len(v) <= 600,
+    "trial_binding_reason": lambda v: type(v) is str and v in QA_BINDING_REASONS,
+    "formal_unverified_reason": lambda v: type(v) is str and v in QA_FORMAL_UNVERIFIED,
+}
+
+
+def tf_result_automated_check(result) -> str:
+    """The name of the explicit automated variant (QA_VARIANTS) of a result.json the automated producer wrote, or ModopsError TRIALFEEDBACK_RESULT_*.
+    Unknown fields, types, enums and combinations all refuse before any classification; boolean false is accepted only for formal_saves_before.pass
+    of the formal-precheck failure variant (ASTRA-10). tf_result_check, the legacy reader, is not used and still refuses these keys."""
+    def bad(why):
+        tf_fail("RESULT_INVALID", f"result.json {why}")
+    if type(result) is not dict:
+        bad("is not an object")
+    for key in result:
+        if (key.startswith("auto_frames_") and key != "auto_frames_requested") or key in TF_AUTOMATED_TELEMETRY:
+            tf_fail("RESULT_TELEMETRY", f"result.json carries {key!r}: frame, scene or handoff telemetry is outside the automated reader")
+        if key not in TF_RESULT_AUTOMATED_TYPES:
+            tf_fail("RESULT_UNMODELLED", f"result.json carries {key!r}, which the automated reader does not model")
+        if not TF_RESULT_AUTOMATED_TYPES[key](result[key]):
+            tf_fail("RESULT_INVALID", f"result.json {key!r} has a type or value the automated reader does not accept")
+    keys, passed = set(result), result.get("formal_saves_before", {}).get("pass")
+    if result.get("screenshots") != [] or "profile" not in result:
+        bad("lists screenshots (the automated launch takes none) or names no profile")
+    if "not_started" in result:
+        reason = result["not_started"]
+        if result.get("dialogs") != [] or "formal_saves_before" not in result or "owner_idle_s" not in result or "finished" not in result:
+            bad("is a not-started form with dialogs or without the formal check, the idle reading or a finish time")
+        if keys == set(TF_AUTOMATED_EARLY):
+            if reason == "OWNER_ACTIVE" and passed is True:
+                return QA_VARIANTS[0]
+            if reason == "FORMAL_PRECHECK_FAILED" and passed is False:
+                return QA_VARIANTS[1]
+            bad("is an early not-started form with another reason or another formal check than its variant allows")
+        optional = set(TF_AUTOMATED_PRESTART_OPTIONAL)
+        if (reason not in QA_PRESTART_NOT_STARTED or passed is not True or not set(TF_AUTOMATED_EARLY) <= keys <= set(TF_AUTOMATED_EARLY) | optional
+                or ("trial_binding" in keys and "profile_lists_sha256" not in keys)):
+            bad("is a not-started form of another key set, reason or formal check than the pre-start variant allows")
+        failed = reason == "TRIAL_BINDING_FAILED"
+        if failed != ("trial_binding_failure" in keys) or failed != ("trial_binding_reason" in keys):
+            bad("states a binding failure without its text and reason, or the reverse")
+        if not failed and not {"profile_lists_sha256", "trial_binding"} <= keys:
+            bad("refused after the binding without recording the profile lists and the binding")
+        return QA_VARIANTS[2]
+    required = set(TF_AUTOMATED_STARTED_REQUIRED)
+    if not required <= keys <= required | set(TF_AUTOMATED_STARTED_OPTIONAL) or passed is not True:
+        bad("is not the started variant: another key set, or a formal check that is not true")
+    if "formal_saves_after" in keys and "formal_unverified_reason" in keys:
+        bad("records both a formal check after the launch and the reason it could not be made")
+    if result.get("stray_save_files_moved", []) != [] or isinstance(result.get("vision"), list):
+        bad("moved stray save files or holds vision answers (neither happens in an automated launch)")
+    if "startup_refusal" in keys and keys & {"pid", "creation_filetime", "verdict"}:
+        bad("records a startup refusal together with a game process or a verdict")
+    if "game_parent" in keys and "pid" not in keys:
+        bad("records a game parent without a game process")
+    return QA_VARIANTS[3]
+
+
+TF_BINDING_V2_KEYS = TF_BINDING_KEYS + ("automated_inputs", "preaudit", "exempt", "rule_sha256", "dedicated")
+QA_DEDICATED_KEYS = ("root", "root_id", "marker_sha256", "program_sha256", "portable_sha256", "mo2_ini", "mo2_exe_sha256", "real_instance")
+QA_EXEMPT_RECEIPT = re.compile(r"modops/new-installs/[0-9a-f]{12}/receipt\.json")
+QA_DECIMAL = re.compile(r"(?:0|[1-9][0-9]{0,19})")
+
+
+def _qa_exempt_rows(rows) -> bool:
+    """The exempt list as exempt_set returns it and the launch inputs freeze it: sorted by profile name, unique, at most EXEMPT_MAX."""
+    return (type(rows) is list and len(rows) <= EXEMPT_MAX
+            and all(tf_keys(r, ("profile", "receipt", "receipt_sha256", "dir_id")) and tf_safe_name(r["profile"]) and type(r["receipt"]) is str
+                    and QA_EXEMPT_RECEIPT.fullmatch(r["receipt"]) is not None and tf_hex(r["receipt_sha256"])
+                    and type(r["dir_id"]) is list and len(r["dir_id"]) == 2 and all(type(v) is str and QA_DECIMAL.fullmatch(v) for v in r["dir_id"])
+                    for r in rows)
+            and [r["profile"] for r in rows] == sorted({r["profile"] for r in rows}))
+
+
+def _qa_root_id(value) -> bool:
+    return type(value) is list and len(value) == 2 and all(type(v) is str and QA_DECIMAL.fullmatch(v) for v in value)
+
+
+def tf_binding_v2(b) -> None:
+    """Refuse unless b is the exact modops.qa-trial-binding.v2 the automated producer writes: the v1 body (checked by tf_binding, without admission or
+    scenarios) plus the pinned automated inputs, the pre-audit verdict, the exempt list, the rule digest and the dedicated-instance facts."""
+    def bad(why):
+        tf_fail("BINDING_INVALID", f"trial_binding {why}")
+    if not tf_keys(b, TF_BINDING_V2_KEYS) or b["schema"] != QA_BINDING_V2_SCHEMA:
+        bad("is not the exact modops.qa-trial-binding.v2 key set")
+    if b["admission"] is not None or b["scenarios"] != []:
+        bad("names an admission or scenarios, which an automated launch has none of")
+    body = {k: b[k] for k in TF_BINDING_KEYS}
+    body["schema"] = "modops.qa-trial-binding.v1"
+    tf_binding(body)
+    inputs, pre, dedicated = b["automated_inputs"], b["preaudit"], b["dedicated"]
+    if not tf_keys(inputs, ("path", "sha256")) or not tf_record_path(inputs["path"]) or not tf_hex(inputs["sha256"]):
+        bad("has a malformed automated inputs binding")
+    if (not tf_keys(pre, ("verdict", "blocking_codes")) or pre["verdict"] not in ("LAUNCHABLE_PASS", "LAUNCHABLE_INCOMPLETE")
+            or pre["blocking_codes"] != []):
+        bad("has a pre-audit verdict that is not launchable (a blocked pre-audit never publishes a binding)")
+    if not _qa_exempt_rows(b["exempt"]) or not tf_hex(b["rule_sha256"]):
+        bad("has a malformed exempt list or rule digest")
+    if (not tf_keys(dedicated, QA_DEDICATED_KEYS) or not tf_record_path(dedicated["root"]) or not tf_record_path(dedicated["real_instance"])
+            or not _qa_root_id(dedicated["root_id"])
+            or not all(tf_hex(dedicated[k]) for k in ("marker_sha256", "program_sha256", "portable_sha256", "mo2_exe_sha256"))
+            or not tf_keys(dedicated["mo2_ini"], ("sha256", "bytes")) or not tf_hex(dedicated["mo2_ini"]["sha256"])
+            or not tf_count(dedicated["mo2_ini"]["bytes"]) or dedicated["mo2_ini"]["bytes"] > NI_INI_LIMIT):
+        bad("has malformed dedicated-instance facts")
+
+
+def tf_evidence_line(text) -> dict:
+    """The one digest line of the producer's stdout as {session, manifest_sha256, manifest_bytes, exit}: exactly one line of printable ASCII (a
+    trailing CR allowed) that starts with the digest prefix. None, more than one, or a malformed one is ModopsError TRIALFEEDBACK_EVIDENCE_LINE."""
+    if type(text) is not str:
+        tf_fail("EVIDENCE_LINE", "the producer output is not text")
+    lines = [line for line in text.split("\n") if line.startswith(QA_EVIDENCE_PREFIX)]
+    if len(lines) != 1:
+        tf_fail("EVIDENCE_LINE", f"the producer output holds {len(lines)} digest lines, not one")
+    line = lines[0][:-1] if lines[0].endswith("\r") else lines[0]
+    match = re.fullmatch(QA_EVIDENCE_PREFIX + r" session=([0-9a-f]{32}) manifest_sha256=([0-9a-f]{64}) manifest_bytes=(0|[1-9][0-9]{0,8}) exit=(0|1|3|4)", line)
+    if match is None or QA_EVIDENCE_LINE.fullmatch(line) is None:
+        tf_fail("EVIDENCE_LINE", "the digest line is malformed")
+    return {"session": match[1], "manifest_sha256": match[2], "manifest_bytes": int(match[3]), "exit": int(match[4])}
+
+
+def tf_refusal_line(text):
+    """The reason ENUM of a modops-trial-refused-v1 line in the producer's output, or None when it has none; a malformed or repeated one is an error."""
+    if type(text) is not str:
+        tf_fail("EVIDENCE_LINE", "the producer output is not text")
+    lines = [line.rstrip("\r") for line in text.split("\n") if line.startswith(QA_REFUSAL_PREFIX)]
+    if not lines:
+        return None
+    match = re.fullmatch(QA_REFUSAL_PREFIX + r" reason=([A-Z_]+)", lines[0])
+    if len(lines) != 1 or match is None or match[1] not in QA_REFUSAL_REASONS:
+        tf_fail("EVIDENCE_LINE", "the producer's refusal line is malformed, repeated or names another reason")
+    return match[1]
+
+
+def tf_evidence_manifest_problem(doc, session=None):
+    """None, or why doc is not the flat modops.qa-trial-evidence-manifest.v1 of the producer's output folder: the files with size and SHA256, sorted by
+    ordinal name, none twice by case; the folders it found (an automated launch has none) and the files it could not read."""
+    if not tf_keys(doc, ("schema", "session", "exit", "files", "dirs", "unreadable")) or doc["schema"] != QA_EVIDENCE_SCHEMA:
+        return "KEYS"
+    if type(doc["session"]) is not str or re.fullmatch(r"[0-9a-f]{32}", doc["session"]) is None or (session is not None and doc["session"] != session):
+        return "SESSION"
+    if type(doc["exit"]) is not int or doc["exit"] not in QA_EVIDENCE_EXITS:
+        return "EXIT"
+    files = doc["files"]
+    if (type(files) is not list or len(files) > 512 or not all(tf_keys(f, ("name", "bytes", "sha256")) and tf_safe_name(f["name"]) and tf_count(f["bytes"])
+                                                                and tf_hex(f["sha256"]) for f in files)):
+        return "FILES"
+    names = [f["name"] for f in files]
+    if names != sorted(names) or len({n.lower() for n in names}) != len(names):
+        return "ORDER"
+    if not tf_strlist(doc["dirs"], 64, 255) or not tf_strlist(doc["unreadable"], 512, 255):
+        return "LISTS"
+    return None
+
+
+def qa_automated_listing_sha256(files) -> str:
+    """The listing digest of the pinned sources folder: SHA256 of one line `name TAB bytes TAB sha256 LF` per file in ordinal name order."""
+    return hashlib.sha256("".join(f"{f['name']}\t{f['bytes']}\t{f['sha256']}\n" for f in sorted(files, key=lambda f: f["name"])).encode("ascii")).hexdigest()
+
+
+def qa_automated_inputs_problem(doc):
+    """None, or the name of the first part of doc that is not the pinned modops.qa-trial-automated-inputs.v1 the autopilot freezes for the producer.
+    Exact types, closed key sets, sorted unique lists; nothing is read from disk. scripts/runtime/Invoke-QaLaunch.ps1 checks the same shape."""
+    def file_row(row):
+        return (tf_keys(row, ("path", "bytes", "sha256")) and tf_record_path(row["path"]) and tf_count(row["bytes"]) and row["bytes"] <= TF_DOC_LIMIT
+                and tf_hex(row["sha256"]))
+
+    def code_ok(value):
+        return type(value) is str and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", value) is not None
+    keys = ("schema", "plan", "candidates", "request", "facts", "sources", "audit", "dedicated", "exempt", "rule_sha256", "game_data", "mo2_ini",
+            "portable_sha256", "mo2_exe_sha256", "autonomy")
+    if not tf_keys(doc, keys):
+        return "KEYS"
+    if doc["schema"] != QA_AUTOMATED_INPUTS_SCHEMA:
+        return "SCHEMA"
+    for name in ("plan", "candidates", "request", "facts"):
+        if not file_row(doc[name]):
+            return name.upper()
+    sources = doc["sources"]
+    if (not tf_keys(sources, ("dir", "listing_sha256", "files")) or not tf_record_path(sources["dir"]) or not tf_hex(sources["listing_sha256"])
+            or type(sources["files"]) is not list or len(sources["files"]) > 256
+            or not all(tf_keys(f, ("name", "bytes", "sha256")) and type(f["name"]) is str and re.fullmatch(r"[0-9a-f]{64}\.json", f["name"])
+                       and tf_count(f["bytes"]) and f["bytes"] <= TF_DOC_LIMIT and tf_hex(f["sha256"]) for f in sources["files"])
+            or [f["name"] for f in sources["files"]] != sorted({f["name"] for f in sources["files"]})
+            or sources["listing_sha256"] != qa_automated_listing_sha256(sources["files"])):
+        return "SOURCES"
+    audit = doc["audit"]
+    if (not tf_keys(audit, ("report_sha256", "verdict", "findings", "human_codes")) or not tf_hex(audit["report_sha256"])
+            or audit["verdict"] not in ("LAUNCHABLE_PASS", "LAUNCHABLE_INCOMPLETE") or type(audit["findings"]) is not list or len(audit["findings"]) > 64
+            or not all(tf_keys(f, ("code", "severity")) and code_ok(f["code"]) and f["severity"] in ("info", "warn", "error") for f in audit["findings"])
+            or [(f["code"], f["severity"]) for f in audit["findings"]] != sorted({(f["code"], f["severity"]) for f in audit["findings"]})
+            or type(audit["human_codes"]) is not list or len(audit["human_codes"]) > 64 or not all(code_ok(c) for c in audit["human_codes"])
+            or audit["human_codes"] != sorted(set(audit["human_codes"]))):
+        return "AUDIT"
+    dedicated = doc["dedicated"]
+    if (not tf_keys(dedicated, ("root", "root_id", "marker_sha256", "program_sha256", "real_instance")) or not tf_record_path(dedicated["root"])
+            or not tf_record_path(dedicated["real_instance"]) or not _qa_root_id(dedicated["root_id"])
+            or not tf_hex(dedicated["marker_sha256"]) or not tf_hex(dedicated["program_sha256"])):
+        return "DEDICATED"
+    if not _qa_exempt_rows(doc["exempt"]):
+        return "EXEMPT"
+    if not tf_hex(doc["rule_sha256"]):
+        return "RULE_SHA256"
+    if not tf_record_path(doc["game_data"]):
+        return "GAME_DATA"
+    ini = doc["mo2_ini"]
+    if not tf_keys(ini, ("sha256", "bytes")) or not tf_hex(ini["sha256"]) or not tf_count(ini["bytes"]) or ini["bytes"] > NI_INI_LIMIT:
+        return "MO2_INI"
+    if not tf_hex(doc["portable_sha256"]) or not tf_hex(doc["mo2_exe_sha256"]):
+        return "HASHES"
+    auto = doc["autonomy"]
+    if not tf_keys(auto, ("policy_sha256", "consent_sha256", "rule_sha256")) or not all(tf_hex(v) for v in auto.values()) or auto["rule_sha256"] != doc["rule_sha256"]:
+        return "AUTONOMY"
+    return None
+
+
 def tf_status(findings: list, human: list) -> str:
     """The status StageReport derives from findings and human actions (no rollback escalation exists in a verdict)."""
     if any(f["severity"] == "error" for f in findings):
