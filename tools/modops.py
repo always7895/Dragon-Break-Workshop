@@ -171,6 +171,8 @@ def local_setting(env: str, key: str):
 
 
 DEFAULT_MO2 = local_setting("MODOPS_MO2_ROOT", "mo2_root")
+# The one MO2 instance an observed launch may use (S5a-0a); distinct from the owner's real instance above. Setting it enables nothing.
+AUTOPILOT_MO2_ROOT = local_setting("MODOPS_AUTOPILOT_MO2_ROOT", "autopilot_mo2_root")
 SEVEN_ZIP = os.environ.get("MODOPS_7Z") or str(Path(os.environ.get("ProgramFiles", "")) / "7-Zip" / "7z.exe")
 WINDOWS_DIR = Path(os.environ.get("WINDIR") or os.environ.get("SystemRoot", ""))
 NEXUS_API = "https://api.nexusmods.com/v2/graphql"
@@ -10228,6 +10230,7 @@ def cmd_formal_baseline(args):
     if not qa:
         raise ModopsError("USAGE", "formal-baseline needs the QA profile (--qa-profile or rules qa_profile) to leave it out")
     mo2 = Path(args.mo2)
+    formal_baseline_dedicated_refusal(mo2)
     if not (mo2 / "profiles" / qa).is_dir():
         raise ModopsError("PROFILE_MISSING", f"{mo2 / 'profiles' / qa}: the QA profile does not exist in this MO2 instance")
     games = Path(args.games) if args.games else documents_dir() / "My Games" / "Skyrim Special Edition"
@@ -10246,6 +10249,795 @@ def cmd_formal_baseline(args):
         f.write(json.dumps(data, ensure_ascii=False, indent=1) + "\n")
     print(f"{out}: {len(files)} formal save files in {len(roots)} roots")
     report().add("FORMAL_BASELINE_CREATED", "info", str(out), f"{len(files)} files, {len(roots)} roots")
+
+
+# ---------------------------------------------------------------- dedicated MO2 instance (S5a-0a)
+# The only instance an observed launch may ever use. Everything here is read-only and stays OFF: no command writes the marker (only
+# the launcher does, after a confirmation whose default is No), nothing launches, and with no pending marker no other command changes.
+
+DEDICATED_SCHEMA = "modops.dedicated-instance.v1"
+DEDICATED_CHECK_SCHEMA = "modops.dedicated-instance-check.v1"
+DEDICATED_TREE_SCHEMA = "modops.dedicated-instance-tree.v1"
+DEDICATED_MARKER = ("modops", "dedicated-instance.json")
+LAUNCH_RESTORE_PENDING = ("modops", "launch-restore-pending.json")
+DEDICATED_MARKER_KEYS = frozenset({"schema", "root", "root_id", "real_instance", "portable_sha256", "program"})
+DEDICATED_PROGRAM_KEYS = frozenset({"files", "count", "bytes", "sha256"})
+DEDICATED_MARKER_LIMIT = 4 << 20
+DEDICATED_MANIFEST_FILES = 4096
+DEDICATED_MANIFEST_ENTRIES = 16384
+DEDICATED_MANIFEST_BYTES = 1 << 30
+DEDICATED_MANIFEST_SECONDS = 120
+DEDICATED_PROGRAM_TREES = ("plugins", "dlls", "platforms")
+DEDICATED_LOG_BYTES = 64 << 20
+DEDICATED_LOG_FILES = 64
+DEDICATED_MAX_ENTRIES = 8192
+DEDICATED_TREE_ENTRIES = 200000
+DEDICATED_TREE_HASH_BYTES = 4 << 30
+DEDICATED_TREE_SECONDS = 900
+DEDICATED_TOOLKIT_ROOT = Path(__file__).resolve().parents[1]
+DEDICATED_IID = re.compile(r"[0-9a-f]{12}")
+DEDICATED_ID = re.compile(r"(?:0|[1-9][0-9]{0,19})")
+DEDICATED_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def launch_restore_pending(root) -> bool:
+    """U1: true when <root>\\modops\\launch-restore-pending.json exists as ANY entry kind (a dangling link counts). Fail closed: an
+    entry that cannot be inspected counts as present. Read-only."""
+    try:
+        os.lstat(win_long(Path(os.path.abspath(str(root))).joinpath(*LAUNCH_RESTORE_PENDING)))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return True
+    return True
+
+
+def require_no_launch_restore_pending(root, what: str):
+    if launch_restore_pending(root):
+        raise ModopsError("AUTOPILOT_LAUNCH_RESTORE_PENDING", f"{what}: a launch-restore marker is pending in {root}. Only the owner-started "
+                          "recovery clears it; nothing was changed")
+
+
+def _dedicated_chain(path):
+    """[(node, (dev, ino))] of the existing nodes of `path`, from its root down to the last one that exists (an absent tail is
+    supported). None when the ancestry cannot be proven plain: a link, junction or other reparse point, a node without a file
+    identity, or any error while it is queried. Read-only."""
+    nodes = []
+    for node in reversed((path, *path.parents)):
+        try:
+            st = os.lstat(win_long(node))
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        except (OSError, ValueError):
+            return None
+        if _acq_is_link(st) or not st.st_ino:
+            return None
+        nodes.append((node, (st.st_dev, st.st_ino)))
+    return nodes
+
+
+def dedicated_overlap(a, b) -> bool:
+    """True when the two folders are one, one lies inside the other, or their separation cannot be proven. By component-wise path
+    comparison, and by file identity over the complete existing ancestry of both. A reparse point, junction or alias anywhere in
+    either ancestry, an unreadable or missing identity and any query error all count as NOT separated (the caller fails closed).
+    Never a string-prefix test."""
+    pa, pb = Path(os.path.abspath(str(a))), Path(os.path.abspath(str(b)))
+    if tf_overlap(pa, pb):
+        return True
+    ca, cb = _dedicated_chain(pa), _dedicated_chain(pb)
+    if ca is None or cb is None:
+        return True
+    ids_a, ids_b = {ident for _, ident in ca}, {ident for _, ident in cb}
+    return ((bool(cb) and cb[-1][0] == pb and cb[-1][1] in ids_a)
+            or (bool(ca) and ca[-1][0] == pa and ca[-1][1] in ids_b))
+
+
+def formal_baseline_dedicated_refusal(mo2):
+    """formal-baseline never runs on, inside or around the dedicated instance, nor on a folder holding either marker."""
+    require_no_launch_restore_pending(mo2, "--mo2")
+    root = AUTOPILOT_MO2_ROOT
+    if (isinstance(root, str) and root and dedicated_overlap(mo2, root)) or ni_lookup(Path(os.path.abspath(str(mo2))).joinpath(*DEDICATED_MARKER)) != "absent":
+        raise ModopsError("FORMAL_BASELINE_DEDICATED_INSTANCE", f"--mo2 {mo2} is, contains or lies inside the dedicated instance (or holds its "
+                          "marker); a formal-save baseline is never made there")
+
+
+def _dedicated_plain_file(path, limit: int) -> bytes:
+    """The bytes of a plain, single-link regular file of at most `limit` bytes whose identity did not change while it was read."""
+    long = win_long(path)
+    before = os.lstat(long)
+    if _acq_is_link(before) or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
+        raise ValueError("not a plain single-link file within its size limit")
+    with open(long, "rb") as fh:
+        data = fh.read(limit + 1)
+    after = os.lstat(long)
+    if len(data) > limit or (before.st_dev, before.st_ino, before.st_size) != (after.st_dev, after.st_ino, after.st_size):
+        raise ValueError("the file changed while it was read")
+    return data
+
+
+def _dedicated_canonical(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _dedicated_json(raw: bytes):
+    """Strict JSON: duplicate keys, NaN, Infinity and any non-integer number refuse (ValueError)."""
+    def pairs(items):
+        found = {}
+        for key, value in items:
+            if key in found:
+                raise ValueError("duplicate key")
+            found[key] = value
+        return found
+
+    def refuse(_text):
+        raise ValueError("non-integer or non-finite number")
+    try:
+        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=pairs, parse_constant=refuse, parse_float=refuse)
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
+
+
+def _dedicated_listing(folder, tick) -> list:
+    """The entries of one folder, sorted. `tick()` charges one entry (and checks the clock) per entry while the folder is enumerated, so an
+    entry or time limit stops a huge or endless listing before it is materialized; `tick(False)` only checks the clock, before and after the
+    enumeration (an empty folder included) and after the sort."""
+    rows = []
+    tick(False)
+    with os.scandir(win_long(folder)) as it:
+        for entry in it:
+            tick()
+            rows.append(entry)
+    tick(False)
+    rows.sort(key=lambda e: e.name.casefold())
+    tick(False)
+    return rows
+
+
+def _dedicated_hash(path, expected: int, budget: int, deadline: float, refuse):
+    """Hex SHA256 of exactly `expected` bytes of a plain file, read in chunks. `refuse(why)` raises when the clock passes `deadline`
+    (checked before the open, after every chunk, at EOF and before the return, so an empty file is covered too), when more than
+    `expected` or `budget` bytes arrive (a growing file), or when the file is not the same one afterwards."""
+    long = win_long(path)
+    if time.monotonic() > deadline:
+        refuse("the time limit passed")
+    before = os.lstat(long)
+    if _acq_is_link(before) or not stat.S_ISREG(before.st_mode) or before.st_size != expected:
+        refuse(f"{Path(str(path)).name} changed before it was hashed")
+    digest, size = hashlib.sha256(), 0
+    with open(long, "rb") as fh:
+        while True:
+            block = fh.read(1 << 20)
+            if time.monotonic() > deadline:
+                refuse("the time limit passed")
+            if not block:
+                break
+            size += len(block)
+            if size > expected or size > budget:
+                refuse("a file grew or passed the byte limit while it was hashed")
+            digest.update(block)
+    after = os.lstat(long)
+    if size != expected or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+        refuse(f"{Path(str(path)).name} changed while it was hashed")
+    if time.monotonic() > deadline:
+        refuse("the time limit passed")
+    return digest.hexdigest()
+
+
+def dedicated_program_manifest(target: Path) -> dict:
+    """The bounded manifest of the MO2 program files: ModOrganizer.exe, top-level *.dll and usvfs*, plugins/**, dlls/ and platforms/
+    (the whole of dlls/ and platforms/; only __pycache__ folders under plugins/ are left out). At most 4096 files, 16384 listed
+    entries, 1 GiB and 120 s, enforced while the folders are listed and while the files are hashed; a link, reparse point or
+    special file refuses. Reads only."""
+    def refuse(why: str):
+        raise ModopsError("DEDICATED_PROGRAM_UNBOUNDED", f"the program files of {target} cannot be bound: {why}")
+    deadline, found, seen = time.monotonic() + DEDICATED_MANIFEST_SECONDS, [], [0]
+
+    def tick(count=True):
+        if count:
+            seen[0] += 1
+            if seen[0] > DEDICATED_MANIFEST_ENTRIES:
+                refuse(f"more than {DEDICATED_MANIFEST_ENTRIES} entries to list")
+        if time.monotonic() > deadline:
+            refuse("the listing passed its time limit")
+
+    def add(rel, path, st):
+        found.append((rel, path, st))
+        if len(found) > DEDICATED_MANIFEST_FILES:
+            refuse(f"more than {DEDICATED_MANIFEST_FILES} files")
+    stack = []
+    for entry in _dedicated_listing(target, tick):
+        tick(False)
+        low, st = entry.name.casefold(), entry.stat(follow_symlinks=False)
+        tick(False)
+        wanted = low == "modorganizer.exe" or fnmatch.fnmatchcase(low, "*.dll") or low.startswith("usvfs")
+        tree = low in DEDICATED_PROGRAM_TREES
+        if not (wanted or tree):
+            continue
+        if _acq_is_link(st):
+            refuse(f"{entry.name} is a link or reparse point")
+        if stat.S_ISDIR(st.st_mode):
+            stack.append((target / entry.name, entry.name + "/", low))
+        elif stat.S_ISREG(st.st_mode) and wanted:
+            add(entry.name, target / entry.name, st)
+        else:
+            refuse(f"{entry.name} is not a regular file or folder")
+    while stack:
+        folder, prefix, top = stack.pop()
+        for entry in _dedicated_listing(folder, tick):
+            tick(False)
+            st, rel = entry.stat(follow_symlinks=False), prefix + entry.name
+            tick(False)
+            if _acq_is_link(st):
+                refuse(f"{rel} is a link or reparse point")
+            if stat.S_ISDIR(st.st_mode):
+                if not (top == "plugins" and entry.name.casefold() == "__pycache__"):
+                    stack.append((folder / entry.name, rel + "/", top))
+            elif stat.S_ISREG(st.st_mode):
+                add(rel, folder / entry.name, st)
+            else:
+                refuse(f"{rel} is not a regular file")
+    if not any(rel.casefold() == "modorganizer.exe" for rel, _, _ in found):
+        refuse("ModOrganizer.exe is missing")
+    files, total = [], 0
+    for rel, path, st in sorted(found, key=lambda f: (f[0].casefold(), f[0])):
+        total += st.st_size
+        if total > DEDICATED_MANIFEST_BYTES:
+            refuse("more than 1 GiB")
+        files.append({"path": rel, "bytes": st.st_size, "sha256": _dedicated_hash(path, st.st_size, DEDICATED_MANIFEST_BYTES, deadline, refuse)})
+    result = {"files": files, "count": len(files), "bytes": total, "sha256": hashlib.sha256(_dedicated_canonical(files)).hexdigest()}
+    tick(False)  # immediately before returning
+    return result
+
+
+def dedicated_root_id(target: Path) -> list:
+    st = os.lstat(win_long(target))
+    return [str(st.st_dev), str(st.st_ino)]
+
+
+def dedicated_marker_read(target: Path) -> dict:
+    """The strictly validated marker of `target`: strict JSON (no duplicate key, NaN or Infinity), closed keys, decimal-string root_id,
+    exact int types with explicit bounds, and a program manifest bound per file and in total."""
+    def bad(why: str):
+        raise ModopsError("RUNTIME_DEDICATED_MARKER_INVALID", f"{target}: the dedicated-instance marker is missing or invalid ({why})")
+    try:
+        doc = _dedicated_json(_dedicated_plain_file(target.joinpath(*DEDICATED_MARKER), DEDICATED_MARKER_LIMIT))
+    except (OSError, ValueError) as exc:
+        bad(type(exc).__name__)
+    if not isinstance(doc, dict) or set(doc) != DEDICATED_MARKER_KEYS or doc["schema"] != DEDICATED_SCHEMA:
+        bad("wrong schema or keys")
+    ident, program = doc["root_id"], doc["program"]
+    if (not isinstance(doc["root"], str) or not isinstance(doc["real_instance"], str)
+            or not (isinstance(ident, list) and len(ident) == 2 and all(isinstance(v, str) and DEDICATED_ID.fullmatch(v) for v in ident))
+            or not (isinstance(doc["portable_sha256"], str) and DEDICATED_HEX.fullmatch(doc["portable_sha256"]))
+            or not isinstance(program, dict) or set(program) != DEDICATED_PROGRAM_KEYS or not isinstance(program["files"], list)):
+        bad("field types")
+    files = program["files"]
+    if (len(files) > DEDICATED_MANIFEST_FILES or not files
+            or not all(isinstance(f, dict) and set(f) == {"path", "bytes", "sha256"} and isinstance(f["path"], str) and type(f["bytes"]) is int
+                       and 0 <= f["bytes"] <= DEDICATED_MANIFEST_BYTES and isinstance(f["sha256"], str) and DEDICATED_HEX.fullmatch(f["sha256"])
+                       for f in files)
+            or type(program["count"]) is not int or not 1 <= program["count"] <= DEDICATED_MANIFEST_FILES
+            or type(program["bytes"]) is not int or not 0 <= program["bytes"] <= DEDICATED_MANIFEST_BYTES
+            or program["count"] != len(files) or program["bytes"] != sum(f["bytes"] for f in files)
+            or program["sha256"] != hashlib.sha256(_dedicated_canonical(files)).hexdigest()):
+        bad("program manifest")
+    return doc
+
+
+def _dedicated_ini_text(target: Path) -> bytes:
+    return _dedicated_plain_file(target / "ModOrganizer.ini", NI_INI_LIMIT)
+
+
+QT_GEOMETRY = re.compile(r"@(?:Size|Point)\(-?[0-9]+ -?[0-9]+\)|@Rect\(-?[0-9]+ -?[0-9]+ -?[0-9]+ -?[0-9]+\)")
+QT_KEY_PERCENT = re.compile(r"%(?:U([0-9A-Fa-f]{4})|([0-9A-Fa-f]{2}))")
+
+
+def _qt_key(text: str) -> str:
+    """QSettings iniUnescapedKey: %XX and %UXXXX decode to one character, a backslash is a sub-key separator ('/'). Any other '%' refuses."""
+    out, i = [], 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "%":
+            m = QT_KEY_PERCENT.match(text, i)
+            if m is None:
+                raise ValueError("a malformed percent escape in a key")
+            out.append(chr(int(m.group(1) or m.group(2), 16)))
+            i = m.end()
+        else:
+            out.append("/" if ch == "\\" else ch)
+            i += 1
+    return "".join(out)
+
+
+def _qt_value(raw: str) -> list:
+    """QSettings iniUnescapedStringList of one raw value: the decoded elements (split at commas outside quotes). Escapes are
+    \\a \\b \\f \\n \\r \\t \\v \\" \\? \\' \\\\, \\xH.. and up to three octal digits; every other escape, a line continuation, an
+    unterminated quote and every '@' form other than @@, @ByteArray(...) and @Variant(...) refuse (ValueError). A @Variant element is
+    opaque binary: its bytes are returned both as Latin-1 and as UTF-16LE text so a macro cannot hide in either."""
+    elements, current, quoted, was_quoted, i, n = [], [], False, False, 0, len(raw)
+
+    def finish():
+        text = "".join(current)
+        if not was_quoted:
+            text = text.strip(" \t")
+        if text.startswith("@@"):
+            text = text[1:]
+        elif text.startswith("@ByteArray(") and text.endswith(")"):
+            text = text[11:-1]
+        elif text.startswith("@Variant(") and text.endswith(")"):
+            inner = text[9:-1]
+            data = inner.encode("latin-1") if all(ord(c) < 256 for c in inner) else inner.encode("utf-8")
+            # QDataStream payloads (QString = big-endian UTF-16 behind a 4-byte length, QByteArray, and the same inside QStringList /
+            # QVariantList / QVariantMap) are opaque binary here; every text view is returned so a macro cannot hide in any of them.
+            for chunk in (data, data[1:]):  # both byte alignments
+                even = chunk[: len(chunk) // 2 * 2]
+                elements.extend([chunk.decode("latin-1"), chunk.decode("utf-8", "replace"),
+                                 even.decode("utf-16-le", "replace"), even.decode("utf-16-be", "replace")])
+            return
+        elif QT_GEOMETRY.fullmatch(text):
+            elements.append("")  # an opaque geometry value: never a path, never a macro
+            return
+        elif text.startswith("@"):
+            raise ValueError("a Qt value form other than @@, @ByteArray, @Variant, @Size, @Point or @Rect")
+        elements.append(text)
+    while i < n:
+        ch = raw[i]
+        i += 1
+        if ch == "\\":
+            if i >= n:
+                raise ValueError("a line continuation")
+            ch = raw[i]
+            i += 1
+            if ch in QT_ESCAPES:
+                current.append(QT_ESCAPES[ch])
+            elif ch == "x":
+                digits = re.match(r"[0-9a-fA-F]*", raw[i:]).group(0)
+                if not digits:
+                    raise ValueError("an empty hex escape")
+                current.append(chr(int(digits, 16)))
+                i += len(digits)
+            elif ch in "01234567":
+                digits = re.match(r"[0-7]{0,2}", raw[i:]).group(0)
+                current.append(chr(int(ch + digits, 8)))
+                i += len(digits)
+            else:
+                raise ValueError("an unsupported escape")
+        elif ch == '"':
+            quoted, was_quoted = not quoted, True
+        elif ch == "," and not quoted:
+            finish()
+            current, was_quoted = [], False
+        else:
+            current.append(ch)
+    if quoted:
+        raise ValueError("an unterminated quote")
+    finish()
+    return elements
+
+
+def _dedicated_parse_ini(data: bytes) -> list:
+    """[(section, key, [elements])] of a strict UTF-8 QSettings INI: the section and key encodings and the value escapes of
+    QSettings are decoded, and anything unsupported or ambiguous refuses (ValueError): a NUL byte, invalid UTF-8, a lone carriage
+    return, a bad header or any line that is neither a comment, a header nor key=value."""
+    if b"\x00" in data:
+        raise ValueError("NUL byte")
+    text = data.decode("utf-8-sig")
+    if "\r" in text.replace("\r\n", ""):
+        raise ValueError("a lone carriage return")
+    section, rows = "General", []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        item = line.strip(" \t")
+        if not item or item.startswith(";"):
+            continue
+        if item.startswith("["):
+            if not item.endswith("]") or "]" in item[1:-1] or "[" in item[1:-1]:
+                raise ValueError("a malformed section header")
+            name = item[1:-1]
+            section = "General" if name == "%General" else _qt_key(name)
+            continue
+        key, sep, value = item.partition("=")
+        if not sep or not key.strip(" \t"):
+            raise ValueError("a line that is neither a section, a comment nor key=value")
+        rows.append((section, _qt_key(key.strip(" \t")), _qt_value(value)))
+    return rows
+
+
+def _dedicated_baseline_source():
+    """(path, configured) of the formal-save baseline by the read-only resolution a run uses (checkout: FORMAL_BASELINE; bundled
+    installation: the fixed known-folder file). No other fallback; nothing is hashed and no save is read. Raises ValueError."""
+    try:
+        _, path, configured, _ = toolkit_sibling("autopilot").FormalSaves.baseline_source(DEDICATED_TOOLKIT_ROOT, FORMAL_BASELINE)
+    except Exception as exc:
+        raise ValueError("the baseline source cannot be resolved") from exc
+    return path, bool(configured)
+
+
+def _dedicated_receipt_proof(target: Path, base: Path, iid: str):
+    """(profile name, [mod folders]) when installs/<iid>/receipt.json is, completely, a COMPLETE automated-policy trial receipt of this very
+    instance (strict JSON, audit_receipt_problem with automated receipts allowed, the automated-policy review, and every present
+    folder it names carries the folder identity the receipt records); otherwise None. Reads only."""
+    if not DEDICATED_IID.fullmatch(iid):
+        return None
+    try:
+        ni_plain_dir(base / iid, "an install folder", "RUNTIME_DEDICATED_INSTANCE_IMPURE")
+        doc = _dedicated_json(_dedicated_plain_file(base / iid / "receipt.json", 16 << 20))
+        if audit_receipt_problem(doc, target, iid, allow_automated=True) is not None:
+            return None
+        if (doc["catalogue"]["qualification"] != "automated-policy" or doc["review"]["kind"] != "automated-policy"
+                or doc["review"]["trial_only"] is not True):
+            return None
+        folders = [(target / "mods" / m["folder"], m["dir_id"], m["folder"]) for m in doc["mods"]]
+        folders.append((target / "profiles" / doc["profile"]["name"], doc["profile"]["dir_id"], None))
+        for path, dir_id, _ in folders:
+            state = ni_lookup(path)
+            if state == "unknown" or (state == "present" and ni_file_id(path) != list(dir_id)):
+                return None
+        return doc["profile"]["name"], [folder for _, _, folder in folders if folder is not None]
+    except (OSError, ValueError, KeyError, TypeError, ModopsError):
+        return None  # a receipt that does not prove a pipeline trial proves nothing
+
+
+def dedicated_check(target_arg, *, for_mark: bool = False, only=None) -> dict:
+    """The verdicts of U1 and Table P rows P3-P6 and P8-P17 for one folder. First failure wins; later rows are NOT_EVALUATED. Read-only.
+    for_mark (ASTRA-3): the marker must be absent, P9 and P10 capture instead of compare, and the values a marker would hold are returned."""
+    target = Path(os.path.abspath(str(target_arg)))
+    facts = {}
+
+    def u1():
+        return ("AUTOPILOT_LAUNCH_RESTORE_PENDING", "a launch-restore marker is pending") if launch_restore_pending(target) else None
+
+    def p3():
+        root = AUTOPILOT_MO2_ROOT
+        return None if isinstance(root, str) and root else ("RUNTIME_DEDICATED_NOT_CONFIGURED", "autopilot_mo2_root is not set")
+
+    def p4():
+        try:
+            st = os.lstat(win_long(target))
+        except (OSError, ValueError):
+            return "RUNTIME_TARGET_NOT_DEDICATED", "the target cannot be inspected"
+        if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+            return "RUNTIME_TARGET_NOT_DEDICATED", "the target is a link, a reparse point or not a folder"
+        if tf_key(target) != tf_key(os.path.abspath(str(AUTOPILOT_MO2_ROOT))):
+            return "RUNTIME_TARGET_NOT_DEDICATED", "the target is not autopilot_mo2_root"
+        return None
+
+    def p5():
+        ok = all(isinstance(v, str) and v for v in (DEFAULT_MO2, GAME_DATA))
+        return None if ok else ("RUNTIME_SETTING_MISSING", "mo2_root or game_data is not set")
+
+    def p6():
+        return (("RUNTIME_TARGET_IS_REAL_INSTANCE", "the target is, contains or lies inside the configured real MO2 instance")
+                if dedicated_overlap(target, DEFAULT_MO2) else None)
+
+    def p8():
+        if for_mark:
+            if ni_lookup(target.joinpath(*DEDICATED_MARKER)) != "absent":
+                return "RUNTIME_DEDICATED_ALREADY_MARKED", "a marker (or an entry that cannot be inspected) is there; a re-mark needs the owner to delete it by hand"
+            facts["root_id"] = dedicated_root_id(target)
+            return None
+        marker = dedicated_marker_read(target)
+        if (tf_key(marker["root"]) != tf_key(target) or marker["root_id"] != dedicated_root_id(target)
+                or tf_key(marker["real_instance"]) != tf_key(os.path.abspath(str(DEFAULT_MO2)))):
+            return "RUNTIME_DEDICATED_MARKER_INVALID", "the marker names another root, folder identity or real instance"
+        facts["marker"] = marker
+        return None
+
+    def p9():
+        digest = hashlib.sha256(_dedicated_plain_file(target / "portable.txt", 1 << 20)).hexdigest()
+        facts["portable_sha256"] = digest
+        if not for_mark and digest != facts["marker"]["portable_sha256"]:
+            return "RUNTIME_PORTABLE_UNPROVEN", "portable.txt differs from the marker"
+        return None
+
+    def p10():
+        facts["program"] = dedicated_program_manifest(target)
+        if not for_mark and facts["program"] != facts["marker"]["program"]:
+            return "RUNTIME_PROGRAM_CHANGED", "the program files differ from the marker's manifest"
+        return None
+
+    def p11():
+        try:
+            path, configured = _dedicated_baseline_source()
+            baseline = read_json_file(path, "BASELINE_INVALID") if configured else None
+        except (ModopsError, OSError, ValueError):
+            return "RUNTIME_FORMAL_BASELINE_MISSING", "the formal baseline is missing or unreadable"
+        roots = baseline.get("roots") if isinstance(baseline, dict) else None
+        if not isinstance(roots, list) or not roots or not all(isinstance(r, str) and r for r in roots):
+            return "RUNTIME_FORMAL_BASELINE_MISSING", "the formal baseline names no roots"
+        return (("RUNTIME_TARGET_HOLDS_FORMAL_SAVES", "a formal-baseline root is inside or contains the target")
+                if any(dedicated_overlap(target, r) for r in roots) else None)
+
+    def p12():
+        rules = load_rules()
+        names = {rules[k].casefold() for k in ("formal_profile", "qa_profile") if isinstance(rules.get(k), str) and rules[k]}
+        try:
+            with os.scandir(win_long(target / "profiles")) as it:
+                present = [e.name for e in it]
+        except FileNotFoundError:
+            present = []
+        return (("RUNTIME_TARGET_HAS_OWNER_PROFILE", "the owner's formal or QA profile exists in the target")
+                if any(n.casefold() in names for n in present) else None)
+
+    def p13():
+        for section, key, elements in _dedicated_parse_ini(facts.setdefault("ini", _dedicated_ini_text(target))):
+            full = (key if section.casefold() == "general" else section + "/" + key).casefold()
+            custom = full.startswith("settings/") and (full.endswith("_directory") or "steam" in full)
+            if custom or any("%base_dir%" in element.casefold() for element in elements):
+                return "RUNTIME_MO2_PATHS_CUSTOM", f"[{section}] {key[:64]}: a custom path, a path macro or a stored Steam choice"
+        return None
+
+    def game_root():
+        return Path(tm_game_data_parse_ini(facts.setdefault("ini", _dedicated_ini_text(target))))
+
+    def p14():
+        return (None if tm_norm(game_root() / "Data") == tm_norm(GAME_DATA)
+                else ("RUNTIME_GAME_DATA_MISMATCH", "gamePath/Data is not the configured game_data"))
+
+    def p15():
+        game, ex = game_root(), Executables(facts.setdefault("ini", _dedicated_ini_text(target)))
+        titled = good = 0
+        for n in sorted(ex.fields):
+            if ex.get(n, "title")[0] != "SKSE":
+                continue
+            titled += 1
+            binary = ex.get(n, "binary")[0]
+            args = ex.get(n, "arguments")[0] if "arguments" in ex.fields[n] else ""
+            work = ex.get(n, "workingDirectory")[0] if "workingDirectory" in ex.fields[n] else ""
+            if (binary is not None and tm_norm(binary) == tm_norm(game / "skse64_loader.exe") and args == ""
+                    and work is not None and (work == "" or tm_norm(work) == tm_norm(game))):
+                good += 1
+        return None if titled == good == 1 else ("RUNTIME_SKSE_EXECUTABLE_INVALID", "no single valid SKSE custom executable")
+
+    def p16():
+        proven_mods, proven_profiles = {}, set()
+        base = target.joinpath("modops", "new-installs")
+        if ni_lookup(base) == "present":
+            ni_plain_dir(base, "modops/new-installs", "RUNTIME_DEDICATED_INSTANCE_IMPURE")
+            installs = []
+            with os.scandir(win_long(base)) as it:
+                for entry in it:
+                    installs.append(entry.name)
+                    if len(installs) > 256:
+                        return "RUNTIME_DEDICATED_INSTANCE_IMPURE", "more than 256 install folders"
+            for iid in sorted(installs):
+                proof = _dedicated_receipt_proof(target, base, iid)
+                if proof is not None:  # published only after the whole receipt validated
+                    proven_profiles.add(proof[0])
+                    proven_mods.update({folder: iid for folder in proof[1]})
+        for sub in ("mods", "profiles"):
+            folder = target / sub
+            if ni_lookup(folder) == "absent":
+                continue
+            with os.scandir(win_long(folder)) as it:
+                entries = list(it)
+            if len(entries) > DEDICATED_MAX_ENTRIES:
+                return "RUNTIME_DEDICATED_INSTANCE_IMPURE", f"more than {DEDICATED_MAX_ENTRIES} entries in {sub}"
+            for entry in entries:
+                st = entry.stat(follow_symlinks=False)
+                if _acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+                    return "RUNTIME_DEDICATED_INSTANCE_IMPURE", f"{sub}/{entry.name[:64]} is not a plain folder"
+                if sub == "mods":
+                    iid = proven_mods.get(entry.name)
+                    if iid is None or not entry.name.endswith(f" -nm-{iid}"):
+                        return "RUNTIME_DEDICATED_INSTANCE_IMPURE", f"mods/{entry.name[:64]} is not a pipeline-installed mod"
+                elif ni_lookup(folder / entry.name / "saves") != "absent" and entry.name not in proven_profiles:
+                    return "RUNTIME_DEDICATED_INSTANCE_IMPURE", f"profiles/{entry.name[:64]} holds saves but is no pipeline trial"
+        return None
+
+    def p17():
+        for name in ("overwrite", "webcache", "crashDumps"):
+            folder = target / name
+            state = ni_lookup(folder)
+            if state == "absent":
+                continue
+            if state != "present" or not ni_plain_dir(folder, name, "RUNTIME_INSTANCE_NOT_CLEAN"):
+                return "RUNTIME_INSTANCE_NOT_CLEAN", f"{name} cannot be inspected or is not a plain folder"
+            with os.scandir(win_long(folder)) as it:
+                if next(it, None) is not None:
+                    return "RUNTIME_INSTANCE_NOT_CLEAN", f"{name} is not empty"
+        logs = target / "logs"
+        if ni_lookup(logs) == "absent":
+            return None
+        if not ni_plain_dir(logs, "logs", "RUNTIME_INSTANCE_NOT_CLEAN"):
+            return "RUNTIME_INSTANCE_NOT_CLEAN", "logs cannot be inspected"
+        count = size = 0
+        stack = [logs]
+        while stack:
+            with os.scandir(win_long(stack.pop())) as it:
+                for entry in it:
+                    st = entry.stat(follow_symlinks=False)
+                    if _acq_is_link(st):
+                        return "RUNTIME_INSTANCE_NOT_CLEAN", "logs holds a link"
+                    if stat.S_ISDIR(st.st_mode):
+                        stack.append(Path(entry.path))
+                    else:
+                        count, size = count + 1, size + st.st_size
+                    if count > DEDICATED_LOG_FILES or size > DEDICATED_LOG_BYTES:
+                        return "RUNTIME_INSTANCE_NOT_CLEAN", "logs holds more than 64 files or 64 MiB"
+        return None
+
+    table = (("U1", u1, "AUTOPILOT_LAUNCH_RESTORE_PENDING"), ("P3", p3, "RUNTIME_DEDICATED_NOT_CONFIGURED"), ("P4", p4, "RUNTIME_TARGET_NOT_DEDICATED"),
+             ("P5", p5, "RUNTIME_SETTING_MISSING"), ("P6", p6, "RUNTIME_TARGET_IS_REAL_INSTANCE"), ("P8", p8, "RUNTIME_DEDICATED_MARKER_INVALID"),
+             ("P9", p9, "RUNTIME_PORTABLE_UNPROVEN"), ("P10", p10, "RUNTIME_PROGRAM_CHANGED"), ("P11", p11, "RUNTIME_TARGET_HOLDS_FORMAL_SAVES"),
+             ("P12", p12, "RUNTIME_TARGET_HAS_OWNER_PROFILE"), ("P13", p13, "RUNTIME_MO2_PATHS_CUSTOM"), ("P14", p14, "RUNTIME_GAME_DATA_MISMATCH"),
+             ("P15", p15, "RUNTIME_SKSE_EXECUTABLE_INVALID"), ("P16", p16, "RUNTIME_DEDICATED_INSTANCE_IMPURE"), ("P17", p17, "RUNTIME_INSTANCE_NOT_CLEAN"))
+    rows, failure = [], None
+    for row, fn, default in table:
+        if only is not None and row not in only:
+            continue
+        if failure is not None:
+            rows.append({"row": row, "result": "NOT_EVALUATED"})
+            continue
+        try:
+            problem = fn()
+        except ModopsError as exc:
+            problem = (exc.code if exc.code in ("RUNTIME_DEDICATED_MARKER_INVALID", "AUTOPILOT_LAUNCH_RESTORE_PENDING") else default, str(exc)[:300])
+        except (OSError, ValueError, UnicodeError, KeyError, TypeError) as exc:
+            problem = (default, f"{type(exc).__name__}: cannot be proven")
+        if problem is None:
+            rows.append({"row": row, "result": "PASS"})
+        else:
+            failure = {"row": row, "code": problem[0], "detail": problem[1][:300]}
+            rows.append({"row": row, "result": "FAIL", "code": problem[0], "detail": failure["detail"]})
+    result = {"schema": DEDICATED_CHECK_SCHEMA, "mode": "for-mark" if for_mark else "check", "target": str(target),
+              "ok": failure is None, "failure": failure, "rows": rows, "authorizes": "NOTHING"}
+    if failure is None and for_mark and only is None:
+        result["marker"] = {"schema": DEDICATED_SCHEMA, "root": str(target), "root_id": facts["root_id"], "real_instance": str(DEFAULT_MO2),
+                            "portable_sha256": facts["portable_sha256"], "program": facts["program"]}
+    return result
+
+
+def _dedicated_protected(target: Path) -> list:
+    """[(label, folder)] no dedicated-instance output may be, contain or lie inside: the instance, the configured dedicated and real
+    MO2 instances, the game and its data, the consent and settings folders, the formal-baseline folders and every baseline root, the
+    project-final evidence and the game's My Games folder. Raises ModopsError when the baseline source cannot be resolved or read."""
+    def refuse(why: str):
+        raise ModopsError("DEDICATED_OUTPUT_UNSAFE", f"a protected folder cannot be determined ({why}); nothing was written")
+    found = [("the dedicated instance", target)]
+    for label, value in (("the configured dedicated instance", AUTOPILOT_MO2_ROOT), ("the configured MO2 instance", DEFAULT_MO2),
+                         ("the game data folder", GAME_DATA)):
+        if isinstance(value, str) and value:
+            found.append((label, Path(value)))
+    if isinstance(GAME_DATA, str) and GAME_DATA:
+        found.append(("the game folder", Path(GAME_DATA).parent))
+    try:
+        autonomy = toolkit_sibling("autonomy")
+        for label, folder in (("the consent folder", autonomy._roaming_appdata()), ("the local settings folder", autonomy._local_appdata())):
+            if folder is not None:
+                found.append((label, Path(folder) / "SkyrimModOps"))
+        found.append(("the My Games folder", documents_dir() / "My Games" / "Skyrim Special Edition"))
+    except Exception:
+        refuse("the known folders")
+    found.append(("the local settings file", Path(LOCAL_SETTINGS)))
+    found.append(("the formal-baseline folder", FORMAL_BASELINE.parent))
+    found.append(("the project-final evidence", DEDICATED_TOOLKIT_ROOT / "private-evidence" / "project-final"))
+    try:
+        path, configured = _dedicated_baseline_source()
+        if configured:
+            found.append(("the formal-baseline folder", Path(path).parent))
+            roots = read_json_file(path, "BASELINE_INVALID").get("roots")
+            if not isinstance(roots, list) or not roots or not all(isinstance(r, str) and r for r in roots):
+                refuse("the formal baseline names no roots")
+            found += [("a formal-baseline root", Path(r)) for r in roots]
+    except (ValueError, OSError, AttributeError, ModopsError):
+        refuse("the formal baseline")
+    return found
+
+
+def dedicated_output_check(out_arg, target) -> Path:
+    """The absolute create-only destination for a dedicated-instance output, or ModopsError DEDICATED_OUTPUT_UNSAFE. It must not exist, and
+    must neither be, contain nor lie inside any protected folder; a link, junction or unreadable folder in its ancestry (or in a protected
+    one's) counts as not separated. Reads only; runs before evaluation and again just before the write."""
+    def refuse(why: str):
+        raise ModopsError("DEDICATED_OUTPUT_UNSAFE", f"{str(out_arg)[:200]}: {why}; nothing was written")
+    text = str(out_arg)
+    if not text.strip() or "\x00" in text:
+        refuse("not a usable path")
+    out = Path(os.path.abspath(text))
+    if ni_lookup(out) != "absent":
+        refuse("it exists or cannot be inspected; only a new file is written")
+    target = Path(os.path.abspath(str(target)))
+    for label, folder in _dedicated_protected(target):
+        if dedicated_overlap(out, folder):
+            refuse(f"it is, contains or lies inside {label}, or its separation from it cannot be proven")
+    return out
+
+
+def dedicated_publish(out_arg, target, data: bytes) -> Path:
+    """Create-only: the destination is checked, its folders are created, the destination is checked again, then the file is created with
+    mode 'x'. An existing file is never replaced."""
+    dedicated_output_check(out_arg, target)
+    Path(os.path.abspath(str(out_arg))).parent.mkdir(parents=True, exist_ok=True)
+    out = dedicated_output_check(out_arg, target)
+    try:
+        with open(win_long(out), "xb") as fh:
+            fh.write(data)
+    except FileExistsError:
+        raise ModopsError("DEDICATED_OUTPUT_UNSAFE", f"{out}: it exists; nothing was replaced") from None
+    return out
+
+
+def dedicated_tree(target_arg, out_arg) -> dict:
+    """A bounded metadata-and-SHA256 manifest of the instance tree (the QS2 measurement plan). Never copies bytes; links are recorded and not
+    followed; webcache/ is recorded by name and size only and its content is never opened. The entry, byte and time limits are enforced
+    while the folders are listed and while the files are hashed."""
+    checked = dedicated_check(target_arg, only=("P3", "P4", "P5", "P6"))
+    if not checked["ok"]:
+        raise ModopsError(checked["failure"]["code"], f"{checked['failure']['row']}: {checked['failure']['detail']}")
+    target, out = Path(checked["target"]), Path(os.path.abspath(str(out_arg)))
+    if dedicated_overlap(out, target):
+        raise ModopsError("DEDICATED_TREE_OUT_INSIDE", "--out must lie outside the instance it describes")
+    dedicated_output_check(out_arg, target)
+
+    def limit(why: str):
+        raise ModopsError("DEDICATED_TREE_LIMIT", f"the instance tree {why}; nothing was written")
+    deadline, hashed, entries, stack, seen = time.monotonic() + DEDICATED_TREE_SECONDS, 0, [], [(target, "")], [0]
+
+    def tick(count=True):
+        if count:
+            seen[0] += 1
+            if seen[0] > DEDICATED_TREE_ENTRIES:
+                limit("passed its entry limit")
+        if time.monotonic() > deadline:
+            limit("passed its time limit")
+    while stack:
+        folder, prefix = stack.pop()
+        for entry in _dedicated_listing(folder, tick):
+            tick(False)
+            st, rel = entry.stat(follow_symlinks=False), prefix + entry.name
+            tick(False)
+            row = {"path": rel, "kind": "link" if _acq_is_link(st) else "dir" if stat.S_ISDIR(st.st_mode) else "file" if stat.S_ISREG(st.st_mode) else "other",
+                   "bytes": st.st_size if stat.S_ISREG(st.st_mode) else 0, "mtime_ns": st.st_mtime_ns}
+            if row["kind"] == "dir":
+                stack.append((folder / entry.name, rel + "/"))
+            elif row["kind"] == "file" and rel.casefold().split("/")[0] != "webcache":
+                if hashed + st.st_size > DEDICATED_TREE_HASH_BYTES:
+                    limit("holds more than 4 GiB to hash")
+                row["sha256"] = _dedicated_hash(folder / entry.name, st.st_size, DEDICATED_TREE_HASH_BYTES - hashed, deadline,
+                                                lambda why: limit(why))
+                hashed += st.st_size
+            entries.append(row)
+    entries.sort(key=lambda r: (r["path"].casefold(), r["path"]))
+    result = {"schema": DEDICATED_TREE_SCHEMA, "target": str(target), "count": len(entries), "hashed_bytes": hashed, "entries": entries}
+    tick(False)  # immediately before returning
+    return result
+
+
+def dedicated_instance_guard(args):
+    """Runs before the command: --report, --json and --out of dedicated-instance are checked as create-only evidence destinations, and the
+    generic report writer is replaced by one that passes the same check again just before it writes."""
+    args.write_report = None
+    target = Path(os.path.abspath(str(args.target)))
+    for destination in (args.json if args.action == "check" else None, args.out if args.action == "tree" else None, args.report):
+        if destination:
+            dedicated_output_check(destination, target)
+    if args.report:
+        args.write_report = lambda doc: dedicated_publish(args.report, target, (json.dumps(doc, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+
+
+def cmd_dedicated_instance(args):
+    """dedicated-instance check|tree: read-only. No CLI command writes the marker; the launcher does, after a YesNo (default No). Its own
+    outputs (--json, --out) are create-only evidence files checked before evaluation and again before the write."""
+    target = Path(os.path.abspath(str(args.target)))
+    if args.action == "tree":
+        if not args.out or args.for_mark:
+            raise ModopsError("USAGE", "dedicated-instance tree needs --out and takes no --for-mark")
+        dedicated_output_check(args.out, target)
+        doc = dedicated_tree(args.target, args.out)
+        out = dedicated_publish(args.out, target, (json.dumps(doc, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+        print(f"{out}: {doc['count']} entries")
+        return
+    if args.out:
+        raise ModopsError("USAGE", "dedicated-instance check takes --json, not --out")
+    if args.json:
+        dedicated_output_check(args.json, target)
+    result = dedicated_check(args.target, for_mark=args.for_mark)
+    if args.json:
+        dedicated_publish(args.json, target, (json.dumps(result, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    print(json.dumps(result, ensure_ascii=False))
+    if not result["ok"]:
+        f = result["failure"]
+        raise ModopsError(f["code"], f"{f['row']}: {f['detail']}")
 
 
 def cmd_stray_saves(args):
@@ -15533,6 +16325,7 @@ def install_destinations(args):
     ranges, the trial label, ordinary spellings in one namespace (the implicit MO2, game and saves roots included), and a
     --report that is none of the inputs, is outside the target MO2 instance, every configured or inferred MO2 instance, game
     folder, saves folder and acquisition cache, and is no link or hard-linked file."""
+    require_no_launch_restore_pending(Path(os.path.abspath(str(args.target_mo2))), "--target-mo2")  # U1 (S5a-0a): before anything is read
     automated_inputs = automated_install_context(args)
     for key, lo, hi in (("max_extract_mib", 1, 1 << 22), ("max_files", 1, 1_000_000), ("max_ratio", 1, 100_000),
                         ("deadline_s", 1, 86400), ("min_free_mib", 0, NEW_PLAN_MIB)):
@@ -16025,6 +16818,7 @@ def ni_take_back(ctx, published: list, trash: Path) -> tuple[list, list]:
 
 
 def ni_lock(ctx) -> Path:
+    require_no_launch_restore_pending(ctx.mo2, "--target-mo2")  # U1 (S5a-0a): every install path takes this lease
     base = ctx.root.parent
     for p in (base.parent, base):
         if not ni_plain_dir(p, str(p.relative_to(ctx.mo2))):
@@ -16243,6 +17037,9 @@ def cmd_install_new_modlist(args):
 
 
 def ni_command(args):
+    # U1 (S5a-0a) at the common entry of every install invocation (fresh, check-only, already complete, admitted, continued), before any
+    # return; ni_lock repeats it at the lease.
+    require_no_launch_restore_pending(Path(os.path.abspath(str(args.target_mo2))), "--target-mo2")
     ctx = args.automated_install_context if hasattr(args, "automated_install_context") else ni_verify_inputs(args)
     lim = _NiLimits(args)
     report().add("INSTALL_ID", "info", ctx.install_id, f"trial profile {ctx.profile}; state under modops/new-installs/"
@@ -27849,6 +28646,11 @@ def main(argv=None):
     p.add_argument("--qa-profile", help="the QA profile, left out (default rules qa_profile)")
     p.add_argument("--games", help="the game's My Games folder (default Documents/My Games/Skyrim Special Edition)")
     p.set_defaults(func=cmd_formal_baseline)
+    p = sub.add_parser("dedicated-instance", help="read-only check of the dedicated MO2 instance for observed launches, or a manifest of its tree; writes no marker")
+    p.add_argument("action", choices=("check", "tree")); p.add_argument("--target", required=True, help="the dedicated MO2 instance (autopilot_mo2_root)")
+    p.add_argument("--for-mark", action="store_true", help="check only: the marker must be absent; print the values a marker would hold")
+    p.add_argument("--json", help="check only: write the verdicts here"); p.add_argument("--out", help="tree only: new manifest file")
+    p.set_defaults(func=cmd_dedicated_instance, guard=dedicated_instance_guard)
     p = sub.add_parser("stray-saves"); p.add_argument("--baseline", required=True, help="formal saves baseline JSON (roots, files)")
     p.add_argument("--qa-saves", required=True, help="the QA profile's saves folder"); p.add_argument("--since", type=float, required=True,
                                                                                                       help="run start, Unix seconds")

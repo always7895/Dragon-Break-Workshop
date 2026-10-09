@@ -40,6 +40,7 @@ LIMITS = {
     "consent": "Consent is a procedural record of the user's decision, not a defence against a process with the user's write access. No agent or CLI command writes consent.",
     "amendment_bound": "amendment_bound binds the text of an unsigned HEAD commit: a procedural record, not authentication.",
     "ledger": "self_sha256 detects corruption; it does not authenticate the ledger.",
+    "marker": "The dedicated-instance marker records the owner's confirmation that one MO2 folder is the dedicated instance for observed launches. Only the launcher writes it, after a confirmation whose default is No; no agent or CLI command writes it. It is a procedural record, not authentication: a process with the user's write access can forge the marker together with the instance it names.",
     "bundle_stamp": "The bundle stamp records a build-time check that the committed policy and AGENTS.md section matched HEAD and the payload was clean; it is a procedural record, not authentication. A same-user process can forge the stamp, the policy and the consent together, or drop a stamp file into the unpacked toolkit folder.",
 }
 

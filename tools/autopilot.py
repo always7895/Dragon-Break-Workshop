@@ -49,6 +49,210 @@ class Stop(Exception):
         self.details = details
 
 
+# ---------------------------------------------------------------- S5a-0a shared helpers (read-only, enable nothing)
+# Used by the later observed-launch slices. Budget constants: RUNTIME_STAGE_MIN is the sum of its parts
+# (pins 60 + producer 1800 + settle 15 + forced 7 + formal verify 120 + evidence import 60 + restore wait 300 + restore 300 +
+# manifest import 120 + margin 18).
+RUNTIME_STAGE_MIN = 2800
+PREAUDIT_SECONDS = 600
+PRODUCER_TIMEOUT = 1800
+PIN_DEADLINE = 60
+RESTORE_WAIT = 300
+RESTORE_BUDGET = 300
+# MO2 helper processes that count as "present" next to api.GUARDED_TOOLS; additions from the QS2 measurement go into CENSUS_EXTRA as data.
+MO2_HELPER_NAMES = ("usvfs_proxy_x64.exe", "usvfs_proxy_x86.exe", "nxmhandler.exe", "lootcli.exe")
+CENSUS_EXTRA = ()
+CENSUS_MAX_PROCESSES = 32768
+
+
+def toolhelp_processes():
+    """(complete, [(image name, pid)]) from one Toolhelp process snapshot, name only (tests replace this function). An enumeration that
+    cannot start, passes the fixed limit or does not end with ERROR_NO_MORE_FILES is incomplete."""
+    if os.name != "nt":
+        return False, []
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD), ("heap", ctypes.c_size_t),
+                    ("module", wintypes.DWORD), ("threads", wintypes.DWORD), ("parent", wintypes.DWORD), ("priority", wintypes.LONG),
+                    ("flags", wintypes.DWORD), ("exe", wintypes.WCHAR * 260)]
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.argtypes, k32.CreateToolhelp32Snapshot.restype = [wintypes.DWORD, wintypes.DWORD], wintypes.HANDLE
+    for function in (k32.Process32FirstW, k32.Process32NextW):
+        function.argtypes, function.restype = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)], wintypes.BOOL
+    k32.CloseHandle.argtypes, k32.CloseHandle.restype = [wintypes.HANDLE], wintypes.BOOL
+    handle = k32.CreateToolhelp32Snapshot(2, 0)
+    if handle in (None, ctypes.c_void_p(-1).value):
+        return False, []
+    found, entry = [], ProcessEntry()
+    entry.size = ctypes.sizeof(entry)
+    try:
+        ok = k32.Process32FirstW(handle, ctypes.byref(entry))
+        while ok:
+            if len(found) >= CENSUS_MAX_PROCESSES:
+                return False, found
+            found.append((entry.exe, int(entry.pid)))
+            ok = k32.Process32NextW(handle, ctypes.byref(entry))
+        return ctypes.get_last_error() == 18, found  # ERROR_NO_MORE_FILES
+    finally:
+        k32.CloseHandle(handle)
+
+
+def process_image_path(pid):
+    """The full image path of one process, or None (diagnostics only; tests replace this function)."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes, k32.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+    k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        buffer, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+        return buffer.value if k32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)) else None
+    finally:
+        k32.CloseHandle(handle)
+
+
+def guarded_census(*, processes=None, image_path=None):
+    """{complete, matches:[{name, pid}], paths:{pid: path or None}}: the processes whose NAME matches a guarded tool or an MO2 helper. The
+    verdict is by name alone; an incomplete enumeration must be treated as present by the caller (census_present). Image paths are queried
+    for the matching PIDs only, as diagnostics: a failed query never changes the verdict."""
+    try:
+        complete, listing = (processes or toolhelp_processes)()
+    except Exception:
+        return {"complete": False, "matches": [], "paths": {}}
+    patterns = [p.casefold() for p in (*api.GUARDED_TOOLS, *MO2_HELPER_NAMES, *CENSUS_EXTRA)]
+    matches = [{"name": name, "pid": pid} for name, pid in listing
+               if isinstance(name, str) and any(api.fnmatch.fnmatchcase(name.casefold(), p) for p in patterns)]
+    paths = {}
+    for m in matches:
+        try:
+            paths[m["pid"]] = (image_path or process_image_path)(m["pid"])
+        except Exception:
+            paths[m["pid"]] = None
+    return {"complete": complete is True, "matches": matches, "paths": paths}
+
+
+def census_present(census):
+    """True when a guarded process may be running: any match, or an enumeration that did not complete."""
+    return census.get("complete") is not True or bool(census.get("matches"))
+
+
+def steam_facts():
+    """The raw facts of 'Steam is alive', Python ctypes and winreg, no child process (tests replace this function)."""
+    import ctypes
+    import winreg
+    from ctypes import wintypes
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as key:
+        pid = int(winreg.QueryValueEx(key, "pid")[0])
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+        steam_exe = str(winreg.QueryValueEx(key, "SteamExe")[0])
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes, k32.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes, k32.WaitForSingleObject.restype = [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD
+    k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    k32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    if pid == 0:
+        return {"pid": 0}
+    handle = k32.OpenProcess(0x1000 | 0x100000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+    if not handle:
+        return {"pid": pid, "alive": False}
+    try:
+        alive = k32.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: the process has not ended
+        buffer, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+        image = buffer.value if k32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)) else None
+    finally:
+        k32.CloseHandle(handle)
+    theirs, mine = wintypes.DWORD(), wintypes.DWORD()
+    ok = k32.ProcessIdToSessionId(pid, ctypes.byref(theirs)) and k32.ProcessIdToSessionId(os.getpid(), ctypes.byref(mine))
+    return {"pid": pid, "alive": alive, "image": image, "steam_exe": steam_exe, "same_session": bool(ok) and theirs.value == mine.value}
+
+
+def steam_alive(facts=None):
+    """True only when the registered Steam process is alive, is the registered steam.exe and runs in this session. Any error means 'not alive'."""
+    try:
+        f = (facts or steam_facts)()
+        if not isinstance(f, dict) or type(f.get("pid")) is not int or f["pid"] == 0 or f.get("alive") is not True or f.get("same_session") is not True:
+            return False
+        image, exe = f.get("image"), f.get("steam_exe")
+        if not isinstance(image, str) or not isinstance(exe, str) or not image or not exe:
+            return False
+        norm = lambda text: os.path.normcase(os.path.normpath(text))
+        return norm(image) == norm(exe) and os.path.basename(norm(image)) == "steam.exe"
+    except Exception:
+        return False
+
+
+WTS_INFO_LEVEL = 1
+WTS_SESSIONSTATE_UNLOCK = 1  # WTSINFOEX_LEVEL1_W.SessionFlags on Windows 10/11; 0 is LOCK and 0xFFFFFFFF is unknown
+
+
+def wts_info_ex(blob: bytes, session_id: int) -> int:
+    """SessionFlags of a WTSINFOEXW answer for this session. x64 layout: Level (DWORD) at 0, 4 bytes of padding, then the
+    WTSINFOEX_LEVEL1_W union at 8: SessionId at 8, SessionState (WTS_CONNECTSTATE_CLASS) at 12, SessionFlags at 16. Anything
+    shorter than 20 bytes, another level or another session id raises OSError."""
+    import struct
+    if not isinstance(blob, (bytes, bytearray)) or len(blob) < 20:
+        raise OSError("short WTS answer")
+    level, _pad, wts_session, _state, flags = struct.unpack_from("<IIIII", blob, 0)
+    if level != WTS_INFO_LEVEL:
+        raise OSError("unexpected WTS level")
+    if wts_session != session_id:
+        raise OSError("WTS answer is for another session")
+    return flags
+
+
+def session_state():
+    """(input desktop reachable, WTS SessionFlags) of this session (tests replace this function): user32.OpenInputDesktop and the
+    WTSSessionInfoEx query decoded by wts_info_ex (SessionFlags: 1 unlocked, 0 locked, 0xFFFFFFFF unknown)."""
+    if os.name != "nt":
+        raise OSError("not Windows")
+    import ctypes
+    from ctypes import wintypes
+    user32, k32, wts = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("wtsapi32", use_last_error=True)
+    user32.OpenInputDesktop.argtypes, user32.OpenInputDesktop.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+    user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    desktop = user32.OpenInputDesktop(0, False, 0x100)  # DESKTOP_SWITCHDESKTOP: fails while the secure desktop is up
+    reachable = bool(desktop)
+    if desktop:
+        user32.CloseDesktop(desktop)
+    k32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    session = wintypes.DWORD()
+    if not k32.ProcessIdToSessionId(os.getpid(), ctypes.byref(session)):
+        raise OSError("no session id")
+    wts.WTSQuerySessionInformationW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD)]
+    wts.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+    buffer, length = ctypes.c_void_p(), wintypes.DWORD()
+    if not wts.WTSQuerySessionInformationW(None, session.value, 25, ctypes.byref(buffer), ctypes.byref(length)):  # WTSSessionInfoEx
+        raise OSError("WTS query failed")
+    try:
+        if not buffer.value or length.value < 20:
+            raise OSError("short WTS answer")
+        return reachable, wts_info_ex(ctypes.string_at(buffer, length.value), session.value)
+    finally:
+        wts.WTSFreeMemory(buffer)
+
+
+def session_locked(state=None):
+    """True when the interactive session is locked or cannot be proven unlocked. Any error counts as locked.
+
+    Unlocked only when the input desktop is reachable (while the session is locked the input desktop is Winlogon's and
+    OpenInputDesktop fails for a user process) AND the WTS SessionFlags prove it: WTS_SESSIONSTATE_UNLOCK (1). The flag 0 (lock),
+    0xFFFFFFFF (unknown) and every other value count as locked."""
+    try:
+        reachable, flags = (state or session_state)()
+        return not (reachable is True and type(flags) is int and flags == WTS_SESSIONSTATE_UNLOCK)
+    except Exception:
+        return True
+
+
 SUMMARY_COUNTERS = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
 SERIES_LIMIT = 1 << 42
 
@@ -225,40 +429,49 @@ class FormalSaves:
             seen.add(api.tf_key(root))
             found.append(root)
         return found, raw
-    def __init__(self, toolkit_root, baseline, *, check):
-        self.check = check
-        self.private = Path(toolkit_root) / "private-evidence"
+
+    @staticmethod
+    def baseline_source(toolkit_root, baseline):
+        """(private evidence folder, baseline path, configured, source) exactly as a run binds them: the checkout baseline when the
+        toolkit has private evidence, otherwise the launcher's fixed known-folder baseline. Read-only; it hashes nothing and reads no
+        save. Raises Stop on an unsafe, mismatching or unreadable source."""
+        private = Path(toolkit_root) / "private-evidence"
         try:
             # P2-D mode, not autonomy.status's git mode. Unknown/link/reparse
             # private evidence is checkout and must never fall back to the bundle.
-            checkout = api.ni_lookup(self.private) != "absent"
-            checked_path(self.private, absent=not checkout)
+            checkout = api.ni_lookup(private) != "absent"
+            checked_path(private, absent=not checkout)
             if checkout:
-                self.path = checked_path(baseline, directory=False)
-                self.configured, self.source = True, "checkout"
+                path = checked_path(baseline, directory=False)
+                configured, source = True, "checkout"
             else:
                 folder = api.toolkit_sibling("autonomy")._roaming_appdata()
                 if folder is None or not folder.is_absolute():
                     raise Stop("FORMAL_BASELINE_INVALID")
-                self.path = checked_path(folder / "SkyrimModOps/FORMAL-SAVES.json", directory=False, absent=True)
+                path = checked_path(folder / "SkyrimModOps/FORMAL-SAVES.json", directory=False, absent=True)
                 supplied = os.environ.get("MODOPS_FORMAL_SAVES_BASELINE")
                 if supplied:
                     try:
                         same = (Path(supplied).is_absolute()
-                                and os.path.normcase(str(Path(supplied).resolve())) == os.path.normcase(str(self.path)))
+                                and os.path.normcase(str(Path(supplied).resolve())) == os.path.normcase(str(path)))
                     except (OSError, ValueError, RuntimeError):
                         same = False
                     if not same:
                         raise Stop("FORMAL_BASELINE_SOURCE_MISMATCH")
-                present = api.ni_lookup(self.path)
+                present = api.ni_lookup(path)
                 if present == "unknown" or supplied and present == "absent":
                     raise Stop("FORMAL_BASELINE_INVALID")
-                self.configured = present != "absent"
-                self.source = ("environment" if supplied else "known_folder") if self.configured else "none"
+                configured = present != "absent"
+                source = ("environment" if supplied else "known_folder") if configured else "none"
         except (Stop, OSError, ValueError, api.ModopsError) as exc:
             if isinstance(exc, Stop) and exc.code == "FORMAL_BASELINE_SOURCE_MISMATCH":
                 raise
             raise Stop("FORMAL_BASELINE_INVALID") from exc
+        return private, path, configured, source
+
+    def __init__(self, toolkit_root, baseline, *, check):
+        self.check = check
+        self.private, self.path, self.configured, self.source = self.baseline_source(toolkit_root, baseline)
         self.roots, self.expected, self.raw, self.cloud_tags = [], {}, None, {}
         self.last = {"status": "NOT_CONFIGURED", "baseline_sha256": None, "files": 0}
         if not self.configured:
@@ -518,6 +731,8 @@ class DownloadsPreflight:
             self.caps = policy_caps(self.policy, self.series_spent)
             self.run = checked_path(run, absent=True)
             self.downloads, self.target = checked_path(downloads), checked_path(target)
+            if api.launch_restore_pending(self.target):  # U1 (S5a-0a): a pending launch-restore marker refuses every new run
+                raise Stop("AUTOPILOT_LAUNCH_RESTORE_PENDING")
             self.target_spelling = Path(os.path.abspath(target))  # lexical only, for MO2 download ancestry
             self.inputs = {"downloads": str(self.downloads), "target": str(self.target), "trial": trial, "runtime": runtime}
             RunJournal.bindings(self.snapshot, self.policy, self.inputs)
@@ -4216,7 +4431,7 @@ SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset(
     "ACCOUNTING_INVALID ACTIVITY_UNKNOWN ARTIFACT_MISSING BASE_PLUGINS_UNKNOWN CLOSE_CHANGED CLOSE_EXCEPTION "
     "CLOSE_INCOMPLETE CLOSE_INVALID CLOSE_UNCONFIGURED COMMAND_EXIT_INVALID COMMAND_INVALID COMMAND_OUTPUT_LIMIT "
     "EVIDENCE_INVALID FACTS_INVALID FILE_CHANGED FILE_UNSAFE FINAL GAME_UNKNOWN GATE_INVALID GUARD_MISSING "
-    "IDENTITY_INVALID INPUT_INVALID INPUTS_CHANGED INSPECTION_ONLY INTENT_AMBIGUOUS JOURNAL_UNUSABLE LEDGER_INVALID "
+    "IDENTITY_INVALID INPUT_INVALID INPUTS_CHANGED INSPECTION_ONLY INTENT_AMBIGUOUS JOURNAL_UNUSABLE LAUNCH_RESTORE_PENDING LEDGER_INVALID "
     "NETWORK_INVALID OUTCOME_UNLISTED OWNERSHIP_INVALID OWNERSHIP_LOST PATH_UNSAFE PLATFORM_UNQUALIFIED "
     "POLICY_MISMATCH PREFLIGHT_INVALID PROCESS_CHECK_FAILED REBIND_INVALID RELEASE_FAILED REPORT_EXISTS "
     "REPORT_INVALID REPORT_LIMIT REPORT_MISSING REPORT_STACK_CHANGED REPORT_WRITE_FAILED RESOLUTION_INVALID "

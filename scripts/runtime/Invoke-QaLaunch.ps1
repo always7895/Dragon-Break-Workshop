@@ -377,6 +377,9 @@ function Initialize-QaTrialBinding {
   Assert-QaTrialPlainPath $mo2 'MO2 root'
   if (-not [IO.Directory]::Exists($mo2)) { throw "the configured MO2 root is not a folder: $mo2" }
   $t.mo2_root = $mo2
+  # U1 (S5a-0a): a pending launch-restore marker in this MO2 instance refuses a legacy trial-bound launch, before any output folder exists.
+  $pendingMarker = Join-Path $mo2 'modops\launch-restore-pending.json'
+  if ((Test-Path -LiteralPath $pendingMarker) -or $null -ne (Get-Item -LiteralPath $pendingMarker -Force -ErrorAction SilentlyContinue)) { throw "a launch-restore marker is pending in $mo2 (AUTOPILOT_LAUNCH_RESTORE_PENDING); only the owner-started recovery clears it; refused" }
   $gameData = Get-ModOpsSetting 'MODOPS_GAME_DATA' 'game_data'
   if (-not $gameData -or $gameData -notmatch '^[A-Za-z]:[\\/]') { throw 'trial-bound mode needs the configured MODOPS_GAME_DATA / game_data (an absolute local path) to know the game root' }
   $gameRoot = [IO.Path]::GetDirectoryName((Get-QaTrialFullPath $gameData 'game data setting'))
