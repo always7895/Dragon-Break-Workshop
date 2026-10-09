@@ -673,3 +673,522 @@ function Invoke-QaVfsProbe([string]$ProfileName, [string[]]$DataPaths, [string]$
   if (-not (Test-Path -LiteralPath $OutFile)) { throw 'VFS probe produced no output' }
   Get-Content -LiteralPath $OutFile -Raw | ConvertFrom-Json
 }
+
+# ---- Read-only process, session and log helpers for the automated observed launch (S5a-2a) ------------------------------------
+# Library only: nothing in the toolkit calls these functions yet (the automated mode of Invoke-QaLaunch.ps1 does, in S5a-2b), and
+# nothing above changes. They only read. A process is opened with PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE (the smaller
+# limited right alone for an image path), a job object with JOB_OBJECT_QUERY, a path with no access right at all, and every handle
+# is closed before its native call returns. Each decision is a pure function over facts that a function of its own supplies
+# (Get-QaGuardedCensus, Get-QaProcessProbe, Get-QaSteamFacts, Get-QaSessionState, Get-QaMyGamesRoot), so a test replaces the facts
+# after dot-sourcing and never needs a real foreign process.
+function Initialize-QaGuardedNative {
+  if (-not ('ModOps.SkyrimQaGuarded' -as [type])) {
+    Add-Type -Namespace ModOps -Name SkyrimQaGuarded -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern System.IntPtr OpenProcess(uint access, bool inherit, uint pid);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool CloseHandle(System.IntPtr handle);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern uint WaitForSingleObject(System.IntPtr handle, uint milliseconds);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool GetProcessTimes(System.IntPtr process, out long creation, out long exit, out long kernel, out long user);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+private static extern bool QueryFullProcessImageNameW(System.IntPtr process, uint flags, System.Text.StringBuilder name, ref uint size);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+private static extern System.IntPtr OpenJobObjectW(uint access, bool inherit, string name);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool IsProcessInJob(System.IntPtr process, System.IntPtr job, out bool result);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool ProcessIdToSessionId(uint pid, out uint session);
+[DllImport("kernel32.dll")]
+private static extern uint GetCurrentProcessId();
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+private static extern System.IntPtr CreateFileW(string name, uint access, uint share, System.IntPtr security, uint disposition, uint flags, System.IntPtr template);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool GetFileInformationByHandle(System.IntPtr file, out ByHandleFileInformation info);
+[DllImport("user32.dll", SetLastError = true)]
+private static extern System.IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+[DllImport("user32.dll", SetLastError = true)]
+private static extern bool CloseDesktop(System.IntPtr desktop);
+[DllImport("wtsapi32.dll", SetLastError = true)]
+private static extern bool WTSQuerySessionInformationW(System.IntPtr server, uint session, int infoClass, out System.IntPtr buffer, out uint bytes);
+[DllImport("wtsapi32.dll")]
+private static extern void WTSFreeMemory(System.IntPtr memory);
+[StructLayout(LayoutKind.Sequential)]
+public struct ByHandleFileInformation {
+  public uint Attributes; public uint CreateLow; public uint CreateHigh; public uint AccessLow; public uint AccessHigh; public uint WriteLow; public uint WriteHigh;
+  public uint Volume; public uint SizeHigh; public uint SizeLow; public uint Links; public uint IndexHigh; public uint IndexLow;
+}
+private static string ImageOf(System.IntPtr process) {
+  System.Text.StringBuilder name = new System.Text.StringBuilder(32768);
+  uint size = 32768u;
+  return QueryFullProcessImageNameW(process, 0u, name, ref size) ? name.ToString() : null;
+}
+// The full image path of a process (PROCESS_QUERY_LIMITED_INFORMATION only), or null when it cannot be read.
+public static string ImagePath(uint pid) {
+  System.IntPtr process = OpenProcess(0x1000u, false, pid);
+  if (process == System.IntPtr.Zero) { return null; }
+  try { return ImageOf(process); } finally { CloseHandle(process); }
+}
+// Where one census process stands against the named job: 1 = in it, 0 = not in it, -1 = the process could not be opened or queried
+// (error holds the Win32 code, 5 = access denied), -2 = it ended before the query (ERROR_INVALID_PARAMETER, a signalled wait, a
+// creation time that is no longer the census process's, or an exit while the query ran), -3 = the job could not be opened or queried
+// (error holds the Win32 code; never a statement about the process). expectedCreation is the census process's creation FILETIME, or
+// -1 when unknown. The process handle is not inheritable and the job handle is opened with JOB_OBJECT_QUERY only.
+public static int Probe(uint pid, string jobName, long expectedCreation, out uint error) {
+  error = 0;
+  System.IntPtr process = OpenProcess(0x1000u | 0x100000u, false, pid);
+  if (process == System.IntPtr.Zero) {
+    error = (uint)Marshal.GetLastWin32Error();
+    return error == 87u ? -2 : -1;
+  }
+  try {
+    uint wait = WaitForSingleObject(process, 0u);
+    if (wait == 0u) { return -2; }
+    if (wait != 258u) { error = (uint)Marshal.GetLastWin32Error(); return -1; }
+    if (expectedCreation >= 0) {
+      long created, exited, kernel, user;
+      if (!GetProcessTimes(process, out created, out exited, out kernel, out user)) { error = (uint)Marshal.GetLastWin32Error(); return -1; }
+      if (created != expectedCreation) { return -2; }
+    }
+    System.IntPtr job = OpenJobObjectW(0x0004u, false, jobName);
+    if (job == System.IntPtr.Zero) { error = (uint)Marshal.GetLastWin32Error(); return -3; }
+    int result = -3;
+    try {
+      bool inJob;
+      if (IsProcessInJob(process, job, out inJob)) { result = inJob ? 1 : 0; } else { error = (uint)Marshal.GetLastWin32Error(); }
+    } finally {
+      if (!CloseHandle(job) && result >= 0) { error = (uint)Marshal.GetLastWin32Error(); result = -3; }
+    }
+    if (result >= 0 && WaitForSingleObject(process, 0u) == 0u) { return -2; }
+    return result;
+  } finally { CloseHandle(process); }
+}
+// The registered Steam process: null when it cannot be opened or has ended, else { image path or "", "1" in this session / "0" }.
+public static string[] SteamProcess(uint pid) {
+  System.IntPtr process = OpenProcess(0x1000u | 0x100000u, false, pid);
+  if (process == System.IntPtr.Zero) { return null; }
+  try {
+    if (WaitForSingleObject(process, 0u) != 258u) { return null; }
+    string image = ImageOf(process);
+    uint theirs = 0, mine = 0;
+    bool same = ProcessIdToSessionId(pid, out theirs) && ProcessIdToSessionId(GetCurrentProcessId(), out mine) && theirs == mine;
+    return new string[] { image == null ? "" : image, same ? "1" : "0" };
+  } finally { CloseHandle(process); }
+}
+// The identity of one path without following a reparse point at its last component (no access right requested):
+// 1 = read (volume serial and file index, attributes), 0 = the path does not exist, -1 = any other error (error holds the Win32 code).
+public static int Identity(string path, out ulong volume, out ulong index, out uint attributes, out uint error) {
+  volume = 0; index = 0; attributes = 0; error = 0;
+  System.IntPtr file = CreateFileW(path, 0x80u, 7u, System.IntPtr.Zero, 3u, 0x02200000u, System.IntPtr.Zero);
+  if (file == new System.IntPtr(-1)) {
+    error = (uint)Marshal.GetLastWin32Error();
+    return (error == 2u || error == 3u || error == 267u) ? 0 : -1;
+  }
+  try {
+    ByHandleFileInformation info;
+    if (!GetFileInformationByHandle(file, out info)) { error = (uint)Marshal.GetLastWin32Error(); return -1; }
+    volume = info.Volume; index = ((ulong)info.IndexHigh << 32) | info.IndexLow; attributes = info.Attributes;
+    return 1;
+  } finally { CloseHandle(file); }
+}
+// The raw facts of this session's lock state: whether the input desktop can be opened, this process's session id and the
+// WTSSessionInfoEx answer (class 25, 20 to 4096 bytes), or null with error set when a call failed.
+public static byte[] SessionBlob(out bool reachable, out uint session, out uint error) {
+  reachable = false; session = 0; error = 0;
+  System.IntPtr desktop = OpenInputDesktop(0u, false, 0x100u);
+  reachable = desktop != System.IntPtr.Zero;
+  if (reachable) { CloseDesktop(desktop); }
+  if (!ProcessIdToSessionId(GetCurrentProcessId(), out session)) { error = (uint)Marshal.GetLastWin32Error(); return null; }
+  System.IntPtr buffer; uint bytes;
+  if (!WTSQuerySessionInformationW(System.IntPtr.Zero, session, 25, out buffer, out bytes)) { error = (uint)Marshal.GetLastWin32Error(); return null; }
+  try {
+    if (buffer == System.IntPtr.Zero || bytes < 20u || bytes > 4096u) { error = 13u; return null; }
+    byte[] blob = new byte[bytes];
+    Marshal.Copy(buffer, blob, 0, (int)bytes);
+    return blob;
+  } finally { WTSFreeMemory(buffer); }
+}
+'@
+  }
+}
+
+# ---- Containment: the PS mirror of modops.dedicated_overlap, as a test of separation ----------------------------------------------
+# A full path the comparison can trust: a plain local drive path of at most 240 characters, no stream, device, UNC or wildcard form,
+# no empty middle component, no component with a trailing dot or space, no 8.3 spelling (~digit). $null for anything else.
+function Get-QaPlainFullPath([string]$Path) {
+  try {
+    if ([string]::IsNullOrEmpty($Path) -or $Path -notmatch '^[A-Za-z]:[\\/]' -or $Path -match '[\x00-\x1f<>"|?*]' -or $Path.IndexOf(':', 2) -ge 0) { return $null }
+    $parts = @($Path.Substring(2) -split '[\\/]')
+    for ($i = 1; $i -lt $parts.Count; $i++) {
+      $part = $parts[$i]
+      if ($part -eq '') { if ($i -eq $parts.Count - 1) { continue } else { return $null } }
+      if ($part -ceq '.' -or $part -ceq '..') { continue }
+      if ($part.EndsWith('.') -or $part.EndsWith(' ') -or $part -match '~[0-9]') { return $null }
+    }
+    $full = [IO.Path]::GetFullPath($Path)
+    if ($full -notmatch '^[A-Za-z]:\\' -or $full.IndexOf(':', 2) -ge 0) { return $null }
+    if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
+    if ($full.Length -gt 240 -or $full -match '~[0-9]') { return $null }
+    return $full
+  } catch { return $null }
+}
+# The existing nodes of a normalized path from its drive root down, each with its file identity; an absent tail is supported.
+# $null (not an empty list) when the ancestry cannot be proven plain: a reparse point, junction or other link, a node without an
+# identity, or any query error.
+function Get-QaPathAncestry([string]$Full) {
+  Initialize-QaGuardedNative
+  $nodes = New-Object System.Collections.ArrayList
+  $parts = @($Full -split '\\')
+  $current = $parts[0] + '\'
+  for ($i = 0; $i -lt $parts.Count; $i++) {
+    if ($i -gt 0) {
+      if ($parts[$i] -eq '') { continue }
+      $current = if ($current.EndsWith('\')) { $current + $parts[$i] } else { $current + '\' + $parts[$i] }
+    }
+    [uint64]$volume = 0; [uint64]$index = 0; [uint32]$attributes = 0; [uint32]$win32 = 0
+    $state = [ModOps.SkyrimQaGuarded]::Identity($current, [ref]$volume, [ref]$index, [ref]$attributes, [ref]$win32)
+    if ($state -eq 0) { break }
+    if ($state -ne 1 -or ($attributes -band 0x400) -ne 0 -or ($volume -eq 0 -and $index -eq 0)) { return $null }
+    [void]$nodes.Add([pscustomobject]@{ Path = $current; Id = ('{0}:{1}' -f $volume, $index) })
+  }
+  return , @($nodes.ToArray())
+}
+# True only when the two paths are provably separate: neither is, contains or lies inside the other, by whole path components
+# (never a string prefix) and by file identity over the complete existing ancestry of both. A link, junction or alias anywhere in
+# either ancestry, an unreadable identity, an ambiguous spelling and every error count as NOT separated (fail closed).
+function Test-QaPathSeparated([string]$A, [string]$B) {
+  try {
+    $pa = Get-QaPlainFullPath $A; $pb = Get-QaPlainFullPath $B
+    if ($null -eq $pa -or $null -eq $pb) { return $false }
+    $ca = @($pa -split '\\' | Where-Object { $_ -ne '' }); $cb = @($pb -split '\\' | Where-Object { $_ -ne '' })
+    $shared = [Math]::Min($ca.Count, $cb.Count)
+    $prefix = $true
+    for ($i = 0; $i -lt $shared; $i++) { if (-not [string]::Equals($ca[$i], $cb[$i], [StringComparison]::OrdinalIgnoreCase)) { $prefix = $false; break } }
+    if ($prefix) { return $false }
+    $chainA = Get-QaPathAncestry $pa; $chainB = Get-QaPathAncestry $pb
+    if ($null -eq $chainA -or $null -eq $chainB) { return $false }
+    $idsA = @($chainA | ForEach-Object { $_.Id }); $idsB = @($chainB | ForEach-Object { $_.Id })
+    if ($chainB.Count) {
+      $last = $chainB[$chainB.Count - 1]
+      if ([string]::Equals($last.Path, $pb, [StringComparison]::OrdinalIgnoreCase) -and ($idsA -contains $last.Id)) { return $false }
+    }
+    if ($chainA.Count) {
+      $last = $chainA[$chainA.Count - 1]
+      if ([string]::Equals($last.Path, $pa, [StringComparison]::OrdinalIgnoreCase) -and ($idsB -contains $last.Id)) { return $false }
+    }
+    return $true
+  } catch { return $false }
+}
+
+# ---- Guarded-process census and its classes (PROD-8) --------------------------------------------------------------------------------
+# Image-name patterns of the guarded tools: the pin test keeps them equal to modops.GUARDED_TOOLS + autopilot.MO2_HELPER_NAMES +
+# autopilot.CENSUS_EXTRA, which tools/autopilot.py guarded_census matches the same way (case-insensitive wildcards on the image name).
+$script:QaGuardedPatterns = @('ModOrganizer.exe', 'SkyrimSE.exe', 'skse64_loader.exe', 'Pandora Behaviour Engine+.exe', 'PGPatcher.exe', 'SSEEdit*.exe',
+  'DynDOLOD*.exe', 'TexGen*.exe', 'usvfs_proxy_x64.exe', 'usvfs_proxy_x86.exe', 'nxmhandler.exe', 'lootcli.exe')
+$script:QaGuardedMaxProcesses = 256
+function Remove-QaProcessObjects($Processes) {
+  foreach ($process in @($Processes)) { if ($process -is [IDisposable]) { try { $process.Dispose() } catch { } } }
+}
+# The facts seam of the census: { Complete; Processes } with the live Process objects whose image name matches a guarded pattern.
+# An enumeration that fails is incomplete, and the caller must treat it as "a guarded process may be running".
+function Get-QaGuardedCensus {
+  $complete = $true; $all = @()
+  try { $all = @(Get-Process -ErrorAction Stop) } catch { $complete = $false }
+  $hits = @()
+  foreach ($process in $all) {
+    $hit = $false
+    try {
+      $image = [string]$process.ProcessName + '.exe'
+      foreach ($pattern in $script:QaGuardedPatterns) { if ($image -like $pattern) { $hit = $true; break } }
+    } catch { $complete = $false }
+    if ($hit) { $hits += $process } else { Remove-QaProcessObjects $process }
+  }
+  [pscustomobject]@{ Complete = $complete; Processes = $hits }
+}
+# The facts seam of one census process: { Member; Error; Image } from the native Probe (see its comment for the codes), opened by the
+# census object's own Id (never by a PID parsed from a string) and bound to its creation time when that can be read. Image is read
+# only after an access-denied open.
+function Get-QaProcessProbe($Process, [string]$JobName = $script:QaOwnedJobName) {
+  Initialize-QaGuardedNative
+  $created = [int64]-1
+  try { $created = [int64]$Process.StartTime.ToFileTimeUtc() } catch { $created = [int64]-1 }
+  [uint32]$win32 = 0
+  $member = [ModOps.SkyrimQaGuarded]::Probe([uint32]$Process.Id, $JobName, $created, [ref]$win32)
+  $image = $null
+  if ($member -eq -1 -and $win32 -eq 5) { $image = [ModOps.SkyrimQaGuarded]::ImagePath([uint32]$Process.Id) }
+  [pscustomobject]@{ Member = [int]$member; Error = [uint32]$win32; Image = $image }
+}
+# 'owned' (in the job), 'foreign' (opened and not in it), 'exited' (gone before the query), or 'unknown'. Access denied on the
+# process counts as foreign only when its image path is provably outside the dedicated root; inside, unreadable or unprovable it is
+# unknown, and so is every other error, a job that could not be queried and any malformed probe.
+function Get-QaProbeClass($Probe, [string]$DedicatedRoot) {
+  if ($null -eq $Probe -or $Probe.Member -isnot [int]) { return 'unknown' }
+  if ($Probe.Member -eq 1) { return 'owned' }
+  if ($Probe.Member -eq 0) { return 'foreign' }
+  if ($Probe.Member -eq -2) { return 'exited' }
+  if ($Probe.Member -eq -1 -and $Probe.Error -eq 5 -and $Probe.Image -is [string] -and $Probe.Image -and (Test-QaPathSeparated $Probe.Image $DedicatedRoot)) { return 'foreign' }
+  return 'unknown'
+}
+# The guarded processes still running, classified from the census's own Process objects: { owned; foreign; unknown } of "name:pid".
+# A process that ended before its query counts as gone once ONE bounded re-census no longer lists its PID; a PID still listed, or a
+# re-census that is incomplete, makes it unknown. An incomplete census, a failed census and more than 256 matches are unknown too
+# ('census:incomplete', 'census:failed', 'census:limit'). The caller decides what unknown means (the plan: HARD_STOP, never DEFER).
+function Get-QaGuardedRemaining([Parameter(Mandatory = $true)][string]$DedicatedRoot) {
+  $owned = @(); $foreign = @(); $unknown = @(); $exited = @()
+  $census = $null; $again = $null
+  try {
+    try { $census = Get-QaGuardedCensus } catch { $unknown += 'census:failed' }
+    if ($census) {
+      $list = @($census.Processes)
+      if ($census.Complete -ne $true) { $unknown += 'census:incomplete' }
+      if ($list.Count -gt $script:QaGuardedMaxProcesses) { $unknown += 'census:limit'; $list = @($list[0..($script:QaGuardedMaxProcesses - 1)]) }
+      foreach ($process in $list) {
+        $id = -1; $label = 'process:?'
+        try { $id = [int]$process.Id; $label = "$($process.ProcessName):$id" } catch { }
+        $class = 'unknown'
+        try { $class = Get-QaProbeClass (Get-QaProcessProbe $process) $DedicatedRoot } catch { $class = 'unknown' }
+        if ($class -eq 'owned') { $owned += $label }
+        elseif ($class -eq 'foreign') { $foreign += $label }
+        elseif ($class -eq 'exited' -and $id -ge 0) { $exited += [pscustomobject]@{ Id = $id; Label = $label } }
+        else { $unknown += $label }
+      }
+    }
+    if ($exited.Count) {
+      try { $again = Get-QaGuardedCensus } catch { $again = $null }
+      $listed = @{}
+      $againComplete = $false
+      if ($again) {
+        $againComplete = ($again.Complete -eq $true)
+        foreach ($process in @($again.Processes)) { try { $listed[[int]$process.Id] = $true } catch { $againComplete = $false } }
+      }
+      if (-not $againComplete) { $unknown += 'census:incomplete' }
+      foreach ($gone in $exited) { if (-not $againComplete -or $listed.ContainsKey($gone.Id)) { $unknown += $gone.Label } }
+    }
+  } finally {
+    if ($census) { Remove-QaProcessObjects $census.Processes }
+    if ($again) { Remove-QaProcessObjects $again.Processes }
+  }
+  [ordered]@{ owned = @($owned | Sort-Object -Unique); foreign = @($foreign | Sort-Object -Unique); unknown = @($unknown | Sort-Object -Unique) }
+}
+
+# ---- Steam and session mirrors (the PS mirrors of tools/autopilot.py steam_alive and session_locked) --------------------------------
+# One registry value of the current user (a seam, replaced by tests; $null when it is absent).
+function Get-QaSteamRegistryValue([string]$Key, [string]$Name) { [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$Key", $Name, $null) }
+# The raw facts of "Steam is alive", like autopilot.steam_facts: a dictionary with pid, alive, image, steam_exe and same_session.
+# Throws when the registry has no usable pid or SteamExe (Test-QaSteamAlive turns every throw into "not alive").
+function Get-QaSteamFacts {
+  $steamPid = Get-QaSteamRegistryValue 'Software\Valve\Steam\ActiveProcess' 'pid'
+  $exe = Get-QaSteamRegistryValue 'Software\Valve\Steam' 'SteamExe'
+  if ($steamPid -isnot [int]) { throw 'no registered Steam process id' }
+  if ($exe -isnot [string]) { throw 'no registered Steam executable' }
+  if ($steamPid -eq 0) { return @{ pid = 0 } }
+  if ($steamPid -lt 0) { return @{ pid = $steamPid; alive = $false } }
+  Initialize-QaGuardedNative
+  $process = [ModOps.SkyrimQaGuarded]::SteamProcess([uint32]$steamPid)
+  if ($null -eq $process) { return @{ pid = $steamPid; alive = $false } }
+  @{ pid = $steamPid; alive = $true; image = $(if ($process[0]) { [string]$process[0] } else { $null }); steam_exe = $exe; same_session = ($process[1] -ceq '1') }
+}
+# The comparison key of a Steam executable path (autopilot's normcase(normpath(...))): a plain drive path only, slashes unified,
+# dot segments resolved, case folded. $null for any other form (stricter than Python, never more permissive).
+function ConvertTo-QaComparablePath([string]$Text) {
+  try {
+    if ([string]::IsNullOrEmpty($Text) -or $Text -notmatch '^[A-Za-z]:[\\/]') { return $null }
+    $path = $Text.Replace('/', '\')
+    if ($path -match '[\x00-\x1f<>"|?*]' -or $path.IndexOf(':', 2) -ge 0) { return $null }
+    foreach ($part in @($path.Substring(2) -split '\\')) {
+      if ($part -ne '' -and $part -cne '.' -and $part -cne '..' -and ($part.EndsWith('.') -or $part.EndsWith(' '))) { return $null }
+    }
+    return [IO.Path]::GetFullPath($path).ToLowerInvariant()
+  } catch { return $null }
+}
+# True only when the registered Steam process is alive, is the registered steam.exe and runs in this session. -Facts is a script
+# block returning the facts dictionary (the seam; default Get-QaSteamFacts). Any error, any missing or mistyped fact means "not alive".
+function Test-QaSteamAlive([scriptblock]$Facts = $null) {
+  try {
+    $f = if ($Facts) { & $Facts } else { Get-QaSteamFacts }
+    if ($f -isnot [System.Collections.IDictionary]) { return $false }
+    $steamPid = $f['pid']
+    if ($steamPid -isnot [int] -or $steamPid -le 0) { return $false }
+    if ($f['alive'] -isnot [bool] -or $f['alive'] -ne $true -or $f['same_session'] -isnot [bool] -or $f['same_session'] -ne $true) { return $false }
+    $image = $f['image']; $exe = $f['steam_exe']
+    if ($image -isnot [string] -or $exe -isnot [string] -or -not $image -or -not $exe) { return $false }
+    $a = ConvertTo-QaComparablePath $image; $b = ConvertTo-QaComparablePath $exe
+    if ($null -eq $a -or $null -eq $b) { return $false }
+    return ($a -ceq $b -and [IO.Path]::GetFileName($a) -ceq 'steam.exe')
+  } catch { return $false }
+}
+# SessionFlags of a WTSINFOEXW answer for this session, like autopilot.wts_info_ex. x64 layout: Level (DWORD) at 0, 4 bytes of padding,
+# then the WTSINFOEX_LEVEL1_W union at 8: SessionId at 8, SessionState at 12, SessionFlags at 16 (1 unlocked, 0 locked, 0xFFFFFFFF
+# unknown). Throws on anything shorter than 20 bytes, another level or another session id.
+function Get-QaWtsSessionFlags([byte[]]$Blob, [uint32]$Session) {
+  if ($null -eq $Blob -or $Blob.Length -lt 20) { throw 'short WTS answer' }
+  if ([BitConverter]::ToUInt32($Blob, 0) -ne 1) { throw 'unexpected WTS level' }
+  if ([BitConverter]::ToUInt32($Blob, 8) -ne $Session) { throw 'WTS answer is for another session' }
+  return [int64][BitConverter]::ToUInt32($Blob, 16)
+}
+# The facts seam of the session: @(input desktop reachable, SessionFlags) of this session, like autopilot.session_state. Throws when a
+# call fails or the answer is malformed.
+function Get-QaSessionState {
+  Initialize-QaGuardedNative
+  [bool]$reachable = $false; [uint32]$session = 0; [uint32]$win32 = 0
+  $blob = [ModOps.SkyrimQaGuarded]::SessionBlob([ref]$reachable, [ref]$session, [ref]$win32)
+  if ($null -eq $blob) { throw "WTS query failed (win32 error $win32)" }
+  return , @($reachable, (Get-QaWtsSessionFlags $blob $session))
+}
+# True when the interactive session is locked or cannot be proven unlocked; any error counts as locked. Unlocked only when the input
+# desktop is reachable (exactly $true) AND the flags are an integer equal to 1 (WTS_SESSIONSTATE_UNLOCK). -State is a script block
+# returning @(reachable, flags) (the seam; default Get-QaSessionState).
+function Test-QaSessionLocked([scriptblock]$State = $null) {
+  try {
+    $s = if ($State) { & $State } else { Get-QaSessionState }
+    if ($s -isnot [array] -or $s.Count -ne 2) { return $true }
+    $reachable = $s[0]; $flags = $s[1]
+    $integer = ($flags -is [int] -or $flags -is [long] -or $flags -is [uint32] -or $flags -is [uint64])
+    return (-not ($reachable -is [bool] -and $reachable -eq $true -and $integer -and $flags -eq 1))
+  } catch { return $true }
+}
+
+# ---- My Games and the bounded SKSE log copy (PROD-17) ------------------------------------------------------------------------------
+# The game's own folder under the user's My Games (Skyrim.ini, SkyrimCustom.ini, Saves and SKSE live below it): a seam, replaced by
+# tests. It is the folder Invoke-QaLaunch.ps1 already uses, not the My Games parent.
+function Get-QaMyGamesRoot { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'My Games\Skyrim Special Edition' }
+$script:QaSkseCopyMaxFiles = 256
+$script:QaSkseCopyMaxFileBytes = 16MB
+$script:QaSkseCopyMaxTotalBytes = 64MB
+$script:QaSkseCopyMaxName = 64
+$script:QaSkseCopyMaxEntries = 4096
+$script:QaSkseCopyMaxRecords = 256
+$script:QaSkseCopySeconds = 30
+# Files the producer itself writes into its output folder (compared case-insensitively); *.native.json, *.capture.json and
+# evidence-manifest.json are reserved as well. A caller may pass more names.
+$script:QaProducerOwnedNames = @('result.json', 'verdict.json', 'verdict.pending.json', 'launch-identity.json', 'launch-identity.json.game.json',
+  'trial-preaudit.json', 'vision.json', 'stray-saves.json', 'evidence-manifest.json')
+# A log name the copy accepts: 1 to 64 characters, letters, digits and . _ - + ( ) and inner spaces, starting with a letter or digit
+# and not ending in a dot or space, no 8.3 spelling (~digit) and no reserved device name.
+function Test-QaSkseLogName([string]$Name) {
+  if ([string]::IsNullOrEmpty($Name) -or $Name.Length -gt $script:QaSkseCopyMaxName) { return $false }
+  if ($Name -cnotmatch '^[A-Za-z0-9](?:[A-Za-z0-9._ +()-]*[A-Za-z0-9_+()-])?\z') { return $false }
+  if ($Name -match '~[0-9]' -or $Name -match '^(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?\z') { return $false }
+  return $true
+}
+function Test-QaProducerOwnedName([string]$Name, [string[]]$Extra = @()) {
+  foreach ($owned in @($script:QaProducerOwnedNames) + @($Extra)) { if ($owned -and [string]::Equals($Name, $owned, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+  return ($Name.EndsWith('.native.json', [StringComparison]::OrdinalIgnoreCase) -or $Name.EndsWith('.capture.json', [StringComparison]::OrdinalIgnoreCase))
+}
+# One bounded copy of $Expected bytes (the length already checked against the limits) to a fresh temporary file: 'OK', or 'CHANGED'
+# (the source delivered more or fewer bytes than expected), 'DEADLINE' or 'UNREADABLE'. The temporary file is created new (never an
+# existing file) and removed on every result but 'OK'.
+function Copy-QaBoundedStream([string]$SourcePath, [string]$TempPath, [int64]$Expected, $Clock, [int]$Seconds) {
+  $in = $null; $out = $null; $status = 'UNREADABLE'; $created = $false
+  try {
+    $in = [IO.FileStream]::new($SourcePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    $out = [IO.FileStream]::new($TempPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $created = $true
+    $buffer = New-Object byte[] 65536
+    $copied = [int64]0
+    $status = 'OK'
+    while ($true) {
+      if ($Clock.Elapsed.TotalSeconds -gt $Seconds) { $status = 'DEADLINE'; break }
+      $n = $in.Read($buffer, 0, $buffer.Length)
+      if ($n -le 0) { break }
+      $copied += $n
+      if ($copied -gt $Expected) { $status = 'CHANGED'; break }
+      $out.Write($buffer, 0, $n)
+    }
+    if ($status -eq 'OK') {
+      if ($copied -ne $Expected) { $status = 'CHANGED' } else { $out.Flush() }
+    }
+  } catch { $status = 'UNREADABLE' }
+  finally {
+    if ($out) { try { $out.Dispose() } catch { } }
+    if ($in) { try { $in.Dispose() } catch { } }
+    if ($created -and $status -ne 'OK') { try { [IO.File]::Delete($TempPath) } catch { } }
+  }
+  return $status
+}
+# True only when the destination is provably separate from the source, from the whole My Games folder (its Saves folder is a formal
+# save root) and from every protected root the caller names (see Test-QaPathSeparated).
+function Test-QaCopyScope([string]$SourceFull, [string]$DestinationFull, [string[]]$ProtectedRoots) {
+  if (-not (Test-QaPathSeparated $SourceFull $DestinationFull)) { return $false }
+  if (-not (Test-QaPathSeparated $DestinationFull (Get-QaMyGamesRoot))) { return $false }
+  foreach ($root in @($ProtectedRoots)) { if (-not (Test-QaPathSeparated $DestinationFull $root)) { return $false } }
+  return $true
+}
+# Copies the SKSE and plugin logs written after $Since from the game's SKSE folder (default: <Get-QaMyGamesRoot>\SKSE, not
+# recursive) into the existing folder $Destination. At most 256 files, 16 MiB each and 64 MiB in total are copied. Skipped and recorded:
+# a name of more than 64 characters or with unsafe characters (NAME); a name equal (case-insensitively) to a producer-owned file or
+# matching *.native.json, *.capture.json or evidence-manifest.json (RESERVED; -ProducerOwned adds names); a link or cloud placeholder
+# (NOT_PLAIN_FILE); an oversized file (TOO_LARGE); a file that changes while it is read (CHANGED) or cannot be read (UNREADABLE); a name
+# that already exists in $Destination, as a file or a folder (EXISTS: nothing is ever overwritten). A reached limit stops the copy and
+# is recorded in 'limit' (FILE_LIMIT, TOTAL_LIMIT, DEADLINE after 30 s, SOURCE_UNREADABLE, and ENTRY_LIMIT: more than 4096 entries
+# in the source copy nothing). Every copy goes to a new temporary name and is published by a move that cannot replace a file, after
+# the separation was proven again. Throws when the destination is missing, or not provably separate from the source, from the
+# whole My Games folder and from every folder in -ProtectedRoots (the caller's list of folders that must never receive output).
+# Returns { copied = @({ name; bytes }); skipped = @({ name; reason }); skipped_more; older; bytes; limit; source_present }.
+function Copy-QaSkseLogsBounded([string]$Source, [Parameter(Mandatory = $true)][string]$Destination, [Parameter(Mandatory = $true)][datetime]$Since, [string[]]$ProducerOwned = @(), [string[]]$ProtectedRoots = @()) {
+  if (-not $Source) { $Source = Join-Path (Get-QaMyGamesRoot) 'SKSE' }
+  $record = [ordered]@{ copied = @(); skipped = @(); skipped_more = 0; older = 0; bytes = [int64]0; limit = $null; source_present = $false }
+  $sourceFull = Get-QaPlainFullPath $Source
+  $destinationFull = Get-QaPlainFullPath $Destination
+  if ($null -eq $sourceFull -or $null -eq $destinationFull) { throw 'SKSE log copy refused: the source or the destination is not a plain local drive path' }
+  if (-not [IO.Directory]::Exists($destinationFull)) { throw 'SKSE log copy refused: the destination folder does not exist' }
+  if (-not (Test-QaCopyScope $sourceFull $destinationFull $ProtectedRoots)) { throw 'SKSE log copy refused: the destination is not provably separate from the source, My Games and the protected folders' }
+  if (-not [IO.Directory]::Exists($sourceFull)) { return $record }
+  $record.source_present = $true
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $cut = $Since.ToUniversalTime()
+  $entries = New-Object System.Collections.ArrayList
+  try {
+    foreach ($entry in [IO.DirectoryInfo]::new($sourceFull).EnumerateFileSystemInfos()) {
+      if ($entries.Count -ge $script:QaSkseCopyMaxEntries) { $record.limit = 'ENTRY_LIMIT'; return $record }
+      if ($clock.Elapsed.TotalSeconds -gt $script:QaSkseCopySeconds) { $record.limit = 'DEADLINE'; return $record }
+      [void]$entries.Add($entry)
+    }
+  } catch { $record.limit = 'SOURCE_UNREADABLE'; return $record }
+  $names = New-Object 'string[]' $entries.Count
+  for ($i = 0; $i -lt $entries.Count; $i++) { $names[$i] = $entries[$i].Name }
+  $order = New-Object 'int[]' $entries.Count
+  for ($i = 0; $i -lt $order.Length; $i++) { $order[$i] = $i }
+  [Array]::Sort($names, $order, [StringComparer]::OrdinalIgnoreCase)
+  $skip = {
+    param([string]$Name, [string]$Reason)
+    if ($record.skipped.Count -lt $script:QaSkseCopyMaxRecords) { $record.skipped += [ordered]@{ name = $Name; reason = $Reason } } else { $record.skipped_more++ }
+  }
+  foreach ($position in $order) {
+    $info = $entries[$position]
+    $name = $info.Name
+    if ($info -is [IO.DirectoryInfo]) { continue }
+    if ($clock.Elapsed.TotalSeconds -gt $script:QaSkseCopySeconds) { $record.limit = 'DEADLINE'; break }
+    if (-not (Test-QaSkseLogName $name)) { & $skip $name 'NAME'; continue }
+    if (Test-QaProducerOwnedName $name $ProducerOwned) { & $skip $name 'RESERVED'; continue }
+    if ((([int]$info.Attributes) -band (0x400 -bor 0x1000 -bor 0x40000 -bor 0x400000)) -ne 0) { & $skip $name 'NOT_PLAIN_FILE'; continue }
+    if ($info.LastWriteTimeUtc -le $cut) { $record.older++; continue }
+    $length = [int64]$info.Length
+    if ($length -gt $script:QaSkseCopyMaxFileBytes) { & $skip $name 'TOO_LARGE'; continue }
+    if ($record.copied.Count -ge $script:QaSkseCopyMaxFiles) { & $skip $name 'FILE_LIMIT'; $record.limit = 'FILE_LIMIT'; break }
+    if ($record.bytes + $length -gt $script:QaSkseCopyMaxTotalBytes) { & $skip $name 'TOTAL_LIMIT'; $record.limit = 'TOTAL_LIMIT'; break }
+    $final = Join-Path $destinationFull $name
+    if ([IO.File]::Exists($final) -or [IO.Directory]::Exists($final)) { & $skip $name 'EXISTS'; continue }
+    $temp = Join-Path $destinationFull ('.skse-copy-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $status = Copy-QaBoundedStream $info.FullName $temp $length $clock $script:QaSkseCopySeconds
+    if ($status -ne 'OK') {
+      & $skip $name $status
+      if ($status -eq 'DEADLINE') { $record.limit = 'DEADLINE'; break }
+      continue
+    }
+    $published = $false
+    try {
+      if (Test-QaCopyScope $sourceFull $destinationFull $ProtectedRoots) { [IO.File]::Move($temp, $final); $published = $true }
+    } catch { $published = $false }
+    if (-not $published) {
+      try { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } } catch { }
+      & $skip $name $(if ([IO.File]::Exists($final) -or [IO.Directory]::Exists($final)) { 'EXISTS' } else { 'UNREADABLE' })
+      continue
+    }
+    try { [IO.File]::SetLastWriteTimeUtc($final, $info.LastWriteTimeUtc) } catch { }
+    $record.copied += [ordered]@{ name = $name; bytes = $length }
+    $record.bytes += $length
+  }
+  return $record
+}

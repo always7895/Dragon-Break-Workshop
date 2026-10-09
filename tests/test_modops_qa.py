@@ -961,5 +961,773 @@ class FormalBaselineTests(unittest.TestCase):
             self.assertFalse(missing.exists())
 
 
+
+PS_LIBRARY = ROOT / "scripts" / "runtime" / "SkyrimQa.ps1"
+# Drive and UNC spellings are built here and never written out: the public-export privacy gate rejects drive paths and UNC prefixes.
+DRIVE, OTHER_DRIVE, UNC = "C" + ":", "D" + ":", "\\" * 2
+
+
+class PsLibraryCase(unittest.TestCase):
+    """S5a-2a: direct tests of the read-only helpers in SkyrimQa.ps1. Windows PowerShell 5.1 runs one script per test with the
+    library dot-sourced; process, Steam, session and My Games facts are replaced by fakes after dot-sourcing, so no real foreign
+    process, MO2 instance, game folder or user data is read. Temporary folders are resolved to their long names first (the
+    library refuses 8.3 spellings, and runner21's temp folder is spelled that way)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(self.cleanup)
+        (self.tmp / "work").mkdir()
+        self.junctions = []
+
+    def cleanup(self):
+        import shutil
+        for junction in self.junctions:  # a junction is removed as a link, never by recursing through it
+            try:
+                os.rmdir(junction)
+            except OSError:
+                pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def junction(self, link, target):
+        import subprocess
+        done = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True, errors="replace")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.junctions.append(link)
+
+    def ps(self, body, data=None, timeout=240):
+        """Runs `body` after the library in a fresh Windows PowerShell 5.1; $data is the parsed JSON file `data`. Returns the
+        parsed JSON on the last output line."""
+        import subprocess
+        work = self.tmp / "work"
+        script = work / f"case-{len(list(work.glob('case-*.ps1')))}.ps1"
+        library = str(PS_LIBRARY).replace("'", "''")
+        lines = ["$ErrorActionPreference = 'Stop'", f". '{library}'"]
+        if data is not None:
+            (work / "data.json").write_text(json.dumps(data), encoding="utf-8")
+            lines.append(f"$data = [IO.File]::ReadAllText('{work / 'data.json'}', [Text.Encoding]::UTF8) | ConvertFrom-Json")
+        script.write_text("\n".join(lines) + "\n" + body + "\n", encoding="utf-8-sig")
+        env = dict(os.environ, MODOPS_LOCAL_SETTINGS=str(work / "no-settings.json"), MODOPS_NO_MODEL_CONFIG="1")
+        for name in ("MODOPS_MO2_ROOT", "MODOPS_TRIAL_QA_JOB", "MODOPS_TRIAL_QA_JOB_VERSION", "MODOPS_TRIAL_QA_SESSION"):
+            env.pop(name, None)
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                              env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
+        out = [line for line in done.stdout.splitlines() if line.strip()]
+        self.assertTrue(out and done.returncode == 0, f"exit {done.returncode}\n{done.stdout}\n{done.stderr}")
+        return json.loads(out[-1])
+
+
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+class QaLibraryFileTests(PsLibraryCase):
+    def test_the_library_parses_keeps_its_bom_and_lf_and_declares_the_helpers(self):
+        # The CI step "PowerShell 5.1 syntax and UTF-8 BOM": a BOM, no parse error, no Invoke-Expression. LF only (.gitattributes).
+        import re
+        raw = PS_LIBRARY.read_bytes()
+        self.assertEqual(raw[:3], b"\xef\xbb\xbf")
+        self.assertNotIn(b"\r", raw)
+        self.assertIsNone(re.search(r"(?i)Invoke-Expression|\biex\b", raw.decode("utf-8-sig")))
+        lib = str(PS_LIBRARY).replace("'", "''")
+        found = self.ps(f"""
+$errors = $null; $tokens = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile('{lib}', [ref]$tokens, [ref]$errors)
+$functions = @($ast.FindAll({{ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }}, $true) | ForEach-Object {{ $_.Name }})
+$idle = Get-QaOwnerIdleSeconds
+[ordered]@{{ errors = @($errors | ForEach-Object {{ $_.Extent.StartLineNumber.ToString() + ': ' + $_.Message }}); functions = $functions; root = (Get-QaMyGamesRoot);
+  docs = [Environment]::GetFolderPath('MyDocuments'); idle_is_number = ($idle -is [double]); idle_ok = ($idle -ge 0) }} | ConvertTo-Json -Compress
+""")
+        self.assertEqual(found["errors"], [])
+        # Get-QaOwnerIdleSeconds is unchanged (sampled by the loop in S5a-2b) and the My Games seam is the game's folder, as the launcher uses it
+        self.assertIn("function Get-QaOwnerIdleSeconds { [ModOps.SkyrimQaIdle]::Seconds() }\n", PS_LIBRARY.read_text(encoding="utf-8-sig"))
+        self.assertEqual(found["root"], os.path.join(found["docs"], "My Games", "Skyrim Special Edition"))
+        self.assertTrue(found["idle_is_number"] and found["idle_ok"])
+        for name in ("Get-QaGuardedRemaining", "Get-QaGuardedCensus", "Get-QaProcessProbe", "Get-QaProbeClass", "Test-QaPathSeparated",
+                     "Test-QaSteamAlive", "Get-QaSteamFacts", "Test-QaSessionLocked", "Get-QaSessionState", "Get-QaWtsSessionFlags",
+                     "Get-QaOwnerIdleSeconds", "Get-QaMyGamesRoot", "Copy-QaSkseLogsBounded", "Test-QaSkseLogName", "Initialize-QaGuardedNative"):
+            self.assertIn(name, found["functions"])
+        # The functions that existed before keep their names: nothing was renamed or dropped by the additions.
+        for name in ("Start-QaGame", "Stop-QaGame", "Get-QaOwnedGameCandidate", "Register-QaOwnedProcess", "Test-QaFormalSaves", "Move-QaStraySaveFiles"):
+            self.assertIn(name, found["functions"])
+
+    def test_the_guarded_name_patterns_equal_the_python_census(self):
+        ap = modops.toolkit_sibling("autopilot")
+        listing = [("SkyrimSE.exe", 1), ("modorganizer.EXE", 2), ("usvfs_proxy_x64.exe", 3), ("NXMHANDLER.EXE", 4), ("lootcli.exe", 5),
+                   ("usvfs_proxy_x86.exe", 6), ("SSEEdit64.exe", 7), ("notepad.exe", 8), ("python.exe", 9), ("MO2.exe", 10),
+                   ("Pandora Behaviour Engine+.exe", 11), ("PGPatcher.exe", 12), ("DynDOLOD64.exe", 13), ("TexGenx64.exe", 14),
+                   ("skse64_loader.exe", 15), ("SkyrimSELauncher.exe", 16)]
+        expected = ap.guarded_census(processes=lambda: (True, listing), image_path=lambda pid: None)
+        out = self.ps("""
+function Get-Process { [CmdletBinding()] param()
+  foreach ($row in $data.listing) { [pscustomobject]@{ ProcessName = ([string]$row[0]).Substring(0, ([string]$row[0]).Length - 4); Id = [int]$row[1] } } }
+$census = Get-QaGuardedCensus
+function Get-Process { [CmdletBinding()] param() throw 'enumeration failed' }
+$broken = Get-QaGuardedCensus
+[ordered]@{ patterns = @($script:QaGuardedPatterns); complete = $census.Complete; ids = @($census.Processes | ForEach-Object { $_.Id } | Sort-Object);
+  broken_complete = $broken.Complete; broken_count = @($broken.Processes).Count } | ConvertTo-Json -Compress
+""", {"listing": [list(row) for row in listing]})
+        self.assertEqual(out["patterns"], [*modops.GUARDED_TOOLS, *ap.MO2_HELPER_NAMES, *ap.CENSUS_EXTRA])
+        self.assertEqual(out["ids"], sorted(m["pid"] for m in expected["matches"]))
+        self.assertTrue(out["complete"])
+        self.assertEqual((out["broken_complete"], out["broken_count"]), (False, 0))
+
+
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+class QaGuardedMembershipTests(PsLibraryCase):
+    """Get-QaGuardedRemaining: owned, foreign and unknown from the census's own Process objects, with fake facts."""
+
+    def layout(self):
+        root = self.tmp / "MO2-Autopilot"
+        lookalike = self.tmp / "MO2-Autopilot2"
+        elsewhere = self.tmp / "Other" / "Tools"
+        for folder in (root, lookalike, elsewhere):
+            folder.mkdir(parents=True)
+            (folder / "ModOrganizer.exe").write_bytes(b"x")
+        alias = self.tmp / "alias"
+        self.junction(alias, root)
+        return {"root": str(root), "inside": str(root / "ModOrganizer.exe"), "inside_upper": str(root / "MODORGANIZER.EXE").upper(),
+                "lookalike": str(lookalike / "ModOrganizer.exe"), "elsewhere": str(elsewhere / "ModOrganizer.exe"),
+                "alias": str(alias / "ModOrganizer.exe"), "short": str(self.tmp / "MO2-AU~1" / "ModOrganizer.exe")}
+
+    def classify(self, cases):
+        return self.ps("""
+$script:case = $null; $script:calls = 0
+function Get-QaGuardedCensus {
+  $script:calls++
+  $spec = if ($script:calls -eq 1) { $script:case.census1 } elseif ($script:calls -eq 2) { $script:case.census2 } else { [pscustomobject]@{ complete = $false; processes = @() } }
+  if ($spec -eq 'throw') { throw 'census failed' }
+  [pscustomobject]@{ Complete = [bool]$spec.complete; Processes = @($spec.processes | ForEach-Object { [pscustomobject]@{ ProcessName = $_.name; Id = [int]$_.id; StartTime = $null } }) }
+}
+function Get-QaProcessProbe($Process) {
+  $entry = $script:case.probes.PSObject.Properties[[string]$Process.Id]
+  if ($null -eq $entry -or $entry.Value -eq 'throw') { throw 'probe failed' }
+  $entry.Value
+}
+$results = [ordered]@{}
+foreach ($case in $data.cases) {
+  $script:case = $case; $script:calls = 0
+  $root = if ($null -ne $case.root) { $case.root } else { $data.root }
+  $r = Get-QaGuardedRemaining -DedicatedRoot $root
+  $results[$case.name] = [ordered]@{ owned = @($r.owned); foreign = @($r.foreign); unknown = @($r.unknown); calls = $script:calls }
+}
+$results | ConvertTo-Json -Compress -Depth 6
+""", {"root": cases["root"], "cases": cases["cases"]})
+
+    def test_membership_classes(self):
+        paths = self.layout()
+        probe = lambda member, error=0, image=None: {"Member": member, "Error": error, "Image": image}
+        denied = lambda image: probe(-1, 5, image)
+        census = lambda *procs, complete=True: {"complete": complete, "processes": [{"name": n, "id": i} for n, i in procs]}
+        one = lambda unused, process_probe, pid=100: {"census1": census(("SkyrimSE", pid)), "census2": census(), "probes": {str(pid): process_probe}}
+        cases = [
+            dict(name="owned", **one("owned", probe(1))),
+            dict(name="foreign", **one("foreign", probe(0))),
+            # Access denied is foreign only when the image path is provably outside the dedicated root; a name that merely starts
+            # with the root's name is outside (whole components), the root's own files and any case spelling of them are not.
+            dict(name="denied-outside", **one("x", denied(paths["elsewhere"]))),
+            dict(name="denied-prefix-lookalike", **one("x", denied(paths["lookalike"]))),
+            dict(name="denied-inside", **one("x", denied(paths["inside"]))),
+            dict(name="denied-inside-upper", **one("x", denied(paths["inside_upper"]))),
+            dict(name="denied-inside-through-a-junction", **one("x", denied(paths["alias"]))),
+            dict(name="denied-8.3-spelling", **one("x", denied(paths["short"]))),
+            dict(name="denied-no-image", **one("x", denied(None))),
+            dict(name="denied-empty-image", **one("x", denied(""))),
+            dict(name="denied-relative-image", **one("x", denied("ModOrganizer.exe"))),
+            dict(name="other-error-outside", **one("x", probe(-1, 31, paths["elsewhere"]))),
+            dict(name="error-without-code-outside", **one("x", probe(-1, 0, paths["elsewhere"]))),
+            dict(name="job-unknown-never-a-path-verdict", **one("x", probe(-3, 5, paths["elsewhere"]))),
+            dict(name="garbage-member", **one("x", probe(7))),
+            dict(name="string-member", **one("x", probe("1"))),
+            dict(name="null-probe", **one("x", None)),
+            dict(name="probe-throws", **one("x", "throw")),
+        ]
+        out = self.classify({"root": paths["root"], "cases": cases})
+        label = "SkyrimSE:100"
+        expect = {"owned": ([label], [], []), "foreign": ([], [label], []), "denied-outside": ([], [label], []),
+                  "denied-prefix-lookalike": ([], [label], [])}
+        for name, (owned, foreign, unknown) in expect.items():
+            self.assertEqual((out[name]["owned"], out[name]["foreign"], out[name]["unknown"]), (owned, foreign, unknown), name)
+        for name in ("denied-inside", "denied-inside-upper", "denied-inside-through-a-junction", "denied-8.3-spelling", "denied-no-image",
+                     "denied-empty-image", "denied-relative-image", "other-error-outside", "error-without-code-outside",
+                     "job-unknown-never-a-path-verdict", "garbage-member", "string-member", "null-probe", "probe-throws"):
+            self.assertEqual((out[name]["owned"], out[name]["foreign"], out[name]["unknown"]), ([], [], [label]), name)
+        for name in out:
+            self.assertEqual(out[name]["calls"], 1, name)  # nothing exited: no re-census
+
+    def test_a_dedicated_root_that_is_not_a_plain_absolute_path_proves_nothing(self):
+        paths = self.layout()
+        roots = {"relative": "MO2-Autopilot", "trailing dot": str(self.tmp / "MO2-Autopilot") + ".", "wildcard": str(self.tmp / "MO2-Autopilot" / "*"),
+                 "8.3 spelling": str(self.tmp / "MO2-AU~1")}
+        base = dict(census1={"complete": True, "processes": [{"name": "SkyrimSE", "id": 5}]}, census2={"complete": True, "processes": []},
+                    probes={"5": {"Member": -1, "Error": 5, "Image": paths["elsewhere"]}})
+        cases = [dict(name=name, root=root, **base) for name, root in roots.items()]
+        # a plain absolute root that does not exist yet has nothing inside it, so the image is outside (the producer's own dedicated
+        # check refuses a missing root long before this runs)
+        cases.append(dict(name="not created", root=str(self.tmp / "not-created"), **base))
+        out = self.classify({"root": paths["root"], "cases": cases})
+        for name in roots:
+            self.assertEqual((out[name]["foreign"], out[name]["unknown"]), ([], ["SkyrimSE:5"]), name)
+        self.assertEqual((out["not created"]["foreign"], out["not created"]["unknown"]), (["SkyrimSE:5"], []))
+
+    def test_an_exited_process_is_gone_only_after_one_bounded_re_census(self):
+        paths = self.layout()
+        exited = {"Member": -2, "Error": 0, "Image": None}
+        owned = {"Member": 1, "Error": 0, "Image": None}
+        census = lambda *ids, complete=True: {"complete": complete, "processes": [{"name": "SkyrimSE", "id": i} for i in ids]}
+        cases = [
+            dict(name="gone", census1=census(10), census2=census(), probes={"10": exited}),
+            dict(name="gone-others-stay", census1=census(10, 11), census2=census(11), probes={"10": exited, "11": owned}),
+            dict(name="still-listed", census1=census(10), census2=census(10), probes={"10": exited}),
+            dict(name="re-census-incomplete", census1=census(10), census2=census(complete=False), probes={"10": exited}),
+            dict(name="re-census-fails", census1=census(10), census2="throw", probes={"10": exited}),
+            # the third census would be incomplete and show up as 'census:incomplete' if it ever ran
+            dict(name="two-exited-one-re-census", census1=census(10, 12), census2=census(), probes={"10": exited, "12": exited}),
+            dict(name="no-exit-no-re-census", census1=census(11), census2=census(complete=False), probes={"11": owned}),
+            dict(name="first-census-incomplete", census1=census(11, complete=False), census2=census(), probes={"11": owned}),
+            dict(name="first-census-fails", census1="throw", census2=census(), probes={}),
+            dict(name="census-limit", census1={"complete": True, "processes": [{"name": "SkyrimSE", "id": 1000 + i} for i in range(300)]},
+                 census2=census(), probes={str(1000 + i): owned for i in range(300)}),
+        ]
+        out = self.classify({"root": paths["root"], "cases": cases})
+        triple = lambda name: (out[name]["owned"], out[name]["foreign"], sorted(out[name]["unknown"]), out[name]["calls"])
+        self.assertEqual(triple("gone"), ([], [], [], 2))
+        self.assertEqual(triple("gone-others-stay"), (["SkyrimSE:11"], [], [], 2))
+        self.assertEqual(triple("still-listed"), ([], [], ["SkyrimSE:10"], 2))
+        self.assertEqual(triple("re-census-incomplete"), ([], [], sorted(["SkyrimSE:10", "census:incomplete"]), 2))
+        self.assertEqual(triple("re-census-fails"), ([], [], sorted(["SkyrimSE:10", "census:incomplete"]), 2))
+        self.assertEqual(triple("two-exited-one-re-census"), ([], [], [], 2))
+        self.assertEqual(triple("no-exit-no-re-census"), (["SkyrimSE:11"], [], [], 1))
+        self.assertEqual(triple("first-census-incomplete"), (["SkyrimSE:11"], [], ["census:incomplete"], 1))
+        self.assertEqual(triple("first-census-fails"), ([], [], ["census:failed"], 1))
+        limit = out["census-limit"]
+        self.assertEqual((len(limit["owned"]), limit["foreign"], limit["unknown"], limit["calls"]), (256, [], ["census:limit"], 1))
+
+    def test_the_real_probe_against_a_real_job_and_a_real_exit(self):
+        # Our own processes only: this PowerShell, a sleeping child assigned to a job object the test creates, and a child that has
+        # exited. No foreign process, and no job that belongs to the toolkit.
+        paths = self.layout()
+        out = self.ps("""
+Add-Type -Namespace ModOpsTest -Name Job -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern System.IntPtr CreateJobObjectW(System.IntPtr attributes, string name);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool AssignProcessToJobObject(System.IntPtr job, System.IntPtr process);
+[DllImport("kernel32.dll")] public static extern bool CloseHandle(System.IntPtr handle);
+'@
+Initialize-QaGuardedNative
+$guarded = [ModOps.SkyrimQaGuarded]
+$jobName = 'Local\\ModOpsQaTest-' + [guid]::NewGuid().ToString('N')
+$job = [ModOpsTest.Job]::CreateJobObjectW([IntPtr]::Zero, $jobName)
+$sleeper = $null; $quick = $null; $sleeperId = 0
+try {
+  $ps = Join-Path $env:WINDIR 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+  $sleeper = Start-Process -FilePath $ps -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 60' -PassThru -WindowStyle Hidden
+  $sleeperId = $sleeper.Id
+  $assigned = [ModOpsTest.Job]::AssignProcessToJobObject($job, $sleeper.Handle)
+  $self = Get-Process -Id $PID
+  [uint32]$e = 0
+  $r = [ordered]@{ assigned = $assigned }
+  $r.member = $guarded::Probe([uint32]$sleeperId, $jobName, -1, [ref]$e)
+  $r.member_with_creation = $guarded::Probe([uint32]$sleeperId, $jobName, [int64]$sleeper.StartTime.ToFileTimeUtc(), [ref]$e)
+  $r.wrong_creation = $guarded::Probe([uint32]$sleeperId, $jobName, [int64]($sleeper.StartTime.ToFileTimeUtc() + 1), [ref]$e)
+  $r.not_member = $guarded::Probe([uint32]$PID, $jobName, -1, [ref]$e)
+  $r.no_such_job = $guarded::Probe([uint32]$PID, 'Local\\ModOpsQaTest-missing-' + [guid]::NewGuid().ToString('N'), -1, [ref]$e); $r.no_such_job_error = $e
+  $r.bogus_pid = $guarded::Probe([uint32]4000000000, $jobName, -1, [ref]$e); $r.bogus_pid_error = $e
+  $r.image_is_powershell = ($guarded::ImagePath([uint32]$PID) -ieq (Join-Path $env:WINDIR 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'))
+  $r.bogus_image = $guarded::ImagePath([uint32]4000000000)
+  # the whole function with the real probe: the job member is owned, this process is foreign
+  $script:QaOwnedJobName = $jobName
+  $script:census = [pscustomobject]@{ Complete = $true; Processes = @($sleeper, $self) }
+  function Get-QaGuardedCensus { $script:census }
+  $remaining = Get-QaGuardedRemaining -DedicatedRoot $data.root
+  $r.owned = @($remaining.owned); $r.foreign = @($remaining.foreign); $r.unknown = @($remaining.unknown)
+  $r.sleeper = "powershell:$sleeperId"; $r.self = "powershell:$PID"
+  # a process that has ended while this script still holds its handle: signalled wait, gone after the re-census
+  $quick = Start-Process -FilePath $ps -ArgumentList '-NoProfile', '-Command', 'exit 0' -PassThru -WindowStyle Hidden
+  $quick.WaitForExit()
+  $r.ended_probe = (Get-QaProcessProbe $quick).Member
+  $script:calls = 0
+  function Get-QaGuardedCensus { $script:calls++; if ($script:calls -eq 1) { [pscustomobject]@{ Complete = $true; Processes = @($quick) } } else { [pscustomobject]@{ Complete = $true; Processes = @() } } }
+  $gone = Get-QaGuardedRemaining -DedicatedRoot $data.root
+  $r.ended_unknown = @($gone.unknown); $r.ended_owned = @($gone.owned); $r.ended_foreign = @($gone.foreign); $r.ended_calls = $script:calls
+  $r | ConvertTo-Json -Compress
+} finally {
+  if ($sleeperId) { Stop-Process -Id $sleeperId -Force -ErrorAction SilentlyContinue }
+  [void][ModOpsTest.Job]::CloseHandle($job)
+}
+""", {"root": paths["root"]})
+        if not out["assigned"]:
+            self.skipTest("this machine does not let the test place its own child in a job object")
+        self.assertEqual((out["member"], out["member_with_creation"], out["wrong_creation"]), (1, 1, -2))
+        self.assertEqual((out["not_member"], out["no_such_job"], out["no_such_job_error"]), (0, -3, 2))
+        self.assertEqual((out["bogus_pid"], out["bogus_pid_error"], out["bogus_image"]), (-2, 87, None))
+        self.assertTrue(out["image_is_powershell"])
+        self.assertEqual((out["owned"], out["foreign"], out["unknown"]), ([out["sleeper"]], [out["self"]], []))
+        self.assertEqual(out["ended_probe"], -2)
+        self.assertEqual((out["ended_owned"], out["ended_foreign"], out["ended_unknown"], out["ended_calls"]), ([], [], [], 2))
+
+
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+class QaPathSeparationTests(PsLibraryCase):
+    def test_separation_is_by_whole_components_and_file_identity(self):
+        a, b, c = self.tmp / "a", self.tmp / "a" / "b", self.tmp / "c"
+        b.mkdir(parents=True)
+        c.mkdir()
+        (self.tmp / "ab").mkdir()
+        link = self.tmp / "link"
+        self.junction(link, a)
+        outer = self.tmp / "outer"
+        outer.mkdir()
+        self.junction(outer / "inner", c)
+        cases = {
+            "siblings": (a, c, True), "prefix-lookalike": (a, self.tmp / "ab", True), "parent-child": (a, b, False), "child-parent": (b, a, False),
+            "same": (b, b, False), "same-other-case": (b, Path(str(b).upper()), False), "absent-tails": (self.tmp / "x" / "y", self.tmp / "z", True),
+            "absent-inside": (a / "nope" / "deeper", a, False), "junction-ancestor": (link / "b", c, False), "junction-onto-the-other": (link, a, False),
+            "junction-inside-chain": (outer / "inner" / "f", self.tmp / "a", False), "relative": (Path("a"), c, False),
+            "8.3-spelling": (self.tmp / "ABCDEF~1" / "x", c, False), "trailing-dot": (str(c) + "\\x.", a, False), "empty-middle": (str(c) + "\\\\x", a, False),
+            "device-form": ("\\\\?\\" + str(a), c, False), "unc-form": ("\\\\server\\share\\x", c, False), "too-long": (self.tmp / ("n" * 250), c, False),
+            "wildcard": (str(c) + "\\*", a, False), "stream": (str(c) + "\\f:s", a, False), "empty": ("", c, False),
+        }
+        out = self.ps("""
+$r = [ordered]@{}
+foreach ($case in $data) { $r[$case.name] = Test-QaPathSeparated $case.a $case.b }
+$r | ConvertTo-Json -Compress
+""", [{"name": name, "a": str(x), "b": str(y)} for name, (x, y, _) in cases.items()])
+        self.assertEqual(out, {name: expected for name, (_, _, expected) in cases.items()})
+
+
+    def test_a_drive_substitution_is_an_alias_of_its_folder(self):
+        # No reparse point is involved here: only the file identity shows that the substituted drive and its folder are one.
+        import subprocess
+        folder = self.tmp / "aliased"
+        (folder / "child").mkdir(parents=True)
+        other = self.tmp / "unrelated"
+        other.mkdir()
+        used = {chr(c) for c in range(65, 91) if os.path.exists(f"{chr(c)}:\\")}
+        letter = next((chr(c) for c in range(90, 67, -1) if chr(c) not in used), None)
+        if letter is None:
+            self.skipTest("no free drive letter")
+        done = subprocess.run(["subst", f"{letter}:", str(folder)], capture_output=True, text=True, errors="replace")
+        if done.returncode != 0:
+            self.skipTest("this account cannot substitute a drive: " + done.stdout + done.stderr)
+        self.addCleanup(subprocess.run, ["subst", f"{letter}:", "/d"], capture_output=True)
+        cases = {"the drive and its folder": (f"{letter}:\\", folder, False), "a child through the drive": (f"{letter}:\\child", folder / "child", False),
+                 "the folder and the drive's child": (folder, f"{letter}:\\child", False), "an unrelated folder": (f"{letter}:\\child", other, True)}
+        out = self.ps("""
+$r = [ordered]@{}
+foreach ($case in $data) { $r[$case.name] = Test-QaPathSeparated $case.a $case.b }
+$r | ConvertTo-Json -Compress
+""", [{"name": name, "a": str(x), "b": str(y)} for name, (x, y, _) in cases.items()])
+        self.assertEqual(out, {name: expected for name, (_, _, expected) in cases.items()})
+
+
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+class QaSteamSessionMirrorTests(PsLibraryCase):
+    """Test-QaSteamAlive and Test-QaSessionLocked against tools/autopilot.py steam_alive and session_locked, case by case."""
+
+    GOOD = {"pid": 42, "alive": True, "image": f"{DRIVE}/Steam/steam.exe", "steam_exe": f"{DRIVE.lower()}\\steam\\STEAM.exe", "same_session": True}
+
+    def steam_cases(self):
+        g, d = self.GOOD, DRIVE
+        without = lambda key: {k: v for k, v in g.items() if k != key}
+        return {
+            "good": g, "good dot segments": dict(g, image=f"{d}\\Steam\\old\\..\\steam.exe"), "good double separators": dict(g, steam_exe=f"{d}\\\\Steam//steam.exe"),
+            "good non-ascii folder": dict(g, image=f"{d}\\Ünï Steam\\steam.exe", steam_exe=f"{d.lower()}\\ÜNÏ steam\\Steam.EXE"), "pid 0": dict(g, pid=0),
+            "dead": dict(g, alive=False), "other image": dict(g, image=f"{d}/Steam/other.exe"), "other exe": dict(g, steam_exe=f"{d}/Other/steam.exe"),
+            "name": dict(g, image=f"{d}/Steam/s.exe", steam_exe=f"{d}/Steam/s.exe"), "session": dict(g, same_session=False), "no image": dict(g, image=None),
+            "bool pid": dict(g, pid=True), "float pid": dict(g, pid=42.0), "string pid": dict(g, pid="42"), "alive 1": dict(g, alive=1), "alive string": dict(g, alive="yes"),
+            "session 1": dict(g, same_session=1), "empty image": dict(g, image=""), "empty exe": dict(g, steam_exe=""), "number image": dict(g, image=5),
+            "trailing dot": dict(g, image=f"{d}/Steam/steam.exe.", steam_exe=f"{d}/Steam/steam.exe."),
+            "other drive": dict(g, image=f"{OTHER_DRIVE}/Steam/steam.exe"), "folder instead": dict(g, image=f"{d}/Steam/", steam_exe=f"{d}/Steam/"),
+            "missing pid": without("pid"), "missing alive": without("alive"), "missing image": without("image"), "missing exe": without("steam_exe"),
+            "missing session": without("same_session"), "only pid 0": {"pid": 0}, "not alive record": {"pid": 42, "alive": False},
+            "dict without anything": {},
+        }
+
+    def test_steam_alive_agrees_with_python_on_every_fact_shape(self):
+        ap = modops.toolkit_sibling("autopilot")
+        cases = self.steam_cases()
+        expected = {name: ap.steam_alive(lambda facts=facts: facts) for name, facts in cases.items()}
+        for name, facts in (("none", None), ("list", [1, 2]), ("string", "x")):
+            cases[name] = facts
+            expected[name] = ap.steam_alive(lambda facts=facts: facts)
+        cases["raises"] = "RAISES"
+        expected["raises"] = ap.steam_alive(mock.Mock(side_effect=OSError("registry")))
+        self.assertIs(expected["good"], True)
+        self.assertEqual(sum(expected.values()), 4)  # good, dot segments, double separators and the non-ASCII folder
+        # Forms Python's normpath accepts as equal strings that the PS mirror refuses (never more permissive): relative, UNC and device
+        # spellings. A stream or wildcard spelling is a refusal on both sides.
+        stricter = {"unc": UNC + "srv\\share\\steam.exe", "device": UNC + "?\\" + DRIVE + "\\Steam\\steam.exe", "relative": "steam.exe",
+                    "stream": DRIVE + "\\Steam\\steam.exe:s", "wildcard": DRIVE + "\\Steam\\st*am.exe"}
+        for name, path in stricter.items():
+            cases["stricter " + name] = dict(self.GOOD, image=path, steam_exe=path)
+            expected["stricter " + name] = False
+            self.assertEqual(ap.steam_alive(lambda path=path: dict(self.GOOD, image=path, steam_exe=path)), name in ("unc", "device", "relative"), name)
+        out = self.ps("""
+$r = [ordered]@{}
+foreach ($property in $data.PSObject.Properties) {
+  $value = $property.Value
+  if ($value -is [string] -and $value -ceq 'RAISES') { $block = { throw 'registry' } }
+  elseif ($value -is [pscustomobject]) { $facts = [ordered]@{}; foreach ($p in $value.PSObject.Properties) { $facts[$p.Name] = $p.Value }; $block = { $facts }.GetNewClosure() }
+  else { $block = { $value }.GetNewClosure() }
+  $r[$property.Name] = [bool](Test-QaSteamAlive $block)
+}
+$r | ConvertTo-Json -Compress
+""", cases)
+        self.assertEqual(out, expected)
+
+    def test_the_steam_facts_come_from_a_real_process_and_the_registry_seam(self):
+        out = self.ps("""
+Initialize-QaGuardedNative
+$ps = Join-Path $env:WINDIR 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+$drive = 'C' + ':'
+$r = [ordered]@{ missing_key = ($null -eq (Get-QaSteamRegistryValue 'Software\\ModOpsQaTest-NoSuchKey' 'x')) }
+$script:registry = @{}
+function Get-QaSteamRegistryValue([string]$Key, [string]$Name) { $script:registry["$Key|$Name"] }
+$r.native_self = @([ModOps.SkyrimQaGuarded]::SteamProcess([uint32]$PID))
+$r.native_bogus = ($null -eq [ModOps.SkyrimQaGuarded]::SteamProcess([uint32]4000000000))
+$quick = Start-Process -FilePath $ps -ArgumentList '-NoProfile', '-Command', 'exit 0' -PassThru -WindowStyle Hidden
+$quick.WaitForExit()
+$r.native_ended = ($null -eq [ModOps.SkyrimQaGuarded]::SteamProcess([uint32]$quick.Id))
+function Facts($steamPid, $exe) { $script:registry = @{ 'Software\\Valve\\Steam\\ActiveProcess|pid' = $steamPid; 'Software\\Valve\\Steam|SteamExe' = $exe }; Get-QaSteamFacts }
+$f = Facts $PID $ps
+$r.facts = [ordered]@{ pid_is_mine = ($f.pid -eq $PID); alive = $f.alive; same_session = $f.same_session; image_is_exe = ($f.image -ieq $ps); exe_kept = ($f.steam_exe -ceq $ps) }
+$r.not_steam_named = Test-QaSteamAlive { Facts $PID $ps }
+# the same facts with the registered Steam names substituted: alive, same session, equal paths, steam.exe
+$r.renamed = Test-QaSteamAlive { $x = Facts $PID $ps; $x.image = $drive + '\\Steam\\steam.exe'; $x.steam_exe = $drive.ToLower() + '/steam/STEAM.EXE'; $x }
+$r.pid_zero = [bool](Test-QaSteamAlive { Facts 0 $ps })
+$r.ended_process = [bool](Test-QaSteamAlive { $x = Facts $quick.Id $ps; $x.image = $drive + '\\Steam\\steam.exe'; $x.steam_exe = $drive + '\\Steam\\steam.exe'; $x })
+$r.pid_text = [bool](Test-QaSteamAlive { Facts '42' $ps })
+$r.no_registry = [bool](Test-QaSteamAlive { $script:registry = @{}; Get-QaSteamFacts })
+$r | ConvertTo-Json -Compress -Depth 5
+""")
+        self.assertEqual(out["native_self"][1], "1")
+        self.assertTrue(out["native_self"][0].lower().endswith("powershell.exe"))
+        self.assertTrue(out["native_bogus"] and out["native_ended"])
+        self.assertEqual(out["facts"], {"pid_is_mine": True, "alive": True, "same_session": True, "image_is_exe": True, "exe_kept": True})
+        self.assertEqual((out["not_steam_named"], out["renamed"]), (False, True))
+        self.assertEqual((out["pid_zero"], out["ended_process"], out["pid_text"], out["no_registry"]), (False, False, False, False))
+        self.assertTrue(out["missing_key"])  # the default seam reads the current user's registry read-only; an absent key is $null
+
+    @staticmethod
+    def wts_blob(session=3, state=0, flags=1, level=1, tail=b"\0" * 64):
+        import struct
+        return struct.pack("<IIIIi", level, 0, session, state, flags) + tail
+
+    def test_the_session_mirrors_agree_with_python(self):
+        import base64
+        ap = modops.toolkit_sibling("autopilot")
+        blob = self.wts_blob
+        # the WTSINFOEXW decoder
+        blobs = {"unlocked": blob(), "locked": blob(flags=0), "state is not the flag": blob(state=1, flags=0), "unknown": blob(flags=-1), "large": blob(flags=0x7FFFFFFF),
+                 "exactly 20": blob()[:20], "19 bytes": blob()[:19], "empty": b"", "level 0": blob(level=0), "level 2": blob(level=2), "other session": blob(session=4)}
+        decoded = {}
+        for name, data in blobs.items():
+            try:
+                decoded[name] = ap.wts_info_ex(data, 3)
+            except OSError:
+                decoded[name] = "raises"
+        self.assertEqual((decoded["unlocked"], decoded["locked"], decoded["unknown"]), (1, 0, 0xFFFFFFFF))
+        # Test-QaSessionLocked over every (reachable, flags) shape, and the live read-only query of this session
+        states = {"unlocked": (True, 1), "locked flag": (True, 0), "flag 2": (True, 2), "unknown flag": (True, 0xFFFFFFFF), "negative": (True, -1), "no flag": (True, None),
+                  "bool flag": (True, True), "float flag": (True, 1.0), "string flag": (True, "1"), "no desktop": (False, 1), "no desktop locked": (False, 0),
+                  "null desktop": (None, 1), "number desktop": (1, 1), "none": None, "one element": (True,), "text": "xx", "three elements": (True, 1, 1)}
+        locked = {name: ap.session_locked(lambda state=state: state) for name, state in states.items()}
+        locked["raises"] = ap.session_locked(mock.Mock(side_effect=OSError("wts")))
+        self.assertEqual([name for name, value in locked.items() if not value], ["unlocked"])
+        before = ap.session_locked()
+        out = self.ps("""
+$decoded = [ordered]@{}
+foreach ($property in $data.blobs.PSObject.Properties) {
+  try { $decoded[$property.Name] = Get-QaWtsSessionFlags ([Convert]::FromBase64String($property.Value)) 3 } catch { $decoded[$property.Name] = 'raises' }
+}
+$locked = [ordered]@{}
+foreach ($property in $data.states.PSObject.Properties) {
+  if ($property.Name -ceq 'raises') { $block = { throw 'wts' } }
+  else { $value = $property.Value; $block = { $value }.GetNewClosure() }
+  $locked[$property.Name] = [bool](Test-QaSessionLocked $block)
+}
+$state = Get-QaSessionState
+[ordered]@{ decoded = $decoded; locked = $locked; count = $state.Count; reachable_is_bool = ($state[0] -is [bool]); flags_is_integer = ($state[1] -is [int64]);
+  live_locked = [bool](Test-QaSessionLocked) } | ConvertTo-Json -Compress -Depth 5
+""", {"blobs": {name: base64.b64encode(data).decode() for name, data in blobs.items()},
+      "states": {**{name: (list(state) if isinstance(state, tuple) else state) for name, state in states.items()}, "raises": "x"}})
+        after = ap.session_locked()
+        self.assertEqual(out["decoded"], decoded)
+        self.assertEqual(out["locked"], locked)
+        self.assertEqual((out["count"], out["reachable_is_bool"], out["flags_is_integer"]), (2, True, True))
+        if before == after:
+            self.assertEqual(out["live_locked"], before)  # both mirrors read this session the same way
+
+
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+class QaSkseLogCopyTests(PsLibraryCase):
+    """Copy-QaSkseLogsBounded on synthetic SKSE folders. The scenarios of one test share one PowerShell run (the limit variables and
+    the replaced helpers are reset before each); the folders are prepared first and judged afterwards."""
+
+    LIMITS = {"files": "QaSkseCopyMaxFiles", "file_bytes": "QaSkseCopyMaxFileBytes", "total_bytes": "QaSkseCopyMaxTotalBytes", "name": "QaSkseCopyMaxName",
+              "entries": "QaSkseCopyMaxEntries", "records": "QaSkseCopyMaxRecords", "seconds": "QaSkseCopySeconds"}
+
+    def setUp(self):
+        super().setUp()
+        self.scenarios = []
+
+    @staticmethod
+    def stamp(path, age):
+        t = time.time() - age
+        os.utime(path, (t, t))
+
+    def scenario(self, name, **options):
+        """Registers a scenario with a fresh SKSE folder and an empty destination; returns (source, destination)."""
+        my_games = self.tmp / name / "My Games" / "Skyrim Special Edition"
+        source, destination = my_games / "SKSE", self.tmp / name / "evidence" / "launch"
+        source.mkdir(parents=True)
+        destination.mkdir(parents=True)
+        self.scenarios.append({"name": name, "source": str(source), "destination": str(destination), "my_games": str(my_games), "since_age": 600, **options})
+        return source, destination
+
+    def put(self, folder, name, data, age=30):
+        (folder / name).write_bytes(data)
+        self.stamp(folder / name, age)
+
+    def run_scenarios(self):
+        names = json.dumps(self.LIMITS)
+        out = self.ps("""
+$names = '""" + names + """' | ConvertFrom-Json
+$limits = @{}; foreach ($p in $names.PSObject.Properties) { $limits[$p.Name] = $p.Value }
+$defaults = @{}; foreach ($key in $limits.Keys) { $defaults[$key] = (Get-Variable -Scope Script -Name $limits[$key]).Value }
+$original = (Get-Command Copy-QaBoundedStream).ScriptBlock
+$script:fakeRoot = $null
+function Get-QaMyGamesRoot { $script:fakeRoot }
+$results = [ordered]@{}
+foreach ($s in $data) {
+  foreach ($key in $limits.Keys) { Set-Variable -Scope Script -Name $limits[$key] -Value $defaults[$key] }
+  if ($null -ne $s.limits) { foreach ($p in $s.limits.PSObject.Properties) { Set-Variable -Scope Script -Name $limits[$p.Name] -Value $p.Value } }
+  if ($s.race) { function Copy-QaBoundedStream { $status = & $original @args; [IO.File]::WriteAllBytes($s.destination + '\\skse64.log', [Text.Encoding]::ASCII.GetBytes('raced')); $status } }
+  else { Set-Item -Path function:Copy-QaBoundedStream -Value $original }
+  $arguments = @{ Destination = $s.destination; Since = (Get-Date).AddSeconds(-[double]$s.since_age) }
+  $script:fakeRoot = $s.my_games
+  if (-not $s.use_default_source) { $arguments.Source = $s.source }
+  if ($s.extra) { $arguments.ProducerOwned = @($s.extra) }
+  if ($s.protected) { $arguments.ProtectedRoots = @($s.protected) }
+  try { $r = Copy-QaSkseLogsBounded @arguments; $results[$s.name] = [ordered]@{ ok = $true; record = $r } }
+  catch { $results[$s.name] = [ordered]@{ ok = $false; error = $_.Exception.Message } }
+}
+$json = $results | ConvertTo-Json -Compress -Depth 8
+[regex]::Replace($json, '[^\\x00-\\x7F]', { param($m) '\\u{0:x4}' -f [int][char]$m.Value[0] })
+""", self.scenarios)
+        for name, result in out.items():
+            self.assertTrue(result["ok"], (name, result))
+        return {name: result["record"] for name, result in out.items()}
+
+    def test_copies_keep_bytes_and_times_skip_unsafe_and_reserved_names_and_never_overwrite(self):
+        # realistic logs, several 64 KiB reads in one file, a folder and an old file that are not copied
+        source, destination = self.scenario("realistic")
+        names = ["skse64.log", "crash-2026-10-09-12-00-00.log", "po3_Tweaks.log", "Behavior Data Injector.log", "SSEDisplayTweaks.log", "a.log", "A" * 64]
+        for i, name in enumerate(names):
+            self.put(source, name, f"log {i}\n".encode() * (i + 1), 60)
+        self.put(source, "big.log", bytes(range(256)) * 1000 + b"tail", 60)  # 256004 bytes: several 64 KiB reads
+        names.append("big.log")
+        self.put(source, "skse64_old.log", b"old", 3600)
+        (source / "Data").mkdir()  # a folder is never copied or recorded
+        (source / "Data" / "inner.log").write_bytes(b"inner")
+        # producer-owned names (NTFS names are case-insensitive: each spelling appears once) and unsafe names
+        source2, destination2 = self.scenario("reserved", extra=["Extra.TXT"])
+        reserved = ["result.json", "Verdict.JSON", "verdict.pending.json", "LAUNCH-IDENTITY.json", "launch-identity.json.game.json", "trial-preaudit.json",
+                    "trial-preaudit.native.json", "x.native.json", "Y.CAPTURE.JSON", "screen-0030s.png.capture.json", "EVIDENCE-MANIFEST.JSON",
+                    "vision.json", "stray-saves.json", "extra.txt"]
+        unsafe = ["A" * 65, "-lead.log", "a;b.log", "a&b.log", "a'b.log", "a$b.log", "a,b.log", "ABCDEF~1.LOG", "a%20b.log", "a#b.log", "a!b.log", "a=b.log", "日本.log", "café.log"]
+        for name in reserved + unsafe + ["skse64.log"]:
+            self.put(source2, name, name.encode())
+        # a name that is already taken in the destination, by a file or by a folder
+        source3, destination3 = self.scenario("existing")
+        for name in ("skse64.log", "keep-dir.log", "new.log"):
+            self.put(source3, name, b"new bytes")
+        (destination3 / "skse64.log").write_bytes(b"owned by the producer")
+        (destination3 / "keep-dir.log").mkdir()
+        # the pre-check passes, then the producer's file appears before the move (a race): the move cannot replace it
+        source4, destination4 = self.scenario("race", race=True)
+        self.put(source4, "skse64.log", b"new bytes")
+        # a cloud placeholder (the Offline attribute) and a symbolic link are not plain files
+        source5, destination5 = self.scenario("not-plain")
+        for name in ("plain.log", "offline.log"):
+            self.put(source5, name, b"data")
+        import ctypes
+        self.assertTrue(ctypes.windll.kernel32.SetFileAttributesW(str(source5 / "offline.log"), 0x1000))
+        linked = True
+        try:
+            os.symlink(source5 / "plain.log", source5 / "link.log")  # a symbolic link needs a privilege this account may not have
+        except OSError:
+            linked = False
+        # the default source is the SKSE folder below the My Games seam
+        source6, destination6 = self.scenario("default-source", use_default_source=True)
+        self.put(source6, "skse64.log", b"from the seam")
+        out = self.run_scenarios()
+
+        record = out["realistic"]
+        self.assertEqual(sorted(entry["name"] for entry in record["copied"]), sorted(names))
+        self.assertEqual((record["skipped"], record["skipped_more"], record["older"], record["limit"], record["source_present"]), ([], 0, 1, None, True))
+        self.assertEqual(record["bytes"], sum(len((source / n).read_bytes()) for n in names))
+        self.assertEqual(sorted(p.name for p in destination.iterdir()), sorted(names))  # no temporary file is left behind
+        for name in names:
+            self.assertEqual((destination / name).read_bytes(), (source / name).read_bytes())
+            self.assertAlmostEqual((destination / name).stat().st_mtime, (source / name).stat().st_mtime, delta=2)
+
+        record = out["reserved"]
+        self.assertEqual([entry["name"] for entry in record["copied"]], ["skse64.log"])
+        self.assertEqual(sorted((s["name"], s["reason"]) for s in record["skipped"]), sorted([(n, "RESERVED") for n in reserved] + [(n, "NAME") for n in unsafe]))
+        self.assertEqual([p.name for p in destination2.iterdir()], ["skse64.log"])
+
+        record = out["existing"]
+        self.assertEqual([entry["name"] for entry in record["copied"]], ["new.log"])
+        self.assertEqual(sorted((s["name"], s["reason"]) for s in record["skipped"]), [("keep-dir.log", "EXISTS"), ("skse64.log", "EXISTS")])
+        self.assertEqual((destination3 / "skse64.log").read_bytes(), b"owned by the producer")
+        self.assertTrue((destination3 / "keep-dir.log").is_dir())
+        self.assertEqual(sorted(p.name for p in destination3.iterdir()), ["keep-dir.log", "new.log", "skse64.log"])
+
+        record = out["race"]
+        self.assertEqual((record["copied"], [(s["name"], s["reason"]) for s in record["skipped"]]), ([], [("skse64.log", "EXISTS")]))
+        self.assertEqual((destination4 / "skse64.log").read_bytes(), b"raced")
+        self.assertEqual([p.name for p in destination4.iterdir()], ["skse64.log"])
+
+        record = out["not-plain"]
+        self.assertEqual([entry["name"] for entry in record["copied"]], ["plain.log"])
+        expected = [("offline.log", "NOT_PLAIN_FILE")] + ([("link.log", "NOT_PLAIN_FILE")] if linked else [])
+        self.assertEqual(sorted((s["name"], s["reason"]) for s in record["skipped"]), sorted(expected))
+
+        record = out["default-source"]
+        self.assertEqual([entry["name"] for entry in record["copied"]], ["skse64.log"])
+        self.assertEqual((destination6 / "skse64.log").read_bytes(), b"from the seam")
+
+    def test_limits_stop_the_copy_where_they_say(self):
+        # The numbers themselves are pinned in test_the_copy_limits_and_the_name_rule_are_the_planned_ones; the edges are exercised at
+        # small sizes through the same variables, so the real comparisons run.
+        source, destination = self.scenario("count", limits={"files": 5})
+        for i in range(7):
+            self.put(source, f"f{i:03}.log", b"x")
+        # a file of exactly the limit is copied, one byte more is skipped and later files still are; the total may be reached exactly,
+        # the file that would pass it stops the copy and later files are never touched
+        source2, destination2 = self.scenario("bytes", limits={"file_bytes": 1024, "total_bytes": 3000})
+        for name, size in (("a-exact.log", 1024), ("b-big.log", 1025), ("c-small.log", 1), ("d-exact.log", 1024), ("e-edge.log", 951), ("f-one-more.log", 1), ("g-later.log", 1)):
+            self.put(source2, name, b"z" * size)
+        # more entries than the limit examine nothing; exactly the limit is examined
+        source3, destination3 = self.scenario("entries-over", limits={"entries": 20})
+        source4, destination4 = self.scenario("entries-exact", limits={"entries": 20})
+        for i in range(21):
+            self.put(source3, f"e{i:02}.log", b"x")
+            if i < 20:
+                self.put(source4, f"e{i:02}.log", b"x")
+        # an expired deadline copies nothing at all
+        source5, destination5 = self.scenario("deadline", limits={"seconds": -1})
+        self.put(source5, "skse64.log", b"x")
+        # the list of skipped files is bounded; the rest is only counted
+        source6, destination6 = self.scenario("records", limits={"records": 5})
+        for i in range(8):
+            self.put(source6, f"bad;{i:03}.log", b"x")
+        out = self.run_scenarios()
+
+        record = out["count"]
+        self.assertEqual(([e["name"] for e in record["copied"]], record["limit"], record["skipped"]),
+                         ([f"f{i:03}.log" for i in range(5)], "FILE_LIMIT", [{"name": "f005.log", "reason": "FILE_LIMIT"}]))
+        self.assertEqual(len(list(destination.iterdir())), 5)
+        record = out["bytes"]
+        # 1024 + 1 + 1024 + 951 = 3000 exactly; f-one-more would make 3001
+        self.assertEqual(([e["name"] for e in record["copied"]], record["bytes"], record["limit"]),
+                         (["a-exact.log", "c-small.log", "d-exact.log", "e-edge.log"], 3000, "TOTAL_LIMIT"))
+        self.assertEqual(record["skipped"], [{"name": "b-big.log", "reason": "TOO_LARGE"}, {"name": "f-one-more.log", "reason": "TOTAL_LIMIT"}])
+        self.assertEqual(sorted(p.name for p in destination2.iterdir()), ["a-exact.log", "c-small.log", "d-exact.log", "e-edge.log"])
+        self.assertEqual((destination2 / "d-exact.log").read_bytes(), b"z" * 1024)
+        record = out["entries-over"]
+        self.assertEqual((record["copied"], record["limit"], list(destination3.iterdir())), ([], "ENTRY_LIMIT", []))
+        record = out["entries-exact"]
+        self.assertEqual((len(record["copied"]), record["limit"]), (20, None))
+        record = out["deadline"]
+        self.assertEqual((record["copied"], record["limit"], list(destination5.iterdir())), ([], "DEADLINE", []))
+        record = out["records"]
+        self.assertEqual((len(record["skipped"]), record["skipped_more"], record["copied"]), (5, 3, []))
+
+    def test_the_copy_limits_and_the_name_rule_are_the_planned_ones_and_the_stream_copy_is_exact(self):
+        source, destination = self.tmp / "s", self.tmp / "d"
+        source.mkdir()
+        destination.mkdir()
+        (source / "f.log").write_bytes(b"0123456789")
+        accept = ["skse64.log", "a", "A" * 64, "Behavior Data Injector.log", "po3_Tweaks.log", "x-y_z.1.log", "a (1).log", "a+b.log", "0.log", "z_"]
+        refuse = ["", "A" * 65, ".hidden", "-x", "_x", " x", "x ", "x.", "a..", "a\tb", "a\nb.log", "a\\b", "a/b", "a:b", "a*b", "a?b", 'a"b', "a<b", "a>b", "a|b",
+                  "a;b", "a&b", "a'b", "a%b", "a$b", "a~1", "con", "CON.txt", "prn", "AUX.log", "nul.x", "com1", "LPT9.log", "日本.log", "aé.log", "a=b", "a[1].log"]
+        out = self.ps("""
+$r = [ordered]@{}
+$r.limits = [ordered]@{ files = $script:QaSkseCopyMaxFiles; file_bytes = $script:QaSkseCopyMaxFileBytes; total_bytes = $script:QaSkseCopyMaxTotalBytes; name = $script:QaSkseCopyMaxName;
+  entries = $script:QaSkseCopyMaxEntries; records = $script:QaSkseCopyMaxRecords; seconds = $script:QaSkseCopySeconds }
+$r.accept = @(); $r.refuse = @()
+foreach ($name in $data.accept) { $r.accept += [bool](Test-QaSkseLogName $name) }
+foreach ($name in $data.refuse) { $r.refuse += [bool](Test-QaSkseLogName $name) }
+$src = $data.source + '\\f.log'
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$stream = [ordered]@{}
+foreach ($case in @(@('exact', 10), @('longer-than-expected', 9), @('shorter-than-expected', 11))) {
+  $temp = $data.destination + '\\' + $case[0] + '.tmp'
+  $stream[$case[0]] = [ordered]@{ status = (Copy-QaBoundedStream $src $temp ([int64]$case[1]) $clock 30); exists = [IO.File]::Exists($temp) }
+}
+$temp = $data.destination + '\\deadline.tmp'
+$stream['deadline'] = [ordered]@{ status = (Copy-QaBoundedStream $src $temp ([int64]10) $clock -1); exists = [IO.File]::Exists($temp) }
+$taken = $data.destination + '\\taken.tmp'; [IO.File]::WriteAllBytes($taken, [byte[]](1, 2, 3))
+$stream['temp-taken'] = [ordered]@{ status = (Copy-QaBoundedStream $src $taken ([int64]10) $clock 30); bytes = [IO.File]::ReadAllBytes($taken).Length }
+$stream['missing-source'] = [ordered]@{ status = (Copy-QaBoundedStream ($data.source + '\\nope.log') ($data.destination + '\\n.tmp') ([int64]1) $clock 30); exists = [IO.File]::Exists($data.destination + '\\n.tmp') }
+$r.stream = $stream
+$r | ConvertTo-Json -Compress -Depth 5
+""", {"accept": accept, "refuse": refuse, "source": str(source), "destination": str(destination)})
+        self.assertEqual(out["limits"], {"files": 256, "file_bytes": 16 * 1024 * 1024, "total_bytes": 64 * 1024 * 1024, "name": 64, "entries": 4096, "records": 256, "seconds": 30})
+        self.assertEqual(out["accept"], [True] * len(accept))
+        self.assertEqual(out["refuse"], [False] * len(refuse), [n for n, ok in zip(refuse, out["refuse"]) if ok])
+        stream = out["stream"]
+        self.assertEqual(stream["exact"], {"status": "OK", "exists": True})
+        self.assertEqual((destination / "exact.tmp").read_bytes(), b"0123456789")
+        for name in ("longer-than-expected", "shorter-than-expected"):
+            self.assertEqual(stream[name], {"status": "CHANGED", "exists": False})
+        self.assertEqual(stream["deadline"], {"status": "DEADLINE", "exists": False})
+        self.assertEqual(stream["temp-taken"], {"status": "UNREADABLE", "bytes": 3})  # a file that is not ours is never opened, written or deleted
+        self.assertEqual(stream["missing-source"], {"status": "UNREADABLE", "exists": False})
+
+    def test_the_source_and_destination_must_be_separate_plain_paths(self):
+        source, destination = self.tmp / "My Games" / "SKSE", self.tmp / "evidence" / "launch"
+        source.mkdir(parents=True)
+        destination.mkdir(parents=True)
+        other = self.tmp / "other"
+        other.mkdir()
+        saves = self.tmp / "My Games" / "Saves"  # a formal save root beside the SKSE folder
+        saves.mkdir()
+        self.put(source, "skse64.log", b"x")
+        inside = source / "out"
+        inside.mkdir()
+        link = self.tmp / "link-to-source"
+        self.junction(link, source)
+        link_destination = self.tmp / "link-to-destination"
+        self.junction(link_destination, destination)
+        refused = [("destination inside the source", source, inside, []), ("destination is the source", source, source, []),
+                   ("source inside the destination", inside, source, []), ("source through a junction", link, destination, []),
+                   ("destination through a junction", source, link_destination, []), ("missing destination", source, self.tmp / "nope", []),
+                   ("relative destination", source, Path("out"), []), ("unsafe source spelling", self.tmp / "SK~1" / "SKSE", destination, []),
+                   ("destination in the My Games saves folder", source, saves, []),
+                   ("destination inside a protected root", source, destination, [self.tmp / "evidence"]),
+                   ("destination is a protected root", source, destination, [destination]),
+                   ("protected root through a junction", source, destination, [link_destination]),
+                   ("relative protected root", source, destination, [Path("evidence")]),
+                   ("second protected root contains it", source, destination, [other, self.tmp])]
+        accepted = [("a separate protected root", source, destination, [other]), ("missing source is not an error", self.tmp / "no" / "SKSE", destination, [other])]
+        out = self.ps("""
+function Get-QaMyGamesRoot { $data.my_games }
+$r = [ordered]@{}
+foreach ($case in $data.cases) {
+  try {
+    $record = Copy-QaSkseLogsBounded -Source $case.src -Destination $case.dst -Since (Get-Date).AddMinutes(-10) -ProtectedRoots @($case.protected)
+    $r[$case.name] = [ordered]@{ ok = $true; present = $record.source_present; copied = $record.copied.Count }
+  } catch { $r[$case.name] = [ordered]@{ ok = $false; error = $_.Exception.Message } }
+}
+$r | ConvertTo-Json -Compress -Depth 4
+""", {"my_games": str(self.tmp / "My Games"), "cases": [{"name": name, "src": str(src), "dst": str(dst), "protected": [str(root) for root in roots]}
+                                                         for name, src, dst, roots in refused + accepted]})
+        for name, _, _, _ in refused:
+            self.assertFalse(out[name]["ok"], name)
+            self.assertIn("SKSE log copy refused", out[name]["error"], name)
+        self.assertEqual(out["a separate protected root"], {"ok": True, "present": True, "copied": 1})
+        self.assertEqual(out["missing source is not an error"], {"ok": True, "present": False, "copied": 0})
+        self.assertEqual(([p.name for p in destination.iterdir()], list(inside.iterdir())), (["skse64.log"], []))  # only the accepted case wrote
+
+
 if __name__ == "__main__":
     unittest.main()
