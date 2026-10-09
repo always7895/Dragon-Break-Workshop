@@ -23,7 +23,12 @@ DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
 # PLAN-R3 (autonomy-s1b-20261007): v2 replaces v1; retain the authoritative literal comparison and CI pin.
 # Owner approval of the S0 amendment (2026-10-08, autonomy-programme-20261006/OWNER-APPROVAL-S0.md) binds
 # owner_amendment.sha256 to the committed AGENTS.md section; nothing else in the literal changes.
-DEFAULT_SHA256 = "cf28ceecc52de6709f45b15391e567f332c56f63981329be7d4f63be8542cb8e"
+# S5a-0b (private-evidence/reviews/autonomy-s5a-20261009/PLAN-S5a-R4.md 0b.3): schema v3 changes that literal in exactly two places, the schema
+# string and the new top-level key observed_launch_exemption_rule_sha256, which stays null until the owner binds exemption rule v1 (QS4).
+DEFAULT_SHA256 = "967a9f25a4b2b3fe4c390f8663d0946ee75487041beafaecd2088501e65a072c"
+V3_SCHEMA_EDIT = (b'"schema": "modops.autonomy-policy.v2",', b'"schema": "modops.autonomy-policy.v3",')
+V3_KEY_ANCHOR = b'                 "observed_launch": false, "localization_admission": false},\n'
+V3_KEY_LINE = b'  "observed_launch_exemption_rule_sha256": null,\n'
 AMENDMENT_SHA256 = "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd442a85b5"
 # The literal consent statements of PLAN-R5 P3-5 (S1 code review P3-2); an edit makes recorded consents stale.
 STATEMENT_SHA256 = {
@@ -82,7 +87,11 @@ class PolicyTests(TempCase):
             unset = b'"owner_amendment": {"heading": "## Autonomy amendment", "sha256": null}'
             self.assertEqual(literal.count(unset), 1)
             bound = unset.replace(b"null", b'"' + AMENDMENT_SHA256.encode() + b'"')
-            self.assertEqual(DEFAULT, literal.replace(unset, bound))
+            v2 = literal.replace(unset, bound)
+            for old in (V3_SCHEMA_EDIT[0], V3_KEY_ANCHOR):
+                self.assertEqual(v2.count(old), 1)
+            v3 = v2.replace(*V3_SCHEMA_EDIT).replace(V3_KEY_ANCHOR, V3_KEY_ANCHOR + V3_KEY_LINE)
+            self.assertEqual(DEFAULT, v3)
         self.assertEqual(sha(DEFAULT), DEFAULT_SHA256)
         self.assertNotIn(b"\r", DEFAULT)
         self.assertFalse(DEFAULT.startswith(b"\xef\xbb\xbf"))
@@ -91,6 +100,9 @@ class PolicyTests(TempCase):
         self.assertEqual(raw, DEFAULT)
         self.assertFalse(any(p["code_paths"].values()))
         self.assertEqual(p["owner_amendment"]["sha256"], AMENDMENT_SHA256)
+        self.assertEqual(p["schema"], "modops.autonomy-policy.v3")
+        self.assertIn("observed_launch_exemption_rule_sha256", p)
+        self.assertIsNone(p["observed_launch_exemption_rule_sha256"])  # nothing is enabled: a null key makes Table P row P1 refuse
         agents = ROOT / "AGENTS.md"
         if agents.is_file():
             # Same section rule as autonomy.developer_layer, over the working-tree file.
@@ -133,8 +145,9 @@ class PolicyTests(TempCase):
 
     def test_each_field_family_refusals(self):
         cases = {
-            # PLAN-R3: the never-enabled v1 is now superseded, v2 is the only accepted schema.
-            ("schema",): [None, "modops.autonomy-policy.v1"],
+            # PLAN-R3: the never-enabled v1 is now superseded; S5a-0b: v2 is superseded too, v3 is the only accepted schema.
+            ("schema",): [None, "modops.autonomy-policy.v1", "modops.autonomy-policy.v2"],
+            ("observed_launch_exemption_rule_sha256",): [True, False, 0, 1, "", "A" * 64, "a" * 63, "a" * 65, "a" * 64 + "\n", [], {}, "g" * 64],
             ("owner_amendment", "heading"): [None, "## ", "## " + "x" * 118, "## x\n", "## x\r", "# x"],
             ("owner_amendment", "sha256"): [True, "A" * 64, "a" * 63, "a" * 64 + "\n"],
             ("rights", "spdx"): [[], {"MIT": "EXCLUDE"}, {"MIT": True}, {"": "ALLOW"},
@@ -233,6 +246,26 @@ class PolicyTests(TempCase):
         p = policy()
         p["acquisition"]["native_code_allowlist"] = [{"source": "github", "id": "Owner/Repo.x_-"}, {"source": "nexus", "id": "mod:1"}]
         a.load_policy(self.put(p))
+
+    def test_v3_exemption_rule_key_is_required_closed_and_null_or_lowercase_hex(self):
+        p = policy()
+        self.assertIsNone(p["observed_launch_exemption_rule_sha256"])
+        a.load_policy(self.put(p))
+        p["observed_launch_exemption_rule_sha256"] = "a" * 64
+        a.load_policy(self.put(p))  # the owner binds a rule at QS4 by committing exactly this change
+        p = policy()
+        del p["observed_launch_exemption_rule_sha256"]
+        self.refuse(p)  # a v2-shaped document is never accepted as v3
+        p["schema"] = "modops.autonomy-policy.v2"
+        with self.assertRaisesRegex(a.AutonomyPolicyError, "schema v2 superseded"):
+            a.load_policy(self.put(p))
+        p = policy()
+        p["schema"] = "modops.autonomy-policy.v2"
+        with self.assertRaisesRegex(a.AutonomyPolicyError, "schema v2 superseded"):
+            a.load_policy(self.put(p))
+        self.assertEqual(a.POLICY_SCHEMA, "modops.autonomy-policy.v3")
+        for name in a.CODE_CONSENTS:  # the key enables nothing: every code path stays false in the shipped policy
+            self.assertFalse(policy()["code_paths"][name])
 
     def test_v1_superseded_message_and_required_scan(self):
         p = policy()

@@ -11040,6 +11040,320 @@ def cmd_dedicated_instance(args):
         raise ModopsError(f["code"], f"{f['row']}: {f['detail']}")
 
 
+# ---------------------------------------------------------------- exemption rule v1, coverage mirror and exempt set (S5a-0b)
+# Read-only and OFF: nothing here writes a marker, a consent or a save, and nothing launches. Table P (tools/autopilot.py) calls these only
+# for a run that asked for an observed launch, and only after the policy and the user's consent enabled that path.
+
+EXEMPTION_RULE_SHA256 = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
+EXEMPTION_RULE_RELATIVE = ("docs", "development", "dedicated-instance-exemption.md")
+EXEMPTION_RULE_LIMIT = 1 << 20
+EXEMPT_MAX = 256
+EXEMPT_RECEIPT_LIMIT = 16 << 20
+EXEMPT_RECEIPT_TOTAL = 64 << 20
+EXEMPT_PROFILE = re.compile(r"(?P<trial>.+) -nm-(?P<iid>[0-9a-f]{12})", re.S)
+QA_PATH_LIMIT = 240
+QA_CLOUD_ATTRIBUTES = 0x1000 | 0x40000 | 0x400000  # OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS (autopilot.formal_safe)
+QA_DOCUMENTS_ID = "FDD39AD0-238F-46AF-ADB4-6C85480369C7"  # FOLDERID_Documents
+COVERAGE_PATH_CODE, COVERAGE_GAP_CODE = "RUNTIME_PATH_NOT_PLAIN", "RUNTIME_COVERAGE_UNCOVERED"
+
+
+def exemption_rule_digest(root) -> str:
+    """SHA256 of the exemption rule document under a toolkit root (a plain, single-link file of at most 1 MiB). Raises OSError or ValueError."""
+    return hashlib.sha256(_dedicated_plain_file(Path(root).joinpath(*EXEMPTION_RULE_RELATIVE), EXEMPTION_RULE_LIMIT)).hexdigest()
+
+
+def qa_safe_name(name) -> bool:
+    """Mirror of Test-QaTrialSafeName (scripts/runtime/Invoke-QaLaunch.ps1)."""
+    if not isinstance(name, str) or not name or name != name.strip() or name.endswith(".") or name in (".", ".."):
+        return False
+    if re.search(r'[\x00-\x1f\\/:*?"<>|]', name):
+        return False
+    return re.fullmatch(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", name, re.I | re.S) is None
+
+
+def qa_device(letter) -> str:
+    """Mirror of Get-QaTrialDriveDevice: the \\Device\\HarddiskVolume<n> the FIXED drive `letter` maps to. SUBST, network, removable, multi-mapped
+    and unreadable drives raise ValueError. The device mapping is read fresh on every call."""
+    if os.name != "nt" or not isinstance(letter, str) or not re.fullmatch(r"[A-Za-z]", letter):
+        raise ValueError("DRIVE_UNSUPPORTED")
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.QueryDosDeviceW.argtypes, kernel.QueryDosDeviceW.restype = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32], ctypes.c_uint32
+    kernel.GetDriveTypeW.argtypes, kernel.GetDriveTypeW.restype = [ctypes.c_wchar_p], ctypes.c_uint
+    drive = letter.upper() + ":"
+    buffer = ctypes.create_unicode_buffer(4096)
+    length = kernel.QueryDosDeviceW(drive, buffer, 4096)
+    maps = [m for m in buffer[:length].split("\0") if m] if length else []
+    if len(maps) != 1 or not re.fullmatch(r"\\Device\\HarddiskVolume[0-9]+", maps[0]):
+        raise ValueError("DRIVE_NOT_A_PLAIN_VOLUME")
+    if kernel.GetDriveTypeW(drive + "\\") != 3:
+        raise ValueError("DRIVE_NOT_FIXED")
+    return maps[0]
+
+
+def qa_full_path(text, *, device: bool = True) -> str:
+    """Mirror of Get-QaTrialFullPath: the normalized absolute local drive path of `text`, or ValueError(<ENUM>). It refuses empty, NUL, UNC and
+    device paths, empty components, components with a colon or a trailing dot or space, ~digit short names, device and wildcard names,
+    paths over 240 characters and (with `device`) any drive that is not one fixed plain volume."""
+    import ntpath
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("EMPTY")
+    if "\0" in text:
+        raise ValueError("NUL")
+    if text.startswith(("\\\\", "//")):
+        raise ValueError("NOT_LOCAL_DRIVE")
+    parts = re.split(r"[\\/]", text)
+    for i, part in enumerate(parts):
+        if part in (".", ".."):
+            continue
+        if part == "":
+            if 0 < i == len(parts) - 1:
+                continue
+            raise ValueError("EMPTY_COMPONENT")
+        if i == 0 and re.fullmatch(r"[A-Za-z]:", part):
+            continue
+        if ":" in part or part.endswith((".", " ")):
+            raise ValueError("AMBIGUOUS_COMPONENT")
+    if not re.match(r"[A-Za-z]:[\\/]", text):
+        raise ValueError("NOT_ABSOLUTE")
+    full = ntpath.normpath(text)
+    if len(full) > 3:
+        full = full.rstrip("\\")
+    if not re.fullmatch(r"[A-Za-z]:\\.*", full, re.S) or full.find(":", 2) >= 0:
+        raise ValueError("NOT_LOCAL_DRIVE")
+    if len(full) > QA_PATH_LIMIT:
+        raise ValueError("TOO_LONG")
+    for part in full[3:].split("\\") if len(full) > 3 else ():
+        if not qa_safe_name(part) or re.search(r"~[0-9]", part):
+            raise ValueError("AMBIGUOUS_COMPONENT")
+    if device:
+        qa_device(full[0])
+    return full
+
+
+def qa_device_key(full: str) -> str:
+    """Comparison key only (Get-QaTrialDeviceKey): the device plus the validated suffix, so two letters of one device compare equal."""
+    return qa_device(full[0]) + full[2:]
+
+
+def qa_under(path_key: str, root_key: str) -> bool:
+    """Equal to or below the root, separator-aware and case-insensitive (Test-QaTrialUnder)."""
+    p, r = path_key.rstrip("\\").lower(), root_key.rstrip("\\").lower()
+    return p == r or p.startswith(r + "\\")
+
+
+def qa_plain_problem(path):
+    """Mirror of Assert-QaTrialPlainPath, plus cloud placeholders: None, or a reason ENUM when the path or an existing ancestor is a reparse
+    point or cloud placeholder, or its metadata cannot be read. Only a missing node counts as absent."""
+    node = Path(path)
+    for current in (node, *node.parents):
+        try:
+            st = os.lstat(win_long(current))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError):
+            return "METADATA_UNREADABLE"
+        if _acq_is_link(st):
+            return "REPARSE_POINT"
+        if getattr(st, "st_file_attributes", 0) & QA_CLOUD_ATTRIBUTES:
+            return "CLOUD_PLACEHOLDER"
+    return None
+
+
+def qa_documents_dir() -> Path:
+    """MyDocuments as Windows knows it (SHGetKnownFolderPath(FOLDERID_Documents), no environment fallback). ValueError when unresolved."""
+    folder = toolkit_sibling("autonomy")._known_folder(QA_DOCUMENTS_ID)
+    if folder is None or not folder.is_absolute():
+        raise ValueError("DOCUMENTS_UNRESOLVED")
+    return folder
+
+
+def _qa_listing(folder, tick=None):
+    """[(name, is_dir)] of the immediate entries of `folder` (an absent folder lists nothing); bounded by DEDICATED_MAX_ENTRIES."""
+    try:
+        with os.scandir(win_long(folder)) as it:
+            rows = []
+            for entry in it:
+                if tick is not None:
+                    tick()
+                if len(rows) >= DEDICATED_MAX_ENTRIES:
+                    raise ValueError("TOO_MANY_ENTRIES")
+                rows.append((entry.name, entry.is_dir(follow_symlinks=False) or (_acq_is_link(entry.stat(follow_symlinks=False)) and os.path.isdir(entry.path))))
+            return sorted(rows)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def _qa_is_dir(path) -> bool:
+    try:
+        return stat.S_ISDIR(os.stat(win_long(path)).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+def _qa_settings_local_saves(raw: bytes) -> bool:
+    """True when the profile's settings.ini has [General] LocalSaves=true (last entry wins; anything unparseable is false)."""
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeError:
+        return False
+    section, value = "", None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in ";#":
+            continue
+        head = re.fullmatch(r"\[(.*)\]", line)
+        if head:
+            section = head[1].strip().casefold()
+        elif section == "general" and "=" in line:
+            key, _, rest = line.partition("=")
+            if key.strip().casefold() == "localsaves":
+                value = rest.strip().casefold()
+    return value == "true"
+
+
+def exempt_set(target, baseline_roots, trial_folder, *, tick=None) -> dict:
+    """The profiles of the dedicated instance whose saves folder exemption rule v1 (docs/development/dedicated-instance-exemption.md) lets the
+    launch preflight leave out of the formal-save baseline's coverage. Read-only; `trial_folder` (None when it does not exist yet) is the
+    profile being launched, never exempt. Returns {"exempt": [{profile, receipt, receipt_sha256, dir_id:[dec, dec]}] sorted by profile,
+    "problem": None | {"reason": "EXEMPT_LIMIT"}}. Every clause that fails leaves that profile out (and so uncovered); clause 1 and the
+    launcher-written marker are checked here again, so the rule can never apply elsewhere."""
+    target, tick = Path(os.path.abspath(str(target))), tick or (lambda: None)
+    empty = {"exempt": [], "problem": None}
+    try:
+        roots = [Path(r) for r in baseline_roots]
+        if (dedicated_check(target, only={"P3", "P4", "P8"})["ok"] is not True or dedicated_overlap(target, DEFAULT_MO2)
+                or any(dedicated_overlap(target, r) for r in roots)):
+            return empty  # clause 1, and a valid launcher-written marker of the configured dedicated instance
+        rules = load_rules()
+        owner = {rules[k].casefold() for k in ("formal_profile", "qa_profile") if isinstance(rules.get(k), str) and rules[k]}
+        keys = [qa_device_key(qa_full_path(str(r))) for r in roots]
+        profiles = _qa_listing(target / "profiles", tick)
+    except (ModopsError, OSError, ValueError, UnicodeError, KeyError, TypeError):
+        return empty
+    found, total = [], 0
+
+    def prove(name, match, folder, raw):
+        """The exempt row of profile `name` when clauses 2 to 4 hold for the receipt bytes `raw`, else None."""
+        doc = _dedicated_json(raw)
+        iid = match["iid"]
+        if (not isinstance(doc, dict) or not isinstance(doc.get("catalogue"), dict) or not isinstance(doc.get("review"), dict)
+                or doc["catalogue"].get("qualification") != "automated-policy" or doc["review"].get("kind") != "automated-policy"
+                or doc["review"].get("trial_only") is not True or audit_receipt_problem(doc, target, iid, allow_automated=True) is not None
+                or doc["trial"] != match["trial"] or doc["profile"]["name"] != name or doc["profile"]["dir_id"] != ni_file_id(folder)
+                or not _qa_settings_local_saves(_dedicated_plain_file(folder / "settings.ini", 1 << 20))):
+            return None
+        identity = ni_file_id(folder)
+        return {"profile": name, "receipt": f"modops/new-installs/{iid}/receipt.json", "receipt_sha256": hashlib.sha256(raw).hexdigest(),
+                "dir_id": [str(identity[0]), str(identity[1])]}
+    for name, is_dir in profiles:
+        tick()
+        try:
+            folder = target / "profiles" / name
+            if not is_dir or name == trial_folder or name.casefold() in owner or not _qa_is_dir(folder / "saves"):
+                continue
+            if any(qa_under(qa_device_key(qa_full_path(str(folder / "saves"))), key) for key in keys):
+                continue  # clause 5: a baseline root covers it, so there is nothing to exempt
+            match = EXEMPT_PROFILE.fullmatch(name)
+            if match is None:
+                continue
+            raw = _dedicated_plain_file(target.joinpath("modops", "new-installs", match["iid"], "receipt.json"), EXEMPT_RECEIPT_LIMIT)
+            total += len(raw)
+            if total > EXEMPT_RECEIPT_TOTAL:
+                return {"exempt": [], "problem": {"reason": "EXEMPT_LIMIT"}}
+            row = prove(name, match, folder, raw)
+        except (ModopsError, OSError, ValueError, UnicodeError, KeyError, TypeError):
+            continue  # a profile whose proof cannot be read is not exempt; its saves then stay uncovered
+        if row is not None:
+            if len(found) >= EXEMPT_MAX:
+                return {"exempt": [], "problem": {"reason": "EXEMPT_LIMIT"}}
+            found.append(row)
+    return {"exempt": sorted(found, key=lambda row: row["profile"]), "problem": None}
+
+
+def coverage_mirror(target, baseline, trial_folder, exempt, *, my_games=None, tick=None) -> dict:
+    """The exact mirror of the trial-bound coverage rule of scripts/runtime/Invoke-QaLaunch.ps1 (lines 405-455) with exemption rule v1 applied.
+    Read-only. `baseline` is the formal-save baseline document; `trial_folder` the profile being launched (None before it exists); `exempt` the
+    rows of exempt_set. The required scope is the global My Games Saves folder (present or not), every existing immediate __MO_Saves* folder
+    of My Games and the saves folder of every existing profile except the trial; every one must lie under a baseline root unless it is an
+    exempt profile's. Returns {"ok", "code": None | RUNTIME_PATH_NOT_PLAIN | RUNTIME_COVERAGE_UNCOVERED, "reason", "paths" (at most 256),
+    "required", "covered", "exempt", "uncovered"}. Plainness problems come before coverage ones."""
+    target, tick = Path(os.path.abspath(str(target))), tick or (lambda: None)
+
+    def stop(code, reason, paths=(), **more):
+        return {"ok": False, "code": code, "reason": reason, "paths": [str(p) for p in paths][:256], "required": [], "covered": [],
+                "exempt": [], "uncovered": [], **more}
+    try:
+        roots, seen, keys = [], set(), []
+        raw_roots = baseline.get("roots") if isinstance(baseline, dict) else None
+        if not isinstance(raw_roots, list) or not raw_roots:
+            return stop(COVERAGE_PATH_CODE, "BASELINE_HAS_NO_ROOTS")
+        for raw in raw_roots:
+            tick()
+            if not isinstance(raw, str) or not re.match(r"[A-Za-z]:\\", raw):
+                return stop(COVERAGE_PATH_CODE, "ROOT_NOT_ABSOLUTE", [raw])
+            try:
+                root = qa_full_path(raw)
+            except ValueError as exc:
+                return stop(COVERAGE_PATH_CODE, "ROOT_" + str(exc), [raw])
+            if root.lower() != raw.rstrip("\\").lower() and len(raw) > 3:
+                return stop(COVERAGE_PATH_CODE, "ROOT_SPELLING", [raw])
+            key = qa_device_key(root)
+            if key.lower() in seen:
+                return stop(COVERAGE_PATH_CODE, "ROOT_DUPLICATE", [raw])
+            seen.add(key.lower())
+            if qa_plain_problem(root):
+                return stop(COVERAGE_PATH_CODE, "ROOT_" + qa_plain_problem(root), [root])
+            roots.append(root)
+            keys.append(key)
+        if trial_folder is not None:
+            own = qa_full_path(str(target / "profiles" / trial_folder / "saves"))
+            if any(qa_under(qa_device_key(own), key) for key in keys):
+                return stop(COVERAGE_GAP_CODE, "TRIAL_SAVES_COVERED", [own])
+        games = Path(my_games) if my_games is not None else qa_documents_dir() / "My Games" / "Skyrim Special Edition"
+        games_full = qa_full_path(str(games))
+        if qa_plain_problem(games_full):
+            return stop(COVERAGE_PATH_CODE, "MY_GAMES_" + qa_plain_problem(games_full), [games_full])
+        required = [(str(Path(games_full) / "Saves"), None)]
+        for name, is_dir in _qa_listing(games_full, tick):
+            if is_dir and name.lower().startswith("__mo_saves"):
+                if not qa_safe_name(name) or re.search(r"~[0-9]", name):
+                    return stop(COVERAGE_PATH_CODE, "MY_GAMES_NAME_AMBIGUOUS", [Path(games_full) / name])
+                if qa_plain_problem(Path(games_full) / name):
+                    return stop(COVERAGE_PATH_CODE, "MY_GAMES_" + qa_plain_problem(Path(games_full) / name), [Path(games_full) / name])
+                required.append((str(Path(games_full) / name), None))
+        for name, is_dir in _qa_listing(target / "profiles", tick):
+            if not is_dir or name == trial_folder:
+                continue
+            if not qa_safe_name(name) or re.search(r"~[0-9]", name):
+                return stop(COVERAGE_PATH_CODE, "PROFILE_NAME_AMBIGUOUS", [target / "profiles" / name])
+            saves = target / "profiles" / name / "saves"
+            if _qa_is_dir(saves):
+                if qa_plain_problem(saves):
+                    return stop(COVERAGE_PATH_CODE, "PROFILE_SAVES_" + qa_plain_problem(saves), [saves])
+                required.append((str(saves), name))
+        rows = exempt if isinstance(exempt, list) else []
+        if len(rows) > EXEMPT_MAX:
+            return stop(COVERAGE_GAP_CODE, "EXEMPT_LIMIT")
+        exempt_names = {row.get("profile") for row in rows if isinstance(row, dict)}
+        covered, exempted, uncovered = [], [], []
+        for path, profile in required:
+            need = qa_device_key(qa_full_path(path))
+            if any(qa_under(need, key) for key in keys):
+                covered.append(path)
+            elif profile is not None and profile in exempt_names:
+                exempted.append(path)
+            else:
+                uncovered.append(path)
+        result = {"ok": not uncovered, "code": None if not uncovered else COVERAGE_GAP_CODE, "reason": None if not uncovered else "UNCOVERED",
+                  "paths": uncovered[:256], "required": [p for p, _ in required], "covered": covered, "exempt": exempted, "uncovered": uncovered}
+        return result
+    except ValueError as exc:
+        return stop(COVERAGE_PATH_CODE, str(exc) if re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", str(exc)) else "PATH_INVALID")
+    except (OSError, UnicodeError, KeyError, TypeError):
+        return stop(COVERAGE_PATH_CODE, "UNREADABLE")
+
+
 def cmd_stray_saves(args):
     """Move files a QA run's SKSE plugins wrote into the formal save roots (named after one of its saves) to evidence."""
     baseline = read_json_file(Path(args.baseline), "BASELINE_INVALID")
@@ -28498,6 +28812,11 @@ def cmd_autopilot(args):
         args.series_spent_error("--session and --json are only valid with --verify-launch-marker")
     keys = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
     spent = {k: vars(args).get("series_spent_" + k) for k in keys}
+    observed = given("observed_launch") is True
+    if observed and any(v is not None for v in spent.values()):  # S5a-0b P0: a launch run is a separate single run, before any run exists
+        print("HARD_STOP: AUTOPILOT_ARGS_CONFLICT; report: not written")
+        print("--observed-launch cannot be combined with --series-spent-*: a run that requests a launch is never a series member.")
+        return 1
     if any(v is not None for v in spent.values()) and any(v is None for v in spent.values()):
         args.series_spent_error("--series-spent-* must be given all four or none")
     if not re.fullmatch(NEW_PLAN_RUNTIME, args.runtime):
@@ -28505,7 +28824,7 @@ def cmd_autopilot(args):
         return 2
     result = toolkit_sibling("autopilot").run_downloads(
         args.run, args.downloads, args.target_mo2, args.trial, args.runtime, report=args.report,
-        **({"series_spent": spent} if all(v is not None for v in spent.values()) else {}))
+        **({"series_spent": spent} if all(v is not None for v in spent.values()) else {}), **({"observed_launch": True} if observed else {}))
     print(f"{result['terminal']}: {result['code']}; report: {result.get('report_path', 'not written')}")
     if result.get("summary") == "NOT_WRITTEN":
         print(f"warning: summary NOT_WRITTEN: {result['summary_error']}")
@@ -29054,6 +29373,7 @@ def main(argv=None):
     p.add_argument("--run"); p.add_argument("--downloads"); p.add_argument("--target-mo2"); p.add_argument("--trial")
     p.add_argument("--verify-launch-marker", metavar="RUN_DIR", help="read-only: verify the pending launch-restore marker against this run's launch plan; takes only --session and --json")
     p.add_argument("--session", help="with --verify-launch-marker: the producer's proven owned-job session"); p.add_argument("--json", help="with --verify-launch-marker: new file for the verdict")
+    p.add_argument("--observed-launch", action="store_true", help="request one observed launch of the new trial in the owner-marked dedicated MO2 instance; off until the owner enables it; never together with --series-spent-*")
     p.add_argument("--runtime", default=version_text(RUNTIME_1_7_104), help="game runtime (default 1.7.104; specify your target version)")
     p.add_argument("--report", default=argparse.SUPPRESS, help="optional new redacted JSON summary outside protected roots; full reports stay in --run")
     def series_spent_integer(text):

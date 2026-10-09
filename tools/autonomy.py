@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 
 POLICY_PATH = "config/autonomy-policy.json"
-POLICY_SCHEMA = "modops.autonomy-policy.v2"
+POLICY_SCHEMA = "modops.autonomy-policy.v3"
 BUILD_SCHEMA = "modops.autonomy-build.v1"
 BUILD_PATH = "config/autonomy-build.json"
 CONSENT_SCHEMA = "modops.autonomy-consent.v1"
@@ -124,9 +124,13 @@ def _list(value, low, high, where):
 
 
 def _validate_policy(p):
-    _object(p, ("schema", "owner_amendment", "code_paths", "rights", "acquisition", "owner_pins", "caps"), "policy")
+    # v3 (S5a-0b) adds observed_launch_exemption_rule_sha256: null until the owner binds exemption rule v1. A v2 document lacks it.
+    _require(not isinstance(p, dict) or p.get("schema") != "modops.autonomy-policy.v2", "schema v2 superseded")
+    _object(p, ("schema", "owner_amendment", "code_paths", "observed_launch_exemption_rule_sha256", "rights", "acquisition", "owner_pins", "caps"), "policy")
     _require(p["schema"] != "modops.autonomy-policy.v1", "schema v1 superseded")
     _require(p["schema"] == POLICY_SCHEMA, "schema")
+    _require(p["observed_launch_exemption_rule_sha256"] is None or _hex(p["observed_launch_exemption_rule_sha256"]),
+             "observed_launch_exemption_rule_sha256")
     a = p["owner_amendment"]
     _object(a, ("heading", "sha256"), "owner_amendment")
     _require(_match(r"## [^\r\n]{1,117}", a["heading"]), "owner_amendment.heading")

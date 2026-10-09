@@ -765,6 +765,10 @@ class UnchangedCodeTests(unittest.TestCase):
         '    p.add_argument("--verify-launch-marker", metavar="RUN_DIR", help="read-only: verify the pending launch-restore marker against this run\'s launch plan; takes only --session and --json")\n',
         '    p.add_argument("--session", help="with --verify-launch-marker: the producer\'s proven owned-job session"); p.add_argument("--json", help="with --verify-launch-marker: new file for the verdict")\n',
     )
+    # S5a-0b (private-evidence/reviews/autonomy-s5a-20261009): the observed-launch request flag of `autopilot`; exactly this byte sequence.
+    ADDED_OBSERVED_LAUNCH = (
+        '    p.add_argument("--observed-launch", action="store_true", help="request one observed launch of the new trial in the owner-marked dedicated MO2 instance; off until the owner enables it; never together with --series-spent-*")\n',
+    )
     # private-evidence/reviews/autonomy-s3-20261007/IMPLEMENT-S3-1b-TASK.md (planner slice): exact additions only;
     # undo them and the guard dispatch to retain the original main digest, including every historical exemption.
     ADDED_AUTOMATED_PLAN = (
@@ -823,7 +827,7 @@ class UnchangedCodeTests(unittest.TestCase):
         stripped = stripped.replace(self.ADDED_INTAKE, "", 1)
         self.assertEqual(stripped.count(self.ADDED_RECORDS), 1)
         stripped = stripped.replace(self.ADDED_RECORDS, "", 1)
-        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_DEDICATED_INSTANCE + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT:
+        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_OBSERVED_LAUNCH + self.ADDED_DEDICATED_INSTANCE + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT:
             self.assertEqual(stripped.splitlines(keepends=True).count(declaration), 1)
             stripped = stripped.replace(declaration, "", 1)
         guard = '    p.set_defaults(func=cmd_plan_new_modlist, guard=new_plan_destinations)\n'
@@ -847,7 +851,7 @@ class UnchangedCodeTests(unittest.TestCase):
                          *((line, line.replace('diagnostic only', 'admission', 1)) for line in self.ADDED_AUTONOMY_INSPECT[:1]),
                          *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_AUTONOMY_INSPECT[1:]),
                          *((line, line + '    p.add_argument("--unbound-facts", action="store_true")\n') for line in self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT),
-                         *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_DEDICATED_INSTANCE + self.ADDED_VERIFY_LAUNCH_MARKER),
+                         *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_DEDICATED_INSTANCE + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_OBSERVED_LAUNCH),
                          ('guard=catalog_export_destinations', 'guard=plan_destinations'),
                          ('guard=new_plan_destinations', 'guard=plan_destinations'),
                          ('            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")\n', ""),

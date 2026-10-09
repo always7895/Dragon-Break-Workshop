@@ -48,6 +48,7 @@ class Stop(Exception):
         super().__init__(code)
         self.code, self.terminal, self.exit_code = code, terminal, exit_code
         self.details = details
+        self.evidence = None  # S5a-0b: a listed evidence file the failing stage already wrote (the runtime refusal document)
 
 
 # ---------------------------------------------------------------- S5a-0a shared helpers (read-only, enable nothing)
@@ -252,6 +253,224 @@ def session_locked(state=None):
         return not (reachable is True and type(flags) is int and flags == WTS_SESSIONSTATE_UNLOCK)
     except Exception:
         return True
+
+
+# ---------------------------------------------------------------- S5a-0b: Table P, runtime plan and refusal document (read-only, OFF)
+# Only a run that asked for an observed launch (`--observed-launch`, run schema v3) evaluates these rows, and only after the policy and the
+# user's consent enabled observed_launch. Until S5a-4b lands, a run that passes every row ends HARD_STOP OBSERVED_LAUNCH_NOT_IMPLEMENTED
+# (see run_downloads); nothing here launches anything, writes a marker or a consent, or touches a save.
+RUN_SCHEMA_V3 = "modops.autopilot-run.v3"
+RUNTIME_PLATFORM = "win32"
+OBSERVED_REQUEST = {"observed_launch": True}
+RUNTIME_REFUSAL_SCHEMA = "modops.autopilot-runtime-refusal.v1"
+RUNTIME_REFUSAL_NAME = "runtime-refusal.json"
+# Table P: row -> its fixed refusal code (first match wins, in this order). Codes never carry a suffix; variable text goes to the refusal document.
+TABLE_P = {
+    "U1": "AUTOPILOT_LAUNCH_RESTORE_PENDING", "P2": "RUNTIME_PLATFORM_UNSUPPORTED", "P3": "RUNTIME_DEDICATED_NOT_CONFIGURED",
+    "P4": "RUNTIME_TARGET_NOT_DEDICATED", "P5": "RUNTIME_SETTING_MISSING", "P6": "RUNTIME_TARGET_IS_REAL_INSTANCE",
+    "P8": "RUNTIME_DEDICATED_MARKER_INVALID", "P9": "RUNTIME_PORTABLE_UNPROVEN", "P10": "RUNTIME_PROGRAM_CHANGED",
+    "P11": "RUNTIME_TARGET_HOLDS_FORMAL_SAVES", "P12": "RUNTIME_TARGET_HAS_OWNER_PROFILE", "P13": "RUNTIME_MO2_PATHS_CUSTOM",
+    "P14": "RUNTIME_GAME_DATA_MISMATCH", "P15": "RUNTIME_SKSE_EXECUTABLE_INVALID", "P16": "RUNTIME_DEDICATED_INSTANCE_IMPURE",
+    "P17": "RUNTIME_INSTANCE_NOT_CLEAN", "P18": "RUNTIME_FORMAL_BASELINE_MISSING", "P19": "RUNTIME_PATH_NOT_PLAIN",
+    "P20": "RUNTIME_COVERAGE_UNCOVERED", "P21": "CAP_REACHED", "P22": "RUNTIME_ENVIRONMENT_TOO_LARGE", "P23": "STEAM_NOT_RUNNING",
+}
+RUNTIME_HARD_STOP_CODES = frozenset(code for row, code in TABLE_P.items() if row not in ("P21", "P23"))
+# Codes only Table P produces at the preflight stage: such a row must bind its refusal document. CAP_REACHED and U1 also arise elsewhere.
+RUNTIME_REFUSAL_CODES = frozenset(TABLE_P.values()) - {"CAP_REACHED", "AUTOPILOT_LAUNCH_RESTORE_PENDING"}
+ENVIRONMENT_LIMIT = 31000
+OUT_DIR_LIMIT = 200
+DEC_ID_RE = re.compile(r"(?:0|[1-9][0-9]{0,19})")
+HEX64_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def declared_request(preflight):
+    """The observed-launch request a preflight carries (a dict), or None for every other preflight."""
+    value = getattr(preflight, "runtime_request", None)
+    return value if isinstance(value, dict) else None
+
+
+def _refusal(row, reason, *, paths=(), codes=(), terminal="HARD_STOP", exit_code=1, details=None):
+    """One Table P refusal: the fixed row code and, for the refusal document only, the variable reason, paths and codes."""
+    return {"row": row, "code": TABLE_P[row], "terminal": terminal, "exit": exit_code, "reason": str(reason)[:300],
+            "paths": [str(p)[:1024] for p in list(paths)[:256]], "codes": [str(c)[:64] for c in list(codes)[:64]], "details": details}
+
+
+def environment_estimate(environ, overrides):
+    """Characters of the child's environment block: 'name=value' and a NUL for every variable, plus the final NUL. PSModulePath is dropped."""
+    merged = {k: v for k, v in environ.items() if k.upper() != "PSMODULEPATH"}
+    merged.update(overrides)
+    return sum(len(k) + len(v) + 2 for k, v in merged.items()) + 1
+
+
+def launch_environment_overrides(p):
+    """The overrides the observed launch's producer would add (plan 2.1): an estimate, since the job and session values are not known yet."""
+    return {"MODOPS_MO2_ROOT": str(p.target), "MODOPS_GAME_DATA": str(p.game_data), "MODOPS_EVIDENCE": str(p.run),
+            "MODOPS_LOCAL_SETTINGS": str(api.LOCAL_SETTINGS), "MODOPS_FORMAL_SAVES_BASELINE": str(p.formal.path),
+            "MODOPS_PYTHON": str(sys.executable), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "MODOPS_QA_IDLE_S": "600",
+            "MODOPS_TRIAL_QA_JOB": "x" * 80, "MODOPS_TRIAL_QA_VERSION": "1", "MODOPS_TRIAL_QA_SESSION": "0" * 32}
+
+
+def predicted_launch_paths(p):
+    """[(label, path, character limit)] of the paths a launch would use, spelled with placeholders for the values that do not exist yet."""
+    stage = p.run / "work" / "stages"
+    return [("OUT_DIR", stage / "00000-runtime" / ("trial-launch-" + "0" * 32), OUT_DIR_LIMIT),
+            ("RECEIPT", p.target / "modops" / "new-installs" / ("0" * 12) / "receipt.json", api.QA_PATH_LIMIT),
+            ("LAUNCH_INPUTS", stage / "00000-runtime-prepare" / "launch-inputs.json", api.QA_PATH_LIMIT)]
+
+
+def freeze_runtime_plan(root, marker_raw, marker, exempt, ini_raw):
+    """The runtime plan a passing Table P freezes once into preflight evidence v3 (it is never recomputed). Pure: the caller proved every value."""
+    return {"requested": True, "launch_follows": True,
+            "dedicated": {"root": str(root), "root_id": list(marker["root_id"]), "marker_sha256": digest(marker_raw),
+                          "portable_sha256": marker["portable_sha256"], "program_sha256": marker["program"]["sha256"],
+                          "real_instance": marker["real_instance"]},
+            "exempt": copy.deepcopy(exempt), "coverage": "OK", "rule_sha256": api.EXEMPTION_RULE_SHA256,
+            "mo2_ini": {"sha256": digest(ini_raw), "bytes": len(ini_raw)}}
+
+
+def runtime_plan_check(plan, inputs):
+    """Strictly validate a frozen runtime plan against the run's inputs (ValueError on any deviation)."""
+    syn = api.toolkit_sibling("autonomy_synth")
+    syn.obj(plan, ("requested", "launch_follows", "dedicated", "exempt", "coverage", "rule_sha256", "mo2_ini"))
+    syn.obj(plan["dedicated"], ("root", "root_id", "marker_sha256", "portable_sha256", "program_sha256", "real_instance"))
+    ded, ini = plan["dedicated"], plan["mo2_ini"]
+    syn.obj(ini, ("sha256", "bytes"))
+    ident = ded["root_id"]
+    if (plan["requested"] is not True or plan["launch_follows"] is not True or plan["coverage"] != "OK"
+            or plan["rule_sha256"] != api.EXEMPTION_RULE_SHA256 or ded["root"] != inputs["target"]
+            or not isinstance(ident, list) or len(ident) != 2 or any(not isinstance(v, str) or not DEC_ID_RE.fullmatch(v) for v in ident)
+            or any(not isinstance(ded[k], str) or not HEX64_RE.fullmatch(ded[k]) for k in ("marker_sha256", "portable_sha256", "program_sha256"))
+            or not isinstance(ded["real_instance"], str) or not ded["real_instance"]
+            or not isinstance(ini["sha256"], str) or not HEX64_RE.fullmatch(ini["sha256"]) or type(ini["bytes"]) is not int
+            or not 0 < ini["bytes"] <= api.NI_INI_LIMIT):
+        raise ValueError("runtime plan binding")
+    rows = plan["exempt"]
+    if not isinstance(rows, list) or len(rows) > api.EXEMPT_MAX:
+        raise ValueError("exempt rows")
+    names = []
+    for row in rows:
+        syn.obj(row, ("profile", "receipt", "receipt_sha256", "dir_id"))
+        match = api.EXEMPT_PROFILE.fullmatch(row["profile"]) if isinstance(row["profile"], str) else None
+        if (match is None or row["receipt"] != f"modops/new-installs/{match['iid']}/receipt.json"
+                or not isinstance(row["receipt_sha256"], str) or not HEX64_RE.fullmatch(row["receipt_sha256"])
+                or not isinstance(row["dir_id"], list) or len(row["dir_id"]) != 2
+                or any(not isinstance(v, str) or not DEC_ID_RE.fullmatch(v) for v in row["dir_id"])):
+            raise ValueError("exempt row")
+        names.append(row["profile"])
+    if names != sorted(set(names)):
+        raise ValueError("exempt order")
+
+
+def runtime_refusal_document(row):
+    """The closed refusal document of one Table P refusal (the row's evidence)."""
+    return {"schema": RUNTIME_REFUSAL_SCHEMA, "row": row["row"], "code": row["code"], "reason": row["reason"],
+            "paths": list(row["paths"]), "codes": list(row["codes"])}
+
+
+def runtime_refusal_check(doc, outcome=None):
+    """Strictly validate a refusal document; with `outcome` (the journal row) the codes must agree. ValueError on any deviation."""
+    syn = api.toolkit_sibling("autonomy_synth")
+    syn.obj(doc, ("schema", "row", "code", "reason", "paths", "codes"))
+    if (doc["schema"] != RUNTIME_REFUSAL_SCHEMA or doc["row"] not in TABLE_P or doc["code"] != TABLE_P[doc["row"]]
+            or not isinstance(doc["reason"], str) or len(doc["reason"]) > 300
+            or not isinstance(doc["paths"], list) or len(doc["paths"]) > 256
+            or any(not isinstance(v, str) or len(v) > 1024 for v in doc["paths"])
+            or not isinstance(doc["codes"], list) or len(doc["codes"]) > 64
+            or any(not isinstance(v, str) or not 0 < len(v) <= 64 for v in doc["codes"])):
+        raise ValueError("runtime refusal")
+    # A formal-save safety fact found at completion replaces the row's code but keeps the refusal document as its evidence.
+    if outcome is not None and (outcome["code"] not in (doc["code"], "AUTOPILOT_SAFETY_FACT") or outcome["stage"] != "preflight"
+                                or outcome["terminal"] is None):
+        raise ValueError("runtime refusal binding")
+
+
+def observed_launch_table(p):
+    """Table P (rows P2 to P24, first match wins) for one preflight of a run that requested an observed launch. U1 and P0/P1 ran earlier.
+    Read-only. Returns (plan, refusal) with exactly one of them None: the frozen runtime plan (P24), or the first refusing row."""
+    target, roots = p.target_spelling, [str(r) for r in p.formal.roots]
+
+    def guarded(row, fn):
+        try:
+            return fn()
+        except Stop:
+            raise
+        except Exception as exc:
+            return _refusal(row, f"{type(exc).__name__}: the row cannot be proven")
+
+    def dedicated(rows):
+        result = api.dedicated_check(target, only=rows)
+        if result["ok"]:
+            return None
+        failure = result["failure"]
+        return _refusal(failure["row"], failure["detail"])
+
+    p.tick()
+    if sys.platform != RUNTIME_PLATFORM:
+        return None, _refusal("P2", "the platform is not Windows")
+    steps = (
+        ("P8", lambda: dedicated({"U1", "P3", "P4", "P5", "P6", "P8", "P9", "P10"})),
+        ("P11", lambda: next((_refusal("P11", "a formal-baseline root lies inside or contains the dedicated instance", paths=[r])
+                              for r in roots if api.dedicated_overlap(target, r)), None)),
+        ("P17", lambda: dedicated({"P12", "P13", "P14", "P15", "P16", "P17"})),
+        ("P18", lambda: None if p.formal.configured and roots else _refusal("P18", "the formal-save baseline is not configured or has no roots")))
+    for row, step in steps:
+        p.tick()
+        refusal = guarded(row, step)
+        if refusal is not None:
+            return None, refusal
+    # P19: path mirrors (spelling, fixed drive, no reparse point or cloud placeholder in the ancestry, bounded lengths).
+    def mirrors():
+        probes = [("BASELINE_ROOT", r, api.QA_PATH_LIMIT) for r in roots] + [("RUN_ROOT", p.run, api.QA_PATH_LIMIT), *predicted_launch_paths(p)]
+        try:
+            probes.append(("MY_GAMES", api.qa_documents_dir() / "My Games" / "Skyrim Special Edition", api.QA_PATH_LIMIT))
+        except ValueError as exc:
+            return _refusal("P19", "MY_GAMES_" + str(exc), codes=[str(exc)])
+        for label, path, limit in probes:
+            p.tick()
+            try:
+                full = api.qa_full_path(str(path))
+            except ValueError as exc:
+                return _refusal("P19", f"{label}_{exc}", paths=[path], codes=[str(exc)])
+            reason = api.qa_plain_problem(full) or ("TOO_LONG" if len(full) > limit else None)
+            if reason:
+                return _refusal("P19", f"{label}_{reason}", paths=[full], codes=[reason])
+        return None
+    refusal = guarded("P19", mirrors)
+    if refusal is not None:
+        return None, refusal
+    # P20: the exempt set and the coverage mirror (the trial profile does not exist yet, so no profile is left out).
+    def coverage():
+        exempt = api.exempt_set(target, roots, None, tick=p.tick)
+        if exempt["problem"] is not None:
+            return _refusal("P20", exempt["problem"]["reason"], codes=[exempt["problem"]["reason"]]), None
+        mirror = api.coverage_mirror(target, {"roots": roots}, None, exempt["exempt"], tick=p.tick)
+        if not mirror["ok"]:
+            row = "P19" if mirror["code"] == api.COVERAGE_PATH_CODE else "P20"
+            return _refusal(row, mirror["reason"], paths=mirror["paths"], codes=[mirror["reason"]]), None
+        return None, exempt["exempt"]
+    outcome = guarded("P20", coverage)
+    if isinstance(outcome, dict):
+        return None, outcome
+    refusal, exempt = outcome
+    if refusal is not None:
+        return None, refusal
+    if p.caps["stage_wall_seconds"] < RUNTIME_STAGE_MIN:  # P21
+        return None, _refusal("P21", "the stage wall time cap is below the observed-launch minimum", terminal="CAP_REACHED", exit_code=3,
+                              details={"bound": "stage_wall_seconds", "limit": RUNTIME_STAGE_MIN})
+    size = environment_estimate(os.environ, launch_environment_overrides(p))  # P22
+    if size > ENVIRONMENT_LIMIT:
+        return None, _refusal("P22", f"the estimated environment block is {size} characters (limit {ENVIRONMENT_LIMIT})")
+    if not steam_alive():  # P23
+        return None, _refusal("P23", "Steam is not running in this session", terminal="DEFER", exit_code=4)
+
+    def freeze():  # P24
+        marker_raw = api._dedicated_plain_file(target.joinpath(*api.DEDICATED_MARKER), api.DEDICATED_MARKER_LIMIT)
+        marker = api.dedicated_marker_read(target)
+        if api._dedicated_json(marker_raw) != marker:
+            return _refusal("P8", "the marker changed while it was read")
+        return freeze_runtime_plan(p.target, marker_raw, marker, exempt, p.ini)
+    plan = guarded("P8", freeze)
+    return (None, plan) if "row" in plan else (plan, None)
 
 
 SUMMARY_COUNTERS = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
@@ -719,8 +938,10 @@ class DownloadsPreflight:
     Existing-profile timestamps detect activity, NOT a substitute for that lock.
     """
     @classmethod
-    def inspect(cls, run, downloads, target, trial, runtime, *, series_spent=None):
+    def inspect(cls, run, downloads, target, trial, runtime, *, series_spent=None, runtime_request=None):
         self = cls()
+        self.runtime_request = copy.deepcopy(runtime_request)  # S5a-0b: None, or exactly {"observed_launch": True} (run schema v3)
+        self.runtime_plan = self.runtime_refusal = None
         autonomy = api.toolkit_sibling("autonomy")
         self.toolkit = checked_path(Path(autonomy.__file__).resolve().parents[1])
         self.snapshot = autonomy.status()  # exactly one coordinator snapshot
@@ -729,8 +950,21 @@ class DownloadsPreflight:
                     if paths.get(k, {}).get("honoured") is not True}
         if disabled:
             raise Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, details=disabled)
+        if runtime_request is not None:
+            # Table P rows P0 and P1. P0: a launch run is a separate single run, never a series member. P1 (after the three-path check above,
+            # which is unchanged): the observed_launch code path must be honoured and exemption rule v1 bound (below, once the policy is read).
+            if (not isinstance(runtime_request, dict) or set(runtime_request) != {"observed_launch"}
+                    or runtime_request["observed_launch"] is not True):
+                raise Stop("AUTOPILOT_INPUT_INVALID")
+            if series_spent is not None:
+                raise Stop("AUTOPILOT_ARGS_CONFLICT")
+            state = paths.get("observed_launch", {})
+            if state.get("honoured") is not True:
+                raise Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, details={"observed_launch": state.get("reason", "MISSING")})
         try:
             self.policy = autonomy.load_policy(self.toolkit / autonomy.POLICY_PATH)
+            if runtime_request is not None:
+                self.rule_binding()
             self.series_spent = copy.deepcopy(series_spent)
             self.caps = policy_caps(self.policy, self.series_spent)
             self.run = checked_path(run, absent=True)
@@ -795,11 +1029,30 @@ class DownloadsPreflight:
             if set(self.target_folders["profiles"]) != set(self.modlists):
                 self.target_changed()
             self.target_observation = self.target_activity()
+            if self.runtime_request is not None:
+                self.runtime_plan, self.runtime_refusal = observed_launch_table(self)  # P2-P24, once; never recomputed
             self.observed = PreflightEvidence.observation(self)
             self.deadline = None  # journal owns subsequent per-stage deadlines
             return self
         except (OSError, ValueError, TypeError, api.ModopsError) as exc:
             raise Stop("AUTOPILOT_PREFLIGHT_INVALID", details={"cause": getattr(exc, "code", type(exc).__name__)}) from None
+
+    def rule_binding(self):
+        """P1, second half: the policy key, EXEMPTION_RULE_SHA256 and the bytes of the rule document must name one rule. A null key refuses."""
+        key = self.policy[1].get("observed_launch_exemption_rule_sha256")
+        reason = None
+        try:
+            actual = api.exemption_rule_digest(self.toolkit)
+        except (OSError, ValueError):
+            actual = None
+        if key is None:
+            reason = "EXEMPTION_RULE_UNBOUND"
+        elif key != api.EXEMPTION_RULE_SHA256:
+            reason = "EXEMPTION_RULE_POLICY_MISMATCH"
+        elif actual != api.EXEMPTION_RULE_SHA256:
+            reason = "EXEMPTION_RULE_DOCUMENT_MISMATCH"
+        if reason is not None:
+            raise Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, details={"observed_launch": reason})
 
     def download_directory(self):
         def spelling(text):
@@ -1018,6 +1271,7 @@ class PreflightEvidence:
     observations; a baseline preimage alone is not terminal protection proof.
     """
     SCHEMA = "modops.autopilot-preflight.v2"
+    SCHEMA_V3 = "modops.autopilot-preflight.v3"  # only with run schema v3: v2 plus the frozen runtime_plan (S5a-0b)
 
     @staticmethod
     def observation(preflight):
@@ -1028,7 +1282,8 @@ class PreflightEvidence:
         for name, path in roots.items():
             plain_chain(path)
             identities[name] = {"path": str(path), "identity": api.ni_file_id(path)}
-        return {"schema": PreflightEvidence.SCHEMA, "inputs": copy.deepcopy(p.inputs), "run": str(p.run),
+        v3 = declared_request(p) is not None
+        return {"schema": PreflightEvidence.SCHEMA_V3 if v3 else PreflightEvidence.SCHEMA, "inputs": copy.deepcopy(p.inputs), "run": str(p.run),
                 "policy_sha256": digest(p.policy[0]), "consent_sha256": p.snapshot["consent_sha256"],
                 "roots": identities, "launcher_stop": str(p.launcher_stop),
                 "protected": [[label, str(path)] for label, path in p.protected],
@@ -1038,7 +1293,8 @@ class PreflightEvidence:
                 "formal": {"path": str(p.formal.path), "configured": p.formal.configured, "source": p.formal.source,
                            "roots": [str(r) for r in p.formal.roots],
                            "baseline_sha256": digest(p.formal.raw) if p.formal.raw is not None else None,
-                           "files": len(p.formal.expected)}}
+                           "files": len(p.formal.expected)},
+                **({"runtime_plan": copy.deepcopy(p.runtime_plan)} if v3 else {})}
 
     @classmethod
     def publish(cls, preflight, artifacts, prefix):
@@ -1049,6 +1305,14 @@ class PreflightEvidence:
         doc = copy.deepcopy(preflight.observed)
         if doc != cls.observation(preflight):
             raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        refusal = getattr(preflight, "runtime_refusal", None)
+        if isinstance(refusal, dict):
+            # A Table P refusal: the run exists, so the variable reasons go into a listed document that the failed row binds as its evidence.
+            rel = prefix + "/" + RUNTIME_REFUSAL_NAME
+            artifacts.json(rel, runtime_refusal_document(refusal), "preflight")
+            stop = Stop(refusal["code"], refusal["terminal"], refusal["exit"], details=copy.deepcopy(refusal["details"]))
+            stop.evidence = rel
+            raise stop
         artifacts.put(prefix + "/policy.json", preflight.policy[0], "preflight")
         artifacts.put(prefix + "/ModOrganizer.ini", preflight.ini, "preflight")
         if preflight.formal.raw is not None:
@@ -1059,16 +1323,24 @@ class PreflightEvidence:
         return rel
 
     @classmethod
-    def read(cls, artifacts, rel):
+    def read(cls, artifacts, rel, run_schema=None):
+        """`run_schema` is the schema of the run that listed the evidence: v3 accepts only preflight evidence v3, and run v1/v2 (the default,
+        None) accept only evidence v2 (INTEG-12). Any other run schema refuses."""
+        if run_schema not in (None, RUN_SCHEMA, "modops.autopilot-run.v2", RUN_SCHEMA_V3):
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+        v3 = run_schema == RUN_SCHEMA_V3
         doc = _decode(artifacts.read(rel))
         parent = rel.rsplit("/", 1)[0]
         syn = api.toolkit_sibling("autonomy_synth")
         try:
             syn.obj(doc, ("schema", "inputs", "run", "policy_sha256", "consent_sha256", "roots", "launcher_stop",
-                          "protected", "ini_sha256", "default_plugins", "target_folders", "target_observation", "modlists", "formal"))
+                          "protected", "ini_sha256", "default_plugins", "target_folders", "target_observation", "modlists", "formal")
+                    + (("runtime_plan",) if v3 else ()))
             TargetObservation.validate(doc["target_observation"])
-            if doc["schema"] != cls.SCHEMA or doc["run"] != str(artifacts.root):
+            if doc["schema"] != (cls.SCHEMA_V3 if v3 else cls.SCHEMA) or doc["run"] != str(artifacts.root):
                 raise ValueError("preflight binding")
+            if v3:
+                runtime_plan_check(doc["runtime_plan"], doc["inputs"])
             policy_raw = artifacts.read(parent + "/policy.json")
             policy = _decode(policy_raw)
             snapshot = {k: doc[k] for k in ("policy_sha256", "consent_sha256")}
@@ -1150,7 +1422,8 @@ class PreflightEvidence:
 
     @classmethod
     def verify(cls, preflight, artifacts, rel):
-        if cls.read(artifacts, rel) != preflight.observed or preflight.observed != cls.observation(preflight):
+        run_schema = RUN_SCHEMA_V3 if declared_request(preflight) is not None else None
+        if cls.read(artifacts, rel, run_schema) != preflight.observed or preflight.observed != cls.observation(preflight):
             raise Stop("AUTOPILOT_INPUTS_CHANGED")
         preflight.check()
         if TargetOwnership.entries_for(preflight) != preflight.target_folders:
@@ -3129,7 +3402,7 @@ def _quarantine_document(artifacts, doc):
     return doc
 
 
-def internal_outcome(artifacts, stage, evidence_rel):
+def internal_outcome(artifacts, stage, evidence_rel, run_schema=None):
     """Closed read-back table for internal evidence, not classifier EXCLUDABLE.
 
     Quarantine success binds the current disposable copy; later threat deletion
@@ -3150,9 +3423,9 @@ def internal_outcome(artifacts, stage, evidence_rel):
                 raise ValueError("requirements identity")
     try:
         if stage == "ownership":
-            doc = OwnedSession.read_ownership(artifacts, evidence_rel)
+            doc = OwnedSession.read_ownership(artifacts, evidence_rel, run_schema)
         elif stage == "preflight":
-            doc = PreflightEvidence.read(artifacts, evidence_rel)
+            doc = PreflightEvidence.read(artifacts, evidence_rel, run_schema)
         elif stage in ("identify", "intake"):
             allowed = IDENTIFY_CODES if stage == "identify" else INTAKE_CODES
             if not isinstance(doc, list) or len(doc) > MAX_ARCHIVES:
@@ -3303,11 +3576,20 @@ class RunJournal:
 
     @classmethod
     def create(cls, root, snapshot, policy, inputs, *, preflight, check, ownership=None, finalization=False, reporting=False,
-               series_spent=None):
+               series_spent=None, runtime_request=None):
         # No policy/consent writer, and no production default for either guard.
         if not callable(preflight) or not callable(check):
             raise Stop("AUTOPILOT_GUARD_MISSING")
         policy = cls.bindings(snapshot, policy, inputs)
+        if runtime_request is not None:  # S5a-0b: run schema v3 = an observed-launch request, never a series member, only when honoured
+            if (not isinstance(runtime_request, dict) or set(runtime_request) != {"observed_launch"}
+                    or runtime_request["observed_launch"] is not True):
+                raise Stop("AUTOPILOT_INPUT_INVALID")
+            if series_spent is not None:
+                raise Stop("AUTOPILOT_ARGS_CONFLICT")
+            state = snapshot.get("code_paths", {}).get("observed_launch", {})
+            if state.get("honoured") is not True:
+                raise Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, details={"observed_launch": state.get("reason", "MISSING")})
         preflight()
         check()
         root = Path(os.path.abspath(root))
@@ -3316,7 +3598,8 @@ class RunJournal:
         if ownership is not None:
             if (not isinstance(ownership, RunOwnership) or ownership.root != root.resolve()
                     or ownership.p.inputs != inputs or ownership.p.policy != policy
-                    or ownership.p.snapshot != snapshot):
+                    or ownership.p.snapshot != snapshot
+                    or declared_request(ownership.p) != runtime_request):
                 raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
             ownership.fresh()
         elif api.ni_lookup(root) != "absent":
@@ -3351,6 +3634,8 @@ class RunJournal:
                       "finalization": reservation}
         if series_spent is not None:
             self.state.update(schema="modops.autopilot-run.v2", series_spent=copy.deepcopy(series_spent))
+        if runtime_request is not None:
+            self.state.update(schema=RUN_SCHEMA_V3, runtime_request=copy.deepcopy(runtime_request))
         self.state["counters"]["disk_bytes"] = reserve
         root.mkdir(exist_ok=True)
         plain_chain(root)
@@ -3428,6 +3713,8 @@ class RunJournal:
                 fixed = ("schema", "policy_sha256", "consent_sha256", "inputs", "started", "captured_on", "run_owner", "finalization")
                 if previous["schema"] == "modops.autopilot-run.v2":
                     fixed += ("series_spent",)
+                if previous["schema"] == RUN_SCHEMA_V3:
+                    fixed += ("runtime_request",)
                 count = len(previous["outcomes"])
                 advanced = len(doc["outcomes"]) - count
                 if (any(doc[k] != previous[k] for k in fixed)
@@ -3455,11 +3742,15 @@ class RunJournal:
             autonomy._object(doc, ("schema", "policy_sha256", "consent_sha256", "inputs", "started", "captured_on",
                              "stage", "attempt", "counters", "ledger", "files", "active", "outcomes", "terminal", "self_sha256",
                              "run_owner", "protections", "finalization") +
-                             (("series_spent",) if doc.get("schema") == "modops.autopilot-run.v2" else ()), "run")
+                             (("series_spent",) if doc.get("schema") == "modops.autopilot-run.v2" else ())
+                             + (("runtime_request",) if doc.get("schema") == RUN_SCHEMA_V3 else ()), "run")
             if doc["schema"] == "modops.autopilot-run.v2" and not valid_series_spent(doc["series_spent"]):
                 raise ValueError("series spent")
+            if doc["schema"] == RUN_SCHEMA_V3 and (not isinstance(doc["runtime_request"], dict) or set(doc["runtime_request"]) != {"observed_launch"}
+                                                     or doc["runtime_request"]["observed_launch"] is not True):
+                raise ValueError("runtime request")
             body = {k: v for k, v in doc.items() if k != "self_sha256"}
-            if (doc["schema"] not in (RUN_SCHEMA, "modops.autopilot-run.v2") or doc["self_sha256"] != digest(canonical(body))
+            if (doc["schema"] not in (RUN_SCHEMA, "modops.autopilot-run.v2", RUN_SCHEMA_V3) or doc["self_sha256"] != digest(canonical(body))
                     or not all(autonomy._hex(doc[k]) for k in ("policy_sha256", "consent_sha256"))
                     or datetime.datetime.fromisoformat(doc["started"]).utcoffset() != datetime.timedelta(0)
                     or datetime.date.fromisoformat(doc["captured_on"]).isoformat() != doc["started"][:10]
@@ -3603,20 +3894,30 @@ class RunJournal:
             store.read(record["path"])
         for row in doc["outcomes"]:
             if row["stage"] == "preflight" and row["terminal"] is None:
-                observed = PreflightEvidence.read(store, row["evidence"])
+                observed = PreflightEvidence.read(store, row["evidence"], doc["schema"])
                 if (row["code"] != "PREFLIGHT_COMPLETE" or row["exit"] != 0
                         or row["report_sha256"] != digest(store.read(row["evidence"]))
                         or any(observed[k] != doc[k] for k in ("inputs", "policy_sha256", "consent_sha256"))):
                     raise Stop("AUTOPILOT_INPUTS_CHANGED")
+            elif row["stage"] == "preflight":
+                # A Table P refusal binds its refusal document as its evidence (S5a-0b); other failed preflight rows keep theirs unchanged.
+                refusal_rel = f"stages/{row['sequence']:05d}-preflight/{RUNTIME_REFUSAL_NAME}"
+                if row["evidence"] == refusal_rel or row["code"] in RUNTIME_REFUSAL_CODES:
+                    try:
+                        if row["evidence"] != refusal_rel:
+                            raise ValueError("runtime refusal evidence")
+                        runtime_refusal_check(_decode(store.read(refusal_rel)), row)
+                    except ValueError:
+                        raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
         for row in doc["outcomes"]:
             if row["stage"] == "ownership" and row["terminal"] is None:
-                owned = OwnedSession.read_ownership(store, row["evidence"])
+                owned = OwnedSession.read_ownership(store, row["evidence"], doc["schema"])
                 if (row["code"] != "OWNERSHIP_COMPLETE" or row["exit"] != 0
                         or row["report_sha256"] != digest(store.read(row["evidence"]))
                         or owned["run_owner"] != doc["run_owner"] or owned["preflight"] != doc["outcomes"][0]["evidence"]):
                     raise Stop("AUTOPILOT_INPUTS_CHANGED")
         for row in doc["protections"]:
-            preimage = PreflightEvidence.read(store, row["preflight"])
+            preimage = PreflightEvidence.read(store, row["preflight"], doc["schema"])
             formal = preimage["formal"]
             if (row["baseline_sha256"] != formal["baseline_sha256"] or row["files"] != formal["files"]
                     or row["status"] == "NOT_CONFIGURED" and formal["configured"]
@@ -3643,7 +3944,7 @@ class RunJournal:
             raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
         if len(self.state["protections"]) >= 2048:
             raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
-        observed = PreflightEvidence.read(self.artifacts, preflight_rel)
+        observed = PreflightEvidence.read(self.artifacts, preflight_rel, self.state["schema"])
         if (observed != preflight.observed or observed != PreflightEvidence.observation(preflight)
                 or any(observed[k] != self.state[k] for k in ("inputs", "policy_sha256", "consent_sha256"))):
             raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
@@ -3768,7 +4069,7 @@ class RunJournal:
                    ("STOPPED", "CAP_REACHED", "TOOL_MISSING", "NOTHING_ELIGIBLE", "OVER_BUDGET",
                     "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH", "AUTONOMY_DISABLED")
                    or stop.terminal == "DEFER" and stop.code in ("LOOKUP_FAILED", "STAGE_DEFER", "TOOLS_RUNNING", "AUTOPILOT_TARGET_LOCKED", "AUTOPILOT_RUN_LOCKED",
-                       "NO_OBSERVATION_OWNER_ACTIVE", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED")
+                       "NO_OBSERVATION_OWNER_ACTIVE", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "STEAM_NOT_RUNNING")
                    or stop.code == "POLICY_ATTEMPTS_TOO_LOW" and stop.terminal == "CAP_REACHED")
         if safety or not allowed or TERMINAL_EXITS.get(stop.terminal) != stop.exit_code:
             if safety:
@@ -3807,7 +4108,7 @@ class RunJournal:
             if not isinstance(evidence, str) or not evidence.startswith(prefix + "/"):
                 raise Stop("AUTOPILOT_EVIDENCE_INVALID")
             out = (autopilot_outcome(self.artifacts, evidence, owner_active=owner_active, expected_install=expected_install)
-                   if stage in COMMANDS else internal_outcome(self.artifacts, stage, evidence))
+                   if stage in COMMANDS else internal_outcome(self.artifacts, stage, evidence, self.state["schema"]))
             if out["stage"] != stage:
                 raise Stop("AUTOPILOT_EVIDENCE_INVALID")
             if stage == "preflight" and any(out["document"][k] != self.state[k] for k in ("inputs", "policy_sha256", "consent_sha256")):
@@ -3826,6 +4127,8 @@ class RunJournal:
             if self._broken:
                 raise
             finish = None if completed else completion_check
+            if evidence is None and isinstance(exc, Stop) and exc.evidence is not None:
+                evidence = exc.evidence  # a Table P refusal already wrote its listed refusal document (S5a-0b)
             if stage == "preflight" and self.state["active"] is None and not self.state["outcomes"]:
                 # The bootstrap begin check refused before publish. Record that
                 # preflight refusal, not an indistinguishable later-stage guard.
@@ -3931,7 +4234,7 @@ class TerminalReport:
                 exclude(row["mod"], row["reason"], run["ledger"]["resolution"])
         latest = protections[-1] if protections else {"status": "UNVERIFIED", "baseline_sha256": None, "files": 0}
         preflights = [r["evidence"] for r in run["outcomes"] if r["stage"] == "preflight" and r["terminal"] is None]
-        source = PreflightEvidence.read(store, preflights[0])["formal"]["source"] if preflights else None
+        source = PreflightEvidence.read(store, preflights[0], run["schema"])["formal"]["source"] if preflights else None
         counters = copy.deepcopy(run["counters"])
         return {"schema": cls.SCHEMA, "run_sha256": run["self_sha256"], "result": copy.deepcopy(result),
                 "finalization": cls.CONDITIONAL, "closure": RunClosure.NAME, "release_proof": RunClosure.RELEASE,
@@ -4115,7 +4418,8 @@ class RunClosure:
         rows = run["outcomes"]
         return (len(rows) == 1 and rows[0]["stage"] == "preflight"
                 and (rows[0]["terminal"] in ("DEFER", "STOPPED", "CAP_REACHED", "TOOL_MISSING")
-                     or (rows[0]["terminal"], rows[0]["code"]) == ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED"))
+                     or (rows[0]["terminal"], rows[0]["code"]) == ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED")
+                     or rows[0]["terminal"] == "HARD_STOP" and rows[0]["code"] in RUNTIME_HARD_STOP_CODES)
                 and rows[0]["code"] != "AUTOPILOT_SAFETY_FACT"
                 and not rows[0]["classification"]["reason"].startswith("FACT:"))
 
@@ -4129,7 +4433,7 @@ class RunClosure:
                     # absence alone is not a safety fact for a refused bootstrap.
                     return fallback, None
                 raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
-            observed = PreflightEvidence.read(self.j.artifacts, self.o.preflight_rel)
+            observed = PreflightEvidence.read(self.j.artifacts, self.o.preflight_rel, self.j.state["schema"])
             formal = observed["formal"]
             fallback.update(baseline_sha256=formal["baseline_sha256"], files=formal["files"])
             if (observed != self.o.p.observed or observed != PreflightEvidence.observation(self.o.p)
@@ -4257,7 +4561,7 @@ class RunClosure:
                           check=lambda: None, series_spent=run.get("series_spent"))
         formal = None
         if doc["preflight"] is not None:
-            formal = PreflightEvidence.read(store, doc["preflight"])["formal"]
+            formal = PreflightEvidence.read(store, doc["preflight"], run["schema"])["formal"]
             for event in doc["events"]:
                 p = event["protection"]
                 if (p["baseline_sha256"] != formal["baseline_sha256"] or p["files"] != formal["files"]
@@ -4265,7 +4569,7 @@ class RunClosure:
                         or p["status"] == "NOT_CONFIGURED" and formal["configured"]):
                     raise Stop("AUTOPILOT_CLOSE_INVALID")
         ownership = [r for r in run["outcomes"] if r["stage"] == "ownership" and r["terminal"] is None]
-        if ownership and OwnedSession.read_ownership(store, ownership[0]["evidence"])["target_lock"] != doc["target_lock"]:
+        if ownership and OwnedSession.read_ownership(store, ownership[0]["evidence"], run["schema"])["target_lock"] != doc["target_lock"]:
             raise Stop("AUTOPILOT_CLOSE_INVALID")
         if run["finalization"] == cls.reservation(True):
             TerminalReport.verify(root, run, doc, store)
@@ -4371,7 +4675,7 @@ class ResumeInspection:
     even a clean boundary is status only and requires a new run to do more work.
     """
     DEFER_CODES = frozenset({"NO_OBSERVATION_OWNER_ACTIVE", "TOOLS_RUNNING", "LOOKUP_FAILED",
-                             "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED"})
+                             "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "STEAM_NOT_RUNNING"})
 
     @staticmethod
     def store(root, run, policy):
@@ -4431,8 +4735,8 @@ class ResumeInspection:
 SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset({
     "HARD_STOP_INTERRUPTED", "FORMAL_BASELINE_INVALID", "FORMAL_BASELINE_SOURCE_MISMATCH", "ARCHIVE_CHANGED",
     "POLICY_ATTEMPTS_TOO_LOW", "LOOKUP_FAILED", "NO_OBSERVATION_OWNER_ACTIVE", "STAGE_DEFER", "TOOLS_RUNNING",
-    "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED"}) | frozenset("AUTOPILOT_" + name for name in (
-    "ACCOUNTING_INVALID ACTIVITY_UNKNOWN ARTIFACT_MISSING BASE_PLUGINS_UNKNOWN CLOSE_CHANGED CLOSE_EXCEPTION "
+    "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "OBSERVED_LAUNCH_NOT_IMPLEMENTED"}) | frozenset(TABLE_P.values()) | frozenset("AUTOPILOT_" + name for name in (
+    "ACCOUNTING_INVALID ACTIVITY_UNKNOWN ARGS_CONFLICT ARTIFACT_MISSING BASE_PLUGINS_UNKNOWN CLOSE_CHANGED CLOSE_EXCEPTION "
     "CLOSE_INCOMPLETE CLOSE_INVALID CLOSE_UNCONFIGURED COMMAND_EXIT_INVALID COMMAND_INVALID COMMAND_OUTPUT_LIMIT "
     "EVIDENCE_INVALID FACTS_INVALID FILE_CHANGED FILE_UNSAFE FINAL GAME_UNKNOWN GATE_INVALID GUARD_MISSING "
     "IDENTITY_INVALID INPUT_INVALID INPUTS_CHANGED INSPECTION_ONLY INTENT_AMBIGUOUS JOURNAL_UNUSABLE LAUNCH_RESTORE_PENDING LEDGER_INVALID "
@@ -4483,7 +4787,7 @@ def summary_guard(root, run, policy):
     rows = [r for r in run["outcomes"] if r["stage"] == "preflight" and r["terminal"] is None]
     if not rows:
         return None
-    doc = PreflightEvidence.read(ResumeInspection.store(root, run, policy), rows[0]["evidence"])
+    doc = PreflightEvidence.read(ResumeInspection.store(root, run, policy), rows[0]["evidence"], run["schema"])
     return api.argparse.Namespace(run=Path(doc["run"]), target=Path(doc["inputs"]["target"]),
         protected=[*((label, Path(path)) for label, path in doc["protected"]),
                    ("baseline folder", Path(doc["formal"]["path"]).parent),
@@ -4531,7 +4835,7 @@ def summary_destination(preflight, text, *, series=False):
     return publish
 
 
-def run_downloads(run, downloads, target, trial, runtime, *, report=None, series_spent=None, **test_seams):
+def run_downloads(run, downloads, target, trial, runtime, *, report=None, series_spent=None, observed_launch=False, **test_seams):
     """Fresh execution or read-only status of an existing marked run. No resume.
 
     Fresh reports are closure-bound; no finalized result precedes verified release.
@@ -4555,6 +4859,10 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
                     result.update(summary="NOT_WRITTEN", summary_error=getattr(exc, "code", "AUTOPILOT_REPORT_WRITE_FAILED"))
         return result
     try:
+        if type(observed_launch) is not bool:
+            raise Stop("AUTOPILOT_INPUT_INVALID")
+        if observed_launch and series_spent is not None:  # P0: a launch run is never a series member; before the run exists
+            raise Stop("AUTOPILOT_ARGS_CONFLICT")
         root = checked_path(run, absent=True)
         if series_spent is not None and (not valid_series_spent(series_spent) or api.ni_lookup(root) != "absent"):
             raise Stop("AUTOPILOT_SERIES_SPENT_INVALID")
@@ -4589,7 +4897,8 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
                     except Exception as exc:
                         summary_error = getattr(exc, "code", "AUTOPILOT_REPORT_WRITE_FAILED")
             return reported(result)
-        owned = OwnedSession(run, downloads, target, trial, runtime, durable_close=True, reporting=True, series_spent=series_spent)
+        owned = OwnedSession(run, downloads, target, trial, runtime, durable_close=True, reporting=True, series_spent=series_spent,
+                             runtime_request=dict(OBSERVED_REQUEST) if observed_launch else None)
         if report is not None:
             try:
                 summary = summary_destination(owned.p, report, **({"series": True} if series_spent is not None else {}))
@@ -4603,6 +4912,11 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
                     owned.j.artifacts.charge(4096)  # bounded optional output, reserved before product dispatch
                 except Exception as exc:
                     raise owned.j.seal(exc, completion_check=owned.completion) from exc
+            if observed_launch:
+                # Temporary row P24 (DELIV-13): Table P passed and the plan is frozen, but nothing may launch until S5a-4b wires the runtime
+                # stages and deletes this stop. No half-wired pipeline: no acquisition, no install, no launch.
+                stop = Stop("OBSERVED_LAUNCH_NOT_IMPLEMENTED")
+                raise owned.j.seal(stop, completion_check=owned.completion) from stop
             owned.driver(**test_seams).run()
     except Exception as exc:
         if owned is None or not owned.closed or owned.result is None:
@@ -4681,13 +4995,13 @@ class OwnedSession:
     """
     SCHEMA = "modops.autopilot-owned.v1"
 
-    def __init__(self, run, downloads, target, trial, runtime, *, durable_close=False, reporting=False, series_spent=None):
+    def __init__(self, run, downloads, target, trial, runtime, *, durable_close=False, reporting=False, series_spent=None, runtime_request=None):
         # Exactly one real snapshot, with no caller-supplied authorization/guards.
         if type(durable_close) is not bool or type(reporting) is not bool or reporting and not durable_close:
             raise Stop("AUTOPILOT_INPUT_INVALID")
         self.reporting = reporting
         self.durable_close, self.result, self._closure_started = durable_close, None, False
-        self.p = DownloadsPreflight.inspect(run, downloads, target, trial, runtime, series_spent=series_spent)
+        self.p = DownloadsPreflight.inspect(run, downloads, target, trial, runtime, series_spent=series_spent, runtime_request=runtime_request)
         self.run_lease = RunOwnership(self.p)
         self.j, self.lease, self.preflight_rel, self.ownership_rel = None, None, None, None
         self.started, self.closed = False, False
@@ -4711,7 +5025,8 @@ class OwnedSession:
             self.run_lease.acquire()
             self.j = RunJournal.create(self.p.run, self.p.snapshot, self.p.policy, self.p.inputs,
                                        preflight=self.p.before_mutation, check=self.check, ownership=self.run_lease,
-                                       finalization=self.durable_close, reporting=self.reporting, series_spent=self.p.series_spent)
+                                       finalization=self.durable_close, reporting=self.reporting, series_spent=self.p.series_spent,
+                                       runtime_request=self.p.runtime_request)
             self.j.perform("preflight", lambda prefix: PreflightEvidence.publish(self.p, self.j.artifacts, prefix),
                            completion_check=self.p.completion)
             self.preflight_rel = self.j.state["outcomes"][-1]["evidence"]
@@ -4736,14 +5051,14 @@ class OwnedSession:
             raise
 
     @classmethod
-    def read_ownership(cls, artifacts, rel):
+    def read_ownership(cls, artifacts, rel, run_schema=None):
         doc = _decode(artifacts.read(rel))
         syn = api.toolkit_sibling("autonomy_synth")
         try:
             syn.obj(doc, ("schema", "preflight", "run_owner", "target_lock", "target_containers"))
             if doc["schema"] != cls.SCHEMA:
                 raise ValueError("owned schema")
-            preflight = PreflightEvidence.read(artifacts, doc["preflight"])
+            preflight = PreflightEvidence.read(artifacts, doc["preflight"], run_schema)
             owner, lock = doc["run_owner"], doc["target_lock"]
             containers = doc["target_containers"]
             if (not isinstance(containers, dict) or not set(containers) <= {"modops", "modops/new-installs"}
@@ -4816,7 +5131,7 @@ class OwnedSession:
                    [("preflight", self.preflight_rel, None), ("ownership", self.ownership_rel, None)]):
             raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
     def verify_bootstrap(self):
-        doc = self.read_ownership(self.j.artifacts, self.ownership_rel)
+        doc = self.read_ownership(self.j.artifacts, self.ownership_rel, self.j.state["schema"])
         self.check()
         if (doc["run_owner"] != self.run_lease.binding() or doc["target_containers"] != self.target_containers()
                 or doc["target_lock"]["sha256"] != digest(self.lease.raw)

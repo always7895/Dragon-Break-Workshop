@@ -4,6 +4,7 @@ Nothing here launches MO2 or the game, writes the real marker, or touches a real
 The tests that write a marker stand in for the launcher, in a throw-away folder.
 """
 import contextlib
+import copy
 import hashlib
 import io
 import json
@@ -1438,6 +1439,1313 @@ class LimitsTests(unittest.TestCase):
         self.assertIn("Only the launcher writes it", text)
         self.assertIn("no agent or CLI command writes it", text)
         self.assertIn("procedural record, not authentication", text)
+
+
+# ---------------------------------------------------------------- S5a-0b: exemption rule v1, coverage mirror, exempt set, Table P, run v3
+# Everything here is synthetic: temporary folders, no real MO2 instance, game, save, baseline or known folder, no marker outside a
+# throw-away instance (the launcher's role is played by the test), nothing launches and nothing is enabled.
+RULE_SHA = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
+RULE_DOC = ROOT / "docs/development/dedicated-instance-exemption.md"
+RULE_SOURCE = ROOT / "private-evidence/reviews/autonomy-s5a-20261009/EXEMPTION-RULE-v1.md"
+
+
+class RuleDocumentTests(unittest.TestCase):
+    def test_the_document_bytes_hash_to_the_pinned_rule_sha_and_equal_the_frozen_source(self):
+        raw = RULE_DOC.read_bytes()
+        self.assertEqual(sha(raw), RULE_SHA)
+        self.assertEqual(modops.EXEMPTION_RULE_SHA256, RULE_SHA)
+        self.assertEqual(modops.exemption_rule_digest(ROOT), RULE_SHA)
+        self.assertNotIn(b"\r", raw)
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        if RULE_SOURCE.is_file():  # local, untracked evidence: the copy is byte for byte the frozen text
+            self.assertEqual(raw, RULE_SOURCE.read_bytes())
+            self.assertEqual(sha(RULE_SOURCE.read_bytes()), RULE_SHA)
+
+    def test_the_document_states_every_clause_of_rule_v1(self):
+        text = RULE_DOC.read_text(encoding="utf-8")
+        for phrase in ("rule v1", "autopilot_mo2_root", "modops/dedicated-instance.json", "mo2_root", "-nm-", "receipt.json",
+                       "at most 16 MiB", 'catalogue.qualification == "automated-policy"', 'review.kind == "automated-policy"',
+                       "review.trial_only == true", "audit_receipt_problem(..., allow_automated=True)", "profile.dir_id",
+                       "LocalSaves=true", "no baseline root covers", "at most 256 profiles and 64 MiB of receipts",
+                       "never applies to the profile being launched", "__MO_Saves", "owner-reviewed or hand-made profile",
+                       "re-hashed before and after every launch", "formal-baseline", "refuses it", "procedural record, not authentication"):
+            self.assertIn(phrase, text)
+
+    def test_a_changed_or_missing_document_gives_another_digest_or_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(OSError):
+                modops.exemption_rule_digest(root)
+            doc = root.joinpath(*modops.EXEMPTION_RULE_RELATIVE)
+            doc.parent.mkdir(parents=True)
+            doc.write_bytes(RULE_DOC.read_bytes() + b" ")
+            self.assertNotEqual(modops.exemption_rule_digest(root), RULE_SHA)
+            doc.write_bytes(b"x" * ((1 << 20) + 1))
+            with self.assertRaises(ValueError):
+                modops.exemption_rule_digest(root)
+
+    def test_the_shipped_policy_binds_nothing(self):
+        autonomy = modops.toolkit_sibling("autonomy")
+        _, policy = autonomy.load_policy(ROOT / autonomy.POLICY_PATH)
+        self.assertIsNone(policy["observed_launch_exemption_rule_sha256"])
+        self.assertFalse(any(policy["code_paths"].values()))
+
+
+class PathMirrorTests(unittest.TestCase):
+    """The spelling and device rules of Invoke-QaLaunch.ps1 (Get-QaTrialFullPath, Test-QaTrialSafeName, Assert-QaTrialPlainPath)."""
+
+    def test_safe_names(self):
+        for name in ("Saves", "__MO_Saves_a", "Trial -nm-0123456789ab", "a b", "x.y"):
+            self.assertTrue(modops.qa_safe_name(name), name)
+        for name in ("", " a", "a ", "a.", ".", "..", "a/b", "a\\b", "a:b", "a*", "a?", 'a"', "a<", "a>", "a|", "a\x01", "CON", "con.txt",
+                     "Nul", "COM1", "lpt9.x", "AUX", "prn", None, 1):
+            self.assertFalse(modops.qa_safe_name(name), repr(name))
+        self.assertTrue(modops.qa_safe_name("com0"))
+        self.assertTrue(modops.qa_safe_name("console"))
+
+    def test_full_path_spelling_corpus(self):
+        drive = os.path.splitdrive(tempfile.gettempdir())[0]
+        good = [drive + "\\", drive + "\\a", drive + "\\a\\b\\", drive + "/a/./b/../c", drive + "\\a b\\c"]
+        for text in good:
+            with self.subTest(text=text):
+                self.assertRegex(modops.qa_full_path(text), r"^[A-Za-z]:\\")
+        self.assertEqual(modops.qa_full_path(drive + "/a/./b/../c/"), drive + "\\a\\c")
+        bad = {"": "EMPTY", "  ": "EMPTY", drive + "\\a\0": "NUL", "\\\\server\\share\\x": "NOT_LOCAL_DRIVE", "//server/share": "NOT_LOCAL_DRIVE",
+               drive + "\\a\\\\b": "EMPTY_COMPONENT", drive + "\\a:stream": "AMBIGUOUS_COMPONENT", drive + "\\a.": "AMBIGUOUS_COMPONENT",
+               drive + "\\a ": "AMBIGUOUS_COMPONENT", drive + "\\PROGRA~1": "AMBIGUOUS_COMPONENT", drive + "\\a\\con": "AMBIGUOUS_COMPONENT",
+               drive + "\\a\\b*": "AMBIGUOUS_COMPONENT", "relative\\path": "NOT_ABSOLUTE", "C:relative": "AMBIGUOUS_COMPONENT",
+               drive + "\\" + "x" * 250: "TOO_LONG"}
+        for text, reason in bad.items():
+            with self.subTest(text=text[:40]):
+                with self.assertRaises(ValueError) as caught:
+                    modops.qa_full_path(text)
+                self.assertEqual(str(caught.exception), reason)
+
+    def test_device_keys_follow_the_fixed_volume_mapping(self):
+        drive = os.path.splitdrive(tempfile.gettempdir())[0]
+        key = modops.qa_device_key(drive + "\\Users\\x")
+        self.assertRegex(key, r"^\\Device\\HarddiskVolume[0-9]+\\Users\\x$")
+        self.assertTrue(modops.qa_under(key + "\\saves", key))
+        self.assertTrue(modops.qa_under(key.upper(), key.lower()))
+        self.assertFalse(modops.qa_under(key + "2", key))
+        self.assertFalse(modops.qa_under(key, key + "\\saves"))
+        for letter in ("", "1", "AB", None):
+            with self.assertRaises(ValueError):
+                modops.qa_device(letter)
+        with mock.patch("ctypes.WinDLL") as kernel:  # a SUBST or network drive: the mapping is not one plain volume
+            k = kernel.return_value
+            k.QueryDosDeviceW.return_value = 8
+            def fill(drive_text, buffer, size):
+                buffer.value = "\\??\\C:\\x"
+                return 8
+            k.QueryDosDeviceW.side_effect = fill
+            with self.assertRaises(ValueError) as caught:
+                modops.qa_device("Z")
+            self.assertEqual(str(caught.exception), "DRIVE_NOT_A_PLAIN_VOLUME")
+            with self.assertRaises(ValueError) as caught:  # the spelling check proves the drive too, unless it is asked not to
+                modops.qa_full_path("Z:\\a")
+            self.assertEqual(str(caught.exception), "DRIVE_NOT_A_PLAIN_VOLUME")
+            self.assertEqual(modops.qa_full_path("Z:\\a", device=False), "Z:\\a")
+        with mock.patch("ctypes.WinDLL") as kernel:  # a plain volume mapping on a drive that is not FIXED (network, removable)
+            k = kernel.return_value
+            def fill_volume(drive_text, buffer, size):
+                buffer.value = "\\Device\\HarddiskVolume7"
+                return len(buffer.value) + 2
+            k.QueryDosDeviceW.side_effect = fill_volume
+            for drive_type, expected in ((3, "\\Device\\HarddiskVolume7"), (4, None), (2, None), (5, None), (1, None), (0, None)):
+                k.GetDriveTypeW.return_value = drive_type
+                if expected is None:
+                    with self.assertRaises(ValueError) as caught:
+                        modops.qa_device("Z")
+                    self.assertEqual(str(caught.exception), "DRIVE_NOT_FIXED")
+                else:
+                    self.assertEqual(modops.qa_device("Z"), expected)
+
+    def test_my_documents_equals_the_windows_known_folder(self):
+        ps = Path(os.environ["WINDIR"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        done = subprocess.run([str(ps), "-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetFolderPath('MyDocuments')"],
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(os.path.normcase(str(modops.qa_documents_dir())), os.path.normcase(done.stdout.strip()))
+
+    def test_an_unresolved_documents_folder_raises(self):
+        autonomy = modops.toolkit_sibling("autonomy")
+        for folder in (None, Path("relative")):
+            with self.subTest(folder=folder), mock.patch.object(autonomy, "_known_folder", return_value=folder):
+                with self.assertRaises(ValueError) as caught:
+                    modops.qa_documents_dir()
+                self.assertEqual(str(caught.exception), "DOCUMENTS_UNRESOLVED")
+
+    def test_plain_path_problems(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "a").mkdir()
+            self.assertIsNone(modops.qa_plain_problem(root / "a" / "absent" / "tail"))
+            link = root / "link"
+            junction(self, link, root / "a")
+            self.assertEqual(modops.qa_plain_problem(link), "REPARSE_POINT")
+            self.assertEqual(modops.qa_plain_problem(link / "sub"), "REPARSE_POINT")
+            with mock.patch.object(modops.os, "lstat", side_effect=PermissionError("denied")):
+                self.assertEqual(modops.qa_plain_problem(root / "a"), "METADATA_UNREADABLE")
+            real = os.lstat(root / "a")
+            cloud = types.SimpleNamespace(st_mode=real.st_mode, st_file_attributes=real.st_file_attributes | 0x400000)
+            with mock.patch.object(modops.os, "lstat", return_value=cloud):
+                self.assertEqual(modops.qa_plain_problem(root / "a"), "CLOUD_PLACEHOLDER")
+
+
+class MirrorFixture(unittest.TestCase):
+    """A synthetic instance `target` with profiles, a synthetic My Games folder and baseline roots (nothing real)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.target = self.tmp / "ded" / "MO2-Autopilot"
+        (self.target / "profiles").mkdir(parents=True)
+        self.games = self.tmp / "docs" / "My Games" / "Skyrim Special Edition"
+        self.games.mkdir(parents=True)
+        self.formal = self.tmp / "formal"
+        self.formal.mkdir()
+
+    def profile(self, name, saves=True):
+        folder = self.target / "profiles" / name
+        (folder / "saves").mkdir(parents=True) if saves else folder.mkdir(parents=True)
+        return folder
+
+    def roots(self, *extra):
+        return {"roots": [str(self.games / "Saves"), *map(str, extra)]}
+
+    def mirror(self, baseline=None, trial=None, exempt=()):
+        return modops.coverage_mirror(self.target, baseline if baseline is not None else self.roots(), trial, list(exempt), my_games=self.games)
+
+
+class CoverageMirrorTests(MirrorFixture):
+    """The PS-shaped corpus of Invoke-QaLaunch.ps1:405-455: Saves (present or not), every __MO_Saves*, every other profile's saves."""
+
+    def test_an_empty_scope_is_covered_by_the_global_saves_root(self):
+        result = self.mirror()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["required"], [str(self.games / "Saves")])
+        self.assertEqual((result["covered"], result["exempt"], result["uncovered"]), ([str(self.games / "Saves")], [], []))
+
+    def test_the_global_saves_folder_is_required_even_while_absent(self):
+        result = self.mirror({"roots": [str(self.formal)]})
+        self.assertEqual((result["code"], result["reason"], result["uncovered"]), ("RUNTIME_COVERAGE_UNCOVERED", "UNCOVERED", [str(self.games / "Saves")]))
+
+    def test_mo_saves_folders_and_other_profiles_saves_are_required_and_the_trial_is_left_out(self):
+        for name in ("__MO_Saves", "__mo_saves_two", "Other"):
+            (self.games / name).mkdir()
+        (self.games / "not_a_save_folder").mkdir()
+        self.profile("Other")
+        self.profile("Trial -nm-0123456789ab")
+        self.profile("NoSaves", saves=False)
+        folders = [self.games / "__MO_Saves", self.games / "__mo_saves_two", self.target / "profiles" / "Other" / "saves"]
+        trial_saves = str(self.target / "profiles" / "Trial -nm-0123456789ab" / "saves")
+        full = self.mirror(self.roots(*folders))  # before the trial is known it is just another profile: its saves are uncovered
+        self.assertEqual((full["code"], full["uncovered"]), ("RUNTIME_COVERAGE_UNCOVERED", [trial_saves]))
+        self.assertEqual(set(full["required"]), {str(self.games / "Saves"), *map(str, folders), trial_saves})
+        left_out = self.mirror(self.roots(*folders), trial="Trial -nm-0123456789ab")
+        self.assertTrue(left_out["ok"])
+        self.assertNotIn(str(self.target / "profiles" / "Trial -nm-0123456789ab" / "saves"), left_out["required"])
+        for gap in folders:
+            with self.subTest(gap=gap.name):
+                rest = [f for f in folders if f != gap]
+                result = self.mirror(self.roots(*rest), trial="Trial -nm-0123456789ab")
+                self.assertEqual((result["code"], result["uncovered"]), ("RUNTIME_COVERAGE_UNCOVERED", [str(gap)]))
+
+    def test_a_root_may_cover_by_a_parent_but_not_by_a_string_prefix(self):
+        self.profile("Other")
+        covered = self.mirror({"roots": [str(self.games), str(self.target / "profiles")]})
+        self.assertTrue(covered["ok"], covered)
+        sibling = self.tmp / "ded" / "MO2-Autopilot2"
+        near = self.mirror({"roots": [str(self.games), str(sibling)]})
+        self.assertFalse(near["ok"])
+        self.assertEqual(near["uncovered"], [str(self.target / "profiles" / "Other" / "saves")])
+
+    def test_the_trials_own_saves_must_not_be_a_protected_scope(self):
+        self.profile("Trial -nm-0123456789ab")
+        for root in (self.target / "profiles", self.target / "profiles" / "Trial -nm-0123456789ab" / "saves", self.target):
+            result = self.mirror(self.roots(root), trial="Trial -nm-0123456789ab")
+            self.assertEqual((result["code"], result["reason"]), ("RUNTIME_COVERAGE_UNCOVERED", "TRIAL_SAVES_COVERED"), root)
+
+    def test_exempt_profiles_leave_only_their_own_saves_uncovered(self):
+        self.profile("Pipe -nm-0123456789ab")
+        self.profile("Other")
+        (self.games / "__MO_Saves").mkdir()
+        row = {"profile": "Pipe -nm-0123456789ab"}
+        result = self.mirror(exempt=[row])
+        self.assertEqual(result["exempt"], [str(self.target / "profiles" / "Pipe -nm-0123456789ab" / "saves")])
+        self.assertEqual(set(result["uncovered"]), {str(self.target / "profiles" / "Other" / "saves"), str(self.games / "__MO_Saves")})
+        self.assertFalse(result["ok"])
+        # an exemption never covers My Games, an unlisted profile, or the profile named differently by case
+        self.assertFalse(self.mirror(exempt=[{"profile": "other"}, {"profile": "Pipe -nm-0123456789AB"}])["ok"])
+        only = self.mirror(self.roots(self.target / "profiles" / "Other" / "saves", self.games / "__MO_Saves"), exempt=[row])
+        self.assertTrue(only["ok"], only)
+
+    def test_the_exempt_limit_is_a_coverage_refusal(self):
+        self.profile("Pipe -nm-0123456789ab")
+        rows = [{"profile": f"P{i}"} for i in range(modops.EXEMPT_MAX + 1)]
+        result = self.mirror(exempt=rows)
+        self.assertEqual((result["code"], result["reason"]), ("RUNTIME_COVERAGE_UNCOVERED", "EXEMPT_LIMIT"))
+        self.assertTrue(self.mirror(exempt=rows[:modops.EXEMPT_MAX])["code"] != "EXEMPT_LIMIT")
+
+    def test_baseline_root_spelling_and_scope_refusals(self):
+        drive = os.path.splitdrive(str(self.tmp))[0]
+        cases = {
+            "no roots": ({"roots": []}, "BASELINE_HAS_NO_ROOTS"),
+            "not a list": ({"roots": "x"}, "BASELINE_HAS_NO_ROOTS"),
+            "relative": ({"roots": ["saves"]}, "ROOT_NOT_ABSOLUTE"),
+            "forward slashes": ({"roots": [str(self.formal).replace("\\", "/")]}, "ROOT_NOT_ABSOLUTE"),
+            "not a string": ({"roots": [3]}, "ROOT_NOT_ABSOLUTE"),
+            "dot segments": ({"roots": [str(self.formal) + "\\.\\"]}, "ROOT_SPELLING"),
+            "short name": ({"roots": [drive + "\\PROGRA~1\\saves"]}, "ROOT_AMBIGUOUS_COMPONENT"),
+            "duplicate": ({"roots": [str(self.formal), str(self.formal).upper()]}, "ROOT_DUPLICATE"),
+            "duplicate with trailing slash": ({"roots": [str(self.formal), str(self.formal) + "\\"]}, "ROOT_DUPLICATE"),
+        }
+        for name, (baseline, reason) in cases.items():
+            with self.subTest(name):
+                result = self.mirror(baseline)
+                self.assertEqual((result["code"], result["reason"]), ("RUNTIME_PATH_NOT_PLAIN", reason), result)
+        self.assertEqual(modops.coverage_mirror(self.target, None, None, [], my_games=self.games)["reason"], "BASELINE_HAS_NO_ROOTS")
+
+    def test_junctions_and_ambiguous_names_in_the_scope_are_path_refusals_before_coverage(self):
+        link = self.tmp / "linked-root"
+        junction(self, link, self.formal)
+        self.assertEqual(self.mirror({"roots": [str(self.games / "Saves"), str(link)]})["reason"], "ROOT_REPARSE_POINT")
+        # a profile whose saves folder is a junction, and a profile with an ambiguous name
+        other = self.profile("Other", saves=False)
+        junction(self, other / "saves", self.formal)
+        result = self.mirror()
+        self.assertEqual((result["code"], result["reason"]), ("RUNTIME_PATH_NOT_PLAIN", "PROFILE_SAVES_REPARSE_POINT"))
+        os.rmdir(other / "saves")
+        (self.target / "profiles" / "AMBIG~1").mkdir()
+        self.assertEqual(self.mirror()["reason"], "PROFILE_NAME_AMBIGUOUS")
+        (self.target / "profiles" / "AMBIG~1").rmdir()
+        (self.games / "__MO_Saves~1").mkdir()
+        self.assertEqual(self.mirror()["reason"], "MY_GAMES_NAME_AMBIGUOUS")
+
+    def test_my_games_chain_and_missing_documents(self):
+        link = self.tmp / "games-link"
+        junction(self, link, self.games)
+        result = modops.coverage_mirror(self.target, self.roots(), None, [], my_games=link)
+        self.assertEqual((result["code"], result["reason"]), ("RUNTIME_PATH_NOT_PLAIN", "MY_GAMES_REPARSE_POINT"))
+        with mock.patch.object(modops, "qa_documents_dir", return_value=self.tmp / "docs"):
+            self.assertTrue(modops.coverage_mirror(self.target, self.roots(), None, [])["ok"])
+        with mock.patch.object(modops, "qa_documents_dir", side_effect=ValueError("DOCUMENTS_UNRESOLVED")):
+            self.assertEqual(modops.coverage_mirror(self.target, self.roots(), None, [])["code"], "RUNTIME_PATH_NOT_PLAIN")
+
+    def test_the_scope_is_read_only(self):
+        self.profile("Other")
+        before = sorted(str(p) for p in self.tmp.rglob("*"))
+        self.mirror()
+        self.assertEqual(sorted(str(p) for p in self.tmp.rglob("*")), before)
+
+
+class ExemptFixture(unittest.TestCase):
+    """A genuine pipeline trial profile (a real installer receipt) in a synthetic instance that stands in for the dedicated one."""
+
+    def setUp(self):
+        self.inst = pipe.InstallAuditTests("test_pipeline_through_install_and_audit_including_required_only")
+        self.inst.setUp()
+        self.addCleanup(self.inst.doCleanups)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.inst.prepare()
+            self.receipt = self.inst.install()
+        self.target = self.inst.mo2.resolve()
+        self.name, self.iid = self.receipt["profile"]["name"], self.receipt["install_id"]
+        self.profile = self.target / "profiles" / self.name
+        self.receipt_path = self.inst.receipt_path
+        self.original = self.receipt_path.read_bytes()
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.games, self.real = self.tmp / "docs" / "My Games" / "Skyrim Special Edition", self.tmp / "real-mo2"
+        self.games.mkdir(parents=True)
+        self.real.mkdir()
+        self.roots = [str(self.games / "Saves")]
+        (self.profile / "saves").mkdir(exist_ok=True)
+        (self.profile / "settings.ini").write_text("[General]\nLocalSaves=true\n", encoding="utf-8")
+        self.marker_ok, self.use_real, real_check = {"ok": True}, False, modops.dedicated_check
+        for patch in (mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", str(self.target)), mock.patch.object(modops, "DEFAULT_MO2", str(self.real)),
+                      mock.patch.object(modops, "dedicated_check", side_effect=lambda *a, **k: real_check(*a, **k) if self.use_real else self.marker_ok)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def exempt(self, trial=None, roots=None):
+        return modops.exempt_set(self.target, self.roots if roots is None else roots, trial)
+
+    def write(self, doc):
+        self.receipt_path.write_text(json.dumps(doc) if not isinstance(doc, str) else doc, encoding="utf-8")
+
+    def settings(self, text):
+        (self.profile / "settings.ini").write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+
+    def assertExempt(self, result):
+        self.assertEqual([r["profile"] for r in result["exempt"]], [self.name], result)
+        self.assertIsNone(result["problem"])
+
+    def assertNotExempt(self, result):
+        self.assertEqual(result, {"exempt": [], "problem": None})
+
+
+class ExemptSetTests(ExemptFixture):
+    def test_a_genuine_trial_profile_is_exempt_with_its_receipt_and_folder_identity(self):
+        result = self.exempt()
+        self.assertExempt(result)
+        identity = os.lstat(self.profile)
+        self.assertEqual(result["exempt"], [{"profile": self.name, "receipt": f"modops/new-installs/{self.iid}/receipt.json",
+                                             "receipt_sha256": sha(self.original), "dir_id": [str(identity.st_dev), str(identity.st_ino)]}])
+        self.assertTrue(all(isinstance(v, str) and v.isdigit() for v in result["exempt"][0]["dir_id"]))
+        before = sorted(str(p) for p in self.target.rglob("*"))
+        self.exempt()
+        self.assertEqual(sorted(str(p) for p in self.target.rglob("*")), before, "the scan is read-only")
+
+    def test_clause_1_the_instance_must_be_separate_and_carry_a_valid_marker(self):
+        for name, setting in (("real instance is the target", self.target), ("real instance contains it", self.target.parent),
+                              ("real instance lies inside it", self.target / "mods")):
+            with self.subTest(name), mock.patch.object(modops, "DEFAULT_MO2", str(setting)):
+                self.assertNotExempt(self.exempt())
+        for root in (self.target / "mods", self.target.parent, self.target):
+            with self.subTest(root=root.name):
+                self.assertNotExempt(self.exempt(roots=[*self.roots, str(root)]))
+        self.marker_ok = {"ok": False}
+        self.assertNotExempt(self.exempt())
+        self.marker_ok = {"ok": True}
+        self.assertExempt(self.exempt())
+
+    def test_without_a_marker_nothing_is_exempt(self):
+        self.use_real = True  # the real P3/P4/P8 rows: the instance is the configured one but carries no launcher-written marker
+        self.assertNotExempt(self.exempt())
+        self.use_real = False
+        self.assertExempt(self.exempt())
+
+    def test_clause_2_name_receipt_location_and_size(self):
+        for name in ("Hand made", self.name.replace(self.iid, self.iid.upper()), self.name[:-1], "x" + self.name.replace(" -nm-", "-nm-")):
+            with self.subTest(name=name):
+                moved = self.target / "profiles" / name
+                self.profile.rename(moved)
+                try:
+                    self.assertNotExempt(self.exempt())
+                finally:
+                    moved.rename(self.profile)
+        self.assertExempt(self.exempt())
+        self.receipt_path.rename(self.receipt_path.with_name("receipt.json.aside"))
+        self.assertNotExempt(self.exempt())
+        self.receipt_path.with_name("receipt.json.aside").rename(self.receipt_path)
+        self.assertExempt(self.exempt())
+        with mock.patch.object(modops, "EXEMPT_RECEIPT_LIMIT", len(self.original) - 1):
+            self.assertNotExempt(self.exempt())
+        with mock.patch.object(modops, "EXEMPT_RECEIPT_LIMIT", len(self.original)):
+            self.assertExempt(self.exempt())
+        self.receipt_path.unlink()
+        self.receipt_path.mkdir()
+        self.assertNotExempt(self.exempt())
+        self.receipt_path.rmdir()
+        self.receipt_path.write_bytes(self.original)
+
+    def test_clause_3_the_receipt_must_be_an_automated_policy_receipt_of_this_profile(self):
+        good = json.loads(self.original)
+        other = str(self.tmp / "OtherMO2")
+        mutate = {
+            "owner-reviewed qualification": dict(good, catalogue=dict(good["catalogue"], qualification="owner-reviewed")),
+            "review kind": dict(good, review=dict(good["review"], kind="owner")),
+            "review not trial only": dict(good, review=dict(good["review"], trial_only=False)),
+            "review trial_only is 1": dict(good, review=dict(good["review"], trial_only=1)),
+            "no review": {k: v for k, v in good.items() if k != "review"},
+            "extra key": dict(good, extra=1),
+            "foreign target": dict(good, target=dict(good["target"], mo2=other)),
+            "foreign install id": dict(good, install_id="0123456789ab"),
+            "another trial label": dict(good, trial="Other trial"),
+            "another profile name": dict(good, profile=dict(good["profile"], name=self.name + "x")),
+            "another profile identity": dict(good, profile=dict(good["profile"], dir_id=[1, 2])),
+            "not an object": [1],
+            "partial": dict(good, status="PARTIAL"),
+        }
+        for name, doc in mutate.items():
+            with self.subTest(name):
+                self.write(doc)
+                self.assertNotExempt(self.exempt())
+        for text in ("{", self.original.decode("utf-8").replace('"status"', '"status": "COMPLETE", "status"', 1),
+                     self.original.decode("utf-8").replace('"attempt"', '"x": NaN, "attempt"', 1)):
+            with self.subTest(text=text[:20]):
+                self.write(text)
+                self.assertNotExempt(self.exempt())
+        self.receipt_path.write_bytes(self.original)
+        self.assertExempt(self.exempt())
+
+    def test_clause_3_explicit_checks_hold_even_when_the_receipt_audit_is_satisfied(self):
+        good = json.loads(self.original)
+        mutate = {
+            "owner-reviewed qualification": dict(good, catalogue=dict(good["catalogue"], qualification="owner-reviewed")),
+            "another qualification": dict(good, catalogue=dict(good["catalogue"], qualification="Automated-Policy")),
+            "review kind": dict(good, review=dict(good["review"], kind="owner")),
+            "review not trial only": dict(good, review=dict(good["review"], trial_only=False)),
+            "review trial_only is 1": dict(good, review=dict(good["review"], trial_only=1)),
+            "another trial label": dict(good, trial="Other trial"),
+            "another profile name": dict(good, profile=dict(good["profile"], name=self.name + "x")),
+            "another profile identity": dict(good, profile=dict(good["profile"], dir_id=[1, 2])),
+        }
+        with mock.patch.object(modops, "audit_receipt_problem", return_value=None):
+            self.assertExempt(self.exempt())  # the audit is out of the way: the clauses below are the only detectors
+            for name, doc in mutate.items():
+                with self.subTest(name):
+                    self.write(doc)
+                    self.assertNotExempt(self.exempt())
+            self.receipt_path.write_bytes(self.original)
+            self.assertExempt(self.exempt())
+
+    def test_clause_3_a_replaced_profile_folder_has_another_identity(self):
+        aside = self.profile.with_name(self.profile.name + ".aside")
+        shutil.copytree(self.profile, aside)
+        shutil.rmtree(self.profile)
+        aside.rename(self.profile)  # the same files in another folder object
+        self.assertNotExempt(self.exempt())
+
+    def test_clause_4_owner_profiles_and_local_saves(self):
+        for rules in ({"formal_profile": self.name, "qa_profile": "Q"}, {"formal_profile": "F", "qa_profile": self.name.upper()}):
+            with self.subTest(rules=rules), mock.patch.object(modops, "load_rules", return_value=rules):
+                self.assertNotExempt(self.exempt())
+        with mock.patch.object(modops, "load_rules", return_value={"formal_profile": "F", "qa_profile": "Q"}):
+            self.assertExempt(self.exempt())
+        for name, text in (("false", "[General]\nLocalSaves=false\n"), ("absent key", "[General]\nOther=1\n"), ("wrong section", "[Other]\nLocalSaves=true\n"),
+                           ("true then false", "[General]\nLocalSaves=true\nLocalSaves=false\n"), ("empty", ""),
+                           ("yes is not true", "[General]\nLocalSaves=yes\n"), ("invalid utf-8", b"[General]\nLocalSaves=true\n\xff\xfe")):
+            with self.subTest(name):
+                self.settings(text)
+                self.assertNotExempt(self.exempt())
+        for name, text in (("false then true", "[General]\nLocalSaves=false\nLocalSaves=true\n"), ("case", "﻿[general]\r\nlocalsaves = TRUE\r\n"),
+                           ("comments", "; c\n# d\n[General]\nLocalSaves=true\n[Other]\nLocalSaves=false\n")):
+            with self.subTest(name):
+                self.settings(text)
+                self.assertExempt(self.exempt())
+        (self.profile / "settings.ini").unlink()
+        self.assertNotExempt(self.exempt())
+
+    def test_clause_5_a_covered_saves_folder_is_not_exempt(self):
+        with mock.patch.object(modops, "dedicated_overlap", return_value=False):  # clause 1 would refuse such a root first
+            self.assertNotExempt(self.exempt(roots=[*self.roots, str(self.target / "profiles")]))
+            self.assertNotExempt(self.exempt(roots=[*self.roots, str(self.profile / "saves")]))
+            self.assertExempt(self.exempt(roots=[*self.roots, str(self.target / "profiles" / "Fresh")]))
+
+    def test_the_launching_profile_other_profiles_and_missing_saves_are_never_exempt(self):
+        self.assertNotExempt(self.exempt(trial=self.name))
+        shutil.rmtree(self.profile / "saves")
+        self.assertNotExempt(self.exempt())  # nothing to exempt without a saves folder
+        (self.profile / "saves").mkdir()
+        hand = self.target / "profiles" / "Hand made"
+        (hand / "saves").mkdir(parents=True)
+        (hand / "settings.ini").write_text("[General]\nLocalSaves=true\n", encoding="utf-8")
+        self.assertExempt(self.exempt())  # the hand-made profile has no receipt: only the pipeline's trial is exempt
+
+    def test_clause_6_limits(self):
+        for limit in (0,):
+            with self.subTest(limit=limit), mock.patch.object(modops, "EXEMPT_MAX", limit):
+                self.assertEqual(self.exempt(), {"exempt": [], "problem": {"reason": "EXEMPT_LIMIT"}})
+        with mock.patch.object(modops, "EXEMPT_MAX", 1):
+            self.assertExempt(self.exempt())
+        with mock.patch.object(modops, "EXEMPT_RECEIPT_TOTAL", len(self.original) - 1):
+            self.assertEqual(self.exempt(), {"exempt": [], "problem": {"reason": "EXEMPT_LIMIT"}})
+        with mock.patch.object(modops, "EXEMPT_RECEIPT_TOTAL", len(self.original)):
+            self.assertExempt(self.exempt())
+        self.assertEqual((modops.EXEMPT_MAX, modops.EXEMPT_RECEIPT_TOTAL, modops.EXEMPT_RECEIPT_LIMIT), (256, 64 << 20, 16 << 20))
+
+    def test_a_deadline_stops_the_scan(self):
+        def expired():
+            raise ap.Stop("CAP_REACHED", "CAP_REACHED", 3)
+        with self.assertRaises(ap.Stop):
+            modops.exempt_set(self.target, self.roots, None, tick=expired)
+
+
+class ObservedFixture(apt.ProtectionFixture):
+    """A run that asks for an observed launch, against a synthetic dedicated instance `self.ded` (the launcher's marker is written by the
+    test) and the fixture's own MO2 standing in for the owner's real instance. No real instance, save, baseline or known folder is read."""
+    REQUEST = {"observed_launch": True}
+
+    def setUp(self):
+        super().setUp()
+        self.honoured = {k: {"honoured": True, "reason": "synthetic"} for k in ("autopilot", "automated_review", "network_capture", "observed_launch")}
+        self.steam = True
+        self.documents = self.root / "documents"
+        self.games = self.documents / "My Games" / "Skyrim Special Edition"
+        self.games.mkdir(parents=True)
+        self.game_root = self.game_data.parent
+        (self.game_root / "skse64_loader.exe").write_bytes(b"skse")
+        self.rule_doc = self.toolkit / "docs" / "development" / "dedicated-instance-exemption.md"
+        self.rule_doc.parent.mkdir(parents=True)
+        shutil.copyfile(RULE_DOC, self.rule_doc)
+        def snapshot():
+            return {"policy_sha256": ap.digest(ap.canonical(self.policy)), "consent_sha256": "c" * 64, "code_paths": copy.deepcopy(self.honoured)}
+        for patch in (mock.patch.object(apt.pipeline.autonomy, "status", side_effect=snapshot),
+                      mock.patch.object(apt.pipeline.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64}),
+                      mock.patch.object(modops, "qa_documents_dir", return_value=self.documents),
+                      mock.patch.object(modops, "DEDICATED_TOOLKIT_ROOT", self.toolkit),
+                      mock.patch.object(ap, "steam_alive", side_effect=lambda: self.steam)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.build()
+
+    def build(self):
+        """(Re)create the dedicated instance, the formal baseline, the policy binding and the launcher's marker."""
+        self.ded = self.root / "dedicated" / "MO2-Autopilot"
+        shutil.rmtree(self.ded.parent, ignore_errors=True)
+        for rel, data in {"ModOrganizer.exe": b"mo2", "uibase.dll": b"ui", "usvfs_x64.dll": b"vfs", "plugins/a.py": b"x = 1", "dlls/d.dll": b"d",
+                          "platforms/q.dll": b"q", "portable.txt": b""}.items():
+            path = self.ded / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        for sub in ("mods", "profiles", "modops"):
+            (self.ded / sub).mkdir()
+        self.write_ini()
+        self.baseline_roots = [str(self.games / "Saves")]
+        self.write_baseline()
+        self.policy["observed_launch_exemption_rule_sha256"] = modops.EXEMPTION_RULE_SHA256
+        for patch in (mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", str(self.ded)),):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.mark()
+
+    def write_baseline(self):
+        self.configure_baseline({"roots": self.baseline_roots, "count": 0, "files": []})
+
+    def write_ini(self, extra="", skse=True, settings="", general=""):
+        game = str(self.game_root).replace("\\", "\\\\")
+        exe = ""
+        if skse:
+            exe = ("\n[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary=" + str(self.game_root / "skse64_loader.exe").replace("\\", "/")
+                   + "\n1\\arguments=\n1\\workingDirectory=\n")
+        text = f"[General]\ngamePath=@ByteArray({game}){general}\n" + (f"[Settings]\n{settings}\n" if settings else "") + exe + extra
+        (self.ded / "ModOrganizer.ini").write_text(text, encoding="utf-8", newline="\n")
+
+    def mark(self):
+        result = modops.dedicated_check(self.ded, for_mark=True)
+        self.assertTrue(result["ok"], result["failure"])
+        (self.ded / "modops" / "dedicated-instance.json").write_text(json.dumps(result["marker"]), encoding="utf-8")
+        return result["marker"]
+
+    def inspect_preflight(self, **kwargs):
+        kwargs.setdefault("target", self.ded)
+        kwargs.setdefault("runtime_request", dict(self.REQUEST))
+        return super().inspect_preflight(**kwargs)
+
+    def refusal(self, **kwargs):
+        p = self.inspect_preflight(**kwargs)
+        self.assertIsNone(p.runtime_plan, p.runtime_plan)
+        self.assertIsNotNone(p.runtime_refusal)
+        return p.runtime_refusal
+
+    def sync_policy(self):
+        """The policy file a run binds (inspect_preflight writes it too): the fixture's current policy."""
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+
+    def run_entry(self, **kwargs):
+        kwargs.setdefault("observed_launch", True)
+        self.sync_policy()
+        return ap.run_downloads(kwargs.pop("run", self.run), self.downloads, kwargs.pop("target", self.ded), "Synthetic", "1.6.1170", **kwargs)
+
+    def journal_doc(self, run=None):
+        return json.loads(((run or self.run) / "run.json").read_bytes())
+
+    def make(self, *parts):
+        path = self.ded.joinpath(*parts)
+        path.mkdir(parents=True)
+        if parts[0] in ("overwrite", "webcache", "crashDumps"):
+            (path / "f").write_bytes(b"x")
+
+    def junction(self, link, dest):
+        """A directory junction (made without a child process, which the fixture mocks); `link` must not exist yet, `dest` may be missing."""
+        import _winapi
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "Skyrim Special Edition").mkdir(exist_ok=True)
+        if link.exists():
+            shutil.rmtree(link)
+        _winapi.CreateJunction(str(dest), str(link))
+        self.addCleanup(lambda: os.rmdir(link) if os.path.isjunction(link) else None)
+
+    def read_evidence(self, rel, run=None):
+        return json.loads(((run or self.run) / rel).read_bytes())
+
+
+class TableP1Tests(ObservedFixture):
+    """P0 and P1: before the run exists, and the observed_launch authority is never inferred from the other three."""
+
+    def test_the_default_policy_state_refuses_with_a_null_key(self):
+        self.policy["observed_launch_exemption_rule_sha256"] = None
+        exc = self.stopped("AUTONOMY_DISABLED", self.inspect_preflight)
+        self.assertEqual((exc.terminal, exc.exit_code, exc.details), ("AUTONOMY_DISABLED", 3, {"observed_launch": "EXEMPTION_RULE_UNBOUND"}))
+
+    def test_p1_details_name_the_three_paths_or_only_observed_launch(self):
+        for name in ("autopilot", "automated_review", "network_capture"):
+            self.honoured[name] = {"honoured": False, "reason": "CODE_PATH_DISABLED"}
+        exc = self.stopped("AUTONOMY_DISABLED", self.inspect_preflight)  # the existing three-path check runs first and is unchanged
+        self.assertEqual(exc.details, dict.fromkeys(("autopilot", "automated_review", "network_capture"), "CODE_PATH_DISABLED"))
+        self.honoured["observed_launch"] = {"honoured": False, "reason": "CONSENT_NOT_GRANTED"}
+        exc = self.stopped("AUTONOMY_DISABLED", self.inspect_preflight)
+        self.assertEqual(set(exc.details), {"autopilot", "automated_review", "network_capture"})
+        for name in ("autopilot", "automated_review", "network_capture"):
+            self.honoured[name] = {"honoured": True, "reason": "ENABLED"}
+        exc = self.stopped("AUTONOMY_DISABLED", self.inspect_preflight)
+        self.assertEqual((exc.terminal, exc.exit_code, exc.details), ("AUTONOMY_DISABLED", 3, {"observed_launch": "CONSENT_NOT_GRANTED"}))
+        del self.honoured["observed_launch"]
+        self.assertEqual(self.stopped("AUTONOMY_DISABLED", self.inspect_preflight).details, {"observed_launch": "MISSING"})
+        self.honoured["observed_launch"] = {"honoured": "yes", "reason": "ENABLED"}  # exactly True only
+        self.stopped("AUTONOMY_DISABLED", self.inspect_preflight)
+
+    def test_the_rule_key_the_constant_and_the_document_must_name_one_rule(self):
+        self.assertIsNotNone(self.inspect_preflight().runtime_plan)
+        cases = {"EXEMPTION_RULE_UNBOUND": None, "EXEMPTION_RULE_POLICY_MISMATCH": "a" * 64}
+        for reason, key in cases.items():
+            with self.subTest(reason):
+                self.policy["observed_launch_exemption_rule_sha256"] = key
+                self.assertEqual(self.stopped("AUTONOMY_DISABLED", self.inspect_preflight).details, {"observed_launch": reason})
+        self.policy["observed_launch_exemption_rule_sha256"] = modops.EXEMPTION_RULE_SHA256
+        self.rule_doc.write_bytes(self.rule_doc.read_bytes() + b"\n")
+        self.assertEqual(self.stopped("AUTONOMY_DISABLED", self.inspect_preflight).details, {"observed_launch": "EXEMPTION_RULE_DOCUMENT_MISMATCH"})
+        self.rule_doc.unlink()
+        self.assertEqual(self.stopped("AUTONOMY_DISABLED", self.inspect_preflight).details, {"observed_launch": "EXEMPTION_RULE_DOCUMENT_MISMATCH"})
+        shutil.copyfile(RULE_DOC, self.rule_doc)
+        with mock.patch.object(modops, "EXEMPTION_RULE_SHA256", "b" * 64):  # a changed constant makes the key stale too
+            self.assertEqual(self.stopped("AUTONOMY_DISABLED", self.inspect_preflight).details, {"observed_launch": "EXEMPTION_RULE_POLICY_MISMATCH"})
+
+    def test_an_unflagged_preflight_never_looks_at_the_rule_or_the_dedicated_instance(self):
+        self.policy["observed_launch_exemption_rule_sha256"] = None
+        self.honoured["observed_launch"] = {"honoured": False, "reason": "CODE_PATH_DISABLED"}
+        shutil.rmtree(self.ded)
+        with mock.patch.object(ap, "observed_launch_table", side_effect=AssertionError("Table P is for a requested launch only")):
+            p = self.inspect_preflight(target=self.mo2, runtime_request=None)
+        self.assertIsNone(p.runtime_request)
+        self.assertEqual(p.observed["schema"], "modops.autopilot-preflight.v2")
+        self.assertNotIn("runtime_plan", p.observed)
+
+    def test_the_request_is_exactly_one_true_flag_and_never_a_series_member(self):
+        for bad in ({}, {"observed_launch": False}, {"observed_launch": 1}, {"observed_launch": True, "x": 1}, {"other": True}, [True], "yes"):
+            with self.subTest(bad=bad):
+                self.stopped("AUTOPILOT_INPUT_INVALID", lambda: self.inspect_preflight(runtime_request=bad))
+        spent = dict.fromkeys(("network_requests", "network_bytes", "nexus_requests", "disk_bytes"), 0)
+        self.assertEqual(self.stopped("AUTOPILOT_ARGS_CONFLICT", lambda: self.inspect_preflight(series_spent=spent)).exit_code, 1)
+
+    def test_the_entry_point_takes_only_a_real_boolean_flag(self):
+        self.sync_policy()
+        before = apt.tree(self.root)
+        for bad in (1, "yes", None, [True]):
+            with self.subTest(bad=bad):
+                result = self.run_entry(observed_launch=bad)
+                self.assertEqual((result["phase"], result["code"], result["exit"]), ("REFUSED", "AUTOPILOT_INPUT_INVALID", 1))
+        self.assertEqual(apt.tree(self.root), before)
+
+    def test_p0_refuses_before_the_run_exists_and_writes_nothing(self):
+        spent = dict.fromkeys(("network_requests", "network_bytes", "nexus_requests", "disk_bytes"), 0)
+        self.sync_policy()
+        before = apt.tree(self.root)
+        result = self.run_entry(series_spent=spent, report=self.root / "summary.json")
+        self.assertEqual((result["phase"], result["terminal"], result["exit"], result["code"]), ("REFUSED", "HARD_STOP", 1, "AUTOPILOT_ARGS_CONFLICT"))
+        self.assertEqual(result["summary"], "NOT_WRITTEN")
+        self.assertEqual(apt.tree(self.root), before)
+        self.assertIn("AUTOPILOT_ARGS_CONFLICT", ap.SUMMARY_CODES)
+        self.stopped("AUTOPILOT_INPUT_INVALID", lambda: ap.RunJournal.create(
+            self.run, ap.api.toolkit_sibling("autonomy").status(), self.policy_tuple(), self.inputs, preflight=lambda: None, check=lambda: None,
+            runtime_request={"observed_launch": 1}))
+
+    def policy_tuple(self):
+        return (ap.canonical(self.policy), self.policy)
+
+    def test_p1_through_the_entry_point_writes_nothing(self):
+        self.policy["observed_launch_exemption_rule_sha256"] = None
+        self.sync_policy()
+        before = apt.tree(self.root)
+        result = self.run_entry(report=self.root / "summary.json")
+        self.assertEqual((result["phase"], result["terminal"], result["exit"], result["code"]), ("REFUSED", "AUTONOMY_DISABLED", 3, "AUTONOMY_DISABLED"))
+        self.assertEqual(result["details"], {"observed_launch": "EXEMPTION_RULE_UNBOUND"})
+        self.assertEqual(apt.tree(self.root), before)
+
+
+class TablePRowTests(ObservedFixture):
+    """Table P rows P2 to P24 against a synthetic dedicated instance: one subTest per row, first match wins."""
+
+    def settings_patch(self, stack, name, value):
+        stack.enter_context(mock.patch.object(modops, name, value))
+
+    def cases(self):
+        missing = modops.MissingSetting("E", "k")
+        other_saves = self.ded / "profiles" / "Other" / "saves"
+        return [
+            ("P2", "RUNTIME_PLATFORM_UNSUPPORTED", lambda s: s.enter_context(mock.patch.object(ap, "RUNTIME_PLATFORM", "linux"))),
+            ("P3", "RUNTIME_DEDICATED_NOT_CONFIGURED", lambda s: self.settings_patch(s, "AUTOPILOT_MO2_ROOT", missing)),
+            ("P4", "RUNTIME_TARGET_NOT_DEDICATED", lambda s: self.settings_patch(s, "AUTOPILOT_MO2_ROOT", str(self.root / "elsewhere"))),
+            ("P5", "RUNTIME_SETTING_MISSING", lambda s: self.settings_patch(s, "DEFAULT_MO2", missing)),
+            ("P5", "RUNTIME_SETTING_MISSING", lambda s: self.settings_patch(s, "GAME_DATA", missing)),
+            ("P6", "RUNTIME_TARGET_IS_REAL_INSTANCE", lambda s: self.settings_patch(s, "DEFAULT_MO2", str(self.ded.parent))),
+            ("P6", "RUNTIME_TARGET_IS_REAL_INSTANCE", lambda s: self.settings_patch(s, "DEFAULT_MO2", str(self.ded / "mods"))),
+            ("P8", "RUNTIME_DEDICATED_MARKER_INVALID", lambda s: (self.ded / "modops" / "dedicated-instance.json").unlink()),
+            ("P8", "RUNTIME_DEDICATED_MARKER_INVALID", lambda s: (self.ded / "modops" / "dedicated-instance.json").write_text("{}", encoding="utf-8")),
+            ("P9", "RUNTIME_PORTABLE_UNPROVEN", lambda s: (self.ded / "portable.txt").write_bytes(b"changed")),
+            ("P10", "RUNTIME_PROGRAM_CHANGED", lambda s: (self.ded / "ModOrganizer.exe").write_bytes(b"patched")),
+            ("P11", "RUNTIME_TARGET_HOLDS_FORMAL_SAVES", lambda s: (other_saves.mkdir(parents=True), self.formal_root(other_saves))),
+            ("P12", "RUNTIME_TARGET_HAS_OWNER_PROFILE", lambda s: self.make("profiles", modops.load_rules()["qa_profile"].upper())),
+            ("P13", "RUNTIME_MO2_PATHS_CUSTOM", lambda s: self.write_ini(settings="download_directory=D:/x")),
+            ("P13", "RUNTIME_MO2_PATHS_CUSTOM", lambda s: self.write_ini(settings="use_steam_to_start=true")),
+            ("P14", "RUNTIME_GAME_DATA_MISMATCH", lambda s: self.settings_patch(s, "GAME_DATA", str(self.root / "Other" / "Data"))),
+            ("P15", "RUNTIME_SKSE_EXECUTABLE_INVALID", lambda s: self.write_ini(skse=False)),
+            ("P16", "RUNTIME_DEDICATED_INSTANCE_IMPURE", lambda s: self.make("mods", "Stray Mod")),
+            ("P16", "RUNTIME_DEDICATED_INSTANCE_IMPURE", lambda s: self.make("profiles", "Mine", "saves")),
+            ("P17", "RUNTIME_INSTANCE_NOT_CLEAN", lambda s: self.make("overwrite", "x")),
+            ("P17", "RUNTIME_INSTANCE_NOT_CLEAN", lambda s: self.make("crashDumps", "x")),
+            ("P18", "RUNTIME_FORMAL_BASELINE_MISSING", lambda s: shutil.rmtree(self.toolkit / "private-evidence")),  # a bundle with no baseline
+            ("P19", "RUNTIME_PATH_NOT_PLAIN", lambda s: setattr(self, "run", self.root / ("r" * 190))),
+            ("P19", "RUNTIME_PATH_NOT_PLAIN", lambda s: s.enter_context(mock.patch.object(modops, "qa_documents_dir", side_effect=ValueError("DOCUMENTS_UNRESOLVED")))),
+            ("P20", "RUNTIME_COVERAGE_UNCOVERED", lambda s: self.replace_roots([self.root / "other-saves"])),
+            ("P21", "CAP_REACHED", lambda s: self.policy["caps"].update(stage_wall_seconds=ap.RUNTIME_STAGE_MIN - 1)),
+            ("P22", "RUNTIME_ENVIRONMENT_TOO_LARGE", lambda s: s.enter_context(mock.patch.dict(os.environ, {f"BIG{i}": "x" * 12000 for i in range(3)}))),
+            ("P23", "STEAM_NOT_RUNNING", lambda s: setattr(self, "steam", False)),
+        ]
+
+    def formal_root(self, path):
+        self.baseline_roots.append(str(path))
+        self.write_baseline()
+
+    def replace_roots(self, roots):
+        self.baseline_roots = [str(r) for r in roots]
+        self.write_baseline()
+
+    def test_a_passing_table_freezes_one_plan_in_preflight_evidence_v3(self):
+        p = self.inspect_preflight()
+        self.assertIsNone(p.runtime_refusal)
+        plan = p.runtime_plan
+        marker = json.loads((self.ded / "modops" / "dedicated-instance.json").read_bytes())
+        self.assertEqual(plan, {
+            "requested": True, "launch_follows": True,
+            "dedicated": {"root": str(p.target), "root_id": marker["root_id"], "marker_sha256": sha((self.ded / "modops" / "dedicated-instance.json").read_bytes()),
+                          "portable_sha256": marker["portable_sha256"], "program_sha256": marker["program"]["sha256"], "real_instance": str(self.mo2)},
+            "exempt": [], "coverage": "OK", "rule_sha256": modops.EXEMPTION_RULE_SHA256,
+            "mo2_ini": {"sha256": sha((self.ded / "ModOrganizer.ini").read_bytes()), "bytes": len((self.ded / "ModOrganizer.ini").read_bytes())}})
+        self.assertEqual(p.observed["schema"], "modops.autopilot-preflight.v3")
+        self.assertEqual(p.observed["runtime_plan"], plan)
+        with mock.patch.object(ap, "observed_launch_table", side_effect=AssertionError("the plan is frozen once and never recomputed")):
+            self.assertEqual(ap.PreflightEvidence.observation(p), p.observed)
+        ap.runtime_plan_check(plan, p.inputs)
+        self.assertEqual(set(p.observed) - {"runtime_plan"}, set(self.inspect_preflight(runtime_request=None).observed))
+
+    def test_each_row_refuses_with_its_own_fixed_code(self):
+        for row, code, change in self.cases():
+            with self.subTest(row=row, code=code, line=change.__code__.co_firstlineno):
+                self.build()
+                self.steam, self.run = True, self.root / "run"
+                self.policy["caps"]["stage_wall_seconds"] = 7200
+                with contextlib.ExitStack() as stack:
+                    change(stack)
+                    refusal = self.refusal()
+                self.assertEqual((refusal["row"], refusal["code"]), (row, code), refusal)
+                self.assertEqual(refusal["code"], ap.TABLE_P[row])
+                expected = ("CAP_REACHED", 3) if row == "P21" else ("DEFER", 4) if row == "P23" else ("HARD_STOP", 1)
+                self.assertEqual((refusal["terminal"], refusal["exit"]), expected)
+                self.assertEqual(refusal["details"], {"bound": "stage_wall_seconds", "limit": ap.RUNTIME_STAGE_MIN} if row == "P21" else None)
+                self.assertRegex(refusal["code"], r"^[A-Z][A-Z0-9_]{0,63}$")
+                self.assertLessEqual(len(refusal["paths"]), 256)
+                self.assertLessEqual(len(refusal["codes"]), 64)
+        self.build()
+        self.steam, self.run = True, self.root / "run"
+        self.assertIsNotNone(self.inspect_preflight().runtime_plan)
+
+    def test_the_first_matching_row_wins(self):
+        self.make("overwrite", "x")                          # P17
+        (self.ded / "portable.txt").write_bytes(b"changed")  # P9
+        self.assertEqual(self.refusal()["row"], "P9")
+        (self.ded / "portable.txt").write_bytes(b"")
+        self.steam = False                                   # P23
+        self.assertEqual(self.refusal()["row"], "P17")
+        shutil.rmtree(self.ded / "overwrite")
+        self.replace_roots([self.root / "other-saves"])      # P20 before P23
+        self.assertEqual(self.refusal()["row"], "P20")
+        self.replace_roots([self.games / "Saves"])
+        self.assertEqual(self.refusal()["row"], "P23")
+
+    def test_p19_path_mirrors(self):
+        # the predicted OutDir is limited to 200 characters
+        probe = ap.predicted_launch_paths(types.SimpleNamespace(run=self.root / "q", target=self.ded))
+        self.assertEqual([label for label, _, _ in probe], ["OUT_DIR", "RECEIPT", "LAUNCH_INPUTS"])
+        base = len(str(probe[0][1])) - 1
+        for width, ok in ((200 - base, True), (201 - base, False)):
+            with self.subTest(width=width):
+                run = self.root / ("r" * width)
+                if ok:
+                    self.assertIsNotNone(self.inspect_preflight(run=run).runtime_plan)
+                else:
+                    refusal = self.refusal(run=run)
+                    self.assertEqual((refusal["row"], refusal["code"], refusal["codes"]), ("P19", "RUNTIME_PATH_NOT_PLAIN", ["TOO_LONG"]))
+        # a junction in the My Games chain is refused earlier still, by the preflight's own formal-save path guard (the mirror itself is
+        # covered by CoverageMirrorTests)
+        self.junction(self.documents / "My Games", self.root / "real-games")
+        self.stopped("FORMAL_SAVE_PROTECTION_FAILED", self.inspect_preflight)
+        os.rmdir(self.documents / "My Games")
+        self.games.mkdir(parents=True)
+        # Documents that cannot be resolved
+        with mock.patch.object(modops, "qa_documents_dir", side_effect=ValueError("DOCUMENTS_UNRESOLVED")):
+            refusal = self.refusal()
+            self.assertEqual((refusal["row"], refusal["codes"], refusal["reason"]), ("P19", ["DOCUMENTS_UNRESOLVED"], "MY_GAMES_DOCUMENTS_UNRESOLVED"))
+
+    def test_p20_exempts_only_proven_pipeline_trial_profiles_and_records_them(self):
+        name = "Pipe -nm-0123456789ab"
+        folder = self.ded / "profiles" / name
+        (folder / "saves").mkdir(parents=True)
+        (folder / "settings.ini").write_text("[General]\nLocalSaves=true\n", encoding="utf-8")
+        refusal = self.refusal()
+        self.assertEqual((refusal["row"], refusal["paths"]), ("P16", []))  # purity (P16) comes first: no receipt proves this profile
+        identity = os.lstat(folder)
+        receipt = {"catalogue": {"qualification": "automated-policy"}, "review": {"kind": "automated-policy", "trial_only": True}, "trial": "Pipe",
+                   "profile": {"name": name, "dir_id": [identity.st_dev, identity.st_ino]}, "mods": []}
+        raw = json.dumps(receipt).encode("utf-8")
+        folder_receipt = self.ded / "modops" / "new-installs" / "0123456789ab" / "receipt.json"
+        folder_receipt.parent.mkdir(parents=True)
+        folder_receipt.write_bytes(raw)
+        genuine = lambda doc, mo2, iid, allow_automated=False: None
+        with mock.patch.object(modops, "audit_receipt_problem", side_effect=genuine):
+            p = self.inspect_preflight()
+            self.assertIsNone(p.runtime_refusal, p.runtime_refusal)
+            self.assertEqual(p.runtime_plan["exempt"], [{"profile": name, "receipt": "modops/new-installs/0123456789ab/receipt.json",
+                                                         "receipt_sha256": sha(raw), "dir_id": [str(identity.st_dev), str(identity.st_ino)]}])
+            ap.runtime_plan_check(p.runtime_plan, p.inputs)
+            # the exempt limits are a coverage refusal with their own reason in the refusal document
+            for limit in ("EXEMPT_MAX", "EXEMPT_RECEIPT_TOTAL"):
+                with self.subTest(limit=limit), mock.patch.object(modops, limit, 0):
+                    refusal = self.refusal()
+                    self.assertEqual((refusal["row"], refusal["code"], refusal["reason"], refusal["codes"]),
+                                     ("P20", "RUNTIME_COVERAGE_UNCOVERED", "EXEMPT_LIMIT", ["EXEMPT_LIMIT"]))
+            # the same profile without LocalSaves is not exempt: its saves stay uncovered
+            (folder / "settings.ini").write_text("[General]\nLocalSaves=false\n", encoding="utf-8")
+            self.assertEqual(self.refusal()["row"], "P20")
+
+    def test_p21_to_p23_boundaries(self):
+        self.policy["caps"]["stage_wall_seconds"] = ap.RUNTIME_STAGE_MIN
+        self.assertIsNotNone(self.inspect_preflight().runtime_plan)
+        self.policy["caps"]["stage_wall_seconds"] = ap.RUNTIME_STAGE_MIN - 1
+        self.assertEqual(self.refusal()["row"], "P21")
+        self.policy["caps"]["stage_wall_seconds"] = 7200
+        big = lambda n: mock.patch.dict(os.environ, {"MODOPS_TEST_BIG": "x" * n})
+        used = ap.environment_estimate(os.environ, ap.launch_environment_overrides(self.inspect_preflight()))
+        exact = ap.ENVIRONMENT_LIMIT - used - len("MODOPS_TEST_BIG") - 2  # the estimate is then exactly the limit
+        with big(exact + 1):
+            self.assertEqual(self.refusal()["row"], "P22")
+        with big(exact):
+            self.assertIsNotNone(self.inspect_preflight().runtime_plan)
+        self.assertEqual(ap.environment_estimate({"A": "1", "PSModulePath": "x" * 100}, {"B": "22"}), len("A=1") + 1 + len("B=22") + 1 + 1)
+        self.assertEqual(ap.environment_estimate({"a": "1"}, {"a": "22"}), len("a=22") + 1 + 1)
+        self.steam = False
+        refusal = self.refusal()
+        self.assertEqual((refusal["row"], refusal["terminal"], refusal["exit"], refusal["code"]), ("P23", "DEFER", 4, "STEAM_NOT_RUNNING"))
+
+    def test_an_unexpected_exception_in_a_row_refuses_instead_of_passing(self):
+        real = modops.dedicated_check
+        def second_call_fails(target, **kwargs):
+            if "P12" in (kwargs.get("only") or ()):
+                raise RuntimeError("boom")
+            return real(target, **kwargs)
+        with mock.patch.object(modops, "dedicated_check", side_effect=second_call_fails):
+            refusal = self.refusal()
+        self.assertEqual((refusal["row"], refusal["code"]), ("P17", "RUNTIME_INSTANCE_NOT_CLEAN"))
+        self.assertIn("RuntimeError", refusal["reason"])
+        with mock.patch.object(modops, "coverage_mirror", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.refusal()["row"], "P20")
+        with mock.patch.object(modops, "dedicated_marker_read", side_effect=RuntimeError("boom")):
+            # P8 inside dedicated_check maps the failure to its own row before the freeze is reached
+            self.assertEqual(self.refusal()["row"], "P8")
+        stopped = mock.Mock(side_effect=ap.Stop("STOPPED", "STOPPED", 3))
+        with mock.patch.object(modops, "dedicated_check", stopped):
+            self.stopped("STOPPED", self.inspect_preflight)  # a cooperative Stop is never swallowed by a row
+
+
+V3_BASE_KEYS = ("schema", "policy_sha256", "consent_sha256", "inputs", "started", "captured_on", "stage", "attempt", "counters", "ledger", "files",
+                "active", "outcomes", "terminal", "self_sha256", "run_owner", "protections", "finalization")
+
+
+class RunV3JournalTests(ObservedFixture):
+    """Run schema v3 = the v1 keys plus the closed runtime_request; v1 and v2 stay exactly as they were."""
+
+    def create(self, **kwargs):
+        autonomy = ap.api.toolkit_sibling("autonomy")
+        return ap.RunJournal.create(self.run, autonomy.status(), (ap.canonical(self.policy), self.policy), self.inputs, preflight=lambda: None,
+                                    check=lambda: None, **kwargs)
+
+    def rehash(self, doc):
+        body = {k: v for k, v in doc.items() if k != "self_sha256"}
+        return dict(body, self_sha256=ap.digest(ap.canonical(body)))
+
+    def test_v3_is_v1_plus_a_closed_runtime_request_and_round_trips(self):
+        v1 = self.create()
+        self.assertEqual(v1.state["schema"], "modops.autopilot-run.v1")
+        self.assertEqual(set(v1.state), set(V3_BASE_KEYS))
+        v1_bytes = (self.run / "run.json").read_bytes()
+        shutil.rmtree(self.run)
+        j = self.create(runtime_request=dict(self.REQUEST))
+        self.assertEqual(j.state["schema"], ap.RUN_SCHEMA_V3)
+        self.assertEqual(set(j.state), set(V3_BASE_KEYS) | {"runtime_request"})
+        self.assertEqual(j.state["runtime_request"], {"observed_launch": True})
+        self.assertNotIn("series_spent", j.state)
+        self.assertEqual((self.run / "run.json").read_bytes(), ap.canonical(j.state))
+        self.assertNotEqual(v1_bytes[:60], (self.run / "run.json").read_bytes()[:60] + b"x")
+        autonomy = ap.api.toolkit_sibling("autonomy")
+        self.assertEqual(ap.RunJournal.inspect(self.run, autonomy.status(), (ap.canonical(self.policy), self.policy), self.inputs), j.state)
+        self.assertEqual(ap.document_caps((ap.canonical(self.policy), self.policy), j.state), ap.policy_caps((ap.canonical(self.policy), self.policy)))
+
+    def test_v3_validation_is_closed_and_exact(self):
+        j = self.create(runtime_request=dict(self.REQUEST))
+        good = copy.deepcopy(j.state)
+        caps = j.caps
+        ap.RunJournal._validate(good, caps)
+        bad = {
+            "missing request": {k: v for k, v in good.items() if k != "runtime_request"},
+            "series spent": dict(good, series_spent=dict.fromkeys(ap.SUMMARY_COUNTERS, 0)),
+            "request false": dict(good, runtime_request={"observed_launch": False}),
+            "request 1": dict(good, runtime_request={"observed_launch": 1}),
+            "request empty": dict(good, runtime_request={}),
+            "request extra": dict(good, runtime_request={"observed_launch": True, "x": 1}),
+            "request other key": dict(good, runtime_request={"launch": True}),
+            "request not an object": dict(good, runtime_request=True),
+            "v1 carrying the request": dict(good, schema="modops.autopilot-run.v1"),
+            "v2 carrying the request": dict(good, schema="modops.autopilot-run.v2"),
+            "unknown schema": dict(good, schema="modops.autopilot-run.v4"),
+        }
+        for name, doc in bad.items():
+            with self.subTest(name):
+                self.stopped("AUTOPILOT_RUN_INVALID", lambda: ap.RunJournal._validate(self.rehash(doc), caps))
+        j.state["runtime_request"]["observed_launch"] = False
+        self.stopped("AUTOPILOT_RUN_INVALID", j.checkpoint)
+        self.stopped("AUTOPILOT_RUN_INVALID", lambda: ap.document_caps((ap.canonical(self.policy), self.policy), dict(good, series_spent=dict.fromkeys(ap.SUMMARY_COUNTERS, 0))))
+
+    def test_v3_run_state_cannot_change_its_request_after_creation(self):
+        j = self.create(runtime_request=dict(self.REQUEST))
+        j.state["runtime_request"] = {"observed_launch": True, "x": 1}
+        self.stopped("AUTOPILOT_RUN_INVALID", j.checkpoint)
+
+    def test_creation_needs_the_honoured_path_and_never_combines_with_a_series(self):
+        self.honoured["observed_launch"] = {"honoured": False, "reason": "CONSENT_NOT_GRANTED"}
+        exc = self.stopped("AUTONOMY_DISABLED", lambda: self.create(runtime_request=dict(self.REQUEST)))
+        self.assertEqual(exc.details, {"observed_launch": "CONSENT_NOT_GRANTED"})
+        self.assertEqual(apt.tree(self.run), [])
+        del self.honoured["observed_launch"]
+        self.assertEqual(self.stopped("AUTONOMY_DISABLED", lambda: self.create(runtime_request=dict(self.REQUEST))).details, {"observed_launch": "MISSING"})
+        self.honoured["observed_launch"] = {"honoured": True, "reason": "ENABLED"}
+        spent = dict.fromkeys(ap.SUMMARY_COUNTERS, 0)
+        self.stopped("AUTOPILOT_ARGS_CONFLICT", lambda: self.create(runtime_request=dict(self.REQUEST), series_spent=spent))
+        self.assertEqual(apt.tree(self.run), [])
+        for bad in ({}, {"observed_launch": 1}, {"observed_launch": False}, None.__class__):
+            self.stopped("AUTOPILOT_INPUT_INVALID", lambda: self.create(runtime_request=bad))
+        self.assertEqual(apt.tree(self.run), [])
+        # an unflagged creation needs no observed_launch authority at all
+        del self.honoured["observed_launch"]
+        self.assertEqual(self.create().state["schema"], "modops.autopilot-run.v1")
+
+    def test_every_table_p_code_is_a_valid_journal_closure_and_summary_code(self):
+        j = self.create(runtime_request=dict(self.REQUEST))
+        row = {"sequence": 1, "stage": "preflight", "attempt": 0, "exit": 1, "code": "X", "report_sha256": None, "terminal": "HARD_STOP",
+               "classification": {"kind": "HARD_STOP", "reason": "EXIT_OTHER"}, "evidence": None}
+        autonomy = ap.api.toolkit_sibling("autonomy")
+        for table_row, code in ap.TABLE_P.items():
+            terminal, exit_code = (("CAP_REACHED", 3) if table_row == "P21" else ("DEFER", 4) if table_row == "P23" else ("HARD_STOP", 1))
+            verdict = autonomy.classify(autonomy.Outcome("preflight", exit_code, code, (), frozenset()))
+            outcome = dict(row, code=code, terminal=terminal, exit=exit_code, classification={"kind": verdict.kind, "reason": verdict.reason})
+            if table_row == "P21":
+                outcome["details"] = {"bound": "stage_wall_seconds", "limit": ap.RUNTIME_STAGE_MIN}
+            doc = self.rehash(dict(copy.deepcopy(j.state), outcomes=[outcome], terminal=terminal))
+            with self.subTest(table_row, code=code):
+                ap.RunJournal._validate(doc, j.caps)
+                summary = ap.summary_document({"phase": "REFUSED", "terminal": terminal, "exit": exit_code, "code": code, "runtime": "NOT_RUN",
+                                               "finalized": False, "run_reusable": False, "formal_saves": None, "formal_baseline_source": None,
+                                               "details": outcome.get("details")})
+                self.assertEqual((summary["code"], summary["exit"]), (code, exit_code))
+        extra = ("OBSERVED_LAUNCH_NOT_IMPLEMENTED", "AUTOPILOT_ARGS_CONFLICT", "STEAM_NOT_RUNNING")
+        for code in extra:
+            self.assertIn(code, ap.SUMMARY_CODES)
+        self.assertIn("STEAM_NOT_RUNNING", ap.ResumeInspection.DEFER_CODES)
+        launcher = (ROOT / "tools/Launcher/AutopilotRun.cs").read_text(encoding="utf-8")
+        for code in (*extra, *ap.TABLE_P.values()):
+            self.assertIn('"' + code + '"', launcher)
+        self.assertEqual(ap.RUNTIME_HARD_STOP_CODES, set(ap.TABLE_P.values()) - {"CAP_REACHED", "STEAM_NOT_RUNNING"})
+
+    def test_a_journal_and_its_ownership_must_name_the_same_request(self):
+        self.sync_policy()
+        owned = ap.OwnedSession(self.run, self.downloads, self.ded, "Synthetic", "1.6.1170", durable_close=True, reporting=True,
+                                runtime_request=dict(self.REQUEST))
+        self.assertEqual(ap.declared_request(owned.p), {"observed_launch": True})
+        autonomy = ap.api.toolkit_sibling("autonomy")
+        owned.run_lease.acquire()
+        for request in (None,):  # a v1 journal over a preflight that asked for a launch
+            self.stopped("AUTOPILOT_OWNERSHIP_INVALID", lambda: ap.RunJournal.create(
+                self.run, autonomy.status(), owned.p.policy, owned.p.inputs, preflight=lambda: None, check=lambda: None, ownership=owned.run_lease,
+                runtime_request=request))
+        plain = ap.OwnedSession(self.root / "other-run", self.downloads, self.mo2, "Synthetic", "1.6.1170", durable_close=True, reporting=True)
+        plain.run_lease.acquire()
+        self.assertIsNone(ap.declared_request(plain.p))
+        self.stopped("AUTOPILOT_OWNERSHIP_INVALID", lambda: ap.RunJournal.create(
+            self.root / "other-run", autonomy.status(), plain.p.policy, plain.p.inputs, preflight=lambda: None, check=lambda: None,
+            ownership=plain.run_lease, runtime_request=dict(self.REQUEST)))
+        for session in (owned, plain):
+            session.run_lease.release()
+
+    def test_the_refusal_document_is_closed_and_bound_to_its_row(self):
+        row = ap._refusal("P17", "overwrite is not empty", paths=["a", "b"], codes=["X"])
+        doc = ap.runtime_refusal_document(row)
+        self.assertEqual(list(doc), ["schema", "row", "code", "reason", "paths", "codes"])
+        outcome = {"code": "RUNTIME_INSTANCE_NOT_CLEAN", "stage": "preflight", "terminal": "HARD_STOP"}
+        ap.runtime_refusal_check(doc, outcome)
+        for name, change in {"schema": dict(doc, schema="x"), "row": dict(doc, row="P99"), "code": dict(doc, code="RUNTIME_PATH_NOT_PLAIN"),
+                             "extra": dict(doc, x=1), "reason type": dict(doc, reason=1), "reason long": dict(doc, reason="x" * 301),
+                             "paths long": dict(doc, paths=["x"] * 257), "path type": dict(doc, paths=[1]), "path huge": dict(doc, paths=["x" * 1025]),
+                             "codes long": dict(doc, codes=["X"] * 65), "code empty": dict(doc, codes=[""]), "missing": {k: v for k, v in doc.items() if k != "codes"}}.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                ap.runtime_refusal_check(change, outcome)
+        for bad in (dict(outcome, code="RUNTIME_PATH_NOT_PLAIN"), dict(outcome, stage="ownership"), dict(outcome, terminal=None)):
+            with self.assertRaises(ValueError):
+                ap.runtime_refusal_check(doc, bad)
+        self.assertEqual(len(ap._refusal("P20", "x" * 999, paths=["p"] * 999, codes=["c"] * 999)["paths"]), 256)
+        self.assertEqual(len(ap._refusal("P20", "x" * 999)["reason"]), 300)
+
+
+class RunV3EndToEndTests(ObservedFixture):
+    """The whole run through run_downloads: refusals bind their document, a passing Table P ends at the temporary P24 stop."""
+
+    def inputs_for_ded(self):
+        return {"downloads": str(self.downloads), "target": str(self.ded.resolve()), "trial": "Synthetic", "runtime": "1.6.1170"}
+
+    def inspect_run(self, run=None):
+        return ap.ResumeInspection.inspect(run or self.run, ap.api.toolkit_sibling("autonomy").status(), (ap.canonical(self.policy), self.policy),
+                                           self.inputs_for_ded())
+
+    def test_p24_ends_hard_stop_after_a_frozen_v3_preflight_and_a_normal_closure(self):
+        before = apt.tree(self.downloads), apt.tree(self.saves), apt.tree(self.game_data)
+        summary = self.root / "summary.json"
+        result = self.run_entry(report=summary)
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "OBSERVED_LAUNCH_NOT_IMPLEMENTED"),
+                         json.dumps([result, self.journal_doc()["outcomes"]], default=str)[:3000])
+        self.assertEqual(result["runtime"], "NOT_RUN")
+        doc = json.loads(summary.read_bytes())
+        self.assertEqual((doc["schema"], doc["phase"], doc["terminal"], doc["exit"], doc["code"], doc["runtime"]),
+                         ("modops.autopilot-summary.v2", "FINAL", "HARD_STOP", 1, "OBSERVED_LAUNCH_NOT_IMPLEMENTED", "NOT_RUN"))
+        run = self.journal_doc()
+        self.assertEqual(run["schema"], "modops.autopilot-run.v3")
+        self.assertEqual(run["runtime_request"], {"observed_launch": True})
+        self.assertNotIn("series_spent", run)
+        self.assertEqual([(r["stage"], r["terminal"], r["code"]) for r in run["outcomes"]],
+                         [("preflight", None, "PREFLIGHT_COMPLETE"), ("ownership", None, "OWNERSHIP_COMPLETE"), ("guard", "HARD_STOP", "OBSERVED_LAUNCH_NOT_IMPLEMENTED")])
+        evidence = self.read_evidence(run["outcomes"][0]["evidence"])
+        self.assertEqual(evidence["schema"], "modops.autopilot-preflight.v3")
+        ap.runtime_plan_check(evidence["runtime_plan"], evidence["inputs"])
+        self.assertEqual(evidence["runtime_plan"]["dedicated"]["root"], str(self.ded.resolve()))
+        self.assertEqual([r["stage"] for r in run["outcomes"] if r["stage"] in ap.COMMANDS or r["stage"] in ("identify", "intake", "gate")], [])
+        self.assertTrue((self.run / ap.RunClosure.RELEASE).exists(), "the closure released the run")
+        self.assertEqual((apt.tree(self.downloads), apt.tree(self.saves), apt.tree(self.game_data)), before)
+        # status without the flag reads the request from run.json, never from the command line
+        for flag in (False, True):
+            status = self.root / f"status-{flag}.json"
+            again = ap.run_downloads(self.run, self.downloads, self.ded, "Synthetic", "1.6.1170", observed_launch=flag, report=status)
+            self.assertEqual((again["phase"], again["code"], again["exit"]), ("EXISTING", "AUTOPILOT_RUN_EXISTS", 3))
+            written = json.loads(status.read_bytes())  # summary_guard read the v3 preflight evidence with the run's own schema
+            self.assertEqual((written["phase"], written["code"], written["recorded_terminal"]), ("EXISTING", "AUTOPILOT_RUN_EXISTS", "HARD_STOP"))
+        decision = self.inspect_run()
+        self.assertEqual((decision["action"], decision["code"], decision["terminal"]), ("FINAL", "AUTOPILOT_FINAL", "HARD_STOP"))
+        self.assertEqual(ap.RunJournal.inspect(self.run, ap.api.toolkit_sibling("autonomy").status(), (ap.canonical(self.policy), self.policy),
+                                               self.inputs_for_ded()), run)
+
+    def test_a_table_p_refusal_binds_its_document_and_closes_without_touching_the_instance(self):
+        self.make("overwrite", "x")
+        before = apt.tree(self.ded)
+        result = self.run_entry(report=self.root / "summary.json")
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "RUNTIME_INSTANCE_NOT_CLEAN"))
+        run = self.journal_doc()
+        self.assertEqual([(r["stage"], r["terminal"], r["code"]) for r in run["outcomes"]], [("preflight", "HARD_STOP", "RUNTIME_INSTANCE_NOT_CLEAN")])
+        row = run["outcomes"][0]
+        self.assertEqual(row["evidence"], "stages/00001-preflight/runtime-refusal.json")
+        self.assertIn(row["evidence"], [f["path"] for f in run["files"]])
+        doc = self.read_evidence(row["evidence"])
+        ap.runtime_refusal_check(doc, row)
+        self.assertEqual((doc["row"], doc["code"]), ("P17", "RUNTIME_INSTANCE_NOT_CLEAN"))
+        self.assertIn("overwrite", doc["reason"])
+        self.assertNotIn("stages/00001-preflight/preflight.json", [f["path"] for f in run["files"]], "refused evidence is never published as preflight")
+        self.assertEqual(apt.tree(self.ded), before, "no ownership was taken and nothing was written into the instance")
+        self.assertEqual(result["formal_saves"]["status"], "UNVERIFIED")
+        self.assertEqual(self.inspect_run()["code"], "AUTOPILOT_FINAL")
+        # a tampered document is refused when the run is inspected
+        path = self.run / row["evidence"]
+        path.write_bytes(ap.canonical(dict(doc, code="RUNTIME_PATH_NOT_PLAIN")))
+        self.stopped("AUTOPILOT_FILE_CHANGED", self.inspect_run)
+
+    def test_the_journal_inspection_checks_that_a_refusal_row_binds_its_document(self):
+        self.make("overwrite", "x")
+        self.run_entry()
+        run = self.journal_doc()
+        autonomy = ap.api.toolkit_sibling("autonomy")
+        def inspect(doc):
+            (self.run / "run.json").write_bytes(ap.canonical(self.rehash(doc)))
+            return ap.RunJournal.inspect(self.run, autonomy.status(), (ap.canonical(self.policy), self.policy), self.inputs_for_ded())
+        self.assertEqual(inspect(run)["outcomes"][0]["code"], "RUNTIME_INSTANCE_NOT_CLEAN")
+        for name, change in {"evidence dropped": {"evidence": None}, "another code": {"code": "RUNTIME_PATH_NOT_PLAIN"},
+                             "another document": {"evidence": "stages/00001-preflight/other.json"}}.items():
+            with self.subTest(name):
+                bad = copy.deepcopy(run)
+                bad["outcomes"][0].update(change)
+                self.stopped("AUTOPILOT_EVIDENCE_INVALID" if name != "another document" else "AUTOPILOT_RUN_INVALID", lambda: inspect(bad))
+        (self.run / "run.json").write_bytes(ap.canonical(run))
+
+    def rehash(self, doc):
+        body = {k: v for k, v in doc.items() if k != "self_sha256"}
+        return dict(body, self_sha256=ap.digest(ap.canonical(body)))
+
+    def test_a_table_p_refusal_never_hides_a_formal_save_fact_found_at_completion(self):
+        self.make("overwrite", "x")
+        original = ap.DownloadsPreflight._formal_verify
+        def changed_at_completion(preflight, *, final):
+            if final:
+                raise ap.Stop("FORMAL_SAVE_CHANGED")
+            return original(preflight, final=final)
+        with mock.patch.object(ap.DownloadsPreflight, "_formal_verify", changed_at_completion):
+            result = self.run_entry()
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "AUTOPILOT_SAFETY_FACT"))
+        self.assertEqual(result["classification"]["reason"], "FACT:formal_save_changed")
+        self.assertIn(result["formal_saves"]["status"], ("CHANGED", "UNVERIFIED"))  # never PASS; no durable preimage exists for a preflight refusal
+        row = self.journal_doc()["outcomes"][0]
+        self.assertEqual((row["stage"], row["code"]), ("preflight", "AUTOPILOT_SAFETY_FACT"))
+        self.assertNotIn(row["code"], ap.RUNTIME_REFUSAL_CODES)
+        autonomy = ap.api.toolkit_sibling("autonomy")  # the run stays inspectable: its evidence is still the refusal document
+        self.assertEqual(ap.RunJournal.inspect(self.run, autonomy.status(), (ap.canonical(self.policy), self.policy), self.inputs_for_ded())["terminal"], "HARD_STOP")
+
+    def test_a_steam_defer_is_a_clean_boundary_and_a_cap_refusal_is_final(self):
+        self.steam = False
+        result = self.run_entry(report=self.root / "defer.json")
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "DEFER", 4, "STEAM_NOT_RUNNING"))
+        run = self.journal_doc()
+        self.assertEqual([(r["stage"], r["terminal"], r["exit"]) for r in run["outcomes"]], [("preflight", "DEFER", 4)])
+        self.assertEqual(self.read_evidence(run["outcomes"][0]["evidence"])["row"], "P23")
+        decision = self.inspect_run()
+        self.assertEqual((decision["action"], decision["eligible"], decision["authorizes_execution"]), ("CLEAN_BOUNDARY", True, False))
+        doc = json.loads((self.root / "defer.json").read_bytes())
+        self.assertEqual((doc["terminal"], doc["code"], doc["exit"]), ("DEFER", "STEAM_NOT_RUNNING", 4))
+        self.steam = True
+        self.run = self.root / "cap-run"
+        self.policy["caps"]["stage_wall_seconds"] = ap.RUNTIME_STAGE_MIN - 1
+        result = self.run_entry(report=self.root / "cap.json")
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "CAP_REACHED", 3, "CAP_REACHED"))
+        self.assertEqual(result["details"], {"bound": "stage_wall_seconds", "limit": ap.RUNTIME_STAGE_MIN})
+        doc = json.loads((self.root / "cap.json").read_bytes())
+        self.assertEqual(doc["details"], {"bound": "stage_wall_seconds", "limit": ap.RUNTIME_STAGE_MIN})
+        self.assertEqual(self.inspect_run()["code"], "AUTOPILOT_FINAL")
+
+    def test_preflight_evidence_schema_follows_the_run_schema(self):
+        self.run_entry()
+        run = self.journal_doc()
+        rel = run["outcomes"][0]["evidence"]
+        store = ap.ResumeInspection.store(self.run, run, (ap.canonical(self.policy), self.policy))
+        self.assertEqual(ap.PreflightEvidence.read(store, rel, "modops.autopilot-run.v3")["schema"], "modops.autopilot-preflight.v3")
+        for schema in (None, "modops.autopilot-run.v1", "modops.autopilot-run.v2"):
+            with self.subTest(run_schema=schema):
+                self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.PreflightEvidence.read(store, rel, schema))
+        for schema in ("modops.autopilot-run.v4", "x", 3, ""):
+            with self.subTest(run_schema=schema):
+                self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.PreflightEvidence.read(store, rel, schema))
+        # Scratch stores: each gets copies of the parent files that read() binds, so a deviation below is the only reason for a refusal.
+        caps = ap.policy_caps((ap.canonical(self.policy), self.policy))
+        def scratch_store(name, files):
+            (self.root / name).mkdir()
+            made = ap.Artifacts(self.root / name, [], {}, caps, checkpoint=lambda: None, check=lambda: None)
+            for file_name, data in files.items():
+                made.put("pre/" + file_name, data, "preflight")
+            return made
+        def put(made, name, doc):
+            made.json("pre/" + name + ".json", dict(doc, run=str(made.root)), "preflight")
+            return "pre/" + name + ".json"
+        v2_runs = (None, "modops.autopilot-run.v1", "modops.autopilot-run.v2")
+        # genuine v2 evidence (an unflagged preflight) is read for run v1/v2 and never for run v3 or an unknown run schema
+        p = self.inspect_preflight(target=self.mo2, runtime_request=None, run=self.root / "unflagged-run")
+        v2 = scratch_store("scratch-v2", {"policy.json": p.policy[0], "ModOrganizer.ini": p.ini, "formal-baseline.json": p.formal.raw})
+        self.assertEqual(p.observed["schema"], "modops.autopilot-preflight.v2")
+        v2_rel = put(v2, "preflight", p.observed)
+        for schema in v2_runs:
+            self.assertEqual(ap.PreflightEvidence.read(v2, v2_rel, schema)["schema"], "modops.autopilot-preflight.v2")
+        for schema in ("modops.autopilot-run.v3", "modops.autopilot-run.v4", "x", 3, ""):
+            with self.subTest(v2_evidence_with=schema):
+                self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.PreflightEvidence.read(v2, v2_rel, schema))
+        # genuine v3 evidence in a scratch store: a positive control, then one deviation at a time
+        parent = rel.rsplit("/", 1)[0]
+        v3 = scratch_store("scratch-v3", {n: store.read(parent + "/" + n) for n in ("policy.json", "ModOrganizer.ini", "formal-baseline.json")})
+        genuine = self.read_evidence(rel)
+        control = put(v3, "control", genuine)
+        self.assertEqual(ap.PreflightEvidence.read(v3, control, "modops.autopilot-run.v3")["schema"], "modops.autopilot-preflight.v3")
+        shaped = {k: v for k, v in genuine.items() if k != "runtime_plan"}  # the v2 key set
+        self.assertEqual(ap.PreflightEvidence.read(v3, put(v3, "v2-shaped", dict(shaped, schema="modops.autopilot-preflight.v2")), None)["schema"],
+                         "modops.autopilot-preflight.v2")
+        deviations = {
+            "v2 schema string with the plan": (dict(genuine, schema="modops.autopilot-preflight.v2"), "modops.autopilot-run.v3"),
+            "v3 schema string with the v2 key set": (dict(shaped, schema="modops.autopilot-preflight.v3"), None),
+            "v3 schema string with the v2 key set (run v2)": (dict(shaped, schema="modops.autopilot-preflight.v3"), "modops.autopilot-run.v2"),
+            "plan dropped": (shaped, "modops.autopilot-run.v3"),
+            "plan coverage": (dict(genuine, runtime_plan=dict(genuine["runtime_plan"], coverage="PARTIAL")), "modops.autopilot-run.v3"),
+            "plan rule": (dict(genuine, runtime_plan=dict(genuine["runtime_plan"], rule_sha256="0" * 64)), "modops.autopilot-run.v3"),
+            "plan extra key": (dict(genuine, runtime_plan=dict(genuine["runtime_plan"], x=1)), "modops.autopilot-run.v3"),
+            "plan root": (dict(genuine, runtime_plan=dict(genuine["runtime_plan"], dedicated=dict(genuine["runtime_plan"]["dedicated"], root=str(self.root)))),
+                          "modops.autopilot-run.v3"),
+            "v3 document with the v2 schema string for a v2 run": (genuine, "modops.autopilot-run.v2"),
+        }
+        for name, (doc, schema) in deviations.items():
+            with self.subTest(deviation=name):
+                self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.PreflightEvidence.read(v3, put(v3, "bad-" + name.replace(" ", "-"), doc), schema))
+
+    def test_an_unflagged_run_is_still_run_v1_with_preflight_v2(self):
+        result = self.run_entry(target=self.mo2, observed_launch=False)
+        run = self.journal_doc()
+        self.assertEqual(run["schema"], "modops.autopilot-run.v1")
+        self.assertNotIn("runtime_request", run)
+        evidence = self.read_evidence(run["outcomes"][0]["evidence"])
+        self.assertEqual(evidence["schema"], "modops.autopilot-preflight.v2")
+        self.assertNotIn("runtime_plan", evidence)
+        self.assertFalse((self.run / "stages" / "00001-preflight" / ap.RUNTIME_REFUSAL_NAME).exists())
+        self.assertNotEqual(result["code"], "OBSERVED_LAUNCH_NOT_IMPLEMENTED")
+
+    def test_a_run_that_asked_for_a_launch_never_starts_the_pipeline(self):
+        for name in ("ownership", "identify_downloads", "intake_downloads"):
+            pass
+        with mock.patch.object(ap.DownloadsDriver, "run", side_effect=AssertionError("the driver must not run")), \
+                mock.patch.object(ap, "identify_downloads", side_effect=AssertionError("no archive is read")):
+            result = self.run_entry()
+        self.assertEqual(result["code"], "OBSERVED_LAUNCH_NOT_IMPLEMENTED")
+        self.assertEqual(list((self.ded / "mods").iterdir()), [])
+        self.assertEqual(list((self.ded / "profiles").iterdir()), [])
+
+
+class ObservedCliTests(ObservedFixture):
+    cli = apt.ProductTests.cli
+
+    def argv(self, *extra, **options):
+        self.sync_policy()
+        values = dict(run=self.run, downloads=self.downloads, **{"target-mo2": self.ded}, trial="Synthetic", runtime="1.6.1170")
+        values.update(options)
+        return ["autopilot", *[word for key, value in values.items() for word in ("--" + key, str(value))], *extra]
+
+    def test_the_flag_reaches_run_downloads_only_when_given(self):
+        for extra, expected in (((), {}), (("--observed-launch",), {"observed_launch": True})):
+            with self.subTest(extra=extra), mock.patch.object(ap, "run_downloads", return_value={"terminal": "DEFER", "code": "X", "exit": 4}) as called:
+                code, out, err = self.cli(self.argv(*extra))
+                self.assertEqual(code, 4, err)
+                self.assertEqual({k: v for k, v in called.call_args.kwargs.items() if k == "observed_launch"}, expected)
+
+    def test_the_flag_never_combines_with_series_spend_not_even_a_partial_one(self):
+        self.sync_policy()
+        before = apt.tree(self.root)
+        spent = ["--series-spent-network-requests", "0", "--series-spent-network-bytes", "0", "--series-spent-nexus-requests", "0",
+                 "--series-spent-disk-bytes", "0"]
+        for extra in (spent, spent[:2], spent[6:]):
+            with self.subTest(extra=extra), mock.patch.object(ap, "run_downloads", side_effect=AssertionError("refused before the run")):
+                code, out, err = self.cli(self.argv("--observed-launch", *extra))
+                self.assertEqual(code, 1, err)
+                self.assertIn("AUTOPILOT_ARGS_CONFLICT", out)
+        self.assertEqual(apt.tree(self.root), before)
+        code, out, err = self.cli(self.argv(*spent[:2]))  # without the flag a partial series spend is the usual usage error
+        self.assertEqual(code, 2)
+
+    def test_disabled_and_enabled_through_the_command_line(self):
+        self.policy["observed_launch_exemption_rule_sha256"] = None
+        code, out, err = self.cli(self.argv("--observed-launch"))
+        self.assertEqual(code, 3, err)
+        self.assertIn("AUTONOMY_DISABLED", out)
+        self.assertEqual(apt.tree(self.run), [])
+        self.policy["observed_launch_exemption_rule_sha256"] = modops.EXEMPTION_RULE_SHA256
+        code, out, err = self.cli(self.argv("--observed-launch"))
+        self.assertEqual(code, 1, err)
+        self.assertIn("OBSERVED_LAUNCH_NOT_IMPLEMENTED", out)
 
 
 if __name__ == "__main__":

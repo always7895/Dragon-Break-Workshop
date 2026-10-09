@@ -1,0 +1,11 @@
+# Dedicated-instance trial-save exemption (rule v1)
+
+Within the MO2 instance named by the setting `autopilot_mo2_root` and carrying a valid launcher-written `modops/dedicated-instance.json` marker, and never elsewhere, the formal-save baseline's coverage scope need not include the `saves` folder of an *other* profile P when all of the following hold:
+1. the instance is not, is not inside and does not contain the configured MO2 instance (`mo2_root`), and no formal-baseline root lies inside or contains it;
+2. P's folder name matches `^(?<trial>.+) -nm-(?<iid>[0-9a-f]{12})$`, and `<instance>\modops\new-installs\<iid>\receipt.json` exists as a plain file of at most 16 MiB;
+3. that receipt is an automated-policy receipt (`catalogue.qualification == "automated-policy"`, `review.kind == "automated-policy"`, `review.trial_only == true`) and passes `audit_receipt_problem(..., allow_automated=True)`: the iid re-derives from the plan SHA256, the trial and the instance; `target.mo2` is this instance; `profile.name` equals P's folder name ordinally; and `profile.dir_id` equals P's current folder identity;
+4. P is neither the rules `formal_profile` nor the rules `qa_profile`, and P's `settings.ini` has `[General] LocalSaves=true` (last entry wins);
+5. no baseline root covers P's saves folder;
+6. at most 256 profiles and 64 MiB of receipts are exempted in one launch.
+
+The exemption never applies to the profile being launched (its own saves stay uncovered and unbound), to My Games `Saves` or any `__MO_Saves*` folder, to any owner-reviewed or hand-made profile, or to any profile in another instance. It changes which non-formal save folders the launch preflight requires the baseline to cover; it does not change which formal saves are re-hashed: the whole formal baseline is re-hashed before and after every launch. A formal-save baseline is never created over the dedicated instance (`formal-baseline` refuses it). The exempt list is recorded with each receipt's SHA256 and folder identity in the run evidence and the trial binding. Recognition rests on same-user-writable receipts and a same-user marker: a procedural record, not authentication (the amendment's accepted residual). The formal saves and the baseline are unchanged by this rule.

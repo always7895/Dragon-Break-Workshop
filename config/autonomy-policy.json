@@ -1,8 +1,9 @@
 {
-  "schema": "modops.autonomy-policy.v2",
+  "schema": "modops.autonomy-policy.v3",
   "owner_amendment": {"heading": "## Autonomy amendment", "sha256": "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd442a85b5"},
   "code_paths": {"autopilot": false, "automated_review": false, "network_capture": false,
                  "observed_launch": false, "localization_admission": false},
+  "observed_launch_exemption_rule_sha256": null,
   "rights": {
     "spdx": {
       "MIT": "ALLOW", "BSD-2-Clause": "ALLOW", "BSD-3-Clause": "ALLOW", "Apache-2.0": "ALLOW", "MPL-2.0": "ALLOW",
