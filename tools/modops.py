@@ -8007,10 +8007,14 @@ def tf_baseline(run: _TfRun, path: Path) -> tuple[list, bytes]:
     return found, raw
 
 
-def tf_preaudit(run: _TfRun, b: dict, launch: Path, receipt: dict) -> tuple[dict, dict]:
+def tf_preaudit(run: _TfRun, b: dict, launch: Path, receipt: dict, *, automated: dict | None = None) -> tuple[dict, dict]:
     """(the audit's profile file hashes, a summary) of the recorded pre-audit: the report and native record are the bytes the launch binding
     names, the report is a PASS stage report with a PASS nested audit that binds this receipt and admission, and the native argv is the
-    producer's closed form. The admission is not opened: its proof is the recorded pre-audit assertion, not independently reverified."""
+    producer's closed form. The admission is not opened: its proof is the recorded pre-audit assertion, not independently reverified.
+    automated (S5a-4a, ASTRA-9; None keeps every byte of the legacy form above) is {"inputs": the validated launch-inputs document, "profile_dir": the
+    trial profile folder}: the report must pass audit_launch_gate with the native exit (0 or 3) and be the verdict the binding and the inputs record, the
+    native argv is the automated form without --admission, and both seeded INIs must be bound by the receipt and the audit (an unseeded or
+    audit-unbound trial refuses); the summary carries seed_ini_launch_problem for the live files, which the assessor judges (Table F7b)."""
     row, nrow, rr, adm = b["audit_report"], b["native_record"], b["receipt"], b["admission"]
 
     def bad(why):
@@ -8020,10 +8024,10 @@ def tf_preaudit(run: _TfRun, b: dict, launch: Path, receipt: dict) -> tuple[dict
         tf_fail("BINDING_MISMATCH", "the pre-audit report is not the bytes the launch binding names (size or SHA256)")
     run.ledger[-1]["bound_by"] = "trial_binding.audit_report"
     doc = tf_json(run, raw, "the pre-audit report")
-    if doc.get("schema") != "modops.stage-report.v1" or doc.get("stage") != "audit-new-trial" or doc.get("status") != "PASS":
+    if doc.get("schema") != "modops.stage-report.v1" or doc.get("stage") != "audit-new-trial" or (automated is None and doc.get("status") != "PASS"):
         bad("is not a PASS stage report of audit-new-trial")
     audit = doc.get("audit")
-    if type(audit) is not dict or audit.get("schema") != "modops.new-trial-audit.v1" or audit.get("result") != "PASS":
+    if type(audit) is not dict or audit.get("schema") != "modops.new-trial-audit.v1" or (automated is None and audit.get("result") != "PASS"):
         bad("holds no PASS modops.new-trial-audit.v1")
     if any(audit.get(k) is not False for k in ("accepted", "runtime_ready", "authorizes_write")):
         bad("does not state accepted, runtime_ready and authorizes_write as false")
@@ -8066,17 +8070,37 @@ def tf_preaudit(run: _TfRun, b: dict, launch: Path, receipt: dict) -> tuple[dict
     if hashlib.sha256(nraw).hexdigest() != nrow["sha256"]:
         tf_fail("BINDING_MISMATCH", "the pre-audit native record is not the bytes the launch binding names (SHA256)")
     run.ledger[-1]["bound_by"] = "trial_binding.native_record"
-    argv, code = tf_native_record(tf_json(run, nraw, "the pre-audit native record", bom=True), "the pre-audit native record", 900)
-    if code != 0:
+    argv, code = tf_native_record(tf_json(run, nraw, "the pre-audit native record", bom=True), "the pre-audit native record",
+                                  900 if automated is None else TF_ASSESS_PREAUDIT_S)
+    if automated is None and code != 0:
         tf_fail("NATIVE_INVALID", "the pre-audit native record does not record exit code 0")
     expected = [("text", "-B"), ("path", b["toolkit"]["tools/modops.py"]["path"]), ("text", "--mo2"), ("path", b["mo2_root"]), ("text", "--report"),
-                ("path", row["path"]), ("text", "audit-new-trial"), ("text", "--target-mo2"), ("path", b["mo2_root"]), ("text", "--receipt"),
-                ("path", rr["path"])]
-    if adm is not None:
-        expected += [("text", "--admission"), ("path", adm["path"])]
+                ("path", row["path"]), ("text", "audit-new-trial")]
+    if automated is None:
+        expected += [("text", "--target-mo2"), ("path", b["mo2_root"]), ("text", "--receipt"), ("path", rr["path"])]
+        if adm is not None:
+            expected += [("text", "--admission"), ("path", adm["path"])]
+    else:
+        pinned = automated["inputs"]
+        for flag, path in (("--plan", pinned["plan"]["path"]), ("--candidates", pinned["candidates"]["path"]), ("--request", pinned["request"]["path"]),
+                           ("--facts", pinned["facts"]["path"]), ("--sources", pinned["sources"]["dir"]), ("--target-mo2", b["mo2_root"]), ("--receipt", rr["path"])):
+            expected += [("text", flag), ("path", path)]
+        expected += [("text", "--record-overrides"), ("text", "--container-layer")]
     tf_match_argv(argv, expected, "the pre-audit native argv")
-    return lists, {"stage_status": "PASS", "audit_result": "PASS", "journal": bound["journal"], "attempt": bound["attempt"], "trial": bound["trial"],
-                   "admission_proof": "recorded pre-audit assertion, not independently reverified" if adm is not None else "no admission bound"}
+    summary = {"stage_status": doc.get("status"), "audit_result": audit.get("result"), "journal": bound["journal"], "attempt": bound["attempt"], "trial": bound["trial"],
+               "admission_proof": "recorded pre-audit assertion, not independently reverified" if adm is not None else "no admission bound"}
+    if automated is not None:
+        verdict, blocking = audit_launch_gate(doc, code)
+        seen = automated["inputs"]["audit"]
+        if (verdict not in ("LAUNCHABLE_PASS", "LAUNCHABLE_INCOMPLETE") or verdict != b["preaudit"]["verdict"] or verdict != seen["verdict"]
+                or sorted({(f["code"], f["severity"]) for f in doc["findings"]}) != [(f["code"], f["severity"]) for f in seen["findings"]]
+                or sorted({h["code"] for h in doc["human_actions"]}) != seen["human_codes"]):
+            bad(f"is not the launchable audit the binding and the pinned inputs record ({verdict}{' ' + ','.join(blocking) if blocking else ''})")
+        problem = seed_ini_launch_problem(receipt, audit, automated["profile_dir"])
+        if problem is not None and (problem in ("RECEIPT_INVALID", "AUDIT_INVALID") or problem.endswith(("_UNSEEDED", "_AUDIT_STATUS"))):
+            bad(f"does not bind both seeded INIs of the trial profile ({problem})")
+        summary.update(launchable=verdict, seed_ini=problem)
+    return lists, summary
 
 
 def tf_verdict_argv(argv: list, b: dict, launch: Path, profile: str) -> tuple[list, list, str | None]:
@@ -8109,16 +8133,18 @@ def tf_verdict_argv(argv: list, b: dict, launch: Path, profile: str) -> tuple[li
     return found.get("--pilot", []), expect, (found.get("--install-report") or [None])[0]
 
 
-def tf_identity(run: _TfRun, launch: Path, result: dict, b: dict, errors: list) -> dict:
+def tf_identity(run: _TfRun, launch: Path, result: dict, b: dict, errors: list, *, blobs: dict | None = None) -> dict:
     """Cross-bind the recorded MO2 and game identity files with the result. They are unsigned recorded values: no process is queried,
-    attached to or trusted. An absent file is a consumer finding, a contradicting one a refusal."""
+    attached to or trusted. An absent file is a consumer finding, a contradicting one a refusal. blobs (S5a-4a) is the bytes of the folder's files,
+    already pinned to the producer's manifest, by file name: they are parsed instead of reading the folder again."""
     def bad(why):
         tf_fail("IDENTITY_CONTRADICTION", why)
     if tf_key(result["launch_record"]) != tf_key(launch / "launch-identity.json"):
         bad("result.json names another launch identity file than launch-identity.json of this folder")
     pid, created = result["pid"], result["creation_filetime"]
-    mo2_raw = tf_maybe_read(run, launch / "launch-identity.json", TF_DOC_LIMIT, "the MO2 launch identity", "mo2_identity")
-    game_raw = tf_maybe_read(run, launch / "launch-identity.json.game.json", TF_DOC_LIMIT, "the game launch identity", "game_identity")
+    def read(name, what, role):
+        return blobs.get(name) if blobs is not None else tf_maybe_read(run, launch / name, TF_DOC_LIMIT, what, role)
+    mo2_raw, game_raw = read("launch-identity.json", "the MO2 launch identity", "mo2_identity"), read("launch-identity.json.game.json", "the game launch identity", "game_identity")
     mo2 = game = None
     if mo2_raw is None:
         tf_error(errors, "MO2_IDENTITY_MISSING", "launch-identity.json is absent although the result records a game process")
@@ -8737,6 +8763,311 @@ def tf_feedback(args, rep, run: _TfRun, errors: list, gaps: list) -> None:
                   "basis": "deterministic: only receipt-declared SKSE file names matched to refusal lines, unmet expectations (when a SKSE log was read) and non-system crash-log modules; unmatched names are not leads; no ranking, rule or remediation"},
         "sidecar_notes": {"vision": {"answers": len(vision), "white_textures_seen": result.get("white_textures_seen"), "rows": vision[:TF_MAX_ROWS]} if isinstance(vision, list) else vision,
                           "note": "vision answers are relayed as recorded by the sidecar at launch time; no image, frame or recording was read or re-evaluated"}})
+
+
+# ---------------------------------------------------------------- S5a-4a: the automated assessor and the pure Table F (OFF)
+# tf_assess_automated reads the evidence ONE automated Invoke-QaLaunch run left in its output folder and classifies it with Table F of PLAN-S5a-R4 (S5a-4a). It is
+# pure: it writes no file, has no CLI and nothing calls it yet (S5a-4b wires it, read-only, before any instance restore write and again in runtime-feedback; the two
+# documents must be equal). It never appends CALLER_INPUTS_UNPINNED: every byte is pinned to a row of the producer's manifest, whose own SHA256 is the digest line the
+# caller already holds (expect_sha). Evidence that is not exactly the producer's (a hash, an unlisted or missing file, an unknown key, type, enum or combination)
+# raises ModopsError TRIALFEEDBACK_*; the runtime adapter maps an exception to HARD_STOP RUNTIME_EVIDENCE_INVALID before any row is read. VISION_UNAVAILABLE stays an
+# error and the verdict FAIL (load_verdict never sees a PASS), so the best row, F9, is TRIAL_CODE_SIGNALS_ONLY (exit 3), never PASS.
+
+TF_ASSESS_SCHEMA = "modops.trial-assessment.v1"
+TF_ASSESS_PREAUDIT_S, TF_ASSESS_VERDICT_S, TF_ASSESS_INPUTS_LIMIT = 600, 120, 256 << 10  # the recorded native timeouts (autopilot's PREAUDIT_SECONDS) and the inputs size
+TF_ASSESS_CAPTURED = ("instance_line", "crash_dumps", "trial_changes")
+# The severity-info findings a launch without pilots, frames, stray-save moves or screenshots may carry: none. The census of every info finding judge_launch and cmd_qa_verdict can
+# add (KNOWN_REJECTED, STRAY_SAVE_FILE_MOVED, PILOT_PASS, FRAME_STATS, PERF_NO_BASELINE, AUTO_FRAMES_VALIDATED) is pinned in tests/test_modops_trial_assess.py. KNOWN_REJECTED is not
+# allowed because the reassessment runs with an empty known_rejected: the log line behind a genuine one is an error there (F10), so it could only come from an original verdict
+# the pinned skse64.log does not support.
+JUDGE_INFO_ALLOWED = frozenset()
+TF_ASSESS_FORBIDDEN_WARNS = frozenset({"GAME_STOP_ABNORMAL", "GAME_LEFT_RUNNING", "LISTS_CHANGED_SINCE_LAUNCH", "LISTS_HASHED_AFTER_LAUNCH"})
+# What a finished automated result must carry for a row to be read; each missing key is a consumer finding, so neither F6 nor F9 can hold.
+TF_ASSESS_EXPECTED = ("remaining", "remaining_owned", "remaining_foreign", "remaining_unknown", "steam_in_job", "game_stop", "game_exit_code", "stray_save_files_moved",
+                      "formal_root_new_files", "crash_logs", "vision")
+TF_TRIAL_LISTS, TF_TRIAL_SEED_INIS = ("modlist.txt", "plugins.txt", "loadorder.txt", "archives.txt"), ("skyrim.ini", "skyrimcustom.ini")
+TF_TRIAL_ALLOWED = ()  # the TRIAL-OWNED profile files a launch may rewrite: empty until S5a-3m commits the measured class data (expected there: skyrimprefs.ini)
+TF_PRECEDENCE = ("rollback-failed", "formal-safety", "evidence-integrity", "instance-unproven", "crash", "steam-in-job", "membership-unknown", "owned-remaining",
+                 "other-findings", "owner-defer", "code-signals")  # the global precedence, highest first; rollback and evidence integrity are decided outside Table F
+# Table F in its evaluation order: (row, terminal, code, precedence class, alarm, reason). F6 follows F8 (ASTRA-6); F1 and F1b precede F0 because the global precedence
+# ranks formal safety above an unproven instance; F10 and F11 are the fallbacks and never hold together with F6 or F9.
+TF_ASSESS_ROWS = (
+    ("F1", "HARD_STOP", "FORMAL_SAVE_CHANGED", "formal-safety", True, "the formal saves changed, or new files stand in a formal root, or the baseline is not the preflight's"),
+    ("F1b", "HARD_STOP", "FORMAL_SAVE_PROTECTION_FAILED", "formal-safety", False, "the formal saves after the launch are unverified"),
+    ("F0", "HARD_STOP", "RUNTIME_INSTANCE_UNPROVEN", "instance-unproven", True, "the MO2 instance line is absent or not the dedicated root"),
+    ("F2", "HARD_STOP", "RUNTIME_CRASH", "crash", True, "a crash log, a crash dump or an exit of the game on its own"),
+    ("F3", "HARD_STOP", "RUNTIME_STEAM_IN_JOB", "steam-in-job", False, "a Steam process in the job, or the game's parent is not skse64_loader.exe"),
+    ("F4", "HARD_STOP", "RUNTIME_MEMBERSHIP_UNKNOWN", "membership-unknown", False, "a remaining process whose membership is unknown"),
+    ("F5", "HARD_STOP", "RUNTIME_PROCESSES_REMAINING", "owned-remaining", False, "a process of the launch is still running"),
+    ("F7", "HARD_STOP", "RUNTIME_SIGNAL_UNQUALIFIED", "other-findings", False, "an unqualified signal (abnormal stop, left running, capture not ready, a list change)"),
+    ("F7b", "HARD_STOP", "RUNTIME_TRIAL_PROFILE_CHANGED", "other-findings", False, "a seeded INI differs from its seed, or an unlisted profile or mod change"),
+    ("F8", "HARD_STOP", "RUNTIME_VERDICT_INCOMPLETE", "other-findings", False, "the verdict is invalid, absent or pending"),
+    ("F6", "DEFER", "RUNTIME_OWNER_INTERFERED", "owner-defer", False, "the owner interfered and the evidence is otherwise complete and clean"),
+    ("F9", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", "code-signals", False, "only the missing vision verdict; every code signal is clean"),
+    ("F10", "HARD_STOP", "RUNTIME_REGRESSION", "other-findings", False, "another error finding"),
+    ("F11", "HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", "other-findings", False, "no row of Table F describes this outcome"),
+)
+TF_ASSESS_TABLE = {row[0]: row[1:] for row in TF_ASSESS_ROWS}
+TF_ASSESS_EXITS = {"HARD_STOP": 1, "DEFER": 4, "TRIAL_CODE_SIGNALS_ONLY": 3}
+TF_ASSESS_CLEAN = (("F6", "DEFER", "RUNTIME_OWNER_INTERFERED"), ("F9", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY"))  # the rows after which an instance restore may run
+
+
+def tf_assess_captured(captured) -> tuple:
+    """(instance_line or None, crash_dumps, trial_changes): the closed facts the restore engine captures read-only before any restore write (the instance line of
+    logs/mo_interface.log by the measured pattern, the new crashDumps/ entries it imported, LaunchRestore.trial_changes). Absent or malformed refuses; an absent instance
+    line is Table F0."""
+    if not tf_keys(captured, TF_ASSESS_CAPTURED):
+        tf_fail("CAPTURED_INVALID", "the captured facts must be given as exactly instance_line, crash_dumps and trial_changes")
+    line, dumps, changes = (captured[key] for key in TF_ASSESS_CAPTURED)
+    if not (line is None or (type(line) is str and len(line) <= TF_MAX_PATH)) or not tf_strlist(dumps, 256, 1024) or not tf_strlist(changes, 50000, 1024):
+        tf_fail("CAPTURED_INVALID", "the captured facts have another type or size than a text or none, and two lists of texts")
+    return line, dumps, changes
+
+
+def tf_assess_trial(changes, profile: str) -> dict:
+    """The TRIAL-OWNED changes by what they mean: list files (F7), the seeded INIs (F7b) and everything else that is not an allowed profile file (F7b)."""
+    out, prefix = {"lists": [], "inis": [], "other": []}, f"profile:{profile}/"
+    for change in changes:
+        leaf = change[len(prefix):].lower() if change.startswith(prefix) else None
+        if leaf not in TF_TRIAL_ALLOWED:
+            out["lists" if leaf in TF_TRIAL_LISTS else "inis" if leaf in TF_TRIAL_SEED_INIS else "other"].append(change)
+    return out
+
+
+def tf_assess_kinds(findings, human) -> dict:
+    return {"error": {f["code"] for f in findings if f["severity"] == "error"}, "warn": {f["code"] for f in findings if f["severity"] == "warn"},
+            "info": {f["code"] for f in findings if f["severity"] == "info"}, "human": {h["code"] for h in human}}
+
+
+def tf_assess_classify(f: dict) -> list:
+    """[(row, reason)] of every row of Table F whose condition holds for the facts f, in the evaluation order of TF_ASSESS_ROWS; F11 stands alone when none holds. The
+    facts: the validated started result, the original verdict's kinds (None when the verdict is incomplete) and the reassessment's, the consumer findings (a gap has no
+    source here: the unpinned-inputs gap is impossible by construction and an install-report expectation in the verdict argv is refused),
+    whether skse64.log was read, whether the instance line proves the dedicated root, the crash dumps and crash logs on disk, the seeded-INI problem and the TRIAL-OWNED
+    changes. F6 relaxes exactly the error-set, remaining and vision clauses of F9 (the producer writes vision LIFECYCLE_INCOMPLETE when a process remains) and nothing else, and
+    only for a remaining set the partition proves foreign."""
+    r, orig, again = f["result"], f["orig"], f["re"]
+    seen = [again] if orig is None else [orig, again]
+    err, warn, info, human = (set().union(*(s[key] for s in seen)) for key in ("error", "warn", "info", "human"))
+    remaining, owned, foreign = r.get("remaining", []), r.get("remaining_owned", []), r.get("remaining_foreign", [])
+    unknown = r.get("remaining_unknown", []) or [p for p in remaining if p not in {*owned, *foreign}]
+    only_foreign = bool(remaining) and set(remaining) == set(foreign) and not owned and not unknown
+    after, parent, trial = r.get("formal_saves_after"), r.get("game_parent"), f["trial"]
+
+    def clean(allow_foreign):  # every F9 clause; with allow_foreign F6's two relaxations
+        allowed = {"VISION_UNAVAILABLE"} | ({"PROCESSES_REMAINING"} if allow_foreign and only_foreign else set())
+        return (orig is not None and all("VISION_UNAVAILABLE" in s["error"] and s["error"] <= allowed for s in seen) and r["screenshots_skipped"] == "NO_VISION_AUTOMATED"
+                and (r.get("vision") == "UNAVAILABLE" or (allow_foreign and only_foreign and r.get("vision") == "LIFECYCLE_INCOMPLETE"))
+                and r["lifecycle_errors"] == [] and (remaining == [] or (allow_foreign and only_foreign))
+                and r.get("game_stop") == "closed" and r.get("game_exit_code") == 0 and not {"exited_after_s", "dialog_blocked_s", "target_capture_error"} & set(r)
+                and f["skse"] and not warn and info <= JUDGE_INFO_ALLOWED and not human and not f["consumer"]
+                and r["stray_save_move"] == "SKIPPED_AUTOMATED" and r.get("stray_save_files_moved") == [])
+    held = {
+        "F1": ("FORMAL_SAVES_CHANGED" in err or "FORMAL_ROOT_NEW_FILE" in human or bool(r.get("formal_root_new_files"))
+               or (after is not None and after["pass"] is not True) or f["formal_unbound"]),
+        "F1b": "FORMAL_SAVES_UNVERIFIED" in err or after is None or "formal_unverified_reason" in r,
+        "F0": not f["instance_ok"],
+        "F2": bool({"CRASH_LOG", "GAME_EXITED"} & err) or bool(r.get("crash_logs")) or bool(f["crash_dumps"]) or bool(f["crash_disk"]),
+        "F3": bool(r.get("steam_in_job")) or not (type(parent) is dict and re.split(r"[\\/]", parent["image"])[-1].lower() == "skse64_loader.exe"),
+        "F4": bool(unknown), "F5": bool(owned),
+        "F7": (bool(TF_ASSESS_FORBIDDEN_WARNS & warn) or r.get("target_capture_error", "").startswith("TARGET_CAPTURE_NOT_READY")
+               or r["skipped_screenshots_not_ready"] > 0 or bool(trial["lists"])),
+        "F7b": f["seed"] is not None or bool(trial["inis"]) or bool(trial["other"]),
+        "F8": f["incomplete"],
+        "F6": ("owner_input_at_s" in r or only_foreign) and clean(True),
+        "F9": clean(False),
+        "F10": bool(err - {"VISION_UNAVAILABLE"} - ({"PROCESSES_REMAINING"} if only_foreign else set())),
+    }
+    rows = [(row[0], row[5]) for row in TF_ASSESS_ROWS if held.get(row[0])]
+    return rows or [("F11", TF_ASSESS_TABLE["F11"][4])]
+
+
+def tf_receipt_automated(run: _TfRun, b: dict, target: Path, path: Path) -> dict:
+    """The install receipt of an automated trial: the bytes the launch binding names, the installer's exact serialization, valid by audit_receipt_problem with
+    allow_automated=True, and an automated-policy trial-only receipt. tf_receipt, the legacy reader, still refuses every automated receipt."""
+    row = b["receipt"]
+    raw = tf_read(run, path, TF_DOC_LIMIT, "the install receipt", "receipt")
+    if len(raw) != row["bytes"] or hashlib.sha256(raw).hexdigest() != row["sha256"]:
+        tf_fail("BINDING_MISMATCH", "the install receipt is not the bytes the launch binding names (size or SHA256)")
+    run.ledger[-1]["bound_by"] = "trial_binding.receipt"
+    receipt = tf_json(run, raw, "the install receipt")
+    if receipt.get("schema") != NI_RECEIPT or plan_json_bytes(receipt) != raw:
+        tf_fail("RECEIPT_INVALID", f"the install receipt is not a {NI_RECEIPT} document in the installer's exact serialization")
+    try:
+        why = audit_receipt_problem(receipt, target, row["install_id"], allow_automated=True)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, RecursionError):
+        why = "has a shape the receipt validator does not model"
+    review = receipt.get("review")
+    if not why and (receipt["catalogue"]["qualification"] != "automated-policy" or type(review) is not dict or review.get("kind") != "automated-policy"
+                    or review.get("trial_only") is not True):
+        why = "is not an automated-policy trial-only receipt"
+    if why:
+        tf_fail("RECEIPT_INVALID", f"the install receipt {why}")
+    if receipt["profile"]["name"] != b["profile"]["name"] or receipt["profile"]["dir_id"] != b["profile"]["dir_id"]:
+        tf_fail("BINDING_MISMATCH", "the receipt's profile name or dir_id differs from the launch binding")
+    return receipt
+
+
+def tf_assess_automated(launch_dir, manifest, expect_sha, formal_baseline, target, default_mo2, game_data, *, captured=None) -> dict:
+    """The Table F assessment document of one automated launch folder. launch_dir is the producer's own output folder (its verdict names <launch_dir>/result.json),
+    manifest the parsed evidence-manifest.json and expect_sha the SHA256 of its bytes (the producer's digest line); formal_baseline the preflight baseline file, target the
+    dedicated instance, default_mo2 the owner's real instance and game_data the game's Data folder; captured the three facts of tf_assess_captured. Raises
+    ModopsError for evidence that is not exactly the producer's; otherwise returns {schema, table "F", row, terminal, code, exit, class, clean, alarm, safety, matched,
+    reasons, codes, paths, facts, inputs, bound_by, flags}: the first row of the evaluation order that holds, every other row that holds, and the rows' clean flag."""
+    def text(value, what):
+        if not isinstance(value, (str, os.PathLike)) or not isinstance(os.fspath(value), str):
+            tf_fail("ARGS_INVALID", f"{what} is not a path")
+        return os.fspath(value)
+    if not tf_hex(expect_sha):
+        tf_fail("ARGS_INVALID", "expect_sha is not 64 lowercase hex digits")
+    line, dumps, changes = tf_assess_captured(captured)
+    run = _TfRun()
+    # ---- paths: metadata only; the launch folder may not overlap what the launch may change or the owner keeps
+    launch, launch_st = tf_dir(text(launch_dir, "launch_dir"), "the launch folder")
+    target_p, target_st = tf_dir(text(target, "target"), "the dedicated MO2 instance")
+    real = tf_checked(text(default_mo2, "default_mo2"), "the configured MO2 instance")[0]
+    data_dir = tf_checked(text(game_data, "game_data"), "the game data folder")[0]
+    baseline_path = tf_checked(text(formal_baseline, "formal_baseline"), "the formal-save baseline")[0]
+    if tf_overlap(target_p, real):
+        tf_fail("TARGET_IS_REAL_INSTANCE", "the dedicated instance is, lies in or holds the configured MO2 instance")
+    gameplay = [("the dedicated MO2 instance", target_p), ("the configured MO2 instance", real),
+                ("the game folder", tf_checked(str(data_dir.parent), "the game folder")[0]),
+                ("the game's saves and settings folder", tf_checked(str(documents_dir() / "My Games" / "Skyrim Special Edition"), "the game's saves and settings folder")[0])]
+    roots, baseline_raw = tf_baseline(run, baseline_path)
+    baseline_entry = run.ledger[-1]
+    for label, tree in gameplay + [("the formal-save baseline's folder", baseline_path.parent)] + [("a formal-save baseline root", root) for root in roots]:
+        if tf_overlap(launch, tree):
+            tf_fail("LAUNCH_IN_PROTECTED", f"the launch folder overlaps {label}; nothing is read there")
+    if any(tf_under(baseline_path, tree) for _, tree in gameplay):
+        tf_fail("INPUT_IN_PROTECTED", "the formal-save baseline must lie outside the instances and the game")
+    run.dirs[tf_key(launch)], run.dirs[tf_key(target_p)] = (launch, launch_st.st_dev, launch_st.st_ino), (target_p, target_st.st_dev, target_st.st_ino)
+    # ---- the manifest, the folder listing and every listed file pinned to its row
+    raw = tf_read(run, launch / "evidence-manifest.json", TF_DOC_LIMIT, "evidence-manifest.json", "evidence_manifest", expect_sha)
+    run.ledger[-1]["bound_by"] = f"producer manifest sha256 {expect_sha}"
+    listed = tf_json(run, raw, "evidence-manifest.json")
+    if listed != manifest or tf_evidence_manifest_problem(listed) is not None or listed["dirs"] or listed["unreadable"]:
+        tf_fail("MANIFEST_INVALID", "the manifest is not the flat modops.qa-trial-evidence-manifest.v1 of the bytes the digest line names, with no folder and no unreadable file")
+    if tf_listing(run, launch) != sorted([row["name"] for row in listed["files"]] + ["evidence-manifest.json"]):
+        tf_fail("MANIFEST_MISMATCH", "the launch folder holds other entries than the manifest lists, or lacks one")
+    blobs = {}
+    for row in listed["files"]:
+        blobs[row["name"]] = tf_read(run, launch / row["name"], TF_DOC_LIMIT, row["name"], "evidence", row["sha256"])
+        if len(blobs[row["name"]]) != row["bytes"]:
+            tf_fail("MANIFEST_MISMATCH", f"{row['name']} is not the size the manifest lists")
+    if "result.json" not in blobs:
+        tf_fail("INPUT_MISSING", "result.json is not listed by the manifest")
+    result = tf_json(run, blobs["result.json"], "result.json")
+    variant = tf_result_automated_check(result)
+
+    def finish(matched, details):
+        row = matched[0][0]
+        terminal, code, klass, _, _ = TF_ASSESS_TABLE[row]
+        codes = sorted({c for c in details.get("codes", ()) if re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", c)})[:64]
+        return {"schema": TF_ASSESS_SCHEMA, "table": "F", "row": row, "terminal": terminal, "code": code, "exit": TF_ASSESS_EXITS[terminal], "class": klass,
+                "clean": (row, terminal, code) in TF_ASSESS_CLEAN, "alarm": any(TF_ASSESS_TABLE[r][3] for r, _ in matched),
+                "safety": [TF_ASSESS_TABLE[r][1] for r, _ in matched if TF_ASSESS_TABLE[r][2] == "formal-safety"],
+                "matched": [{"row": r, "class": TF_ASSESS_TABLE[r][2], "reason": why} for r, why in matched],
+                "reasons": ([why for _, why in matched] + details.get("consumer", []))[:64], "codes": codes, "paths": [*dumps, *changes][:256],
+                "facts": {"variant": variant, "instance_line": line, **details.get("facts", {})},
+                "inputs": {"manifest_sha256": expect_sha, "result_sha256": hashlib.sha256(blobs["result.json"]).hexdigest(), **details.get("inputs", {})},
+                "bound_by": f"producer manifest sha256 {expect_sha}", "flags": dict.fromkeys(TF_FLAGS, False)}
+    if variant != QA_VARIANTS[3] or "pid" not in result:  # a not-started form or a startup refusal is Table R's (R7 to R9), never Table F's
+        before, after = result.get("formal_saves_before"), result.get("formal_saves_after")
+        held = [("F1", TF_ASSESS_TABLE["F1"][4])] if (result.get("formal_root_new_files") or (type(after) is dict and after["pass"] is not True)
+                                                       or (type(before) is dict and before["pass"] is not True)) else []
+        held += [("F1b", TF_ASSESS_TABLE["F1b"][4])] if ("formal_unverified_reason" in result or (variant == QA_VARIANTS[3] and after is None)) else []
+        return finish(held + [("F11", "result.json is not a started launch with a game process: Table F does not describe it")],
+                      {"facts": {k: result.get(k) for k in ("not_started", "trial_binding_reason", "startup_refusal", "formal_unverified_reason")}})
+    if "creation_filetime" not in result:  # the reader lists pid and creation_filetime independently; the identity cross-check needs both
+        tf_fail("RESULT_INVALID", "result.json records a game process without its creation time")
+    errors = result["lifecycle_errors"]
+    verdict_at = [i for i, e in enumerate(errors) if e.startswith(("verdict: ", "verdict publication: "))]  # the producer writes AT MOST ONE such entry, the last, and only with the verdict INVALID (Invoke-QaLaunch.ps1:926-931)
+    if verdict_at and (verdict_at != [len(errors) - 1] or result.get("verdict") != "INVALID"):
+        tf_fail("RESULT_INVALID", "result.json records a verdict error that is not the single last lifecycle error beside the verdict INVALID, which the producer cannot write")
+    early_errors = errors[:len(errors) - len(verdict_at)]
+    if "vision" in result and result["vision"] != ("LIFECYCLE_INCOMPLETE" if early_errors or result.get("remaining") else "UNAVAILABLE"):
+        tf_fail("RESULT_INVALID", "result.json records a vision state the producer cannot write (UNAVAILABLE exactly when no lifecycle error and no process remained "
+                "before the verdict, otherwise LIFECYCLE_INCOMPLETE)")
+    # ---- the binding, the pinned launch inputs, the receipt and the pre-audit
+    binding = result["trial_binding"]
+    tf_binding_v2(binding)
+    name, dedicated, iid = binding["profile"]["name"], binding["dedicated"], binding["receipt"]["install_id"]
+    receipt_path = tf_checked(binding["receipt"]["path"], "the install receipt")[0]
+    if (tf_key(binding["mo2_root"]) != tf_key(target_p) or name != result["profile"] or tf_key(receipt_path) != tf_key(target_p / "modops" / "new-installs" / iid / "receipt.json")
+            or tf_key(dedicated["root"]) != tf_key(target_p) or tf_key(dedicated["real_instance"]) != tf_key(real)
+            or tf_key(binding["audit_report"]["path"]) != tf_key(launch / "trial-preaudit.json")
+            or tf_key(binding["native_record"]["path"]) != tf_key(launch / "trial-preaudit.native.json")):
+        tf_fail("BINDING_MISMATCH", "the launch binding names another instance, receipt, profile or evidence folder than the arguments")
+    for pinned_name, row in (("trial-preaudit.json", binding["audit_report"]), ("trial-preaudit.native.json", binding["native_record"])):
+        if (pinned_name not in blobs or hashlib.sha256(blobs[pinned_name]).hexdigest() != row["sha256"] or ("bytes" in row and len(blobs[pinned_name]) != row["bytes"])):
+            tf_fail("BINDING_MISMATCH", f"the binding names other {pinned_name} bytes than the manifest pins")
+    fb = binding["formal_baseline"]
+    formal_unbound = tf_key(fb["path"]) != tf_key(baseline_path) or len(baseline_raw) != fb["bytes"] or baseline_entry["sha256"] != fb["sha256"]
+    baseline_entry["bound_by"] = "trial_binding.formal_baseline"
+    pin = binding["automated_inputs"]
+    pin_raw = tf_read(run, tf_checked(pin["path"], "the pinned launch inputs")[0], TF_ASSESS_INPUTS_LIMIT, "the pinned launch inputs", "launch_inputs", pin["sha256"])
+    run.ledger[-1]["bound_by"] = "trial_binding.automated_inputs"
+    inputs = tf_json(run, pin_raw, "the pinned launch inputs")
+    if (qa_automated_inputs_problem(inputs) is not None or tf_key(inputs["game_data"]) != tf_key(data_dir) or inputs["rule_sha256"] != binding["rule_sha256"]
+            or inputs["exempt"] != binding["exempt"] or inputs["mo2_ini"] != dedicated["mo2_ini"] or inputs["portable_sha256"] != dedicated["portable_sha256"]
+            or inputs["mo2_exe_sha256"] != dedicated["mo2_exe_sha256"] or any(inputs["dedicated"][k] != dedicated[k] for k in inputs["dedicated"])):
+        tf_fail("BINDING_MISMATCH", "the pinned launch inputs are not the ones the launch binding and the arguments name")
+    receipt = tf_receipt_automated(run, binding, target_p, receipt_path)
+    audit_lists, preaudit = tf_preaudit(run, binding, launch, receipt, automated={"inputs": inputs, "profile_dir": target_p / "profiles" / name})
+    if result["profile_lists_sha256"] != {k: v for k, v in audit_lists.items() if k in TF_TRIAL_LISTS}:
+        tf_fail("BINDING_MISMATCH", "result.json records other profile list hashes than the audit passed")
+    # ---- the original verdict (only a complete one is read) and its native record
+    incomplete = "verdict.pending.json" in blobs or "verdict.json" not in blobs or "verdict" not in result or result["verdict"] == "INVALID"
+    verdict = None
+    if not incomplete:
+        verdict = tf_json(run, blobs["verdict.json"], "verdict.json")
+        status = tf_verdict_doc(verdict, result, launch, [])
+        if "verdict.native.json" not in blobs:
+            tf_fail("INPUT_MISSING", "verdict.native.json is not listed by the manifest")
+        argv, code = tf_native_record(tf_json(run, blobs["verdict.native.json"], "verdict.native.json", bom=True), "verdict.native.json", TF_ASSESS_VERDICT_S)
+        if tf_verdict_argv(argv, binding, launch, result["profile"]) != ([], [], None):
+            tf_fail("NATIVE_INVALID", "the qa-verdict native argv names pilots, expectations or an install report, which an automated launch has none of")
+        if status == "PASS" or result["verdict"] != status or code != EXIT_CODES[status] or listed["exit"] != code:
+            tf_fail("VERDICT_INVALID", "verdict.json is a PASS, or its status, the result's verdict, the qa-verdict exit code and the manifest's exit do not agree")
+    elif listed["exit"] != 1:
+        tf_fail("MANIFEST_MISMATCH", "an incomplete verdict is a producer exit of 1")
+    # ---- the recorded identity, the crash logs and the reassessment by the unchanged judge on the validated data (no owner rules: a refused DLL is an error)
+    consumer = []
+    tf_identity(run, launch, result, binding, consumer, blobs=blobs)
+    for key in TF_ASSESS_EXPECTED:
+        if key not in result:
+            tf_error(consumer, "RESULT_FIELD_MISSING", f"result.json lacks {key!r}; the lifecycle did not record it, so it is not read as clean")
+    on_disk = sorted(n for n in blobs if fnmatch.fnmatchcase(n.lower(), "crash-*.log"))
+    if len(on_disk) > TF_MAX_CRASH_LOGS or any(not tf_crash_name(n) for n in on_disk):
+        tf_fail("CRASH_LOG_LISTING", f"the launch folder holds more than {TF_MAX_CRASH_LOGS} crash logs or one with an unsafe name")
+    if "crash_logs" in result and sorted(n.lower() for n in result["crash_logs"]) != sorted(n.lower() for n in on_disk):
+        tf_fail("CRASH_LOG_LISTING", "the crash logs on disk are not the ones result.json records")
+    skse_text = blobs["skse64.log"].decode("utf-8", "replace") if "skse64.log" in blobs else None
+    rules = tf_rules(run, None)[0]
+    expect = dict.fromkeys(rows[0]["dll"] for rows in tf_declared_skse(receipt).values())
+    judge = StageReport("trial-assessment-reassessment")
+    try:
+        judge_launch(judge, {k: result[k] for k in TF_JUDGED if k in result}, skse_text, [], None, expect, rules, None)
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        tf_fail("REASSESSMENT_FAILED", f"the judge could not evaluate the validated data ({type(exc).__name__})")
+    first = None if verdict is None else tf_assess_kinds(tf_findings(verdict["findings"], "verdict.json"), tf_human(verdict["human_actions"], "verdict.json"))
+    again = tf_assess_kinds(judge.findings, judge.human_actions)
+    matched = tf_assess_classify({
+        "result": result, "orig": first, "re": again, "incomplete": incomplete, "consumer": [c["code"] for c in consumer], "skse": skse_text is not None,
+        "instance_ok": type(line) is str and tf_record_path(line) and tf_key(line) == tf_key(target_p), "crash_dumps": dumps, "crash_disk": on_disk,
+        "seed": preaudit["seed_ini"], "trial": tf_assess_trial(changes, name), "formal_unbound": formal_unbound})
+    tf_recheck(run)
+    run.tick()
+    kept = ("owner_input_at_s", "steam_in_job", "game_parent", "remaining", "remaining_owned", "remaining_foreign", "remaining_unknown", "crash_logs", "game_stop", "game_exit_code",
+            "formal_unverified_reason")
+    return finish(matched, {
+        "consumer": [c["code"] for c in consumer],
+        "codes": [c for k in (first, again) if k is not None for key in ("error", "warn", "info", "human") for c in k[key]],
+        "facts": {**{key: result.get(key) for key in kept}, "original": None if verdict is None else verdict["status"], "reassessment": judge.status, "profile": name,
+                  "seed_ini": preaudit["seed_ini"], "launchable": preaudit["launchable"],
+                  "errors": {"original": None if first is None else sorted(first["error"]), "reassessed": sorted(again["error"])}},
+        "inputs": {"receipt_sha256": binding["receipt"]["sha256"], "launch_inputs_sha256": pin["sha256"],
+                   "verdict_sha256": None if verdict is None else hashlib.sha256(blobs["verdict.json"]).hexdigest()}})
 
 
 # ---------------------------------------------------------------- inspect-trial-feedback

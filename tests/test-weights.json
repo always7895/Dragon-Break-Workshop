@@ -252,6 +252,7 @@
  "test_modops_sync.CleanupTests": 0.21,
  "test_modops_sync.SyncTests": 0.4,
  "test_modops_tools.ProvisionTests": 0.75,
+ "test_modops_trial_assess.AssessTests": 11.9,
  "test_modops_zhtw.PackedQueueTests": 1.86,
  "test_modops_zhtw.QueueTests": 0.74,
  "test_modops_zhtw.TranslateTests": 2.32,

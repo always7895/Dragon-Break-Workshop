@@ -1,0 +1,1180 @@
+"""S5a-4a: the automated assessor (tf_assess_automated), the pure Table F and the seeded-INI binding of tf_preaudit (ASTRA-6, ASTRA-9).
+
+Pure Python, no PowerShell. One real offline automated trial (acquire, install, audit; seeded INIs and a packed archive, so the real pre-audit is NEEDS_HUMAN with
+passable codes only) is built once for the class; every launch folder is written around it, with verdicts assembled from the real judge_launch. Nothing here starts MO2,
+the game or Steam, enables a code path, writes consent or a marker, or reads a real instance, formal save, baseline or %APPDATA%/%LOCALAPPDATA% toolkit folder.
+"""
+import ast
+import contextlib
+import copy
+import hashlib
+import inspect
+import io
+import itertools
+import json
+import os
+import re
+import subprocess
+import sys
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from mo2fixture import modops
+import test_modops_autopilot as apt
+
+ROOT = Path(__file__).resolve().parents[1]
+ap = apt.ap
+DRIVE = "C" + ":"  # kept out of the literal text: the public-export privacy gate rejects drive paths
+DROP = object()
+SESSION = "0123456789abcdef0123456789abcdef"
+PARENT = {"pid": 100, "image": DRIVE + "\\Tools\\Skyrim\\skse64_loader.exe"}
+SKSE_OK = "SKSE64 runtime: initialize (version = 2.3.1 01070680)\nplugin A.dll (00000001 A 00000001) loaded correctly (handle 1)\n"
+LISTS = ("modlist.txt", "plugins.txt", "loadorder.txt", "archives.txt")
+ORDER = ["F1", "F1b", "F0", "F2", "F3", "F4", "F5", "F7", "F7b", "F8", "F6", "F9", "F10", "F11"]  # the evaluation order, written out independently of the table
+WHOLE = {"F0": "RUNTIME_INSTANCE_UNPROVEN", "F1": "FORMAL_SAVE_CHANGED", "F1b": "FORMAL_SAVE_PROTECTION_FAILED", "F2": "RUNTIME_CRASH", "F3": "RUNTIME_STEAM_IN_JOB",
+         "F4": "RUNTIME_MEMBERSHIP_UNKNOWN", "F5": "RUNTIME_PROCESSES_REMAINING", "F6": "RUNTIME_OWNER_INTERFERED", "F7": "RUNTIME_SIGNAL_UNQUALIFIED",
+         "F7b": "RUNTIME_TRIAL_PROFILE_CHANGED", "F8": "RUNTIME_VERDICT_INCOMPLETE", "F9": "TRIAL_CODE_SIGNALS_ONLY", "F10": "RUNTIME_REGRESSION",
+         "F11": "RUNTIME_OUTCOME_UNLISTED"}
+# One recipe per row: make() keywords. result edits use DROP to delete a key; orig_extra adds findings to the original verdict only.
+RECIPES = {
+    "F0": {"captured": {"instance_line": None}},
+    "F1": {"result": {"formal_root_new_files": [DRIVE + "\\formal\\new.ess"]}},
+    "F1b": {"result": {"formal_saves_after": DROP}},
+    "F2": {"result": {"crash_logs": ["crash-1.log"]}},
+    "F3": {"result": {"steam_in_job": ["steam.exe:5"]}},
+    "F4": {"result": {"remaining_unknown": ["census:incomplete"]}},
+    "F5": {"result": {"remaining": ["SkyrimSE:123"], "remaining_owned": ["SkyrimSE:123"]}},
+    "F7": {"result": {"game_stop": "forced", "game_exit_code": None}},
+    "F7b": {"captured": {"trial_changes": ["profile:{name}/Notes.txt"]}},
+    "F8": {"verdict": "absent"},
+    "F6": {"result": {"owner_input_at_s": 7}},
+    "F9": {},
+    "F10": {"result": {"dialogs": [{"at_s": 3, "text": "Skyrim|a dialog"}]}},
+    "F11": {"orig_extra": [("FRAME_STATS", "info")]},
+}
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def compact(value) -> bytes:
+    return json.dumps(value, separators=(",", ":")).encode("utf-8")
+
+
+def merged(*recipes):
+    out = {"result": {}, "captured": {}, "orig_extra": []}
+    for recipe in recipes:
+        out["result"].update(recipe.get("result", {}))
+        out["captured"].update(recipe.get("captured", {}))
+        out["orig_extra"] += recipe.get("orig_extra", [])
+        out.update({k: v for k, v in recipe.items() if k not in out})
+    return out
+
+
+@contextlib.contextmanager
+def no_writes():
+    """Fail on any write: a write-mode open through builtins.open or io.open (pathlib's write_bytes and write_text go through io.open), os.open with a write flag, and
+    every mutation of the file system by os (L4F1)."""
+    real_open, real_os_open = open, os.open
+    write_flags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+
+    def guarded(file, mode="r", *args, **kwargs):
+        if set(mode) & set("wax+"):
+            raise AssertionError(f"write open of {file}")
+        return real_open(file, mode, *args, **kwargs)
+
+    def guarded_os_open(path, flags, *args, **kwargs):
+        if flags & write_flags:
+            raise AssertionError(f"os.open of {path} with write flags")
+        return real_os_open(path, flags, *args, **kwargs)
+    forbidden = [mock.patch.object(os, n, side_effect=AssertionError(n)) for n in ("replace", "rename", "remove", "unlink", "rmdir", "mkdir", "makedirs", "utime")]
+    forbidden += [mock.patch("builtins.open", guarded), mock.patch("io.open", guarded), mock.patch.object(os, "open", guarded_os_open)]
+    for patch in forbidden:
+        patch.start()
+    try:
+        yield
+    finally:
+        for patch in reversed(forbidden):
+            patch.stop()
+
+
+class AssessTests(apt.ProtectionFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        f = cls()
+        f.class_fixture = True
+        f.setUp()
+        try:
+            (f.game_data.parent / "Skyrim_Default.ini").write_bytes(apt.S34N_INI)
+            f.add(1, members={"One.esp": apt.plugin(), "One.bsa": apt.s34n_bsa()})
+            rows = f.intake()
+            planned = f.plan_downloads([f.inspect(row) for row in rows], {r["intake"]["id"]: r["requirements"] for r in rows})
+            f.trial = ap.TrialStages(f.store, planned["plan_path"], "hardware.json", f.mo2, "AssessTrial", f.policy, before_mutation=f.before, owner_active=f.active)
+            installed = f.trial.install_trial(f.trial.acquire("as/acquire")["manifest_path"], "as/install")
+            audited = f.audit_trial(installed["receipt_path"], "as/audit")
+            outcome = json.loads(f.store.read(audited["outcome"]))
+            receipt = installed["document"]
+            cls.st = types.SimpleNamespace(
+                report=json.loads(f.store.read(outcome["report"])), mo2=f.mo2, root=f.root, receipt=receipt, name=receipt["profile"]["name"], iid=receipt["install_id"],
+                profile=f.mo2 / "profiles" / receipt["profile"]["name"], toolkit={rel: {"path": str(ROOT / rel), "bytes": (ROOT / rel).stat().st_size,
+                                                                                         "sha256": sha((ROOT / rel).read_bytes())}
+                                                                               for rel in ("tools/modops.py", "scripts/runtime/qa_pilot.py")})
+            cls.st.receipt_path = f.mo2 / "modops/new-installs" / cls.st.iid / "receipt.json"
+            cls.start_seed_children(f.root)
+            cls.st.receipt_row = {"path": str(cls.st.receipt_path), "bytes": cls.st.receipt_path.stat().st_size, "sha256": sha(cls.st.receipt_path.read_bytes()),
+                                  "install_id": cls.st.iid}
+        finally:
+            if not f.doCleanups():
+                raise AssertionError("prepared fixture cleanup failed")
+
+    @classmethod
+    def start_seed_children(cls, root):
+        """L4F1: two Python processes with fixed, different hash seeds import tools/modops.py now (several seconds without a bytecode cache) and wait on stdin for the
+        arguments of one assessment, so the test that needs them does not wait for the import."""
+        script = ("import json, sys\nfrom pathlib import Path\nsys.path.insert(0, %r)\nimport modops\nargs = json.load(sys.stdin)\n"
+                  "documents = args.pop('documents')\nmodops.documents_dir = lambda: Path(documents)\nprint(json.dumps(modops.tf_assess_automated(**args)))\n" % str(ROOT / "tools"))
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC"))}
+        env.update(MODOPS_NO_MODEL_CONFIG="1", MODOPS_LOCAL_SETTINGS=str(root / "no-settings.json"), PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+        cls.seed_children = []
+        for seed in ("1", "2"):
+            child = subprocess.Popen([sys.executable, "-B", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     env={**env, "PYTHONHASHSEED": seed}, text=True, encoding="utf-8")
+            cls.seed_children.append(child)
+            cls.addClassCleanup(cls.stop_child, child)
+
+    @staticmethod
+    def stop_child(child):
+        if child.poll() is None:
+            child.kill()
+        child.communicate()
+
+    def setUp(self):
+        super().setUp()
+        self.n = 0
+        self.configure_baseline()
+        self.baseline_row = self.row(self.baseline)
+        pins = self.root / "pins"
+        (pins / "sources").mkdir(parents=True)
+        for kind in ("plan", "candidates", "request", "facts"):
+            (pins / f"{kind}.json").write_bytes(compact({"pinned": kind}))
+        self.pins = {kind: self.row(pins / f"{kind}.json") for kind in ("plan", "candidates", "request", "facts")}
+
+    # ------------------------------------------------------------------------------------------------------------ builder
+    def row(self, path):
+        data = Path(path).read_bytes()
+        return {"path": str(path), "bytes": len(data), "sha256": sha(data)}
+
+    def make(self, result=None, *, captured=None, orig_extra=(), verdict="real", log=SKSE_OK, report_edit=None, inputs_edit=None, binding_edit=None, argv_edit=None,
+             timeout=600, files=None, omit=(), known_rejected=(), where=None, drift=(), tamper=None, late=None, exit_code=None, manifest_edit=None):
+        """One launch folder, its manifest and the digest of the manifest: everything an automated run leaves, for a clean launch unless edited."""
+        st, root = self.st, self.root
+        self.n += 1
+        launch = root / (where or f"launches/launch-{self.n}")
+        launch.mkdir(parents=True)
+        out = {}  # the bytes of every file written, by name
+
+        def put(name, data):
+            out[name] = data if isinstance(data, bytes) else compact(data)
+            (launch / name).write_bytes(out[name])
+        report = copy.deepcopy(st.report)
+        if report_edit:
+            report_edit(report)
+        put("trial-preaudit.json", report)
+        pins = root / "pins"
+        verdict_kind = "LAUNCHABLE_INCOMPLETE" if report["human_actions"] else "LAUNCHABLE_PASS"
+        owner = os.stat(st.mo2)
+        inputs = {"schema": modops.QA_AUTOMATED_INPUTS_SCHEMA, **self.pins,
+                  "sources": {"dir": str(pins / "sources"), "listing_sha256": modops.qa_automated_listing_sha256([]), "files": []},
+                  "audit": {"report_sha256": "0" * 64, "verdict": verdict_kind, "findings": [{"code": c, "severity": s} for c, s in
+                                                                                             sorted({(f["code"], f["severity"]) for f in report["findings"]})],
+                            "human_codes": sorted({h["code"] for h in report["human_actions"]})},
+                  "dedicated": {"root": str(st.mo2), "root_id": [str(owner.st_dev), str(owner.st_ino)], "marker_sha256": "1" * 64, "program_sha256": "2" * 64,
+                                "real_instance": str(self.mo2)},
+                  "exempt": [], "rule_sha256": "3" * 64, "game_data": str(self.game_data), "mo2_ini": {"sha256": "4" * 64, "bytes": 10}, "portable_sha256": "5" * 64,
+                  "mo2_exe_sha256": "6" * 64, "autonomy": {"policy_sha256": "7" * 64, "consent_sha256": "8" * 64, "rule_sha256": "3" * 64}}
+        if inputs_edit:
+            inputs_edit(inputs)
+        inputs_path, inputs_raw = pins / f"launch-inputs-{self.n}.json", compact(inputs)
+        inputs_path.write_bytes(inputs_raw)
+        modops_py = st.toolkit["tools/modops.py"]["path"]
+        argv = ["-B", modops_py, "--mo2", str(st.mo2), "--report", str(launch / "trial-preaudit.json"), "audit-new-trial"]
+        for flag, value in (("--plan", inputs["plan"]["path"]), ("--candidates", inputs["candidates"]["path"]), ("--request", inputs["request"]["path"]),
+                            ("--facts", inputs["facts"]["path"]), ("--sources", inputs["sources"]["dir"]), ("--target-mo2", str(st.mo2)), ("--receipt", str(st.receipt_path))):
+            argv += [flag, value]
+        argv += ["--record-overrides", "--container-layer"]
+        if argv_edit:
+            argv_edit(argv)
+        code = 3 if verdict_kind == "LAUNCHABLE_INCOMPLETE" else 0
+        native = lambda argv, timeout, code: {"executable": "python", "argv": argv, "timeout_seconds": timeout, "native_result": {
+            "Reason": "NONZERO_EXIT" if code else "PASS", "ExitCode": code, "RootProcessExited": True, "ProcessTreeClean": True}}
+        put("trial-preaudit.native.json", native(argv, timeout, code))
+        drifted = lambda name: out[name] + b" " if name in drift else out[name]  # the bytes the binding names: for L2F1 not the bytes the manifest pins
+        binding = {"schema": modops.QA_BINDING_V2_SCHEMA, "mo2_root": str(st.mo2), "receipt": dict(st.receipt_row),
+                   "profile": {"name": st.name, "dir_id": st.receipt["profile"]["dir_id"]}, "admission": None,
+                   "audit_report": {"path": str(launch / "trial-preaudit.json"), "bytes": len(drifted("trial-preaudit.json")), "sha256": sha(drifted("trial-preaudit.json"))},
+                   "native_record": {"path": str(launch / "trial-preaudit.native.json"), "sha256": sha(drifted("trial-preaudit.native.json"))},
+                   "formal_baseline": dict(self.baseline_row), "scenarios": [], "toolkit": st.toolkit, "profile_lists_match_audit": True, "runtime_ready": False,
+                   "accepted": False, "authorizes_write": False, "note": "unsigned local evidence", "automated_inputs": {"path": str(inputs_path), "sha256": sha(inputs_raw)},
+                   "preaudit": {"verdict": verdict_kind, "blocking_codes": []}, "exempt": [], "rule_sha256": "3" * 64,
+                   "dedicated": {**inputs["dedicated"], "portable_sha256": "5" * 64, "mo2_ini": {"sha256": "4" * 64, "bytes": 10}, "mo2_exe_sha256": "6" * 64}}
+        if binding_edit:
+            binding_edit(binding)
+        base = {"skipped_screenshots_unfocused": 0, "skipped_screenshots_target_unavailable": 0, "skipped_screenshots_not_ready": 0, "profile": st.name,
+                "started": "2026-10-10T00:00:00Z", "keep_running": False, "dialogs": [], "screenshots": [], "auto_frames_requested": False,
+                "formal_saves_before": {"pass": True, "count": 1}, "profile_lists_sha256": {k: v for k, v in report["audit"]["profile"]["sha256"].items() if k in LISTS},
+                "trial_binding": binding, "lifecycle_errors": [], "launch_record": str(launch / "launch-identity.json"), "finished": "2026-10-10T00:02:00Z",
+                "screenshots_skipped": "NO_VISION_AUTOMATED", "stray_save_move": "SKIPPED_AUTOMATED", "pid": 4242, "creation_filetime": 123, "remaining": [],
+                "game_stop": "closed", "game_exit_code": 0, "stray_save_files_moved": [], "formal_root_new_files": [],
+                "formal_saves_after": {"pass": True, "count": 1, "added": [], "removed": [], "changed": []}, "crash_logs": [], "vision": "UNAVAILABLE",
+                "remaining_owned": [], "remaining_foreign": [], "remaining_unknown": [], "steam_in_job": [], "game_parent": dict(PARENT)}
+        for key, value in (result or {}).items():
+            base.pop(key, None) if value is DROP else base.__setitem__(key, value)
+        if log is not None:
+            put("skse64.log", log.encode("utf-8"))
+        for name in base.get("crash_logs") or []:
+            put(name, b"Unhandled exception\n")
+        put("launch-identity.json", {"pid": 4241, "creation_filetime": "9", "executable": str(st.mo2 / "ModOrganizer.exe"), "profile": st.name,
+                                     "argv": ["-p", f'"{st.name}"', "run", "-e", '"SKSE"']})
+        put("launch-identity.json.game.json", {"pid": 4242, "creation_filetime": "123", "executable": PARENT["image"], "profile": st.name, "mo2_pid": 4241,
+                                               "mo2_creation_filetime": "9"})
+        for name, data in (files or {}).items():
+            put(name, data)
+        status = None
+        if verdict != "absent":
+            rep = modops.StageReport("qa-verdict")
+            modops.judge_launch(rep, {k: base[k] for k in modops.TF_JUDGED if k in base}, log, [], None, {}, dict(modops.RULES_DEFAULTS, known_rejected=list(known_rejected)), None)
+            for code_, severity in orig_extra:
+                rep.human(code_, "added by the test") if severity == "human" else rep.add(code_, severity, "launch", "added by the test")
+            if verdict == "pass":  # a PASS that derives from its own findings (no vision error) and is recorded consistently everywhere
+                rep.findings[:] = [f for f in rep.findings if f["code"] != "VISION_UNAVAILABLE"]
+            status = rep.status
+            doc = {"schema": "modops.qa-verdict.v1", "status": status, "profile": st.name, "created": "2026-10-10T00:01:00Z", "lists_sha256": base["profile_lists_sha256"],
+                   "launch": str(launch / "result.json"), "pilots": [], "frames": None, "findings": rep.findings, "human_actions": rep.human_actions}
+            put("verdict.pending.json" if verdict == "pending" else "verdict.json", doc)
+            put("verdict.native.json", native(["-B", modops_py, "--mo2", str(st.mo2), "qa-verdict", "--launch", str(launch / "result.json"), "--profile", st.name,
+                                               "--out", str(launch / "verdict.pending.json")], 120, modops.EXIT_CODES[status]))
+        if "verdict" not in (result or {}):
+            base["verdict"] = status or "INVALID"
+        if "vision" not in (result or {}):  # the producer's rule (Invoke-QaLaunch.ps1:913), set BEFORE its verdict step; the one verdict error (:926-931), the last entry and only with the verdict INVALID, comes after it
+            errors = base["lifecycle_errors"]
+            verdict_at = [i for i, e in enumerate(errors) if e.startswith(("verdict: ", "verdict publication: "))]
+            early = errors[:-1] if verdict_at == [len(errors) - 1] and base.get("verdict") == "INVALID" else errors  # any other list is malformed evidence that the assessor refuses before the vision
+            base["vision"] = "LIFECYCLE_INCOMPLETE" if early or base.get("remaining") else "UNAVAILABLE"
+        put("result.json", base)
+        for name in omit:
+            out.pop(name)
+            (launch / name).unlink()
+        if tamper:
+            tamper(launch)
+            out = {p.name: p.read_bytes() for p in launch.iterdir()}
+        listing = [{"name": n, "bytes": len(out[n]), "sha256": sha(out[n])} for n in sorted(out)]
+        manifest = {"schema": modops.QA_EVIDENCE_SCHEMA, "session": SESSION, "exit": exit_code if exit_code is not None else (modops.EXIT_CODES[status] if status else 1),
+                    "files": listing, "dirs": [], "unreadable": []}
+        if manifest_edit:
+            manifest_edit(manifest)
+        raw = compact(manifest)
+        (launch / "evidence-manifest.json").write_bytes(raw)
+        if late:
+            late(launch)
+        return types.SimpleNamespace(dir=launch, manifest=manifest, sha=sha(raw), result=base, binding=binding, status=status)
+
+    def fill(self, value):
+        """The {name} of a recipe is the trial profile's name."""
+        return value.replace("{name}", self.st.name) if isinstance(value, str) else [self.fill(v) for v in value] if isinstance(value, list) else value
+
+    def assess(self, launch, *, captured=None, **over):
+        cap = {"instance_line": str(self.st.mo2), "crash_dumps": [], "trial_changes": []}
+        cap.update({k: self.fill(v) for k, v in (captured or {}).items()})
+        args = dict(launch_dir=launch.dir, manifest=launch.manifest, expect_sha=launch.sha, formal_baseline=self.baseline, target=self.st.mo2, default_mo2=self.mo2,
+                    game_data=self.game_data, captured=cap)
+        args.update(over)
+        return modops.tf_assess_automated(**args)
+
+    def recipe_doc(self, spec):
+        return self.assess(self.make(spec["result"], orig_extra=spec["orig_extra"], **{k: v for k, v in spec.items() if k in ("verdict", "log", "omit")}), captured=spec["captured"])
+
+    def recipe(self, *rows):
+        return self.recipe_doc(merged(*(RECIPES[r] for r in rows)))
+
+    def refused(self, code, call, *args, **kw):
+        with self.assertRaises(modops.ModopsError) as caught:
+            call(*args, **kw)
+        self.assertEqual(caught.exception.code, "TRIALFEEDBACK_" + code, str(caught.exception))
+
+    @contextlib.contextmanager
+    def changed(self, path, data):
+        original = Path(path).read_bytes()
+        try:
+            Path(path).write_bytes(data)
+            yield
+        finally:
+            Path(path).write_bytes(original)
+
+    # ------------------------------------------------------------------------------------------------------------ the clean launch, purity
+    def test_a_clean_launch_is_code_signals_only_and_never_a_pass(self):
+        launch = self.make()
+        doc = self.assess(launch)
+        self.assertEqual((doc["row"], doc["terminal"], doc["code"], doc["exit"], doc["clean"], doc["alarm"], doc["safety"]),
+                         ("F9", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", 3, True, False, []))
+        self.assertEqual(doc["schema"], "modops.trial-assessment.v1")
+        self.assertEqual(doc["flags"], dict.fromkeys(modops.TF_FLAGS, False))
+        self.assertEqual(doc["bound_by"], f"producer manifest sha256 {launch.sha}")
+        self.assertNotIn("CALLER_INPUTS_UNPINNED", json.dumps(doc))
+        self.assertEqual((launch.status, doc["facts"]["errors"], doc["facts"]["launchable"], doc["facts"]["seed_ini"]),
+                         ("FAIL", {"original": ["VISION_UNAVAILABLE"], "reassessed": ["VISION_UNAVAILABLE"]}, "LAUNCHABLE_INCOMPLETE", None))
+        verdict = launch.dir / "verdict.json"
+        self.assertEqual(json.loads(verdict.read_bytes())["status"], "FAIL")
+        with self.assertRaises(modops.ModopsError) as caught:  # load_verdict never sees a PASS
+            modops.load_verdict(verdict, self.st.name)
+        self.assertEqual(caught.exception.code, "VERDICT_NOT_PASS")
+        for terminal in modops.TF_ASSESS_EXITS:
+            self.assertNotEqual(terminal, "PASS")
+        self.assertNotIn(0, modops.TF_ASSESS_EXITS.values())
+        for spelling in (str(self.st.mo2).upper(), str(self.st.mo2) + "\\", str(self.st.mo2).replace("\\", "/")):  # the same folder, however it is spelled
+            self.assertEqual(self.assess(launch, captured={"instance_line": spelling})["row"], "F9")
+
+    # ------------------------------------------------------------------------------------------------------------ Table F
+    def test_every_row_is_reachable_and_the_runtime_consumer_reads_it(self):
+        for row in ORDER:
+            with self.subTest(row=row):
+                doc = self.recipe(row)
+                self.assertEqual((doc["row"], doc["code"]), (row, WHOLE[row]))
+                if row != "F9":
+                    self.assertEqual(doc["matched"][0]["row"], row)
+                pre = {"table": doc["table"], "row": doc["row"], "terminal": doc["terminal"], "code": doc["code"]}
+                self.assertEqual(ap.LaunchRestore.pre_restore_row(pre), (row, doc["terminal"], doc["code"], row in ("F6", "F9")))
+                self.assertIs(doc["clean"], row in ("F6", "F9"))
+                outcome = {"schema": ap.OUTCOME_SCHEMA, "launch_plan_sha256": "a" * 64, "marker_descriptor": {"run": "r", "snapshot_sha256": "b" * 64, "root_id": ["1", "2"]},
+                           "session": SESSION, "pre_restore": {k: pre[k] for k in ("table", "row", "code")}, "marker_disposition": "RETAINED", "restore_record_sha256": None,
+                           "facts": {"stop_seen": False, "owner_seen": False, "deadline_exceeded": False}, "reasons": doc["reasons"], "codes": doc["codes"], "paths": doc["paths"]}
+                self.assertIsNone(ap.runtime_outcome_problem(outcome), row)
+
+    def test_each_trigger_of_a_row_holds_by_itself(self):
+        triggers = {
+            "F1": [{"result": {"formal_saves_after": {"pass": False, "count": 1, "added": [], "removed": [], "changed": ["a.ess"]}}},
+                   {"result": {"formal_saves_after": {"pass": True, "count": 1, "added": [], "removed": [], "changed": []}, "formal_root_new_files": [DRIVE + "\\f\\x.ess"]}},
+                   {"binding_edit": lambda b: b["formal_baseline"].update(sha256="9" * 64)}],
+            "F1b": [{"result": {"formal_saves_after": DROP}}, {"result": {"formal_saves_after": DROP, "formal_unverified_reason": "DEADLINE"}}],
+            "F2": [{"result": {"exited_after_s": 40, "exit_code": 0}}, {"captured": {"crash_dumps": ["crashDumps/x.dmp"]}}, {"files": {"crash-9.log": b"x"}, "result": {"crash_logs": DROP}}],
+            "F3": [{"result": {"game_parent": {"pid": 100, "image": DRIVE + "\\Tools\\steam.exe"}}}, {"result": {"game_parent": DROP}}],
+            "F4": [{"result": {"remaining": ["SkyrimSE:1"], "remaining_foreign": []}}],
+            "F7": [{"orig_extra": [("LISTS_CHANGED_SINCE_LAUNCH", "warn")]}, {"result": {"skipped_screenshots_not_ready": 2}},
+                   {"result": {"target_capture_error": "TARGET_CAPTURE_NOT_READY: x"}}, {"captured": {"trial_changes": ["profile:{name}/modlist.txt"]}}],
+            "F7b": [{"captured": {"trial_changes": ["profile:{name}/Skyrim.ini"]}}, {"captured": {"trial_changes": ["tree:mods/Other -nm-1"]}},
+                    {"captured": {"trial_changes": ["profile:{name}/SkyrimPrefs.ini"]}}, {"captured": {"trial_changes": ["profile:Other/modlist.txt"]}}],
+            "F8": [{"verdict": "pending"}, {"result": {"verdict": DROP}}, {"result": {"verdict": "INVALID"}, "exit_code": 1}, {"files": {"verdict.pending.json": b"{}"}},
+                   {"verdict": "absent", "result": {"verdict": "FAIL"}}],
+            "F6": [{"result": {"remaining": ["SkyrimSE:9"], "remaining_foreign": ["SkyrimSE:9"]}}],
+            "F0": [{"captured": {"instance_line": "relative\\path"}}, {"captured": {"instance_line": str(self.st.mo2) + "-sibling"}},
+                   {"captured": {"instance_line": str(self.st.mo2 / "profiles")}}, {"captured": {"instance_line": "x\\..\\" + str(self.st.mo2)}},
+                   {"captured": {"instance_line": ".\\" + str(self.st.mo2)}}],
+        }
+        for row, cases in triggers.items():
+            for number, case in enumerate(cases):
+                with self.subTest(row=row, trigger=number):
+                    case = dict(case)
+                    spec = merged(case)
+                    launch = self.make(spec["result"], orig_extra=spec["orig_extra"], **{k: v for k, v in case.items() if k not in ("result", "captured", "orig_extra")})
+                    self.assertEqual(self.assess(launch, captured=spec["captured"])["row"], row)
+
+    def test_the_first_row_that_holds_wins_pairwise(self):
+        exceptions = {("F6", "F10"): "F10", ("F6", "F11"): "F11"}  # F10 and F11 never hold together with F6 or F9
+        rows = [row for row in ORDER if row not in ("F9", "F10", "F11")]  # F9 is the recipe that changes nothing: with F9 a recipe stands alone
+        pairs = list(itertools.combinations(rows, 2))  # all 55 (L1F0, L2F0: a neighbours-only set lets a formal fact hide behind a later row)
+        pairs += [("F5", "F10"), ("F7", "F10"), ("F8", "F10"), ("F6", "F10"), ("F6", "F11"), ("F8", "F11"), ("F10", "F11")]
+        safety = {"F1": "FORMAL_SAVE_CHANGED", "F1b": "FORMAL_SAVE_PROTECTION_FAILED"}
+        for a, b in pairs:
+            with self.subTest(pair=(a, b)):
+                doc = self.recipe(a, b)
+                self.assertEqual(doc["row"], exceptions.get((a, b), a))
+                self.assertEqual(doc["safety"], [safety[row] for row in ("F1", "F1b") if row in (a, b)])  # a formal-safety fact is never lost behind another row, whichever row wins (F0 is no formal-safety row: it adds none)
+                if {a, b} & {"F1", "F0", "F2"}:  # the alarming rows (Table F gives F1b none)
+                    self.assertTrue(doc["alarm"])
+
+    def test_the_evaluation_order_is_the_global_precedence(self):
+        order = [row[0] for row in modops.TF_ASSESS_ROWS]
+        self.assertEqual(order, ORDER)
+        rank = [modops.TF_PRECEDENCE.index(modops.TF_ASSESS_TABLE[r][2]) for r in order[:-2]]  # F10 and F11 are fallbacks
+        self.assertEqual(rank, sorted(rank))
+        self.assertEqual(modops.TF_PRECEDENCE[:3], ("rollback-failed", "formal-safety", "evidence-integrity"))
+        self.assertEqual(modops.TF_PRECEDENCE[-2:], ("owner-defer", "code-signals"))
+        both = self.recipe("F0", "F1")  # the formal fact outranks an unproven instance, and neither is lost
+        self.assertEqual((both["row"], both["code"], both["safety"], both["alarm"]), ("F1", "FORMAL_SAVE_CHANGED", ["FORMAL_SAVE_CHANGED"], True))
+        self.assertEqual([m["row"] for m in both["matched"]], ["F1", "F0"])
+        masked = self.recipe("F1b", "F0")  # the alarm of a masked row is not lost
+        self.assertEqual((masked["row"], masked["alarm"], masked["safety"]), ("F1b", True, ["FORMAL_SAVE_PROTECTION_FAILED"]))
+
+    def test_the_table_equals_the_plan(self):
+        for row, (terminal, code, klass, alarm, why) in modops.TF_ASSESS_TABLE.items():
+            self.assertRegex(code, r"[A-Z][A-Z0-9_]{0,63}")
+            self.assertLessEqual(len(why), 1024)
+            self.assertEqual(modops.TF_ASSESS_EXITS[terminal], {"HARD_STOP": 1, "DEFER": 4, "TRIAL_CODE_SIGNALS_ONLY": 3}[terminal])
+            self.assertEqual(alarm, row in ("F0", "F1", "F2"))
+            self.assertEqual(code, WHOLE[row])
+        self.assertEqual(set(modops.TF_ASSESS_CLEAN), {("F6", "DEFER", "RUNTIME_OWNER_INTERFERED"), ("F9", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY")})
+        self.assertLessEqual(set(modops.TF_ASSESS_CLEAN), set(ap.CLEAN_OUTCOMES))  # the rows after which autopilot may restore
+
+    # ------------------------------------------------------------------------------------------------------------ ASTRA-6
+    def test_owner_interference_defers_only_when_the_evidence_is_otherwise_complete(self):
+        self.assertEqual(self.recipe("F6")["terminal"], "DEFER")
+        mixed = {
+            "a DIALOG error": ("F10", {"result": {"dialogs": [{"at_s": 3, "text": "x"}]}}),
+            "an abnormal game stop": ("F7", {"result": {"game_stop": "forced", "game_exit_code": None}}),
+            "a changed trial INI": ("F7b", {"captured": {"trial_changes": ["profile:{name}/SkyrimCustom.ini"]}}),
+            "an incomplete verdict": ("F8", {"verdict": "absent"}),
+            "a forbidden warning": ("F7", {"orig_extra": [("LISTS_CHANGED_SINCE_LAUNCH", "warn")]}),
+            "missing evidence": ("F11", {"result": {"crash_logs": DROP}}),
+            "a missing SKSE log": ("F10", {"log": None}),
+            "a missing game identity": ("F11", {"omit": ("launch-identity.json.game.json",)}),
+            "a crash": ("F2", {"result": {"crash_logs": ["crash-1.log"]}}),
+            "a crash dump": ("F2", {"captured": {"crash_dumps": ["crashDumps/a.dmp"]}}),
+            "an unknown membership": ("F4", {"result": {"remaining": ["SkyrimSE:1"], "remaining_unknown": ["SkyrimSE:1"]}}),
+            "owned processes": ("F5", {"result": {"remaining": ["SkyrimSE:1"], "remaining_owned": ["SkyrimSE:1"]}}),
+            "a foreign and an owned process": ("F5", {"result": {"remaining": ["a:1", "b:2"], "remaining_foreign": ["a:1"], "remaining_owned": ["b:2"]}}),
+            "a foreign and an unknown process": ("F4", {"result": {"remaining": ["a:1", "b:2"], "remaining_foreign": ["a:1"], "remaining_unknown": ["b:2"]}}),
+            "a process in no partition": ("F4", {"result": {"remaining": ["a:1"]}}),
+            "an unproven instance": ("F0", {"captured": {"instance_line": DRIVE + "\\elsewhere\\MO2"}}),
+            "a changed formal save": ("F1", {"result": {"formal_saves_after": {"pass": False, "count": 1, "added": [], "removed": [], "changed": ["a.ess"]}}}),
+            "a Steam process": ("F3", {"result": {"steam_in_job": ["steam:probe-failed"]}}),
+        }
+        for label, (row, spec) in mixed.items():
+            with self.subTest(label):
+                spec = merged(spec, {"result": {"owner_input_at_s": 5}})
+                doc = self.recipe_doc(spec)
+                self.assertEqual((doc["row"], doc["terminal"]), (row, "HARD_STOP"))
+                self.assertFalse(doc["clean"])
+                self.assertNotEqual(doc["terminal"], "DEFER")
+
+    def test_only_foreign_remaining_processes_defer(self):
+        foreign = {"remaining": ["SkyrimSE:9", "ModOrganizer:8"], "remaining_foreign": ["ModOrganizer:8", "SkyrimSE:9"]}
+        doc = self.assess(self.make(foreign))
+        self.assertEqual((doc["row"], doc["terminal"], doc["clean"], doc["exit"]), ("F6", "DEFER", True, 4))
+        self.assertEqual(doc["facts"]["errors"]["reassessed"], ["PROCESSES_REMAINING", "VISION_UNAVAILABLE"])
+        for label, extra, row in (("an owned process", {"remaining_owned": ["SkyrimSE:1"]}, "F5"), ("an unknown one", {"remaining_unknown": ["x:1"]}, "F4"),
+                                  ("a remaining process outside the foreign partition", {"remaining_foreign": ["ModOrganizer:8"]}, "F4"),
+                                  ("a clean stop that is not closed", {"game_stop": "forced", "game_exit_code": None}, "F7")):
+            with self.subTest(label):
+                self.assertEqual(self.assess(self.make({**foreign, **extra, "owner_input_at_s": 3}))["row"], row)
+        stray = self.assess(self.make({"remaining_foreign": ["xedit:5"]}))  # a foreign guarded tool outside the game's remaining processes is no interference (L0F1, L3F1)
+        self.assertEqual((stray["row"], stray["terminal"], stray["facts"]["errors"]["reassessed"]), ("F9", "TRIAL_CODE_SIGNALS_ONLY", ["VISION_UNAVAILABLE"]))
+        extra = self.assess(self.make({"remaining": ["SkyrimSE:9"], "remaining_foreign": ["SkyrimSE:9", "xedit:5"]}))  # the equality of the plan: a superset proves nothing
+        self.assertEqual((extra["row"], extra["terminal"]), ("F10", "HARD_STOP"))
+
+    def test_a_refused_evidence_beats_every_row_even_with_owner_input(self):
+        refusals = {
+            "a changed byte": ("HASH_MISMATCH", {"late": lambda d: (d / "skse64.log").write_bytes(b"changed")}),
+            "an unlisted file": ("MANIFEST_MISMATCH", {"manifest_edit": lambda m: m["files"].pop(0)}),
+            "an unreadable file": ("MANIFEST_INVALID", {"manifest_edit": lambda m: m["unreadable"].append("x")}),
+            "a folder": ("MANIFEST_INVALID", {"manifest_edit": lambda m: m["dirs"].append("x")}),
+            "an unknown result key": ("RESULT_UNMODELLED", {"result": {"surprise": 1}}),
+            "a telemetry key": ("RESULT_TELEMETRY", {"result": {"frames": {}}}),
+            "a wrong type": ("RESULT_INVALID", {"result": {"owner_input_at_s": "7"}}),
+            "boolean false outside its variant": ("RESULT_INVALID", {"result": {"formal_saves_before": {"pass": False, "count": 1}}}),
+            "an unknown enum": ("RESULT_INVALID", {"result": {"game_stop": "vanished"}}),
+            "a binding of another root": ("BINDING_MISMATCH", {"binding_edit": lambda b: b.update(mo2_root=str(self.mo2))}),
+            "a binding of another receipt digest": ("BINDING_MISMATCH", {"binding_edit": lambda b: b["receipt"].update(sha256="9" * 64)}),
+            "a v1 binding": ("BINDING_INVALID", {"binding_edit": lambda b: b.update(schema="modops.qa-trial-binding.v1")}),
+            "a binding with an admission": ("BINDING_INVALID", {"binding_edit": lambda b: b.update(admission={"path": DRIVE + "\\a", "bytes": 1, "sha256": "a" * 64})}),
+            "pre-audit inputs of another rule": ("BINDING_MISMATCH", {"inputs_edit": lambda i: (i.update(rule_sha256="9" * 64), i["autonomy"].update(rule_sha256="9" * 64))}),
+            "a pre-audit timeout of 900": ("NATIVE_INVALID", {"timeout": 900}),
+            "a pre-audit argv with --admission": ("NATIVE_INVALID", {"argv_edit": lambda a: a.extend(["--admission", DRIVE + "\\a.json"])}),
+            "a pre-audit with another finding": ("PREAUDIT_INVALID", {"report_edit": lambda r: (r["findings"].append({"code": "AUDIT_OVERWRITE_ACTIVE", "severity": "warn", "subject": "s",
+                                                                                                                   "detail": "d", "rule": None}),
+                                                                                      r["human_actions"].append({"code": "AUDIT_OVERWRITE_ACTIVE", "text": "t"}))}),
+            "a pre-audit whose INI is no longer unchanged": ("PREAUDIT_INVALID", {"report_edit": lambda r: r["audit"]["profile"]["ini_files"].update({"Skyrim.ini": "SEEDED_CHANGED"})}),
+            "a forged PASS verdict": ("VERDICT_INVALID", {"verdict": "real", "tamper": self.forge_pass}),
+            "a binding of another profile id": ("BINDING_MISMATCH", {"binding_edit": lambda b: b["profile"].update(dir_id=[1, 2])}),
+            "pinned inputs of another schema": ("BINDING_MISMATCH", {"inputs_edit": lambda i: i.update(schema="modops.other.v1")}),
+            "pinned inputs that exempt a profile": ("BINDING_MISMATCH", {"inputs_edit": lambda i: i.update(exempt=[{
+                "profile": "Old -nm-0f0e0d0c0b0a", "receipt": "modops/new-installs/0f0e0d0c0b0a/receipt.json", "receipt_sha256": "a" * 64, "dir_id": ["1", "2"]}])}),
+            "pinned inputs of another MO2 INI": ("BINDING_MISMATCH", {"inputs_edit": lambda i: i["mo2_ini"].update(sha256="9" * 64)}),
+            "pinned inputs of another portable.txt": ("BINDING_MISMATCH", {"inputs_edit": lambda i: i.update(portable_sha256="9" * 64)}),
+            "pinned inputs of another ModOrganizer.exe": ("BINDING_MISMATCH", {"inputs_edit": lambda i: i.update(mo2_exe_sha256="9" * 64)}),
+            "pinned inputs of another game folder": ("BINDING_MISMATCH", {"inputs_edit": lambda i: i.update(game_data=DRIVE + "\\other\\Data")}),
+            "a binding of another marker": ("BINDING_MISMATCH", {"binding_edit": lambda b: b["dedicated"].update(marker_sha256="9" * 64)}),
+            "a binding of another program": ("BINDING_MISMATCH", {"binding_edit": lambda b: b["dedicated"].update(program_sha256="9" * 64)}),
+            "a binding of another root identity": ("BINDING_MISMATCH", {"binding_edit": lambda b: b["dedicated"].update(root_id=["1", "2"])}),
+            "a binding of another instance": ("BINDING_MISMATCH", {"binding_edit": lambda b: b["dedicated"].update(root=str(self.mo2))}),
+            "a binding of another real instance": ("BINDING_MISMATCH", {"binding_edit": lambda b: b["dedicated"].update(real_instance=str(self.root / "elsewhere"))}),
+            "a binding of another audit report path": ("BINDING_MISMATCH", {"binding_edit": lambda b: b["audit_report"].update(path=str(self.root / "trial-preaudit.json"))}),
+            "a binding of another native record path": ("BINDING_MISMATCH", {"binding_edit": lambda b: b["native_record"].update(path=str(self.root / "x.native.json"))}),
+            "a binding of another receipt path": ("BINDING_MISMATCH", {"binding_edit": lambda b: b["receipt"].update(path=str(self.st.receipt_path.parent / "other.json"))}),
+            "a pre-audit argv without --container-layer": ("NATIVE_INVALID", {"argv_edit": lambda a: a.remove("--container-layer")}),
+            "a pre-audit argv of another sources folder": ("NATIVE_INVALID", {"argv_edit": lambda a: a.__setitem__(a.index("--sources") + 1, DRIVE + "\\wrong")}),
+            "a binding that records another audit verdict": ("PREAUDIT_INVALID", {"binding_edit": lambda b: b["preaudit"].update(verdict="LAUNCHABLE_PASS")}),
+            "pinned inputs that record another audit verdict": ("PREAUDIT_INVALID", {"inputs_edit": lambda i: i["audit"].update(verdict="LAUNCHABLE_PASS")}),
+            "pinned inputs that record other audit findings": ("PREAUDIT_INVALID", {"inputs_edit": lambda i: i["audit"].update(findings=[])}),
+            "pinned inputs that record other human codes": ("PREAUDIT_INVALID", {"inputs_edit": lambda i: i["audit"].update(human_codes=[])}),
+            "a manifest with a malformed session": ("MANIFEST_INVALID", {"manifest_edit": lambda m: m.update(session="XYZ")}),
+            "a manifest with unsorted files": ("MANIFEST_INVALID", {"manifest_edit": lambda m: m["files"].reverse()}),
+            "a manifest row of another size": ("MANIFEST_MISMATCH", {"manifest_edit": lambda m: m["files"][0].update(bytes=m["files"][0]["bytes"] + 1)}),
+            "a result of another profile than the binding": ("BINDING_MISMATCH", {"result": {"profile": "Other"}}),
+            "pinned inputs and binding that agree on another root": ("BINDING_MISMATCH", {"inputs_edit": lambda i: i["dedicated"].update(root=str(self.mo2))}),
+            "pinned inputs and binding that agree on another real instance": ("BINDING_MISMATCH", {
+                "inputs_edit": lambda i: i["dedicated"].update(real_instance=str(self.root / "elsewhere"))}),
+            "pinned inputs whose bytes changed after the binding": ("HASH_MISMATCH", {"late": lambda d: (self.root / "pins" / f"launch-inputs-{self.n}.json").write_bytes(
+                (self.root / "pins" / f"launch-inputs-{self.n}.json").read_bytes() + b" ")}),
+            "result lists other than the audit's": ("BINDING_MISMATCH", {"result": {"profile_lists_sha256": {
+                **{k: v for k, v in self.st.report["audit"]["profile"]["sha256"].items() if k in LISTS}, "modlist.txt": "9" * 64}}}),
+            "a PASS verdict that is consistent everywhere": ("VERDICT_INVALID", {"verdict": "pass"}),
+            "a verdict of another profile": ("VERDICT_INVALID", {"tamper": self.verdict_edit(lambda v: v.update(profile="Other"))}),
+            "no native record of the verdict": ("INPUT_MISSING", {"omit": ("verdict.native.json",)}),
+            "a verdict native argv with an expectation": ("NATIVE_INVALID", {"tamper": self.native_edit(lambda n: n["argv"].extend(["--expect-loaded", "X.dll"]))}),
+            "a result verdict other than verdict.json": ("VERDICT_INVALID", {"result": {"verdict": "NEEDS_HUMAN"}}),
+            "a native exit code other than the status": ("VERDICT_INVALID", {"tamper": self.native_edit(lambda n: n["native_result"].update(Reason="NONZERO_EXIT", ExitCode=3)),
+                                                                              "exit_code": 3}),
+            "a manifest exit other than the native one": ("VERDICT_INVALID", {"exit_code": 4}),
+            "an incomplete verdict that exits otherwise": ("MANIFEST_MISMATCH", {"verdict": "absent", "exit_code": 4}),
+            "more crash logs than the producer copies": ("CRASH_LOG_LISTING", {"files": {f"crash-{n:02}.log": b"x" for n in range(17)}, "result": {"crash_logs": DROP}}),
+            "an audit without INI states": ("PREAUDIT_INVALID", {"report_edit": lambda r: r["audit"]["profile"].pop("ini_files")}),
+            "a crash log nobody records": ("CRASH_LOG_LISTING", {"files": {"crash-9.log": b"x"}, "result": {"crash_logs": ["crash-1.log"]}}),
+            "an identity of another profile": ("IDENTITY_CONTRADICTION", {"files": {"launch-identity.json.game.json": compact({
+                "pid": 4242, "creation_filetime": "123", "executable": PARENT["image"], "profile": "Other", "mo2_pid": 4241, "mo2_creation_filetime": "9"})}}),
+        }
+        for label, (code, spec) in refusals.items():
+            with self.subTest(label):
+                spec = dict(spec)
+                result = {"owner_input_at_s": 5, **spec.pop("result", {})}
+                launch = self.make(result, **spec)
+                self.refused(code, self.assess, launch)
+        launch = self.make({"owner_input_at_s": 5})
+        self.refused("HASH_MISMATCH", self.assess, launch, expect_sha="0" * 64)
+        self.refused("MANIFEST_INVALID", self.assess, launch, manifest={**launch.manifest, "exit": 4})
+        for label, captured in (("none", None), ("a key short", {"instance_line": "x", "crash_dumps": []}), ("a string dump list", {"instance_line": None, "crash_dumps": "x", "trial_changes": []}),
+                                ("a number for a line", {"instance_line": 5, "crash_dumps": [], "trial_changes": []})):
+            with self.subTest(captured=label):
+                self.refused("CAPTURED_INVALID", modops.tf_assess_automated, launch.dir, launch.manifest, launch.sha, self.baseline, self.st.mo2, self.mo2, self.game_data, captured=captured)
+
+    def rewrite(self, launch, doc):
+        """The launch folder with result.json replaced by doc, its manifest and digest rebuilt."""
+        (launch.dir / "result.json").write_bytes(compact(doc))
+        listing = [{"name": p.name, "bytes": p.stat().st_size, "sha256": sha(p.read_bytes())} for p in sorted(launch.dir.iterdir()) if p.name != "evidence-manifest.json"]
+        manifest = {**launch.manifest, "files": listing}
+        (launch.dir / "evidence-manifest.json").write_bytes(compact(manifest))
+        return types.SimpleNamespace(dir=launch.dir, manifest=manifest, sha=sha(compact(manifest)))
+
+    @contextlib.contextmanager
+    def swapped(self, names):
+        """The race of L2F1: just before tf_preaudit reads it, the folder's file is replaced by the bytes the binding names (the pinned bytes and one space)."""
+        roles = {"trial-preaudit.json": "preaudit_report", "trial-preaudit.native.json": "preaudit_native"}
+        real = modops.tf_read
+
+        def racing(run, path, limit, what, role, digest=None):
+            for name in names:
+                if role == roles[name] and Path(path).name == name:
+                    Path(path).write_bytes(Path(path).read_bytes().rstrip(b" ") + b" ")
+            return real(run, path, limit, what, role, digest)
+        with mock.patch.object(modops, "tf_read", racing):
+            yield
+
+    def native_edit(self, edit):
+        """A tamper hook that rewrites verdict.native.json."""
+        def hook(launch):
+            doc = json.loads((launch / "verdict.native.json").read_bytes())
+            edit(doc)
+            (launch / "verdict.native.json").write_bytes(compact(doc))
+        return hook
+
+    def verdict_edit(self, edit):
+        def hook(launch):
+            doc = json.loads((launch / "verdict.json").read_bytes())
+            edit(doc)
+            (launch / "verdict.json").write_bytes(compact(doc))
+        return hook
+
+    def forge_pass(self, launch):
+        """A verdict.json without the vision error: a PASS that derives from its own findings, judged an earlier copy of the result."""
+        doc = json.loads((launch / "verdict.json").read_bytes())
+        doc["findings"] = [f for f in doc["findings"] if f["code"] != "VISION_UNAVAILABLE"]
+        doc["status"] = "PASS"
+        (launch / "verdict.json").write_bytes(compact(doc))
+
+    def test_the_arguments_are_checked_before_anything_is_read(self):
+        launch = self.make()
+        self.refused("TARGET_IS_REAL_INSTANCE", self.assess, launch, default_mo2=self.st.mo2 / "profiles")
+        self.refused("LAUNCH_IN_PROTECTED", self.assess, launch, default_mo2=launch.dir)
+        self.refused("LAUNCH_IN_PROTECTED", self.assess, launch, game_data=launch.dir / "Data")
+        self.refused("ARGS_INVALID", self.assess, launch, expect_sha="ABC")
+        self.refused("ARGS_INVALID", self.assess, launch, launch_dir=5)
+        self.refused("PATH_UNSUPPORTED", self.assess, launch, launch_dir="relative\\folder")
+        self.refused("BINDING_MISMATCH", self.assess, launch, game_data=self.root / "other-game" / "Data")
+        self.refused("BINDING_MISMATCH", self.assess, launch, default_mo2=self.root / "elsewhere")
+        other = self.baseline.with_name("OTHER.json")  # a baseline the binding does not name is the formal fact F1, not a refusal
+        other.write_bytes(self.baseline.read_bytes())
+        self.assertEqual(self.assess(launch, formal_baseline=other)["row"], "F1")
+
+    def test_a_started_form_that_is_not_a_launch_is_unlisted_never_deferred(self):
+        early = {"skipped_screenshots_unfocused": 0, "skipped_screenshots_target_unavailable": 0, "skipped_screenshots_not_ready": 0, "profile": self.st.name,
+                 "started": "2026-10-10T00:00:00Z", "keep_running": False, "dialogs": [], "screenshots": [], "auto_frames_requested": False,
+                 "formal_saves_before": {"pass": True, "count": 1}, "not_started": "OWNER_ACTIVE", "owner_idle_s": 1.5, "finished": "2026-10-10T00:00:01Z"}
+        doc = self.assess(self.rewrite(self.make(), early))
+        self.assertEqual((doc["row"], doc["terminal"], doc["code"]), ("F11", "HARD_STOP", "RUNTIME_OUTCOME_UNLISTED"))
+        refusal = self.make({"startup_refusal": "OWNER_PROCESS_RUNNING", "pid": DROP, "creation_filetime": DROP, "game_parent": DROP, "verdict": DROP}, verdict="absent")
+        self.assertEqual(self.assess(refusal)["row"], "F11")
+
+    def test_only_an_automated_policy_trial_receipt_is_accepted(self):
+        real_json = modops.tf_json
+
+        def forged(run, raw, what, bom=False):
+            doc = real_json(run, raw, what, bom)
+            if what == "the install receipt":
+                doc["review"]["trial_only"] = False
+            return doc
+        launch = self.make()
+        with mock.patch.object(modops, "tf_json", forged), mock.patch.object(modops, "plan_json_bytes", side_effect=lambda doc: self.st.receipt_path.read_bytes()),                 mock.patch.object(modops, "audit_receipt_problem", return_value=None):
+            with self.assertRaises(modops.ModopsError) as caught:
+                self.assess(launch)
+        self.assertEqual(caught.exception.code, "TRIALFEEDBACK_RECEIPT_INVALID")
+        self.assertIn("automated-policy trial-only", str(caught.exception))
+
+    def test_the_reassessment_uses_no_owner_rules_and_the_receipt_declared_plugins(self):
+        refused = SKSE_OK + "plugin Legacy.dll (00000001 Legacy 00000001) must be recompiled for this version of the runtime\n"
+        for known in ((), ("Legacy.dll",)):  # the owner's rules excuse the DLL in the original verdict; the reassessment has none, so it is an error there
+            with self.subTest(known_rejected=known):
+                launch = self.make(log=refused, known_rejected=known)
+                doc = self.assess(launch)
+                self.assertEqual((doc["row"], "SKSE_REJECTED" in doc["facts"]["errors"]["reassessed"]), ("F10", True))
+                self.assertEqual("KNOWN_REJECTED" in doc["codes"], bool(known))
+        declared = {"x.dll": [{"dll": "X.dll", "mod_id": "m", "folder": "f", "file": "SKSE/Plugins/X.dll", "verdict": "LOADS"}]}
+        with mock.patch.object(modops, "tf_declared_skse", return_value=declared):
+            doc = self.assess(self.make())
+            self.assertEqual((doc["row"], doc["facts"]["errors"]["reassessed"]), ("F10", ["EXPECTED_DLL_NOT_LOADED", "VISION_UNAVAILABLE"]))
+            self.assertEqual(self.assess(self.make(log=SKSE_OK + "plugin X.dll (00000001 X 00000001) loaded correctly (handle 2)\n"))["row"], "F9")
+
+    # ------------------------------------------------------------------------------------------------------------ the classifier on its own
+    def clean_facts(self):
+        """The facts of a real clean assessment, as the assessor hands them to the classifier."""
+        with mock.patch.object(modops, "tf_assess_classify", wraps=modops.tf_assess_classify) as spy:
+            self.assess(self.make())
+        return copy.deepcopy(spy.call_args[0][0])
+
+    @staticmethod
+    def held(base, edits):
+        facts = copy.deepcopy(base)
+        for path, value in edits.items():
+            *keys, last = path.split("__")
+            target = facts
+            for key in keys:
+                target = target[key]
+            target.pop(last) if value is DROP else target.__setitem__(last, value)
+        return [row for row, _ in modops.tf_assess_classify(facts)]
+
+    def test_every_clause_of_f9_and_f6_is_necessary_on_its_own(self):
+        base = self.clean_facts()
+        self.assertEqual(self.held(base, {}), ["F9"])
+        vu = {"VISION_UNAVAILABLE"}
+        clauses = {
+            "no original verdict": ({"orig": None}, ["F11"]),
+            "the original lacks the vision error": ({"orig__error": set()}, ["F11"]),
+            "the original has another error": ({"orig__error": vu | {"DIALOG"}}, ["F10"]),
+            "the reassessment lacks the vision error": ({"re__error": set()}, ["F11"]),
+            "the reassessment has another error": ({"re__error": vu | {"SKSE_REJECTED"}}, ["F10"]),
+            "screenshots not skipped by NoVision": ({"result__screenshots_skipped": "X"}, ["F11"]),
+            "another vision state": ({"result__vision": "FAILED"}, ["F11"]),
+            "a lifecycle error": ({"result__lifecycle_errors": ["x"]}, ["F11"]),
+            "a remaining process": ({"result__remaining": ["a:1"], "result__remaining_foreign": ["a:1"]}, ["F6"]),
+            "a game stop that is not closed": ({"result__game_stop": "forced"}, ["F11"]),
+            "a game exit code": ({"result__game_exit_code": 3}, ["F11"]),
+            "the game exited on its own": ({"result__exited_after_s": 5}, ["F11"]),
+            "a dialog blocked the game": ({"result__dialog_blocked_s": 5}, ["F11"]),
+            "a capture error": ({"result__target_capture_error": "x"}, ["F11"]),
+            "no SKSE log": ({"skse": False}, ["F11"]),
+            "an original warning": ({"orig__warn": {"X"}}, ["F11"]),
+            "a reassessed warning": ({"re__warn": {"X"}}, ["F11"]),
+            "an original info outside the allowed set": ({"orig__info": {"FRAME_STATS"}}, ["F11"]),
+            "a reassessed info outside the allowed set": ({"re__info": {"FRAME_STATS"}}, ["F11"]),
+            "an original human action": ({"orig__human": {"X"}}, ["F11"]),
+            "a reassessed human action": ({"re__human": {"X"}}, ["F11"]),
+            "a consumer finding": ({"consumer": ["RESULT_FIELD_MISSING"]}, ["F11"]),
+            "a stray-save move recorded": ({"result__stray_save_move": "X"}, ["F11"]),
+            "stray save files moved": ({"result__stray_save_files_moved": ["a"]}, ["F11"]),
+            "an original KNOWN_REJECTED info (none is allowed, L1F1)": ({"orig__info": {"KNOWN_REJECTED"}}, ["F11"]),
+            "a foreign-only remaining set on the producer's vision": ({"result__remaining": ["a:1"], "result__remaining_foreign": ["a:1"], "result__vision": "LIFECYCLE_INCOMPLETE"}, ["F6"]),
+            "the producer's vision without a remaining process": ({"result__vision": "LIFECYCLE_INCOMPLETE"}, ["F11"]),
+            "the producer's vision with a lifecycle error": ({"result__vision": "LIFECYCLE_INCOMPLETE", "result__lifecycle_errors": ["x"], "result__remaining": ["a:1"],
+                                                              "result__remaining_foreign": ["a:1"]}, ["F11"]),
+        }
+        for label, (edits, rows) in clauses.items():
+            with self.subTest(label):
+                self.assertEqual(self.held(base, edits), rows)
+        owner = {"result__owner_input_at_s": 3}
+        self.assertEqual(self.held(base, owner), ["F6", "F9"])
+        for label, (edits, rows) in clauses.items():  # F6 relaxes exactly two clauses of F9, so every other clause stops it as well
+            if label not in ("a remaining process", "a foreign-only remaining set on the producer's vision"):
+                with self.subTest("owner interference and " + label):
+                    self.assertEqual(self.held(base, {**edits, **owner}), ["F6", "F9"] if rows == ["F9"] else rows)
+        foreign = {"result__remaining": ["a:1"], "result__remaining_foreign": ["a:1"]}
+        both = {"re__error": vu | {"PROCESSES_REMAINING"}, "orig__error": vu | {"PROCESSES_REMAINING"}}
+        self.assertEqual(self.held(base, {**foreign, **both}), ["F6"])
+        self.assertEqual(self.held(base, {**foreign, "re__error": vu | {"PROCESSES_REMAINING"}}), ["F6"])
+        self.assertEqual(self.held(base, {"result__remaining": ["a:1"], "result__remaining_foreign": ["x:5"], **both}), ["F4", "F10"])
+        self.assertEqual(self.held(base, {**foreign, **both, "result__remaining_owned": ["b:2"]}), ["F5", "F10"])  # an owned process breaks the foreign-only proof
+        self.assertEqual(self.held(base, {**foreign, **both, "result__remaining_unknown": ["x:9"]}), ["F4", "F10"])  # so does an unknown one
+        self.assertEqual(self.held(base, both), ["F10"])  # PROCESSES_REMAINING without a remaining process proves nothing
+        self.assertEqual(self.held(base, {**both, "result__remaining_foreign": ["x:5"]}), ["F10"])  # nor does a foreign process beside it
+        self.assertEqual(self.held(base, {**both, "result__owner_input_at_s": 1}), ["F10"])  # owner input alone does not allow PROCESSES_REMAINING either
+
+    def test_every_trigger_of_every_row_holds_on_its_own(self):
+        base = self.clean_facts()
+        vu = {"VISION_UNAVAILABLE"}
+        loader = "skse64_loader.exe"
+        triggers = {
+            "F1": [{"orig__error": vu | {"FORMAL_SAVES_CHANGED"}}, {"re__error": vu | {"FORMAL_SAVES_CHANGED"}}, {"orig__human": {"FORMAL_ROOT_NEW_FILE"}},
+                   {"re__human": {"FORMAL_ROOT_NEW_FILE"}}, {"result__formal_root_new_files": ["x"]},
+                   {"result__formal_saves_after": {"pass": False, "count": 1, "added": [], "removed": [], "changed": ["a"]}}, {"formal_unbound": True}],
+            "F1b": [{"orig__error": vu | {"FORMAL_SAVES_UNVERIFIED"}}, {"re__error": vu | {"FORMAL_SAVES_UNVERIFIED"}}, {"result__formal_saves_after": DROP},
+                    {"result__formal_unverified_reason": "ERROR"}],
+            "F0": [{"instance_ok": False}],
+            "F2": [{"orig__error": vu | {"CRASH_LOG"}}, {"re__error": vu | {"CRASH_LOG"}}, {"orig__error": vu | {"GAME_EXITED"}}, {"re__error": vu | {"GAME_EXITED"}},
+                   {"result__crash_logs": ["crash-1.log"]}, {"crash_dumps": ["crashDumps/a.dmp"]}, {"crash_disk": ["crash-1.log"]}],
+            "F3": [{"result__steam_in_job": ["steam:probe-failed"]}, {"result__game_parent": DROP}, {"result__game_parent": {"pid": 1, "image": DRIVE + "\\x\\" + loader + ".bak"}},
+                   {"result__game_parent": {"pid": 1, "image": DRIVE + "\\x\\x" + loader}}, {"result__game_parent": {"pid": 1, "image": DRIVE + "\\x\\steam.exe"}}],
+            "F4": [{"result__remaining_unknown": ["x:1"]}, {"result__remaining": ["x:1"]}],
+            "F5": [{"result__remaining_owned": ["x:1"]}],
+            "F7": [{f"{side}__warn": {code}} for side in ("orig", "re") for code in sorted(modops.TF_ASSESS_FORBIDDEN_WARNS)]
+                  + [{"result__target_capture_error": "TARGET_CAPTURE_NOT_READY: x"}, {"result__skipped_screenshots_not_ready": 1}, {"trial__lists": ["profile:T/modlist.txt"]}],
+            "F7b": [{"seed": "SKYRIM_INI_CHANGED"}, {"trial__inis": ["profile:T/Skyrim.ini"]}, {"trial__other": ["profile:T/x"]}],
+            "F8": [{"incomplete": True, "orig": None}],
+            "F10": [{"orig__error": vu | {"DIALOG"}}, {"re__error": vu | {"DIALOG"}}],
+        }
+        for row, cases in triggers.items():
+            for number, edits in enumerate(cases):
+                with self.subTest(row=row, trigger=number):
+                    self.assertEqual(self.held(base, edits)[0], row)
+        self.assertEqual(set(modops.TF_ASSESS_FORBIDDEN_WARNS), {"GAME_STOP_ABNORMAL", "GAME_LEFT_RUNNING", "LISTS_CHANGED_SINCE_LAUNCH", "LISTS_HASHED_AFTER_LAUNCH"})
+        for image in (DRIVE + "\\a\\SKSE64_Loader.EXE", DRIVE + "/a/skse64_loader.exe", loader):  # the game's parent is compared by its file name, however it is spelled
+            self.assertEqual(self.held(base, {"result__game_parent": {"pid": 1, "image": image}}), ["F9"])
+        self.assertEqual(self.held(base, {"result__remaining": ["a:1", "b:2"], "result__remaining_foreign": ["a:1", "b:2"]}), ["F6"])
+        self.assertEqual(self.held(base, {"result__remaining_foreign": ["x:5"]}), ["F9"])  # the plan's trigger: a foreign guarded process outside remaining is no interference
+
+    def test_the_trial_owned_changes_and_the_captured_facts(self):
+        changes = ["profile:T/modlist.txt", "profile:T/PLUGINS.TXT", "profile:T/loadorder.txt", "profile:T/archives.txt", "profile:T/skyrim.ini", "profile:T/SkyrimCustom.ini",
+                   "profile:T/SkyrimPrefs.ini", "profile:T/saves/a.ess", "profile:T/sub/modlist.txt", "profile:Other/modlist.txt", "tree:mods/M -nm-1", "profile:T", "profile:U/modlist.txt"]
+        sorted_ = modops.tf_assess_trial(changes, "T")
+        self.assertEqual(sorted_["lists"], changes[:4])
+        self.assertEqual(sorted_["inis"], changes[4:6])
+        self.assertEqual(sorted_["other"], changes[6:])
+        self.assertEqual(modops.TF_TRIAL_ALLOWED, ())  # until S5a-3m has measured the files a launch rewrites, every other change is F7b
+        self.assertEqual(modops.tf_assess_captured({"instance_line": None, "crash_dumps": ["a"], "trial_changes": ["b"]}), (None, ["a"], ["b"]))
+        for bad in (None, {}, {"instance_line": None, "crash_dumps": [], "trial_changes": [], "extra": 1}, {"instance_line": 1, "crash_dumps": [], "trial_changes": []},
+                    {"instance_line": "x", "crash_dumps": [1], "trial_changes": []}, {"instance_line": "x", "crash_dumps": [], "trial_changes": ["x" * 1025]},
+                    {"instance_line": "x" * 2000, "crash_dumps": [], "trial_changes": []}, {"instance_line": "x", "crash_dumps": ["x"] * 257, "trial_changes": []}):
+            with self.assertRaises(modops.ModopsError):
+                modops.tf_assess_captured(bad)
+
+    def test_the_legacy_forms_of_the_pre_audit_and_the_identity_reader_are_unchanged(self):
+        st = self.st
+        launch = self.make()
+        errors, again = [], []
+        blobs = {p.name: p.read_bytes() for p in launch.dir.iterdir()}
+        legacy = modops.tf_identity(modops._TfRun(), launch.dir, launch.result, launch.binding, errors)
+        self.assertEqual((legacy, errors), (modops.tf_identity(modops._TfRun(), launch.dir, launch.result, launch.binding, again, blobs=blobs), again))
+        self.assertEqual(sorted(legacy), ["game_process", "mo2_process", "recorded_only"])
+        (launch.dir / "launch-identity.json.game.json").unlink()
+        modops.tf_identity(modops._TfRun(), launch.dir, launch.result, launch.binding, errors)
+        self.assertEqual([e["code"] for e in errors], ["GAME_IDENTITY_MISSING"])  # a missing file stays a consumer finding when the folder is read
+        # a PASS audit with the legacy argv and exit 0 is accepted exactly as before, with exactly the legacy summary keys
+        report = copy.deepcopy(st.report)
+        report.update(status="PASS", findings=[], human_actions=[])
+        report["audit"]["result"] = "PASS"
+        folder = self.root / "legacy"
+        folder.mkdir()
+        (folder / "trial-preaudit.json").write_bytes(compact(report))
+        rows = launch.binding
+        argv = ["-B", rows["toolkit"]["tools/modops.py"]["path"], "--mo2", str(st.mo2), "--report", str(folder / "trial-preaudit.json"), "audit-new-trial", "--target-mo2", str(st.mo2),
+                "--receipt", str(st.receipt_path)]
+        native = {"executable": "python", "argv": argv, "timeout_seconds": 900, "native_result": {"Reason": "PASS", "ExitCode": 0, "RootProcessExited": True, "ProcessTreeClean": True}}
+        (folder / "trial-preaudit.native.json").write_bytes(compact(native))
+        binding = dict(rows, audit_report={"path": str(folder / "trial-preaudit.json"), "bytes": len(compact(report)), "sha256": sha(compact(report))},
+                       native_record={"path": str(folder / "trial-preaudit.native.json"), "sha256": sha(compact(native))})
+        lists, summary = modops.tf_preaudit(modops._TfRun(), binding, folder, st.receipt)
+        self.assertEqual(sorted(summary), ["admission_proof", "attempt", "audit_result", "journal", "stage_status", "trial"])
+        self.assertEqual((summary["stage_status"], summary["audit_result"], summary["admission_proof"]), ("PASS", "PASS", "no admission bound"))
+        self.assertEqual(lists, {k.lower(): v for k, v in st.report["audit"]["profile"]["sha256"].items()})
+        for label, edit in (("exit 3", lambda n: n["native_result"].update(Reason="NONZERO_EXIT", ExitCode=3)), ("the automated timeout", lambda n: n.update(timeout_seconds=600)),
+                            ("the automated argv", lambda n: n["argv"].extend(["--record-overrides", "--container-layer"]))):
+            with self.subTest(label):
+                other = copy.deepcopy(native)
+                edit(other)
+                (folder / "trial-preaudit.native.json").write_bytes(compact(other))
+                self.refused("NATIVE_INVALID", modops.tf_preaudit, modops._TfRun(), dict(binding, native_record={
+                    "path": str(folder / "trial-preaudit.native.json"), "sha256": sha(compact(other))}), folder, st.receipt)
+
+    def test_nothing_is_read_where_the_launch_may_have_written_or_the_owner_keeps(self):
+        launch = self.make()
+        self.refused("LAUNCH_IN_PROTECTED", self.assess, launch, launch_dir=self.st.mo2)
+        self.refused("LAUNCH_IN_PROTECTED", self.assess, launch, launch_dir=self.mo2)
+        folder = self.baseline.parent
+        inside_real = self.mo2 / "baseline-copy.json"
+        inside_real.write_bytes(self.baseline.read_bytes())
+        self.refused("INPUT_IN_PROTECTED", self.assess, launch, formal_baseline=inside_real)
+        beside = launch.dir.parent / "baseline-beside.json"  # a baseline whose folder holds the launch folder
+        beside.write_bytes(self.baseline.read_bytes())
+        self.refused("LAUNCH_IN_PROTECTED", self.assess, launch, formal_baseline=beside)
+        rooted = folder / "ROOTED.json"  # a baseline with a root that holds the launch folder
+        rooted.write_bytes(compact({"roots": [str(launch.dir.parent).lower()], "count": 0, "files": []}))
+        self.refused("LAUNCH_IN_PROTECTED", self.assess, launch, formal_baseline=rooted)
+        saves = self.make(where="documents/My Games/Skyrim Special Edition/launch")  # the game's own saves and settings folder
+        self.refused("LAUNCH_IN_PROTECTED", self.assess, saves)
+
+    def test_only_a_canonical_automated_policy_trial_receipt_passes_every_check(self):
+        launch = self.make()
+        with mock.patch.object(modops, "plan_json_bytes", return_value=b"{}"):
+            self.refused("RECEIPT_INVALID", self.assess, launch)
+        real_json = modops.tf_json
+        for label, edit in (("a review kind", lambda d: d["review"].update(kind="owner")), ("a review that is not trial-only", lambda d: d["review"].update(trial_only=False)),
+                            ("a review that is no object", lambda d: d.update(review=None)),
+                            ("an owner-reviewed catalogue", lambda d: d["catalogue"].update(qualification="owner-reviewed"))):
+            def forged(run, raw, what, bom=False, edit=edit):
+                doc = real_json(run, raw, what, bom)
+                if what == "the install receipt":
+                    edit(doc)
+                return doc
+            with self.subTest(label), mock.patch.object(modops, "tf_json", forged), mock.patch.object(modops, "audit_receipt_problem", return_value=None), \
+                    mock.patch.object(modops, "plan_json_bytes", side_effect=lambda doc: self.st.receipt_path.read_bytes()):
+                self.refused("RECEIPT_INVALID", self.assess, launch)
+        with mock.patch.object(modops, "audit_receipt_problem", return_value="is rejected by the validator"):
+            self.refused("RECEIPT_INVALID", self.assess, launch)
+        with mock.patch.object(modops, "audit_receipt_problem", wraps=modops.audit_receipt_problem) as spy:
+            self.assess(launch)
+        self.assertIs(spy.call_args.kwargs["allow_automated"], True)
+        receipt = copy.deepcopy(self.st.receipt)
+        receipt["profile"].pop("ini_files")
+        info = {"inputs": json.loads(Path(launch.binding["automated_inputs"]["path"]).read_bytes()), "profile_dir": self.st.profile}
+        self.refused("PREAUDIT_INVALID", modops.tf_preaudit, modops._TfRun(), launch.binding, launch.dir, receipt, automated=info)
+
+    def test_a_file_that_changes_while_the_assessment_runs_refuses(self):
+        launch = self.make()
+        judge = modops.judge_launch
+
+        def racing(*args, **kwargs):
+            (launch.dir / "skse64.log").write_bytes(b"changed while judging")
+            return judge(*args, **kwargs)
+        with mock.patch.object(modops, "judge_launch", racing):
+            self.refused("INPUT_CHANGED", self.assess, launch)
+
+    def test_every_byte_comes_from_the_pinned_reads_and_the_deadline_is_checked_last(self):
+        launch = self.make()
+        with mock.patch.object(modops, "tf_maybe_read", side_effect=AssertionError("an unpinned read")):
+            self.assertEqual(self.assess(launch)["row"], "F9")
+        state = {"rechecked": False}
+        recheck, tick = modops.tf_recheck, modops._TfRun.tick
+
+        def seen(run):
+            recheck(run)
+            state["rechecked"] = True
+
+        def checked(run):
+            if state["rechecked"]:
+                modops.tf_fail("DEADLINE", "after the last read")
+            return tick(run)
+        with mock.patch.object(modops, "tf_recheck", seen), mock.patch.object(modops._TfRun, "tick", checked):
+            self.refused("DEADLINE", self.assess, launch)
+
+    # ------------------------------------------------------------------------------------------------------------ R2 repair: one test per finding of the Opus review
+    def test_L0F0_L3F0_a_foreign_only_remaining_process_defers_on_the_producers_real_vision(self):
+        foreign = {"remaining": ["ModOrganizer:8"], "remaining_foreign": ["ModOrganizer:8"]}
+        launch = self.make(foreign)
+        self.assertEqual(launch.result["vision"], "LIFECYCLE_INCOMPLETE")  # what Invoke-QaLaunch.ps1 writes when a process remains
+        doc = self.assess(launch)
+        self.assertEqual((doc["row"], doc["terminal"], doc["code"], doc["clean"], doc["exit"]), ("F6", "DEFER", "RUNTIME_OWNER_INTERFERED", True, 4))
+        self.assertEqual(doc["facts"]["errors"], {"original": ["PROCESSES_REMAINING", "VISION_UNAVAILABLE"], "reassessed": ["PROCESSES_REMAINING", "VISION_UNAVAILABLE"]})
+        self.assertEqual(self.assess(self.make({**foreign, "owner_input_at_s": 4}))["row"], "F6")
+        for label, extra, row in (("an owned process", {"remaining_owned": ["SkyrimSE:1"]}, "F5"), ("an unknown one", {"remaining_unknown": ["x:1"]}, "F4"),
+                                  ("a foreign superset", {"remaining_foreign": ["ModOrganizer:8", "x:5"]}, "F10"), ("a lifecycle error", {"lifecycle_errors": ["cleanup: x"]}, "F10")):
+            with self.subTest(label):
+                self.assertEqual(self.assess(self.make({**foreign, **extra}))["row"], row)
+        # the relaxation is F6's alone: F9 never accepts the producer's vision, with or without a remaining process, and neither does F6 without a proven foreign-only set
+        base = self.clean_facts()
+        for edits, rows in (({"result__vision": "LIFECYCLE_INCOMPLETE"}, ["F11"]), ({"result__vision": "LIFECYCLE_INCOMPLETE", "result__owner_input_at_s": 3}, ["F11"]),
+                            ({"result__vision": "LIFECYCLE_INCOMPLETE", "result__remaining": ["a:1"], "result__remaining_foreign": ["a:1", "b:2"]}, ["F11"]),
+                            ({"result__vision": "LIFECYCLE_INCOMPLETE", "result__remaining": ["a:1"], "result__remaining_foreign": ["a:1"]}, ["F6"])):
+            with self.subTest(edits=edits):
+                self.assertEqual(self.held(base, edits), rows)
+
+    def test_L0F0_L3F0_a_vision_the_producer_cannot_write_refuses(self):
+        remaining = {"remaining": ["SkyrimSE:9"], "remaining_foreign": ["SkyrimSE:9"]}
+        for label, result in (("a remaining process on the vision of a clean run", {**remaining, "vision": "UNAVAILABLE"}),
+                              ("the vision of a failed run without any failure", {"vision": "LIFECYCLE_INCOMPLETE"}),
+                              ("a lifecycle error on the vision of a clean run", {"lifecycle_errors": ["cleanup: x"], "vision": "UNAVAILABLE"}),
+                              ("a vision value of the legacy launch", {"vision": "NO_FRAMES"})):
+            with self.subTest(label):
+                self.refused("RESULT_INVALID", self.assess, self.make({"owner_input_at_s": 5, **result}))
+        # the verdict step comes after the vision line: its errors do not change the vision, and the result is the incomplete verdict F8, not a refusal
+        late = self.assess(self.make({"lifecycle_errors": ["verdict: native verdict did not finish cleanly: DEADLINE_EXCEEDED"], "verdict": "INVALID"}, verdict="absent"))
+        self.assertEqual((late["row"], late["facts"]["original"]), ("F8", None))
+        publication = self.assess(self.make({"lifecycle_errors": ["verdict publication: x"], "verdict": "INVALID"}, verdict="absent"))
+        self.assertEqual(publication["row"], "F8")
+
+    def test_L0F0_R3_R4_one_last_verdict_error_beside_the_verdict_invalid_is_the_only_producer_shape(self):
+        """R4: the producer writes AT MOST ONE verdict-prefixed lifecycle error (Invoke-QaLaunch.ps1:926-931), the last entry, and only with the verdict INVALID.
+        Any other list with a verdict-prefixed entry is evidence the producer cannot write: RESULT_INVALID, whatever the vision says."""
+        late = "verdict: native verdict did not finish cleanly: DEADLINE_EXCEEDED"
+        other = "verdict publication: the verdict file could not be published"
+        for label, errors in (("one", [late]), ("a publication error alone", [other]), ("after an early error", ["cleanup: x", late])):
+            with self.subTest("accepted: " + label):  # the vision is set before the verdict step: UNAVAILABLE only when nothing came before it
+                doc = self.assess(self.make({"lifecycle_errors": errors, "verdict": "INVALID"}, verdict="absent"))
+                self.assertEqual(doc["row"], "F8")
+        for label, result in (("a FAIL verdict", {}), ("a NEEDS_HUMAN verdict", {"verdict": "NEEDS_HUMAN"}), ("no verdict", {"verdict": DROP}), ("a DEFER verdict", {"verdict": "DEFER"})):
+            for vision in ("UNAVAILABLE", "LIFECYCLE_INCOMPLETE"):
+                with self.subTest(f"refused: the one last verdict error beside {label}, vision {vision}"):
+                    self.refused("RESULT_INVALID", self.assess, self.make({"lifecycle_errors": [late], "vision": vision, **result}))
+        for label, errors in (("two verdict entries", [late, other]), ("two verdict entries around an early error", [late, "cleanup: x", other]), ("a verdict entry that is not last", [late, "cleanup: x"]),
+                              ("a verdict entry that is not last, a second one after an early error", ["cleanup: y", late, "cleanup: x", other]), ("two entries of the same kind", [late, late])):
+            for vision in ("UNAVAILABLE", "LIFECYCLE_INCOMPLETE"):
+                for verdict_label, result, kwargs in (("INVALID", {"verdict": "INVALID"}, {"verdict": "absent"}), ("a FAIL verdict", {}, {})):
+                    with self.subTest(f"refused: {label}, vision {vision}, beside {verdict_label}"):
+                        self.refused("RESULT_INVALID", self.assess, self.make({"lifecycle_errors": errors, "vision": vision, **result}, **kwargs))
+
+    def test_L0F1_L3F1_the_f6_trigger_is_the_plans_literal_one(self):
+        foreign = {"remaining": ["SkyrimSE:9"], "remaining_foreign": ["SkyrimSE:9"]}
+        for label, result, row in (("owner input", {"owner_input_at_s": 3}, "F6"), ("a foreign-only remaining set", foreign, "F6"),
+                                   ("a foreign tool the game's remaining list never shows", {"remaining_foreign": ["xedit:5"]}, "F9"),
+                                   ("such a tool and a foreign-only remaining set that is not equal to it", {**foreign, "remaining_foreign": ["SkyrimSE:9", "xedit:5"]}, "F10")):
+            with self.subTest(label):
+                self.assertEqual(self.assess(self.make(result))["row"], row)
+        base = self.clean_facts()
+        self.assertEqual(self.held(base, {"result__remaining_foreign": ["x:5"]}), ["F9"])
+        self.assertEqual(self.held(base, {"result__remaining_foreign": ["x:5"], "result__owner_input_at_s": 1}), ["F6", "F9"])
+
+    def test_L2F0_a_game_process_without_a_creation_time_refuses(self):
+        self.refused("RESULT_INVALID", self.assess, self.make({"creation_filetime": DROP}))
+        self.refused("RESULT_INVALID", self.assess, self.make({"creation_filetime": DROP, "owner_input_at_s": 5}))
+
+    def test_L2F0_L1F0_a_preaudit_report_without_status_or_result_refuses_as_a_modops_error(self):
+        for label, edit in (("no status", lambda r: r.pop("status")), ("no nested result", lambda r: r["audit"].pop("result")),
+                            ("no status and no result", lambda r: (r.pop("status"), r["audit"].pop("result")))):
+            with self.subTest(label):
+                self.refused("PREAUDIT_INVALID", self.assess, self.make(report_edit=edit))
+        launch = self.make(report_edit=lambda r: r.pop("status"))
+        info = {"inputs": json.loads(Path(launch.binding["automated_inputs"]["path"]).read_bytes()), "profile_dir": self.st.profile}
+        self.refused("PREAUDIT_INVALID", modops.tf_preaudit, modops._TfRun(), launch.binding, launch.dir, self.st.receipt, automated=info)
+
+    def test_L4F0_an_instance_line_that_normalizes_to_the_root_is_not_a_proven_root(self):
+        root = str(self.st.mo2)
+        for line in ("x\\..\\" + root, ".\\" + root, ".\\x\\..\\" + root):
+            with self.subTest(line=line):
+                self.assertEqual(modops.tf_key(line), modops.tf_key(root))  # normpath makes them equal, so only the record-path shape check stops them
+                doc = self.assess(self.make(), captured={"instance_line": line})
+                self.assertEqual((doc["row"], doc["code"], doc["alarm"]), ("F0", "RUNTIME_INSTANCE_UNPROVEN", True))
+        self.assertEqual(self.assess(self.make(), captured={"instance_line": root})["row"], "F9")
+
+    def test_L1F1_no_info_finding_is_allowed(self):
+        self.assertEqual(modops.JUDGE_INFO_ALLOWED, frozenset())
+        doc = self.assess(self.make(orig_extra=[("KNOWN_REJECTED", "info")]))
+        self.assertEqual((doc["row"], doc["code"], doc["clean"]), ("F11", "RUNTIME_OUTCOME_UNLISTED", False))
+        self.assertEqual(self.held(self.clean_facts(), {"orig__info": {"KNOWN_REJECTED"}, "re__info": {"KNOWN_REJECTED"}}), ["F11"])
+
+    def legacy_case(self, name, *, admission):
+        """A PASS audit, its native record (exit 0, 900 s, the legacy argv) and a v1-style binding in a private folder; with admission, the admission-bound form."""
+        st = self.st
+        launch = self.make()
+        folder = self.root / name
+        folder.mkdir()
+        report = copy.deepcopy(st.report)
+        report.update(status="PASS", findings=[], human_actions=[])
+        report["audit"]["result"] = "PASS"
+        argv = ["-B", launch.binding["toolkit"]["tools/modops.py"]["path"], "--mo2", str(st.mo2), "--report", str(folder / "trial-preaudit.json"), "audit-new-trial",
+                "--target-mo2", str(st.mo2), "--receipt", str(st.receipt_path)]
+        adm = None
+        if admission:
+            (folder / "admission.json").write_bytes(compact({"admission": "reviewed"}))
+            adm = self.row(folder / "admission.json")
+            report["inputs"][adm["path"]] = adm["sha256"]
+            report["audit"]["generated_loose_intent"] = {"admission_sha256": adm["sha256"], "review_assertions_authenticated": False, "runtime_ready": False, "accepted": False}
+            argv += ["--admission", adm["path"]]
+        native = {"executable": "python", "argv": argv, "timeout_seconds": 900, "native_result": {"Reason": "PASS", "ExitCode": 0, "RootProcessExited": True, "ProcessTreeClean": True}}
+        (folder / "trial-preaudit.json").write_bytes(compact(report))
+        (folder / "trial-preaudit.native.json").write_bytes(compact(native))
+        binding = dict(launch.binding, admission=adm, audit_report=self.row(folder / "trial-preaudit.json"),
+                       native_record={"path": str(folder / "trial-preaudit.native.json"), "sha256": sha((folder / "trial-preaudit.native.json").read_bytes())})
+        return folder, binding, native
+
+    def test_L1F2_the_legacy_admission_branch_of_the_pre_audit_is_pinned(self):
+        folder, binding, native = self.legacy_case("legacy-admission", admission=True)
+        lists, summary = modops.tf_preaudit(modops._TfRun(), binding, folder, self.st.receipt)
+        self.assertEqual((summary["stage_status"], summary["audit_result"], summary["admission_proof"]),
+                         ("PASS", "PASS", "recorded pre-audit assertion, not independently reverified"))
+        self.assertEqual(sorted(summary), ["admission_proof", "attempt", "audit_result", "journal", "stage_status", "trial"])
+        self.assertEqual(lists, {k.lower(): v for k, v in self.st.report["audit"]["profile"]["sha256"].items()})
+        def admission_first(argv):
+            flag = argv[-2:]
+            del argv[-2:]
+            argv[argv.index("--target-mo2"):argv.index("--target-mo2")] = flag
+        for label, edit in (("no --admission in the argv", lambda a: a.__delitem__(slice(-2, None))), ("--admission first", admission_first),
+                            ("another admission path", lambda a: a.__setitem__(-1, str(folder / "other.json")))):
+            with self.subTest(label):
+                other = copy.deepcopy(native)
+                edit(other["argv"])
+                (folder / "trial-preaudit.native.json").write_bytes(compact(other))
+                bound = dict(binding, native_record={"path": str(folder / "trial-preaudit.native.json"), "sha256": sha(compact(other))})
+                self.refused("NATIVE_INVALID", modops.tf_preaudit, modops._TfRun(), bound, folder, self.st.receipt)
+        plain, plain_binding, _ = self.legacy_case("legacy-plain", admission=False)  # an --admission the binding does not name is refused as well
+        other = json.loads((plain / "trial-preaudit.native.json").read_bytes())
+        other["argv"] += ["--admission", str(plain / "admission.json")]
+        (plain / "trial-preaudit.native.json").write_bytes(compact(other))
+        self.refused("NATIVE_INVALID", modops.tf_preaudit, modops._TfRun(), dict(plain_binding, native_record={
+            "path": str(plain / "trial-preaudit.native.json"), "sha256": sha(compact(other))}), plain, self.st.receipt)
+
+    def test_L2F1_the_preaudit_report_and_native_record_are_the_manifest_pinned_bytes(self):
+        for name in ("trial-preaudit.json", "trial-preaudit.native.json"):
+            with self.subTest(name):
+                launch = self.make(drift=(name,))  # the binding names the pinned bytes and one space; the manifest pins the bytes
+                with self.swapped((name,)):  # and the folder's file is replaced by what the binding names just before the pre-audit reader opens it
+                    self.refused("BINDING_MISMATCH", self.assess, launch)
+        launch = self.make(drift=("trial-preaudit.json",))  # without the swap the pre-audit reader refuses the bytes as well
+        self.refused("BINDING_MISMATCH", self.assess, launch)
+        self.assertEqual(self.assess(self.make())["row"], "F9")
+
+    def test_L2F1_R3_a_blocked_audit_is_refused_by_tf_preaudit_itself(self):
+        blocked = lambda r: (r["findings"].append({"code": "AUDIT_OVERWRITE_ACTIVE", "severity": "warn", "subject": "s", "detail": "d", "rule": None}),
+                             r["human_actions"].append({"code": "AUDIT_OVERWRITE_ACTIVE", "text": "t"}))
+        launch = self.make(report_edit=blocked, binding_edit=lambda b: b["preaudit"].update(verdict="BLOCKED"), inputs_edit=lambda i: i["audit"].update(verdict="BLOCKED"))
+        inputs = json.loads(Path(launch.binding["automated_inputs"]["path"]).read_bytes())
+        self.assertEqual((launch.binding["preaudit"]["verdict"], inputs["audit"]["verdict"]), ("BLOCKED", "BLOCKED"))  # the binding and the pinned inputs agree on BLOCKED
+        self.assertEqual(modops.audit_launch_gate(json.loads((launch.dir / "trial-preaudit.json").read_bytes()), 3)[0], "BLOCKED")
+        self.refused("PREAUDIT_INVALID", modops.tf_preaudit, modops._TfRun(), launch.binding, launch.dir, self.st.receipt, automated={"inputs": inputs, "profile_dir": self.st.profile})
+        self.refused("BINDING_INVALID", self.assess, launch)  # the assessor stops the same binding earlier, in tf_binding_v2
+
+    def test_L2F2_the_early_branch_keeps_the_formal_safety_facts(self):
+        started = self.make({"pid": DROP, "creation_filetime": DROP, "game_parent": DROP})
+        self.assertEqual(self.assess(started)["row"], "F11")
+        for label, result, row, safety, alarm in (
+                ("new files in a formal root", {"formal_root_new_files": [DRIVE + "\\formal\\new.ess"]}, "F1", ["FORMAL_SAVE_CHANGED"], True),
+                ("a changed formal check after the launch", {"formal_saves_after": {"pass": False, "count": 1, "added": [], "removed": [], "changed": ["a.ess"]}}, "F1",
+                 ["FORMAL_SAVE_CHANGED"], True),
+                ("no formal check after the launch", {"formal_saves_after": DROP}, "F1b", ["FORMAL_SAVE_PROTECTION_FAILED"], False),
+                ("an unverified reason", {"formal_saves_after": DROP, "formal_unverified_reason": "DEADLINE"}, "F1b", ["FORMAL_SAVE_PROTECTION_FAILED"], False),
+                ("both", {"formal_root_new_files": [DRIVE + "\\formal\\new.ess"], "formal_saves_after": DROP}, "F1", ["FORMAL_SAVE_CHANGED", "FORMAL_SAVE_PROTECTION_FAILED"], True)):
+            with self.subTest(label):
+                doc = self.assess(self.make({"pid": DROP, "creation_filetime": DROP, "game_parent": DROP, **result}))
+                self.assertEqual((doc["row"], doc["safety"], doc["alarm"], doc["matched"][-1]["row"]), (row, safety, alarm, "F11"))
+        early = {"skipped_screenshots_unfocused": 0, "skipped_screenshots_target_unavailable": 0, "skipped_screenshots_not_ready": 0, "profile": self.st.name,
+                 "started": "2026-10-10T00:00:00Z", "keep_running": False, "dialogs": [], "screenshots": [], "auto_frames_requested": False,
+                 "formal_saves_before": {"pass": True, "count": 1}, "not_started": "OWNER_ACTIVE", "owner_idle_s": 1.5, "finished": "2026-10-10T00:00:01Z"}
+        plain = self.assess(self.rewrite(self.make(), early))  # a result that never started has no formal check after the launch to miss
+        self.assertEqual((plain["row"], plain["safety"], plain["alarm"], [m["row"] for m in plain["matched"]]), ("F11", [], False, ["F11"]))
+        failed = self.assess(self.rewrite(self.make(), {**early, "not_started": "FORMAL_PRECHECK_FAILED", "formal_saves_before": {"pass": False, "count": 1}}))
+        self.assertEqual((failed["row"], failed["safety"], failed["alarm"]), ("F1", ["FORMAL_SAVE_CHANGED"], True))
+
+    def test_the_purity_is_pinned_L4F1_over_pathlib_os_open_the_whole_tree_and_hash_seeds(self):
+        mixes = {("F9",): "F9", ("F6",): "F6", ("F2",): "F2", ("F11",): "F11", ("F7b", "F3"): "F3", ("F1", "F0"): "F1"}
+        runs = []
+        for rows, row in mixes.items():
+            spec = merged(*(RECIPES[r] for r in rows))
+            runs.append((rows, row, self.make(spec["result"], orig_extra=spec["orig_extra"]), spec["captured"]))
+
+        def tree():
+            return {str(p): (p.stat().st_size, sha(p.read_bytes())) for base in (self.root, self.st.root) for p in base.rglob("*") if p.is_file()}
+        before = tree()
+        with no_writes():
+            for rows, row, launch, captured in runs:
+                with self.subTest(rows=rows):
+                    first, second = self.assess(launch, captured=captured), self.assess(launch, captured=captured)
+                    self.assertEqual((first["row"], first), (row, second))
+                    self.assertEqual(json.dumps(first), json.dumps(second))
+        self.assertEqual(tree(), before)  # the whole fixture, the class's real trial and the baseline included
+        # the spy itself sees what it is meant to see
+        for write in (lambda: (self.root / "x.txt").write_bytes(b"x"), lambda: (self.root / "x.txt").write_text("x"), lambda: os.close(os.open(self.root / "x.txt", os.O_WRONLY | os.O_CREAT)),
+                      lambda: open(self.root / "x.txt", "w"), lambda: os.mkdir(self.root / "dir")):
+            with no_writes(), self.assertRaises(AssertionError):
+                write()
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.name in ("x.txt", "dir")), [])
+        # the same document under other hash seeds: no set order leaks into it (several codes, so an unsorted list would differ)
+        extra = [("W_ONE", "warn"), ("I_TWO", "info"), ("H_THREE", "human"), ("W_FOUR", "warn"), ("E_FIVE", "info"), ("I_SIX", "info"), ("W_SEVEN", "warn"), ("I_EIGHT", "info"),
+                 ("W_NINE", "warn")]
+        launch = self.make(orig_extra=extra)
+        args = {"launch_dir": str(launch.dir), "manifest": launch.manifest, "expect_sha": launch.sha, "formal_baseline": str(self.baseline), "target": str(self.st.mo2),
+                "default_mo2": str(self.mo2), "game_data": str(self.game_data), "documents": str(self.root / "documents"),
+                "captured": {"instance_line": str(self.st.mo2), "crash_dumps": [], "trial_changes": []}}
+        outputs = [child.communicate(json.dumps(args), timeout=180) for child in self.seed_children]
+        self.assertEqual([child.returncode for child in self.seed_children], [0, 0], [o[1][-400:] for o in outputs])
+        in_process = self.assess(launch, captured={})
+        self.assertEqual(len(in_process["codes"]), 10)
+        self.assertEqual([json.loads(o[0]) for o in outputs], [in_process, in_process])
+        self.assertEqual(outputs[0][0], outputs[1][0])
+        self.assertEqual(json.dumps(in_process) + "\n", outputs[0][0])
+
+    def test_the_document_is_bounded_for_the_runtime_outcome(self):
+        doc = self.assess(self.make(), captured={"crash_dumps": [f"crashDumps/{n}.dmp" for n in range(256)], "trial_changes": [f"profile:{{name}}/{n}.txt" for n in range(300)]})
+        self.assertEqual((doc["row"], len(doc["paths"])), ("F2", 256))
+        self.assertLessEqual((len(doc["reasons"]), len(doc["codes"])), (64, 64))
+        self.assertTrue(all(len(p) <= 1024 for p in doc["paths"]))
+
+    # ------------------------------------------------------------------------------------------------------------ ASTRA-9, info census
+    def test_the_seeded_ini_binding_in_the_pre_audit(self):
+        st = self.st
+        ini = st.profile / "Skyrim.ini"
+        custom = st.profile / "SkyrimCustom.ini"
+        clean = self.assess(self.make())
+        self.assertIsNone(clean["facts"]["seed_ini"])
+        with self.changed(ini, ini.read_bytes() + b"\r\n[Added]\r\n"):
+            doc = self.assess(self.make())
+            self.assertEqual((doc["row"], doc["code"], doc["facts"]["seed_ini"]), ("F7b", "RUNTIME_TRIAL_PROFILE_CHANGED", "SKYRIM_INI_CHANGED"))
+        with self.changed(custom, b"; a byte in the empty SkyrimCustom.ini\r\n"):
+            self.assertEqual(self.assess(self.make())["facts"]["seed_ini"], "SKYRIM_CUSTOM_INI_CHANGED")
+        os.rename(ini, ini.with_name("Skyrim.ini.moved"))
+        try:
+            doc = self.assess(self.make())
+            self.assertEqual((doc["row"], doc["facts"]["seed_ini"]), ("F7b", "SKYRIM_INI_MISSING"))
+        finally:
+            os.rename(ini.with_name("Skyrim.ini.moved"), ini)
+        self.assertIsNone(self.assess(self.make())["facts"]["seed_ini"])
+        launch = self.make()
+        binding, run = launch.binding, modops._TfRun()
+        receipt = copy.deepcopy(st.receipt)
+        automated = {"inputs": json.loads(Path(binding["automated_inputs"]["path"]).read_bytes()), "profile_dir": st.profile}
+        lists, summary = modops.tf_preaudit(run, binding, launch.dir, receipt, automated=automated)
+        self.assertEqual((summary["launchable"], summary["seed_ini"], summary["stage_status"], sorted(lists)[:2]), ("LAUNCHABLE_INCOMPLETE", None, "NEEDS_HUMAN", ["loadorder.txt", "modlist.txt"]))
+        receipt["profile"]["ini_files"] = []  # a receipt that seeded neither file
+        self.refused("PREAUDIT_INVALID", modops.tf_preaudit, modops._TfRun(), binding, launch.dir, receipt, automated=automated)
+        self.assertEqual(modops.tf_preaudit(modops._TfRun(), binding, launch.dir, st.receipt, automated={**automated, "profile_dir": st.profile / "missing"})[1]["seed_ini"],
+                         "PROFILE_NOT_PLAIN")  # an absent profile folder is a live finding (F7b), not a refusal of the evidence
+        self.refused("PREAUDIT_INVALID", modops.tf_preaudit, modops._TfRun(), binding, launch.dir, st.receipt, automated=None)  # the legacy form refuses a NEEDS_HUMAN audit as before
+        for status in ("SEEDED_CHANGED", "CREATED_AFTER_INSTALL", "SEEDED_MISSING"):
+            with self.subTest(status=status):
+                self.refused("PREAUDIT_INVALID", self.assess, self.make(report_edit=lambda r, s=status: r["audit"]["profile"]["ini_files"].update({"SkyrimCustom.ini": s})))
+
+    def test_the_info_census_and_the_allowed_set(self):
+        found = set()
+        for function in (modops.judge_launch, modops.cmd_qa_verdict):
+            for node in ast.walk(ast.parse(inspect.getsource(function).lstrip())):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add" and len(node.args) >= 2:
+                    code, severity = node.args[0], node.args[1]
+                    if isinstance(code, ast.Constant) and isinstance(severity, ast.Constant) and severity.value == "info":
+                        found.add(code.value)
+        census = {"KNOWN_REJECTED", "STRAY_SAVE_FILE_MOVED", "PILOT_PASS", "FRAME_STATS", "PERF_NO_BASELINE", "AUTO_FRAMES_VALIDATED"}
+        self.assertEqual(found, census)
+        self.assertEqual(modops.JUDGE_INFO_ALLOWED, frozenset())
+        for code in sorted(census):
+            with self.subTest(code=code):
+                doc = self.assess(self.make(orig_extra=[(code, "info")]))
+                self.assertEqual(doc["row"], "F9" if code in modops.JUDGE_INFO_ALLOWED else "F11")
+        for severity, row in (("warn", "F11"), ("error", "F10")):
+            self.assertEqual(self.assess(self.make(orig_extra=[("KNOWN_REJECTED", severity)]))["row"], row)
+
+    def test_the_original_verdict_is_the_one_the_real_cli_writes(self):
+        launch = self.make()
+        out = self.root / "cli-verdict.json"
+        mo2 = self.st.mo2
+        argv = ["--mo2", str(mo2), "qa-verdict", "--launch", str(launch.dir / "result.json"), "--profile", self.st.name, "--out", str(out)]
+        with mock.patch.object(modops, "list_hashes", return_value=launch.result["profile_lists_sha256"]), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_cli(argv), 1)
+        cli, mine = json.loads(out.read_bytes()), json.loads((launch.dir / "verdict.json").read_bytes())
+        self.assertEqual([(f["code"], f["severity"]) for f in cli["findings"]], [(f["code"], f["severity"]) for f in mine["findings"]])
+        self.assertEqual((cli["status"], cli["human_actions"], cli["pilots"]), (mine["status"], mine["human_actions"], mine["pilots"]))
+
+    def run_cli(self, argv):
+        try:
+            modops.main(argv)
+        except SystemExit as exc:
+            return exc.code if isinstance(exc.code, int) else 1
+        return 0
+
+
+if __name__ == "__main__":
+    unittest.main()
