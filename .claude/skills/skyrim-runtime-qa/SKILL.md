@@ -1,6 +1,6 @@
 ---
 name: skyrim-runtime-qa
-description: Runs Skyrim runtime QA through MO2 on the disposable QA profile — preflight, snapshot, launch, keyboard-driven menus and movement, save round-trips, screenshots, VFS proofs and postflight protection checks. Use when launching the game, staging or verifying a mod or DLL change in the QA profile, or working on playtest tasks T1–T6.
+description: Runs Skyrim runtime QA through MO2 on the disposable QA profile — preflight, snapshot, launch, keyboard-driven menus and movement, save round-trips, screenshots, VFS proofs and postflight protection checks — and covers the dedicated MO2 instance used by the automatic pipeline's observed launch. Use when launching the game, staging or verifying a mod or DLL change in the QA profile, working on playtest tasks T1–T6, or provisioning or launching in the dedicated instance (QS0a, QS2, S5a).
 ---
 
 # Skyrim runtime QA
@@ -23,6 +23,19 @@ Runtime work follows `AGENTS.md`. The owner pre-approves mod, DLL and profile ch
 | Playtest criteria | `private-evidence/project-final/PROJECT-COMPLETION-PLAN.json` |
 
 Keep evidence for each session in `private-evidence/project-final/evidence/<batch>/`, with a `RESULT.json` stating PASS, PARTIAL, UNKNOWN or BLOCKED for each task and its limits.
+
+## Dedicated instance (automatic pipeline, autonomy S5a)
+
+The automatic pipeline's observed launch runs only in a separate **dedicated MO2 instance**, `E:\Modding\Skyrim\MO2-Autopilot`, never in the real instance. QS2 measurements run in an unmarked clone, `E:\Modding\Skyrim\MO2-Measure`.
+- **Plans and evidence** are in `private-evidence/reviews/autonomy-s5a-20261009/` (PLAN-S5a-R4, PLAN-QS0a, PLAN-QS2, PLAN-S5a-NXM-1). Current state is in `.pi/HANDOFF.md`.
+- **Provisioning** uses only the reviewed tools, with their bound bytes re-checked first:
+  - `qs0a/provision_dedicated_mo2.py` (snapshot, copy, verify, compare, rollback);
+  - `qs0a/first_run.py` (seed, start, clean-runtime-folders).
+
+  The owner's Bash allow rules cover exactly `python -I private-evidence/reviews/autonomy-s5a-20261009/qs0a/<tool>.py …` and `…/qs2/qs2_measure.py …`. Keep that exact spelling. Never add `-B`.
+- **The copy has no `nxmhandler.exe`** (PLAN-QS0a N1). With it, MO2 would register the copy in the real `nxmhandler.ini`.
+- **Formal saves are OneDrive-backed** (cloud reparse tags). Read them only through `autopilot.FormalSaves`, which refuses recall placeholders. A plain `os.lstat` or `open` on a save root can hydrate a file.
+- **Owner-only:** marking the instance, consent and enabling (QS4) are launcher actions.
 
 ## Session procedure
 
@@ -91,6 +104,10 @@ Keep evidence for each session in `private-evidence/project-final/evidence/<batc
   - Windows PowerShell 5.1 can't autoload modules, so `Get-FileHash` is missing there. `Probe-Mo2Vfs.ps1` therefore uses .NET SHA256.
 - **VRAM:** a local LLM server can hold 28–31 GB of the 32 GB. This is TabbyAPI or another `python start.py`, and it is not part of this project. Check the `\GPU Process Memory(*)\Dedicated Usage` counter before judging performance, and leave the owner's services running.
 - **Error dialogs:** a CommonLib failure opens a modal dialog titled with the DLL's name. `Get-QaDialogs` reads it and `Close-QaDialogs` dismisses it.
+- **MO2 nxm registration box (2026-10-10, QS0a).** MO2 2.5.2 runs `<root>\nxmhandler.exe reg …` at every start. Without that file, it shows a modal Qt box titled `Failed` ("Failed to start the helper application") before the main window, and the start stalls. MO2's log records it as `failed to invoke 'open …/nxmhandler.exe reg …'`.
+  - **Dedicated instance:** only the reviewed rule NXM-1 (`PLAN-S5a-NXM-1.md`) may close it. NXM-1 sends one `WM_CLOSE` after an exact match on the title, the process, `nxmhandler.exe` being absent and the log line.
+  - **Everything else:** every other window still fails closed.
+  - Qt boxes have no Win32 child controls: their text cannot be read with `GetWindowText`.
 - **Credentials:** never automate Nexus login or CAPTCHA pages.
 - **Tutorial boxes and Esc (2026-09-26):** the QA character is level 1, so first-time tutorial boxes ("耐力低下", "生命低下", the journal tutorial; all say "Tab 離開") hide the HUD mid-scenario. Scenarios answer a HUD that is gone for several ticks in a row with Tab (`"no": {"keys": ["Tab"], "after": N, "min_p": 0.6}` in `qa_pilot.py`): the streak breaks on any frame below 0.6, and 0.6 rather than the scenario's 0.75 because the boxes show up on dark night frames too. A Tab on a wrong guess opens the tween menu, and the next streak closes it again. Never send Esc while in the world: item text on the right side once looked like a menu list to the model, and Esc opened the system menu. While the model is unsure about the HUD, turning the camera a little gives it a new view and walks the character off walls.
 - **Start On Save (po3):** it auto-loads the last save while the main menu is still opening. With the current modlist this crashed in AI package code (`claude-updates-02/launch1`), so keep it disabled; the same save loads fine through Continue.
