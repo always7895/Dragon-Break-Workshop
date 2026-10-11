@@ -88,6 +88,7 @@ namespace SkyrimModOps
             { "ap.source", new[] { "結果記錄的正式存檔基準來源：{0}；run_reusable={1}（僅供參考，仍須新執行）。", "Summary's formal baseline source: {0}; run_reusable={1} (information only; still start a new run)." } },
             { "ap.result.TRIAL_INSTALLED_AUDITED", new[] { "自動政策試用安裝：試用設定檔已安裝並通過靜態稽核——不是人工審查、不是執行期 QA、不是最終驗收（FINAL_ACCEPT），品質未評估；正式設定檔與存檔未被升格或同步，試用設定檔留在 MO2 供你檢查。", "Automated-policy trial install: trial profile installed and statically audited — not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed. Nothing was promoted or synced; the trial profile stays in MO2 for you to inspect." } },
             { "ap.result.TRIAL_INSTALLED_AUDIT_INCOMPLETE", new[] { "試用設定檔已安裝，靜態稽核未完成；不是 PASS，未執行實機 QA。", "Trial profile installed, static audit incomplete; not PASS, runtime QA not run." } },
+            { "ap.result.TRIAL_CODE_SIGNALS_ONLY", new[] { "觀察式啟動只看程式訊號：試用設定檔已啟動並還原執行個體，沒有視覺判斷——不是 PASS、不是完整 QA、不是最終驗收（FINAL_ACCEPT）。", "Observed launch ended on code signals only: the trial profile was launched and the instance restored, with no visual verdict — not PASS, not full QA, not FINAL_ACCEPT." } },
             { "ap.result.ROLLBACK_FAILED", new[] { "還原失敗：試用安裝可能沒有完整還原，請立即查看紀錄。", "Rollback failed: the trial install may not have been rolled back; read the log now." } },
             { "ap.result.HARD_STOP", new[] { "硬性停止：請查看紀錄，勿自動重試。", "Hard stop: see the log; do not retry automatically." } },
             { "ap.result.FAIL", new[] { "失敗：請查看紀錄。", "Failed: see the log." } },

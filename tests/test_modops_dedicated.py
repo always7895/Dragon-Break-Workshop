@@ -2449,9 +2449,10 @@ class RunV3JournalTests(ObservedFixture):
                                                "finalized": False, "run_reusable": False, "formal_saves": None, "formal_baseline_source": None,
                                                "details": outcome.get("details")})
                 self.assertEqual((summary["code"], summary["exit"]), (code, exit_code))
-        extra = ("OBSERVED_LAUNCH_NOT_IMPLEMENTED", "AUTOPILOT_ARGS_CONFLICT", "STEAM_NOT_RUNNING")
+        extra = ("AUTOPILOT_ARGS_CONFLICT", "STEAM_NOT_RUNNING")
         for code in extra:
             self.assertIn(code, ap.SUMMARY_CODES)
+        self.assertNotIn("OBSERVED_LAUNCH_NOT_IMPLEMENTED", ap.SUMMARY_CODES)  # S5a-4b deleted the temporary row P24
         self.assertIn("STEAM_NOT_RUNNING", ap.ResumeInspection.DEFER_CODES)
         launcher = (ROOT / "tools/Launcher/AutopilotRun.cs").read_text(encoding="utf-8")
         for code in (*extra, *ap.TABLE_P.values()):
@@ -2507,27 +2508,31 @@ class RunV3EndToEndTests(ObservedFixture):
         return ap.ResumeInspection.inspect(run or self.run, ap.api.toolkit_sibling("autonomy").status(), (ap.canonical(self.policy), self.policy),
                                            self.inputs_for_ded())
 
-    def test_p24_ends_hard_stop_after_a_frozen_v3_preflight_and_a_normal_closure(self):
+    def test_a_run_that_passes_table_p_goes_on_into_the_pipeline_after_a_frozen_v3_preflight_and_a_normal_closure(self):
+        """S5a-4b replaced the temporary row P24 (HARD_STOP OBSERVED_LAUNCH_NOT_IMPLEMENTED): a run that passes Table P continues with the pipeline. These synthetic
+        downloads hold no archive, so it ends at NOTHING_ELIGIBLE, exactly as an unflagged run does."""
         before = apt.tree(self.downloads), apt.tree(self.saves), apt.tree(self.game_data)
         summary = self.root / "summary.json"
         result = self.run_entry(report=summary)
-        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "OBSERVED_LAUNCH_NOT_IMPLEMENTED"),
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "NOTHING_ELIGIBLE", 3, "NOTHING_ELIGIBLE"),
                          json.dumps([result, self.journal_doc()["outcomes"]], default=str)[:3000])
         self.assertEqual(result["runtime"], "NOT_RUN")
         doc = json.loads(summary.read_bytes())
         self.assertEqual((doc["schema"], doc["phase"], doc["terminal"], doc["exit"], doc["code"], doc["runtime"]),
-                         ("modops.autopilot-summary.v2", "FINAL", "HARD_STOP", 1, "OBSERVED_LAUNCH_NOT_IMPLEMENTED", "NOT_RUN"))
+                         ("modops.autopilot-summary.v2", "FINAL", "NOTHING_ELIGIBLE", 3, "NOTHING_ELIGIBLE", "NOT_RUN"))
         run = self.journal_doc()
         self.assertEqual(run["schema"], "modops.autopilot-run.v3")
         self.assertEqual(run["runtime_request"], {"observed_launch": True})
         self.assertNotIn("series_spent", run)
         self.assertEqual([(r["stage"], r["terminal"], r["code"]) for r in run["outcomes"]],
-                         [("preflight", None, "PREFLIGHT_COMPLETE"), ("ownership", None, "OWNERSHIP_COMPLETE"), ("guard", "HARD_STOP", "OBSERVED_LAUNCH_NOT_IMPLEMENTED")])
+                         [("preflight", None, "PREFLIGHT_COMPLETE"), ("ownership", None, "OWNERSHIP_COMPLETE"), ("hardware", None, "HARDWARE_COMPLETE"),
+                          ("identify", None, "IDENTIFY_COMPLETE"), ("intake", None, "INTAKE_COMPLETE"), ("synthesize", "NOTHING_ELIGIBLE", "NOTHING_ELIGIBLE")])
         evidence = self.read_evidence(run["outcomes"][0]["evidence"])
         self.assertEqual(evidence["schema"], "modops.autopilot-preflight.v3")
         ap.runtime_plan_check(evidence["runtime_plan"], evidence["inputs"])
         self.assertEqual(evidence["runtime_plan"]["dedicated"]["root"], str(self.ded.resolve()))
-        self.assertEqual([r["stage"] for r in run["outcomes"] if r["stage"] in ap.COMMANDS or r["stage"] in ("identify", "intake", "gate")], [])
+        self.assertEqual([r["stage"] for r in run["outcomes"] if r["stage"] in ("quarantine", "gate", "plan", "acquire", "install", "audit", "runtime-prepare", "runtime")], [],
+                         "no archive was eligible: nothing was acquired, installed, audited or launched")
         self.assertTrue((self.run / ap.RunClosure.RELEASE).exists(), "the closure released the run")
         self.assertEqual((apt.tree(self.downloads), apt.tree(self.saves), apt.tree(self.game_data)), before)
         # status without the flag reads the request from run.json, never from the command line
@@ -2536,7 +2541,7 @@ class RunV3EndToEndTests(ObservedFixture):
             again = ap.run_downloads(self.run, self.downloads, self.ded, "Synthetic", "1.6.1170", observed_launch=flag, report=status)
             self.assertEqual((again["phase"], again["code"], again["exit"]), ("EXISTING", "AUTOPILOT_RUN_EXISTS", 3))
             written = json.loads(status.read_bytes())  # summary_guard read the v3 preflight evidence with the run's own schema
-            self.assertEqual((written["phase"], written["code"], written["recorded_terminal"]), ("EXISTING", "AUTOPILOT_RUN_EXISTS", "HARD_STOP"))
+            self.assertEqual((written["phase"], written["code"], written["recorded_terminal"]), ("EXISTING", "AUTOPILOT_RUN_EXISTS", "NOTHING_ELIGIBLE"))
         decision = self.inspect_run()
         self.assertEqual((decision["action"], decision["code"], decision["terminal"]), ("FINAL", "AUTOPILOT_FINAL", "HARD_STOP"))
         self.assertEqual(ap.RunJournal.inspect(self.run, ap.api.toolkit_sibling("autonomy").status(), (ap.canonical(self.policy), self.policy),
@@ -2695,13 +2700,13 @@ class RunV3EndToEndTests(ObservedFixture):
         self.assertFalse((self.run / "stages" / "00001-preflight" / ap.RUNTIME_REFUSAL_NAME).exists())
         self.assertNotEqual(result["code"], "OBSERVED_LAUNCH_NOT_IMPLEMENTED")
 
-    def test_a_run_that_asked_for_a_launch_never_starts_the_pipeline(self):
-        for name in ("ownership", "identify_downloads", "intake_downloads"):
-            pass
-        with mock.patch.object(ap.DownloadsDriver, "run", side_effect=AssertionError("the driver must not run")), \
-                mock.patch.object(ap, "identify_downloads", side_effect=AssertionError("no archive is read")):
+    def test_a_run_that_asked_for_a_launch_starts_the_pipeline(self):
+        """The temporary stop is gone (S5a-4b): the driver runs for a flagged run exactly as for an unflagged one. A driver that returns without a terminal leaves the
+        journal ambiguous, which the closure refuses (so this stub proves the call, not a result)."""
+        with mock.patch.object(ap.DownloadsDriver, "run", return_value=None) as driven:
             result = self.run_entry()
-        self.assertEqual(result["code"], "OBSERVED_LAUNCH_NOT_IMPLEMENTED")
+        driven.assert_called_once_with()
+        self.assertEqual((result["terminal"], result["exit"], result["code"], result["phase"], result["finalized"]), ("HARD_STOP", 1, "AUTOPILOT_INTENT_AMBIGUOUS", "REFUSED", False))
         self.assertEqual(list((self.ded / "mods").iterdir()), [])
         self.assertEqual(list((self.ded / "profiles").iterdir()), [])
 
@@ -2744,8 +2749,9 @@ class ObservedCliTests(ObservedFixture):
         self.assertEqual(apt.tree(self.run), [])
         self.policy["observed_launch_exemption_rule_sha256"] = modops.EXEMPTION_RULE_SHA256
         code, out, err = self.cli(self.argv("--observed-launch"))
-        self.assertEqual(code, 1, err)
-        self.assertIn("OBSERVED_LAUNCH_NOT_IMPLEMENTED", out)
+        self.assertEqual(code, 3, err)  # enabled: the run goes on into the pipeline, which has no download to select
+        self.assertIn("NOTHING_ELIGIBLE", out)
+        self.assertNotIn("OBSERVED_LAUNCH_NOT_IMPLEMENTED", out)
 
 
 if __name__ == "__main__":

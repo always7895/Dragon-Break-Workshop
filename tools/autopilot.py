@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 api = _modops_api
 CATEGORY = "autopilot.downloads"
@@ -257,8 +258,8 @@ def session_locked(state=None):
 
 # ---------------------------------------------------------------- S5a-0b: Table P, runtime plan and refusal document (read-only, OFF)
 # Only a run that asked for an observed launch (`--observed-launch`, run schema v3) evaluates these rows, and only after the policy and the
-# user's consent enabled observed_launch. Until S5a-4b lands, a run that passes every row ends HARD_STOP OBSERVED_LAUNCH_NOT_IMPLEMENTED
-# (see run_downloads); nothing here launches anything, writes a marker or a consent, or touches a save.
+# user's consent enabled observed_launch. A run that passes every row (P24) continues into the pipeline and the runtime stages of S5a-4b (see the end of this
+# file); nothing here launches anything, writes a marker or a consent, or touches a save.
 RUN_SCHEMA_V3 = "modops.autopilot-run.v3"
 RUNTIME_PLATFORM = "win32"
 OBSERVED_REQUEST = {"observed_launch": True}
@@ -279,6 +280,8 @@ RUNTIME_HARD_STOP_CODES = frozenset(code for row, code in TABLE_P.items() if row
 RUNTIME_REFUSAL_CODES = frozenset(TABLE_P.values()) - {"CAP_REACHED", "AUTOPILOT_LAUNCH_RESTORE_PENDING"}
 ENVIRONMENT_LIMIT = 31000
 OUT_DIR_LIMIT = 200
+# S5a-4b: the DEFER codes of the observed-launch stages (clean boundaries that never authorize execution; none is series-retryable)
+RUNTIME_DEFER_CODES = frozenset({"STEAM_NOT_RUNNING", "RUNTIME_OWNER_ACTIVE", "RUNTIME_SESSION_LOCKED", "RUNTIME_JOB_BUSY", "RUNTIME_OWNER_INTERFERED"})
 DEC_ID_RE = re.compile(r"(?:0|[1-9][0-9]{0,19})")
 HEX64_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -384,9 +387,11 @@ def runtime_refusal_check(doc, outcome=None):
         raise ValueError("runtime refusal binding")
 
 
-def observed_launch_table(p):
+def observed_launch_table(p, trial=None):
     """Table P (rows P2 to P24, first match wins) for one preflight of a run that requested an observed launch. U1 and P0/P1 ran earlier.
-    Read-only. Returns (plan, refusal) with exactly one of them None: the frozen runtime plan (P24), or the first refusing row."""
+    Read-only. Returns (plan, refusal) with exactly one of them None: the frozen runtime plan (P24), or the first refusing row.
+    With `trial` (the folder name of the profile this run installed, S5a-4b row DG8) the same rows P2-P20 are evaluated again with that profile left out of
+    the exempt set and the coverage mirror, and P21-P23 (not rows of P3-P20) are skipped."""
     target, roots = p.target_spelling, [str(r) for r in p.formal.roots]
 
     def guarded(row, fn):
@@ -440,10 +445,10 @@ def observed_launch_table(p):
         return None, refusal
     # P20: the exempt set and the coverage mirror (the trial profile does not exist yet, so no profile is left out).
     def coverage():
-        exempt = api.exempt_set(target, roots, None, tick=p.tick)
+        exempt = api.exempt_set(target, roots, trial, tick=p.tick)
         if exempt["problem"] is not None:
             return _refusal("P20", exempt["problem"]["reason"], codes=[exempt["problem"]["reason"]]), None
-        mirror = api.coverage_mirror(target, {"roots": roots}, None, exempt["exempt"], tick=p.tick)
+        mirror = api.coverage_mirror(target, {"roots": roots}, trial, exempt["exempt"], tick=p.tick)
         if not mirror["ok"]:
             row = "P19" if mirror["code"] == api.COVERAGE_PATH_CODE else "P20"
             return _refusal(row, mirror["reason"], paths=mirror["paths"], codes=[mirror["reason"]]), None
@@ -454,14 +459,15 @@ def observed_launch_table(p):
     refusal, exempt = outcome
     if refusal is not None:
         return None, refusal
-    if p.caps["stage_wall_seconds"] < RUNTIME_STAGE_MIN:  # P21
-        return None, _refusal("P21", "the stage wall time cap is below the observed-launch minimum", terminal="CAP_REACHED", exit_code=3,
-                              details={"bound": "stage_wall_seconds", "limit": RUNTIME_STAGE_MIN})
-    size = environment_estimate(os.environ, launch_environment_overrides(p))  # P22
-    if size > ENVIRONMENT_LIMIT:
-        return None, _refusal("P22", f"the estimated environment block is {size} characters (limit {ENVIRONMENT_LIMIT})")
-    if not steam_alive():  # P23
-        return None, _refusal("P23", "Steam is not running in this session", terminal="DEFER", exit_code=4)
+    if trial is None:
+        if p.caps["stage_wall_seconds"] < RUNTIME_STAGE_MIN:  # P21
+            return None, _refusal("P21", "the stage wall time cap is below the observed-launch minimum", terminal="CAP_REACHED", exit_code=3,
+                                  details={"bound": "stage_wall_seconds", "limit": RUNTIME_STAGE_MIN})
+        size = environment_estimate(os.environ, launch_environment_overrides(p))  # P22
+        if size > ENVIRONMENT_LIMIT:
+            return None, _refusal("P22", f"the estimated environment block is {size} characters (limit {ENVIRONMENT_LIMIT})")
+        if not steam_alive():  # P23
+            return None, _refusal("P23", "Steam is not running in this session", terminal="DEFER", exit_code=4)
 
     def freeze():  # P24
         marker_raw = api._dedicated_plain_file(target.joinpath(*api.DEDICATED_MARKER), api.DEDICATED_MARKER_LIMIT)
@@ -471,6 +477,88 @@ def observed_launch_table(p):
         return freeze_runtime_plan(p.target, marker_raw, marker, exempt, p.ini)
     plan = guarded("P8", freeze)
     return (None, plan) if "row" in plan else (plan, None)
+
+
+# ---------------------------------------------------------------- S5a-4b: the closed outcome tables of the runtime stages (pure data; OFF)
+# Table DG (runtime-prepare), Table N (native refusals) and Table R (the read-only pre-restore classification) of PLAN-S5a-R4; Table S is LaunchRestore.settle and Table F is
+# modops.tf_assess_automated. Every row code is a fixed string (variable reasons go into the stage's evidence document). The stages themselves are at the end of this file.
+AUDIT_TIMING_NAME = "audit-timing.json"
+PREPARED_SCHEMA = "modops.autopilot-runtime-prepared.v1"
+REASON_SCHEMA = "modops.autopilot-runtime-reason.v1"
+FEEDBACK_SCHEMA = "modops.autopilot-runtime-feedback.v1"
+RUNTIME_ROWS = {  # row -> (terminal, code, exit)
+    "DG1": ("STOPPED", "STOPPED", 3), "DG2": ("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3),
+    "DG3": ("DEFER", "RUNTIME_OWNER_ACTIVE", 4), "DG4": ("DEFER", "STEAM_NOT_RUNNING", 4), "DG4b": ("DEFER", "RUNTIME_SESSION_LOCKED", 4),
+    "DG5": ("HARD_STOP", "RUNTIME_PREAUDIT_TIMING_MISSING", 1), "DG6": ("CAP_REACHED", "CAP_REACHED", 3),
+    "DG7": ("HARD_STOP", "RUNTIME_ENVIRONMENT_TOO_LARGE", 1), "DG8": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
+    "DG8b": ("HARD_STOP", "RUNTIME_SEED_INI_CHANGED", 1), "DG9": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
+    "DG10": ("HARD_STOP", "FORMAL_SAVE_PROTECTION_FAILED", 1),
+    "N1": ("DEFER", "RUNTIME_JOB_BUSY", 4), "N2": ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED", 1), "N2b": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", 5),
+    "N3": ("HARD_STOP", "RUNTIME_NATIVE_REFUSED", 1), "N4": ("HARD_STOP", "RUNTIME_NATIVE_INCOMPLETE", 1),
+    "R1": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "R1b": ("HARD_STOP", "RUNTIME_OUTSIDE_WRITE", 1), "R2": ("HARD_STOP", "RUNTIME_NATIVE_INCOMPLETE", 1),
+    "R3": ("HARD_STOP", "RUNTIME_PRODUCER_REFUSED", 1), "R3b": ("HARD_STOP", "RUNTIME_EVIDENCE_UNPINNED", 1), "R4": ("HARD_STOP", "RUNTIME_EVIDENCE_CHANGED", 1),
+    "R5": ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED", 1), "R5b": ("HARD_STOP", "RUNTIME_EVIDENCE_INVALID", 1), "R6": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
+    "R7": ("DEFER", "RUNTIME_OWNER_ACTIVE", 4), "R8": ("DEFER", "STEAM_NOT_RUNNING", 4),  # R8 is also RUNTIME_SESSION_LOCKED (a code of the row, see classify)
+    "R8b": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "R9": ("HARD_STOP", "RUNTIME_BINDING_FAILED", 1), "R11": ("HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", 1),
+    # Table S, the rows LaunchRestore.settle returns before and after the restore (S2b is the pre-restore row itself, S7 is the restored and verified instance)
+    "S1": ("ROLLBACK_FAILED", "RUNTIME_CLEANUP_UNPROVEN", 5), "S2": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "S3": ("HARD_STOP", "RUNTIME_RESTORE_BLOCKED", 1),
+    "S4": ("HARD_STOP", "RUNTIME_RESTORE_DEFERRED", 1), "S5": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", 5), "S6": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_UNSCOPED", 5),
+}
+# The codes the engine of S5a-3 (Table S, the marker, the plan and the census) and the assessor of S5a-4a (Table F) add; with the rows above they are every code a runtime
+# stage can record (SUMMARY_CODES, and the launcher's copy).
+RUNTIME_CODES = frozenset({code for _, code, _ in RUNTIME_ROWS.values()}) | frozenset({
+    "TRIAL_CODE_SIGNALS_ONLY", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_FAILED", "RUNTIME_RESTORE_UNSCOPED",
+    "RUNTIME_RESTORE_PATH", "RUNTIME_RESTORE_BUDGET", "RUNTIME_RESTORE_PROTECTED", "RUNTIME_RESTORE_BUNDLE", "RUNTIME_SNAPSHOT_INVALID", "RUNTIME_SNAPSHOT_CHANGED",
+    "RUNTIME_SNAPSHOT_LIMIT", "RUNTIME_MARKER_INVALID", "RUNTIME_PLAN_INVALID", "RUNTIME_TRIAL_LIMIT", "RUNTIME_TRIAL_UNSAFE", "RUNTIME_CENSUS_LIMIT",
+    "RUNTIME_RECOVERY_GUARD_UNAVAILABLE", "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_CRASH", "RUNTIME_STEAM_IN_JOB", "RUNTIME_MEMBERSHIP_UNKNOWN",
+    "RUNTIME_PROCESSES_REMAINING", "RUNTIME_SIGNAL_UNQUALIFIED", "RUNTIME_TRIAL_PROFILE_CHANGED", "RUNTIME_VERDICT_INCOMPLETE", "RUNTIME_OWNER_INTERFERED",
+    "RUNTIME_REGRESSION", "RUNTIME_INPUTS_INVALID"})
+# The codes that raise the launcher's alarm (S5a-5 reads this list); a safety fact has its own alarm.
+RUNTIME_ALARM_CODES = frozenset({"RUNTIME_CRASH", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_OUTSIDE_WRITE",
+                                 "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB"})
+# What a post-launch guard must never swallow: ownership and journal-integrity failures (an interrupted run keeps its active intent for the owner's Restore).
+RUNTIME_FATAL_CODES = frozenset({"AUTOPILOT_OWNERSHIP_LOST", "AUTOPILOT_OWNERSHIP_INVALID", "AUTOPILOT_RUN_CHANGED", "AUTOPILOT_RUN_INVALID", "AUTOPILOT_JOURNAL_UNUSABLE",
+                                 "AUTOPILOT_INTENT_AMBIGUOUS", "AUTOPILOT_FILE_CHANGED", "AUTOPILOT_CLOSE_CHANGED", "RUNTIME_MARKER_INVALID"})
+RUNTIME_GATED = frozenset({"runtime-prepare", "runtime"})  # the stages whose wrapper reads the authorization (ObservedRuntime.fresh_status) before the bindings
+RUNTIME_RESERVE_DOCS = 16 << 20  # the run's own post-launch documents (native outcome, outcome, restore record, imported evidence index)
+RUNTIME_IMPORT_MAX = 128 << 20  # the producer's evidence folder, imported as listed artifacts
+RUNTIME_STREAM_LIMIT = 65536
+RUNTIME_ENVIRONMENT_LIMIT = 32000  # the exact environment block of the producer (NativeSession.MAX_ENVIRONMENT_BLOCK)
+RUNTIME_LIMITS = {"timeout_seconds": PRODUCER_TIMEOUT, "stdout_bytes": RUNTIME_STREAM_LIMIT, "stderr_bytes": RUNTIME_STREAM_LIMIT, "settle_seconds": 15}
+# The pattern of the MO2 instance line of logs/mo_interface.log: S5a-3m data (QS2 is blocked until its measurement plan has run). A compiled regular expression with the named
+# group "root"; None until measured, so that Table F row F0 holds and nothing counts as proven.
+INSTANCE_LOG_PATTERN = None
+
+
+def runtime_stop(row, *, details=None, evidence=None, code=None):
+    """The Stop of one outcome-table row (the fixed terminal, code and exit); a safety row may name its own formal-save code."""
+    terminal, row_code, exit_code = RUNTIME_ROWS[row]
+    if code is not None and code != row_code and not (row in ("R1", "R8b", "DG10", "S2") and code in ("FORMAL_SAVE_CHANGED", "FORMAL_SAVE_PROTECTION_FAILED")):
+        raise Stop("AUTOPILOT_OUTCOME_UNLISTED")
+    stop = Stop(code or row_code, terminal, exit_code, details=details)
+    stop.evidence = evidence
+    return stop
+
+
+def runtime_merge(terminal, code, facts, stage_wall_seconds):
+    """(terminal, code, exit, details) after the facts the post-launch mode recorded (D14, section 4.6): STOP, the deadline and owner activity only ever change a
+    TRIAL_CODE_SIGNALS_ONLY or a DEFER, never a HARD_STOP, a safety fact or ROLLBACK_FAILED. Order: CAP_REACHED, STOPPED, DEFER, TRIAL_CODE_SIGNALS_ONLY."""
+    if terminal not in ("TRIAL_CODE_SIGNALS_ONLY", "DEFER"):
+        return terminal, code, TERMINAL_EXITS[terminal], None
+    if facts["deadline_exceeded"]:
+        return "CAP_REACHED", "CAP_REACHED", 3, {"bound": "stage_wall_seconds", "limit": stage_wall_seconds}
+    if facts["stop_seen"]:
+        return "STOPPED", "STOPPED", 3, None
+    if facts["owner_seen"] and terminal == "TRIAL_CODE_SIGNALS_ONLY":
+        return "DEFER", "RUNTIME_OWNER_INTERFERED", 4, None
+    return terminal, code, TERMINAL_EXITS[terminal], None
+
+
+def runtime_facts(value):
+    """A facts document of the post-launch mode, or ValueError."""
+    if (not isinstance(value, dict) or set(value) != {"stop_seen", "owner_seen", "deadline_exceeded"} or any(type(v) is not bool for v in value.values())):
+        raise ValueError("runtime facts")
+    return value
 
 
 SUMMARY_COUNTERS = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
@@ -1207,6 +1295,20 @@ class DownloadsPreflight:
             raise Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
         raise Stop("AUTOPILOT_TARGET_CHANGED")
 
+    def activity_scope(self, lease=None):
+        """The scan scope of every observation of the target against the preimage: the lease's trees, lock and containers, the downloads trees inside the target
+        and the folders whose stamps may change with them."""
+        scope = lease.activity_scope() if lease is not None else {}
+        trees = list(scope.get("trees", ()))
+        mutable = {".", "mods", "profiles", "modops", "modops/new-installs"}
+        for path in (self.downloads, self.mo2_downloads):
+            if path is not None and path != self.target and api._acq_within(path, self.target):
+                trees.append(path.relative_to(self.target).as_posix())
+                mutable.update(p.relative_to(self.target).as_posix() for p in path.parents
+                               if p == self.target or api._acq_within(p, self.target))
+        scope.update(trees=trees, mutable=mutable)
+        return scope
+
     def target_activity(self, lease=None, *, final=False, deadline=None):
         # Closure must still observe the target after STOP. Caps during closure
         # are fatal because the target cannot be finalized unverified.
@@ -1220,15 +1322,7 @@ class DownloadsPreflight:
             if not final:
                 self.tick()
         try:
-            scope = lease.activity_scope() if lease is not None else {}
-            trees = list(scope.get("trees", ()))
-            mutable = {".", "mods", "profiles", "modops", "modops/new-installs"}
-            for path in (self.downloads, self.mo2_downloads):
-                if path is not None and path != self.target and api._acq_within(path, self.target):
-                    trees.append(path.relative_to(self.target).as_posix())
-                    mutable.update(p.relative_to(self.target).as_posix() for p in path.parents
-                                   if p == self.target or api._acq_within(p, self.target))
-            scope.update(trees=trees, mutable=mutable)
+            scope = self.activity_scope(lease)
             current = TargetObservation.scan(self.target, tick, **scope)
             if lease is not None and lease.phase in ("held", "installing", "installed"):
                 lease.verify_lock()
@@ -1866,6 +1960,12 @@ class Artifacts:
     def json(self, rel, value, stage):
         return self.put(rel, canonical(value), stage)
 
+    def reserved_writer(self, reservation):
+        """The same store with its own checks, whose bytes debit an allowance charged and checkpointed before (S5a-4b: the post-launch evidence of one runtime stage)."""
+        writer = Artifacts(self.root, self.files, self.counters, self.caps, checkpoint=self.checkpoint, check=self.check, series_spent=self.series_spent)
+        writer._reservation = reservation
+        return writer
+
     def failure_writer(self, *, reservation=None):
         """Bind an already-observed fatal result, never authorize another stage.
 
@@ -2376,7 +2476,7 @@ REPORT_LIMIT = 1 << 20
 
 CAP_BOUNDS = frozenset({"target_entries", "stage_wall_seconds", "disk_bytes", "attempts", "network_requests",
     "nexus_requests", "network_bytes", "download_bytes", "archives", "exclusions", "prestate_bytes",
-    "install_files", "extract_mib", "run_bytes", "rollback_binding_bytes"})
+    "install_files", "extract_mib", "run_bytes", "rollback_binding_bytes", "preaudit_seconds"})
 
 
 def cap_reached(bound, limit):
@@ -2648,12 +2748,14 @@ def planning_outcome(artifacts, result_rel):
     return autopilot_outcome(artifacts, result_rel)["document"]
 
 
-def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=None, expected_install=None):
+def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=None, expected_install=None, launch_follows=False):
     """Closed command table. A classifier label alone never admits a table row.
 
     Exit 1/FAIL is normally unlisted/HARD_STOP; only the exact TOOLS_RUNNING and
     activity-qualified stale-input rows override that classification. Safety facts
     always win. Audit exit 3 is a terminal observation, never an exclusion or PASS.
+    With launch_follows (a run that asked for an observed launch, S5a-4b) the audit row is Table A: the shared launch gate decides, a launchable
+    audit is NOT terminal (the run goes on to the runtime stages) and a run that asked for a launch never ends 0.
     """
     result = _decode(artifacts.read(result_rel))
     if (not isinstance(result, dict) or set(result) != {"schema", "stage", "exit", "report", "artifact", "output_key", "stdout", "stderr"}
@@ -2751,8 +2853,20 @@ def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=
         human = {h["code"] for h in rep["human_actions"]}
         terminal = ("TRIAL_INSTALLED_AUDITED" if ordinary else
                     "TRIAL_INSTALLED_AUDIT_INCOMPLETE" if human and human <= AUDIT_INCOMPLETE_CODES else "AUDIT_FINDINGS")
-    code = terminal or ("INSTALL_ALREADY_COMPLETE" if stage in ("install", "install-probe") and "INSTALL_ALREADY_COMPLETE" in codes
-                        else {"hardware": "HARDWARE_COMPLETE", "plan": "PLAN_SELECTED", "acquire": "ACQUIRED", "install": "INSTALL_COMPLETE"}[stage])
+        if launch_follows:  # Table A (A-1 is the refusals above): A-2 BLOCKED is AUDIT_FINDINGS, A-3 and A-4 name the audit and go on to the runtime
+            gate, blocking = api.audit_launch_gate(_decode(report_raw), exit_code)
+            if gate not in ("BLOCKED", "LAUNCHABLE_PASS", "LAUNCHABLE_INCOMPLETE"):
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+            terminal, launch_gate = ("AUDIT_FINDINGS" if gate == "BLOCKED" else None), {"verdict": gate, "blocking_codes": sorted(blocking)}
+            if terminal is not None:  # the row exit of a terminal is the terminal's exit; the command may have exited 0 beside a blocking warn finding
+                again = autonomy.classify(autonomy.Outcome(stage, TERMINAL_EXITS[terminal], sorted(causal)[0] if causal else codes[0] if codes else None, (), facts))
+                detail.update(exit=TERMINAL_EXITS[terminal], classification={"kind": again.kind, "reason": again.reason})
+            detail["launch_gate"] = launch_gate
+    if stage == "audit" and launch_follows and terminal is None:  # A-3 and A-4: a non-terminal row that names the audit
+        code = "TRIAL_INSTALLED_AUDITED" if detail["launch_gate"]["verdict"] == "LAUNCHABLE_PASS" else "TRIAL_INSTALLED_AUDIT_INCOMPLETE"
+    else:
+        code = terminal or ("INSTALL_ALREADY_COMPLETE" if stage in ("install", "install-probe") and "INSTALL_ALREADY_COMPLETE" in codes
+                            else {"hardware": "HARDWARE_COMPLETE", "plan": "PLAN_SELECTED", "acquire": "ACQUIRED", "install": "INSTALL_COMPLETE"}[stage])
     return dict(detail, code=code, document=doc, terminal=terminal)
 
 
@@ -3097,7 +3211,7 @@ class TrialStages:
         self.paths["candidates"] = f"{parent}/catalogue.json"
         self.sources = f"{parent}/sources"
         self.trial, self.install_exit_five = trial, False
-        self.game, self.ini_seed_rel = game, None
+        self.game, self.ini_seed_rel, self.launch_follows = game, None, False  # launch_follows: set by the driver of a run that asked for an observed launch (Table A)
         self.plan, self.catalogue, self.rows = self.recheck()
         plan_sha = digest(artifacts.read(plan_rel))
         # Exact existing ni_verify_inputs identity algorithm, without invoking a
@@ -3161,7 +3275,7 @@ class TrialStages:
             raise
         try:
             out = autopilot_outcome(self.a, result, owner_active=self.owner_active,
-                                    expected_install=self.install if installed else None)
+                                    expected_install=self.install if installed else None, launch_follows=self.launch_follows)
             if validate is not None:
                 try:
                     validate(out)
@@ -3371,12 +3485,14 @@ INTAKE_CODES = IDENTIFY_CODES | frozenset({"CAPTURE_INVALID", "FILE_NOT_MAIN", "
                                         "ARCHIVE_NAME_UNKNOWN", "NAME_COLLISION", "PLAN_INPUT_INVALID"})
 INTERNAL_CODES = {"ownership": "OWNERSHIP_COMPLETE", "preflight": "PREFLIGHT_COMPLETE", "identify": "IDENTIFY_COMPLETE", "capture": "CAPTURE_COMPLETE", "intake": "INTAKE_COMPLETE",
                   "quarantine": "QUARANTINE_COMPLETE", "gate": "GATE_COMPLETE", "facts": "FACTS_COMPLETE",
-                  "synthesize": "SYNTHESIS_COMPLETE", "resolve": "RESOLUTION_COMPLETE"}
+                  "synthesize": "SYNTHESIS_COMPLETE", "resolve": "RESOLUTION_COMPLETE",
+                  # S5a-4b: the observed-launch stages (only a run that asked for a launch, run schema v3, ever reaches them)
+                  "runtime-prepare": "RUNTIME_PREPARED", "runtime": "LAUNCH_RECORDED", "runtime-feedback": "FEEDBACK_ASSESSED"}
 RUN_STAGES = frozenset(COMMANDS) | frozenset(INTERNAL_CODES) | {"quarantine", "resolve", "report", "guard"}
 TERMINAL_EXITS = {"HARD_STOP": 1, "FAIL": 1, "ROLLBACK_FAILED": 5, "DEFER": 4,
                   "TRIAL_INSTALLED_AUDITED": 0, **dict.fromkeys(("TRIAL_INSTALLED_AUDIT_INCOMPLETE", "AUDIT_FINDINGS",
                   "NOTHING_ELIGIBLE", "OVER_BUDGET", "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH",
-                  "TOOL_MISSING", "STOPPED", "CAP_REACHED", "AUTONOMY_DISABLED"), 3)}
+                  "TOOL_MISSING", "STOPPED", "CAP_REACHED", "AUTONOMY_DISABLED", "TRIAL_CODE_SIGNALS_ONLY"), 3)}
 
 
 def _quarantine_document(artifacts, doc):
@@ -3524,15 +3640,30 @@ def internal_outcome(artifacts, stage, evidence_rel, run_schema=None):
                 raise Stop("NOTHING_ELIGIBLE", "NOTHING_ELIGIBLE", 3, details=doc)
             if doc["over_budget"]:
                 raise Stop("OVER_BUDGET", "OVER_BUDGET", 3, details=doc)
+        elif stage == "runtime-prepare":  # S5a-4b: the observed-launch stages, each with a closed evidence document
+            runtime_prepared_check(artifacts, doc, evidence_rel)
+        elif stage == "runtime":
+            runtime_outcome_check(artifacts, doc, evidence_rel)
+        elif stage == "runtime-feedback":
+            merged = runtime_feedback_check(artifacts, doc, evidence_rel)  # raises the Stop of every merged row but the one terminal below
     except (ValueError, TypeError, KeyError, IndexError, api.ModopsError):
         raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
     autonomy = api.toolkit_sibling("autonomy")
     code = INTERNAL_CODES[stage]
+    if stage == "runtime-feedback":  # the one terminal that is not a failure: the observation stayed clean (exit 3, never a PASS)
+        verdict = autonomy.classify(autonomy.Outcome(stage, 3, merged["code"], (), frozenset()))
+        return {"stage": stage, "exit": 3, "code": merged["code"], "terminal": merged["terminal"], "report_sha256": digest(raw),
+                "classification": {"kind": verdict.kind, "reason": verdict.reason}, "document": doc}
     verdict = autonomy.classify(autonomy.Outcome(stage, 0, code, (), frozenset()))
     if verdict.kind != "PASS":
         raise Stop("AUTOPILOT_OUTCOME_UNLISTED")
     return {"stage": stage, "exit": 0, "code": code, "terminal": None, "report_sha256": digest(raw),
             "classification": {"kind": verdict.kind, "reason": verdict.reason}, "document": doc}
+
+
+# The moments a formal-save observation is recorded; before_launch and launch (S5a-4b) are always the final, STOP-free verify.
+PROTECT_WHEN = ("before_mutation", "completion", "before_launch", "launch")
+LAUNCH_PROTECT_WHEN = ("before_launch", "launch")
 
 
 class RunJournal:
@@ -3621,6 +3752,7 @@ class RunJournal:
         self = cls()
         self.root, self.caps, self._check = root.resolve(), copy.deepcopy(caps), check
         self._head, self._broken, self._deadline = None, False, None
+        self.guard = None  # S5a-4b: the PostLaunchGuard while post-launch guard mode is on (ASTRA-7)
         self._ownership = ownership
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         self.state = {"schema": RUN_SCHEMA, "policy_sha256": snapshot["policy_sha256"],
@@ -3659,6 +3791,9 @@ class RunJournal:
         self._validate(_decode(self._head), self.caps)
 
     def check(self):
+        if self.guard is not None:  # post-launch guard mode: only ownership and journal integrity raise; STOP, owner activity and the deadline are facts
+            self.guard.verify()
+            return
         if self._ownership is not None:
             self._ownership.verify()
         self._check()
@@ -3842,7 +3977,7 @@ class RunJournal:
                 if (row["sequence"] != seq or type(row["sequence"]) is not int or type(intent) is not int
                         or not previous_intent <= intent <= len(intents) or intent < 1
                         or row["stage"] != intents[intent - 1]["stage"]
-                        or row["when"] not in ("before_mutation", "completion")
+                        or row["when"] not in PROTECT_WHEN
                         or row["preflight"] not in records
                         or type(row["files"]) is not int or not 0 <= row["files"] <= 200000
                         or not (row["status"] == "NOT_CONFIGURED" and row["baseline_sha256"] is None and row["files"] == 0
@@ -3931,13 +4066,17 @@ class RunJournal:
             raise Stop("AUTOPILOT_RUN_CHANGED")
         return doc
 
-    def protect(self, preflight, preflight_rel, *, final=False):
+    def protect(self, preflight, preflight_rel, *, final=False, when=None):
         """Durably record an actual hash observation, including failure after STOP.
 
         Uses the pre-reserved metadata slots, not an artifact write with a disabled
         STOP check. Never edits baseline bytes, creates authorization, or records a
         mutable FormalSaves.last value as successful proof. No post-terminal append.
+        `when` (S5a-4b) names the observed-launch moments, before_launch and launch, which are backed by the final (bounded, STOP-free) verify.
         """
+        when = when if when is not None else "completion" if final else "before_mutation"
+        if when not in PROTECT_WHEN or when in LAUNCH_PROTECT_WHEN and not final:
+            raise Stop("AUTOPILOT_GUARD_MISSING")
         if self.state["terminal"] is not None or self.state["active"] is None or self._broken:
             raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
         if len(self.state["protections"]) >= 2048:
@@ -3959,7 +4098,7 @@ class RunJournal:
             raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
         active = self.state["active"]
         self.state["protections"].append(dict(value, sequence=len(self.state["protections"]) + 1,
-            intent=active["sequence"], stage=active["stage"], when="completion" if final else "before_mutation", preflight=preflight_rel))
+            intent=active["sequence"], stage=active["stage"], when=when, preflight=preflight_rel))
         self.checkpoint()
         if error is not None:
             raise error
@@ -4066,8 +4205,8 @@ class RunJournal:
         allowed = (stop.terminal in FINAL_FAILURES or stop.code == stop.terminal and stop.terminal in
                    ("STOPPED", "CAP_REACHED", "TOOL_MISSING", "NOTHING_ELIGIBLE", "OVER_BUDGET",
                     "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH", "AUTONOMY_DISABLED")
-                   or stop.terminal == "DEFER" and stop.code in ("LOOKUP_FAILED", "STAGE_DEFER", "TOOLS_RUNNING", "AUTOPILOT_TARGET_LOCKED", "AUTOPILOT_RUN_LOCKED",
-                       "NO_OBSERVATION_OWNER_ACTIVE", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "STEAM_NOT_RUNNING")
+                   or stop.terminal == "DEFER" and (stop.code in ("LOOKUP_FAILED", "STAGE_DEFER", "TOOLS_RUNNING", "AUTOPILOT_TARGET_LOCKED", "AUTOPILOT_RUN_LOCKED",
+                       "NO_OBSERVATION_OWNER_ACTIVE", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED") or stop.code in RUNTIME_DEFER_CODES)
                    or stop.code == "POLICY_ATTEMPTS_TOO_LOW" and stop.terminal == "CAP_REACHED")
         if safety or not allowed or TERMINAL_EXITS.get(stop.terminal) != stop.exit_code:
             if safety:
@@ -4105,7 +4244,8 @@ class RunJournal:
             self.check()
             if not isinstance(evidence, str) or not evidence.startswith(prefix + "/"):
                 raise Stop("AUTOPILOT_EVIDENCE_INVALID")
-            out = (autopilot_outcome(self.artifacts, evidence, owner_active=owner_active, expected_install=expected_install)
+            out = (autopilot_outcome(self.artifacts, evidence, owner_active=owner_active, expected_install=expected_install,
+                                     launch_follows=self.state["schema"] == RUN_SCHEMA_V3)
                    if stage in COMMANDS else internal_outcome(self.artifacts, stage, evidence, self.state["schema"]))
             if out["stage"] != stage:
                 raise Stop("AUTOPILOT_EVIDENCE_INVALID")
@@ -4400,7 +4540,7 @@ class RunClosure:
             return result
         allowed = (stop.terminal in FINAL_FAILURES or stop.code == stop.terminal and stop.terminal in
                    ("STOPPED", "CAP_REACHED", "TOOL_MISSING")
-                   or stop.terminal == "DEFER" and stop.code == "NO_OBSERVATION_OWNER_ACTIVE")
+                   or stop.terminal == "DEFER" and (stop.code == "NO_OBSERVATION_OWNER_ACTIVE" or stop.code in RUNTIME_DEFER_CODES))
         if safety or not allowed or TERMINAL_EXITS.get(stop.terminal) != stop.exit_code:
             stop = Stop("AUTOPILOT_SAFETY_FACT" if safety else "AUTOPILOT_CLOSE_EXCEPTION")
         autonomy = api.toolkit_sibling("autonomy")
@@ -4535,7 +4675,7 @@ class RunClosure:
                     if (result["classification"] != {"kind": verdict.kind, "reason": verdict.reason}
                             or not (result["terminal"] in FINAL_FAILURES or result["code"] == result["terminal"] and
                                     result["terminal"] in ("STOPPED", "CAP_REACHED", "TOOL_MISSING")
-                                    or result["terminal"] == "DEFER" and result["code"] == "NO_OBSERVATION_OWNER_ACTIVE")
+                                    or result["terminal"] == "DEFER" and (result["code"] == "NO_OBSERVATION_OWNER_ACTIVE" or result["code"] in RUNTIME_DEFER_CODES))
                             or result["code"] == "AUTOPILOT_SAFETY_FACT" and not facts):
                         raise ValueError("unlisted closure outcome")
                 prior = result
@@ -4673,7 +4813,7 @@ class ResumeInspection:
     even a clean boundary is status only and requires a new run to do more work.
     """
     DEFER_CODES = frozenset({"NO_OBSERVATION_OWNER_ACTIVE", "TOOLS_RUNNING", "LOOKUP_FAILED",
-                             "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "STEAM_NOT_RUNNING"})
+                             "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED"}) | RUNTIME_DEFER_CODES
 
     @staticmethod
     def store(root, run, policy):
@@ -4733,7 +4873,7 @@ class ResumeInspection:
 SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset({
     "HARD_STOP_INTERRUPTED", "FORMAL_BASELINE_INVALID", "FORMAL_BASELINE_SOURCE_MISMATCH", "ARCHIVE_CHANGED",
     "POLICY_ATTEMPTS_TOO_LOW", "LOOKUP_FAILED", "NO_OBSERVATION_OWNER_ACTIVE", "STAGE_DEFER", "TOOLS_RUNNING",
-    "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "OBSERVED_LAUNCH_NOT_IMPLEMENTED"}) | frozenset(TABLE_P.values()) | frozenset("AUTOPILOT_" + name for name in (
+    "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED"}) | frozenset(TABLE_P.values()) | RUNTIME_CODES | RUNTIME_DEFER_CODES | frozenset("AUTOPILOT_" + name for name in (
     "ACCOUNTING_INVALID ACTIVITY_UNKNOWN ARGS_CONFLICT ARTIFACT_MISSING BASE_PLUGINS_UNKNOWN CLOSE_CHANGED CLOSE_EXCEPTION "
     "CLOSE_INCOMPLETE CLOSE_INVALID CLOSE_UNCONFIGURED COMMAND_EXIT_INVALID COMMAND_INVALID COMMAND_OUTPUT_LIMIT "
     "EVIDENCE_INVALID FACTS_INVALID FILE_CHANGED FILE_UNSAFE FINAL GAME_UNKNOWN GATE_INVALID GUARD_MISSING "
@@ -4910,12 +5050,7 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
                     owned.j.artifacts.charge(4096)  # bounded optional output, reserved before product dispatch
                 except Exception as exc:
                     raise owned.j.seal(exc, completion_check=owned.completion) from exc
-            if observed_launch:
-                # Temporary row P24 (DELIV-13): Table P passed and the plan is frozen, but nothing may launch until S5a-4b wires the runtime
-                # stages and deletes this stop. No half-wired pipeline: no acquisition, no install, no launch.
-                stop = Stop("OBSERVED_LAUNCH_NOT_IMPLEMENTED")
-                raise owned.j.seal(stop, completion_check=owned.completion) from stop
-            owned.driver(**test_seams).run()
+            owned.driver(**test_seams).run()  # a run that passed Table P (P24) goes on through the pipeline into runtime-prepare, runtime and runtime-feedback
     except Exception as exc:
         if owned is None or not owned.closed or owned.result is None:
             stop = exc if isinstance(exc, Stop) else Stop(getattr(exc, "code", "AUTOPILOT_STAGE_EXCEPTION"))
@@ -5003,6 +5138,7 @@ class OwnedSession:
         self.run_lease = RunOwnership(self.p)
         self.j, self.lease, self.preflight_rel, self.ownership_rel = None, None, None, None
         self.started, self.closed = False, False
+        self.guard, self.recovery_guard = None, None  # S5a-4b: post-launch guard mode, and the exclusive recovery guard held through marker disposition
 
     def __enter__(self):
         if self.started or self.closed:
@@ -5080,6 +5216,8 @@ class OwnedSession:
         return doc
 
     def check(self):
+        if self.guard is not None:
+            return self.guard.verify()
         self.run_lease.verify()
         if self.lease is not None and self.lease.phase in ("held", "installing", "installed"):
             self.lease.check()  # includes p.check, then the target-folder observation
@@ -5090,6 +5228,8 @@ class OwnedSession:
         return {rel: self.lease.parents[str(self.p.target / rel)] for rel in sorted(self.lease.created_dirs)}
 
     def bindings(self):
+        if self.guard is not None:  # post-launch: the launch rewrote the instance; the policy, consent and plugin-slot bindings were checked before the marker
+            return
         autonomy = api.toolkit_sibling("autonomy")
         if (autonomy.load_policy(self.p.toolkit / autonomy.POLICY_PATH)[0] != self.p.policy[0]
                 or autonomy.load_consent(None)["consent_sha256"] != self.p.snapshot["consent_sha256"]
@@ -5111,12 +5251,32 @@ class OwnedSession:
     def completion(self):
         return self.j.protect(self.p, self.preflight_rel, final=True)
 
-    def driver(self, *, query_once=None, wait=None, runner=None, main=None):
+    def driver(self, *, query_once=None, wait=None, runner=None, main=None, native=None, producer_script=None):
         if self.j is None or self.ownership_rel is None or self.closed:
             raise Stop("AUTOPILOT_GUARD_MISSING")
         return DownloadsDriver(self.j, self.p.policy, self.p.game_data, before_mutation=self.before_mutation,
             owner_active=self.p.owner_active, completion_check=self.completion, bootstrap=self,
-            query_once=query_once, wait=wait, runner=runner, main=main)
+            query_once=query_once, wait=wait, runner=runner, main=main, native=native, producer_script=producer_script)
+
+    def enter_guard(self, root, marker):
+        """Post-launch guard mode (ASTRA-7) from the pending marker's write until the outcome is assessed: every cooperative guard of the journal, the stage wrapper,
+        the artifact store and this session is replaced by the guard's bounded read-only check."""
+        if self.guard is not None or self.j is None:
+            raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
+        self.guard = self.j.guard = PostLaunchGuard(self, root, marker)
+        return self.guard
+
+    def leave_guard(self):
+        self.guard = None
+        if self.j is not None:
+            self.j.guard = None
+
+    def release_runtime(self):
+        """End of the closure (or of the session): leave guard mode and release the recovery guard. An abrupt end releases it with the process."""
+        self.leave_guard()
+        held, self.recovery_guard = self.recovery_guard, None
+        if held is not None:
+            held.release()
 
     def admit(self, driver):
         # This exact in-memory bootstrap only. A token/path on its own is NOT a
@@ -5146,21 +5306,25 @@ class OwnedSession:
     def close(self, *, error=None):
         if self.closed:
             return
-        if self.durable_close and self.j is not None:
-            if self._closure_started:
-                raise Stop("AUTOPILOT_CLOSE_CHANGED")
-            self._closure_started = True
-            self.closure_error = error
-            self.result = RunClosure(self).finish(error=error)
+        try:
+            if self.durable_close and self.j is not None:
+                if self._closure_started:
+                    raise Stop("AUTOPILOT_CLOSE_CHANGED")
+                self._closure_started = True
+                self.closure_error = error
+                self.leave_guard()  # the closure observes with the ordinary guards; a recorded failure outranks what they find (RunClosure.outcome)
+                self.result = RunClosure(self).finish(error=error)
+                self.closed = True
+                return
+            # No PID reclamation or best-effort removal. A partial/foreign claim is
+            # retained; an error here blocks the caller from accepting a result.
+            if self.lease is not None and self.lease.phase in ("held", "installing", "installed"):
+                self.lease.release()
+            if self.run_lease.phase == "held":
+                self.run_lease.release()
             self.closed = True
-            return
-        # No PID reclamation or best-effort removal. A partial/foreign claim is
-        # retained; an error here blocks the caller from accepting a result.
-        if self.lease is not None and self.lease.phase in ("held", "installing", "installed"):
-            self.lease.release()
-        if self.run_lease.phase == "held":
-            self.run_lease.release()
-        self.closed = True
+        finally:
+            self.release_runtime()
 
     def __exit__(self, kind, value, tb):
         if kind is not None and not issubclass(kind, Exception):
@@ -5180,7 +5344,7 @@ class DownloadsDriver:
     No resume is provided. A test callback is not authorization. Re-entry refuses.
     """
     def __init__(self, journal, policy, game_data, *, before_mutation, owner_active,
-                 query_once=None, wait=None, runner=None, main=None, completion_check=None, bootstrap=None):
+                 query_once=None, wait=None, runner=None, main=None, completion_check=None, bootstrap=None, native=None, producer_script=None):
         if (not isinstance(journal, RunJournal) or not callable(before_mutation) or not callable(owner_active)
                 or completion_check is not None and not callable(completion_check)):
             raise Stop("AUTOPILOT_GUARD_MISSING")
@@ -5194,6 +5358,9 @@ class DownloadsDriver:
         self.adapter = NexusAdapter(self.a, query_once=query_once, wait=wait)
         self.runner, self.main, self.completion_check = runner, main, completion_check
         self.bootstrap = bootstrap
+        self.native, self.producer_script = native, producer_script  # S5a-4b test seams: the native session module, and the script a test substitutes for the producer
+
+    runtime_gate = None  # set by ObservedRuntime: the authorization check the wrapper of a runtime stage runs before the bindings
 
     def stage(self, name, operation, *, inputs=(), validate=None, expected_install=None):
         if self.bootstrap is not None:
@@ -5201,6 +5368,8 @@ class DownloadsDriver:
         evidence = None
         def guarded(prefix):
             nonlocal evidence
+            if name in RUNTIME_GATED and self.runtime_gate is not None:
+                self.runtime_gate()  # a policy or consent change before the marker is AUTONOMY_DISABLED (DG2), not the generic bindings mismatch
             if self.bootstrap is not None:
                 self.bootstrap.boundary()
             evidence = operation(prefix)
@@ -5210,8 +5379,13 @@ class DownloadsDriver:
         def postvalidate(out):
             if validate is not None:
                 validate(dict(out, evidence=evidence))
-        out = self.j.perform(name, guarded, inputs=inputs, validate=postvalidate,
-                             owner_active=self.owner_active, expected_install=expected_install, completion_check=self.completion_check)
+        try:
+            out = self.j.perform(name, guarded, inputs=inputs, validate=postvalidate,
+                                 owner_active=self.owner_active, expected_install=expected_install, completion_check=self.completion_check)
+        finally:
+            # Post-launch guard mode ends when the outcome is assessed: at the end of runtime-feedback, or when the runtime stage ended on its blocker row.
+            if self.bootstrap is not None and self.bootstrap.guard is not None and (name == "runtime-feedback" or self.j.state["terminal"] is not None):
+                self.bootstrap.leave_guard()
         return out, self.j.state["outcomes"][-1]["evidence"]
 
     def document(self, rel):
@@ -5240,6 +5414,7 @@ class DownloadsDriver:
         j, a = self.j, self.a
         target, runtime = self.inputs["target"], self.inputs["runtime"]
         captured_on, pins = j.state["captured_on"], self.policy[1]["owner_pins"]
+        launch = j.state["schema"] == RUN_SCHEMA_V3  # a run that asked for an observed launch: Table A at the audit row, then the runtime stages
         _, hw_command = self.stage("hardware", lambda prefix: planning_command(
             a, "hardware", ["--mo2", target], prefix, prefix + "/hardware.json", main=self.main))
         hardware_rel = self.document(hw_command)["artifact"]
@@ -5359,6 +5534,7 @@ class DownloadsDriver:
             trial = TrialStages(a, self.document(out["evidence"])["artifact"], hardware_rel, target, self.inputs["trial"],
                                 self.policy, before_mutation=self.before_mutation, owner_active=self.owner_active,
                                 game=self.game_data.parent)
+            trial.launch_follows = launch
         self.stage("plan", plan, inputs=[hardware_rel, resolution_rel, *plan_inputs], validate=selected)
         bound_inputs = [*trial.paths.values(), *[trial.sources + "/" + s["file"] for s in plan_sources]]
         _, acquired = self.stage("acquire", lambda prefix: trial.acquire(prefix, main=self.main)["outcome"], inputs=bound_inputs)
@@ -5370,11 +5546,18 @@ class DownloadsDriver:
                 return trial.install_trial(manifest_rel, prefix, main=self.main, observe_target=observe)["outcome"]
         _, installed = self.stage("install", install, inputs=[*bound_inputs, manifest_rel], expected_install=trial.install)
         receipt_rel = self.document(installed)["artifact"]
-        audited, _ = self.stage("audit", lambda prefix: trial.audit(receipt_rel, prefix, main=self.main)["outcome"],
-                                inputs=[*bound_inputs, manifest_rel, receipt_rel])
-        return {"terminal": audited["terminal"], "exit": TERMINAL_EXITS[audited["terminal"]],
-                "plan": trial.paths["plan"], "manifest": manifest_rel, "receipt": receipt_rel,
-                "intake": intake_rel, "resolution": resolution_rel}
+        def audit(prefix):
+            started = time.monotonic()
+            outcome = trial.audit(receipt_rel, prefix, main=self.main)["outcome"]
+            if launch:  # the pre-audit budget of the producer is derived from this measurement (Table DG, rows DG5 and DG6)
+                a.json(prefix + "/" + AUDIT_TIMING_NAME, {"elapsed_ms": max(1, int((time.monotonic() - started) * 1000))}, "audit")
+            return outcome
+        audited, audited_rel = self.stage("audit", audit, inputs=[*bound_inputs, manifest_rel, receipt_rel])
+        done = {"plan": trial.paths["plan"], "manifest": manifest_rel, "receipt": receipt_rel, "intake": intake_rel, "resolution": resolution_rel}
+        if launch and audited["terminal"] is None:  # A-3 / A-4: launchable, so the run goes on
+            final = ObservedRuntime(self, trial, audited, audited_rel, receipt_rel).run()
+            return dict(done, terminal=final["terminal"], exit=TERMINAL_EXITS[final["terminal"]])
+        return dict(done, terminal=audited["terminal"], exit=TERMINAL_EXITS[audited["terminal"]])
 
 
 # ---------------------------------------------------------------- S5a-3: launch snapshot, restore engine, recovery guard, binding validator
@@ -5474,8 +5657,8 @@ def marker_from_plan(raw):
 def runtime_outcome_problem(doc):
     """The fixed code of the first defect of a runtime outcome document (S5a-4b writes it; recovery validates it), else None."""
     try:
-        if (not isinstance(doc, dict) or set(doc) != {"schema", "launch_plan_sha256", "marker_descriptor", "session", "pre_restore", "marker_disposition",
-                                                      "restore_record_sha256", "facts", "reasons", "codes", "paths"} or doc["schema"] != OUTCOME_SCHEMA):
+        base = {"schema", "launch_plan_sha256", "marker_descriptor", "session", "pre_restore", "marker_disposition", "restore_record_sha256", "facts", "reasons", "codes", "paths"}
+        if (not isinstance(doc, dict) or set(doc) not in (base, base | {"alarm", "alarm_codes"}) or doc["schema"] != OUTCOME_SCHEMA):  # alarm and alarm_codes: S5a-4b writes both
             return "OUTCOME_SHAPE"
         pre, facts, desc = doc["pre_restore"], doc["facts"], doc["marker_descriptor"]
         if (not _hex_ok(doc["launch_plan_sha256"]) or not isinstance(doc["session"], str) or not SESSION_RE.fullmatch(doc["session"])
@@ -5487,9 +5670,11 @@ def runtime_outcome_problem(doc):
                 or (doc["marker_disposition"] == "RETAINED") != (doc["restore_record_sha256"] is None)
                 or doc["restore_record_sha256"] is not None and not _hex_ok(doc["restore_record_sha256"])):
             return "OUTCOME_FIELDS"
-        for key, limit in (("reasons", 64), ("codes", 64), ("paths", 256)):
+        for key, limit in (("reasons", 64), ("codes", 64), ("paths", 256), *((("alarm_codes", 64),) if "alarm" in doc else ())):
             if not isinstance(doc[key], list) or len(doc[key]) > limit or any(not isinstance(v, str) or len(v) > 1024 for v in doc[key]):
                 return "OUTCOME_LISTS"
+        if "alarm" in doc and (type(doc["alarm"]) is not bool or doc["alarm"] != (doc["alarm"] or bool(doc["alarm_codes"])) or not set(doc["alarm_codes"]) <= set(RUNTIME_ALARM_CODES)):
+            return "OUTCOME_FIELDS"
     except (KeyError, TypeError):
         return "OUTCOME_SHAPE"
     return None
@@ -6296,3 +6481,796 @@ def outside_changes(before, after):
     changed = [f"inis:{k}" for k in sorted(set(before["inis"]) | set(after["inis"])) if before["inis"].get(k) != after["inis"].get(k)]
     changed += [f"registry:{k}" for k in sorted(set(before["registry"]) | set(after["registry"])) if before["registry"].get(k) != after["registry"].get(k)]
     return changed + [k for k in ("names", "modorganizer") if before[k] != after[k]]
+
+
+# ---------------------------------------------------------------- S5a-4b: the runtime stages of an observed launch (OFF: only run_downloads(observed_launch=True) reaches them)
+# After a launchable audit (Table A) the driver runs three stages. runtime-prepare (Table DG) freezes everything the launch needs, with normal guards and no mutation of the
+# instance. runtime acquires the owned job, writes the pending marker (the first mutation; post-launch guard mode begins), pins the inputs, runs the producer, tears the job
+# down and classifies the evidence READ-ONLY (Tables N and R, then Table F): only a clean outcome (CLEAN_OUTCOMES) reaches the automatic restore (Table S); every blocker keeps
+# the marker, writes nothing to the instance and publishes its evidence (ASTRA-5). runtime-feedback re-derives Table F and merges the recorded STOP, owner and deadline
+# facts (4.6). The cooperative guards (STOP, owner activity, the stage deadline) are facts, not exceptions, from the marker's write until the outcome is assessed (ASTRA-7).
+
+def runtime_environment(p):
+    """The environment overrides of the producer (plan 2.1): the dedicated instance, its marker root (F-2b-1, so --verify-launch-marker finds it) and the idle threshold."""
+    return {"MODOPS_MO2_ROOT": str(p.target), "MODOPS_GAME_DATA": str(p.game_data), "MODOPS_EVIDENCE": str(p.run), "MODOPS_LOCAL_SETTINGS": str(api.LOCAL_SETTINGS),
+            "MODOPS_FORMAL_SAVES_BASELINE": str(p.formal.path), "MODOPS_PYTHON": str(sys.executable), "PSModulePath": None, "PYTHONUTF8": "1",
+            "PYTHONIOENCODING": "utf-8", "MODOPS_QA_IDLE_S": "600", "MODOPS_AUTOPILOT_MO2_ROOT": str(p.target)}
+
+
+def instance_line(root):
+    """The instance root the MO2 log names (INSTANCE_LOG_PATTERN, measured by S5a-3m), or None: no pattern, no log, no match or two different matches."""
+    if INSTANCE_LOG_PATTERN is None:
+        return None
+    try:
+        text = api._dedicated_plain_file(Path(root) / "logs" / "mo_interface.log", 4 << 20).decode("utf-8", "replace")
+    except (OSError, ValueError, api.ModopsError):
+        return None
+    found = {m.group("root") for m in map(INSTANCE_LOG_PATTERN.search, text.splitlines()) if m}
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def runtime_row(row, *, code=None, reasons=(), codes=(), paths=(), alarm=False, **more):
+    """One classified row as a dict: the table, the fixed terminal, code and exit, and the variable evidence (a clean row is one of CLEAN_OUTCOMES)."""
+    terminal, row_code, exit_code = RUNTIME_ROWS[row]
+    code = code or row_code
+    out = {"table": "DG" if row.startswith("DG") else row[0], "row": row, "terminal": terminal, "code": code, "exit": exit_code,
+           "reasons": list(reasons), "codes": list(codes), "paths": list(paths), "alarm": alarm or code in RUNTIME_ALARM_CODES}
+    out["clean"] = (row, terminal, code) in CLEAN_OUTCOMES  # the very key LaunchRestore.pre_restore_row reads
+    out.update(more)
+    return out
+
+
+def f_row(name, *, reasons=(), codes=(), paths=()):
+    """A blocker of Table F's own constants (its terminal, code and alarm) for a result that ran no game but carries facts a clean DEFER must not carry."""
+    terminal, code, _, alarm, why = api.TF_ASSESS_TABLE[name]
+    return {"table": "F", "row": name, "terminal": terminal, "code": code, "exit": api.TF_ASSESS_EXITS[terminal], "clean": False,
+            "alarm": bool(alarm) or code in RUNTIME_ALARM_CODES, "reasons": [why, *reasons], "codes": list(codes), "paths": list(paths)}
+
+
+STARTUP_OBSERVATION_KEYS = ("exited_after_s", "exit_code", "dialog_blocked_s", "target_capture_error", "owner_input_at_s")  # written only by the observation loop of a game that ran
+STARTUP_PARTITION_KEYS = ("remaining", "remaining_owned", "remaining_foreign", "remaining_unknown")  # one statement each of the finally block, `:875` and `:880`
+STARTUP_REQUIRED_KEYS = ("game_stop", "game_exit_code", "steam_in_job", "crash_logs", "vision", "stray_save_files_moved")  # the other keys the finally block always writes
+STARTUP_IDENTITY_FILES = ("launch-identity.json", "launch-identity.json.game.json")  # written by Start-QaGame after the point where it throws
+
+
+def startup_shape_problems(result, names):
+    """The ways a startup refusal differs from the shape the producer writes (see not_started_blocker): a lifecycle error, an observation key, a dialog, a missing key the
+    finally block always writes, a game that was stopped or has an exit code, a vision other than the one `:913` computes, a launch identity file in the manifest."""
+    problems = []
+    if result.get("lifecycle_errors"):
+        problems.append("LIFECYCLE_ERRORS")
+    problems += [f"KEY:{key}" for key in STARTUP_OBSERVATION_KEYS if key in result]
+    if result.get("dialogs"):
+        problems.append("DIALOGS")
+    problems += [f"MISSING:{key}" for key in STARTUP_REQUIRED_KEYS if key not in result]
+    if "formal_saves_after" in result and "formal_root_new_files" not in result:
+        problems.append("MISSING:formal_root_new_files")
+    if "game_stop" in result and result["game_stop"] != "exited":
+        problems.append("GAME_STOP")
+    if result.get("game_exit_code") is not None:
+        problems.append("GAME_EXIT_CODE")
+    if "vision" in result and result["vision"] != ("LIFECYCLE_INCOMPLETE" if result.get("lifecycle_errors") or result.get("remaining") else "UNAVAILABLE"):
+        problems.append("VISION")
+    problems += [f"FILE:{name}" for name in STARTUP_IDENTITY_FILES if name in names]
+    return problems
+
+
+def not_started_blocker(result, captured, omitted, refused, names):
+    """Every fact a result that ran no game carries that a clean DEFER (R7, R8) must not carry, as ONE classified blocker row, or None when it is clean. The facts are
+    collected in the order of Table F (F1, F1b, F2, F3, F4 / F5, F7b) and then R11 for a shape the producer never writes there. The first fact held is the row (its table, row,
+    terminal, code and exit); the alarm is the OR over every held row (Table F's flag, or the code is an alarm code), as tf_assess_automated.finish does; `codes` gains the code of
+    every other held row, `reasons` lists them all and `paths` holds the crash dumps and then the trial changes, whichever row wins, so that a formal-save fact never hides a crash.
+    `captured` are the read-only facts of the capture, `omitted` the files it left out, `refused` a startup refusal (a started-form result with startup_refusal and no game
+    process), `names` the files the evidence manifest lists.
+
+    The real shape of a startup refusal (scripts/runtime/Invoke-QaLaunch.ps1, Invoke-QaAutomatedLaunch, with SkyrimQa.ps1; the line numbers are Invoke-QaLaunch.ps1's unless a file
+    is named): Start-QaGame throws 'MO2 or the game is already
+    running' (SkyrimQa.ps1:498) before any game object exists and before it writes launch-identity.json or launch-identity.json.game.json (SkyrimQa.ps1:529, :546), the catch sets
+    startup_refusal (:863), and the finally block runs Stop-QaGame $null (:875). That closes nothing (it has no process object) and reports EVERY running ModOrganizer, SkyrimSE and
+    skse64_loader process by name (SkyrimQa.ps1:621), so `remaining` holds the owner's own process (label name:pid); Get-QaGuardedRemaining partitions the census into
+    remaining_owned, remaining_foreign and remaining_unknown with the same labels (:880), game_stop is 'exited' and game_exit_code null (:876), and the block then always writes
+    steam_in_job (:882), stray_save_files_moved (:883), the formal postflight (:893-894 or the reason, :890 / :900), crash_logs (:911) and vision (:913: LIFECYCLE_INCOMPLETE when a
+    lifecycle error or a remainder exists, otherwise UNAVAILABLE). No pid, no verdict and none of the observation keys exist. A foreign-only remainder is therefore the owner's,
+    not the launch's: clean when `remaining` equals `remaining_foreign` as a set (also when both are empty, and a foreign set beside an empty remainder is not that); an owned
+    entry is F5; an unknown one, an entry the partition does not explain, a partition of which any of the four keys is absent or not a list, or a foreign set that is not the
+    remainder is F4 (membership unproven)."""
+    dumps, trial = captured["crash_dumps"], captured["trial_changes"]
+    held = []
+    if refused:
+        after = result.get("formal_saves_after")
+        if result.get("formal_root_new_files") or (after is not None and after.get("pass") is not True):
+            held.append(("F1", "THE_STARTUP_REFUSAL_CARRIES_IT"))  # a proven change comes before an unverifiable state
+        if "formal_unverified_reason" in result or after is None:
+            held.append(("F1b", "THE_STARTUP_REFUSAL_CARRIES_IT"))
+    if dumps or omitted or (refused and result.get("crash_logs")):  # ASTRA-5: crash facts (or files the capture left out) outrank every not-started row
+        held.append(("F2", "CRASH_DUMPS_AFTER_A_LAUNCH_THAT_RAN_NO_GAME" if dumps else "CAPTURE_LEFT_FILES_OUT" if omitted else "CRASH_LOG_IN_A_STARTUP_REFUSAL"))
+    if refused:
+        if result.get("steam_in_job"):
+            held.append(("F3", "THE_STARTUP_REFUSAL_CARRIES_IT"))
+        parts = [result.get(key) for key in STARTUP_PARTITION_KEYS]
+        if any(type(part) is not list for part in parts):  # the producer writes the four keys on every refusal: a partition that is incomplete proves nothing
+            held.append(("F4", "THE_PARTITION_IS_INCOMPLETE"))
+        else:
+            remaining, owned, foreign, unknown = parts
+            if unknown or set(remaining) - set(owned) - set(foreign):
+                held.append(("F4", "THE_MEMBERSHIP_OF_A_REMAINING_PROCESS_IS_UNPROVEN"))
+            elif owned:
+                held.append(("F5", "A_PROCESS_OF_THE_LAUNCH_REMAINS"))
+            elif set(remaining) != set(foreign):
+                held.append(("F4", "THE_FOREIGN_SET_IS_NOT_THE_REMAINDER"))
+    if trial:  # the trial profile changed while nothing was started (F7b, as for a started launch)
+        held.append(("F7b", "TRIAL_CHANGES_WHILE_NOTHING_STARTED"))
+    problems = startup_shape_problems(result, names) if refused else []
+    if problems:
+        held.append(("R11", "A_STARTUP_REFUSAL_OF_A_SHAPE_THE_PRODUCER_DOES_NOT_WRITE_THERE:" + ",".join(problems)))
+    if not held:
+        return None
+    code_of = lambda name: "RUNTIME_OUTCOME_UNLISTED" if name == "R11" else api.TF_ASSESS_TABLE[name][1]
+    first = held[0][0]
+    codes = []
+    for name, _ in held[1:]:
+        if code_of(name) != code_of(first) and code_of(name) not in codes:
+            codes.append(code_of(name))
+    alarm = any(name != "R11" and (api.TF_ASSESS_TABLE[name][3] or code_of(name) in RUNTIME_ALARM_CODES) for name, _ in held)
+    reasons, paths = [f"{name}: {why}" for name, why in held], [*dumps[:64], *trial[:64]]
+    out = f_row(first, reasons=reasons, codes=codes, paths=paths) if first != "R11" else runtime_row("R11", reasons=reasons, codes=codes, paths=paths)
+    out["alarm"] = alarm or out["alarm"]
+    return out
+
+
+def read_plain_bytes(path, limit):
+    """The bytes of a plain single-link file of at most `limit` bytes (Stop for an unsafe one, ValueError for an oversized or shifting one)."""
+    st = plain_file(path)
+    if st.st_size > limit:
+        raise ValueError("file over its limit")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) != st.st_size:
+        raise ValueError("file changed while it was read")
+    return data
+
+
+def runtime_prepared_check(artifacts, doc, rel):
+    """The closed runtime-prepared document and every file it names: the plan, the snapshot, the rows and the launch inputs agree (ValueError otherwise)."""
+    syn = api.toolkit_sibling("autonomy_synth")
+    syn.obj(doc, ("schema", "profile", "iid", "session", "reserve", "files"))
+    prefix = rel.rsplit("/", 1)[0]
+    names = {"launch_inputs": "launch-inputs.json", "rows": "rows.json", "bundle": "snapshot-bundle.bin", "manifest": "snapshot-manifest.json", "plan": "launch-plan.json"}
+    syn.obj(doc["files"], tuple(names))
+    if (doc["schema"] != PREPARED_SCHEMA or not isinstance(doc["profile"], str) or not doc["profile"] or not re.fullmatch(r"[0-9a-f]{12}", str(doc["iid"]))
+            or not SESSION_RE.fullmatch(str(doc["session"])) or type(doc["reserve"]) is not int or not 0 < doc["reserve"] <= 1 << 34
+            or doc["files"] != {key: f"{prefix}/{name}" for key, name in names.items()} or not PLAN_PATH.fullmatch(doc["files"]["plan"])):
+        raise ValueError("prepared document")
+    raw = {key: artifacts.read(path) for key, path in doc["files"].items()}
+    plan, manifest = _decode(raw["plan"]), _decode(raw["manifest"])
+    if (launch_plan_problem(plan) is not None or plan["session"] != doc["session"] or LaunchRestore.manifest_problem(manifest, raw["bundle"]) is not None
+            or digest(canonical(manifest)) != plan["snapshot"]["manifest_sha256"] or manifest["bundle_sha256"] != plan["snapshot"]["bundle_sha256"]
+            or manifest["rows_sha256"] != plan["rows_sha256"] or digest(raw["rows"]) != plan["rows_sha256"] or digest(raw["launch_inputs"]) != plan["launch_inputs_sha256"]
+            or plan["marker_descriptor"]["root_id"] != manifest["root_id"] or api.qa_automated_inputs_problem(_decode(raw["launch_inputs"])) is not None):
+        raise ValueError("prepared files")
+
+
+def runtime_outcome_check(artifacts, doc, rel):
+    """A runtime outcome document that ends the runtime stage non-terminal (LAUNCH_RECORDED): the pre-restore row is a clean launch row (F6, F9), the marker was removed
+    after a verified restore and the restore record, the launch plan and Table F's document are the listed bytes (ValueError otherwise)."""
+    if runtime_outcome_problem(doc) is not None or "alarm" not in doc or doc["alarm"] is not False or doc["alarm_codes"] != []:
+        raise ValueError("runtime outcome")
+    pre, prefix = doc["pre_restore"], rel.rsplit("/", 1)[0]
+    runtime_facts(doc["facts"])
+    if (pre["table"], pre["row"]) not in (("F", "F6"), ("F", "F9")) or doc["marker_disposition"] != "REMOVED_AFTER_VERIFIED_RESTORE":
+        raise ValueError("runtime outcome row")
+    record = artifacts.read(prefix + "/restore-record.json")
+    if digest(record) != doc["restore_record_sha256"] or LaunchRestore.record_problem(_decode(record)) is not None:
+        raise ValueError("restore record")
+    plans = [r for r in artifacts.files if r["sha256"] == doc["launch_plan_sha256"] and PLAN_PATH.fullmatch(r["path"])]
+    if len(plans) != 1:
+        raise ValueError("launch plan")
+    plan = _decode(artifacts.read(plans[0]["path"]))
+    if launch_plan_problem(plan) is not None or plan["marker_descriptor"] != doc["marker_descriptor"] or plan["session"] != doc["session"]:
+        raise ValueError("launch plan binding")
+    table = _decode(artifacts.read(prefix + "/table-f.json"))
+    if (table.get("table"), table.get("row"), table.get("code"), table.get("clean")) != ("F", pre["row"], pre["code"], True):
+        raise ValueError("table F document")
+
+
+def runtime_feedback_check(artifacts, doc, rel):
+    """The runtime-feedback document: Table F evaluated again equals the pre-restore document byte for byte, the facts only grow, and the merged row is the one section
+    4.6 derives. Returns the merged row for TRIAL_CODE_SIGNALS_ONLY and raises the Stop of every other (ValueError for a document that is not exactly that)."""
+    syn = api.toolkit_sibling("autonomy_synth")
+    syn.obj(doc, ("schema", "runtime_outcome", "table_f", "table_f_again", "facts", "merged"))
+    if doc["schema"] != FEEDBACK_SCHEMA:
+        raise ValueError("feedback schema")
+    raw = {}
+    for key in ("runtime_outcome", "table_f", "table_f_again"):
+        syn.obj(doc[key], ("path", "sha256"))
+        raw[key] = artifacts.read(doc[key]["path"])
+        if digest(raw[key]) != doc[key]["sha256"]:
+            raise ValueError("feedback binding")
+    outcome = _decode(raw["runtime_outcome"])
+    runtime_outcome_check(artifacts, outcome, doc["runtime_outcome"]["path"])
+    first, facts = _decode(raw["table_f"]), runtime_facts(doc["facts"])
+    pre = outcome["pre_restore"]
+    if (raw["table_f"] != raw["table_f_again"] or canonical(first) != raw["table_f"] or (first["table"], first["row"], first["code"]) != (pre["table"], pre["row"], pre["code"])
+            or any(outcome["facts"][k] and not facts[k] for k in facts)):
+        raise ValueError("table F evaluated again")
+    terminal, code, exit_code, details = runtime_merge(first["terminal"], first["code"], facts, artifacts.caps["stage_wall_seconds"])
+    merged = {"terminal": terminal, "code": code, "exit": exit_code, "details": details}
+    if doc["merged"] != merged:
+        raise ValueError("merged row")
+    if terminal == "TRIAL_CODE_SIGNALS_ONLY":
+        return merged
+    if terminal == "CAP_REACHED":
+        raise cap_reached(details["bound"], details["limit"])
+    raise Stop(code, terminal, exit_code)
+
+
+class PostLaunchGuard:
+    """Post-launch guard mode (ASTRA-7), from the pending marker's write until the outcome is assessed. verify() is post_launch_check(): the run claim, the target lock,
+    the run.json head and the marker while it exists, or, after its verified removal, the durable restore record and the marker's absence. It is the only guard that
+    RunJournal.check, OwnedSession.check/boundary/bindings and every artifact write consult meanwhile; STOP, owner activity and the stage deadline never raise here, they
+    are recorded as facts (observe) and merged by precedence (runtime_merge). Only ownership and journal integrity raise."""
+
+    def __init__(self, owned, root, marker):
+        self.o, self.root, self.marker, self.restore = owned, Path(root), marker, None
+        self.facts = {"stop_seen": False, "owner_seen": False, "deadline_exceeded": False}
+
+    def verify(self):
+        o, j = self.o, self.o.j
+        o.run_lease.verify()
+        if o.lease is not None:
+            o.lease.verify_lock()
+        try:
+            head = _read_created(j.root / "run.json", RUN_LIMIT)
+        except (OSError, Stop):
+            raise Stop("AUTOPILOT_RUN_CHANGED") from None
+        if j._head is None or head != j._head:
+            raise Stop("AUTOPILOT_RUN_CHANGED")
+        if self.restore is None:
+            if LaunchRestore.read_marker(self.root) != self.marker:
+                raise Stop("RUNTIME_MARKER_INVALID")
+        else:
+            if api.ni_lookup(self.root.joinpath(*api.LAUNCH_RESTORE_PENDING)) != "absent":
+                raise Stop("RUNTIME_MARKER_INVALID")
+            record = j.artifacts.read(self.restore["rel"])
+            if digest(record) != self.restore["sha256"] or LaunchRestore.record_problem(_decode(record)) is not None:
+                raise Stop("AUTOPILOT_FILE_CHANGED")
+        if j._deadline is not None and time.monotonic() > j._deadline:
+            self.facts["deadline_exceeded"] = True
+
+    def observe(self, *, owners=False):
+        """Record, never raise: a STOP (also an uninspectable control), owner activity (asked for only when no process of the launch can remain) and the deadline."""
+        p, j = self.o.p, self.o.j
+        try:
+            check_stops(p.run, p.launcher_stop)
+        except Exception:
+            self.facts["stop_seen"] = True
+        if owners:
+            try:
+                if p.owner_active(final=True):
+                    self.facts["owner_seen"] = True
+            except Exception:
+                self.facts["owner_seen"] = True
+        if j._deadline is not None and time.monotonic() > j._deadline:
+            self.facts["deadline_exceeded"] = True
+        return dict(self.facts)
+
+
+class ObservedRuntime:
+    """runtime-prepare, runtime and runtime-feedback of one run (the three stages of PLAN-S5a-R4 section 4)."""
+
+    def __init__(self, driver, trial, audited, audited_rel, receipt_rel):
+        owned = driver.bootstrap
+        if not isinstance(owned, OwnedSession) or owned.lease is None or owned.j is not driver.j or declared_request(owned.p) is None or owned.lease.bound is None:
+            raise Stop("AUTOPILOT_GUARD_MISSING")
+        self.d, self.o, self.p, self.j, self.a, self.trial = driver, owned, owned.p, driver.j, driver.a, trial
+        self.audited, self.audited_rel, self.receipt_rel = audited, audited_rel, receipt_rel
+        self.profile, self.iid = owned.lease.bound["profile"], owned.lease.bound["install_id"]
+        self.native = driver.native or api.toolkit_sibling("trial_qa_native")
+        driver.runtime_gate = self.fresh_status
+        self.census = lambda: guarded_census()  # looked up at call time: the process census is a seam of the tests
+        self.prepared_rel = self.launched_rel = None
+
+    def run(self):
+        d, t = self.d, self.trial
+        sources = [f"{t.sources}/{row['file']}" for row in _decode(self.a.read(t.paths["facts"]))["sources"]]
+        _, self.prepared_rel = d.stage("runtime-prepare", self.prepare, inputs=[*t.paths.values(), *sources, self.receipt_rel, self.audited_rel])
+        plan_rel = self.prepared_rel.rsplit("/", 1)[0] + "/launch-plan.json"
+        _, self.launched_rel = d.stage("runtime", self.launch, inputs=[self.prepared_rel, plan_rel])
+        prefix = self.launched_rel.rsplit("/", 1)[0]
+        final, _ = d.stage("runtime-feedback", self.feedback, inputs=[self.launched_rel, prefix + "/table-f.json", prefix + "/captured.json"])
+        return final
+
+    # ---- shared pieces
+    def reason(self, prefix, row, *, reasons=(), codes=(), paths=(), details=None, code=None):
+        """The Stop of one outcome-table row; the variable reasons go into a listed document the failed row binds as its evidence."""
+        stop = runtime_stop(row, details=details, code=code)
+        try:
+            rel = prefix + "/runtime-reason.json"
+            self.a.json(rel, {"schema": REASON_SCHEMA, "row": row, "code": stop.code, "reasons": [str(r)[:300] for r in list(reasons)[:64]],
+                              "codes": [str(c)[:64] for c in list(codes)[:64]], "paths": [str(x)[:1024] for x in list(paths)[:256]]}, prefix.split("/")[-1].split("-", 1)[1])
+            stop.evidence = rel
+        except Exception:
+            stop.evidence = None
+        return stop
+
+    def fresh_status(self):
+        """DG2 / step 1: observed_launch is honoured now and the policy, consent and exemption rule are the ones this run was created with."""
+        status = api.toolkit_sibling("autonomy").status()
+        state = status.get("code_paths", {}).get("observed_launch", {}) if isinstance(status, dict) else {}
+        try:
+            rule_ok = (self.p.policy[1].get("observed_launch_exemption_rule_sha256") == api.EXEMPTION_RULE_SHA256
+                       and api.exemption_rule_digest(self.p.toolkit) == api.EXEMPTION_RULE_SHA256)
+        except (OSError, ValueError):
+            rule_ok = False
+        if (not isinstance(status, dict) or status.get("policy_sha256") != self.j.state["policy_sha256"] or status.get("consent_sha256") != self.j.state["consent_sha256"]
+                or not isinstance(state, dict) or state.get("honoured") is not True or not rule_ok):
+            raise runtime_stop("DG2", details={"observed_launch": str(state.get("reason", "MISSING")) if isinstance(state, dict) else "MISSING"})
+
+    def audit_elapsed(self, prefix):
+        rel = self.audited_rel.rsplit("/", 1)[0] + "/" + AUDIT_TIMING_NAME
+        if self.a.record(rel) is None:
+            raise self.reason(prefix, "DG5", reasons=["AUDIT_TIMING_MISSING"])
+        doc = _decode(self.a.read(rel))
+        if not isinstance(doc, dict) or set(doc) != {"elapsed_ms"} or type(doc["elapsed_ms"]) is not int or not 0 < doc["elapsed_ms"] <= 86400000:
+            raise self.reason(prefix, "DG5", reasons=["AUDIT_TIMING_INVALID"])
+        return doc["elapsed_ms"]
+
+    def command(self, inputs_path, out_dir):
+        p = self.p
+        script = self.d.producer_script or p.toolkit / "scripts" / "runtime" / "Invoke-QaLaunch.ps1"
+        shell = Path(api.WINDOWS_DIR) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        argv = [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-ProfileName", self.profile, "-OutDir", str(out_dir),
+                "-FormalSavesBaseline", str(p.formal.path), "-TrialReceipt", str(self.trial.install["path"]), "-TrialAutomatedInputs", str(inputs_path),
+                "-PreauditTimeoutSec", str(PREAUDIT_SECONDS), "-ObserveSec", "120", "-NoVision", "-KeepLogs"]
+        return argv, runtime_environment(p)
+
+    def launch_inputs(self):
+        """The pinned modops.qa-trial-automated-inputs.v1 the producer re-reads (plan 2.2), built from this run's own listed evidence."""
+        a, p, t = self.a, self.p, self.trial
+        row = lambda rel: {"path": str(a.path(rel)), "bytes": a.record(rel)["bytes"], "sha256": a.record(rel)["sha256"]}
+        files = [{"name": s["file"], "bytes": len(a.read(f"{t.sources}/{s['file']}")), "sha256": s["sha256"]} for s in _decode(a.read(t.paths["facts"]))["sources"]]
+        report = _decode(a.read(_decode(a.read(self.audited_rel))["report"]))
+        plan = p.runtime_plan
+        ded = plan["dedicated"]
+        doc = {"schema": api.QA_AUTOMATED_INPUTS_SCHEMA, "plan": row(t.paths["plan"]), "candidates": row(t.paths["candidates"]), "request": row(t.paths["request"]),
+               "facts": row(t.paths["facts"]),
+               "sources": {"dir": str(a.path(t.sources + "/anchor").parent), "listing_sha256": api.qa_automated_listing_sha256(files), "files": sorted(files, key=lambda f: f["name"])},
+               "audit": {"report_sha256": self.audited["report_sha256"], "verdict": self.audited["launch_gate"]["verdict"],
+                         "findings": [{"code": c, "severity": s} for c, s in sorted({(f["code"], f["severity"]) for f in report["findings"]})],
+                         "human_codes": sorted({h["code"] for h in report["human_actions"]})},
+               "dedicated": {k: ded[k] for k in ("root", "root_id", "marker_sha256", "program_sha256", "real_instance")},
+               "exempt": copy.deepcopy(plan["exempt"]), "rule_sha256": plan["rule_sha256"], "game_data": str(p.game_data), "mo2_ini": dict(plan["mo2_ini"]),
+               "portable_sha256": ded["portable_sha256"], "mo2_exe_sha256": digest(api._dedicated_plain_file(p.target / "ModOrganizer.exe", 1 << 28)),
+               "autonomy": {"policy_sha256": digest(p.policy[0]), "consent_sha256": p.snapshot["consent_sha256"], "rule_sha256": plan["rule_sha256"]}}
+        if api.qa_automated_inputs_problem(doc) is not None or len(canonical(doc)) > 262144:
+            raise Stop("RUNTIME_INPUTS_INVALID")
+        return doc
+
+    # ---- runtime-prepare (Table DG)
+    def prepare(self, prefix):
+        p, o, j, a, t = self.p, self.o, self.j, self.a, self.trial
+        p.tick()  # DG1: a stop request is a clean STOPPED (the guards of begin() ran already)
+        self.fresh_status()  # DG2
+        if p.owner_active():
+            raise self.reason(prefix, "DG3", reasons=["OWNER_ACTIVE"])
+        if not steam_alive():
+            raise self.reason(prefix, "DG4", reasons=["STEAM_NOT_RUNNING"])
+        if session_locked():
+            raise self.reason(prefix, "DG4b", reasons=["SESSION_LOCKED"])
+        elapsed = self.audit_elapsed(prefix)  # DG5
+        if elapsed / 1000 * 1.5 + 60 > PREAUDIT_SECONDS:  # DG6
+            raise self.reason(prefix, "DG6", reasons=[f"AUDIT_ELAPSED_MS_{elapsed}"], details={"bound": "preaudit_seconds", "limit": PREAUDIT_SECONDS})
+        session = os.urandom(16).hex()
+        out_dir = a.path(f"work/stages/{j.state['active']['sequence'] + 1:05d}-runtime/trial-launch-{session}", mkdir=True)  # the runtime stage follows this one
+        inputs_path = a.path(prefix + "/launch-inputs.json", mkdir=True)
+        argv, env = self.command(inputs_path, out_dir)
+        size = environment_estimate(os.environ, {k: v for k, v in {**env, **self.native.contract_environment(session)}.items() if v is not None})  # DG7
+        if size > RUNTIME_ENVIRONMENT_LIMIT:
+            raise self.reason(prefix, "DG7", reasons=[f"ENVIRONMENT_BLOCK_{size}"])
+        again, refusal = observed_launch_table(p, trial=self.profile)  # DG8: Table P again (P3-P20, this run's own trial left out) must equal the plan frozen at preflight
+        if refusal is not None or again != PreflightEvidence.read(a, o.preflight_rel, RUN_SCHEMA_V3)["runtime_plan"]:
+            row = refusal or {"row": "P?", "reason": "the frozen runtime plan differs", "codes": [], "paths": []}
+            raise self.reason(prefix, "DG8", reasons=[f"{row['row']}: {row['reason']}"], codes=row["codes"], paths=row["paths"])
+        receipt_raw = a.read(self.receipt_rel)
+        problem = api.seed_ini_launch_problem(_decode(receipt_raw), self.audited["document"], p.target / "profiles" / self.profile)  # DG8b
+        if problem is not None:
+            raise self.reason(prefix, "DG8b", reasons=[problem], codes=[problem])
+        p.target_activity(o.lease)  # DG9: nothing but this run's own trial differs from the preimage
+        scan = LaunchRestore.observe(p.target, p.tick, p.activity_scope(o.lease))
+        if {k: scan[k] for k in ("schema", "sha256", "entries", "bytes")} != p.target_observation:
+            raise self.reason(prefix, "DG9", reasons=["ROWS_DIFFER_FROM_PREIMAGE"])
+        o.before_mutation()  # DG10: the formal saves are proven (a safety fact on failure)
+        rows_raw = canonical(scan["rows"])  # DG11: everything the launch needs, written once
+        bundle, manifest = LaunchRestore.snapshot(p.target, scan["rows"], p.target_observation, p.tick,
+                                                  trial=LaunchRestore.trial_observation(p.target, self.profile, self.iid, p.tick))
+        manifest_raw, inputs_raw = canonical(manifest), canonical(self.launch_inputs())
+        a.put(prefix + "/rows.json", rows_raw, "runtime-prepare")
+        a.put(prefix + "/snapshot-bundle.bin", bundle, "runtime-prepare")
+        a.put(prefix + "/snapshot-manifest.json", manifest_raw, "runtime-prepare")
+        a.put(prefix + "/launch-inputs.json", inputs_raw, "runtime-prepare")
+        pins = [{"path": str(p.formal.path), "sha256": digest(p.formal.raw), "bytes": len(p.formal.raw)},
+                {"path": str(t.install["path"]), "sha256": digest(receipt_raw), "bytes": len(receipt_raw)},
+                {"path": str(inputs_path), "sha256": digest(inputs_raw), "bytes": len(inputs_raw)}]
+        a.put(prefix + "/launch-plan.json", build_launch_plan(run=p.run, root_id=manifest["root_id"], session=session, argv=argv, env=env, out_dir=str(out_dir),
+                                                              bundle_sha256=manifest["bundle_sha256"], manifest_sha256=digest(manifest_raw), rows_sha256=digest(rows_raw),
+                                                              launch_inputs_sha256=digest(inputs_raw), pins=pins), "runtime-prepare")
+        reserve = sum(pin["bytes"] for pin in pins) + RUNTIME_IMPORT_MAX + EVIDENCE_MAX_BYTES + RUNTIME_RESERVE_DOCS
+        a.charge(reserve)  # one charge for the pin re-reads, the evidence imports and the run's own post-launch documents, made before any marker exists
+        rel = prefix + "/runtime-prepared.json"
+        a.json(rel, {"schema": PREPARED_SCHEMA, "profile": self.profile, "iid": self.iid, "session": session, "reserve": reserve,
+                     "files": {"launch_inputs": prefix + "/launch-inputs.json", "rows": prefix + "/rows.json", "bundle": prefix + "/snapshot-bundle.bin",
+                               "manifest": prefix + "/snapshot-manifest.json", "plan": prefix + "/launch-plan.json"}}, "runtime-prepare")
+        return rel
+
+    # ---- runtime (the launch)
+    def engine(self, c):
+        p = self.p
+        return LaunchRestore(p.target, c.manifest, c.rows, p.activity_scope(self.o.lease), check=self.restore_check(), bundle=c.bundle, ini=p.ini,
+                             read_ini=lambda: api._dedicated_plain_file(p.target / "ModOrganizer.ini", api.NI_INI_LIMIT), marker=c.marker,
+                             protected=[*p.formal.roots, api.DEFAULT_MO2, p.game], census=lambda: guarded_census())
+
+    def restore_check(self):
+        """The restore-mode check (no STOP, no stage deadline, no owner raise): the run claim and the target lock, at most twice a second."""
+        last = [0.0]
+
+        def check():
+            if time.monotonic() - last[0] >= 0.5:
+                last[0] = time.monotonic()
+                self.o.run_lease.verify()
+                self.o.lease.verify_lock()
+        return check
+
+    def context(self, prefix):
+        """The frozen launch (plan, marker, snapshot, rows) of the prepared run, read back from its listed bytes, with the notes of the runtime stage."""
+        a = self.a
+        prepared = _decode(a.read(self.prepared_rel))
+        plan_raw = a.read(prepared["files"]["plan"])
+        return types.SimpleNamespace(prefix=prefix, prepared=prepared, plan_raw=plan_raw, plan=_decode(plan_raw), marker=marker_from_plan(plan_raw),
+                                     manifest=_decode(a.read(prepared["files"]["manifest"])), rows=_decode(a.read(prepared["files"]["rows"])),
+                                     bundle=a.read(prepared["files"]["bundle"]), notes={"reasons": [], "codes": [], "paths": [], "facts": {}}, outcome=None, omitted=0)
+
+    def attach(self, c, writer):
+        """The store the evidence of a runtime stage is published through (a store whose bytes debit the allowance charged before the launch)."""
+        c.writer = writer
+        c.publish = lambda name, raw: c.writer.put(c.prefix + "/" + name, raw, "runtime")
+
+    def launch(self, prefix):
+        p, o, a = self.p, self.o, self.a
+        c = self.context(prefix)
+        self.fresh_status()  # step 1 (INTEG-8): no job and no marker when the authorization went away between prepare and now
+        o.j.protect(p, o.preflight_rel, final=True, when="before_launch")  # step 2, a safety fact on failure
+        native = self.native
+        c.session = native.NativeSession(c.plan["session"])  # step 3
+        try:
+            c.session.acquire()
+        except native.TrialQaNativeError as exc:
+            raise self.reason(prefix, "N1" if exc.code == "JOB_EXISTS" else "N3", reasons=[exc.message], codes=[exc.code]) from None
+        try:
+            return self.under_job(c)
+        finally:
+            c.session.close()  # idempotent: the close record of the teardown is kept
+
+    def under_job(self, c):
+        p, o, a = self.p, self.o, self.a
+        c.lr = self.engine(c)
+        if census_present(self.census()) or p.owner_active():  # step 4: owner processes, Steam and the session, immediately before the marker (SAFETY-8)
+            raise self.reason(c.prefix, "DG3", reasons=["OWNER_PROCESS_BEFORE_MARKER"])
+        if not steam_alive():
+            raise self.reason(c.prefix, "DG4", reasons=["STEAM_NOT_RUNNING"])
+        if session_locked():
+            raise self.reason(c.prefix, "DG4b", reasons=["SESSION_LOCKED"])
+        p.target_activity(o.lease)  # the instance still is the snapshot's preimage, and so is the trial
+        if LaunchRestore.trial_observation(p.target, self.profile, self.iid, p.tick) != c.manifest["trial"]:
+            raise self.reason(c.prefix, "DG9", reasons=["TRIAL_CHANGED_SINCE_SNAPSHOT"])
+        self.observe_outside(c, p.tick)  # step 5
+        guard = RecoveryGuard.acquire(c.manifest["root_id"])  # step 5b: held through marker disposition (released when the session closes)
+        if guard is None:
+            raise self.reason(c.prefix, "N1", reasons=["RECOVERY_GUARD_HELD"])
+        o.recovery_guard = guard
+        try:
+            LaunchRestore.write_marker(p.target, c.marker)  # step 6: the first mutation
+        except BaseException:
+            o.release_runtime()
+            raise
+        c.post = o.enter_guard(p.target, c.marker)  # post-launch guard mode begins
+        self.attach(c, a.reserved_writer([c.prepared["reserve"]]))
+        try:
+            final = self.drive(c)
+        except Stop as exc:
+            if exc.code in RUNTIME_FATAL_CODES:
+                raise
+            final = self.blocker(c, runtime_row("N4", reasons=[f"STOP:{exc.code}"]))
+        except Exception as exc:
+            final = self.blocker(c, runtime_row("N4", reasons=[type(exc).__name__]))
+        return self.finish(c, final)
+
+    def observe_outside(self, c, check):
+        """The outside-instance census (3.4) as it stands: My Games, the registry values of MO2 and the nxm handler, and MO2's application data. Read-only."""
+        c.games = api.qa_documents_dir() / "My Games" / "Skyrim Special Edition"
+        c.local = api.toolkit_sibling("autonomy")._local_appdata()
+        c.outside_before = outside_census(c.games, c.local, check=check)
+
+    def blocker(self, c, row):
+        """A final row that keeps the marker: the instance is not restored (ASTRA-5)."""
+        return dict(row, pre={k: row[k] for k in ("table", "row", "terminal", "code")}, disposition="RETAINED", restore_sha=None,
+                    reasons=[*c.notes["reasons"], *row["reasons"]], codes=[*c.notes["codes"], *row["codes"]], paths=[*c.notes["paths"], *row["paths"]])
+
+    def refused(self, c, exc):
+        """N2 / N3: the native session refused before anything started. The instance must still equal the snapshot (read-only check); the marker stays."""
+        c.session.close()
+        row = "N2" if exc.code == "PIN_DRIFT" else "N3"
+        scan = c.lr._observe()
+        if {k: scan[k] for k in ("schema", "sha256", "entries", "bytes")} != c.manifest["observation"]:
+            row = "N2b"
+        return self.blocker(c, runtime_row(row, reasons=[exc.message[:300]], codes=[exc.code]))
+
+    def drive(self, c):
+        """Steps 7 to 10; ownership and journal-integrity failures propagate, every other failure is a blocker of the caller."""
+        p, native, session, plan, lr = self.p, self.native, c.session, c.plan, c.lr
+        entries = [{"label": label, "path": pin["path"], "size": pin["bytes"], "sha256": pin["sha256"]}
+                   for label, pin in zip(("formal_baseline", "receipt", "launch_inputs"), plan["pins"])]
+        try:  # step 7
+            session.pin_inputs(entries, per_file_limit=native.HARD_PIN_FILE_LIMIT, total_limit=native.HARD_PIN_TOTAL_LIMIT, deadline_seconds=PIN_DEADLINE)
+        except native.TrialQaNativeError as exc:
+            return self.refused(c, exc)
+        outcome, failed = None, None
+        try:  # step 8
+            outcome = session.run_producer(plan["argv"], str(p.toolkit), environment_overrides=plan["env"], timeout_seconds=RUNTIME_LIMITS["timeout_seconds"],
+                                           stdout_limit=RUNTIME_LIMITS["stdout_bytes"], stderr_limit=RUNTIME_LIMITS["stderr_bytes"],
+                                           settle_seconds=RUNTIME_LIMITS["settle_seconds"])
+        except native.TrialQaNativeError as exc:
+            return self.refused(c, exc)
+        except Exception as exc:  # N4: the outcome is unknown
+            failed = f"RUN_PRODUCER:{type(exc).__name__}"
+        if failed is None:  # 3.2 step 1: the pins and the root while the handles are held
+            try:
+                checked = session.recheck_pins(reread=False, deadline_seconds=PIN_DEADLINE)
+                if (checked.get("mismatches") != [] or checked.get("checked") != len(entries) or checked.get("reread_bytes_added") != 0
+                        or api.dedicated_root_id(p.target) != c.manifest["root_id"]):
+                    failed = "PINS_OR_ROOT_CHANGED"
+            except Exception as exc:
+                failed = f"RECHECK:{type(exc).__name__}"
+        try:  # 3.2 step 2: owned-process teardown
+            close = session.close()
+        except Exception as exc:
+            failed = failed or f"CLOSE:{type(exc).__name__}"
+            close = session.close_record
+        c.facts = c.post.observe(owners=True)  # nothing of the launch can run any more: an owner process now is the owner's
+        c.outcome = outcome
+        if outcome is not None:
+            c.writer.json(c.prefix + "/native-outcome.json", outcome, "runtime")
+        c.writer.json(c.prefix + "/native-close.json", close if close is not None else {}, "runtime")
+        c.notes["reasons"].append("PRODUCER_STARTED" if outcome and outcome.get("started") and outcome.get("root_pid") else "PRODUCER_NOT_STARTED")
+        captured, outside, restore_mode = None, [], self.restore_check()  # 3.2 steps 3 and 4: read-only evidence capture, then the independent formal verify
+        try:
+            evidence = lr.capture_evidence(c.publish)
+            c.omitted = evidence["omitted"]
+            trial = lr.trial_changes(c.manifest["trial"], lr.trial_observation(p.target, self.profile, self.iid, restore_mode))
+            facts = {"instance_line": instance_line(p.target), "crash_dumps": evidence["crash_dumps"], "trial_changes": trial}
+            c.writer.json(c.prefix + "/captured.json", facts, "runtime")
+            captured = facts  # only once the document is listed: feedback re-reads exactly these bytes
+        except (Stop, OSError, ValueError, api.ModopsError) as exc:
+            if isinstance(exc, Stop) and exc.code in RUNTIME_FATAL_CODES:
+                raise
+            c.notes["reasons"].append(f"CAPTURE:{getattr(exc, 'code', type(exc).__name__)}")
+        try:  # the outside census after the launch, apart from the capture: a capture that failed does not hide an outside write (PLAN §3.4)
+            outside = outside_changes(c.outside_before, outside_census(c.games, c.local, check=restore_mode))
+        except (Stop, OSError, ValueError, api.ModopsError) as exc:
+            if isinstance(exc, Stop) and exc.code in RUNTIME_FATAL_CODES:
+                raise
+            c.notes["reasons"].append(f"OUTSIDE_CENSUS:{getattr(exc, 'code', type(exc).__name__)}")
+            outside = ["UNKNOWN_OUTSIDE_STATE:" + str(getattr(exc, "code", type(exc).__name__))[:60]]  # what cannot be compared is not clean
+        formal = self.formal_after(c)
+
+        def with_outside(row):  # a row decided before the classification keeps the outside write it did not look for
+            if outside:
+                c.notes["paths"].extend(outside[:64])
+                c.notes["codes"].append("RUNTIME_OUTSIDE_WRITE")
+                return dict(row, alarm=True)
+            return row
+        if failed is not None:
+            pre = with_outside(runtime_row("N4", reasons=[failed]))
+        elif close is None or LaunchRestore.close_problem(close):
+            pre = with_outside(runtime_row("R2", reasons=["TEARDOWN_UNPROVEN"]))
+        elif formal["status"] != "PASS":
+            pre = with_outside(runtime_row("R1", code="FORMAL_SAVE_CHANGED" if formal["status"] == "CHANGED" else "FORMAL_SAVE_PROTECTION_FAILED"))
+        else:
+            pre = self.classify(c, captured, outside)
+        return self.settle(c, close, formal, pre)
+
+    def formal_after(self, c):
+        """protect(when='launch'), backed by the final formal verify: the status settle() needs, never a raise."""
+        try:
+            return self.j.protect(self.p, self.o.preflight_rel, final=True, when="launch")
+        except Stop as exc:
+            if exc.code in RUNTIME_FATAL_CODES:
+                raise
+            return {"status": "CHANGED" if exc.code == "FORMAL_SAVE_CHANGED" else "UNVERIFIED"}
+
+    def classify(self, c, captured, outside):
+        """Table R, read-only for the instance, then Table F for a started launch (3.2 step 4a), in the order of the plan (first match wins): R1 was decided by the caller, then
+        R1b (an outside write, alarm), the native and the evidence integrity rows, the formal precheck, the crash dumps, and the launch rows."""
+        p, native, plan, outcome = self.p, self.native, c.plan, c.outcome
+        row = runtime_row
+        if outside:  # R1b, after R1 and before R2: the paths and the code are in the row, and so in the outcome document
+            return row("R1b", alarm=True, paths=outside[:64], codes=["RUNTIME_OUTSIDE_WRITE"], reasons=["an outside write was found, or the outside state could not be compared"])
+        if captured is None:
+            return row("R5b", reasons=["CAPTURE_FAILED"])
+        command = {"argv": plan["argv"], "working_directory": str(p.toolkit), "environment_overrides": plan["env"], "limits": dict(RUNTIME_LIMITS)}
+        try:
+            blockers = api.to_native_blockers(outcome, command, plan["session"])
+        except api.ModopsError as exc:
+            return row("R2", reasons=[str(exc)[:300]], codes=["OUTCOME_INVALID"])
+        if blockers:
+            return row("R2", codes=blockers)
+        text = native.decode_text(outcome, "stdout")
+        try:
+            refusal = api.tf_refusal_line(text)
+            if refusal is not None:
+                return row("R3", reasons=["the producer refused"], codes=[refusal]) if not text.count(api.QA_EVIDENCE_PREFIX) else row("R3b", reasons=["refusal and digest"])
+            line = api.tf_evidence_line(text)
+        except api.ModopsError as exc:
+            return row("R3b", reasons=[str(exc)[:300]])
+        if line["session"] != plan["session"] or line["exit"] != outcome["root_exit_code"]:
+            return row("R3b", reasons=["the digest line names another session or exit"])
+        try:  # R4
+            raw, listed, blobs = self.read_evidence(c, line)
+            c.publish("launch/evidence-manifest.json", raw)
+            for name, data in blobs.items():
+                c.publish("launch/" + name, data)
+        except (ValueError, OSError, Stop, api.ModopsError) as exc:
+            if isinstance(exc, Stop) and exc.code in RUNTIME_FATAL_CODES:
+                raise
+            return row("R4", reasons=[f"{type(exc).__name__}:{getattr(exc, 'code', exc)}"[:300]])
+        try:  # R5: the pinned files and the listed inputs are still the bytes the plan names
+            for pin in plan["pins"]:
+                data = read_plain_bytes(Path(pin["path"]), 64 << 20)
+                if len(data) != pin["bytes"] or digest(data) != pin["sha256"]:
+                    raise ValueError("pinned file changed")
+            for rel in c.prepared["files"].values():
+                c.writer.read(rel)
+        except (ValueError, OSError, Stop) as exc:
+            if isinstance(exc, Stop) and exc.code in RUNTIME_FATAL_CODES and exc.code != "AUTOPILOT_FILE_CHANGED":
+                raise
+            return row("R5", reasons=[f"{type(exc).__name__}:{getattr(exc, 'code', exc)}"[:300]])
+        try:  # R5b
+            result = _decode(blobs["result.json"]) if "result.json" in blobs else None
+            variant = api.tf_result_automated_check(result) if result is not None else None
+        except (api.ModopsError, Stop) as exc:
+            return row("R5b", reasons=[str(getattr(exc, "code", exc))[:300]])
+        if variant is None:
+            return row("R11", reasons=["result.json is not in the manifest"])
+        started, reason = "pid" in result, result.get("not_started")
+        if variant == api.QA_VARIANTS[1]:
+            return row("R8b")
+        refused = variant == api.QA_VARIANTS[3] and not started  # a started-form result without a game process: the startup refusal
+        if variant != api.QA_VARIANTS[3] or refused:  # nothing of the game ran: the facts a clean DEFER must not carry
+            blocker = not_started_blocker(result, captured, c.omitted, refused, set(blobs))
+            if blocker is not None:
+                return blocker
+        if (variant == api.QA_VARIANTS[0] or variant == api.QA_VARIANTS[2] and reason in ("OWNER_ACTIVE", "OWNER_PROCESS_RUNNING")
+                or refused and result.get("startup_refusal") == "OWNER_PROCESS_RUNNING"):
+            return row("R7")
+        if variant == api.QA_VARIANTS[2]:
+            if reason == "STEAM_NOT_RUNNING":
+                return row("R8")
+            if reason == "SESSION_LOCKED":  # row R8 with its own code (R8c is only this reason)
+                return row("R8", code="RUNTIME_SESSION_LOCKED", reasons=["R8c: SESSION_LOCKED"])
+            if reason == "TRIAL_BINDING_FAILED":
+                return row("R9", codes=[str(result.get("trial_binding_reason", "OTHER"))])
+        if not (variant == api.QA_VARIANTS[3] and started and ("verdict.json" in blobs or "verdict.pending.json" in blobs)):
+            return row("R11", reasons=["no row of Table R describes this result"])
+        c.notes["facts"] = {k: result[k] for k in ("crash_logs", "exited_after_s", "formal_saves_after") if k in result}
+        try:  # R10 and Table F
+            doc = api.tf_assess_automated(Path(plan["out_dir"]), listed, line["manifest_sha256"], p.formal.path, p.target, api.DEFAULT_MO2, p.game_data, captured=captured)
+            c.publish("table-f.json", canonical(doc))
+        except Exception as exc:
+            if isinstance(exc, Stop) and exc.code in RUNTIME_FATAL_CODES:
+                raise
+            return row("R5b", reasons=[f"ASSESSOR:{getattr(exc, 'code', type(exc).__name__)}"[:300]])
+        if doc["clean"] and c.omitted:  # a clean launch row over files the capture left out would let the restore delete them
+            return f_row("F2", reasons=["CAPTURE_LEFT_FILES_OUT"])
+        return {"table": "F", "row": doc["row"], "terminal": doc["terminal"], "code": doc["code"], "exit": doc["exit"], "clean": doc["clean"],
+                "alarm": bool(doc["alarm"]) or doc["code"] in RUNTIME_ALARM_CODES, "reasons": doc["reasons"], "codes": doc["codes"] + c.notes["codes"], "paths": doc["paths"]}
+
+    def read_evidence(self, c, line):
+        """R4: the producer's folder is exactly the manifest the digest line names: its bytes, its listing and every file (at most RUNTIME_IMPORT_MAX bytes in all)."""
+        out = Path(c.plan["out_dir"])
+        plain_chain(out)
+        raw = read_plain_bytes(out / "evidence-manifest.json", api.TF_DOC_LIMIT)
+        if len(raw) != line["manifest_bytes"] or digest(raw) != line["manifest_sha256"]:
+            raise ValueError("the manifest is not the bytes the digest line names")
+        listed = _decode(raw)
+        if api.tf_evidence_manifest_problem(listed, c.plan["session"]) is not None or listed["dirs"] or listed["unreadable"] or listed["exit"] != line["exit"]:
+            raise ValueError("the manifest is not the flat manifest of this session")
+        with os.scandir(api.win_long(out)) as entries:
+            names = sorted(e.name for e in entries)
+        if names != sorted([row["name"] for row in listed["files"]] + ["evidence-manifest.json"]):
+            raise ValueError("the folder holds other entries than the manifest lists")
+        total, blobs = len(raw), {}
+        for row in listed["files"]:
+            if row["bytes"] > api.TF_DOC_LIMIT or total + row["bytes"] > RUNTIME_IMPORT_MAX:
+                raise ValueError("the evidence exceeds its bound")
+            blobs[row["name"]] = read_plain_bytes(out / row["name"], api.TF_DOC_LIMIT)
+            if len(blobs[row["name"]]) != row["bytes"] or digest(blobs[row["name"]]) != row["sha256"]:
+                raise ValueError("a file is not the bytes the manifest lists")
+            total += row["bytes"]
+        return raw, listed, blobs
+
+    def settle(self, c, close, formal, pre):
+        """Table S over the classified row: S1, S2 and S2b are decided before any restore write (a blocker writes nothing to the instance); a clean row restores, then R6."""
+        lr, a = c.lr, self.a
+        pre_restore = {k: pre[k] for k in ("table", "row", "terminal", "code")}
+        done = lr.settle(close=close, formal=formal, pre_restore=pre_restore, publish=c.publish, facts=c.notes["facts"])
+        reasons, codes, paths = [*c.notes["reasons"], *pre["reasons"], *done["reasons"]], [*c.notes["codes"], *pre["codes"]], [*c.notes["paths"], *pre["paths"], *done.get("paths", [])]
+        row = {"pre": pre_restore, "reasons": reasons, "codes": codes, "paths": paths, "alarm": bool(pre["alarm"]) or bool(done["alarm"])}
+        if done["row"] != "S7":
+            if done["row"] == "S2b":
+                return dict(pre, **row, disposition="RETAINED", restore_sha=None)
+            name = done["row"]
+            return dict(runtime_row(name, code=done["code"], alarm=row["alarm"]), **{k: row[k] for k in ("pre", "reasons", "codes", "paths")}, disposition="RETAINED", restore_sha=None)
+        rel = c.prefix + "/restore-record.json"
+        c.post.restore = {"rel": rel, "sha256": done["restore_record_sha256"]}
+        problem = lr.verify_restored(_decode(a.read(rel)))  # R6, after S7
+        if problem is not None:
+            return dict(runtime_row("R6", alarm=row["alarm"]), **{k: row[k] for k in ("pre", "codes", "paths")}, reasons=[*row["reasons"], str(problem)[:300]],
+                        disposition="REMOVED", restore_sha=done["restore_record_sha256"])
+        return dict(pre, **row, disposition="REMOVED", restore_sha=done["restore_record_sha256"])
+
+    def finish(self, c, final):
+        """runtime-outcome.json (4.7), then the stage's result: non-terminal for a clean launch row, the Stop of the final row otherwise."""
+        facts = c.post.observe(owners=False)
+        terminal, code, exit_code, details = final["terminal"], final["code"], final["exit"], None
+        clean = final["clean"] and final["row"] == final["pre"]["row"] and final["disposition"] == "REMOVED"
+        inconsistent = final["clean"] and not clean  # a clean row is the launch row itself and its marker is gone after a verified restore, or the stage is inconsistent
+        if clean and final["pre"]["table"] == "R":  # a clean not-started DEFER: STOP and the deadline are merged over it (4.6)
+            terminal, code, exit_code, details = runtime_merge(terminal, code, facts, self.j.caps["stage_wall_seconds"])
+        doc = {"schema": OUTCOME_SCHEMA, "launch_plan_sha256": digest(c.plan_raw), "marker_descriptor": c.plan["marker_descriptor"], "session": c.plan["session"],
+               "pre_restore": {"table": final["pre"]["table"], "row": final["pre"]["row"], "code": final["pre"]["code"]},
+               "marker_disposition": "REMOVED_AFTER_VERIFIED_RESTORE" if final["disposition"] == "REMOVED" else "RETAINED", "restore_record_sha256": final["restore_sha"],
+               "facts": facts, "reasons": [str(r)[:1024] for r in final["reasons"][:64]], "codes": [str(x)[:1024] for x in [code, *final["codes"]][:64]],
+               "paths": [str(x)[:1024] for x in final["paths"][:256]], "alarm": bool(final["alarm"]) or any(x in RUNTIME_ALARM_CODES for x in [code, *final["codes"]]),
+               "alarm_codes": sorted({x for x in [code, *final["codes"]] if x in RUNTIME_ALARM_CODES})}
+        if runtime_outcome_problem(doc) is not None:
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+        rel = c.prefix + "/runtime-outcome.json"
+        c.writer.json(rel, doc, "runtime")  # written before anything below raises, so that every retained marker has its finalized binding
+        if inconsistent:
+            stop = Stop("AUTOPILOT_EVIDENCE_INVALID")
+            stop.evidence = rel
+            raise stop
+        if clean and final["pre"]["table"] == "F" and terminal in ("TRIAL_CODE_SIGNALS_ONLY", "DEFER") and (terminal, code) == (final["terminal"], final["code"]):
+            return rel  # LAUNCH_RECORDED: Table F's clean row, the instance restored and verified
+        stop = Stop(code, terminal, exit_code, details=details)
+        stop.evidence = rel
+        raise stop
+
+    # ---- runtime-feedback
+    def feedback(self, prefix):
+        o, a, p = self.o, self.a, self.p
+        if o.guard is None:
+            raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
+        launched = self.launched_rel.rsplit("/", 1)[0]
+        outcome = _decode(a.read(self.launched_rel))
+        plan = _decode(a.read(_decode(a.read(self.prepared_rel))["files"]["plan"]))
+        manifest_raw = a.read(launched + "/launch/evidence-manifest.json")
+        try:
+            again = api.tf_assess_automated(Path(plan["out_dir"]), _decode(manifest_raw), digest(manifest_raw), p.formal.path, p.target, api.DEFAULT_MO2, p.game_data,
+                                            captured=_decode(a.read(launched + "/captured.json")))
+        except Exception as exc:
+            if isinstance(exc, Stop) and exc.code in RUNTIME_FATAL_CODES:
+                raise
+            raise self.reason(prefix, "R5b", reasons=[f"ASSESSOR_AGAIN:{getattr(exc, 'code', type(exc).__name__)}"[:300]]) from None
+        again_raw, first_raw = canonical(again), a.read(launched + "/table-f.json")
+        if again_raw != first_raw:
+            raise self.reason(prefix, "R5b", reasons=["TABLE_F_DIFFERS_FROM_PRE_RESTORE"], codes=[again["code"]])
+        facts = o.guard.observe(owners=True)
+        facts = {k: facts[k] or outcome["facts"][k] for k in facts}
+        a.put(prefix + "/table-f-again.json", again_raw, "runtime-feedback")
+        terminal, code, exit_code, details = runtime_merge(again["terminal"], again["code"], facts, self.j.caps["stage_wall_seconds"])
+        row = lambda rel: {"path": rel, "sha256": digest(a.read(rel))}
+        rel = prefix + "/feedback.json"
+        a.json(rel, {"schema": FEEDBACK_SCHEMA, "runtime_outcome": row(self.launched_rel), "table_f": row(launched + "/table-f.json"),
+                     "table_f_again": row(prefix + "/table-f-again.json"), "facts": facts,
+                     "merged": {"terminal": terminal, "code": code, "exit": exit_code, "details": details}}, "runtime-feedback")
+        return rel

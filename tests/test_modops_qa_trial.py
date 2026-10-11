@@ -1636,7 +1636,8 @@ class ScriptTextTests(unittest.TestCase):
                     code = [line for line in text.splitlines() if not line.lstrip().startswith(("#", "//"))]
                 if any("TrialAutomatedInputs" in piece for piece in code):
                     holders.add(path.relative_to(ROOT).as_posix())
-        self.assertEqual(holders, {"scripts/runtime/Invoke-QaLaunch.ps1"})  # only autopilot will build it (S5a-4b)
+        # S5a-4b: autopilot (tools/autopilot.py, ObservedRuntime.command) is the one builder of the automated invocation, exactly as this test announced; nothing else is
+        self.assertEqual(holders, {"scripts/runtime/Invoke-QaLaunch.ps1", "tools/autopilot.py"})
 
     def test_the_legacy_main_flow_follows_the_automated_branch_unchanged(self):
         call = self.text.index("if ($automated) { Invoke-QaAutomatedLaunch; exit 1 }")
