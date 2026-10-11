@@ -6,6 +6,11 @@ Global job object skips these tests with that reason, which unittest records; an
 Steam: the producer is a script of this test. The first test's prints three facts and asks the toolkit's own marker check; the third writes the minimal valid result of an
 owner-active refusal (no game is needed), its manifest and the digest line, and exits 4, so that the whole runtime stage, the restore and the marker removal run against
 the real job object. Every path is a synthetic folder.
+
+The marker check is the real `modops.py autopilot --verify-launch-marker`, started through BOOT (the idiom of test_modops_dedicated.CHILD): the toolkit decides "checkout or
+bundled installation" by the presence of `private-evidence/` in its own root, and a checkout without it (a clean CI checkout) is a bundled installation that refuses a baseline
+it did not find in the known folder, so that the check ended on a line of stderr (DEDICATED_OUTPUT_UNSAFE, "a protected folder cannot be determined (the formal baseline)").
+The child is therefore given the fixture's synthetic checkout-mode toolkit (`self.toolkit`) and the plan's own baseline, and never reads the machine's real baseline.
 """
 import base64
 import json
@@ -23,6 +28,8 @@ ap = rtm.ap
 
 # A producer in the shape of the real one for the three things the runtime stage relies on: the parameters of the plan's argv, the run folder found as the unique ancestor of
 # the pinned inputs, and the marker check as a child process that must find the dedicated root in its environment (F-2b-1). It prints facts; it leaves no evidence.
+# Windows PowerShell 5.1 ends a script at the first line a native command writes to stderr when that command runs under `2>&1` and ErrorActionPreference is Stop
+# (NativeCommandError): the script then printed nothing at all. So the child runs under Continue, its stderr lines are told apart by their type, and both streams are printed.
 PRODUCER = r'''param([string]$ProfileName, [string]$OutDir, [string]$FormalSavesBaseline, [string]$TrialReceipt, [string]$TrialAutomatedInputs,
       [int]$PreauditTimeoutSec, [int]$ObserveSec, [switch]$NoVision, [switch]$KeepLogs)
 $ErrorActionPreference = 'Stop'
@@ -34,16 +41,33 @@ for ($i = 0; $i -lt 8 -and $dir; $i++) {
   $dir = Split-Path -Parent $dir
 }
 $json = Join-Path $OutDir 'marker-check.json'
-$output = & $env:MODOPS_PYTHON -B '@MODOPS@' autopilot --verify-launch-marker $run --session $env:MODOPS_TRIAL_QA_SESSION --json $json 2>&1
+$ErrorActionPreference = 'Continue'
+$all = @(& $env:MODOPS_PYTHON -B '@BOOT@' '@TOOLS@' $FormalSavesBaseline '@TOOLKIT@' autopilot --verify-launch-marker $run --session $env:MODOPS_TRIAL_QA_SESSION --json $json 2>&1)
 $code = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+$output = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] })
+$errors = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.Exception.Message })
 'root=' + $env:MODOPS_AUTOPILOT_MO2_ROOT
 'session=' + $env:MODOPS_TRIAL_QA_SESSION
 'job=' + $env:MODOPS_TRIAL_QA_JOB
 'run=' + $run
 'marker_exit=' + $code
 'marker_text=' + (($output | ForEach-Object { [string]$_ }) -join ' | ')
+'err=' + (($errors | ForEach-Object { [string]$_ }) -join ' | ')
 'budget=' + $PreauditTimeoutSec + ',' + $ObserveSec
 exit 1
+'''
+
+# The child's bootstrap (test_modops_dedicated.CHILD): the real CLI of the checkout's tools, with the toolkit root and the baseline of this test instead of the machine's.
+BOOT = r'''import sys
+from pathlib import Path
+tools, baseline, toolkit = sys.argv[1:4]
+sys.path.insert(0, tools)
+import modops
+modops.FORMAL_BASELINE = Path(baseline)
+modops.DEDICATED_TOOLKIT_ROOT = Path(toolkit)
+sys.argv = ["modops.py"] + sys.argv[4:]
+modops.main()
 '''
 
 # DELIV-6: a producer that leaves the evidence of a refusal because the owner is active: result.json of the early-owner variant (the profile name is filled in by the script),
@@ -90,7 +114,10 @@ class NativeSessionTests(rtm.RuntimeFixture):
         self.addCleanup(patch.stop)
         self.script = self.root / "producer" / "Trivial-Producer.ps1"
         self.script.parent.mkdir()
-        self.script.write_bytes(PRODUCER.replace("@MODOPS@", str(ROOT / "tools" / "modops.py")).replace("\n", "\r\n").encode("utf-8"))
+        boot = self.script.parent / "Marker-Check-Boot.py"
+        boot.write_bytes(BOOT.encode("utf-8"))
+        self.script.write_bytes(PRODUCER.replace("@BOOT@", str(boot)).replace("@TOOLS@", str(ROOT / "tools")).replace("@TOOLKIT@", str(self.toolkit))
+                                .replace("\n", "\r\n").encode("utf-8"))
         self.owner_script = self.root / "producer" / "Owner-Active-Producer.ps1"
         result = rtm.compact(dict(rtm.NOT_STARTED, profile="@PROFILE@", started="2026-10-10T00:00:00Z", not_started="OWNER_ACTIVE")).decode("utf-8")
         self.owner_script.write_bytes(OWNER_ACTIVE_PRODUCER.replace("@RESULT@", result).replace("@SCHEMA@", modops.QA_EVIDENCE_SCHEMA).replace("\n", "\r\n").encode("utf-8"))
@@ -107,34 +134,50 @@ class NativeSessionTests(rtm.RuntimeFixture):
         folder = last["evidence"].rsplit("/", 1)[0]
         return run, last, folder
 
+    def producer_detail(self, folder):
+        """What the producer wrote, for the message of an assertion: its decoded stdout and stderr (bytes that are not UTF-8 replaced). It never hides the assertion it explains."""
+        try:
+            outcome = self.artifact(folder + "/native-outcome.json")
+            out, err = (base64.b64decode(outcome[name + "_b64"]).decode("utf-8", "replace") for name in ("stdout", "stderr"))
+        except Exception as exc:  # noqa: BLE001 - a diagnostic only
+            return f"\n(the producer's streams could not be read: {exc!r})"
+        return f"\n--- producer stdout ---\n{out}\n--- producer stderr ---\n{err}\n---"
+
     def test_the_real_session_runs_the_producer_inside_its_job_with_the_dedicated_root_and_a_bound_marker(self):
         result = self.pipeline(self.real_native(), producer_script=self.script)
         run, last, folder = self.launched()
+        detail = self.producer_detail(folder)
         # the stub producer leaves no evidence, so the stage ends on the digest line it never wrote: a HARD_STOP that keeps the marker. The point is the native layer.
-        self.assertEqual((last["stage"], last["terminal"], last["code"]), ("runtime", "HARD_STOP", "RUNTIME_EVIDENCE_UNPINNED"))
-        self.assertEqual((result["terminal"], result["code"]), ("HARD_STOP", "RUNTIME_EVIDENCE_UNPINNED"))
+        self.assertEqual((last["stage"], last["terminal"], last["code"]), ("runtime", "HARD_STOP", "RUNTIME_EVIDENCE_UNPINNED"), detail)
+        self.assertEqual((result["terminal"], result["code"]), ("HARD_STOP", "RUNTIME_EVIDENCE_UNPINNED"), detail)
         outcome = self.artifact(folder + "/native-outcome.json")
         raw, plan = self.prepared_plan()
-        self.assertEqual((outcome["schema"], outcome["reason"], outcome["started"], outcome["assigned"], outcome["resumed"]), (self.real.SCHEMA, "COMPLETED", True, True, True))
-        self.assertEqual((outcome["root_exit_code"], outcome["timed_out"], outcome["interrupted"], outcome["cleanup_unproven"]), (1, False, False, False))
-        self.assertEqual((outcome["forced_termination"]["called"], outcome["natural"]["job_empty"], outcome["errors"], outcome["read_errors"]), (False, True, [], []))
-        self.assertEqual(outcome["progression"], {"allowed": True, "blockers": []}, "a nonzero producer exit is not a blocker; ownership and capture are proven")
-        self.assertEqual(outcome["contract"]["session_id"], plan["session"])
-        self.assertEqual(outcome["argv"], plan["argv"])
-        self.assertEqual(outcome["environment_overrides"], plan["env"])
-        self.assertEqual(plan["env"]["MODOPS_AUTOPILOT_MO2_ROOT"], str(self.ded), "F-2b-1: the dedicated root is a producer override of the plan, not an inherited setting")
-        lines = dict(line.split("=", 1) for line in base64.b64decode(outcome["stdout_b64"]).decode("utf-8").splitlines() if "=" in line)
-        self.assertEqual(lines["root"], str(self.ded), "the producer's own environment names the dedicated root")
-        self.assertEqual((lines["session"], lines["job"]), (plan["session"], self.real.JOB_NAME), "the ownership contract of the session reached the child")
-        self.assertEqual(lines["run"], str(self.run), "the run folder is the unique ancestor of the pinned inputs that holds the run marker")
-        self.assertEqual((lines["marker_exit"], lines["marker_text"]), ("0", "launch marker: bound"), "the child found the dedicated root and the marker bound to this run and session")
-        self.assertEqual(lines["budget"], "600,120")
+        self.assertEqual((outcome["schema"], outcome["reason"], outcome["started"], outcome["assigned"], outcome["resumed"]), (self.real.SCHEMA, "COMPLETED", True, True, True), detail)
+        self.assertEqual((outcome["root_exit_code"], outcome["timed_out"], outcome["interrupted"], outcome["cleanup_unproven"]), (1, False, False, False), detail)
+        self.assertEqual((outcome["forced_termination"]["called"], outcome["natural"]["job_empty"], outcome["errors"], outcome["read_errors"]), (False, True, [], []), detail)
+        self.assertEqual(outcome["progression"], {"allowed": True, "blockers": []}, "a nonzero producer exit is not a blocker; ownership and capture are proven" + detail)
+        self.assertEqual(outcome["contract"]["session_id"], plan["session"], detail)
+        self.assertEqual(outcome["argv"], plan["argv"], detail)
+        self.assertEqual(outcome["environment_overrides"], plan["env"], detail)
+        self.assertEqual(plan["env"]["MODOPS_AUTOPILOT_MO2_ROOT"], str(self.ded), "F-2b-1: the dedicated root is a producer override of the plan, not an inherited setting" + detail)
+        lines = dict(line.split("=", 1) for line in base64.b64decode(outcome["stdout_b64"]).decode("utf-8", "replace").splitlines() if "=" in line)
+
+        def fact(key):
+            self.assertIn(key, lines, f"the producer printed no {key}= line" + detail)
+            return lines[key]
+        self.assertEqual(fact("root"), str(self.ded), "the producer's own environment names the dedicated root" + detail)
+        self.assertEqual((fact("session"), fact("job")), (plan["session"], self.real.JOB_NAME), "the ownership contract of the session reached the child" + detail)
+        self.assertEqual(fact("run"), str(self.run), "the run folder is the unique ancestor of the pinned inputs that holds the run marker" + detail)
+        self.assertEqual((fact("marker_exit"), fact("marker_text")), ("0", "launch marker: bound"),
+                         "the child found the dedicated root and the marker bound to this run and session" + detail)
+        self.assertEqual(fact("err"), "", "the marker check is a read-only command that prints one line to stdout and nothing to stderr" + detail)
+        self.assertEqual(fact("budget"), "600,120", detail)
         check = json.loads((Path(plan["out_dir"]) / "marker-check.json").read_bytes())
-        self.assertEqual((check["ok"], check["mode"], check["problem"], check["session"]), (True, "live", None, plan["session"]))
+        self.assertEqual((check["ok"], check["mode"], check["problem"], check["session"]), (True, "live", None, plan["session"]), detail)
         close = self.artifact(folder + "/native-close.json")
         self.assertEqual((close["job_acquired"], close["cleanup_proven"], close["job_handle_closed"], close["forced"], close["close_errors"], close["pins_closed"]),
-                         (True, True, True, None, [], 3))
-        self.assertEqual(ap.LaunchRestore.read_marker(self.ded), ap.marker_from_plan(raw), "the unclassifiable outcome keeps the marker (ASTRA-5)")
+                         (True, True, True, None, [], 3), detail)
+        self.assertEqual(ap.LaunchRestore.read_marker(self.ded), ap.marker_from_plan(raw), "the unclassifiable outcome keeps the marker (ASTRA-5)" + detail)
         again = self.real_session_class("1" * 32)  # the job was released with the session: nothing of ours holds the name any more
         try:
             again.acquire()
