@@ -490,22 +490,423 @@ function Get-QaOwnedGameCandidate {
   return $null
 }
 
+# The one place owned mode starts MO2: CreateProcess directly (UseShellExecute=false, no shell broker), so the child inherits this producer's job and the Process
+# object holds the exact created handle. A seam only: tests replace it with a synthetic GUI process after dot-sourcing; every NXM-1 check is made on the real root
+# path before and after it.
+function Start-QaOwnedMo2Process([string]$Executable, [string]$Arguments) {
+  $mo2Start = New-Object System.Diagnostics.ProcessStartInfo
+  $mo2Start.FileName = $Executable
+  $mo2Start.Arguments = $Arguments
+  $mo2Start.UseShellExecute = $false
+  return [System.Diagnostics.Process]::Start($mo2Start)
+}
+# ---- Rule NXM-1: MO2's known nxm-registration startup box (PLAN-S5a-NXM-1 [R7] 2.1-2.5) -------------------------------------------------
+# MO2 2.5.2 runs `<root>\nxmhandler.exe reg ...` at every start. In a root without that file (the dedicated instance and every QS2 clone,
+# by design) the call fails and MO2 shows a modal Qt message box titled `Failed` before its main window. The rule closes that one box once,
+# with one WM_CLOSE to the exact HWND, when EVERY clause of 2.2 holds at one sample; anything else is NXM_BOX_UNRESOLVED. It is armed only
+# by owned mode AND an explicit root kind: no kind is ever inferred from a path, an environment variable or $script:QaOwnedMode.
+# The kinds and their bound inputs (-NxmRootKind, -NxmRootId, -NxmRealInstance of Start-QaGame):
+#   dedicated  : Invoke-QaAutomatedLaunch, after Test-QaAutoDedicated passed (the run contract's root_id and dedicated.real_instance)
+#   qs2_clone  : Measure-Qs2Launch.ps1 (the prepare record's clone_root_id and its recorded real_instance)
+# -NxmRootId is the root folder's identity exactly as Python's os.stat gives it: [str(st_dev), str(st_ino)] = the FILE_ID_INFO volume serial and
+# the low 64 bits of the file id (the 24 bytes of GetFileInformationByHandleEx class 18, upper id bytes zero), as decimal strings.
+$script:QaNxmKinds = @('dedicated', 'qs2_clone')
+$script:QaNxmGraceSeconds = 3.0      # after the one WM_CLOSE the same HWND may stay visible this long
+$script:QaNxmSightingSeconds = 15.0  # the box's first sighting lies at most this long after the log line
+$script:QaNxmSkewSeconds = 2.0       # the log line may precede the MO2 process creation by this much
+$script:QaNxmMaxEntries = 8
+$script:QaNxmLogBytes = 1048576
+# The closed reasons an nxm_box entry may carry; tools/modops.py QA_NXM_REASONS is pinned equal (and nxmhandler_error_<N> is the one pattern besides).
+$script:QaNxmReasons = @('not_evaluated', 'matched', 'second_box', 'grace_expired', 'cleanup_pending', 'evaluation_error', 'root_path_not_plain', 'real_instance_path_not_plain',
+  'root_id_malformed', 'root_not_plain_directory', 'root_identity_changed', 'real_instance_not_plain_directory', 'real_instance_not_separated', 'nxmhandler_present',
+  'class_not_qt', 'owned_window', 'pid_not_in_job', 'other_window_present', 'log_unreadable', 'no_error_line', 'latest_error_is_not_nxmhandler', 'line_older_than_creation',
+  'first_sighting_outside_window', 'process_creation_changed', 'process_pid_changed', 'process_not_live', 'process_not_in_job', 'window_gone', 'window_pid_changed',
+  'window_not_visible', 'window_title_changed', 'post_failed')
+$script:QaNxmBox = $null     # the nxm_box record of the last Start-QaGame given a kind: { evaluations; entries[<= 8]; action_count }
+$script:QaNxmState = $null
+$script:QaNxmKind = ''
+function Initialize-QaNxmNative {
+  if (-not ('ModOps.SkyrimQaNxm' -as [type])) {
+    Add-Type -Namespace ModOps -Name SkyrimQaNxm -MemberDefinition @'
+public delegate bool EnumProc(System.IntPtr h, System.IntPtr l);
+[DllImport("user32.dll", SetLastError = true)] private static extern bool EnumWindows(EnumProc callback, System.IntPtr l);
+[DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+[DllImport("user32.dll")] private static extern bool IsWindowVisible(System.IntPtr h);
+[DllImport("user32.dll")] private static extern bool IsWindow(System.IntPtr h);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern int GetWindowTextW(System.IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern int GetClassNameW(System.IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll")] private static extern System.IntPtr GetWindow(System.IntPtr h, uint command);
+[DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessageW(System.IntPtr h, uint message, System.IntPtr w, System.IntPtr l);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern uint GetFileAttributesW(string path);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern System.IntPtr OpenJobObjectW(uint access, bool inherit, string name);
+[DllImport("kernel32.dll", SetLastError = true)] private static extern bool QueryInformationJobObject(System.IntPtr job, int infoClass, byte[] buffer, uint size, System.IntPtr returned);
+[DllImport("kernel32.dll", SetLastError = true)] private static extern bool IsProcessInJob(System.IntPtr process, System.IntPtr job, out bool result);
+[DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetProcessTimes(System.IntPtr process, out long creation, out long exit, out long kernel, out long user);
+[DllImport("kernel32.dll", SetLastError = true)] private static extern uint GetProcessId(System.IntPtr process);
+[DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(System.IntPtr handle);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern System.IntPtr CreateFileW(string name, uint access, uint share, System.IntPtr security, uint disposition, uint flags, System.IntPtr template);
+[DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetFileInformationByHandleEx(System.IntPtr file, int infoClass, byte[] buffer, uint size);
+public class Win { public long Hwnd; public uint Pid; public string Title; public string Class; public long Owner; }
+public class Snap { public bool Ok; public uint Error; public string Stage; public uint[] Pids; public Win[] Windows; }
+private static string TextOf(System.IntPtr h) { System.Text.StringBuilder b = new System.Text.StringBuilder(512); GetWindowTextW(h, b, 512); return b.ToString(); }
+// -1 = GetFileAttributesW found the path; otherwise the Win32 error of INVALID_FILE_ATTRIBUTES (2 = ERROR_FILE_NOT_FOUND alone proves the file absent).
+public static int HandlerError(string path) {
+  uint attributes = GetFileAttributesW(path);
+  if (attributes != 0xFFFFFFFFu) { return -1; }
+  return Marshal.GetLastWin32Error();
+}
+// The identity of a folder as Python's os.stat gives it: FILE_ID_INFO (class 18), the 64-bit volume serial and the low 64 bits of the file id
+// (the upper 64 bits must be zero). The last path component is not followed through a reparse point. 1 = read, 0 = not read (error holds the code).
+public static int RootId(string path, out string volume, out string index, out uint error) {
+  volume = null; index = null; error = 0;
+  System.IntPtr file = CreateFileW(path, 0x80u, 7u, System.IntPtr.Zero, 3u, 0x02200000u, System.IntPtr.Zero);
+  if (file == new System.IntPtr(-1)) { error = (uint)Marshal.GetLastWin32Error(); return 0; }
+  try {
+    byte[] b = new byte[24];
+    if (!GetFileInformationByHandleEx(file, 18, b, 24u)) { error = (uint)Marshal.GetLastWin32Error(); return 0; }
+    if (System.BitConverter.ToUInt64(b, 16) != 0UL) { return 0; }
+    volume = System.BitConverter.ToUInt64(b, 0).ToString(); index = System.BitConverter.ToUInt64(b, 8).ToString();
+    return 1;
+  } finally { CloseHandle(file); }
+}
+// One sample: the processes of the named job (or, with an empty name, exactly `only`) and every visible top-level window of those processes.
+// Ok = false when the job could not be listed (more than 256 processes included) or the enumeration failed or was cut (Stage names the step).
+public static Snap Take(string jobName, uint[] only) {
+  Snap s = new Snap(); s.Ok = false; s.Error = 0; s.Stage = "job"; s.Pids = new uint[0]; s.Windows = new Win[0];
+  if (!string.IsNullOrEmpty(jobName)) {
+    System.IntPtr job = OpenJobObjectW(0x0004u, false, jobName);
+    if (job == System.IntPtr.Zero) { s.Error = (uint)Marshal.GetLastWin32Error(); return s; }
+    try {
+      byte[] buffer = new byte[8 + System.IntPtr.Size * 256];
+      if (!QueryInformationJobObject(job, 3, buffer, (uint)buffer.Length, System.IntPtr.Zero)) { s.Error = (uint)Marshal.GetLastWin32Error(); return s; }
+      uint assigned = System.BitConverter.ToUInt32(buffer, 0), listed = System.BitConverter.ToUInt32(buffer, 4);
+      if (listed != assigned || listed > 256u) { s.Error = 234u; return s; }
+      uint[] ids = new uint[listed];
+      for (int i = 0; i < (int)listed; i++) { ids[i] = System.IntPtr.Size == 8 ? (uint)System.BitConverter.ToUInt64(buffer, 8 + i * 8) : System.BitConverter.ToUInt32(buffer, 8 + i * 4); }
+      s.Pids = ids;
+    } finally { CloseHandle(job); }
+  } else { s.Pids = only == null ? new uint[0] : only; }
+  s.Stage = "windows";
+  System.Collections.Generic.List<Win> found = new System.Collections.Generic.List<Win>();
+  bool failed = false;
+  uint[] wanted = s.Pids;
+  EnumProc callback = delegate(System.IntPtr h, System.IntPtr l) {
+    try {
+      uint pid;
+      if (GetWindowThreadProcessId(h, out pid) == 0u) { return true; }
+      if (System.Array.IndexOf(wanted, pid) < 0 || !IsWindowVisible(h)) { return true; }
+      if (found.Count >= 256) { failed = true; return false; }
+      System.Text.StringBuilder cls = new System.Text.StringBuilder(256);
+      GetClassNameW(h, cls, 256);
+      Win w = new Win(); w.Hwnd = h.ToInt64(); w.Pid = pid; w.Title = TextOf(h); w.Class = cls.ToString(); w.Owner = GetWindow(h, 4u).ToInt64();
+      found.Add(w);
+      return true;
+    } catch (System.Exception) { failed = true; return false; }
+  };
+  bool listedAll = EnumWindows(callback, System.IntPtr.Zero);
+  if (!listedAll || failed) { s.Error = failed ? 1u : (uint)Marshal.GetLastWin32Error(); return s; }
+  s.Windows = found.ToArray(); s.Ok = true;
+  return s;
+}
+// Posts exactly one WM_CLOSE to `window`, after every fact of the plan's clause 1 was proven again on the retained process handle (the exact handle this
+// producer created): its creation FILETIME is the recorded one, its PID the registered one, it is alive and a member of the named job; and the window is
+// alive, visible, owned by that PID and still carries the expected title (exact, or containing it). Each failure throws "<reason>: <text>" with a reason of
+// QaNxmReasons and nothing is posted. The checks and the post are not atomic: the window may still change between them.
+public static void PostClose(System.Diagnostics.Process process, string jobName, long expectedCreation, uint expectedPid, System.IntPtr window, string title, bool exact) {
+  var handle = process.SafeHandle;
+  bool held = false;
+  try {
+    handle.DangerousAddRef(ref held);
+    System.IntPtr retained = handle.DangerousGetHandle();
+    long created, exited, kernel, user;
+    if (!GetProcessTimes(retained, out created, out exited, out kernel, out user) || created != expectedCreation) { throw new System.InvalidOperationException("process_creation_changed: the retained process creation time is not the recorded one"); }
+    uint processId = GetProcessId(retained);
+    if (processId == 0u || processId != expectedPid) { throw new System.InvalidOperationException("process_pid_changed: the retained process is not the registered one"); }
+    if (process.HasExited) { throw new System.InvalidOperationException("process_not_live: the retained process has exited"); }
+    System.IntPtr job = OpenJobObjectW(0x0004u, false, jobName);
+    if (job == System.IntPtr.Zero) { throw new System.InvalidOperationException("process_not_in_job: the job could not be opened (win32 error " + Marshal.GetLastWin32Error() + ")"); }
+    try {
+      bool inJob;
+      if (!IsProcessInJob(retained, job, out inJob) || !inJob) { throw new System.InvalidOperationException("process_not_in_job: the retained process is not provably in the job"); }
+    } finally { CloseHandle(job); }
+    if (!IsWindow(window)) { throw new System.InvalidOperationException("window_gone: the window no longer exists"); }
+    uint owner;
+    if (GetWindowThreadProcessId(window, out owner) == 0u || owner != expectedPid) { throw new System.InvalidOperationException("window_pid_changed: the window is not owned by the registered process"); }
+    if (!IsWindowVisible(window)) { throw new System.InvalidOperationException("window_not_visible: the window is not visible"); }
+    string actual = TextOf(window);
+    bool same = exact ? string.Equals(actual, title, System.StringComparison.Ordinal) : actual.IndexOf(title, System.StringComparison.Ordinal) >= 0;
+    if (!same) { throw new System.InvalidOperationException("window_title_changed: the window title is no longer the expected one"); }
+    if (!PostMessageW(window, 0x0010u, System.IntPtr.Zero, System.IntPtr.Zero)) { throw new System.InvalidOperationException("post_failed: PostMessageW returned 0 (win32 error " + Marshal.GetLastWin32Error() + ")"); }
+  } finally { if (held) handle.DangerousRelease(); }
+}
+'@
+  }
+}
+# -1 when <Root>\nxmhandler.exe exists; else the Win32 error of GetFileAttributesW (2 = it is provably absent; 3 and 5 prove nothing).
+function Get-QaNxmHandlerError([string]$Root) {
+  Initialize-QaNxmNative
+  return [int][ModOps.SkyrimQaNxm]::HandlerError([IO.Path]::Combine($Root, 'nxmhandler.exe'))
+}
+# The folder's identity in Python's os.stat format: @(volume, index) as decimal strings, or $null when it cannot be read.
+function Get-QaNxmRootId([string]$Path) {
+  Initialize-QaNxmNative
+  [string]$volume = $null; [string]$index = $null; [uint32]$win32 = 0
+  if ([ModOps.SkyrimQaNxm]::RootId($Path, [ref]$volume, [ref]$index, [ref]$win32) -ne 1) { return $null }
+  return , @($volume, $index)
+}
+function New-QaNxmBox { [ordered]@{ evaluations = 0; entries = @(); action_count = 0 } }
+# 2.1: whether the rule applies to this start. { ok; reason; error; root } (reason: one of QaNxmReasons; `matched` when ok): every check is made on the bound inputs, any error refuses and no catch makes a
+# path "exists", "plain" or "separated". The order is the plan's: the paths, the root (a plain folder of the bound identity), the real instance (it must exist as
+# a plain folder with a readable identity, and be separate from the root by the library's own Test-QaPathSeparated), then nxmhandler.exe provably absent.
+function Test-QaNxmApplicability([string]$Kind, [string]$Root, [string[]]$RootId, [string]$Real) {
+  $r = [ordered]@{ ok = $false; reason = 'evaluation_error'; error = $null; root = $null }
+  try {
+    Initialize-QaGuardedNative
+    $full = Get-QaPlainFullPath $Root
+    if ($null -eq $full) { $r.reason = 'root_path_not_plain'; return $r }
+    $r.root = $full
+    $realFull = Get-QaPlainFullPath $Real
+    if ($null -eq $realFull) { $r.reason = 'real_instance_path_not_plain'; return $r }
+    if (@($RootId).Count -ne 2 -or $RootId[0] -cnotmatch '^(0|[1-9][0-9]{0,19})\z' -or $RootId[1] -cnotmatch '^(0|[1-9][0-9]{0,19})\z') { $r.reason = 'root_id_malformed'; return $r }
+    [uint64]$volume = 0; [uint64]$index = 0; [uint32]$attributes = 0; [uint32]$win32 = 0
+    $state = [ModOps.SkyrimQaGuarded]::Identity($full, [ref]$volume, [ref]$index, [ref]$attributes, [ref]$win32)
+    if ($state -ne 1 -or ($attributes -band 0x10) -eq 0 -or ($attributes -band 0x400) -ne 0 -or ($volume -eq 0 -and $index -eq 0)) { $r.reason = 'root_not_plain_directory'; return $r }
+    $id = Get-QaNxmRootId $full
+    if ($null -eq $id -or $id[0] -cne $RootId[0] -or $id[1] -cne $RootId[1]) { $r.reason = 'root_identity_changed'; return $r }
+    $state = [ModOps.SkyrimQaGuarded]::Identity($realFull, [ref]$volume, [ref]$index, [ref]$attributes, [ref]$win32)
+    if ($state -ne 1 -or ($attributes -band 0x10) -eq 0 -or ($attributes -band 0x400) -ne 0 -or ($volume -eq 0 -and $index -eq 0)) { $r.reason = 'real_instance_not_plain_directory'; return $r }
+    $chain = Get-QaPathAncestry $realFull
+    if ($null -eq $chain -or $chain.Count -eq 0 -or -not [string]::Equals($chain[$chain.Count - 1].Path, $realFull, [StringComparison]::OrdinalIgnoreCase)) { $r.reason = 'real_instance_not_plain_directory'; return $r }
+    if (-not (Test-QaPathSeparated $full $realFull)) { $r.reason = 'real_instance_not_separated'; return $r }
+    $code = Get-QaNxmHandlerError $full
+    $r.error = if ($code -eq -1) { $null } else { $code }
+    if ($code -ne 2) { $r.reason = if ($code -eq -1) { 'nxmhandler_present' } else { "nxmhandler_error_$code" }; return $r }
+    $r.ok = $true; $r.reason = 'matched'
+    return $r
+  } catch { $r.ok = $false; $r.reason = 'evaluation_error'; return $r }
+}
+# MO2's log tail: the last 1 MiB of <root>\logs\mo_interface.log, read with shared access (MO2 keeps it open for writing) and decoded as UTF-8 (a bad byte
+# becomes U+FFFD and cannot touch the ASCII compared); a cut head is a partial line and is dropped. $null when it cannot be read.
+function Read-QaNxmLogTail([string]$Path) {
+  try {
+    $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+      $size = $stream.Length
+      $take = [int][Math]::Min($size, [long]$script:QaNxmLogBytes)
+      [void]$stream.Seek($size - $take, [IO.SeekOrigin]::Begin)
+      $buffer = New-Object byte[] $take
+      $done = 0
+      while ($done -lt $take) { $n = $stream.Read($buffer, $done, $take - $done); if ($n -le 0) { break }; $done += $n }
+    } finally { $stream.Dispose() }
+    $text = (New-Object System.Text.UTF8Encoding($false, $false)).GetString($buffer, 0, $done)
+    if ($size -gt $take) { $cut = $text.IndexOf("`n"); $text = if ($cut -ge 0) { $text.Substring($cut + 1) } else { '' } }
+    return $text
+  } catch { return $null }
+}
+# The last E-level line of MO2's log as { when (UTC DateTime or $null); message; line }, or $null. MO2 writes `[2026-10-10 13:22:24.734 E] message` in UTC.
+function Get-QaNxmLastError([string]$Text) {
+  $last = $null
+  foreach ($line in @($Text -split "\r?\n")) {
+    $m = [regex]::Match($line, '^\[([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})\.([0-9]{3}) ([A-Z])\] (.*)$')
+    if (-not $m.Success -or $m.Groups[8].Value -cne 'E') { continue }
+    $when = $null
+    try { $when = New-Object DateTime ([int]$m.Groups[1].Value), ([int]$m.Groups[2].Value), ([int]$m.Groups[3].Value), ([int]$m.Groups[4].Value), ([int]$m.Groups[5].Value), ([int]$m.Groups[6].Value), ([int]$m.Groups[7].Value), ([DateTimeKind]::Utc) } catch { $when = $null }
+    $last = [pscustomobject]@{ when = $when; message = $m.Groups[9].Value; line = $line }
+  }
+  return $last
+}
+function Format-QaNxmUtc($When) { if ($null -eq $When) { $null } else { ([DateTime]$When).ToUniversalTime().ToString('yyyy-MM-dd\THH:mm:ss.fff\Z', [Globalization.CultureInfo]::InvariantCulture) } }
+# The reason a failed post carries: the token before the first colon of the innermost exception text ("<reason>: <text>"), else post_failed.
+function Get-QaNxmReasonToken($ErrorRecord) {
+  $e = $ErrorRecord.Exception
+  while ($null -ne $e.InnerException) { $e = $e.InnerException }
+  $token = ([string]$e.Message -split ':', 2)[0]
+  if ($script:QaNxmReasons -ccontains $token) { return $token }
+  return 'post_failed'
+}
+# State of one start: the retained MO2 process object, its registered creation FILETIME and the bound inputs.
+function New-QaNxmState($Process, [string]$Kind, [string]$Root, [string[]]$RootId, [string]$Real) {
+  $created = [int64]$script:QaOwnedIdentities[[string]$Process.Id]
+  [ordered]@{ process = $Process; pid = [uint32]$Process.Id; created = $created; created_utc = [DateTime]::FromFileTimeUtc($created); kind = $Kind; root = $Root; root_id = @($RootId); real = $Real
+    by = @{}; seen = @{}; acted = $null; acted_clock = $null; clock = [Diagnostics.Stopwatch]::StartNew() }
+}
+function New-QaNxmEntry($S, $Win) {
+  [ordered]@{ seen_at_s = [Math]::Round($S.clock.Elapsed.TotalSeconds, 1); hwnd = [int64]$Win.Hwnd; pid = [int64]$Win.Pid; title = [string]$Win.Title; class = [string]$Win.Class; owner_hwnd = [int64]$Win.Owner
+    applicability = [ordered]@{ root_kind = $S.kind; nxmhandler_error = $null }
+    log = [ordered]@{ root_string = $null; line_sha256 = $null; line_utc = $null; creation_utc = $null }
+    action = 'none'; reason = 'not_evaluated' }
+}
+function Add-QaNxmEntry($S, $Win) {
+  $entry = New-QaNxmEntry $S $Win
+  $script:QaNxmBox.entries = @($script:QaNxmBox.entries) + @($entry)
+  $S.by[[string]$Win.Hwnd] = $entry
+  return $entry
+}
+# 2.2: one evaluation of a `Failed` window of the MO2 root process against every clause at this sample. Records what it compared; $true only if all hold.
+function Test-QaNxmEvaluate($S, $Entry, $Win, $Wins, $Pids) {
+  $script:QaNxmBox.evaluations = [int]$script:QaNxmBox.evaluations + 1
+  try {
+    $app = Test-QaNxmApplicability $S.kind $S.root $S.root_id $S.real
+    $Entry.applicability.nxmhandler_error = $app.error
+    $rootString = ([string]$S.root).Replace('\', '/')
+    $text = Read-QaNxmLogTail ([IO.Path]::Combine([string]$S.root, 'logs\mo_interface.log'))
+    $last = if ($null -ne $text) { Get-QaNxmLastError $text } else { $null }
+    $Entry.log.root_string = $rootString
+    $Entry.log.creation_utc = Format-QaNxmUtc $S.created_utc
+    if ($null -ne $last) {
+      $Entry.log.line_sha256 = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$last.line))).Replace('-', '').ToLowerInvariant()
+      $Entry.log.line_utc = Format-QaNxmUtc $last.when
+    }
+    $needle = "failed to invoke 'open $rootString/nxmhandler.exe reg "
+    $why = $null
+    if (-not $app.ok) { $why = $app.reason }
+    elseif (-not ([string]$Win.Class).StartsWith('Qt', [StringComparison]::Ordinal)) { $why = 'class_not_qt' }
+    elseif ($Win.Owner -ne 0) { $why = 'owned_window' }
+    elseif (@($Pids) -notcontains [uint32]$S.pid) { $why = 'pid_not_in_job' }
+    elseif (@($Wins).Count -ne 1) { $why = 'other_window_present' }
+    elseif ($null -eq $text) { $why = 'log_unreadable' }
+    elseif ($null -eq $last) { $why = 'no_error_line' }
+    elseif (([string]$last.message).IndexOf($needle, [StringComparison]::Ordinal) -lt 0) { $why = 'latest_error_is_not_nxmhandler' }
+    elseif ($null -eq $last.when -or $last.when -lt $S.created_utc.AddSeconds(-$script:QaNxmSkewSeconds)) { $why = 'line_older_than_creation' }
+    else {
+      $after = ($S.seen[[string]$Win.Hwnd] - $last.when).TotalSeconds
+      if ($after -lt 0 -or $after -gt $script:QaNxmSightingSeconds) { $why = 'first_sighting_outside_window' } else { $why = 'matched' }
+    }
+    $Entry.reason = $why
+    return ($why -ceq 'matched')
+  } catch { $Entry.reason = 'evaluation_error'; return $false }
+}
+# The one window message of the rule, and of the owned MO2 cleanup: WM_CLOSE to this HWND after the retained MO2 process and the window were proven again.
+# Throws "<reason>: <text>"; nothing is posted then.
+function Send-QaNxmClose($Process, [IntPtr]$Window, [string]$Title, [bool]$Exact) {
+  if (-not $script:QaOwnedMode -or -not $Process) { throw 'post_failed: no owned process is retained' }
+  $key = [string]$Process.Id
+  if (-not $script:QaOwnedIdentities.ContainsKey($key)) { throw 'process_pid_changed: the process was never registered as owned' }
+  Initialize-QaNxmNative
+  [ModOps.SkyrimQaNxm]::PostClose($Process, $script:QaOwnedJobName, [int64]$script:QaOwnedIdentities[$key], [uint32]$Process.Id, $Window, $Title, $Exact)
+}
+function Stop-QaNxm([string]$Why) {
+  throw "NXM_BOX_UNRESOLVED: $Why"
+}
+# The one place the rule samples the owned job (an empty name: exactly the processes in -Only) and the visible windows of those processes. A seam: tests replace it.
+function Get-QaNxmSample([string]$JobName, [uint32[]]$Only) {
+  Initialize-QaNxmNative
+  return [ModOps.SkyrimQaNxm]::Take($JobName, $Only)
+}
+# The end of the acquisition (the game appeared, the job emptied or the deadline passed): an entry nothing resolved, or an acted box still visible, is unresolved.
+function Assert-QaNxmResolved($S, [string]$Why) {
+  foreach ($entry in @($script:QaNxmBox.entries)) { if ($entry.action -ceq 'none') { Stop-QaNxm "$Why; a Failed window (hwnd $($entry.hwnd)) was never resolved ($($entry.reason))" } }
+  if ($null -ne $S.acted) {
+    $snap = Get-QaNxmSample '' ([uint32[]]@([uint32]$S.pid))
+    if (-not $snap.Ok) { Stop-QaNxm "$Why; the windows of the MO2 process could not be enumerated (win32 error $($snap.Error))" }
+    if (@($snap.Windows | Where-Object { $_.Hwnd -eq $S.acted }).Count) {
+      $S.by[[string]$S.acted].reason = 'grace_expired'
+      Stop-QaNxm "$Why; the Failed window is still visible after the WM_CLOSE"
+    }
+  }
+}
+# 2.2-2.3, once per sample of the owned acquisition loop: records every `Failed` window of the MO2 root process and, until the one action, evaluates it. Throws
+# NXM_BOX_UNRESOLVED for a second box, a box that stays after the grace period, a post that fails and a job that emptied around an unresolved box.
+function Step-QaNxm($S) {
+  $snap = Get-QaNxmSample $script:QaOwnedJobName $null
+  if (-not $snap.Ok) { Stop-QaNxm "the $($snap.Stage) of the owned job could not be sampled (win32 error $($snap.Error))" }
+  $pids = @($snap.Pids)
+  $wins = @($snap.Windows)
+  $boxes = @($wins | Where-Object { $_.Pid -eq $S.pid -and [string]::Equals($_.Title, 'Failed', [StringComparison]::Ordinal) })
+  foreach ($box in $boxes) {
+    $key = [string]$box.Hwnd
+    if ($S.by.ContainsKey($key)) { continue }
+    if (@($script:QaNxmBox.entries).Count -ge $script:QaNxmMaxEntries) { Stop-QaNxm 'more Failed windows than the record holds' }
+    $S.seen[$key] = [DateTime]::UtcNow
+    $entry = Add-QaNxmEntry $S $box
+    if ($null -ne $S.acted) { $entry.reason = 'second_box'; Stop-QaNxm 'a second Failed window appeared after the one action' }
+  }
+  if ($null -ne $S.acted) {
+    if (@($boxes | Where-Object { $_.Hwnd -eq $S.acted }).Count -and $S.acted_clock.Elapsed.TotalSeconds -ge $script:QaNxmGraceSeconds) {
+      $S.by[[string]$S.acted].reason = 'grace_expired'
+      Stop-QaNxm 'the Failed window is still visible after the grace period'
+    }
+  } else {
+    foreach ($box in $boxes) {
+      $entry = $S.by[[string]$box.Hwnd]
+      if (-not (Test-QaNxmEvaluate $S $entry $box $wins $pids)) { continue }
+      try { Send-QaNxmClose $S.process ([IntPtr]$box.Hwnd) 'Failed' $true }
+      catch { $entry.reason = Get-QaNxmReasonToken $_; Stop-QaNxm "the one WM_CLOSE was not sent ($($entry.reason))" }
+      $entry.action = 'WM_CLOSE'
+      $script:QaNxmBox.action_count = 1
+      $S.acted = $box.Hwnd
+      $S.acted_clock = [Diagnostics.Stopwatch]::StartNew()
+      break
+    }
+  }
+  if (($pids -notcontains $S.pid -or $S.process.HasExited) -and @($script:QaNxmBox.entries | Where-Object { $_.action -ceq 'none' }).Count) { Assert-QaNxmResolved $S 'the MO2 process left the job' }
+}
+# 2.5: the owned MO2 cleanup. Posts WM_CLOSE only to the one visible `Mod Organizer v` main window of the root PID (re-proven by Send-QaNxmClose) and never to
+# any other window; a visible `Failed` window of the root PID makes it post nothing and the caller kill MO2 at once (MO2 would go on and start the game after a
+# failed launch). Adds no wait, sleep or polling of any form. { sent; failed_visible; title } (title: the observed window title or 'no window'). The observed title
+# is also kept in $script:QaMo2Observed BEFORE any post is tried, so that a post that throws, a non-main window and a doubled main window still give the Kill record the
+# title that was seen: the main window's, else the first visible window of the root PID, else 'no window'.
+$script:QaMo2Observed = 'no window'
+function Close-QaOwnedMo2Window($Process) {
+  if (-not $script:QaOwnedMode -or -not $Process) { throw 'owned MO2 close was not sent: no owned process is retained' }
+  if (-not $script:QaOwnedIdentities.ContainsKey([string]$Process.Id)) { throw "owned MO2 close was not sent: process $($Process.Id) was never registered as owned" }
+  $result = [ordered]@{ sent = $false; failed_visible = $false; title = 'no window' }
+  $snap = Get-QaNxmSample '' ([uint32[]]@([uint32]$Process.Id))
+  if (-not $snap.Ok) { throw "owned MO2 close was not sent: its windows could not be enumerated (win32 error $($snap.Error))" }
+  $failed = @($snap.Windows | Where-Object { [string]::Equals($_.Title, 'Failed', [StringComparison]::Ordinal) })
+  $main = @($snap.Windows | Where-Object { $_.Title.IndexOf('Mod Organizer v', [StringComparison]::Ordinal) -ge 0 })
+  $all = @($snap.Windows)
+  $script:QaMo2Observed = if ($failed.Count) { 'Failed' } elseif ($main.Count) { [string]$main[0].Title } elseif ($all.Count) { [string]$all[0].Title } else { 'no window' }
+  if ($failed.Count) {
+    $result.failed_visible = $true; $result.title = 'Failed'
+    if ($script:QaNxmKind -and $null -ne $script:QaNxmBox -and $null -ne $script:QaNxmState) {
+      foreach ($window in $failed) {
+        $key = [string]$window.Hwnd
+        if ($script:QaNxmState.by.ContainsKey($key)) { if ($script:QaNxmState.by[$key].action -ceq 'WM_CLOSE') { $script:QaNxmState.by[$key].reason = 'cleanup_pending' } }
+        elseif (@($script:QaNxmBox.entries).Count -lt $script:QaNxmMaxEntries) { $entry = Add-QaNxmEntry $script:QaNxmState $window; $entry.reason = 'cleanup_pending' }
+      }
+    } else { $script:QaCleanupErrors += "MO2 'Failed' window at cleanup; MO2 killed" }
+    return $result
+  }
+  if ($main.Count -eq 1) {
+    $result.title = [string]$main[0].Title
+    Send-QaNxmClose $Process ([IntPtr]$main[0].Hwnd) 'Mod Organizer v' $false
+    $result.sent = $true
+  }
+  return $result
+}
+
 # Starts a configured MO2 executable (for example 'SKSE') on a profile and returns the SkyrimSE process.
-function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$TimeoutSec = 90, [string]$LaunchRecord = '') {
+# Rule NXM-1 (see above) is armed only by owned mode AND an explicit -NxmRootKind ('dedicated' or 'qs2_clone'), together with the bound inputs the kind needs:
+# -NxmRootId (the root folder's identity in Python's os.stat format, @([string]st_dev, [string]st_ino)) and -NxmRealInstance (the owner's real MO2 folder from
+# a bound source, never from a setting or an environment variable). Without a kind the rule never applies; and then, as for a kind without owned mode, this
+# function refuses before any process starts when nxmhandler.exe is provably absent from the root (error 2): MO2 would stall on its registration box there.
+# $script:QaNxmBox holds the record on the success and on every throw path once a kind was given.
+function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$TimeoutSec = 90, [string]$LaunchRecord = '', [string]$NxmRootKind = '', [string[]]$NxmRootId = @(), [string]$NxmRealInstance = '') {
   $script:QaMo2Process = $null
   $script:QaTargetProcess = $null
+  $script:QaNxmBox = $null
+  $script:QaNxmState = $null
+  $script:QaNxmKind = ''
   if ($LaunchRecord -and ((Test-Path -LiteralPath $LaunchRecord) -or (Test-Path -LiteralPath "$LaunchRecord.game.json"))) { throw 'fresh launch identity record required' }
   if (@(Get-Process -Name ModOrganizer, SkyrimSE, skse64_loader -ErrorAction SilentlyContinue).Count) { throw 'MO2 or the game is already running' }
+  if ($NxmRootKind -cne '' -and $script:QaNxmKinds -cnotcontains $NxmRootKind) { throw "NXM-1 root kind '$NxmRootKind' is not dedicated or qs2_clone; refused before any process started" }
+  if ($NxmRootKind -cne '' -and -not $script:QaOwnedMode) { throw 'NXM-1 root kind given without owned mode; refused before any process started' }
+  if ($NxmRootKind -ceq '') {
+    $unarmed = Get-QaNxmHandlerError (Get-QaMo2Root)
+    if ($unarmed -eq 2) { throw 'NXM-1 is not armed (no root kind) and nxmhandler.exe is absent from the MO2 root (error 2): MO2 would stall on its registration box; refused before any process started' }
+  } else {
+    $script:QaNxmKind = $NxmRootKind
+    $script:QaNxmBox = New-QaNxmBox
+    $nxmApplicable = Test-QaNxmApplicability $NxmRootKind (Get-QaMo2Root) $NxmRootId $NxmRealInstance
+    if (-not $nxmApplicable.ok) { throw "NXM-1 does not apply ($($nxmApplicable.reason)); refused before any process started" }
+  }
   $launchArgs = @('-p', "`"$ProfileName`"", 'run', '-e', "`"$Executable`"")
   if ($script:QaOwnedMode) {
     # Owned mode starts MO2 directly (CreateProcess, UseShellExecute=false): no shell broker, so the child inherits this
     # producer's job and the Process object holds the exact created handle. Arguments are the same text Start-Process builds
     # from $launchArgs (its -ArgumentList entries joined by single spaces; the profile and executable are pre-quoted above).
-    $mo2Start = New-Object System.Diagnostics.ProcessStartInfo
-    $mo2Start.FileName = (Join-Path (Get-QaMo2Root) 'ModOrganizer.exe')
-    $mo2Start.Arguments = ($launchArgs -join ' ')
-    $mo2Start.UseShellExecute = $false
-    $mo2Launched = [System.Diagnostics.Process]::Start($mo2Start)
+    $mo2Launched = Start-QaOwnedMo2Process (Join-Path (Get-QaMo2Root) 'ModOrganizer.exe') ($launchArgs -join ' ')
     if (-not $mo2Launched) { throw 'MO2 did not start (no process object returned)' }
     # Retained only once that exact handle is proven in the owned job. If it is not, the process this call itself just created
     # (never one found by name) is ended through that handle, the failure is reported and nothing is retained.
@@ -522,6 +923,7 @@ function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$
   $script:QaMo2Process = $mo2Launched
   # Preserve this exact launch object/identity for owned cleanup even when Skyrim never appears.
   [void]$script:QaMo2Process.Handle
+  if ($script:QaNxmKind) { $script:QaNxmState = New-QaNxmState $script:QaMo2Process $script:QaNxmKind $nxmApplicable.root $NxmRootId $NxmRealInstance }
   $publicationErrors = @()
   if ($LaunchRecord) {
     try {
@@ -533,6 +935,7 @@ function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$
   # acquisition window before propagating the error, so the caller's finally can close both owned objects.
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   while ((Get-Date) -lt $deadline) {
+    if ($script:QaNxmState) { Step-QaNxm $script:QaNxmState }  # rule NXM-1 (armed only by owned mode and a kind): one sample, inside this same deadline
     # Owned mode never takes the first process named SkyrimSE: only a candidate proven to be in the owned job is returned.
     $g = if ($script:QaOwnedMode) { Get-QaOwnedGameCandidate } else { Get-Process -Name SkyrimSE -ErrorAction SilentlyContinue | Select-Object -First 1 }
     if ($g) {
@@ -546,11 +949,13 @@ function Start-QaGame([string]$ProfileName, [string]$Executable = 'SKSE', [int]$
           [IO.File]::WriteAllText("$LaunchRecord.game.json",($identity|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
         } catch { $publicationErrors += "game identity publication: $($_.Exception.Message)" }
       }
+      if ($script:QaNxmState) { Assert-QaNxmResolved $script:QaNxmState 'the game appeared' }
       if ($publicationErrors.Count) { throw ($publicationErrors -join '; ') }
       return $g
     }
     Start-Sleep -Milliseconds 500
   }
+  if ($script:QaNxmState) { Assert-QaNxmResolved $script:QaNxmState 'the deadline passed' }
   throw ("SkyrimSE did not start within $TimeoutSec s; " + ($publicationErrors -join '; '))
 }
 
@@ -594,15 +999,17 @@ function Stop-QaGame($Process, [int]$TimeoutSec = 45) {
     } catch { $script:QaCleanupErrors += "game force cleanup: $($_.Exception.Message)" }
   }
   # Startup failures may have no game object, but still own the MO2 process returned by Start-Process.
+  $script:QaMo2Observed = 'no window'; $mo2FailedVisible = $false
   try {
     if ($script:QaMo2Process -and -not $script:QaMo2Process.HasExited) {
       if ($script:QaOwnedMode) { Assert-QaOwnedControl $script:QaMo2Process 'owned MO2' }
       try {
-        if ($script:QaOwnedMode) { [void](Close-QaOwnedMainWindow $script:QaMo2Process 'owned MO2') }
+        if ($script:QaOwnedMode) { $mo2Closed = Close-QaOwnedMo2Window $script:QaMo2Process; $mo2FailedVisible = $mo2Closed.failed_visible }
         else { [void]$script:QaMo2Process.CloseMainWindow() }
       } catch { $script:QaCleanupErrors += "MO2 close: $($_.Exception.Message)" }
-      if (-not $script:QaMo2Process.WaitForExit(60000)) {
+      if ($mo2FailedVisible -or -not $script:QaMo2Process.WaitForExit(60000)) {
         if ($script:QaOwnedMode) { Assert-QaOwnedControl $script:QaMo2Process 'owned MO2' }
+        if ($script:QaOwnedMode) { $script:QaCleanupErrors += "MO2 killed (window: $script:QaMo2Observed)" }
         $script:QaMo2Process.Kill()
         if (-not $script:QaMo2Process.WaitForExit(10000)) { throw 'owned MO2 did not exit after termination' }
       }
@@ -612,6 +1019,7 @@ function Stop-QaGame($Process, [int]$TimeoutSec = 45) {
     try {
       if ($script:QaMo2Process -and -not $script:QaMo2Process.HasExited) {
         if ($script:QaOwnedMode -and (Get-QaOwnedProcessState $script:QaMo2Process) -ne 'OWNED') { throw 'owned MO2 ownership is unproven; it was not stopped' }
+        if ($script:QaOwnedMode) { $script:QaCleanupErrors += "MO2 killed (window: $script:QaMo2Observed)" }
         $script:QaMo2Process.Kill()
         if (-not $script:QaMo2Process.WaitForExit(10000)) { throw 'owned MO2 force cleanup is unverified' }
       }
@@ -660,6 +1068,7 @@ function Move-QaStraySaveFiles([datetime]$Since, [string]$Destination, [string]$
 # Under usvfs PowerShell 7 exits silently and module autoloading fails, so the probe runs in Windows PowerShell 5.1 with .NET hashing.
 function Invoke-QaVfsProbe([string]$ProfileName, [string[]]$DataPaths, [string]$OutFile, [int]$TimeoutSec = 150) {
   if (@(Get-Process -Name ModOrganizer, SkyrimSE -ErrorAction SilentlyContinue).Count) { throw 'MO2 or the game is already running' }
+  if ((Get-QaNxmHandlerError (Get-QaMo2Root)) -eq 2) { throw 'NXM-1 is not armed (no root kind) and nxmhandler.exe is absent from the MO2 root (error 2): MO2 would stall on its registration box; refused before any process started' }
   $probe = Join-Path $PSScriptRoot 'Probe-Mo2Vfs.ps1'
   if ("$probe$OutFile$($DataPaths -join '')" -match '\s') { throw 'probe, output and Data paths must not contain spaces' }
   $shell = [IO.Path]::Combine($env:WINDIR, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')

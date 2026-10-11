@@ -718,6 +718,34 @@ class AssessTests(apt.ProtectionFixture):
         self.assertEqual(self.held(base, {**both, "result__remaining_foreign": ["x:5"]}), ["F10"])  # nor does a foreign process beside it
         self.assertEqual(self.held(base, {**both, "result__owner_input_at_s": 1}), ["F10"])  # owner input alone does not allow PROCESSES_REMAINING either
 
+    def test_nxm_box_is_recorded_and_never_relaxes_a_row(self):
+        """Rule NXM-1 (S5a-2c): the record joins the facts of the assessment; an entry nothing resolved is an error of its own (F10) and keeps F6 and F9 from holding."""
+        entry = {"seen_at_s": 3.0, "hwnd": 100, "pid": 4241, "title": "Failed", "class": "Qt671QWindowIcon", "owner_hwnd": 0, "applicability": {"root_kind": "dedicated", "nxmhandler_error": 2},
+                 "log": {"root_string": "C:/ded", "line_sha256": "a" * 64, "line_utc": "2026-10-11T05:17:05.944Z", "creation_utc": "2026-10-11T05:17:03.256Z"}, "action": "WM_CLOSE",
+                 "reason": "matched"}
+        good = {"evaluations": 1, "entries": [entry], "action_count": 1}
+        none = {"evaluations": 2, "entries": [dict(entry, action="none", reason="class_not_qt")], "action_count": 0}
+        grace = {"evaluations": 1, "entries": [dict(entry, reason="grace_expired")], "action_count": 1}
+        doc = self.assess(self.make(result={"nxm_box": good}))
+        self.assertEqual((doc["row"], doc["clean"]), ("F9", True), "a resolved box changes no verdict")
+        self.assertEqual(doc["facts"]["nxm_box"], good)
+        self.assertNotIn("nxm_box", self.assess(self.make())["facts"], "a launch without the key records none")
+        for label, box in (("an entry nothing resolved", none), ("an acted box past its grace", grace)):
+            with self.subTest(label):
+                doc = self.assess(self.make(result={"nxm_box": box}))
+                self.assertEqual((doc["row"], doc["code"], doc["clean"]), ("F10", "RUNTIME_REGRESSION", False))
+                self.assertEqual(doc["facts"]["nxm_box"], box)
+        base = self.clean_facts()
+        owner = {"result__owner_input_at_s": 3}
+        self.assertEqual(self.held(base, {"result__nxm_box": good}), ["F9"])
+        self.assertEqual(self.held(base, {**owner, "result__nxm_box": good}), ["F6", "F9"])
+        self.assertEqual(self.held(base, {"result__nxm_box": none}), ["F10"])
+        self.assertEqual(self.held(base, {**owner, "result__nxm_box": none}), ["F10"], "owner interference cannot turn an unresolved box into a DEFER")
+        for edits in ({"result__lifecycle_errors": ["startup : NXM_BOX_UNRESOLVED: x"]}, {"result__lifecycle_errors": ["MO2 killed (window: Failed)"]}):
+            self.assertNotIn("F9", self.held(base, edits))
+            self.assertNotIn("F6", self.held(base, {**owner, **edits}))
+        self.assertEqual(self.held(base, {"result__nxm_box": none, "result__crash_logs": ["crash-1.log"]})[:1], ["F2"], "a crash still outranks it")
+
     def test_every_trigger_of_every_row_holds_on_its_own(self):
         base = self.clean_facts()
         vu = {"VISION_UNAVAILABLE"}

@@ -497,7 +497,9 @@ RUNTIME_ROWS = {  # row -> (terminal, code, exit)
     "N3": ("HARD_STOP", "RUNTIME_NATIVE_REFUSED", 1), "N4": ("HARD_STOP", "RUNTIME_NATIVE_INCOMPLETE", 1),
     "R1": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "R1b": ("HARD_STOP", "RUNTIME_OUTSIDE_WRITE", 1), "R2": ("HARD_STOP", "RUNTIME_NATIVE_INCOMPLETE", 1),
     "R3": ("HARD_STOP", "RUNTIME_PRODUCER_REFUSED", 1), "R3b": ("HARD_STOP", "RUNTIME_EVIDENCE_UNPINNED", 1), "R4": ("HARD_STOP", "RUNTIME_EVIDENCE_CHANGED", 1),
-    "R5": ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED", 1), "R5b": ("HARD_STOP", "RUNTIME_EVIDENCE_INVALID", 1), "R6": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
+    "R5": ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED", 1), "R5b": ("HARD_STOP", "RUNTIME_EVIDENCE_INVALID", 1),
+    "RNX": ("HARD_STOP", "RUNTIME_MO2_STARTUP_DIALOG", 1),  # rule NXM-1 (S5a-2c): MO2's nxm-registration box was not resolved; after R5b, before R7, never a DEFER
+    "R6": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
     "R7": ("DEFER", "RUNTIME_OWNER_ACTIVE", 4), "R8": ("DEFER", "STEAM_NOT_RUNNING", 4),  # R8 is also RUNTIME_SESSION_LOCKED (a code of the row, see classify)
     "R8b": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "R9": ("HARD_STOP", "RUNTIME_BINDING_FAILED", 1), "R11": ("HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", 1),
     # Table S, the rows LaunchRestore.settle returns before and after the restore (S2b is the pre-restore row itself, S7 is the restored and verified instance)
@@ -506,6 +508,7 @@ RUNTIME_ROWS = {  # row -> (terminal, code, exit)
 }
 # The codes the engine of S5a-3 (Table S, the marker, the plan and the census) and the assessor of S5a-4a (Table F) add; with the rows above they are every code a runtime
 # stage can record (SUMMARY_CODES, and the launcher's copy).
+NXM_CODE = RUNTIME_ROWS["RNX"][1]  # RUNTIME_MO2_STARTUP_DIALOG: appended to the codes of a higher row that wins over an unresolved box (rule NXM-1, S5a-2c)
 RUNTIME_CODES = frozenset({code for _, code, _ in RUNTIME_ROWS.values()}) | frozenset({
     "TRIAL_CODE_SIGNALS_ONLY", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_FAILED", "RUNTIME_RESTORE_UNSCOPED",
     "RUNTIME_RESTORE_PATH", "RUNTIME_RESTORE_BUDGET", "RUNTIME_RESTORE_PROTECTED", "RUNTIME_RESTORE_BUNDLE", "RUNTIME_SNAPSHOT_INVALID", "RUNTIME_SNAPSHOT_CHANGED",
@@ -7144,10 +7147,16 @@ class ObservedRuntime:
         if variant == api.QA_VARIANTS[1]:
             return row("R8b")
         refused = variant == api.QA_VARIANTS[3] and not started  # a started-form result without a game process: the startup refusal
+        unresolved = api.qa_nxm_unresolved(result)  # rule NXM-1: MO2's nxm-registration box was left unresolved; the record never raises a verdict by itself, this row does
+        game_ran = variant == api.QA_VARIANTS[3] and started and ("verdict.json" in blobs or "verdict.pending.json" in blobs)
+        blocker = None
         if variant != api.QA_VARIANTS[3] or refused:  # nothing of the game ran: the facts a clean DEFER must not carry
             blocker = not_started_blocker(result, captured, c.omitted, refused, set(blobs))
-            if blocker is not None:
-                return blocker
+            if blocker is not None and not (unresolved and blocker["row"] == "R11"):  # the shape of a startup that NXM-1 ended is not the shape of an owner refusal: RNX replaces R11
+                return dict(blocker, codes=[*blocker["codes"], NXM_CODE]) if unresolved and NXM_CODE not in blocker["codes"] else blocker  # a higher row wins, but the summary still names the box
+        if unresolved and not game_ran:  # after R5b and the not-started blockers (F1, F1b, F2 to F5, F7b outrank it), before R7: an unresolved box can never become a DEFER
+            return row("RNX", reasons=["NXM_BOX_UNRESOLVED", *(blocker["reasons"] if blocker else [])], codes=blocker["codes"] if blocker else [],
+                       paths=blocker["paths"] if blocker else [], alarm=bool(blocker and blocker["alarm"]))
         if (variant == api.QA_VARIANTS[0] or variant == api.QA_VARIANTS[2] and reason in ("OWNER_ACTIVE", "OWNER_PROCESS_RUNNING")
                 or refused and result.get("startup_refusal") == "OWNER_PROCESS_RUNNING"):
             return row("R7")
@@ -7168,10 +7177,13 @@ class ObservedRuntime:
             if isinstance(exc, Stop) and exc.code in RUNTIME_FATAL_CODES:
                 raise
             return row("R5b", reasons=[f"ASSESSOR:{getattr(exc, 'code', type(exc).__name__)}"[:300]])
+        if unresolved and doc["class"] not in api.TF_PRECEDENCE[:api.TF_PRECEDENCE.index("other-findings")]:  # RNX is an other-finding: it ranks above the owner-defer and code-signals classes of Table F and below every class the global precedence puts first
+            return row("RNX", reasons=["NXM_BOX_UNRESOLVED"], codes=[doc["code"], *c.notes["codes"]], paths=doc["paths"][:256], alarm=bool(doc["alarm"]))
         if doc["clean"] and c.omitted:  # a clean launch row over files the capture left out would let the restore delete them
             return f_row("F2", reasons=["CAPTURE_LEFT_FILES_OUT"])
         return {"table": "F", "row": doc["row"], "terminal": doc["terminal"], "code": doc["code"], "exit": doc["exit"], "clean": doc["clean"],
-                "alarm": bool(doc["alarm"]) or doc["code"] in RUNTIME_ALARM_CODES, "reasons": doc["reasons"], "codes": doc["codes"] + c.notes["codes"], "paths": doc["paths"]}
+                "alarm": bool(doc["alarm"]) or doc["code"] in RUNTIME_ALARM_CODES, "reasons": doc["reasons"], "codes": doc["codes"] + c.notes["codes"] + ([NXM_CODE] if unresolved else []),
+                "paths": doc["paths"]}
 
     def read_evidence(self, c, line):
         """R4: the producer's folder is exactly the manifest the digest line names: its bytes, its listing and every file (at most RUNTIME_IMPORT_MAX bytes in all)."""

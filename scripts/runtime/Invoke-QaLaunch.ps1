@@ -185,7 +185,7 @@ $script:QaAutoNotStarted = @('OWNER_ACTIVE', 'OWNER_PROCESS_RUNNING', 'STEAM_NOT
 $script:QaAutoKeysEarly = @('skipped_screenshots_unfocused', 'skipped_screenshots_target_unavailable', 'skipped_screenshots_not_ready', 'profile', 'started', 'keep_running', 'dialogs', 'screenshots', 'auto_frames_requested', 'formal_saves_before', 'not_started', 'owner_idle_s', 'finished')
 $script:QaAutoKeysPrestartOptional = @('profile_lists_sha256', 'trial_binding', 'trial_binding_failure', 'trial_binding_reason')
 $script:QaAutoKeysStartedRequired = @('skipped_screenshots_unfocused', 'skipped_screenshots_target_unavailable', 'skipped_screenshots_not_ready', 'profile', 'started', 'keep_running', 'dialogs', 'screenshots', 'auto_frames_requested', 'formal_saves_before', 'profile_lists_sha256', 'trial_binding', 'lifecycle_errors', 'launch_record', 'finished', 'screenshots_skipped', 'stray_save_move')
-$script:QaAutoKeysStartedOptional = @('pid', 'creation_filetime', 'exited_after_s', 'exit_code', 'dialog_blocked_s', 'target_capture_error', 'remaining', 'game_stop', 'game_exit_code', 'stray_save_files_moved', 'formal_root_new_files', 'formal_saves_after', 'formal_unverified_reason', 'crash_logs', 'vision', 'verdict', 'remaining_owned', 'remaining_foreign', 'remaining_unknown', 'steam_in_job', 'owner_input_at_s', 'game_parent', 'startup_refusal')
+$script:QaAutoKeysStartedOptional = @('pid', 'creation_filetime', 'exited_after_s', 'exit_code', 'dialog_blocked_s', 'target_capture_error', 'remaining', 'game_stop', 'game_exit_code', 'stray_save_files_moved', 'formal_root_new_files', 'formal_saves_after', 'formal_unverified_reason', 'crash_logs', 'vision', 'verdict', 'remaining_owned', 'remaining_foreign', 'remaining_unknown', 'steam_in_job', 'owner_input_at_s', 'game_parent', 'startup_refusal', 'nxm_box')
 # Bounds of the formal-save check (a library or a test may set smaller ones before this line); anything past a bound is unverified, never a pass.
 if ($null -eq $script:QaFormalMaxFiles) { $script:QaFormalMaxFiles = 200000 }
 if ($null -eq $script:QaFormalSeconds) { $script:QaFormalSeconds = 120 }
@@ -833,7 +833,8 @@ function Invoke-QaAutomatedLaunch {
   $phase = 'startup'
   Save-QaAutoResult
   try {
-    $launched = Start-QaGame -ProfileName $ProfileName -LaunchRecord $launchRecord
+    # Rule NXM-1 (PLAN-S5a-NXM-1 R7): armed here and nowhere else in this producer, with the root identity and the real instance the run contract froze (Test-QaAutoDedicated passed above)
+    $launched = Start-QaGame -ProfileName $ProfileName -LaunchRecord $launchRecord -NxmRootKind 'dedicated' -NxmRootId ([string[]]@($auto.doc.dedicated.root_id)) -NxmRealInstance ([string]$auto.doc.dedicated.real_instance)
     $game = $launched
     $result.pid = $game.Id
     $result.creation_filetime = [int64]$game.StartTime.ToUniversalTime().ToFileTimeUtc()
@@ -879,6 +880,7 @@ function Invoke-QaAutomatedLaunch {
       $guarded = Get-QaGuardedRemaining -DedicatedRoot $mo2
       $result.remaining_owned = @($guarded.owned); $result.remaining_foreign = @($guarded.foreign); $result.remaining_unknown = @($guarded.unknown)
     } catch { $result.lifecycle_errors += "cleanup: $($_.Exception.Message)" }
+    if ($null -ne $script:QaNxmBox) { $result.nxm_box = $script:QaNxmBox }  # after Stop-QaGame returned or threw, so the cleanup entries are in it; only the armed launch has one
     $result.steam_in_job = @($steam | Select-Object -Unique | Select-Object -First 16)
     $result.stray_save_files_moved = @()
     try {

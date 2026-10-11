@@ -439,7 +439,8 @@ ORACLE = {
     "N3": ("HARD_STOP", "RUNTIME_NATIVE_REFUSED", 1), "N4": ("HARD_STOP", "RUNTIME_NATIVE_INCOMPLETE", 1),
     "R1": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "R1b": ("HARD_STOP", "RUNTIME_OUTSIDE_WRITE", 1), "R2": ("HARD_STOP", "RUNTIME_NATIVE_INCOMPLETE", 1),
     "R3": ("HARD_STOP", "RUNTIME_PRODUCER_REFUSED", 1), "R3b": ("HARD_STOP", "RUNTIME_EVIDENCE_UNPINNED", 1), "R4": ("HARD_STOP", "RUNTIME_EVIDENCE_CHANGED", 1),
-    "R5": ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED", 1), "R5b": ("HARD_STOP", "RUNTIME_EVIDENCE_INVALID", 1), "R6": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
+    "R5": ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED", 1), "R5b": ("HARD_STOP", "RUNTIME_EVIDENCE_INVALID", 1), "RNX": ("HARD_STOP", "RUNTIME_MO2_STARTUP_DIALOG", 1),
+    "R6": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
     "R7": ("DEFER", "RUNTIME_OWNER_ACTIVE", 4), "R8": ("DEFER", "STEAM_NOT_RUNNING", 4),
     "R8b": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "R9": ("HARD_STOP", "RUNTIME_BINDING_FAILED", 1), "R11": ("HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", 1),
     "S1": ("ROLLBACK_FAILED", "RUNTIME_CLEANUP_UNPROVEN", 5), "S2": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "S3": ("HARD_STOP", "RUNTIME_RESTORE_BLOCKED", 1),
@@ -771,6 +772,17 @@ R4 = ("R", "R4", "HARD_STOP", "RUNTIME_EVIDENCE_CHANGED", False)
 R7 = ("R", "R7", "DEFER", "RUNTIME_OWNER_ACTIVE", True)
 R11 = ("R", "R11", "HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", False)
 R2 = ("R", "R2", "HARD_STOP", "RUNTIME_NATIVE_INCOMPLETE", False)
+# Rule NXM-1 (S5a-2c): the closed nxm_box record of the automated producer; RNX is the row that reads it
+RNX = ("R", "RNX", "HARD_STOP", "RUNTIME_MO2_STARTUP_DIALOG", False)
+NXM_ENTRY = {"seen_at_s": 3.0, "hwnd": 100, "pid": 4241, "title": "Failed", "class": "Qt671QWindowIcon", "owner_hwnd": 0, "applicability": {"root_kind": "dedicated", "nxmhandler_error": 2},
+             "log": {"root_string": "C:/ded", "line_sha256": "a" * 64, "line_utc": "2026-10-11T05:17:05.944Z", "creation_utc": "2026-10-11T05:17:03.256Z"}, "action": "WM_CLOSE", "reason": "matched"}
+NXM_OK = {"evaluations": 1, "entries": [NXM_ENTRY], "action_count": 1}
+NXM_NONE = {"evaluations": 2, "entries": [dict(NXM_ENTRY, action="none", reason="class_not_qt")], "action_count": 0}
+NXM_GRACE = {"evaluations": 1, "entries": [dict(NXM_ENTRY, reason="grace_expired")], "action_count": 1}
+NXM_ERRORS = ["startup : NXM_BOX_UNRESOLVED: the deadline passed; a Failed window (hwnd 100) was never resolved (class_not_qt)"]
+NXM_CODE_TAGS = ("RNX beside a crash dump", "RNX beside a new file in a formal root", "RNX beside an unverified formal postflight", "RNX beside an owned remaining process",
+                 "RNX on a launch that ran beside a crash log")
+NXM_STARTUP = dict(startup_refusal=DROP, remaining=[], remaining_foreign=[], lifecycle_errors=NXM_ERRORS)  # Start-QaGame threw NXM_BOX_UNRESOLVED: no game, MO2 cleaned up
 
 
 def tamper(append=None, add=None, remove=None):
@@ -920,6 +932,26 @@ CLASSIFY = {
     "R2 output limit": (dict(outcome={"reason": "OUTPUT_LIMIT", "stdout_truncated": True, "stdout_complete": False}), R2),
     "R2 outcome shape": (dict(outcome={"surprise": 1}), R2),
     "R1b outside write": (dict(outside=["registry:Software\\Mod Organizer"]), ("R", "R1b", "HARD_STOP", "RUNTIME_OUTSIDE_WRITE", False)),
+    # rule NXM-1 (S5a-2c): the record never raises a verdict, row RNX does. It is after R5b and before R7, so it is never a DEFER, and every row of safety outranks it
+    "F9 beside a resolved nxm_box": (dict(result={"nxm_box": NXM_OK}), START),
+    "RNX an unresolved entry on a launch that ran": (dict(result={"nxm_box": NXM_NONE}), RNX),
+    "RNX a box found at cleanup": (dict(result={"nxm_box": NXM_NONE, "lifecycle_errors": ["MO2 killed (window: Failed)"]}), RNX),
+    "RNX an acted box past its grace": (dict(result={"nxm_box": NXM_GRACE}), RNX),
+    "RNX a startup that NXM-1 ended": (startup(**NXM_STARTUP, nxm_box=NXM_NONE), RNX),
+    "RNX a startup that NXM-1 ended, named by the error alone": (startup(**NXM_STARTUP), RNX),
+    # an nxm_box beside an owner-process refusal is a record MO2 cannot have written there (it was started and armed): the reader refuses it, resolved or not (R5b, never an R7 DEFER)
+    "R5b an unresolved nxm_box beside the owner's refusal": (startup(nxm_box=NXM_NONE), R5B),
+    "R5b a resolved nxm_box beside the owner's refusal": (startup(nxm_box=NXM_OK), R5B),
+    "RNX beside an outside write": (dict(startup(**NXM_STARTUP, nxm_box=NXM_NONE), outside=["registry:Software\\Mod Organizer"]), R1B),
+    "RNX beside a crash dump": (dict(startup(**NXM_STARTUP, nxm_box=NXM_NONE), captured={"crash_dumps": ["crashDumps/x.dmp"]}), F2C),
+    "RNX beside a new file in a formal root": (startup(**NXM_STARTUP, nxm_box=NXM_NONE, formal_root_new_files=[DRIVE + "\\formal\\new.ess"]), F1),
+    "RNX beside an unverified formal postflight": (startup(**NXM_STARTUP, nxm_box=NXM_NONE, formal_unverified_reason="ERROR", formal_saves_after=DROP, formal_root_new_files=DROP), F1B),
+    "RNX beside an owned remaining process": (startup(startup_refusal=DROP, lifecycle_errors=NXM_ERRORS, nxm_box=NXM_NONE, remaining=[OWNER_MO2], remaining_owned=[OWNER_MO2],
+                                                      remaining_foreign=[]), F5),
+    "RNX on a launch that ran beside a crash log": (dict(result={"nxm_box": NXM_NONE, "crash_logs": ["crash-1.log"]}), F2C),
+    "R5b nxm_box in a not-started form": (dict(variant="prestart", reason="STEAM_NOT_RUNNING", result={"nxm_box": NXM_OK}), R5B),
+    "R5b an nxm_box whose action_count lies": (dict(result={"nxm_box": dict(NXM_OK, action_count=0)}), R5B),
+    "R5b an nxm_box with a free-text reason": (dict(result={"nxm_box": {"evaluations": 1, "entries": [dict(NXM_ENTRY, action="none", reason="because")], "action_count": 0}}), R5B),
 }
 PRE_OWNER = {"R7 early owner refusal", "R7 startup refusal", "R7 pre-start owner process"}
 CRASH, TRIAL_CODE, DUMP, TRIAL_PATH = "RUNTIME_CRASH", "RUNTIME_TRIAL_PROFILE_CHANGED", "crashDumps/x.dmp", "profile:{name}/Notes.txt"
@@ -1668,6 +1700,9 @@ class PipelineTests(RuntimeFixture):
                 fill = lambda text: text.replace("{name}", f["profile"])
                 self.assertEqual((pre["alarm"], pre["codes"], pre["paths"]), (alarm, codes, [fill(p) for p in paths]))
                 self.assertEqual([r.split(":", 1)[0] for r in pre["reasons"][1:]], held, "one reason per held row, in Table F's order (after the table's own)")
+        for tag in NXM_CODE_TAGS:  # a row of safety that outranks an unresolved box still names the box in its codes
+            with self.subTest(nxm_code=tag):
+                self.assertIn("RUNTIME_MO2_STARTUP_DIALOG", self.pres[tag][0]["codes"], tag)
         alarmed = {tag for tag, (options, want) in CLASSIFY.items() if want[1] in ("F0", "F1", "F2", "F3", "R1b") or DETAIL.get(tag, (False,))[0]}
         self.assertGreaterEqual(len(alarmed), 20)
         self.assertEqual({tag for tag, alarm in f["alarms"].items() if alarm}, alarmed, "the alarm: a crash, an unproven instance, Steam in the job, a formal save or an outside write")

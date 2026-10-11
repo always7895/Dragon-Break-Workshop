@@ -85,6 +85,8 @@ try {
   if (@(Get-Process -Name ModOrganizer, SkyrimSE, skse64_loader, $image -ErrorAction SilentlyContinue).Count) {
     throw "MO2, the game or $image is already running"
   }
+  # Rule NXM-1 is armed only by the automated owned launch. Here MO2 would stall on its nxm-registration box in a root without nxmhandler.exe (error 2), so it is not started.
+  if ((Get-QaNxmHandlerError $script:Mo2Root) -eq 2) { $code = 2; throw 'NXMHANDLER_ABSENT: nxmhandler.exe is absent from the MO2 root (error 2); MO2 would stall on its nxm-registration box; nothing was started' }
   $mo2 = Start-Process -FilePath (Join-Path $script:Mo2Root 'ModOrganizer.exe') -ArgumentList $argLine -PassThru
   $deadline = $start.AddSeconds($TimeoutSec)
   $script:doneAt = $null

@@ -6279,9 +6279,23 @@ def verify_pg_output(output: Path, log_text: str | None, started: float | None =
     return problems
 
 
+def nxmhandler_error(root) -> int | None:
+    """GetLastError() of GetFileAttributesW on nxmhandler.exe in the root when that is INVALID_FILE_ATTRIBUTES, else None (the file exists, or this is not Windows). Only error 2
+    (ERROR_FILE_NOT_FOUND) proves the file absent: 3 (path not found) and 5 (access denied) prove nothing, and Python's os.lstat cannot tell 2 from 3."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetFileAttributesW.restype, k32.GetFileAttributesW.argtypes = ctypes.c_uint32, [ctypes.c_wchar_p]
+    return ctypes.get_last_error() if k32.GetFileAttributesW(str(Path(root) / "nxmhandler.exe")) == 0xFFFFFFFF else None
+
+
 def run_mo2_tool(mo2: Path, profile: str, executable: str, arguments: str | None, log: Path | None, gen: dict, image: str,
                  out_json: Path) -> dict:
-    """Run a configured MO2 executable through scripts/runtime/Invoke-Mo2Tool.ps1 and return its run.json."""
+    """Run a configured MO2 executable through scripts/runtime/Invoke-Mo2Tool.ps1 and return its run.json. Refuses (script_exit None) before anything starts when the MO2
+    root provably lacks nxmhandler.exe (error 2): MO2 would stall on its nxm-registration box there, and rule NXM-1 is armed only for the automated launch."""
+    if nxmhandler_error(mo2) == 2:
+        return {"script_exit": None, "error": "NXMHANDLER_ABSENT: nxmhandler.exe is absent from the MO2 root (error 2); MO2 would stall on its nxm-registration box; nothing was started"}
     script = Path(__file__).resolve().parents[1] / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1"
     shell = WINDOWS_DIR / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     argv = [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Mo2Root", str(mo2),
@@ -7598,7 +7612,7 @@ TF_AUTOMATED_STARTED_REQUIRED = TF_RESULT_COMMON + ("lifecycle_errors", "launch_
 TF_AUTOMATED_STARTED_OPTIONAL = ("pid", "creation_filetime", "exited_after_s", "exit_code", "dialog_blocked_s", "target_capture_error", "remaining", "game_stop",
                                  "game_exit_code", "stray_save_files_moved", "formal_root_new_files", "formal_saves_after", "formal_unverified_reason", "crash_logs",
                                  "vision", "verdict", "remaining_owned", "remaining_foreign", "remaining_unknown", "steam_in_job", "owner_input_at_s",
-                                 "game_parent", "startup_refusal")
+                                 "game_parent", "startup_refusal", "nxm_box")
 TF_AUTOMATED_TELEMETRY = tuple(k for k in TF_TELEMETRY if k != "trial_binding_failure")
 
 
@@ -7606,8 +7620,77 @@ def _qa_game_parent(v) -> bool:
     return tf_keys(v, ("pid", "image")) and tf_count(v["pid"]) and v["pid"] > 0 and type(v["image"]) is str and 0 < len(v["image"]) <= TF_MAX_PATH
 
 
+# Rule NXM-1 (S5a-2c, PLAN-S5a-NXM-1 [R7] 2.4): the closed record the automated producer writes beside the startup of MO2 in a root without nxmhandler.exe. The reasons are
+# the producer's own list ($script:QaNxmReasons of scripts/runtime/SkyrimQa.ps1, pinned equal by the tests) and nxmhandler_error_<N>; the kinds an automated launch can state
+# are the one it passes (dedicated). The record never raises a verdict: row RNX of the autopilot's Table R reads qa_nxm_unresolved.
+QA_NXM_REASONS = ("not_evaluated", "matched", "second_box", "grace_expired", "cleanup_pending", "evaluation_error", "root_path_not_plain", "real_instance_path_not_plain",
+                  "root_id_malformed", "root_not_plain_directory", "root_identity_changed", "real_instance_not_plain_directory", "real_instance_not_separated", "nxmhandler_present",
+                  "class_not_qt", "owned_window", "pid_not_in_job", "other_window_present", "log_unreadable", "no_error_line", "latest_error_is_not_nxmhandler", "line_older_than_creation",
+                  "first_sighting_outside_window", "process_creation_changed", "process_pid_changed", "process_not_live", "process_not_in_job", "window_gone", "window_pid_changed",
+                  "window_not_visible", "window_title_changed", "post_failed")
+QA_NXM_ERROR_REASON = re.compile(r"nxmhandler_error_[0-9]{1,10}")
+QA_NXM_KINDS = ("dedicated",)
+QA_NXM_MAX_ENTRIES, QA_NXM_MAX_EVALUATIONS = 8, 100000
+QA_NXM_SKEW_SECONDS = 2.0  # $script:QaNxmSkewSeconds of scripts/runtime/SkyrimQa.ps1 (pinned equal by the tests): a matched log line may precede the MO2 process creation by this much
+QA_NXM_HANDLE_MAX = (1 << 64) - 1  # hwnd and owner_hwnd: the producer writes [int64] values, which never exceed 2**63 - 1; the bound is the full unsigned 64 bits
+QA_NXM_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")
+QA_NXM_UNRESOLVED_ERROR = re.compile(r"(?:(?:startup|observation) : )?NXM_BOX_UNRESOLVED(?::|\Z)")
+
+
+def _qa_nxm_entry(e) -> bool:
+    """One entry of nxm_box: exact keys and types, a title that is exactly `Failed`, a closed reason, and the facts an acted entry must carry."""
+    if not tf_keys(e, ("seen_at_s", "hwnd", "pid", "title", "class", "owner_hwnd", "applicability", "log", "action", "reason")):
+        return False
+    app, log = e["applicability"], e["log"]
+    if (not (type(e["seen_at_s"]) in (int, float) and math.isfinite(e["seen_at_s"]) and 0 <= e["seen_at_s"] <= 100000) or not tf_count(e["hwnd"]) or not 0 < e["hwnd"] <= QA_NXM_HANDLE_MAX
+            or not tf_count(e["pid"]) or not 0 < e["pid"] <= 0xFFFFFFFF or e["title"] != "Failed" or type(e["class"]) is not str or not 0 < len(e["class"]) <= 256
+            or not tf_count(e["owner_hwnd"]) or e["owner_hwnd"] > QA_NXM_HANDLE_MAX or not tf_keys(app, ("root_kind", "nxmhandler_error")) or app["root_kind"] not in QA_NXM_KINDS
+            or not (app["nxmhandler_error"] is None or (tf_count(app["nxmhandler_error"]) and app["nxmhandler_error"] <= 0xFFFFFFFF))
+            or not tf_keys(log, ("root_string", "line_sha256", "line_utc", "creation_utc"))
+            or not (log["root_string"] is None or (type(log["root_string"]) is str and 0 < len(log["root_string"]) <= TF_MAX_PATH))
+            or not (log["line_sha256"] is None or tf_hex(log["line_sha256"]))
+            or not all(v is None or (type(v) is str and QA_NXM_UTC.fullmatch(v) is not None) for v in (log["line_utc"], log["creation_utc"]))
+            or e["action"] not in ("WM_CLOSE", "none") or type(e["reason"]) is not str
+            or not (e["reason"] in QA_NXM_REASONS or QA_NXM_ERROR_REASON.fullmatch(e["reason"]) is not None)):
+        return False
+    if e["action"] == "WM_CLOSE":  # the one action needs every clause of 2.2: the file provably absent, a Qt class, no owner, a log line at or after the creation minus the skew
+        if not (e["reason"] in ("matched", "grace_expired", "cleanup_pending") and app["nxmhandler_error"] == 2 and type(log["root_string"]) is str
+                and log["line_sha256"] is not None and log["line_utc"] is not None and log["creation_utc"] is not None
+                and e["class"].startswith("Qt") and e["owner_hwnd"] == 0):
+            return False
+        try:
+            line, created = (datetime.datetime.strptime(log[key], "%Y-%m-%dT%H:%M:%S.%fZ") for key in ("line_utc", "creation_utc"))
+        except ValueError:
+            return False
+        return (line - created).total_seconds() >= -QA_NXM_SKEW_SECONDS
+    return e["reason"] not in ("matched", "grace_expired")
+
+
+def _qa_nxm_box(v) -> bool:
+    """{evaluations, entries[<= 8] keyed by HWND, action_count}: at most one action, and action_count is exactly the number of WM_CLOSE entries."""
+    if not tf_keys(v, ("evaluations", "entries", "action_count")):
+        return False
+    entries = v["entries"]
+    if (not tf_count(v["evaluations"]) or v["evaluations"] > QA_NXM_MAX_EVALUATIONS or type(entries) is not list or len(entries) > QA_NXM_MAX_ENTRIES
+            or not all(_qa_nxm_entry(e) for e in entries) or not tf_count(v["action_count"])):
+        return False
+    return (v["action_count"] == sum(e["action"] == "WM_CLOSE" for e in entries) and v["action_count"] <= 1 and (v["action_count"] == 0 or v["evaluations"] >= 1)
+            and len({e["hwnd"] for e in entries}) == len(entries))
+
+
+def qa_nxm_unresolved(result) -> bool:
+    """True when the result of an automated launch says rule NXM-1 left a box unresolved (row RNX): a lifecycle error that names NXM_BOX_UNRESOLVED, an entry nothing
+    resolved (action none), or an acted entry that did not end `matched` (past its grace, or still there at cleanup). Reads a result the reader accepted."""
+    errors = result.get("lifecycle_errors") or []
+    if any(type(e) is str and QA_NXM_UNRESOLVED_ERROR.match(e) for e in errors):
+        return True
+    box = result.get("nxm_box")
+    return type(box) is dict and any(e["action"] == "none" or e["reason"] != "matched" for e in box["entries"])
+
+
 TF_RESULT_AUTOMATED_TYPES = {
     **TF_RESULT_TYPES,
+    "nxm_box": _qa_nxm_box,
     "formal_saves_before": lambda v: tf_keys(v, ("pass", "count")) and type(v["pass"]) is bool and tf_count(v["count"]),
     "not_started": lambda v: type(v) is str and v in QA_NOT_STARTED,
     "game_stop": lambda v: v in ("exited", "closed", "forced", "untouched"),
@@ -7666,8 +7749,8 @@ def tf_result_automated_check(result) -> str:
         bad("records both a formal check after the launch and the reason it could not be made")
     if result.get("stray_save_files_moved", []) != [] or isinstance(result.get("vision"), list):
         bad("moved stray save files or holds vision answers (neither happens in an automated launch)")
-    if "startup_refusal" in keys and keys & {"pid", "creation_filetime", "verdict"}:
-        bad("records a startup refusal together with a game process or a verdict")
+    if "startup_refusal" in keys and keys & {"pid", "creation_filetime", "verdict", "nxm_box"}:
+        bad("records a startup refusal together with a game process, a verdict or an nxm_box (MO2 was armed, so it was not an owner-process refusal)")
     if "game_parent" in keys and "pid" not in keys:
         bad("records a game parent without a game process")
     return QA_VARIANTS[3]
@@ -8853,6 +8936,7 @@ def tf_assess_classify(f: dict) -> list:
     unknown = r.get("remaining_unknown", []) or [p for p in remaining if p not in {*owned, *foreign}]
     only_foreign = bool(remaining) and set(remaining) == set(foreign) and not owned and not unknown
     after, parent, trial = r.get("formal_saves_after"), r.get("game_parent"), f["trial"]
+    unresolved = qa_nxm_unresolved(r)  # rule NXM-1 (S5a-2c): a box nothing resolved never lets F6 or F9 hold, and is an error of its own (F10); the record only ever adds findings
 
     def clean(allow_foreign):  # every F9 clause; with allow_foreign F6's two relaxations
         allowed = {"VISION_UNAVAILABLE"} | ({"PROCESSES_REMAINING"} if allow_foreign and only_foreign else set())
@@ -8860,7 +8944,7 @@ def tf_assess_classify(f: dict) -> list:
                 and (r.get("vision") == "UNAVAILABLE" or (allow_foreign and only_foreign and r.get("vision") == "LIFECYCLE_INCOMPLETE"))
                 and r["lifecycle_errors"] == [] and (remaining == [] or (allow_foreign and only_foreign))
                 and r.get("game_stop") == "closed" and r.get("game_exit_code") == 0 and not {"exited_after_s", "dialog_blocked_s", "target_capture_error"} & set(r)
-                and f["skse"] and not warn and info <= JUDGE_INFO_ALLOWED and not human and not f["consumer"]
+                and f["skse"] and not warn and info <= JUDGE_INFO_ALLOWED and not human and not f["consumer"] and not unresolved
                 and r["stray_save_move"] == "SKIPPED_AUTOMATED" and r.get("stray_save_files_moved") == [])
     held = {
         "F1": ("FORMAL_SAVES_CHANGED" in err or "FORMAL_ROOT_NEW_FILE" in human or bool(r.get("formal_root_new_files"))
@@ -8876,7 +8960,7 @@ def tf_assess_classify(f: dict) -> list:
         "F8": f["incomplete"],
         "F6": ("owner_input_at_s" in r or only_foreign) and clean(True),
         "F9": clean(False),
-        "F10": bool(err - {"VISION_UNAVAILABLE"} - ({"PROCESSES_REMAINING"} if only_foreign else set())),
+        "F10": bool(err - {"VISION_UNAVAILABLE"} - ({"PROCESSES_REMAINING"} if only_foreign else set())) or unresolved,
     }
     rows = [(row[0], row[5]) for row in TF_ASSESS_ROWS if held.get(row[0])]
     return rows or [("F11", TF_ASSESS_TABLE["F11"][4])]
@@ -9063,7 +9147,8 @@ def tf_assess_automated(launch_dir, manifest, expect_sha, formal_baseline, targe
     return finish(matched, {
         "consumer": [c["code"] for c in consumer],
         "codes": [c for k in (first, again) if k is not None for key in ("error", "warn", "info", "human") for c in k[key]],
-        "facts": {**{key: result.get(key) for key in kept}, "original": None if verdict is None else verdict["status"], "reassessment": judge.status, "profile": name,
+        "facts": {**{key: result.get(key) for key in kept}, **({"nxm_box": result["nxm_box"]} if "nxm_box" in result else {}),
+                  "original": None if verdict is None else verdict["status"], "reassessment": judge.status, "profile": name,
                   "seed_ini": preaudit["seed_ini"], "launchable": preaudit["launchable"],
                   "errors": {"original": None if first is None else sorted(first["error"]), "reassessed": sorted(again["error"])}},
         "inputs": {"receipt_sha256": binding["receipt"]["sha256"], "launch_inputs_sha256": pin["sha256"],
