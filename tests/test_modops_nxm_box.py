@@ -1,8 +1,16 @@
 """Rule NXM-1, the known nxm-registration startup box of MO2 (PLAN-S5a-NXM-1 [R7] 2.1-2.6, S5a-2c). Synthetic only: a fake MO2 (a Python process with a ctypes window
 of class Qt662QWindowIcon titled `Failed`, then a `Mod Organizer v` main window, and a fake mo_interface.log in a temp root) runs inside a job object of its own that the
 Windows PowerShell 5.1 harness has joined, so scripts/runtime/SkyrimQa.ps1 runs its real owned-mode code (Start-QaGame, Stop-QaGame) against it. No MO2, game, Steam or user
-data is touched. The harness replaces only two seams after dot-sourcing the library: the process start (Start-QaOwnedMo2Process) and the game candidate."""
+data is touched. The harness replaces only two seams after dot-sourcing the library: the process start (Start-QaOwnedMo2Process) and the game candidate.
+
+The live-window cases need the library's sampler to find a real top-level window of a live fake process, a capability no earlier module exercised and that runner21 (NETWORK SERVICE,
+session 0) did not have (CI repair 1). A preflight therefore runs first (PreflightTests): when it fails, those cases are skipped visibly and the preflight itself fails under CI or
+GITHUB_ACTIONS (a visible skip off CI), with one structured diagnostic. PreflightMismatchTests prove that on forced mismatches (child runs of this module). Test-only environment
+knobs: MODOPS_NXM_TEST_FORCE_PREFLIGHT (hidden | other_pid | preamble_skip | group_fails | create_fails), MODOPS_NXM_TEST_ONLY_PREFLIGHT, MODOPS_NXM_TEST_PREFLIGHT_SECONDS, MODOPS_NXM_META_CHILD, MODOPS_NXM_TEST_LIBRARY,
+MODOPS_NXM_TEST_TMP."""
+import ast
 import atexit
+import concurrent.futures
 import ctypes
 import hashlib
 import json
@@ -101,6 +109,38 @@ if role == "game":
     pump(lambda: not u32.IsWindow(h))
     os._exit(0)
 
+if role == "probe":  # the module preflight: one `Failed` window, and what this process itself reports of its session, window station, desktop and window
+    import json
+    u32.GetProcessWindowStation.restype, u32.GetProcessWindowStation.argtypes = ctypes.c_void_p, []
+    u32.GetThreadDesktop.restype, u32.GetThreadDesktop.argtypes = ctypes.c_void_p, [wintypes.DWORD]
+    u32.GetUserObjectInformationW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    u32.IsWindowVisible.argtypes = [wintypes.HWND]
+    u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    k32.GetCurrentThreadId.restype = wintypes.DWORD
+    def uname(handle):
+        if not handle:
+            return "error:%d" % ctypes.get_last_error()
+        buf, need = ctypes.create_string_buffer(512), wintypes.DWORD(0)
+        if not u32.GetUserObjectInformationW(handle, 2, buf, 512, ctypes.byref(need)):  # UOI_NAME
+            return "error:%d" % ctypes.get_last_error()
+        return buf.raw[:min(need.value, 512)].decode("utf-16-le").rstrip(chr(0))
+    sid = wintypes.DWORD(0)
+    k32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid))
+    note("ENV " + json.dumps({"pid": os.getpid(), "session": sid.value, "station": uname(u32.GetProcessWindowStation()), "desktop": uname(u32.GetThreadDesktop(k32.GetCurrentThreadId())),
+                              "python": sys.version.split()[0]}))  # before the window is made: a probe that cannot make it still reports where it runs
+    if o.get("--probe-fail-create") == "yes":
+        classes.add("NoSuchClassXyz")  # known to the fake but never registered: CreateWindowExW then fails with ERROR_CANNOT_FIND_WND_CLASS (the seam)
+    try:
+        h = make("NoSuchClassXyz" if o.get("--probe-fail-create") == "yes" else "Qt662QWindowIcon", "Failed", style=(0x00CF0000 if o.get("--probe-hidden") == "yes" else 0x10CF0000))  # visible unless the seam hides it
+    except OSError as exc:
+        note("MAKE_FAILED %d" % (exc.errno or 0))
+        os._exit(3)
+    rect = wintypes.RECT()
+    u32.GetWindowRect(h, ctypes.byref(rect))
+    note("OWN " + json.dumps({"hwnd": h, "is_window": bool(u32.IsWindow(h)), "visible": bool(u32.IsWindowVisible(h)), "rect": [rect.left, rect.top, rect.right, rect.bottom]}))
+    note("WINDOW %d" % h)
+    pump(lambda: False)
+
 # ---- role mo2: MO2's startup: its log (UTC, CRLF, kept open), the modal box, the main window ----
 def stamp(t):
     return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t + 3600.0 * float(o.get("--log-offset-h", 0)))) + ".%03d" % (int(t * 1000) % 1000)
@@ -194,16 +234,24 @@ $ErrorActionPreference = 'Stop'
 Add-Type -Namespace ModOpsTest -Name Job -MemberDefinition @'
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern System.IntPtr CreateJobObjectW(System.IntPtr attributes, string name);
 [DllImport("kernel32.dll", SetLastError = true)] public static extern bool AssignProcessToJobObject(System.IntPtr job, System.IntPtr process);
+[DllImport("kernel32.dll", SetLastError = true)] private static extern bool IsProcessInJob(System.IntPtr process, System.IntPtr job, out bool result);
+[DllImport("kernel32.dll", SetLastError = true)] private static extern bool QueryInformationJobObject(System.IntPtr job, int infoClass, byte[] buffer, uint size, System.IntPtr returned);
+// What the process is in BEFORE it joins the rig job (the runner's own job, if there is one): "true" / "false" / "error:<win32>"
+public static string InAnyJob(System.IntPtr process) { bool r; if (!IsProcessInJob(process, System.IntPtr.Zero, out r)) { return "error:" + Marshal.GetLastWin32Error(); } return r ? "true" : "false"; }
+// JobObjectBasicUIRestrictions (class 4) of the job the calling process belongs to (a NULL handle): "0x<flags>" or "error:<win32>"
+public static string UiLimitsOfCallerJob() { byte[] b = new byte[4]; if (!QueryInformationJobObject(System.IntPtr.Zero, 4, b, 4u, System.IntPtr.Zero)) { return "error:" + Marshal.GetLastWin32Error(); } return "0x" + System.BitConverter.ToUInt32(b, 0).ToString("x"); }
 '@
 $script:Scratch = '@SCRATCH@'; $script:Python = '@PYTHON@'; $script:Fake = '@FAKE@'; $script:PythonName = '@PYNAME@'
+$script:FakeInitial = $script:Fake  # a case that clobbers $script:Fake (stop_records does) must not leak it to the next case: Clear-Job restores it, the runner records whether it held at each case start
 $script:Data = [IO.File]::ReadAllText('@DATA@', [Text.Encoding]::UTF8) | ConvertFrom-Json
 $outsider = New-Object System.Diagnostics.ProcessStartInfo
 $outsider.FileName = $script:Python; $outsider.Arguments = '-c "import os, time; n = os.open(os.devnull, os.O_RDWR); [os.dup2(n, i) for i in (0, 1, 2)]; time.sleep(240)"'; $outsider.UseShellExecute = $false; $outsider.CreateNoWindow = $true
 $script:Outsider = [System.Diagnostics.Process]::Start($outsider)  # started before this process joins the job: not a member of it
 $jobName = 'Local\ModOpsNxmTest-' + [guid]::NewGuid().ToString('N')
 $job = [ModOpsTest.Job]::CreateJobObjectW([IntPtr]::Zero, $jobName)
+$script:BeforeJoin = [ordered]@{ in_any_job = [ModOpsTest.Job]::InAnyJob([Diagnostics.Process]::GetCurrentProcess().Handle); ui_limits = [ModOpsTest.Job]::UiLimitsOfCallerJob() }  # the runner's own job, if any: measured before the join, never after
 $assigned = [ModOpsTest.Job]::AssignProcessToJobObject($job, (Microsoft.PowerShell.Management\Get-Process -Id $PID).Handle)
-if (-not $assigned) { [IO.File]::WriteAllText('@OUT@', '{"__skip__":"this machine does not let the test place its own process in a job object"}'); exit 0 }
+if (-not $assigned -or '@FORCE_SKIP@' -ceq '1') { [IO.File]::WriteAllText('@OUT@', '{"__skip__":"this machine does not let the test place its own process in a job object"}'); exit 0 }
 $script:QaOwnedJobName = $jobName
 Enable-QaOwnedMode ([ordered]@{ job = $jobName; version = '1'; session = ('a' * 32) })
 Initialize-QaNxmNative  # the native type exists before any case runs, whatever a case or a mutant does to the library (Clear-Job needs it after every case)
@@ -240,10 +288,21 @@ function Clear-Job {
     foreach ($id in $mine) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Milliseconds 100
   }
-  $script:QaOwnedIdentities = @{}; $script:QaMo2Process = $null; $script:QaTargetProcess = $null; $script:GamePidFile = $null
+  $script:QaOwnedIdentities = @{}; $script:QaMo2Process = $null; $script:QaTargetProcess = $null; $script:GamePidFile = $null; $script:Fake = $script:FakeInitial
 }
 function New-Tmp([string]$Name) { $p = Join-Path $script:Scratch ($Name + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)); [void](New-Item -ItemType Directory -Path $p); return $p }
-function Read-Events([string]$Path) { if ([IO.File]::Exists($Path)) { return @([IO.File]::ReadAllLines($Path)) } else { return @() } }
+# Only complete lines are returned, from a read that shares the file with a writer (the fake appends to it while it is being read) and is retried while the file is busy.
+function Read-Events([string]$Path) {
+  if (-not [IO.File]::Exists($Path)) { return @() }
+  for ($i = 0; $i -lt 40; $i++) {
+    try {
+      $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+      try { $text = (New-Object System.IO.StreamReader($stream, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $stream.Dispose() }
+      return @([regex]::Matches($text, '[^\r\n]+(?=\r?\n)') | ForEach-Object { $_.Value })
+    } catch { Start-Sleep -Milliseconds 25 }
+  }
+  return @([IO.File]::ReadAllLines($Path))
+}
 function Get-BoxJson { if ($null -eq $script:QaNxmBox) { return $null } else { return ($script:QaNxmBox | ConvertTo-Json -Depth 8 -Compress) } }
 # One Start-QaGame against the fake MO2: $o.fake = the fake's arguments, $o.timeout, $o.stub (a nxmhandler.exe stub in the root), $o.kind ('' = no kind), $o.id, $o.real
 function Invoke-Start($o) {
@@ -300,6 +359,7 @@ $script:Out = [ordered]@{}
 RUNNER = r"""
 foreach ($name in @(@NAMES@)) {
   $body = $script:Bodies[$name]
+  $script:Out['__fake_at_start__' + $name] = ($script:Fake -ceq $script:FakeInitial)
   try { $script:Out[$name] = & $body }
   catch { $script:Out[$name] = [ordered]@{ thrown = ($_ | Out-String) } }
   finally { Clear-Job }
@@ -307,6 +367,211 @@ foreach ($name in @(@NAMES@)) {
 try { $script:Outsider.Kill() } catch { }
 [IO.File]::WriteAllText('@OUT@', ($script:Out | ConvertTo-Json -Depth 12 -Compress), (New-Object Text.UTF8Encoding $false))
 """
+
+
+# The module preflight (CI repair 1). The live-window cases need the library's own sampler to see a real top-level window of a live fake process; that was never exercised before this
+# module, and on runner21 (NETWORK SERVICE, session 0) it did not hold. The preflight starts one probe fake (exactly one visible `Failed` window of the normal Qt class, in the rig's
+# owned job) and asks the library's own Get-QaNxmSample (the native Take() on that job, the same visibility filter) for it, filtered like Step-QaNxm: the fake's PID, the exact title.
+# It passes only when that window, the one the fake reported, is in the sample. Otherwise it returns one structured diagnostic. @SEAM@ is '' (the real check), 'hidden' (the probe
+# window is created without WS_VISIBLE) or 'other_pid' (the check is told another PID): test-only seams of the meta tests; @SECONDS@ bounds the polling.
+PREFLIGHT_PS = r"""
+$seam = '@SEAM@'; $limit = [double]'@SECONDS@'
+if ($seam -eq 'group_fails') { exit 1 }  # test-only: the group ends before it writes a result (a rig-level failure)
+Add-Type -Namespace ModOpsTest -Name Diag -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Rc { public int L; public int T; public int R; public int B; }
+public class WinInfo { public bool Exists; public uint Pid; public bool Visible; public int Left; public int Top; public int Right; public int Bottom; public string Title; public string Class; public long Parent; public bool ParentVisible; public bool ParentIsDesktop; public long Owner; }
+[DllImport("kernel32.dll")] private static extern bool ProcessIdToSessionId(uint pid, out uint session);
+[DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+[DllImport("kernel32.dll", SetLastError = true)] private static extern bool IsProcessInJob(System.IntPtr process, System.IntPtr job, out bool result);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern System.IntPtr OpenJobObjectW(uint access, bool inherit, string name);
+[DllImport("kernel32.dll", SetLastError = true)] private static extern bool QueryInformationJobObject(System.IntPtr job, int infoClass, byte[] buffer, uint size, System.IntPtr returned);
+[DllImport("kernel32.dll")] private static extern bool CloseHandle(System.IntPtr handle);
+[DllImport("user32.dll", SetLastError = true)] private static extern System.IntPtr GetProcessWindowStation();
+[DllImport("user32.dll", SetLastError = true)] private static extern System.IntPtr GetThreadDesktop(uint threadId);
+[DllImport("user32.dll", SetLastError = true)] private static extern bool GetUserObjectInformationW(System.IntPtr obj, int index, byte[] info, uint length, out uint needed);
+[DllImport("user32.dll")] private static extern bool IsWindow(System.IntPtr h);
+[DllImport("user32.dll")] private static extern bool IsWindowVisible(System.IntPtr h);
+[DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+[DllImport("user32.dll")] private static extern bool GetWindowRect(System.IntPtr h, out Rc r);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(System.IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(System.IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll")] private static extern System.IntPtr GetAncestor(System.IntPtr h, uint flags);
+[DllImport("user32.dll")] private static extern System.IntPtr GetWindow(System.IntPtr h, uint command);
+[DllImport("user32.dll")] private static extern System.IntPtr GetDesktopWindow();
+[DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+public static int Session(uint pid) { uint s; if (!ProcessIdToSessionId(pid, out s)) { return -1; } return (int)s; }
+private static string NameOf(System.IntPtr h) {
+  if (h == System.IntPtr.Zero) { return "error:" + Marshal.GetLastWin32Error(); }
+  byte[] b = new byte[512]; uint need;
+  if (!GetUserObjectInformationW(h, 2, b, (uint)b.Length, out need)) { return "error:" + Marshal.GetLastWin32Error(); }
+  int n = need > (uint)b.Length ? b.Length : (int)need;
+  return System.Text.Encoding.Unicode.GetString(b, 0, n).TrimEnd((char)0);
+}
+public static string Station() { return NameOf(GetProcessWindowStation()); }
+public static string Desktop() { return NameOf(GetThreadDesktop(GetCurrentThreadId())); }
+public static WinInfo Window(long hwnd) {
+  WinInfo w = new WinInfo(); System.IntPtr h = new System.IntPtr(hwnd);
+  w.Exists = IsWindow(h); w.Title = ""; w.Class = "";
+  uint pid; GetWindowThreadProcessId(h, out pid); w.Pid = pid;
+  w.Visible = IsWindowVisible(h);
+  Rc r; if (GetWindowRect(h, out r)) { w.Left = r.L; w.Top = r.T; w.Right = r.R; w.Bottom = r.B; }
+  System.Text.StringBuilder t = new System.Text.StringBuilder(256); GetWindowTextW(h, t, 256); w.Title = t.ToString();
+  System.Text.StringBuilder c = new System.Text.StringBuilder(256); GetClassNameW(h, c, 256); w.Class = c.ToString();
+  System.IntPtr parent = GetAncestor(h, 1u);
+  w.Parent = parent.ToInt64(); w.ParentVisible = parent != System.IntPtr.Zero && IsWindowVisible(parent); w.ParentIsDesktop = parent != System.IntPtr.Zero && parent == GetDesktopWindow();
+  w.Owner = GetWindow(h, 4u).ToInt64();
+  return w;
+}
+public static int Metric(int index) { return GetSystemMetrics(index); }
+public static bool DesktopVisible() { return IsWindowVisible(GetDesktopWindow()); }
+// "true" / "false" / "error:<win32>"; an empty job name asks about any job (IsProcessInJob with a NULL job)
+public static string InJob(System.IntPtr process, string jobName) {
+  System.IntPtr job = System.IntPtr.Zero;
+  if (!string.IsNullOrEmpty(jobName)) { job = OpenJobObjectW(0x0004u, false, jobName); if (job == System.IntPtr.Zero) { return "error:open " + Marshal.GetLastWin32Error(); } }
+  try { bool r; if (!IsProcessInJob(process, job, out r)) { return "error:" + Marshal.GetLastWin32Error(); } return r ? "true" : "false"; }
+  finally { if (job != System.IntPtr.Zero) { CloseHandle(job); } }
+}
+// JobObjectBasicUIRestrictions (class 4) of the named job; an empty name queries the job the calling process belongs to (a NULL handle). "0x<flags>" or "error:<win32>"
+public static string UiLimits(string jobName) {
+  System.IntPtr job = System.IntPtr.Zero;
+  if (!string.IsNullOrEmpty(jobName)) { job = OpenJobObjectW(0x0004u, false, jobName); if (job == System.IntPtr.Zero) { return "error:open " + Marshal.GetLastWin32Error(); } }
+  try { byte[] b = new byte[4]; if (!QueryInformationJobObject(job, 4, b, 4u, System.IntPtr.Zero)) { return "error:" + Marshal.GetLastWin32Error(); } return "0x" + System.BitConverter.ToUInt32(b, 0).ToString("x"); }
+  finally { if (job != System.IntPtr.Zero) { CloseHandle(job); } }
+}
+'@
+function Cut($s, [int]$n = 80) { $s = [string]$s; if ($s.Length -gt $n) { return $s.Substring(0, $n) } else { return $s } }
+function Summarise($snap) {
+  if ($null -eq $snap) { return $null }
+  return [ordered]@{ ok = $snap.Ok; stage = $snap.Stage; error = $snap.Error; pids = @($snap.Pids)
+    windows = @($snap.Windows | Select-Object -First 40 | ForEach-Object { [ordered]@{ hwnd = $_.Hwnd; pid = $_.Pid; title = (Cut $_.Title 60); class = (Cut $_.Class 60); owner = $_.Owner } }) }
+}
+$dir = New-Tmp 'preflight'
+$events = Join-Path $dir 'events.txt'
+$script:FakeArgs = ('--role probe --events "{0}" --life 90 {1}' -f $events, $(if ($seam -eq 'hidden') { '--probe-hidden yes' } elseif ($seam -eq 'create_fails') { '--probe-fail-create yes' } else { '' }))
+$proc = Start-QaOwnedMo2Process 'x' ''
+$out = [ordered]@{ ok = $false; reason = $null; seam = $seam; limit_seconds = $limit; polls = 0; seconds = 0.0; fake_pid = $proc.Id; hwnd = $null }
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$hwnd = [int64]0
+$until = [DateTime]::UtcNow.AddSeconds(30)
+while ([DateTime]::UtcNow -lt $until -and -not $proc.HasExited -and -not $hwnd) {
+  $line = @(Read-Events $events | Where-Object { $_ -match '^probe WINDOW ' })[0]
+  if ($line) { $hwnd = [int64]($line -split ' ')[2] } else { Start-Sleep -Milliseconds 50 }
+}
+$expected = $(if ($seam -eq 'other_pid') { [uint32]($proc.Id + 1) } else { [uint32]$proc.Id })
+$match = $null; $snap = $null
+$deadline = [DateTime]::UtcNow.AddSeconds($limit)
+if ($hwnd) {
+  do {
+    $out.polls++
+    $snap = Get-QaNxmSample $script:QaOwnedJobName $null
+    if ($snap.Ok) { $match = @($snap.Windows | Where-Object { $_.Pid -eq $expected -and [string]::Equals($_.Title, 'Failed', [StringComparison]::Ordinal) -and $_.Hwnd -eq $hwnd })[0] }
+    if ($null -eq $match) { Start-Sleep -Milliseconds 100 }
+  } while ($null -eq $match -and [DateTime]::UtcNow -lt $deadline)
+}
+$out.seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+$out.hwnd = $hwnd
+$out.ok = ($null -ne $match)
+if (-not $out.ok) {
+  $out.reason = $(if (-not $hwnd) { 'the probe fake did not report a window of its own within 30 s (it may have exited)' }
+                  elseif ($null -eq $snap -or -not $snap.Ok) { 'the sampler itself failed (stage ' + $snap.Stage + ', win32 error ' + $snap.Error + ')' }
+                  else { "the library's sampler did not yield the probe fake's visible Failed window (expected pid $expected, hwnd $hwnd) within $limit s" })
+  try {
+    $self = [Diagnostics.Process]::GetCurrentProcess().Handle
+    $reported = $null
+    $envLine = @(Read-Events $events | Where-Object { $_ -match '^probe ENV ' })[0]
+    if ($envLine) { try { $reported = ($envLine.Substring(10) | ConvertFrom-Json) } catch { $reported = 'unparsable' } }
+    $ownLine = @(Read-Events $events | Where-Object { $_ -match '^probe OWN ' })[0]
+    $own = $null
+    if ($ownLine) { try { $own = ($ownLine.Substring(10) | ConvertFrom-Json) } catch { $own = 'unparsable' } }
+    if ($null -eq $snap) { $snap = Get-QaNxmSample $script:QaOwnedJobName $null }  # the fake reported no window: the job is still sampled once
+    $w = $(if ($hwnd) { [ModOpsTest.Diag]::Window($hwnd) } else { $null })
+    $byPid = Get-QaNxmSample '' ([uint32[]]@([uint32]$proc.Id))
+    $out.diagnostic = [ordered]@{
+      expected = [ordered]@{ pid = $expected; title = 'Failed'; hwnd = $hwnd; seam = $seam }
+      fake = [ordered]@{ pid = $proc.Id; exited = $proc.HasExited; exit_code = $(if ($proc.HasExited) { $proc.ExitCode } else { $null }); session_seen_by_powershell = [ModOpsTest.Diag]::Session([uint32]$proc.Id)
+                         self_reported = $reported; own_window = $own; events = @(Read-Events $events | Select-Object -First 12 | ForEach-Object { Cut $_ 240 }) }
+      powershell = [ordered]@{ pid = $PID; session = [ModOpsTest.Diag]::Session([uint32]$PID); station = [ModOpsTest.Diag]::Station(); desktop = [ModOpsTest.Diag]::Desktop(); account = [Security.Principal.WindowsIdentity]::GetCurrent().Name }
+      window = $(if ($w) { [ordered]@{ hwnd = $hwnd; is_window = $w.Exists; pid = $w.Pid; visible = $w.Visible; rect = @($w.Left, $w.Top, $w.Right, $w.Bottom); title = $w.Title; class = $w.Class
+                                       parent = $w.Parent; parent_visible = $w.ParentVisible; parent_is_desktop = $w.ParentIsDesktop; owner = $w.Owner } } else { $null })
+      job = [ordered]@{ fake_in_rig_job = [ModOpsTest.Diag]::InJob($proc.Handle, $script:QaOwnedJobName); powershell_in_rig_job = [ModOpsTest.Diag]::InJob($self, $script:QaOwnedJobName); powershell_before_join = $script:BeforeJoin
+                        powershell_in_any_job_after_join = [ModOpsTest.Diag]::InJob($self, ''); ui_limits_rig_job = [ModOpsTest.Diag]::UiLimits($script:QaOwnedJobName); ui_limits_nearest_job_after_join = [ModOpsTest.Diag]::UiLimits('') }
+      sample = Summarise $snap
+      sample_by_pid = Summarise $byPid
+      metrics = [ordered]@{ screen_cx = [ModOpsTest.Diag]::Metric(0); screen_cy = [ModOpsTest.Diag]::Metric(1); desktop_window_visible = [ModOpsTest.Diag]::DesktopVisible() }
+    }
+  } catch { $out.diagnostic = [ordered]@{ error = (Cut $_.Exception.Message 400); type = $_.Exception.GetType().FullName; at = (Cut $_.InvocationInfo.Line 160); script_line = $_.InvocationInfo.ScriptLineNumber } }
+}
+try { $proc.Kill() } catch { }
+$out
+"""
+
+
+def on_ci():
+    return bool(os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"))
+
+
+def bounded_json(value, limit=8192):
+    """One compact ASCII JSON object of at most `limit` bytes: long lists and strings are cut (the lists first, to fewer and fewer items) until it fits."""
+    def cut(node, items, chars):
+        if isinstance(node, dict):
+            return {k: cut(v, items, chars) for k, v in node.items()}
+        if isinstance(node, list):
+            return [cut(v, items, chars) for v in node[:items]]
+        if isinstance(node, str) and len(node) > chars:
+            return node[:chars] + "..."
+        return node
+    text = json.dumps(value, separators=(",", ":"))
+    for items, chars in ((10**9, 10**9), (40, 240), (20, 160), (10, 120), (5, 80), (2, 60), (0, 40)):
+        if len(text) <= limit:
+            return text
+        text = json.dumps(cut(value, items, chars), separators=(",", ":"))
+    if len(text) <= limit:
+        return text
+    head = text
+    while True:  # the last resort: a head of the text, shortened until its own escaping fits too
+        out = json.dumps({"truncated": True, "head": head}, separators=(",", ":"))
+        if len(out) <= limit:
+            return out
+        head = head[:max(0, len(head) - max(1, len(out) - limit))]
+
+
+def preflight_text(pre):
+    """The failure or skip text of the preflight: what failed and ONE bounded JSON object (everything is ASCII and on one line, so a CI log keeps it whole)."""
+    diagnostic = pre.get("diagnostic") or {"thrown": str(pre.get("thrown"))[:600]}
+    return (f"the window preflight failed: {pre.get('reason') or 'the preflight body did not finish'}. The live-window cases of this module are skipped because of it. "
+            f"preflight diagnostic: {bounded_json(diagnostic)}")
+
+
+class Results(dict):
+    """The harness results. When the window preflight failed, the live-window cases were never run, and every access to one of them is a visible skip that names the preflight."""
+
+    def __init__(self, data, gated=(), why=""):
+        super().__init__(data)
+        self.gated, self.why = frozenset(gated), why
+
+    def __getitem__(self, key):
+        if key in self.gated:
+            raise unittest.SkipTest(f"{key}: skipped, the window preflight failed ({self.why}); see test_the_librarys_sampler_finds_the_fake_failed_window")
+        return super().__getitem__(key)
+
+    def items(self):
+        if self.gated:
+            raise unittest.SkipTest(f"skipped, the window preflight failed ({self.why}): the live-window records were not produced")
+        return super().items()
+
+
+def run_preflight(rig):
+    seam = os.environ.get("MODOPS_NXM_TEST_FORCE_PREFLIGHT", "")  # test-only, for the meta tests: hidden, other_pid (a forced mismatch), preamble_skip (the job is refused), group_fails (no result), create_fails (no window)
+    if seam not in ("", "hidden", "other_pid", "preamble_skip", "group_fails", "create_fails"):
+        raise ValueError("MODOPS_NXM_TEST_FORCE_PREFLIGHT: " + seam)
+    seconds = float(os.environ.get("MODOPS_NXM_TEST_PREFLIGHT_SECONDS") or 15)
+    try:
+        pre = rig.run([{"preflight": PREFLIGHT_PS.replace("@SEAM@", seam).replace("@SECONDS@", repr(seconds))}])["preflight"]
+    except (AssertionError, ValueError) as exc:  # the rig itself failed (no result written, malformed JSON, the wait): ONE preflight failure with the log tail, not an error in every test
+        return {"ok": False, "seam": seam, "reason": "the preflight group did not produce a result", "thrown": str(exc)[-1500:]}
+    if pre.get("ok") is not True:
+        pre = {**pre, "ok": False}
+    return pre
 
 
 def ps_literal(text):
@@ -317,12 +582,13 @@ class Rig:
     """Runs groups of PowerShell case bodies, each group in a fresh Windows PowerShell 5.1 that joined its own job object, concurrently; returns {case: result}."""
 
     def __init__(self, work, data):
-        self.work, self.data = Path(work), data
+        self.work, self.data, self.count = Path(work), data, 0  # count: every group of every run() has its own files
 
     def run(self, groups):
         """groups: a list of {case: body} or ({case: body}, extra environment)."""
         procs = []
-        for n, group in enumerate(groups):
+        for group in groups:
+            n, self.count = self.count, self.count + 1
             bodies, env = group if isinstance(group, tuple) else (group, None)
             out = self.work / f"out-{n}.json"
             datafile = self.work / f"data-{n}.json"
@@ -330,7 +596,8 @@ class Rig:
             fake = self.work / "nxm_fake_gui.py"
             fake.write_text(FAKE, encoding="utf-8")
             script = PREAMBLE
-            for key, value in (("@LIB@", LIBRARY), ("@SCRATCH@", self.work), ("@PYTHON@", PYTHON), ("@FAKE@", fake), ("@PYNAME@", Path(PYTHON).stem), ("@DATA@", datafile), ("@OUT@", out)):
+            for key, value in (("@LIB@", LIBRARY), ("@SCRATCH@", self.work), ("@PYTHON@", PYTHON), ("@FAKE@", fake), ("@PYNAME@", Path(PYTHON).stem), ("@DATA@", datafile), ("@OUT@", out),
+                               ("@FORCE_SKIP@", "1" if os.environ.get("MODOPS_NXM_TEST_FORCE_PREFLIGHT") == "preamble_skip" else "0")):
                 script = script.replace(key, ps_literal(value))
             script += "$script:Bodies = @{}\n"
             for name, body in bodies.items():
@@ -595,6 +862,18 @@ $out.events = @(Read-Events $r.events_path)
 $out.box_json = Get-BoxJson
 $out
 """
+    b["read_events_shared"] = r"""
+$d = New-Tmp 'shared-read'; $f = Join-Path $d 'events.txt'
+[IO.File]::WriteAllText($f, "mo2 A 1`nmo2 B 2`n")
+$w = [IO.File]::Open($f, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)  # an open writer, like the fake's note()
+try {
+  $bytes = [Text.Encoding]::UTF8.GetBytes("mo2 C 3`nmo2 D")  # the last line is not complete yet
+  $w.Write($bytes, 0, $bytes.Length); $w.Flush()
+  $lines = @(Read-Events $f)
+  $second = [IO.File]::Open($f, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite); $second.Dispose()  # a writer can still open it: Read-Events holds nothing
+} finally { $w.Dispose() }
+[ordered]@{ lines = $lines; second_writer_opened = $true }
+"""
     return b
 
 
@@ -786,13 +1065,17 @@ def release(cleanups):
                 pass
 
 
+# The live-window cases: each needs the library's sampler to find a real top-level window of a live fake process. They run only when the window preflight passed.
 GROUPS = [
-    ["happy", "stale_line", "utc_plus8", "other_window", "stop_records"],
-    ["late_flush", "cleanup_late_box", "utc_minus8", "dialog_32770", "no_error_line", "handler_present", "lone_lowercase"],
-    ["recheck", "evaluate", "grace_expired", "later_error", "owned_window", "job_emptied", "non_root_pid_only", "nine_boxes"],
+    ["happy", "stale_line", "utc_plus8", "other_window"],
+    ["late_flush", "cleanup_late_box", "utc_minus8", "dialog_32770", "no_error_line", "lone_lowercase"],
+    ["recheck", "grace_expired", "later_error", "owned_window", "job_emptied", "non_root_pid_only", "nine_boxes"],
     ["legacy_pending_box", "legacy_main_close", "cleanup_pending_box", "root_spelling", "other_command", "grace_deadline", "post_wrapped"],
-    ["second_box_after_action", "child_failed_window", "two_boxes", "cleanup_non_main", "closed_by_someone_else", "post_throws", "sample_failure", "lone_padded"],
+    ["second_box_after_action", "child_failed_window", "two_boxes", "cleanup_non_main", "closed_by_someone_else", "post_throws", "lone_padded"],
 ]
+LIVE = [name for names in GROUPS for name in names]
+# The cases that need no real window (a scripted MO2 process, crafted facts, a stubbed sampler, a refusal before any process starts): they run whatever the preflight says.
+SCRIPTED = ["stop_records", "handler_present", "evaluate", "sample_failure", "read_events_shared"]
 
 
 def results():
@@ -811,20 +1094,28 @@ def run_everything():
     work = Path(tempfile.mkdtemp(prefix="nxm", dir=os.environ.get("MODOPS_NXM_TEST_TMP"))).resolve()
     _STATE["work"] = work
     _STATE["cleanups"] = []
+    rig = Rig(work, {})
+    pre = run_preflight(rig)  # first, alone: the live-window groups run only if the library's sampler can see a live fake's window
+    _STATE["preflight"] = pre
+    gated = () if pre["ok"] else LIVE
+    why = str(pre.get("reason"))[:200]
+    if os.environ.get("MODOPS_NXM_TEST_ONLY_PREFLIGHT"):  # test-only: the meta tests' child runs need nothing but the preflight
+        return Results({"preflight": pre}, gated=LIVE if gated else (), why=why)
     world = build_world(work / "world", _STATE["cleanups"])
     _STATE["world"] = world
-    rig = Rig(work, {"world": world})
+    rig.data = {"world": world}
     every, refusals = cases(), refusal_cases()
     refusals["unarmed_owned_marked"] = "Invoke-Start @{ fake = '--life 3'; timeout = 3; kind = ''; marker = $true }"
     pool = {**every, **refusals}
-    assert set(sum(GROUPS, [])) | set(refusals) == set(pool), set(pool) ^ (set(sum(GROUPS, [])) | set(refusals))
+    assert set(LIVE) | set(SCRIPTED) | set(refusals) == set(pool), set(pool) ^ (set(LIVE) | set(SCRIPTED) | set(refusals))
     redirect_settings = work / "redirect-settings.json"
     redirect_settings.write_text(json.dumps({"mo2_root": world["other"], "real_instance": world["root"], "default_mo2": world["root"]}), encoding="utf-8")
-    groups = [{n: pool[n] for n in names} for names in GROUPS]
+    groups = [{n: pool[n] for n in names} for names in GROUPS] if pre["ok"] else []
+    groups.append({n: pool[n] for n in SCRIPTED})
     groups.append(dict(refusals))
     groups.append({"applicability": APPLICABILITY_PS})
     groups.append(({"redirect": REDIRECT_PS}, {"MODOPS_MO2_ROOT": world["other"], "MODOPS_LOCAL_SETTINGS": str(redirect_settings)}))
-    return rig.run(groups)
+    return Results({**rig.run(groups), "preflight": pre}, gated=gated, why=why)
 
 
 def tearDownModule():
@@ -847,6 +1138,229 @@ def closes(res, role="mo2"):
 
 def event_hwnds(res, tag, role="mo2"):
     return [int(line.split()[2]) for line in res["events"] if line.startswith(f"{role} {tag} ")]
+
+
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+class PreflightTests(unittest.TestCase):
+    """The one precondition of every live-window case: the library's own sampler (Get-QaNxmSample, the native Take() on the rig's owned job, visible top-level windows of the job's
+    processes) finds the one `Failed` window of a live probe fake, filtered like Step-QaNxm (the fake's PID, the exact title) and equal to the HWND the fake reported."""
+
+    def test_the_librarys_sampler_finds_the_fake_failed_window(self):
+        try:
+            pre = results()["preflight"]
+        except unittest.SkipTest as skip:  # the whole module is skipped (the machine refused the job object): under CI that must not turn the run green
+            if on_ci():
+                self.fail(f"the module was skipped under CI, so the window preflight could not run: {skip}")  # a refused job assignment is one loud failure too
+            raise
+        if pre["ok"]:
+            self.assertEqual(pre["seam"], "", "a forced mismatch must never pass the preflight")
+            self.assertGreaterEqual(pre["polls"], 1)
+            self.assertTrue(pre["hwnd"], "the probe fake reported its window")
+            return
+        text = preflight_text(pre)
+        if on_ci():
+            self.fail(text)  # one loud failure instead of one per live-window case
+        self.skipTest(text)
+
+    def test_the_event_reader_shares_the_file_with_the_fake_that_writes_it(self):
+        out = results()["read_events_shared"]
+        self.assertEqual(out["lines"], ["mo2 A 1", "mo2 B 2", "mo2 C 3"], "complete lines only, read while a writer holds the file open")
+        self.assertIs(out["second_writer_opened"], True)
+
+    def test_every_scripted_case_starts_with_the_fake_the_preamble_set(self):
+        # stop_records sets $script:Fake to $null; SCRIPTED keeps it first, so every case after it in the group would start `python ""` instead of the fake MO2 unless Clear-Job restores the value
+        self.assertEqual(SCRIPTED[0], "stop_records")
+        self.assertTrue({"handler_present", "evaluate", "sample_failure"} <= set(SCRIPTED[1:]))
+        for name in SCRIPTED:
+            with self.subTest(name):
+                self.assertIs(results()["__fake_at_start__" + name], True, f"{name} started with another $script:Fake than the PREAMBLE's")
+
+
+META_CHILD = bool(os.environ.get("MODOPS_NXM_META_CHILD"))
+PREFLIGHT_TEST = "test_the_librarys_sampler_finds_the_fake_failed_window"
+# the tests a forced-mismatch child run selects: the preflight and a spread of live-window tests (plain, subTests, a whole class, the enumerating one)
+CHILD_TESTS = ["test_modops_nxm_box.PreflightTests.test_the_librarys_sampler_finds_the_fake_failed_window",
+               "test_modops_nxm_box.AcquisitionTests.test_the_matching_box_is_closed_once_and_the_main_window_after_it_is_not_a_second_box",
+               "test_modops_nxm_box.AcquisitionTests.test_every_clause_that_fails_leaves_the_box_unresolved_and_posts_nothing",
+               "test_modops_nxm_box.AcquisitionTests.test_the_record_stays_within_its_bounds_and_the_closed_reasons",
+               "test_modops_nxm_box.CleanupTests.test_a_non_main_window_of_mo2_is_never_sent_a_message",
+               "test_modops_nxm_box.PrePostRecheckTests"]
+LIVE_CHILD_METHODS = ["test_the_matching_box_is_closed_once_and_the_main_window_after_it_is_not_a_second_box", "test_every_clause_that_fails_leaves_the_box_unresolved_and_posts_nothing",
+                      "test_the_record_stays_within_its_bounds_and_the_closed_reasons", "test_a_non_main_window_of_mo2_is_never_sent_a_message",
+                      "test_each_fact_of_clause_one_refuses_on_its_own_and_nothing_is_posted"]
+CHILD_ENV_OWN = ("CI", "GITHUB_ACTIONS", "MODOPS_NXM_TEST_FORCE_PREFLIGHT", "MODOPS_NXM_TEST_ONLY_PREFLIGHT", "MODOPS_NXM_TEST_PREFLIGHT_SECONDS")
+STATUS_LINE = re.compile(r"^\s*(\w+) \(([\w.]+)\)(?: \[(.*)\])? \.\.\. ?(.*)$", re.M)
+_CHILDREN = {}
+
+
+FORCED = [("hidden", True), ("other_pid", False), ("preamble_skip", True), ("preamble_skip", False), ("group_fails", True), ("create_fails", True)]
+
+
+def run_child(seam, ci):
+    """(exit code, transcript) of this module's preflight and live tests run in a child interpreter whose probe is forced to a mismatch (the seam), with CI set or not."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC")) and k not in CHILD_ENV_OWN}
+    env.update(MODOPS_NO_MODEL_CONFIG="1", MODOPS_NXM_META_CHILD="1", MODOPS_NXM_TEST_FORCE_PREFLIGHT=seam, MODOPS_NXM_TEST_ONLY_PREFLIGHT="1", MODOPS_NXM_TEST_PREFLIGHT_SECONDS="2")
+    if ci:
+        env["CI"] = "1"
+    done = subprocess.run([sys.executable, "-B", "-m", "unittest", "-v", *CHILD_TESTS], cwd=Path(__file__).resolve().parent, env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, errors="replace", timeout=300)
+    return done.returncode, done.stdout.replace("\r\n", "\n") + done.stderr.replace("\r\n", "\n")
+
+
+def forced_child(seam, ci):
+    """The child runs of FORCED, started together the first time one is asked for (they only start a PowerShell and a probe each)."""
+    if not _CHILDREN:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(FORCED)) as pool:
+            _CHILDREN.update(zip(FORCED, pool.map(lambda key: run_child(*key), FORCED)))
+    if (seam, ci) not in _CHILDREN:
+        _CHILDREN[(seam, ci)] = run_child(seam, ci)
+    return _CHILDREN[(seam, ci)]
+
+
+def outcomes(transcript):
+    """{test method: [(subTest name or None, status)]} from a unittest -v transcript; the status is what follows the dots ('' on the line of a test whose subTests carry the result)."""
+    found = {}
+    for m in STATUS_LINE.finditer(transcript):
+        found.setdefault(m.group(1), []).append((m.group(3), m.group(4).strip()))
+    return found
+
+
+def skip_reason(status):
+    return ast.literal_eval(status[len("skipped "):])
+
+
+def diagnostic_of(seam, ci):
+    """(the parsed object, its text) of the one JSON object of the preflight diagnostic in a child's transcript: in the failure text on CI, in the skip reason off CI."""
+    code, transcript = forced_child(seam, ci)
+    if ci:
+        texts = re.findall(r"^AssertionError: (.*)$", transcript, re.M)
+    else:
+        texts = [skip_reason(status) for _, status in outcomes(transcript)[PREFLIGHT_TEST] if status.startswith("skipped ")]
+    assert len(texts) == 1, (seam, ci, code, transcript[-3000:])
+    head, _, body = texts[0].partition("preflight diagnostic: ")
+    assert body, texts[0]
+    return json.loads(body), body
+
+
+@unittest.skipIf(META_CHILD, "a child run of the meta tests does not run them again")
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+class PreflightMismatchTests(unittest.TestCase):
+    """The preflight's own behaviour, on forced mismatches: child runs of this module whose probe window is hidden (on CI) or looked for under another PID (off CI)."""
+
+    def test_a_forced_mismatch_on_ci_fails_the_preflight_once(self):
+        code, transcript = forced_child("hidden", True)
+        self.assertEqual([status for _, status in outcomes(transcript)[PREFLIGHT_TEST]], ["FAIL"], transcript[-3000:])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(len(re.findall(r"^FAIL: ", transcript, re.M)), 1, "one loud failure, not one per live-window case")
+        self.assertEqual(len(re.findall(r"^ERROR: ", transcript, re.M)), 0)
+
+    def test_a_forced_mismatch_off_ci_is_a_visible_skip_with_the_diagnostic(self):
+        code, transcript = forced_child("other_pid", False)
+        seen = outcomes(transcript)[PREFLIGHT_TEST]
+        self.assertEqual(len(seen), 1, transcript[-3000:])
+        self.assertTrue(seen[0][1].startswith("skipped "), seen)
+        self.assertIn("preflight diagnostic: {", skip_reason(seen[0][1]))
+        self.assertEqual(code, 0, transcript[-3000:])
+
+    def test_a_forced_mismatch_skips_the_dependent_cases_instead_of_running_them(self):
+        for seam, ci in (("hidden", True), ("other_pid", False)):
+            with self.subTest(f"{seam}, CI {'set' if ci else 'unset'}"):
+                _, transcript = forced_child(seam, ci)
+                seen = outcomes(transcript)
+                self.assertEqual(sorted(m for m in seen if m != PREFLIGHT_TEST), sorted(LIVE_CHILD_METHODS), transcript[-3000:])
+                for method in LIVE_CHILD_METHODS:
+                    statuses = [status for _, status in seen[method] if status]
+                    self.assertTrue(statuses, f"{method}: no result line")
+                    for status in statuses:
+                        self.assertTrue(status.startswith("skipped "), f"{method}: {status}")
+                        self.assertIn("the window preflight failed", skip_reason(status), f"{method}: the skip names the preflight")
+
+    def test_the_diagnostic_is_one_bounded_json_object_with_every_field(self):
+        for seam, ci in (("hidden", True), ("other_pid", False)):
+            with self.subTest(f"{seam}, CI {'set' if ci else 'unset'}"):
+                diag, body = diagnostic_of(seam, ci)
+                self.assertLessEqual(len(body), 8192)
+                self.assertEqual(set(diag), {"expected", "fake", "powershell", "window", "job", "sample", "sample_by_pid", "metrics"})
+                for who in (diag["fake"]["self_reported"], diag["powershell"]):  # session id, window station and desktop of both processes
+                    self.assertIsInstance(who["session"], int)
+                    self.assertTrue(isinstance(who["station"], str) and who["station"])
+                    self.assertTrue(isinstance(who["desktop"], str) and who["desktop"])
+                self.assertIsInstance(diag["fake"]["session_seen_by_powershell"], int)
+                window = diag["window"]  # the fake's HWND, from the library side
+                self.assertEqual(set(window), {"hwnd", "is_window", "pid", "visible", "rect", "title", "class", "parent", "parent_visible", "parent_is_desktop", "owner"})
+                self.assertEqual(len(window["rect"]), 4)
+                self.assertEqual(window["hwnd"], diag["expected"]["hwnd"])
+                self.assertEqual(set(diag["job"]), {"fake_in_rig_job", "powershell_in_rig_job", "powershell_before_join", "powershell_in_any_job_after_join", "ui_limits_rig_job", "ui_limits_nearest_job_after_join"})
+                before = diag["job"]["powershell_before_join"]  # the runner's own job, measured before the rig job was joined
+                self.assertEqual(set(before), {"in_any_job", "ui_limits"})
+                self.assertRegex(before["in_any_job"], r"^(true|false|error:[0-9]+)$")
+                self.assertRegex(before["ui_limits"], r"^(0x[0-9a-f]+|error:[0-9]+)$")
+                self.assertEqual(diag["job"]["powershell_in_rig_job"], "true", "after the join it is in the rig job")
+                self.assertEqual(set(diag["fake"]), {"pid", "exited", "exit_code", "session_seen_by_powershell", "self_reported", "own_window", "events"})
+                self.assertEqual(set(diag["sample"]), {"ok", "stage", "error", "pids", "windows"})
+                self.assertEqual(set(diag["metrics"]), {"screen_cx", "screen_cy", "desktop_window_visible"})
+                self.assertEqual(diag["expected"]["seam"], seam)
+                self.assertEqual(diag["expected"]["pid"], diag["fake"]["pid"] + (1 if seam == "other_pid" else 0))
+                if seam == "hidden":
+                    self.assertIs(window["visible"], False, "the seam created the window without WS_VISIBLE")
+                    self.assertIs(diag["fake"]["own_window"]["visible"], False)
+
+    def test_a_refused_job_assignment_under_ci_fails_the_preflight_instead_of_skipping_the_module(self):
+        code, transcript = forced_child("preamble_skip", True)
+        self.assertEqual([status for _, status in outcomes(transcript)[PREFLIGHT_TEST]], ["FAIL"], transcript[-3000:])
+        self.assertIn("the module was skipped under CI", transcript)
+        self.assertIn("place its own process in a job object", transcript)
+        self.assertEqual(len(re.findall(r"^FAIL: ", transcript, re.M)), 1, "one loud failure")
+        self.assertEqual(len(re.findall(r"^ERROR: ", transcript, re.M)), 0)
+        self.assertNotEqual(code, 0)
+        code, transcript = forced_child("preamble_skip", False)  # off CI the module skip stands
+        seen = outcomes(transcript)[PREFLIGHT_TEST]
+        self.assertTrue(len(seen) == 1 and seen[0][1].startswith("skipped "), seen)
+        self.assertEqual(code, 0, transcript[-3000:])
+
+    def test_a_preflight_group_that_writes_no_result_is_one_failure_and_the_cases_skip(self):
+        code, transcript = forced_child("group_fails", True)
+        self.assertEqual([status for _, status in outcomes(transcript)[PREFLIGHT_TEST]], ["FAIL"], transcript[-3000:])
+        self.assertIn("the preflight group did not produce a result", transcript)
+        self.assertEqual(len(re.findall(r"^FAIL: ", transcript, re.M)), 1, "one loud failure, not one per test")
+        self.assertEqual(len(re.findall(r"^ERROR: ", transcript, re.M)), 0)
+        self.assertNotEqual(code, 0)
+        seen = outcomes(transcript)
+        for method in LIVE_CHILD_METHODS:
+            statuses = [status for _, status in seen[method] if status]
+            self.assertTrue(statuses and all(status.startswith("skipped ") for status in statuses), f"{method}: {statuses}")
+
+    def test_a_probe_that_cannot_create_its_window_still_reports_where_it_runs_and_the_error(self):
+        diag, body = diagnostic_of("create_fails", True)
+        self.assertLessEqual(len(body), 8192)
+        reported = diag["fake"]["self_reported"]  # noted before the window is made
+        self.assertIsInstance(reported["session"], int)
+        self.assertTrue(isinstance(reported["station"], str) and reported["station"])
+        self.assertTrue(isinstance(reported["desktop"], str) and reported["desktop"])
+        self.assertTrue(any(line.startswith("probe MAKE_FAILED ") for line in diag["fake"]["events"]), diag["fake"]["events"])
+        self.assertIsNone(diag["window"])
+        self.assertIsNone(diag["fake"]["own_window"])
+        self.assertIs(diag["fake"]["exited"], True)
+        self.assertIsInstance(diag["sample"]["ok"], bool, "the job is sampled once although the fake reported no window")
+
+    def test_the_diagnostic_text_is_bounded_whatever_the_probe_reports(self):
+        big = {"fake": {"events": ["x" * 500] * 100}, "sample": {"windows": [{"title": "t" * 300, "hwnd": i} for i in range(500)]}, "tail": "y" * 20000}
+        text = bounded_json(big)
+        self.assertLessEqual(len(text), 8192)
+        self.assertEqual(set(json.loads(text)), {"fake", "sample", "tail"}, "cutting lists and strings keeps the shape")
+        wide = {f"k{i}": i for i in range(5000)}  # nothing to cut: the last resort is a head of the text, still one valid and bounded JSON object
+        last = bounded_json(wide)
+        self.assertLessEqual(len(last), 8192)
+        self.assertTrue(json.loads(last)["truncated"])
+        self.assertLessEqual(len(preflight_text({"reason": "r", "diagnostic": big}).split("preflight diagnostic: ", 1)[1]), 8192)
+        cjk = chr(0x7a97)  # a non-ASCII window title and account: the text stays ASCII and its BYTES stay within the bound
+        foreign = {"sample": {"windows": [{"title": cjk * 5000, "hwnd": 1}]}, "powershell": {"account": cjk * 3 + chr(92) + cjk * 3}}
+        for value in (foreign, {cjk + str(i): i for i in range(5000)}):
+            text = bounded_json(value)
+            self.assertTrue(text.isascii(), "the diagnostic is ASCII whatever the probe reports")
+            self.assertLessEqual(len(text.encode()), 8192)
+            json.loads(text)
+        self.assertTrue(preflight_text({"reason": "r", "diagnostic": foreign}).isascii())
 
 
 @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
