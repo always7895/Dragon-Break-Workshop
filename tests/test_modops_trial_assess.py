@@ -32,6 +32,7 @@ SESSION = "0123456789abcdef0123456789abcdef"
 PARENT = {"pid": 100, "image": DRIVE + "\\Tools\\Skyrim\\skse64_loader.exe"}
 SKSE_OK = "SKSE64 runtime: initialize (version = 2.3.1 01070680)\nplugin A.dll (00000001 A 00000001) loaded correctly (handle 1)\n"
 LISTS = ("modlist.txt", "plugins.txt", "loadorder.txt", "archives.txt")
+NO_LISTS = {leaf: [None, None] for leaf in LISTS}  # trial_lists of a launch that changed no list (S5a-3m)
 ORDER = ["F1", "F1b", "F0", "F2", "F3", "F4", "F5", "F7", "F7b", "F8", "F6", "F9", "F10", "F11"]  # the evaluation order, written out independently of the table
 WHOLE = {"F0": "RUNTIME_INSTANCE_UNPROVEN", "F1": "FORMAL_SAVE_CHANGED", "F1b": "FORMAL_SAVE_PROTECTION_FAILED", "F2": "RUNTIME_CRASH", "F3": "RUNTIME_STEAM_IN_JOB",
          "F4": "RUNTIME_MEMBERSHIP_UNKNOWN", "F5": "RUNTIME_PROCESSES_REMAINING", "F6": "RUNTIME_OWNER_INTERFERED", "F7": "RUNTIME_SIGNAL_UNQUALIFIED",
@@ -62,6 +63,11 @@ def sha(data: bytes) -> str:
 
 def compact(value) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode("utf-8")
+
+
+def entry(leaf, rule, before, after, name="T"):
+    """One trial_rewrite entry (PLAN-S5a-3m section 3 item 6)."""
+    return {"path": f"profile:{name}/{leaf}", "rule": rule, "before": before, "after": after}
 
 
 def merged(*recipes):
@@ -284,10 +290,11 @@ class AssessTests(apt.ProtectionFixture):
 
     def fill(self, value):
         """The {name} of a recipe is the trial profile's name."""
-        return value.replace("{name}", self.st.name) if isinstance(value, str) else [self.fill(v) for v in value] if isinstance(value, list) else value
+        return (value.replace("{name}", self.st.name) if isinstance(value, str) else [self.fill(v) for v in value] if isinstance(value, list)
+                else {k: self.fill(v) for k, v in value.items()} if isinstance(value, dict) else value)
 
     def assess(self, launch, *, captured=None, **over):
-        cap = {"instance_line": str(self.st.mo2), "crash_dumps": [], "trial_changes": []}
+        cap = {"instance_line": str(self.st.mo2), "crash_dumps": [], "trial_changes": [], "trial_rewrite": [], "trial_lists": {leaf: [None, None] for leaf in LISTS}}
         cap.update({k: self.fill(v) for k, v in (captured or {}).items()})
         args = dict(launch_dir=launch.dir, manifest=launch.manifest, expect_sha=launch.sha, formal_baseline=self.baseline, target=self.st.mo2, default_mo2=self.mo2,
                     game_data=self.game_data, captured=cap)
@@ -544,8 +551,9 @@ class AssessTests(apt.ProtectionFixture):
         launch = self.make({"owner_input_at_s": 5})
         self.refused("HASH_MISMATCH", self.assess, launch, expect_sha="0" * 64)
         self.refused("MANIFEST_INVALID", self.assess, launch, manifest={**launch.manifest, "exit": 4})
-        for label, captured in (("none", None), ("a key short", {"instance_line": "x", "crash_dumps": []}), ("a string dump list", {"instance_line": None, "crash_dumps": "x", "trial_changes": []}),
-                                ("a number for a line", {"instance_line": 5, "crash_dumps": [], "trial_changes": []})):
+        for label, captured in (("none", None), ("a key short", {"instance_line": "x", "crash_dumps": []}), ("a string dump list", {"instance_line": None, "crash_dumps": "x", "trial_changes": [], "trial_rewrite": [], "trial_lists": NO_LISTS}),
+                                ("a number for a line", {"instance_line": 5, "crash_dumps": [], "trial_changes": [], "trial_rewrite": [], "trial_lists": NO_LISTS}),
+                                ("the S5a-4a form of three facts", {"instance_line": None, "crash_dumps": [], "trial_changes": []})):
             with self.subTest(captured=label):
                 self.refused("CAPTURED_INVALID", modops.tf_assess_automated, launch.dir, launch.manifest, launch.sha, self.baseline, self.st.mo2, self.mo2, self.game_data, captured=captured)
 
@@ -764,7 +772,7 @@ class AssessTests(apt.ProtectionFixture):
             "F4": [{"result__remaining_unknown": ["x:1"]}, {"result__remaining": ["x:1"]}],
             "F5": [{"result__remaining_owned": ["x:1"]}],
             "F7": [{f"{side}__warn": {code}} for side in ("orig", "re") for code in sorted(modops.TF_ASSESS_FORBIDDEN_WARNS)]
-                  + [{"result__target_capture_error": "TARGET_CAPTURE_NOT_READY: x"}, {"result__skipped_screenshots_not_ready": 1}, {"trial__lists": ["profile:T/modlist.txt"]}],
+                  + [{"result__target_capture_error": "TARGET_CAPTURE_NOT_READY: x"}, {"result__skipped_screenshots_not_ready": 1}, {"trial__lists": ["profile:T/modlist.txt"]}, {"lists_differ": True}],
             "F7b": [{"seed": "SKYRIM_INI_CHANGED"}, {"trial__inis": ["profile:T/Skyrim.ini"]}, {"trial__other": ["profile:T/x"]}],
             "F8": [{"incomplete": True, "orig": None}],
             "F10": [{"orig__error": vu | {"DIALOG"}}, {"re__error": vu | {"DIALOG"}}],
@@ -786,13 +794,254 @@ class AssessTests(apt.ProtectionFixture):
         self.assertEqual(sorted_["lists"], changes[:4])
         self.assertEqual(sorted_["inis"], changes[4:6])
         self.assertEqual(sorted_["other"], changes[6:])
-        self.assertEqual(modops.TF_TRIAL_ALLOWED, ())  # until S5a-3m has measured the files a launch rewrites, every other change is F7b
-        self.assertEqual(modops.tf_assess_captured({"instance_line": None, "crash_dumps": ["a"], "trial_changes": ["b"]}), (None, ["a"], ["b"]))
-        for bad in (None, {}, {"instance_line": None, "crash_dumps": [], "trial_changes": [], "extra": 1}, {"instance_line": 1, "crash_dumps": [], "trial_changes": []},
-                    {"instance_line": "x", "crash_dumps": [1], "trial_changes": []}, {"instance_line": "x", "crash_dumps": [], "trial_changes": ["x" * 1025]},
-                    {"instance_line": "x" * 2000, "crash_dumps": [], "trial_changes": []}, {"instance_line": "x", "crash_dumps": ["x"] * 257, "trial_changes": []}):
+        self.assertEqual(modops.TF_TRIAL_ALLOWED, ())  # the rewrites a launch measurably makes are recognized in LaunchRestore.trial_changes (S5a-3m); every other change is F7b
+        form = lambda **edits: {"instance_line": None, "crash_dumps": [], "trial_changes": [], "trial_rewrite": [], "trial_lists": NO_LISTS, **edits}
+        self.assertEqual(modops.tf_assess_captured(form(crash_dumps=["a"], trial_changes=["b"])), (None, ["a"], ["b"], [], NO_LISTS))
+        for bad in (None, {}, form(extra=1), form(instance_line=1), form(crash_dumps=[1]), form(trial_changes=["x" * 1025]), form(instance_line="x" * 2000), form(crash_dumps=["x"] * 257)):
             with self.assertRaises(modops.ModopsError):
                 modops.tf_assess_captured(bad)
+
+    # ------------------------------------------------------------------------------------------------------------ S5a-3m: MO2's measured launch rewrite
+    def test_the_captured_trial_facts_are_closed_and_agree_with_each_other(self):
+        a, b, c = "a" * 64, "b" * 64, "c" * 64
+        pinned, empty, custom = modops.TF_ADDED_PINNED, modops.TF_EMPTY_SHA256, modops.TF_CUSTOM_INI_SHA256
+        good = [entry("Skyrim.ini", "SEED_INI_APPEND", a, b), entry("SkyrimCustom.ini", "CUSTOM_INI_LOCAL_SAVES", empty, custom), entry("SkyrimPrefs.ini", "PREFS_REWRITE", a, b),
+                entry("initweaks.ini", "ADDED_PINNED", None, pinned["initweaks.ini"]), entry("loadorder.txt", "LIST_REWRITE", a, b),
+                entry("lockedorder.txt", "ADDED_PINNED", None, pinned["lockedorder.txt"]), entry("modlist.txt", "LIST_REWRITE", a, b), entry("plugins.txt", "LIST_REWRITE", c, a),
+                entry("settings.ini", "CONTENT_EQUAL", a, a)]
+        lists = {"modlist.txt": [a, b], "plugins.txt": [c, a], "loadorder.txt": [a, b], "archives.txt": [None, None]}
+
+        def facts(rewrite=good, lists_=lists, changes=(), **more):
+            return {"instance_line": None, "crash_dumps": [], "trial_changes": list(changes), "trial_rewrite": copy.deepcopy(rewrite), "trial_lists": copy.deepcopy(lists_), **more}
+
+        def bad(label, *args, **kw):
+            with self.subTest(label):
+                self.refused("CAPTURED_INVALID", modops.tf_assess_captured, facts(*args, **kw))
+        self.assertEqual(modops.tf_assess_captured(facts()), (None, [], [], good, lists))
+        self.assertEqual(modops.tf_assess_captured(facts(changes=["profile:T"]))[2], ["profile:T"], "the profile folder's own row has no leaf: valid")
+        self.assertEqual(modops.tf_assess_captured(facts(rewrite=[], lists_=NO_LISTS))[3:], ([], NO_LISTS))
+        self.assertEqual(modops.tf_assess_captured(facts(lists_={**lists, "archives.txt": [b, "NOT_HASHED"]}, changes=["profile:T/archives.txt"]))[4]["archives.txt"], [b, "NOT_HASHED"])
+        for label, doc in (("no trial_rewrite", {k: v for k, v in facts().items() if k != "trial_rewrite"}), ("no trial_lists", {k: v for k, v in facts().items() if k != "trial_lists"}),
+                           ("a sixth key", facts(extra=1)), ("the three facts of S5a-4a", {"instance_line": None, "crash_dumps": [], "trial_changes": []})):
+            with self.subTest(label):
+                self.refused("CAPTURED_INVALID", modops.tf_assess_captured, doc)
+        # a rule on a leaf its rule does not allow
+        for label, wrong in (("LIST_REWRITE on archives.txt", entry("archives.txt", "LIST_REWRITE", a, b)), ("SEED_INI_APPEND on saves/x.ess", entry("saves/x.ess", "SEED_INI_APPEND", a, b)),
+                             ("PREFS_REWRITE on Skyrim.ini", entry("Skyrim.ini", "PREFS_REWRITE", a, b)), ("ADDED_PINNED on settings.ini", entry("settings.ini", "ADDED_PINNED", None, pinned["initweaks.ini"])),
+                             ("CUSTOM_INI_LOCAL_SAVES on Skyrim.ini", entry("Skyrim.ini", "CUSTOM_INI_LOCAL_SAVES", empty, custom)),
+                             ("LIST_REWRITE on a nested modlist.txt", entry("sub/modlist.txt", "LIST_REWRITE", a, b)), ("an unknown rule", entry("Skyrim.ini", "ANYTHING", a, b)),
+                             ("CONTENT_EQUAL on a leaf with a .. segment", entry("a/../b.txt", "CONTENT_EQUAL", a, a)), ("CONTENT_EQUAL on a leaf with an empty segment", entry("a//b.txt", "CONTENT_EQUAL", a, a)),
+                             ("CONTENT_EQUAL on a leaf with a . segment", entry("./b.txt", "CONTENT_EQUAL", a, a))):
+            bad(label, rewrite=[wrong], lists_=NO_LISTS)
+        # the path form: profile:<name>/<leaf>, both parts non-empty
+        for label, path in (("no profile: prefix", "tree:T/settings.ini"), ("an empty profile name", "profile:/settings.ini"), ("an empty leaf", "profile:T/"), ("no leaf", "profile:T"),
+                            ("a long path", "profile:T/" + "x" * 1100)):
+            bad(label, rewrite=[dict(entry("settings.ini", "CONTENT_EQUAL", a, a), path=path)], lists_=NO_LISTS)
+        # the order and the identity of the entries
+        bad("unsorted", rewrite=[good[1], good[0], *good[2:]])
+        bad("a path twice", rewrite=[good[0], good[0], *good[1:]])
+        bad("a path twice in another case", rewrite=[entry("Settings.ini", "CONTENT_EQUAL", a, a), entry("settings.ini", "CONTENT_EQUAL", a, a)], lists_=NO_LISTS)
+        bad("an entry also in trial_changes", changes=["profile:T/settings.ini"])
+        bad("an entry also in trial_changes in another case", changes=["profile:T/SETTINGS.INI"])
+        bad("too many entries", rewrite=[entry(f"f{n:05d}.txt", "CONTENT_EQUAL", a, a) for n in range(50001)], lists_=NO_LISTS)
+        for label, edit in (("an extra key", lambda e: e.update(extra=1)), ("no before", lambda e: e.pop("before")), ("a number for a path", lambda e: e.update(path=5))):
+            changed = copy.deepcopy(good)
+            edit(changed[-1])
+            bad(label, rewrite=changed)
+        # the sha256 values
+        for label, wrong in (("a short sha256", entry("Skyrim.ini", "SEED_INI_APPEND", "a" * 63, b)), ("an upper-case sha256", entry("Skyrim.ini", "SEED_INI_APPEND", "A" * 64, b)),
+                             ("a number for a sha256", entry("Skyrim.ini", "SEED_INI_APPEND", 5, b)), ("a pinned file with other bytes", entry("initweaks.ini", "ADDED_PINNED", None, a)),
+                             ("a pinned file with the other file's bytes", entry("initweaks.ini", "ADDED_PINNED", None, pinned["lockedorder.txt"])),
+                             ("a pinned file that existed before", entry("initweaks.ini", "ADDED_PINNED", a, pinned["initweaks.ini"])),
+                             ("an empty seed that is not the empty file", entry("SkyrimCustom.ini", "CUSTOM_INI_LOCAL_SAVES", a, custom)),
+                             ("local saves with other bytes", entry("SkyrimCustom.ini", "CUSTOM_INI_LOCAL_SAVES", empty, a)), ("PREFS_REWRITE with equal values", entry("SkyrimPrefs.ini", "PREFS_REWRITE", a, a)),
+                             ("SEED_INI_APPEND with equal values", entry("Skyrim.ini", "SEED_INI_APPEND", a, a)), ("CONTENT_EQUAL with different values", entry("settings.ini", "CONTENT_EQUAL", a, b)),
+                             ("CONTENT_EQUAL with null and null", entry("settings.ini", "CONTENT_EQUAL", None, None)), ("LIST_REWRITE with a null after", entry("modlist.txt", "LIST_REWRITE", a, None)),
+                             ("PREFS_REWRITE with a null before", entry("SkyrimPrefs.ini", "PREFS_REWRITE", None, b)), ("SEED_INI_APPEND with a null before", entry("Skyrim.ini", "SEED_INI_APPEND", None, b))):
+            bad(label, rewrite=[wrong], lists_=NO_LISTS)
+        # trial_lists: exactly the four leaves, each [before, after] of a sha256, null or NOT_HASHED
+        bad("a missing leaf", lists_={k: v for k, v in lists.items() if k != "archives.txt"})
+        bad("an extra leaf", lists_={**lists, "saves": [None, None]})
+        for label, pair in (("a pair of three", [a, b, c]), ("a text for a pair", "ab"), ("a number", [a, 1]), ("an upper-case sha256", [a, "B" * 64]), ("another word", [a, "UNKNOWN"]), ("true", [a, True])):
+            bad("a value that is " + label, lists_={**lists, "archives.txt": pair})
+        # the agreement: a LIST_REWRITE entry equals its trial_lists pair; a CONTENT_EQUAL entry of a list has an equal pair; a list that differs is accounted for
+        bad("a LIST_REWRITE entry that disagrees with trial_lists", lists_={**lists, "modlist.txt": [a, c]})
+        bad("a CONTENT_EQUAL entry of a list whose trial_lists differ", rewrite=[entry("archives.txt", "CONTENT_EQUAL", a, a)], lists_={**NO_LISTS, "archives.txt": [a, b]})
+        bad("a list that differs and is nowhere", rewrite=good[:-3] + good[-1:], lists_=lists)
+        self.assertEqual(modops.tf_assess_captured(facts(rewrite=[entry("archives.txt", "CONTENT_EQUAL", a, a)], lists_={**NO_LISTS, "archives.txt": [a, a]}))[3][0]["rule"], "CONTENT_EQUAL")
+        self.assertEqual(modops.tf_assess_captured(facts(rewrite=[], lists_={**NO_LISTS, "plugins.txt": [a, b]}, changes=["profile:Other/plugins.txt"]))[2], ["profile:Other/plugins.txt"],
+                         "a list that differs and stands in trial_changes (of any profile) is accounted for; the profile-dependent step does not look at it")
+        bad("a trial_changes path with an empty profile name", changes=["profile:/modlist.txt"])
+        bad("a trial_changes path with an empty leaf", changes=["profile:T/"])
+
+    def facts_for(self, launch, *, rewritten=("modlist.txt", "plugins.txt", "loadorder.txt"), before=None, extra=(), changes=(), dumps=()):
+        """The captured facts of a launch in which MO2 rewrote `rewritten` lists, for the launch `launch` (its recorded pre-launch list hashes are the before values)."""
+        recorded = launch.result["profile_lists_sha256"]
+        old = recorded if before is None else before
+        new = {leaf: sha(leaf.encode("ascii") + b" after") for leaf in LISTS}
+        rewrite = sorted([entry(leaf, "LIST_REWRITE", old[leaf], new[leaf], "{name}") for leaf in rewritten] + list(extra), key=lambda e: e["path"])
+        lists = {leaf: [old.get(leaf), new[leaf] if leaf in rewritten else old.get(leaf)] for leaf in LISTS}
+        return {"crash_dumps": list(dumps), "trial_changes": list(changes), "trial_rewrite": rewrite, "trial_lists": lists}
+
+    def test_the_warn_of_a_list_change_is_excused_only_by_the_measured_rewrite_of_the_lists(self):
+        warn = [("LISTS_CHANGED_SINCE_LAUNCH", "warn")]
+        launch = self.make(orig_extra=warn)
+        recorded = launch.result["profile_lists_sha256"]
+        self.assertEqual(sorted(recorded), ["loadorder.txt", "modlist.txt", "plugins.txt"])
+        rows = lambda doc: [m["row"] for m in doc["matched"]]
+        doc = self.assess(launch, captured=self.facts_for(launch))
+        self.assertEqual((doc["row"], rows(doc), doc["clean"], doc["terminal"]), ("F9", ["F9"], True, "TRIAL_CODE_SIGNALS_ONLY"), "a rewrite-only launch: F9 alone")
+        owner = self.make({"owner_input_at_s": 5}, orig_extra=warn)
+        doc = self.assess(owner, captured=self.facts_for(owner))
+        self.assertEqual((doc["row"], rows(doc)), ("F6", ["F6", "F9"]), "owner input beside the rewrite: F6")
+        # (b) a list must differ: the same warn with nothing rewritten is a forbidden warn
+        doc = self.assess(launch, captured=self.facts_for(launch, rewritten=()))
+        self.assertEqual((doc["row"], rows(doc)), ("F7", ["F7"]), "F9 is not held beside it")
+        # (a) the lists before the launch are the producer's hashes
+        other = {leaf: sha(b"another " + leaf.encode("ascii")) for leaf in recorded}
+        self.assertEqual(rows(self.assess(launch, captured=self.facts_for(launch, before=other))), ["F7"], "trial_lists before values that are not profile_lists_sha256")
+        self.assertEqual(rows(self.assess(launch, captured=self.facts_for(launch, before={**recorded, "modlist.txt": other["modlist.txt"]}))), ["F7"], "one list is enough")
+        # (c) every list that differs has a LIST_REWRITE entry
+        facts = self.facts_for(launch, rewritten=("modlist.txt", "loadorder.txt"))
+        facts["trial_lists"]["plugins.txt"] = [recorded["plugins.txt"], sha(b"plugins after")]
+        self.assertEqual(rows(self.assess(launch, captured=dict(facts, trial_changes=["profile:{name}/plugins.txt"]))), ["F7"], "a list in trial_changes of the trial profile")
+        doc = self.assess(launch, captured=dict(facts, trial_changes=["profile:Other/plugins.txt"]))
+        self.assertEqual((doc["row"], rows(doc)), ("F7", ["F7", "F7b"]), "a list in the trial_changes of another profile is accounted for structurally and excused by nothing")
+        # LISTS_HASHED_AFTER_LAUNCH is never excused, and the verdict that records it is refused as before; nor is any other warn
+        self.refused("VERDICT_INVALID", self.assess, self.make(orig_extra=[("LISTS_HASHED_AFTER_LAUNCH", "warn")]), captured=self.facts_for(launch))
+        self.assertEqual(self.assess(self.make(orig_extra=[*warn, ("GAME_LEFT_RUNNING", "warn")]), captured=self.facts_for(launch))["row"], "F7")
+        # the predicate itself, clause by clause
+        filled = self.fill(self.facts_for(launch))
+        excused = lambda lists=filled["trial_lists"], rewrite=filled["trial_rewrite"], trial={"lists": []}, recorded_=recorded: modops.tf_lists_warn_excused(lists, rewrite, trial, recorded_)
+        self.assertTrue(excused())
+        self.assertFalse(excused(recorded_={**recorded, "plugins.txt": "0" * 64}), "(a)")
+        self.assertFalse(excused(lists={**filled["trial_lists"], "archives.txt": [None, "NOT_HASHED"]}), "(c): an archives.txt change is never excused")
+        self.assertFalse(excused(lists={leaf: [pair[0], pair[0]] for leaf, pair in filled["trial_lists"].items()}, rewrite=[]), "(b)")
+        self.assertFalse(excused(rewrite=[e for e in filled["trial_rewrite"] if not e["path"].endswith("/plugins.txt")]), "(c)")
+        self.assertFalse(excused(trial={"lists": ["profile:T/plugins.txt"]}), "(d)")
+
+    def test_a_list_difference_without_the_warn_is_f7_whatever_the_predicate_says(self):
+        """Plan amendment A1 (exact-diff review 1, L0F0): a list difference is excused only when the warn LISTS_CHANGED_SINCE_LAUNCH is present AND the predicate holds. With no warn the
+        difference is unmeasured (MO2's rewrite always raises it, but a writer other than MO2, or an unmeasured order, would not), so F7 holds even when clause (a) holds."""
+        warn = [("LISTS_CHANGED_SINCE_LAUNCH", "warn")]
+        quiet, warned = self.make(), self.make(orig_extra=warn)
+        recorded = quiet.result["profile_lists_sha256"]
+        rows = lambda doc: [m["row"] for m in doc["matched"]]
+        # 1. the reviewer's scenario: lists differ by LIST_REWRITE entries, no warn, before values that are not the producer's
+        other = {leaf: sha(b"another " + leaf.encode("ascii")) for leaf in recorded}
+        doc = self.assess(quiet, captured=self.facts_for(quiet, before=other))
+        self.assertEqual((doc["row"], rows(doc)[0], doc["clean"]), ("F7", "F7", False), "F7, not F9")
+        # 2. lists differ, no warn, and clause (a) holds: still F7
+        doc = self.assess(quiet, captured=self.facts_for(quiet))
+        self.assertEqual((doc["row"], rows(doc)[0], doc["clean"]), ("F7", "F7", False))
+        filled = self.fill(self.facts_for(quiet))
+        self.assertTrue(modops.tf_lists_warn_excused(filled["trial_lists"], filled["trial_rewrite"], {"lists": []}, recorded), "the predicate itself holds there")
+        # 3. run-5 with the warn: F9 alone (also pinned by test_the_warn_of_a_list_change_is_excused_only_by_the_measured_rewrite_of_the_lists)
+        doc = self.assess(warned, captured=self.facts_for(warned))
+        self.assertEqual((doc["row"], rows(doc), doc["clean"]), ("F9", ["F9"], True))
+        # 4. D empty with no warn is unchanged (also pinned by test_a_clean_launch_is_code_signals_only_and_never_a_pass)
+        doc = self.assess(quiet, captured=self.facts_for(quiet, rewritten=()))
+        self.assertEqual((doc["row"], rows(doc), doc["clean"]), ("F9", ["F9"], True))
+        # the classifier on its own: the key is required, and only the pair (warn, predicate) excuses a difference
+        base = self.clean_facts()
+        self.assertEqual(self.held(base, {"lists_differ": True, "lists_excused": True})[0], "F7", "no warn")
+        self.assertEqual(self.held(base, {"lists_differ": True, "lists_excused": False})[0], "F7")
+        self.assertEqual(self.held(base, {"lists_differ": True, "lists_excused": True, "orig__warn": {"LISTS_CHANGED_SINCE_LAUNCH"}}), ["F9"], "the warn and the predicate")
+        self.assertEqual(self.held(base, {"lists_differ": True, "lists_excused": False, "orig__warn": {"LISTS_CHANGED_SINCE_LAUNCH"}})[0], "F7")
+        self.assertEqual(self.held(base, {"lists_differ": False, "lists_excused": False}), ["F9"])
+        self.assertEqual(base["lists_differ"], False)
+        with self.assertRaises(KeyError):
+            modops.tf_assess_classify({k: v for k, v in base.items() if k != "lists_differ"})
+
+    def test_a_seeded_ini_in_its_measured_post_launch_state_is_no_trial_change_and_every_other_state_is(self):
+        st, ini, custom = self.st, self.st.profile / "Skyrim.ini", self.st.profile / "SkyrimCustom.ini"
+        seed = ini.read_bytes()
+        self.assertTrue(seed.endswith(b"\r\n") and custom.read_bytes() == b"")
+        problem = lambda **kw: modops.seed_ini_launch_problem(st.receipt, st.report["audit"], st.profile, **kw)
+        self.assertIsNone(problem())
+        self.assertIsNone(problem(after_launch=True))
+        with self.changed(ini, seed + modops.MO2_SKYRIM_INI_APPEND):
+            self.assertEqual(problem(), "SKYRIM_INI_CHANGED", "without the keyword the pre-launch gate stays exact")
+            self.assertIsNone(problem(after_launch=True))
+            self.assertIsNone(self.assess(self.make())["facts"]["seed_ini"], "the automated assessor's post-launch call passes it")
+        with self.changed(custom, modops.MO2_SKYRIM_CUSTOM_INI):
+            self.assertEqual(problem(), "SKYRIM_CUSTOM_INI_CHANGED")
+            self.assertIsNone(problem(after_launch=True))
+        suffix = modops.MO2_SKYRIM_INI_APPEND
+        for label, data in (("the suffix with LF only", seed + suffix.replace(b"\r\n", b"\n")), ("the suffix twice", seed + suffix * 2), ("another key", seed + b"[Launcher]\r\nbX=1\r\n"),
+                            ("a different 36-byte suffix", seed + suffix.replace(b"=1", b"=0")), ("the suffix without its CRLF", seed + suffix[:-2]), ("a text before the suffix", seed + b"x" + suffix),
+                            ("a changed seed", seed.replace(b"ENGLISH", b"FRENCH") + suffix), ("only the suffix", suffix)):
+            with self.subTest(label), self.changed(ini, data):
+                self.assertEqual(problem(after_launch=True), "SKYRIM_INI_CHANGED")
+                self.assertEqual(self.assess(self.make())["row"], "F7b")
+        for label, data in (("one byte different", modops.MO2_SKYRIM_CUSTOM_INI.replace(b"=1", b"=0")), ("LF only", modops.MO2_SKYRIM_CUSTOM_INI.replace(b"\r\n", b"\n")),
+                            ("another key appended", modops.MO2_SKYRIM_CUSTOM_INI + b"x=1\r\n"), ("the Skyrim.ini suffix", suffix)):
+            with self.subTest("custom: " + label), self.changed(custom, data):
+                self.assertEqual(problem(after_launch=True), "SKYRIM_CUSTOM_INI_CHANGED")
+        # a seed that is not CRLF-terminated, and a custom seed that is not empty, never reach the measured states (the receipt's seeds are what the states are measured against)
+        for name, token, seeded, live in (("Skyrim.ini", "SKYRIM_INI", seed[:-2], seed[:-2] + suffix), ("SkyrimCustom.ini", "SKYRIM_CUSTOM_INI", b"; seed\r\n", modops.MO2_SKYRIM_CUSTOM_INI)):
+            receipt = copy.deepcopy(st.receipt)
+            row = next(r for r in receipt["profile"]["ini_files"] if r["name"] == name)
+            row.update(bytes=len(seeded), sha256=sha(seeded))
+            with self.subTest("receipt: " + name), self.changed(st.profile / name, live):
+                self.assertEqual(modops.seed_ini_launch_problem(receipt, st.report["audit"], st.profile, after_launch=True), token + "_CHANGED")
+        empty_seed = copy.deepcopy(st.receipt)  # an empty Skyrim.ini seed is a CRLF-terminated seed: seed + suffix is the measured state
+        row = next(r for r in empty_seed["profile"]["ini_files"] if r["name"] == "Skyrim.ini")
+        row.update(bytes=0, sha256=sha(b""))
+        with self.changed(ini, suffix):
+            self.assertIsNone(modops.seed_ini_launch_problem(empty_seed, st.report["audit"], st.profile, after_launch=True))
+
+    def test_the_captured_forms_on_a_started_and_on_a_not_started_result(self):
+        refusal = lambda: self.make({"startup_refusal": "OWNER_PROCESS_RUNNING", "pid": DROP, "creation_filetime": DROP, "game_parent": DROP, "verdict": DROP}, verdict="absent")
+        a = "a" * 64
+        wrong = [{"trial_rewrite": [entry("archives.txt", "LIST_REWRITE", a, "b" * 64, "{name}")], "trial_lists": {**NO_LISTS, "archives.txt": [a, "b" * 64]}},
+                 {"trial_rewrite": [entry("saves/x.ess", "SEED_INI_APPEND", a, "b" * 64, "{name}")]}]
+        for label, make in (("a started result", self.make), ("a not-started result", refusal)):
+            with self.subTest(label):
+                for captured in wrong:  # the leaf split and every leaf-per-rule check: the structural step
+                    self.refused("CAPTURED_INVALID", self.assess, make(), captured=captured)
+                self.refused("CAPTURED_INVALID", self.assess, make(), captured={"trial_rewrite": [dict(entry("settings.ini", "CONTENT_EQUAL", a, a, "{name}"), path="profile:/settings.ini")]})
+                self.refused("CAPTURED_INVALID", self.assess, make(), captured={"trial_rewrite": [dict(entry("settings.ini", "CONTENT_EQUAL", a, a, "{name}"), path="profile:{name}/")]})
+                self.refused("CAPTURED_INVALID", self.assess, make(), captured={"trial_rewrite": [dict(entry("settings.ini", "CONTENT_EQUAL", a, a), path="settings.ini")]})
+        self.refused("CAPTURED_INVALID", self.assess, self.make(), captured={"trial_rewrite": [entry("settings.ini", "CONTENT_EQUAL", a, a, "OtherProfile")]})  # the profile-dependent step, after the binding
+        doc = self.assess(refusal(), captured={"trial_rewrite": [entry("settings.ini", "CONTENT_EQUAL", a, a, "OtherProfile")]})
+        self.assertEqual(doc["row"], "F11", "a not-started result returns before the binding: the profile-dependent step is for started results")
+        doc = self.assess(self.make(), captured={"trial_changes": ["profile:OtherProfile/modlist.txt"]})  # a foreign profile's change is not refused: it is F7b
+        self.assertEqual(doc["row"], "F7b")
+        # the trial profile folder removed after the launch: its own row is valid, and the run holds F7 (the lists) and F7b, not CAPTURED_INVALID
+        launch = self.make(orig_extra=[("LISTS_CHANGED_SINCE_LAUNCH", "warn")])
+        recorded = launch.result["profile_lists_sha256"]
+        gone = {"trial_changes": ["profile:{name}", *(f"profile:{{name}}/{leaf}" for leaf in sorted(recorded))], "trial_rewrite": [],
+                "trial_lists": {leaf: [recorded.get(leaf), None] for leaf in LISTS}}
+        doc = self.assess(launch, captured=gone)
+        self.assertEqual((doc["row"], [m["row"] for m in doc["matched"]]), ("F7", ["F7", "F7b"]))
+
+    def test_every_exempted_rewrite_stays_visible_in_the_document_of_a_started_and_of_a_not_started_result(self):
+        a = "a" * 64
+        captured = {"crash_dumps": ["crashDumps/a.dmp"], "trial_changes": ["profile:{name}/notes.txt"],
+                    "trial_rewrite": [entry("settings.ini", "CONTENT_EQUAL", a, a, "{name}"), entry("zzz.txt", "CONTENT_EQUAL", "b" * 64, "b" * 64, "{name}")]}
+        want_paths = ["crashDumps/a.dmp", f"profile:{self.st.name}/notes.txt", f"profile:{self.st.name}/settings.ini", f"profile:{self.st.name}/zzz.txt"]
+        want_facts = [dict(e, path=e["path"].replace("{name}", self.st.name)) for e in captured["trial_rewrite"]]
+        refusal = self.make({"startup_refusal": "OWNER_PROCESS_RUNNING", "pid": DROP, "creation_filetime": DROP, "game_parent": DROP, "verdict": DROP}, verdict="absent")
+        for label, launch, row in (("started", self.make(), "F2"), ("not started", refusal, "F11")):
+            with self.subTest(label):
+                doc = self.assess(launch, captured=captured)
+                self.assertEqual(doc["row"], row)
+                self.assertEqual(doc["paths"], want_paths, "the crash dumps, then trial_changes, then the trial_rewrite paths")
+                self.assertEqual(doc["facts"]["trial_rewrite"], want_facts)
+        many = {"trial_rewrite": [entry(f"f{n:03d}.txt", "CONTENT_EQUAL", a, a, "{name}") for n in range(300)]}
+        self.assertEqual(len(self.assess(self.make(), captured=many)["paths"]), 256)
+
+    def test_an_unchanged_log_gives_no_instance_line_and_the_assessment_holds_f0(self):
+        root = self.root / "log-instance"
+        (root / "logs").mkdir(parents=True)
+        raw = ("[2026-10-12 10:41:21.330 I] starting Mod Organizer version 2.5.2 revision 9c130cbf in " + DRIVE + "/ModOpsTest/MO2-Dedicated, usvfs: 0.5.6.1\r\n").encode("ascii")
+        (root / "logs" / "mo_interface.log").write_bytes(raw)
+        manifest = {"files": [{"path": "logs/mo_interface.log", "bytes": len(raw), "sha256": sha(raw), "offset": 0, "mtime_ns": 1}]}
+        line = ap.instance_line(root, manifest)
+        self.assertIsNone(line, "the snapshot's own log")
+        self.assertEqual(self.assess(self.make(), captured={"instance_line": line})["row"], "F0")
+        self.assertEqual(ap.instance_line(root, {"files": []}), DRIVE + "/ModOpsTest/MO2-Dedicated")
 
     def test_the_legacy_forms_of_the_pre_audit_and_the_identity_reader_are_unchanged(self):
         st = self.st
@@ -1118,7 +1367,7 @@ class AssessTests(apt.ProtectionFixture):
         launch = self.make(orig_extra=extra)
         args = {"launch_dir": str(launch.dir), "manifest": launch.manifest, "expect_sha": launch.sha, "formal_baseline": str(self.baseline), "target": str(self.st.mo2),
                 "default_mo2": str(self.mo2), "game_data": str(self.game_data), "documents": str(self.root / "documents"),
-                "captured": {"instance_line": str(self.st.mo2), "crash_dumps": [], "trial_changes": []}}
+                "captured": {"instance_line": str(self.st.mo2), "crash_dumps": [], "trial_changes": [], "trial_rewrite": [], "trial_lists": NO_LISTS}}
         outputs = [child.communicate(json.dumps(args), timeout=180) for child in self.seed_children]
         self.assertEqual([child.returncode for child in self.seed_children], [0, 0], [o[1][-400:] for o in outputs])
         in_process = self.assess(launch, captured={})

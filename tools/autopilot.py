@@ -7,6 +7,7 @@ never enable autonomy. Evidence reads use the bound file list; work is disposabl
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import copy
 import csv
@@ -63,6 +64,7 @@ PIN_DEADLINE = 60
 RESTORE_WAIT = 300
 RESTORE_BUDGET = 300
 # MO2 helper processes that count as "present" next to api.GUARDED_TOOLS; additions from the QS2 measurement go into CENSUS_EXTRA as data.
+# S5a-3m: none of these four ran in J1 during QS2 run-5. The list stays a census superset (it fails closed: an extra name only ever makes the census report a process).
 MO2_HELPER_NAMES = ("usvfs_proxy_x64.exe", "usvfs_proxy_x86.exe", "nxmhandler.exe", "lootcli.exe")
 CENSUS_EXTRA = ()
 CENSUS_MAX_PROCESSES = 32768
@@ -528,9 +530,13 @@ RUNTIME_IMPORT_MAX = 128 << 20  # the producer's evidence folder, imported as li
 RUNTIME_STREAM_LIMIT = 65536
 RUNTIME_ENVIRONMENT_LIMIT = 32000  # the exact environment block of the producer (NativeSession.MAX_ENVIRONMENT_BLOCK)
 RUNTIME_LIMITS = {"timeout_seconds": PRODUCER_TIMEOUT, "stdout_bytes": RUNTIME_STREAM_LIMIT, "stderr_bytes": RUNTIME_STREAM_LIMIT, "settle_seconds": 15}
-# The pattern of the MO2 instance line of logs/mo_interface.log: S5a-3m data (QS2 is blocked until its measurement plan has run). A compiled regular expression with the named
-# group "root"; None until measured, so that Table F row F0 holds and nothing counts as proven.
-INSTANCE_LOG_PATTERN = None
+# The pattern of the MO2 instance line of logs/mo_interface.log (S5a-3m, measured in QS2 run-5): the "starting" line only, pinned to the measured build (MO2 2.5.2 revision
+# 9c130cbf, usvfs 0.5.6.1), with the named group "root" (a drive path written with '/'). Another build matches nothing, so the instance line is None and Table F row F0 holds
+# (an alarm): the job, rewrite and box behaviour of another build is unmeasured. instance_line additionally requires that the log changed since the snapshot and that exactly one
+# line matches.
+INSTANCE_LOG_PATTERN = re.compile(
+    r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} I\] starting Mod Organizer version 2\.5\.2 revision 9c130cbf in "
+    r"(?P<root>[A-Za-z]:/[^\r\n]*?), usvfs: 0\.5\.6\.1$")
 
 
 def runtime_stop(row, *, details=None, evidence=None, code=None):
@@ -4844,9 +4850,9 @@ class RunClosure:
         passes in. A recorded HARD_STOP, safety fact or ROLLBACK_FAILED is preserved whatever the closure observes about owner activity, STOP or the deadline (C-2, C-3, C-3b:
         ASTRA-6); over a recorded row of C4_RECORDED (TRIAL_CODE_SIGNALS_ONLY, DEFER, STOPPED, CAP_REACHED: OQ7, every outcome that is not a failure and launched something) a
         closure owner DEFER is HARD_STOP RUNTIME_CLOSURE_UNOBSERVED, not retryable (C-4), judged on the recorded row and not on a result an earlier observation merged; the
-        driver's own refusal is never converted; STOP and the deadline merge in the order of section 4.6, CAP_REACHED over STOPPED over DEFER (C-5); a failed restore-aware
-        check (AUTOPILOT_TARGET_CHANGED) replaces the closure's own unobserved boundary (HARD_STOP RUNTIME_CLOSURE_UNOBSERVED, raised only by C-4: not observed is weaker than
-        observed broken) and nothing else; everything else, and every run that launched nothing, is what it was (C-6)."""
+        driver's own refusal is never converted; STOP and the deadline merge in the order of section 4.6, CAP_REACHED over STOPPED over DEFER (C-5); an observed target
+        change (AUTOPILOT_TARGET_CHANGED, from the restore-aware check or from the raw-preimage observation once the owner has left) replaces the closure's own unobserved
+        boundary (HARD_STOP RUNTIME_CLOSURE_UNOBSERVED, raised only by C-4: not observed is weaker than observed broken) and nothing else; everything else, and every run that launched nothing, is what it was (C-6)."""
         result = {k: copy.deepcopy(previous[k]) for k in ("terminal", "exit", "code", "classification")}
         result.update(_cap_fields(previous["code"], previous.get("details")))
         # Backend observation exit may be 1 for a DEFER; closure reports the
@@ -4871,7 +4877,8 @@ class RunClosure:
                 # Missing closure evidence cannot erase an already observed
                 # save change; preserve the original formal-fact precedence.
                 safety |= frozenset({prior_fact})
-        # Not observed is weaker than observed broken: a failed restore-aware check replaces the closure's own unobserved boundary (RUNTIME_CLOSURE_UNOBSERVED, which only C-4 raises).
+        # Not observed is weaker than observed broken: an observed target change (AUTOPILOT_TARGET_CHANGED, from the restore-aware check or from the raw-preimage observation once the
+        # owner has left) replaces the closure's own unobserved boundary (RUNTIME_CLOSURE_UNOBSERVED, which only C-4 raises).
         # Only a HARD_STOP result carrying that code: a safety fact (returned above), any other code and a ROLLBACK_FAILED result stay. RunClosure.validate exempts exactly this step.
         unobserved = stop.code == "AUTOPILOT_TARGET_CHANGED" and result["terminal"] == "HARD_STOP" and result["code"] == "RUNTIME_CLOSURE_UNOBSERVED"
         if result["terminal"] in FINAL_FAILURES and not safety and not unobserved:
@@ -6022,6 +6029,11 @@ SNAPSHOT_MAX_FILES, SNAPSHOT_MAX_BYTES = 512, 96 << 20
 REMOVE_MAX_ENTRIES, REMOVE_HASH_FILE, REMOVE_HASH_BUDGET = 10000, 16 << 20, 256 << 20
 EVIDENCE_MAX_FILES, EVIDENCE_MAX_BYTES = 64, 32 << 20
 TRIAL_MAX_ENTRIES = 50000
+# S5a-3m (PLAN-S5a-3m section 3 item 0): the top-level profile files whose bytes trial_observation keeps (at most api.NI_INI_LIMIT each, hashed whatever the shared hash budget) for
+# the rewrite rules of LaunchRestore.trial_changes, folded with api.name_key. The closed set: the four lists, the two seeded INIs and the two files MO2 adds.
+TRIAL_REWRITE_LEAVES = frozenset({"MODLIST.TXT", "PLUGINS.TXT", "LOADORDER.TXT", "ARCHIVES.TXT", "SKYRIM.INI", "SKYRIMCUSTOM.INI", "INITWEAKS.INI", "LOCKEDORDER.TXT"})
+TRIAL_LISTS_BEFORE_SCHEMA = "modops.trial-lists-before.v1"
+TRIAL_LISTS_BEFORE_NAME = "trial-lists-before.json"
 RESTORE_POLL = 10
 SESSION_RE = re.compile(r"[0-9a-f]{32}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -6142,7 +6154,7 @@ class LaunchRestore:
     Every write goes through _path: a relative path of a closed class, joined to the verified root, with a plain ancestry checked again
     immediately before the write; a link is removed as the link itself and never descended. webcache is never opened."""
     NEW_DIRS = frozenset({"OVERWRITE", "LOGS", "CRASHDUMPS", "WEBCACHE"})
-    ROOT_NEW = frozenset({"MODORGANIZER.INI.LOCK"})  # plus the Qt temp names once S5a-3m has measured them
+    ROOT_NEW = frozenset({"MODORGANIZER.INI.LOCK"})  # S5a-3m: QS2 run-5 measured no Qt temp name at the root, so the set is unchanged
     SUFFIXES = (".MODOPS-TMP", ".MODOPS-RESTORE-TMP")
 
     @staticmethod
@@ -6262,9 +6274,12 @@ class LaunchRestore:
         return TargetObservation.scan(Path(root), check, rows=True, **kw)
 
     @classmethod
-    def trial_observation(cls, root, trial, iid, check):
+    def trial_observation(cls, root, trial, iid, check, keep=None):
         """TRIAL-OWNED metadata (never restored, observed before and after): the profile folder file by file (sha256 within bounds), and every -nm-<iid>
-        mod folder and modops/new-installs/<iid> as one aggregate. A link refuses."""
+        mod folder and modops/new-installs/<iid> as one aggregate. A link refuses.
+        S5a-3m (PLAN-S5a-3m section 3 item 0): a top-level profile file of TRIAL_REWRITE_LEAVES of at most api.NI_INI_LIMIT bytes is hashed whatever the shared hash budget
+        (so its row always carries a sha256), and when `keep` is a dict the very bytes the row hashed are left in keep[api.name_key(leaf)] (None when two names fold to one).
+        The bytes are returned beside the observation, never inside it: the observation keeps its shape, and two observations made the same way stay comparable (DG9)."""
         root, count, hashed = Path(root), [0], [0]
 
         def walk(path, rel, rows, hashes):
@@ -6282,9 +6297,14 @@ class LaunchRestore:
                 for name in names:
                     walk(path / name, rel + "/" + name, rows, hashes)
             elif stat.S_ISREG(st.st_mode):
-                sha = None
-                if hashes and st.st_size <= REMOVE_HASH_FILE and hashed[0] + st.st_size <= REMOVE_HASH_BUDGET:
-                    sha, hashed[0] = digest(cls._read(path, [rel, "file", *_stamp(st)], check)), hashed[0] + st.st_size
+                sha, leaf = None, None
+                if hashes and rel.count("/") == 1 and st.st_size <= api.NI_INI_LIMIT and api.name_key(rel.partition("/")[2]) in TRIAL_REWRITE_LEAVES:
+                    leaf = api.name_key(rel.partition("/")[2])  # a file of the closed set: hashed whatever the budget
+                if leaf is not None or (hashes and st.st_size <= REMOVE_HASH_FILE and hashed[0] + st.st_size <= REMOVE_HASH_BUDGET):
+                    raw = cls._read(path, [rel, "file", *_stamp(st)], check)
+                    sha, hashed[0] = digest(raw), hashed[0] + st.st_size
+                    if leaf is not None and keep is not None:
+                        keep[leaf] = None if leaf in keep else raw
                 rows.append([rel, "file", st.st_size, st.st_mtime_ns, sha])
             else:
                 raise Stop("RUNTIME_TRIAL_UNSAFE")
@@ -6303,11 +6323,166 @@ class LaunchRestore:
         return {"profile": profile, "trees": trees}
 
     @staticmethod
-    def trial_changes(before, after):
-        """The sorted names that differ between two trial observations (what the later Table F maps to LISTS_*, INI and profile-change rows)."""
+    def plugin_name(name):
+        """A plugin name of the closed list parse: no leading or trailing whitespace, ends (folded) with .esp, .esm or .esl, and none of the characters <>:"/\\|?*."""
+        return (bool(name) and name == name.strip() and api.name_key(name).endswith((".ESP", ".ESM", ".ESL")) and not set('<>:"/\\|?*') & set(name))
+
+    @classmethod
+    def list_entries(cls, kind, data):
+        """The entries [(mark, name)] of one MO2 list file under the closed parse of PLAN-S5a-3m section 3 item 5, in file order, or None when the bytes do not parse. `kind` is
+        modlist (mark +, - or *), plugins (mark * enabled, or empty for disabled) or loadorder (empty mark). Strict UTF-8 (a leading BOM does not parse); every line ends with
+        CRLF and holds no control character (U+0000-U+001F, U+007F); an empty line or a line with leading or trailing whitespace does not parse; lines starting with # are comments,
+        validated and skipped; no two entries have names equal under api.name_key. An empty file has no lines."""
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        if text == "":
+            return []
+        pieces = text.split("\r\n")
+        if pieces.pop() != "" or text.startswith("\ufeff"):
+            return None
+        entries, seen = [], set()
+        for piece in pieces:
+            if not piece or piece != piece.strip() or any(ord(c) < 32 or ord(c) == 127 for c in piece):
+                return None
+            if piece.startswith("#"):
+                continue
+            if kind == "modlist":
+                mark, name = piece[0], piece[1:]
+                if mark not in ("+", "-", "*") or not name or name != name.strip():
+                    return None
+            else:
+                mark, name = ("*", piece[1:]) if kind == "plugins" and piece.startswith("*") else ("", piece)
+                if not cls.plugin_name(name):
+                    return None
+            key = api.name_key(name)
+            if key in seen:
+                return None
+            seen.add(key)
+            entries.append((mark, name))
+        return entries
+
+    @staticmethod
+    def list_allowed(kind, old, new, plugins_after):
+        """Whether the parsed list `new` is a measured kind of rewrite of the parsed `old` (PLAN-S5a-3m section 3 item 5, names as exact text): modlist keeps the sequence of its
+        + and - entries and every * entry and only adds * entries; plugins keeps the sequence of its enabled entries and every disabled entry and only adds disabled ones; loadorder
+        keeps its entries in order, only adds plugin names, and holds every enabled entry of the after plugins.txt (`plugins_after`, parsed) in the same relative order."""
+        text = lambda entry: entry[0] + entry[1]
+        if kind == "modlist":
+            fixed = lambda entries: [text(e) for e in entries if e[0] in ("+", "-")]
+            return fixed(old) == fixed(new) and {text(e) for e in old if e[0] == "*"} <= {text(e) for e in new if e[0] == "*"}
+        if kind == "plugins":
+            return ([text(e) for e in old if e[0] == "*"] == [text(e) for e in new if e[0] == "*"]
+                    and {e[1] for e in old if e[0] == ""} <= {e[1] for e in new if e[0] == ""})
+        names = [e[1] for e in new]
+        if plugins_after is None:
+            return False
+        for expected in ([e[1] for e in old], [e[1] for e in plugins_after if e[0] == "*"]):
+            at = -1
+            for name in expected:
+                if name not in names or names.index(name) <= at:
+                    return False
+                at = names.index(name)
+        return True
+
+    @classmethod
+    def rewrite_rule(cls, key, rb, ra, lists_before, kept):
+        """The name of the one rule of PLAN-S5a-3m section 3 that makes the change of the profile row `key` (before row `rb`, after row `ra`, either may be None) a measured
+        rewrite of MO2's launch, else None (the change stays a change, Table F7 or F7b). `lists_before` is {lower-case leaf: the bound before bytes of a list} and `kept` the
+        after bytes trial_observation kept; every rule judges those bytes and the sha256 of the rows."""
+        plain = lambda row: row is not None and row[1] == "file" and len(row) == 5
+        if plain(rb) and plain(ra) and rb[2] == ra[2] and rb[4] is not None and rb[4] == ra[4]:
+            return "CONTENT_EQUAL"  # metadata only (any file of the profile folder)
+        if key.count("/") != 1:
+            return None
+        leaf = api.name_key(key.partition("/")[2])
+        new = kept.get(leaf)
+        if leaf == "SKYRIMPREFS.INI":
+            return "PREFS_REWRITE" if plain(rb) and plain(ra) and rb[4] is not None and ra[4] is not None and rb[4] != ra[4] else None
+        if leaf in ("INITWEAKS.INI", "LOCKEDORDER.TXT"):
+            pinned = api.TF_ADDED_PINNED[leaf.lower()]
+            return "ADDED_PINNED" if rb is None and plain(ra) and new is not None and digest(new) == pinned and ra[4] == pinned else None
+        if leaf == "SKYRIM.INI":
+            suffix, seed = api.MO2_SKYRIM_INI_APPEND, None if new is None else new[:-len(api.MO2_SKYRIM_INI_APPEND)]
+            return ("SEED_INI_APPEND" if plain(rb) and plain(ra) and rb[4] is not None and new is not None and digest(new) == ra[4] and new.endswith(suffix)
+                    and digest(seed) == rb[4] and (seed == b"" or seed.endswith(b"\r\n")) else None)
+        if leaf == "SKYRIMCUSTOM.INI":
+            return ("CUSTOM_INI_LOCAL_SAVES" if plain(rb) and plain(ra) and rb[2] == 0 and rb[4] == api.TF_EMPTY_SHA256 and new == api.MO2_SKYRIM_CUSTOM_INI
+                    and ra[4] == api.TF_CUSTOM_INI_SHA256 else None)
+        if leaf in ("MODLIST.TXT", "PLUGINS.TXT", "LOADORDER.TXT"):
+            old = lists_before.get(leaf.lower())
+            if (not plain(rb) or not plain(ra) or rb[4] is None or ra[4] is None or old is None or new is None
+                    or digest(old) != rb[4] or digest(new) != ra[4]):  # both rows plain with a sha256, the before bytes bound to the manifest's row, the after bytes the observation's
+                return None
+            kind = leaf.partition(".")[0].lower()
+            parsed_old, parsed_new = cls.list_entries(kind, old), cls.list_entries(kind, new)
+            plugins = kept.get("PLUGINS.TXT")  # the after plugins.txt, parsed: only the loadorder rule reads it (None when it is not kept or does not parse)
+            parsed_plugins = None if plugins is None else cls.list_entries("plugins", plugins)
+            if parsed_old is None or parsed_new is None:
+                return None
+            return "LIST_REWRITE" if cls.list_allowed(kind, parsed_old, parsed_new, parsed_plugins) else None
+        return None
+
+    @classmethod
+    def trial_changes(cls, before, after, *, lists_before=None, kept=None):
+        """The three results of comparing two trial observations (PLAN-S5a-3m section 3), what the later Table F reads:
+        trial_changes: the sorted names that differ and meet no rule (profile:<row> and tree:<row>; what Table F maps to LISTS_*, INI and profile-change rows);
+        trial_rewrite: one {"path", "rule", "before", "after"} per profile change that meets a rule of rewrite_rule (MO2's measured launch rewrite), sorted by path, disjoint from
+        trial_changes; trial_lists: {leaf: [before, after]} for the four list leaves, each a sha256, None (absent) or NOT_HASHED (present without a sha256, or not a plain file).
+        `lists_before` is {lower-case leaf: bytes} of trial-lists-before.json and `kept` the bytes trial_observation(keep=) left for the after observation; both default to none,
+        so only the rules that need no bytes can apply."""
         b, a = {r[0]: r for r in before["profile"]}, {r[0]: r for r in after["profile"]}
-        return ([f"profile:{k}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
-                + [f"tree:{k}" for k in sorted(set(before["trees"]) | set(after["trees"])) if before["trees"].get(k) != after["trees"].get(k)])
+        lists_before, kept = lists_before or {}, kept or {}
+        changes, rewrite = [], []
+        for k in sorted(set(a) | set(b)):
+            rb, ra = b.get(k), a.get(k)
+            if rb == ra:
+                continue
+            rule = cls.rewrite_rule(k, rb, ra, lists_before, kept)
+            if rule is None:
+                changes.append(f"profile:{k}")
+            else:
+                rewrite.append({"path": f"profile:{k}", "rule": rule, "before": None if rb is None else rb[4], "after": ra[4]})
+
+        def listed(rows, leaf):
+            hits = [row for key, row in rows.items() if key.count("/") == 1 and api.name_key(key.partition("/")[2]) == api.name_key(leaf)]
+            if not hits:
+                return None
+            return hits[0][4] if len(hits) == 1 and hits[0][1] == "file" and hits[0][4] is not None else api.TF_NOT_HASHED
+        lists = {leaf: [listed(b, leaf), listed(a, leaf)] for leaf in api.TF_TRIAL_LISTS}
+        changes += [f"tree:{k}" for k in sorted(set(before["trees"]) | set(after["trees"])) if before["trees"].get(k) != after["trees"].get(k)]
+        return {"trial_changes": changes, "trial_rewrite": rewrite, "trial_lists": lists}
+
+    @staticmethod
+    def lists_before_document(kept):
+        """trial-lists-before.json (TRIAL_LISTS_BEFORE_SCHEMA): the kept bytes of the list files present when the manifest's trial observation was taken, as leaf -> size, sha256 and
+        base64 bytes. Evidence for the rules after the launch; it is never restored."""
+        files = {}
+        for leaf in api.TF_TRIAL_LISTS:
+            raw = kept.get(api.name_key(leaf))
+            if raw is not None:
+                files[leaf] = {"bytes": len(raw), "sha256": digest(raw), "base64": base64.b64encode(raw).decode("ascii")}
+        return {"schema": TRIAL_LISTS_BEFORE_SCHEMA, "files": files}
+
+    @staticmethod
+    def lists_before_bytes(doc):
+        """{leaf: bytes} of a trial-lists-before.json document, or {} when it is not exactly that closed form (a missing or malformed document binds nothing: no list rule applies)."""
+        try:
+            if (not isinstance(doc, dict) or set(doc) != {"schema", "files"} or doc["schema"] != TRIAL_LISTS_BEFORE_SCHEMA or not isinstance(doc["files"], dict)
+                    or not set(doc["files"]) <= set(api.TF_TRIAL_LISTS)):
+                return {}
+            out = {}
+            for leaf, row in doc["files"].items():
+                if not isinstance(row, dict) or set(row) != {"bytes", "sha256", "base64"} or type(row["bytes"]) is not int or not isinstance(row["base64"], str):
+                    return {}
+                raw = base64.b64decode(row["base64"], validate=True)
+                if len(raw) != row["bytes"] or not 0 <= len(raw) <= api.NI_INI_LIMIT or not _hex_ok(row["sha256"]) or digest(raw) != row["sha256"]:
+                    return {}
+                out[leaf] = raw
+            return out
+        except (ValueError, TypeError):
+            return {}
 
     @staticmethod
     def marker_problem(marker):
@@ -6949,16 +7124,23 @@ def runtime_environment(p):
             "PYTHONIOENCODING": "utf-8", "MODOPS_QA_IDLE_S": "600", "MODOPS_AUTOPILOT_MO2_ROOT": str(p.target)}
 
 
-def instance_line(root):
-    """The instance root the MO2 log names (INSTANCE_LOG_PATTERN, measured by S5a-3m), or None: no pattern, no log, no match or two different matches."""
+def instance_line(root, manifest):
+    """The instance root the MO2 log names (INSTANCE_LOG_PATTERN, measured by S5a-3m), or None (Table F row F0). It is tied to THIS launch (PLAN-S5a-3m section 2 item 1): the
+    log bytes read now must differ from the manifest's COPY entry for logs/mo_interface.log (the pre-launch sha256; no entry when the log did not exist), since this MO2 build
+    rewrites the log when it starts, and the file must hold exactly one line that matches the pattern. No pattern, no log, a malformed manifest, an unchanged log, no match
+    or more than one matching line is None."""
     if INSTANCE_LOG_PATTERN is None:
         return None
     try:
-        text = api._dedicated_plain_file(Path(root) / "logs" / "mo_interface.log", 4 << 20).decode("utf-8", "replace")
-    except (OSError, ValueError, api.ModopsError):
+        raw = api._dedicated_plain_file(Path(root) / "logs" / "mo_interface.log", 4 << 20)
+        entries = [f for f in manifest["files"] if api.name_key(f["path"]) == api.name_key("logs/mo_interface.log")]
+        before = [f["sha256"] for f in entries]
+    except (OSError, ValueError, KeyError, TypeError, api.ModopsError):
         return None
-    found = {m.group("root") for m in map(INSTANCE_LOG_PATTERN.search, text.splitlines()) if m}
-    return next(iter(found)) if len(found) == 1 else None
+    if len(before) > 1 or digest(raw) in before:
+        return None  # the log is the one the snapshot saw: it holds no line of this launch
+    found = [m.group("root") for m in map(INSTANCE_LOG_PATTERN.search, raw.decode("utf-8", "replace").splitlines()) if m]
+    return found[0] if len(found) == 1 else None
 
 
 def runtime_row(row, *, code=None, reasons=(), codes=(), paths=(), alarm=False, **more):
@@ -7011,7 +7193,7 @@ def not_started_blocker(result, captured, omitted, refused, names):
     """Every fact a result that ran no game carries that a clean DEFER (R7, R8) must not carry, as ONE classified blocker row, or None when it is clean. The facts are
     collected in the order of Table F (F1, F1b, F2, F3, F4 / F5, F7b) and then R11 for a shape the producer never writes there. The first fact held is the row (its table, row,
     terminal, code and exit); the alarm is the OR over every held row (Table F's flag, or the code is an alarm code), as tf_assess_automated.finish does; `codes` gains the code of
-    every other held row, `reasons` lists them all and `paths` holds the crash dumps and then the trial changes, whichever row wins, so that a formal-save fact never hides a crash.
+    every other held row, `reasons` lists them all and `paths` holds the crash dumps, then the trial changes, then the trial_rewrite paths (each part capped at 64), whichever row wins, so that a formal-save fact never hides a crash.
     `captured` are the read-only facts of the capture, `omitted` the files it left out, `refused` a startup refusal (a started-form result with startup_refusal and no game
     process), `names` the files the evidence manifest lists.
 
@@ -7026,7 +7208,7 @@ def not_started_blocker(result, captured, omitted, refused, names):
     not the launch's: clean when `remaining` equals `remaining_foreign` as a set (also when both are empty, and a foreign set beside an empty remainder is not that); an owned
     entry is F5; an unknown one, an entry the partition does not explain, a partition of which any of the four keys is absent or not a list, or a foreign set that is not the
     remainder is F4 (membership unproven)."""
-    dumps, trial = captured["crash_dumps"], captured["trial_changes"]
+    dumps, trial, rewrite = captured["crash_dumps"], captured["trial_changes"], [entry["path"] for entry in captured["trial_rewrite"]]
     held = []
     if refused:
         after = result.get("formal_saves_after")
@@ -7050,7 +7232,7 @@ def not_started_blocker(result, captured, omitted, refused, names):
                 held.append(("F5", "A_PROCESS_OF_THE_LAUNCH_REMAINS"))
             elif set(remaining) != set(foreign):
                 held.append(("F4", "THE_FOREIGN_SET_IS_NOT_THE_REMAINDER"))
-    if trial:  # the trial profile changed while nothing was started (F7b, as for a started launch)
+    if trial or rewrite:  # the trial profile changed while nothing was started (F7b, as for a started launch); a rewrite MO2 made is accepted only beside a game run (S5a-3m), so it holds F7b here too
         held.append(("F7b", "TRIAL_CHANGES_WHILE_NOTHING_STARTED"))
     problems = startup_shape_problems(result, names) if refused else []
     if problems:
@@ -7064,7 +7246,7 @@ def not_started_blocker(result, captured, omitted, refused, names):
         if code_of(name) != code_of(first) and code_of(name) not in codes:
             codes.append(code_of(name))
     alarm = any(name != "R11" and (api.TF_ASSESS_TABLE[name][3] or code_of(name) in RUNTIME_ALARM_CODES) for name, _ in held)
-    reasons, paths = [f"{name}: {why}" for name, why in held], [*dumps[:64], *trial[:64]]
+    reasons, paths = [f"{name}: {why}" for name, why in held], [*dumps[:64], *trial[:64], *rewrite[:64]]
     out = f_row(first, reasons=reasons, codes=codes, paths=paths) if first != "R11" else runtime_row("R11", reasons=reasons, codes=codes, paths=paths)
     out["alarm"] = alarm or out["alarm"]
     return out
@@ -7227,7 +7409,8 @@ class ObservedRuntime:
         sources = [f"{t.sources}/{row['file']}" for row in _decode(self.a.read(t.paths["facts"]))["sources"]]
         _, self.prepared_rel = d.stage("runtime-prepare", self.prepare, inputs=[*t.paths.values(), *sources, self.receipt_rel, self.audited_rel])
         plan_rel = self.prepared_rel.rsplit("/", 1)[0] + "/launch-plan.json"
-        _, self.launched_rel = d.stage("runtime", self.launch, inputs=[self.prepared_rel, plan_rel])
+        lists_rel = self.prepared_rel.rsplit("/", 1)[0] + "/" + TRIAL_LISTS_BEFORE_NAME
+        _, self.launched_rel = d.stage("runtime", self.launch, inputs=[self.prepared_rel, plan_rel, lists_rel])
         prefix = self.launched_rel.rsplit("/", 1)[0]
         final, _ = d.stage("runtime-feedback", self.feedback, inputs=[self.launched_rel, prefix + "/table-f.json", prefix + "/captured.json"])
         return final
@@ -7333,9 +7516,11 @@ class ObservedRuntime:
             raise self.reason(prefix, "DG9", reasons=["ROWS_DIFFER_FROM_PREIMAGE"])
         o.before_mutation()  # DG10: the formal saves are proven (a safety fact on failure)
         rows_raw = canonical(scan["rows"])  # DG11: everything the launch needs, written once
+        kept = {}  # S5a-3m: the list bytes of the manifest's trial observation (PLAN-S5a-3m section 3 item 0), for the rules after the launch
         bundle, manifest = LaunchRestore.snapshot(p.target, scan["rows"], p.target_observation, p.tick,
-                                                  trial=LaunchRestore.trial_observation(p.target, self.profile, self.iid, p.tick))
+                                                  trial=LaunchRestore.trial_observation(p.target, self.profile, self.iid, p.tick, keep=kept))
         manifest_raw, inputs_raw = canonical(manifest), canonical(self.launch_inputs())
+        a.put(prefix + "/" + TRIAL_LISTS_BEFORE_NAME, canonical(LaunchRestore.lists_before_document(kept)), "runtime-prepare")  # evidence, never restored
         a.put(prefix + "/rows.json", rows_raw, "runtime-prepare")
         a.put(prefix + "/snapshot-bundle.bin", bundle, "runtime-prepare")
         a.put(prefix + "/snapshot-manifest.json", manifest_raw, "runtime-prepare")
@@ -7377,7 +7562,9 @@ class ObservedRuntime:
         a = self.a
         prepared = _decode(a.read(self.prepared_rel))
         plan_raw = a.read(prepared["files"]["plan"])
-        return types.SimpleNamespace(prefix=prefix, prepared=prepared, plan_raw=plan_raw, plan=_decode(plan_raw), marker=marker_from_plan(plan_raw),
+        lists_rel = self.prepared_rel.rsplit("/", 1)[0] + "/" + TRIAL_LISTS_BEFORE_NAME  # a run file of runtime-prepare, listed with its sha256; missing or malformed binds nothing
+        lists_before = LaunchRestore.lists_before_bytes(_decode(a.read(lists_rel)) if a.record(lists_rel) is not None else None)
+        return types.SimpleNamespace(prefix=prefix, prepared=prepared, plan_raw=plan_raw, plan=_decode(plan_raw), marker=marker_from_plan(plan_raw), lists_before=lists_before,
                                      manifest=_decode(a.read(prepared["files"]["manifest"])), rows=_decode(a.read(prepared["files"]["rows"])),
                                      bundle=a.read(prepared["files"]["bundle"]), notes={"reasons": [], "codes": [], "paths": [], "facts": {}}, outcome=None, omitted=0)
 
@@ -7497,8 +7684,10 @@ class ObservedRuntime:
         try:
             evidence = lr.capture_evidence(c.publish)
             c.omitted = evidence["omitted"]
-            trial = lr.trial_changes(c.manifest["trial"], lr.trial_observation(p.target, self.profile, self.iid, restore_mode))
-            facts = {"instance_line": instance_line(p.target), "crash_dumps": evidence["crash_dumps"], "trial_changes": trial}
+            kept = {}  # the bytes the after observation hashed: the rules of trial_changes judge those, never a second read
+            after = lr.trial_observation(p.target, self.profile, self.iid, restore_mode, keep=kept)
+            facts = {"instance_line": instance_line(p.target, c.manifest), "crash_dumps": evidence["crash_dumps"],
+                     **lr.trial_changes(c.manifest["trial"], after, lists_before=c.lists_before, kept=kept)}
             c.writer.json(c.prefix + "/captured.json", facts, "runtime")
             captured = facts  # only once the document is listed: feedback re-reads exactly these bytes
         except (Stop, OSError, ValueError, api.ModopsError) as exc:

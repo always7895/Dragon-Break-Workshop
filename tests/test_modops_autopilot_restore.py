@@ -595,17 +595,79 @@ class ContainmentTests(Instance):
         self.assertFalse((self.root / "ModOrganizer.ini.modops-restore-tmp").exists())
 
 
+PYCACHES_OF_RUN5 = ("plugins/__pycache__", "plugins/basic_games/__pycache__", "plugins/basic_games/basic_features/__pycache__", "plugins/basic_games/games/__pycache__",
+                    "plugins/basic_games/games/stalkeranomaly/__pycache__", "plugins/basic_games/lib/lzokay/__pycache__", "plugins/basic_games/lib/psutil/__pycache__",
+                    "plugins/basic_games/lib/vdf/__pycache__", "plugins/data/DDS/__pycache__", "plugins/installer_wizard/__pycache__", "plugins/installer_wizard/lib/antlr4/__pycache__",
+                    "plugins/installer_wizard/lib/antlr4/atn/__pycache__", "plugins/installer_wizard/lib/antlr4/dfa/__pycache__", "plugins/installer_wizard/lib/antlr4/error/__pycache__",
+                    "plugins/installer_wizard/lib/antlr4/tree/__pycache__", "plugins/installer_wizard/lib/chardet/__pycache__", "plugins/installer_wizard/lib/wizard/__pycache__",
+                    "plugins/installer_wizard/lib/wizard/antlr4/__pycache__", "plugins/installer_wizard/lib/wizard/contexts/__pycache__", "plugins/installer_wizard/lib/wizard/utils/__pycache__",
+                    "plugins/installer_wizard/ui/__pycache__", "plugins/plugin_python/libs/PyQt6/__pycache__")
+PYCACHE_CHILD = "m.cpython-312.opt-2.pyc"
+
+
+class ImmutableParentTests(Instance):
+    """PLAN-S5a-3m section 5 (L3F2): QS2 run-5 changed only the metadata of 24 folders that existed before the launch (overwrite, webcache and 22 plugins/**/__pycache__ folders), each the
+    parent of a COPY or DELETE-NEW entry. The restore-aware comparison must explain exactly these rows, or every real launch would end in S6."""
+    PYCACHES = PYCACHES_OF_RUN5
+    PARENTS = ("overwrite", "webcache", *PYCACHES)
+    CHILD = PYCACHE_CHILD
+    FILES = {**Instance.FILES, "webcache/.keep": b"", **{f"{folder}/{PYCACHE_CHILD}": b"pyc" for folder in PYCACHES_OF_RUN5 if folder != "plugins/__pycache__"}}
+
+    def launch24(self):
+        """What the launch does to the 24 folders: it replaces the COPY entry of each __pycache__ (a new inode, so the folder's own stamp changes), adds a DELETE-NEW entry to overwrite
+        and webcache, and every one of the 24 folders ends with a modification time after the snapshot's."""
+        r, later = self.root, 3_000_000_000_000_000_000
+        for folder in self.PYCACHES:
+            child = r / folder / ("a.pyc" if folder == "plugins/__pycache__" else self.CHILD)
+            child.with_name(child.name + ".new").write_bytes(b"changed pyc")
+            os.replace(child.with_name(child.name + ".new"), child)
+        (r / "overwrite" / ".lock").write_bytes(b"")
+        (r / "webcache" / "nexus_cookies.dat").write_bytes(b"cookie")
+        for folder in self.PARENTS:
+            os.utime(r / folder, ns=(later, later))
+
+    def test_the_24_folders_whose_metadata_changed_are_explained_and_the_restore_ends_at_s7(self):
+        self.assertEqual((len(self.PARENTS), len(set(self.PARENTS))), (24, 24))
+        self.launch24()
+        engine = self.engine()
+        engine._bind()
+        live = engine._observe()["rows"]
+        pre, now = {r[0]: r for r in self.preimage["rows"]}, {r[0]: r for r in live}
+        for folder in self.PARENTS:
+            self.assertEqual((pre[folder][1], now[folder][1]), ("dir", "dir"), folder)
+            self.assertNotEqual(pre[folder], now[folder], folder + ": its stamp changed after the snapshot")
+        plan = engine.plan(live)
+        self.assertEqual(plan["bad"], [], "no folder stamp is unexplained")
+        self.assertEqual(sorted(set(self.PARENTS) - set(plan["parents"])), [], "all 24 are parents of a COPY or a DELETE-NEW entry")
+        result = self.settle()
+        self.assertEqual((result["row"], result["terminal"], result["marker"]), ("S7", None, "REMOVED"), result)
+        record = json.loads(self.published["restore-record.json"])
+        self.assertLessEqual(set(self.PARENTS), {r["path"] for r in record["parents"]})
+        self.assertIsNone(self.engine().verify_restored(record), "the restore-aware comparison (ASTRA-11) normalizes exactly these rows")
+
+    def test_an_unexplained_folder_stamp_beside_them_still_ends_at_s6(self):
+        self.launch24()
+        os.utime(self.root / "mods" / "Old -nm-aaaaaaaaaaaa", ns=(1, 1))
+        before = fingerprint(self.root)
+        with Spy(self.root) as spy:
+            result = self.settle()
+        self.assertEqual((result["row"], result["code"], result["terminal"], result["exit"]), ("S6", "RUNTIME_RESTORE_UNSCOPED", "ROLLBACK_FAILED", 5), result)
+        self.assertEqual((spy.writes, fingerprint(self.root)), ([], before))
+        self.assertTrue(self.pending())
+
+
 class TrialAndCensusTests(Instance):
     def test_the_trial_owned_observation_sees_profile_and_tree_changes(self):
         take = lambda: ap.LaunchRestore.trial_observation(self.root, "Trial", IID, lambda: None)
         before = take()
         self.assertEqual(sorted(before["trees"]), [f"modops/new-installs/{IID}", f"mods/Mod -nm-{IID}"])
         self.assertEqual({r[0]: r[4] for r in before["profile"] if r[1] == "file"}["Trial/settings.ini"], sha(b"[General]\n"))
-        self.assertEqual(ap.LaunchRestore.trial_changes(before, take()), [])
+        self.assertEqual(ap.LaunchRestore.trial_changes(before, take())["trial_changes"], [])
         self.launch()
-        self.assertEqual(ap.LaunchRestore.trial_changes(before, take()), ["profile:Trial/saves/new.ess", "profile:Trial/settings.ini"])
+        got = ap.LaunchRestore.trial_changes(before, take())
+        self.assertEqual((got["trial_changes"], got["trial_rewrite"]), (["profile:Trial/saves/new.ess", "profile:Trial/settings.ini"], []), "a changed settings.ini meets no rule")
         (self.root / f"mods/Mod -nm-{IID}/b.esp").write_bytes(b"b")
-        self.assertIn(f"tree:mods/Mod -nm-{IID}", ap.LaunchRestore.trial_changes(before, take()))
+        self.assertIn(f"tree:mods/Mod -nm-{IID}", ap.LaunchRestore.trial_changes(before, take())["trial_changes"])
         with mock.patch.object(ap, "TRIAL_MAX_ENTRIES", 3), self.assertRaises(ap.Stop):
             take()
 

@@ -8183,7 +8183,7 @@ def tf_preaudit(run: _TfRun, b: dict, launch: Path, receipt: dict, *, automated:
                 or sorted({(f["code"], f["severity"]) for f in doc["findings"]}) != [(f["code"], f["severity"]) for f in seen["findings"]]
                 or sorted({h["code"] for h in doc["human_actions"]}) != seen["human_codes"]):
             bad(f"is not the launchable audit the binding and the pinned inputs record ({verdict}{' ' + ','.join(blocking) if blocking else ''})")
-        problem = seed_ini_launch_problem(receipt, audit, automated["profile_dir"])
+        problem = seed_ini_launch_problem(receipt, audit, automated["profile_dir"], after_launch=True)
         if problem is not None and (problem in ("RECEIPT_INVALID", "AUDIT_INVALID") or problem.endswith(("_UNSEEDED", "_AUDIT_STATUS"))):
             bad(f"does not bind both seeded INIs of the trial profile ({problem})")
         summary.update(launchable=verdict, seed_ini=problem)
@@ -8862,7 +8862,7 @@ def tf_feedback(args, rep, run: _TfRun, errors: list, gaps: list) -> None:
 
 TF_ASSESS_SCHEMA = "modops.trial-assessment.v1"
 TF_ASSESS_PREAUDIT_S, TF_ASSESS_VERDICT_S, TF_ASSESS_INPUTS_LIMIT = 600, 120, 256 << 10  # the recorded native timeouts (autopilot's PREAUDIT_SECONDS) and the inputs size
-TF_ASSESS_CAPTURED = ("instance_line", "crash_dumps", "trial_changes")
+TF_ASSESS_CAPTURED = ("instance_line", "crash_dumps", "trial_changes", "trial_rewrite", "trial_lists")
 # The severity-info findings a launch without pilots, frames, stray-save moves or screenshots may carry: none. The census of every info finding judge_launch and cmd_qa_verdict can
 # add (KNOWN_REJECTED, STRAY_SAVE_FILE_MOVED, PILOT_PASS, FRAME_STATS, PERF_NO_BASELINE, AUTO_FRAMES_VALIDATED) is pinned in tests/test_modops_trial_assess.py. KNOWN_REJECTED is not
 # allowed because the reassessment runs with an empty known_rejected: the log line behind a genuine one is an error there (F10), so it could only come from an original verdict
@@ -8873,7 +8873,19 @@ TF_ASSESS_FORBIDDEN_WARNS = frozenset({"GAME_STOP_ABNORMAL", "GAME_LEFT_RUNNING"
 TF_ASSESS_EXPECTED = ("remaining", "remaining_owned", "remaining_foreign", "remaining_unknown", "steam_in_job", "game_stop", "game_exit_code", "stray_save_files_moved",
                       "formal_root_new_files", "crash_logs", "vision")
 TF_TRIAL_LISTS, TF_TRIAL_SEED_INIS = ("modlist.txt", "plugins.txt", "loadorder.txt", "archives.txt"), ("skyrim.ini", "skyrimcustom.ini")
-TF_TRIAL_ALLOWED = ()  # the TRIAL-OWNED profile files a launch may rewrite: empty until S5a-3m commits the measured class data (expected there: skyrimprefs.ini)
+TF_TRIAL_ALLOWED = ()  # stays empty (S5a-3m): the rewrites a launch makes of the trial profile are recognized, byte for byte, in autopilot's LaunchRestore.trial_changes and reach Table F as trial_rewrite
+# S5a-3m (PLAN-S5a-3m section 3): the bytes MO2 wrote in QS2 run-5, the only measurement. MO2's SSE game plugin appends [Launcher]bEnableFileSelection to Skyrim.ini and writes the local-save keys into an
+# empty SkyrimCustom.ini; the two added files are MO2's. The rules rest only on these measured bytes (the explanation is an inference).
+MO2_SKYRIM_INI_APPEND = b"[Launcher]\r\nbEnableFileSelection=1\r\n"
+MO2_SKYRIM_CUSTOM_INI = b"[General]\r\nsLocalSavePath=__MO_Saves" + b"\\" + b"\r\nbUseMyGamesDirectory=1\r\n"
+TF_EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+TF_CUSTOM_INI_SHA256 = hashlib.sha256(MO2_SKYRIM_CUSTOM_INI).hexdigest()
+TF_ADDED_PINNED = {"initweaks.ini": "c35e72b526cf46723f3559435de33c388f431966e48f66dfb6556283609cd27c",
+                   "lockedorder.txt": "9962fbb07e4c40c4c39b6fe7cedf3f1527cdda5ad0a60d7d53a872b5ae52812d"}
+TF_REWRITE_RULES = ("CONTENT_EQUAL", "PREFS_REWRITE", "ADDED_PINNED", "SEED_INI_APPEND", "CUSTOM_INI_LOCAL_SAVES", "LIST_REWRITE")
+TF_REWRITE_LEAVES = {"PREFS_REWRITE": ("skyrimprefs.ini",), "ADDED_PINNED": tuple(TF_ADDED_PINNED), "SEED_INI_APPEND": ("skyrim.ini",),
+                     "CUSTOM_INI_LOCAL_SAVES": ("skyrimcustom.ini",), "LIST_REWRITE": ("modlist.txt", "plugins.txt", "loadorder.txt")}  # CONTENT_EQUAL: any relative path
+TF_MAX_REWRITE, TF_NOT_HASHED = 50000, "NOT_HASHED"
 TF_PRECEDENCE = ("rollback-failed", "formal-safety", "evidence-integrity", "instance-unproven", "crash", "steam-in-job", "membership-unknown", "owned-remaining",
                  "other-findings", "owner-defer", "code-signals")  # the global precedence, highest first; rollback and evidence integrity are decided outside Table F
 # Table F in its evaluation order: (row, terminal, code, precedence class, alarm, reason). F6 follows F8 (ASTRA-6); F1 and F1b precede F0 because the global precedence
@@ -8886,8 +8898,9 @@ TF_ASSESS_ROWS = (
     ("F3", "HARD_STOP", "RUNTIME_STEAM_IN_JOB", "steam-in-job", False, "a Steam process in the job, or the game's parent is not skse64_loader.exe"),
     ("F4", "HARD_STOP", "RUNTIME_MEMBERSHIP_UNKNOWN", "membership-unknown", False, "a remaining process whose membership is unknown"),
     ("F5", "HARD_STOP", "RUNTIME_PROCESSES_REMAINING", "owned-remaining", False, "a process of the launch is still running"),
-    ("F7", "HARD_STOP", "RUNTIME_SIGNAL_UNQUALIFIED", "other-findings", False, "an unqualified signal (abnormal stop, left running, capture not ready, a list change)"),
-    ("F7b", "HARD_STOP", "RUNTIME_TRIAL_PROFILE_CHANGED", "other-findings", False, "a seeded INI differs from its seed, or an unlisted profile or mod change"),
+    ("F7", "HARD_STOP", "RUNTIME_SIGNAL_UNQUALIFIED", "other-findings", False, "an unqualified signal (abnormal stop, left running, capture not ready, a list change) (MO2's measured launch rewrite excepted, PLAN-S5a-3m)"),
+    ("F7b", "HARD_STOP", "RUNTIME_TRIAL_PROFILE_CHANGED", "other-findings", False,
+     "a seeded INI differs from its seed, or an unlisted profile or mod change (MO2's measured launch rewrite excepted, PLAN-S5a-3m)"),
     ("F8", "HARD_STOP", "RUNTIME_VERDICT_INCOMPLETE", "other-findings", False, "the verdict is invalid, absent or pending"),
     ("F6", "DEFER", "RUNTIME_OWNER_INTERFERED", "owner-defer", False, "the owner interfered and the evidence is otherwise complete and clean"),
     ("F9", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", "code-signals", False, "only the missing vision verdict; every code signal is clean"),
@@ -8899,16 +8912,113 @@ TF_ASSESS_EXITS = {"HARD_STOP": 1, "DEFER": 4, "TRIAL_CODE_SIGNALS_ONLY": 3}
 TF_ASSESS_CLEAN = (("F6", "DEFER", "RUNTIME_OWNER_INTERFERED"), ("F9", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY"))  # the rows after which an instance restore may run
 
 
+def tf_profile_path(path):
+    """(profile name, leaf) of 'profile:<name>/<leaf>' with both parts non-empty (MO2 profile names hold no '/'; the leaf is the rest), else None."""
+    if type(path) is not str or not path.startswith("profile:"):
+        return None
+    name, slash, leaf = path[len("profile:"):].partition("/")
+    return (name, leaf) if slash and name and leaf else None
+
+
+def tf_rewrite_entry_problem(entry) -> str | None:
+    """Why one trial_rewrite entry is not of the closed form of PLAN-S5a-3m section 4 (its keys, its path, its rule, the leaf the rule allows and the sha256 values the rule allows), or None."""
+    if not tf_keys(entry, ("path", "rule", "before", "after")):
+        return "an entry of trial_rewrite has other keys than path, rule, before and after"
+    path, rule, before, after = entry["path"], entry["rule"], entry["before"], entry["after"]
+    split = tf_profile_path(path) if type(path) is str and len(path) <= 1024 else None
+    if split is None or rule not in TF_REWRITE_RULES:
+        return "an entry of trial_rewrite has no profile:<name>/<leaf> path or no known rule"
+    leaf = split[1].lower()
+    if rule == "CONTENT_EQUAL":
+        if any(segment in ("", ".", "..") for segment in leaf.split("/")):
+            return "a CONTENT_EQUAL entry has a leaf that is not a relative path"
+    elif leaf not in TF_REWRITE_LEAVES[rule]:
+        return f"a {rule} entry stands on a leaf its rule does not allow"
+    if after is None or not tf_hex(after) or (before is None and rule != "ADDED_PINNED") or (before is not None and not tf_hex(before)):
+        return "an entry of trial_rewrite has a missing or malformed sha256"
+    if rule == "CONTENT_EQUAL":
+        wrong = before != after
+    elif rule == "ADDED_PINNED":
+        wrong = before is not None or after != TF_ADDED_PINNED[leaf]
+    elif rule == "CUSTOM_INI_LOCAL_SAVES":
+        wrong = (before, after) != (TF_EMPTY_SHA256, TF_CUSTOM_INI_SHA256)
+    else:
+        wrong = before == after
+    return f"a {rule} entry has sha256 values its rule does not allow" if wrong else None
+
+
+def tf_captured_trial_problem(changes, rewrite, lists) -> str | None:
+    """Why the trial_changes, trial_rewrite and trial_lists captured facts are not the closed, mutually consistent form of PLAN-S5a-3m section 4 (the structural step), or None.
+    Nothing here knows the binding's profile name: that check is tf_assess_automated's, right after the binding is parsed."""
+    if type(rewrite) is not list or len(rewrite) > TF_MAX_REWRITE:
+        return "trial_rewrite is not a list of at most 50000 entries"
+    for entry in rewrite:
+        problem = tf_rewrite_entry_problem(entry)
+        if problem is not None:
+            return problem
+    paths = [entry["path"] for entry in rewrite]
+    if paths != sorted(paths) or len({path.lower() for path in paths}) != len(paths):
+        return "trial_rewrite is not sorted by path or repeats a path"
+    if {path.lower() for path in paths} & {change.lower() for change in changes}:
+        return "a path is both in trial_changes and in trial_rewrite"
+    if not tf_keys(lists, TF_TRIAL_LISTS):
+        return "trial_lists does not hold exactly the four list leaves"
+    for pair in lists.values():
+        if type(pair) is not list or len(pair) != 2 or any(value is not None and value != TF_NOT_HASHED and not tf_hex(value) for value in pair):
+            return "a trial_lists value is not [before, after] of a sha256, null or NOT_HASHED"
+    changed = set()
+    for change in changes:
+        if change.startswith("profile:") and "/" in change:
+            split = tf_profile_path(change)
+            if split is None:
+                return "a trial_changes path has an empty profile name or leaf"
+            changed.add(split[1].lower())
+    rewritten = set()
+    for entry in rewrite:
+        leaf = tf_profile_path(entry["path"])[1].lower()
+        if leaf not in lists:
+            continue
+        if entry["rule"] == "LIST_REWRITE":
+            rewritten.add(leaf)
+            if lists[leaf] != [entry["before"], entry["after"]]:
+                return "a LIST_REWRITE entry disagrees with trial_lists"
+        elif entry["rule"] == "CONTENT_EQUAL" and lists[leaf] != [entry["before"], entry["before"]]:
+            return "a CONTENT_EQUAL entry of a list disagrees with trial_lists"
+    for leaf, (before, after) in lists.items():
+        if before != after and leaf not in changed and leaf not in rewritten:
+            return "a list differs in trial_lists but is in neither trial_changes nor a LIST_REWRITE entry"
+    return None
+
+
 def tf_assess_captured(captured) -> tuple:
-    """(instance_line or None, crash_dumps, trial_changes): the closed facts the restore engine captures read-only before any restore write (the instance line of
-    logs/mo_interface.log by the measured pattern, the new crashDumps/ entries it imported, LaunchRestore.trial_changes). Absent or malformed refuses; an absent instance
-    line is Table F0."""
+    """(instance_line or None, crash_dumps, trial_changes, trial_rewrite, trial_lists): the closed facts the restore engine captures read-only before any restore write (the
+    instance line of logs/mo_interface.log by the measured pattern, the new crashDumps/ entries it imported, and LaunchRestore.trial_changes' three results). Absent or malformed
+    refuses (CAPTURED_INVALID); an absent instance line is Table F0. This is the structural step of the validation: the profile-dependent step runs in tf_assess_automated."""
     if not tf_keys(captured, TF_ASSESS_CAPTURED):
-        tf_fail("CAPTURED_INVALID", "the captured facts must be given as exactly instance_line, crash_dumps and trial_changes")
-    line, dumps, changes = (captured[key] for key in TF_ASSESS_CAPTURED)
+        tf_fail("CAPTURED_INVALID", "the captured facts must be given as exactly instance_line, crash_dumps, trial_changes, trial_rewrite and trial_lists")
+    line, dumps, changes, rewrite, lists = (captured[key] for key in TF_ASSESS_CAPTURED)
     if not (line is None or (type(line) is str and len(line) <= TF_MAX_PATH)) or not tf_strlist(dumps, 256, 1024) or not tf_strlist(changes, 50000, 1024):
         tf_fail("CAPTURED_INVALID", "the captured facts have another type or size than a text or none, and two lists of texts")
-    return line, dumps, changes
+    problem = tf_captured_trial_problem(changes, rewrite, lists)
+    if problem is not None:
+        tf_fail("CAPTURED_INVALID", problem)
+    return line, dumps, changes, rewrite, lists
+
+
+def tf_lists_warn_excused(lists, rewrite, trial, recorded) -> bool:
+    """The one predicate of PLAN-S5a-3m section 4 that excuses the warn LISTS_CHANGED_SINCE_LAUNCH, computed from the validated facts and the result's profile_lists_sha256
+    (`recorded`). True only when (a) the lists present before are exactly the producer's pre-launch hashes, (b) some list differs, (c) every list that differs has a LIST_REWRITE
+    entry and (d) the trial_changes of the trial profile hold no list. LISTS_HASHED_AFTER_LAUNCH is never excused."""
+    present = {leaf: before for leaf, (before, _) in lists.items() if before is not None}
+    if present != recorded:  # (a)
+        return False
+    differing = {leaf for leaf, (before, after) in lists.items() if before != after}
+    if not differing:  # (b)
+        return False
+    covered = {tf_profile_path(entry["path"])[1].lower() for entry in rewrite if entry["rule"] == "LIST_REWRITE"}
+    if not differing <= covered:  # (c)
+        return False
+    return not trial["lists"]  # (d)
 
 
 def tf_assess_trial(changes, profile: str) -> dict:
@@ -8931,8 +9041,9 @@ def tf_assess_classify(f: dict) -> list:
     facts: the validated started result, the original verdict's kinds (None when the verdict is incomplete) and the reassessment's, the consumer findings (a gap has no
     source here: the unpinned-inputs gap is impossible by construction and an install-report expectation in the verdict argv is refused),
     whether skse64.log was read, whether the instance line proves the dedicated root, the crash dumps and crash logs on disk, the seeded-INI problem and the TRIAL-OWNED
-    changes. F6 relaxes exactly the error-set, remaining and vision clauses of F9 (the producer writes vision LIFECYCLE_INCOMPLETE when a process remains) and nothing else, and
-    only for a remaining set the partition proves foreign."""
+    changes (and, from the validated trial_lists, lists_differ: whether some list differs between the manifest's observation and the one after the launch; and lists_excused: whether
+    MO2's measured rewrite of the lists excuses the warn LISTS_CHANGED_SINCE_LAUNCH, tf_lists_warn_excused; both are required keys, plan amendment A1). F6 relaxes exactly the error-set,
+    remaining and vision clauses of F9 (the producer writes vision LIFECYCLE_INCOMPLETE when a process remains) and nothing else, and only for a remaining set the partition proves foreign."""
     r, orig, again = f["result"], f["orig"], f["re"]
     seen = [again] if orig is None else [orig, again]
     err, warn, info, human = (set().union(*(s[key] for s in seen)) for key in ("error", "warn", "info", "human"))
@@ -8941,6 +9052,9 @@ def tf_assess_classify(f: dict) -> list:
     only_foreign = bool(remaining) and set(remaining) == set(foreign) and not owned and not unknown
     after, parent, trial = r.get("formal_saves_after"), r.get("game_parent"), f["trial"]
     unresolved = qa_nxm_unresolved(r)  # rule NXM-1 (S5a-2c): a box nothing resolved never lets F6 or F9 hold, and is an error of its own (F10); the record only ever adds findings
+    excused = {"LISTS_CHANGED_SINCE_LAUNCH"} if f["lists_excused"] else set()  # S5a-3m: MO2's measured rewrite of the lists, by the one predicate tf_lists_warn_excused
+    # Plan amendment A1: a list difference is excused only when the warn is present AND the predicate holds; with no warn the difference is unmeasured (it fails closed)
+    list_difference = bool(f["lists_differ"]) and not ("LISTS_CHANGED_SINCE_LAUNCH" in warn and f["lists_excused"])
 
     def clean(allow_foreign):  # every F9 clause; with allow_foreign F6's two relaxations
         allowed = {"VISION_UNAVAILABLE"} | ({"PROCESSES_REMAINING"} if allow_foreign and only_foreign else set())
@@ -8948,7 +9062,7 @@ def tf_assess_classify(f: dict) -> list:
                 and (r.get("vision") == "UNAVAILABLE" or (allow_foreign and only_foreign and r.get("vision") == "LIFECYCLE_INCOMPLETE"))
                 and r["lifecycle_errors"] == [] and (remaining == [] or (allow_foreign and only_foreign))
                 and r.get("game_stop") == "closed" and r.get("game_exit_code") == 0 and not {"exited_after_s", "dialog_blocked_s", "target_capture_error"} & set(r)
-                and f["skse"] and not warn and info <= JUDGE_INFO_ALLOWED and not human and not f["consumer"] and not unresolved
+                and f["skse"] and not (warn - excused) and info <= JUDGE_INFO_ALLOWED and not human and not f["consumer"] and not unresolved
                 and r["stray_save_move"] == "SKIPPED_AUTOMATED" and r.get("stray_save_files_moved") == [])
     held = {
         "F1": ("FORMAL_SAVES_CHANGED" in err or "FORMAL_ROOT_NEW_FILE" in human or bool(r.get("formal_root_new_files"))
@@ -8958,8 +9072,8 @@ def tf_assess_classify(f: dict) -> list:
         "F2": bool({"CRASH_LOG", "GAME_EXITED"} & err) or bool(r.get("crash_logs")) or bool(f["crash_dumps"]) or bool(f["crash_disk"]),
         "F3": bool(r.get("steam_in_job")) or not (type(parent) is dict and re.split(r"[\\/]", parent["image"])[-1].lower() == "skse64_loader.exe"),
         "F4": bool(unknown), "F5": bool(owned),
-        "F7": (bool(TF_ASSESS_FORBIDDEN_WARNS & warn) or r.get("target_capture_error", "").startswith("TARGET_CAPTURE_NOT_READY")
-               or r["skipped_screenshots_not_ready"] > 0 or bool(trial["lists"])),
+        "F7": (bool((TF_ASSESS_FORBIDDEN_WARNS & warn) - excused) or r.get("target_capture_error", "").startswith("TARGET_CAPTURE_NOT_READY")
+               or r["skipped_screenshots_not_ready"] > 0 or bool(trial["lists"]) or list_difference),
         "F7b": f["seed"] is not None or bool(trial["inis"]) or bool(trial["other"]),
         "F8": f["incomplete"],
         "F6": ("owner_input_at_s" in r or only_foreign) and clean(True),
@@ -8999,7 +9113,7 @@ def tf_receipt_automated(run: _TfRun, b: dict, target: Path, path: Path) -> dict
 def tf_assess_automated(launch_dir, manifest, expect_sha, formal_baseline, target, default_mo2, game_data, *, captured=None) -> dict:
     """The Table F assessment document of one automated launch folder. launch_dir is the producer's own output folder (its verdict names <launch_dir>/result.json),
     manifest the parsed evidence-manifest.json and expect_sha the SHA256 of its bytes (the producer's digest line); formal_baseline the preflight baseline file, target the
-    dedicated instance, default_mo2 the owner's real instance and game_data the game's Data folder; captured the three facts of tf_assess_captured. Raises
+    dedicated instance, default_mo2 the owner's real instance and game_data the game's Data folder; captured the five facts of tf_assess_captured. Raises
     ModopsError for evidence that is not exactly the producer's; otherwise returns {schema, table "F", row, terminal, code, exit, class, clean, alarm, safety, matched,
     reasons, codes, paths, facts, inputs, bound_by, flags}: the first row of the evaluation order that holds, every other row that holds, and the rows' clean flag."""
     def text(value, what):
@@ -9008,7 +9122,7 @@ def tf_assess_automated(launch_dir, manifest, expect_sha, formal_baseline, targe
         return os.fspath(value)
     if not tf_hex(expect_sha):
         tf_fail("ARGS_INVALID", "expect_sha is not 64 lowercase hex digits")
-    line, dumps, changes = tf_assess_captured(captured)
+    line, dumps, changes, rewrite, lists = tf_assess_captured(captured)
     run = _TfRun()
     # ---- paths: metadata only; the launch folder may not overlap what the launch may change or the owner keeps
     launch, launch_st = tf_dir(text(launch_dir, "launch_dir"), "the launch folder")
@@ -9055,8 +9169,9 @@ def tf_assess_automated(launch_dir, manifest, expect_sha, formal_baseline, targe
                 "clean": (row, terminal, code) in TF_ASSESS_CLEAN, "alarm": any(TF_ASSESS_TABLE[r][3] for r, _ in matched),
                 "safety": [TF_ASSESS_TABLE[r][1] for r, _ in matched if TF_ASSESS_TABLE[r][2] == "formal-safety"],
                 "matched": [{"row": r, "class": TF_ASSESS_TABLE[r][2], "reason": why} for r, why in matched],
-                "reasons": ([why for _, why in matched] + details.get("consumer", []))[:64], "codes": codes, "paths": [*dumps, *changes][:256],
-                "facts": {"variant": variant, "instance_line": line, **details.get("facts", {})},
+                "reasons": ([why for _, why in matched] + details.get("consumer", []))[:64], "codes": codes,
+                "paths": [*dumps, *changes, *(entry["path"] for entry in rewrite)][:256],
+                "facts": {"variant": variant, "instance_line": line, "trial_rewrite": rewrite, **details.get("facts", {})},
                 "inputs": {"manifest_sha256": expect_sha, "result_sha256": hashlib.sha256(blobs["result.json"]).hexdigest(), **details.get("inputs", {})},
                 "bound_by": f"producer manifest sha256 {expect_sha}", "flags": dict.fromkeys(TF_FLAGS, False)}
     if variant != QA_VARIANTS[3] or "pid" not in result:  # a not-started form or a startup refusal is Table R's (R7 to R9), never Table F's
@@ -9080,6 +9195,8 @@ def tf_assess_automated(launch_dir, manifest, expect_sha, formal_baseline, targe
     binding = result["trial_binding"]
     tf_binding_v2(binding)
     name, dedicated, iid = binding["profile"]["name"], binding["dedicated"], binding["receipt"]["install_id"]
+    if any(tf_profile_path(entry["path"])[0] != name for entry in rewrite):  # the profile-dependent step of the captured validation (the structural step ran in tf_assess_captured)
+        tf_fail("CAPTURED_INVALID", "a trial_rewrite path names another profile than the launch binding")
     receipt_path = tf_checked(binding["receipt"]["path"], "the install receipt")[0]
     if (tf_key(binding["mo2_root"]) != tf_key(target_p) or name != result["profile"] or tf_key(receipt_path) != tf_key(target_p / "modops" / "new-installs" / iid / "receipt.json")
             or tf_key(dedicated["root"]) != tf_key(target_p) or tf_key(dedicated["real_instance"]) != tf_key(real)
@@ -9140,10 +9257,12 @@ def tf_assess_automated(launch_dir, manifest, expect_sha, formal_baseline, targe
         tf_fail("REASSESSMENT_FAILED", f"the judge could not evaluate the validated data ({type(exc).__name__})")
     first = None if verdict is None else tf_assess_kinds(tf_findings(verdict["findings"], "verdict.json"), tf_human(verdict["human_actions"], "verdict.json"))
     again = tf_assess_kinds(judge.findings, judge.human_actions)
+    trial = tf_assess_trial(changes, name)
     matched = tf_assess_classify({
         "result": result, "orig": first, "re": again, "incomplete": incomplete, "consumer": [c["code"] for c in consumer], "skse": skse_text is not None,
         "instance_ok": type(line) is str and tf_record_path(line) and tf_key(line) == tf_key(target_p), "crash_dumps": dumps, "crash_disk": on_disk,
-        "seed": preaudit["seed_ini"], "trial": tf_assess_trial(changes, name), "formal_unbound": formal_unbound})
+        "seed": preaudit["seed_ini"], "trial": trial, "formal_unbound": formal_unbound, "lists_differ": any(before != after for before, after in lists.values()),
+        "lists_excused": tf_lists_warn_excused(lists, rewrite, trial, result["profile_lists_sha256"])})
     tf_recheck(run)
     run.tick()
     kept = ("owner_input_at_s", "steam_in_job", "game_parent", "remaining", "remaining_owned", "remaining_foreign", "remaining_unknown", "crash_logs", "game_stop", "game_exit_code",
@@ -18605,12 +18724,13 @@ AUDIT_SEED_LISTING = 1000  # top-level entries of a trial profile folder that ar
 _AUDIT_ASCII_LOWER = {code: code + 32 for code in range(65, 91)}
 
 
-def seed_ini_launch_problem(receipt, audit_doc, profile_dir) -> str | None:
+def seed_ini_launch_problem(receipt, audit_doc, profile_dir, *, after_launch=False) -> str | None:
     """None, or one fixed reason code, when the trial profile in profile_dir may not be launched because Skyrim.ini and
     SkyrimCustom.ini are not both the files the pinned receipt seeded. Both must be seeded by the receipt (profile.ini_files names
     them with their size and SHA256), the audit document must report both SEEDED_UNCHANGED, and the two files must exist by that
     exact spelling in the profile folder as plain files (never a link, reparse point or cloud placeholder) of exactly the seeded
-    size and SHA256, read now. The audit document's statuses and gaps, a SEEDED_UNCHANGED that predates a later change, and a file
+    size and SHA256, read now (with after_launch=True, S5a-3m, also in the state MO2's launch measurably leaves them in: Skyrim.ini = the seed + MO2_SKYRIM_INI_APPEND with the seed
+    ending in CRLF or empty, SkyrimCustom.ini = MO2_SKYRIM_CUSTOM_INI over an empty seed; only the automated assessor's post-launch call passes it). The audit document's statuses and gaps, a SEEDED_UNCHANGED that predates a later change, and a file
     that matches again after a SEEDED_CHANGED never stand in for the files. Reasons: RECEIPT_INVALID, AUDIT_INVALID, then for each
     file <SKYRIM_INI|SKYRIM_CUSTOM_INI>_<UNSEEDED|AUDIT_STATUS|MISSING|SPELLING|UNREADABLE|CHANGED>, and PROFILE_NOT_PLAIN,
     PROFILE_LISTING_LIMIT. SkyrimPrefs.ini is the game's to rewrite and is not part of the binding. A hard link is the audit's to
@@ -18654,6 +18774,10 @@ def seed_ini_launch_problem(receipt, audit_doc, profile_dir) -> str | None:
         return "PROFILE_NOT_PLAIN"
     for name, token in AUDIT_SEED_INIS:
         seeded = seeds[name]
+        measured = None
+        if after_launch:  # the measured post-launch size of this file, if it has one
+            measured = (seeded["bytes"] + len(MO2_SKYRIM_INI_APPEND) if name == "Skyrim.ini"
+                        else len(MO2_SKYRIM_CUSTOM_INI) if name == "SkyrimCustom.ini" and seeded["bytes"] == 0 else None)
         if name not in names:
             folded = name.translate(_AUDIT_ASCII_LOWER)
             return token + ("_SPELLING" if any(other.translate(_AUDIT_ASCII_LOWER) == folded for other in names) else "_MISSING")
@@ -18661,14 +18785,27 @@ def seed_ini_launch_problem(receipt, audit_doc, profile_dir) -> str | None:
             st = os.lstat(win_long(root / name))
             if _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or getattr(st, "st_file_attributes", 0) & QA_CLOUD_ATTRIBUTES:
                 return token + "_UNREADABLE"
-            if st.st_size != seeded["bytes"]:
+            if st.st_size != seeded["bytes"] and st.st_size != measured:
                 return token + "_CHANGED"
             data = audit_read(root / name, [NI_INI_LIMIT], NI_INI_LIMIT, name, single=False)
         except (_AuditShape, _AuditChanged, ModopsError, OSError):
             return token + "_UNREADABLE"
-        if len(data) != seeded["bytes"] or hashlib.sha256(data).hexdigest() != seeded["sha256"]:
-            return token + "_CHANGED"
+        if len(data) == seeded["bytes"] and hashlib.sha256(data).hexdigest() == seeded["sha256"]:
+            continue  # the seed, byte for byte
+        if measured is not None and len(data) == measured and seed_ini_measured_state(name, data, seeded):
+            continue
+        return token + "_CHANGED"
     return None
+
+
+def seed_ini_measured_state(name, data, seeded) -> bool:
+    """S5a-3m: whether `data` is the measured post-launch state of the seeded INI `name` (PLAN-S5a-3m section 3 item 4): Skyrim.ini is the seed followed by exactly
+    MO2_SKYRIM_INI_APPEND (the seed ends in CRLF or is empty, so the appended section starts a line); SkyrimCustom.ini is MO2_SKYRIM_CUSTOM_INI over an empty seed."""
+    if name == "Skyrim.ini":
+        head = data[:len(data) - len(MO2_SKYRIM_INI_APPEND)]
+        return (data.endswith(MO2_SKYRIM_INI_APPEND) and hashlib.sha256(head).hexdigest() == seeded["sha256"] and len(head) == seeded["bytes"]
+                and (head == b"" or head.endswith(b"\r\n")))
+    return name == "SkyrimCustom.ini" and seeded["bytes"] == 0 and data == MO2_SKYRIM_CUSTOM_INI
 
 
 def audit_inventory_problem(inv) -> str | None:
