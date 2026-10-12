@@ -10,6 +10,8 @@ import inspect
 import io
 import json
 import shutil
+import stat
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -1536,6 +1538,41 @@ class OutcomeTableTests(SourceFixture):
         self.stopped("AUTOPILOT_FILE_CHANGED", lambda: ap.autopilot_outcome(self.store, rel, expected_install=expected))
 
 
+# S5a-PREFS: the synthetic owner SkyrimPrefs.ini (borderless, with the identifying fields the plan discloses).
+S5A_PREFS = (b"[Display]\r\nbBorderless=1\r\nsD3DDevice=\"Synthetic GPU\"\r\n"
+             b"[Bethesda.net]\r\nuPersistentUuidData0=1\r\nuPersistentUuidData1=2\r\n")
+
+
+@contextlib.contextmanager
+def vanish_after_first_lstat(target):
+    """Path.lstat of `target` works once (the reader's first look) and then finds no file (the post-read re-check)."""
+    real, seen = Path.lstat, []
+
+    def lstat(path, *args, **kwargs):
+        if path == target:
+            seen.append(path)
+            if len(seen) > 1:
+                raise FileNotFoundError(str(path))
+        return real(path, *args, **kwargs)
+    with mock.patch.object(Path, "lstat", lstat):
+        yield
+
+
+@contextlib.contextmanager
+def overlong_read():
+    """Every opened stream returns NI_INI_LIMIT + 1 bytes from read(): the file grew after the lstat."""
+    opened = Path.open
+
+    def grown(path, *args, **kwargs):
+        wrapped = mock.MagicMock(wraps=opened(path, *args, **kwargs))
+        wrapped.__enter__.return_value = wrapped
+        wrapped.__exit__.side_effect = lambda *args: wrapped.close()
+        wrapped.read = lambda size=-1: b"x" * ((1 << 20) + 1)
+        return wrapped
+    with mock.patch.object(Path, "open", grown):
+        yield
+
+
 class TrialFixture(PlanningFixture):
     def setUp(self):
         super().setUp()
@@ -1551,6 +1588,14 @@ class TrialFixture(PlanningFixture):
                       mock.patch.object(modops, "_seven_zip_download", side_effect=AssertionError("bootstrap forbidden"))):
             patch.start()
             self.addCleanup(patch.stop)
+        # The owner's real Documents are never read: the trial seed reads this fixture My Games folder.
+        self.prefs_docs = self.root / "prefs-docs"
+        self.my_games = self.prefs_docs / "My Games" / "Skyrim Special Edition"
+        self.my_games.mkdir(parents=True)
+        (self.my_games / "SkyrimPrefs.ini").write_bytes(S5A_PREFS)
+        patch = mock.patch.object(modops, "qa_documents_dir", return_value=self.prefs_docs)
+        patch.start()
+        self.addCleanup(patch.stop)
         tool = self.root / "pinned-tool"
         tool.mkdir()
         for patch in (mock.patch.object(modops, "seven_zip_root", return_value=tool),
@@ -1558,14 +1603,14 @@ class TrialFixture(PlanningFixture):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def prepare_trial(self, *, plugins=False):
+    def prepare_trial(self, *, plugins=False, my_games=None):
         self.add(1, members={"One.esp": plugin()} if plugins else None)
         self.add(2)
         rows = self.intake()
         facts = [self.inspect(row) for row in rows]
         result = self.plan_downloads(facts, {r["intake"]["id"]: r["requirements"] for r in rows})
         self.trial = ap.TrialStages(self.store, result["plan_path"], "hardware.json", self.mo2, "Autopilot", self.policy,
-                                   before_mutation=self.before, owner_active=self.active)
+                                   before_mutation=self.before, owner_active=self.active, my_games=my_games)
         return result
 
     def audit_trial(self, receipt_rel, prefix):
@@ -7403,7 +7448,11 @@ class TrialIniReaderTests(SourceFixture):
                              (b"\xff", "INI_UNREADABLE"), (b"[Archive]\n\0", "INI_UNREADABLE")):
             with self.subTest(reason=reason, size=len(data)):
                 self.source.write_bytes(data)
-                self.assertEqual(ap.read_trial_ini(self.game), (None, reason))
+                # an oversize file is refused from lstat, before any open
+                never = mock.patch.object(Path, "open", side_effect=AssertionError("oversize must never be opened")) \
+                    if reason == "TOO_LARGE" else contextlib.nullcontext()
+                with never:
+                    self.assertEqual(ap.read_trial_ini(self.game), (None, reason))
 
     def test_hardlink_and_link_ancestry_never_read(self):
         self.source.write_bytes(S34N_INI)
@@ -7422,6 +7471,16 @@ class TrialIniReaderTests(SourceFixture):
             with self.subTest(linked=linked.name), mock.patch.object(Path, "lstat", reparse), \
                     mock.patch.object(Path, "open", side_effect=AssertionError("reparse must never be opened")):
                 self.assertEqual(ap.read_trial_ini(self.game), (None, "NOT_PLAIN"))
+
+    def test_the_post_lstat_mappings_of_read_trial_ini_are_unchanged(self):
+        # S5a-PREFS repair 1 changed these for read_trial_prefs only: here a vanished file is ABSENT and growth is TOO_LARGE, as before.
+        self.source.write_bytes(S34N_INI)
+        with vanish_after_first_lstat(self.source):
+            self.assertEqual(ap.read_trial_ini(self.game), (None, "ABSENT"))
+        with mock.patch.object(Path, "open", side_effect=FileNotFoundError("gone after the lstat")):
+            self.assertEqual(ap.read_trial_ini(self.game), (None, "ABSENT"))
+        with overlong_read():
+            self.assertEqual(ap.read_trial_ini(self.game), (None, "TOO_LARGE"))
 
     def test_unreadable_identity_change_and_bounded_single_read(self):
         self.source.write_bytes(S34N_INI)
@@ -7468,15 +7527,18 @@ class TrialIniStagesTests(ProtectionFixture):
     def setUpClass(cls):
         super().setUpClass()
         cls.prepared_ini = {}
-        for state in ("absent", "seeded", "orphan", "subfolder"):
+        for state in ("absent", "seeded", "orphan", "subfolder", "noprefs", "noprefs-loose"):
             f = cls()
             f.class_fixture = True
             f.setUp()
             try:
                 if state != "absent":
                     (f.game_data.parent / "Skyrim_Default.ini").write_bytes(S34N_INI)
+                if state.startswith("noprefs"):  # a machine whose game never wrote My Games SkyrimPrefs.ini
+                    (f.my_games / "SkyrimPrefs.ini").unlink()
                 name = {"orphan": "Orphan.bsa", "subfolder": "extra/Hidden.bsa"}.get(state, "One.bsa")
-                f.add(1, members={"One.esp": plugin(), name: s34n_bsa()})
+                members = {"One.esp": plugin()} if state == "noprefs-loose" else {"One.esp": plugin(), name: s34n_bsa()}
+                f.add(1, members=members)
                 rows = f.intake()
                 facts = [f.inspect(row) for row in rows]
                 f.assertEqual(facts[0]["gate"]["verdict"], "PASS", facts)
@@ -7499,20 +7561,21 @@ class TrialIniStagesTests(ProtectionFixture):
         self.assertLessEqual(set(f.audited["codes"]), ap.AUDIT_INCOMPLETE_CODES)
         self.assertIn("AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED", f.audited["codes"])
         self.assertEqual(doc["container_layer"]["ini_lists"], "COMPLETE")
-        self.assertEqual(doc["profile"]["ini_files"], {n: "SEEDED_UNCHANGED" for n in ("Skyrim.ini", "SkyrimCustom.ini")})
+        self.assertEqual(doc["profile"]["ini_files"], {n: "SEEDED_UNCHANGED" for n in ("Skyrim.ini", "SkyrimCustom.ini", "SkyrimPrefs.ini")})
         self.assertTrue(any(g.startswith("PROFILE_INI_UNQUALIFIED:") for g in doc["gaps"]))
         self.assertFalse(any(g.startswith("PROFILE_INI_NOT_SEEDED:") for g in doc["gaps"]))
         record = json.loads(f.store.read("seed/install/ini-seed.json"))
         expected = [{"name": n, "source": n, "bytes": len(data), "sha256": ap.digest(data)}
-                    for n, data in (("Skyrim.ini", S34N_INI), ("SkyrimCustom.ini", b""))]
-        self.assertEqual(record, {"schema": "modops.autopilot-ini-seed.v1", "source": "game:Skyrim_Default.ini",
+                    for n, data in (("Skyrim.ini", S34N_INI), ("SkyrimCustom.ini", b""), ("SkyrimPrefs.ini", S5A_PREFS))]
+        self.assertEqual(record, {"schema": "modops.autopilot-ini-seed.v2",
+                                  "source": "game:Skyrim_Default.ini+my_games:SkyrimPrefs.ini",
                                   "ini_files": expected, "not_seeded": None})
         self.assertEqual(f.installed["document"]["profile"]["ini_files"], expected)
-        for n, data in (("Skyrim.ini", S34N_INI), ("SkyrimCustom.ini", b"")):
+        for n, data in (("Skyrim.ini", S34N_INI), ("SkyrimCustom.ini", b""), ("SkyrimPrefs.ini", S5A_PREFS)):
             self.assertEqual(f.store.read("seed/install/ini/" + n), data)
             profile = f.mo2 / "profiles" / f.installed["document"]["profile"]["name"]
             self.assertEqual((profile / n).read_bytes(), data)
-        self.assertFalse((profile / "SkyrimPrefs.ini").exists())
+        self.assertEqual((profile / "SkyrimPrefs.ini").read_bytes(), (f.my_games / "SkyrimPrefs.ini").read_bytes())
         self.assertEqual((tree(f.game_data.parent), tree(f.downloads), tree(f.mo2 / "profiles/Existing"), tree(f.saves)), f.protected)
 
     def test_unseeded_baseline_and_seeded_negative_controls(self):
@@ -7525,6 +7588,28 @@ class TrialIniStagesTests(ProtectionFixture):
         self.assertTrue(any(g.startswith("NOT_LOADED_BY_MODEL:") and "hidden.bsa" in g.lower()
                             for g in doc["container_layer"]["gaps"]))
 
+    def test_install_only_without_prefs_seeds_nothing_and_names_the_gap(self):
+        # A machine whose game never wrote My Games SkyrimPrefs.ini: nothing is seeded (all or nothing), the terminal names the gap.
+        for state, terminals in (("noprefs", {"AUDIT_FINDINGS"}), ("noprefs-loose", {"TRIAL_INSTALLED_AUDITED", "TRIAL_INSTALLED_AUDIT_INCOMPLETE"})):
+            f = self.prepared_ini[state]
+            with self.subTest(state=state):
+                record = json.loads(f.store.read("seed/install/ini-seed.json"))
+                self.assertEqual(record, {"schema": "modops.autopilot-ini-seed.v2", "source": "game:Skyrim_Default.ini+my_games:SkyrimPrefs.ini",
+                                          "ini_files": [], "not_seeded": "PREFS_ABSENT"})
+                self.assertFalse([r for r in f.files if r["path"].startswith("seed/install/ini/")])
+                self.assertEqual(f.installed["document"]["profile"]["ini_files"], [])
+                profile = f.mo2 / "profiles" / f.installed["document"]["profile"]["name"]
+                self.assertFalse((profile / "Skyrim.ini").exists())
+                self.assertFalse((profile / "SkyrimPrefs.ini").exists())
+                self.assertIn(f.audited["terminal"], terminals)
+                if state == "noprefs":
+                    self.assertIn("AUDIT_CONTAINER_UNRESOLVED", f.audited["codes"])
+                f.store.json("stages/00001-install/ini-seed.json", record, "install")
+                run = {"files": [f.store.record("stages/00001-install/ini-seed.json")], "outcomes": [], "ledger": None, "counters": {},
+                       "self_sha256": "a" * 64, "inputs": {}, "policy_sha256": "b" * 64, "consent_sha256": "c" * 64, "active": None}
+                report = ap.TerminalReport.project(run, f.store, {"terminal": f.audited["terminal"], "code": f.audited["terminal"]}, [])
+                self.assertIn("TRIAL_INI_NOT_SEEDED:PREFS_ABSENT", report["gaps"])
+
     def test_seed_reused_for_probe_even_if_source_disappears(self):
         f = self.prepared_ini["seeded"]
         source = f.game_data.parent / "Skyrim_Default.ini"
@@ -7535,7 +7620,7 @@ class TrialIniStagesTests(ProtectionFixture):
         finally:
             source.write_bytes(S34N_INI)
         self.assertIn("INSTALL_ALREADY_COMPLETE", probed["codes"])
-        self.assertEqual([row["name"] for row in probed["document"]["profile"]["ini_files"]], ["Skyrim.ini", "SkyrimCustom.ini"])
+        self.assertEqual([row["name"] for row in probed["document"]["profile"]["ini_files"]], ["Skyrim.ini", "SkyrimCustom.ini", "SkyrimPrefs.ini"])
         self.assertEqual(probed["document"]["profile"]["ini_files"], f.installed["document"]["profile"]["ini_files"])
         self.assertEqual(tree(f.mo2), before)
         self.assertFalse((f.run / "seed/probe/ini-seed.json").exists())
@@ -7545,7 +7630,8 @@ class TrialIniStagesTests(ProtectionFixture):
         profile = f.mo2 / "profiles" / f.installed["document"]["profile"]["name"]
         for i, (name, data) in enumerate((("Skyrim.ini", S34N_INI + b"; changed\n"),
                                          ("SkyrimCustom.ini", b"[General]\nsLanguage=changed\n"),
-                                         ("Skyrim.ini", None), ("SkyrimPrefs.ini", b"[Display]\n"))):
+                                         ("Skyrim.ini", None), ("SkyrimPrefs.ini", S5A_PREFS + b"; changed\n"),
+                                         ("SkyrimPrefs.ini", None))):
             path = profile / name
             old = path.read_bytes() if path.exists() else None
             try:
@@ -7554,6 +7640,17 @@ class TrialIniStagesTests(ProtectionFixture):
                 self.assertEqual(exc.terminal, "HARD_STOP")
             finally:
                 path.unlink(missing_ok=True) if old is None else path.write_bytes(old)
+        # The old "extra SkyrimPrefs.ini" intent, kept: a prefs file the install never seeded (absent state) is CREATED_AFTER_INSTALL.
+        g = self.prepared_ini["absent"]
+        self.assertEqual(g.installed["document"]["profile"]["ini_files"], [])
+        extra = g.mo2 / "profiles" / g.installed["document"]["profile"]["name"] / "SkyrimPrefs.ini"
+        self.assertFalse(extra.exists())
+        extra.write_bytes(b"[Display]\n")
+        try:
+            exc = self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: g.trial.audit(g.installed["receipt_path"], "seed/drift-created"))
+            self.assertEqual(exc.terminal, "HARD_STOP")
+        finally:
+            extra.unlink(missing_ok=True)
 
     def test_adapter_rejects_install_and_audit_binding_disagreement(self):
         f = self.prepared_ini["seeded"]
@@ -7595,15 +7692,458 @@ class TrialIniReportTests(ProtectionFixture):
         report = json.loads((self.run / "report.json").read_bytes())
         self.assertEqual(report["result"]["terminal"], "TRIAL_INSTALLED_AUDIT_INCOMPLETE")
         self.assertEqual(report["runtime"], "NOT_RUN")
-        self.assertEqual(report["ini_seed"]["source"], "game:Skyrim_Default.ini")
+        self.assertEqual(report["ini_seed"]["schema"], "modops.autopilot-ini-seed.v2")
+        self.assertEqual(report["ini_seed"]["source"], "game:Skyrim_Default.ini+my_games:SkyrimPrefs.ini")
         self.assertEqual(report["ini_seed"]["ini_files"][0]["sha256"], ap.digest(S34N_INI))
+        self.assertEqual([r["name"] for r in report["ini_seed"]["ini_files"]], ["Skyrim.ini", "SkyrimCustom.ini", "SkyrimPrefs.ini"])
+        self.assertEqual(report["ini_seed"]["ini_files"][2]["sha256"], ap.digest(S5A_PREFS))
         text = (self.run / "REPORT.md").read_text(encoding="utf-8")
-        for phrase in ("game:Skyrim_Default.ini", ap.digest(S34N_INI), "game defaults", "SkyrimCustom.ini is empty",
-                       "global SkyrimPrefs.ini", "audited INI bytes"):
+        for phrase in ("game:Skyrim_Default.ini", ap.digest(S34N_INI), ap.digest(S5A_PREFS), "game defaults", "SkyrimCustom.ini is empty",
+                       "global SkyrimPrefs.ini", "byte copy of the owner's global SkyrimPrefs.ini, taken at install", "audited INI bytes"):
             self.assertIn(phrase, text)
+        self.assertNotIn("Synthetic GPU", text)  # the report carries names, sizes and SHA256 only, never the prefs bytes
+        self.assertNotIn("uPersistentUuidData", (self.run / "report.json").read_text(encoding="utf-8"))
         self.assertFalse(any(g.startswith("TRIAL_INI_NOT_SEEDED:") for g in report["gaps"]))
         self.assertEqual((tree(self.game_data.parent), tree(self.downloads), tree(self.saves), tree(self.mo2 / "profiles/Existing")), before)
         self.assertTrue(owned.result["finalized"])
+
+
+# S5a-PREFS: the trial profile also receives the owner's global My Games SkyrimPrefs.ini (PLAN-S5a-PREFS draft 7).
+class _Entry:
+    """A DirEntry stand-in with chosen metadata: a real folder cannot be made to list a case-colliding name or a cloud tag."""
+    def __init__(self, name, st):
+        self.name, self._st = name, st
+
+    def stat(self, follow_symlinks=True):
+        return self._st
+
+
+def fake_stat(real, *, mode=None, attrs=None, tag=0):
+    return mock.Mock(st_mode=real.st_mode if mode is None else mode,
+                     st_file_attributes=getattr(real, "st_file_attributes", 0) if attrs is None else attrs, st_reparse_tag=tag)
+
+
+class TrialPrefsReaderTests(SourceFixture):
+    def setUp(self):
+        super().setUp()
+        self.docs = self.root / "docs"
+        self.games = self.docs / "My Games" / "Skyrim Special Edition"
+        self.games.mkdir(parents=True)
+        self.prefs = self.games / "SkyrimPrefs.ini"
+        self.prefs.write_bytes(S5A_PREFS)
+
+    def key(self, path):
+        return ap.os.path.normcase(str(path))
+
+    @contextlib.contextmanager
+    def scandir_with(self, overrides=None, inject=None):
+        """Patch os.scandir: record every enumerated folder, replace chosen entries' metadata, list extra entries first."""
+        overrides, inject, calls, real = overrides or {}, inject or {}, [], ap.os.scandir
+        test = self
+
+        def scandir(path):
+            folder = test.key(path)
+            calls.append(folder)
+            inner = real(path)
+
+            class Listing:
+                def __enter__(self):
+                    inner.__enter__()
+                    return self
+
+                def __exit__(self, *exc):
+                    return inner.__exit__(*exc)
+
+                def __iter__(self):
+                    yield from inject.get(folder, ())
+                    for entry in inner:
+                        child = test.key(ap.os.path.join(folder, entry.name))
+                        yield _Entry(entry.name, overrides[child]) if child in overrides else entry
+            return Listing()
+        with mock.patch.object(ap.os, "scandir", scandir):
+            yield calls
+
+    def never_open(self):
+        return mock.patch.object(Path, "open", side_effect=AssertionError("the file must never be opened"))
+
+    def test_a_present_file_is_read_once_through_one_handle(self):
+        self.assertEqual(ap.read_trial_prefs(self.games), (S5A_PREFS, None))
+        self.assertEqual(ap.read_trial_prefs(str(self.games)), (S5A_PREFS, None))
+        opened = Path.open
+        streams = []
+
+        def watch(path, *args, **kwargs):
+            wrapped = mock.MagicMock(wraps=opened(path, *args, **kwargs))
+            wrapped.__enter__.return_value = wrapped
+            wrapped.__exit__.side_effect = lambda *args: wrapped.close()
+            streams.append(wrapped)
+            return wrapped
+        with mock.patch.object(Path, "open", watch):
+            self.assertEqual(ap.read_trial_prefs(self.games), (S5A_PREFS, None))
+        self.assertEqual(len(streams), 1)
+        streams[0].read.assert_called_once_with((1 << 20) + 1)
+
+    def test_a_missing_folder_and_a_missing_file_are_absent(self):
+        self.prefs.unlink()
+        self.assertEqual(ap.read_trial_prefs(self.games), (None, "ABSENT"))
+        self.games.rmdir()
+        self.assertEqual(ap.read_trial_prefs(self.games), (None, "ABSENT"))
+        (self.docs / "My Games").rmdir()
+        self.assertEqual(ap.read_trial_prefs(self.games), (None, "ABSENT"))
+
+    def test_link_hardlink_oversize_and_identity_refusals_mirror_read_trial_ini(self):
+        other = self.games / "other.ini"
+        ap.os.link(self.prefs, other)
+        with self.never_open():
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "NOT_PLAIN"))  # st_nlink 2
+        other.unlink()
+        real = Path.lstat
+
+        def reparse(path, *args, **kwargs):
+            st = real(path, *args, **kwargs)
+            if path == self.prefs:
+                return mock.Mock(st_mode=st.st_mode, st_nlink=1, st_file_attributes=0x400)
+            return st
+        with mock.patch.object(Path, "lstat", reparse), self.never_open():
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "NOT_PLAIN"))
+        self.prefs.write_bytes(b"x" * ((1 << 20) + 1))
+        with self.never_open():  # the size bound is decided from lstat, before any open
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "TOO_LARGE"))
+        self.prefs.write_bytes(S5A_PREFS)
+        with mock.patch.object(Path, "open", side_effect=PermissionError("private path must not escape")):
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "UNREADABLE"))
+        with mock.patch.object(ap.os, "fstat", return_value=mock.Mock(st_dev=-1, st_ino=-1)):
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "UNREADABLE"))
+
+    def test_a_file_changed_between_lstat_and_open_or_during_the_read_is_unreadable(self):
+        opened = Path.open
+
+        def grow(path, *args, **kwargs):
+            with open(path, "ab") as other:
+                other.write(b"; grown\n")
+            return opened(path, *args, **kwargs)
+        with mock.patch.object(Path, "open", grow):
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "UNREADABLE"))
+        self.prefs.write_bytes(S5A_PREFS)
+
+        def grow_while_reading(path, *args, **kwargs):
+            wrapped = mock.MagicMock(wraps=opened(path, *args, **kwargs))
+            wrapped.__enter__.return_value = wrapped
+            wrapped.__exit__.side_effect = lambda *args: wrapped.close()
+            inner_read = wrapped._mock_wraps.read
+
+            def read(size=-1):
+                data = inner_read(size)
+                with open(path, "ab") as other:
+                    other.write(b"; grown during the read\n")
+                return data
+            wrapped.read = read
+            return wrapped
+        with mock.patch.object(Path, "open", grow_while_reading):
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "UNREADABLE"))
+
+    def test_no_filesystem_call_for_a_non_local_path(self):
+        guards = [mock.patch.object(ap.os, name, side_effect=AssertionError(name)) for name in ("lstat", "stat", "scandir")]
+        guards += [mock.patch.object(Path, name, side_effect=AssertionError(name)) for name in ("lstat", "resolve")]
+        with contextlib.ExitStack() as stack:  # removed before a failure is reported (the traceback printer uses os.lstat)
+            for guard in guards:
+                stack.enter_context(guard)
+            self.assert_no_filesystem_call_for_non_local_paths()
+
+    def assert_no_filesystem_call_for_non_local_paths(self):
+        unc = "\\\\server\\share\\Documents\\My Games\\Skyrim Special Edition"
+        self.assertEqual(ap.read_trial_prefs(unc), (None, "NOT_PLAIN"))
+        self.assertEqual(ap.read_trial_prefs(Path(unc)), (None, "NOT_PLAIN"))
+        with mock.patch("ctypes.WinDLL") as kernel:  # a plain volume mapping on a drive that is not FIXED (a network drive)
+            k = kernel.return_value
+
+            def fill_volume(drive_text, buffer, size):
+                buffer.value = "\\Device\\HarddiskVolume7"
+                return len(buffer.value) + 2
+            k.QueryDosDeviceW.side_effect = fill_volume
+            k.GetDriveTypeW.return_value = 4
+            self.assertEqual(ap.read_trial_prefs("Z:\\Documents\\My Games\\Skyrim Special Edition"), (None, "NOT_PLAIN"))
+        for text in ("", "relative\\My Games", "C:\\a\\~1\\x", "C:\\a\\\\b"):
+            self.assertEqual(ap.read_trial_prefs(text), (None, "NOT_PLAIN"), text)
+
+    def refuse_ancestor(self, node, st):
+        with self.scandir_with({self.key(node): st}) as calls, self.never_open():
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "NOT_PLAIN"))
+        self.assertNotIn(self.key(node), calls)  # a refused node is never enumerated
+        return calls
+
+    def test_a_link_ancestor_is_refused_without_following_it(self):
+        import nt
+        for node in (self.docs / "My Games", self.games):
+            real = ap.os.lstat(node)
+            link = fake_stat(real, mode=stat.S_IFLNK, attrs=0x400, tag=0xA000000C)
+            guards = [mock.patch.object(Path, "resolve", side_effect=AssertionError("resolve")),
+                      mock.patch.object(ap.os.path, "realpath", side_effect=AssertionError("realpath")),
+                      mock.patch.object(ap.os.path, "abspath", side_effect=AssertionError("abspath")),
+                      mock.patch.object(nt, "_getfinalpathname", side_effect=AssertionError("_getfinalpathname"))]
+            with self.subTest(node=node.name):
+                with contextlib.ExitStack() as stack:
+                    for guard in guards:
+                        stack.enter_context(guard)
+                    calls = self.refuse_ancestor(node, link)
+                self.assertNotIn(self.key(self.games), calls)  # nothing below the refused node, and My Games itself is not listed
+
+    def test_a_real_junction_ancestor_is_refused(self):
+        target = self.root / "target"
+        (target / "Skyrim Special Edition").mkdir(parents=True)
+        (target / "Skyrim Special Edition" / "SkyrimPrefs.ini").write_bytes(S5A_PREFS)
+        link = self.docs / "Linked"
+        done = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True)
+        if done.returncode != 0:
+            self.skipTest("cannot create a junction here: " + (done.stdout + done.stderr)[:120])
+        self.addCleanup(lambda: ap.os.rmdir(link) if ap.os.path.lexists(link) else None)
+        with self.never_open():
+            self.assertEqual(ap.read_trial_prefs(link / "Skyrim Special Edition"), (None, "NOT_PLAIN"))
+
+    def test_no_resident_cloud_exception_and_cloud_and_non_folder_ancestors(self):
+        for node in (self.docs / "My Games", self.games):
+            real = ap.os.lstat(node)
+            cases = {"resident cloud tag, no cloud bit": fake_stat(real, attrs=0x400, tag=0x9000601A),
+                     "cloud placeholder bit": fake_stat(real, attrs=0x40000),
+                     "offline bit": fake_stat(real, attrs=0x1000),
+                     "recall on data access": fake_stat(real, attrs=0x400000),
+                     "not a folder": fake_stat(real, mode=stat.S_IFREG)}
+            for label, st in cases.items():
+                with self.subTest(node=node.name, case=label):
+                    self.refuse_ancestor(node, st)
+
+    def test_the_file_metadata_and_qa_plain_problem_each_refuse_alone(self):
+        real = ap.os.lstat(self.prefs)
+        with self.scandir_with({self.key(self.prefs): fake_stat(real, attrs=0x400000)}), self.never_open():
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "NOT_PLAIN"))
+        with self.scandir_with({self.key(self.prefs): fake_stat(real, mode=stat.S_IFDIR)}), self.never_open():
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "NOT_PLAIN"))
+        with mock.patch.object(ap.api, "qa_plain_problem", return_value="CLOUD_PLACEHOLDER") as problem, self.never_open():
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "NOT_PLAIN"))  # the walk and the file's DirEntry are clean
+        problem.assert_called_once_with(self.prefs)
+
+    def test_exactly_one_entry_per_name(self):
+        real = ap.os.lstat(self.prefs)
+        plain = _Entry("skyrimprefs.ini", fake_stat(real))
+        with self.scandir_with({self.key(self.prefs): fake_stat(real, attrs=0x400000)}, {self.key(self.games): [plain]}), self.never_open():
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "NOT_PLAIN"))
+        folder = ap.os.lstat(self.docs / "My Games")
+        twice = _Entry("my games", fake_stat(folder))
+        with self.scandir_with(None, {self.key(self.docs): [twice]}), self.never_open():
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "NOT_PLAIN"))
+
+    def test_the_normalized_path_is_walked_and_read(self):
+        spelled = self.docs / "My Games" / "gone" / ".." / "Skyrim Special Edition"
+        plain, reads = [], []
+        real_plain, real_read = ap.api.qa_plain_problem, ap._plain_ini_bytes
+        with self.scandir_with() as calls, \
+                mock.patch.object(ap.api, "qa_plain_problem", side_effect=lambda p: plain.append(p) or real_plain(p)), \
+                mock.patch.object(ap, "_plain_ini_bytes", side_effect=lambda p, **kw: reads.append(p) or real_read(p, **kw)):
+            self.assertEqual(ap.read_trial_prefs(spelled), (S5A_PREFS, None))
+        self.assertFalse([c for c in calls if "gone" in c or ".." in c], calls)
+        self.assertIn(self.key(self.games), calls)
+        # qa_plain_problem and the read use the normalized file path too, never the input spelling
+        self.assertEqual((plain, reads), ([self.prefs], [self.prefs]))
+        for used in plain + reads:
+            self.assertFalse(".." in str(used) or "gone" in str(used), used)
+
+    def test_after_the_first_lstat_a_vanished_file_or_growth_is_unreadable_not_absent_or_too_large(self):
+        with vanish_after_first_lstat(self.prefs):  # the post-read re-lstat finds no file
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "UNREADABLE"))
+        with mock.patch.object(Path, "open", side_effect=FileNotFoundError("gone after the lstat")):  # the open finds no file
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "UNREADABLE"))
+        with overlong_read():  # the lstat size was within the limit, the read returns one byte too many
+            self.assertEqual(ap.read_trial_prefs(self.games), (None, "UNREADABLE"))
+        # the verdicts of the first lstat alone stay
+        self.prefs.unlink()
+        self.assertEqual(ap.read_trial_prefs(self.games), (None, "ABSENT"))
+        self.prefs.write_bytes(b"x" * ((1 << 20) + 1))
+        self.assertEqual(ap.read_trial_prefs(self.games), (None, "TOO_LARGE"))
+
+
+class TrialPrefsSeedTests(TrialFixture):
+    """seed_ini under the v2 record: the path, the all-or-nothing writes and the closed record."""
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(ap, "read_trial_ini", return_value=(S34N_INI, None))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.prepare_trial()
+        self.count = 0
+
+    def seed(self):
+        self.count += 1
+        self.trial.ini_seed_rel = None
+        prefix = f"prefs/seed{self.count}"
+        self.trial.seed_ini(prefix)
+        return prefix, json.loads(self.store.read(prefix + "/ini-seed.json"))
+
+    def ini_files(self, prefix):
+        return [r["path"] for r in self.files if r["path"].startswith(prefix + "/ini/")]
+
+    def test_the_default_path_is_the_documents_my_games_folder(self):
+        seen = []
+        real = ap.read_trial_prefs
+        with mock.patch.object(ap, "read_trial_prefs", side_effect=lambda path: seen.append(path) or real(path)):
+            self.seed()
+        self.assertEqual(seen, [self.prefs_docs / "My Games" / "Skyrim Special Edition"])
+
+    def test_an_explicit_folder_wins_and_construction_never_resolves_documents(self):
+        with mock.patch.object(modops, "qa_documents_dir", side_effect=AssertionError("resolved in __init__")) as documents:
+            self.prepare_trial()
+            documents.assert_not_called()
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "SkyrimPrefs.ini").write_bytes(b"[Display]\n")
+        self.trial.my_games = elsewhere
+        prefix, record = self.seed()
+        self.assertEqual(self.store.read(prefix + "/ini/SkyrimPrefs.ini"), b"[Display]\n")
+
+    def test_v2_writes_three_files_and_the_record_in_receipt_order(self):
+        prefix, record = self.seed()
+        bodies = {"Skyrim.ini": S34N_INI, "SkyrimCustom.ini": b"", "SkyrimPrefs.ini": S5A_PREFS}
+        self.assertEqual(record, {"schema": "modops.autopilot-ini-seed.v2", "source": "game:Skyrim_Default.ini+my_games:SkyrimPrefs.ini",
+                                  "ini_files": [{"name": n, "source": n, "bytes": len(b), "sha256": ap.digest(b)} for n, b in bodies.items()],
+                                  "not_seeded": None})
+        self.assertEqual(self.ini_files(prefix), [f"{prefix}/ini/{n}" for n in bodies])
+        for name, body in bodies.items():
+            self.assertEqual(self.store.read(f"{prefix}/ini/{name}"), body)
+        self.assertEqual(list(bodies), sorted(bodies))  # the order of ni_ini_files' normalization
+        self.assertEqual([r["name"] for r in self.trial.seed_binding()], list(bodies))
+
+    def test_a_prefs_failure_writes_nothing_and_records_the_prefs_reason(self):
+        prefs = self.my_games / "SkyrimPrefs.ini"
+        for reason in ("ABSENT", "NOT_PLAIN", "TOO_LARGE"):
+            if prefs.is_dir():
+                prefs.rmdir()
+            prefs.unlink(missing_ok=True)
+            if reason == "NOT_PLAIN":
+                prefs.mkdir()
+            elif reason == "TOO_LARGE":
+                prefs.write_bytes(b"x" * ((1 << 20) + 1))
+            with self.subTest(reason=reason):
+                prefix, record = self.seed()
+                self.assertEqual((record["ini_files"], record["not_seeded"]), ([], "PREFS_" + reason))
+                self.assertEqual(self.ini_files(prefix), [])  # not even Skyrim.ini
+                self.assertEqual(self.trial.seed_binding(), [])
+        with mock.patch.object(ap, "read_trial_prefs", return_value=(None, "UNREADABLE")):
+            prefix, record = self.seed()
+            self.assertEqual((record["ini_files"], record["not_seeded"]), ([], "PREFS_UNREADABLE"))
+            self.assertEqual(self.ini_files(prefix), [])
+
+    def test_an_unresolved_documents_folder_is_prefs_unresolved(self):
+        with mock.patch.object(modops, "qa_documents_dir", side_effect=ValueError("DOCUMENTS_UNRESOLVED")):
+            prefix, record = self.seed()
+        self.assertEqual((record["ini_files"], record["not_seeded"]), ([], "PREFS_UNRESOLVED"))
+        self.assertEqual(self.ini_files(prefix), [])
+
+    def test_the_skyrim_ini_reason_wins_and_nothing_is_written(self):
+        with mock.patch.object(ap, "read_trial_ini", return_value=(None, "LISTS_INCOMPLETE")):
+            prefix, record = self.seed()
+        self.assertEqual((record["ini_files"], record["not_seeded"]), ([], "LISTS_INCOMPLETE"))
+        self.assertEqual(self.ini_files(prefix), [])
+
+    def test_the_report_gap_names_the_missing_prefs_seed(self):
+        (self.my_games / "SkyrimPrefs.ini").unlink()
+        prefix, record = self.seed()
+        # the projection collects the gap from a stages/NNNNN-install/ini-seed.json record
+        self.store.json("stages/00001-install/ini-seed.json", record, "install")
+        run = {"files": [self.store.record("stages/00001-install/ini-seed.json")], "outcomes": [], "ledger": None, "counters": {},
+               "self_sha256": "a" * 64, "inputs": {}, "policy_sha256": "b" * 64, "consent_sha256": "c" * 64, "active": None}
+        report = ap.TerminalReport.project(run, self.store, {"terminal": "AUDIT_FINDINGS", "code": "AUDIT_FINDINGS"}, [])
+        self.assertIn("TRIAL_INI_NOT_SEEDED:PREFS_ABSENT", report["gaps"])
+
+
+class TrialPrefsConstructorTests(TrialFixture):
+    """TrialStages(..., my_games=...) given to the constructor is the folder the seed reads; Documents is never resolved."""
+
+    def test_the_constructor_argument_is_seeded_and_installed_without_resolving_documents(self):
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        body = b"[Display]\r\nbBorderless=0\r\n; from the constructor folder\r\n"
+        (elsewhere / "SkyrimPrefs.ini").write_bytes(body)
+        self.assertNotEqual(body, S5A_PREFS)
+        with mock.patch.object(ap, "read_trial_ini", return_value=(S34N_INI, None)), \
+                mock.patch.object(modops, "qa_documents_dir", side_effect=AssertionError("Documents must not be resolved")) as documents:
+            self.prepare_trial(my_games=elsewhere)
+            self.assertEqual(self.trial.my_games, elsewhere)
+            acquired = self.trial.acquire("ctor/acquire")
+            installed = self.trial.install_trial(acquired["manifest_path"], "ctor/install")
+        documents.assert_not_called()
+        record = json.loads(self.store.read("ctor/install/ini-seed.json"))
+        self.assertEqual(record["not_seeded"], None)
+        self.assertEqual(record["ini_files"][2], {"name": "SkyrimPrefs.ini", "source": "SkyrimPrefs.ini", "bytes": len(body), "sha256": ap.digest(body)})
+        profile = self.mo2 / "profiles" / installed["document"]["profile"]["name"]
+        self.assertEqual((profile / "SkyrimPrefs.ini").read_bytes(), body)
+
+
+class TrialPrefsRecordTests(SourceFixture):
+    V1 = "modops.autopilot-ini-seed.v1"
+    V2 = "modops.autopilot-ini-seed.v2"
+    S1, S2 = "game:Skyrim_Default.ini", "game:Skyrim_Default.ini+my_games:SkyrimPrefs.ini"
+
+    def rows(self, names=("Skyrim.ini", "SkyrimCustom.ini", "SkyrimPrefs.ini"), custom=b""):
+        bodies = {"Skyrim.ini": S34N_INI, "SkyrimCustom.ini": custom, "SkyrimPrefs.ini": S5A_PREFS}
+        return [{"name": n, "source": n, "bytes": len(bodies[n]), "sha256": ap.digest(bodies[n])} for n in names]
+
+    def record(self, schema, source, rows, reason=None):
+        return ap.canonical({"schema": schema, "source": source, "ini_files": rows, "not_seeded": reason})
+
+    def test_v1_is_accepted_unchanged_and_v2_is_accepted(self):
+        v1 = self.record(self.V1, self.S1, self.rows(("Skyrim.ini", "SkyrimCustom.ini")))
+        self.assertEqual(ap.ini_seed_record(v1)["schema"], self.V1)
+        v2 = self.record(self.V2, self.S2, self.rows())
+        self.assertEqual(ap.ini_seed_record(v2)["schema"], self.V2)
+        empty = self.record(self.V2, self.S2, [], "PREFS_ABSENT")
+        self.assertEqual(ap.ini_seed_record(empty)["not_seeded"], "PREFS_ABSENT")
+        for reason in ("ABSENT", "NOT_PLAIN", "TOO_LARGE", "UNREADABLE", "INI_UNREADABLE", "LISTS_INCOMPLETE", "PREFS_UNRESOLVED",
+                       "PREFS_NOT_PLAIN", "PREFS_TOO_LARGE", "PREFS_UNREADABLE"):
+            self.assertEqual(ap.ini_seed_record(self.record(self.V2, self.S2, [], reason))["not_seeded"], reason)
+        self.assertEqual(ap.ini_seed_record(self.record(self.V2, self.S2, self.rows(custom=b"")))["not_seeded"], None)
+        big = self.rows()
+        big[2].update(bytes=0, sha256=ap.digest(b""))
+        self.assertEqual(ap.ini_seed_record(self.record(self.V2, self.S2, big))["ini_files"][2]["bytes"], 0)  # a prefs row of 0 bytes
+        big[2].update(bytes=(1 << 20) + 1)
+        self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.ini_seed_record(self.record(self.V2, self.S2, big)))
+
+    def test_refused_shapes(self):
+        cases = {
+            "v2 with two rows": self.record(self.V2, self.S2, self.rows(("Skyrim.ini", "SkyrimCustom.ini"))),
+            "v2 in draft 1's order": self.record(self.V2, self.S2, self.rows(("Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"))),
+            "v2 with a non-empty SkyrimCustom.ini": self.record(self.V2, self.S2, self.rows(custom=b"[General]\n")),
+            "a PREFS_ reason in v1": self.record(self.V1, self.S1, [], "PREFS_ABSENT"),
+            "v1 with three rows": self.record(self.V1, self.S1, self.rows()),
+            "v1 schema with the v2 source": self.record(self.V1, self.S2, self.rows(("Skyrim.ini", "SkyrimCustom.ini"))),
+            "v2 schema with the v1 source": self.record(self.V2, self.S1, self.rows()),
+            "v2 with an unknown reason": self.record(self.V2, self.S2, [], "PREFS_OTHER"),
+            "v2 reason with rows": self.record(self.V2, self.S2, self.rows(), "PREFS_ABSENT"),
+        }
+        for label, raw in cases.items():
+            with self.subTest(label):
+                self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.ini_seed_record(raw))
+
+    def test_the_report_text_for_v1_and_v2_and_the_prefs_gaps(self):
+        old = "MO2 copies the owner's global SkyrimPrefs.ini at first open"
+        new = "SkyrimPrefs.ini is a byte copy of the owner's global SkyrimPrefs.ini, taken at install"
+        for i, (schema, source, names) in enumerate(((self.V1, self.S1, ("Skyrim.ini", "SkyrimCustom.ini")),
+                                                     (self.V2, self.S2, ("Skyrim.ini", "SkyrimCustom.ini", "SkyrimPrefs.ini")))):
+            rel = f"stages/{i + 1:05d}-install/ini-seed.json"
+            self.store.json(rel, json.loads(self.record(schema, source, self.rows(names))), "install")
+            run = {"files": [self.store.record(rel)], "outcomes": [], "ledger": None, "counters": {},
+                   "self_sha256": "a" * 64, "inputs": {}, "policy_sha256": "b" * 64, "consent_sha256": "c" * 64, "active": None}
+            doc = ap.TerminalReport.project(run, self.store, {"terminal": "AUDIT_FINDINGS", "code": "AUDIT_FINDINGS"}, [])
+            text = ap.TerminalReport.render(doc).decode("utf-8")
+            with self.subTest(schema=schema):
+                self.assertIn(old if schema == self.V1 else new, text)
+                self.assertNotIn(new if schema == self.V1 else old, text)
+        for i, reason in enumerate(("PREFS_ABSENT", "PREFS_NOT_PLAIN", "PREFS_TOO_LARGE", "PREFS_UNREADABLE", "PREFS_UNRESOLVED")):
+            rel = f"stages/{i + 10:05d}-install/ini-seed.json"
+            self.store.json(rel, json.loads(self.record(self.V2, self.S2, [], reason)), "install")
+            run = {"files": [self.store.record(rel)], "outcomes": [], "ledger": None, "counters": {},
+                   "self_sha256": "a" * 64, "inputs": {}, "policy_sha256": "b" * 64, "consent_sha256": "c" * 64, "active": None}
+            report = ap.TerminalReport.project(run, self.store, {"terminal": "AUDIT_FINDINGS", "code": "AUDIT_FINDINGS"}, [])
+            self.assertIn("TRIAL_INI_NOT_SEEDED:" + reason, report["gaps"])
+
 
 
 # S6b: fast synthetic budget/contract checks; exactly one full flagged run.

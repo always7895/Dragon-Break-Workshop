@@ -1966,6 +1966,7 @@ class ObservedFixture(apt.ProtectionFixture):
         self.documents = self.root / "documents"
         self.games = self.documents / "My Games" / "Skyrim Special Edition"
         self.games.mkdir(parents=True)
+        (self.games / "SkyrimPrefs.ini").write_bytes(apt.S5A_PREFS)  # S5a-PREFS: the trial seed copies the owner's global prefs
         self.game_root = self.game_data.parent
         (self.game_root / "skse64_loader.exe").write_bytes(b"skse")
         self.rule_doc = self.toolkit / "docs" / "development" / "dedicated-instance-exemption.md"

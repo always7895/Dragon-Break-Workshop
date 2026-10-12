@@ -3126,18 +3126,25 @@ def plan_downloads(artifacts, candidates, requirements, policy, captured_on, run
             "plan": plan, "plan_path": prefix + "/plan.json", "outcome": outcome}
 
 
-INI_SEED_SCHEMA = "modops.autopilot-ini-seed.v1"
-INI_SEED_SOURCE = "game:Skyrim_Default.ini"
-INI_SEED_REASONS = frozenset({"ABSENT", "NOT_PLAIN", "TOO_LARGE", "UNREADABLE", "INI_UNREADABLE", "LISTS_INCOMPLETE"})
+INI_SEED_SCHEMA_V1 = "modops.autopilot-ini-seed.v1"
+INI_SEED_SCHEMA = "modops.autopilot-ini-seed.v2"
+INI_SEED_SOURCE_V1 = "game:Skyrim_Default.ini"
+INI_SEED_SOURCE = "game:Skyrim_Default.ini+my_games:SkyrimPrefs.ini"
+INI_SEED_NAMES = ("Skyrim.ini", "SkyrimCustom.ini", "SkyrimPrefs.ini")
+INI_SEED_REASONS_V1 = frozenset({"ABSENT", "NOT_PLAIN", "TOO_LARGE", "UNREADABLE", "INI_UNREADABLE", "LISTS_INCOMPLETE"})
+INI_SEED_REASONS = INI_SEED_REASONS_V1 | frozenset(
+    {"PREFS_ABSENT", "PREFS_NOT_PLAIN", "PREFS_TOO_LARGE", "PREFS_UNREADABLE", "PREFS_UNRESOLVED"})
 
 
-def read_trial_ini(game):
-    """Read only the game default, once and bounded; never look up a global/profile INI."""
-    if game is None:
-        return None, "ABSENT"
+def _plain_ini_bytes(source, *, strict=False):
+    """One bounded, identity-checked read of a plain single-link INI: (data, None) or (None, reason).
+
+    `strict` (read_trial_prefs only): once the first lstat has succeeded, a vanished file or growth past the limit is UNREADABLE, not
+    ABSENT or TOO_LARGE; those two stay the verdicts of the first lstat alone."""
+    seen = False
     try:
-        source = checked_path(game) / "Skyrim_Default.ini"
         st = source.lstat()
+        seen = True
         if api._acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
             return None, "NOT_PLAIN"
         if st.st_size > api.NI_INI_LIMIT:
@@ -3151,15 +3158,33 @@ def read_trial_ini(game):
                 return None, "UNREADABLE"
             data = stream.read(api.NI_INI_LIMIT + 1)
             if len(data) > api.NI_INI_LIMIT:
-                return None, "TOO_LARGE"
+                return None, "UNREADABLE" if strict else "TOO_LARGE"
             if identity(os.fstat(stream.fileno())) != identity(st) or identity(source.lstat()) != identity(st) or len(data) != st.st_size:
                 return None, "UNREADABLE"
+    except FileNotFoundError:
+        return None, "UNREADABLE" if strict and seen else "ABSENT"
+    except (Stop, api.ModopsError):
+        return None, "NOT_PLAIN"
+    except OSError:
+        return None, "UNREADABLE"
+    return data, None
+
+
+def read_trial_ini(game):
+    """Read only the game default, once and bounded; never look up a profile INI (the global SkyrimPrefs.ini is read only by read_trial_prefs)."""
+    if game is None:
+        return None, "ABSENT"
+    try:
+        source = checked_path(game) / "Skyrim_Default.ini"
     except FileNotFoundError:
         return None, "ABSENT"
     except (Stop, api.ModopsError):
         return None, "NOT_PLAIN"
     except OSError:
         return None, "UNREADABLE"
+    data, reason = _plain_ini_bytes(source)
+    if reason is not None:
+        return None, reason
     layer = api.toolkit_sibling("container_layer")
     try:
         complete = layer.parse_ini_lists(data, None, api.ni_key)["complete"]
@@ -3168,22 +3193,77 @@ def read_trial_ini(game):
     return (data, None) if complete else (None, "LISTS_INCOMPLETE")
 
 
+def _one_entry(parent, name):
+    """DirEntry metadata (never following a link) of the exactly one entry of `parent` named `name`; FileNotFoundError when none."""
+    found = None
+    with os.scandir(str(parent)) as entries:
+        for i, entry in enumerate(entries):
+            if i >= 200000:
+                raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+            if os.path.normcase(entry.name) == os.path.normcase(name):
+                if found is not None:
+                    raise Stop("AUTOPILOT_PATH_UNSAFE")
+                found = entry.stat(follow_symlinks=False)
+    if found is None:
+        raise FileNotFoundError(str(Path(parent) / name))
+    return found
+
+
+def _prefs_unsafe(st, *, directory):
+    """True unless the metadata is a plain folder/file: no link, no reparse bit, no cloud bit (no resident-cloud exception)."""
+    return bool(stat.S_ISLNK(st.st_mode) or api._acq_is_link(st)
+                or getattr(st, "st_file_attributes", 0) & (0x400 | api.QA_CLOUD_ATTRIBUTES)
+                or not (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)))
+
+
+def read_trial_prefs(my_games):
+    """Read the owner's global My Games SkyrimPrefs.ini once and bounded: (data, None) or (None, ABSENT|NOT_PLAIN|TOO_LARGE|UNREADABLE).
+
+    Every check runs before the file is opened. Nothing here resolves a path through links: the ancestry is walked root down from
+    directory metadata, so a redirected Documents folder is never contacted by this function (preflight's own resolution is a
+    disclosed, separate limit). Only the folder name 'Skyrim Special Edition' is supported."""
+    try:
+        path = Path(api.qa_full_path(str(my_games)))
+        for node in reversed((path, *path.parents)):
+            st = os.lstat(str(node)) if node == node.parent else _one_entry(node.parent, node.name)
+            if _prefs_unsafe(st, directory=True):
+                return None, "NOT_PLAIN"
+        if api.qa_plain_problem(path / "SkyrimPrefs.ini") is not None:
+            return None, "NOT_PLAIN"
+        if _prefs_unsafe(_one_entry(path, "SkyrimPrefs.ini"), directory=False):
+            return None, "NOT_PLAIN"
+    except ValueError:
+        return None, "NOT_PLAIN"
+    except FileNotFoundError:
+        return None, "ABSENT"
+    except (Stop, api.ModopsError):
+        return None, "NOT_PLAIN"
+    except OSError:
+        return None, "UNREADABLE"
+    return _plain_ini_bytes(path / "SkyrimPrefs.ini", strict=True)
+
+
 def ini_seed_record(raw):
-    """Closed, path-free provenance record; artifact bytes remain separately bound."""
+    """Closed, path-free provenance record (v1: two rows, v2: three rows); artifact bytes remain separately bound."""
     doc = _decode(raw)
-    if (not isinstance(doc, dict) or set(doc) != {"schema", "source", "ini_files", "not_seeded"}
-            or doc["schema"] != INI_SEED_SCHEMA or doc["source"] != INI_SEED_SOURCE):
+    if not isinstance(doc, dict) or set(doc) != {"schema", "source", "ini_files", "not_seeded"}:
+        raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+    if doc["schema"] == INI_SEED_SCHEMA_V1 and doc["source"] == INI_SEED_SOURCE_V1:
+        names, reasons = INI_SEED_NAMES[:2], INI_SEED_REASONS_V1
+    elif doc["schema"] == INI_SEED_SCHEMA and doc["source"] == INI_SEED_SOURCE:
+        names, reasons = INI_SEED_NAMES, INI_SEED_REASONS
+    else:
         raise Stop("AUTOPILOT_EVIDENCE_INVALID")
     rows, reason = doc["ini_files"], doc["not_seeded"]
     if reason is not None:
-        if not isinstance(reason, str) or reason not in INI_SEED_REASONS or rows != []:
+        if not isinstance(reason, str) or reason not in reasons or rows != []:
             raise Stop("AUTOPILOT_EVIDENCE_INVALID")
-    elif (not isinstance(rows, list) or len(rows) != 2
+    elif (not isinstance(rows, list) or len(rows) != len(names)
           or any(not isinstance(row, dict) or set(row) != {"name", "source", "bytes", "sha256"}
                  or row["name"] != name or row["source"] != name
                  or type(row["bytes"]) is not int or not 0 <= row["bytes"] <= api.NI_INI_LIMIT
                  or not api.toolkit_sibling("autonomy")._hex(row["sha256"])
-                 for row, name in zip(rows, ("Skyrim.ini", "SkyrimCustom.ini")))
+                 for row, name in zip(rows, names))
           or rows[1]["bytes"] != 0 or rows[1]["sha256"] != digest(b"")):
         raise Stop("AUTOPILOT_EVIDENCE_INVALID")
     return doc
@@ -3196,7 +3276,7 @@ class TrialStages:
     guards. Each method takes a NEW attempt-scoped prefix; no listed output is
     overwritten. The installer alone owns its transaction, lock and rollback.
     """
-    def __init__(self, artifacts, plan_rel, hardware_rel, target, trial, policy, *, before_mutation, owner_active, game=None):
+    def __init__(self, artifacts, plan_rel, hardware_rel, target, trial, policy, *, before_mutation, owner_active, game=None, my_games=None):
         if not callable(before_mutation) or not callable(owner_active):
             raise Stop("AUTOPILOT_GUARD_MISSING")
         self.a, self.before_mutation, self.owner_active = artifacts, before_mutation, owner_active
@@ -3214,7 +3294,7 @@ class TrialStages:
         self.paths["candidates"] = f"{parent}/catalogue.json"
         self.sources = f"{parent}/sources"
         self.trial, self.install_exit_five = trial, False
-        self.game, self.ini_seed_rel, self.launch_follows = game, None, False  # launch_follows: set by the driver of a run that asked for an observed launch (Table A)
+        self.game, self.my_games, self.ini_seed_rel, self.launch_follows = game, my_games, None, False  # launch_follows: set by the driver of a run that asked for an observed launch (Table A)
         self.plan, self.catalogue, self.rows = self.recheck()
         plan_sha = digest(artifacts.read(plan_rel))
         # Exact existing ni_verify_inputs identity algorithm, without invoking a
@@ -3372,9 +3452,17 @@ class TrialStages:
         if self.ini_seed_rel is None:
             game = self.game if self.game is not None else api.mo2_game_dir(self.target)
             data, reason = read_trial_ini(game)
+            try:  # resolved here, never in __init__; P19 probes the same expression
+                my_games = self.my_games if self.my_games is not None else api.qa_documents_dir() / "My Games" / "Skyrim Special Edition"
+            except ValueError:
+                prefs, prefs_reason = None, "UNRESOLVED"
+            else:
+                prefs, prefs_reason = read_trial_prefs(my_games)
+            if reason is None and prefs_reason is not None:
+                reason = "PREFS_" + prefs_reason
             rows = []
-            if reason is None:
-                for name, body in (("Skyrim.ini", data), ("SkyrimCustom.ini", b"")):
+            if reason is None:  # all or nothing: both reads are done before any file is written
+                for name, body in (("Skyrim.ini", data), ("SkyrimCustom.ini", b""), ("SkyrimPrefs.ini", prefs)):
                     self.a.put(f"{prefix}/ini/{name}", body, "install")
                     rows.append({"name": name, "source": name, "bytes": len(body), "sha256": digest(body)})
             rel = prefix + "/ini-seed.json"
@@ -4409,9 +4497,13 @@ class TerminalReport:
                  "Policy SHA256: " + doc["policy_sha256"], "Consent SHA256: " + doc["consent_sha256"],
                  "Counters: " + text(doc["counters"]), doc["accounting"], doc["next_action"],
                  "", "## Trial INI seed", text(doc["ini_seed"]),
-                 ("Skyrim.ini values (including language and display) are game defaults, not the owner's settings. "
-                  "SkyrimCustom.ini is empty. MO2 copies the owner's global SkyrimPrefs.ini at first open. "
-                  "The container-layer result holds only for the audited INI bytes."
+                 ((("Skyrim.ini values (including language and display) are game defaults, not the owner's settings. "
+                   "SkyrimPrefs.ini is a byte copy of the owner's global SkyrimPrefs.ini, taken at install. "
+                   "SkyrimCustom.ini is empty. The container-layer result holds only for the audited INI bytes.")
+                  if doc["ini_seed"]["schema"] == INI_SEED_SCHEMA else
+                  ("Skyrim.ini values (including language and display) are game defaults, not the owner's settings. "
+                   "SkyrimCustom.ini is empty. MO2 copies the owner's global SkyrimPrefs.ini at first open. "
+                   "The container-layer result holds only for the audited INI bytes."))
                   if doc["ini_seed"] and doc["ini_seed"]["not_seeded"] is None else "No game-default INI seed was recorded."),
                  "", "## Selected", *["    " + text(v) for v in doc["selected"]], "", "## Excluded archives",
                  *["    " + text(v) for v in doc["excluded_archives"]], "", "## Excluded candidates",

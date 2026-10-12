@@ -530,8 +530,9 @@ class RealTrialTests(apt.ProtectionFixture):
     def test_the_seeded_trial_binds_both_files_including_the_empty_skyrimcustom(self):
         receipt, report, _ = self.state()
         profile = self.profile_copy()
-        self.assertEqual([(e["name"], e["bytes"]) for e in receipt["profile"]["ini_files"]], [("Skyrim.ini", len(apt.S34N_INI)), ("SkyrimCustom.ini", 0)])
-        self.assertEqual(report["audit"]["profile"]["ini_files"], {"Skyrim.ini": "SEEDED_UNCHANGED", "SkyrimCustom.ini": "SEEDED_UNCHANGED"})
+        self.assertEqual([(e["name"], e["bytes"]) for e in receipt["profile"]["ini_files"]], [("Skyrim.ini", len(apt.S34N_INI)), ("SkyrimCustom.ini", 0), ("SkyrimPrefs.ini", len(apt.S5A_PREFS))])
+        self.assertEqual(report["audit"]["profile"]["ini_files"],
+                         {"Skyrim.ini": "SEEDED_UNCHANGED", "SkyrimCustom.ini": "SEEDED_UNCHANGED", "SkyrimPrefs.ini": "SEEDED_UNCHANGED"})
         self.assertIsNone(modops.seed_ini_launch_problem(receipt, report["audit"], profile))
         self.assertIsNone(modops.seed_ini_launch_problem(receipt, report["audit"], str(profile)))
         self.assertIsNone(modops.seed_ini_launch_problem(receipt, report["audit"], self.states["seeded"].profile))  # the profile as installed
@@ -662,7 +663,16 @@ class RealTrialTests(apt.ProtectionFixture):
                 self.assertEqual(modops.seed_ini_launch_problem(receipt, value, profile), "AUDIT_INVALID")
 
     def test_skyrimprefs_is_the_games_and_does_not_matter(self):
+        # Under the v2 seed the receipt already carries a SkyrimPrefs.ini row: a changed file never blocks the launch.
         receipt, report, _ = self.state()
+        self.assertIn("SkyrimPrefs.ini", [e["name"] for e in receipt["profile"]["ini_files"]])
+        report["audit"]["profile"]["ini_files"]["SkyrimPrefs.ini"] = "SEEDED_CHANGED"
+        profile = self.profile_copy()
+        (profile / "SkyrimPrefs.ini").write_bytes(b"the game rewrote me")
+        self.assertIsNone(modops.seed_ini_launch_problem(receipt, report["audit"], profile))
+        # The appended-row shape (a receipt without a seeded prefs row) stays covered.
+        receipt, report, _ = self.state()
+        receipt["profile"]["ini_files"] = [e for e in receipt["profile"]["ini_files"] if e["name"] != "SkyrimPrefs.ini"]
         prefs = {"name": "SkyrimPrefs.ini", "source": "SkyrimPrefs.ini", "bytes": 3, "sha256": "a" * 64}
         receipt["profile"]["ini_files"] = sorted([*receipt["profile"]["ini_files"], prefs], key=lambda e: e["name"])
         report["audit"]["profile"]["ini_files"]["SkyrimPrefs.ini"] = "SEEDED_CHANGED"
