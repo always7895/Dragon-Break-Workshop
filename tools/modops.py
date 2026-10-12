@@ -7653,16 +7653,20 @@ def _qa_nxm_entry(e) -> bool:
             or e["action"] not in ("WM_CLOSE", "none") or type(e["reason"]) is not str
             or not (e["reason"] in QA_NXM_REASONS or QA_NXM_ERROR_REASON.fullmatch(e["reason"]) is not None)):
         return False
+    stamps = {}  # every stamp that is set is a real date, for every entry (F-2c-1 a); a line without the creation it is judged against is not a record the producer writes
+    try:
+        for key in ("line_utc", "creation_utc"):
+            stamps[key] = None if log[key] is None else datetime.datetime.strptime(log[key], "%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError:
+        return False
+    if stamps["line_utc"] is not None and stamps["creation_utc"] is None:
+        return False
     if e["action"] == "WM_CLOSE":  # the one action needs every clause of 2.2: the file provably absent, a Qt class, no owner, a log line at or after the creation minus the skew
         if not (e["reason"] in ("matched", "grace_expired", "cleanup_pending") and app["nxmhandler_error"] == 2 and type(log["root_string"]) is str
-                and log["line_sha256"] is not None and log["line_utc"] is not None and log["creation_utc"] is not None
+                and log["line_sha256"] is not None and stamps["line_utc"] is not None and stamps["creation_utc"] is not None
                 and e["class"].startswith("Qt") and e["owner_hwnd"] == 0):
             return False
-        try:
-            line, created = (datetime.datetime.strptime(log[key], "%Y-%m-%dT%H:%M:%S.%fZ") for key in ("line_utc", "creation_utc"))
-        except ValueError:
-            return False
-        return (line - created).total_seconds() >= -QA_NXM_SKEW_SECONDS
+        return (stamps["line_utc"] - stamps["creation_utc"]).total_seconds() >= -QA_NXM_SKEW_SECONDS
     return e["reason"] not in ("matched", "grace_expired")
 
 

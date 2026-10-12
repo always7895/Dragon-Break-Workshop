@@ -7294,7 +7294,11 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
             return set(values)
 
         self.assertEqual(re.search(r'HONESTY = "([^"\\]*)";', source)[1], ap.TerminalReport.HONESTY)
-        self.assertEqual(strings("SUMMARY_CODES"), set(ap.SUMMARY_CODES))
+        # S5a-4c: Table C row C-4 added RUNTIME_CLOSURE_UNOBSERVED to the Python list. The launcher mirror is S5a-5; when it lands, the launcher's list equals the whole
+        # Python list again and this assertion refuses until the pending set is deleted.
+        pending = {"RUNTIME_CLOSURE_UNOBSERVED"}
+        self.assertLessEqual(pending, set(ap.SUMMARY_CODES))
+        self.assertEqual(strings("SUMMARY_CODES"), set(ap.SUMMARY_CODES) - pending)
         self.assertEqual(strings("CAP_BOUNDS"), set(ap.CAP_BOUNDS))
         self.assertEqual(strings("SUMMARY_COUNTERS"), set(ap.SUMMARY_COUNTERS))
         # Spend.TryRead maps keys to constructor positions through this array's order.
@@ -7374,6 +7378,10 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         for key, pair in mapping.items():
             self.assertTrue(all(pair), key)
             self.assertFalse(any(term in text for text in pair for term in ("up to date", "success", "已是最新")), key)
+        # S5a-4c (LAUNCH-10): the census extends to the disclosure strings of the report of a run that asked for a launch (they carry "never PASS" and "not verified" as denials)
+        for text in (ap.RUNTIME_DISCLOSURE, ap.RUNTIME_DISCLOSURE_SIGNALS, ap.RUNTIME_DISCLOSURE_NXM, ap.RESTORE_PENDING_GUIDANCE, ap.RESTORE_UNKNOWN_GUIDANCE,
+                     ap.RESTORE_NOT_VERIFIED_GUIDANCE):  # repair 1: and to the three fixed guidance texts of the report's next action
+            self.assertFalse(any(term in text for term in ("up to date", "success", "已是最新")), text)
         for name in ("AutopilotRun.cs", "AutopilotPage.cs", "MainForm.cs"):
             source = (launcher / name).read_text(encoding="utf-8")
             for key in re.findall(r'Lang\.[TF]\("(ap\.[^"]+)"', source):

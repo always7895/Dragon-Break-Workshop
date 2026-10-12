@@ -515,7 +515,7 @@ RUNTIME_CODES = frozenset({code for _, code, _ in RUNTIME_ROWS.values()}) | froz
     "RUNTIME_SNAPSHOT_LIMIT", "RUNTIME_MARKER_INVALID", "RUNTIME_PLAN_INVALID", "RUNTIME_TRIAL_LIMIT", "RUNTIME_TRIAL_UNSAFE", "RUNTIME_CENSUS_LIMIT",
     "RUNTIME_RECOVERY_GUARD_UNAVAILABLE", "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_CRASH", "RUNTIME_STEAM_IN_JOB", "RUNTIME_MEMBERSHIP_UNKNOWN",
     "RUNTIME_PROCESSES_REMAINING", "RUNTIME_SIGNAL_UNQUALIFIED", "RUNTIME_TRIAL_PROFILE_CHANGED", "RUNTIME_VERDICT_INCOMPLETE", "RUNTIME_OWNER_INTERFERED",
-    "RUNTIME_REGRESSION", "RUNTIME_INPUTS_INVALID"})
+    "RUNTIME_REGRESSION", "RUNTIME_INPUTS_INVALID", "RUNTIME_CLOSURE_UNOBSERVED"})  # the last one is Table C row C-4 (S5a-4c); S5a-5 mirrors it in the launcher's SUMMARY_CODES
 # The codes that raise the launcher's alarm (S5a-5 reads this list); a safety fact has its own alarm.
 RUNTIME_ALARM_CODES = frozenset({"RUNTIME_CRASH", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_OUTSIDE_WRITE",
                                  "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB"})
@@ -562,6 +562,185 @@ def runtime_facts(value):
     if (not isinstance(value, dict) or set(value) != {"stop_seen", "owner_seen", "deadline_exceeded"} or any(type(v) is not bool for v in value.values())):
         raise ValueError("runtime facts")
     return value
+
+
+# ---------------------------------------------------------------- S5a-4c: the runtime projection, the disclosure strings, TerminalReport v2 and summary v4 (OFF)
+# The strings are byte-exact from PLAN-S5a-R4 (ASTRA-13, second part). RUNTIME_DISCLOSURE is common to every report of a run that asked for a launch; the signals statement
+# is appended only where validated evidence derives TRIAL_CODE_SIGNALS_ONLY, and the nxm sentence (PLAN-S5a-NXM-1 2.6) only beside it. A failed or unstarted run reports its
+# actual observations through runtime, runtime_reason and runtime_evidence.
+RUNTIME_DISCLOSURE = "Code-signal observation requested; no System-One or pilots; not runtime QA, never PASS, not FINAL_ACCEPT."
+RUNTIME_DISCLOSURE_SIGNALS = ("The game process stayed up for the observation window with no exit, crash log, crash dump or dialog. "
+                              "The main menu is not verified. No screenshots were taken.")
+RUNTIME_DISCLOSURE_NXM = "MO2's known nxm-registration startup box was closed once."
+SUMMARY_V4 = "modops.autopilot-summary.v4"  # a single observed run: the v2 keys plus runtime_reason, never a series member
+REPORT_V2 = "modops.autopilot-report.v2"  # a run that asked for a launch (run schema v3)
+RUNTIME_STATES = ("NOT_RUN", "DEFERRED", "CODE_SIGNALS_ONLY", "STOPPED", "RESTORE_PENDING", "RESTORE_FAILED")
+RUNTIME_REASONS = {  # runtime_reason -> the runtime states it may accompany; closed, each name at most 64 characters
+    "NOT_REACHED": ("NOT_RUN",), "TABLE_P_REFUSED": ("NOT_RUN",), "PREPARE_REFUSED": ("NOT_RUN",), "REFUSED_BEFORE_LAUNCH": ("NOT_RUN",),
+    "OWNER_ACTIVE": ("DEFERRED",), "STEAM_NOT_RUNNING": ("DEFERRED",), "SESSION_LOCKED": ("DEFERRED",), "JOB_BUSY": ("DEFERRED",), "OWNER_INTERFERED": ("DEFERRED",),
+    "CODE_SIGNALS_ONLY": ("CODE_SIGNALS_ONLY",),
+    "STOPPED": ("STOPPED",), "STOPPED_AFTER_LAUNCH": ("STOPPED",), "CAP_REACHED": ("STOPPED",), "CAP_REACHED_AFTER_LAUNCH": ("STOPPED",), "OBSERVATION_REFUSED": ("STOPPED",),
+    "MARKER_RETAINED": ("RESTORE_PENDING",), "MARKER_STATE_UNKNOWN": ("RESTORE_PENDING",),
+    "RESTORE_FAILED": ("RESTORE_FAILED",), "RESTORE_NOT_VERIFIED": ("RESTORE_FAILED",),
+    "CLOSURE_UNOBSERVED": ("CODE_SIGNALS_ONLY", "DEFERRED", "STOPPED"), "CLOSURE_FAILED": ("CODE_SIGNALS_ONLY", "DEFERRED", "STOPPED"),
+}
+RUNTIME_EVIDENCE_NAMES = {"preflight/runtime-refusal": "refusal", "runtime/runtime-reason": "reason", "runtime/launch/evidence-manifest": "manifest",
+                          "runtime/native-outcome": "native_outcome", "runtime/native-close": "native_close", "runtime/restore-record": "restore_record",
+                          "runtime/runtime-outcome": "runtime_outcome", "runtime/table-f": "table_f", "runtime-feedback/feedback": "feedback",
+                          "runtime-prepare/runtime-reason": "prepare_reason", "runtime-feedback/runtime-reason": "feedback_reason"}  # listed file -> the report's runtime_evidence key
+RUNTIME_EVIDENCE_RE = re.compile(r"stages/[0-9]{5}-(" + "|".join(re.escape(name) for name in RUNTIME_EVIDENCE_NAMES) + r")\.json")
+RUNTIME_DEFER_REASONS = {"RUNTIME_OWNER_ACTIVE": "OWNER_ACTIVE", "STEAM_NOT_RUNNING": "STEAM_NOT_RUNNING", "RUNTIME_SESSION_LOCKED": "SESSION_LOCKED",
+                         "RUNTIME_JOB_BUSY": "JOB_BUSY", "RUNTIME_OWNER_INTERFERED": "OWNER_INTERFERED"}
+
+
+def runtime_launched(run):
+    """The journal context `launched` of Table C (S5a-4c): a runtime row exists, whatever it recorded (the stage was dispatched)."""
+    return any(row["stage"] == "runtime" for row in run["outcomes"])
+
+
+def runtime_disclosure(signals, nxm_closed):
+    """The disclosure text of a report of a run that asked for a launch: the common statement, and only for validated TRIAL_CODE_SIGNALS_ONLY the signals statement
+    (with the nxm sentence when MO2's known startup box was closed once)."""
+    if not signals:
+        return RUNTIME_DISCLOSURE
+    return RUNTIME_DISCLOSURE + " " + RUNTIME_DISCLOSURE_SIGNALS + (" " + RUNTIME_DISCLOSURE_NXM if nxm_closed else "")
+
+
+def runtime_signals_problem(run, store):
+    """Table C row C-1: None when the run's last three rows are runtime-prepare, runtime and a runtime-feedback row of TRIAL_CODE_SIGNALS_ONLY and each row's evidence
+    re-derives exactly that row (the closed read-back of internal_outcome); else the fixed code of the first defect. A terminal nobody derived is never trusted."""
+    rows = run["outcomes"]
+    if run["schema"] != RUN_SCHEMA_V3 or len(rows) < 3:
+        return "ROWS"
+    if [(r["stage"], r["terminal"]) for r in rows[-3:]] != [("runtime-prepare", None), ("runtime", None), ("runtime-feedback", "TRIAL_CODE_SIGNALS_ONLY")]:
+        return "ROWS"
+    for row in rows[-3:]:
+        try:
+            out = internal_outcome(store, row["stage"], row["evidence"], run["schema"])
+        except (Stop, ValueError, KeyError, TypeError, OSError, api.ModopsError):
+            return "EVIDENCE"
+        if any(out[key] != row[key] for key in ("exit", "code", "terminal", "report_sha256", "classification")):
+            return "EVIDENCE"
+    return None
+
+
+def runtime_nxm_closed(run, store):
+    """PLAN-S5a-NXM-1 2.6: True when the launch's result.json (the listed copy of the producer's file, bound by its manifest) passes the automated reader and its nxm_box has
+    an entry that was closed and ended `matched` (action WM_CLOSE, reason matched: a close past its grace or still pending at cleanup is an unresolved box, NXM-1 2.3).
+    What the reader refuses (api.ModopsError), and every run without a runtime outcome row, is False: no sentence is claimed beyond what was validated. A Stop of the
+    store (an unlisted or changed file) or an unparsable listed document is not the reader's refusal but an integrity failure, and propagates as it does everywhere else
+    in the report build."""
+    row = next((r for r in run["outcomes"] if r["stage"] == "runtime"), None)
+    if row is None or not row["evidence"]:
+        return False
+    try:
+        result = _decode(store.read(row["evidence"].rsplit("/", 1)[0] + "/launch/result.json"))
+        api.tf_result_automated_check(result)
+    except api.ModopsError:
+        return False
+    box = result.get("nxm_box")
+    return type(box) is dict and any(entry["action"] == "WM_CLOSE" and entry["reason"] == "matched" for entry in box["entries"])
+
+
+def recorded_runtime(run, store):
+    """(runtime, runtime_reason, restored) the journal itself records for a run v3, from its stage rows (the first row of a stage is its row: no stage repeats, there is no
+    resume). `restored` is True when a verified restore removed the pending marker. An active intent of a runtime stage is a launch in progress or interrupted: the marker may
+    exist, and nothing is claimed beyond that."""
+    rows = {}
+    for row in run["outcomes"]:
+        rows.setdefault(row["stage"], row)
+    active = run["active"]["stage"] if run.get("active") else None
+    prepare, launch, feedback = rows.get("runtime-prepare"), rows.get("runtime"), rows.get("runtime-feedback")
+    if active == "runtime":
+        return "RESTORE_PENDING", "MARKER_STATE_UNKNOWN", False
+    if active == "runtime-feedback":
+        return "STOPPED", "OBSERVATION_REFUSED", True
+    if launch is None:
+        if prepare is not None and prepare["terminal"] == "DEFER" and prepare["code"] in RUNTIME_DEFER_REASONS:
+            return "DEFERRED", RUNTIME_DEFER_REASONS[prepare["code"]], False
+        if prepare is not None and prepare["terminal"] is not None:
+            return "NOT_RUN", "PREPARE_REFUSED", False
+        first = rows.get("preflight")
+        if first is not None and first["terminal"] is not None and first["evidence"] == f"stages/{first['sequence']:05d}-preflight/{RUNTIME_REFUSAL_NAME}":
+            return "NOT_RUN", "TABLE_P_REFUSED", False
+        return "NOT_RUN", "NOT_REACHED", False
+    terminal, code, evidence = launch["terminal"], launch["code"], launch["evidence"] or ""
+    if terminal is None:  # LAUNCH_RECORDED: a clean launch row, restored and verified; the feedback row says what the observation came to
+        if feedback is None:
+            return "STOPPED", "OBSERVATION_REFUSED", True
+        if (feedback["terminal"], feedback["code"]) == ("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY"):
+            return "CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY", True
+        if (feedback["terminal"], feedback["code"]) == ("DEFER", "RUNTIME_OWNER_INTERFERED"):
+            return "DEFERRED", "OWNER_INTERFERED", True
+        if feedback["terminal"] in ("STOPPED", "CAP_REACHED"):
+            return "STOPPED", feedback["terminal"] + "_AFTER_LAUNCH", True
+        return "STOPPED", "OBSERVATION_REFUSED", True
+    if evidence.endswith("/runtime-outcome.json"):  # written once the marker exists: its disposition says whether the instance was restored
+        try:
+            doc = _decode(store.read(evidence))
+            disposition = doc["marker_disposition"] if runtime_outcome_problem(doc) is None else None
+        except (Stop, ValueError, KeyError, TypeError, OSError):
+            disposition = None
+        if disposition == "RETAINED":
+            return ("RESTORE_FAILED", "RESTORE_FAILED", False) if terminal == "ROLLBACK_FAILED" else ("RESTORE_PENDING", "MARKER_RETAINED", False)
+        if disposition != "REMOVED_AFTER_VERIFIED_RESTORE":
+            return "RESTORE_PENDING", "MARKER_STATE_UNKNOWN", False
+        if terminal == "DEFER" and code in RUNTIME_DEFER_REASONS:  # a clean not-started refusal (R7, R8), restored
+            return "DEFERRED", RUNTIME_DEFER_REASONS[code], True
+        if terminal in ("STOPPED", "CAP_REACHED"):  # section 4.6 merged over such a refusal
+            return "STOPPED", terminal, True
+        return "RESTORE_FAILED", "RESTORE_NOT_VERIFIED", True  # R6, or a row that called itself clean: the restore does not hold
+    # A terminal row without its outcome document. What the row can prove about the marker (S5a-4c repair 1): the five runtime defer codes are raised only
+    # before the marker (after it only finish() records a DEFER, and it binds the outcome document first), so DEFER with one of them is a refusal before the marker.
+    if terminal == "DEFER" and code in RUNTIME_DEFER_REASONS:
+        return "DEFERRED", RUNTIME_DEFER_REASONS[code], False
+    # STOPPED and CAP_REACHED are true after a launch as well (the reserved writer's budget inside finish(), where the marker may already be gone): the state says only that.
+    if terminal in ("STOPPED", "CAP_REACHED"):
+        return "STOPPED", terminal, False
+    # Every other terminal that is not a failure (TOOL_MISSING, AUTONOMY_DISABLED = DG2, a DEFER of the guards) is raised before the marker: guard mode raises failures only.
+    # A closure that finds a pending marker beside any such terminal ends HARD_STOP AUTOPILOT_LAUNCH_RESTORE_PENDING (C-3).
+    if terminal not in FINAL_FAILURES:
+        return "NOT_RUN", "REFUSED_BEFORE_LAUNCH", False
+    # A failure is "not run" only when the row proves it ended before the marker: its own reason document (reason() writes it before write_marker only). Everything else,
+    # including AUTOPILOT_SAFETY_FACT, AUTOPILOT_EVIDENCE_INVALID and AUTOPILOT_STAGE_EXCEPTION, may have left the marker without its outcome document: fail closed.
+    if evidence == f"stages/{launch['sequence']:05d}-runtime/runtime-reason.json":
+        return "NOT_RUN", "REFUSED_BEFORE_LAUNCH", False
+    return "RESTORE_PENDING", "MARKER_STATE_UNKNOWN", False
+
+
+def closure_runtime(state, reason, restored, final):
+    """(runtime, runtime_reason) beside a result the CLOSURE made (it differs from the journal's last row): a pending marker beside a recorded non-failure keeps it pending
+    (C-3), STOP and the deadline merge over a clean row (C-5), a restore that does not hold is a failed restore (ASTRA-11), and any other closure failure over a restored
+    clean launch (a recorded STOPPED or CAP_REACHED included) keeps the recorded state with the closure named as the reason."""
+    terminal, code = final["terminal"], final["code"]
+    ran = state == "CODE_SIGNALS_ONLY" or reason == "OWNER_INTERFERED" or reason.endswith("_AFTER_LAUNCH")
+    if code == "AUTOPILOT_LAUNCH_RESTORE_PENDING":  # C-3: a pending marker exists beside a recorded non-failure; the closure never removes it (ASTRA-5)
+        return "RESTORE_PENDING", "MARKER_RETAINED"
+    if terminal in ("STOPPED", "CAP_REACHED") and code == terminal:
+        return ("STOPPED", terminal + ("_AFTER_LAUNCH" if ran else "")) if state in ("CODE_SIGNALS_ONLY", "DEFERRED", "STOPPED") else (state, reason)
+    if code == "AUTOPILOT_TARGET_CHANGED" and restored:
+        return "RESTORE_FAILED", "RESTORE_NOT_VERIFIED"
+    # a restored launch whose recorded state is a clean one (a recorded STOPPED or CAP_REACHED included, not a refused observation) keeps it, with the closure as the reason
+    held = state in ("CODE_SIGNALS_ONLY", "DEFERRED") or state == "STOPPED" and reason != "OBSERVATION_REFUSED"
+    if terminal in FINAL_FAILURES and restored and held:
+        return state, "CLOSURE_UNOBSERVED" if code == "RUNTIME_CLOSURE_UNOBSERVED" else "CLOSURE_FAILED"
+    return state, reason
+
+
+def runtime_projection(run, store, final=None):
+    """The runtime fields of a result (S5a-4c): {"runtime": "NOT_RUN"} for a run v1 or v2, and for a run v3 runtime and runtime_reason as the journal records them
+    (recorded_runtime), a recorded TRIAL_CODE_SIGNALS_ONLY only when its rows re-derive it (C-1), and with `final` (the closure's result) the state beside a result the closure
+    changed. Pure on the run state and the listed bytes."""
+    if run["schema"] != RUN_SCHEMA_V3:
+        return {"runtime": "NOT_RUN"}
+    state, reason, restored = recorded_runtime(run, store)
+    if state == "CODE_SIGNALS_ONLY" and runtime_signals_problem(run, store) is not None:
+        state, reason = "STOPPED", "OBSERVATION_REFUSED"
+    if final is not None and run["outcomes"]:
+        prior = RunClosure.outcome(run["outcomes"][-1])
+        if (final["terminal"], final["code"]) != (prior["terminal"], prior["code"]):
+            state, reason = closure_runtime(state, reason, restored, final)
+    return {"runtime": state, "runtime_reason": reason}
 
 
 SUMMARY_COUNTERS = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
@@ -4397,10 +4576,35 @@ class TerminalReport:
             text += " " + TargetOwnership.LOCK_GUIDANCE
         return text
 
+    @staticmethod
+    def runtime_reference(store, rel, record):
+        """A listed runtime evidence file as report v2 names it (S5a-4c): its path, SHA256 and size, and for the refusal, the reason and the runtime outcome the closed fields of
+        the document, strictly validated (a document that fails its validator refuses the report: AUTOPILOT_EVIDENCE_INVALID)."""
+        reference, name = {"path": rel, "sha256": record["sha256"], "bytes": record["bytes"]}, rel.rsplit("/", 1)[1]
+        try:
+            if name in (RUNTIME_REFUSAL_NAME, "runtime-reason.json", "runtime-outcome.json"):
+                doc = _decode(store.read(rel))
+                if name == RUNTIME_REFUSAL_NAME:
+                    runtime_refusal_check(doc)
+                elif name == "runtime-reason.json":
+                    api.toolkit_sibling("autonomy_synth").obj(doc, ("schema", "row", "code", "reasons", "codes", "paths"))
+                    if (doc["schema"] != REASON_SCHEMA or not isinstance(doc["row"], str) or not isinstance(doc["code"], str)
+                            or any(not isinstance(doc[k], list) or any(not isinstance(v, str) for v in doc[k]) for k in ("reasons", "codes", "paths"))):
+                        raise ValueError("runtime reason")
+                else:
+                    if runtime_outcome_problem(doc) is not None:
+                        raise ValueError("runtime outcome")
+                    doc = {k: doc.get(k) for k in ("pre_restore", "marker_disposition", "facts", "alarm", "alarm_codes", "codes")}
+                reference["document"] = doc
+        except (ValueError, KeyError, TypeError):
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
+        return reference
+
     @classmethod
-    def project(cls, run, store, result, protections, *, interrupted=False, target_released=False):
+    def project(cls, run, store, result, protections, *, interrupted=False, target_released=False, final=None):
         archives, exclusions, selected, gaps, findings = {}, {}, [], {"QUALITY_UNASSESSED", "DEPENDENCIES_AUTHOR_DECLARED"}, []
         over_budget, ledger, stops, ini_seed = [], None, [], None
+        v3, evidence, audit_codes = run.get("schema") == RUN_SCHEMA_V3, dict.fromkeys(RUNTIME_EVIDENCE_NAMES.values()), []  # S5a-4c: report v2 only for a run that asked for a launch
         completed_gates = {row["evidence"] for row in run["outcomes"]
                            if row["stage"] == "gate" and row["terminal"] is None}
         gate_stops = {f"stages/{row['sequence']:05d}-gate": row["code"] for row in run["outcomes"]
@@ -4457,6 +4661,9 @@ class TerminalReport:
                 findings = copy.deepcopy(rep["findings"] + rep["human_actions"])
                 collect_gaps(rep.get("audit", {}))
                 gaps.update(row["code"] for row in rep["human_actions"])
+                audit_codes = sorted({row["code"] for row in rep["human_actions"]} & AUDIT_INCOMPLETE_CODES)
+            elif v3 and RUNTIME_EVIDENCE_RE.fullmatch(rel):
+                evidence[RUNTIME_EVIDENCE_NAMES[RUNTIME_EVIDENCE_RE.fullmatch(rel)[1]]] = cls.runtime_reference(store, rel, record)
         if run["ledger"] is not None:
             ledger = _decode(store.read(run["ledger"]["resolution"]))["ledger"]
             for row in ledger["entries"]:
@@ -4465,9 +4672,23 @@ class TerminalReport:
         preflights = [r["evidence"] for r in run["outcomes"] if r["stage"] == "preflight" and r["terminal"] is None]
         source = PreflightEvidence.read(store, preflights[0], run["schema"])["formal"]["source"] if preflights else None
         counters = copy.deepcopy(run["counters"])
-        return {"schema": cls.SCHEMA, "run_sha256": run["self_sha256"], "result": copy.deepcopy(result),
+        extra, runtime = {}, "NOT_RUN"
+        if v3:  # S5a-4c: the recorded runtime, its evidence, the audit state and the disclosure; the signals statement only for a validated TRIAL_CODE_SIGNALS_ONLY (ASTRA-13)
+            projected = runtime_projection(run, store, final)
+            runtime = projected["runtime"]
+            signals = result["terminal"] == "TRIAL_CODE_SIGNALS_ONLY"
+            if signals and (runtime, projected["runtime_reason"]) != ("CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY"):
+                raise Stop("AUTOPILOT_REPORT_INVALID")
+            audit = next((row for row in reversed(run["outcomes"]) if row["stage"] == "audit"), None)
+            state = ("NOT_AUDITED" if audit is None else {"TRIAL_INSTALLED_AUDITED": "PASS", "TRIAL_INSTALLED_AUDIT_INCOMPLETE": "INCOMPLETE",
+                                                          "AUDIT_FINDINGS": "BLOCKED"}.get(audit["code"], "FAILED"))
+            formal_observations = [{k: row[k] for k in ("sequence", "stage", "when", "status")} for row in run["protections"] if row["when"] in LAUNCH_PROTECT_WHEN]
+            extra = {"runtime_reason": projected["runtime_reason"], "runtime_evidence": dict(evidence, formal_observations=formal_observations),
+                     "runtime_disclosure": runtime_disclosure(signals, signals and runtime_nxm_closed(run, store)),
+                     "audit_state": {"state": state, "codes": audit_codes if state == "INCOMPLETE" else []}}
+        return {**extra, "schema": REPORT_V2 if v3 else cls.SCHEMA, "run_sha256": run["self_sha256"], "result": copy.deepcopy(result),
                 "finalization": cls.CONDITIONAL, "closure": RunClosure.NAME, "release_proof": RunClosure.RELEASE,
-                "runtime": "NOT_RUN", "honesty": cls.HONESTY, "downloads": cls.DOWNLOADS,
+                "runtime": runtime, "honesty": cls.HONESTY, "downloads": cls.DOWNLOADS,
                 "inputs": copy.deepcopy(run["inputs"]), "policy_sha256": run["policy_sha256"],
                 "consent_sha256": run["consent_sha256"], "counters": counters,
                 **({"series_spent": copy.deepcopy(run["series_spent"])} if "series_spent" in run else {}),
@@ -4477,7 +4698,8 @@ class TerminalReport:
                 "interrupted": interrupted, "next_action": cls.advice(result, interrupted=interrupted,
                     target_claim=not target_released and (
                         any(row["stage"] == "ownership" and row["terminal"] is None for row in run["outcomes"])
-                        or bool(run["active"] and run["active"]["stage"] == "ownership"))),
+                        or bool(run["active"] and run["active"]["stage"] == "ownership")))
+                + (" " + RESTORE_GUIDANCE[(runtime, extra["runtime_reason"])] if (runtime, extra.get("runtime_reason")) in RESTORE_GUIDANCE else ""),
                 "install_probe": "NOT_RUN", "formal_saves": copy.deepcopy(latest), "formal_baseline_source": source,
                 "protection_observations": copy.deepcopy(protections), "selected": sorted(selected),
                 "excluded_archives": [{"file": f, "sha256": sha, "code": code, "evidence": sorted(refs)}
@@ -4492,7 +4714,8 @@ class TerminalReport:
         # JSON quoting keeps filenames/codes from becoming executable Markdown/HTML.
         text = lambda value: json.dumps(value, ensure_ascii=True, sort_keys=True)
         lines = ["# Autopilot terminal report", "", cls.HONESTY, "", cls.DOWNLOADS + ".", "", cls.CONDITIONAL,
-                 "", "Result: " + text(doc["result"]), "Runtime: NOT_RUN", "Formal saves: " + text(doc["formal_saves"]),
+                 "", "Result: " + text(doc["result"]),
+                 "Runtime: NOT_RUN" if doc["schema"] == cls.SCHEMA else "Runtime: " + doc["runtime"] + " (" + doc["runtime_reason"] + ")", "Formal saves: " + text(doc["formal_saves"]),
                  "Formal baseline source: " + text(doc["formal_baseline_source"]),
                  "Policy SHA256: " + doc["policy_sha256"], "Consent SHA256: " + doc["consent_sha256"],
                  "Counters: " + text(doc["counters"]), doc["accounting"], doc["next_action"],
@@ -4512,13 +4735,15 @@ class TerminalReport:
                  "", "## Aggregate budget exceedances", *["    " + text(v) for v in doc["over_budget"]],
                  "", "## Audit findings", *["    " + text(v) for v in doc["audit_findings"]],
                  "", "## Protection observations", *["    " + text(v) for v in doc["protection_observations"]]]
+        if doc["schema"] == REPORT_V2:
+            lines += ["", "## Runtime observation", doc["runtime_disclosure"], "Audit state: " + text(doc["audit_state"]), *["    " + k + ": " + text(v) for k, v in doc["runtime_evidence"].items()]]
         return ("\n".join(lines) + "\n").encode("utf-8")
 
     @classmethod
     def publish(cls, closure, result, protection):
         j, o = closure.j, closure.o
         protections = [*j.state["protections"], *[e["protection"] for e in closure.doc["events"]], protection]
-        doc = cls.project(j.state, j.artifacts, result, protections)
+        doc = cls.project(j.state, j.artifacts, result, protections, final=result)
         files = {"report.json": canonical(doc), "REPORT.md": cls.render(doc)}
         if any(len(raw) > cls.LIMIT for raw in files.values()):
             raise Stop("AUTOPILOT_REPORT_LIMIT")
@@ -4574,7 +4799,7 @@ class TerminalReport:
             return
         if len(events) < 4 or events[3]["phase"] != "RUN_RELEASE_INTENT":
             raise Stop("AUTOPILOT_REPORT_INVALID")
-        expected = cls.project(run, store, events[3]["result"], [*run["protections"], *[e["protection"] for e in events[:4]]])
+        expected = cls.project(run, store, events[3]["result"], [*run["protections"], *[e["protection"] for e in events[:4]]], final=events[3]["result"])
         if raw["report.json"] != canonical(expected) or raw["REPORT.md"] != cls.render(expected):
             raise Stop("AUTOPILOT_REPORT_INVALID")
 
@@ -4603,13 +4828,25 @@ class RunClosure:
         return (dict(cls.RESERVATION, bytes=2 * cls.LIMIT + 4 * TerminalReport.LIMIT, reports=True)
                 if reporting else copy.deepcopy(cls.RESERVATION))
 
+    # The recorded terminals over which a closure owner DEFER is HARD_STOP RUNTIME_CLOSURE_UNOBSERVED (C-4, OQ7): the closure's final observation of a launch that did not fail
+    # was not made. A recorded AUTONOMY_DISABLED or TOOL_MISSING row launched nothing (the stage ended before the marker), so a DEFER stays a DEFER there.
+    C4_RECORDED = ("TRIAL_CODE_SIGNALS_ONLY", "DEFER", "STOPPED", "CAP_REACHED")
+
     def __init__(self, owned):
         self.o, self.j = owned, owned.j
         self.path, self.head = owned.p.run / self.NAME, None
-        self.doc = None
+        self.doc, self.launched, self.recorded = None, False, None  # launched, recorded: the journal context of Table C and the journal's last row, set by finish (S5a-4c)
 
     @staticmethod
-    def outcome(previous, error=None, *, completion=False):
+    def outcome(previous, error=None, *, completion=False, launched=False, recorded=None, driver=False):
+        """The closure's result over a recorded one. `launched` is the journal context of Table C (S5a-4c, runtime_launched: a runtime row exists), `recorded` the journal's last
+        row when `previous` is already a provisional closure result (default: `previous` is the recorded row), `driver` marks the error of the driver's own refusal that finish
+        passes in. A recorded HARD_STOP, safety fact or ROLLBACK_FAILED is preserved whatever the closure observes about owner activity, STOP or the deadline (C-2, C-3, C-3b:
+        ASTRA-6); over a recorded row of C4_RECORDED (TRIAL_CODE_SIGNALS_ONLY, DEFER, STOPPED, CAP_REACHED: OQ7, every outcome that is not a failure and launched something) a
+        closure owner DEFER is HARD_STOP RUNTIME_CLOSURE_UNOBSERVED, not retryable (C-4), judged on the recorded row and not on a result an earlier observation merged; the
+        driver's own refusal is never converted; STOP and the deadline merge in the order of section 4.6, CAP_REACHED over STOPPED over DEFER (C-5); a failed restore-aware
+        check (AUTOPILOT_TARGET_CHANGED) replaces the closure's own unobserved boundary (HARD_STOP RUNTIME_CLOSURE_UNOBSERVED, raised only by C-4: not observed is weaker than
+        observed broken) and nothing else; everything else, and every run that launched nothing, is what it was (C-6)."""
         result = {k: copy.deepcopy(previous[k]) for k in ("terminal", "exit", "code", "classification")}
         result.update(_cap_fields(previous["code"], previous.get("details")))
         # Backend observation exit may be 1 for a DEFER; closure reports the
@@ -4620,6 +4857,9 @@ class RunClosure:
         stop = error if isinstance(error, Stop) else Stop("AUTOPILOT_CLOSE_EXCEPTION")
         if (stop.terminal, stop.exit_code) == ("ROLLBACK_FAILED", 5):
             result.update(terminal="ROLLBACK_FAILED", exit=5)
+        recorded = previous if recorded is None else recorded
+        if (launched and not driver and stop.terminal == "DEFER" and stop.code == "NO_OBSERVATION_OWNER_ACTIVE" and recorded["terminal"] in RunClosure.C4_RECORDED):
+            stop = Stop("RUNTIME_CLOSURE_UNOBSERVED")  # C-4: the final observation of a launched run was not made; HARD_STOP, never a retryable DEFER
         if (stop.code, stop.terminal, stop.exit_code) == (result["code"], result["terminal"], result["exit"]):
             return result  # the already-classified driver refusal is not a new closure outcome
         safety = frozenset({SAFETY_FACTS[stop.code]}) if stop.code in SAFETY_FACTS else frozenset()
@@ -4631,8 +4871,14 @@ class RunClosure:
                 # Missing closure evidence cannot erase an already observed
                 # save change; preserve the original formal-fact precedence.
                 safety |= frozenset({prior_fact})
-        if result["terminal"] in FINAL_FAILURES and not safety:
+        # Not observed is weaker than observed broken: a failed restore-aware check replaces the closure's own unobserved boundary (RUNTIME_CLOSURE_UNOBSERVED, which only C-4 raises).
+        # Only a HARD_STOP result carrying that code: a safety fact (returned above), any other code and a ROLLBACK_FAILED result stay. RunClosure.validate exempts exactly this step.
+        unobserved = stop.code == "AUTOPILOT_TARGET_CHANGED" and result["terminal"] == "HARD_STOP" and result["code"] == "RUNTIME_CLOSURE_UNOBSERVED"
+        if result["terminal"] in FINAL_FAILURES and not safety and not unobserved:
             return result
+        if launched and not safety and (stop.terminal == "DEFER" and result["terminal"] in ("STOPPED", "CAP_REACHED")
+                                        or result["terminal"] == "CAP_REACHED" and stop.terminal == "STOPPED"):
+            return result  # C-5, section 4.6: CAP_REACHED over STOPPED over DEFER
         allowed = (stop.terminal in FINAL_FAILURES or stop.code == stop.terminal and stop.terminal in
                    ("STOPPED", "CAP_REACHED", "TOOL_MISSING")
                    or stop.terminal == "DEFER" and (stop.code == "NO_OBSERVATION_OWNER_ACTIVE" or stop.code in RUNTIME_DEFER_CODES))
@@ -4698,12 +4944,14 @@ class RunClosure:
         raw = canonical(doc)
         if len(raw) > self.LIMIT:
             raise Stop("AUTOPILOT_CLOSE_INVALID")
-        self.validate(doc, self.j.state)
+        self.validate(doc, self.j.state, self.j.artifacts)
         self.j._atomic(self.path, raw)
         self.head, self.doc = raw, doc
 
     @classmethod
-    def validate(cls, doc, run):
+    def validate(cls, doc, run, store=None):
+        """The closure document against the run. `store` (the run's listed bytes) is needed for row C-1 (S5a-4c): a result of TRIAL_CODE_SIGNALS_ONLY, in any event, is
+        valid only when the run's runtime rows and their evidence re-derive it; without a store nothing can, so it is refused."""
         syn, autonomy = api.toolkit_sibling("autonomy_synth"), api.toolkit_sibling("autonomy")
         try:
             reporting = run["finalization"] == cls.reservation(True)
@@ -4736,6 +4984,8 @@ class RunClosure:
                 if "details" in result and _cap_fields(result["code"], result["details"]) != {"details": result["details"]}:
                     raise ValueError("cap details")
                 syn.obj(result["classification"], ("kind", "reason"))
+                if result["terminal"] == "TRIAL_CODE_SIGNALS_ONLY" and (store is None or runtime_signals_problem(run, store) is not None):
+                    raise ValueError("closure runtime derivation")  # C-1
                 if (result["terminal"] not in TERMINAL_EXITS or type(result["exit"]) is not int
                         or result["exit"] != TERMINAL_EXITS[result["terminal"]]
                         or not autonomy._match(r"[A-Z][A-Z0-9_]{0,63}", result["code"])
@@ -4744,7 +4994,9 @@ class RunClosure:
                         or prior["terminal"] in FINAL_FAILURES and result != prior and not (
                             result["terminal"] == ("ROLLBACK_FAILED" if prior["terminal"] == "ROLLBACK_FAILED" else "HARD_STOP")
                             and result["code"] == "AUTOPILOT_SAFETY_FACT" and result["classification"]["kind"] == "HARD_STOP"
-                            and result["classification"]["reason"] in {"FACT:" + fact for fact in SAFETY_FACTS.values()})
+                            and result["classification"]["reason"] in {"FACT:" + fact for fact in SAFETY_FACTS.values()}
+                            or (prior["terminal"], prior["code"], result["terminal"], result["code"])
+                            == ("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", "HARD_STOP", "AUTOPILOT_TARGET_CHANGED"))  # the one step outcome() makes over a failure besides a safety fact
                         or result["terminal"].startswith("TRIAL_INSTALLED") and result != prior
                         or result["exit"] == 0 and result != prior
                         or phase == "FAILED" and result["terminal"] not in FINAL_FAILURES):
@@ -4784,14 +5036,14 @@ class RunClosure:
         root = Path(root).resolve()
         if run["finalization"] not in (cls.reservation(False), cls.reservation(True)):
             raise Stop("AUTOPILOT_CLOSE_UNCONFIGURED")
-        if api.ni_lookup(root / cls.NAME) == "absent":
-            return {"finalized": False, "phase": "NOT_STARTED", "runtime": "NOT_RUN",
-                    "terminal": "HARD_STOP", "exit": 1, "code": "AUTOPILOT_CLOSE_INCOMPLETE"}
-        raw = _read_created(root / cls.NAME, cls.LIMIT)
-        doc = _decode(raw)
-        cls.validate(doc, run)
         store = Artifacts(root, run["files"], run["counters"], document_caps(policy, run), checkpoint=lambda: None,
                           check=lambda: None, series_spent=run.get("series_spent"))
+        if api.ni_lookup(root / cls.NAME) == "absent":
+            incomplete = {"terminal": "HARD_STOP", "exit": 1, "code": "AUTOPILOT_CLOSE_INCOMPLETE"}
+            return {"finalized": False, "phase": "NOT_STARTED", **runtime_projection(run, store, incomplete), **incomplete}
+        raw = _read_created(root / cls.NAME, cls.LIMIT)
+        doc = _decode(raw)
+        cls.validate(doc, run, store)
         formal = None
         if doc["preflight"] is not None:
             formal = PreflightEvidence.read(store, doc["preflight"], run["schema"])["formal"]
@@ -4807,7 +5059,7 @@ class RunClosure:
         if run["finalization"] == cls.reservation(True):
             TerminalReport.verify(root, run, doc, store)
         last = doc["events"][-1]
-        result = dict(copy.deepcopy(last["result"]), finalized=False, phase=last["phase"], runtime="NOT_RUN",
+        result = dict(copy.deepcopy(last["result"]), finalized=False, phase=last["phase"],
                       formal_saves=copy.deepcopy(last["protection"]), closure_sha256=digest(raw),
                       formal_baseline_source=formal["source"] if formal is not None else None,
                       target_released=doc["target_lock"] is None or any(e["phase"] == "TARGET_RELEASED" for e in doc["events"]))
@@ -4826,20 +5078,91 @@ class RunClosure:
         if (_read_created(root / cls.NAME, cls.LIMIT) != raw
                 or _decode(_read_created(root / "run.json", RUN_LIMIT)) != run):
             raise Stop("AUTOPILOT_RUN_CHANGED")
+        result.update(runtime_projection(run, store, result))  # S5a-4c: the recorded runtime of a run v3 (run v1 and v2: NOT_RUN), beside the closure's final result
         return result
 
+    @staticmethod
+    def recorded_restore(run, store):
+        """(manifest, rows, record) of a launched run whose pending marker was removed after a verified restore, from its listed bytes; None for every other run (no runtime
+        outcome document, or a marker that was retained). ValueError, Stop or KeyError when the run says its marker was removed and its evidence does not say so."""
+        if run["schema"] != RUN_SCHEMA_V3:
+            return None
+        rows = {}
+        for row in run["outcomes"]:
+            rows.setdefault(row["stage"], row)
+        launch, prepare = rows.get("runtime"), rows.get("runtime-prepare")
+        if launch is None or not (launch["evidence"] or "").endswith("/runtime-outcome.json"):
+            return None
+        outcome = _decode(store.read(launch["evidence"]))
+        if runtime_outcome_problem(outcome) is not None:
+            raise ValueError("runtime outcome")
+        if outcome["marker_disposition"] != "REMOVED_AFTER_VERIFIED_RESTORE":
+            return None
+        if prepare is None or prepare["terminal"] is not None:
+            raise ValueError("runtime-prepare row")
+        internal_outcome(store, "runtime-prepare", prepare["evidence"], run["schema"])  # the plan, the snapshot, the rows and the launch inputs agree
+        prepared = _decode(store.read(prepare["evidence"]))
+        manifest, rows_raw = _decode(store.read(prepared["files"]["manifest"])), store.read(prepared["files"]["rows"])
+        record_raw = store.read(launch["evidence"].rsplit("/", 1)[0] + "/restore-record.json")
+        record = _decode(record_raw)
+        if (digest(record_raw) != outcome["restore_record_sha256"] or LaunchRestore.record_problem(record) is not None
+                or LaunchRestore.manifest_problem(manifest) is not None or digest(rows_raw) != manifest["rows_sha256"]):
+            raise ValueError("restore evidence")
+        return manifest, _decode(rows_raw), record
+
+    def restore_problem(self, restore):
+        """ASTRA-11 at closure: the restore-aware checks of section 3.1 over the live instance, in their order (live restored bytes against the snapshot, live restored-path
+        metadata against the frozen restore record, directory name sets, then the normalized preimage comparison and the ini), with the scope of the released lease. The fixed
+        code of the first defect, else None."""
+        p, (manifest, rows, record) = self.o.p, restore
+        engine = LaunchRestore(p.target, manifest, rows, p.activity_scope(self.o.lease), check=lambda: None, ini=p.ini,
+                               read_ini=lambda: api._dedicated_plain_file(p.target / "ModOrganizer.ini", api.NI_INI_LIMIT),
+                               protected=[*p.formal.roots, api.DEFAULT_MO2, p.game])
+        engine._deadline = engine._clock() + RESTORE_BUDGET
+        return engine.verify_restored(record)
+
+    def observe_target(self):
+        """The closure's one observation of the target after release. A launched run whose marker was removed is compared restore-aware (ASTRA-11): its instance is the
+        snapshot's with the restored files' own fresh metadata, so the raw preimage comparison cannot hold. Every other run, including a blocker that kept the marker (C-3), is
+        compared against the raw preimage as before. A failed restore-aware check is HARD_STOP AUTOPILOT_TARGET_CHANGED whatever the owner is doing (ASTRA-11): a restore that
+        does not hold is not an observation that owner activity could excuse, so it never goes through p.target_changed, which DEFERs when an owner process is active. With an
+        owner active from the closure's first observation, that first DEFER is C-4's unobserved boundary; this failure then replaces it (RunClosure.outcome)."""
+        p = self.o.p
+        try:
+            restore = self.recorded_restore(self.j.state, self.j.artifacts)
+        except (Stop, ValueError, KeyError, TypeError, OSError, api.ModopsError):
+            restore = False  # the run says its marker was removed and its bytes do not say so: not restored, as far as anyone can prove
+        if restore is None:
+            p.target_activity(self.o.lease, final=True)
+        elif restore is False or self.restore_problem(restore) is not None:
+            raise Stop("AUTOPILOT_TARGET_CHANGED")
+
+    def launch_checks(self, run, result):
+        """Rows C-1 and C-3 over the recorded result of a run v3: a recorded TRIAL_CODE_SIGNALS_ONLY that its rows do not re-derive is HARD_STOP AUTOPILOT_CLOSE_INVALID, and
+        a recorded non-failure of a launched run beside a pending marker is inconsistent (the marker is removed only after a verified restore): HARD_STOP
+        AUTOPILOT_LAUNCH_RESTORE_PENDING. The closure never touches the marker."""
+        if run["schema"] != RUN_SCHEMA_V3:
+            return result
+        stop = None
+        if run["outcomes"][-1]["terminal"] == "TRIAL_CODE_SIGNALS_ONLY" and runtime_signals_problem(run, self.j.artifacts) is not None:
+            stop = Stop("AUTOPILOT_CLOSE_INVALID")
+        elif self.launched and result["terminal"] not in FINAL_FAILURES and api.launch_restore_pending(self.o.p.target):
+            stop = Stop("AUTOPILOT_LAUNCH_RESTORE_PENDING")
+        return result if stop is None else self.outcome(result, stop, launched=self.launched)
+
     def boundary_result(self, result, *, observe=False):
+        # These two are the closure's own observations: only their Stops can be converted by C-4, judged on the recorded row (self.recorded), not on `result`.
         try:
             self.o.boundary()
         except Exception as exc:
-            result = self.outcome(result, exc)
+            result = self.outcome(result, exc, launched=self.launched, recorded=self.recorded)
         # One closure observation, after target release, also covers interference
         # during release. It runs even after a cooperative STOP/activity refusal.
         if observe:
             try:
-                self.o.p.target_activity(self.o.lease, final=True)
+                self.observe_target()
             except Exception as exc:
-                result = self.outcome(result, exc)
+                result = self.outcome(result, exc, launched=self.launched, recorded=self.recorded)
         return result
 
     def finish(self, *, error=None):
@@ -4857,9 +5180,11 @@ class RunClosure:
                     "target_lock": lock, "events": []}
         if o.reporting:
             self.doc["reports"] = None
-        result = self.outcome(inspected["outcomes"][-1], error)
+        self.launched, self.recorded = runtime_launched(inspected), inspected["outcomes"][-1]
+        result = self.outcome(self.recorded, error, launched=self.launched, driver=True)  # `error` is the driver's own refusal: C-4 converts only what the closure observes
+        result = self.launch_checks(inspected, result)
         protection, failed = self.protection()
-        result = self.outcome(result, failed, completion=True)
+        result = self.outcome(result, failed, completion=True, launched=self.launched)
         o.closure_result, o.closure_protection = result, copy.deepcopy(protection)
         try:
             # STOP/activity/byte checks can change a provisional audit result,
@@ -4872,7 +5197,7 @@ class RunClosure:
                 o.lease.release()
             self.publish("TARGET_RELEASED", result, protection)
             protection, failed = self.protection()  # include interference during release
-            result = self.outcome(result, failed, completion=True)
+            result = self.outcome(result, failed, completion=True, launched=self.launched)
             o.closure_result, o.closure_protection = result, copy.deepcopy(protection)
             result = self.boundary_result(result, observe=True)
             o.closure_result = result
@@ -4890,9 +5215,9 @@ class RunClosure:
         except Exception as exc:
             # If ownership is gone or journal bytes drifted, even failure writes
             # are prohibited. Preserve the incomplete intent for inspection.
-            o.closure_result = self.outcome(result, exc)
+            o.closure_result = self.outcome(result, exc, launched=self.launched)
             o.run_lease.verify()
-            result = self.outcome(o.closure_result, Stop("AUTOPILOT_RELEASE_FAILED"))
+            result = self.outcome(o.closure_result, Stop("AUTOPILOT_RELEASE_FAILED"), launched=self.launched)
             self.publish("FAILED", result, protection)
             raise exc
         result = self.inspect(j.root, o.p.snapshot, o.p.policy, o.p.inputs)
@@ -4935,12 +5260,14 @@ class ResumeInspection:
                 protections.append(copy.deepcopy(closure["formal_saves"]))
             prior = protections[-1] if protections else {}
             protections.append({"status": "UNVERIFIED", "baseline_sha256": prior.get("baseline_sha256"), "files": prior.get("files", 0)})
-            report = TerminalReport.project(run, cls.store(root, run, policy), value, protections, interrupted=interrupted,
-                                            target_released=bool(closure and closure.get("target_released")))
+            store = cls.store(root, run, policy)
+            settled = {k: closure[k] for k in ("terminal", "code")} if closure is not None and "terminal" in closure else None  # the closure's result, when there is one
+            report = TerminalReport.project(run, store, value, protections, interrupted=interrupted,
+                                            target_released=bool(closure and closure.get("target_released")), final=settled)
             if interrupted and api.ni_lookup(root / RunOwnership.NAME) != "absent":
                 report["next_action"] = TerminalReport.CLAIM_CAVEAT + ". " + report["next_action"]
             advice = report["next_action"] if interrupted else TerminalReport.advice(dict(closure or value, terminal="DEFER"))
-            return dict(value, action=action, eligible=False, finalized=False, runtime="NOT_RUN", report=report, next_action=advice,
+            return dict(value, action=action, eligible=False, finalized=False, **runtime_projection(run, store, settled), report=report, next_action=advice,
                         recorded_terminal=closure["terminal"] if closure else run["terminal"],
                         run_sha256=run["self_sha256"], counters=copy.deepcopy(run["counters"]))
         # This precedes closure/target access and applies to EVERY stage, including
@@ -4981,8 +5308,9 @@ SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset(
 ).split())
 
 
-def summary_document(result, *, series=False):
-    """Closed path-free projection: legacy v2, or v3 for a spent-baseline run."""
+def summary_document(result, *, series=False, observed=False):
+    """Closed path-free projection: legacy v2, v3 for a spent-baseline run, or v4 for a single observed run (S5a-4c: the v2 keys plus runtime_reason; runtime is then one of
+    RUNTIME_STATES with a reason that fits it, and TRIAL_CODE_SIGNALS_ONLY is exactly CODE_SIGNALS_ONLY). A v2 or v3 summary can only say NOT_RUN."""
     phase = "FINAL" if result.get("finalized") is True else result.get("phase")
     terminal = result.get("terminal") if phase in ("FINAL", "REFUSED") else None
     recorded = (result.get("recorded_terminal") if phase == "EXISTING" else "HARD_STOP" if phase == "INTERRUPTED" else None)
@@ -4990,8 +5318,13 @@ def summary_document(result, *, series=False):
     formal = result.get("formal_saves")
     source, reusable = result.get("formal_baseline_source"), result.get("run_reusable", False)
     details = _cap_fields(code, result.get("details")).get("details")
+    runtime, reason = result.get("runtime"), result.get("runtime_reason")
+    bad_runtime = (runtime != "NOT_RUN" or reason is not None) if not observed else (
+        series or runtime not in RUNTIME_STATES or not isinstance(reason, str) or reason not in RUNTIME_REASONS or runtime not in RUNTIME_REASONS[reason]
+        or phase in ("FINAL", "REFUSED") and ((terminal == "TRIAL_CODE_SIGNALS_ONLY") != ((runtime, reason) == ("CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY"))
+                                              or runtime in ("RESTORE_PENDING", "RESTORE_FAILED") and terminal not in FINAL_FAILURES))
     if (phase not in ("FINAL", "REFUSED", "EXISTING", "INTERRUPTED") or code not in SUMMARY_CODES
-            or type(exit_code) is not int or result.get("runtime") != "NOT_RUN"
+            or type(exit_code) is not int or bad_runtime
             or type(result.get("finalized")) is not bool or type(reusable) is not bool
             or phase in ("FINAL", "REFUSED") and (terminal not in TERMINAL_EXITS or TERMINAL_EXITS[terminal] != exit_code)
             or phase == "EXISTING" and (recorded not in TERMINAL_EXITS or code != "AUTOPILOT_RUN_EXISTS" or exit_code != 3)
@@ -5008,10 +5341,10 @@ def summary_document(result, *, series=False):
     counters = result.get("counters") if phase == "FINAL" else None
     if series and phase == "FINAL" and not valid_series_spent(counters):
         raise Stop("AUTOPILOT_SUMMARY_INVALID")
-    return {"schema": "modops.autopilot-summary.v3" if series else "modops.autopilot-summary.v2",
-            **({"counters": copy.deepcopy(counters)} if series else {}), "honesty": TerminalReport.HONESTY,
+    return {"schema": SUMMARY_V4 if observed else "modops.autopilot-summary.v3" if series else "modops.autopilot-summary.v2",
+            **({"counters": copy.deepcopy(counters)} if series else {}), **({"runtime_reason": reason} if observed else {}), "honesty": TerminalReport.HONESTY,
             "phase": phase, "terminal": terminal, "recorded_terminal": recorded, "exit": exit_code, "code": code,
-            "runtime": "NOT_RUN", "finalized": phase == "FINAL", "run_reusable": reusable, "details": details,
+            "runtime": runtime if observed else "NOT_RUN", "finalized": phase == "FINAL", "run_reusable": reusable, "details": details,
             "formal_saves": {"status": formal["status"]} if formal is not None else None, "formal_baseline_source": source}
 
 
@@ -5021,11 +5354,24 @@ def summary_guard(root, run, policy):
     if not rows:
         return None
     doc = PreflightEvidence.read(ResumeInspection.store(root, run, policy), rows[0]["evidence"], run["schema"])
-    return api.argparse.Namespace(run=Path(doc["run"]), target=Path(doc["inputs"]["target"]),
+    return api.argparse.Namespace(run=Path(doc["run"]), target=Path(doc["inputs"]["target"]), runtime_request=copy.deepcopy(run.get("runtime_request")),
         protected=[*((label, Path(path)) for label, path in doc["protected"]),
                    ("baseline folder", Path(doc["formal"]["path"]).parent),
                    *(("formal saves", Path(path)) for path in doc["formal"]["roots"])],
         formal_baseline_source=doc["formal"]["source"])
+
+
+def refused_runtime(owned, stop):
+    """The runtime fields of the refusal result of a run that asked for a launch (S5a-4c): the journal's, beside the refusal; a journal that cannot be read says what is
+    certain, NOT_RUN when no runtime stage was reached and an unknown marker state when one was."""
+    run = owned.j.state if owned.j is not None else None
+    try:
+        if run is None:
+            return {"runtime": "NOT_RUN", "runtime_reason": "NOT_REACHED"}
+        return runtime_projection(run, owned.j.artifacts, {"terminal": stop.terminal, "code": stop.code})
+    except Exception:
+        reached = runtime_launched(run) or (run.get("active") or {}).get("stage") in ("runtime", "runtime-feedback")
+        return {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_STATE_UNKNOWN"} if reached else {"runtime": "NOT_RUN", "runtime_reason": "NOT_REACHED"}
 
 
 def _empty_run(run):
@@ -5054,8 +5400,9 @@ def summary_destination(preflight, text, *, series=False):
         roots = api.ni_named_roots([("report", path), *protected])
         api.ni_report_guard(args, "AUTOPILOT", roots, protected, [])
     validate()
+    observed = declared_request(preflight) is not None  # a run that asked for a launch: summary v4 (it is never a series member)
     def publish(result):
-        raw = canonical(summary_document(result, series=series))
+        raw = canonical(summary_document(result, series=series, observed=observed))
         if len(raw) > 4096:
             raise Stop("AUTOPILOT_REPORT_LIMIT")
         validate()
@@ -5112,9 +5459,11 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
                 result = dict(decision, phase="INTERRUPTED", run_reusable=False)
             else:
                 recorded = decision.get("recorded_terminal", decision["terminal"])
+                carried = decision if "runtime" in decision else decision.get("closure", {})  # S5a-4c: the runtime of a run v3 as its journal records it
                 result = {"finalized": False, "phase": "EXISTING", "terminal": recorded,
                           "recorded_terminal": recorded, "exit": 3, "code": "AUTOPILOT_RUN_EXISTS",
-                          "runtime": "NOT_RUN", "run_reusable": False, "report_path": str(root / "REPORT.md"),
+                          "runtime": carried.get("runtime", "NOT_RUN"), **({"runtime_reason": carried["runtime_reason"]} if "runtime_reason" in carried else {}),
+                          "run_reusable": False, "report_path": str(root / "REPORT.md"),
                           "next_action": decision.get("next_action", TerminalReport.advice(dict(
                               decision.get("closure", {"code": "AUTOPILOT_RUN_EXISTS"}), terminal="DEFER")))}
             if report is not None:
@@ -5194,6 +5543,8 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
                 formal = (owned.p.formal.last if owned.j is None else
                           getattr(owned, "closure_protection", {"status": "UNVERIFIED"}))
                 result.update(formal_saves=copy.deepcopy(formal), formal_baseline_source=owned.p.formal.source)
+                if declared_request(owned.p) is not None:
+                    result.update(refused_runtime(owned, stop))
             return reported(result)
     result = dict(owned.result, report_path=str(owned.p.run / "REPORT.md"), run_reusable=False)
     if series_spent is not None and result.get("finalized") is True:
@@ -5679,6 +6030,12 @@ DEC_ID = re.compile(r"(?:0|[1-9][0-9]{0,19})")
 CLEAN_OUTCOMES = frozenset({("R7", "DEFER", "RUNTIME_OWNER_ACTIVE"), ("R8", "DEFER", "STEAM_NOT_RUNNING"), ("R8", "DEFER", "RUNTIME_SESSION_LOCKED"),
                             ("F6", "DEFER", "RUNTIME_OWNER_INTERFERED"), ("F9", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY")})
 RESTORE_PENDING_GUIDANCE = "launch-restore-pending.json exists: do not clear the lock; run Restore the dedicated MO2 instance first."
+# S5a-4c repair 1: each runtime projection that needs the owner's attention has its own fixed guidance; every other projection has none. MARKER_STATE_UNKNOWN also covers a failure
+# before the marker (a row that proves nothing), where "exists" would be false; RESTORE_NOT_VERIFIED is reached only after the marker was removed, where Restore would refuse.
+RESTORE_UNKNOWN_GUIDANCE = "launch-restore-pending.json may exist: if it does, do not clear the lock; run Restore the dedicated MO2 instance first."
+RESTORE_NOT_VERIFIED_GUIDANCE = "The pending-launch marker was removed but the restored instance did not verify: inspect the dedicated MO2 instance before another run."
+RESTORE_GUIDANCE = {("RESTORE_PENDING", "MARKER_RETAINED"): RESTORE_PENDING_GUIDANCE, ("RESTORE_FAILED", "RESTORE_FAILED"): RESTORE_PENDING_GUIDANCE,
+                    ("RESTORE_PENDING", "MARKER_STATE_UNKNOWN"): RESTORE_UNKNOWN_GUIDANCE, ("RESTORE_FAILED", "RESTORE_NOT_VERIFIED"): RESTORE_NOT_VERIFIED_GUIDANCE}
 
 
 def _hex_ok(value):
@@ -7236,8 +7593,10 @@ class ObservedRuntime:
         if variant is None:
             return row("R11", reasons=["result.json is not in the manifest"])
         started, reason = "pid" in result, result.get("not_started")
-        if variant == api.QA_VARIANTS[1]:
-            return row("R8b")
+        if variant == api.QA_VARIANTS[1]:  # R8b keeps its place (a safety row); the crash and trial facts a result that ran no game can hold are merged into its alarm, codes and paths (F-4b-2)
+            held = not_started_blocker(result, captured, c.omitted, False, set(blobs))
+            return row("R8b") if held is None else row("R8b", reasons=["R8b: the formal precheck of the producer failed", *held["reasons"][1:]],
+                                                        codes=[held["code"], *held["codes"]], paths=held["paths"], alarm=held["alarm"])
         refused = variant == api.QA_VARIANTS[3] and not started  # a started-form result without a game process: the startup refusal
         unresolved = api.qa_nxm_unresolved(result)  # rule NXM-1: MO2's nxm-registration box was left unresolved; the record never raises a verdict by itself, this row does
         game_ran = variant == api.QA_VARIANTS[3] and started and ("verdict.json" in blobs or "verdict.pending.json" in blobs)

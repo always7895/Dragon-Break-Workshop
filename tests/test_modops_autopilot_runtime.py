@@ -428,6 +428,76 @@ def final_of(row, *, table=None, terminal=None, code=None, exit_code=None, clean
             "disposition": disposition, "restore_sha": restore_sha}
 
 
+# ---------------------------------------------------------------------------------------------------------------- S5a-4c: forged runs, the plan's strings, the pinned goldens
+PLAN_DISCLOSURE = "Code-signal observation requested; no System-One or pilots; not runtime QA, never PASS, not FINAL_ACCEPT."
+PLAN_SIGNALS = ("The game process stayed up for the observation window with no exit, crash log, crash dump or dialog. The main menu is not verified. "
+                "No screenshots were taken.")
+PLAN_NXM = "MO2's known nxm-registration startup box was closed once."
+GOLDENS = ROOT / "tools" / "Launcher" / "tests"
+V4_KEYS = {"schema", "honesty", "phase", "terminal", "recorded_terminal", "exit", "code", "runtime", "runtime_reason", "finalized", "run_reusable", "details", "formal_saves",
+           "formal_baseline_source"}
+EXISTING_GOLDENS = {  # the eight goldens of S5a-3 and earlier: summary v2 and v3 stay what they were (a golden is never regenerated)
+    "autopilot-summary-EXISTING.json": "5aefcf1f539eb5734b7199a75a4d7b7e0c9c021d157f7c83df94e6335e09a899",
+    "autopilot-summary-FINAL.json": "97be7c6d105d087acd72c13971c78b7b888df3c4dccc7a19ffb28b81e38b5329",
+    "autopilot-summary-INTERRUPTED.json": "af9d56cf38b8a5d21f10a083bb2b1a29845fc41fa30f36665f6a31ff92f97f79",
+    "autopilot-summary-REFUSED.json": "18e7da89e32449b1b6e4ee8314c7767c245e21e7311b700d03ed55d55f53614f",
+    "autopilot-summary-v3-EXHAUSTED.json": "ab6f2916bcb615540fd073aa695c3d1d5097c378e5bed091ae18681d06f74e3d",
+    "autopilot-summary-v3-FINAL-AUDITED.json": "12fdb0b43fb229a47dc0b8c1ee4cea9688ab2f896e6c69dcaba37532f279761a",
+    "autopilot-summary-v3-FINAL.json": "2750bd659414a4100f7dcefeb69827990c4031fd1da942ae84cd5ad6ac78bc47",
+    "autopilot-summary-v3-REFUSED.json": "c236f874fd70578ae75b8b14cb3f546e54074aa1fda9b7e0efddc4623c6cee48",
+}
+
+
+def v4_result(phase, terminal, exit_code, code, runtime, reason, *, recorded=None, reusable=False):
+    """The result dict a summary v4 is built from (the closed projection keeps only the keys of V4_KEYS)."""
+    return {"phase": phase, "finalized": phase == "FINAL", "terminal": terminal, "recorded_terminal": recorded, "exit": exit_code, "code": code, "runtime": runtime,
+            "runtime_reason": reason, "run_reusable": reusable, "details": None, "formal_saves": {"status": "PASS"}, "formal_baseline_source": "checkout"}
+
+
+V4_GOLDENS = {  # name -> result: the golden is the canonical bytes of ap.summary_document(result, observed=True)
+    "FINAL-SIGNALS": v4_result("FINAL", "TRIAL_CODE_SIGNALS_ONLY", 3, "TRIAL_CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY"),
+    "FINAL-CRASH": v4_result("FINAL", "HARD_STOP", 1, "RUNTIME_CRASH", "RESTORE_PENDING", "MARKER_RETAINED"),
+    "REFUSED-DEFER": v4_result("REFUSED", "DEFER", 4, "RUNTIME_OWNER_ACTIVE", "DEFERRED", "OWNER_ACTIVE"),
+    "EXISTING": v4_result("EXISTING", None, 3, "AUTOPILOT_RUN_EXISTS", "CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY", recorded="TRIAL_CODE_SIGNALS_ONLY"),
+    "INTERRUPTED": v4_result("INTERRUPTED", None, 1, "HARD_STOP_INTERRUPTED", "RESTORE_PENDING", "MARKER_STATE_UNKNOWN", recorded="HARD_STOP"),
+}
+
+
+class Listed:
+    """The listed bytes of a forged run: what store.read gives (path -> bytes), and the Stop of an unlisted path."""
+
+    def __init__(self, files=None):
+        self.files = dict(files or {})
+
+    def read(self, rel):
+        if rel not in self.files:
+            raise ap.Stop("AUTOPILOT_UNLISTED_FILE")
+        return self.files[rel]
+
+
+def forged_row(stage, terminal=None, code=None, evidence=None, **more):
+    """One outcome row of the journal (only the keys the closure and the projection read are meaningful)."""
+    exit_code = ap.TERMINAL_EXITS[terminal] if terminal else 0
+    row = {"sequence": 1, "stage": stage, "attempt": 0, "exit": exit_code, "code": code or ap.INTERNAL_CODES.get(stage, "X"), "report_sha256": None, "terminal": terminal,
+           "classification": {"kind": {0: "PASS", 3: "FAIL", 4: "DEFER"}.get(exit_code, "HARD_STOP"), "reason": f"EXIT_{exit_code}"}, "evidence": evidence}
+    row.update(more)
+    return row
+
+
+def forged_run(*rows, schema=None, active=None):
+    return {"schema": schema or ap.RUN_SCHEMA_V3, "outcomes": [dict(row, sequence=n) for n, row in enumerate(rows, 1)], "active": active}
+
+
+def outcome_doc(disposition, *, row="F2", table="F", code="RUNTIME_CRASH", **more):
+    """A runtime outcome document (modops.autopilot-runtime-outcome.v1) with the marker disposition given."""
+    doc = {"schema": ap.OUTCOME_SCHEMA, "launch_plan_sha256": "a" * 64, "marker_descriptor": {"run": "r", "snapshot_sha256": "b" * 64, "root_id": ["1", "2"]}, "session": "c" * 32,
+           "pre_restore": {"table": table, "row": row, "code": code}, "marker_disposition": disposition,
+           "restore_record_sha256": None if disposition == "RETAINED" else "d" * 64, "facts": {"stop_seen": False, "owner_seen": False, "deadline_exceeded": False},
+           "reasons": [], "codes": [], "paths": [], "alarm": False, "alarm_codes": []}
+    doc.update(more)
+    return doc
+
+
 # ---------------------------------------------------------------------------------------------------------------- the closed tables, the merge, the allow-lists
 # The plan's tables written out independently of ap.RUNTIME_ROWS: row -> (terminal, code, exit).
 ORACLE = {
@@ -752,6 +822,7 @@ F3 = ("F", "F3", "HARD_STOP", "RUNTIME_STEAM_IN_JOB", False)
 F4 = ("F", "F4", "HARD_STOP", "RUNTIME_MEMBERSHIP_UNKNOWN", False)
 F5 = ("F", "F5", "HARD_STOP", "RUNTIME_PROCESSES_REMAINING", False)
 F7B = ("F", "F7b", "HARD_STOP", "RUNTIME_TRIAL_PROFILE_CHANGED", False)
+R8B = ("R", "R8b", "HARD_STOP", "FORMAL_SAVE_CHANGED", False)
 R11U = ("R", "R11", "HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", False)
 # What the producer writes on the startup-refusal path (Invoke-QaLaunch.ps1 Invoke-QaAutomatedLaunch: Start-QaGame throws before a game object exists, the catch sets
 # startup_refusal, the finally block runs Stop-QaGame $null which closes nothing and reports every running ModOrganizer / SkyrimSE / skse64_loader process by name; the guarded
@@ -856,6 +927,9 @@ CLASSIFY = {
                                                                             crash_logs=["crash-1.log"]), F1B),
     "R7 startup refusal: owned remainder beside a trial change": (dict(startup(remaining_owned=[OWNER_MO2], remaining_foreign=[]), captured={"trial_changes": ["profile:{name}/Notes.txt"]}), F5),
     "R7 startup refusal: owned remainder beside an observation key": (startup(remaining_owned=[OWNER_MO2], remaining_foreign=[], exited_after_s=5), F5),
+    # F-4b-1: F3 is never held behind another row except F1b here; the alarm of that pair is the code of F3 (RUNTIME_ALARM_CODES), since Table F's own flag of F3 is False
+    "R7 startup refusal: unverified postflight beside Steam in the job": (startup(formal_unverified_reason="ERROR", formal_saves_after=DROP, formal_root_new_files=DROP,
+                                                                                steam_in_job=["steam.exe"]), F1B),
     # the validator (committed S5a-2b, not changed) refuses a postflight record beside its reason, which is why F1b needs no separate test of the reason
     "R5b startup refusal with both a postflight record and the reason it could not be made": (startup(formal_unverified_reason="ERROR"), R5B),
     "R7 startup refusal beside a remainder without any partition": (startup(remaining_owned=DROP, remaining_foreign=DROP, remaining_unknown=DROP), F4),
@@ -891,6 +965,11 @@ CLASSIFY = {
     "R9 binding failed beside a crash dump": (dict(variant="prestart", reason="TRIAL_BINDING_FAILED", captured={"crash_dumps": ["crashDumps/x.dmp"]}), F2C),
     "R8b formal precheck failure beside a crash dump": (dict(variant="precheck-failure", captured={"crash_dumps": ["crashDumps/x.dmp"]}),
                                                          ("R", "R8b", "HARD_STOP", "FORMAL_SAVE_CHANGED", False)),
+    # F-4b-2: R8b keeps its place as the safety row, and the crash and trial facts of a result that ran no game are merged into its alarm, codes and paths
+    "R8b formal precheck failure over files the capture left out": (dict(variant="precheck-failure", omitted=2), R8B),
+    "R8b formal precheck failure beside a trial change": (dict(variant="precheck-failure", captured={"trial_changes": ["profile:{name}/Notes.txt"]}), R8B),
+    "R8b formal precheck failure beside a crash dump and a trial change": (dict(variant="precheck-failure", captured={"crash_dumps": ["crashDumps/x.dmp"],
+                                                                                                                  "trial_changes": ["profile:{name}/Notes.txt"]}), R8B),
     "R7 early owner refusal over files the capture left out": (dict(variant="early-owner", omitted=2), F2C),
     # a trial profile that changed while nothing was started is F7b, after the crash facts and before R7 / R8 / R9
     "R7 early owner refusal beside a trial change": (dict(variant="early-owner", captured={"trial_changes": ["profile:{name}/Notes.txt"]}), F7B),
@@ -967,6 +1046,11 @@ DETAIL = {
     "R7 startup refusal beside an unverified formal postflight": (False, [], [], ["F1b"]),
     "R7 startup refusal beside a new file in a formal root": (True, [], [], ["F1"]),
     "R7 startup refusal beside a new formal file and an unverified postflight": (True, ["FORMAL_SAVE_PROTECTION_FAILED"], [], ["F1", "F1b"]),
+    "R7 startup refusal: unverified postflight beside Steam in the job": (True, ["RUNTIME_STEAM_IN_JOB"], [], ["F1b", "F3"]),
+    "R8b formal precheck failure beside a crash dump": (True, [CRASH], [DUMP], ["F2"]),
+    "R8b formal precheck failure over files the capture left out": (True, [CRASH], [], ["F2"]),
+    "R8b formal precheck failure beside a trial change": (False, [TRIAL_CODE], [TRIAL_PATH], ["F7b"]),
+    "R8b formal precheck failure beside a crash dump and a trial change": (True, [CRASH, TRIAL_CODE], [DUMP, TRIAL_PATH], ["F2", "F7b"]),
 }
 
 
@@ -1033,8 +1117,19 @@ class PipelineTests(RuntimeFixture):
         self.watch_audit_rows()
         with mock.patch.object(ap, "ObservedRuntime", side_effect=AssertionError("no runtime stage without the flag")):
             result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170", query_once=self.durable_wire, wait=self.wait, runner=runner(),
-                                      main=modops.main)
+                                      main=modops.main, report=self.root / "flagless-summary.json")
         self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "TRIAL_INSTALLED_AUDITED", 0, "TRIAL_INSTALLED_AUDITED"))
+        # S5a-4c: a run without the flag keeps report v1 and summary v2, each saying NOT_RUN and nothing about a runtime reason
+        self.assertEqual(result["runtime"], "NOT_RUN")
+        self.assertNotIn("runtime_reason", result)
+        flagless = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual((flagless["schema"], flagless["runtime"]), ("modops.autopilot-report.v1", "NOT_RUN"))
+        self.assertFalse({"runtime_reason", "runtime_evidence", "runtime_disclosure", "audit_state"} & set(flagless))
+        self.assertIn("Runtime: NOT_RUN\n", (self.run / "REPORT.md").read_text(encoding="utf-8"))
+        self.assertNotIn("Runtime observation", (self.run / "REPORT.md").read_text(encoding="utf-8"))
+        flagless_summary = json.loads((self.root / "flagless-summary.json").read_bytes())
+        self.assertEqual((flagless_summary["schema"], flagless_summary["runtime"]), ("modops.autopilot-summary.v2", "NOT_RUN"))
+        self.assertNotIn("runtime_reason", flagless_summary)
         run = self.journal_doc()
         self.assertEqual(run["schema"], "modops.autopilot-run.v1")
         self.assertEqual(self.audit_rows, [False, False], "the legacy audit row")
@@ -1257,6 +1352,7 @@ class PipelineTests(RuntimeFixture):
                  "crash dump beside R7": ("R7 early owner refusal beside a crash dump", {"status": "PASS"}, ok),
                  "crash dump beside R8 session locked": ("R8 session locked beside a crash dump", {"status": "PASS"}, ok),
                  "crash dump beside a startup refusal": ("R7 startup refusal beside a crash dump", {"status": "PASS"}, ok),
+                 "crash dump beside a formal precheck failure": ("R8b formal precheck failure beside a crash dump", {"status": "PASS"}, ok),
                  "startup refusal beside an owned remaining process": ("R7 startup refusal beside an owned remaining process", {"status": "PASS"}, ok),
                  "startup refusal beside an entry the partition does not explain": ("R7 startup refusal beside an entry the partition does not explain", {"status": "PASS"}, ok),
                  "trial change beside R7": ("R7 early owner refusal beside a trial change", {"status": "PASS"}, ok),
@@ -1562,6 +1658,7 @@ class PipelineTests(RuntimeFixture):
         self.hook("prepare", before=self.prepare_probes, after=lambda rt, prefix, rel: setattr(self, "counters_after", dict(rt.a.counters)))
         self.hook("launch", before=self.launch_probes)
         self.hook("feedback", before=self.feedback_probes)
+        restore_problems = self.watch_closure()
         result = self.pipeline(self.native(self.main_behaviour))
         run = self.journal_doc()
         self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"][-4:]],
@@ -1570,10 +1667,14 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual(run["terminal"], "TRIAL_CODE_SIGNALS_ONLY")
         self.assertEqual(run["outcomes"][-1]["classification"]["kind"], "FAIL", "exit 3 is a terminal observation, never a PASS")
         self.assertTrue(result["finalized"], "the closure ran and released the run")
-        # S5a-4c HAND-OFF: the closure is not restore-aware yet (PLAN section 4c). Its raw target observation compares the restored instance with the preimage by metadata and
-        # finds it changed, so the RESULT of this run is the closure's HARD_STOP although the journal's last stage ended TRIAL_CODE_SIGNALS_ONLY (checked above). S5a-4c turns
-        # this into (TRIAL_CODE_SIGNALS_ONLY, 3); the assertion is pinned here so that it cannot change unnoticed.
+        # S5a-4c (ASTRA-11): the closure is restore-aware. The restore probes of this test re-restore ModOrganizer.ini after the launch's own restore (a new file identity and a new
+        # stamp): exactly "a restored file replaced before closure", which the closure's metadata check against the frozen restore record refuses. The journal's last stage still
+        # ended TRIAL_CODE_SIGNALS_ONLY (checked above); a clean run that is left alone closes as TRIAL_CODE_SIGNALS_ONLY
+        # (test_a_clean_launch_closes_as_code_signals_only_with_report_v2_and_summary_v4).
         self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, "AUTOPILOT_TARGET_CHANGED"))
+        self.assertEqual(restore_problems, ["RESTORED_METADATA"], "the restore-aware check ran once, and the restored file's metadata is what differs from the frozen record")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_FAILED", "RESTORE_NOT_VERIFIED"))
+        self.assert_guidance(json.loads((self.run / "report.json").read_bytes()), ap.RESTORE_NOT_VERIFIED_GUIDANCE)  # the marker was removed: Restore would refuse, so the owner is told to inspect
         self.assertEqual(self.audit_rows and set(self.audit_rows), {True}, "a run that asked for a launch reads its audit row as Table A, in the stage and in the journal")
         self.assertEqual(len(self.audit_rows), 2)
         self.assert_prepare_probes()
@@ -1713,6 +1814,7 @@ class PipelineTests(RuntimeFixture):
                            "teardown unproven": ("S1", "RUNTIME_CLEANUP_UNPROVEN", "ROLLBACK_FAILED", 5, "RETAINED", True, [], "F9"),
                            "crash dump beside R7": blocker("F2", "RUNTIME_CRASH", True), "crash dump beside R8 session locked": blocker("F2", "RUNTIME_CRASH", True),
                            "crash dump beside a startup refusal": blocker("F2", "RUNTIME_CRASH", True),
+                           "crash dump beside a formal precheck failure": blocker("R8b", "FORMAL_SAVE_CHANGED", True),
                            "startup refusal beside an owned remaining process": blocker("F5", "RUNTIME_PROCESSES_REMAINING"),
                            "startup refusal beside an entry the partition does not explain": blocker("F4", "RUNTIME_MEMBERSHIP_UNKNOWN"),
                            "trial change beside R7": blocker("F7b", "RUNTIME_TRIAL_PROFILE_CHANGED"),
@@ -1804,14 +1906,18 @@ class PipelineTests(RuntimeFixture):
 
         def crashing(session):
             stop.write_bytes(b"")  # (a) the STOP file appears during the launch
-            return self.producer(result={"crash_logs": ["crash-1.log"]})(session)
+            return self.producer(result={"crash_logs": ["crash-1.log"], "nxm_box": NXM_OK})(session)  # the closed box does not make a crash a clean run
         behaviour["producer"] = crashing
         owner = mock.patch.object(ap, "owner_processes", return_value=["ModOrganizer.exe"])  # (b) an owner process appears once the launch's own are gone
         spy = self.watch_writes(behaviour, then=lambda session: owner.start())
-        self.on_leave.append(owner.stop)
-        self.addCleanup(owner.stop)
+        self.addCleanup(owner.stop)  # and stays: the closure meets the owner process too (ASTRA-6)
+        marker = self.ded / "modops" / "launch-restore-pending.json"
+        marker_at_the_end_of_the_stage = []
+        self.on_leave.append(lambda: marker_at_the_end_of_the_stage.append(marker.read_bytes()))
         self.hook("settle", before=lambda rt, *args: setattr(rt.j, "_deadline", time.monotonic() - 1))  # (c) the stage deadline has passed
+        restore_problems = self.watch_closure()
         result = self.pipeline(self.native(behaviour))
+        owner.stop()
         run = self.journal_doc()
         rows = [(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]]
         self.assertEqual(rows[-2:], [("runtime-prepare", None, "RUNTIME_PREPARED", 0), ("runtime", "HARD_STOP", "RUNTIME_CRASH", 1)],
@@ -1829,6 +1935,20 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual(self.events, ["acquire", "pin", "run", "recheck", "close"])
         self.assertEqual(self.ordinary, [], "no ordinary cooperative guard raised or ran meanwhile: STOP, owner activity and the deadline are facts")
         self.assertTrue((self.ded / "ModOrganizer.ini").read_bytes().endswith(b"[Launched]\nvalue=1\n"), "the launch's own changes stay for the owner to see")
+        # S5a-4c, rows C-2/C-3/C-3b and ASTRA-6: the closure met the owner process and found nothing to restore-check; the recorded crash, its alarm and the marker stand
+        self.assertEqual(restore_problems, [], "a blocker kept its marker: there is no restore to check")
+        self.assertIn(("RUNTIME_CRASH", "NO_OBSERVATION_OWNER_ACTIVE", "RUNTIME_CRASH", True), self.closure_errors)
+        self.assertTrue(all(recorded == final for recorded, error, final, launched in self.closure_errors), "no closure observation changed the recorded crash")
+        self.assertEqual(marker.read_bytes(), marker_at_the_end_of_the_stage[0], "the closure never touches the marker (C-3)")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_PENDING", "MARKER_RETAINED"))
+        report = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual((report["schema"], report["runtime"], report["runtime_reason"], report["result"]["code"]), (ap.REPORT_V2, "RESTORE_PENDING", "MARKER_RETAINED", "RUNTIME_CRASH"))
+        document = report["runtime_evidence"]["runtime_outcome"]["document"]
+        self.assertEqual((document["alarm"], document["alarm_codes"], document["marker_disposition"]), (True, ["RUNTIME_CRASH"], "RETAINED"), "the alarm survives the closure")
+        self.assertEqual(report["runtime_disclosure"], ap.RUNTIME_DISCLOSURE, "a failed run has neither the signals statement nor the nxm sentence ...")
+        launch_result = json.loads((self.run / launched.rsplit("/", 1)[0] / "launch" / "result.json").read_bytes())
+        self.assertEqual([e["action"] for e in launch_result["nxm_box"]["entries"]], ["WM_CLOSE"], "... although its result.json holds a closed box")
+        self.assert_guidance(report, ap.RESTORE_PENDING_GUIDANCE)  # the marker is there: the guidance says it exists
         self.assert_marker_kept(result)
 
     def test_a_consent_changed_between_prepare_and_runtime_is_autonomy_disabled_before_any_job_or_marker(self):
@@ -1856,6 +1976,7 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-2:],
                          [("runtime-prepare", None, "RUNTIME_PREPARED", 0), ("runtime", "AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3)])
         self.assertEqual((result["terminal"], result["exit"], result["code"]), ("AUTONOMY_DISABLED", 3, "AUTONOMY_DISABLED"))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("NOT_RUN", "REFUSED_BEFORE_LAUNCH"), "nothing was launched")
         self.assertEqual(self.events, [], "no job was acquired")
         self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists())
         self.assertEqual(FakeGuard.log, [])
@@ -1869,6 +1990,7 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-2:],
                          [("runtime-prepare", None, "RUNTIME_PREPARED", 0), ("runtime", "DEFER", "RUNTIME_OWNER_ACTIVE", 4)])
         self.assertEqual((result["terminal"], result["exit"], result["code"]), ("DEFER", 4, "RUNTIME_OWNER_ACTIVE"))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("DEFERRED", "OWNER_ACTIVE"), "a proven non-start: refused before the marker")
         self.assertEqual(self.events, ["acquire", "close"], "the job was acquired and closed again; no pin and no producer")
         reason = self.artifact(run["outcomes"][-1]["evidence"])
         self.assertTrue(run["outcomes"][-1]["evidence"].endswith("/runtime-reason.json"))
@@ -1892,6 +2014,7 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual((result["terminal"], result["exit"], result["code"]), ("DEFER", 4, "RUNTIME_OWNER_ACTIVE"))
         outcome = self.artifact(run["outcomes"][-1]["evidence"])
         self.assertEqual((outcome["marker_disposition"], outcome["pre_restore"]["row"]), ("REMOVED_AFTER_VERIFIED_RESTORE", "R7"))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("DEFERRED", "OWNER_ACTIVE"), "restored and verified: the closure's restore-aware check held")
         self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists(), "the marker was removed after the verified restore")
         self.assertEqual(self.instance_tree(), before, "restored: the instance is what the snapshot was")
         self.assertEqual(self.ordinary, [])
@@ -1907,8 +2030,689 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual((result["terminal"], result["code"]), ("HARD_STOP", "RUNTIME_NATIVE_INCOMPLETE"))
         outcome = self.artifact(run["outcomes"][-1]["evidence"])
         self.assertEqual((outcome["marker_disposition"], outcome["pre_restore"]["row"], outcome["restore_record_sha256"]), ("RETAINED", "R2", None))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_PENDING", "MARKER_RETAINED"))
         self.assertEqual(spy.writes, [])
         self.assert_marker_kept(result)
+
+    # ------------------------------------------------------------------------------------------------------------ S5a-4c: the closure of a launched run, report v2 and summary v4
+    def watch_closure(self):
+        """What the closure observed: the returned list holds the result of every restore-aware check (None = it held), and self.closure_errors every (recorded code,
+        closure error code, resulting code, launched) of a RunClosure.outcome that was given an error."""
+        problems, self.closure_errors, self.launch_checked = [], [], []
+        real_problem, real_outcome, real_checks = ap.RunClosure.restore_problem, ap.RunClosure.outcome, ap.RunClosure.launch_checks
+
+        def restore_problem(closure, restore):
+            problems.append(real_problem(closure, restore))
+            return problems[-1]
+
+        def outcome(previous, error=None, **more):
+            result = real_outcome(previous, error, **more)
+            if error is not None:
+                self.closure_errors.append((previous["code"], getattr(error, "code", type(error).__name__), result["code"], more.get("launched")))
+            return result
+        def launch_checks(closure, run, result):
+            self.launch_checked.append((run["outcomes"][-1]["code"], closure.launched))
+            return real_checks(closure, run, result)
+        for patch in (mock.patch.object(ap.RunClosure, "restore_problem", restore_problem), mock.patch.object(ap.RunClosure, "outcome", staticmethod(outcome)),
+                      mock.patch.object(ap.RunClosure, "launch_checks", launch_checks)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return problems
+
+    def inputs_of(self):
+        return {"downloads": str(self.downloads), "target": str(self.ded.resolve()), "trial": "Synthetic", "runtime": "1.6.1170"}
+
+    def rebind(self, closure, run):
+        """The closure document and the run document of a forged run, sealed again so that only the forged fact can be what the validator refuses."""
+        run = dict(run)
+        run["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in run.items() if k != "self_sha256"}))
+        closure = dict(closure, run_sha256=run["self_sha256"])
+        closure["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in closure.items() if k != "self_sha256"}))
+        return closure, run
+
+    def test_a_clean_launch_closes_as_code_signals_only_with_report_v2_and_summary_v4(self):
+        self.guard_watch()
+        summary, marker = self.root / "summary.json", self.ded / "modops" / "launch-restore-pending.json"
+        restore_problems = self.watch_closure()
+        result = self.pipeline(self.native({"producer": self.producer(result={"nxm_box": NXM_OK})}), report=summary)
+        run = self.journal_doc()
+        # the closure: a restored instance that is left alone passes the restore-aware check (ASTRA-11), and the recorded terminal stands
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "TRIAL_CODE_SIGNALS_ONLY", 3, "TRIAL_CODE_SIGNALS_ONLY"))
+        self.assertEqual((restore_problems, self.closure_errors), ([None], []), "the check ran once and held; the closure observed nothing to change")
+        self.assertEqual(self.launch_checked, [("TRIAL_CODE_SIGNALS_ONLY", True)], "rows C-1 and C-3 were read once, with the journal context `launched`")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY"))
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.ordinary, [])
+        # summary v4: the v2 keys and the reason, nothing else
+        doc = json.loads(summary.read_bytes())
+        self.assertEqual(set(doc), V4_KEYS)
+        self.assertEqual(doc, {"schema": "modops.autopilot-summary.v4", "honesty": ap.TerminalReport.HONESTY, "phase": "FINAL", "terminal": "TRIAL_CODE_SIGNALS_ONLY", "recorded_terminal": None,
+                               "exit": 3, "code": "TRIAL_CODE_SIGNALS_ONLY", "runtime": "CODE_SIGNALS_ONLY", "runtime_reason": "CODE_SIGNALS_ONLY", "finalized": True, "run_reusable": False,
+                               "details": None, "formal_saves": {"status": result["formal_saves"]["status"]}, "formal_baseline_source": result["formal_baseline_source"]})
+        self.assertLessEqual(summary.stat().st_size, 4096)
+        # TerminalReport v2: the runtime, its evidence, the audit state and the disclosure, all of them listed bytes
+        report = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual((report["schema"], report["runtime"], report["runtime_reason"], report["honesty"]), (ap.REPORT_V2, "CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY", ap.TerminalReport.HONESTY))
+        self.assertEqual(report["runtime_disclosure"], PLAN_DISCLOSURE + " " + PLAN_SIGNALS + " " + PLAN_NXM, "validated TRIAL_CODE_SIGNALS_ONLY with a closed box")
+        self.assertEqual(report["audit_state"], {"state": "PASS", "codes": []})
+        evidence = report["runtime_evidence"]
+        self.assertEqual(set(evidence), {"refusal", "reason", "prepare_reason", "feedback_reason", "manifest", "native_outcome", "native_close", "restore_record", "runtime_outcome", "table_f",
+                                         "feedback", "formal_observations"})
+        self.assertEqual(sorted(k for k, v in evidence.items() if v in (None, [])), ["feedback_reason", "prepare_reason", "reason", "refusal"],
+                         "a launched run has neither a Table P refusal nor a reason document of a refused stage")
+        listed = {f["path"]: f for f in run["files"]}
+        for key in ("manifest", "native_outcome", "native_close", "restore_record", "runtime_outcome", "table_f", "feedback"):
+            ref = evidence[key]
+            self.assertEqual((ref["sha256"], ref["bytes"]), (listed[ref["path"]]["sha256"], listed[ref["path"]]["bytes"]), key)
+        launched = run["outcomes"][-2]["evidence"].rsplit("/", 1)[0]
+        self.assertEqual({k: evidence[k]["path"] for k in ("manifest", "restore_record", "runtime_outcome")},
+                         {"manifest": launched + "/launch/evidence-manifest.json", "restore_record": launched + "/restore-record.json", "runtime_outcome": launched + "/runtime-outcome.json"})
+        self.assertEqual(evidence["runtime_outcome"]["document"]["marker_disposition"], "REMOVED_AFTER_VERIFIED_RESTORE")
+        self.assertEqual([(o["stage"], o["when"], o["status"]) for o in evidence["formal_observations"]], [("runtime", "before_launch", "PASS"), ("runtime", "launch", "PASS")])
+        text = (self.run / "REPORT.md").read_text(encoding="utf-8")
+        self.assertIn("Runtime: CODE_SIGNALS_ONLY (CODE_SIGNALS_ONLY)\n", text)
+        self.assertIn("## Runtime observation\n" + report["runtime_disclosure"] + "\n", text)
+        # the status of the finished run projects the recorded runtime (EXISTING), through summary v4 as well
+        again = self.run_entry(report=self.root / "status.json")
+        self.assertEqual((again["phase"], again["code"], again["recorded_terminal"], again["runtime"], again["runtime_reason"]),
+                         ("EXISTING", "AUTOPILOT_RUN_EXISTS", "TRIAL_CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY"))
+        status = json.loads((self.root / "status.json").read_bytes())
+        self.assertEqual((status["schema"], status["phase"], status["recorded_terminal"], status["runtime"], status["runtime_reason"], set(status)),
+                         ("modops.autopilot-summary.v4", "EXISTING", "TRIAL_CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY", V4_KEYS))
+        autonomy, policy = ap.api.toolkit_sibling("autonomy"), (ap.canonical(self.policy), self.policy)
+        decision = ap.ResumeInspection.inspect(self.run, autonomy.status(), policy, self.inputs_of())
+        self.assertEqual((decision["action"], decision["code"], decision["runtime"], decision["runtime_reason"]), ("FINAL", "AUTOPILOT_FINAL", "CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY"))
+        self.assertEqual((decision["report"]["runtime"], decision["report"]["runtime_disclosure"]), ("CODE_SIGNALS_ONLY", PLAN_DISCLOSURE),
+                         "the status report's own result is not a TRIAL_CODE_SIGNALS_ONLY: no signals statement beside it")
+        closure = ap.RunClosure.inspect(self.run, autonomy.status(), policy, self.inputs_of())
+        self.assertEqual((closure["finalized"], closure["terminal"], closure["runtime"], closure["runtime_reason"]), (True, "TRIAL_CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY"))
+        # C-1: a closure document whose TRIAL_CODE_SIGNALS_ONLY its run does not derive is refused
+        store = ap.ResumeInspection.store(self.run, run, policy)
+        closure_doc = json.loads((self.run / ap.RunClosure.NAME).read_bytes())
+        ap.RunClosure.validate(closure_doc, run, store)
+        self.stopped("AUTOPILOT_CLOSE_INVALID", lambda: ap.RunClosure.validate(closure_doc, run))  # without the listed bytes nothing derives it
+        forged = {"another code on the runtime row": lambda r: r["outcomes"][-2].update(code="LAUNCH_RECORDED_X"),
+                  "another digest on the feedback row": lambda r: r["outcomes"][-1].update(report_sha256="0" * 64),
+                  "no runtime-prepare row": lambda r: r["outcomes"].pop(-3), "no runtime row": lambda r: r["outcomes"].pop(-2),
+                  "a run that never asked for a launch": lambda r: r.update(schema=ap.RUN_SCHEMA)}
+        for name, edit in forged.items():
+            with self.subTest(name):
+                bad_run = copy.deepcopy(run)
+                edit(bad_run)
+                bad_closure, bad_run = self.rebind(closure_doc, bad_run)
+                self.stopped("AUTOPILOT_CLOSE_INVALID", lambda: ap.RunClosure.validate(bad_closure, bad_run, store))
+        self.check_the_finished_run_projections(run, policy, closure_doc, launched)
+        # NXM-1 2.6: the sentence needs a validated closed box in the listed result.json; the signals statement stands without it
+        path = launched + "/launch/result.json"
+        result_doc = json.loads((self.run / path).read_bytes())
+        for name, edit, want in (("as produced", lambda d: None, True), ("action_count 0", lambda d: d.update(nxm_box={"evaluations": 2, "entries": [], "action_count": 0}), False),
+                                 ("a box nothing acted on", lambda d: d["nxm_box"].update(entries=[dict(d["nxm_box"]["entries"][0], action="none", reason="class_not_qt")], action_count=0), False),
+                                 ("no box", lambda d: d.pop("nxm_box"), False)):
+            with self.subTest(name):
+                doc2 = copy.deepcopy(result_doc)
+                edit(doc2)
+                store2 = ap.ResumeInspection.store(self.run, run, policy)
+                real_read = store2.read
+                store2.read = lambda rel: ap.canonical(doc2) if rel == path else real_read(rel)
+                self.assertIs(ap.runtime_nxm_closed(run, store2), want)
+                projected = ap.TerminalReport.project(run, store2, closure_doc["events"][3]["result"], [], final=closure_doc["events"][3]["result"])
+                self.assertEqual(projected["runtime_disclosure"], PLAN_DISCLOSURE + " " + PLAN_SIGNALS + (" " + PLAN_NXM if want else ""))
+
+    def edited_store(self, run, policy, edits):
+        """The run's store with some listed paths read as other bytes (what a tampered or inconsistent run would give), never written."""
+        store = ap.ResumeInspection.store(self.run, run, policy)
+        real = store.read
+        store.read = lambda rel: edits[rel] if rel in edits else real(rel)
+        return store
+
+    def check_the_finished_run_projections(self, run, policy, closure_doc, launched):
+        store = ap.ResumeInspection.store(self.run, run, policy)
+        # ASTRA-11: the evidence the closure checks the live instance against, from the listed bytes only
+        manifest, rows, record = ap.RunClosure.recorded_restore(run, store)
+        self.assertEqual((manifest["schema"], record["schema"], rows[0][0]), (ap.SNAPSHOT_SCHEMA, ap.RESTORE_RECORD_SCHEMA, "."))
+        outcome_path, record_path = launched + "/runtime-outcome.json", launched + "/restore-record.json"
+        outcome = json.loads((self.run / outcome_path).read_bytes())
+        kept = dict(outcome, marker_disposition="RETAINED", restore_record_sha256=None)
+        self.assertIsNone(ap.RunClosure.recorded_restore(run, self.edited_store(run, policy, {outcome_path: ap.canonical(kept)})), "a retained marker has no restore to check (C-3)")
+        for name, edits in {"a restore record that is not the one the outcome binds": {record_path: (self.run / record_path).read_bytes() + b" "},
+                            "an outcome document that is malformed": {outcome_path: ap.canonical(dict(outcome, surprise=1))}}.items():
+            with self.subTest(name), self.assertRaises((ap.Stop, ValueError)):
+                ap.RunClosure.recorded_restore(run, self.edited_store(run, policy, edits))
+        self.assertIsNone(ap.RunClosure.recorded_restore(dict(run, outcomes=run["outcomes"][:-3]), store), "no runtime row")
+        with self.assertRaises(ValueError):  # the outcome says the marker was removed after a restore, and the row that froze the snapshot is not there
+            ap.RunClosure.recorded_restore(dict(run, outcomes=[row for row in run["outcomes"] if row["stage"] != "runtime-prepare"]), store)
+        self.assertIsNone(ap.RunClosure.recorded_restore(dict(run, schema=ap.RUN_SCHEMA), store), "a run that never asked for a launch")
+        # the report beside a closure that changed the result: the state of the launch stays, the closure is the reason, and there is no signals statement (ASTRA-13)
+        events = closure_doc["events"]
+        unobserved = ap.RunClosure.outcome(run["outcomes"][-1], ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4), launched=True)
+        projected = ap.TerminalReport.project(run, store, unobserved, [], final=unobserved)
+        self.assertEqual((projected["runtime"], projected["runtime_reason"], projected["runtime_disclosure"]), ("CODE_SIGNALS_ONLY", "CLOSURE_UNOBSERVED", PLAN_DISCLOSURE))
+        # repair 1 (L2F4, D1): each projection has its own guidance and every other has none
+        def next_action(changed_run, store_, result, final):
+            return ap.TerminalReport.project(changed_run, store_, result, [], final=final)["next_action"]
+        texts = (ap.RESTORE_PENDING_GUIDANCE, ap.RESTORE_UNKNOWN_GUIDANCE, ap.RESTORE_NOT_VERIFIED_GUIDANCE)
+
+        def only(action, want):
+            for text in texts:
+                (self.assertIn if text == want else self.assertNotIn)(text, action)
+        pending = ap.RunClosure.outcome(run["outcomes"][-1], ap.Stop("AUTOPILOT_LAUNCH_RESTORE_PENDING"), launched=True)
+        only(next_action(run, store, pending, pending), ap.RESTORE_PENDING_GUIDANCE)  # RESTORE_PENDING / MARKER_RETAINED
+        changed_target = ap.RunClosure.outcome(run["outcomes"][-1], ap.Stop("AUTOPILOT_TARGET_CHANGED"), launched=True)
+        only(next_action(run, store, changed_target, changed_target), ap.RESTORE_NOT_VERIFIED_GUIDANCE)  # RESTORE_FAILED / RESTORE_NOT_VERIFIED
+        only(next_action(run, store, unobserved, unobserved), None)  # CODE_SIGNALS_ONLY / CLOSURE_UNOBSERVED
+        failed_run = copy.deepcopy(run)
+        failed_run["outcomes"] = failed_run["outcomes"][:-1]
+        failed_run["outcomes"][-1].update(terminal="ROLLBACK_FAILED", code="RUNTIME_RESTORE_FAILED", exit=5)
+        failed_store = self.edited_store(run, policy, {outcome_path: ap.canonical(kept)})
+        failed = ap.RunClosure.outcome(failed_run["outcomes"][-1])
+        self.assertEqual(ap.runtime_projection(failed_run, failed_store), {"runtime": "RESTORE_FAILED", "runtime_reason": "RESTORE_FAILED"})
+        only(next_action(failed_run, failed_store, failed, None), ap.RESTORE_PENDING_GUIDANCE)  # RESTORE_FAILED / RESTORE_FAILED
+        unknown_run = copy.deepcopy(run)
+        unknown_run["outcomes"] = unknown_run["outcomes"][:-1]
+        unknown_run["outcomes"][-1].update(terminal="HARD_STOP", code="AUTOPILOT_SAFETY_FACT", exit=1, evidence=None, classification={"kind": "HARD_STOP", "reason": "FACT:protection_failed"})
+        unknown = ap.RunClosure.outcome(unknown_run["outcomes"][-1])
+        self.assertEqual(ap.runtime_projection(unknown_run, store), {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_STATE_UNKNOWN"})
+        only(next_action(unknown_run, store, unknown, None), ap.RESTORE_UNKNOWN_GUIDANCE)  # RESTORE_PENDING / MARKER_STATE_UNKNOWN
+        # a report whose result is TRIAL_CODE_SIGNALS_ONLY while its rows do not derive it is refused
+        bad = copy.deepcopy(run)
+        bad["outcomes"][-1]["report_sha256"] = "0" * 64
+        self.stopped("AUTOPILOT_REPORT_INVALID", lambda: ap.TerminalReport.project(bad, store, events[3]["result"], [], final=events[3]["result"]))
+        # the audit state of the report: the row of the audit stage and the (e) codes of its report
+        audit_row = next(i for i, row in enumerate(run["outcomes"]) if row["stage"] == "audit")
+        for code, state in (("TRIAL_INSTALLED_AUDITED", "PASS"), ("TRIAL_INSTALLED_AUDIT_INCOMPLETE", "INCOMPLETE"), ("AUDIT_FINDINGS", "BLOCKED"), ("OTHER", "FAILED")):
+            changed = copy.deepcopy(run)
+            changed["outcomes"][audit_row]["code"] = code
+            self.assertEqual(ap.TerminalReport.project(changed, store, events[3]["result"], [], final=events[3]["result"])["audit_state"], {"state": state, "codes": []}, code)
+        audit_path = run["outcomes"][audit_row]["evidence"].rsplit("/", 1)[0] + "/report.json"
+        stage_report = json.loads((self.run / audit_path).read_bytes())
+        stage_report.update(status="NEEDS_HUMAN", human_actions=[{"code": "AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", "text": "the record semantics were not analysed"}])
+        changed = copy.deepcopy(run)
+        changed["outcomes"][audit_row]["code"] = "TRIAL_INSTALLED_AUDIT_INCOMPLETE"
+        incomplete = ap.TerminalReport.project(changed, self.edited_store(run, policy, {audit_path: ap.canonical(stage_report)}), events[3]["result"], [], final=events[3]["result"])
+        self.assertEqual(incomplete["audit_state"], {"state": "INCOMPLETE", "codes": ["AUDIT_RECORD_SEMANTICS_NOT_ANALYSED"]}, "INCOMPLETE plus its (e) codes")
+
+    def test_a_closure_owner_defer_after_a_launch_is_a_hard_stop_that_is_not_retryable(self):
+        """C-4 end to end: the clean refusal of an active owner (R7) restored the instance and recorded a DEFER; when the closure looks, the owner is active again."""
+        self.guard_watch()
+        closing, summary = [], self.root / "summary.json"
+        real_boundary = ap.OwnedSession.boundary
+
+        def boundary(owned):
+            if closing:
+                raise ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)  # what the guards raise when the target looks changed and an owner process is active
+            return real_boundary(owned)
+        patch = mock.patch.object(ap.OwnedSession, "boundary", boundary)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.on_leave.append(lambda: closing.append(1))
+        restore_problems = self.watch_closure()
+        result = self.pipeline(self.native({"producer": self.producer(touch=False, variant="early-owner")}), report=summary)
+        run = self.journal_doc()
+        self.assertEqual((run["outcomes"][-1]["stage"], run["outcomes"][-1]["terminal"], run["outcomes"][-1]["code"]), ("runtime", "DEFER", "RUNTIME_OWNER_ACTIVE"), "the journal still says DEFER")
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "RUNTIME_CLOSURE_UNOBSERVED"))
+        self.assertEqual(result["classification"]["kind"], "HARD_STOP")
+        self.assertIn(("RUNTIME_OWNER_ACTIVE", "NO_OBSERVATION_OWNER_ACTIVE", "RUNTIME_CLOSURE_UNOBSERVED", True), self.closure_errors)
+        self.assertEqual(restore_problems, [None], "the restore-aware check ran after it and held: the instance was as the snapshot")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("DEFERRED", "CLOSURE_UNOBSERVED"))
+        doc = json.loads(summary.read_bytes())
+        self.assertEqual((doc["schema"], doc["terminal"], doc["code"], doc["runtime"], doc["runtime_reason"], doc["exit"]),
+                         ("modops.autopilot-summary.v4", "HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", "DEFERRED", "CLOSURE_UNOBSERVED", 1))
+        report = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual((report["runtime"], report["runtime_disclosure"]), ("DEFERRED", PLAN_DISCLOSURE), "an unstarted run has no signals statement")
+        autonomy, policy = ap.api.toolkit_sibling("autonomy"), (ap.canonical(self.policy), self.policy)
+        decision = ap.ResumeInspection.inspect(self.run, autonomy.status(), policy, self.inputs_of())
+        self.assertEqual((decision["action"], decision["eligible"], decision["code"]), ("FINAL", False, "AUTOPILOT_FINAL"), "not a clean boundary: nothing may continue from it")
+
+    def test_the_refusal_result_of_a_failed_closure_carries_the_runtime_of_its_journal(self):
+        """run_downloads: when the closure itself fails, the REFUSED result of a launch run says what the journal recorded, and its summary is v4 with that reason."""
+        self.make("overwrite", "x")
+        summary = self.root / "summary.json"
+        with mock.patch.object(ap.TerminalReport, "publish", side_effect=ap.Stop("AUTOPILOT_REPORT_WRITE_FAILED")):
+            result = self.run_entry(report=summary)
+        self.assertEqual((result["phase"], result["finalized"], result["code"]), ("REFUSED", False, "RUNTIME_INSTANCE_NOT_CLEAN"))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("NOT_RUN", "TABLE_P_REFUSED"))
+        doc = json.loads(summary.read_bytes())
+        self.assertEqual((doc["schema"], doc["phase"], doc["runtime"], doc["runtime_reason"]), ("modops.autopilot-summary.v4", "REFUSED", "NOT_RUN", "TABLE_P_REFUSED"))
+
+    def test_a_table_p_refusal_is_projected_into_the_report_and_the_summary(self):
+        """F-0b-2: TerminalReport v2 names runtime-refusal.json, strictly validated; a run refused by Table P says NOT_RUN with that reason."""
+        self.make("overwrite", "x")
+        summary = self.root / "summary.json"
+        result = self.run_entry(report=summary)
+        self.assertEqual((result["terminal"], result["code"], result["runtime"], result["runtime_reason"]), ("HARD_STOP", "RUNTIME_INSTANCE_NOT_CLEAN", "NOT_RUN", "TABLE_P_REFUSED"))
+        run = self.journal_doc()
+        rel = run["outcomes"][0]["evidence"]
+        self.assertEqual(rel, "stages/00001-preflight/runtime-refusal.json")
+        refusal = json.loads((self.run / rel).read_bytes())
+        report = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual((report["schema"], report["runtime"], report["runtime_reason"], report["audit_state"]), (ap.REPORT_V2, "NOT_RUN", "TABLE_P_REFUSED", {"state": "NOT_AUDITED", "codes": []}))
+        listed = {f["path"]: f for f in run["files"]}[rel]
+        self.assertEqual(report["runtime_evidence"]["refusal"], {"path": rel, "sha256": listed["sha256"], "bytes": listed["bytes"], "document": refusal})
+        self.assertEqual((refusal["row"], refusal["code"]), ("P17", "RUNTIME_INSTANCE_NOT_CLEAN"))
+        self.assertEqual([k for k, v in report["runtime_evidence"].items() if v], ["refusal"])
+        self.assertEqual(report["runtime_disclosure"], PLAN_DISCLOSURE)
+        self.assertIn("refusal: ", (self.run / "REPORT.md").read_text(encoding="utf-8"))
+        doc = json.loads(summary.read_bytes())
+        self.assertEqual((doc["schema"], doc["phase"], doc["runtime"], doc["runtime_reason"], doc["code"]), ("modops.autopilot-summary.v4", "FINAL", "NOT_RUN", "TABLE_P_REFUSED", "RUNTIME_INSTANCE_NOT_CLEAN"))
+
+    # ------------------------------------------------------------------------------------------------------------ S5a-4c repair 1: the closure and the projection through finish()
+    def report_of(self):
+        return json.loads((self.run / "report.json").read_bytes())
+
+    def assert_summary(self, path, terminal, code, runtime, reason, phase="FINAL"):
+        doc = json.loads(Path(path).read_bytes())
+        self.assertEqual((doc["schema"], doc["phase"], doc["terminal"], doc["code"], doc["runtime"], doc["runtime_reason"]),
+                         ("modops.autopilot-summary.v4", phase, terminal, code, runtime, reason))
+
+    def assert_guidance(self, report, want):
+        """The next action of a report carries the guidance of its projection (want) and none of the others."""
+        for text in (ap.RESTORE_PENDING_GUIDANCE, ap.RESTORE_UNKNOWN_GUIDANCE, ap.RESTORE_NOT_VERIFIED_GUIDANCE):
+            (self.assertIn if text == want else self.assertNotIn)(text, report["next_action"])
+
+    def astra_11_with_the_owner_active(self, behaviour, recorded, problem, owner_from_the_start=False):
+        """ASTRA-11 through finish(): the restored ModOrganizer.ini is replaced after the launch's own restore (a new file identity and stamp, as the probes of the clean
+        launch do) and an owner process is active when the closure makes its restore-aware observation: only then (earlier observations of the closure meet no owner), or, with
+        owner_from_the_start, from before finish() through every observation of the closure (its first one is then C-4's unobserved boundary, which the failed restore-aware
+        check replaces). The failed restore-aware check is HARD_STOP AUTOPILOT_TARGET_CHANGED, never a DEFER and never hidden behind the unobserved boundary."""
+        self.guard_watch()
+        owner, real_observe = mock.patch.object(ap, "owner_processes", return_value=["ModOrganizer.exe"]), ap.RunClosure.observe_target
+
+        def replace_the_restored_ini():
+            ini, new = self.ded / "ModOrganizer.ini", self.ded / "ModOrganizer.ini.replaced"
+            new.write_bytes(ini.read_bytes())
+            os.replace(new, ini)
+            if owner_from_the_start:
+                owner.start()  # before finish(), and it stays through every observation of the closure
+
+        def observe_target(closure):
+            owner.start()
+            return real_observe(closure)
+        self.on_leave.append(replace_the_restored_ini)
+        if not owner_from_the_start:
+            patch = mock.patch.object(ap.RunClosure, "observe_target", observe_target)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(owner.stop)
+        restore_problems, summary = self.watch_closure(), self.root / "summary.json"
+        result = self.pipeline(self.native(behaviour), report=summary)
+        owner.stop()
+        run = self.journal_doc()
+        self.assertEqual((run["outcomes"][-1]["terminal"], run["outcomes"][-1]["code"]), recorded, "the journal's last row")
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "AUTOPILOT_TARGET_CHANGED"))
+        self.assertEqual(restore_problems, [problem], "the restore-aware check ran once and refused")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_FAILED", "RESTORE_NOT_VERIFIED"))
+        self.assert_summary(summary, "HARD_STOP", "AUTOPILOT_TARGET_CHANGED", "RESTORE_FAILED", "RESTORE_NOT_VERIFIED")
+        self.assert_guidance(self.report_of(), ap.RESTORE_NOT_VERIFIED_GUIDANCE)
+        self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists())
+        return result, summary
+
+    def test_a_restore_that_does_not_hold_is_hard_stop_when_the_owner_is_active_from_the_first_closure_observation(self):
+        """Repair 2 (L0F0): the owner is active before finish() and through every observation of the closure. The first observation is C-4's unobserved boundary (HARD_STOP
+        RUNTIME_CLOSURE_UNOBSERVED, persisted as the first three closure events); the restore-aware check then fails, and not observed is weaker than observed broken: the last
+        event is HARD_STOP AUTOPILOT_TARGET_CHANGED, and RunClosure.validate accepts exactly that step."""
+        result, summary = self.astra_11_with_the_owner_active({}, ("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY"), "RESTORED_METADATA", owner_from_the_start=True)
+        self.assertIn(("TRIAL_CODE_SIGNALS_ONLY", "NO_OBSERVATION_OWNER_ACTIVE", "RUNTIME_CLOSURE_UNOBSERVED", True), self.closure_errors, "the first observation met the owner (C-4)")
+        self.assertIn(("RUNTIME_CLOSURE_UNOBSERVED", "AUTOPILOT_TARGET_CHANGED", "AUTOPILOT_TARGET_CHANGED", True), self.closure_errors, "and the failed restore-aware check replaced it")
+        run, autonomy, policy = self.journal_doc(), ap.api.toolkit_sibling("autonomy"), None
+        policy = (ap.canonical(self.policy), self.policy)
+        store, closure_doc = ap.ResumeInspection.store(self.run, run, policy), json.loads((self.run / ap.RunClosure.NAME).read_bytes())
+        events = closure_doc["events"]
+        self.assertEqual([(e["phase"], e["result"]["code"]) for e in events], [("PREPARED", "RUNTIME_CLOSURE_UNOBSERVED"), ("TARGET_RELEASE_INTENT", "RUNTIME_CLOSURE_UNOBSERVED"),
+                                                                                ("TARGET_RELEASED", "RUNTIME_CLOSURE_UNOBSERVED"), ("RUN_RELEASE_INTENT", "AUTOPILOT_TARGET_CHANGED")])
+        ap.RunClosure.validate(closure_doc, run, store)  # the persisted document is valid
+
+        def result_of(terminal, code):
+            verdict = autonomy.classify(autonomy.Outcome("closure", ap.TERMINAL_EXITS[terminal], code, (), frozenset()))
+            return {"terminal": terminal, "exit": ap.TERMINAL_EXITS[terminal], "code": code, "classification": {"kind": verdict.kind, "reason": verdict.reason}}
+
+        def rebound(first_three, last):
+            changed = copy.deepcopy(closure_doc)
+            for i, event in enumerate(changed["events"]):
+                event["result"] = copy.deepcopy(first_three if i < 3 else last)
+            forged, forged_run_ = self.rebind(changed, run)
+            return lambda: ap.RunClosure.validate(forged, forged_run_, store)
+        target = events[3]["result"]
+        # the step is the one outcome() makes and no other: only the prior code and terminal of the exemption can be what accepts or refuses each rebound document
+        for name, early in {"a crash": result_of("HARD_STOP", "RUNTIME_CRASH"), "a failed rollback that carries the code of the unobserved boundary": result_of("ROLLBACK_FAILED", "RUNTIME_CLOSURE_UNOBSERVED"),
+                            "the unobserved boundary": events[0]["result"]}.items():
+            with self.subTest(name):
+                rebound(early, early)()  # the control: the same document without the step is valid, so a refusal below is the step's
+                if early == events[0]["result"]:
+                    rebound(early, target)()
+                else:
+                    self.stopped("AUTOPILOT_CLOSE_INVALID", rebound(early, target))
+        self.stopped("AUTOPILOT_CLOSE_INVALID", rebound(events[0]["result"], result_of("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED")))  # no other step over the unobserved boundary
+
+    def test_a_restore_that_does_not_hold_is_hard_stop_whatever_the_owner_does_over_a_recorded_clean_launch(self):
+        self.astra_11_with_the_owner_active({}, ("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY"), "RESTORED_METADATA")
+
+    def test_a_restore_that_does_not_hold_is_hard_stop_whatever_the_owner_does_over_a_recorded_restored_deferral(self):
+        self.astra_11_with_the_owner_active({"producer": self.producer(touch=False, variant="early-owner")}, ("DEFER", "RUNTIME_OWNER_ACTIVE"), "OBSERVATION")
+
+    def test_a_restore_that_does_not_hold_is_hard_stop_whatever_the_owner_does_over_a_recorded_stop(self):
+        def stopping(session):
+            (self.run / "STOP").write_bytes(b"")  # the STOP appears during the launch; the clean not-started refusal is restored and STOPPED is merged over it (4.6)
+            return self.producer(touch=False, variant="early-owner")(session)
+        self.astra_11_with_the_owner_active({"producer": stopping}, ("STOPPED", "STOPPED"), "OBSERVATION")
+
+    def owner_defer_at_the_start_of_the_runtime_stage(self, closing):
+        """The owner becomes active between runtime-prepare and the runtime stage: the stage's own guard records DEFER NO_OBSERVATION_OWNER_ACTIVE before any marker. `closing`
+        says whether the owner is still active when the closure observes."""
+        self.guard_watch()
+        state = {"armed": False}
+        real_stage, real_boundary = ap.DownloadsDriver.stage, ap.OwnedSession.boundary
+
+        def stage(d, name, *args, **kwargs):
+            if name != "runtime":
+                return real_stage(d, name, *args, **kwargs)
+            state["armed"] = True
+            try:
+                return real_stage(d, name, *args, **kwargs)
+            finally:
+                state["armed"] = closing
+        def boundary(owned):
+            if state["armed"]:
+                raise ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
+            return real_boundary(owned)
+        for patch in (mock.patch.object(ap.DownloadsDriver, "stage", stage), mock.patch.object(ap.OwnedSession, "boundary", boundary)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.watch_closure()
+        summary = self.root / "summary.json"
+        result = self.pipeline(report=summary)
+        run = self.journal_doc()
+        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-1:], [("runtime", "DEFER", "NO_OBSERVATION_OWNER_ACTIVE", 4)], "recorded by the stage's own guard")
+        self.assertIsNone(run["outcomes"][-1]["evidence"])
+        self.assertEqual(self.events, [], "no job: the stage ended at its first guard")
+        return result, run, summary
+
+    def test_a_stop_and_an_owner_at_closure_over_a_recorded_dg2_leave_stopped_because_nothing_was_launched(self):
+        """Repair 1 (C-4 on the recorded row, through finish): DG2 (consent changed after runtime-prepare) launched nothing. A STOP request that appears after the stage is merged
+        by the closure's first observation; an owner active at its target observation is then not the unobserved boundary of a launch, so the result stays STOPPED."""
+        self.guard_watch()
+        real_stage, patches = ap.DownloadsDriver.stage, []
+
+        def stage(d, name, *args, **kwargs):
+            if name != "runtime":
+                return real_stage(d, name, *args, **kwargs)
+            before = pipe.autonomy.status.side_effect
+            patches.extend([mock.patch.object(pipe.autonomy, "status", side_effect=lambda: dict(before(), consent_sha256="d" * 64)),
+                            mock.patch.object(pipe.autonomy, "load_consent", return_value={"consent_sha256": "d" * 64})])
+            for patch in patches:
+                patch.start()
+                self.addCleanup(patch.stop)
+            try:
+                return real_stage(d, name, *args, **kwargs)
+            finally:
+                for patch in patches:
+                    patch.stop()
+                (self.run / "STOP").write_bytes(b"")  # after the stage: the closure meets it
+        def observe_target(closure):
+            raise ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
+        for patch in (mock.patch.object(ap.DownloadsDriver, "stage", stage), mock.patch.object(ap.RunClosure, "observe_target", observe_target)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.watch_closure()
+        summary = self.root / "summary.json"
+        result = self.pipeline(report=summary)
+        run = self.journal_doc()
+        self.assertEqual([(r["stage"], r["terminal"], r["code"]) for r in run["outcomes"]][-1:], [("runtime", "AUTONOMY_DISABLED", "AUTONOMY_DISABLED")])
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "STOPPED", 3, "STOPPED"))
+        self.assertIn(("STOPPED", "NO_OBSERVATION_OWNER_ACTIVE", "STOPPED", True), self.closure_errors, "the owner DEFER met the merged STOPPED of a launch-less row")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("NOT_RUN", "REFUSED_BEFORE_LAUNCH"), "and the projection still says nothing was launched")
+        self.assert_summary(summary, "STOPPED", "STOPPED", "NOT_RUN", "REFUSED_BEFORE_LAUNCH")
+
+    def test_the_owner_active_before_the_runtime_stage_is_a_retryable_defer_when_the_closure_finds_it_gone(self):
+        result, run, summary = self.owner_defer_at_the_start_of_the_runtime_stage(closing=False)
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "DEFER", 4, "NO_OBSERVATION_OWNER_ACTIVE"),
+                         "the driver's own refusal is not the closure's unobserved boundary")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("NOT_RUN", "REFUSED_BEFORE_LAUNCH"))
+        self.assert_summary(summary, "DEFER", "NO_OBSERVATION_OWNER_ACTIVE", "NOT_RUN", "REFUSED_BEFORE_LAUNCH")
+        autonomy, policy = ap.api.toolkit_sibling("autonomy"), (ap.canonical(self.policy), self.policy)
+        decision = ap.ResumeInspection.inspect(self.run, autonomy.status(), policy, self.inputs_of())
+        self.assertEqual((decision["action"], decision["eligible"]), ("CLEAN_BOUNDARY", True), "retryable: a clean boundary")
+
+    def test_the_owner_active_before_the_runtime_stage_and_again_at_closure_is_the_unobserved_boundary(self):
+        result, run, summary = self.owner_defer_at_the_start_of_the_runtime_stage(closing=True)
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "RUNTIME_CLOSURE_UNOBSERVED"),
+                         "the closure itself found the owner active: its own observation was not made")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("NOT_RUN", "REFUSED_BEFORE_LAUNCH"))
+        self.assert_summary(summary, "HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", "NOT_RUN", "REFUSED_BEFORE_LAUNCH")
+        autonomy, policy = ap.api.toolkit_sibling("autonomy"), (ap.canonical(self.policy), self.policy)
+        decision = ap.ResumeInspection.inspect(self.run, autonomy.status(), policy, self.inputs_of())
+        self.assertEqual((decision["action"], decision["eligible"]), ("FINAL", False))
+
+    def stop_at_the_start_of_the_runtime_stage(self, closing):
+        """A STOP request appears after runtime-prepare, before the runtime stage's first guard (D1: STOPPED without a proof says STOPPED, nothing about a launch)."""
+        self.guard_watch()
+        state = {"armed": False}
+        real_stage, real_boundary = ap.DownloadsDriver.stage, ap.OwnedSession.boundary
+
+        def stage(d, name, *args, **kwargs):
+            if name != "runtime":
+                return real_stage(d, name, *args, **kwargs)
+            state["armed"] = True
+            try:
+                return real_stage(d, name, *args, **kwargs)
+            finally:
+                state["armed"] = False
+                state["closing"] = closing
+        def boundary(owned):
+            if state.get("closing"):
+                raise ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)  # the owner is active when the closure looks
+            if state["armed"]:
+                (self.run / "STOP").write_bytes(b"")
+            return real_boundary(owned)
+        for patch in (mock.patch.object(ap.DownloadsDriver, "stage", stage), mock.patch.object(ap.OwnedSession, "boundary", boundary)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.watch_closure()
+        summary = self.root / "summary.json"
+        result = self.pipeline(report=summary)
+        run = self.journal_doc()
+        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-1:], [("runtime", "STOPPED", "STOPPED", 3)])
+        self.assertIsNone(run["outcomes"][-1]["evidence"])
+        self.assertEqual(self.events, [])
+        return result, summary
+
+    def test_a_stop_at_the_start_of_the_runtime_stage_projects_stopped_and_nothing_about_a_launch(self):
+        result, summary = self.stop_at_the_start_of_the_runtime_stage(closing=False)
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "STOPPED", 3, "STOPPED"))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("STOPPED", "STOPPED"))
+        self.assert_summary(summary, "STOPPED", "STOPPED", "STOPPED", "STOPPED")
+        self.assert_guidance(self.report_of(), None)
+
+    def test_a_stop_at_the_start_of_the_runtime_stage_and_an_owner_at_closure_is_hard_stop_beside_stopped(self):
+        result, summary = self.stop_at_the_start_of_the_runtime_stage(closing=True)
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "RUNTIME_CLOSURE_UNOBSERVED"),
+                         "OQ7: the closure could not observe the boundary of a recorded STOPPED either")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("STOPPED", "STOPPED"))
+        self.assert_summary(summary, "HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", "STOPPED", "STOPPED")
+        self.assert_guidance(self.report_of(), None)
+
+    def post_marker_failure(self, patch, row, want_code):
+        """A failure after the marker that leaves no runtime outcome document: the projection says the marker's state is unknown (fail closed), with its own guidance."""
+        self.guard_watch()
+        patch.start()
+        self.addCleanup(patch.stop)
+        summary = self.root / "summary.json"
+        result = self.pipeline(report=summary)
+        run = self.journal_doc()
+        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-1:], [row])
+        self.assertIsNone(run["outcomes"][-1]["evidence"], "no outcome document is bound to the row")
+        self.assertEqual((result["finalized"], result["terminal"], result["code"]), (True, "HARD_STOP", want_code))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_PENDING", "MARKER_STATE_UNKNOWN"))
+        self.assert_summary(summary, "HARD_STOP", want_code, "RESTORE_PENDING", "MARKER_STATE_UNKNOWN")
+        self.assert_guidance(self.report_of(), ap.RESTORE_UNKNOWN_GUIDANCE)
+        return run
+
+    def test_a_fatal_stop_after_the_marker_recorded_as_a_safety_fact_is_a_marker_in_an_unknown_state(self):
+        def capture(lr, publish):
+            raise ap.Stop("AUTOPILOT_FILE_CHANGED")  # a fatal code of the post-launch mode: _failure rewrites it to AUTOPILOT_SAFETY_FACT
+        run = self.post_marker_failure(mock.patch.object(ap.LaunchRestore, "capture_evidence", capture), ("runtime", "HARD_STOP", "AUTOPILOT_SAFETY_FACT", 1), "AUTOPILOT_SAFETY_FACT")
+        self.assertEqual(run["outcomes"][-1]["classification"]["reason"], "FACT:protection_failed")
+        self.assertTrue((self.ded / "modops" / "launch-restore-pending.json").exists(), "and the marker really is there")
+
+    def test_an_evidence_invalid_from_the_outcome_writer_is_a_marker_in_an_unknown_state(self):
+        real = ap.runtime_outcome_problem
+
+        def problem(doc):
+            return "FORCED_OUTCOME_SHAPE" if self.in_guard and isinstance(doc, dict) and "marker_disposition" in doc else real(doc)  # the call of finish() writes the document
+        self.post_marker_failure(mock.patch.object(ap, "runtime_outcome_problem", problem), ("runtime", "HARD_STOP", "AUTOPILOT_EVIDENCE_INVALID", 1), "AUTOPILOT_EVIDENCE_INVALID")
+
+    def test_a_stage_exception_after_the_marker_is_a_marker_in_an_unknown_state(self):
+        real = ap.PostLaunchGuard.observe
+
+        def observe(guard, *, owners=False):
+            if not owners:
+                raise RuntimeError("a bug after the marker")  # the call of finish() before it writes the outcome document
+            return real(guard, owners=owners)
+        self.post_marker_failure(mock.patch.object(ap.PostLaunchGuard, "observe", observe), ("runtime", "HARD_STOP", "AUTOPILOT_STAGE_EXCEPTION", 1), "AUTOPILOT_STAGE_EXCEPTION")
+
+    def test_a_refusal_before_the_marker_with_its_reason_document_is_not_run_whatever_the_failure(self):
+        """Proof kind 1: the stage's own runtime-reason.json (written before the marker only) turns a failure into 'refused before the launch'."""
+        self.guard_watch()
+        summary = self.root / "summary.json"
+        result = self.pipeline(self.native({"acquire_error": "JOB_NAMESPACE"}), report=summary)
+        run = self.journal_doc()
+        row = run["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"], row["code"]), ("runtime", "HARD_STOP", "RUNTIME_NATIVE_REFUSED"))
+        self.assertEqual(row["evidence"], f"stages/{row['sequence']:05d}-runtime/runtime-reason.json")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("NOT_RUN", "REFUSED_BEFORE_LAUNCH"))
+        self.assert_summary(summary, "HARD_STOP", "RUNTIME_NATIVE_REFUSED", "NOT_RUN", "REFUSED_BEFORE_LAUNCH")
+        self.assertEqual(self.report_of()["runtime_evidence"]["reason"]["document"]["row"], "N3")
+        self.assert_guidance(self.report_of(), None)
+        self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists())
+
+    def failing_reason_writes(self):
+        real = ap.Artifacts.json
+
+        def json_(artifacts, rel, value, stage):
+            if rel.endswith("/runtime-reason.json"):
+                raise OSError("the disk is full")  # reason() then returns its Stop without evidence
+            return real(artifacts, rel, value, stage)
+        patch = mock.patch.object(ap.Artifacts, "json", json_)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_job_busy_defer_whose_reason_document_could_not_be_written_is_still_deferred(self):
+        """Proof kind 3: a defer code of the runtime stage is raised before the marker only, with its reason document or without it."""
+        self.guard_watch()
+        self.failing_reason_writes()
+        summary = self.root / "summary.json"
+        result = self.pipeline(self.native({"job_exists": True}), report=summary)
+        row = self.journal_doc()["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"], row["code"], row["evidence"]), ("runtime", "DEFER", "RUNTIME_JOB_BUSY", None))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("DEFERRED", "JOB_BUSY"))
+        self.assert_summary(summary, "DEFER", "RUNTIME_JOB_BUSY", "DEFERRED", "JOB_BUSY")
+
+    def test_a_failure_before_the_marker_without_a_proof_is_a_false_alarm_in_the_fail_closed_direction(self):
+        """No reason document, no defer code: nothing in the row says the marker was not written, so the state is unknown and the guidance says 'may exist'."""
+        self.guard_watch()
+        self.failing_reason_writes()
+        summary = self.root / "summary.json"
+        result = self.pipeline(self.native({"acquire_error": "JOB_NAMESPACE"}), report=summary)
+        row = self.journal_doc()["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"], row["code"], row["evidence"]), ("runtime", "HARD_STOP", "RUNTIME_NATIVE_REFUSED", None))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_PENDING", "MARKER_STATE_UNKNOWN"))
+        self.assert_summary(summary, "HARD_STOP", "RUNTIME_NATIVE_REFUSED", "RESTORE_PENDING", "MARKER_STATE_UNKNOWN")
+        self.assert_guidance(self.report_of(), ap.RESTORE_UNKNOWN_GUIDANCE)
+        self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists(), "and indeed no marker exists: the guidance says 'may'")
+
+    def test_a_listed_result_json_that_changed_before_the_closure_fails_the_closure_and_claims_no_sentence(self):
+        """Repair 1 (L0F1, D4): runtime_nxm_closed no longer swallows the Stop of the store; the report build stops, as it does for every other listed document. Only that read
+        touches the listed launch/result.json (the derivation of C-1 and the restore-aware check never read it)."""
+        self.guard_watch()
+        changed = []
+
+        def tamper():
+            rows = self.journal_doc()["outcomes"]
+            path = self.run / (rows[-2]["evidence"].rsplit("/", 1)[0] + "/launch/result.json")
+            path.write_bytes(path.read_bytes() + b" ")
+            changed.append(path)
+        self.on_leave.append(tamper)
+        summary = self.root / "summary.json"
+        result = self.pipeline(self.native({"producer": self.producer(result={"nxm_box": NXM_OK})}), report=summary)
+        self.assertEqual(len(changed), 1)
+        self.assertEqual(result["finalized"], False, "the closure did not complete")
+        self.assertEqual((result["phase"], result["terminal"], result["exit"], result["code"]), ("REFUSED", "HARD_STOP", 1, "AUTOPILOT_SAFETY_FACT"),
+                         "AUTOPILOT_FILE_CHANGED is a safety fact (protection_failed)")
+        self.assertFalse((self.run / "report.json").exists(), "no report: the build stopped before the first file")
+        self.assertNotIn(ap.RUNTIME_DISCLOSURE_NXM, json.dumps(result))
+        doc = json.loads(summary.read_bytes())  # the refusal result still has a valid summary v4, with the runtime of its journal
+        self.assertEqual((doc["schema"], doc["phase"], doc["terminal"], doc["runtime"], doc["runtime_reason"]),
+                         ("modops.autopilot-summary.v4", "REFUSED", "HARD_STOP", result["runtime"], result["runtime_reason"]))
+
+    def test_a_pending_marker_beside_a_recorded_clean_launch_is_hard_stop_and_a_retained_marker(self):
+        """C-3 (L2F1): the closure never removes the marker; its code is projected as RESTORE_PENDING with the guidance."""
+        self.guard_watch()
+        marker, summary = self.ded / "modops" / "launch-restore-pending.json", self.root / "summary.json"
+        self.on_leave.append(lambda: marker.write_bytes(b"{}"))
+        result = self.pipeline(report=summary)
+        run = self.journal_doc()
+        self.assertEqual((run["outcomes"][-1]["terminal"], run["outcomes"][-1]["code"]), ("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY"), "the journal still says clean")
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "AUTOPILOT_LAUNCH_RESTORE_PENDING"))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_PENDING", "MARKER_RETAINED"))
+        self.assert_summary(summary, "HARD_STOP", "AUTOPILOT_LAUNCH_RESTORE_PENDING", "RESTORE_PENDING", "MARKER_RETAINED")
+        report = self.report_of()
+        self.assert_guidance(report, ap.RESTORE_PENDING_GUIDANCE)
+        self.assertEqual(report["runtime_disclosure"], ap.RUNTIME_DISCLOSURE, "no signals statement beside a failed closure")
+        self.assertEqual(marker.read_bytes(), b"{}", "the closure never touches the marker")
+
+    def test_the_reason_document_of_a_refused_prepare_stage_is_listed_in_the_report(self):
+        """Repair 1 (L2F3): a DG refusal's runtime-reason.json is runtime_evidence.prepare_reason, validated. (DG4: with an owner process active the journal's own guard refuses the
+        write of the document, and the row is the DEFER without evidence of proof kind 3.)"""
+        self.guard_watch()
+        real_stage = ap.DownloadsDriver.stage
+
+        def stage(d, name, *args, **kwargs):
+            try:
+                return real_stage(d, name, *args, **kwargs)
+            finally:
+                if name == "runtime-prepare":
+                    self.steam = True  # Steam is down only for DG4 of the prepare stage
+        patch = mock.patch.object(ap.DownloadsDriver, "stage", stage)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.hook("prepare", before=lambda rt, prefix: setattr(self, "steam", False))
+        result = self.pipeline()
+        run = self.journal_doc()
+        row = run["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"], row["code"]), ("runtime-prepare", "DEFER", "STEAM_NOT_RUNNING"))
+        rel = f"stages/{row['sequence']:05d}-runtime-prepare/runtime-reason.json"
+        self.assertEqual(row["evidence"], rel)
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("DEFERRED", "STEAM_NOT_RUNNING"))
+        evidence = self.report_of()["runtime_evidence"]
+        listed = {f["path"]: f for f in run["files"]}[rel]
+        self.assertEqual(evidence["prepare_reason"], {"path": rel, "sha256": listed["sha256"], "bytes": listed["bytes"], "document": self.artifact(rel)})
+        self.assertEqual(self.artifact(rel)["row"], "DG4")
+        self.assertEqual([k for k in ("reason", "feedback_reason") if evidence[k]], [], "and no other stage's reason is named")
+
+    def test_the_reason_document_of_a_refused_feedback_stage_is_listed_in_the_report(self):
+        """Repair 1 (L2F3): an R5b refusal's runtime-reason.json is runtime_evidence.feedback_reason, validated."""
+        self.guard_watch()
+        real, calls = ap.api.tf_assess_automated, []
+
+        def assess(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:  # the second assessment, the one of runtime-feedback
+                raise ap.api.ModopsError("TRIALFEEDBACK_TEST", "the second assessment cannot be made")
+            return real(*args, **kwargs)
+        patch = mock.patch.object(ap.api, "tf_assess_automated", assess)
+        patch.start()
+        self.addCleanup(patch.stop)
+        result = self.pipeline()
+        run = self.journal_doc()
+        row = run["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"], row["code"]), ("runtime-feedback", "HARD_STOP", "RUNTIME_EVIDENCE_INVALID"))
+        rel = f"stages/{row['sequence']:05d}-runtime-feedback/runtime-reason.json"
+        self.assertEqual(row["evidence"], rel)
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("STOPPED", "OBSERVATION_REFUSED"))
+        evidence = self.report_of()["runtime_evidence"]
+        listed = {f["path"]: f for f in run["files"]}[rel]
+        self.assertEqual(evidence["feedback_reason"], {"path": rel, "sha256": listed["sha256"], "bytes": listed["bytes"], "document": self.artifact(rel)})
+        self.assertEqual(self.artifact(rel)["row"], "R5b")
+        self.assertEqual([k for k in ("reason", "prepare_reason") if evidence[k]], [])
 
     # ------------------------------------------------------------------------------------------------------------ the read-back of the three stages (internal_outcome)
     def assert_stage_checks(self, run):
@@ -2011,6 +2815,676 @@ class PipelineTests(RuntimeFixture):
         for name, (rel, stage, edit, files, want) in cases.items():
             with self.subTest(check=name):
                 self.assertEqual(check(stage, rel, edit, files), want)
+
+
+# ---------------------------------------------------------------------------------------------------------------- S5a-4c: Table C, the runtime projection, summary v4 and the disclosure (pure)
+class ClosureTableTests(unittest.TestCase):
+    """Table C over RunClosure.outcome: the recorded result, one closure observation and the journal context `launched` (a runtime row exists). Each row of the plan has its own
+    cases; the same observation over a run that launched nothing is what it was before S5a-4c (C-6)."""
+    OWNER = ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
+    STOP = ap.Stop("STOPPED", "STOPPED", 3)
+    LIMIT = {"bound": "stage_wall_seconds", "limit": 7200}
+    DEADLINE = ap.Stop("CAP_REACHED", "CAP_REACHED", 3, details=LIMIT)
+    TRIAL = forged_row("runtime-feedback", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY")
+    STOPPED_ROW = forged_row("runtime-feedback", "STOPPED", "STOPPED")
+    CAP_ROW = forged_row("runtime-feedback", "CAP_REACHED", "CAP_REACHED", details=LIMIT)
+    SAFETY_ROW = dict(forged_row("runtime", "HARD_STOP", "AUTOPILOT_SAFETY_FACT"), classification={"kind": "HARD_STOP", "reason": "FACT:formal_save_changed"})
+
+    @staticmethod
+    def shape(result):
+        return result["terminal"], result["code"], result["exit"]
+
+    def test_c2_c3_c3b_a_recorded_failure_is_preserved_whatever_the_closure_observes(self):
+        for name, previous in {"a crash": forged_row("runtime", "HARD_STOP", "RUNTIME_CRASH"), "a blocked restore": forged_row("runtime", "HARD_STOP", "RUNTIME_RESTORE_BLOCKED"),
+                               "a deferred restore": forged_row("runtime", "HARD_STOP", "RUNTIME_RESTORE_DEFERRED"),
+                               "unproven cleanup": forged_row("runtime", "ROLLBACK_FAILED", "RUNTIME_CLEANUP_UNPROVEN"),
+                               "a failed restore": forged_row("runtime", "ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED"), "a formal-save fact": self.SAFETY_ROW}.items():
+            for launched in (True, False):
+                for error in (self.OWNER, self.STOP, self.DEADLINE):
+                    with self.subTest(name, launched=launched, error=error.code):
+                        kept = ap.RunClosure.outcome(previous, error, launched=launched)
+                        self.assertEqual(kept, ap.RunClosure.outcome(previous), "nothing the closure observes about the owner, a STOP or the deadline changes it")
+                        self.assertEqual(self.shape(kept)[0], previous["terminal"])
+        crash = forged_row("runtime", "HARD_STOP", "RUNTIME_CRASH")
+        fact = ap.RunClosure.outcome(crash, ap.Stop("FORMAL_SAVE_CHANGED"), launched=True)
+        self.assertEqual(self.shape(fact), ("HARD_STOP", "AUTOPILOT_SAFETY_FACT", 1), "a formal-save fact of the closure still outranks a crash (the precedence is unchanged)")
+        rollback = ap.RunClosure.outcome(crash, ap.Stop("ROLLBACK_FAILED", "ROLLBACK_FAILED", 5), launched=True)
+        self.assertEqual(rollback["terminal"], "ROLLBACK_FAILED")
+
+    def test_c4_a_closure_owner_defer_over_a_launched_trial_or_defer_is_a_hard_stop_that_is_not_retryable(self):
+        recorded = {"TRIAL_CODE_SIGNALS_ONLY": self.TRIAL, "NO_OBSERVATION_OWNER_ACTIVE": forged_row("runtime", "DEFER", "NO_OBSERVATION_OWNER_ACTIVE"),
+                    **{code: forged_row("runtime", "DEFER", code) for code in sorted(ap.RUNTIME_DEFER_CODES)}}
+        autonomy = ap.api.toolkit_sibling("autonomy")
+        for name, previous in recorded.items():
+            with self.subTest(name):
+                got = ap.RunClosure.outcome(previous, self.OWNER, launched=True)
+                self.assertEqual(self.shape(got), ("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", 1))
+                verdict = autonomy.classify(autonomy.Outcome("closure", 1, "RUNTIME_CLOSURE_UNOBSERVED", (), frozenset()))
+                self.assertEqual(got["classification"], {"kind": verdict.kind, "reason": verdict.reason}, "the very classification the closure validator derives")
+                self.assertEqual(ap.RunClosure.outcome(got, self.OWNER, launched=True), got, "and a second observation does not change it")
+                # the same observation over a run that launched nothing is what it always was: a DEFER
+                self.assertEqual(self.shape(ap.RunClosure.outcome(previous, self.OWNER)), ("DEFER", "NO_OBSERVATION_OWNER_ACTIVE", 4))
+        self.assertIn("RUNTIME_CLOSURE_UNOBSERVED", ap.SUMMARY_CODES)
+        self.assertNotIn("RUNTIME_CLOSURE_UNOBSERVED", ap.ResumeInspection.DEFER_CODES, "not a clean boundary, so never a retry")
+        self.assertNotIn("RUNTIME_CLOSURE_UNOBSERVED", ap.RUNTIME_DEFER_CODES)
+        launcher = (ROOT / "tools/Launcher/AutopilotRun.cs").read_text(encoding="utf-8")
+        self.assertNotIn("RUNTIME_CLOSURE_UNOBSERVED", re.search(r"SERIES_RETRYABLE = \{(.*?)\};", launcher, re.S)[1])
+
+    def test_c4_only_the_closure_owner_defer_is_turned_and_a_runtime_defer_stays_a_defer(self):
+        got = ap.RunClosure.outcome(self.TRIAL, ap.Stop("RUNTIME_OWNER_ACTIVE", "DEFER", 4), launched=True)
+        self.assertEqual(self.shape(got), ("DEFER", "RUNTIME_OWNER_ACTIVE", 4), "a DEFER of the runtime stages is not the closure's own observation")
+        for row in (self.STOPPED_ROW, self.CAP_ROW):  # nor does it lose to the merge order of 4.6: CAP_REACHED over STOPPED over DEFER (C-5)
+            self.assertEqual(ap.RunClosure.outcome(row, ap.Stop("RUNTIME_OWNER_ACTIVE", "DEFER", 4), launched=True), ap.RunClosure.outcome(row), row["terminal"])
+
+    def test_c4_is_judged_on_the_recorded_row_and_not_on_what_an_earlier_observation_merged(self):
+        """Repair 1 (L2F2, OQ7): the closure merges a STOP or the deadline first and meets an owner process afterwards; the journal's last row decides."""
+        unobserved = ("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", 1)
+        recorded_rows = {"a clean launch": self.TRIAL, "a restored deferral": forged_row("runtime", "DEFER", "RUNTIME_OWNER_ACTIVE"), "a recorded STOP": self.STOPPED_ROW,
+                         "a recorded deadline": self.CAP_ROW}
+        for name, recorded in recorded_rows.items():
+            for merge in (self.STOP, self.DEADLINE):
+                with self.subTest(name, merge=merge.code):
+                    merged = ap.RunClosure.outcome(recorded, merge, launched=True)
+                    self.assertIn(merged["terminal"], ("STOPPED", "CAP_REACHED"))
+                    self.assertEqual(self.shape(ap.RunClosure.outcome(merged, self.OWNER, launched=True, recorded=recorded)), unobserved,
+                                     "HARD_STOP outranks STOPPED and CAP_REACHED (4.6): the merged result does not absorb the boundary the closure could not observe")
+                    first = ap.RunClosure.outcome(recorded, self.OWNER, launched=True, recorded=recorded)  # the other order
+                    self.assertEqual(self.shape(first), unobserved)
+                    self.assertEqual(ap.RunClosure.outcome(first, merge, launched=True, recorded=recorded), first, "and a STOP or the deadline afterwards leaves it")
+        # a recorded row that launched nothing (DG2, a missing tool): the merged STOPPED is the result and a later owner DEFER does not rewrite it; the row decides, not the merge
+        for terminal in ("AUTONOMY_DISABLED", "TOOL_MISSING"):
+            with self.subTest(terminal):
+                row = forged_row("runtime", terminal, terminal)
+                merged = ap.RunClosure.outcome(row, self.STOP, launched=True)
+                self.assertEqual(self.shape(merged), ("STOPPED", "STOPPED", 3))
+                self.assertEqual(self.shape(ap.RunClosure.outcome(merged, self.OWNER, launched=True, recorded=row)), ("STOPPED", "STOPPED", 3))
+                self.assertEqual(self.shape(ap.RunClosure.outcome(row, self.OWNER, launched=True, recorded=row)), ("DEFER", "NO_OBSERVATION_OWNER_ACTIVE", 4))
+
+    def test_boundary_result_gives_both_closure_observations_the_recorded_row_of_the_journal(self):
+        """Repair 1: at both observations of boundary_result (the boundary and the target) C-4 is judged on the journal's last row, kept in self.recorded, and not on the result
+        an earlier observation merged: after a STOP merged over a row that launched nothing, an owner DEFER leaves STOPPED; over a recorded clean launch it is the unobserved
+        boundary."""
+        owner = self.OWNER
+
+        def refuse():
+            raise owner
+
+        def closure_for(recorded, site):
+            nothing = lambda: None
+            return types.SimpleNamespace(o=types.SimpleNamespace(boundary=refuse if site == "boundary" else nothing), observe_target=refuse if site == "target" else nothing,
+                                         outcome=ap.RunClosure.outcome, launched=True, recorded=recorded)
+        dg2 = forged_row("runtime", "AUTONOMY_DISABLED", "AUTONOMY_DISABLED")
+        for site in ("boundary", "target"):
+            for name, recorded, want in (("a row that launched nothing", dg2, ("STOPPED", "STOPPED", 3)), ("a recorded clean launch", self.TRIAL, ("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", 1))):
+                with self.subTest(f"{site}: {name}"):
+                    merged = ap.RunClosure.outcome(recorded, self.STOP, launched=True)
+                    got = ap.RunClosure.boundary_result(closure_for(recorded, site), merged, observe=site == "target")
+                    self.assertEqual(self.shape(got), want)
+
+    def test_a_failed_restore_check_replaces_the_unobserved_boundary_and_nothing_else(self):
+        """Repair 2 (L0F0): not observed is weaker than observed broken. AUTOPILOT_TARGET_CHANGED replaces a HARD_STOP RUNTIME_CLOSURE_UNOBSERVED (the closure's own result:
+        only C-4 raises that code) over every row of C4_RECORDED, and nothing else; in the reverse order TARGET_CHANGED stays."""
+        autonomy, target = ap.api.toolkit_sibling("autonomy"), ap.Stop("AUTOPILOT_TARGET_CHANGED")
+        verdict = autonomy.classify(autonomy.Outcome("closure", 1, "AUTOPILOT_TARGET_CHANGED", (), frozenset()))
+        changed = ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1)
+        recorded_rows = {"a clean launch": self.TRIAL, "a restored deferral": forged_row("runtime", "DEFER", "RUNTIME_OWNER_ACTIVE"), "a recorded STOP": self.STOPPED_ROW,
+                         "a recorded deadline": self.CAP_ROW}
+        self.assertEqual(len(ap.RunClosure.C4_RECORDED), len(recorded_rows), "one case per recorded terminal that C-4 covers")
+        for name, recorded in recorded_rows.items():
+            with self.subTest(name):
+                unobserved = ap.RunClosure.outcome(recorded, self.OWNER, launched=True, recorded=recorded)
+                self.assertEqual(self.shape(unobserved), ("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", 1))
+                got = ap.RunClosure.outcome(unobserved, target, launched=True, recorded=recorded)
+                self.assertEqual(self.shape(got), changed)
+                self.assertEqual(got["classification"], {"kind": verdict.kind, "reason": verdict.reason}, "the classification the closure validator derives")
+                self.assertEqual(ap.RunClosure.outcome(got, target, launched=True, recorded=recorded), got, "stable")
+                first = ap.RunClosure.outcome(recorded, target, launched=True, recorded=recorded)  # the reverse order
+                self.assertEqual(self.shape(first), changed)
+                self.assertEqual(ap.RunClosure.outcome(first, self.OWNER, launched=True, recorded=recorded), first, "an owner DEFER afterwards leaves it")
+        rollback_row = forged_row("runtime", "ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED")
+        for name, previous in {"a recorded crash": forged_row("runtime", "HARD_STOP", "RUNTIME_CRASH"), "a HARD_STOP of another code": forged_row("runtime", "HARD_STOP", "AUTOPILOT_INPUTS_CHANGED"),
+                               "a safety fact": self.SAFETY_ROW, "a failed rollback": rollback_row,
+                               "a failed rollback that carries the code of the unobserved boundary": dict(ap.RunClosure.outcome(rollback_row), code="RUNTIME_CLOSURE_UNOBSERVED")}.items():
+            with self.subTest("not replaced: " + name):
+                kept = ap.RunClosure.outcome(previous, target, launched=True)
+                self.assertEqual(kept, ap.RunClosure.outcome(previous), "what it was")
+                self.assertEqual(kept["terminal"], previous["terminal"])
+                if previous["terminal"] == "ROLLBACK_FAILED":
+                    self.assertEqual((kept["terminal"], kept["exit"]), ("ROLLBACK_FAILED", 5), "terminal 5 is kept")
+        self.assertEqual(self.shape(ap.RunClosure.outcome(forged_row("runtime", "HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED"), ap.Stop("AUTOPILOT_INPUTS_CHANGED"), launched=True)),
+                         ("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", 1), "and only that one code is replaced, and only by that one failure")
+
+    def test_c4_never_converts_the_error_of_the_driver_itself(self):
+        """Repair 1 (L1F1): the owner became active before the marker and the stage recorded its own DEFER NO_OBSERVATION_OWNER_ACTIVE; finish passes that same Stop in as the
+        driver's error. It is the already-classified refusal, a retryable DEFER; only what the closure observes afterwards can be the unobserved boundary."""
+        row = forged_row("runtime", "DEFER", "NO_OBSERVATION_OWNER_ACTIVE")
+        kept = ap.RunClosure.outcome(row, self.OWNER, launched=True, driver=True)
+        self.assertEqual(self.shape(kept), ("DEFER", "NO_OBSERVATION_OWNER_ACTIVE", 4))
+        self.assertEqual(kept, ap.RunClosure.outcome(row), "not a new closure outcome")
+        self.assertEqual(self.shape(ap.RunClosure.outcome(kept, self.OWNER, launched=True, recorded=row)), ("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", 1),
+                         "the closure's own observation then finds the owner active")
+        self.assertEqual(self.shape(ap.RunClosure.outcome(self.TRIAL, self.OWNER, launched=True, driver=True)), ("DEFER", "NO_OBSERVATION_OWNER_ACTIVE", 4))
+
+    def test_the_closure_observation_is_restore_aware_only_for_a_launch_whose_marker_was_removed(self):
+        """ASTRA-11: observe_target compares a restored launch with the restore evidence, every other run (a blocker that kept its marker included) with the raw preimage, and a
+        run that says it was restored and cannot show it is not restored: HARD_STOP AUTOPILOT_TARGET_CHANGED, whatever the owner is doing (repair 1: it never goes through
+        p.target_changed, which DEFERs when an owner process is active)."""
+        refused = ("stop", "HARD_STOP", "AUTOPILOT_TARGET_CHANGED")
+
+        def observe(restore, problem=None):
+            calls = []
+            p = types.SimpleNamespace(target_activity=lambda lease, final: calls.append(("raw", final)), target_changed=lambda final: calls.append(("changed", final)))
+            if isinstance(restore, Exception):
+                def recorded(run, store):
+                    raise restore
+            else:
+                recorded = lambda run, store: restore
+            closure = types.SimpleNamespace(o=types.SimpleNamespace(p=p, lease="lease"), j=types.SimpleNamespace(state={}, artifacts=None), recorded_restore=recorded,
+                                            restore_problem=lambda evidence: calls.append(("check", evidence)) or problem)
+            try:
+                ap.RunClosure.observe_target(closure)
+            except ap.Stop as stop:
+                calls.append(("stop", stop.terminal, stop.code))
+            return calls
+        self.assertEqual(observe(None), [("raw", True)], "a blocker, a run that launched nothing, a run that never asked for a launch: the raw comparison")
+        self.assertEqual(observe(("manifest", "rows", "record")), [("check", ("manifest", "rows", "record"))], "restored and verified: the restore-aware check, and nothing else")
+        self.assertEqual(observe(("manifest", "rows", "record"), problem="RESTORED_BYTES"), [("check", ("manifest", "rows", "record")), refused],
+                         "the refusal itself, and no call of p.target_changed (it would DEFER for an active owner)")
+        for exc in (ap.Stop("AUTOPILOT_FILE_CHANGED"), ValueError("restore evidence"), KeyError("manifest"), OSError("gone")):
+            self.assertEqual(observe(exc), [refused], "evidence that does not read back is not a restore: " + type(exc).__name__)
+
+    def test_c1_and_c3_launch_checks_over_the_recorded_result(self):
+        rows = [forged_row("runtime-prepare", None, "RUNTIME_PREPARED", "p"), forged_row("runtime", None, "LAUNCH_RECORDED", "l"),
+                forged_row("runtime-feedback", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", "f")]
+        trial, deferred = ap.RunClosure.outcome(rows[-1]), ap.RunClosure.outcome(forged_row("runtime", "DEFER", "RUNTIME_OWNER_ACTIVE"))
+        crash = ap.RunClosure.outcome(forged_row("runtime", "HARD_STOP", "RUNTIME_CRASH"))
+
+        def checks(result, *, run=None, problem=None, pending=False, launched=True):
+            owner = types.SimpleNamespace(p=types.SimpleNamespace(target=Path("target")))
+            closure = types.SimpleNamespace(j=types.SimpleNamespace(artifacts=Listed()), o=owner, launched=launched, outcome=ap.RunClosure.outcome)
+            with mock.patch.object(ap, "runtime_signals_problem", return_value=problem), mock.patch.object(ap.api, "launch_restore_pending", return_value=pending):
+                return ap.RunClosure.launch_checks(closure, run or forged_run(*rows), result)
+        self.assertEqual(checks(trial), trial, "a derived trial terminal with no marker is what it was")
+        self.assertEqual(self.shape(checks(trial, problem="EVIDENCE")), ("HARD_STOP", "AUTOPILOT_CLOSE_INVALID", 1), "C-1: the rows do not derive the terminal")
+        # C-3: the marker is removed only after a verified restore, so a recorded non-failure beside a pending marker is inconsistent; a recorded blocker keeps its marker
+        for name, result in {"a trial terminal": trial, "a deferral": deferred}.items():
+            with self.subTest(name):
+                self.assertEqual(self.shape(checks(result, pending=True)), ("HARD_STOP", "AUTOPILOT_LAUNCH_RESTORE_PENDING", 1))
+                self.assertEqual(checks(result, pending=True, launched=False), result, "a run that launched nothing has nothing to restore")
+                self.assertEqual(checks(result, pending=False), result)
+        self.assertEqual(checks(crash, pending=True), crash, "the recorded terminal stays beside the marker it kept (C-3)")
+        for run in (forged_run(*rows, schema=ap.RUN_SCHEMA), forged_run(*rows, schema="modops.autopilot-run.v2")):
+            self.assertEqual(checks(trial, run=run, problem="EVIDENCE", pending=True), trial, "a run that never asked for a launch is not read by these rows")
+
+    def test_c5_stop_and_the_deadline_merge_over_a_clean_launch_in_the_order_of_section_4_6(self):
+        stopped, capped, unobserved = ("STOPPED", "STOPPED", 3), ("CAP_REACHED", "CAP_REACHED", 3), ("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", 1)
+        defer_row = forged_row("runtime", "DEFER", "RUNTIME_OWNER_ACTIVE")
+        cases = [("a clean launch and a STOP", self.TRIAL, self.STOP, stopped), ("a clean launch and the deadline", self.TRIAL, self.DEADLINE, capped),
+                 ("a deferred launch and a STOP", defer_row, self.STOP, stopped), ("a deferred launch and the deadline", defer_row, self.DEADLINE, capped),
+                 ("a recorded STOP and the deadline", self.STOPPED_ROW, self.DEADLINE, capped),
+                 ("a recorded deadline and a STOP", self.CAP_ROW, self.STOP, capped),
+                 # repair 1 (OQ7, disposition 2): a closure owner DEFER over a recorded STOPPED or CAP_REACHED of a launched run is the closure's unmade final observation too
+                 ("a recorded deadline and an owner DEFER", self.CAP_ROW, self.OWNER, unobserved), ("a recorded STOP and an owner DEFER", self.STOPPED_ROW, self.OWNER, unobserved),
+                 ("a recorded STOP and a STOP", self.STOPPED_ROW, self.STOP, stopped)]
+        for name, previous, error, want in cases:
+            with self.subTest(name):
+                got = ap.RunClosure.outcome(previous, error, launched=True)
+                self.assertEqual(self.shape(got), want)
+                if want[0] == "CAP_REACHED":
+                    self.assertEqual(got["details"], self.LIMIT)
+        # a recorded failure keeps its row over STOP and the deadline (C-3b); a run that launched nothing is exactly what it was
+        for previous in (forged_row("runtime", "HARD_STOP", "RUNTIME_CRASH"), forged_row("runtime", "ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED")):
+            for error in (self.STOP, self.DEADLINE):
+                self.assertEqual(ap.RunClosure.outcome(previous, error, launched=True), ap.RunClosure.outcome(previous))
+        self.assertEqual(self.shape(ap.RunClosure.outcome(self.CAP_ROW, self.STOP)), stopped, "without a launch the last observation wins, as before")
+        self.assertEqual(self.shape(ap.RunClosure.outcome(self.STOPPED_ROW, self.OWNER)), ("DEFER", "NO_OBSERVATION_OWNER_ACTIVE", 4))
+
+    def test_c6_every_other_row_is_as_before(self):
+        for previous in (forged_row("runtime", "AUTONOMY_DISABLED", "AUTONOMY_DISABLED"), forged_row("audit", "TRIAL_INSTALLED_AUDITED", "TRIAL_INSTALLED_AUDITED")):
+            for launched in (True, False):
+                with self.subTest(previous["terminal"], launched=launched):
+                    self.assertEqual(self.shape(ap.RunClosure.outcome(previous, self.OWNER, launched=launched)), ("DEFER", "NO_OBSERVATION_OWNER_ACTIVE", 4))
+                    self.assertEqual(self.shape(ap.RunClosure.outcome(previous, self.STOP, launched=launched)), ("STOPPED", "STOPPED", 3))
+        self.assertEqual(self.shape(ap.RunClosure.outcome(self.TRIAL, None, launched=True)), ("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", 3), "no observation, no change")
+
+    def test_c1_a_trial_terminal_that_its_rows_do_not_derive_is_refused(self):
+        rows = [forged_row("runtime-prepare", None, "RUNTIME_PREPARED", "p"), forged_row("runtime", None, "LAUNCH_RECORDED", "l"),
+                forged_row("runtime-feedback", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", "f")]
+
+        def derived(store, stage, rel, schema=None):
+            row = next(r for r in rows if r["stage"] == stage)
+            return {key: row[key] for key in ("exit", "code", "terminal", "report_sha256", "classification")}
+        with mock.patch.object(ap, "internal_outcome", derived):
+            self.assertIsNone(ap.runtime_signals_problem(forged_run(*rows), Listed()), "three rows that re-derive themselves")
+            self.assertEqual(ap.runtime_signals_problem(forged_run(*rows[1:]), Listed()), "ROWS", "no runtime-prepare row")
+            self.assertEqual(ap.runtime_signals_problem(forged_run(rows[0], rows[2]), Listed()), "ROWS", "no runtime row")
+            self.assertEqual(ap.runtime_signals_problem(forged_run(rows[0], rows[2], rows[1]), Listed()), "ROWS", "the wrong order")
+            self.assertEqual(ap.runtime_signals_problem(forged_run(*rows, schema="modops.autopilot-run.v1"), Listed()), "ROWS", "a run that never asked for a launch")
+            self.assertEqual(ap.runtime_signals_problem(forged_run(*rows[:2], forged_row("runtime-feedback", "STOPPED", "STOPPED", "f")), Listed()), "ROWS", "another terminal")
+            self.assertEqual(ap.runtime_signals_problem(forged_run(rows[0], dict(rows[1], terminal="DEFER", exit=4), rows[2]), Listed()), "ROWS", "a runtime row that is terminal")
+        for stage, key, value, want in (("runtime-prepare", "code", "OTHER", "EVIDENCE"), ("runtime", "exit", 3, "EVIDENCE"), ("runtime-feedback", "report_sha256", "e" * 64, "EVIDENCE"),
+                                        ("runtime-feedback", "classification", {"kind": "PASS", "reason": "EXIT_0"}, "EVIDENCE"), ("runtime", "terminal", "STOPPED", "ROWS")):
+            with self.subTest(stage=stage, key=key), mock.patch.object(ap, "internal_outcome", derived):  # the evidence derives the original rows: a row that says otherwise is invented
+                changed = [dict(row, **{key: value}) if row["stage"] == stage else row for row in rows]
+                self.assertEqual(ap.runtime_signals_problem(forged_run(*changed), Listed()), want)
+        with mock.patch.object(ap, "internal_outcome", side_effect=ap.Stop("AUTOPILOT_EVIDENCE_INVALID")):
+            self.assertEqual(ap.runtime_signals_problem(forged_run(*rows), Listed()), "EVIDENCE", "evidence that does not read back")
+
+
+class RuntimeProjectionTests(unittest.TestCase):
+    """runtime_projection: the runtime a run v3 records, row by row of the journal; a run v1 or v2 says NOT_RUN and nothing else (F-0b-2 included: a Table P refusal)."""
+    PRE = forged_row("preflight", None, "PREFLIGHT_COMPLETE", "stages/00001-preflight/preflight.json")
+    PREPARED = forged_row("runtime-prepare", None, "RUNTIME_PREPARED", "stages/00003-runtime-prepare/runtime-prepared.json")
+    REASON, OUTCOME = "stages/00004-runtime/runtime-reason.json", "stages/00004-runtime/runtime-outcome.json"
+    LAUNCHED = forged_row("runtime", None, "LAUNCH_RECORDED", OUTCOME)
+    DOCS = {OUTCOME + "#RETAINED": outcome_doc("RETAINED"), OUTCOME + "#REMOVED": outcome_doc("REMOVED_AFTER_VERIFIED_RESTORE", row="F9", code="TRIAL_CODE_SIGNALS_ONLY")}
+
+    def project(self, *rows, doc=None, final=None, active=None, schema=None, derived=True):
+        files = {self.OUTCOME: ap.canonical(self.DOCS[self.OUTCOME + "#" + doc])} if doc else {}
+        run = forged_run(*rows, schema=schema, active=active)
+        for row in run["outcomes"]:
+            if row["stage"] == "runtime":
+                row["sequence"] = 4  # the runtime row of a real run is the fourth (the constants REASON and OUTCOME say stages/00004-runtime); its own reason document is the proof
+        with mock.patch.object(ap, "runtime_signals_problem", return_value=None if derived else "EVIDENCE"):
+            got = ap.runtime_projection(run, Listed(files), final)
+        if "runtime_reason" in got:
+            self.assertIn(got["runtime"], ap.RUNTIME_REASONS[got["runtime_reason"]], got)
+        return got
+
+    def launch(self, terminal, code, evidence=None):
+        return forged_row("runtime", terminal, code, evidence)
+
+    def feedback(self, terminal, code):
+        return forged_row("runtime-feedback", terminal, code, "stages/00005-runtime-feedback/feedback.json")
+
+    def test_the_closed_enumerations(self):
+        self.assertEqual(ap.RUNTIME_STATES, ("NOT_RUN", "DEFERRED", "CODE_SIGNALS_ONLY", "STOPPED", "RESTORE_PENDING", "RESTORE_FAILED"))
+        self.assertTrue(all(re.fullmatch(r"[A-Z][A-Z_]{0,63}", reason) and set(states) <= set(ap.RUNTIME_STATES) for reason, states in ap.RUNTIME_REASONS.items()))
+        self.assertEqual({state for states in ap.RUNTIME_REASONS.values() for state in states}, set(ap.RUNTIME_STATES), "every state has a reason")
+        self.assertEqual(set(ap.RUNTIME_DEFER_REASONS), set(ap.RUNTIME_DEFER_CODES), "one reason per DEFER code of the runtime stages")
+        self.assertEqual(set(ap.RUNTIME_DEFER_REASONS.values()), {"OWNER_ACTIVE", "STEAM_NOT_RUNNING", "SESSION_LOCKED", "JOB_BUSY", "OWNER_INTERFERED"})
+
+    def test_a_run_that_never_asked_for_a_launch_says_not_run_and_nothing_more(self):
+        for schema in (ap.RUN_SCHEMA, "modops.autopilot-run.v2"):
+            self.assertEqual(self.project(self.PRE, schema=schema), {"runtime": "NOT_RUN"})
+
+    def test_before_the_runtime_stages(self):
+        refusal = forged_row("preflight", "HARD_STOP", "RUNTIME_INSTANCE_NOT_CLEAN", "stages/00001-preflight/runtime-refusal.json")
+        self.assertEqual(self.project(self.PRE), {"runtime": "NOT_RUN", "runtime_reason": "NOT_REACHED"})
+        self.assertEqual(self.project(refusal), {"runtime": "NOT_RUN", "runtime_reason": "TABLE_P_REFUSED"}, "F-0b-2: the refusal document is the preflight row's evidence")
+        self.assertEqual(self.project(dict(refusal, evidence="stages/00001-preflight/other.json")), {"runtime": "NOT_RUN", "runtime_reason": "NOT_REACHED"})
+        for code, reason in ap.RUNTIME_DEFER_REASONS.items():
+            self.assertEqual(self.project(self.PRE, forged_row("runtime-prepare", "DEFER", code)), {"runtime": "DEFERRED", "runtime_reason": reason}, code)
+        self.assertEqual(self.project(self.PRE, forged_row("runtime-prepare", "HARD_STOP", "AUTOPILOT_TARGET_CHANGED")), {"runtime": "NOT_RUN", "runtime_reason": "PREPARE_REFUSED"})
+        self.assertEqual(self.project(self.PRE, forged_row("runtime-prepare", "STOPPED", "STOPPED")), {"runtime": "NOT_RUN", "runtime_reason": "PREPARE_REFUSED"})
+        self.assertEqual(self.project(self.PRE, self.PREPARED), {"runtime": "NOT_RUN", "runtime_reason": "NOT_REACHED"}, "prepared, never dispatched")
+
+    def test_a_refusal_before_the_marker_launched_nothing(self):
+        refused, unknown = {"runtime": "NOT_RUN", "runtime_reason": "REFUSED_BEFORE_LAUNCH"}, {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_STATE_UNKNOWN"}
+        for code, reason in ap.RUNTIME_DEFER_REASONS.items():  # proof 1: a defer code of the runtime stage is raised before the marker only, with its reason document or without it
+            for evidence in (self.REASON, None):
+                self.assertEqual(self.project(self.PRE, self.PREPARED, self.launch("DEFER", code, evidence)), {"runtime": "DEFERRED", "runtime_reason": reason}, code)
+        # proof 2: the row's own reason document (reason() writes it before the marker only), whatever the failure code, a rewrite to a safety fact included
+        for code in ("RUNTIME_NATIVE_REFUSED", "AUTOPILOT_TARGET_CHANGED", "AUTOPILOT_SAFETY_FACT"):
+            self.assertEqual(self.project(self.PRE, self.PREPARED, self.launch("HARD_STOP", code, self.REASON)), refused, code)
+        # proof 3: a terminal that is not a failure and that guard mode never raises (DG2, a missing tool, a guard's owner DEFER)
+        for terminal, code in (("AUTONOMY_DISABLED", "AUTONOMY_DISABLED"), ("TOOL_MISSING", "TOOL_MISSING"), ("DEFER", "NO_OBSERVATION_OWNER_ACTIVE")):
+            self.assertEqual(self.project(self.PRE, self.PREPARED, self.launch(terminal, code)), refused, code)
+        # STOPPED and CAP_REACHED are true whether or not the marker was written (the reserved writer's budget can end a finished launch): they say so and nothing about a launch
+        for terminal in ("STOPPED", "CAP_REACHED"):
+            self.assertEqual(self.project(self.PRE, self.PREPARED, self.launch(terminal, terminal)), {"runtime": "STOPPED", "runtime_reason": terminal}, terminal)
+        # a failure without a proof: it may have left the marker without its outcome document, so the state is unknown (fail closed), whatever the code
+        other = "stages/00004-runtime-prepare/runtime-reason.json"  # a reason document, but not the runtime row's own
+        for terminal, code, evidence in (("HARD_STOP", "AUTOPILOT_RUN_CHANGED", None), ("HARD_STOP", "RUNTIME_MARKER_INVALID", None), ("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", None),
+                                         ("HARD_STOP", "AUTOPILOT_SAFETY_FACT", None), ("HARD_STOP", "AUTOPILOT_EVIDENCE_INVALID", None), ("HARD_STOP", "AUTOPILOT_STAGE_EXCEPTION", None),
+                                         ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED", None), ("HARD_STOP", "RUNTIME_NATIVE_REFUSED", None), ("HARD_STOP", "FORMAL_SAVE_CHANGED", None),
+                                         ("FAIL", "SOMETHING_UNLISTED", None), ("HARD_STOP", "RUNTIME_NATIVE_REFUSED", other),
+                                         ("HARD_STOP", "RUNTIME_NATIVE_REFUSED", "stages/00005-runtime/runtime-reason.json"), ("HARD_STOP", "RUNTIME_NATIVE_REFUSED", "stages/00004-runtime/other.json")):
+            self.assertEqual(self.project(self.PRE, self.PREPARED, self.launch(terminal, code, evidence)), unknown,
+                             f"{terminal} {code} {evidence}: an integrity failure or a failure without a proof may have left the marker: unknown, never 'not run'")
+
+    def test_a_blocker_keeps_the_marker_and_a_failed_restore_says_so(self):
+        crash = self.launch("HARD_STOP", "RUNTIME_CRASH", self.OUTCOME)
+        self.assertEqual(self.project(self.PRE, self.PREPARED, crash, doc="RETAINED"), {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_RETAINED"}, "ASTRA-5")
+        failed = self.launch("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", self.OUTCOME)
+        self.assertEqual(self.project(self.PRE, self.PREPARED, failed, doc="RETAINED"), {"runtime": "RESTORE_FAILED", "runtime_reason": "RESTORE_FAILED"})
+        r6 = self.launch("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", self.OUTCOME)
+        self.assertEqual(self.project(self.PRE, self.PREPARED, r6, doc="REMOVED"), {"runtime": "RESTORE_FAILED", "runtime_reason": "RESTORE_NOT_VERIFIED"}, "R6: the marker is gone but the restore does not hold")
+        for terminal, code in (("DEFER", "RUNTIME_OWNER_ACTIVE"), ("DEFER", "STEAM_NOT_RUNNING"), ("DEFER", "RUNTIME_SESSION_LOCKED")):
+            self.assertEqual(self.project(self.PRE, self.PREPARED, self.launch(terminal, code, self.OUTCOME), doc="REMOVED"),
+                             {"runtime": "DEFERRED", "runtime_reason": ap.RUNTIME_DEFER_REASONS[code]}, "a clean not-started refusal, restored")
+        self.assertEqual(self.project(self.PRE, self.PREPARED, self.launch("STOPPED", "STOPPED", self.OUTCOME), doc="REMOVED"), {"runtime": "STOPPED", "runtime_reason": "STOPPED"})
+        self.assertEqual(self.project(self.PRE, self.PREPARED, self.launch("CAP_REACHED", "CAP_REACHED", self.OUTCOME), doc="REMOVED"), {"runtime": "STOPPED", "runtime_reason": "CAP_REACHED"})
+        # an outcome document that is missing, listed otherwise or malformed leaves the marker unknown
+        self.assertEqual(self.project(self.PRE, self.PREPARED, crash), {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_STATE_UNKNOWN"})
+        with mock.patch.object(ap, "runtime_outcome_problem", return_value="OUTCOME_SHAPE"):
+            self.assertEqual(self.project(self.PRE, self.PREPARED, crash, doc="RETAINED"), {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_STATE_UNKNOWN"})
+
+    def test_a_clean_launch_and_what_the_feedback_row_made_of_it(self):
+        rows = (self.PRE, self.PREPARED, self.LAUNCHED)
+        self.assertEqual(self.project(*rows, self.feedback("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY")), {"runtime": "CODE_SIGNALS_ONLY", "runtime_reason": "CODE_SIGNALS_ONLY"})
+        self.assertEqual(self.project(*rows, self.feedback("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY"), derived=False), {"runtime": "STOPPED", "runtime_reason": "OBSERVATION_REFUSED"},
+                         "C-1: a trial terminal its rows do not derive is never reported as a clean launch")
+        self.assertEqual(self.project(*rows, self.feedback("DEFER", "RUNTIME_OWNER_INTERFERED")), {"runtime": "DEFERRED", "runtime_reason": "OWNER_INTERFERED"})
+        self.assertEqual(self.project(*rows, self.feedback("STOPPED", "STOPPED")), {"runtime": "STOPPED", "runtime_reason": "STOPPED_AFTER_LAUNCH"})
+        self.assertEqual(self.project(*rows, self.feedback("CAP_REACHED", "CAP_REACHED")), {"runtime": "STOPPED", "runtime_reason": "CAP_REACHED_AFTER_LAUNCH"})
+        self.assertEqual(self.project(*rows, self.feedback("HARD_STOP", "RUNTIME_EVIDENCE_INVALID")), {"runtime": "STOPPED", "runtime_reason": "OBSERVATION_REFUSED"})
+        self.assertEqual(self.project(*rows), {"runtime": "STOPPED", "runtime_reason": "OBSERVATION_REFUSED"}, "a launch with no feedback row")
+
+    def test_an_active_runtime_intent_is_a_launch_in_progress(self):
+        self.assertEqual(self.project(self.PRE, self.PREPARED, active={"stage": "runtime"}), {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_STATE_UNKNOWN"})
+        self.assertEqual(self.project(self.PRE, self.PREPARED, self.LAUNCHED, active={"stage": "runtime-feedback"}), {"runtime": "STOPPED", "runtime_reason": "OBSERVATION_REFUSED"})
+        self.assertEqual(self.project(self.PRE, active={"stage": "runtime-prepare"}), {"runtime": "NOT_RUN", "runtime_reason": "NOT_REACHED"})
+
+    def test_the_refusal_result_of_a_launch_run_carries_the_runtime_of_its_journal(self):
+        """refused_runtime: the runtime fields of the REFUSED result (a closure that failed, a refusal before any journal)."""
+        stop = ap.Stop("AUTOPILOT_RELEASE_FAILED")
+        self.assertEqual(ap.refused_runtime(types.SimpleNamespace(j=None), stop), {"runtime": "NOT_RUN", "runtime_reason": "NOT_REACHED"})
+        launched = forged_run(self.PRE, self.PREPARED, self.LAUNCHED, self.feedback("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY"))
+        with mock.patch.object(ap, "runtime_signals_problem", return_value=None):
+            self.assertEqual(ap.refused_runtime(types.SimpleNamespace(j=types.SimpleNamespace(state=launched, artifacts=Listed())), stop),
+                             {"runtime": "CODE_SIGNALS_ONLY", "runtime_reason": "CLOSURE_FAILED"}, "the recorded launch, beside the refusal")
+        # a journal that cannot be read says what is certain: nothing was reached, or the marker's state is unknown
+        with mock.patch.object(ap, "runtime_projection", side_effect=ap.Stop("AUTOPILOT_FILE_CHANGED")):
+            self.assertEqual(ap.refused_runtime(types.SimpleNamespace(j=types.SimpleNamespace(state=launched, artifacts=Listed())), stop),
+                             {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_STATE_UNKNOWN"})
+            self.assertEqual(ap.refused_runtime(types.SimpleNamespace(j=types.SimpleNamespace(state=forged_run(self.PRE), artifacts=Listed())), stop),
+                             {"runtime": "NOT_RUN", "runtime_reason": "NOT_REACHED"})
+            interrupted = forged_run(self.PRE, self.PREPARED, active={"stage": "runtime"})
+            self.assertEqual(ap.refused_runtime(types.SimpleNamespace(j=types.SimpleNamespace(state=interrupted, artifacts=Listed())), stop),
+                             {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_STATE_UNKNOWN"})
+
+    def test_a_result_the_closure_made_is_beside_the_recorded_state(self):
+        clean = (self.PRE, self.PREPARED, self.LAUNCHED, self.feedback("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY"))
+        def final(terminal, code):
+            return {"terminal": terminal, "code": code}
+        self.assertEqual(self.project(*clean, final=final("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY")), {"runtime": "CODE_SIGNALS_ONLY", "runtime_reason": "CODE_SIGNALS_ONLY"})
+        for terminal, want in (("STOPPED", "STOPPED_AFTER_LAUNCH"), ("CAP_REACHED", "CAP_REACHED_AFTER_LAUNCH")):
+            self.assertEqual(self.project(*clean, final=final(terminal, terminal)), {"runtime": "STOPPED", "runtime_reason": want}, "C-5")
+        self.assertEqual(self.project(*clean, final=final("HARD_STOP", "AUTOPILOT_TARGET_CHANGED")), {"runtime": "RESTORE_FAILED", "runtime_reason": "RESTORE_NOT_VERIFIED"}, "ASTRA-11")
+        self.assertEqual(self.project(*clean, final=final("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED")), {"runtime": "CODE_SIGNALS_ONLY", "runtime_reason": "CLOSURE_UNOBSERVED"}, "C-4")
+        self.assertEqual(self.project(*clean, final=final("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED")), {"runtime": "CODE_SIGNALS_ONLY", "runtime_reason": "CLOSURE_FAILED"})
+        # a clean deferral that was restored is a launch the closure could not look at
+        restored = (self.PRE, self.PREPARED, self.launch("DEFER", "RUNTIME_OWNER_ACTIVE", self.OUTCOME))
+        self.assertEqual(self.project(*restored, doc="REMOVED", final=final("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED")), {"runtime": "DEFERRED", "runtime_reason": "CLOSURE_UNOBSERVED"})
+        self.assertEqual(self.project(*restored, doc="REMOVED", final=final("STOPPED", "STOPPED")), {"runtime": "STOPPED", "runtime_reason": "STOPPED"}, "nothing was launched there")
+        # a refusal before the marker restored nothing: a closure failure does not say it did
+        before = (self.PRE, self.PREPARED, self.launch("DEFER", "RUNTIME_OWNER_ACTIVE", self.REASON))
+        self.assertEqual(self.project(*before, final=final("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED")), {"runtime": "DEFERRED", "runtime_reason": "OWNER_ACTIVE"})
+        # a recorded blocker stays what it is
+        crash = (self.PRE, self.PREPARED, self.launch("HARD_STOP", "RUNTIME_CRASH", self.OUTCOME))
+        self.assertEqual(self.project(*crash, doc="RETAINED", final=final("HARD_STOP", "RUNTIME_CRASH")), {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_RETAINED"})
+        self.assertEqual(self.project(*crash, doc="RETAINED", final=final("HARD_STOP", "AUTOPILOT_SAFETY_FACT")), {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_RETAINED"})
+
+    def test_the_reason_documents_of_the_three_stages_are_three_keys_and_each_is_validated(self):
+        """Repair 1 (L2F3): the runtime-reason.json of runtime-prepare (DG3 to DG9), runtime and runtime-feedback (R5b) are listed under their own keys of runtime_evidence."""
+        keys = {"stages/00003-runtime-prepare/runtime-reason.json": "prepare_reason", "stages/00004-runtime/runtime-reason.json": "reason",
+                "stages/00005-runtime-feedback/runtime-reason.json": "feedback_reason"}
+        good = ap.canonical({"schema": ap.REASON_SCHEMA, "row": "DG3", "code": "RUNTIME_OWNER_ACTIVE", "reasons": ["OWNER_ACTIVE"], "codes": [], "paths": []})
+        bad = ap.canonical({"schema": ap.REASON_SCHEMA, "row": "DG3"})
+        for rel, key in keys.items():
+            with self.subTest(key):
+                self.assertEqual(ap.RUNTIME_EVIDENCE_NAMES[ap.RUNTIME_EVIDENCE_RE.fullmatch(rel)[1]], key)
+                reference = ap.TerminalReport.runtime_reference(Listed({rel: good}), rel, {"sha256": ap.digest(good), "bytes": len(good)})
+                self.assertEqual((reference["path"], reference["sha256"], reference["bytes"], reference["document"]["row"]), (rel, ap.digest(good), len(good), "DG3"))
+                with self.assertRaises(ap.Stop) as caught:  # a document that fails its validator refuses the report
+                    ap.TerminalReport.runtime_reference(Listed({rel: bad}), rel, {"sha256": ap.digest(bad), "bytes": len(bad)})
+                self.assertEqual(caught.exception.code, "AUTOPILOT_EVIDENCE_INVALID")
+        self.assertEqual(sorted(ap.RUNTIME_EVIDENCE_NAMES.values()), sorted(["refusal", "reason", "prepare_reason", "feedback_reason", "manifest", "native_outcome", "native_close", "restore_record",
+                                                                              "runtime_outcome", "table_f", "feedback"]))
+        for rel in ("stages/00003-runtime-prepare/runtime-outcome.json", "stages/00004-runtime-feedback/other.json", "stages/00004-runtime/runtime-prepare/runtime-reason.json",
+                    "stages/00004-runtime-other/runtime-reason.json", "stages/4-runtime/runtime-reason.json"):
+            self.assertIsNone(ap.RUNTIME_EVIDENCE_RE.fullmatch(rel), rel)
+
+    def test_what_the_closure_makes_of_a_recorded_stop_and_of_a_pending_marker(self):
+        """Repair 1: a restored STOPPED or CAP_REACHED launch keeps its state beside a closure failure (OQ7: the unobserved boundary), and C-3's code is a retained marker."""
+        def final(terminal, code):
+            return {"terminal": terminal, "code": code}
+        for terminal, reason in (("STOPPED", "STOPPED"), ("CAP_REACHED", "CAP_REACHED")):
+            restored = (self.PRE, self.PREPARED, self.launch(terminal, terminal, self.OUTCOME))
+            self.assertEqual(self.project(*restored, doc="REMOVED"), {"runtime": "STOPPED", "runtime_reason": reason})
+            self.assertEqual(self.project(*restored, doc="REMOVED", final=final("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED")), {"runtime": "STOPPED", "runtime_reason": "CLOSURE_UNOBSERVED"})
+            self.assertEqual(self.project(*restored, doc="REMOVED", final=final("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED")), {"runtime": "STOPPED", "runtime_reason": "CLOSURE_FAILED"})
+            self.assertEqual(self.project(*restored, doc="REMOVED", final=final("HARD_STOP", "AUTOPILOT_TARGET_CHANGED")), {"runtime": "RESTORE_FAILED", "runtime_reason": "RESTORE_NOT_VERIFIED"})
+        clean = (self.PRE, self.PREPARED, self.LAUNCHED)
+        for terminal in ("STOPPED", "CAP_REACHED"):
+            self.assertEqual(self.project(*clean, self.feedback(terminal, terminal), final=final("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED")),
+                             {"runtime": "STOPPED", "runtime_reason": "CLOSURE_UNOBSERVED"}, "a stopped observation of a launch that was restored")
+        self.assertEqual(self.project(*clean, self.feedback("HARD_STOP", "RUNTIME_EVIDENCE_INVALID"), final=final("HARD_STOP", "AUTOPILOT_SAFETY_FACT")),
+                         {"runtime": "STOPPED", "runtime_reason": "OBSERVATION_REFUSED"}, "a refused observation keeps its own reason")
+        self.assertEqual(self.project(*clean, self.feedback("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY"), final=final("HARD_STOP", "AUTOPILOT_LAUNCH_RESTORE_PENDING")),
+                         {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_RETAINED"}, "C-3: the marker exists beside a recorded clean launch")
+        before = (self.PRE, self.PREPARED, self.launch("DEFER", "RUNTIME_OWNER_ACTIVE", self.REASON))
+        self.assertEqual(self.project(*before, final=final("HARD_STOP", "AUTOPILOT_LAUNCH_RESTORE_PENDING")), {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_RETAINED"})
+
+    def test_every_result_the_closure_can_make_over_every_recorded_row_is_a_summary_the_writer_accepts(self):
+        """Repair 1 (D1): a triple of terminal, runtime and runtime_reason that the projection can produce and summary_document refuses would lose the summary of a finished run.
+        Every recorded last row of the runtime stages x every sequence of up to two things the closure can observe (as the closure's own observations, and with the first one as
+        the driver's error where that is the Stop of the recorded row itself) is projected and written as the FINAL and the REFUSED summary of a run that asked for a launch."""
+        limit = {"bound": "stage_wall_seconds", "limit": 7200}
+        observations = {"a STOP": ap.Stop("STOPPED", "STOPPED", 3), "the deadline": ap.Stop("CAP_REACHED", "CAP_REACHED", 3, details=limit),
+                        "an owner DEFER": ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4), "a changed target": ap.Stop("AUTOPILOT_TARGET_CHANGED"),
+                        "a formal-save fact": ap.Stop("FORMAL_SAVE_CHANGED"), "a pending marker": ap.Stop("AUTOPILOT_LAUNCH_RESTORE_PENDING"),
+                        "an invalid closure": ap.Stop("AUTOPILOT_CLOSE_INVALID"), "an exception": RuntimeError("closure"), "a refusal of the bindings": ap.Stop("AUTOPILOT_INPUTS_CHANGED")}
+        head, row = (self.PRE, self.PREPARED), self.launch
+        safety = forged_row("runtime", "HARD_STOP", "AUTOPILOT_SAFETY_FACT", classification={"kind": "HARD_STOP", "reason": "FACT:protection_failed"})
+        scenarios = {  # name -> (rows, the outcome document of the runtime row, if it has one)
+            "a Table P refusal": ((forged_row("preflight", "HARD_STOP", "RUNTIME_INSTANCE_NOT_CLEAN", "stages/00001-preflight/runtime-refusal.json"),), None),
+            "a prepare refusal": ((self.PRE, forged_row("runtime-prepare", "DEFER", "RUNTIME_OWNER_ACTIVE")), None),
+            "a prepare failure": ((self.PRE, forged_row("runtime-prepare", "HARD_STOP", "AUTOPILOT_TARGET_CHANGED")), None),
+            "a clean launch": ((*head, self.LAUNCHED, self.feedback("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY")), "REMOVED"),
+            "a deferred observation": ((*head, self.LAUNCHED, self.feedback("DEFER", "RUNTIME_OWNER_INTERFERED")), "REMOVED"),
+            "a stopped observation": ((*head, self.LAUNCHED, self.feedback("STOPPED", "STOPPED")), "REMOVED"),
+            "a capped observation": ((*head, self.LAUNCHED, forged_row("runtime-feedback", "CAP_REACHED", "CAP_REACHED", details=limit)), "REMOVED"),
+            "a refused observation": ((*head, self.LAUNCHED, self.feedback("HARD_STOP", "RUNTIME_EVIDENCE_INVALID")), "REMOVED"),
+            "a restored deferral": ((*head, row("DEFER", "RUNTIME_OWNER_ACTIVE", self.OUTCOME)), "REMOVED"),
+            "a restored STOP": ((*head, row("STOPPED", "STOPPED", self.OUTCOME)), "REMOVED"),
+            "a restored deadline": ((*head, forged_row("runtime", "CAP_REACHED", "CAP_REACHED", self.OUTCOME, details=limit)), "REMOVED"),
+            "a restore that does not hold": ((*head, row("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", self.OUTCOME)), "REMOVED"),
+            "a crash": ((*head, row("HARD_STOP", "RUNTIME_CRASH", self.OUTCOME)), "RETAINED"),
+            "a failed rollback": ((*head, row("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", self.OUTCOME)), "RETAINED"),
+            "a refusal with its reason document": ((*head, row("DEFER", "RUNTIME_JOB_BUSY", self.REASON)), None),
+            "a failure with its reason document": ((*head, row("HARD_STOP", "RUNTIME_NATIVE_REFUSED", self.REASON)), None),
+            "a deferral without a document": ((*head, row("DEFER", "RUNTIME_OWNER_ACTIVE")), None), "a guard deferral": ((*head, row("DEFER", "NO_OBSERVATION_OWNER_ACTIVE")), None),
+            "a STOP without a document": ((*head, row("STOPPED", "STOPPED")), None),
+            "a deadline without a document": ((*head, forged_row("runtime", "CAP_REACHED", "CAP_REACHED", details=limit)), None),
+            "DG2": ((*head, row("AUTONOMY_DISABLED", "AUTONOMY_DISABLED")), None), "a missing tool": ((*head, row("TOOL_MISSING", "TOOL_MISSING")), None),
+            "a safety fact without a document": ((*head, safety), None), "an invalid outcome without a document": ((*head, row("HARD_STOP", "AUTOPILOT_EVIDENCE_INVALID")), None),
+            "a stage exception without a document": ((*head, row("HARD_STOP", "AUTOPILOT_STAGE_EXCEPTION")), None)}
+        sequences = [()] + [(a,) for a in observations] + [(a, b) for a in observations for b in observations]
+        refused, checked, seen, reached = [], 0, set(), {}
+        for name, (rows, doc) in scenarios.items():
+            run = forged_run(*rows)
+            for stage_row in run["outcomes"]:
+                if stage_row["stage"] == "runtime":
+                    stage_row["sequence"] = 4
+            store = Listed({self.OUTCOME: ap.canonical(self.DOCS[self.OUTCOME + "#" + doc])} if doc else {})
+            recorded, launched = run["outcomes"][-1], ap.runtime_launched(run)
+            for sequence in sequences:
+                for driver_first in (False, True):
+                    if driver_first and not (sequence and getattr(observations[sequence[0]], "code", None) == recorded["code"]):
+                        continue  # the driver's error is the Stop its own last row records: any other pair is not a state a finished run can be in
+                    result = ap.RunClosure.outcome(recorded, None, launched=launched)
+                    for position, key in enumerate(sequence):
+                        result = ap.RunClosure.outcome(result, observations[key], launched=launched, recorded=recorded, driver=driver_first and position == 0)
+                    with mock.patch.object(ap, "runtime_signals_problem", return_value=None):
+                        projected = ap.runtime_projection(run, store, result)
+                    seen.add((result["terminal"], projected["runtime"], projected["runtime_reason"]))
+                    reached[(name, sequence, driver_first)] = (result["terminal"], result["code"], projected["runtime"], projected["runtime_reason"])
+                    for phase in ("FINAL", "REFUSED"):
+                        built = {"phase": phase, "finalized": phase == "FINAL", "terminal": result["terminal"], "exit": result["exit"], "code": result["code"], "run_reusable": False,
+                                 "details": result.get("details"), "formal_saves": {"status": "PASS"}, "formal_baseline_source": "checkout", **projected}
+                        checked += 1
+                        try:
+                            ap.summary_document(built, observed=True)
+                        except ap.Stop as stop:
+                            refused.append((name, sequence, driver_first, phase, result["terminal"], result["code"], projected, stop.code))
+        self.assertGreater(checked, 4000)
+        for sequence in (("an owner DEFER", "a changed target"), ("a changed target", "an owner DEFER")):  # repair 2: a failed restore-aware check after (or before) an owner DEFER
+            self.assertEqual(reached[("a clean launch", sequence, False)], ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", "RESTORE_FAILED", "RESTORE_NOT_VERIFIED"), sequence)
+        self.assertEqual(refused[:5], [], f"{len(refused)} of {checked} summaries refused")
+        for triple in (("STOPPED", "STOPPED", "STOPPED"), ("CAP_REACHED", "STOPPED", "CAP_REACHED"), ("HARD_STOP", "STOPPED", "CLOSURE_UNOBSERVED"), ("HARD_STOP", "STOPPED", "STOPPED"),
+                       ("HARD_STOP", "RESTORE_PENDING", "MARKER_STATE_UNKNOWN"), ("HARD_STOP", "RESTORE_PENDING", "MARKER_RETAINED"), ("HARD_STOP", "RESTORE_FAILED", "RESTORE_NOT_VERIFIED"),
+                       ("DEFER", "NOT_RUN", "REFUSED_BEFORE_LAUNCH"), ("TRIAL_CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY")):
+            self.assertIn(triple, seen, "the enumeration reaches " + str(triple))
+
+    def test_each_projection_has_its_own_guidance_and_every_other_has_none(self):
+        """Repair 1 (L2F4, D1): the guidance of a projection that needs the owner's attention is fixed text, and says only what that projection knows."""
+        self.assertEqual(ap.RESTORE_PENDING_GUIDANCE, "launch-restore-pending.json exists: do not clear the lock; run Restore the dedicated MO2 instance first.")
+        self.assertEqual(ap.RESTORE_UNKNOWN_GUIDANCE, "launch-restore-pending.json may exist: if it does, do not clear the lock; run Restore the dedicated MO2 instance first.")
+        self.assertEqual(ap.RESTORE_NOT_VERIFIED_GUIDANCE, "The pending-launch marker was removed but the restored instance did not verify: inspect the dedicated MO2 instance before another run.")
+        self.assertEqual(ap.RESTORE_GUIDANCE, {("RESTORE_PENDING", "MARKER_RETAINED"): ap.RESTORE_PENDING_GUIDANCE, ("RESTORE_FAILED", "RESTORE_FAILED"): ap.RESTORE_PENDING_GUIDANCE,
+                                               ("RESTORE_PENDING", "MARKER_STATE_UNKNOWN"): ap.RESTORE_UNKNOWN_GUIDANCE,
+                                               ("RESTORE_FAILED", "RESTORE_NOT_VERIFIED"): ap.RESTORE_NOT_VERIFIED_GUIDANCE})
+        pairs = {(state, reason) for reason, states in ap.RUNTIME_REASONS.items() for state in states}
+        self.assertLessEqual(set(ap.RESTORE_GUIDANCE), pairs, "every guided pair is a pair of the closed tables")
+        self.assertEqual({pair for pair in pairs if pair[0].startswith("RESTORE_")}, set(ap.RESTORE_GUIDANCE), "and the closed tables hold no other pair that keeps or loses a marker")
+        self.assertEqual(len({ap.RESTORE_PENDING_GUIDANCE, ap.RESTORE_UNKNOWN_GUIDANCE, ap.RESTORE_NOT_VERIFIED_GUIDANCE}), 3)
+
+
+class SummaryV4Tests(unittest.TestCase):
+    """Summary v4 (single observed runs): the exact key set, the closed runtime enumerations and their invariants, goldens, and v2 and v3 that can only say NOT_RUN."""
+
+    def test_the_exact_key_set_and_the_cross_checks(self):
+        for name, result in V4_GOLDENS.items():
+            with self.subTest(name):
+                doc = ap.summary_document(result, observed=True)
+                self.assertEqual(set(doc), V4_KEYS)
+                self.assertEqual((doc["schema"], doc["honesty"]), ("modops.autopilot-summary.v4", ap.TerminalReport.HONESTY))
+                self.assertEqual((doc["runtime"], doc["runtime_reason"]), (result["runtime"], result["runtime_reason"]))
+        base = V4_GOLDENS["FINAL-SIGNALS"]
+        bad = {"no reason": {k: v for k, v in base.items() if k != "runtime_reason"}, "an unknown reason": dict(base, runtime_reason="FINE"), "a reason of another state": dict(base, runtime="NOT_RUN"),
+               "an unknown state": dict(base, runtime="PASS", runtime_reason="CODE_SIGNALS_ONLY"), "a reason that is not text": dict(base, runtime_reason=["CODE_SIGNALS_ONLY"]),
+               "a trial terminal that is not code signals": dict(base, runtime="NOT_RUN", runtime_reason="NOT_REACHED"),
+               "code signals beside another terminal": dict(V4_GOLDENS["FINAL-CRASH"], runtime="CODE_SIGNALS_ONLY", runtime_reason="CODE_SIGNALS_ONLY"),
+               "a pending restore beside a clean terminal": dict(base, runtime="RESTORE_PENDING", runtime_reason="MARKER_RETAINED"),
+               "a failed restore beside a deferral": dict(V4_GOLDENS["REFUSED-DEFER"], runtime="RESTORE_FAILED", runtime_reason="RESTORE_FAILED"),
+               "a reason of another state beside a failure": dict(V4_GOLDENS["FINAL-CRASH"], runtime="RESTORE_PENDING", runtime_reason="CAP_REACHED"),
+               "a code the summary does not list": dict(base, code="UNLISTED_CODE")}
+        for name, result in bad.items():
+            with self.subTest(name):
+                with self.assertRaises(ap.Stop) as caught:
+                    ap.summary_document(result, observed=True)
+                self.assertEqual(caught.exception.code, "AUTOPILOT_SUMMARY_INVALID")
+        for result in (base, V4_GOLDENS["REFUSED-DEFER"]):  # a launch run is never a series member, in a phase with counters or without
+            with self.assertRaises(ap.Stop):
+                ap.summary_document(result, observed=True, series=True)
+
+    def test_v2_and_v3_can_only_say_not_run(self):
+        plain = dict(V4_GOLDENS["REFUSED-DEFER"], runtime="NOT_RUN", runtime_reason=None, code="STAGE_DEFER")
+        plain.pop("runtime_reason")
+        self.assertEqual(ap.summary_document(plain)["schema"], "modops.autopilot-summary.v2")
+        self.assertNotIn("runtime_reason", ap.summary_document(plain))
+        for name, result in {"a runtime other than NOT_RUN": dict(plain, runtime="CODE_SIGNALS_ONLY"), "a runtime reason": dict(plain, runtime_reason="NOT_REACHED")}.items():
+            for series in (False, True):
+                with self.subTest(name, series=series), self.assertRaises(ap.Stop) as caught:
+                    ap.summary_document(result, series=series)
+                self.assertEqual(caught.exception.code, "AUTOPILOT_SUMMARY_INVALID")
+
+    def test_the_existing_goldens_are_unchanged_and_the_v4_goldens_are_the_canonical_bytes(self):
+        for name, digest in EXISTING_GOLDENS.items():
+            self.assertEqual(hashlib.sha256((GOLDENS / name).read_bytes()).hexdigest(), digest, name + ": a golden is never regenerated")
+        for name, result in V4_GOLDENS.items():
+            with self.subTest(name):
+                expected = ap.canonical(ap.summary_document(result, observed=True))
+                self.assertEqual((GOLDENS / f"autopilot-summary-v4-{name}.json").read_bytes(), expected)
+                self.assertLess(len(expected), 4096)
+
+    def test_the_golden_at_the_limit_is_exactly_4096_bytes_and_the_writer_refuses_one_more(self):
+        limit = (GOLDENS / "autopilot-summary-v4-LIMIT.json").read_bytes()
+        canonical = ap.canonical(ap.summary_document(V4_GOLDENS["FINAL-SIGNALS"], observed=True))
+        self.assertEqual(len(limit), 4096)
+        self.assertEqual(limit, canonical.replace(b'"details":null', b'"details":' + b" " * (4096 - len(canonical)) + b"null"),
+                         "the canonical document of FINAL-SIGNALS with its padding inside (spaces after one colon are insignificant JSON whitespace): one line, no trailing whitespace")
+        self.assertEqual(json.loads(limit), json.loads(canonical))
+        self.assertNotIn(b"\r", limit)
+        self.assertNotIn(b"\n", limit)
+
+
+class SummaryV4FileTests(ded.ObservedFixture):
+    """The writer of the optional summary: v4 for a launch run, exactly 4096 bytes pass and one more is refused (AUTOPILOT_REPORT_LIMIT)."""
+
+    def padded(self, size):
+        base = ap.summary_document(V4_GOLDENS["FINAL-SIGNALS"], observed=True)
+        pad = size - len(ap.canonical(dict(base, pad="")))
+        return dict(base, pad="x" * pad)
+
+    def test_the_bound_is_4096_bytes(self):
+        p = self.inspect_preflight()
+        for size, ok in ((4096, True), (4097, False)):
+            with self.subTest(size=size):
+                path = self.root / f"summary-{size}.json"
+                publish = ap.summary_destination(p, path)
+                self.assertEqual(len(ap.canonical(self.padded(size))), size)
+                with mock.patch.object(ap, "summary_document", return_value=self.padded(size)):
+                    if ok:
+                        publish(V4_GOLDENS["FINAL-SIGNALS"])
+                        self.assertEqual(path.stat().st_size, 4096)
+                    else:
+                        with self.assertRaises(ap.Stop) as caught:
+                            publish(V4_GOLDENS["FINAL-SIGNALS"])
+                        self.assertEqual(caught.exception.code, "AUTOPILOT_REPORT_LIMIT")
+                        self.assertFalse(path.exists())
+        # the writer of a launch run asks for v4, the writer of every other run does not
+        path = self.root / "summary-v4.json"
+        ap.summary_destination(p, path)(V4_GOLDENS["FINAL-SIGNALS"])
+        self.assertEqual(json.loads(path.read_bytes())["schema"], "modops.autopilot-summary.v4")
+
+
+class DisclosureTests(unittest.TestCase):
+    """The strings of ASTRA-13 (second part) byte for byte, the sentence of NXM-1 2.6, and the wording census over them (LAUNCH-10)."""
+
+    def test_the_strings_are_the_plans(self):
+        self.assertEqual((ap.RUNTIME_DISCLOSURE, ap.RUNTIME_DISCLOSURE_SIGNALS, ap.RUNTIME_DISCLOSURE_NXM), (PLAN_DISCLOSURE, PLAN_SIGNALS, PLAN_NXM))
+        self.assertEqual(ap.TerminalReport.HONESTY, "automated-policy trial install; not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed", "HONESTY stays byte-identical")
+
+    def test_the_signals_statement_and_the_nxm_sentence_are_appended_only_where_the_plan_says(self):
+        self.assertEqual(ap.runtime_disclosure(False, False), PLAN_DISCLOSURE)
+        self.assertEqual(ap.runtime_disclosure(False, True), PLAN_DISCLOSURE, "the nxm sentence rides on the signals statement alone")
+        self.assertEqual(ap.runtime_disclosure(True, False), PLAN_DISCLOSURE + " " + PLAN_SIGNALS)
+        self.assertEqual(ap.runtime_disclosure(True, True), PLAN_DISCLOSURE + " " + PLAN_SIGNALS + " " + PLAN_NXM)
+
+    def test_the_wording_census(self):
+        """The forbidden-term census of the launcher texts extends to the disclosure: no claim of success, currency or a pass; `verified` and `PASS` occur only as denials."""
+        forbidden = ("up to date", "success", "已是最新", "passed", "succeeded", "healthy", "stable", "all clear", "works")
+        for text in (ap.RUNTIME_DISCLOSURE, ap.RUNTIME_DISCLOSURE_SIGNALS, ap.RUNTIME_DISCLOSURE_NXM, ap.runtime_disclosure(True, True)):
+            lowered = text.lower()
+            for term in forbidden:
+                self.assertNotIn(term, lowered, text)
+        full = ap.runtime_disclosure(True, True)
+        self.assertEqual(re.findall(r"\w+ \w+ verified", full), ["is not verified"])
+        self.assertEqual(re.findall(r"\w+ PASS", full), ["never PASS"])
+        self.assertIn("not FINAL_ACCEPT", full)
+
+    def test_the_nxm_sentence_needs_a_validated_closed_box(self):
+        from test_modops_nxm_box import good_box, good_entry, started_result  # the closed record of the S5a-2b/2c reader and its fixtures
+        row = forged_row("runtime", None, "LAUNCH_RECORDED", "stages/00004-runtime/runtime-outcome.json")
+        path = "stages/00004-runtime/launch/result.json"
+        run = forged_run(forged_row("runtime-prepare", None, "RUNTIME_PREPARED", "p"), row)
+        result = started_result(nxm_box=good_box())
+
+        def closed(doc, run_=run, store=None):
+            return ap.runtime_nxm_closed(run_, store if store is not None else Listed({path: ap.canonical(doc)}))
+        none_entry = good_entry(action="none", reason="class_not_qt")
+        self.assertTrue(closed(result))
+        self.assertFalse(closed(started_result(nxm_box={"evaluations": 2, "entries": [], "action_count": 0})), "action_count 0")
+        self.assertFalse(closed(started_result(nxm_box=good_box(none_entry))), "an entry nothing acted on")
+        self.assertFalse(closed(started_result()), "no nxm_box at all")
+        self.assertFalse(closed(dict(result, surprise=1)), "a result the automated reader refuses claims nothing")
+        self.assertFalse(closed(started_result(nxm_box=good_box(good_entry(**{"class": "#32770"})))), "an acted entry the reader refuses")
+        with self.assertRaises(ap.Stop) as unlisted:  # repair 1 (D4): an unlisted file is an integrity failure of the report build, not the reader's refusal
+            closed(result, store=Listed())
+        self.assertEqual(unlisted.exception.code, "AUTOPILOT_UNLISTED_FILE", "no listed result.json: the Stop of the store propagates, as everywhere else in the build")
+        with self.assertRaises(ap.Stop) as broken:
+            closed(result, store=Listed({path: b"{"}))
+        self.assertEqual(broken.exception.code, "AUTOPILOT_EVIDENCE_INVALID", "an unparsable listed document is the Stop runtime_reference raises too")
+        self.assertFalse(closed(result, store=Listed({path: b"[1]"})), "a document the reader refuses claims nothing")
+        self.assertFalse(closed(result, run_=forged_run(forged_row("runtime-prepare", None, "RUNTIME_PREPARED", "p"))), "no runtime row")
+        self.assertFalse(closed(result, run_=forged_run(dict(row, evidence=None))), "a runtime row without evidence")
+        # repair 1 (L0F0): only an acted entry that ENDED `matched` is "closed once"; past its grace or still pending at cleanup is an unresolved box (NXM-1 2.3, modops.qa_nxm_unresolved)
+        for reason in ("grace_expired", "cleanup_pending"):
+            self.assertFalse(closed(started_result(nxm_box=good_box(good_entry(reason=reason)))), "an acted entry that ended " + reason)
+        self.assertTrue(closed(started_result(nxm_box=good_box(good_entry(reason="matched")))), "an acted entry that ended matched")
 
 
 # ---------------------------------------------------------------------------------------------------------------- post-launch guard mode (ASTRA-7) on its own

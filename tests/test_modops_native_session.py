@@ -56,7 +56,7 @@ for ($i = 0; $i -lt 8 -and $dir; $i++) {
 }
 $json = Join-Path $OutDir 'marker-check.json'
 $ErrorActionPreference = 'Continue'
-$all = @(& $env:MODOPS_PYTHON -B '@BOOT@' '@TOOLS@' $FormalSavesBaseline '@TOOLKIT@' autopilot --verify-launch-marker $run --session $env:MODOPS_TRIAL_QA_SESSION --json $json 2>&1)
+$all = @(& $env:MODOPS_PYTHON -B '@BOOT@' '@REAL@' '@SENTINEL@' '@TOOLS@' $FormalSavesBaseline '@TOOLKIT@' autopilot --verify-launch-marker $run --session $env:MODOPS_TRIAL_QA_SESSION --json $json 2>&1)
 $code = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 $output = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] })
@@ -72,15 +72,24 @@ $errors = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorReco
 exit 1
 '''
 
-# The child's bootstrap (test_modops_dedicated.CHILD): the real CLI of the checkout's tools, with the toolkit root and the baseline of this test instead of the machine's.
-BOOT = r'''import sys
+# The child's bootstrap (test_modops_dedicated.CHILD): the real CLI of the checkout's tools, with the toolkit root and the baseline of this test instead of the machine's. Its
+# open-audit hook (F-4b-4, the same hook as CHILD) ends the child with exit 97 and leaves a sentinel file if anything opens the machine's REAL FORMAL-SAVES.json: that the child never
+# reads it is then a fact the test asserts, not a property of BOOT's construction.
+BOOT = r'''import os, sys
 from pathlib import Path
-tools, baseline, toolkit = sys.argv[1:4]
+real, sentinel, tools, baseline, toolkit = sys.argv[1:6]
+real = os.path.normcase(os.path.abspath(real))
+
+def hook(event, args):
+    if event == "open" and args and isinstance(args[0], (str, bytes, os.PathLike)) and os.path.normcase(os.path.abspath(os.fsdecode(args[0]))) == real:
+        Path(sentinel).write_text("REAL-FORMAL-BASELINE-OPENED", encoding="ascii")
+        os._exit(97)
+sys.addaudithook(hook)
 sys.path.insert(0, tools)
 import modops
 modops.FORMAL_BASELINE = Path(baseline)
 modops.DEDICATED_TOOLKIT_ROOT = Path(toolkit)
-sys.argv = ["modops.py"] + sys.argv[4:]
+sys.argv = ["modops.py"] + sys.argv[6:]
 modops.main()
 '''
 
@@ -107,6 +116,24 @@ $manifest = $utf8.GetBytes('{"schema":"@SCHEMA@","session":"' + $session + '","e
 'modops-trial-evidence-v1 session=' + $session + ' manifest_sha256=' + (Get-Hex $manifest) + ' manifest_bytes=' + $manifest.Length + ' exit=4'
 exit 4
 '''
+
+
+class BootHookTests(unittest.TestCase):
+    """F-4b-4: the open-audit hook of BOOT (the same hook as test_modops_dedicated.CHILD) really ends a child that opens the file it guards. Any existing file stands in for the
+    machine's real FORMAL-SAVES.json; the child is BOOT with its last statement replaced by an open of that file."""
+
+    def test_the_hook_ends_a_child_that_opens_the_guarded_file_and_leaves_its_sentinel(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            guarded, sentinel, baseline = ROOT / "tests" / "mo2fixture.py", folder / "SENTINEL", folder / "baseline.json"
+            for opens, code, left in ((str(guarded), 97, True), (str(baseline), 0, False)):  # a file the hook does not guard is opened freely
+                boot = folder / "Hook-Probe-Boot.py"
+                boot.write_bytes(BOOT.replace("modops.main()", f"open({opens!r}, 'rb').read(1)").encode("utf-8"))
+                baseline.write_bytes(b"{}")
+                sentinel.unlink(missing_ok=True)
+                done = subprocess.run([sys.executable, "-B", str(boot), str(guarded), str(sentinel), str(ROOT / "tools"), str(baseline), str(ROOT)], capture_output=True, text=True,
+                                      timeout=120, env=dict(os.environ, MODOPS_NO_MODEL_CONFIG="1"))
+                self.assertEqual((done.returncode, sentinel.exists()), (code, left), done.stdout + done.stderr)
 
 
 def job_unavailable(case, exc):
@@ -138,7 +165,10 @@ class NativeSessionTests(rtm.RuntimeFixture):
         self.script.parent.mkdir()
         boot = self.script.parent / "Marker-Check-Boot.py"
         boot.write_bytes(BOOT.encode("utf-8"))
-        self.script.write_bytes(PRODUCER.replace("@BOOT@", str(boot)).replace("@TOOLS@", str(ROOT / "tools")).replace("@TOOLKIT@", str(self.toolkit))
+        self.real_baseline = ROOT / "private-evidence" / "project-final" / "runtime-preflight" / "FORMAL-SAVES.json"  # the machine's own: never opened (absent in CI, where nothing could be)
+        self.sentinel = self.script.parent / "REAL-BASELINE-OPENED"
+        self.script.write_bytes(PRODUCER.replace("@BOOT@", str(boot)).replace("@REAL@", str(self.real_baseline)).replace("@SENTINEL@", str(self.sentinel))
+                                .replace("@TOOLS@", str(ROOT / "tools")).replace("@TOOLKIT@", str(self.toolkit))
                                 .replace("\n", "\r\n").encode("utf-8"))
         self.owner_script = self.root / "producer" / "Owner-Active-Producer.ps1"
         result = rtm.compact(dict(rtm.NOT_STARTED, profile="@PROFILE@", started="2026-10-10T00:00:00Z", not_started="OWNER_ACTIVE")).decode("utf-8")
@@ -193,6 +223,7 @@ class NativeSessionTests(rtm.RuntimeFixture):
         self.assertEqual((fact("marker_exit"), fact("marker_text")), ("0", "launch marker: bound"),
                          "the child found the dedicated root and the marker bound to this run and session" + detail)
         self.assertEqual(fact("err"), "", "the marker check is a read-only command that prints one line to stdout and nothing to stderr" + detail)
+        self.assertFalse(self.sentinel.exists(), "F-4b-4: the child never opened the machine's real FORMAL-SAVES.json (its open-audit hook would have ended it with exit 97)" + detail)
         self.assertEqual(fact("budget"), "600,120", detail)
         check = json.loads((Path(plan["out_dir"]) / "marker-check.json").read_bytes())
         self.assertEqual((check["ok"], check["mode"], check["problem"], check["session"]), (True, "live", None, plan["session"]), detail)
@@ -215,9 +246,10 @@ class NativeSessionTests(rtm.RuntimeFixture):
         result = self.pipeline(self.real_native(), producer_script=self.owner_script)
         run, last, folder = self.launched()
         self.assertEqual((last["stage"], last["terminal"], last["code"], last["exit"]), ("runtime", "DEFER", "RUNTIME_OWNER_ACTIVE", 4))
-        # S5a-4c HAND-OFF, as in the clean-launch test of test_modops_autopilot_runtime: the stage ended DEFER (above) and the instance is restored and verified (below), but the
-        # closure is not restore-aware yet and finds the restored ini changed by its raw metadata comparison. Before the producer changed the instance the result was the DEFER.
-        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, "AUTOPILOT_TARGET_CHANGED"))
+        # S5a-4c (ASTRA-11): the closure is restore-aware. The producer rewrote the ini by rename, the engine restored it (a new file identity and stamp, frozen in the restore
+        # record), and the closure checks the live bytes, the live metadata against that record, the name sets and the normalized preimage: the recorded DEFER stands.
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("DEFER", 4, "RUNTIME_OWNER_ACTIVE"))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("DEFERRED", "OWNER_ACTIVE"))
         native = self.artifact(folder + "/native-outcome.json")
         self.assertEqual((native["reason"], native["root_exit_code"], native["progression"]), ("COMPLETED", 4, {"allowed": True, "blockers": []}))
         close = self.artifact(folder + "/native-close.json")

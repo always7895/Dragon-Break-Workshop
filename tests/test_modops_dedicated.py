@@ -1824,6 +1824,25 @@ class ExemptFixture(unittest.TestCase):
         self.assertEqual(result, {"exempt": [], "problem": None})
 
 
+def case_variants(name, iid):
+    """The case variants of a profile name that must not be exempt: the name with every letter's case swapped, and, when the install id has a letter, its id in upper case.
+    Every one differs from the name, whatever the hash-derived id is: an all-digit id (about 0.36 % of the ids) leaves `iid.upper()` a no-op (F-0a-6)."""
+    variants = [name.swapcase()]
+    if iid.upper() != iid:
+        variants.append(name.replace(iid, iid.upper()))
+    return variants
+
+
+class CaseVariantTests(unittest.TestCase):
+    def test_the_case_variants_of_a_name_always_differ_from_it(self):
+        for iid in ("331101943363", "0123456789ab", "abcdefabcdef", "000000000000"):
+            name = f"Automated -nm-{iid}"
+            with self.subTest(iid=iid):
+                variants = case_variants(name, iid)
+                self.assertTrue(variants and all(variant != name for variant in variants), variants)
+        self.assertEqual(len(case_variants("Automated -nm-0123456789ab", "0123456789ab")), 2, "an id with a letter keeps its own upper-case variant")
+
+
 class ExemptSetTests(ExemptFixture):
     def test_a_genuine_trial_profile_is_exempt_with_its_receipt_and_folder_identity(self):
         result = self.exempt()
@@ -1856,7 +1875,11 @@ class ExemptSetTests(ExemptFixture):
         self.assertExempt(self.exempt())
 
     def test_clause_2_name_receipt_location_and_size(self):
-        for name in ("Hand made", self.name.replace(self.iid, self.iid.upper()), self.name[:-1], "x" + self.name.replace(" -nm-", "-nm-")):
+        variants = case_variants(self.name, self.iid)
+        self.assertTrue(variants)
+        for variant in variants:
+            self.assertNotEqual(variant, self.name, "a case variant is not the name itself, also when the install id has no letter")
+        for name in ("Hand made", *variants, self.name[:-1], "x" + self.name.replace(" -nm-", "-nm-")):
             with self.subTest(name=name):
                 moved = self.target / "profiles" / name
                 self.profile.rename(moved)
@@ -2557,8 +2580,8 @@ class RunV3EndToEndTests(ObservedFixture):
                          json.dumps([result, self.journal_doc()["outcomes"]], default=str)[:3000])
         self.assertEqual(result["runtime"], "NOT_RUN")
         doc = json.loads(summary.read_bytes())
-        self.assertEqual((doc["schema"], doc["phase"], doc["terminal"], doc["exit"], doc["code"], doc["runtime"]),
-                         ("modops.autopilot-summary.v2", "FINAL", "NOTHING_ELIGIBLE", 3, "NOTHING_ELIGIBLE", "NOT_RUN"))
+        self.assertEqual((doc["schema"], doc["phase"], doc["terminal"], doc["exit"], doc["code"], doc["runtime"], doc["runtime_reason"]),
+                         ("modops.autopilot-summary.v4", "FINAL", "NOTHING_ELIGIBLE", 3, "NOTHING_ELIGIBLE", "NOT_RUN", "NOT_REACHED"))  # S5a-4c: a run that asked for a launch writes summary v4
         run = self.journal_doc()
         self.assertEqual(run["schema"], "modops.autopilot-run.v3")
         self.assertEqual(run["runtime_request"], {"observed_launch": True})

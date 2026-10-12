@@ -727,6 +727,25 @@ def free_drives():
     return [chr(c) for c in range(90, 67, -1) if chr(c) not in used]
 
 
+def define_subst(letters, aliased, run=subprocess.run, identity_of=identity):
+    """(the letter of a `subst` mapping that is proven ours or None, the letters tried). `subst` refuses a letter that is taken, but its check and its definition are not atomic, so
+    the mapping is proven by file identity before it is used. The FIRST mapping whose proof fails ends the search (F-2c-1 d): another worker defined the same letter in the same
+    instant and its mapping is the visible one; ours is not deleted (that would delete theirs), no case uses the letter, and trying more letters would only define more mappings
+    that nothing deletes."""
+    tried = []
+    for letter in letters:
+        tried.append(letter)
+        done = run(["subst", f"{letter}:", str(aliased)], capture_output=True, text=True, errors="replace")
+        if done.returncode != 0:
+            continue
+        try:
+            ours = identity_of(Path(letter + ":" + chr(92) + "child")) == identity_of(aliased / "child")
+        except OSError:
+            ours = False
+        return (letter if ours else None), tried
+    return None, tried
+
+
 def cases():
     """The PowerShell bodies of the acquisition, cleanup, recheck and refusal cases, by name."""
     b = {}
@@ -826,6 +845,7 @@ $out
     # ------------------------------------------------------------------------------------------------------------ cleanup (2.5)
     b["cleanup_non_main"] = r"""
 $r = Invoke-Start @{ fake = '--box none --main no --titled Other --life 6'; timeout = 2; stub = $true; kind = '' }
+$r.titled_seen = Wait-Event $r.events_path '^mo2 TITLED ' 30
 $r.stop = Invoke-Stop $null 3
 $r
 """
@@ -1100,21 +1120,11 @@ def build_world(base, cleanups):
     junction(base / "jroot", root, cleanups)
     junction(base / "jreal", real, cleanups)
     junction(base / "jholder", holder, cleanups)
-    subst = None
     letters = free_drives()
     random.SystemRandom().shuffle(letters)  # not from the top: the other test modules that substitute a drive take theirs from the top, and two starts in the same instant would pick the same letter
-    for letter in letters:  # `subst` refuses a letter that is taken, but its check and its definition are not atomic: the mapping is proven below before it is used
-        done = subprocess.run(["subst", f"{letter}:", str(aliased)], capture_output=True, text=True, errors="replace")
-        if done.returncode == 0:
-            try:
-                ours = identity(Path(letter + ":" + chr(92) + "child")) == identity(aliased / "child")
-            except OSError:
-                ours = False
-            if ours:
-                subst = letter
-                cleanups.append(("subst", letter))
-                break
-            # another worker defined the same letter in the same instant and its mapping is the visible one: ours is not deleted (that would delete theirs), and no case uses the letter
+    subst, _ = define_subst(letters, aliased)
+    if subst:
+        cleanups.append(("subst", subst))
     used = {chr(c) for c in range(65, 91) if os.path.exists(f"{chr(c)}:\\")} | ({subst} if subst else set())
     unmapped = next((chr(c) for c in range(69, 91) if chr(c) not in used), "E")  # from the bottom: the substituted drive of another worker's test takes its letter from the top
     long_root, long_real = short_path(root), short_path(real)
@@ -1124,6 +1134,39 @@ def build_world(base, cleanups):
             "jroot": str(base / "jroot"), "jreal": str(base / "jreal"), "jholder_root": str(base / "jholder" / "root2"), "jholder_real": str(base / "jholder" / "real2"),
             "aliased_child": str(aliased / "child"), "subst": subst, "unmapped": unmapped, "id": ids,
             "real_short": long_real if long_real and "~" in long_real else None, "root_short": long_root if long_root and "~" in long_root else None}
+
+
+class DefineSubstTests(unittest.TestCase):
+    """F-2c-1 (d): the drive search of build_world ends at the first mapping whose identity proof fails."""
+
+    @staticmethod
+    def runner(refused=()):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv[1])
+            return mock.Mock(returncode=1 if argv[1][0] in refused else 0)
+        return run, calls
+
+    def test_the_search_stops_after_the_first_failed_proof(self):
+        run, calls = self.runner()
+        same = lambda path: ["1", "1"]
+        self.assertEqual(define_subst(["X", "Y", "Z"], Path("aliased"), run, same), ("X", ["X"]), "the first mapping that is proven ours is the answer")
+        run, calls = self.runner(refused=("X",))
+        self.assertEqual(define_subst(["X", "Y", "Z"], Path("aliased"), run, same), ("Y", ["X", "Y"]), "a letter that `subst` refuses is skipped")
+        run, calls = self.runner()
+        other = lambda path: ["1", str(hash(str(path)))]  # the visible mapping is another worker's: the two folders have different identities
+        self.assertEqual(define_subst(["X", "Y", "Z"], Path("aliased"), run, other), (None, ["X"]))
+        self.assertEqual(calls, ["X:"], "only one mapping was defined: no letter after the failed proof")
+        run, calls = self.runner()
+
+        def unreadable(path):
+            raise OSError("not mapped")
+        self.assertEqual(define_subst(["X", "Y"], Path("aliased"), run, unreadable), (None, ["X"]))
+        self.assertEqual(calls, ["X:"])
+        run, calls = self.runner(refused=("X", "Y", "Z"))
+        self.assertEqual(define_subst(["X", "Y", "Z"], Path("aliased"), run, same), (None, ["X", "Y", "Z"]))
+        self.assertEqual(define_subst([], Path("aliased"), run, same), (None, []))
 
 
 def release(cleanups):
@@ -1985,6 +2028,7 @@ class CleanupTests(unittest.TestCase):
     def test_a_non_main_window_of_mo2_is_never_sent_a_message(self):
         res = results()["cleanup_non_main"]
         self.assertTrue(str(res["error"]).startswith("SkyrimSE did not start"), res["error"])
+        self.assertIs(res.get("titled_seen"), True, "the visible `Other` window existed before the stop, so 'no message was sent to it' is about a window that was there (F-2c-1 f)")
         stop = res["stop"]
         self.assertEqual(stop["cleanup_errors"], [], "no close failed, no kill: MO2 left on its own within the wait")
         self.assertEqual([line for line in stop_events(res) if "WM_CLOSE" in line], [], "the visible `Other` window got no message")
@@ -2278,6 +2322,21 @@ class ReaderTests(unittest.TestCase):
         none = e(action="none", reason="class_not_qt", **{"class": "Other"}, owner_hwnd=7)
         self.assertEqual(self.check(good_box(none)), modops.QA_VARIANTS[3], "an entry nothing acted on may carry any class and owner: they are the reason it was refused")
 
+    def test_every_stamp_that_is_set_is_a_real_date_and_a_line_needs_its_creation(self):
+        """F-2c-1 (a): for EVERY entry, an acted one or not, each stamp that is set must parse, and a log line is judged against a creation that must then be there."""
+        log = good_entry()["log"]
+        none = lambda **edits: good_box(good_entry(action="none", reason="class_not_qt", log=dict(log, **edits)))
+        for name, box in {"a line with an impossible date": none(line_utc="2026-13-40T05:17:05.944Z"), "a creation with an impossible date": none(creation_utc="2026-02-31T05:17:03.256Z"),
+                          "a line without its creation": none(creation_utc=None), "a line with an impossible hour": none(line_utc="2026-10-11T25:17:05.944Z")}.items():
+            with self.subTest(name):
+                with self.assertRaises(modops.ModopsError) as caught:
+                    self.check(box)
+                self.assertEqual(caught.exception.code, "TRIALFEEDBACK_RESULT_INVALID")
+        for name, box in {"both stamps real": none(), "a creation without a line": none(line_utc=None), "no stamp at all": none(line_utc=None, creation_utc=None),
+                          "a line before the creation that nothing acted on": none(line_utc="2026-10-11T04:00:00.000Z")}.items():
+            with self.subTest(name):
+                self.assertEqual(self.check(box), modops.QA_VARIANTS[3])
+
     def test_the_handles_and_the_evaluations_are_bounded(self):
         e = good_entry
         top = (1 << 64) - 1
@@ -2400,8 +2459,11 @@ class TextPinTests(unittest.TestCase):
         self.assertEqual(stop.count("MO2 killed"), 2)
 
     def test_the_new_mo2_cleanup_code_adds_no_wait_sleep_or_polling(self):
-        helper = ps_function(self.text, "Close-QaOwnedMo2Window") + ps_function(self.text, "Send-QaNxmClose")
-        native = self.text[self.text.index("public static void PostClose"):self.text.index("'@\n  }\n}\n# -1 when")]
+        helper = ps_function(self.text, "Close-QaOwnedMo2Window") + ps_function(self.text, "Send-QaNxmClose") + ps_function(self.text, "Get-QaNxmSample")
+        native = (self.text[self.text.index("public static Snap Take("):self.text.index("// Posts exactly one WM_CLOSE")]
+                  + self.text[self.text.index("public static void PostClose"):self.text.index("'@\n  }\n}\n# -1 when")])  # F-2c-1 b: the sampling seam and the native Take as well
+        self.assertIn("Take(", helper)
+        self.assertIn("EnumWindows", native)
         for piece in (helper, native):
             for word in ("Sleep", "WaitFor", "Wait-", " -Wait", "Start-Job", "Register-", "Timer", "DoEvents", "Threading"):
                 self.assertNotIn(word, piece, word)
