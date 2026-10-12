@@ -17,13 +17,31 @@ Public API (the caller is tools/modops.py ``observe-trial-feedback``; every valu
 
 ``NativeSession.acquire()`` creates the fixed machine-wide named Job Object with CREATE_NEW semantics: when the name
 already exists or the namespace is not accessible it raises ``TrialQaNativeError`` (codes JOB_EXISTS, JOB_NAMESPACE,
-JOB_CREATE, JOB_LIMITS, PLATFORM, SESSION_ID); it never adopts, reuses or terminates a foreign job. The job has
+JOB_CREATE, JOB_LIMITS, JOB_INNER, PLATFORM, SESSION_ID); it never adopts, reuses or terminates a foreign job. The job has
 KILL_ON_JOB_CLOSE and no breakaway right. The owning handle is kept until ``close()``/``__exit__``; while it exists, the
 name makes any other owner of this new path refuse. Nothing claims that the name persists through the asynchronous
 termination that follows the last handle close, and it does not exclude a legacy or manual launcher or any process that
 never entered the job: a new session still relies on the existing already-running refusals of the producer, and no
 earlier intent is replayed. The name is coordination and membership evidence only, not authentication. Natural job
 accounting says only that no process remains IN THIS JOB.
+
+Nested inner job (S5a-JOB). MO2 2.5.2 starts every program through ``spawn()`` in src/spawn.cpp, whose line 457 is
+``const DWORD flags = CREATE_BREAKAWAY_FROM_JOB;``. In a job without the breakaway right that start fails with error 5
+(ERROR_ACCESS_DENIED) and MO2 shows "Cannot launch program". So ``acquire()`` also creates an unnamed inner job J2 whose only
+limit is JOB_OBJECT_LIMIT_BREAKAWAY_OK (0x800), nested under the named job J1 (J1 is assigned first, so J2 nests under it),
+and ``run_producer`` places the producer root in both. A program that MO2 creates with CREATE_BREAKAWAY_FROM_JOB leaves J2
+only and stays in J1 (proved by tests/test_modops_native_session.py): J1 stays the single kill, accounting and
+membership authority, and its KILL_ON_JOB_CLOSE ends every process, MO2's children included. J2 has no
+KILL_ON_JOB_CLOSE and decides nothing; its handle is closed after the pins and just before J1's.
+What the right enables: every start that goes through MO2's ``spawn()`` can break away from J2, not only the executable
+launch; that includes ``startSteam``. In the autopilot runtime stage the existing gates stay: its DG4/R8 gate that Steam must be
+running before the launch, F3 RUNTIME_STEAM_IN_JOB for a Steam process in the job, and rule P13 of the dedicated instance, which
+refuses a stored Steam answer in ``[DialogChoices]``. On the ``observe-trial-feedback`` path, which has none of those gates, a
+stored or clicked "Start Steam" starts Steam inside J1; the session then ends it with the job, and the run ends
+TRIALFEEDBACK_NATIVE_INCOMPLETE (follow-up F-s5a-otf-steam).
+One level only: a process that has left J2 is only in J1, which has no breakaway right, so a further
+CREATE_BREAKAWAY_FROM_JOB in that chain fails with error 5 and surfaces as a start failure, never as an escape. MO2's
+administrator restart (``helper::adminLaunch``) is not a ``spawn()`` path and is not shown to stay in J1.
 
 The outcome records argv, the working directory and the caller-supplied ``environment_overrides`` verbatim, never the
 inherited environment. Overrides must therefore be nonsecret (names that look like credentials are refused), and argv
@@ -185,11 +203,12 @@ def _win():
     _WIN = SimpleNamespace(
         FILETIME=FILETIME, EXT_LIMIT=EXT_LIMIT, ACCOUNTING=ACCOUNTING, SECURITY_ATTRIBUTES=SECURITY_ATTRIBUTES,
         STARTUPINFOEXW=STARTUPINFOEXW, PROCESS_INFORMATION=PROCESS_INFORMATION, FILE_INFO=FILE_INFO,
-        DWORD=DWORD, HANDLE=HANDLE, INVALID=ctypes.c_void_p(-1).value,
+        DWORD=DWORD, HANDLE=HANDLE, BOOL=BOOL, INVALID=ctypes.c_void_p(-1).value,
         CreateJobObjectW=bind("CreateJobObjectW", HANDLE, void_p, LPCWSTR),
         SetInformationJobObject=bind("SetInformationJobObject", BOOL, HANDLE, ctypes.c_int, void_p, DWORD),
         QueryInformationJobObject=bind("QueryInformationJobObject", BOOL, HANDLE, ctypes.c_int, void_p, DWORD, void_p),
         AssignProcessToJobObject=bind("AssignProcessToJobObject", BOOL, HANDLE, HANDLE),
+        IsProcessInJob=bind("IsProcessInJob", BOOL, HANDLE, HANDLE, ctypes.POINTER(BOOL)),
         TerminateJobObject=bind("TerminateJobObject", BOOL, HANDLE, UINT),
         TerminateProcess=bind("TerminateProcess", BOOL, HANDLE, UINT),
         CloseHandle=bind("CloseHandle", BOOL, HANDLE),
@@ -361,6 +380,7 @@ class NativeSession:
         self.close_record = None
         self.reread_bytes = 0
         self._job = None
+        self._inner_job = None
         self._pins = []
         self._launched = False
         self._root_cleanup_errors = []
@@ -393,17 +413,41 @@ class NativeSession:
             error = _last_error()
             _close_handle(w, handle)
             raise TrialQaNativeError("JOB_LIMITS", f"the job limits could not be set (win32 error {error})")
+        # S5a-JOB: the unnamed inner job J2 (BREAKAWAY_OK only, no kill-on-close), created and limited in locals; the session keeps neither job until both exist.
+        inner = None
+        try:
+            ctypes.set_last_error(0)
+            inner = w.CreateJobObjectW(None, None)
+            if not inner:
+                raise TrialQaNativeError("JOB_INNER", f"the inner job could not be created (win32 error {_last_error()})")
+            inner_limits = w.EXT_LIMIT()
+            inner_limits.BasicLimitInformation.LimitFlags = 0x800  # JOB_OBJECT_LIMIT_BREAKAWAY_OK only: J1 alone decides termination
+            if not w.SetInformationJobObject(inner, 9, ctypes.byref(inner_limits), ctypes.sizeof(inner_limits)):
+                raise TrialQaNativeError("JOB_INNER", f"the inner job limits could not be set (win32 error {_last_error()})")
+        except BaseException:
+            if inner:
+                _close_handle(w, inner)
+            _close_handle(w, handle)
+            raise
         self._job = handle
+        self._inner_job = inner
         self.acquire_record = {"job_name": JOB_NAME, "created_new": True, "kill_on_close": True, "breakaway": False}
 
     def job_accounting(self) -> dict:
         """Kernel accounting of the owned job: EMPTY, ACTIVE or QUERY_FAILED (never guessed)."""
-        if self._job is None:
+        return self._accounting(self._job)
+
+    def inner_job_accounting(self) -> dict:
+        """The same accounting for the inner job J2 (used only to prove the producer root's placement)."""
+        return self._accounting(self._inner_job)
+
+    def _accounting(self, handle) -> dict:
+        if handle is None:
             return {"state": "NO_JOB", "active_processes": None, "total_processes": None,
                     "terminated_processes": None, "win32_error": None}
         w = _win()
         info = w.ACCOUNTING()
-        if not w.QueryInformationJobObject(self._job, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+        if not w.QueryInformationJobObject(handle, 1, ctypes.byref(info), ctypes.sizeof(info), None):
             return {"state": "QUERY_FAILED", "active_processes": None, "total_processes": None,
                     "terminated_processes": None, "win32_error": _last_error()}
         return {"state": "EMPTY" if info.ActiveProcesses == 0 else "ACTIVE",
@@ -462,6 +506,10 @@ class NativeSession:
                     record["close_errors"].append(f"pin close failed for {handle['label']}")
                 record["pins_closed"] += 1
             self._pins = []
+            if self._inner_job is not None:  # J2 holds no process that J1 does not count and kills nothing; after the pins, just before J1's handle
+                if not _close_handle(w, self._inner_job):
+                    record["close_errors"].append("inner job handle close failed")
+                self._inner_job = None
             if self._job is not None:
                 record["job_handle_closed"] = _close_handle(w, self._job)
                 self._job = None
@@ -788,10 +836,23 @@ class _Run:
                         for name in ("stdout", "stderr")}
         if not w.AssignProcessToJobObject(self.session._job, self.h_process):
             self._abort("ASSIGN_FAILED", "AssignProcessToJobObject")
-        res["assigned"] = True
+        res["assigned"] = True  # assigned to J1, as before
         accounting = self.session.job_accounting()
         if accounting["state"] != "ACTIVE" or accounting["active_processes"] != 1:
             raise _Abort("ASSIGN_FAILED", f"the job does not hold exactly the suspended root: {accounting}")
+        # S5a-JOB: J1 first, so that the inner job J2 nests under it; then J2's own accounting and both memberships, all before the first instruction runs.
+        if not w.AssignProcessToJobObject(self.session._inner_job, self.h_process):
+            self._abort("ASSIGN_FAILED", "AssignProcessToJobObject(inner job)")
+        inner = self.session.inner_job_accounting()
+        if inner["state"] != "ACTIVE" or inner["active_processes"] != 1:
+            raise _Abort("ASSIGN_FAILED", f"the inner job does not hold exactly the suspended root: {inner}")
+        for label, job in (("job", self.session._job), ("inner job", self.session._inner_job)):
+            member = w.BOOL(0)
+            ctypes.set_last_error(0)
+            if not w.IsProcessInJob(self.h_process, job, ctypes.byref(member)):
+                self._abort("ASSIGN_FAILED", f"IsProcessInJob({label})")
+            if not member.value:
+                raise _Abort("ASSIGN_FAILED", f"the suspended root is not a member of the {label}")
         resumed = w.ResumeThread(self.h_thread)
         if resumed == 0xFFFFFFFF:
             self._abort("RESUME_FAILED", "ResumeThread")

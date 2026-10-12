@@ -296,6 +296,7 @@ function Send-QaMouseMove([int]$Dx, [int]$Dy, [int]$Steps = 10) {
 # ---- Owned orchestration mode (opt-in, internal) ----------------------------------------------------------------------------
 # tools/trial_qa_native.py creates one fixed named Job Object (CREATE_NEW, kill-on-close, no breakaway), starts
 # Invoke-QaLaunch.ps1 inside it and passes MODOPS_TRIAL_QA_JOB, MODOPS_TRIAL_QA_JOB_VERSION and MODOPS_TRIAL_QA_SESSION.
+# The producer root is also in an unnamed inner job that allows breakaway; programs MO2 starts with CREATE_BREAKAWAY_FROM_JOB stay in the named job.
 # Unless ALL THREE are present and exact, nothing below runs and every function in this file behaves as it always did
 # ($script:QaOwnedMode stays $null). The job name is coordination and membership evidence, not authentication: while the
 # orchestrator's owning handle exists it excludes other owners of this new path, but it does not exclude a legacy or manual

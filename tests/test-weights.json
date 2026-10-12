@@ -181,6 +181,8 @@
  "test_modops_merge.MergeTests": 0.94,
  "test_modops_modcheck.ModCheckTests": 0.07,
  "test_modops_native_session.NativeSessionTests": 21.0,
+ "test_modops_native_session.NestedJobTests": 1.5,
+ "test_modops_native_session.NestedJobUnitTests": 0.2,
  "test_modops_newaudit.AdmissionProtectionTests": 0.04,
  "test_modops_newaudit.AuditRepairTests": 4.61,
  "test_modops_newaudit.AuditReportGuardTests": 2.55,

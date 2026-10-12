@@ -1142,6 +1142,44 @@ class QSettingsTests(DedicatedFixture):
                 self.assertEqual(result["failure"]["code"], "RUNTIME_MO2_PATHS_CUSTOM")
                 self.assertIn("cannot be proven", result["failure"]["detail"])
 
+    def refused_by_the_rule(self, text):
+        """Refused for the rule itself (a stored choice, an odd section name), not because the parser could not prove the text."""
+        result = self.p13(text)
+        self.assertFalse(result["ok"], text)
+        self.assertEqual(result["failure"]["code"], "RUNTIME_MO2_PATHS_CUSTOM", text)
+        self.assertNotIn("cannot be proven", result["failure"]["detail"], text)
+
+    def test_s5a_job_a_stored_steam_choice_in_dialogchoices_is_refused_under_every_qsettings_spelling(self):
+        """S5a-JOB test 9 (stored choice): MO2 2.5.2 remembers a box answer as DialogChoices/<window name>[/<file name>]; P13 matches the decoded, casefolded full key."""
+        for text in ("[DialogChoices]\nsteamQuery=1\n",
+                     "[DialogChoices]\nsteamQuery\\skse64_loader.exe=1\n",  # QSettings' INI spelling of steamQuery/skse64_loader.exe
+                     "[DialogChoices]\nsteamAdminQuery=1\n",
+                     "[DialogChoices]\nSteamQuery=1\n",  # a casing variant
+                     "[General]\nDialogChoices\\steamQuery=1\n",
+                     "DialogChoices\\steamQuery=1\n",  # the same line before any section header
+                     "[DialogChoices\\steamQuery]\nskse64_loader.exe=1\n",
+                     "[%44ialogChoices]\nsteamQuery=1\n",  # a percent-encoded header
+                     "[dialogchoices]\nsteamQuery=1\n"):  # a lowercase header
+            with self.subTest(text=text):
+                self.refused_by_the_rule(text)
+
+    def test_s5a_job_a_section_name_that_qt_may_read_differently_is_refused(self):
+        """S5a-JOB test 9 (section names): the parser keeps whitespace and control characters inside the brackets verbatim; Qt may trim them, so the name that the
+        matches see is not the one Qt reads. Refused: a name that differs from Python's strip() (a case per clause) or holds a character below 0x20 or DEL."""
+        for text in ("[ DialogChoices ]\nsteamQuery=1\n", "[ Settings ]\ndownload_directory=D:/x\n",
+                     "[\x0bDialogChoices]\nsteamQuery=1\n", "[\x0cSettings]\ndownload_directory=D:/x\n",  # a raw vertical tab and form feed byte
+                     "[%A0Foo]\nx=1\n",  # a leading no-break space: only Python's default strip() removes it (the whitespace clause)
+                     "[Foo%01Bar]\nx=1\n", "[Foo%7F]\nx=1\n",  # an inner control character and a trailing DEL, which strip() keeps (the control clause)
+                     "[DialogChoices ]\nsteamQuery=1\n", "[Foo%A0]\nx=1\n"):  # trailing whitespace only: an lstrip-only rule lets these through
+            with self.subTest(text=text):
+                self.refused_by_the_rule(text)
+
+    def test_s5a_job_dialogchoices_without_steam_and_a_plain_space_in_a_section_name_still_pass(self):
+        for text in ("[DialogChoices]\nrestartQuery=1\n", "[DialogChoices]\nconfirmQuery\\file.exe=1\n", "[Foo%20Bar]\nx=1\n"):
+            with self.subTest(text=text):
+                result = self.p13(text)
+                self.assertTrue(result["ok"], (text, result))
+
     @staticmethod
     def ini_variant(raw: bytes) -> str:
         return "@Variant(" + "".join("\\%03o" % b for b in raw) + ")"

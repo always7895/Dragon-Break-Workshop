@@ -11437,8 +11437,15 @@ def dedicated_check(target_arg, *, for_mark: bool = False, only=None) -> dict:
         for section, key, elements in _dedicated_parse_ini(facts.setdefault("ini", _dedicated_ini_text(target))):
             full = (key if section.casefold() == "general" else section + "/" + key).casefold()
             custom = full.startswith("settings/") and (full.endswith("_directory") or "steam" in full)
+            # S5a-JOB: MO2 2.5.2 remembers the answer of a box under [DialogChoices] (steamQuery "Launch Steam", steamAdminQuery); a stored Steam answer would
+            # let MO2 start Steam (or restart itself as administrator) without showing the box, so it is refused like the [Settings] Steam keys.
+            custom = custom or (full.startswith("dialogchoices/") and "steam" in full)
             if custom or any("%base_dir%" in element.casefold() for element in elements):
                 return "RUNTIME_MO2_PATHS_CUSTOM", f"[{section}] {key[:64]}: a custom path, a path macro or a stored Steam choice"
+            # Qt may trim or reject a section name this parser keeps verbatim (whitespace inside the brackets, a control character): the name that the
+            # matches above see is then not the one Qt reads. Such a name is refused outright; a plain space inside a name (Foo%20Bar) still passes.
+            if section != section.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in section):
+                return "RUNTIME_MO2_PATHS_CUSTOM", f"[{ascii(section)[:64]}]: a section name with surrounding whitespace or a control character"
         return None
 
     def game_root():
