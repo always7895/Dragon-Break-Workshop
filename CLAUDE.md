@@ -9,15 +9,18 @@
   - `model: "sonnet"` for hard engineering and review repairs;
   - `model: "haiku"` for routine execution with exact commands and a file allowlist.
   - never `model: "fable"`, in an Agent call or a Workflow `agent()` call; Fable 5.1 is excluded (`AGENTS.md`, Roles), also as the advisor model.
+  - Gemini through agy for read-only bulk work and the extra review lens: `pwsh -NoProfile -File private-evidence/reviews/gemini-review.ps1 -Task <task.md> -Out <result.json>` (local), in the background. The task asks for lens JSON with verbatim quotes, copying markdown characters exactly; convert the result with `private-evidence/reviews/gemini_to_lenses.py` (local) and check it with `verify_quotes.py`.
+  - Sonnet writes mutation campaigns (mutants as data and a runner); Haiku runs them from fixed commands.
 
   Give each worker a task file under `private-evidence/reviews/<task>/` and ask for a one-line result. Continue the same worker with SendMessage for repair rounds; it keeps its context.
 - **Independent review.** Invoke the `exact-review` skill. Its steps:
-  1. one Workflow on `.claude/skills/exact-review/code-review.js` or `plan-review.js`, with lenses run as the read-only `exact-reviewer` agent on Opus;
+  1. one Workflow on `.claude/skills/exact-review/code-review.js` or `plan-review.js`, with lenses run as the read-only `exact-reviewer` agent on Opus, plus one Gemini lens through agy (review sets: `AGENTS.md`, Roles);
   2. `verify_quotes.py`;
   3. dispositions;
   4. a focused re-review.
 
   Start it from the Opus controller session. Never accept an unverified model claim as evidence.
+- **JEV.** `node .pi/jev-relay/jev_call.mjs ask <request.json> <result.json>` (local, create-only result; the key comes from the environment and is never printed). Batch routing and risk-priority questions into one request, and log each call in `private-evidence/project-final/controller/jev-routing-cache/jev-accounting.jsonl`.
 - **Concurrency.**
   - At most one engineering worker and one read-only review worker at a time.
   - Don't start a worker that edits files another active worker is editing.
