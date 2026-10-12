@@ -8,6 +8,7 @@
 - **Dispatch.** Use the Agent tool in the background:
   - `model: "sonnet"` for hard engineering and review repairs;
   - `model: "haiku"` for routine execution with exact commands and a file allowlist.
+  - never `model: "fable"`, in an Agent call or a Workflow `agent()` call; Fable 5.1 is excluded (`AGENTS.md`, Roles), also as the advisor model.
 
   Give each worker a task file under `private-evidence/reviews/<task>/` and ask for a one-line result. Continue the same worker with SendMessage for repair rounds; it keeps its context.
 - **Independent review.** Invoke the `exact-review` skill. Its steps:
