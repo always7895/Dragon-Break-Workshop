@@ -6,11 +6,13 @@ data is touched. The harness replaces only two seams after dot-sourcing the libr
 The live-window cases need the library's sampler to find a real top-level window of a live fake process, a capability no earlier module exercised and that runner21 (NETWORK SERVICE,
 session 0) did not have (CI repair 1). A preflight therefore runs first (PreflightTests): when it fails, those cases are skipped visibly and the preflight itself fails under CI or
 GITHUB_ACTIONS (a visible skip off CI), with one structured diagnostic. PreflightMismatchTests prove that on forced mismatches (child runs of this module). Test-only environment
-knobs: MODOPS_NXM_TEST_FORCE_PREFLIGHT (hidden | other_pid | preamble_skip | group_fails | create_fails), MODOPS_NXM_TEST_ONLY_PREFLIGHT, MODOPS_NXM_TEST_PREFLIGHT_SECONDS, MODOPS_NXM_META_CHILD, MODOPS_NXM_TEST_LIBRARY,
-MODOPS_NXM_TEST_TMP."""
+knobs: MODOPS_NXM_TEST_FORCE_PREFLIGHT (hidden | other_pid | other_hwnd | lower_title | preamble_skip | preamble_throws | ledger_throws | group_fails | create_fails), MODOPS_NXM_TEST_ONLY_PREFLIGHT, MODOPS_NXM_TEST_PREFLIGHT_SECONDS, MODOPS_NXM_META_CHILD, MODOPS_NXM_TEST_LIBRARY,
+MODOPS_NXM_TEST_TMP, MODOPS_REQUIRE_LIVE_WINDOWS (1: a class C runner fails the preflight instead of skipping it), MODOPS_TEST_PREFLIGHT_ENV (service0: the diagnostic's
+environment facts are rewritten to the CI fixture's, for the meta tests), MODOPS_NXM_TEST_PIDLOG (a ledger of the helper processes the rig starts)."""
 import ast
 import atexit
 import concurrent.futures
+import copy
 import ctypes
 import hashlib
 import json
@@ -131,7 +133,7 @@ if role == "probe":  # the module preflight: one `Failed` window, and what this 
     if o.get("--probe-fail-create") == "yes":
         classes.add("NoSuchClassXyz")  # known to the fake but never registered: CreateWindowExW then fails with ERROR_CANNOT_FIND_WND_CLASS (the seam)
     try:
-        h = make("NoSuchClassXyz" if o.get("--probe-fail-create") == "yes" else "Qt662QWindowIcon", "Failed", style=(0x00CF0000 if o.get("--probe-hidden") == "yes" else 0x10CF0000))  # visible unless the seam hides it
+        h = make("NoSuchClassXyz" if o.get("--probe-fail-create") == "yes" else "Qt662QWindowIcon", o.get("--probe-title", "Failed"), style=(0x00CF0000 if o.get("--probe-hidden") == "yes" else 0x10CF0000))  # visible unless the seam hides it
     except OSError as exc:
         note("MAKE_FAILED %d" % (exc.errno or 0))
         os._exit(3)
@@ -230,6 +232,16 @@ os._exit(0)
 
 PREAMBLE = r"""
 $ErrorActionPreference = 'Stop'
+# The Outsider (below) is not in the job, so nothing else ends it: every way out of this process stops it first. The function and the trap come before anything that can fail (the dot-source, Add-Type, the data read).
+function Stop-Outsider { if ($script:Outsider) { try { $script:Outsider.Kill() } catch { } } }
+trap { Stop-Outsider; break }
+# The group's own ledger (role pid creation-FILETIME of the Outsider and of every fake it starts), always on, in the rig's work folder: a group that hangs is ended through it, never by name, parent or tree.
+$script:GroupLedger = '@GROUPLEDGER@'
+function Add-Ledger([string]$Role, $Process) {
+  $line = "$Role $($Process.Id) $($Process.StartTime.ToFileTimeUtc())`n"
+  [IO.File]::AppendAllText($script:GroupLedger, $line)
+  if ($env:MODOPS_NXM_TEST_PIDLOG) { [IO.File]::AppendAllText($env:MODOPS_NXM_TEST_PIDLOG, $line) }
+}
 . '@LIB@'
 Add-Type -Namespace ModOpsTest -Name Job -MemberDefinition @'
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern System.IntPtr CreateJobObjectW(System.IntPtr attributes, string name);
@@ -247,13 +259,16 @@ $script:Data = [IO.File]::ReadAllText('@DATA@', [Text.Encoding]::UTF8) | Convert
 $outsider = New-Object System.Diagnostics.ProcessStartInfo
 $outsider.FileName = $script:Python; $outsider.Arguments = '-c "import os, time; n = os.open(os.devnull, os.O_RDWR); [os.dup2(n, i) for i in (0, 1, 2)]; time.sleep(240)"'; $outsider.UseShellExecute = $false; $outsider.CreateNoWindow = $true
 $script:Outsider = [System.Diagnostics.Process]::Start($outsider)  # started before this process joins the job: not a member of it
+Add-Ledger 'outsider' $script:Outsider
+if ('@FORCE_SKIP@' -ceq '3') { throw 'forced PREAMBLE failure right after the ledger append' }  # test-only seam: ledger_throws
 $jobName = 'Local\ModOpsNxmTest-' + [guid]::NewGuid().ToString('N')
 $job = [ModOpsTest.Job]::CreateJobObjectW([IntPtr]::Zero, $jobName)
 $script:BeforeJoin = [ordered]@{ in_any_job = [ModOpsTest.Job]::InAnyJob([Diagnostics.Process]::GetCurrentProcess().Handle); ui_limits = [ModOpsTest.Job]::UiLimitsOfCallerJob() }  # the runner's own job, if any: measured before the join, never after
 $assigned = [ModOpsTest.Job]::AssignProcessToJobObject($job, (Microsoft.PowerShell.Management\Get-Process -Id $PID).Handle)
-if (-not $assigned -or '@FORCE_SKIP@' -ceq '1') { [IO.File]::WriteAllText('@OUT@', '{"__skip__":"this machine does not let the test place its own process in a job object"}'); exit 0 }
+if (-not $assigned -or '@FORCE_SKIP@' -ceq '1') { [IO.File]::WriteAllText('@OUT@', '{"__skip__":"this machine does not let the test place its own process in a job object"}'); Stop-Outsider; exit 0 }
 $script:QaOwnedJobName = $jobName
 Enable-QaOwnedMode ([ordered]@{ job = $jobName; version = '1'; session = ('a' * 32) })
+if ('@FORCE_SKIP@' -ceq '2') { throw 'forced PREAMBLE failure after the helper process started' }  # test-only seam: preamble_throws
 Initialize-QaNxmNative  # the native type exists before any case runs, whatever a case or a mutant does to the library (Clear-Job needs it after every case)
 # The owner's own MO2 or game must never decide a test: the guarded names look empty.
 function Get-Process { [CmdletBinding()] param([Parameter(Position = 0)][string[]]$Name, [int[]]$Id)
@@ -269,7 +284,9 @@ function Start-QaOwnedMo2Process([string]$Executable, [string]$Arguments) {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $script:Python; $psi.Arguments = '"' + $script:Fake + '" ' + $script:FakeArgs
   $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-  [System.Diagnostics.Process]::Start($psi)
+  $started = [System.Diagnostics.Process]::Start($psi)
+  Add-Ledger 'fake' $started
+  $started
 }
 function Get-QaOwnedGameCandidate {
   if (-not $script:GamePidFile -or -not [IO.File]::Exists($script:GamePidFile)) { return $null }
@@ -364,7 +381,7 @@ foreach ($name in @(@NAMES@)) {
   catch { $script:Out[$name] = [ordered]@{ thrown = ($_ | Out-String) } }
   finally { Clear-Job }
 }
-try { $script:Outsider.Kill() } catch { }
+Stop-Outsider
 [IO.File]::WriteAllText('@OUT@', ($script:Out | ConvertTo-Json -Depth 12 -Compress), (New-Object Text.UTF8Encoding $false))
 """
 
@@ -376,7 +393,7 @@ try { $script:Outsider.Kill() } catch { }
 # window is created without WS_VISIBLE) or 'other_pid' (the check is told another PID): test-only seams of the meta tests; @SECONDS@ bounds the polling.
 PREFLIGHT_PS = r"""
 $seam = '@SEAM@'; $limit = [double]'@SECONDS@'
-if ($seam -eq 'group_fails') { exit 1 }  # test-only: the group ends before it writes a result (a rig-level failure)
+if ($seam -eq 'group_fails') { Stop-Outsider; exit 1 }  # test-only: the group ends before it writes a result (a rig-level failure)
 Add-Type -Namespace ModOpsTest -Name Diag -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential)] public struct Rc { public int L; public int T; public int R; public int B; }
 public class WinInfo { public bool Exists; public uint Pid; public bool Visible; public int Left; public int Top; public int Right; public int Bottom; public string Title; public string Class; public long Parent; public bool ParentVisible; public bool ParentIsDesktop; public long Owner; }
@@ -447,7 +464,7 @@ function Summarise($snap) {
 }
 $dir = New-Tmp 'preflight'
 $events = Join-Path $dir 'events.txt'
-$script:FakeArgs = ('--role probe --events "{0}" --life 90 {1}' -f $events, $(if ($seam -eq 'hidden') { '--probe-hidden yes' } elseif ($seam -eq 'create_fails') { '--probe-fail-create yes' } else { '' }))
+$script:FakeArgs = ('--role probe --events "{0}" --life 90 {1}' -f $events, $(if ($seam -eq 'hidden') { '--probe-hidden yes' } elseif ($seam -eq 'create_fails') { '--probe-fail-create yes' } elseif ($seam -eq 'lower_title') { '--probe-title failed' } else { '' }))
 $proc = Start-QaOwnedMo2Process 'x' ''
 $out = [ordered]@{ ok = $false; reason = $null; seam = $seam; limit_seconds = $limit; polls = 0; seconds = 0.0; fake_pid = $proc.Id; hwnd = $null }
 $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -458,13 +475,14 @@ while ([DateTime]::UtcNow -lt $until -and -not $proc.HasExited -and -not $hwnd) 
   if ($line) { $hwnd = [int64]($line -split ' ')[2] } else { Start-Sleep -Milliseconds 50 }
 }
 $expected = $(if ($seam -eq 'other_pid') { [uint32]($proc.Id + 1) } else { [uint32]$proc.Id })
+$expectedHwnd = $(if ($seam -eq 'other_hwnd') { $hwnd + 1 } else { $hwnd })  # the seam makes the check expect another HWND than the one the probe reported
 $match = $null; $snap = $null
 $deadline = [DateTime]::UtcNow.AddSeconds($limit)
 if ($hwnd) {
   do {
     $out.polls++
     $snap = Get-QaNxmSample $script:QaOwnedJobName $null
-    if ($snap.Ok) { $match = @($snap.Windows | Where-Object { $_.Pid -eq $expected -and [string]::Equals($_.Title, 'Failed', [StringComparison]::Ordinal) -and $_.Hwnd -eq $hwnd })[0] }
+    if ($snap.Ok) { $match = @($snap.Windows | Where-Object { $_.Pid -eq $expected -and [string]::Equals($_.Title, 'Failed', [StringComparison]::Ordinal) -and $_.Hwnd -eq $expectedHwnd })[0] }
     if ($null -eq $match) { Start-Sleep -Milliseconds 100 }
   } while ($null -eq $match -and [DateTime]::UtcNow -lt $deadline)
 }
@@ -510,6 +528,48 @@ def on_ci():
     return bool(os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"))
 
 
+META_CHILD = bool(os.environ.get("MODOPS_NXM_META_CHILD"))  # set only by run_child: the child runs of the meta tests
+
+
+def require_live_windows():
+    return os.environ.get("MODOPS_REQUIRE_LIVE_WINDOWS") == "1"
+
+
+CLASS_C_PREFIX = "class C (CI-s5a-2c-DECISION.md): this runner's window station cannot show windows;"
+
+
+def c_signature(diag):
+    """Class C of CI-s5a-2c-DECISION.md over a preflight diagnostic: the runner's window station cannot show windows. True only when ALL five terms hold; a missing key or a wrong type is False."""
+    try:
+        ps, fake, win, metrics = diag["powershell"], diag["fake"], diag["window"], diag["metrics"]
+        reported = fake["self_reported"]
+        t1 = (type(ps["session"]) is int and ps["session"] == 0) or (isinstance(ps["station"], str) and ps["station"] != "WinSta0")
+        t2 = all(reported[key] == ps[key] for key in ("session", "station", "desktop"))
+        t3 = metrics["desktop_window_visible"] is False
+        t4 = win["is_window"] is True and not any("MAKE_FAILED" in str(line) for line in fake["events"])
+        t5 = diag["expected"]["pid"] in diag["sample"]["pids"]
+    except (KeyError, TypeError):
+        return False
+    return t1 and t2 and t3 and t4 and t5
+
+
+def apply_env_seam(pre):
+    """Test-only (MODOPS_TEST_PREFLIGHT_ENV=service0): rewrites ONLY the environment facts of the diagnostic to the CI fixture's (session 0, the NETWORK SERVICE window station, the desktop not visible). Inert unless set."""
+    if not META_CHILD:  # a stray variable can never forge a class C skip in a real run
+        return pre
+    if os.environ.get("MODOPS_TEST_PREFLIGHT_ENV") != "service0":
+        return pre
+    diag = copy.deepcopy(pre.get("diagnostic"))
+    if not isinstance(diag, dict):
+        return pre
+    facts = {"session": 0, "station": "Service-0x0-3e4$", "desktop": "Default"}
+    diag["powershell"].update(facts)
+    diag["fake"]["self_reported"].update(facts)
+    diag["metrics"]["desktop_window_visible"] = False
+    diag["env_seam"] = "service0"  # a rewritten diagnostic says so
+    return {**pre, "diagnostic": diag}
+
+
 def bounded_json(value, limit=8192):
     """One compact ASCII JSON object of at most `limit` bytes: long lists and strings are cut (the lists first, to fewer and fewer items) until it fits."""
     def cut(node, items, chars):
@@ -537,7 +597,7 @@ def bounded_json(value, limit=8192):
 
 def preflight_text(pre):
     """The failure or skip text of the preflight: what failed and ONE bounded JSON object (everything is ASCII and on one line, so a CI log keeps it whole)."""
-    diagnostic = pre.get("diagnostic") or {"thrown": str(pre.get("thrown"))[:600]}
+    diagnostic = pre.get("diagnostic") or {"thrown": str(pre.get("thrown"))}  # the stored value is already bounded: used whole
     return (f"the window preflight failed: {pre.get('reason') or 'the preflight body did not finish'}. The live-window cases of this module are skipped because of it. "
             f"preflight diagnostic: {bounded_json(diagnostic)}")
 
@@ -562,20 +622,28 @@ class Results(dict):
 
 def run_preflight(rig):
     seam = os.environ.get("MODOPS_NXM_TEST_FORCE_PREFLIGHT", "")  # test-only, for the meta tests: hidden, other_pid (a forced mismatch), preamble_skip (the job is refused), group_fails (no result), create_fails (no window)
-    if seam not in ("", "hidden", "other_pid", "preamble_skip", "group_fails", "create_fails"):
+    if seam not in ("", "hidden", "other_pid", "other_hwnd", "lower_title", "preamble_skip", "preamble_throws", "ledger_throws", "group_fails", "create_fails"):
         raise ValueError("MODOPS_NXM_TEST_FORCE_PREFLIGHT: " + seam)
     seconds = float(os.environ.get("MODOPS_NXM_TEST_PREFLIGHT_SECONDS") or 15)
     try:
         pre = rig.run([{"preflight": PREFLIGHT_PS.replace("@SEAM@", seam).replace("@SECONDS@", repr(seconds))}])["preflight"]
     except (AssertionError, ValueError) as exc:  # the rig itself failed (no result written, malformed JSON, the wait): ONE preflight failure with the log tail, not an error in every test
-        return {"ok": False, "seam": seam, "reason": "the preflight group did not produce a result", "thrown": str(exc)[-1500:]}
+        text = str(exc)
+        return {"ok": False, "seam": seam, "reason": "the preflight group did not produce a result", "thrown": text.splitlines()[0] + " | log tail: " + text[-1300:]}  # the header and the tail
     if pre.get("ok") is not True:
         pre = {**pre, "ok": False}
-    return pre
+    return apply_env_seam(pre) if not pre["ok"] else pre
 
 
 def ps_literal(text):
     return str(text).replace("'", "''")
+
+
+class JobRefused(unittest.SkipTest):
+    """The host refused to place the harness process in a job object: the one SkipTest that skips the meta tests."""
+
+
+GROUP_TIMEOUT = 300  # seconds a PowerShell group may take; a test may lower it
 
 
 class Rig:
@@ -597,7 +665,8 @@ class Rig:
             fake.write_text(FAKE, encoding="utf-8")
             script = PREAMBLE
             for key, value in (("@LIB@", LIBRARY), ("@SCRATCH@", self.work), ("@PYTHON@", PYTHON), ("@FAKE@", fake), ("@PYNAME@", Path(PYTHON).stem), ("@DATA@", datafile), ("@OUT@", out),
-                               ("@FORCE_SKIP@", "1" if os.environ.get("MODOPS_NXM_TEST_FORCE_PREFLIGHT") == "preamble_skip" else "0")):
+                               ("@FORCE_SKIP@", {"preamble_skip": "1", "preamble_throws": "2" if "preflight" in bodies else "0", "ledger_throws": "3" if "preflight" in bodies else "0"}.get(os.environ.get("MODOPS_NXM_TEST_FORCE_PREFLIGHT"), "0")),
+                               ("@GROUPLEDGER@", self.work / f"group-{n}.pids")):
                 script = script.replace(key, ps_literal(value))
             script += "$script:Bodies = @{}\n"
             for name, body in bodies.items():
@@ -613,21 +682,24 @@ class Rig:
             log_path = self.work / f"group-{n}.log"
             log = log_path.open("wb")  # a file, not a pipe: no process that outlives its group can ever hold a reader of ours
             procs.append((out, subprocess.Popen([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)], env=environment,
-                                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT), log, log_path))
+                                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT), log, log_path, self.work / f"group-{n}.pids"))
         results = {}
-        for out, proc, log, log_path in procs:
+        for out, proc, log, log_path, ledger in procs:
             try:
-                proc.wait(timeout=300)
+                proc.wait(timeout=GROUP_TIMEOUT)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                raise AssertionError("a PowerShell group did not finish\n" + log_path.read_text("utf-8", errors="replace"))
+                proc.kill()  # the Popen handle pins this PID: it is the group's own root
+                proc.wait(timeout=30)
+                entries = [line.split() for line in ledger.read_text().splitlines() if line.strip()] if ledger.exists() else []
+                terminated = [int(e[1]) for e in entries if len(e) == 3 and ours_alive(int(e[1]), int(e[2]), terminate=True)]  # exact PID plus creation time, through its own handle; never by name, parent or tree
+                raise AssertionError(f"a PowerShell group did not finish (killed; helper processes ended through its ledger: {terminated})\n" + log_path.read_text("utf-8", errors="replace"))
             finally:
                 log.close()
             if not out.exists():
                 raise AssertionError(f"a PowerShell group wrote no result (exit {proc.returncode})\n" + log_path.read_text("utf-8", errors="replace"))
             doc = json.loads(out.read_text("utf-8"))
             if "__skip__" in doc:
-                raise unittest.SkipTest(doc["__skip__"])
+                raise JobRefused(doc["__skip__"])
             results.update(doc)
         return results
 
@@ -1158,9 +1230,33 @@ class PreflightTests(unittest.TestCase):
             self.assertTrue(pre["hwnd"], "the probe fake reported its window")
             return
         text = preflight_text(pre)
+        if on_ci() and c_signature(pre.get("diagnostic")) and not require_live_windows():
+            self.skipTest(f"{CLASS_C_PREFIX} {text}")  # class C: a non-interactive window station can never show a window; the diagnostic stays in the log
         if on_ci():
             self.fail(text)  # one loud failure instead of one per live-window case
         self.skipTest(text)
+
+    @unittest.skipIf(META_CHILD, "a child run does not run the meta class, so it cannot be probed")
+    def test_the_meta_tests_skip_only_on_a_host_refusal(self):
+        results()  # a refused job object skips this too (PreflightTests' own failure above is the loud one)
+        probe, saved = "test_the_diagnostic_text_is_bounded_whatever_the_probe_reports", _STATE.pop("error", None)
+        def outcome(error):
+            result = unittest.TestResult()
+            if error is not None:
+                _STATE["error"] = error
+            try:
+                PreflightMismatchTests(probe).run(result)
+            finally:
+                _STATE.pop("error", None)
+            return len(result.skipped), len(result.errors) + len(result.failures), result.testsRun
+        try:
+            self.assertEqual(outcome(None), (0, 0, 1), "on a host that allows the job object the meta tests run")
+            self.assertEqual(outcome(JobRefused("the job was refused")), (1, 0, 1), "a host refusal skips them")
+            self.assertEqual(outcome(unittest.SkipTest("a junction could not be made")), (0, 0, 1), "any other module skip does not skip them")
+            self.assertEqual(outcome(RuntimeError("anything else")), (0, 1, 1), "nothing else skips them")
+        finally:
+            if saved is not None:
+                _STATE["error"] = saved
 
     def test_the_event_reader_shares_the_file_with_the_fake_that_writes_it(self):
         out = results()["read_events_shared"]
@@ -1176,7 +1272,101 @@ class PreflightTests(unittest.TestCase):
                 self.assertIs(results()["__fake_at_start__" + name], True, f"{name} started with another $script:Fake than the PREAMBLE's")
 
 
-META_CHILD = bool(os.environ.get("MODOPS_NXM_META_CHILD"))
+CI_DIAGNOSTIC = json.loads(r'''{"expected":{"pid":28888,"title":"Failed","hwnd":1900666,"seam":""},"fake":{"pid":28888,"exited":false,"exit_code":null,"session_seen_by_powershell":0,"self_reported":{"pid":28888,"session":0,"station":"Service-0x0-3e4$","desktop":"Default","python":"3.13.15"},"own_window":{"hwnd":1900666,"is_window":true,"visible":false,"rect":[120,160,420,260]},"events":["probe ENV {\"pid\": 28888, \"session\": 0, \"station\": \"Service-0x0-3e4$\", \"desktop\": \"Default\", \"python\": \"3.13.15\"}","probe OWN {\"hwnd\": 1900666, \"is_window\": true, \"visible\": false, \"rect\": [120, 160, 420, 260]}","probe WINDOW 1900666"]},"powershell":{"pid":27968,"session":0,"station":"Service-0x0-3e4$","desktop":"Default","account":"NT AUTHORITY\\NETWORK SERVICE"},"window":{"hwnd":1900666,"is_window":true,"pid":28888,"visible":false,"rect":[120,160,420,260],"title":"Failed","class":"Qt662QWindowIcon","parent":65594,"parent_visible":false,"parent_is_desktop":true,"owner":0},"job":{"fake_in_rig_job":"true","powershell_in_rig_job":"true","powershell_before_join":{"in_any_job":"false","ui_limits":"error:5"},"powershell_in_any_job_after_join":"true","ui_limits_rig_job":"0x0","ui_limits_nearest_job_after_join":"0x0"},"sample":{"ok":true,"stage":"windows","error":0,"pids":[27968,28888,28948],"windows":[]},"sample_by_pid":{"ok":true,"stage":"windows","error":0,"pids":[28888],"windows":[]},"metrics":{"screen_cx":1024,"screen_cy":768,"desktop_window_visible":false}}''')  # preflight-diagnostic-38169936674.json, byte-copied from the log of the failed runner21 run (private-evidence/ is absent in CI)
+
+
+class PreflightUnitTests(unittest.TestCase):
+    """c_signature, the environment seam and the text, on the real CI diagnostic and on variations of it (no process is started)."""
+
+    def flipped(self, change):
+        diag = copy.deepcopy(CI_DIAGNOSTIC)
+        change(diag)
+        return diag
+
+    def test_a_pid_with_another_creation_time_is_not_ours(self):
+        created = process_creation(os.getpid())
+        self.assertTrue(created)
+        self.assertTrue(ours_alive(os.getpid(), created), "this process with its own creation time is ours and alive")
+        for wrong in (created + 1, created - 1, 0):
+            self.assertFalse(ours_alive(os.getpid(), wrong), "the same PID with another creation time is a reused PID: not ours")
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            when = process_creation(sleeper.pid)
+            self.assertFalse(ours_alive(sleeper.pid, when + 1, terminate=True), "a mismatched creation time is never terminated")
+            self.assertIsNone(sleeper.poll())
+            self.assertTrue(ours_alive(sleeper.pid, when, terminate=True), "an exact match is terminated through its own handle")
+            sleeper.wait(timeout=10)
+        finally:
+            if sleeper.poll() is None:
+                sleeper.kill()
+
+    def test_the_module_ends_processes_only_through_ledgers(self):
+        source = Path(__file__).read_text(encoding="utf-8")
+        self.assertFalse(("task" + "kill") in source, "no process is ended by name, by parent PID or as a tree")  # (not assertNotIn: its message would embed the whole source)
+        self.assertFalse(('"/' + 'T"') in source)
+
+    def test_the_real_runner21_diagnostic_is_class_c(self):
+        self.assertIs(c_signature(CI_DIAGNOSTIC), True)
+
+    def test_each_of_the_five_terms_alone_makes_it_not_class_c(self):
+        def local_station(d):  # term 1: session 1 on WinSta0 (the fake agrees, so only term 1 fails)
+            for who in (d["powershell"], d["fake"]["self_reported"]):
+                who.update(session=1, station="WinSta0")
+        cases = {
+            "1 interactive session and station": local_station,
+            "2 the fake reports another session": lambda d: d["fake"]["self_reported"].update(session=1),
+            "2 the fake reports another station": lambda d: d["fake"]["self_reported"].update(station="WinSta0"),
+            "2 the fake reports another desktop": lambda d: d["fake"]["self_reported"].update(desktop="Winlogon"),
+            "3 the desktop window is visible": lambda d: d["metrics"].update(desktop_window_visible=True),
+            "3 the desktop visibility is not a bool": lambda d: d["metrics"].update(desktop_window_visible="false"),
+            "3 the desktop visibility is missing": lambda d: d["metrics"].pop("desktop_window_visible"),
+            "4 the window is not a window": lambda d: d["window"].update(is_window=False),
+            "4 the probe could not create its window": lambda d: d["fake"]["events"].append("probe MAKE_FAILED 1407"),
+            "5 the fake is not in the sampled job": lambda d: d["sample"].update(pids=[1, 2]),
+            "5 the sample has no pid list": lambda d: d["sample"].pop("pids"),
+            "a missing section": lambda d: d.pop("window"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.assertIs(c_signature(self.flipped(change)), False)
+        self.assertIs(c_signature(None), False)
+        self.assertIs(c_signature({}), False)
+
+    def test_the_local_forced_run_shape_is_not_class_c(self):
+        local = self.flipped(lambda d: (d["powershell"].update(session=1, station="WinSta0"), d["fake"]["self_reported"].update(session=1, station="WinSta0"), d["metrics"].update(desktop_window_visible=True)))
+        self.assertIs(c_signature(local), False)
+
+    def test_the_environment_seam_is_inert_unless_it_is_set(self):
+        local = {"ok": False, "diagnostic": self.flipped(lambda d: (d["powershell"].update(session=1, station="WinSta0"), d["metrics"].update(desktop_window_visible=True)))}
+        here = sys.modules[__name__]
+        with mock.patch.dict(os.environ), mock.patch.object(here, "META_CHILD", True):
+            os.environ.pop("MODOPS_TEST_PREFLIGHT_ENV", None)
+            self.assertIs(apply_env_seam(local), local, "unset: the very same object")
+            os.environ["MODOPS_TEST_PREFLIGHT_ENV"] = "other"
+            self.assertIs(apply_env_seam(local), local, "any other value: the same object")
+            os.environ["MODOPS_TEST_PREFLIGHT_ENV"] = "service0"
+            changed = apply_env_seam(local)
+            with mock.patch.object(here, "META_CHILD", False):
+                self.assertIs(apply_env_seam(local), local, "set, but not in a meta child run: the very same object")
+        self.assertEqual(changed["diagnostic"]["env_seam"], "service0")
+        self.assertEqual(changed["diagnostic"]["powershell"]["station"], "Service-0x0-3e4$")
+        self.assertEqual(local["diagnostic"]["powershell"]["station"], "WinSta0", "the input is not modified")
+        before, after = copy.deepcopy(local["diagnostic"]), changed["diagnostic"]  # only the environment facts differ
+        for who in ("powershell", "fake"):
+            for key in ("session", "station", "desktop"):
+                (before["powershell"] if who == "powershell" else before["fake"]["self_reported"]).pop(key, None)
+                (after["powershell"] if who == "powershell" else after["fake"]["self_reported"]).pop(key, None)
+        before["metrics"].pop("desktop_window_visible"), after["metrics"].pop("desktop_window_visible")
+        after.pop("env_seam")
+        self.assertEqual(before, after)
+
+    def test_the_text_uses_the_stored_log_tail_whole(self):
+        thrown = "HEADER" + "x" * 1400 + "TAILMARK"
+        text = preflight_text({"reason": "the preflight group did not produce a result", "thrown": thrown})
+        self.assertIn("TAILMARK", text)
+        self.assertIn("HEADER", text)
+
+
 PREFLIGHT_TEST = "test_the_librarys_sampler_finds_the_fake_failed_window"
 # the tests a forced-mismatch child run selects: the preflight and a spread of live-window tests (plain, subTests, a whole class, the enumerating one)
 CHILD_TESTS = ["test_modops_nxm_box.PreflightTests.test_the_librarys_sampler_finds_the_fake_failed_window",
@@ -1188,18 +1378,29 @@ CHILD_TESTS = ["test_modops_nxm_box.PreflightTests.test_the_librarys_sampler_fin
 LIVE_CHILD_METHODS = ["test_the_matching_box_is_closed_once_and_the_main_window_after_it_is_not_a_second_box", "test_every_clause_that_fails_leaves_the_box_unresolved_and_posts_nothing",
                       "test_the_record_stays_within_its_bounds_and_the_closed_reasons", "test_a_non_main_window_of_mo2_is_never_sent_a_message",
                       "test_each_fact_of_clause_one_refuses_on_its_own_and_nothing_is_posted"]
-CHILD_ENV_OWN = ("CI", "GITHUB_ACTIONS", "MODOPS_NXM_TEST_FORCE_PREFLIGHT", "MODOPS_NXM_TEST_ONLY_PREFLIGHT", "MODOPS_NXM_TEST_PREFLIGHT_SECONDS")
+CHILD_ENV_OWN = ("CI", "GITHUB_ACTIONS", "MODOPS_NXM_TEST_FORCE_PREFLIGHT", "MODOPS_NXM_TEST_ONLY_PREFLIGHT", "MODOPS_NXM_TEST_PREFLIGHT_SECONDS", "MODOPS_REQUIRE_LIVE_WINDOWS",
+                 "MODOPS_TEST_PREFLIGHT_ENV", "MODOPS_NXM_TEST_PIDLOG")
 STATUS_LINE = re.compile(r"^\s*(\w+) \(([\w.]+)\)(?: \[(.*)\])? \.\.\. ?(.*)$", re.M)
 _CHILDREN = {}
+_PIDLOGS = {}
+
+# (seam, CI set, variant): the variant "" is a plain forced child that also demands live windows (so it behaves the same on a class C runner); "service0" rewrites the diagnostic's
+# environment facts to the CI fixture's and does not demand them (the class C skip); "service0+require" does demand them
+FORCED = [("hidden", True, ""), ("other_pid", False, ""), ("preamble_skip", True, ""), ("preamble_skip", False, ""), ("group_fails", True, ""), ("create_fails", True, ""),
+          ("other_hwnd", True, ""), ("lower_title", True, ""), ("hidden", True, "service0"), ("hidden", True, "service0+require"), ("create_fails", True, "service0"), ("preamble_throws", True, ""), ("ledger_throws", True, "")]
 
 
-FORCED = [("hidden", True), ("other_pid", False), ("preamble_skip", True), ("preamble_skip", False), ("group_fails", True), ("create_fails", True)]
-
-
-def run_child(seam, ci):
+def run_child(seam, ci, variant=""):
     """(exit code, transcript) of this module's preflight and live tests run in a child interpreter whose probe is forced to a mismatch (the seam), with CI set or not."""
+    handle, pidlog = tempfile.mkstemp(prefix="nxmpids", suffix=".txt", dir=_STATE.get("work"))  # inside the module's work folder: tearDownModule removes it
+    os.close(handle)
+    _PIDLOGS[(seam, ci, variant)] = pidlog
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC")) and k not in CHILD_ENV_OWN}
-    env.update(MODOPS_NO_MODEL_CONFIG="1", MODOPS_NXM_META_CHILD="1", MODOPS_NXM_TEST_FORCE_PREFLIGHT=seam, MODOPS_NXM_TEST_ONLY_PREFLIGHT="1", MODOPS_NXM_TEST_PREFLIGHT_SECONDS="2")
+    env.update(MODOPS_NO_MODEL_CONFIG="1", MODOPS_NXM_META_CHILD="1", MODOPS_NXM_TEST_FORCE_PREFLIGHT=seam, MODOPS_NXM_TEST_ONLY_PREFLIGHT="1", MODOPS_NXM_TEST_PREFLIGHT_SECONDS="2", MODOPS_NXM_TEST_PIDLOG=pidlog)
+    if variant != "service0":
+        env["MODOPS_REQUIRE_LIVE_WINDOWS"] = "1"
+    if variant.startswith("service0"):
+        env["MODOPS_TEST_PREFLIGHT_ENV"] = "service0"
     if ci:
         env["CI"] = "1"
     done = subprocess.run([sys.executable, "-B", "-m", "unittest", "-v", *CHILD_TESTS], cwd=Path(__file__).resolve().parent, env=env, stdin=subprocess.DEVNULL,
@@ -1207,14 +1408,59 @@ def run_child(seam, ci):
     return done.returncode, done.stdout.replace("\r\n", "\n") + done.stderr.replace("\r\n", "\n")
 
 
-def forced_child(seam, ci):
+def forced_child(seam, ci, variant=""):
     """The child runs of FORCED, started together the first time one is asked for (they only start a PowerShell and a probe each)."""
     if not _CHILDREN:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(FORCED)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
             _CHILDREN.update(zip(FORCED, pool.map(lambda key: run_child(*key), FORCED)))
-    if (seam, ci) not in _CHILDREN:
-        _CHILDREN[(seam, ci)] = run_child(seam, ci)
-    return _CHILDREN[(seam, ci)]
+    if (seam, ci, variant) not in _CHILDREN:
+        _CHILDREN[(seam, ci, variant)] = run_child(seam, ci, variant)
+    return _CHILDREN[(seam, ci, variant)]
+
+
+def _kernel32():
+    k = ctypes.windll.kernel32
+    k.OpenProcess.restype, k.OpenProcess.argtypes = ctypes.c_void_p, [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    k.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_ulonglong)] * 4
+    k.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    k.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    return k
+
+
+def process_creation(pid):
+    """The creation FILETIME of `pid`, or None when it cannot be opened."""
+    k = _kernel32()
+    handle = k.OpenProcess(0x1000, 0, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        created, exited, kernel, user = (ctypes.c_ulonglong(0) for _ in range(4))
+        return created.value if k.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)) else None
+    finally:
+        k.CloseHandle(handle)
+
+
+def ours_alive(pid, filetime, terminate=False):
+    """True only when `pid` is a live process created at exactly `filetime` (a reused PID, an exited process or an access error is "not ours"). With `terminate` it ends that process through
+    the very handle it just checked, never a tree and never another process."""
+    k = _kernel32()
+    handle = k.OpenProcess(0x1001, 0, pid)  # PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        created, exited, kernel, user = (ctypes.c_ulonglong(0) for _ in range(4))
+        if not k.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)):
+            return False
+        if created.value != filetime:
+            return False
+        code = ctypes.c_ulong(0)
+        alive = bool(k.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        if alive and terminate:
+            k.TerminateProcess(handle, 1)
+        return alive
+    finally:
+        k.CloseHandle(handle)
 
 
 def outcomes(transcript):
@@ -1246,6 +1492,14 @@ def diagnostic_of(seam, ci):
 @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
 class PreflightMismatchTests(unittest.TestCase):
     """The preflight's own behaviour, on forced mismatches: child runs of this module whose probe window is hidden (on CI) or looked for under another PID (off CI)."""
+
+    def setUp(self):
+        try:
+            results()
+        except JobRefused as skip:  # the host refuses the job object: the one loud failure is PreflightTests'; the forced child runs could not run their groups either
+            self.skipTest(f"the host refused the job object, so the forced child runs are not run: {skip}")
+        except unittest.SkipTest:
+            pass  # any other module skip (a junction that cannot be made, say) does not concern the children, which build no world
 
     def test_a_forced_mismatch_on_ci_fails_the_preflight_once(self):
         code, transcript = forced_child("hidden", True)
@@ -1322,6 +1576,7 @@ class PreflightMismatchTests(unittest.TestCase):
         code, transcript = forced_child("group_fails", True)
         self.assertEqual([status for _, status in outcomes(transcript)[PREFLIGHT_TEST]], ["FAIL"], transcript[-3000:])
         self.assertIn("the preflight group did not produce a result", transcript)
+        self.assertTrue(any("a PowerShell group wrote no result (exit 1)" in text for text in re.findall(r"^AssertionError: (.*)$", transcript, re.M)), "the header of the rig's message is in the CI text")
         self.assertEqual(len(re.findall(r"^FAIL: ", transcript, re.M)), 1, "one loud failure, not one per test")
         self.assertEqual(len(re.findall(r"^ERROR: ", transcript, re.M)), 0)
         self.assertNotEqual(code, 0)
@@ -1342,6 +1597,106 @@ class PreflightMismatchTests(unittest.TestCase):
         self.assertIsNone(diag["fake"]["own_window"])
         self.assertIs(diag["fake"]["exited"], True)
         self.assertIsInstance(diag["sample"]["ok"], bool, "the job is sampled once although the fake reported no window")
+
+    def test_a_class_c_runner_skips_the_preflight_visibly_and_the_cases_with_it(self):
+        code, transcript = forced_child("hidden", True, "service0")
+        seen = outcomes(transcript)[PREFLIGHT_TEST]
+        self.assertTrue(len(seen) == 1 and seen[0][1].startswith("skipped "), transcript[-3000:])
+        reason = skip_reason(seen[0][1])
+        self.assertTrue(reason.startswith(CLASS_C_PREFIX), reason[:200])
+        body = reason.partition("preflight diagnostic: ")[2]
+        self.assertTrue(body.startswith("{"))
+        diag = json.loads(body)
+        self.assertTrue(c_signature(diag))
+        self.assertEqual(diag["powershell"]["station"], "Service-0x0-3e4$")
+        self.assertEqual(code, 0, transcript[-3000:])
+        self.assertEqual(len(re.findall(r"^(FAIL|ERROR): ", transcript, re.M)), 0)
+        for method in LIVE_CHILD_METHODS:
+            statuses = [status for _, status in outcomes(transcript)[method] if status]
+            self.assertTrue(statuses and all(status.startswith("skipped ") for status in statuses), f"{method}: {statuses}")
+
+    def test_the_opt_in_restores_the_strict_failure_on_a_class_c_runner(self):
+        code, transcript = forced_child("hidden", True, "service0+require")
+        self.assertEqual([status for _, status in outcomes(transcript)[PREFLIGHT_TEST]], ["FAIL"], transcript[-3000:])
+        self.assertEqual(len(re.findall(r"^FAIL: ", transcript, re.M)), 1)
+        self.assertNotEqual(code, 0)
+
+    def test_a_mismatch_that_is_not_class_c_fails_on_a_class_c_runner_without_the_opt_in(self):
+        code, transcript = forced_child("create_fails", True, "service0")  # the environment facts of runner21, but the probe cannot create its window: term 4 fails
+        self.assertEqual([status for _, status in outcomes(transcript)[PREFLIGHT_TEST]], ["FAIL"], transcript[-3000:])
+        self.assertEqual(len(re.findall(r"^FAIL: ", transcript, re.M)), 1)
+        self.assertNotEqual(code, 0)
+        texts = re.findall(r"^AssertionError: (.*)$", transcript, re.M)
+        self.assertEqual(len(texts), 1)
+        self.assertFalse(texts[0].startswith(CLASS_C_PREFIX))
+        self.assertFalse(c_signature(json.loads(texts[0].partition("preflight diagnostic: ")[2])))
+
+    def test_a_preamble_that_throws_after_the_helper_started_is_one_failure(self):
+        for seam in ("preamble_throws", "ledger_throws"):  # the second throws right after the ledger append, before anything else ran
+            with self.subTest(seam):
+                code, transcript = forced_child(seam, True)
+                self.assertEqual([status for _, status in outcomes(transcript)[PREFLIGHT_TEST]], ["FAIL"], transcript[-3000:])
+                self.assertEqual(len(re.findall(r"^FAIL: ", transcript, re.M)), 1)
+                self.assertNotEqual(code, 0)
+                self.assertNotIn("is not recognized", transcript, "the trap's Stop-Outsider exists wherever the error happens")
+
+    def test_a_group_that_hangs_is_ended_through_its_ledger_and_leaves_nothing_alive(self):
+        work = Path(tempfile.mkdtemp(prefix="nxmhang", dir=_STATE.get("work")))
+        body = "$d = New-Tmp 'hang'; $script:FakeArgs = ('--role probe --events \"{0}\" --life 90' -f (Join-Path $d 'e.txt'))\n$null = Start-QaOwnedMo2Process 'x' ''\nStart-Sleep -Seconds 300\n"
+        entries = []
+        try:
+            with mock.patch.object(sys.modules[__name__], "GROUP_TIMEOUT", 20):
+                with self.assertRaises(AssertionError) as caught:
+                    Rig(work, {}).run([{"hang": body}])
+            self.assertIn("did not finish", str(caught.exception))
+            entries = [line.split() for line in (work / "group-0.pids").read_text().splitlines() if line.strip()]
+            self.assertEqual({entry[0] for entry in entries}, {"outsider", "fake"})
+            deadline = time.time() + 10
+            alive = [entry for entry in entries if ours_alive(int(entry[1]), int(entry[2]))]
+            while alive and time.time() < deadline:
+                time.sleep(0.2)
+                alive = [entry for entry in alive if ours_alive(int(entry[1]), int(entry[2]))]
+            self.assertEqual(alive, [], "the hung group's fake and helper process are ended")
+            self.assertRegex(str(caught.exception), r"ended through its ledger: \[\d+, \d+\]|ended through its ledger: \[\d+\]")
+        finally:
+            for entry in entries:
+                ours_alive(int(entry[1]), int(entry[2]), terminate=True)
+            shutil.rmtree(work, ignore_errors=True)
+
+    def test_a_wrong_hwnd_or_a_wrongly_cased_title_is_a_mismatch(self):
+        for seam in ("other_hwnd", "lower_title"):
+            with self.subTest(seam):
+                code, transcript = forced_child(seam, True)
+                self.assertEqual([status for _, status in outcomes(transcript)[PREFLIGHT_TEST]], ["FAIL"], transcript[-3000:])
+                self.assertNotEqual(code, 0)
+                texts = re.findall(r"^AssertionError: (.*)$", transcript, re.M)
+                self.assertEqual(len(texts), 1)
+                self.assertEqual(json.loads(texts[0].partition("preflight diagnostic: ")[2])["expected"]["seam"], seam)
+
+    def test_no_fake_or_helper_process_outlives_a_forced_child_run(self):
+        forced_child("hidden", True)
+        owners = {}
+        for key, path in _PIDLOGS.items():
+            entries = [line.split() for line in Path(path).read_text().splitlines() if line.strip()]
+            self.assertTrue(all(len(entry) == 3 for entry in entries), f"{key}: every ledger line is role, pid and creation time: {entries}")
+            self.assertTrue(Path(path).resolve().is_relative_to(Path(_STATE["work"]).resolve()), f"{key}: the ledger is inside the module's work folder, which tearDownModule removes")
+            self.assertTrue(any(entry[0] == "outsider" for entry in entries), f"{key}: the helper process the rig starts first is in the ledger")
+            if key[0] not in ("preamble_skip", "group_fails", "preamble_throws", "ledger_throws"):
+                self.assertTrue(any(entry[0] == "fake" for entry in entries), f"{key}: the probe is in the ledger")
+            owners.update({(int(pid), int(filetime)): key for _, pid, filetime in entries})
+        leaked, terminated = [], []
+        try:
+            deadline = time.time() + 10
+            alive = {owner for owner in owners if ours_alive(*owner)}
+            while alive and time.time() < deadline:
+                time.sleep(0.2)
+                alive = {owner for owner in alive if ours_alive(*owner)}
+            leaked = sorted((pid, owners[(pid, filetime)]) for pid, filetime in alive)
+        finally:  # only an exact PID plus creation time is ended, through its own handle, and what was ended is reported below
+            for owner in owners:
+                if ours_alive(*owner, terminate=True):
+                    terminated.append(owner[0])
+        self.assertEqual(leaked, [], f"processes a finished child run left behind (terminated now: {terminated})")
 
     def test_the_diagnostic_text_is_bounded_whatever_the_probe_reports(self):
         big = {"fake": {"events": ["x" * 500] * 100}, "sample": {"windows": [{"title": "t" * 300, "hwnd": i} for i in range(500)]}, "tail": "y" * 20000}

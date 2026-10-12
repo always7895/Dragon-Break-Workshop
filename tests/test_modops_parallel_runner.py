@@ -3,10 +3,13 @@ synthetic test trees (worker failure, import error, crash, timeout, the same id 
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -15,6 +18,50 @@ RUNNER = Path(__file__).resolve().parents[1] / "scripts" / "development" / "run_
 _spec = importlib.util.spec_from_file_location("run_tests_parallel_under_test", RUNNER)
 runner = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(runner)
+
+
+def remove_tree_with_retry(path, seconds=10.0, step=0.2):
+    """shutil.rmtree with a bounded retry for the Windows race where a just-killed process still holds a file (WinError 32 sharing violation, 5 access denied); still not removable
+    after `seconds`: the failure names the path and is never silently left behind."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (32, 5) or time.monotonic() >= deadline:
+                raise AssertionError(f"the work folder {path} could not be removed within {seconds} s: {exc}") from exc
+            time.sleep(step)
+
+
+class RemoveTreeTests(unittest.TestCase):
+    def test_a_folder_held_open_for_a_moment_is_removed_once_it_is_released(self):
+        work = tempfile.mkdtemp()
+        held = open(os.path.join(work, "planner.log"), "w")  # open() shares no delete access on Windows: rmtree is refused until it is closed
+        timer = threading.Timer(1.0, held.close)
+        timer.start()
+        try:
+            started = time.monotonic()
+            remove_tree_with_retry(work, seconds=10.0)
+            self.assertFalse(os.path.exists(work))
+            self.assertGreaterEqual(time.monotonic() - started, 0.8, "it had to wait for the release")
+        finally:  # whatever the helper does (a regression, a mutant), nothing is left in TEMP
+            timer.join()
+            held.close()
+            shutil.rmtree(work, ignore_errors=True)
+
+    def test_a_folder_that_stays_held_fails_with_its_path(self):
+        work = tempfile.mkdtemp()
+        held = open(os.path.join(work, "planner.log"), "w")
+        try:
+            with self.assertRaises(AssertionError) as caught:
+                remove_tree_with_retry(work, seconds=0.6, step=0.1)
+            self.assertIn(work, str(caught.exception))
+        finally:
+            held.close()
+            shutil.rmtree(work, ignore_errors=True)
 
 
 class PartitionTests(unittest.TestCase):
@@ -861,9 +908,13 @@ class RunnerProcessTests(unittest.TestCase):
                 stub.write_text(code, encoding="utf-8")
                 def popen(cmd, *a, **kw):
                     return real_popen([sys.executable, str(stub), *cmd[3:]] if "--plan-only" in cmd else cmd, *a, **kw)
-                with tempfile.TemporaryDirectory() as work, mock.patch.object(runner.subprocess, "Popen", popen):
-                    plan, problems = runner.run_planner({"start_dir": str(tests), "pattern": "test_modops*.py", "shard_modules": []},
-                                                        work, 3.0, dict(os.environ), str(tests.parent))
+                work = tempfile.mkdtemp()
+                try:
+                    with mock.patch.object(runner.subprocess, "Popen", popen):
+                        plan, problems = runner.run_planner({"start_dir": str(tests), "pattern": "test_modops*.py", "shard_modules": []},
+                                                            work, 3.0, dict(os.environ), str(tests.parent))
+                finally:  # the killed planner stub can still hold its planner.log for a moment after run_planner returned (F-runner-1, WinError 32 under load): remove the folder with a bounded retry
+                    remove_tree_with_retry(work)
                 self.assertIsNone(plan)
                 self.assertTrue(problems)
         good = {"schema": runner.PLAN_SCHEMA, "ids": ["a.B.t"], "problems": [], "kind": "tree", "fallback": [], "split": [],
