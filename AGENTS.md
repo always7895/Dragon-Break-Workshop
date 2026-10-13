@@ -94,6 +94,7 @@ Within Skyrim-ModOps the owner authorizes: launching SkyrimSE.exe; MO2 read/writ
 - Snapshot what you change when it is cheap (profile lists, INIs, replaced files) so a bad change can be undone; corrupt generated files may be deleted or regenerated without a backup.
 - Formal saves (baseline `private-evidence/project-final/runtime-preflight/FORMAL-SAVES.json`) are never modified or deleted; re-hash them before and after each runtime session. QA saves are disposable.
 - `FINAL_ACCEPT`, merging to `main` and public release belong to the owner. The owner gave FINAL_ACCEPT and the merge to `main` on 2026-09-28 for the runtime acceptance of `cb1372d8` (T1-T6 PASS); later changes need their own acceptance. The owner also approved a public release, which still has to pass the gates under "Release and privacy".
+- Also owner-only (SAFETY-15): marking the dedicated MO2 instance, writing a consent, enabling a code path in `config/autonomy-policy.json` and starting launch recovery (Restore). Agents prepare, document and test these only in synthetic temporary folders.
 
 ## Roles
 

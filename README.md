@@ -116,24 +116,30 @@ stay inside the private run evidence. The launcher STOP is also resolved through
 Windows' LocalAppData known folder, never the `LOCALAPPDATA` environment variable.
 
 The trial INI seed uses the game's own `Skyrim_Default.ini`, copied byte-for-byte as
-`Skyrim.ini`, plus an empty `SkyrimCustom.ini`. The run's listed `stages/<NNNNN>-install/ini-seed.json`
-records source `game:Skyrim_Default.ini`, each copy's SHA256 and size; the receipt and
+`Skyrim.ini`, plus an empty `SkyrimCustom.ini` and, since S5a-PREFS, a byte copy of the
+owner's global My Games `SkyrimPrefs.ini` (read once and bounded at install). The run's
+listed `stages/<NNNNN>-install/ini-seed.json` (schema `modops.autopilot-ini-seed.v2`; v1
+records, which left `SkyrimPrefs.ini` unseeded, stay readable) records source
+`game:Skyrim_Default.ini+my_games:SkyrimPrefs.ini`, each copy's SHA256 and size; the receipt and
 audit must match that seed. **Skyrim.ini values (including language and display) are
-game defaults, not the owner's settings.** No values come from another profile or
-Documents INIs. This deliberately differs from MO2's missing-INI default:
+game defaults, not the owner's settings.** No `Skyrim.ini` or `SkyrimCustom.ini` values
+come from another profile or Documents INIs; only `SkyrimPrefs.ini` is a copy of the
+owner's Documents file. This deliberately differs from MO2's missing-INI default:
 `SkyrimCustom.ini` is already empty, so MO2 cannot copy global archive overrides into
-it; `SkyrimPrefs.ini` stays unseeded and MO2 copies the owner's global SkyrimPrefs.ini
-at first open. The container-layer result holds **only for the audited INI bytes**.
+it. The container-layer result holds **only for the audited INI bytes**.
 
 An absent, unsafe, oversized, unreadable, malformed or incomplete default is not
 seeded. The report retains `TRIAL_INI_NOT_SEEDED:<reason>` with reason `ABSENT`,
-`NOT_PLAIN`, `TOO_LARGE`, `UNREADABLE`, `INI_UNREADABLE` or `LISTS_INCOMPLETE`; it never
-synthesizes archive lists. Seeded or unseeded INI-binding disagreements hard-stop.
+`NOT_PLAIN`, `TOO_LARGE`, `UNREADABLE`, `INI_UNREADABLE` or `LISTS_INCOMPLETE` for the game default,
+and `PREFS_ABSENT`, `PREFS_NOT_PLAIN`, `PREFS_TOO_LARGE`, `PREFS_UNREADABLE` or `PREFS_UNRESOLVED`
+for the global SkyrimPrefs.ini; it never synthesizes archive lists. Seeded or unseeded INI-binding disagreements hard-stop.
 **Owner decision 4 (the seed source) remains open; all code paths remain off.**
 This recommendation can let BSA trials reach the incomplete-analysis terminal and
-therefore matters to a future item-(e) observed launch; enabling autopilot is not
-itself approval of the seed-source decision. S5 must check unchanged Skyrim.ini and
-SkyrimCustom.ini before and after any observed launch.
+therefore matters to the item-(e) observed launch (`--observed-launch`, in source and off);
+enabling autopilot is not itself approval of the seed-source decision. The observed launch
+requires Skyrim.ini and SkyrimCustom.ini to equal the seed byte for byte before the launch
+and, after it, to be the seed or exactly MO2's measured launch rewrite
+(`seed_ini_launch_problem`, `after_launch=True`); any other change fails.
 
 Pre-install conflicts include shared installed paths and proper-prefix file/folder
 clashes. These use conservative casefold keys across both loose files and packed BSA
@@ -142,12 +148,15 @@ excluded as ties, an owner pin can keep one, and conflicting pins stop. Existing
 packed-member overlap checks are unchanged. Audit-driven `EXCLUDABLE` remains empty:
 there is no exclude/replan/reinstall loop or automatic crash exclusion.
 
-At best it ends at `TRIAL_INSTALLED_AUDITED`: **automated-policy trial install; not a human
-review, not runtime QA, not FINAL_ACCEPT; quality unassessed**. Plugins or other incomplete
+Without `--observed-launch` it ends at best at `TRIAL_INSTALLED_AUDITED`: **automated-policy trial
+install; not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed**. A
+launch-requested run never exits 0 (see *Observed launch* below). Plugins or other incomplete
 analysis can instead end at `TRIAL_INSTALLED_AUDIT_INCOMPLETE` or `AUDIT_FINDINGS`.
 `REPORT.md` and `report.json` in the run directory bind its terminal closure. Optional
 `--report` (global or subcommand form) writes a new, redacted
-`modops.autopilot-summary.v2` outside protected roots; its plain parent must exist.
+`modops.autopilot-summary.v2` outside protected roots; its plain parent must exist. A series
+member writes v3 and a launch-requested run v4 (the v2 keys plus `runtime_reason`; `runtime`
+then takes one of the closed states, while v2 and v3 always say `NOT_RUN`).
 Launcher series members use `modops.autopilot-summary.v3` instead (the same keys plus
 `counters`: exactly the four series counters for FINAL, null for every other phase).
 The four optional `--series-spent-network-requests`, `--series-spent-network-bytes`,
@@ -195,7 +204,7 @@ its persisted counters are lower bounds and its install probe is `NOT_RUN`. Insp
 trial profile, for example with `audit-new-trial`; no install is replayed. An existing
 marked run directory is read-only status (`AUTOPILOT_RUN_EXISTS`, exit 3, for a readable
 finished run; interrupted state exits 1). Earlier evidence and trial profiles are left
-as they are. Exit 0 means audited trial only; 1 failure, 2 usage, 3 needs a person,
+as they are. Exit 0 means audited trial only (a launch-requested run never exits 0); 1 failure, 2 usage, 3 needs a person,
 4 DEFER, and 5 rollback failure. An observed install exit 5 remains rollback failure
 even if binding its evidence or a later check refuses; no refused write is bypassed.
 
@@ -280,6 +289,13 @@ Closing an owned run asks Yes/No (No default); No cancels closing without teardo
 Yes requests Stop first, then kills the job: an in-stage interruption is final
 `HARD_STOP_INTERRUPTED`, never resumed, and partial folders and the install lock may
 remain. Windows shutdown requests Stop without prompting or blocking the close.
+During an observed launch the confirmation tells three cases apart: a confirmed close kills
+MO2 and Skyrim and leaves the dedicated MO2 instance blocked until you press Restore, but only
+when this launcher window owns the launch (a restored or unknown-ownership session neither
+kills nor adopts the runtime, which may continue, and Restore refuses while it runs); if only
+the launcher process is killed the launch may continue in the background and Restore refuses
+until it has ended; a Windows shutdown, a PC crash or a killed Python process leaves an
+interrupted run that needs Restore.
 The page **never deletes or offers to clear the target MO2 lock**. Only remove
 `<target>/modops/new-installs/.install-new-modlist.lock` by hand after confirming no
 autopilot, installer or other launcher window is using that instance.
@@ -315,8 +331,27 @@ whose launcher record does not carry series spend, or an older launcher's run), 
 alarm; it never continues a series.
 Missing/unreadable summaries are normal for early refusals: read **Details** and
 `REPORT.md`, not an invented success message. Outside the closed series retry table
-above, DEFER/STOPPED requires a new user-started run. There is no runtime QA or
-localization on this page. [Launcher details](docs/NEW-MODLIST-LAUNCHER.md#automatic-install-trial).
+above, DEFER/STOPPED requires a new user-started run. There is no localization on this
+page and no runtime QA: the optional observed launch below is one launch for code signals
+only. [Launcher details](docs/NEW-MODLIST-LAUNCHER.md#automatic-install-trial).
+
+**Observed launch (single run; source only, off).** Scope: manual and legacy paths unchanged;
+automated mode in the marked dedicated MO2 instance only, under exemption rule v1 (SHA256
+230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6) and (e)-only NEEDS_HUMAN, that is, a
+NEEDS_HUMAN audit goes on to the launch only when every human finding is one of the seven (e)
+incomplete-analysis classes. Everything is off: the policy path `observed_launch` is false, and
+marking the dedicated instance, the consent, enabling the path and Restore belong to the
+owner. These launcher features were built and checked by synthetic non-UI tests and static pins
+only and have not been exercised in a running launcher or against a real MO2. The checkbox
+**Observed launch (code signals only)** starts ONE run (`autopilot ... --observed-launch`) in the
+dedicated instance instead of Settings' MO2 root: never a series, never retried. Its v4 summary
+ends at `TRIAL_CODE_SIGNALS_ONLY` (exit 3) only when the game process stayed up for the
+observation window with no exit, crash log, crash dump or dialog (the main menu is not
+verified, no screenshots are taken): not PASS, not runtime QA, not FINAL_ACCEPT. An interrupted or blocked launch leaves `launch-restore-pending.json` in the
+instance; only the owner presses **Restore the dedicated MO2 instance after an interrupted
+launch**, which runs `python tools/modops.py autopilot --recover-launch <dead run dir> --out
+<new folder>`. Settings, results, alarm and Restore in detail:
+[launcher page](docs/NEW-MODLIST-LAUNCHER.md#observed-launch-single-run-source-only-off).
 
 ### S2 supply gates (diagnostic and autopilot admission)
 

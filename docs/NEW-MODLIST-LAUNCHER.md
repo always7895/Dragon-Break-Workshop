@@ -11,7 +11,8 @@ enable the paths and the installation user to grant consent.
 
 The separate **自動安裝（試用） / Automatic install (trial)** page starts a downloads-only
 `autopilot` series of at most five runs (one user Start and four automatic dispatches),
-not the reviewed-catalogue chain below or Home's automatic update.
+or, with the **Observed launch** checkbox, one single observed run in the dedicated MO2 instance
+(see *Observed launch* below), not the reviewed-catalogue chain below or Home's automatic update.
 It remains **off** until the owner enables `autopilot`, `automated_review` and
 `network_capture` and the user grants their consent. On open and before Start it checks
 all three paths: `CODE_PATH_DISABLED` means policy enablement is missing, `CONSENT_*`
@@ -19,7 +20,7 @@ points to **Automation consent** (autopilot consent also covers automated review
 `BUNDLE_*` means this launcher build is not bound and cannot enable the path. No policy
 or consent is written by this page.
 
-The target is **Settings' MO2 root**, shown read-only and captured once per click. A run
+The target is **Settings' MO2 root** (with **Observed launch** ticked, the dedicated MO2 instance instead), shown read-only and captured once per click. A run
 adds a new disposable `<MO2>/profiles/<label> -nm-<id>`, its new mod folders
 `<MO2>/mods/<name> -nm-<id>` and installer records under `<MO2>/modops/new-installs/`.
 They are not promoted or synced. Autopilot leaves existing profiles, mods and saves
@@ -34,7 +35,7 @@ Start generates a non-editable `Auto-<UTC yyyyMMdd-HHmmss>-<4 hex>` label and
 `run-<UTC yyyyMMddTHHmmssfffZ>-<8 hex>` id. The run directory and sibling
 `<id>.summary.json` must both be absent, below the LocalAppData known folder's
 `SkyrimModOps/autopilot/`, not the checkout or RoamingAppData baseline folder.
-It uses game version **1.7.104**, no localization and no runtime QA.
+It uses game version **1.7.104**, no localization and no runtime QA (an observed run adds one launch for code signals only, which is not runtime QA).
 
 Each user Start opens a fresh budget. The first member passes all four
 `--series-spent-*` flags as zero; each automatic member passes cumulative finalized
@@ -92,6 +93,8 @@ clear-lock button.** Only delete it by hand after confirming no autopilot, insta
 or other launcher window is running on the target. Windows shutdown requests Stop
 without prompting or blocking close.
 
+During an observed launch the confirmation text (`ap.close`) tells three cases apart (ASTRA-13). (1) A confirmed close kills MO2 and Skyrim and leaves the dedicated MO2 instance blocked until you press **Restore**, but only when this launcher window owns the launch; closing a restored or unknown-ownership session neither kills nor adopts the runtime, so it may continue, and Restore refuses (`RECOVERY_GUARD_HELD`) while it runs. (2) If only the launcher process is killed, the launch may continue in the background and Restore refuses until it has ended. (3) A Windows shutdown, a PC crash or a killed Python process leaves an interrupted run whose `launch-restore-pending.json` needs Restore. After a crash of the launched game, a regression, a protection failure, malformed evidence or an unknown outcome nothing is restored or deleted, and the instance stays blocked until the owner runs Restore (ASTRA-5).
+
 The lifetime `Local\SkyrimModOps.Launcher` mutex prevents a second launcher window in
 this Windows session. A launcher crash can leave the run in the background; the next
 window checks its saved run id/PID/creation time, blocks other starts and stop clearing,
@@ -101,7 +104,7 @@ may still be running or was interrupted; it does not claim polling. Manually che
 that no autopilot is running, then click **I have checked: no autopilot is running**
 and confirm. This clears only the launcher's record (`autopilot_run` in RoamingAppData
 `SkyrimModOps/launcher.json`), never the stop file, target files or install lock.
-A matching live process still blocks recovery. This is not exclusion against arbitrary CLI tools.
+A matching live process still blocks recovery. This is not exclusion against arbitrary CLI tools. Clearing the record never clears a pending `launch-restore-pending.json` in the dedicated instance: the page then shows the pending-launch guidance (do not clear the lock; run Restore first).
 
 For a restored orphan, a summary with a valid terminal exit can be accepted even if
 its process exit differs: a lost stdout reader can change that exit. Every other
@@ -114,7 +117,7 @@ After exit the page accepts only its own new, plain, bounded summary whose exit
 matches the process, except for that restored-orphan case: v3, or v2 for a session
 without series spend (a restored run, whose launcher record does not carry series spend,
 or an older launcher's run), which it shows with
-its success text and alarms; series decisions use v3 only. It shows the report, cap details, honesty sentence and the
+its success text and alarms; series decisions use v3 only. A session that asked for an observed launch accepts `modops.autopilot-summary.v4` only (the v2 keys plus `runtime_reason`; `runtime` then takes one of the closed states `NOT_RUN`, `DEFERRED`, `CODE_SIGNALS_ONLY`, `STOPPED`, `RESTORE_PENDING` and `RESTORE_FAILED`, while v2 and v3 always say `NOT_RUN`); a v2 or v3 file is not read for it. It shows the report, cap details, honesty sentence and the
 summary's formal-save status/source, not a guess from launcher settings. `PASS` means
 hashes unchanged; `NOT_CONFIGURED` means **not checked**, and `UNVERIFIED` is not
 protection. A bundle with no baseline warns before Start. Changed saves, safety codes
@@ -123,7 +126,7 @@ normal for early refusals: inspect **Details** and `REPORT.md` if present.
 
 Even exit 0 is only **an automated-policy trial install, installed and statically
 audited — not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed;
-nothing promoted or synced**. Incomplete audit is not PASS. Existing/interrupted
+nothing promoted or synced**. A run that asked for an observed launch never exits 0: a summary with exit 0 is refused (`OBSERVED_EXIT_ZERO`) and shown as an unreadable result, never as a success or a quiet one. Incomplete audit is not PASS. Existing/interrupted
 summaries label their terminal as an earlier run's, not a new installation.
 Outside the closed retry table above, DEFER/STOPPED means **start a new run yourself**;
 `run_reusable` alone is never permission to retry. Legacy unflagged CLI runs retain
@@ -131,6 +134,18 @@ summary v2. The page shows a v2 summary only for a session without series spend 
 restored run, whose launcher record does not carry series spend, or an older launcher's
 run); no series decision ever uses v2 or treats its
 absent counters as zero.
+
+### Observed launch (single run; source only, off)
+
+Scope: manual and legacy paths unchanged; automated mode in the marked dedicated instance only: exemption rule v1 (SHA256 230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6) and (e)-only NEEDS_HUMAN, that is, a NEEDS_HUMAN audit goes on to the launch only when every human finding is one of the seven (e) incomplete-analysis classes. All of it is off: the policy code path `observed_launch` is false and the policy key `observed_launch_exemption_rule_sha256` is null. Marking the dedicated instance, writing the consent, enabling the path and starting Restore belong to the owner; an agent does none of them on a real instance. The launcher parts below (the checkbox, the Settings controls, summary v4, the alarm, the close text and Restore) were built and checked by synthetic non-UI tests and static pins only and have not been exercised in a running launcher or against a real MO2.
+
+**Settings.** The dedicated MO2 instance row (`autopilot_mo2_root`; never your own MO2 instance) accepts only a full folder path that starts with a drive letter (the launcher refuses a relative, drive-relative, root-relative, quoted or malformed path, a UNC path and any path that does not start with a drive letter and a separator; it makes no claim about a mapped network drive letter, and the CLI's `dedicated-instance check` rows U1, P3-P6 and P8-P17 judge the folder itself, including that it is not a link, a reparse point or a non-folder) and that is not your own MO2 instance, does not contain it and does not lie inside it. Changing or clearing it is refused while a command or an autopilot run is active (`ap.dedicated.root.busy`) and while the old instance holds a pending launch-restore marker (`ap.dedicated.root.pending`). **Mark as dedicated instance** is owner only: the launcher first reads the dedicated-instance check (`dedicated-instance check --for-mark`), asks Yes/No with **No as the default** (the question says: never play in this instance; saves of disposable trial profiles there are exempt from formal-save baseline coverage under rule v1; it becomes the only automatic launch target), writes `modops/dedicated-instance.json` only after Yes, and verifies it with a plain `dedicated-instance check` (without `--for-mark`); a marker that fails that check is removed. Nothing else in the launcher writes that marker.
+
+**The checkbox.** **Observed launch (code signals only)** (`ap.observed`) is enabled only when no guard fails, in this order: nothing else is running (`BUSY`), the policy status is readable (`STATUS`), the policy path and the consent are in effect (`NOT_HONOURED`), a dedicated instance is set (`DEDICATED_UNSET`) and passes its check (`DEDICATED_INVALID`), and a formal-save baseline exists (`BASELINE`); a failing guard is shown as `ap.observed.off.<code>`. Start checks every guard and the saved dedicated root again before it dispatches, and the checkbox is frozen while a start is in progress. One Start (`autopilot ... --observed-launch`) is one trial install and static audit, then one observed launch of Skyrim through the dedicated instance for code signals only. It is a single run: never a series (no series budget), never retried, and its target is the dedicated instance, not Settings' MO2 root. Leave the PC idle and unlocked: any input in the 10 minutes before the launch defers the run, and the install is not reused.
+
+**Result, summary v4 and the alarm.** The page shows `Runtime: <state> (<reason>)` from the v4 summary. `TRIAL_CODE_SIGNALS_ONLY` reads "Observed launch ended on code signals only": the trial profile was launched and the instance restored, with no visual verdict, not PASS, not full QA, not FINAL_ACCEPT. A DEFER is worded from the recorded launch evidence: "installed and audited but not launched" only when non-start is proven, "launched; observation was deferred because owner interference was recorded" for owner interference, and "whether Skyrim was launched is unknown" otherwise; a DEFER before the runtime stages (`runtime` `NOT_RUN`) keeps the ordinary DEFER text. The runtime alarm codes (`RUNTIME_CRASH`, `RUNTIME_RESTORE_DEFERRED`, `RUNTIME_RESTORE_BLOCKED`, `RUNTIME_CLEANUP_UNPROVEN`, `RUNTIME_OUTSIDE_WRITE`, `RUNTIME_INSTANCE_UNPROVEN`, `RUNTIME_STEAM_IN_JOB`) and the states `RESTORE_PENDING` and `RESTORE_FAILED` raise the alarm; a result that may keep the pending marker (those two states, `RUNTIME_CLEANUP_UNPROVEN`, the `RUNTIME_RESTORE_*` codes and `AUTOPILOT_LAUNCH_RESTORE_PENDING`) points to Restore. An observed run whose summary is missing, unreadable or refused is never a quiet result.
+
+**Restore (owner only).** A readable `launch-restore-pending.json` in the dedicated instance and an idle launcher show the button **Restore the dedicated MO2 instance after an interrupted launch**; the guidance beside it shows whenever any such entry exists (an unreadable one says Restore is not offered and the instance must be inspected by hand). The confirmation names the run id and the record folder and defaults to No; it says that the rollback restores the instance's own MO2 files from that run's snapshot, removes the pending marker last, refuses while a launch is still running and never touches the formal saves. The button runs `autopilot --recover-launch <dead run dir> --out <new folder>` (the launcher creates no folder; the toolkit creates the record folder, in a packaged launcher in a `SkyrimModOps-LaunchRecovery` folder beside, not inside, `SkyrimModOps` under the LocalApplicationData folder, in a checkout under `private-evidence/launch-recovery`). The result is one of: RECOVERED (exit 0: restored; the interrupted run stays final, recovery never clears the install lock and a new run needs a new run directory and a new trial label); HARD_STOP (exit 1: stopped, read the reasons); DEFER (exit 4: close MO2, Skyrim and the tools and press Restore again), and its `RECOVERY_GUARD_HELD` form, the live-holder refusal, when a launch process still holds the recovery guard (a run from an earlier launcher window or another process; nothing was changed); ROLLBACK_FAILED (exit 5: the instance may be partly restored and stays blocked); exit 2 (the command line or the dedicated-instance setting was refused); or a result that cannot be read. A formal-save fact (the result code `FORMAL_SAVE_CHANGED` or `FORMAL_SAVE_PROTECTION_FAILED`), a failed rollback and an unreadable result block new runs in that launcher window and raise the alarm: the page keeps the block text until the launcher is restarted, even after a later restore reports RECOVERED, and the owner checks the formal saves and the instance first.
 
 The remaining sections describe the separate **New modlist** page.
 

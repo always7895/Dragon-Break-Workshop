@@ -7364,6 +7364,103 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 self.assertIn("the result comes from its summary", text)
                 self.assertIn("no machine-readable result; see REPORT.md", text)
 
+    def test_s5a5_docs_disclose_the_observed_launch_scoped_off_owner_only_and_unexercised(self):
+        """LAUNCH-8: the owner-facing docs say what S5a put into source, scoped (manual and legacy paths unchanged; automated mode in the marked dedicated instance only,
+        exemption rule v1 and (e)-only NEEDS_HUMAN), off, owner-only and not exercised, and no longer carry the sentences S5a made stale. Line wraps do not matter."""
+        root = Path(__file__).resolve().parents[1]
+        rule = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
+        self.assertEqual(modops.EXEMPTION_RULE_SHA256, rule, "the digest the docs print is the toolkit's rule digest")
+
+        def flat(name):
+            return " ".join((root / name).read_text(encoding="utf-8").split())
+
+        required = {
+            "docs/AUTOMATION-STATUS.md": (
+                "Autonomy (S0–S6b and S5a source)", "S5a is in source and off", "Next: S3a, S5b, S4.", "`audit_launch_gate`", "`seed_ini_launch_problem`", "`autopilot --recover-launch`",
+                "they describe the manual and legacy paths, which are unchanged", "works in the marked dedicated MO2 instance only", "applies exemption rule v1", rule,
+                "`AUDIT_LAUNCH_PASSABLE`", "a run that asked for a launch never exits 0", "`TRIAL_CODE_SIGNALS_ONLY` exits 3", "`-TrialAutomatedInputs`", "S5a-4b replaced the temporary row P24",
+                "Since S5a-PREFS the install also seeds SkyrimPrefs.ini as a byte copy", "That enforcement is in source",
+                "S5a is in source and off: the policy code path `observed_launch` is false, the policy key `observed_launch_exemption_rule_sha256` is null, and marking the dedicated instance, "
+                "the consent, enabling the path and Restore belong to the owner",
+                "source only and off: the policy code path `observed_launch` is false and the policy key `observed_launch_exemption_rule_sha256` is null",
+                "are `SEEDED_UNCHANGED` before the launch and, after it, still the seed or exactly the state MO2's launch measurably leaves them in",
+                "before the launch, at row DG8b, the two files must equal the receipt's seed byte for byte", "it also accepts exactly MO2's measured launch rewrite",
+                "Skyrim.ini = the seed followed by MO2's fixed `[Launcher]` append (`MO2_SKYRIM_INI_APPEND`", "SkyrimCustom.ini = MO2's fixed content (`MO2_SKYRIM_CUSTOM_INI`) over an empty seed",
+                "any other change fails with a `*_CHANGED` reason", "`Test-QaTrialSeedIniBinding`",
+                "On the manual and legacy paths only the baseline-covered, audit-PASS subset is handled",
+                "built and checked by synthetic non-UI tests and static pins only; not exercised in a running launcher or against a real MO2",
+            ),
+            "docs/TRIAL-FEEDBACK.md": (
+                "This describes the manual and legacy paths, which are unchanged", "marked dedicated MO2 instance only", "applies exemption rule v1", "seven (e) incomplete-analysis classes", "`audit_launch_gate`",
+                "(`--observed-launch`, source only and off)",
+            ),
+            "README.md": (
+                "**Observed launch (single run; source only, off).**", "manual and legacy paths unchanged", "marked dedicated MO2 instance only", "exemption rule v1", rule, "(e)-only NEEDS_HUMAN",
+                "synthetic non-UI tests and static pins only", "not been exercised in a running launcher or against a real MO2", "a launch-requested run never exits 0", "`TRIAL_CODE_SIGNALS_ONLY` (exit 3)",
+                "Restore the dedicated MO2 instance after an interrupted launch", "autopilot --recover-launch <dead run dir> --out <new folder>", "neither kills nor adopts the runtime",
+                "if only the launcher process is killed", "a Windows shutdown, a PC crash or a killed Python process leaves an interrupted run that needs Restore", "`seed_ini_launch_problem`",
+                "Everything is off: the policy path `observed_launch` is false, and marking the dedicated instance, the consent, enabling the path and Restore belong to the owner",
+                "not PASS, not runtime QA, not FINAL_ACCEPT",
+                "requires Skyrim.ini and SkyrimCustom.ini to equal the seed byte for byte before the launch and, after it, to be the seed or exactly MO2's measured launch rewrite",
+                "(`seed_ini_launch_problem`, `after_launch=True`); any other change fails",
+                "(the v2 keys plus `runtime_reason`; `runtime` then takes one of the closed states, while v2 and v3 always say `NOT_RUN`)",
+                "a byte copy of the owner's global My Games `SkyrimPrefs.ini`", "no runtime QA: the optional observed launch below is one launch for code signals only",
+            ),
+            "docs/NEW-MODLIST-LAUNCHER.md": (
+                "### Observed launch (single run; source only, off)", "Scope: manual and legacy paths unchanged; automated mode in the marked dedicated instance only", rule, "and (e)-only NEEDS_HUMAN",
+                "synthetic non-UI tests and static pins only", "not been exercised in a running launcher or against a real MO2", "**Mark as dedicated instance** is owner only", "**No as the default**",
+                "writes `modops/dedicated-instance.json` only after Yes", "never a series (no series budget), never retried", "`modops.autopilot-summary.v4`", "`OBSERVED_EXIT_ZERO`", "a v2 or v3 file is not read for it",
+                "**Restore (owner only).**", "The confirmation names the run id", "`RECOVERY_GUARD_HELD`", "the live-holder refusal", "`FORMAL_SAVE_CHANGED` or `FORMAL_SAVE_PROTECTION_FAILED`",
+                "block new runs in that launcher window", "even after a later restore reports RECOVERED", "tells three cases apart (ASTRA-13)", "only when this launcher window owns the launch",
+                "neither kills nor adopts the runtime", "If only the launcher process is killed", "A Windows shutdown, a PC crash or a killed Python process leaves an interrupted run",
+                "After a crash of the launched game, a regression",
+                "All of it is off: the policy code path `observed_launch` is false and the policy key `observed_launch_exemption_rule_sha256` is null",
+                "Marking the dedicated instance, writing the consent, enabling the path and starting Restore belong to the owner; an agent does none of them on a real instance",
+                "not PASS, not full QA, not FINAL_ACCEPT",
+                "(the v2 keys plus `runtime_reason`; `runtime` then takes one of the closed states `NOT_RUN`, `DEFERRED`, `CODE_SIGNALS_ONLY`, `STOPPED`, `RESTORE_PENDING` and `RESTORE_FAILED`, while v2 and v3 always say `NOT_RUN`)",
+                "a DEFER before the runtime stages (`runtime` `NOT_RUN`) keeps the ordinary DEFER text",
+                "the launcher refuses a relative, drive-relative, root-relative, quoted or malformed path, a UNC path and any path that does not start with a drive letter and a separator",
+                "it makes no claim about a mapped network drive letter", "verifies it with a plain `dedicated-instance check` (without `--for-mark`)",
+                "the instance stays blocked until the owner runs Restore (ASTRA-5)", "Clearing the record never clears a pending `launch-restore-pending.json`",
+            ),
+            ".claude/skills/skyrim-runtime-qa/SKILL.md": (
+                "`-TrialAutomatedInputs`", "no stray-save move (`stray_save_move` is `SKIPPED_AUTOMATED`)", "its text is not echoed", "its own exit code (0, 1, 3 or 4)", "`evidence-manifest.json`",
+                "`modops-trial-evidence-v1 session=", "`modops-trial-refused-v1 reason=",
+            ),
+        }
+        forbidden = {
+            "docs/AUTOMATION-STATUS.md": ("until S5a-4b it ends HARD_STOP", "that audit predicate is S5a-1 and is not yet in source", "Next: S5a, S3a, S5b, S4.", "S5 launch enforcement is a future slice",
+                                          "SkyrimPrefs.ini is unseeded", "Only the baseline-covered, audit-PASS subset is handled", "remain `SEEDED_UNCHANGED`, checked before and after the launch",
+                                          "applied before the launch at row DG8b and after it by the automated assessor with `after_launch=True`, with an exact PowerShell mirror"),
+            "README.md": ("There is no runtime QA or localization on this page", "a future item-(e) observed launch", "`SkyrimPrefs.ini` stays unseeded", "S5 must check unchanged",
+                          "checks unchanged Skyrim.ini and SkyrimCustom.ini before and after the launch", "v2 keys plus `runtime` and `runtime_reason`", "a Windows shutdown, a crash or a killed Python process"),
+            "docs/NEW-MODLIST-LAUNCHER.md": ("OBSERVED_LAUNCH_NOT_IMPLEMENTED", "v2 keys plus `runtime` and `runtime_reason`", "A Windows shutdown, a crash or a killed Python process",
+                                             "verifies it with the same check again", "malformed or network path is refused"),
+        }
+        for name, phrases in required.items():
+            text = flat(name)
+            for phrase in phrases:
+                with self.subTest(path=name, phrase=phrase):
+                    self.assertIn(" ".join(phrase.split()), text)
+        for name, phrases in forbidden.items():
+            text = flat(name)
+            for phrase in phrases:
+                with self.subTest(path=name, absent=phrase):
+                    self.assertNotIn(" ".join(phrase.split()), text)
+        # the touched files stay LF only: bytes are read, because read_text turns a CRLF into an LF and could never fail
+        for name in required:
+            with self.subTest(path=name, item="no CR"):
+                self.assertNotIn(b"\r", (root / name).read_bytes())
+        # the owner-only lists: AGENTS.md (the controller's SAFETY-15 bullet) and the maintenance skill
+        agents, maintenance = root / "AGENTS.md", root / ".claude" / "skills" / "project-maintenance" / "SKILL.md"
+        self.assertTrue(agents.is_file() and maintenance.is_file())
+        for phrase in ("Also owner-only (SAFETY-15)", "marking the dedicated MO2 instance", "writing a consent", "starting launch recovery (Restore)"):
+            with self.subTest(path="AGENTS.md", phrase=phrase):
+                self.assertIn(phrase, flat("AGENTS.md"))
+        for phrase in ("## Owner-only actions", "marking the dedicated MO2 instance", "starting launch recovery (Restore)"):
+            with self.subTest(path="project-maintenance/SKILL.md", phrase=phrase):
+                self.assertIn(phrase, flat(".claude/skills/project-maintenance/SKILL.md"))
+
     # ------------------------------------------------------------------ S5a-5: the observed-launch mirrors, the recovery interface and the bundle payload
 
     LAUNCHER = Path(__file__).resolve().parents[1] / "tools" / "Launcher"
