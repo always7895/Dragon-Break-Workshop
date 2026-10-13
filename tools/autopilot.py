@@ -7926,3 +7926,499 @@ class ObservedRuntime:
                      "table_f_again": row(prefix + "/table-f-again.json"), "facts": facts,
                      "merged": {"terminal": terminal, "code": code, "exit": exit_code, "details": details}}, "runtime-feedback")
         return rel
+
+
+
+# ---------------------------------------------------------------- S5a-3b: owner-started launch recovery (OFF: only one CLI branch of modops.py autopilot calls it)
+# `modops.py autopilot --recover-launch <dead run dir> --out <new folder>` (PLAN-S5a-R4 section S5a-3b, design note r-3b/DESIGN.md). It restores the dedicated MO2 instance of a dead
+# observed-launch run through LaunchRestore.settle(recovery=True) and removes the pending marker LAST. Rule W: nothing is ever written to the dead run's folder; nothing is written to
+# the instance before settle's apply; exactly one create-only file (recovery-record.json) goes into --out through dedicated_publish, and only when the engine was entered or the
+# marker was found absent. It is a rollback: it reads no consent, policy status or observed-launch gate. It never steals or clears an installer or run lock, starts nothing and
+# touches no formal save. The new codes are RECOVERY_*; they are NOT run summary codes and join neither RUNTIME_CODES nor SUMMARY_CODES (a recovery writes no run summary).
+RECOVERY_SCHEMA = "modops.autopilot-launch-recovery.v1"
+RECOVERY_RECORD_NAME = "recovery-record.json"
+RECOVERY_CODES = {  # the new result codes: code -> (result, exit)
+    "RECOVERY_NOT_PENDING": ("HARD_STOP", 1), "RECOVERY_RUN_SHAPE": ("HARD_STOP", 1), "RECOVERY_BINDING_FAILED": ("HARD_STOP", 1),
+    "RECOVERY_EVIDENCE_INVALID": ("HARD_STOP", 1), "RECOVERY_SCOPE_INVALID": ("HARD_STOP", 1),
+    "RECOVERY_GUARD_HELD": ("DEFER", 4), "RECOVERY_OWNER_ACTIVE": ("DEFER", 4), "RECOVERY_CENSUS_INCOMPLETE": ("DEFER", 4)}
+RECOVERY_REUSED = {  # existing codes a recovery result may carry: code -> (result, exit)
+    "RUNTIME_MARKER_INVALID": ("HARD_STOP", 1), "RUNTIME_RECOVERY_GUARD_UNAVAILABLE": ("HARD_STOP", 1), "RUNTIME_RESTORE_BLOCKED": ("HARD_STOP", 1),
+    "RUNTIME_RESTORE_DEFERRED": ("HARD_STOP", 1), "RUNTIME_RESTORE_FAILED": ("ROLLBACK_FAILED", 5), "RUNTIME_RESTORE_UNSCOPED": ("ROLLBACK_FAILED", 5),
+    "FORMAL_SAVE_CHANGED": ("HARD_STOP", 1), "FORMAL_SAVE_PROTECTION_FAILED": ("HARD_STOP", 1)}
+RECOVERY_PUBLISH_NAMES = frozenset({"restore-record.json", "launch-restore-result.json"})  # the only documents the engine may hand to a recovery
+RECOVERY_PUBLISH_LIMIT = 8 << 20
+RECOVERY_RECORD_LIMIT = 16 << 20
+RECOVERY_NEXT_ACTION = ("The dedicated MO2 instance is restored and its pending marker is removed. The interrupted run stays final. Recovery never clears a lock: if "
+                        "modops/new-installs/.install-new-modlist.lock still exists, clear it yourself only after confirming that no autopilot or installer is running. A new run "
+                        "needs a new run directory and a new trial label.")
+RECOVERY_FORMAL_ACTION = ("The dedicated MO2 instance is restored and its pending marker is removed, but the formal saves changed or could not be verified afterwards. Start no new run "
+                          "and change nothing in MO2 or the game until the owner has checked the formal saves.")
+RECOVERY_TARGET_SCOPE_SCHEMA = "modops.autopilot-target-scope.v1"
+
+
+class RecoveryRefusal(Exception):
+    """A recovery verdict that is not RECOVERED: a result code (RECOVERY_CODES or RECOVERY_REUSED), its reasons, and whether the record is written (record=True only when
+    the marker was found absent)."""
+    def __init__(self, code, reasons=(), *, record=False):
+        super().__init__(code)
+        self.code, self.reasons, self.record = code, [str(r)[:1024] for r in list(reasons)[:64]], record
+
+
+class RecoveryDefect(ValueError):
+    """One check of the bound evidence failed. `code` is its fixed reason; the guard below reports group:code, never exception text or a path."""
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+@contextlib.contextmanager
+def _recovery_evidence_guard(name, code="RECOVERY_EVIDENCE_INVALID"):
+    """Every defect of one piece of evidence is one RecoveryRefusal naming it (group:fixed reason of the check, or group:class or code of a reused reader's exception); a
+    BaseException (an interrupted recovery) passes through."""
+    try:
+        yield
+    except RecoveryRefusal:
+        raise
+    except (Stop, ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, api.ModopsError) as exc:
+        raise RecoveryRefusal(code, [f"{name}:{getattr(exc, 'code', type(exc).__name__)}"]) from None
+
+
+class RecoveryStore(Artifacts):
+    """The dead run's listed bytes, read-only: every read verifies the listed size and sha256 and is logged (the record's inputs); no write ever reaches the run."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.reads = []
+
+    def read(self, rel):
+        raw = super().read(rel)
+        if rel not in self.reads:
+            self.reads.append(rel)
+        return raw
+
+
+def _recovery_refuse_write():
+    raise Stop("AUTOPILOT_INSPECTION_ONLY")
+
+
+def recovery_run(run_dir):
+    """(run path, run.json document, its bytes) of the dead run, validated like binding_problem does (marker bytes, self digest, structure; no policy, snapshot or consent)."""
+    run = Path(os.path.abspath(str(run_dir)))
+    try:
+        plain_chain(run)
+        if _read_created(run / RUN_MARKER, len(RUN_MARKER_BYTES)) != RUN_MARKER_BYTES:
+            raise Stop("AUTOPILOT_RUN_INVALID")
+        raw = _read_created(run / "run.json", RUN_LIMIT)
+        doc = _decode(raw)
+        RunJournal._validate(doc, dict.fromkeys(COUNTERS, 1 << 62))
+    except (Stop, OSError, ValueError, KeyError, TypeError, api.ModopsError):
+        raise RecoveryRefusal("RECOVERY_BINDING_FAILED", ["RUN_INVALID"]) from None
+    return run, doc, raw
+
+
+def recovery_mode(doc):
+    """interrupted (an active intent, no terminal) or finalized (no active intent, a terminal) of a run v3; anything else is RECOVERY_RUN_SHAPE."""
+    if doc["schema"] != RUN_SCHEMA_V3:
+        raise RecoveryRefusal("RECOVERY_RUN_SHAPE", ["SCHEMA"])
+    if doc["active"] is not None and doc["terminal"] is None:
+        return "interrupted"
+    if doc["active"] is None and doc["terminal"] is not None:
+        return "finalized"
+    raise RecoveryRefusal("RECOVERY_RUN_SHAPE", ["STATE"])
+
+
+def recovery_rows_problem(rows, manifest):
+    """The fixed code of the first defect of the rows artifact against the manifest's preimage observation (the checks LaunchRestore.snapshot enforces and runtime_prepared_check
+    does not), else None."""
+    obs = manifest["observation"]
+    if not isinstance(rows, list) or not rows:
+        return "ROWS_SHAPE"
+    seen, size = set(), 0
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 2 or not isinstance(row[0], str) or not row[0] or row[1] not in ("file", "dir"):
+            return "ROWS_SHAPE"
+        if len(row) not in ((7,) if row[1] == "file" else (4, 7)) or any(type(v) is not int for v in row[2:]):  # a mutable folder keeps only (dev, ino)
+            return "ROWS_SHAPE"
+        key = api.name_key(row[0])
+        if key in seen:
+            return "ROWS_DUPLICATE"
+        seen.add(key)
+        size += row[4] if row[1] == "file" else 0
+    if _rows_digest(rows) != obs["sha256"] or len(rows) != obs["entries"] or size != obs["bytes"]:
+        return "ROWS_OBSERVATION"
+    return None
+
+
+def recovery_scope(preflight, ownership, scope_doc, prepared, manifest):
+    """The scan scope p.activity_scope(lease) had at the runtime stage, rebuilt from the dead run's listed evidence only (ValueError for any defect): the trial trees of
+    target-scope.json (cross-checked with the prepared document and the manifest's trial observation), the downloads folders inside the target, the containers the run
+    created, the installer lock path and the mutable folders. Pure."""
+    syn = api.toolkit_sibling("autonomy_synth")
+    syn.obj(scope_doc, ("schema", "ownership", "preflight", "trial"))
+    trial = syn.obj(scope_doc["trial"], ("install_id", "root", "plan_sha256", "folders", "profile", "allowed"))
+    allowed = syn.obj(trial["allowed"], ("mods", "profiles"))
+    iid, profile = prepared["iid"], prepared["profile"]
+    target = Path(preflight["inputs"]["target"])
+    if (scope_doc["schema"] != RECOVERY_TARGET_SCOPE_SCHEMA or trial["install_id"] != iid or trial["profile"] != profile or allowed["profiles"] != [profile]
+            or not isinstance(trial["root"], str) or os.path.normcase(trial["root"]) != os.path.normcase(str(target / "modops" / "new-installs" / iid))
+            or not isinstance(allowed["mods"], list) or len(allowed["mods"]) > 4096):
+        raise RecoveryDefect("TARGET_SCOPE_IDENTITY")
+    for name in [profile, *allowed["mods"]]:
+        if not isinstance(name, str) or len(api.ni_member(name, "target scope")) != 1:
+            raise RecoveryDefect("TARGET_SCOPE_NAME")
+    if any(not name.endswith(f" -nm-{iid}") for name in allowed["mods"]):
+        raise RecoveryDefect("TARGET_SCOPE_MOD")
+    trees = {f"profiles/{profile}", f"modops/new-installs/{iid}", *(f"mods/{name}" for name in allowed["mods"])}
+    seen = manifest["trial"]
+    if not isinstance(seen, dict) or set(seen) != {"profile", "trees"} or not isinstance(seen["trees"], dict) or not set(seen["trees"]) <= trees:
+        raise RecoveryDefect("MANIFEST_TRIAL_TREES")
+    containers = ownership["target_containers"]
+    if not isinstance(containers, dict) or not set(containers) <= {"modops", "modops/new-installs"}:
+        raise RecoveryDefect("CONTAINERS")
+    mutable = {".", "mods", "profiles", "modops", "modops/new-installs"}
+    mo2 = [path for label, path in preflight["protected"] if label == "MO2 downloads"]
+    if len(mo2) > 1:
+        raise RecoveryDefect("MO2_DOWNLOADS")
+    for text in (preflight["inputs"]["downloads"], *mo2):
+        path = Path(text)
+        if path != target and api._acq_within(path, target):
+            trees.add(path.relative_to(target).as_posix())
+            mutable.update(p.relative_to(target).as_posix() for p in path.parents if p == target or api._acq_within(p, target))
+    return {"trees": sorted(trees), "containers": sorted(containers), "files": [f"modops/new-installs/{api.NI_LOCK}"], "mutable": sorted(mutable)}
+
+
+def recovery_evidence(run, doc, marker, mode):
+    """The dead run's bound inputs (design G1), read only through RecoveryStore: preflight, ownership, the prepared document and its five files, the install target scope, the
+    ini and the formal baseline the run bound, and for a finalized run its outcome document. Raises RecoveryRefusal (RECOVERY_EVIDENCE_INVALID or RECOVERY_SCOPE_INVALID)."""
+    first, count = {}, {}
+    for row in doc["outcomes"]:
+        first.setdefault(row["stage"], row)
+        count[row["stage"]] = count.get(row["stage"], 0) + 1
+    for stage in ("preflight", "ownership", "install", "runtime-prepare"):
+        if count.get(stage) != 1 or first[stage]["terminal"] is not None or not isinstance(first[stage]["evidence"], str):
+            raise RecoveryRefusal("RECOVERY_EVIDENCE_INVALID", [f"ROWS:{stage}"])
+    pre, own, ins, prep = (first[stage] for stage in ("preflight", "ownership", "install", "runtime-prepare"))
+    pre_dir = pre["evidence"].rsplit("/", 1)[0]
+    with _recovery_evidence_guard("STORE"):
+        lifted = Artifacts(run, doc["files"], doc["counters"], dict.fromkeys(COUNTERS, 1 << 62), checkpoint=_recovery_refuse_write, check=lambda: None,
+                           series_spent=doc.get("series_spent"))
+        policy_raw = lifted.read(pre_dir + "/policy.json")
+        caps = policy_caps((policy_raw, _decode(policy_raw)), doc.get("series_spent"))
+        store = RecoveryStore(run, doc["files"], doc["counters"], caps, checkpoint=_recovery_refuse_write, check=lambda: None, series_spent=doc.get("series_spent"))
+    with _recovery_evidence_guard("PREFLIGHT"):
+        preflight = PreflightEvidence.read(store, pre["evidence"], doc["schema"])
+        if preflight["inputs"] != doc["inputs"]:
+            raise RecoveryDefect("INPUTS")
+    with _recovery_evidence_guard("OWNERSHIP"):
+        ownership = OwnedSession.read_ownership(store, own["evidence"], doc["schema"])
+        if ownership["preflight"] != pre["evidence"]:
+            raise RecoveryDefect("PREFLIGHT_REL")
+    with _recovery_evidence_guard("PREPARED"):
+        if not prep["evidence"].endswith("/runtime-prepared.json"):
+            raise RecoveryDefect("PATH")
+        prepared = _decode(store.read(prep["evidence"]))
+        runtime_prepared_check(store, prepared, prep["evidence"])  # the plan, the snapshot, the rows and the launch inputs agree
+        plan_rel = prepared["files"]["plan"]
+        found = [r["path"] for r in doc["files"] if r["sha256"] == marker["launch_plan_sha256"] and PLAN_PATH.fullmatch(r["path"])]
+        if found != [plan_rel]:
+            raise RecoveryDefect("PLAN_PATH")
+        manifest = _decode(store.read(prepared["files"]["manifest"]))
+        rows = _decode(store.read(prepared["files"]["rows"]))
+        bundle = store.read(prepared["files"]["bundle"])
+        if digest(canonical(manifest)) != marker["snapshot_sha256"]:  # implied by binding_problem and runtime_prepared_check, kept explicit (DESIGN 6.2 item 3)
+            raise RecoveryDefect("MANIFEST_SNAPSHOT")
+        if manifest["root_id"] != marker["root_id"]:
+            raise RecoveryDefect("MANIFEST_ROOT")
+        problem = recovery_rows_problem(rows, manifest)
+        if problem is not None:
+            raise RecoveryDefect(problem)
+        if manifest["observation"] != preflight["target_observation"]:
+            raise RecoveryDefect("PREIMAGE")
+        ini = store.read(pre_dir + "/ModOrganizer.ini")
+        entries = [f for f in manifest["files"] if api.name_key(f["path"]) == api.name_key("ModOrganizer.ini")]
+        if len(entries) != 1 or entries[0]["sha256"] != digest(ini):
+            raise RecoveryDefect("INI")
+        formal_raw = store.read(pre_dir + "/formal-baseline.json") if preflight["formal"]["configured"] is True else None
+        if mode == "interrupted":
+            if not {prep["evidence"], plan_rel} <= {r["path"] for r in doc["active"]["inputs"]}:
+                raise RecoveryDefect("ACTIVE_INPUTS")
+    outcome = None
+    if mode == "finalized":
+        with _recovery_evidence_guard("OUTCOME"):
+            rows_runtime = [r for r in doc["outcomes"] if r["stage"] == "runtime"]
+            if len(rows_runtime) != 1:
+                raise RecoveryDefect("LAUNCH_ROWS")
+            raw = _decode(store.read(f"stages/{rows_runtime[0]['sequence']:05d}-runtime/runtime-outcome.json"))
+            if runtime_outcome_problem(raw) is not None:
+                raise RecoveryDefect("OUTCOME")
+            outcome = {k: copy.deepcopy(raw[k]) for k in ("pre_restore", "codes", "facts", "marker_disposition", "restore_record_sha256")}
+    with _recovery_evidence_guard("SCOPE", "RECOVERY_SCOPE_INVALID"):
+        scope_doc = _decode(store.read(ins["evidence"].rsplit("/", 1)[0] + "/target-scope.json"))
+        if scope_doc.get("ownership") != own["evidence"] or scope_doc.get("preflight") != pre["evidence"]:
+            raise RecoveryDefect("BINDINGS")
+        scope = recovery_scope(preflight, ownership, scope_doc, prepared, manifest)
+    return types.SimpleNamespace(store=store, preflight=preflight, ownership=ownership, prepared=prepared, manifest=manifest, rows=rows, bundle=bundle, ini=ini,
+                                 formal_raw=formal_raw, outcome=outcome, scope=scope, stage_seconds=caps["stage_wall_seconds"])
+
+
+def recovery_deadline(seconds):
+    """A check that raises FORMAL_SAVE_PROTECTION_FAILED once `seconds` have passed (the bound of a formal verify, as protection_tick)."""
+    end = time.monotonic() + seconds
+
+    def check():
+        if time.monotonic() > end:
+            raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+    return check
+
+
+def recovery_formal(ev):
+    """(FormalSaves, observation) of the live formal saves, required to be PASS (OQ9) and to be the baseline the dead run bound: NOT_CONFIGURED is not PASS. A proven change is
+    FORMAL_SAVE_CHANGED; everything else that cannot be proven is FORMAL_SAVE_PROTECTION_FAILED. Read-only, bounded by the run's own stage_wall_seconds."""
+    try:
+        toolkit = checked_path(Path(api.toolkit_sibling("autonomy").__file__).resolve().parents[1])
+        formal = FormalSaves(toolkit, api.FORMAL_BASELINE, check=recovery_deadline(ev.stage_seconds))
+        status = formal.verify()
+    except Stop as exc:
+        raise RecoveryRefusal("FORMAL_SAVE_CHANGED" if exc.code == "FORMAL_SAVE_CHANGED" else "FORMAL_SAVE_PROTECTION_FAILED", [exc.code]) from None
+    except (OSError, ValueError, KeyError, TypeError, api.ModopsError):
+        raise RecoveryRefusal("FORMAL_SAVE_PROTECTION_FAILED", ["FORMAL_UNREADABLE"]) from None
+    if not formal.configured or status.get("status") != "PASS":
+        raise RecoveryRefusal("FORMAL_SAVE_PROTECTION_FAILED", [str(status.get("status"))])
+    # The listed formal-baseline.json is the file PreflightEvidence.read bound to the run's recorded sha256, roots and file count: the live baseline must be those very bytes.
+    if ev.preflight["formal"]["configured"] is not True or formal.raw is None or formal.raw != ev.formal_raw:
+        raise RecoveryRefusal("FORMAL_SAVE_PROTECTION_FAILED", ["BASELINE_NOT_THE_RUNS"])
+    return formal, status
+
+
+def recovery_check(root, root_id):
+    """The restore-mode check of a recovery (no STOP, no stage deadline, no owner raise): at most twice a second, the dedicated instance still has the identity the marker binds."""
+    last = [0.0]
+
+    def check():
+        if time.monotonic() - last[0] >= 0.5:
+            last[0] = time.monotonic()
+            if api.dedicated_root_id(root) != root_id:
+                raise Stop("RECOVERY_ROOT_CHANGED")
+    return check
+
+
+def recovery_census():
+    """The census seam of the engine: a complete, empty census, or a Stop that makes settle return S3 at once (a recovery defers to the owner; it never polls for a process)."""
+    census = guarded_census()
+    if not isinstance(census, dict) or census.get("complete") is not True:
+        raise Stop("RECOVERY_CENSUS_INCOMPLETE")
+    if census.get("matches"):
+        raise Stop("RECOVERY_CENSUS_BUSY")
+    return census
+
+
+def _recovery_out_apart(out, run_dir):
+    """Rule W: nothing is ever written to the dead run's folder, so `out` must be apart from it. Paths and identities only (no file of the run is read); one inside the other, the
+    same folder, or a separation that cannot be proven refuses, with the wording of dedicated_output_check."""
+    if api.dedicated_overlap(out, run_dir):
+        raise api.ModopsError("DEDICATED_OUTPUT_UNSAFE", f"{str(out)[:200]}: it is, contains or lies inside the dead run's folder, or its separation from it cannot be proven; nothing was written")
+
+
+def _recovery_utc():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _recovery_state(root, marker_path):
+    state = api.ni_lookup(marker_path)
+    return "REMOVED" if state == "absent" else "RETAINED" if state == "present" else "UNKNOWN"
+
+
+def _recovery_steps(run_dir, out, root, rec, held):
+    """S1 to S3 of the design: returns the engine's `done` dict, or raises RecoveryRefusal. `rec` is the record under construction, `held` receives the guard."""
+    marker_path = root.joinpath(*api.LAUNCH_RESTORE_PENDING)
+    run = Path(os.path.abspath(str(run_dir)))
+    rec["run"]["path"] = str(run)
+    # S1a: the marker. Absent is the idempotent re-run (LAUNCH-11): nothing to restore, and the record is the only thing written.
+    if api.ni_lookup(marker_path) == "absent":
+        rec["marker_after"] = "ABSENT"
+        with contextlib.suppress(Stop, OSError, ValueError, api.ModopsError):
+            rec["run"]["run_json_sha256"] = digest(_read_created(run / "run.json", RUN_LIMIT))
+        raise RecoveryRefusal("RECOVERY_NOT_PENDING", ["MARKER_ABSENT"], record=True)
+    try:
+        marker = LaunchRestore.read_marker(root)
+        marker_sha = digest(api._dedicated_plain_file(marker_path, 4096))
+    except (Stop, OSError, ValueError, api.ModopsError):
+        raise RecoveryRefusal("RUNTIME_MARKER_INVALID", ["MARKER"]) from None
+    rec["marker"] = dict(marker, sha256=marker_sha)
+    # S1b, S1c: the run and the launch binding validator
+    run, doc, raw = recovery_run(run_dir)
+    mode = recovery_mode(doc)
+    rec["mode"], rec["run"]["run_json_sha256"], rec["run"]["terminal"] = mode, digest(raw), doc["terminal"]
+    problem = LaunchRestore.binding_problem(run, marker, mode=mode, root=root)
+    if problem is not None:
+        raise RecoveryRefusal("RECOVERY_BINDING_FAILED", [problem])
+    # S1d: the bound inputs (G1) and the scope
+    ev = recovery_evidence(run, doc, marker, mode)
+    rec["scope"], rec["run"]["runtime_outcome"] = ev.scope, ev.outcome
+    # S2a: the recovery guard, before any write
+    try:
+        guard = RecoveryGuard.acquire(marker["root_id"])
+    except Stop as exc:
+        raise RecoveryRefusal(exc.code, ["GUARD"]) from None
+    if guard is None:
+        raise RecoveryRefusal("RECOVERY_GUARD_HELD", ["LIVE_HOLDER"])
+    held.append(guard)
+    rec["guard"] = {"name": RecoveryGuard.mutex_name(marker["root_id"])}
+    # S2b: under the guard the marker and its binding must still be what S1 saw
+    if api.ni_lookup(marker_path) == "absent":
+        rec["marker_after"] = "ABSENT"
+        raise RecoveryRefusal("RECOVERY_NOT_PENDING", ["MARKER_ABSENT_UNDER_GUARD"], record=True)
+    try:
+        again = LaunchRestore.read_marker(root)
+    except Stop:
+        raise RecoveryRefusal("RUNTIME_MARKER_INVALID", ["MARKER"]) from None
+    problem = "MARKER_CHANGED" if again != marker else LaunchRestore.binding_problem(run, marker, mode=mode, root=root)
+    if problem is not None:
+        raise RecoveryRefusal("RECOVERY_BINDING_FAILED", [problem])
+    # S2c: nothing of the launch, and no owner tool, runs (two independent views of the process list)
+    census = guarded_census()
+    if not isinstance(census, dict) or census.get("complete") is not True:
+        raise RecoveryRefusal("RECOVERY_CENSUS_INCOMPLETE", ["CENSUS"])
+    if census.get("matches"):
+        raise RecoveryRefusal("RECOVERY_OWNER_ACTIVE", [f"{m.get('name')}:{m.get('pid')}" for m in census["matches"]])
+    try:
+        owners = owner_processes()
+    except Stop:
+        raise RecoveryRefusal("RECOVERY_CENSUS_INCOMPLETE", ["OWNER_PROCESSES"]) from None
+    if owners:
+        raise RecoveryRefusal("RECOVERY_OWNER_ACTIVE", list(owners))
+    rec["census"] = {"complete": True, "matches": [], "owner_processes": []}
+    # S2d: the formal saves must verify PASS, and be the baseline the dead run bound (OQ9)
+    formal, before = recovery_formal(ev)
+    rec["formal"]["before"] = dict(before)
+    # S2e: the record's destination is still valid before the first write to the instance
+    api.dedicated_output_check(out, root)
+    _recovery_out_apart(out, run_dir)
+    # S3: the engine. settle(recovery=True) skips S1 (no native session) and S2b (the retained blocker is what a recovery undoes); it never reads pre_restore.
+    collected = {}
+
+    def publish(name, data):
+        if name not in RECOVERY_PUBLISH_NAMES or not isinstance(data, bytes) or sum(map(len, collected.values())) + len(data) > RECOVERY_PUBLISH_LIMIT:
+            raise Stop("RECOVERY_PUBLISH_REFUSED")
+        collected[name] = data
+    engine = LaunchRestore(root, ev.manifest, ev.rows, ev.scope, check=recovery_check(root, marker["root_id"]), bundle=ev.bundle, ini=ev.ini,
+                           read_ini=lambda: api._dedicated_plain_file(root / "ModOrganizer.ini", api.NI_INI_LIMIT), marker=marker,
+                           protected=[*formal.roots, *([api.DEFAULT_MO2] if api.DEFAULT_MO2 else []), Path(ev.preflight["roots"]["game"]["path"])],
+                           census=recovery_census)
+    rec["engine_entered"] = True
+    done = engine.settle(close=None, formal=before, pre_restore=None, publish=publish, recovery=True, facts={})
+    rec["engine"] = {k: done.get(k) for k in ("row", "code", "terminal", "exit", "marker", "alarm", "restore_record_sha256", "reasons", "paths")}
+    rec["marker_after"] = _recovery_state(root, marker_path)
+    if "restore-record.json" in collected:
+        rec["restore_record"] = _decode(collected["restore-record.json"])
+    # S4: the formal saves once more (D5): a restore must leave them as they were
+    formal.check = recovery_deadline(ev.stage_seconds)
+    try:
+        after = dict(formal.verify())
+    except Stop as exc:
+        after = {"status": "CHANGED" if exc.code == "FORMAL_SAVE_CHANGED" else "UNVERIFIED", "error": exc.code}
+    except (OSError, ValueError, KeyError, TypeError, api.ModopsError):
+        after = {"status": "UNVERIFIED", "error": "FORMAL_UNREADABLE"}
+    rec["formal"]["after"] = after
+    rec["locks"] = {"installer_lock": api.ni_lookup(root.joinpath("modops", "new-installs", api.NI_LOCK)), "run_lock": api.ni_lookup(run / RunOwnership.NAME)}
+    rec["inputs"] = [{"path": rel, "sha256": ev.store.record(rel)["sha256"], "bytes": ev.store.record(rel)["bytes"]} for rel in ev.store.reads]
+    return done, after
+
+
+def _recovery_verdict(done, after):
+    """(code, reasons) of the engine's Table S row and the formal saves after it (design section 4)."""
+    row, reasons = done["row"], list(done.get("reasons") or [])
+    if row == "S7":
+        code = "RECOVERED"
+    elif row in ("S5", "S6"):
+        code = done["code"]
+    elif row == "S3":
+        code = ("RECOVERY_OWNER_ACTIVE" if reasons == ["RECOVERY_CENSUS_BUSY"] else "RECOVERY_CENSUS_INCOMPLETE" if reasons == ["RECOVERY_CENSUS_INCOMPLETE"]
+                else "RUNTIME_RESTORE_BLOCKED")
+    else:
+        code = done["code"] if done.get("code") in RECOVERY_REUSED else "RUNTIME_RESTORE_BLOCKED"
+    if after.get("status") != "PASS":
+        fact = "FORMAL_SAVE_CHANGED" if after.get("status") == "CHANGED" else "FORMAL_SAVE_PROTECTION_FAILED"
+        reasons.append("FORMAL_AFTER:" + fact)
+        if (RECOVERY_CODES.get(code) or RECOVERY_REUSED.get(code, ("RECOVERED", 0)))[0] != "ROLLBACK_FAILED":  # a formal change outranks a restored or deferred result; a failed restore stays worse
+            code = fact
+    return code, reasons
+
+
+def _recovery_next_action(code, engine):
+    """The fixed text the owner reads after a recovery: RECOVERY_NEXT_ACTION only when the result is RECOVERED; RECOVERY_FORMAL_ACTION when the instance was restored (engine row S7)
+    but a formal fact ended the result (a formal change blocks every further run); None in every other case."""
+    if code == "RECOVERED":
+        return RECOVERY_NEXT_ACTION
+    if (engine or {}).get("row") == "S7" and code in ("FORMAL_SAVE_CHANGED", "FORMAL_SAVE_PROTECTION_FAILED"):
+        return RECOVERY_FORMAL_ACTION
+    return None
+
+
+def recovery_result(code, reasons, extra=None):
+    table = RECOVERY_CODES.get(code) or RECOVERY_REUSED.get(code) or (("RECOVERED", 0) if code == "RECOVERED" else None)
+    if table is None:
+        raise Stop("AUTOPILOT_OUTCOME_UNLISTED")
+    result, exit_code = table
+    return dict(extra or {}, result=result, exit=exit_code, code=code, reasons=[str(r)[:1024] for r in list(reasons)[:64]])
+
+
+def recover_launch(run_dir, out, *, root):
+    """The whole recovery of one dead run (design sections 3 and 4). Returns {result, exit, code, reasons, record, next_action}; an unsafe or existing `out` is the
+    ModopsError of dedicated_output_check, raised before anything else is read. The guard is released on every exit, a BaseException included."""
+    root = Path(os.path.abspath(str(root)))
+    api.dedicated_output_check(out, root)  # S0, first
+    _recovery_out_apart(out, run_dir)  # S0: the record's folder is apart from the dead run's folder, decided from paths and identities before anything of the run is read
+    rec = {"schema": RECOVERY_SCHEMA, "started": _recovery_utc(), "finished": None, "result": None, "exit": None, "code": None, "reasons": [], "mode": None,
+           "run": {"path": None, "run_json_sha256": None, "terminal": None, "runtime_outcome": None}, "marker": None, "inputs": [], "scope": None, "guard": None,
+           "census": None, "formal": {"before": None, "after": None}, "engine": None, "restore_record": None, "marker_after": None, "locks": None,
+           "next_action": None}
+    held, write = [], False
+    try:
+        try:
+            done, after = _recovery_steps(run_dir, out, root, rec, held)
+            code, reasons = _recovery_verdict(done, after)
+            write = True
+        except RecoveryRefusal as refusal:
+            code, reasons, write = refusal.code, refusal.reasons, refusal.record
+        except api.ModopsError as exc:
+            if exc.code == "DEDICATED_OUTPUT_UNSAFE":
+                raise
+            code, reasons, write = "RECOVERY_EVIDENCE_INVALID", [f"UNEXPECTED:{exc.code}"], rec.get("engine_entered", False)
+        except (Stop, OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+            code, reasons, write = "RECOVERY_EVIDENCE_INVALID", [f"UNEXPECTED:{getattr(exc, 'code', type(exc).__name__)}"], rec.get("engine_entered", False)
+        rec.pop("engine_entered", None)
+        result = recovery_result(code, reasons)
+        rec.update(result=result["result"], exit=result["exit"], code=code, reasons=result["reasons"], finished=_recovery_utc())
+        rec["next_action"] = _recovery_next_action(code, rec["engine"])
+        result.update(record=None, next_action=rec["next_action"], mode=rec["mode"])
+        if write:
+            data = canonical(rec) + b"\n"
+            if len(data) > RECOVERY_RECORD_LIMIT:
+                data = canonical(dict(rec, restore_record=None, restore_record_omitted=True)) + b"\n"
+            try:
+                _recovery_out_apart(out, run_dir)
+                result["record"] = str(api.dedicated_publish(os.path.join(str(out), RECOVERY_RECORD_NAME), root, data))
+            except (api.ModopsError, OSError) as exc:
+                result["record_error"] = getattr(exc, "code", type(exc).__name__)
+        return result
+    finally:
+        for guard in held:
+            guard.release()
+
+
+def recover_launch_command(run_dir, out):
+    """modops.py autopilot --recover-launch <dead run dir> --out <new folder>: the owner-started rollback. Exit 0 RECOVERED, 1 HARD_STOP, 4 DEFER, 5 ROLLBACK_FAILED, 2 for a
+    missing option or dedicated root. Nothing in the pipeline calls it."""
+    root = api.AUTOPILOT_MO2_ROOT
+    if not isinstance(root, str) or not root or not isinstance(run_dir, str) or not run_dir.strip() or not isinstance(out, str) or not out.strip():
+        print("autopilot --recover-launch: needs a run directory, --out and a configured autopilot_mo2_root", file=sys.stderr)
+        return 2
+    result = recover_launch(run_dir, out, root=root)
+    print(f"{result['result']}: {result['code']}; record: {result['record'] or 'not written'}")
+    if result["reasons"]:
+        print("reasons: " + "; ".join(result["reasons"][:8]))
+    if result.get("record_error"):
+        print(f"warning: record NOT_WRITTEN: {result['record_error']}")
+    if result.get("next_action"):
+        print(result["next_action"])
+    return result["exit"]

@@ -29769,8 +29769,15 @@ def utf8_streams() -> None:
 
 def cmd_autopilot(args):
     given = vars(args).get  # a hand-built namespace (as tests build it) simply lacks the options it does not set
+    if given("recover_launch") is not None:  # S5a-3b: the owner-started rollback of a dead observed-launch run; no run, no other option
+        if (given("verify_launch_marker") is not None or any(given(k) is not None for k in ("run", "downloads", "target_mo2", "trial", "report", "session", "json"))
+                or given("observed_launch") is True or any(vars(args).get("series_spent_" + k) is not None for k in ("network_requests", "network_bytes", "nexus_requests", "disk_bytes"))):
+            args.series_spent_error("--recover-launch takes only --out")
+        if given("out") is None:
+            args.series_spent_error("--recover-launch requires --out")
+        return toolkit_sibling("autopilot").recover_launch_command(given("recover_launch"), given("out"))
     if given("verify_launch_marker") is not None:  # S5a-3: read-only marker verification; no run, no other option
-        if any(given(k) is not None for k in ("run", "downloads", "target_mo2", "trial", "report")):
+        if any(given(k) is not None for k in ("run", "downloads", "target_mo2", "trial", "report", "out")):
             args.series_spent_error("--verify-launch-marker takes only --session and --json")
         return toolkit_sibling("autopilot").verify_launch_marker_command(given("verify_launch_marker"), given("session"), given("json"))
     missing = [f"--{k}" for k in ("run", "downloads", "target-mo2", "trial") if given(k.replace("-", "_")) is None]
@@ -29778,6 +29785,8 @@ def cmd_autopilot(args):
         args.series_spent_error("the following arguments are required: " + ", ".join(missing))
     if given("session") is not None or given("json") is not None:
         args.series_spent_error("--session and --json are only valid with --verify-launch-marker")
+    if given("out") is not None:
+        args.series_spent_error("--out is only valid with --recover-launch")
     keys = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
     spent = {k: vars(args).get("series_spent_" + k) for k in keys}
     observed = given("observed_launch") is True
@@ -30341,6 +30350,8 @@ def main(argv=None):
     p.add_argument("--run"); p.add_argument("--downloads"); p.add_argument("--target-mo2"); p.add_argument("--trial")
     p.add_argument("--verify-launch-marker", metavar="RUN_DIR", help="read-only: verify the pending launch-restore marker against this run's launch plan; takes only --session and --json")
     p.add_argument("--session", help="with --verify-launch-marker: the producer's proven owned-job session"); p.add_argument("--json", help="with --verify-launch-marker: new file for the verdict")
+    p.add_argument("--recover-launch", metavar="RUN_DIR", help="owner-started rollback of a dead observed-launch run: restore the dedicated MO2 instance, then remove its pending marker; takes only --out")
+    p.add_argument("--out", help="with --recover-launch: new folder for the recovery record")
     p.add_argument("--observed-launch", action="store_true", help="request one observed launch of the new trial in the owner-marked dedicated MO2 instance; off until the owner enables it; never together with --series-spent-*")
     p.add_argument("--runtime", default=version_text(RUNTIME_1_7_104), help="game runtime (default 1.7.104; specify your target version)")
     p.add_argument("--report", default=argparse.SUPPRESS, help="optional new redacted JSON summary outside protected roots; full reports stay in --run")
