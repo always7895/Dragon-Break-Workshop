@@ -35,7 +35,8 @@ STATEMENT_SHA256 = {
     # autonomy-s1b-20261007/PLAN-R3.md P3-h supersedes the R5 and R2 autopilot literals.
     "autopilot": "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d",
     "network_capture": "c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e",
-    "observed_launch": "e6d118391832c90444e31b7ab8ad02168263f0cb0d9e9043c6e06b979817594e",
+    # S5a-5 (LAUNCH-3, PLAN-S5a-R4 section S5a-5 with PLAN-S5a-3m drafts 2 to 5): the restore, termination, webcache, SKSE-folder and trial-profile-rewrite sentences; rule v1 is inside it.
+    "observed_launch": "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1",
     "localization_admission": "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e",
 }
 
@@ -976,6 +977,34 @@ class StatementPinTests(unittest.TestCase):
 
     def test_consent_statements_are_the_pinned_r5_and_r3_literals(self):
         self.assertEqual({name: sha(text.encode("utf-8")) for name, text in a.CONSENT_STATEMENTS.items()}, STATEMENT_SHA256)
+
+    def test_the_observed_launch_statement_carries_the_rule_and_the_disclosures_it_must(self):
+        text = a.CONSENT_STATEMENTS["observed_launch"]
+        self.assertTrue(text.isascii() and "\r" not in text and "\n" not in text and '"' not in text and "\\" not in text)
+        self.assertEqual(len(text), 2750)
+        self.assertEqual(text.count("SHA256 " + modops.EXEMPTION_RULE_SHA256 + ")"), 1, "exemption rule v1 is named once, by its digest")
+        self.assertNotIn("<hex>", text)
+        self.assertTrue(text.endswith("It reports code signals only, never a PASS."))
+        for phrase in ("overwrite, logs, webcache and crash dumps", "my My Games SKSE folder", "bounded copies of the files written at that folder's top level",
+                       "MO2 and the game rewrite its lists and INI files at each launch", "closing a restored or unknown-ownership session neither kills nor adopts it",
+                       "If only the launcher is killed, the launch may continue in the background, and the restore refuses until it has ended.",
+                       "After a crash, a regression, a protection failure, malformed evidence or an unknown outcome it restores and deletes nothing",
+                       "while Steam is not running", "any Steam process started during the launch is closed with the game",
+                       "MO2, Steam and the game may use the network outside the toolkit's network budget"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_every_launcher_translation_is_keyed_by_a_current_statement_hash(self):
+        """A stale or missing zh-TW translation fails here as well as in the launcher tests."""
+        import re
+        core = (ROOT / "tools/Launcher/Core.cs").read_text(encoding="utf-8-sig")
+        block = core[core.index("static readonly Dictionary<string, string> Translations"):]
+        block = block[:block.index("};")]
+        self.assertEqual(set(re.findall(r'\{ "([0-9a-f]{64})", "', block)), set(STATEMENT_SHA256.values()))
+        zh = re.search(r'\{ "' + STATEMENT_SHA256["observed_launch"] + r'", "([^"]*)" \}', block)[1]
+        self.assertEqual(zh.count(modops.EXEMPTION_RULE_SHA256), 1)
+        for phrase in ("webcache", "SKSE", "既不會強制結束也不會接管它", "在它結束之前還原會拒絕執行"):
+            self.assertIn(phrase, zh)
 
 
 class CommandTests(TempCase):

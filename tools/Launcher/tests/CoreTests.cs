@@ -74,23 +74,30 @@ namespace SkyrimModOps
             }
             if (args.Length != 1 || string.IsNullOrEmpty(args[0])) { Console.WriteLine("FAIL golden folder supplied"); return 1; }
             string root = Path.Combine(Path.GetTempPath(), "modops-launcher-tests-" + Guid.NewGuid().ToString("N"));
+            // MODOPS_CORETESTS_ONLY=NAME,NAME runs only the named groups (the mutation campaign's fast path). It announces itself on the first line, ends with a different
+            // result line, and Test-Launcher.ps1 refuses to run while it is set, so a subset can never stand in for the full test.
+            string only = Environment.GetEnvironmentVariable("MODOPS_CORETESTS_ONLY");
+            HashSet<string> subset = string.IsNullOrEmpty(only) ? null : new HashSet<string>(only.Split(','), StringComparer.Ordinal);
+            if (subset != null) { Console.WriteLine("SUBSET: " + only); }
+            Func<string, bool> wanted = name => subset == null || subset.Contains(name);
             try
             {
-                QaProfile(root);
-                Settings(root);
-                JsonRules(root);
-                Autonomy(root);
-                AutopilotStops(root);
-                AutopilotInputs(root);
-                AutopilotSummaries(root, args[0]);
-                FullQa(root);
-                ObservedLaunch(root);
-                Orphans(root);
-                Claude(self);
-                Gemini();
+                if (wanted("QAPROFILE")) { QaProfile(root); }
+                if (wanted("SETTINGS")) { Settings(root); }
+                if (wanted("JSONRULES")) { JsonRules(root); }
+                if (wanted("AUTONOMY")) { Autonomy(root); }
+                if (wanted("APSTOPS")) { AutopilotStops(root); }
+                if (wanted("APINPUTS")) { AutopilotInputs(root); }
+                if (wanted("APSUMMARIES")) { AutopilotSummaries(root, args[0]); }
+                if (wanted("FULLQA")) { FullQa(root); }
+                if (wanted("OBSLAUNCH")) { ObservedLaunch(root); }
+                if (wanted("ORPHANS")) { Orphans(root); }
+                if (wanted("CLAUDE")) { Claude(self); }
+                if (wanted("GEMINI")) { Gemini(); }
+                failures += ObservedTests.Run(root, args[0], self, wanted);
             }
             finally { Directory.Delete(root, true); }
-            Console.WriteLine(failures == 0 ? "LAUNCHER_CORE_TESTS=PASS" : "LAUNCHER_CORE_TESTS=FAIL " + failures);
+            Console.WriteLine((subset == null ? "LAUNCHER_CORE_TESTS=" : "LAUNCHER_CORE_TESTS_SUBSET=") + (failures == 0 ? "PASS" : "FAIL " + failures));
             return failures == 0 ? 0 : 1;
         }
 
@@ -925,7 +932,7 @@ namespace SkyrimModOps
                 Lang.English = false;
                 Check(AutonomyConsent.Translation(hash).Contains("請求次數") && AutonomyConsent.Translation("network_capture") == "(無對應翻譯；以英文原文為準)",
                       "autonomy zh-TW translations are hash-keyed, never name-keyed");
-                foreach (string pin in new[] { "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d", "e6d118391832c90444e31b7ab8ad02168263f0cb0d9e9043c6e06b979817594e", "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e" })
+                foreach (string pin in new[] { "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d", "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1", "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e" })
                 { Check(AutonomyConsent.Translation(pin) != Lang.T("autonomy.translation.missing"), "autonomy current statement has a translation: " + pin); }
                 Lang.English = true;
                 Check(AutonomyConsent.Translation("stale") == "(translation unavailable; the English text is authoritative)", "autonomy stale hash has an explicit English translation miss");

@@ -40,6 +40,7 @@ namespace SkyrimModOps
             public Dictionary<string, object> Outcome;
             public bool Finished, Orphan;
             public bool SeriesNext;  // the window's series will start the next run itself (display only)
+            public bool ObservedLaunch;  // one observed launch in the dedicated instance (summary v4); never a series member
 
             public Session Snapshot()
             {
@@ -152,6 +153,14 @@ namespace SkyrimModOps
                 Target = target, Downloads = downloads, StartedUtc = utc };
         }
 
+        // The observed single run: the dedicated instance is its target and it carries no series budget, so no series can ever adopt it.
+        public static Session NewObservedSession(string dataRoot, string autopilotRoot, string downloads, DateTime utc)
+        {
+            Session s = NewSession(dataRoot, autopilotRoot, downloads, utc);
+            s.ObservedLaunch = true;
+            return s;
+        }
+
         public static bool Fresh(Session s) { return !Inspect(s.RunDir).Pending && !Inspect(s.SummaryPath).Pending; }
 
         public static void Prepare(Session s)
@@ -260,7 +269,7 @@ namespace SkyrimModOps
             "RUNTIME_PROGRAM_CHANGED", "RUNTIME_TARGET_HOLDS_FORMAL_SAVES", "RUNTIME_TARGET_HAS_OWNER_PROFILE", "RUNTIME_MO2_PATHS_CUSTOM", "RUNTIME_GAME_DATA_MISMATCH",
             "RUNTIME_SKSE_EXECUTABLE_INVALID", "RUNTIME_DEDICATED_INSTANCE_IMPURE", "RUNTIME_INSTANCE_NOT_CLEAN", "RUNTIME_FORMAL_BASELINE_MISSING",
             "RUNTIME_PATH_NOT_PLAIN", "RUNTIME_COVERAGE_UNCOVERED", "RUNTIME_ENVIRONMENT_TOO_LARGE",
-            "RUNTIME_BINDING_FAILED", "RUNTIME_CENSUS_LIMIT", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_CRASH", "RUNTIME_EVIDENCE_CHANGED",
+            "RUNTIME_BINDING_FAILED", "RUNTIME_CENSUS_LIMIT", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_CLOSURE_UNOBSERVED", "RUNTIME_CRASH", "RUNTIME_EVIDENCE_CHANGED",
             "RUNTIME_EVIDENCE_INVALID", "RUNTIME_EVIDENCE_UNPINNED", "RUNTIME_INPUTS_INVALID", "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_JOB_BUSY",
             "RUNTIME_MARKER_INVALID", "RUNTIME_MEMBERSHIP_UNKNOWN", "RUNTIME_MO2_STARTUP_DIALOG", "RUNTIME_NATIVE_INCOMPLETE", "RUNTIME_NATIVE_REFUSED", "RUNTIME_OUTCOME_UNLISTED",
             "RUNTIME_OUTSIDE_WRITE", "RUNTIME_OWNER_ACTIVE", "RUNTIME_OWNER_INTERFERED", "RUNTIME_PLAN_INVALID", "RUNTIME_PREAUDIT_TIMING_MISSING",
@@ -269,6 +278,31 @@ namespace SkyrimModOps
             "RUNTIME_RESTORE_PROTECTED", "RUNTIME_RESTORE_UNSCOPED", "RUNTIME_SEED_INI_CHANGED", "RUNTIME_SESSION_LOCKED", "RUNTIME_SIGNAL_UNQUALIFIED",
             "RUNTIME_SNAPSHOT_CHANGED", "RUNTIME_SNAPSHOT_INVALID", "RUNTIME_SNAPSHOT_LIMIT", "RUNTIME_STEAM_IN_JOB", "RUNTIME_TRIAL_LIMIT",
             "RUNTIME_TRIAL_PROFILE_CHANGED", "RUNTIME_TRIAL_UNSAFE", "RUNTIME_VERDICT_INCOMPLETE", "TRIAL_CODE_SIGNALS_ONLY"
+        };
+
+        // Summary v4 (a single observed run). Closed copies of tools/autopilot.py, drift-pinned by test_modops_autopilot.py.
+        public const string SUMMARY_V4 = "modops.autopilot-summary.v4";
+        public static readonly string[] RUNTIME_STATES = { "NOT_RUN", "DEFERRED", "CODE_SIGNALS_ONLY", "STOPPED", "RESTORE_PENDING", "RESTORE_FAILED" };
+        public static readonly string[] FINAL_FAILURES = { "FAIL", "HARD_STOP", "ROLLBACK_FAILED" };
+        public static readonly string[] ALARM_CODES = { "RUNTIME_CRASH", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN",
+            "RUNTIME_OUTSIDE_WRITE", "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB" };
+        public static readonly int[] OBSERVED_EXITS = { 1, 3, 4, 5 };  // a launch-requested run never exits 0
+        // runtime_reason -> the runtime states it may accompany
+        public static readonly Dictionary<string, string[]> RUNTIME_REASONS = new Dictionary<string, string[]>(StringComparer.Ordinal) {
+            { "NOT_REACHED", new[] { "NOT_RUN" } }, { "TABLE_P_REFUSED", new[] { "NOT_RUN" } }, { "PREPARE_REFUSED", new[] { "NOT_RUN" } }, { "REFUSED_BEFORE_LAUNCH", new[] { "NOT_RUN" } },
+            { "OWNER_ACTIVE", new[] { "DEFERRED" } }, { "STEAM_NOT_RUNNING", new[] { "DEFERRED" } }, { "SESSION_LOCKED", new[] { "DEFERRED" } },
+            { "JOB_BUSY", new[] { "DEFERRED" } }, { "OWNER_INTERFERED", new[] { "DEFERRED" } },
+            { "CODE_SIGNALS_ONLY", new[] { "CODE_SIGNALS_ONLY" } },
+            { "STOPPED", new[] { "STOPPED" } }, { "STOPPED_AFTER_LAUNCH", new[] { "STOPPED" } }, { "CAP_REACHED", new[] { "STOPPED" } },
+            { "CAP_REACHED_AFTER_LAUNCH", new[] { "STOPPED" } }, { "OBSERVATION_REFUSED", new[] { "STOPPED" } },
+            { "MARKER_RETAINED", new[] { "RESTORE_PENDING" } }, { "MARKER_STATE_UNKNOWN", new[] { "RESTORE_PENDING" } },
+            { "RESTORE_FAILED", new[] { "RESTORE_FAILED" } }, { "RESTORE_NOT_VERIFIED", new[] { "RESTORE_FAILED" } },
+            { "CLOSURE_UNOBSERVED", new[] { "CODE_SIGNALS_ONLY", "DEFERRED", "STOPPED" } }, { "CLOSURE_FAILED", new[] { "CODE_SIGNALS_ONLY", "DEFERRED", "STOPPED" } }
+        };
+        // "<runtime>/<runtime_reason>" -> the Lang key of the fixed guidance (RESTORE_GUIDANCE of tools/autopilot.py); every other pair has none
+        public static readonly Dictionary<string, string> RESTORE_GUIDANCE = new Dictionary<string, string>(StringComparer.Ordinal) {
+            { "RESTORE_PENDING/MARKER_RETAINED", "ap.guidance.pending" }, { "RESTORE_FAILED/RESTORE_FAILED", "ap.guidance.pending" },
+            { "RESTORE_PENDING/MARKER_STATE_UNKNOWN", "ap.guidance.unknown" }, { "RESTORE_FAILED/RESTORE_NOT_VERIFIED", "ap.guidance.notverified" }
         };
 
         public static Dictionary<string, object> Object(Dictionary<string, object> d, string key)
@@ -280,29 +314,50 @@ namespace SkyrimModOps
 
         // The v3 summary of a run started with the series flags: the only shape a series member may use.
         public static Dictionary<string, object> ParseSummary(byte[] bytes, int exit)
-        { string refusal; return ParseSummary(bytes, exit, false, out refusal); }
+        { string refusal; return ParseSummary(bytes, exit, SummaryMode.Series, out refusal); }
 
         public static Dictionary<string, object> ParseSummary(byte[] bytes, int exit, out string refusal)
-        { return ParseSummary(bytes, exit, false, out refusal); }
+        { return ParseSummary(bytes, exit, SummaryMode.Series, out refusal); }
 
         // The v2 summary of a run started without the flags (an older launcher, a restored record or the CLI). Never a series decision.
         public static Dictionary<string, object> ParseLegacySummary(byte[] bytes, int exit)
-        { string refusal; return ParseSummary(bytes, exit, true, out refusal); }
+        { string refusal; return ParseSummary(bytes, exit, SummaryMode.Legacy, out refusal); }
 
-        static Dictionary<string, object> ParseSummary(byte[] bytes, int exit, bool legacy, out string refusal)
+        // The v4 summary of a single observed run (it is never a series member and never retried). v4 only: a v2 or v3 file is not read for it.
+        public static Dictionary<string, object> ParseObservedSummary(byte[] bytes, int exit)
+        { string refusal; return ParseSummary(bytes, exit, SummaryMode.Observed, out refusal); }
+
+        enum SummaryMode { Legacy, Series, Observed }
+
+        static Dictionary<string, object> ParseSummary(byte[] bytes, int exit, SummaryMode mode, out string refusal)
         {
             refusal = "SUMMARY_INVALID";
+            bool legacy = mode == SummaryMode.Legacy, observed = mode == SummaryMode.Observed;
             try
             {
                 Dictionary<string, object> d = Json.ParseStrictObject(bytes, 4096, 4, 64);
                 string[] keys = { "schema", "honesty", "phase", "terminal", "recorded_terminal", "exit", "code", "runtime", "finalized", "run_reusable", "details", "formal_saves", "formal_baseline_source" };
-                if (!(legacy ? Keys(d, keys) : Keys(d, new List<string>(keys) { "counters" }.ToArray()))) { return null; }
+                if (!Keys(d, legacy ? keys : new List<string>(keys) { observed ? "runtime_reason" : "counters" }.ToArray())) { return null; }
                 string phase = Str(d, "phase"), code = Str(d, "code"), terminal = Str(d, "terminal");
                 long number;
                 Json.StrictNumber ex = d["exit"] as Json.StrictNumber;
-                if (ex == null || !Regex.IsMatch(ex.Text, @"\A(?:0|[1-9][0-9]*)\z") || !ex.TryGetInt64(out number) || number != exit || Str(d, "schema") != (legacy ? "modops.autopilot-summary.v2" : "modops.autopilot-summary.v3") ||
-                    Str(d, "honesty") != HONESTY || Str(d, "runtime") != "NOT_RUN" || !Has(SUMMARY_CODES, code) ||
+                if (ex == null || !Regex.IsMatch(ex.Text, @"\A(?:0|[1-9][0-9]*)\z") || !ex.TryGetInt64(out number) || number != exit ||
+                    Str(d, "schema") != (legacy ? "modops.autopilot-summary.v2" : observed ? SUMMARY_V4 : "modops.autopilot-summary.v3") ||
+                    Str(d, "honesty") != HONESTY || (!observed && Str(d, "runtime") != "NOT_RUN") || !Has(SUMMARY_CODES, code) ||
                     !(d["finalized"] is bool) || (bool)d["finalized"] != (phase == "FINAL") || !(d["run_reusable"] is bool)) { return null; }
+                string[] states;
+                if (observed)
+                {
+                    // the pair is checked against the closed table the CLI uses; a launch-requested run never exits 0
+                    if (!Has(RUNTIME_STATES, Str(d, "runtime")) || !RUNTIME_REASONS.TryGetValue(Str(d, "runtime_reason"), out states) || !Has(states, Str(d, "runtime"))) { return null; }
+                    if (exit == 0) { refusal = "OBSERVED_EXIT_ZERO"; return null; }
+                    if (phase == "FINAL" || phase == "REFUSED")
+                    {
+                        bool signals = Str(d, "runtime") == "CODE_SIGNALS_ONLY" && Str(d, "runtime_reason") == "CODE_SIGNALS_ONLY";
+                        if ((terminal == "TRIAL_CODE_SIGNALS_ONLY") != signals) { return null; }
+                        if ((Str(d, "runtime") == "RESTORE_PENDING" || Str(d, "runtime") == "RESTORE_FAILED") && !Has(FINAL_FAILURES, terminal)) { return null; }
+                    }
+                }
                 int terminalExit;
                 if (phase == "FINAL" || phase == "REFUSED")
                 {
@@ -320,10 +375,10 @@ namespace SkyrimModOps
                 }
                 else { return null; }
                 Spend counters;
-                if (!legacy && (phase == "FINAL" ? !Spend.TryRead(Object(d, "counters"), out counters) : d["counters"] != null)) { return null; }
+                if (!legacy && !observed && (phase == "FINAL" ? !Spend.TryRead(Object(d, "counters"), out counters) : d["counters"] != null)) { return null; }
                 Dictionary<string, object> cap = Object(d, "details");
                 Json.StrictNumber capLimit = cap != null && cap.ContainsKey("limit") ? cap["limit"] as Json.StrictNumber : null;
-                bool exhausted = !legacy && terminal == "CAP_REACHED" && code == "CAP_REACHED" && cap != null &&
+                bool exhausted = !legacy && !observed && terminal == "CAP_REACHED" && code == "CAP_REACHED" && cap != null &&
                     Has(SUMMARY_COUNTERS, Str(cap, "bound")) && capLimit != null && capLimit.Text == "0";
                 if ((bool)d["run_reusable"] && (phase != "REFUSED" || (terminal != "DEFER" && terminal != "STOPPED" && !exhausted) || Has(SAFETY, code) || code == "AUTOPILOT_RUN_LOCKED")) { return null; }
                 if (code == "CAP_REACHED")
@@ -353,11 +408,12 @@ namespace SkyrimModOps
             try
             {
                 byte[] bytes = ReadPlain(s.SummaryPath, 4096);
-                if (!s.Orphan) { return ParseFor(s, bytes, exit); }
+                if (!s.Orphan) { return s.ObservedLaunch ? ParseObservedSummary(bytes, exit) : ParseFor(s, bytes, exit); }
                 // A restored run lost its stdout reader. Its summary, not a broken-pipe exit, carries the result.
-                foreach (int recordedExit in new HashSet<int>(TERMINAL_EXITS.Values))
+                // The restored record says which schema to expect: an observed run reads v4 only, any other run v3 or v2 only.
+                foreach (int recordedExit in s.ObservedLaunch ? new HashSet<int>(OBSERVED_EXITS) : new HashSet<int>(TERMINAL_EXITS.Values))
                 {
-                    Dictionary<string, object> result = ParseFor(s, bytes, recordedExit);
+                    Dictionary<string, object> result = s.ObservedLaunch ? ParseObservedSummary(bytes, recordedExit) : ParseFor(s, bytes, recordedExit);
                     if (result != null) { return result; }
                 }
                 return null;
@@ -374,12 +430,69 @@ namespace SkyrimModOps
             return Has(SAFETY, detail) || detail == "AUTOPILOT_SAFETY_FACT" ? detail : "";
         }
         public static bool Alarm(Dictionary<string, object> d, int exit)
-        { return exit == 5 || Str(d, "terminal") == "ROLLBACK_FAILED" || SafetyCode(d).Length != 0 || FormalStatus(d) == "CHANGED"; }
+        { return exit == 5 || Str(d, "terminal") == "ROLLBACK_FAILED" || SafetyCode(d).Length != 0 || FormalStatus(d) == "CHANGED" || RuntimeAlarm(d); }
+
+        // A launch that crashed, or that left the dedicated instance blocked, always alarms (the listed codes, and as a superset the two blocked runtime states).
+        static bool RuntimeAlarm(Dictionary<string, object> d)
+        {
+            return Has(ALARM_CODES, Str(d, "code")) || Has(ALARM_CODES, Str(Object(d, "details"), "code")) ||
+                Str(d, "runtime") == "RESTORE_PENDING" || Str(d, "runtime") == "RESTORE_FAILED";
+        }
+
+        // An observed session that ended with no readable summary and an exit outside {3, 4} (refused or stopped before a result) is never a quiet result.
+        public static bool ObservedNoSummary(Session s, int exit)
+        { return s != null && s.ObservedLaunch && s.Outcome == null && exit != 3 && exit != 4; }
+
+        public static bool Alarm(Session s)
+        { return s != null && (Alarm(s.Outcome, s.ExitCode) || ObservedNoSummary(s, s.ExitCode)); }
+
+        public static string Guidance(string key) { return Lang.English ? Lang.T(key) : Lang.Both(key); }
+
+        static bool IsObserved(Dictionary<string, object> d) { return Str(d, "schema") == SUMMARY_V4; }
+
+        // The fixed guidance of the (runtime, reason) pair, else the generic Restore pointer for every state or code that may keep the pending marker.
+        static string RestoreRoute(Dictionary<string, object> d)
+        {
+            string key, runtime = Str(d, "runtime"), code = Str(d, "code");
+            if (RESTORE_GUIDANCE.TryGetValue(runtime + "/" + Str(d, "runtime_reason"), out key)) { return Guidance(key); }
+            if (runtime == "RESTORE_PENDING" || runtime == "RESTORE_FAILED" || code == "AUTOPILOT_LAUNCH_RESTORE_PENDING" || code == "RUNTIME_CLEANUP_UNPROVEN" ||
+                code.StartsWith("RUNTIME_RESTORE_", StringComparison.Ordinal)) { return Lang.T("ap.restore.generic"); }
+            return null;
+        }
+
+        // A DEFER of an observed run, from the recorded launch evidence and not from the terminal alone; null leaves the plain DEFER text (nothing proven about the install).
+        static string DeferText(Dictionary<string, object> d)
+        {
+            if (Str(d, "terminal") != "DEFER" || Str(d, "runtime") == "NOT_RUN") { return null; }
+            string reason = Str(d, "runtime_reason");
+            if (Str(d, "runtime") == "DEFERRED")
+            {
+                if (reason == "OWNER_INTERFERED") { return Lang.T("ap.defer.interfered"); }
+                if (reason == "OWNER_ACTIVE" || reason == "STEAM_NOT_RUNNING" || reason == "SESSION_LOCKED" || reason == "JOB_BUSY") { return Lang.T("ap.defer.notlaunched"); }
+            }
+            return Lang.T("ap.defer.unknown");
+        }
+
+        static string ObservedLines(Dictionary<string, object> d)
+        {
+            string lines = "\n" + Lang.F("ap.runtime", Str(d, "runtime"), Str(d, "runtime_reason")), route = RestoreRoute(d);
+            return route == null ? lines : lines + "\n" + route;
+        }
+
+        // What an observed session says when its summary could not be read (a missing, malformed or refused file, an exit 0 included): never a result.
+        static string UnreadableObserved(Session s, int exit, string text)
+        {
+            if (!s.ObservedLaunch || s.Outcome != null) { return text; }
+            string extra = Lang.T("ap.summary.unreadable");
+            if (ObservedNoSummary(s, exit)) { extra += "\n" + Lang.T("ap.restore.generic"); }
+            else if (exit == 4) { extra += "\n" + Lang.T("ap.defer.unknown"); }
+            return extra + "\n" + text;
+        }
 
         public static string ResultText(Session s)
         {
-            if (!s.Orphan) { return ResultText(s.Outcome, s.ExitCode, s.SeriesNext); }
-            if (s.Outcome == null) { return Lang.T("ap.orphan.noresult") + (s.ExitCode == 5 ? "\n" + ResultText(null, 5) : ""); }
+            if (!s.Orphan) { return UnreadableObserved(s, s.ExitCode, ResultText(s.Outcome, s.ExitCode, s.SeriesNext)); }
+            if (s.Outcome == null) { return UnreadableObserved(s, s.ExitCode, Lang.T("ap.orphan.noresult") + (s.ExitCode == 5 ? "\n" + ResultText(null, 5) : "")); }
             long recordedExit;
             if (!((Json.StrictNumber)s.Outcome["exit"]).TryGetInt64(out recordedExit)) { return Lang.T("ap.orphan.noresult"); }
             return Lang.T("ap.orphan.result") + "\n" + ResultText(s.Outcome, s.ExitCode == 5 ? 5 : (int)recordedExit, false);
@@ -390,6 +503,12 @@ namespace SkyrimModOps
 
         public static string ResultText(Dictionary<string, object> d, int exit, bool seriesNext)
         {
+            string text = BaseResultText(d, exit, seriesNext);
+            return IsObserved(d) ? text + ObservedLines(d) : text;
+        }
+
+        static string BaseResultText(Dictionary<string, object> d, int exit, bool seriesNext)
+        {
             string code = Str(d, "code"), phase = Str(d, "phase");
             if (exit == 5 || Str(d, "terminal") == "ROLLBACK_FAILED") { return (d == null ? Lang.T("ap.noresult") + "\n" : "") + Lang.T("ap.result.ROLLBACK_FAILED") + (code.Length == 0 ? "" : " (" + code + ")"); }
             if (SafetyCode(d).Length != 0 || FormalStatus(d) == "CHANGED") { return Lang.F("ap.safety", SafetyCode(d).Length != 0 ? SafetyCode(d) : code, FormalText(FormalStatus(d))); }
@@ -398,8 +517,9 @@ namespace SkyrimModOps
             string text;
             if (phase == "FINAL" && code == "TRIAL_INSTALLED_AUDITED" && exit == 0) { text = Lang.T("ap.result.TRIAL_INSTALLED_AUDITED"); }
             else if (code == "AUTOPILOT_TARGET_LOCKED") { text = Lang.T("ap.lock"); }
-            else if (exit == 4) { text = Lang.T(seriesNext ? "ap.result.DEFER.series" : "ap.result.DEFER"); }
+            else if (exit == 4) { text = (IsObserved(d) ? DeferText(d) : null) ?? Lang.T(seriesNext ? "ap.result.DEFER.series" : "ap.result.DEFER"); }
             else if (TERMINAL_EXITS.ContainsKey(code) && code != "TRIAL_INSTALLED_AUDITED") { text = Lang.T("ap.result." + code); }
+            else if (IsObserved(d) && TERMINAL_EXITS.ContainsKey(Str(d, "terminal")) && Str(d, "terminal") != "TRIAL_INSTALLED_AUDITED") { text = Lang.T("ap.result." + Str(d, "terminal")); }
             else { text = Lang.T("ap.seelog"); }
             text = phase + " / " + code + " (" + exit.ToString(CultureInfo.InvariantCulture) + ")\n" + text;
             Dictionary<string, object> details = Object(d, "details");
@@ -459,6 +579,27 @@ namespace SkyrimModOps
                 d.ContainsKey("counters") && d["counters"] == null;
         }
 
+        // The observed-launch policy path alone (the three required paths stay StartAllowed's business).
+        public static bool ObservedHonoured(Dictionary<string, object> status)
+        {
+            Dictionary<string, object> row = Object(Object(status, "code_paths"), "observed_launch");
+            object honoured;
+            return row != null && row.TryGetValue("honoured", out honoured) && honoured is bool && (bool)honoured;
+        }
+
+        // null when the observed-launch checkbox may be on and Start may go on, else the first failing guard (Lang key ap.observed.off.<code>).
+        // The checkbox and the Start continuation both ask this one function. dedicatedOk: null = no dedicated root or never checked, false = the check failed.
+        public static string ObservedGuard(Dictionary<string, object> status, bool? dedicatedOk, bool baselineExists, bool occupied, bool seriesActive)
+        {
+            if (occupied || seriesActive) { return "BUSY"; }
+            if (status == null || Object(status, "code_paths") == null) { return "STATUS"; }
+            if (!ObservedHonoured(status)) { return "NOT_HONOURED"; }
+            if (!dedicatedOk.HasValue) { return "DEDICATED_UNSET"; }
+            if (!dedicatedOk.Value) { return "DEDICATED_INVALID"; }
+            if (!baselineExists) { return "BASELINE"; }
+            return null;
+        }
+
         public enum WaitResult { End, Wait, Start }
         public static WaitResult Wait(TimeSpan elapsed, TimeSpan? quietSince, bool? guarded, out TimeSpan? nextQuiet)
         {
@@ -488,9 +629,10 @@ namespace SkyrimModOps
 
         public static string Arguments(Session s)
         {
+            if (s.ObservedLaunch && s.SeriesSpent != null) { throw new ArgumentException("A run that requests a launch is never a series member."); }
             return "autopilot --run " + CommandLine.Quote(s.RunDir) + " --downloads " + CommandLine.Quote(s.Downloads) +
                 " --target-mo2 " + CommandLine.Quote(s.Target) + " --trial " + CommandLine.Quote(s.Label) + " --report " + CommandLine.Quote(s.SummaryPath) +
-                (s.SeriesSpent == null ? "" : s.SeriesSpent.Arguments());
+                (s.SeriesSpent == null ? "" : s.SeriesSpent.Arguments()) + (s.ObservedLaunch ? " --observed-launch" : "");
         }
     }
 

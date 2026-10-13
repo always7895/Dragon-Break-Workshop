@@ -13,10 +13,18 @@ namespace SkyrimModOps
         FlowLayoutPanel page;
         Label status, live, stopText, inputError;
         TextBox downloads;
-        Button start, stop, clear, refresh, cancel;
+        Button start, stop, clear, refresh, cancel, restore;
         Dictionary<string, object> policyStatus;
         bool checking;
         int generation;
+        // observed launch: the checkbox, the labels it switches, the dedicated root as read at the last build or refresh, and the last dedicated-instance check
+        CheckBox observed;
+        Label introNote, targetNote, targetLine, seriesRules, seriesCancel, observedWhy, restoreGuidance, restoreResult;
+        string dedicatedRoot = "";
+        bool? dedicatedOk;
+        // the observed start, from the click until Dispatch or an abort: the auto-untick and the view are frozen, and the view follows the captured run
+        bool starting;
+        AutopilotRun.Session startingSession;
 
         readonly string defaultDownloads;
         public AutopilotPage(MainForm host)
@@ -32,13 +40,17 @@ namespace SkyrimModOps
             page = flow;
             int inner = width - Ui.S(40);
             FlowLayoutPanel card = Theme.Card(flow, Lang.T("nav.autopilot"), width);
-            card.Controls.Add(Theme.Muted(Lang.T("ap.intro"), inner));
-            card.Controls.Add(Theme.Muted(Lang.T("ap.series.rules"), inner));
-            card.Controls.Add(Theme.Muted(Lang.T("ap.series.cancel.note"), inner));
-            card.Controls.Add(Theme.Muted(Lang.T("ap.target"), inner));
             AutopilotRun.Session session = host.AutopilotSession;
-            string target = (host.AutopilotRunning || host.HasAutopilotSeries) && session != null ? session.Target : Settings.Load().Mo2Root;
-            card.Controls.Add(Theme.Line(Lang.T("check.mo2") + ": " + target, Theme.Text, inner));
+            bool running = (host.AutopilotRunning || host.HasAutopilotSeries) && session != null;
+            Settings saved = Settings.Load();
+            dedicatedRoot = saved.AutopilotMo2Root;
+            bool observedView = running && session.ObservedLaunch;
+            introNote = Theme.Muted(Lang.T(observedView ? "ap.intro.observed" : "ap.intro"), inner); card.Controls.Add(introNote);
+            seriesRules = Theme.Muted(Lang.T("ap.series.rules"), inner); seriesRules.Visible = !observedView; card.Controls.Add(seriesRules);
+            seriesCancel = Theme.Muted(Lang.T("ap.series.cancel.note"), inner); seriesCancel.Visible = !observedView; card.Controls.Add(seriesCancel);
+            targetNote = Theme.Muted(Lang.T(observedView ? "ap.target.observed" : "ap.target"), inner); card.Controls.Add(targetNote);
+            string target = running ? session.Target : saved.Mo2Root;
+            targetLine = Theme.Line(Lang.T("check.mo2") + ": " + target, Theme.Text, inner); card.Controls.Add(targetLine);
             if ((session == null || !session.Finished) && !Places.DevMode && !File.Exists(Places.Baseline))
             { card.Controls.Add(Theme.Line(Lang.T("ap.formal.prestart"), Theme.Bad, inner)); }
             card.Controls.Add(Theme.Muted(Lang.T("ap.downloads"), inner));
@@ -53,6 +65,11 @@ namespace SkyrimModOps
             FlowLayoutPanel folder = Theme.Row(); folder.Controls.Add(downloads); folder.Controls.Add(browse); card.Controls.Add(folder);
             card.Controls.Add(Theme.Muted(Lang.T("ap.label"), inner));
             card.Controls.Add(Theme.Muted(Path.Combine(Places.Data, "autopilot"), inner));
+            observed = new CheckBox { Text = Lang.T("ap.observed"), AutoSize = true, Checked = false, Enabled = false, ForeColor = Theme.Text, Margin = Ui.Pd(0, 8, 0, 0) };
+            observed.CheckedChanged += delegate { if (Visible) { ApplyObservedView(); UpdateLive(); } };
+            card.Controls.Add(observed);
+            card.Controls.Add(Theme.Muted(Lang.T("ap.observed.idle"), inner));
+            observedWhy = Theme.Line("", Theme.Bad, inner); card.Controls.Add(observedWhy);
             if (session != null)
             { card.Controls.Add(Theme.Muted(session.Label + "\n" + session.RunDir + "\n" + session.SummaryPath, inner)); }
             status = Theme.Line("", Theme.Text, inner); card.Controls.Add(status);
@@ -74,6 +91,12 @@ namespace SkyrimModOps
             Button consent = Theme.Secondary(Lang.T("nav.autonomy")); consent.Click += delegate { if (Visible) { host.ShowPage("autonomy"); } };
             buttons.Controls.Add(start); buttons.Controls.Add(stop); buttons.Controls.Add(cancel); buttons.Controls.Add(clear); buttons.Controls.Add(refresh); buttons.Controls.Add(consent);
             card.Controls.Add(buttons);
+            // The pending launch-restore marker: its guidance shows whenever the marker exists, whatever the last report said; Restore only for a readable marker and an idle launcher.
+            restoreGuidance = Theme.Line("", Theme.Bad, inner); restoreGuidance.Visible = false; card.Controls.Add(restoreGuidance);
+            restore = Theme.Secondary(Lang.T("ap.restoreinstance")); restore.Visible = false;
+            restore.Click += delegate { if (Visible) { host.RestoreInstance(); } };
+            card.Controls.Add(restore);
+            restoreResult = Theme.Muted("", inner); restoreResult.Visible = false; card.Controls.Add(restoreResult);
             if (host.AutopilotRecoveryAvailable)
             {
                 Button recover = Theme.Secondary(Lang.T("ap.recovery"));
@@ -101,8 +124,20 @@ namespace SkyrimModOps
             stop.Enabled = host.AutopilotRunning || host.SeriesWaiting;
             cancel.Enabled = host.HasAutopilotSeries;
             clear.Visible = pending.Pending; clear.Enabled = !host.AutopilotRunning;
-            refresh.Enabled = !checking && !host.AutopilotOccupied;
-            start.Enabled = !checking && !host.AutopilotOccupied && !pending.Pending && AutopilotRun.StartAllowed(policyStatus);
+            refresh.Enabled = !checking && !host.AutopilotOccupied && !starting;
+            string guard = ObservedGuardNow();
+            if (observed.Checked && guard != null && !starting) { observed.Checked = false; }
+            observed.Enabled = guard == null;
+            if (checking || starting) { observed.Enabled = false; }  // frozen for every start: a start in progress never meets a changed checkbox
+            observedWhy.Text = guard == null ? "" : Lang.T("ap.observed.off." + guard);
+            start.Enabled = !checking && !host.AutopilotOccupied && !starting && !pending.Pending && AutopilotRun.StartAllowed(policyStatus) && !host.NewRunsBlocked && (!observed.Checked || guard == null);
+            LaunchRecovery.Marker unused;
+            LaunchRecovery.MarkerKind kind = string.IsNullOrEmpty(dedicatedRoot) || !Path.IsPathRooted(dedicatedRoot) ? LaunchRecovery.MarkerKind.Absent : LaunchRecovery.ReadMarker(dedicatedRoot, out unused);
+            restoreGuidance.Visible = LaunchRecovery.GuidanceVisible(kind);
+            restoreGuidance.Text = (kind == LaunchRecovery.MarkerKind.Unreadable ? Lang.T("ap.restoreinstance.marker.unreadable") + "\n" : "") + AutopilotRun.Guidance("ap.guidance.pending");
+            restore.Visible = LaunchRecovery.ButtonVisible(kind, host.AutopilotOccupied);
+            restoreResult.Text = LaunchRecovery.WithBlock(host.RestoreResultText, host.NewRunsBlockKey);  // a later RECOVERED still shows why new runs stay blocked
+            restoreResult.Visible = restoreResult.Text.Length > 0;
             stopText.Text = host.AutopilotStopMessage + (pending.Pending ? "\n" + Lang.T("ap.pending") + "\n" + (pending.Error ?? "") : "");
             if (host.AutopilotRunning)
             {
@@ -116,55 +151,149 @@ namespace SkyrimModOps
 
         void Refresh(Action<int, Dictionary<string, object>> continuation)
         {
-            if (!Visible || host.AutopilotRunning || checking) { return; }
+            if (!Visible || host.AutopilotRunning || checking) { if (continuation != null) { EndStart(false); } return; }
+            // a refresh that is not the start's own never supersedes a start in progress (it would bump the generation and drop the start's checks); while the host is busy it only says so
+            if (continuation == null && (starting || host.AutopilotOccupied)) { if (!starting) { status.Text = Lang.T("ap.status.busy"); } return; }
             int ticket = ++generation;
-            checking = true; policyStatus = null; start.Enabled = false;
+            checking = true; policyStatus = null; start.Enabled = false; observed.Enabled = false;
             status.Text = Lang.T("state.running");
             host.ReadAutopilotStatus(delegate(int exit, Dictionary<string, object> result) {
-                if (!Visible || ticket != generation) { return; }
-                checking = false; policyStatus = exit == 0 ? result : null;
-                if (exit == AutopilotRun.StatusBusy) { status.Text = Lang.T("ap.status.busy"); UpdateLive(); return; }
-                List<string> lines = new List<string>();
-                lines.Add(AutopilotRun.StartAllowed(policyStatus) ? Lang.T("ap.reason.enabled") : Lang.T("ap.disabled"));
-                Dictionary<string, object> paths = AutopilotRun.Object(policyStatus, "code_paths");
-                foreach (string name in AutopilotRun.RequiredPaths)
+                if (!Visible || ticket != generation) { EndStart(false); return; }
+                try
                 {
-                    Dictionary<string, object> row = AutopilotRun.Object(paths, name);
-                    string reason = row == null ? "STATUS_UNREADABLE" : Json.Str(row, "reason");
-                    object honoured;
-                    bool enabled = row != null && row.TryGetValue("honoured", out honoured) && honoured is bool && (bool)honoured;
-                    lines.Add(name + ": " + Lang.T(enabled ? "autonomy.honoured" : "autonomy.not_honoured") + " (" + reason + ") — " + AutopilotRun.ReasonText(reason));
+                    checking = false; policyStatus = exit == 0 ? result : null;
+                    // a start waiting on this status is told that it is busy, so an observed start never stays "starting"
+                    if (exit == AutopilotRun.StatusBusy && continuation != null) { continuation(exit, policyStatus); }
+                    if (exit == AutopilotRun.StatusBusy) { status.Text = Lang.T("ap.status.busy"); UpdateLive(); return; }
+                    List<string> lines = new List<string>();
+                    lines.Add(AutopilotRun.StartAllowed(policyStatus) ? Lang.T("ap.reason.enabled") : Lang.T("ap.disabled"));
+                    Dictionary<string, object> paths = AutopilotRun.Object(policyStatus, "code_paths");
+                    foreach (string name in AutopilotRun.RequiredPaths)
+                    {
+                        Dictionary<string, object> row = AutopilotRun.Object(paths, name);
+                        string reason = row == null ? "STATUS_UNREADABLE" : Json.Str(row, "reason");
+                        object honoured;
+                        bool enabled = row != null && row.TryGetValue("honoured", out honoured) && honoured is bool && (bool)honoured;
+                        lines.Add(name + ": " + Lang.T(enabled ? "autonomy.honoured" : "autonomy.not_honoured") + " (" + reason + ") — " + AutopilotRun.ReasonText(reason));
+                    }
+                    status.Text = string.Join("\n", lines.ToArray());
+                    try { dedicatedRoot = Settings.Load().AutopilotMo2Root; } catch (Exception) { }  // a settings file that cannot be read keeps the previous root; the start's own checks then refuse
+                    UpdateLive();
+                    if (continuation != null) { continuation(exit, policyStatus); }
+                    else if (AutopilotRun.ObservedHonoured(policyStatus)) { CheckDedicated(dedicatedRoot, null); }
                 }
-                status.Text = string.Join("\n", lines.ToArray());
-                UpdateLive();
-                if (continuation != null) { continuation(exit, policyStatus); }
+                catch (Exception ex) { checking = false; if (!starting) { throw; } FailStart(ex); }
+            });
+        }
+
+        string ObservedGuardNow()
+        {
+            return AutopilotRun.ObservedGuard(policyStatus, dedicatedOk, File.Exists(Places.Baseline), host.AutopilotOccupied, host.HasAutopilotSeries);
+        }
+
+        // Switches the texts and controls that differ between the series view and the single observed run.
+        void ApplyObservedView()
+        {
+            AutopilotRun.Session session = host.AutopilotSession;
+            bool running = (host.AutopilotRunning || host.HasAutopilotSeries) && session != null;
+            bool view = running ? session.ObservedLaunch : starting ? startingSession.ObservedLaunch : observed.Checked;
+            introNote.Text = Lang.T(view ? "ap.intro.observed" : "ap.intro");
+            targetNote.Text = Lang.T(view ? "ap.target.observed" : "ap.target");
+            seriesRules.Visible = !view; seriesCancel.Visible = !view;
+            if (!running) { targetLine.Text = Lang.T("check.mo2") + ": " + (starting ? startingSession.Target : view ? dedicatedRoot : Settings.Load().Mo2Root); }
+            start.Text = Lang.T(view ? "ap.start.observed" : "ap.start");
+        }
+
+        // The dedicated-instance check of the given dedicated root (the saved one for a refresh, the captured target for a start); null means "no usable root, or the check could not run".
+        void CheckDedicated(string root, Action<bool?> continuation)
+        {
+            if (string.IsNullOrEmpty(root) || !Path.IsPathRooted(root) || !Settings.IsMo2(root))
+            { dedicatedOk = null; UpdateLive(); if (continuation != null) { continuation(null); } return; }
+            int ticket = generation;
+            host.ReadDedicatedCheck(root, false, delegate(int exit, byte[] bytes) {
+                if (!Visible || ticket != generation) { EndStart(false); return; }
+                try
+                {
+                    bool? ok = exit == AutopilotRun.StatusBusy ? (bool?)null : exit == 0 && DedicatedMark.CheckPassed(bytes, root);
+                    dedicatedOk = ok;
+                    UpdateLive();
+                    if (continuation != null) { continuation(ok); }
+                }
+                catch (Exception ex) { if (!starting) { throw; } FailStart(ex); }
             });
         }
 
         void Start()
         {
             if (!Visible || host.AutopilotOccupied || checking) { return; }
+            if (host.NewRunsBlocked) { return; }
+            if (starting) { return; }
             object token = host.AutopilotStartToken();
             try
             {
                 // Capture once at the click, then carry the unchanged inputs through the asynchronous status check.
-                string target = Settings.Load().Mo2Root;
+                bool observedRun = observed.Checked;
+                Settings clicked = Settings.Load();
+                string target = observedRun ? clicked.AutopilotMo2Root : clicked.Mo2Root;
                 if (!Path.IsPathRooted(target) || !Settings.IsMo2(target)) { throw new IOException(Lang.T("settings.mo2bad")); }
                 if (!Path.IsPathRooted(downloads.Text) || !Directory.Exists(downloads.Text)) { throw new IOException(Lang.T("ap.downloads.invalid")); }
                 string seven = Environment.GetEnvironmentVariable("MODOPS_7Z_ROOT");
                 if (string.IsNullOrEmpty(seven)) { seven = Path.Combine(Places.Data, "tools", "7zip"); }
                 if (!Directory.Exists(seven)) { throw new IOException(Lang.T("ap.tools")); }
-                AutopilotRun.Session s = AutopilotRun.NewSession(Places.Data, target, downloads.Text, DateTime.UtcNow);
-                s.SeriesSpent = AutopilotRun.Spend.Zero;
+                AutopilotRun.Session s = observedRun ? AutopilotRun.NewObservedSession(Places.Data, target, downloads.Text, DateTime.UtcNow) : AutopilotRun.NewSession(Places.Data, target, downloads.Text, DateTime.UtcNow);
+                if (!observedRun) { s.SeriesSpent = AutopilotRun.Spend.Zero; }
                 if (AutopilotRun.PendingStop(Places.Data).Pending) { throw new IOException(Lang.T("ap.pending")); }
                 if (!AutopilotRun.Fresh(s)) { throw new IOException(Lang.F("qa.folderexists", s.RunDir)); }
+                if (s.ObservedLaunch) { starting = true; startingSession = s; ApplyObservedView(); }
                 Refresh(delegate(int exit, Dictionary<string, object> result) {
                     if (!host.AutopilotTokenValid(token) || exit != 0 || !AutopilotRun.StartAllowed(result) || host.AutopilotOccupied ||
-                        AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s)) { return; }
-                    if (host.StartAutopilot(s)) { host.BeginSeries(token, s); host.ShowPage("autopilot"); }
+                        AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s)) { EndStart(false); return; }
+                    if (!s.ObservedLaunch) { Dispatch(token, s); return; }
+                    // An observed run re-checks the captured dedicated instance and every enable guard here, the saved root once more, and the token once more afterwards.
+                    CheckDedicated(s.Target, delegate(bool? ok) {
+                        if (!host.AutopilotTokenValid(token) || host.NewRunsBlocked || AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s) ||
+                            AutopilotRun.ObservedGuard(result, ok, File.Exists(Places.Baseline), host.AutopilotOccupied, host.HasAutopilotSeries) != null || !SavedRootIs(s.Target)) { EndStart(false); return; }
+                        Dispatch(token, s);
+                    });
                 });
             }
-            catch (Exception ex) { inputError.Text = Lang.T("ap.start.failed") + "\n" + ex.Message; host.Log(inputError.Text); host.ShowLog(); UpdateLive(); }
+            catch (Exception ex) { EndStart(false); inputError.Text = Lang.T("ap.start.failed") + "\n" + ex.Message; host.Log(inputError.Text); host.ShowLog(); UpdateLive(); }
+        }
+
+        // The saved dedicated root is still the folder this click captured. The CLI refuses a mismatch too (P4); this is the first line.
+        static bool SavedRootIs(string target)
+        {
+            try
+            {
+                string saved = Settings.Load().AutopilotMo2Root;
+                return !string.IsNullOrEmpty(saved) && Settings.Relation(saved, target) == 1;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // An exception inside the start chain (a settings file held by another program, say) ends the start with the start-failed text instead of leaving it held.
+        void FailStart(Exception ex)
+        {
+            host.Log(Lang.T("ap.start.failed") + "\n" + ex.Message);
+            if (Visible) { inputError.Text = Lang.T("ap.start.failed") + "\n" + ex.Message; host.ShowLog(); }
+            EndStart(false);
+        }
+
+        // The observed start is over, dispatched or aborted before the launch was requested: the view follows the checkbox and the guards again. An abort says so.
+        void EndStart(bool dispatched)
+        {
+            if (!starting) { return; }
+            starting = false; startingSession = null;
+            if (!dispatched) { host.Log(Lang.T("ap.observed.notstarted")); }
+            if (Visible) { ApplyObservedView(); UpdateLive(); }
+        }
+
+        // A series member opens its series; the single observed run never does.
+        void Dispatch(object token, AutopilotRun.Session s)
+        {
+            bool started = host.StartAutopilot(s);
+            EndStart(started);
+            if (started) { if (!s.ObservedLaunch) { host.BeginSeries(token, s); } host.ShowPage("autopilot"); }
         }
 
         void ShowResult(FlowLayoutPanel flow, int width, AutopilotRun.Session s)
@@ -172,7 +301,7 @@ namespace SkyrimModOps
             int inner = width - Ui.S(40);
             FlowLayoutPanel card = Theme.Card(flow, s.RunId, width);
             Dictionary<string, object> d = s.Outcome;
-            card.Controls.Add(Theme.Line(AutopilotRun.ResultText(s), AutopilotRun.Alarm(d, s.ExitCode) ? Theme.Bad : Theme.Text, inner));
+            card.Controls.Add(Theme.Line(AutopilotRun.ResultText(s), AutopilotRun.Alarm(s) ? Theme.Bad : Theme.Text, inner));
             card.Controls.Add(Theme.Line(AutopilotRun.FormalText(AutopilotRun.FormalStatus(d)), Theme.Text, inner));
             if (d != null)
             {

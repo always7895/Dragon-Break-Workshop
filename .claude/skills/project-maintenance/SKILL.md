@@ -57,6 +57,10 @@ Identical bytes, age, clean `git status` or a missing text reference alone never
 4. Never remove linked worktrees, the shared `.git`, `private-evidence/` or unique evidence with filesystem commands. Prune a worktree only with `git worktree remove` after confirming its branch is pushed and clean.
 5. The owner pre-approves deleting unneeded files (AGENTS.md standing grant). Still list what went, what stayed and why, and how to restore it.
 
+## Owner-only actions
+
+Agents prepare, document and test these but never perform them on a real instance or for the owner: FINAL_ACCEPT, merging to `main`, public release, enabling a code path in `config/autonomy-policy.json`, writing a consent, marking the dedicated MO2 instance, and starting launch recovery (Restore). Tests do them only in synthetic temp folders.
+
 ## Handoff
 
 Rewrite `.pi/HANDOFF.md` instead of appending to it. Keep it under about 60 lines:

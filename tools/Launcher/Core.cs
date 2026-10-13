@@ -56,7 +56,7 @@ namespace SkyrimModOps
             { "ap.stop.retry", new[] { "停止／重試停止要求", "Stop / retry stop request" } },
             { "ap.clear", new[] { "清除停止要求", "Clear stop request" } },
             { "ap.clear.confirm", new[] { "只清除此停止檔案？這也會讓在此視窗以外啟動的 autopilot 通過下一個檢查點繼續執行。", "Clear only this stop file? This also lets any autopilot started outside this window continue past its next check." } },
-            { "ap.close", new[] { "關閉會立即結束執行。若在階段內結束，該執行即為最終狀態 HARD_STOP_INTERRUPTED，絕不接續，並可能留下部分安裝的 -nm- 資料夾及 MO2 的 modops\\new-installs\\.install-new-modlist.lock；之後執行會以 AUTOPILOT_TARGET_LOCKED 延後。請改用「停止」讓執行在檢查點結束。確定要關閉並終止嗎？", "Closing ends the run now. If ended inside a stage, it is final (HARD_STOP_INTERRUPTED, never resumed) and may leave partially installed -nm- folders and the MO2 instance's modops\\new-installs\\.install-new-modlist.lock; later runs DEFER with AUTOPILOT_TARGET_LOCKED. Stop instead lets the run end at a check. Close and terminate?" } },
+            { "ap.close", new[] { "關閉會立即結束執行。若在階段內結束，該執行即為最終狀態 HARD_STOP_INTERRUPTED，絕不接續，並可能留下部分安裝的 -nm- 資料夾及 MO2 的 modops\\new-installs\\.install-new-modlist.lock；之後執行會以 AUTOPILOT_TARGET_LOCKED 延後。請改用「停止」讓執行在檢查點結束。觀察式啟動期間：若此視窗擁有該次啟動，關閉會強制結束 MO2 與 Skyrim，並使獨立 MO2 實例保持封鎖，直到你按下「還原」；關閉還原的或擁有者不明的工作階段既不會強制結束也不會接管它，執行可能繼續，且在它結束之前還原會拒絕執行；若只有此啟動器被強制終止，啟動可能在背景繼續，在它結束之前還原會拒絕執行；關機或當機會留下需要還原的中斷執行。確定要關閉並終止嗎？", "Closing ends the run now. If ended inside a stage, it is final (HARD_STOP_INTERRUPTED, never resumed) and may leave partially installed -nm- folders and the MO2 instance's modops\\new-installs\\.install-new-modlist.lock; later runs DEFER with AUTOPILOT_TARGET_LOCKED. Stop instead lets the run end at a check. During an observed launch: if this window owns the launch, closing kills MO2 and Skyrim and leaves the dedicated MO2 instance blocked until you press Restore; closing a restored or unknown-ownership session neither kills nor adopts it, so the runtime may continue and Restore refuses while it runs; if only this launcher is killed, the launch may continue in the background and Restore refuses until it has ended; a shutdown or crash leaves an interrupted run that needs Restore. Close and terminate?" } },
             { "ap.window", new[] { "已有另一個 Skyrim ModOps 啟動器視窗，不能再啟動。", "Another Skyrim ModOps launcher window is already open; a second cannot start." } },
             { "ap.orphan", new[] { "先前啟動器留下的執行仍在背景。禁止其他工作與清除停止要求；可按停止。每 5 秒檢查一次已記錄的程序，絕不依 PID 終止它。", "A run from an earlier launcher continues in the background. Other work and clearing Stop are blocked; you may request Stop. The recorded process is checked every 5 seconds and is never killed by PID." } },
             { "ap.orphan.unknown", new[] { "先前的自動安裝可能仍在執行或已中斷，無法確認程序身分。請先自行確認沒有 autopilot 執行，再清除啟動器紀錄。", "An earlier automatic install run may still be running or was interrupted; its process identity cannot be confirmed. Check that no autopilot is running before clearing the launcher record." } },
@@ -104,6 +104,55 @@ namespace SkyrimModOps
             { "ap.result.TOOL_MISSING", new[] { "缺少工具：請查看紀錄；若為 7-Zip，請到「工具」執行 ensure-tools。", "Tool missing: see the log; for 7-Zip, run ensure-tools from Tools." } },
             { "ap.result.CAP_REACHED", new[] { "已達上限，未完成。", "Cap reached; not completed." } },
             { "ap.result.AUTONOMY_DISABLED", new[] { "自動化尚未啟用；請查看政策與同意原因。", "Autonomy disabled; inspect the policy and consent reasons." } },
+            { "ap.observed", new[] { "觀察式啟動（只看程式訊號）", "Observed launch (code signals only)" } },
+            { "ap.observed.notstarted", new[] { "觀察式啟動沒有發生：檢查未完成，或設定在啟動前已變更。沒有啟動任何執行。", "The observed start did not happen: a check did not finish, or a setting changed before the launch was requested. No run was started." } },
+            { "ap.observed.idle", new[] { "請讓電腦保持閒置且不要鎖定。啟動前 10 分鐘內的任何輸入都會使本次執行延後，且不會重用已安裝內容。", "Leave the PC idle and unlocked. Any input in the 10 minutes before the launch defers the run, and the install is not reused." } },
+            { "ap.observed.off.BUSY", new[] { "有執行、系列或其他工作進行中時，無法使用觀察式啟動。", "Observed launch is unavailable while a run, a series or another task is active." } },
+            { "ap.observed.off.STATUS", new[] { "無法使用觀察式啟動：讀不到政策狀態。請重新讀取狀態。", "Observed launch is unavailable: the policy status could not be read. Refresh the status." } },
+            { "ap.observed.off.NOT_HONOURED", new[] { "無法使用觀察式啟動：其政策或同意尚未生效（見上方狀態與「自動化同意」頁）。", "Observed launch is unavailable: its policy path or consent is not in effect (see the status above and the Automation consent page)." } },
+            { "ap.observed.off.DEDICATED_UNSET", new[] { "無法使用觀察式啟動：尚未設定獨立 MO2 實例。請到「設定」設定並標記。", "Observed launch is unavailable: no dedicated MO2 instance is set. Set and mark one under Settings." } },
+            { "ap.observed.off.DEDICATED_INVALID", new[] { "無法使用觀察式啟動：獨立 MO2 實例的 dedicated-instance check 失敗（標記缺失或無效、有待處理的還原，或其他檢查項目失敗）。請查看紀錄。", "Observed launch is unavailable: the dedicated MO2 instance failed dedicated-instance check (marker missing or invalid, a restore pending, or another row failed). See the log." } },
+            { "ap.observed.off.BASELINE", new[] { "無法使用觀察式啟動：尚未建立正式存檔基準。請到「設定」建立。", "Observed launch is unavailable: no formal-save baseline exists. Create it under Settings." } },
+            { "ap.start.observed", new[] { "開始一次試用安裝與觀察式啟動", "Start one trial install and observed launch" } },
+            { "ap.intro.observed", new[] { "一次開始只執行一次新的試用安裝與靜態稽核，之後僅在你標記的獨立 MO2 實例中進行一次只看程式訊號的 Skyrim 觀察式啟動。這是單次執行：不是系列，也不會自動重試。不是實機 QA，結果絕不是 PASS。遊戲版本使用工具預設 1.7.104。", "One Start runs ONE new trial install and static audit, then, only in the dedicated MO2 instance you marked, one observed launch of Skyrim for code signals only. It is a single run: never a series, never retried. It is not runtime QA and never ends in PASS. Uses the toolkit's default game version 1.7.104." } },
+            { "ap.target.observed", new[] { "此執行會在下方顯示的獨立 MO2 實例（絕不是你自己的 MO2 實例）新增試用設定檔 <MO2>\\profiles\\<label> -nm-<id>、其模組資料夾與安裝紀錄，然後透過它啟動 Skyrim。啟動正常結束後，會還原該實例自身的 MO2 檔案，並刪除 overwrite、logs、webcache 與 crash dumps 中新增的檔案（新的記錄檔與當機傾印會保留有上限的副本作為證據）；試用設定檔本身不會還原，會保留新的存檔與設定。發生當機、回歸、保護失敗、證據格式錯誤或未知結果時，不還原也不刪除任何檔案，實例會保持封鎖，直到你按下「還原」。SKSE 及其外掛也會在你的 My Games SKSE 資料夾寫入檔案；這些既不檢查也不還原。MO2、Steam 與遊戲可能在工具的預算之外使用網路。執行結束前請勿使用 MO2、Skyrim 或這台電腦。", "The run adds a new trial profile <MO2>\\profiles\\<label> -nm-<id>, its mod folders and installer records to the dedicated MO2 instance shown below (never your own MO2 instance), then launches Skyrim through it. After a clean launch it restores that instance's own MO2 files and deletes new files in overwrite, logs, webcache and crash dumps (bounded copies of new logs and crash dumps are kept as evidence); the trial profile itself is not restored and keeps its new saves and settings. After a crash, a regression, a protection failure, malformed evidence or an unknown outcome nothing is restored or deleted, and the instance stays blocked until you press Restore. SKSE and its plugins also write files in your My Games SKSE folder; those are neither checked nor restored. MO2, Steam and the game may use the network outside the toolkit's budget. Do not use MO2, Skyrim or this PC until the run ends." } },
+            { "ap.dedicated.root", new[] { "觀察式啟動專用的獨立 MO2 實例（autopilot_mo2_root；絕不是你自己的 MO2 實例）", "Dedicated MO2 instance for observed launches (autopilot_mo2_root; never your own MO2 instance)" } },
+            { "ap.dedicated.root.bad", new[] { "獨立 MO2 實例必須是以磁碟機代號開頭的完整資料夾路徑，不能是你自己的 MO2 實例，也不能包含它或位於它之內。", "The dedicated MO2 instance must be a full folder path that starts with a drive letter, is not your own MO2 instance, and neither contains it nor lies inside it." } },
+            { "ap.dedicated.root.busy", new[] { "有指令或自動執行正在進行時，無法變更或清除獨立 MO2 實例；請等它結束後再試。", "The dedicated MO2 instance cannot be changed or cleared while a command or an autopilot run is active; try again after it has ended." } },
+            { "ap.dedicated.root.pending", new[] { "目前的獨立 MO2 實例有待處理的啟動還原標記；請先還原，再變更或清除此設定。", "The current dedicated MO2 instance holds a pending launch-restore marker; restore it before changing or clearing this setting." } },
+            { "ap.dedicated.mark", new[] { "標記為獨立實例", "Mark as dedicated instance" } },
+            { "ap.dedicated.confirm.head", new[] { "要把這個資料夾標記為獨立 MO2 實例嗎？\n{0}\n", "Mark this folder as the dedicated MO2 instance?\n{0}\n" } },
+            { "ap.dedicated.confirm", new[] { "不要在這個實例中遊玩；其中可拋棄試用設定檔的存檔不受正式存檔基準涵蓋（規則 v1）；它會成為唯一的自動啟動目標。", "Never play in this instance; saves of disposable trial profiles here are exempt from formal-save baseline coverage (rule v1); it becomes the only automatic launch target." } },
+            { "ap.dedicated.state.marked", new[] { "已標記為獨立實例。", "Marked as the dedicated instance." } },
+            { "ap.dedicated.state.unmarked", new[] { "尚未標記。", "Not marked." } },
+            { "ap.dedicated.state.pending", new[] { "此實例有待處理的啟動還原標記；請先還原。", "A launch-restore marker is pending in this instance; restore it first." } },
+            { "ap.dedicated.marked", new[] { "已標記獨立 MO2 實例：{0}", "The dedicated MO2 instance is marked: {0}" } },
+            { "ap.dedicated.mark.failed", new[] { "未標記獨立 MO2 實例：{0}", "The dedicated MO2 instance was not marked: {0}" } },
+            { "ap.restoreinstance", new[] { "在啟動中斷後還原獨立 MO2 實例", "Restore the dedicated MO2 instance after an interrupted launch" } },
+            { "ap.restoreinstance.confirm", new[] { "要還原在執行 {0} 的啟動中斷後留下的獨立 MO2 實例嗎？這是由你啟動的回復：它會依該次執行的快照還原實例自身的 MO2 檔案，並在最後移除待處理標記。啟動仍在執行時它會拒絕，也不會更動你的正式存檔。紀錄會寫入 {1}。", "Restore the dedicated MO2 instance after the interrupted launch of run {0}? This is the owner-started rollback: it restores the instance's own MO2 files from that run's snapshot and removes the pending marker last. It refuses while a launch is still running and never touches your formal saves. A record is written to {1}." } },
+            { "ap.restoreinstance.RECOVERED", new[] { "還原完成：指令回報 RECOVERED。", "Restore finished: the command reported RECOVERED." } },
+            { "ap.restoreinstance.HARD_STOP", new[] { "還原已停止（HARD_STOP）：沒有再變更任何內容。請查看原因與紀錄。", "Restore stopped (HARD_STOP): nothing further was changed. Read the reasons and the log." } },
+            { "ap.restoreinstance.DEFER", new[] { "還原已延後：請關閉 MO2、Skyrim 與工具，再按一次「還原」。", "Restore deferred: close MO2, Skyrim and the tools, then press Restore again." } },
+            { "ap.restoreinstance.held", new[] { "還原被拒絕：仍有啟動程序持有還原守衛（較早的啟動器視窗或其他程序留下的執行）。沒有變更任何內容。請在該執行結束後再試。", "Restore refused: a launch process still holds the recovery guard (a run from an earlier launcher window or another process). Nothing was changed. Try again after that runtime has ended." } },
+            { "ap.restoreinstance.ROLLBACK_FAILED", new[] { "還原失敗（ROLLBACK_FAILED）：獨立 MO2 實例可能只還原了一部分，並保持封鎖。請立即查看紀錄。", "Restore failed (ROLLBACK_FAILED): the dedicated MO2 instance may be partly restored and stays blocked. Read the log now." } },
+            { "ap.restoreinstance.usage", new[] { "還原未開始（結束代碼 2）：命令列或獨立實例設定被拒絕。請查看紀錄。", "Restore did not start (exit 2): the command line or the dedicated-instance setting was refused. See the log." } },
+            { "ap.restoreinstance.out", new[] { "還原未開始：存放其紀錄的資料夾被拒絕（{0}）。沒有變更任何內容。", "Restore did not start: the folder for its record was refused ({0}). Nothing was changed." } },
+            { "ap.restoreinstance.unparsed", new[] { "還原結束時的結果無法讀取（結束代碼 {0}）。在還原回報 RECOVERED 之前，實例保持封鎖；在重新啟動啟動器之前，此視窗也會一直封鎖新的執行。請查看紀錄。", "Restore ended with a result that could not be read (exit {0}). The instance stays blocked until a restore reports RECOVERED, and new runs stay blocked in this launcher window until it is restarted. See the log." } },
+            { "ap.restoreinstance.blocked", new[] { "在你檢查過獨立 MO2 實例與正式存檔之前，此視窗已封鎖新的執行；重新啟動啟動器即可解除封鎖。", "New runs are blocked in this launcher window until you have checked the dedicated MO2 instance and the formal saves; restarting the launcher clears the block." } },
+            { "ap.restoreinstance.formalstop", new[] { "還原已停止（HARD_STOP），並回報了正式存檔的狀況：獨立 MO2 實例可能已有部分變更。請查看原因與紀錄。", "Restore stopped (HARD_STOP) with a formal-save fact: the dedicated MO2 instance may be partly changed. Read the reasons and the log." } },
+            { "ap.restoreinstance.formal", new[] { "在你檢查過正式存檔並重新啟動啟動器之前，此視窗已停用新的執行。", "New runs are disabled in this window until you have checked the formal saves and restarted the launcher." } },
+            { "ap.restoreinstance.marker.unreadable", new[] { "launch-restore-pending.json 存在但無法讀取，因此不提供「還原」。請自行檢查獨立 MO2 實例。", "launch-restore-pending.json exists but cannot be read, so Restore is not offered. Inspect the dedicated MO2 instance by hand." } },
+            { "ap.guidance.pending", new[] { "launch-restore-pending.json 存在：請勿清除鎖定；請先執行「還原獨立 MO2 實例」。", "launch-restore-pending.json exists: do not clear the lock; run Restore the dedicated MO2 instance first." } },
+            { "ap.guidance.unknown", new[] { "launch-restore-pending.json 可能存在：若存在，請勿清除鎖定；請先執行「還原獨立 MO2 實例」。", "launch-restore-pending.json may exist: if it does, do not clear the lock; run Restore the dedicated MO2 instance first." } },
+            { "ap.guidance.notverified", new[] { "待處理啟動標記已移除，但還原後的實例未能驗證：開始下一次執行前請先檢查獨立 MO2 實例。", "The pending-launch marker was removed but the restored instance did not verify: inspect the dedicated MO2 instance before another run." } },
+            { "ap.guidance.next", new[] { "獨立 MO2 實例已還原，其待處理標記已移除。中斷的執行維持最終狀態。還原從不清除鎖定：若 modops/new-installs/.install-new-modlist.lock 仍然存在，請在確認沒有 autopilot 或安裝程式在執行後自行清除。新的執行需要新的執行資料夾與新的試用標籤。", "The dedicated MO2 instance is restored and its pending marker is removed. The interrupted run stays final. Recovery never clears a lock: if modops/new-installs/.install-new-modlist.lock still exists, clear it yourself only after confirming that no autopilot or installer is running. A new run needs a new run directory and a new trial label." } },
+            { "ap.guidance.formal", new[] { "獨立 MO2 實例已還原，其待處理標記已移除，但事後正式存檔已變更或無法驗證。在你檢查過正式存檔之前，請勿開始新的執行，也不要變更 MO2 或遊戲中的任何內容。", "The dedicated MO2 instance is restored and its pending marker is removed, but the formal saves changed or could not be verified afterwards. Start no new run and change nothing in MO2 or the game until the owner has checked the formal saves." } },
+            { "ap.runtime", new[] { "執行期：{0}（{1}）", "Runtime: {0} ({1})" } },
+            { "ap.defer.notlaunched", new[] { "試用設定檔已安裝並稽核，但沒有啟動遊戲。這不是 PASS。重新開始會建立新的安裝。", "The trial was installed and audited but not launched. This is not PASS. A new Start creates a new installation." } },
+            { "ap.defer.interfered", new[] { "試用設定檔已啟動；因為記錄到擁有者干擾，觀察被延後。這不是 PASS。重新開始會建立新的安裝。", "The trial was launched; observation was deferred because owner interference was recorded. This is not PASS. A new Start creates a new installation." } },
+            { "ap.defer.unknown", new[] { "無法確定是否已啟動 Skyrim。這不是 PASS；請先查看 REPORT.md 再重新開始。", "Whether Skyrim was launched is unknown. This is not PASS; read REPORT.md before starting again." } },
+            { "ap.restore.generic", new[] { "獨立 MO2 實例可能仍保留這次啟動的變更。請勿開始其他執行；若下方出現「還原獨立 MO2 實例」，請使用它。", "The dedicated MO2 instance may still hold this launch's changes. Start no other run; use Restore the dedicated MO2 instance, below, if it is offered." } },
+            { "ap.summary.unreadable", new[] { "沒有可讀取的機器結果；觀察式啟動的摘要無法使用。這不是結果，請查看 REPORT.md 與紀錄。", "No readable machine result; the observed launch's summary is unusable. This is not a result; see REPORT.md and the log." } },
             { "autonomy.intro", new[] { "所有自動化功能預設停用；同意不等於啟用。autopilot 的同意也涵蓋 automated_review。擁有者已核准自動化修正案；每個功能仍須擁有者在政策中啟用。", "All autonomy paths ship disabled; consent is not enablement. The autopilot consent also covers automated_review. The owner approved the autonomy amendment; each path still needs the owner to enable it in the policy." } },
             { "autonomy.save", new[] { "儲存同意", "Save consent" } },
             { "autonomy.withdraw", new[] { "全部撤回", "Withdraw all" } },
@@ -303,6 +352,20 @@ namespace SkyrimModOps
             return Text.TryGetValue(key, out pair) ? pair[English ? 1 : 0] : key;
         }
 
+        // The English text whatever language is on (an exact comparison with a fixed English line the toolkit prints).
+        public static string En(string key)
+        {
+            string[] pair;
+            return Text.TryGetValue(key, out pair) ? pair[1] : key;
+        }
+
+        // The zh-TW text whatever language is on (the other half of En: a stored result text of either language can be recognised).
+        public static string Zh(string key)
+        {
+            string[] pair;
+            return Text.TryGetValue(key, out pair) ? pair[0] : key;
+        }
+
         public static string Both(string key)
         {
             string[] pair;
@@ -349,6 +412,14 @@ namespace SkyrimModOps
             }
         }
         public static string Evidence { get { return DevMode ? Path.Combine(Root, "private-evidence") : Path.Combine(Data, "evidence"); } }
+        // Where a launch-recovery record goes. The CLI refuses any folder inside %LOCALAPPDATA%\SkyrimModOps or %APPDATA%\SkyrimModOps, so the installed
+        // folder is a sibling of Data, not inside it; a checkout keeps it beside its other evidence (only private-evidence\project-final is protected there).
+        public static string RecoveryRoot { get { return RecoveryRootFor(DevMode, Evidence, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)); } }
+
+        public static string RecoveryRootFor(bool devMode, string evidence, string localAppData)
+        {
+            return devMode ? Path.Combine(evidence, "launch-recovery") : Path.Combine(localAppData, "SkyrimModOps-LaunchRecovery");
+        }
 
         public static string FindCheckout()
         {
@@ -374,7 +445,7 @@ namespace SkyrimModOps
         static readonly Dictionary<string, string> Translations = new Dictionary<string, string>(StringComparer.Ordinal) {
             { "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d", "我允許 Skyrim-ModOps 不逐步詢問，僅在新建的可拋棄試用設定檔中執行自動流程（自動政策候選審查、規劃、取得、安裝與稽核）。取得來源僅限位元組符合已公布 SHA256 的 GitHub 檔案，或已下載、或可由我的 Premium 帳號透過其 API 金鑰下載的 Nexus 檔案；Nexus 檔案使用前會隔離、透過 Nexus 核對規劃的模組與檔案身分（這是身分檢查，不是密碼學完整性證明），並計算雜湊。自動審查不宣稱人工審查或實測品質。絕不更動正式設定檔或存檔、不升格、不合併、不發行，也不輸入憑證。" },
             { "c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e", "我允許 Skyrim-ModOps 在設定的請求次數與位元組上限內，為尋找候選及確認權利而擷取公開作者頁面與 API 事實（GitHub、Nexus），不逐次詢問。絕不登入、解決驗證挑戰或購買任何項目。" },
-            { "e6d118391832c90444e31b7ab8ad02168263f0cb0d9e9043c6e06b979817594e", "我允許 Skyrim-ModOps 不逐次詢問，僅透過 Mod Organizer 2 的可拋棄試用設定檔啟動 Skyrim 進行自動實機檢查。絕不啟動正式設定檔或碰觸正式存檔；我使用 Skyrim 或 MO2 時一律等待。" },
+            { "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1", "我允許 Skyrim-ModOps 不逐次詢問，透過 Mod Organizer 2 啟動 Skyrim 進行自動程式訊號檢查；僅限其自動流程建立的可拋棄試用設定檔，且僅限我為此標記的獨立 MO2 實例，絕不在我自己的 MO2 實例或正式設定檔上啟動。每次啟動前後都會重新計算正式存檔雜湊，絕不更動正式存檔。我正在使用電腦、Skyrim 或 MO2、工作階段已鎖定，或 Steam 未執行時，不會開始啟動；該次執行改為延後結束、不重用已安裝內容，也絕不啟動 Steam。遊戲啟動後會在桌面前景執行約兩分鐘，不擷取畫面；啟動期間開啟的 Steam 程序會隨遊戲一併關閉。每次啟動前會複製標記實例中 MO2 或遊戲可能變更的 MO2 自身檔案（例如 ModOrganizer.ini 與記錄檔）；僅在啟動正常結束時，才會在結束後還原這些檔案，並刪除 overwrite、logs、webcache 與 crash dumps 中新增的檔案，新的記錄檔與當機傾印會保留有上限的副本作為證據。若發生當機、回歸、保護失敗、證據格式錯誤或未知結果，則不還原也不刪除任何檔案、保留證據，標記實例會保持封鎖，直到我執行還原。不會還原被啟動的試用設定檔，它會保留新的存檔與設定；每次啟動時 MO2 與遊戲都會改寫其清單與 INI 檔。標記實例中可拋棄試用設定檔的存檔不受我的正式存檔基準保護（豁免規則 v1，SHA256 230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6）。每次啟動時，SKSE 及其外掛也會在我的 My Games SKSE 資料夾中寫入檔案（例如記錄檔與資料），其變更不受檢查也不會被還原；每次嘗試啟動後，自該次嘗試開始以來寫入該資料夾最上層的檔案（即使是我自己啟動的遊戲所寫入）會保留有上限的副本作為證據。不會還原標記實例以外的檔案：若啟動變更了 My Games 中的 Skyrim INI、Mod Organizer 登錄設定或 MO2 應用程式資料，會停止並交由我處理。若還原失敗或中斷（包括啟動器擁有該次啟動時我確認關閉啟動器（這會強制結束 MO2 與 Skyrim；關閉還原的或擁有者不明的工作階段既不會強制結束也不會接管它），或電腦關機或當機），標記實例會保持封鎖，直到我執行還原。若只有啟動器被強制終止，啟動可能在背景繼續，在它結束之前還原會拒絕執行。MO2、Steam 與遊戲可能在工具的網路預算之外使用網路。只回報程式訊號，絕不回報 PASS。" },
             { "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e", "我允許 Skyrim-ModOps 僅將通過固定規則檢查的機器翻譯加入可拋棄試用設定檔，並標示 QUALITY_UNVERIFIED。這些翻譯未經語言審校。" }
         };
 
@@ -620,7 +691,7 @@ namespace SkyrimModOps
     // Machine settings: the same keys and file tools/modops.py reads (a JSON object of strings, UTF-8).
     public class Settings
     {
-        public string Mo2Root = "", GameData = "", BackupDir = "", DeciderDir = "";
+        public string Mo2Root = "", GameData = "", BackupDir = "", DeciderDir = "", AutopilotMo2Root = "";
         public bool Invalid;  // the file exists but is not a UTF-8 JSON object of strings; every command would refuse it
 
         public static Settings Load()
@@ -631,20 +702,113 @@ namespace SkyrimModOps
             if (d == null) { s.Invalid = true; return s; }
             s.Mo2Root = Json.Str(d, "mo2_root"); s.GameData = Json.Str(d, "game_data");
             s.BackupDir = Json.Str(d, "backup_dir"); s.DeciderDir = Json.Str(d, "decider_dir");
+            s.AutopilotMo2Root = Json.Str(d, "autopilot_mo2_root");
             return s;
         }
 
-        public void Save()
+        public void Save() { Save(false); }
+
+        // A save that would leave the dedicated instance equal to, inside or around the real one, or that would orphan a pending launch-restore marker,
+        // throws InvalidOperationException whose message is the code (ABSOLUTE, EQUAL, NESTED, CONTAINS, PENDING_MARKER, BUSY) before anything is written.
+        // busy: the host is occupied (a command or an autopilot run is active). While it is, the dedicated root can neither change nor be cleared: an observed
+        // run may be about to write its pending marker there, and Restore reads the saved root. Any exception of the path code is ABSOLUTE, never another type.
+        public void Save(bool busy)
         {
+            string dedicated = AutopilotMo2Root ?? "";
+            string problem = AutopilotRootProblem(Mo2Root, dedicated);
+            if (problem != null) { throw new InvalidOperationException(problem); }
             // other keys survive only when they are strings, so the written file is always one every reader accepts
             Dictionary<string, object> d = new Dictionary<string, object>();
             Dictionary<string, object> old = Json.ReadStringObject(Places.SettingsFile);
             if (old != null) { foreach (KeyValuePair<string, object> kv in old) { if (kv.Value is string) { d[kv.Key] = kv.Value; } } }
-            d["mo2_root"] = Mo2Root; d["game_data"] = GameData; d["backup_dir"] = BackupDir; d["decider_dir"] = DeciderDir;
+            string previous = old == null ? "" : Json.Str(old, "autopilot_mo2_root");
+            try
+            {
+                if (busy && RootMoves(previous, dedicated)) { throw new InvalidOperationException("BUSY"); }
+                if (previous.Length > 0 && (dedicated.Length == 0 || Relation(previous, dedicated) != 1) && HoldsPendingMarker(previous)) { throw new InvalidOperationException("PENDING_MARKER"); }
+            }
+            catch (InvalidOperationException) { throw; }
+            catch (Exception) { throw new InvalidOperationException("ABSOLUTE"); }
+            d["mo2_root"] = Mo2Root; d["game_data"] = GameData; d["backup_dir"] = BackupDir; d["decider_dir"] = DeciderDir; d["autopilot_mo2_root"] = dedicated;
             List<string> empty = new List<string>();
             foreach (KeyValuePair<string, object> kv in d) { if (kv.Value is string && ((string)kv.Value).Length == 0) { empty.Add(kv.Key); } }
             foreach (string k in empty) { d.Remove(k); }
             Json.WriteObject(Places.SettingsFile, d);
+        }
+
+        static string[] Components(string path)
+        {
+            return Path.GetFullPath(path).Replace('/', '\\').Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        // How two folders relate, component-wise (never a string-prefix test): 0 apart, 1 the same folder, 2 a lies inside b, 3 a contains b.
+        // An empty or unusable path is "apart" only for the caller that tests emptiness first; here it throws, so nothing is silently accepted.
+        public static int Relation(string a, string b)
+        {
+            string[] x = Components(a), y = Components(b);
+            int common = 0;
+            while (common < x.Length && common < y.Length && string.Equals(x[common], y[common], StringComparison.OrdinalIgnoreCase)) { common++; }
+            if (common < x.Length && common < y.Length) { return 0; }
+            return x.Length == y.Length ? 1 : x.Length > y.Length ? 2 : 3;
+        }
+
+        public static bool Overlaps(string a, string b) { return Relation(a, b) != 0; }
+
+        // true when saving `next` over `previous` changes or clears the dedicated root (the same folder in another spelling is no change)
+        static bool RootMoves(string previous, string next)
+        {
+            if (previous.Length == 0 && next.Length == 0) { return false; }
+            return previous.Length == 0 || next.Length == 0 || Relation(previous, next) != 1;
+        }
+
+        // A full local drive path: a drive letter, ':' and a separator, and nothing the Windows path code refuses (a quote, a second ':', an over-long path).
+        // A relative path, a drive-relative D:x, a root-relative \x, a UNC or network share and a quoted path never qualify. Never throws.
+        static bool FullLocalPath(string path)
+        {
+            try
+            {
+                Path.GetFullPath(path);
+                if (path.Length < 3 || path.IndexOf(':', 2) >= 0) { return false; }
+                bool letter = (path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z');
+                if (!letter || path[1] != ':' || (path[2] != '\\' && path[2] != '/')) { return false; }
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // null when the dedicated root is acceptable (an empty value means unset), else ABSOLUTE (anything but a full local drive path, or a path the path code
+        // refuses), EQUAL, NESTED or CONTAINS. The CLI's file-identity check stays the authority; this is the first line.
+        public static string AutopilotRootProblem(string mo2Root, string autopilotRoot)
+        {
+            if (string.IsNullOrEmpty(autopilotRoot)) { return null; }
+            if (!FullLocalPath(autopilotRoot)) { return "ABSOLUTE"; }
+            if (string.IsNullOrEmpty(mo2Root)) { return null; }
+            int relation;
+            try { relation = Relation(autopilotRoot, mo2Root); } catch (Exception) { return "ABSOLUTE"; }
+            return relation == 0 ? null : relation == 1 ? "EQUAL" : relation == 2 ? "NESTED" : "CONTAINS";
+        }
+
+        // Any entry at the path counts, whatever its kind; an entry that cannot be inspected counts too (like Python's launch_restore_pending).
+        static bool EntryPresent(string path)
+        {
+            try { File.GetAttributes(path); return true; }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            catch (Exception) { return true; }
+        }
+
+        public static bool HoldsPendingMarker(string dir) { return EntryPresent(Path.Combine(dir, "modops", "launch-restore-pending.json")); }
+
+        public static bool HoldsMarker(string dir)
+        {
+            return EntryPresent(Path.Combine(dir, "modops", "dedicated-instance.json")) || HoldsPendingMarker(dir);
+        }
+
+        // A folder that DetectMo2 and AutoConfigure must never offer as the user's own MO2: the dedicated root itself, or any folder holding a marker.
+        public static bool Excluded(string dir, string autopilotRoot)
+        {
+            if (!string.IsNullOrEmpty(autopilotRoot) && Path.IsPathRooted(autopilotRoot) && Relation(dir, autopilotRoot) == 1) { return true; }
+            return HoldsMarker(dir);
         }
 
         public static bool IsMo2(string dir)
@@ -656,6 +820,7 @@ namespace SkyrimModOps
         public static List<string> DetectMo2()
         {
             List<string> found = new List<string>();
+            string dedicated = Load().AutopilotMo2Root;
             foreach (RegistryKey hive in new[] { Registry.CurrentUser, Registry.ClassesRoot })
             {
                 string sub = hive == Registry.CurrentUser ? @"Software\Classes\nxm\shell\open\command" : @"nxm\shell\open\command";
@@ -663,19 +828,19 @@ namespace SkyrimModOps
                 {
                     string cmd = k == null ? null : k.GetValue(null) as string;
                     string exe = FirstQuoted(cmd);
-                    if (exe != null) { AddIf(found, Path.GetDirectoryName(exe)); }
+                    if (exe != null) { AddIf(found, Path.GetDirectoryName(exe), dedicated); }
                 }
             }
             foreach (Process p in Process.GetProcessesByName("ModOrganizer"))
             {
-                try { AddIf(found, Path.GetDirectoryName(p.MainModule.FileName)); } catch (Exception) { }
+                try { AddIf(found, Path.GetDirectoryName(p.MainModule.FileName), dedicated); } catch (Exception) { }
             }
             return found;
         }
 
-        static void AddIf(List<string> list, string dir)
+        static void AddIf(List<string> list, string dir, string dedicated)
         {
-            if (IsMo2(dir) && !list.Exists(x => string.Equals(x, dir, StringComparison.OrdinalIgnoreCase))) { list.Add(dir); }
+            if (IsMo2(dir) && !Excluded(dir, dedicated) && !list.Exists(x => string.Equals(x, dir, StringComparison.OrdinalIgnoreCase))) { list.Add(dir); }
         }
 
         static string FirstQuoted(string cmd)
@@ -1259,10 +1424,12 @@ namespace SkyrimModOps
         // A crash in that small interval is ambiguous and blocks all starts, rather than losing ownership.
         public static Dictionary<string, object> AutopilotRecord(AutopilotRun.Session s, int pid, DateTime created)
         {
-            return new Dictionary<string, object> { { "run_id", s.RunId }, { "pid", pid },
+            Dictionary<string, object> record = new Dictionary<string, object> { { "run_id", s.RunId }, { "pid", pid },
                 { "created_utc", created.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture) },
                 { "started_utc", s.StartedUtc.ToString("o", CultureInfo.InvariantCulture) },
                 { "label", s.Label }, { "target", s.Target }, { "downloads", s.Downloads }, { "summary_absent", s.SummaryAbsent } };
+            if (s.ObservedLaunch) { record["observed_launch"] = true; }  // written only for an observed run, so every other record keeps its bytes
+            return record;
         }
 
         public static AutopilotRun.Session AutopilotSession(Dictionary<string, object> record, string dataRoot)
@@ -1274,7 +1441,14 @@ namespace SkyrimModOps
                 || started.Kind != DateTimeKind.Utc) { throw new InvalidDataException("Invalid saved start time."); }
             object absent;
             if (!record.TryGetValue("summary_absent", out absent) || !(absent is bool) || !(bool)absent) { throw new InvalidDataException("Unbound summary destination."); }
-            return new AutopilotRun.Session { RunId = id, RunDir = Path.Combine(dataRoot, "autopilot", id),
+            object observed;
+            bool observedLaunch = false;  // a missing key means false; a present key must be a real bool
+            if (record.TryGetValue("observed_launch", out observed))
+            {
+                if (!(observed is bool)) { throw new InvalidDataException("Invalid saved observed-launch flag."); }
+                observedLaunch = (bool)observed;
+            }
+            return new AutopilotRun.Session { ObservedLaunch = observedLaunch, RunId = id, RunDir = Path.Combine(dataRoot, "autopilot", id),
                 SummaryPath = Path.Combine(dataRoot, "autopilot", id + ".summary.json"), StartedUtc = started,
                 Label = Json.Str(record, "label"), Target = Json.Str(record, "target"), Downloads = Json.Str(record, "downloads"),
                 SummaryAbsent = true, Orphan = true };

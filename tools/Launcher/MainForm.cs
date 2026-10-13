@@ -82,6 +82,10 @@ namespace SkyrimModOps
         internal string AutopilotOrphanText { get { return Lang.T(autopilotOrphanUnknown ? "ap.orphan.unknown" : "ap.orphan"); } }
         internal AutopilotRun.Session AutopilotSession { get { return autopilotSession == null ? null : autopilotSession.Snapshot(); } }
         internal string AutopilotStopMessage { get; private set; }
+        // The last Restore result (shown on the page) and the in-window block of Start after a recovery that ended on a formal-save fact (RECOVERY_FORMAL_ACTION).
+        internal string RestoreResultText { get; private set; }
+        internal bool NewRunsBlocked { get; private set; }
+        internal string NewRunsBlockKey { get; private set; }  // the block text that holds for this launcher window (the formal-save sentence outranks the general one); never cleared
         sealed class AutopilotStartTicket
         {
             public readonly object Epoch;
@@ -381,7 +385,7 @@ namespace SkyrimModOps
             // The children read exactly the settings this window shows: inherited path overrides would silently point them
             // elsewhere (review 2026-09-28).
             foreach (string name in new[] { "MODOPS_MO2_ROOT", "MODOPS_GAME_DATA", "MODOPS_BACKUP_DIR", "MODOPS_DECIDER_DIR", "MODOPS_DECIDER_PYTHON",
-                                            "MODOPS_DECIDER_VISION", "MODOPS_LOCAL_SETTINGS", "MODOPS_RULES", "MODOPS_EVIDENCE" })
+                                            "MODOPS_DECIDER_VISION", "MODOPS_LOCAL_SETTINGS", "MODOPS_RULES", "MODOPS_EVIDENCE", "MODOPS_AUTOPILOT_MO2_ROOT" })
             {
                 psi.EnvironmentVariables.Remove(name);
             }
@@ -416,6 +420,25 @@ namespace SkyrimModOps
             if (Places.Root == null) { Log("toolkit: " + Lang.T("notfound")); ShowLog(); return false; }
             // open-downloads hands the pages to a browser it may have started; everything else ends with its command
             return RunProcess(python, "-B tools\\modops.py " + args, "python tools\\modops.py " + args, onExit, args.StartsWith("open-downloads"));
+        }
+
+        // The same command as RunModops, with a copy of its stdout and stderr lines for the caller (the lines still go to the log).
+        internal bool RunModopsTapped(string args, LineTaps taps, Action<int> onExit)
+        {
+            if (python == null) { Log(Lang.T("check.python") + "：" + Lang.T("notfound")); ShowLog(); return false; }
+            if (Settings.Load().Invalid) { Log(Lang.T("settings.invalid") + Places.SettingsFile); ShowLog(); return false; }
+            if (Places.Root == null) { Log("toolkit: " + Lang.T("notfound")); ShowLog(); return false; }
+            return RunProcess(python, "-B tools\\modops.py " + args, "python tools\\modops.py " + args, onExit, false, null, null, null, false, taps);
+        }
+
+        internal sealed class LineTaps
+        {
+            public Action<string> Out, Err;
+        }
+
+        Action<string> Tap(Action<string> tap)
+        {
+            return tap == null ? (Action<string>)Log : delegate(string line) { Log(line); tap(line); };
         }
 
         bool RunProcess(string exe, string args, string shown, Action<int> onExit)
@@ -474,7 +497,7 @@ namespace SkyrimModOps
         }
 
         bool RunProcess(string exe, string args, string shown, Action<int> onExit, bool keepAfterSuccess, Dictionary<string, string> pinned,
-                        object owner, Action<OwnedRunResult> onDone, bool killOnClose)
+                        object owner, Action<OwnedRunResult> onDone, bool killOnClose, LineTaps taps = null)
         {
             object ticket = null;
             lock (gate)
@@ -529,7 +552,7 @@ namespace SkyrimModOps
                     }
                     // The exit comes from the process handle, not from the end of its output: a descendant that inherited the pipes
                     // keeps them open (review 2026-09-28). Cleanup below ends such descendants, which closes the pipes.
-                    Thread outPump = ChildProcess.Pump(p.Output, Log), errPump = ChildProcess.Pump(p.Error, Log);
+                    Thread outPump = ChildProcess.Pump(p.Output, Tap(taps == null ? null : taps.Out)), errPump = ChildProcess.Pump(p.Error, Tap(taps == null ? null : taps.Err));
                     try { code = p.WaitForExit(); childExited = p.HasExited; }
                     finally { if (!isAutopilot || childExited) { p.Dispose(); } }
                     pumps = new[] { outPump, errPump };
@@ -678,6 +701,100 @@ namespace SkyrimModOps
             catch (Exception ex) { remove(); Log(ex.Message); done(-1, null); }
         }
 
+        // Runs `dedicated-instance check` on the dedicated root with a fresh temp --json file and hands over the CLI's exit and the file's bytes (null when unreadable).
+        // exit is AutopilotRun.StatusBusy while another task runs. The file is deleted either way.
+        internal void ReadDedicatedCheck(string root, bool forMark, Action<int, byte[]> done)
+        {
+            if (Occupied) { done(AutopilotRun.StatusBusy, null); return; }
+            string file = Path.Combine(Path.GetTempPath(), "modops-dedicated-" + Guid.NewGuid().ToString("N") + ".json");
+            Action remove = delegate { try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { } };
+            try
+            {
+                bool dispatched = RunModops("dedicated-instance check --target " + Quote(root) + (forMark ? " --for-mark" : "") + " --json " + Quote(file), delegate(int exit) {
+                    byte[] bytes = null;
+                    try { bytes = AutopilotRun.ReadPlain(file, DedicatedMark.CheckLimit); }
+                    catch (Exception ex) { Log(ex.Message); }
+                    finally { remove(); }
+                    done(exit, bytes);
+                });
+                if (!dispatched) { remove(); done(AutopilotRun.StatusBusy, null); }
+            }
+            catch (Exception ex) { remove(); Log(ex.Message); done(-1, null); }
+        }
+
+        void MarkFailed(string problem)
+        {
+            string text = Lang.F("ap.dedicated.mark.failed", problem);
+            Log(text); SetState(text); ShowLog();
+            if (page == "settings") { ShowPage("settings"); }
+        }
+
+        // "Mark as dedicated instance". The marker is written here and nowhere else, only after the YesNo (default No), and it must pass the CLI's own check afterwards.
+        internal void MarkDedicated()
+        {
+            if (Occupied) { Log(Lang.T("busy")); ShowLog(); return; }
+            Settings saved = Settings.Load();
+            string root = saved.AutopilotMo2Root;
+            if (saved.Invalid || string.IsNullOrEmpty(root) || !Path.IsPathRooted(root) || !Settings.IsMo2(root) || Settings.AutopilotRootProblem(saved.Mo2Root, root) != null)
+            { MarkFailed(Lang.T("ap.dedicated.root.bad")); return; }
+            ReadDedicatedCheck(root, true, delegate(int exit, byte[] bytes) {
+                byte[] marker = null;
+                string problem = bytes == null ? "CHECK_UNREADABLE" : DedicatedMark.ParseCheck(bytes, root, out marker);
+                if (problem != null) { MarkFailed(problem); return; }
+                if (MessageBox.Show(this, Lang.F("ap.dedicated.confirm.head", root) + Lang.T("ap.dedicated.confirm"), Lang.T("nav.settings"), MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }
+                if (Occupied) { MarkFailed(Lang.T("busy")); return; }
+                try { DedicatedMark.WriteMarker(root, marker); }
+                catch (Exception ex) { MarkFailed(ex.Message); return; }
+                ReadDedicatedCheck(root, false, delegate(int exitAfter, byte[] after) {
+                    if (exitAfter == 0 && DedicatedMark.CheckPassed(after, root))
+                    {
+                        string text = Lang.F("ap.dedicated.marked", root);
+                        Log(text); SetState(text);
+                        if (page == "settings") { ShowPage("settings"); }
+                        return;
+                    }
+                    DedicatedMark.RemoveOwn(root, marker);
+                    MarkFailed("dedicated-instance check (exit " + exitAfter + ")");
+                });
+            });
+        }
+
+        // The owner-started rollback of a dead observed launch (S5a-3b). The marker names the dead run; the CLI decides everything else, a live holder included.
+        internal LaunchRecovery.MarkerKind RestoreMarker(out LaunchRecovery.Marker marker)
+        {
+            marker = null;
+            string root = Settings.Load().AutopilotMo2Root;
+            return string.IsNullOrEmpty(root) || !Path.IsPathRooted(root) ? LaunchRecovery.MarkerKind.Absent : LaunchRecovery.ReadMarker(root, out marker);
+        }
+
+        internal void RestoreInstance()
+        {
+            if (Occupied) { Log(Lang.T("busy")); ShowLog(); return; }
+            Settings saved = Settings.Load();
+            LaunchRecovery.Marker marker;
+            if (RestoreMarker(out marker) != LaunchRecovery.MarkerKind.Present) { return; }
+            string outDir = LaunchRecovery.NewOutFolder(Places.RecoveryRoot, marker.RunId, DateTime.UtcNow);
+            string refusal = LaunchRecovery.OutProblem(outDir, marker.RunDir, new[] { saved.AutopilotMo2Root, saved.Mo2Root, Places.Data, Places.Config });
+            if (refusal != null) { Log(Lang.F("ap.restoreinstance.out", refusal)); ShowLog(); return; }
+            if (MessageBox.Show(this, Lang.F("ap.restoreinstance.confirm", marker.RunId, outDir), Lang.T("nav.autopilot"), MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }
+            List<string> outLines = new List<string>(), errLines = new List<string>();
+            LineTaps taps = new LineTaps { Out = delegate(string line) { lock (outLines) { outLines.Add(line); } }, Err = delegate(string line) { lock (errLines) { errLines.Add(line); } } };
+            bool started = RunModopsTapped(LaunchRecovery.Arguments(marker.RunDir, outDir), taps, delegate(int exit) {
+                LaunchRecovery.Result result;
+                lock (outLines) { lock (errLines) { result = LaunchRecovery.Parse(outLines.ToArray(), errLines.ToArray(), exit); } }
+                string text = LaunchRecovery.Text(result);
+                RestoreResultText = text;
+                if (LaunchRecovery.BlocksNewRuns(result)) { NewRunsBlocked = true; }
+                NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, LaunchRecovery.BlockKey(result));
+                Log(text); SetState(text);
+                if (LaunchRecovery.NeedsAlarm(result)) { ShowLog(); MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
+                if (page == "autopilot") { ShowPage("autopilot"); }
+            });
+            if (!started) { Log(Lang.T("busy")); }
+        }
+
         public bool StartAutopilot(AutopilotRun.Session s)
         {
             if (Occupied || AutopilotRun.PendingStop(Places.Data).Pending) { Log(Lang.T("busy")); return false; }
@@ -754,6 +871,7 @@ namespace SkyrimModOps
             }
             Dictionary<string, object> result = autopilotSession == null ? null : autopilotSession.Outcome;
             bool alarm = AutopilotRun.Alarm(result, code);
+            alarm = alarm || AutopilotRun.ObservedNoSummary(autopilotSession, code);
             if ((code != 0 && code != 3 && code != 4) || alarm) { repeatTimer.Stop(); }
             bool stateSaved = false;
             try { state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true; }

@@ -204,6 +204,18 @@ namespace SkyrimModOps
             });
             TextBox backup = PathRow(paths, width, Lang.T("settings.backup"), s.BackupDir.Length > 0 ? s.BackupDir : Settings.DefaultBackup(), null);
             TextBox decider = PathRow(paths, width, Lang.T("settings.decider"), s.DeciderDir, null);
+            // The dedicated MO2 instance of the observed launch. The mark button acts on the SAVED value, because tools/modops.py reads the saved file.
+            TextBox dedicated = PathRow(paths, width, Lang.T("ap.dedicated.root"), s.AutopilotMo2Root, null);
+            string saved = s.AutopilotMo2Root;
+            string markState = saved.Length == 0 || !Path.IsPathRooted(saved) ? "" : Settings.HoldsPendingMarker(saved) ? "ap.dedicated.state.pending" :
+                File.Exists(DedicatedMark.MarkerPath(saved)) ? "ap.dedicated.state.marked" : "ap.dedicated.state.unmarked";
+            FlowLayoutPanel markRow = Theme.Row();
+            Button markButton = Theme.Secondary(Lang.T("ap.dedicated.mark"));
+            markButton.Enabled = markState == "ap.dedicated.state.unmarked" && !s.Invalid && !Occupied;
+            markButton.Click += delegate { MarkDedicated(); };
+            markRow.Controls.Add(markButton);
+            if (markState.Length > 0) { markRow.Controls.Add(new Label { Text = Lang.T(markState), AutoSize = true, ForeColor = Theme.Text, Margin = Ui.Pd(8, 6, 0, 0) }); }
+            paths.Controls.Add(markRow);
 
             FlowLayoutPanel profiles = Theme.Card(flow, Lang.T("settings.profiles"), width);
             string[] prof = Rules.Profiles();
@@ -260,8 +272,14 @@ namespace SkyrimModOps
             save.Click += delegate
             {
                 if (mo2.Text.Length > 0 && !Settings.IsMo2(mo2.Text)) { Log(Lang.T("settings.mo2bad")); ShowLog(); return; }
-                s.Mo2Root = mo2.Text.Trim(); s.GameData = game.Text.Trim(); s.BackupDir = backup.Text.Trim(); s.DeciderDir = decider.Text.Trim();
-                s.Save();
+                s.Mo2Root = mo2.Text.Trim(); s.GameData = game.Text.Trim(); s.BackupDir = backup.Text.Trim(); s.DeciderDir = decider.Text.Trim(); s.AutopilotMo2Root = dedicated.Text.Trim();
+                try { s.Save(Occupied); }
+                catch (InvalidOperationException ex)
+                {
+                    Log(Lang.T(ex.Message == "PENDING_MARKER" ? "ap.dedicated.root.pending" : ex.Message == "BUSY" ? "ap.dedicated.root.busy" : "ap.dedicated.root.bad") + " (" + ex.Message + ")");
+                    ShowLog();
+                    return;
+                }
                 if (editable && qa.SelectedItem != null && formal.SelectedItem != null)
                 {
                     if ((string)qa.SelectedItem == (string)formal.SelectedItem) { Log(Lang.T("settings.needprofiles")); ShowLog(); return; }

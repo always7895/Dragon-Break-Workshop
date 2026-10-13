@@ -7294,11 +7294,8 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
             return set(values)
 
         self.assertEqual(re.search(r'HONESTY = "([^"\\]*)";', source)[1], ap.TerminalReport.HONESTY)
-        # S5a-4c: Table C row C-4 added RUNTIME_CLOSURE_UNOBSERVED to the Python list. The launcher mirror is S5a-5; when it lands, the launcher's list equals the whole
-        # Python list again and this assertion refuses until the pending set is deleted.
-        pending = {"RUNTIME_CLOSURE_UNOBSERVED"}
-        self.assertLessEqual(pending, set(ap.SUMMARY_CODES))
-        self.assertEqual(strings("SUMMARY_CODES"), set(ap.SUMMARY_CODES) - pending)
+        self.assertEqual(strings("SUMMARY_CODES"), set(ap.SUMMARY_CODES))  # S5a-5 mirrored RUNTIME_CLOSURE_UNOBSERVED: the launcher's list is the whole Python list again
+        self.assertFalse(any(code.startswith("RECOVERY_") for code in strings("SUMMARY_CODES")), "the recovery codes are their own table and stay out of the summary mirror")
         self.assertEqual(strings("CAP_BOUNDS"), set(ap.CAP_BOUNDS))
         self.assertEqual(strings("SUMMARY_COUNTERS"), set(ap.SUMMARY_COUNTERS))
         # Spend.TryRead maps keys to constructor positions through this array's order.
@@ -7367,6 +7364,222 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 self.assertIn("the result comes from its summary", text)
                 self.assertIn("no machine-readable result; see REPORT.md", text)
 
+    # ------------------------------------------------------------------ S5a-5: the observed-launch mirrors, the recovery interface and the bundle payload
+
+    LAUNCHER = Path(__file__).resolve().parents[1] / "tools" / "Launcher"
+
+    @staticmethod
+    def cs_strings(source, name):
+        import re
+        body = re.search(r"\b" + name + r"\s*=\s*\{(.*?)\};", source, re.S)
+        assert body, name
+        return re.findall(r'"([^"\\]*)"', body[1])
+
+    def lang_entries(self):
+        import re
+        core = (self.LAUNCHER / "Core.cs").read_text(encoding="utf-8")
+        return {key: (zh, en) for key, zh, en in re.findall(r'\{ "([a-z][A-Za-z0-9_.]*)", new\[\] \{ "((?:\\.|[^"\\])*)", "((?:\\.|[^"\\])*)" \} \}', core)}
+
+    def test_s5a5_observed_summary_mirrors_match_python(self):
+        import re
+        source = (self.LAUNCHER / "AutopilotRun.cs").read_text(encoding="utf-8")
+        self.assertEqual(re.search(r'SUMMARY_V4 = "([^"]*)";', source)[1], ap.SUMMARY_V4)
+        self.assertEqual(self.cs_strings(source, "RUNTIME_STATES"), list(ap.RUNTIME_STATES))
+        self.assertEqual(set(self.cs_strings(source, "FINAL_FAILURES")), set(ap.FINAL_FAILURES))
+        block = re.search(r"RUNTIME_REASONS = new Dictionary<string, string\[\]>\(StringComparer\.Ordinal\) \{(.*?)\n        \};", source, re.S)[1]
+        reasons = {key: tuple(re.findall(r'"([A-Z_]+)"', states)) for key, states in re.findall(r'\{ "([A-Z_]+)", new\[\] \{ ([^}]*) \} \}', block)}
+        self.assertEqual(reasons, {key: tuple(value) for key, value in ap.RUNTIME_REASONS.items()})
+        self.assertEqual(set(self.cs_strings(source, "ALARM_CODES")), {"RUNTIME_CRASH", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN",
+                                                                         "RUNTIME_OUTSIDE_WRITE", "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB"})
+        self.assertLessEqual(set(self.cs_strings(source, "ALARM_CODES")), set(ap.SUMMARY_CODES))
+        exits = [int(n) for n in re.search(r"OBSERVED_EXITS = \{ ([0-9, ]+) \}", source)[1].split(",")]
+        self.assertEqual(set(exits), set(ap.TERMINAL_EXITS.values()) - {0}, "a launch-requested run never exits 0")
+        guidance = dict(re.findall(r'\{ "([A-Z_]+/[A-Z_]+)", "(ap\.guidance\.[a-z]+)" \}', source))
+        lang = self.lang_entries()
+        want = {"ap.guidance.pending": ap.RESTORE_PENDING_GUIDANCE, "ap.guidance.unknown": ap.RESTORE_UNKNOWN_GUIDANCE, "ap.guidance.notverified": ap.RESTORE_NOT_VERIFIED_GUIDANCE,
+                "ap.guidance.next": ap.RECOVERY_NEXT_ACTION, "ap.guidance.formal": ap.RECOVERY_FORMAL_ACTION}
+        self.assertEqual({tuple(pair.split("/")): lang[key][1] for pair, key in guidance.items()}, dict(ap.RESTORE_GUIDANCE))
+        for key, text in want.items():
+            with self.subTest(key=key):
+                self.assertEqual(lang[key][1], text, "the launcher's English guidance is the toolkit's sentence, byte for byte")
+                self.assertTrue(lang[key][0])
+        # the consent translation and the Restore label are plan-pinned texts
+        self.assertEqual(lang["ap.restoreinstance"][1], "Restore the dedicated MO2 instance after an interrupted launch")
+        self.assertIn("Restore the dedicated MO2 instance", ap.RESTORE_PENDING_GUIDANCE, "the guidance names the button")
+
+    def test_s5a5_recovery_interface_matches_the_cli(self):
+        import re
+        source = (self.LAUNCHER / "ObservedLaunch.cs").read_text(encoding="utf-8")
+        run_source = (self.LAUNCHER / "AutopilotRun.cs").read_text(encoding="utf-8")
+        kinds = self.cs_strings(source, "KINDS")
+        exits = [int(n) for n in re.search(r"KIND_EXITS = \{ ([0-9, ]+) \}", source)[1].split(",")]
+        table = {**ap.RECOVERY_CODES, **ap.RECOVERY_REUSED}
+        by_kind = {}
+        for result, exit_code in table.values():
+            by_kind.setdefault(result, set()).add(exit_code)
+        by_kind["RECOVERED"] = {0}
+        self.assertEqual({k: {e} for k, e in zip(kinds, exits)}, by_kind, "every recovery result has one exit, and the launcher maps exactly those")
+        self.assertEqual(ap.RECOVERY_CODES["RECOVERY_GUARD_HELD"], ("DEFER", 4))
+        self.assertIn('"RECOVERY_GUARD_HELD"', source)
+        for code in table:
+            if code.startswith("RECOVERY_"):
+                self.assertNotIn('"' + code + '"', run_source, "recovery codes are not part of the summary mirror")
+        # the first-line pattern of the launcher parses what the CLI prints, for every result kind (the real printer, with the engine stubbed)
+        pattern = re.search(r'Regex\.Match\(stdout\[0\], @"([^"]+)"\)', source)[1].replace("\\z", "\\Z")
+        guidance_lines = []
+        for code, (result, exit_code) in list(table.items()) + [("RECOVERED", ("RECOVERED", 0))]:
+            got = {"result": result, "exit": exit_code, "code": code, "reasons": ["PREPARED:PREIMAGE", "OUTCOME:LAUNCH_ROWS"], "record": None, "next_action": None}
+            for record_error in (None, "OSError"):
+                for next_action in (None, ap.RECOVERY_NEXT_ACTION, ap.RECOVERY_FORMAL_ACTION):
+                    got = dict(got, record="recovery-record.json" if record_error is None else None, next_action=next_action)
+                    if record_error:
+                        got["record_error"] = record_error
+                    out = io.StringIO()
+                    with mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", "X"), mock.patch.object(ap, "recover_launch", return_value=dict(got)), contextlib.redirect_stdout(out):
+                        status = ap.recover_launch_command("run", "out")
+                    lines = out.getvalue().splitlines()
+                    self.assertEqual(status, exit_code)
+                    self.assertIsNotNone(re.fullmatch(pattern, lines[0]), lines[0])
+                    self.assertTrue(lines[1].startswith("reasons: "), lines)
+                    self.assertTrue(lines[1].startswith("reasons: PREPARED:PREIMAGE; "))
+                    if record_error:
+                        self.assertEqual(lines[2], "warning: record NOT_WRITTEN: OSError")
+                        self.assertIsNotNone(re.fullmatch(r"warning: record NOT_WRITTEN: [A-Za-z0-9_]{1,64}", lines[2]))
+                    if next_action:
+                        guidance_lines.append(lines[-1])
+                        self.assertEqual(lines[-1], next_action)
+        lang = self.lang_entries()
+        self.assertEqual({line for line in guidance_lines}, {lang["ap.guidance.next"][1], lang["ap.guidance.formal"][1]})
+
+    def test_s5a5_dedicated_marker_mirrors_and_the_writer_parity_chain(self):
+        import hashlib
+        import re
+        source = (self.LAUNCHER / "ObservedLaunch.cs").read_text(encoding="utf-8")
+        self.assertEqual(set(self.cs_strings(source, "MarkerKeys")), set(modops.DEDICATED_MARKER_KEYS))
+        self.assertEqual(set(self.cs_strings(source, "ProgramKeys")), set(modops.DEDICATED_PROGRAM_KEYS))
+        self.assertEqual(set(self.cs_strings(source, "FileKeys")), {"path", "bytes", "sha256"})
+        self.assertEqual(int(re.search(r"MarkerLimit = (\d+) << (\d+);", source)[1]) << int(re.search(r"MarkerLimit = (\d+) << (\d+);", source)[2]), modops.DEDICATED_MARKER_LIMIT)
+        self.assertEqual(int(re.search(r"ManifestFiles = (\d+);", source)[1]), modops.DEDICATED_MANIFEST_FILES)
+        self.assertEqual(re.search(r'MarkerPath\(string root\) \{ return Path\.Combine\(root, "([^"]+)", "([^"]+)"\); \}', source).groups(), modops.DEDICATED_MARKER)
+        self.assertEqual(re.search(r'PendingPath\(string root\) \{ return Path\.Combine\(root, "([^"]+)", "([^"]+)"\); \}', source).groups(), modops.LAUNCH_RESTORE_PENDING)
+        self.assertIn('"modops.dedicated-instance.v1"', source)
+        self.assertEqual(modops.DEDICATED_SCHEMA, "modops.dedicated-instance.v1")
+        self.assertIn('"' + modops.DEDICATED_CHECK_SCHEMA + '"', source)
+        for key in ap.MARKER_KEYS:
+            self.assertIn('"' + key + '"', source, "the pending marker keys the launcher reads")
+        self.assertEqual(len(ap.MARKER_KEYS), 4)
+        # chain: (1) the C# writer's output for the golden check equals the golden marker bytes (CoreTests, group DEDMARK);
+        # (2) the golden bytes are exactly the canonical serialization Python would write for that marker object;
+        # (3) a live synthetic marker in that serialization is accepted by dedicated_marker_read.
+        tests = self.LAUNCHER / "tests"
+        check = json.loads((tests / "dedicated-check-for-mark.json").read_text(encoding="utf-8"))
+        golden = (tests / "dedicated-instance-marker.golden.json").read_bytes()
+        self.assertEqual(check["schema"], modops.DEDICATED_CHECK_SCHEMA)
+        self.assertEqual((check["mode"], check["ok"], check["failure"], check["authorizes"]), ("for-mark", True, None, "NOTHING"))
+        self.assertEqual(json.loads(golden), check["marker"], "the golden marker is the marker of the golden check")
+        canonical = lambda marker: json.dumps(marker, ensure_ascii=True, separators=(",", ":")).encode("ascii") + b"\n"
+        self.assertEqual(golden, canonical(check["marker"]))
+        for private in (b"Users", b"AppData", b"Temp", b"moon9"):
+            self.assertNotIn(private, golden + (tests / "dedicated-check-for-mark.json").read_bytes())
+        self.assertIn(b"caf\\u00e9.py", golden, "a non-ASCII path is escaped exactly as ensure_ascii does")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp).resolve() / "MO2-Autopilot"
+            for rel, data in {"ModOrganizer.exe": b"mo2", "uibase.dll": b"ui", "plugins/caf\u00e9.py": b"x = 1", "dlls/d.dll": b"d", "portable.txt": b""}.items():
+                (target / rel).parent.mkdir(parents=True, exist_ok=True)
+                (target / rel).write_bytes(data)
+            (target / "modops").mkdir()
+            marker = {"schema": modops.DEDICATED_SCHEMA, "root": str(target), "root_id": modops.dedicated_root_id(target), "real_instance": str(Path(tmp).resolve() / "MO2"),
+                      "portable_sha256": hashlib.sha256(b"").hexdigest(), "program": modops.dedicated_program_manifest(target)}
+            (target / "modops" / "dedicated-instance.json").write_bytes(canonical(marker))
+            self.assertEqual(modops.dedicated_marker_read(target), marker)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp).resolve()
+            (target / "modops").mkdir()
+            (target / "modops" / "dedicated-instance.json").write_bytes(golden)
+            self.assertEqual(modops.dedicated_marker_read(target), check["marker"], "the golden bytes themselves pass the strict reader")
+
+    def test_s5a5_the_bundle_carries_the_exemption_rule_document(self):
+        root = Path(__file__).resolve().parents[1]
+        build = (self.LAUNCHER / "Build-Launcher.ps1").read_bytes().decode("utf-8-sig")
+        name = "'" + "/".join(modops.EXEMPTION_RULE_RELATIVE) + "'"
+        self.assertEqual(build.count(name), 2, "F-0b-1: the payload list and the required-module list")
+        import re
+        self.assertEqual(re.search(r"\$ruleSha = '([0-9a-f]{64})'", build)[1], modops.EXEMPTION_RULE_SHA256)
+        self.assertIn("-cne $ruleSha) { throw ", build)
+        self.assertEqual(modops.exemption_rule_digest(root), modops.EXEMPTION_RULE_SHA256, "the document in the tree is rule v1")
+        self.assertLess(build.index("$ruleSha"), build.index("$stampOutput = @("), "the rule is checked before the payload is stamped")
+
+    def test_s5a5_a_subset_run_can_never_stand_in_for_the_full_launcher_test(self):
+        """D10: MODOPS_CORETESTS_ONLY (the mutation campaign's fast path) announces itself, ends on its own result line and makes the full Test-Launcher.ps1 refuse."""
+        import os
+        import re
+        script = (self.LAUNCHER / "Test-Launcher.ps1").read_bytes().decode("utf-8-sig")
+        core = (self.LAUNCHER / "tests" / "CoreTests.cs").read_text(encoding="utf-8")
+        self.assertTrue((self.LAUNCHER / "Test-Launcher.ps1").read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.assertLess(script.index("param([switch]$PinsOnly)"), script.index("$ErrorActionPreference"))
+        refusal = "if (-not $PinsOnly -and $env:MODOPS_CORETESTS_ONLY) { throw "
+        self.assertEqual(script.count(refusal), 1)
+        self.assertLess(script.index(refusal), script.index("$form = [IO.File]::ReadAllText"), "the refusal is the first thing the script does")
+        self.assertLess(script.index("if ($PinsOnly) {"), script.index("$csc = "), "-PinsOnly stops before the compiler")
+        self.assertLess(core.index('Console.WriteLine("SUBSET: " + only)'), core.index('wanted("QAPROFILE")'))
+        self.assertIn('(subset == null ? "LAUNCHER_CORE_TESTS=" : "LAUNCHER_CORE_TESTS_SUBSET=")', core)
+        for group in ("QAPROFILE", "SETTINGS", "JSONRULES", "AUTONOMY", "APSTOPS", "APINPUTS", "APSUMMARIES", "FULLQA", "OBSLAUNCH", "ORPHANS", "CLAUDE", "GEMINI"):
+            self.assertIn('wanted("' + group + '")', core, "every old group is a named group, so a subset skips it unless named")
+        self.assertIn("ObservedTests.Run(root, args[0], self, wanted)", core)
+        if os.name == "nt":
+            powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+            if powershell.is_file():
+                env = dict(os.environ, MODOPS_CORETESTS_ONLY="DEDSET")
+                done = subprocess.run([str(powershell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self.LAUNCHER / "Test-Launcher.ps1")],
+                                      env=env, capture_output=True, timeout=120)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(b"MODOPS_CORETESTS_ONLY is set", done.stdout + done.stderr)
+                self.assertNotIn(b"PASS", done.stdout, "nothing ran before the refusal")
+
+    def test_s5a5_new_launcher_texts_hold_no_claim_of_success(self):
+        lang = self.lang_entries()
+        prefixes = ("ap.observed", "ap.start.observed", "ap.intro.observed", "ap.target.observed", "ap.dedicated", "ap.restoreinstance", "ap.guidance", "ap.runtime", "ap.defer",
+                    "ap.restore.generic", "ap.summary.unreadable")
+        new = {key: pair for key, pair in lang.items() if key.startswith(prefixes)}
+        new["ap.close"] = lang["ap.close"]
+        self.assertGreaterEqual(len(new), 40)
+        # S5a-5 repair 1: the reworded rule text and the three new texts are inside this census, and the rule text names a drive letter and holds no example path
+        for key in ("ap.dedicated.root.bad", "ap.dedicated.root.busy", "ap.observed.notstarted", "ap.restoreinstance.formalstop", "ap.restoreinstance.blocked"):  # repair 2 adds the general block text
+            self.assertIn(key, new)
+        blocked_zh, blocked_en = lang["ap.restoreinstance.blocked"]
+        self.assertIn("重新啟動啟動器", blocked_zh)
+        self.assertIn("restarting the launcher clears the block", blocked_en)
+        self.assertNotEqual(blocked_en, lang["ap.restoreinstance.formal"][1], "the general block text is not the formal-save sentence")
+        unparsed_zh, unparsed_en = lang["ap.restoreinstance.unparsed"]  # repair 3: it no longer promises that a RECOVERED result unblocks new runs
+        self.assertIn("new runs stay blocked in this launcher window until it is restarted", unparsed_en)
+        self.assertIn("重新啟動啟動器", unparsed_zh)
+        bad_zh, bad_en = lang["ap.dedicated.root.bad"]
+        self.assertIn("以磁碟機代號開頭的完整資料夾路徑", bad_zh)
+        self.assertIn("starts with a drive letter", bad_en)
+        self.assertNotRegex(bad_zh + bad_en, r"[A-Za-z]:[\\/]")
+        for key, (zh, en) in new.items():
+            with self.subTest(key=key):
+                self.assertTrue(zh and en)
+                self.assertFalse(any(term in en for term in ("up to date", "success", "passed", "succeeded", "healthy", "stable", "all clear", "works")), en)
+                self.assertFalse(any(term in zh for term in ("已是最新", "成功", "通過", "已驗證", "穩定")), zh)
+        line = next(line for line in (self.LAUNCHER / "Core.cs").read_text(encoding="utf-8").splitlines() if '"ap.result.TRIAL_CODE_SIGNALS_ONLY"' in line)
+        for term in ("success", "passed", "verified", "成功", "通過", "已驗證"):
+            self.assertNotIn(term, line)
+        for term in ("code signals only", "not PASS", "只看程式訊號", "不是 PASS"):
+            self.assertIn(term, line)
+        # a key the new code uses is either an ap. key (the census above) or one of the few older keys it needs
+        import re
+        older = {"qa.folderexists", "autonomy.refresh", "check.mo2", "nav.autonomy", "nav.autopilot", "settings.browse", "settings.mo2bad", "state.running", "busy", "check.python",
+                 "nav.settings", "notfound", "settings.invalid"}
+        for name in ("AutopilotPage.cs", "AutopilotRun.cs", "ObservedLaunch.cs"):
+            source = (self.LAUNCHER / name).read_text(encoding="utf-8")
+            for key in re.findall(r'Lang\.[TFB][a-z]*\("([^"]+)"', source):
+                self.assertTrue(key.startswith("ap.") or key in older, (name, key))
+        form = (self.LAUNCHER / "MainForm.cs").read_text(encoding="utf-8")
+        region = form[form.index("internal void ReadDedicatedCheck"):form.index("public bool StartAutopilot")]
+        for key in re.findall(r'Lang\.[TFB][a-z]*\("([^"]+)"', region):
+            self.assertTrue(key.startswith("ap.") or key in older, key)
+
     def test_launcher_autopilot_lang_literals_have_both_languages(self):
         import re
         launcher = Path(__file__).resolve().parents[1] / "tools" / "Launcher"
@@ -7382,7 +7595,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         for text in (ap.RUNTIME_DISCLOSURE, ap.RUNTIME_DISCLOSURE_SIGNALS, ap.RUNTIME_DISCLOSURE_NXM, ap.RESTORE_PENDING_GUIDANCE, ap.RESTORE_UNKNOWN_GUIDANCE,
                      ap.RESTORE_NOT_VERIFIED_GUIDANCE):  # repair 1: and to the three fixed guidance texts of the report's next action
             self.assertFalse(any(term in text for term in ("up to date", "success", "已是最新")), text)
-        for name in ("AutopilotRun.cs", "AutopilotPage.cs", "MainForm.cs"):
+        for name in ("AutopilotRun.cs", "AutopilotPage.cs", "MainForm.cs", "ObservedLaunch.cs", "Pages.cs"):  # S5a-5: and to the new non-UI file and the Settings page
             source = (launcher / name).read_text(encoding="utf-8")
             for key in re.findall(r'Lang\.[TF]\("(ap\.[^"]+)"', source):
                 if key.endswith("."):

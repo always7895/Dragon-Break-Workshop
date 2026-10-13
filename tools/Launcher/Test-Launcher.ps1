@@ -1,5 +1,9 @@
 ﻿# Builds the launcher's non-UI code with tests\CoreTests.cs into a console program and runs it (synthetic folders only).
+# -PinsOnly runs the source pins and their in-memory mutations and stops before the compiler (the mutation campaign's fast path). The full run never
+# starts while MODOPS_CORETESTS_ONLY is set, so a subset of CoreTests can never stand in for the whole test.
+param([switch]$PinsOnly)
 $ErrorActionPreference = 'Stop'
+if (-not $PinsOnly -and $env:MODOPS_CORETESTS_ONLY) { throw 'MODOPS_CORETESTS_ONLY is set: a subset of CoreTests must not stand in for the full launcher test' }
 # S6a lifecycle pins run before compilation so a missing integration cannot pass vacuously.
 $form = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'MainForm.cs'))
 $core = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Core.cs'))
@@ -287,18 +291,248 @@ foreach ($forbidden in @('KillRunning', 'ClearStop', 'RequestStop(', 'ReadAutopi
 }
 foreach ($text in @('stop.Enabled = host.AutopilotRunning || host.SeriesWaiting;',
     'cancel.Enabled = host.HasAutopilotSeries;', 'host.CancelSeries();', 'host.AutopilotSeriesText',
-    's.SeriesSpent = AutopilotRun.Spend.Zero;', 'host.BeginSeries(token, s);',
     'Lang.F(s.SeriesNext ? "ap.source.series" : "ap.source"')) {
   if (-not $pageSource.Contains($text)) { throw "S6b page pin missing: $text" }
 }
 'PASS S6b series rotation, wait/start, accounting, exclusion and page pins with deletion mutations'
+# S5a-5 amends the S6b page pins, which required Spend.Zero and BeginSeries unconditionally: a series budget and BeginSeries belong to the toggle-off branch only,
+# and the observed single run gets neither. Each pin below has in-memory deletion mutants that must fail it.
+function Get-Flat([string]$source) { [regex]::Replace([regex]::Replace($source, '//[^\r\n]*', ''), '\s+', ' ') }
+function Test-ObservedPagePins([string]$source) {
+  $f = Get-Flat $source
+  foreach ($required in @(
+    'AutopilotRun.Session s = observedRun ? AutopilotRun.NewObservedSession(Places.Data, target, downloads.Text, DateTime.UtcNow) : AutopilotRun.NewSession(Places.Data, target, downloads.Text, DateTime.UtcNow); if (!observedRun) { s.SeriesSpent = AutopilotRun.Spend.Zero; }',
+    'void Dispatch(object token, AutopilotRun.Session s) { bool started = host.StartAutopilot(s); EndStart(started); if (started) { if (!s.ObservedLaunch) { host.BeginSeries(token, s); } host.ShowPage("autopilot"); } }',
+    'if (!s.ObservedLaunch) { Dispatch(token, s); return; }',
+    'CheckDedicated(s.Target, delegate(bool? ok) { if (!host.AutopilotTokenValid(token) || host.NewRunsBlocked || AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s) || AutopilotRun.ObservedGuard(result, ok, File.Exists(Places.Baseline), host.AutopilotOccupied, host.HasAutopilotSeries) != null || !SavedRootIs(s.Target)) { EndStart(false); return; } Dispatch(token, s); });',
+    'if (s.ObservedLaunch) { starting = true; startingSession = s; ApplyObservedView(); } Refresh(delegate(int exit, Dictionary<string, object> result) {',
+    '|| host.AutopilotOccupied || AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s)) { EndStart(false); return; }',
+    'catch (Exception ex) { EndStart(false); inputError.Text',
+    'static bool SavedRootIs(string target) { try { string saved = Settings.Load().AutopilotMo2Root; return !string.IsNullOrEmpty(saved) && Settings.Relation(saved, target) == 1; } catch (Exception) { return false; } }',
+    'void EndStart(bool dispatched) { if (!starting) { return; } starting = false; startingSession = null; if (!dispatched) { host.Log(Lang.T("ap.observed.notstarted")); } if (Visible) { ApplyObservedView(); UpdateLive(); } }',
+    'bool view = running ? session.ObservedLaunch : starting ? startingSession.ObservedLaunch : observed.Checked;',
+    '(starting ? startingSession.Target : view ? dedicatedRoot : Settings.Load().Mo2Root)',
+    'if (exit == AutopilotRun.StatusBusy && continuation != null) { continuation(exit, policyStatus); }',
+    'CheckDedicated(dedicatedRoot, null);',
+    'string guard = ObservedGuardNow(); if (observed.Checked && guard != null && !starting) { observed.Checked = false; } observed.Enabled = guard == null;',
+    'if (!Visible || host.AutopilotRunning || checking) { if (continuation != null) { EndStart(false); } return; } if (continuation == null && (starting || host.AutopilotOccupied)) { if (!starting) { status.Text = Lang.T("ap.status.busy"); } return; } int ticket = ++generation;',
+    'host.ReadAutopilotStatus(delegate(int exit, Dictionary<string, object> result) { if (!Visible || ticket != generation) { EndStart(false); return; }',
+    'host.ReadDedicatedCheck(root, false, delegate(int exit, byte[] bytes) { if (!Visible || ticket != generation) { EndStart(false); return; }',
+    'refresh.Enabled = !checking && !host.AutopilotOccupied && !starting;',
+    'start.Enabled = !checking && !host.AutopilotOccupied && !starting && !pending.Pending &&',
+    'if (host.NewRunsBlocked) { return; } if (starting) { return; } object token = host.AutopilotStartToken();',
+    'restoreResult.Text = LaunchRecovery.WithBlock(host.RestoreResultText, host.NewRunsBlockKey);',
+    'observed.Enabled = guard == null; if (checking || starting) { observed.Enabled = false; }',
+    'checking = true; policyStatus = null; start.Enabled = false; observed.Enabled = false;',
+    'try { dedicatedRoot = Settings.Load().AutopilotMo2Root; } catch (Exception) { }',
+    'catch (Exception ex) { checking = false; if (!starting) { throw; } FailStart(ex); }',
+    'catch (Exception ex) { if (!starting) { throw; } FailStart(ex); }',
+    'void FailStart(Exception ex) { host.Log(Lang.T("ap.start.failed") + "\n" + ex.Message); if (Visible) { inputError.Text = Lang.T("ap.start.failed") + "\n" + ex.Message; host.ShowLog(); } EndStart(false); }',
+    '&& !host.NewRunsBlocked && (!observed.Checked || guard == null);',
+    'string ObservedGuardNow() { return AutopilotRun.ObservedGuard(policyStatus, dedicatedOk, File.Exists(Places.Baseline), host.AutopilotOccupied, host.HasAutopilotSeries); }',
+    'if (host.NewRunsBlocked) { return; }',
+    'restoreGuidance.Visible = LaunchRecovery.GuidanceVisible(kind);',
+    'restore.Visible = LaunchRecovery.ButtonVisible(kind, host.AutopilotOccupied);',
+    'restore.Click += delegate { if (Visible) { host.RestoreInstance(); } };',
+    'AutopilotRun.Alarm(s) ? Theme.Bad : Theme.Text')) { if (-not $f.Contains($required)) { return $false } }
+  return ([regex]::Matches($f, 'host\.BeginSeries\(').Count -eq 1 -and [regex]::Matches($f, 's\.SeriesSpent = AutopilotRun\.Spend\.Zero;').Count -eq 1)
+}
+if (-not (Test-ObservedPagePins $pageSource)) { throw 'S5a-5 observed page pins missing (series budget, BeginSeries, enable guards, token re-check)' }
+$pageFlat = Get-Flat $pageSource
+foreach ($row in @(
+  @('series budget on the observed branch', 'if (!observedRun) { s.SeriesSpent = AutopilotRun.Spend.Zero; }', 's.SeriesSpent = AutopilotRun.Spend.Zero;'),
+  @('series budget deleted', 'if (!observedRun) { s.SeriesSpent = AutopilotRun.Spend.Zero; }', ''),
+  @('BeginSeries guard', 'if (!s.ObservedLaunch) { host.BeginSeries(token, s); }', 'host.BeginSeries(token, s);'),
+  @('observed session factory', 'observedRun ? AutopilotRun.NewObservedSession(Places.Data, target, downloads.Text, DateTime.UtcNow) : ', ''),
+  @('observed dispatch', 'if (!s.ObservedLaunch) { Dispatch(token, s); return; }', 'Dispatch(token, s); return;'),
+  @('enable guard re-check', ' || AutopilotRun.ObservedGuard(result, ok, File.Exists(Places.Baseline), host.AutopilotOccupied, host.HasAutopilotSeries) != null', ''),
+  @('token re-check after the dedicated check', '!host.AutopilotTokenValid(token) || host.NewRunsBlocked || ', ''),
+  @('baseline in the re-check', 'AutopilotRun.ObservedGuard(result, ok, File.Exists(Places.Baseline),', 'AutopilotRun.ObservedGuard(result, ok, true,'),
+  @('dedicated re-check', 'CheckDedicated(s.Target, delegate(bool? ok) {', 'Action<bool?> unused = (delegate(bool? ok) {'),
+  @('captured target checked', 'CheckDedicated(s.Target, delegate(bool? ok) {', 'CheckDedicated(Settings.Load().AutopilotMo2Root, delegate(bool? ok) {'),
+  @('saved root equals the captured target', ' || !SavedRootIs(s.Target)', ''),
+  @('saved root relation', 'Settings.Relation(saved, target) == 1', 'true'),
+  @('saved root unset', '!string.IsNullOrEmpty(saved) && ', ''),
+  @('second abort ends the start', '!SavedRootIs(s.Target)) { EndStart(false); return; }', '!SavedRootIs(s.Target)) { return; }'),
+  @('first abort ends the start', '|| !AutopilotRun.Fresh(s)) { EndStart(false); return; }', '|| !AutopilotRun.Fresh(s)) { return; }'),
+  @('exception ends the start', 'catch (Exception ex) { EndStart(false); inputError.Text', 'catch (Exception ex) { inputError.Text'),
+  @('dispatch ends the start', 'EndStart(started); ', ''),
+  @('start state taken', 'starting = true; startingSession = s; ', ''),
+  @('start view from the captured run', 'startingSession = s; ApplyObservedView(); }', 'startingSession = s; }'),
+  @('end state cleared', 'starting = false; startingSession = null; ', ''),
+  @('abort says so', 'if (!dispatched) { host.Log(Lang.T("ap.observed.notstarted")); }', ''),
+  @('view from the captured run', 'starting ? startingSession.ObservedLaunch : ', ''),
+  @('target line from the captured run', 'starting ? startingSession.Target : ', ''),
+  @('busy status ends the start', 'if (exit == AutopilotRun.StatusBusy && continuation != null) { continuation(exit, policyStatus); } ', ''),
+  @('refresh checks the refresh root', 'CheckDedicated(dedicatedRoot, null);', 'CheckDedicated(null, null);'),
+  @('refresh supersedes a start in progress', 'continuation == null && (starting || host.AutopilotOccupied)', 'continuation == null && (host.AutopilotOccupied)'),
+  @('refresh ignores a busy host', 'continuation == null && (starting || host.AutopilotOccupied)', 'continuation == null && (starting)'),
+  @('refresh refuses the start itself', 'if (continuation == null && (starting || host.AutopilotOccupied))', 'if ((starting || host.AutopilotOccupied))'),
+  @('a refused refresh keeps the start', 'if (continuation != null) { EndStart(false); } return; }', 'return; }'),
+  @('the status callback drop keeps the start', 'host.ReadAutopilotStatus(delegate(int exit, Dictionary<string, object> result) { if (!Visible || ticket != generation) { EndStart(false); return; }', 'host.ReadAutopilotStatus(delegate(int exit, Dictionary<string, object> result) { if (!Visible || ticket != generation) { return; }'),
+  @('the dedicated check drop keeps the start', 'host.ReadDedicatedCheck(root, false, delegate(int exit, byte[] bytes) { if (!Visible || ticket != generation) { EndStart(false); return; }', 'host.ReadDedicatedCheck(root, false, delegate(int exit, byte[] bytes) { if (!Visible || ticket != generation) { return; }'),
+  @('the Refresh button stays enabled during a start', 'refresh.Enabled = !checking && !host.AutopilotOccupied && !starting;', 'refresh.Enabled = !checking && !host.AutopilotOccupied;'),
+  @('the Start button stays enabled during a start', 'start.Enabled = !checking && !host.AutopilotOccupied && !starting && ', 'start.Enabled = !checking && !host.AutopilotOccupied && '),
+  @('Start accepts a second click during a start', 'if (starting) { return; } object token', 'object token'),
+  @('the restore result drops the active block', 'LaunchRecovery.WithBlock(host.RestoreResultText, host.NewRunsBlockKey)', 'host.RestoreResultText ?? ""'),
+  @('the checkbox stays enabled while a status is read', 'if (checking || starting) { observed.Enabled = false; }', ''),
+  @('the checkbox is frozen for an observed start only', 'if (checking || starting) { observed.Enabled = false; }', 'if (starting) { observed.Enabled = false; }'),
+  @('a series start leaves the checkbox enabled', 'start.Enabled = false; observed.Enabled = false;', 'start.Enabled = false;'),
+  @('an unreadable settings file throws in the status callback', 'try { dedicatedRoot = Settings.Load().AutopilotMo2Root; } catch (Exception) { }', 'dedicatedRoot = Settings.Load().AutopilotMo2Root;'),
+  @('the status callback exception keeps the start', 'catch (Exception ex) { checking = false; if (!starting) { throw; } FailStart(ex); }', 'catch (Exception ex) { checking = false; if (!starting) { throw; } }'),
+  @('the status callback hides an exception outside a start', 'catch (Exception ex) { checking = false; if (!starting) { throw; } FailStart(ex); }', 'catch (Exception ex) { checking = false; FailStart(ex); }'),
+  @('the dedicated check exception keeps the start', 'catch (Exception ex) { if (!starting) { throw; } FailStart(ex); }', 'catch (Exception ex) { if (!starting) { throw; } }'),
+  @('the dedicated check hides an exception outside a start', 'catch (Exception ex) { if (!starting) { throw; } FailStart(ex); }', 'catch (Exception ex) { FailStart(ex); }'),
+  @('a failed start is not ended', 'host.ShowLog(); } EndStart(false); }', 'host.ShowLog(); } }'),
+  @('a failed start says nothing', 'host.Log(Lang.T("ap.start.failed") + "\n" + ex.Message); if (Visible)', 'if (Visible)'),
+  @('checkbox guard', 'if (observed.Checked && guard != null && !starting) { observed.Checked = false; }', ''),
+  @('untick frozen while starting', 'guard != null && !starting) { observed.Checked = false; }', 'guard != null) { observed.Checked = false; }'),
+  @('checkbox enable', 'observed.Enabled = guard == null;', ''),
+  @('start enable guard', '&& !host.NewRunsBlocked && (!observed.Checked || guard == null);', ';'),
+  @('start block after a formal recovery', 'if (host.NewRunsBlocked) { return; }', ''),
+  @('guidance beside the button', 'restoreGuidance.Visible = LaunchRecovery.GuidanceVisible(kind);', 'restoreGuidance.Visible = false;'),
+  @('Restore button visibility', 'restore.Visible = LaunchRecovery.ButtonVisible(kind, host.AutopilotOccupied);', 'restore.Visible = true;'),
+  @('Restore click', 'restore.Click += delegate { if (Visible) { host.RestoreInstance(); } };', ''),
+  @('alarm colouring', 'AutopilotRun.Alarm(s) ? Theme.Bad : Theme.Text', 'AutopilotRun.Alarm(d, s.ExitCode) ? Theme.Bad : Theme.Text'))) {
+  $mutant = $pageFlat.Replace($row[1], $row[2])
+  if ($mutant -eq $pageFlat) { throw "S5a-5 page mutation did not change its site: $($row[0])" }
+  if (Test-ObservedPagePins $mutant) { throw "S5a-5 page mutation survived: $($row[0])" }
+}
+'PASS S5a-5 observed page pins with deletion mutations'
+function Test-ObservedFormPins([string]$formSource, [string]$others) {
+  $f = Get-Flat $formSource
+  foreach ($required in @(
+    'bool alarm = AutopilotRun.Alarm(result, code); alarm = alarm || AutopilotRun.ObservedNoSummary(autopilotSession, code); if ((code != 0 && code != 3 && code != 4) || alarm) { repeatTimer.Stop(); }',
+    '"MODOPS_EVIDENCE", "MODOPS_AUTOPILOT_MO2_ROOT" })',
+    'ChildProcess.Pump(p.Output, Tap(taps == null ? null : taps.Out)), errPump = ChildProcess.Pump(p.Error, Tap(taps == null ? null : taps.Err));')) { if (-not $f.Contains($required)) { return $false } }
+  # the marker has exactly one writer: behind the YesNo whose default is No, and followed by the CLI's own check
+  $mark = [regex]::Match($f, 'internal void MarkDedicated\(\).*?(?=internal LaunchRecovery\.MarkerKind RestoreMarker)').Value
+  if (-not $mark.Contains('MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; } if (Occupied) { MarkFailed(Lang.T("busy")); return; } try { DedicatedMark.WriteMarker(root, marker); }') -or
+      -not $mark.Contains('ReadDedicatedCheck(root, false,') -or -not $mark.Contains('DedicatedMark.RemoveOwn(root, marker);')) { return $false }
+  if (([regex]::Matches($f, 'DedicatedMark\.WriteMarker\(').Count + [regex]::Matches($others, 'DedicatedMark\.WriteMarker\(').Count) -ne 1) { return $false }
+  # Restore: a confirmation whose default is No, then the one recovery command; no kill, stop or delete route of its own
+  $restore = [regex]::Match($f, 'internal void RestoreInstance\(\).*?(?=public bool StartAutopilot)').Value
+  if (-not $restore.Contains('MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }') -or
+      -not $restore.Contains('RunModopsTapped(LaunchRecovery.Arguments(marker.RunDir, outDir), taps,') -or
+      -not $restore.Contains('if (LaunchRecovery.BlocksNewRuns(result)) { NewRunsBlocked = true; } NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, LaunchRecovery.BlockKey(result));') -or
+      -not $restore.Contains('if (LaunchRecovery.NeedsAlarm(result)) { ShowLog(); MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }') -or
+      $restore -match 'KillRunning|RequestAutopilotStop|ClearStop|RequestStop|File\.Delete|Directory\.Delete') { return $false }
+  return $true
+}
+$others = ((Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | Where-Object { $_.Name -ne 'MainForm.cs' } | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n")
+if (-not (Test-ObservedFormPins $form $others)) { throw 'S5a-5 observed form pins missing (alarm line, scrub list, output tap, the one marker writer, Restore)' }
+$formFlat = Get-Flat $form
+foreach ($row in @(
+  @('observed no-summary alarm', ' alarm = alarm || AutopilotRun.ObservedNoSummary(autopilotSession, code);', ''),
+  @('scrub list', ', "MODOPS_AUTOPILOT_MO2_ROOT" })', ' })'),
+  @('output tap', 'Tap(taps == null ? null : taps.Out)', 'Log'),
+  @('mark YesNo', 'MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; } if (Occupied) { MarkFailed(Lang.T("busy")); return; } try { DedicatedMark.WriteMarker(root, marker); }', 'MessageBoxDefaultButton.Button2) != DialogResult.Yes) { } if (Occupied) { MarkFailed(Lang.T("busy")); return; } try { DedicatedMark.WriteMarker(root, marker); }'),
+  @('mark default button', 'MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; } if (Occupied)', 'MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1) != DialogResult.Yes) { return; } if (Occupied)'),
+  @('mark busy re-check', 'if (Occupied) { MarkFailed(Lang.T("busy")); return; } try { DedicatedMark.WriteMarker', 'try { DedicatedMark.WriteMarker'),
+  @('mark check after the write', 'ReadDedicatedCheck(root, false,', 'ReadDedicatedCheck(root, true,'),
+  @('mark undo', 'DedicatedMark.RemoveOwn(root, marker);', ''),
+  @('restore YesNo', 'MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; } List<string> outLines', 'MessageBoxDefaultButton.Button2) != DialogResult.Yes) { } List<string> outLines'),
+  @('restore command', 'RunModopsTapped(LaunchRecovery.Arguments(marker.RunDir, outDir), taps,', 'RunModopsTapped(LaunchRecovery.Arguments(marker.RunDir, outDir) + " --runtime", taps,'),
+  @('the active block of the window is lost', 'NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, LaunchRecovery.BlockKey(result));', ''),
+  @('the active block is the last result only', 'NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, LaunchRecovery.BlockKey(result));', 'NewRunsBlockKey = LaunchRecovery.BlockKey(result);'),
+  @('a blocked restore blocks new runs', 'if (LaunchRecovery.BlocksNewRuns(result)) { NewRunsBlocked = true; }', ''),
+  @('only a formal restore blocks new runs', 'if (LaunchRecovery.BlocksNewRuns(result)) { NewRunsBlocked = true; }', 'if (result.FormalBlock) { NewRunsBlocked = true; }'),
+  @('a restore alarm', 'if (LaunchRecovery.NeedsAlarm(result)) { ShowLog(); MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }', ''))) {
+  $mutant = $formFlat.Replace($row[1], $row[2])
+  if ($mutant -eq $formFlat) { throw "S5a-5 form mutation did not change its site: $($row[0])" }
+  if (Test-ObservedFormPins $mutant $others) { throw "S5a-5 form mutation survived: $($row[0])" }
+}
+if (Test-ObservedFormPins $form ($others + "`nDedicatedMark.WriteMarker(a, b);")) { throw 'S5a-5 form mutation survived: a second marker writer' }
+'PASS S5a-5 observed form pins with deletion mutations'
+function Test-ObservedSettingsPagePins([string]$pagesSource) {
+  $f = Get-Flat $pagesSource
+  foreach ($required in @(
+    's.AutopilotMo2Root = dedicated.Text.Trim(); try { s.Save(Occupied); } catch (InvalidOperationException ex) {',
+    'ex.Message == "PENDING_MARKER" ? "ap.dedicated.root.pending" : ex.Message == "BUSY" ? "ap.dedicated.root.busy" : "ap.dedicated.root.bad"',
+    'markButton.Enabled = markState == "ap.dedicated.state.unmarked" && !s.Invalid && !Occupied; markButton.Click += delegate { MarkDedicated(); };')) { if (-not $f.Contains($required)) { return $false } }
+  return $true
+}
+$pagesSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Pages.cs'))
+if (-not (Test-ObservedSettingsPagePins $pagesSource)) { throw 'S5a-5 Settings page pins missing (dedicated root save refusal, mark button)' }
+$pagesFlat = Get-Flat $pagesSource
+foreach ($row in @(
+  @('save refusal', 'try { s.Save(Occupied); } catch (InvalidOperationException ex) {', 'try { s.Save(Occupied); } catch (IOException ex) {'),
+  @('pending marker text', 'ex.Message == "PENDING_MARKER" ? "ap.dedicated.root.pending" : ', ''),
+  @('busy text', 'ex.Message == "BUSY" ? "ap.dedicated.root.busy" : ', ''),
+  @('root locked while busy', 'try { s.Save(Occupied); }', 'try { s.Save(false); }'),
+  @('root lock removed', 'try { s.Save(Occupied); }', 'try { s.Save(); }'),
+  @('mark button enable', '!s.Invalid && !Occupied; markButton.Click', '!s.Invalid; markButton.Click'),
+  @('mark click', 'markButton.Click += delegate { MarkDedicated(); };', ''))) {
+  $mutant = $pagesFlat.Replace($row[1], $row[2])
+  if ($mutant -eq $pagesFlat) { throw "S5a-5 Settings page mutation did not change its site: $($row[0])" }
+  if (Test-ObservedSettingsPagePins $mutant) { throw "S5a-5 Settings page mutation survived: $($row[0])" }
+}
+'PASS S5a-5 Settings page pins with deletion mutations'
+function Test-ObservedCorePins([string]$coreSource) {
+  $f = Get-Flat $coreSource
+  foreach ($required in @(
+    'string problem = AutopilotRootProblem(Mo2Root, dedicated); if (problem != null) { throw new InvalidOperationException(problem); }',
+    'if (busy && RootMoves(previous, dedicated)) { throw new InvalidOperationException("BUSY"); }',
+    'if (previous.Length > 0 && (dedicated.Length == 0 || Relation(previous, dedicated) != 1) && HoldsPendingMarker(previous)) { throw new InvalidOperationException("PENDING_MARKER"); } } catch (InvalidOperationException) { throw; } catch (Exception) { throw new InvalidOperationException("ABSOLUTE"); }',
+    'if (!FullLocalPath(autopilotRoot)) { return "ABSOLUTE"; }',
+    'public void Save() { Save(false); }',
+    'static void AddIf(List<string> list, string dir, string dedicated) { if (IsMo2(dir) && !Excluded(dir, dedicated) &&',
+    'if (s.ObservedLaunch) { record["observed_launch"] = true; }')) { if (-not $f.Contains($required)) { return $false } }
+  return $true
+}
+if (-not (Test-ObservedCorePins $core)) { throw 'S5a-5 settings pins missing (dedicated root problem, pending marker, DetectMo2 filter, record key)' }
+$coreFlat = Get-Flat $core
+foreach ($row in @(
+  @('dedicated root problem', 'string problem = AutopilotRootProblem(Mo2Root, dedicated); if (problem != null) { throw new InvalidOperationException(problem); }', ''),
+  @('pending marker refusal', 'if (previous.Length > 0 && (dedicated.Length == 0 || Relation(previous, dedicated) != 1) && HoldsPendingMarker(previous)) { throw new InvalidOperationException("PENDING_MARKER"); }', ''),
+  @('root locked while busy', 'if (busy && RootMoves(previous, dedicated)) { throw new InvalidOperationException("BUSY"); }', ''),
+  @('path exceptions are ABSOLUTE', 'catch (Exception) { throw new InvalidOperationException("ABSOLUTE"); }', ''),
+  @('full local drive path only', 'if (!FullLocalPath(autopilotRoot)) { return "ABSOLUTE"; }', ''),
+  @('Save() is the idle save', 'public void Save() { Save(false); }', 'public void Save() { Save(true); }'),
+  @('DetectMo2 filter', 'IsMo2(dir) && !Excluded(dir, dedicated) &&', 'IsMo2(dir) &&'),
+  @('record key', 'if (s.ObservedLaunch) { record["observed_launch"] = true; }', ''))) {
+  $mutant = $coreFlat.Replace($row[1], $row[2])
+  if ($mutant -eq $coreFlat) { throw "S5a-5 settings mutation did not change its site: $($row[0])" }
+  if (Test-ObservedCorePins $mutant) { throw "S5a-5 settings mutation survived: $($row[0])" }
+}
+'PASS S5a-5 settings pins with deletion mutations'
+# F-0b-1 / F-2b-3: the exemption rule document is in the bundle payload (both path lists) and the build refuses anything but rule v1.
+$buildSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Build-Launcher.ps1'))
+function Test-BuildPins([string]$text) {
+  $name = "'docs/development/dedicated-instance-exemption.md'"
+  return ([regex]::Matches($text, [regex]::Escape($name)).Count -eq 2 -and $text.Contains("`$ruleSha = '230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6'") -and
+    $text.Contains('-cne $ruleSha) { throw ') -and $text.IndexOf('$ruleSha') -lt $text.IndexOf('$stampOutput = @('))
+}
+if (-not (Test-BuildPins $buildSource)) { throw 'S5a-5 bundle pins missing: the exemption rule document, its digest check' }
+foreach ($row in @(
+  @('first path list', "'config/autonomy-policy.json', 'docs/development/dedicated-instance-exemption.md'", "'config/autonomy-policy.json'"),
+  @('required list', "'scripts/development/Generation-Native.ps1', 'docs/development/dedicated-instance-exemption.md')", "'scripts/development/Generation-Native.ps1')"),
+  @('digest check', '-cne $ruleSha) { throw ', '-cne $ruleSha) { Write-Host '),
+  @('digest literal', "`$ruleSha = '230e4a58", "`$ruleSha = '330e4a58"))) {
+  $mutant = $buildSource.Replace($row[1], $row[2])
+  if ($mutant -eq $buildSource) { throw "S5a-5 bundle mutation did not change its site: $($row[0])" }
+  if (Test-BuildPins $mutant) { throw "S5a-5 bundle mutation survived: $($row[0])" }
+}
+'PASS S5a-5 bundle payload pins with deletion mutations'
+$observedLaunchSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ObservedLaunch.cs'))
+$observedTestSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'tests\ObservedTests.cs'))
+if ($observedLaunchSource.Contains('Places.') -or $observedTestSource -match 'Places\.Data|LocalApplicationData|KillRunning' -or $observedTestSource -match 'autopilot.stop' -or
+    $testSource -notmatch 'ObservedTests\.Run\(root, args\[0\], self, wanted\)' -or
+    $observedLaunchSource -match 'KillRunning|Terminate\(|AutonomyConsent\.Save') { throw 'S5a-5 helpers and tests must use explicit synthetic roots only and no kill or consent route' }
+# D2: the launcher claims nothing about the nxm startup box or the report-only keys; REPORT.md carries them (Python validates the evidence).
+foreach ($source in @($pageSource, $runSource, $observedLaunchSource)) {
+  if ($source -match '(?i)nxm|startup box' -or $source -cmatch 'runtime_evidence|prepare_reason|feedback_reason') { throw 'S5a-5: the launcher must not claim the nxm box or the report-only runtime evidence' }
+}
+'PASS S5a-5 helper isolation and no report-only claims'
+if ($PinsOnly) { 'PASS source pins only (compile and runtime tests skipped)'; return }
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw "csc.exe not found at $csc" }
 $out = Join-Path ([IO.Path]::GetTempPath()) ('modops-launcher-tests-' + [guid]::NewGuid().ToString('N') + '.exe')
 $refs = 'System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll', 'System.Security.dll',
         'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll'
 $cscArgs = @('/nologo', '/target:exe', '/codepage:65001', '/main:SkyrimModOps.CoreTests', "/out:$out") + ($refs | ForEach-Object { "/reference:$_" }) +
-           @((Join-Path $PSScriptRoot 'Core.cs'), (Join-Path $PSScriptRoot 'AutopilotRun.cs'), (Join-Path $PSScriptRoot 'NewModlist.cs'), (Join-Path $PSScriptRoot 'tests\CoreTests.cs'))
+           @((Join-Path $PSScriptRoot 'Core.cs'), (Join-Path $PSScriptRoot 'AutopilotRun.cs'), (Join-Path $PSScriptRoot 'ObservedLaunch.cs'), (Join-Path $PSScriptRoot 'NewModlist.cs'),
+              (Join-Path $PSScriptRoot 'tests\CoreTests.cs'), (Join-Path $PSScriptRoot 'tests\ObservedTests.cs'))
 try {
   & $csc @cscArgs
   if ($LASTEXITCODE -ne 0) { throw "csc failed with exit $LASTEXITCODE" }

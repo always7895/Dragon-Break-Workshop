@@ -931,7 +931,13 @@ class CliTests(unittest.TestCase):
         for path in tools.glob("*.py"):
             if path.name not in ("autopilot.py", "modops.py"):
                 self.assertFalse([name for name in names if name in path.read_text("utf-8")], path.name)
-        self.assertEqual([p.name for p in LAUNCHER.glob("*") if p.suffix in (".cs", ".ps1") and "recover-launch" in p.read_text("utf-8-sig")], [], "no launcher button yet (S5a-5)")
+        # S5a-5 amends the S5a-3b placeholder (no launcher source named the command): exactly one launcher source names it, the Restore button's argv builder
+        named = [p.name for p in LAUNCHER.glob("*") if p.suffix in (".cs", ".ps1") and "recover-launch" in p.read_text("utf-8-sig")]
+        self.assertEqual(named, ["ObservedLaunch.cs"], "S5a-5: only the launcher's Restore button source (ObservedLaunch.cs) names recover-launch")
+        button = (LAUNCHER / "ObservedLaunch.cs").read_text("utf-8-sig")
+        literal = '"autopilot --recover-launch "'
+        self.assertEqual(button.count(literal), 1, "S5a-5: the C# literal of the recovery command occurs exactly once (doc comments do not count)")
+        self.assertIn('" --out "', [line for line in button.splitlines() if literal in line][0], "S5a-5: and the same line holds the --out argument")
 
 
 class CodeTableTests(unittest.TestCase):
