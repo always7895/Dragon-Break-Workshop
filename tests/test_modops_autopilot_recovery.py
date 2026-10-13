@@ -867,6 +867,281 @@ class FinalizedRunTests(RecoveryFixture):
             self.assertFalse((self.ded / "logs").exists())
 
 
+class PostMarkerFailureTests(RecoveryFixture):
+    """F-xr-1: a failure that leaves the runtime stage after the pending marker was written and before runtime-outcome.json was bound must leave a run the owner's Restore accepts. A
+    RUNTIME_FATAL_CODES Stop of the post-launch guard, or an exception of enter_guard or attach, used to end the stage in a terminal HARD_STOP row with no outcome document: a run that is
+    neither interrupted (no active intent) nor finalized (no outcome), refused by `--recover-launch` on every attempt (OUTCOME_MISSING). Each case is one real pipeline through
+    DownloadsDriver.stage and ObservedRuntime.under_job, with the fault injected at the seam named; the fatal Stop and the HARD_STOP stay, the stage binds a RETAINED outcome document
+    with the launch-plan binding first, and the real `recover_launch` on that run directory reaches the engine and restores the instance."""
+
+    MARKER = "modops/launch-restore-pending.json"
+
+    def producer_that_notes_the_preimage(self, session):
+        self.preimage = content(self.ded)  # the instance as the launch begins (the marker is already there)
+        return self.clean_producer(session)
+
+    def guard_that_raises(self, code):
+        """The post-launch guard raises `code` at every check from the moment it is on: a guard that is the very thing that failed (it would fail every cooperative write too)."""
+        state = {"on": False}
+        real_enter = ap.OwnedSession.enter_guard
+
+        def enter(owned, *args):
+            guard = real_enter(owned, *args)
+            state["on"] = True
+            return guard
+
+        def verify(guard):
+            if state["on"]:
+                raise ap.Stop(code)
+        for patch in (mock.patch.object(ap.OwnedSession, "enter_guard", enter), mock.patch.object(ap.PostLaunchGuard, "verify", verify)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_fault(self, note=True):
+        """The pipeline up to the fault (the pipeline returns its HARD_STOP result), then the journal and the bound outcome document."""
+        result = self.pipeline(self.native({"producer": self.producer_that_notes_the_preimage})) if note else self.pipeline()
+        run = self.journal_doc()
+        row = run["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"], run["terminal"], run["active"]), ("runtime", "HARD_STOP", "HARD_STOP", None), "the HARD_STOP is kept")
+        self.assertEqual(rtm.FakeGuard.held, set(), "the run released the recovery guard")
+        self.assertTrue((self.ded / "modops" / "launch-restore-pending.json").exists(), "and the marker really is there")
+        self.assertEqual(row["evidence"], f"stages/{row['sequence']:05d}-runtime/runtime-outcome.json", "the row binds the outcome document")
+        return result, run, row, json.loads(self.read_listed(row["evidence"]))
+
+    def assert_bound_outcome(self, outcome, code, unobserved=False):
+        plan_raw, plan = self.prepared_plan()
+        self.assertEqual("FACTS_UNOBSERVED" in outcome["reasons"], unobserved, "facts that could not be observed say so")
+        if unobserved:
+            self.assertEqual(outcome["facts"], dict.fromkeys(("stop_seen", "owner_seen", "deadline_exceeded"), True), "with the conservative value of an uninspectable fact")
+        self.assertEqual((outcome["launch_plan_sha256"], outcome["session"], outcome["marker_disposition"], outcome["restore_record_sha256"]),
+                         (sha(plan_raw), plan["session"], "RETAINED", None), "the same launch-plan binding finish() writes, and the marker is retained")
+        self.assertEqual(outcome["marker_descriptor"], plan["marker_descriptor"])
+        self.assertEqual((outcome["pre_restore"]["table"], outcome["pre_restore"]["row"]), ("N", "N4"))
+        self.assertEqual(outcome["codes"][0], code, "the fatal code is the first code of the document")
+        self.assertIsNone(ap.runtime_outcome_problem(outcome))
+
+    def assert_recovered(self, mode="finalized"):
+        """The owner's Restore on this very run directory: through the real binding validator and the real engine to RECOVERED."""
+        self.assertEqual(ap.LaunchRestore.binding_problem(self.run, ap.LaunchRestore.read_marker(self.ded), mode=mode, root=self.ded), None)
+        before = rst.fingerprint(self.run)
+        got = self.recover()
+        self.assertEqual((got["code"], got["result"], got["exit"], got["mode"]), ("RECOVERED", "RECOVERED", 0, mode), got)
+        record = self.record()
+        self.assertEqual((record["engine"]["row"], record["marker_after"], record["locks"]["run_lock"] in ("absent", "present")), ("S7", "REMOVED", True))
+        self.assertEqual((record["run"]["runtime_outcome"] or {}).get("marker_disposition"), "RETAINED" if mode == "finalized" else None)
+        self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists())
+        lock = "modops/new-installs/" + modops.NI_LOCK  # the instance held the run's installer lock while the launch began; a closure released it, a run whose claim is gone could not
+        gone = (self.MARKER, lock) if mode == "finalized" else (self.MARKER,)
+        self.assertEqual(content(self.ded), {k: v for k, v in self.preimage.items() if k not in gone},
+                         "the instance is what the launch began with, but for the removed marker" + (" and the installer lock the closure released" if mode == "finalized" else ""))
+        self.assertEqual(rst.fingerprint(self.run), before, "recovery wrote nothing into the dead run")
+        self.assertEqual(rtm.FakeGuard.held, set())
+
+    def test_a_guard_that_raises_marker_invalid_after_the_marker_leaves_a_run_restore_accepts(self):
+        self.guard_that_raises("RUNTIME_MARKER_INVALID")
+        calls, real = [], ap.Artifacts.failure_writer
+
+        def failure_writer(artifacts, **kwargs):
+            calls.append(kwargs)
+            return real(artifacts, **kwargs)
+        with mock.patch.object(ap.Artifacts, "failure_writer", failure_writer):  # the cooperative writer asks the guard, which is what raised: only the failure writer binds the document
+            result, run, row, outcome = self.run_fault()
+        self.assertEqual(len(calls), 1, "one failure writer, for the one document")
+        self.assertIsNotNone(calls[0].get("reservation"), "and its bytes debit the allowance charged before the launch")
+        self.assertEqual(row["code"], "RUNTIME_MARKER_INVALID", "the fatal code is kept")
+        self.assertEqual((result["terminal"], result["code"]), ("HARD_STOP", "RUNTIME_MARKER_INVALID"))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_PENDING", "MARKER_RETAINED"), "and the report says the marker is retained, not unknown")
+        self.assert_bound_outcome(outcome, "RUNTIME_MARKER_INVALID")
+        self.assert_recovered()
+
+    def test_a_guard_that_raises_ownership_lost_after_the_marker_leaves_a_run_restore_accepts(self):
+        self.guard_that_raises("AUTOPILOT_OWNERSHIP_LOST")
+        result, run, row, outcome = self.run_fault()
+        self.assertEqual(row["code"], "AUTOPILOT_OWNERSHIP_LOST", "the fatal code is kept")
+        self.assertEqual((result["terminal"], result["code"]), ("HARD_STOP", "AUTOPILOT_OWNERSHIP_LOST"))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_PENDING", "MARKER_RETAINED"))
+        self.assert_bound_outcome(outcome, "AUTOPILOT_OWNERSHIP_LOST")
+        self.assert_recovered()
+
+    def test_an_exception_of_enter_guard_after_the_marker_leaves_a_run_restore_accepts(self):
+        def enter(owned, root, marker):
+            self.preimage = content(self.ded)  # the marker is written, nothing else of the launch happened
+            raise ap.Stop("AUTOPILOT_INTENT_AMBIGUOUS")
+        patch = mock.patch.object(ap.OwnedSession, "enter_guard", enter)
+        patch.start()
+        self.addCleanup(patch.stop)
+        result, run, row, outcome = self.run_fault(note=False)
+        self.assertEqual(row["code"], "AUTOPILOT_SAFETY_FACT", "the journal's own rule turns AUTOPILOT_INTENT_AMBIGUOUS into a safety fact, as it did before")
+        self.assertEqual(len([e for e in self.events if e == "run"]), 0, "the producer never ran")
+        self.assert_bound_outcome(outcome, "AUTOPILOT_INTENT_AMBIGUOUS", unobserved=True)  # enter_guard failed, so there is no post-launch guard to ask
+        self.assert_recovered()
+
+    def test_an_exception_of_attach_after_the_marker_leaves_a_run_restore_accepts(self):
+        def attach(rt, c, writer):
+            self.preimage = content(self.ded)
+            raise OSError("a bug after the marker")
+        patch = mock.patch.object(ap.ObservedRuntime, "attach", attach)
+        patch.start()
+        self.addCleanup(patch.stop)
+        result, run, row, outcome = self.run_fault(note=False)
+        self.assertEqual(row["code"], "AUTOPILOT_STAGE_EXCEPTION", "a non-Stop becomes the stage exception perform records, bound to the document")
+        self.assertEqual(len([e for e in self.events if e == "run"]), 0, "the producer never ran")
+        self.assert_bound_outcome(outcome, "AUTOPILOT_STAGE_EXCEPTION")
+        self.assert_recovered()
+
+    def test_a_marker_that_is_still_there_after_the_engine_reported_it_removed_is_recorded_as_retained(self):
+        """The disposition is the marker's actual state, never an assumption: with the removal made a no-op the engine reports S7 and the stage knows the restore record, but the
+        file is still there, so the guard raises RUNTIME_MARKER_INVALID and the document says RETAINED with no restore digest."""
+        patch = mock.patch.object(ap.LaunchRestore, "remove_marker", classmethod(lambda cls, root, marker: None))
+        patch.start()
+        self.addCleanup(patch.stop)
+        result, run, row, outcome = self.run_fault()
+        self.assertEqual(row["code"], "RUNTIME_MARKER_INVALID")
+        self.assertEqual((outcome["marker_disposition"], outcome["restore_record_sha256"]), ("RETAINED", None))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_PENDING", "MARKER_RETAINED"))
+
+    def test_a_stage_that_bound_its_own_document_binds_no_second_one(self):
+        """An ordinary blocker (here an unknown native outcome, N4) ends in finish(), which binds the document before it raises its Stop: the failure writer is never asked and the
+        document is finish()'s own."""
+        calls, real = [], ap.Artifacts.failure_writer
+
+        def failure_writer(artifacts, **kwargs):
+            calls.append(kwargs)
+            return real(artifacts, **kwargs)
+        with mock.patch.object(ap.Artifacts, "failure_writer", failure_writer):
+            self.pipeline(self.native({"run_raises": True}))
+        row = self.journal_doc()["outcomes"][-1]
+        outcome = json.loads(self.read_listed(row["evidence"]))
+        self.assertEqual((row["stage"], row["code"], row["evidence"].endswith("/runtime-outcome.json")), ("runtime", "RUNTIME_NATIVE_INCOMPLETE", True))
+        self.assertEqual(calls, [], "no second document")
+        self.assertIn("RUN_PRODUCER:RuntimeError", outcome["reasons"])
+        self.assertFalse([r for r in outcome["reasons"] if r.startswith("POST_MARKER")], "and it is not the document of a failure that left the stage")
+
+    def classified_then_finish_fails(self):
+        """A pipeline whose runtime stage classifies a final row, and whose finish() then fails before it binds its document (the facts of the post-launch mode cannot be read)."""
+        real = ap.PostLaunchGuard.observe
+
+        def observe(guard, *, owners=False):
+            if not owners:
+                raise RuntimeError("a bug after the classification")
+            return real(guard, owners=owners)
+        patch = mock.patch.object(ap.PostLaunchGuard, "observe", observe)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return self.run_fault(note=False)
+
+    def test_a_formal_change_classified_before_finish_failed_stays_in_the_document(self):
+        """Repair 1 (finding 3): retain() builds the document from the row drive() classified, so a formal fact is never hidden behind a generic N4."""
+        patch = mock.patch.object(ap.ObservedRuntime, "formal_after", return_value={"status": "CHANGED"})
+        patch.start()
+        self.addCleanup(patch.stop)
+        result, run, row, outcome = self.classified_then_finish_fails()
+        self.assertEqual((outcome["pre_restore"]["table"], outcome["pre_restore"]["row"], outcome["pre_restore"]["code"]), ("R", "R1", "FORMAL_SAVE_CHANGED"), "not N4")
+        self.assertEqual(outcome["codes"][0], "FORMAL_SAVE_CHANGED", "the classified code leads")
+        self.assertIn("AUTOPILOT_STAGE_EXCEPTION", outcome["codes"], "and the exception that left the stage is named too")
+        self.assertIn("POST_MARKER:AUTOPILOT_STAGE_EXCEPTION", outcome["reasons"])
+        self.assertTrue(outcome["alarm"], "the safety row's alarm is kept")
+        self.assertEqual(outcome["marker_disposition"], "RETAINED")
+        self.assertIsNone(ap.runtime_outcome_problem(outcome))
+        self.assertEqual(outcome["facts"], dict.fromkeys(("stop_seen", "owner_seen", "deadline_exceeded"), True))
+        self.assertIn("FACTS_UNOBSERVED", outcome["reasons"])
+
+    def test_a_crash_row_classified_before_finish_failed_keeps_its_code_paths_and_alarm(self):
+        real = ap.PostLaunchGuard.observe
+
+        def observe(guard, *, owners=False):
+            if not owners:
+                raise RuntimeError("a bug after the classification")
+            return real(guard, owners=owners)
+        patch = mock.patch.object(ap.PostLaunchGuard, "observe", observe)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.pipeline(self.native({"producer": self.producer(result={"crash_logs": ["crash-1.log"]})}))
+        run = self.journal_doc()
+        row = run["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"]), ("runtime", "HARD_STOP"))
+        outcome = json.loads(self.read_listed(row["evidence"]))
+        self.assertEqual((outcome["pre_restore"]["table"], outcome["pre_restore"]["row"]), ("F", "F2"), "not N4")
+        self.assertEqual((outcome["codes"][0], outcome["alarm"], outcome["alarm_codes"]), ("RUNTIME_CRASH", True, ["RUNTIME_CRASH"]))
+        self.assertIn("POST_MARKER:AUTOPILOT_STAGE_EXCEPTION", outcome["reasons"])
+        self.assertEqual(outcome["marker_disposition"], "RETAINED")
+
+    def test_a_marker_deleted_during_the_launch_binds_no_document_and_the_state_stays_unknown(self):
+        """Repair 1 (finding 2): the marker is gone and no restore is known, so a RETAINED document would send the owner to a Restore that refuses (MARKER_ABSENT). Nothing is bound."""
+        marker = self.ded / "modops" / "launch-restore-pending.json"
+
+        def producer(session):
+            self.check_binding(session)
+            marker.unlink()  # something removes the marker while the launch runs: the guard raises RUNTIME_MARKER_INVALID
+            self.touch_instance()
+            return self.evidence(session)
+        result = self.pipeline(self.native({"producer": producer}))
+        run = self.journal_doc()
+        row = run["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"], row["code"], row["evidence"]), ("runtime", "HARD_STOP", "RUNTIME_MARKER_INVALID", None), "the fatal code, and no document")
+        self.assertEqual([f["path"] for f in run["files"] if f["path"].endswith("/runtime-outcome.json")], [])
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_PENDING", "MARKER_STATE_UNKNOWN"))
+        self.assertFalse(marker.exists())
+
+    def test_the_marker_state_retain_acts_on_is_absent_mine_or_nothing(self):
+        marker_path = self.ded / "modops" / "launch-restore-pending.json"
+        mine = {"run": str(self.run), "snapshot_sha256": "a" * 64, "root_id": ["1", "2"], "launch_plan_sha256": "b" * 64}
+        stage = types.SimpleNamespace(p=types.SimpleNamespace(target=self.ded))
+        state = lambda: ap.ObservedRuntime.marker_state(stage, types.SimpleNamespace(marker=mine))
+        self.assertFalse(marker_path.exists())
+        self.assertEqual(state(), "ABSENT")
+        ap.LaunchRestore.write_marker(self.ded, mine)
+        self.assertEqual(state(), "MINE")
+        for name, raw in (("another launch's marker", ap.canonical(dict(mine, launch_plan_sha256="c" * 64))), ("a malformed marker", b"{"), ("an empty file", b""),
+                          ("an extra key", ap.canonical(dict(mine, extra=1)))):
+            with self.subTest(name):
+                marker_path.write_bytes(raw)
+                self.assertIsNone(state())
+        marker_path.unlink()
+        marker_path.mkdir()  # a folder where the file belongs
+        self.assertIsNone(state())
+
+    def test_a_failure_writer_that_fails_returns_the_original_exception_and_binds_nothing(self):
+        """The fallback of retain(): whatever the failure writer raises, the exception that left the stage is the one that propagates (it is not replaced by the writer's)."""
+        self.guard_that_raises("RUNTIME_MARKER_INVALID")
+
+        def failure_writer(artifacts, **kwargs):
+            raise OSError("the disk is full")
+        with mock.patch.object(ap.Artifacts, "failure_writer", failure_writer):
+            self.pipeline(self.native({"producer": self.producer_that_notes_the_preimage}))
+        run = self.journal_doc()
+        row = run["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"], row["code"], row["evidence"]), ("runtime", "HARD_STOP", "RUNTIME_MARKER_INVALID", None), "the original fatal code, no document")
+
+    def test_a_run_claim_that_is_really_gone_keeps_the_active_intent_and_is_recovered_as_an_interrupted_run(self):
+        """Nothing is invented when the document cannot be bound: with the run's claim gone the failure writer and the checkpoint refuse alike, so the original Stop propagates and the
+        durable journal still holds its active runtime intent, which `--recover-launch` accepts as an interrupted run."""
+        state = {"on": False}
+        real_enter, real_verify = ap.OwnedSession.enter_guard, ap.RunOwnership.verify
+
+        def enter(owned, *args):
+            guard = real_enter(owned, *args)
+            state["on"] = True
+            return guard
+
+        def verify(lease, *args, **kwargs):
+            if state["on"]:
+                raise ap.Stop("AUTOPILOT_OWNERSHIP_LOST")
+            return real_verify(lease, *args, **kwargs)
+        for patch in (mock.patch.object(ap.OwnedSession, "enter_guard", enter), mock.patch.object(ap.RunOwnership, "verify", verify)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        result = self.pipeline(self.native({"producer": self.producer_that_notes_the_preimage}))
+        state["on"] = False
+        rtm.FakeGuard.held.clear()  # the OS released the holder's guard when its process ended (here: the session closed it, or the test does)
+        run = self.journal_doc()
+        self.assertEqual((run["terminal"], run["active"]["stage"]), (None, "runtime"), "the durable run is interrupted: its runtime intent is still active")
+        self.assertEqual([f["path"] for f in run["files"] if f["path"].endswith("/runtime-outcome.json")], [], "and no outcome document was invented")
+        self.assertEqual((result["finalized"], result["terminal"], result["runtime"], result["runtime_reason"]), (False, "HARD_STOP", "RESTORE_PENDING", "MARKER_STATE_UNKNOWN"),
+                         "the caller sees a refused run whose marker state is honestly unknown")
+        self.assert_recovered("interrupted")
+
+
 class CliTests(unittest.TestCase):
     """`modops.py autopilot --recover-launch RUN --out DIR`: the options, the dispatch, the exit codes."""
 
@@ -916,6 +1191,24 @@ class CliTests(unittest.TestCase):
         self.assertIn("configured autopilot_mo2_root", err.getvalue())
         with mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", "X"), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(ap.recover_launch_command("RUN", " "), 2)
+
+    def test_a_formal_fact_is_printed_first_whatever_the_number_of_reasons(self):
+        """F-5-1: the line shows at most eight reasons and _recovery_verdict appends FORMAL_AFTER last, so eight engine reasons used to hide the formal fact from stdout. It is printed
+        first; the other reasons keep their order; the result and the record keep every reason as before."""
+        engine = [f"ENGINE_REASON_{n}" for n in range(9)]
+        code, reasons = ap._recovery_verdict({"row": "S5", "code": "RUNTIME_RESTORE_FAILED", "reasons": list(engine)}, {"status": "CHANGED"})
+        self.assertEqual((code, reasons), ("RUNTIME_RESTORE_FAILED", engine + ["FORMAL_AFTER:FORMAL_SAVE_CHANGED"]), "the result and the record keep it last, as before")
+        for name, given, want in (("nine engine reasons and a formal fact", reasons, ["FORMAL_AFTER:FORMAL_SAVE_CHANGED", *engine[:7]]),
+                                  ("the unverified fact", engine + ["FORMAL_AFTER:FORMAL_SAVE_PROTECTION_FAILED"], ["FORMAL_AFTER:FORMAL_SAVE_PROTECTION_FAILED", *engine[:7]]),
+                                  ("a formal fact in the middle", engine[:3] + ["FORMAL_AFTER:FORMAL_SAVE_CHANGED"] + engine[3:], ["FORMAL_AFTER:FORMAL_SAVE_CHANGED", *engine[:3], *engine[3:7]]),
+                                  ("no formal fact: the first eight, in order", engine, engine[:8]),
+                                  ("few reasons: all of them, the fact first", ["A", "B", "FORMAL_AFTER:FORMAL_SAVE_CHANGED"], ["FORMAL_AFTER:FORMAL_SAVE_CHANGED", "A", "B"])):
+            got = dict(ap.recovery_result("RUNTIME_RESTORE_FAILED", given), record=None, next_action=None)
+            with self.subTest(name):
+                with mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", "X"), mock.patch.object(ap, "recover_launch", return_value=got), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(ap.recover_launch_command("RUN", "OUT"), 5)
+                self.assertEqual(out.getvalue().splitlines(), ["ROLLBACK_FAILED: RUNTIME_RESTORE_FAILED; record: not written", "reasons: " + "; ".join(want)])
+                self.assertEqual(got["reasons"], given, "the result itself is not reordered")
 
     def test_only_the_owner_started_command_reaches_the_recovery(self):
         import ast

@@ -624,6 +624,18 @@ class AssessTests(apt.ProtectionFixture):
         refusal = self.make({"startup_refusal": "OWNER_PROCESS_RUNNING", "pid": DROP, "creation_filetime": DROP, "game_parent": DROP, "verdict": DROP}, verdict="absent")
         self.assertEqual(self.assess(refusal)["row"], "F11")
 
+    def test_a_formal_precheck_failure_that_could_not_be_completed_is_f1b_not_f1(self):
+        """F-xr-3: the producer's early formal-precheck failure holds F1 (the formal saves changed) when the check proved a change, and F1b (unverified) when it states why it could not
+        be completed; the autopilot's R8b makes the same distinction, so Table F does not contradict it."""
+        early = {"skipped_screenshots_unfocused": 0, "skipped_screenshots_target_unavailable": 0, "skipped_screenshots_not_ready": 0, "profile": self.st.name,
+                 "started": "2026-10-10T00:00:00Z", "keep_running": False, "dialogs": [], "screenshots": [], "auto_frames_requested": False,
+                 "formal_saves_before": {"pass": False, "count": 1}, "not_started": "FORMAL_PRECHECK_FAILED", "owner_idle_s": 1.5, "finished": "2026-10-10T00:00:01Z"}
+        for extra, row, code in (({}, "F1", "FORMAL_SAVE_CHANGED"), ({"formal_unverified_reason": "FILE_LIMIT"}, "F1b", "FORMAL_SAVE_PROTECTION_FAILED"),
+                                 ({"formal_unverified_reason": "DEADLINE"}, "F1b", "FORMAL_SAVE_PROTECTION_FAILED"), ({"formal_unverified_reason": "ERROR"}, "F1b", "FORMAL_SAVE_PROTECTION_FAILED")):
+            with self.subTest(extra=extra):
+                doc = self.assess(self.rewrite(self.make(), {**early, **extra}))
+                self.assertEqual((doc["row"], doc["terminal"], doc["code"]), (row, "HARD_STOP", code))
+
     def test_only_an_automated_policy_trial_receipt_is_accepted(self):
         real_json = modops.tf_json
 

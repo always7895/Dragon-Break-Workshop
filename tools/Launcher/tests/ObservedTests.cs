@@ -863,8 +863,8 @@ namespace SkyrimModOps
             BothLanguages(delegate(bool english)
             {
                 string close = Lang.T("ap.close");
-                string[] tokens = english ? new[] { "AUTOPILOT_TARGET_LOCKED", "if this window owns the launch", "Restore", "neither kills nor adopts it", "only this launcher is killed", "interrupted run that needs Restore", "Close and terminate?" }
-                                          : new[] { "AUTOPILOT_TARGET_LOCKED", "若此視窗擁有該次啟動", "還原", "既不會強制結束也不會接管它", "若只有此啟動器被強制終止", "中斷執行", "確定要關閉並終止嗎" };
+                string[] tokens = english ? new[] { "AUTOPILOT_TARGET_LOCKED", "if this window owns the launch", "Restore", "neither kills nor adopts it", "only this launcher is killed", "a Windows shutdown or a PC crash leaves an interrupted run that needs Restore", "Close and terminate?" }
+                                          : new[] { "AUTOPILOT_TARGET_LOCKED", "若此視窗擁有該次啟動", "還原", "既不會強制結束也不會接管它", "若只有此啟動器被強制終止", "Windows 關機或電腦當機會留下需要還原的中斷執行", "確定要關閉並終止嗎" };
                 foreach (string token in tokens) { Check(close.Contains(token), "ap.close says " + token + (english ? " (en)" : " (zh)")); }
             });
         }

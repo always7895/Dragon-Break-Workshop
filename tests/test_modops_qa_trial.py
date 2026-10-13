@@ -96,6 +96,7 @@ function Test-QaLocalSaves([string]$ProfileDir) {
 function Get-QaOwnerIdleSeconds {
   $script:QaIdleCalls++
   $state = Get-QaTestState
+  if ($script:QaIdleCalls -eq 1 -and $state.remove_on_idle) { Remove-Item -LiteralPath ([string]$state.remove_on_idle) -Force }  # F-xr-3: a pre-check that throws
   $value = if ($script:QaIdleCalls -eq 1) { $state.idle_first } elseif ($script:QaIdleCalls -eq 2) { $state.idle_second } else { $state.idle_loop }
   if ($null -eq $value) { return 100000.0 }
   return [double]$value
@@ -569,6 +570,27 @@ class AutomatedReaderTests(unittest.TestCase):
         with self.subTest(wrong="owner_input_at_s bool"):
             refused(self, modops.tf_result_automated_check, started(owner_input_at_s=True))
 
+    def test_an_unverifiable_formal_precheck_states_its_reason_in_the_early_variant_only(self):
+        """F-xr-3: the formal-precheck failure may carry formal_unverified_reason, one of the reasons a pre-check can state; no other early form, no pre-start form and no unknown or
+        post-check reason does."""
+        self.assertEqual(modops.QA_FORMAL_PRECHECK_UNVERIFIED, ("FILE_LIMIT", "DEADLINE", "ERROR"))
+        self.assertEqual(modops.TF_AUTOMATED_EARLY_OPTIONAL, ("formal_unverified_reason",))
+        for reason in modops.QA_FORMAL_PRECHECK_UNVERIFIED:
+            with self.subTest(reason=reason):
+                doc = {**early("FORMAL_PRECHECK_FAILED", False), "formal_unverified_reason": reason}
+                self.assertEqual(modops.tf_result_automated_check(doc), "formal-precheck-failure")
+        proven = early("FORMAL_PRECHECK_FAILED", False)
+        self.assertNotIn("formal_unverified_reason", proven)
+        self.assertEqual(modops.tf_result_automated_check(proven), "formal-precheck-failure", "a proven change keeps the exact early key set")
+        for label, doc in {"the reason of the post-check": {**proven, "formal_unverified_reason": "BASELINE_CHANGED"},
+                           "an unknown reason": {**proven, "formal_unverified_reason": "SOON"},
+                           "an owner refusal with a reason": {**early("OWNER_ACTIVE"), "formal_unverified_reason": "DEADLINE"},
+                           "an owner refusal that did not pass, with a reason": {**early("OWNER_ACTIVE", False), "formal_unverified_reason": "DEADLINE"},
+                           "a pre-start form with a reason": {**prestart(), "formal_unverified_reason": "DEADLINE"},
+                           "a reason beside a passing pre-check": {**early("FORMAL_PRECHECK_FAILED", True), "formal_unverified_reason": "DEADLINE"}}.items():
+            with self.subTest(label):
+                refused(self, modops.tf_result_automated_check, doc)
+
     def test_boolean_false_is_accepted_only_for_the_formal_precheck_failure(self):
         refused(self, modops.tf_result_automated_check, early("OWNER_ACTIVE", False), code="RESULT_INVALID")
         refused(self, modops.tf_result_automated_check, early("FORMAL_PRECHECK_FAILED", True), code="RESULT_INVALID")
@@ -976,6 +998,8 @@ def binding_scenarios(base):
     add("formal changed", lambda w: w.put(w.saves_root / "a.ess", b"changed"))
     add("formal changed and owner active", lambda w: (w.put(w.saves_root / "a.ess", b"changed"), w.state.update(idle_first=100)))
     add("formal unverified", lambda w: w.state.update(formal_max_files=0))
+    add("formal deadline", lambda w: w.state.update(formal_seconds=0))
+    add("formal error", lambda w: w.state.update(remove_on_idle=str(w.baseline)))
     add("audit blocked", lambda w: w.state["audit"].update(findings=[["AUDIT_LOOSE_DIFFERS", "warn"]], human=["AUDIT_LOOSE_DIFFERS"]))
     add("audit blocked by an info finding", lambda w: w.state["audit"].update(findings=[["AUDIT_COMMIT_UNRECORDED", "info"]], human=[]))
 
@@ -1033,13 +1057,27 @@ class AutomatedBindingTests(BatchCase):
         self.assertEqual(set(out.result), set(modops.TF_AUTOMATED_EARLY))
 
     def test_the_formal_precheck_failure_has_its_own_variant_and_wins_over_an_active_owner(self):
-        for label in ("formal changed", "formal changed and owner active", "formal unverified"):
+        for label in ("formal changed", "formal changed and owner active", "formal unverified", "formal deadline", "formal error"):
             with self.subTest(label):
                 out = self.assertEvidence(label, "formal-precheck-failure", 1)
                 self.assertEqual((out.result["not_started"], out.result["formal_saves_before"]["pass"]), ("FORMAL_PRECHECK_FAILED", False))
                 self.assertEqual(out.files, ["evidence-manifest.json", "result.json"], label)
                 self.assertFalse(any(e.startswith("modops audit-new-trial") for e in out.events))
         self.assertEqual(self.out("formal changed and owner active").result["owner_idle_s"], 100.0)
+
+    def test_an_unverifiable_formal_precheck_states_its_reason_and_a_proven_change_states_none(self):
+        """F-xr-3: the producer records why a pre-check could not be completed (the file bound, the deadline, an exception of the check), so the autopilot can tell it from a proven
+        change; a proven change carries no reason and keeps the exact early key set."""
+        early = set(modops.TF_AUTOMATED_EARLY)
+        for label, reason in {"formal changed": None, "formal changed and owner active": None, "formal unverified": "FILE_LIMIT", "formal deadline": "DEADLINE", "formal error": "ERROR"}.items():
+            with self.subTest(label):
+                result = self.out(label).result
+                self.assertEqual(result.get("formal_unverified_reason"), reason)
+                self.assertEqual(set(result), early | ({"formal_unverified_reason"} if reason else set()))
+                self.assertEqual(result["formal_saves_before"]["pass"], False)
+                self.assertEqual(result["not_started"], "FORMAL_PRECHECK_FAILED")
+                if reason:
+                    self.assertIn(reason, modops.QA_FORMAL_PRECHECK_UNVERIFIED)
 
     def test_a_pre_audit_that_is_not_launchable_is_a_binding_failure_with_its_reason(self):
         for label in ("audit blocked", "audit blocked by an info finding"):
@@ -1549,6 +1587,8 @@ class ScriptTextTests(unittest.TestCase):
         self.assertEqual(ps_list(self.text, "QaAutoRefusals"), list(modops.QA_REFUSAL_REASONS))
         self.assertEqual(ps_list(self.text, "QaAutoBindingReasons"), list(modops.QA_BINDING_REASONS))
         self.assertEqual(ps_list(self.text, "QaAutoFormalReasons"), list(modops.QA_FORMAL_UNVERIFIED))
+        self.assertEqual(ps_list(self.text, "QaAutoFormalPrecheckReasons"), list(modops.QA_FORMAL_PRECHECK_UNVERIFIED))  # F-xr-3
+        self.assertEqual(ps_list(self.text, "QaAutoKeysEarlyOptional"), list(modops.TF_AUTOMATED_EARLY_OPTIONAL))
         self.assertEqual(ps_list(self.text, "QaAutoNotStarted"), list(modops.QA_NOT_STARTED))
         self.assertEqual(ps_list(self.text, "QaAutoKeysEarly"), list(modops.TF_AUTOMATED_EARLY))
         self.assertEqual(ps_list(self.text, "QaAutoKeysPrestartOptional"), list(modops.TF_AUTOMATED_PRESTART_OPTIONAL))
@@ -1580,6 +1620,12 @@ class ScriptTextTests(unittest.TestCase):
         # a manual launch still parses the threshold exactly as before; an automated call leaves that to the gate above
         self.assertEqual(self.text.count("if ($env:MODOPS_QA_IDLE_S -and -not $automated) {"), 1)
         self.assertIn("must be a finite number of seconds >= 0", self.text)
+
+    def test_the_formal_precheck_states_its_reason_through_the_closed_list_and_the_result_may_carry_it(self):
+        """F-xr-3: the producer coerces a reason outside its pre-check list to ERROR, and the key it writes is one Save-QaAutoResult allows in the early variant."""
+        self.assertIn("$script:QaAutoFormalPrecheckReasons -ccontains [string]$formalBefore.Unverified", self.text)
+        self.assertIn("$script:QaAutoKeysEarly + $script:QaAutoKeysEarlyOptional + $script:QaAutoKeysPrestartOptional", self.text)
+        self.assertIn("catch { $formalBefore = [pscustomobject]@{ Pass = $false; Current = 0; Unverified = 'ERROR' } }", self.text)
 
     def test_the_pinned_names_and_prefixes(self):
         self.assertIn(f"'{modops.QA_REFUSAL_PREFIX} reason='", self.text)

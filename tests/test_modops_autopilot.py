@@ -7389,6 +7389,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "any other change fails with a `*_CHANGED` reason", "`Test-QaTrialSeedIniBinding`",
                 "On the manual and legacy paths only the baseline-covered, audit-PASS subset is handled",
                 "built and checked by synthetic non-UI tests and static pins only; not exercised in a running launcher or against a real MO2",
+                "The NXM-1 run-mode path (the one close of MO2's nxm-registration box inside an automated observed launch) is unproven at runtime: QS2 run-5 saw no box (`NXM_BOX_NOT_SEEN`)",
             ),
             "docs/TRIAL-FEEDBACK.md": (
                 "This describes the manual and legacy paths, which are unchanged", "marked dedicated MO2 instance only", "applies exemption rule v1", "seven (e) incomplete-analysis classes", "`audit_launch_gate`",
@@ -7426,6 +7427,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
             ".claude/skills/skyrim-runtime-qa/SKILL.md": (
                 "`-TrialAutomatedInputs`", "no stray-save move (`stray_save_move` is `SKIPPED_AUTOMATED`)", "its text is not echoed", "its own exit code (0, 1, 3 or 4)", "`evidence-manifest.json`",
                 "`modops-trial-evidence-v1 session=", "`modops-trial-refused-v1 reason=",
+                "**Run mode unproven:** the NXM-1 path inside an automated observed launch has not been exercised at runtime", "QS2 run-5 saw no box (`NXM_BOX_NOT_SEEN`)",
             ),
         }
         forbidden = {

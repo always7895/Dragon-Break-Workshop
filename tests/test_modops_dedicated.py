@@ -1159,7 +1159,8 @@ class QSettingsTests(DedicatedFixture):
 
     def test_unsupported_or_ambiguous_forms_refuse_instead_of_being_discarded(self):
         for text in ("[General]\nthis line is garbage\n", "[General]\n=value\n", "[Settings\nx=1\n", "[Se]ttings]\nx=1\n", "[General]\nbad%ZZ=1\n",
-                     "[General]\nkey=\\q\n", "[General]\nkey=value\\\n", "[General]\nkey=\"unterminated\n",                     "[General]\nkey=\\x\n", "[General]\nkey=a\rb\n", b"[General]\nkey=\x00\n", b"[General]\nkey=\xff\n"):
+                     "[General]\nkey=\\q\n", "[General]\nkey=value\\\n", "[General]\nkey=\"unterminated\n",                     "[General]\nkey=\\x\n", "[General]\nkey=a\rb\n", b"[General]\nkey=\x00\n", b"[General]\nkey=\xff\n",
+                     "[General]\nkey=\\x110000\n", "[General]\nkey=\\x" + "F" * 40 + "\n"):  # an out-of-range escape is the strict parser's refusal, not a crash
             with self.subTest(text=text):
                 result = self.p13(text)
                 self.assertFalse(result["ok"], text)
@@ -1173,36 +1174,60 @@ class QSettingsTests(DedicatedFixture):
         self.assertEqual(result["failure"]["code"], "RUNTIME_MO2_PATHS_CUSTOM", text)
         self.assertNotIn("cannot be proven", result["failure"]["detail"], text)
 
+    STEAM_CHOICE_TEXTS = ("[DialogChoices]\nsteamQuery=1\n",
+                          "[DialogChoices]\nsteamQuery\\skse64_loader.exe=1\n",  # QSettings' INI spelling of steamQuery/skse64_loader.exe
+                          "[DialogChoices]\nsteamAdminQuery=1\n",
+                          "[DialogChoices]\nSteamQuery=1\n",  # a casing variant
+                          "[General]\nDialogChoices\\steamQuery=1\n",
+                          "DialogChoices\\steamQuery=1\n",  # the same line before any section header
+                          "[DialogChoices\\steamQuery]\nskse64_loader.exe=1\n",
+                          "[%44ialogChoices]\nsteamQuery=1\n",  # a percent-encoded header
+                          "[dialogchoices]\nsteamQuery=1\n")  # a lowercase header
+    ODD_SECTION_TEXTS = ("[ DialogChoices ]\nsteamQuery=1\n", "[ Settings ]\ndownload_directory=D:/x\n",
+                         "[\x0bDialogChoices]\nsteamQuery=1\n", "[\x0cSettings]\ndownload_directory=D:/x\n",  # a raw vertical tab and form feed byte
+                         "[%A0Foo]\nx=1\n",  # a leading no-break space: only Python's default strip() removes it (the whitespace clause)
+                         "[Foo%01Bar]\nx=1\n", "[Foo%7F]\nx=1\n",  # an inner control character and a trailing DEL, which strip() keeps (the control clause)
+                         "[DialogChoices ]\nsteamQuery=1\n", "[Foo%A0]\nx=1\n")  # trailing whitespace only: an lstrip-only rule lets these through
+    PASSING_CHOICE_TEXTS = ("[DialogChoices]\nrestartQuery=1\n", "[DialogChoices]\nconfirmQuery\\file.exe=1\n", "[Foo%20Bar]\nx=1\n")
+
     def test_s5a_job_a_stored_steam_choice_in_dialogchoices_is_refused_under_every_qsettings_spelling(self):
         """S5a-JOB test 9 (stored choice): MO2 2.5.2 remembers a box answer as DialogChoices/<window name>[/<file name>]; P13 matches the decoded, casefolded full key."""
-        for text in ("[DialogChoices]\nsteamQuery=1\n",
-                     "[DialogChoices]\nsteamQuery\\skse64_loader.exe=1\n",  # QSettings' INI spelling of steamQuery/skse64_loader.exe
-                     "[DialogChoices]\nsteamAdminQuery=1\n",
-                     "[DialogChoices]\nSteamQuery=1\n",  # a casing variant
-                     "[General]\nDialogChoices\\steamQuery=1\n",
-                     "DialogChoices\\steamQuery=1\n",  # the same line before any section header
-                     "[DialogChoices\\steamQuery]\nskse64_loader.exe=1\n",
-                     "[%44ialogChoices]\nsteamQuery=1\n",  # a percent-encoded header
-                     "[dialogchoices]\nsteamQuery=1\n"):  # a lowercase header
+        for text in self.STEAM_CHOICE_TEXTS:
             with self.subTest(text=text):
                 self.refused_by_the_rule(text)
 
     def test_s5a_job_a_section_name_that_qt_may_read_differently_is_refused(self):
         """S5a-JOB test 9 (section names): the parser keeps whitespace and control characters inside the brackets verbatim; Qt may trim them, so the name that the
         matches see is not the one Qt reads. Refused: a name that differs from Python's strip() (a case per clause) or holds a character below 0x20 or DEL."""
-        for text in ("[ DialogChoices ]\nsteamQuery=1\n", "[ Settings ]\ndownload_directory=D:/x\n",
-                     "[\x0bDialogChoices]\nsteamQuery=1\n", "[\x0cSettings]\ndownload_directory=D:/x\n",  # a raw vertical tab and form feed byte
-                     "[%A0Foo]\nx=1\n",  # a leading no-break space: only Python's default strip() removes it (the whitespace clause)
-                     "[Foo%01Bar]\nx=1\n", "[Foo%7F]\nx=1\n",  # an inner control character and a trailing DEL, which strip() keeps (the control clause)
-                     "[DialogChoices ]\nsteamQuery=1\n", "[Foo%A0]\nx=1\n"):  # trailing whitespace only: an lstrip-only rule lets these through
+        for text in self.ODD_SECTION_TEXTS:
             with self.subTest(text=text):
                 self.refused_by_the_rule(text)
 
     def test_s5a_job_dialogchoices_without_steam_and_a_plain_space_in_a_section_name_still_pass(self):
-        for text in ("[DialogChoices]\nrestartQuery=1\n", "[DialogChoices]\nconfirmQuery\\file.exe=1\n", "[Foo%20Bar]\nx=1\n"):
+        for text in self.PASSING_CHOICE_TEXTS:
             with self.subTest(text=text):
                 result = self.p13(text)
                 self.assertTrue(result["ok"], (text, result))
+
+    def test_s5a_otf_the_stored_steam_answer_helper_is_p13s_rule_over_the_same_texts(self):
+        """F-s5a-otf-steam: observe-trial-feedback's launch gate uses modops.stored_steam_answer, which shares dedicated_steam_choice_key and dedicated_section_odd with P13. Every
+        text P13 refuses for the stored Steam answer or for an odd section name is found, every text it passes for them is not, and an INI the strict parser refuses raises."""
+        for text in (*self.STEAM_CHOICE_TEXTS, *self.ODD_SECTION_TEXTS):
+            with self.subTest(refused=text):
+                self.assertIsNotNone(modops.stored_steam_answer(text.encode("utf-8")), text)
+        for text in (*self.PASSING_CHOICE_TEXTS, "[General]\ngamePath=@ByteArray(x)\n", ""):
+            with self.subTest(passed=text):
+                self.assertIsNone(modops.stored_steam_answer(text.encode("utf-8")), text)
+        for text in (b"[General]\nthis line is garbage\n", b"[General]\nkey=\x00\n", b"[General]\nkey=\xff\n", b"[Settings\nx=1\n",
+                     b"[General]\nkey=\\x110000\n", b"[General]\nkey=\\x" + b"F" * 40 + b"\n"):  # the last two used to be an OverflowError
+            with self.subTest(unparsable=text), self.assertRaises(ValueError):
+                modops.stored_steam_answer(text)
+        for text in (b"[General]\nkey=\\x41\n", b"[General]\nkey=\\x10FFFF\n", b"[General]\nkey=\\101\n"):  # in range: still parsed
+            with self.subTest(parsed=text):
+                self.assertIsNone(modops.stored_steam_answer(text))
+        found = modops.stored_steam_answer(b"[DialogChoices]\nsteamQuery=1\n")
+        self.assertEqual(found, "['DialogChoices'] 'steamQuery'")
+        self.assertEqual(modops.stored_steam_answer(b"[ Foo ]\nx=1\n"), "[' Foo ']")
 
     @staticmethod
     def ini_variant(raw: bytes) -> str:
@@ -1286,6 +1311,108 @@ class QSettingsTests(DedicatedFixture):
         self.assertEqual(rows[1], ("General", "k", ["%"]))
         self.assertEqual(rows[2], ("Other", "q", ["ab"]))
         self.assertEqual(modops._qt_value("\\0451"), ["%1"])  # three octal digits at most, as Qt reads them
+
+
+class ObserveTrialFeedbackGateTests(DedicatedFixture):
+    """F-s5a-otf-steam: observe-trial-feedback launches MO2 inside the session's job without the autopilot's gates. The Steam-alive gate and P13's [DialogChoices] rule now stand
+    immediately before the producer is started; nothing here starts MO2, the game or Steam (the Steam facts are replaced, the native session is a fake)."""
+    ALIVE = {"pid": 4242, "alive": True, "image": "C:\\Steam\\steam.exe", "steam_exe": "C:\\Steam\\steam.exe", "same_session": True}
+
+    def autopilot(self):
+        return modops.toolkit_sibling("autopilot")
+
+    def gate(self, facts=None, ini=None):
+        if ini is not None:
+            (self.target / "ModOrganizer.ini").write_bytes(ini if isinstance(ini, bytes) else ini.encode("utf-8"))
+        with mock.patch.object(self.autopilot(), "steam_facts", (lambda: dict(self.ALIVE)) if facts is None else facts):
+            return modops.to_launch_gates({"target": self.target})
+
+    def refused_with(self, code, **kw):
+        with self.assertRaises(modops.ModopsError) as caught:
+            self.gate(**kw)
+        self.assertEqual(caught.exception.code, "TRIALFEEDBACK_" + code, caught.exception)
+        return str(caught.exception)
+
+    def test_a_running_registered_steam_and_no_stored_answer_pass(self):
+        self.assertIsNone(self.gate())
+        for text in QSettingsTests.PASSING_CHOICE_TEXTS:
+            with self.subTest(text=text):
+                self.assertIsNone(self.gate(ini=text))
+
+    def test_steam_that_is_not_the_registered_running_steam_of_this_session_refuses_before_the_ini_is_read(self):
+        def raises():
+            raise OSError("no registry")
+        for name, facts in {"pid 0": lambda: {"pid": 0}, "dead": lambda: dict(self.ALIVE, alive=False), "another session": lambda: dict(self.ALIVE, same_session=False),
+                            "another image": lambda: dict(self.ALIVE, image="C:\\Other\\steam.exe"), "not steam.exe": lambda: dict(self.ALIVE, image="C:\\Steam\\x.exe", steam_exe="C:\\Steam\\x.exe"),
+                            "no registry": raises}.items():
+            with self.subTest(name), mock.patch.object(modops, "_dedicated_ini_text", side_effect=AssertionError("the ini is read after the Steam gate")):
+                self.assertIn("Steam is not running", self.refused_with("STEAM_NOT_RUNNING", facts=facts))
+
+    def test_a_stored_steam_answer_or_an_ambiguous_section_name_refuses(self):
+        for text in (*QSettingsTests.STEAM_CHOICE_TEXTS, *QSettingsTests.ODD_SECTION_TEXTS):
+            with self.subTest(text=text):
+                self.assertIn("nothing was started", self.refused_with("STEAM_ANSWER_STORED", ini=text))
+
+    def test_an_ini_that_cannot_be_read_or_parsed_proves_nothing_and_refuses(self):
+        for name, ini in {"garbage": b"[General]\nthis line is garbage\n", "nul": b"[General]\nkey=\x00\n", "not utf-8": b"[General]\nkey=\xff\n",
+                          "a hex escape above the last code point": b"[General]\nkey=\\x110000\n", "a long run of hex digits": b"[General]\nkey=\\x" + b"F" * 40 + b"\n"}.items():
+            with self.subTest(name):
+                self.assertIn("nothing was started", self.refused_with("STEAM_ANSWER_UNPROVEN", ini=ini))
+        (self.target / "ModOrganizer.ini").unlink()
+        with self.subTest("absent"):
+            self.refused_with("STEAM_ANSWER_UNPROVEN")
+
+    def test_the_gate_stands_between_the_launch_intent_and_the_producer_and_nowhere_else(self):
+        text = (ROOT / "tools" / "modops.py").read_text("utf-8")
+        body = text[text.index("def to_execute("):text.index("def to_read_session(")]
+        self.assertEqual(text.count("to_launch_gates("), 2, "the definition and the one call")
+        self.assertEqual(body.count("to_launch_gates(cap)"), 1)
+        order = [body.index(s) for s in ('records["launch_intent"] = to_publish(', "to_launch_gates(cap)", 'to_owner_recheck(cap, "before the producer was started")',
+                                         "outcome = session.run_producer(")]
+        self.assertEqual(order, sorted(order), "launch intent, the gates, the last freshness check, then the producer")
+
+    def test_a_refusal_ends_the_session_as_refused_and_the_producer_never_starts(self):
+        """to_execute itself, with every collaborator but the gate replaced: the REFUSED phase, exit 1, the code of the gate, and run_producer is never called."""
+        started, shown, steps = [], [], []
+
+        class Session:
+            def __init__(this, session_id):
+                this.acquire_record, this.close_record, this.reread_bytes = {"job_name": "j"}, None, 0
+
+            def __enter__(this):
+                return this
+
+            def __exit__(this, *exc):
+                this.close_record = {"job_acquired": True, "accounting_before": "EMPTY", "forced": None, "cleanup_proven": True, "pins_closed": 1, "close_errors": [], "job_handle_closed": True}
+                return False
+
+            def pin_inputs(this, entries, **limits):
+                return [dict(e) for e in entries]
+
+            def run_producer(this, *args, **kwargs):
+                started.append(1)
+                raise AssertionError("the producer must not start")
+        native = types.SimpleNamespace(NativeSession=Session, TrialQaNativeError=RuntimeError, progression_blockers=lambda outcome: [])
+        real_sibling = modops.toolkit_sibling
+        cap = {"target": self.target, "paths": {"intent": "i", "launch_intent": "l", "launch_dir": "d", "terminal": "t"}, "inputs": {"receipt": {"path": "r", "bytes": 1, "sha256": "0" * 64}},
+               "session_id": "ab" * 16, "owner": None}
+        run = types.SimpleNamespace(protected=[], named=[])
+        patches = [mock.patch.object(modops, "toolkit_sibling", lambda name: native if name == "trial_qa_native" else real_sibling(name)),
+                   mock.patch.object(modops, "to_initial", lambda *a: {}), mock.patch.object(modops, "to_publish", lambda run, path, doc, what: {"path": str(path), "bytes": 1, "sha256": "0" * 64}),
+                   mock.patch.object(modops, "to_charge_pins", lambda *a: None), mock.patch.object(modops, "to_check_pins", lambda *a: None),
+                   mock.patch.object(modops, "to_launch_scope", lambda *a: None), mock.patch.object(modops, "to_step", lambda schema, cap, **kw: (steps.append((schema, kw.get("phase"), kw.get("exit_code"))), {})[1]),
+                   mock.patch.object(modops, "to_validate_launch", lambda *a: None), mock.patch.object(modops, "to_fresh", lambda previous, *others: previous),
+                   mock.patch.object(modops, "to_close_valid", lambda *a: None), mock.patch.object(modops, "to_show", lambda lines: shown.extend(lines)),
+                   mock.patch.object(self.autopilot(), "steam_facts", lambda: dict(self.ALIVE, alive=False))]
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            code = modops.to_execute(types.SimpleNamespace(), cap, run, {"argv": [], "working_directory": "w", "environment_overrides": {}}, {})
+        self.assertEqual(started, [], "run_producer was never called")
+        self.assertEqual(code, 1)
+        self.assertTrue(shown and shown[0].startswith("observe-trial-feedback: REFUSED; exit 1"), shown[:1])
+        self.assertIn(("modops.trial-observation-terminal.v1", "REFUSED", 1), steps)
+        self.assertNotIn("modops.trial-observation-feedback-intent.v1", [s[0] for s in steps], "no feedback was consumed")
 
 
 class BaselineSourceTests(DedicatedFixture):

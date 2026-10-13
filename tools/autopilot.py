@@ -521,7 +521,9 @@ RUNTIME_CODES = frozenset({code for _, code, _ in RUNTIME_ROWS.values()}) | froz
 # The codes that raise the launcher's alarm (S5a-5 reads this list); a safety fact has its own alarm.
 RUNTIME_ALARM_CODES = frozenset({"RUNTIME_CRASH", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_OUTSIDE_WRITE",
                                  "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB"})
-# What a post-launch guard must never swallow: ownership and journal-integrity failures (an interrupted run keeps its active intent for the owner's Restore).
+# What a post-launch guard must never swallow: ownership and journal-integrity failures. They end the runtime stage as they were raised, after ObservedRuntime.retain bound a
+# runtime-outcome.json that records the marker's actual state (F-xr-1), so that the run is a final one the owner's Restore accepts; a marker in a state retain cannot name binds
+# nothing (the projection stays "unknown"), and a journal that can no longer write keeps its active intent.
 RUNTIME_FATAL_CODES = frozenset({"AUTOPILOT_OWNERSHIP_LOST", "AUTOPILOT_OWNERSHIP_INVALID", "AUTOPILOT_RUN_CHANGED", "AUTOPILOT_RUN_INVALID", "AUTOPILOT_JOURNAL_UNUSABLE",
                                  "AUTOPILOT_INTENT_AMBIGUOUS", "AUTOPILOT_FILE_CHANGED", "AUTOPILOT_CLOSE_CHANGED", "RUNTIME_MARKER_INVALID"})
 RUNTIME_GATED = frozenset({"runtime-prepare", "runtime"})  # the stages whose wrapper reads the authorization (ObservedRuntime.fresh_status) before the bindings
@@ -6660,9 +6662,36 @@ class LaunchRestore:
             raise Stop("RUNTIME_RESTORE_PATH")
         return _stamp(st)
 
-    def _remove(self, path, rel, out, budget):
+    @staticmethod
+    def _same_plain_dir(path, long, before):
+        """F-xr-2: `path` is still the plain folder `before` (an lstat taken a moment ago) described: no link anywhere in its chain, a folder, and the same volume and file id. A
+        same-user process that swapped it for a junction in the window would otherwise make the scan, the hashing and the unlinks of _remove leave the instance. Any change, or an
+        answer that cannot be had, is RUNTIME_RESTORE_PATH (the engine's S5, the marker kept)."""
+        try:
+            plain_chain(path)
+            now = os.lstat(long)
+        except (Stop, OSError, api.ModopsError):
+            raise Stop("RUNTIME_RESTORE_PATH") from None
+        if api._acq_is_link(now) or not stat.S_ISDIR(now.st_mode) or (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino):
+            raise Stop("RUNTIME_RESTORE_PATH")
+
+    @classmethod
+    def _parent_unchanged(cls, path, parent):
+        """F-xr-2: the folder `path` is listed in is still the folder that was scanned. `parent` is (its path, its long form, its lstat) from the scan, or None for a top-level entry,
+        whose folder is only checked to be a plain chain (the verified path of apply built it a moment ago). Asked before the lstat of an entry and again immediately before the call
+        that deletes it, so a folder swapped for a junction after the scan cannot route the hashing or the unlink out of the instance."""
+        if parent is not None:
+            cls._same_plain_dir(*parent)
+            return
+        try:
+            plain_chain(path.parent)
+        except (Stop, OSError, api.ModopsError):
+            raise Stop("RUNTIME_RESTORE_PATH") from None
+
+    def _remove(self, path, rel, out, budget, parent=None):
         self.tick()
         long = api.win_long(path)
+        self._parent_unchanged(path, parent)
         try:
             st = os.lstat(long)
         except FileNotFoundError:
@@ -6671,19 +6700,23 @@ class LaunchRestore:
             raise Stop("RUNTIME_RESTORE_UNSCOPED")
         if api._acq_is_link(st):  # the link itself, never what it points at
             out.append({"path": rel, "kind": "link", "bytes": 0, "sha256": None})
+            self._parent_unchanged(path, parent)
             (os.rmdir if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_DIRECTORY else os.unlink)(long)
         elif stat.S_ISDIR(st.st_mode):
+            self._same_plain_dir(path, long, st)  # F-xr-2: immediately before the scan, as _write_copy checks its parents before the replace
             with os.scandir(long) as it:
                 names = sorted(e.name for e in it)
             for name in names:
-                self._remove(path / name, rel + "/" + name, out, budget)
+                self._remove(path / name, rel + "/" + name, out, budget, (path, long, st))
             out.append({"path": rel, "kind": "dir", "bytes": 0, "sha256": None})
+            self._same_plain_dir(path, long, st)  # and again before the folder itself goes
             os.rmdir(long)
         elif stat.S_ISREG(st.st_mode):
             sha = None  # sha256 only within bounds, and never for webcache (name and size only)
             if self.keys(rel)[0] != "WEBCACHE" and st.st_size <= REMOVE_HASH_FILE and budget[0] >= st.st_size:
                 sha, budget[0] = digest(self._read(path, [rel, "file", *_stamp(st)], self.tick)), budget[0] - st.st_size
             out.append({"path": rel, "kind": "file", "bytes": st.st_size, "sha256": sha})
+            self._parent_unchanged(path, parent)
             os.unlink(long)  # a locked or read-only file is never forced: it surfaces as S5 and the marker stays
         else:
             raise Stop("RUNTIME_RESTORE_PATH")
@@ -7611,17 +7644,80 @@ class ObservedRuntime:
         except BaseException:
             o.release_runtime()
             raise
-        c.post = o.enter_guard(p.target, c.marker)  # post-launch guard mode begins
-        self.attach(c, a.reserved_writer([c.prepared["reserve"]]))
-        try:
-            final = self.drive(c)
-        except Stop as exc:
-            if exc.code in RUNTIME_FATAL_CODES:
-                raise
-            final = self.blocker(c, runtime_row("N4", reasons=[f"STOP:{exc.code}"]))
+        try:  # F-xr-1: the marker exists, so no exception may leave this stage before runtime-outcome.json is bound (retain)
+            c.post = o.enter_guard(p.target, c.marker)  # post-launch guard mode begins
+            self.attach(c, a.reserved_writer([c.prepared["reserve"]]))
+            try:
+                final = self.drive(c)
+            except Stop as exc:
+                if exc.code in RUNTIME_FATAL_CODES:
+                    raise
+                final = self.blocker(c, runtime_row("N4", reasons=[f"STOP:{exc.code}"]))
+            except Exception as exc:
+                final = self.blocker(c, runtime_row("N4", reasons=[type(exc).__name__]))
+            c.final = final  # the classified final row: retain() keeps it when finish() fails before it binds the document
+            return self.finish(c, final)
         except Exception as exc:
-            final = self.blocker(c, runtime_row("N4", reasons=[type(exc).__name__]))
-        return self.finish(c, final)
+            stop = self.retain(c, exc)
+            if stop is exc:
+                raise
+            raise stop from exc
+
+    def retain(self, c, exc):
+        """F-xr-1: the exception to raise for `exc`, which left the runtime stage after the pending marker was written. A RUNTIME_FATAL_CODES Stop of the post-launch guard, or any
+        exception of enter_guard, attach or finish() before its document is bound, would let RunJournal.perform record a terminal row with no runtime-outcome.json, and such a run is
+        neither interrupted (no active intent) nor finalized (no outcome document): the owner's Restore refuses it on every attempt (binding_problem OUTCOME_MISSING) and the dedicated
+        instance stays blocked. So the document is bound first, with the same launch-plan binding as finish() writes, and the Stop that is raised is the one that was raised
+        (a non-Stop becomes the AUTOPILOT_STAGE_EXCEPTION perform would have recorded), with the document as its evidence. The writer is the failure writer: it asks the journal's own
+        ownership and integrity checks, not the post-launch guard, which may be the very check that raised. The document keeps the final row drive() classified when there is one
+        (its pre-restore row, reasons, codes, paths and alarm, so a formal change or a crash is never hidden), else the N4 blocker; POST_MARKER:<code> is appended. The disposition is
+        the live marker's, in both directions: REMOVED only when the restore is known and the marker is absent, RETAINED only when the marker is there and equal to this launch's;
+        any other state (absent without a known restore, a different or unreadable marker) binds nothing, so the run keeps the projection of a marker in an unknown state. Facts
+        that could not be observed are recorded as unobserved (FACTS_UNOBSERVED, with the conservative value of PostLaunchGuard.observe for an uninspectable fact). When nothing can
+        be written (the journal or the ownership is gone, so the durable run still holds its active intent, which recovery accepts as an interrupted run) the original exception is
+        returned. Never raises."""
+        if getattr(c, "outcome_rel", None) is not None:
+            return exc  # finish() bound the document before it raised
+        stop = exc if isinstance(exc, Stop) else Stop("AUTOPILOT_STAGE_EXCEPTION", details={"type": type(exc).__name__})
+        try:
+            post, facts, unobserved = getattr(c, "post", None), dict.fromkeys(("stop_seen", "owner_seen", "deadline_exceeded"), True), True
+            with contextlib.suppress(Exception):  # the facts of the post-launch mode are evidence for the document, not a condition of writing it
+                facts, unobserved = post.observe(owners=False), False
+            restore = getattr(post, "restore", None)  # set only after the engine removed the marker behind a verified restore (S7)
+            state = self.marker_state(c)  # the marker's actual state, never an assumption
+            if restore is not None and state == "ABSENT":
+                disposition, restore_sha = "REMOVED", restore["sha256"]
+            elif state == "MINE":
+                disposition, restore_sha = "RETAINED", None
+            else:
+                return exc
+            known = getattr(c, "final", None)
+            base, code = (self.blocker(c, runtime_row("N4", codes=[stop.code])), stop.code) if known is None else (known, known["code"])
+            final = dict(base, disposition=disposition, restore_sha=restore_sha, reasons=[*base["reasons"], f"POST_MARKER:{stop.code}", *(["FACTS_UNOBSERVED"] if unobserved else [])],
+                         codes=[*base["codes"], *([stop.code] if stop.code != code and stop.code not in base["codes"] else [])])
+            doc = self.outcome_document(c, final, code, facts)
+            if runtime_outcome_problem(doc) is not None:
+                return exc
+            writer = self.a.failure_writer(reservation=getattr(getattr(c, "writer", None), "_reservation", None) or [c.prepared["reserve"]])
+            rel = c.prefix + "/runtime-outcome.json"
+            writer.json(rel, doc, "runtime")
+            c.outcome_rel = rel
+        except Exception:
+            return exc
+        stop.evidence = rel
+        return stop
+
+    def marker_state(self, c):
+        """The live pending marker as retain() needs it: "ABSENT", "MINE" (there, strictly valid and equal to this launch's marker) or None (anything else, unreadable included)."""
+        state = api.ni_lookup(self.p.target.joinpath(*api.LAUNCH_RESTORE_PENDING))
+        if state == "absent":
+            return "ABSENT"
+        if state != "present":
+            return None
+        try:
+            return "MINE" if LaunchRestore.read_marker(self.p.target) == c.marker else None
+        except (Stop, OSError, ValueError, api.ModopsError):
+            return None
 
     def observe_outside(self, c, check):
         """The outside-instance census (3.4) as it stands: My Games, the registry values of MO2 and the nxm handler, and MO2's application data. Read-only."""
@@ -7783,9 +7879,13 @@ class ObservedRuntime:
             return row("R11", reasons=["result.json is not in the manifest"])
         started, reason = "pid" in result, result.get("not_started")
         if variant == api.QA_VARIANTS[1]:  # R8b keeps its place (a safety row); the crash and trial facts a result that ran no game can hold are merged into its alarm, codes and paths (F-4b-2)
+            unverified = result.get("formal_unverified_reason")  # F-xr-3: a pre-check that could not be completed (DEADLINE, FILE_LIMIT, an exception) is FORMAL_SAVE_PROTECTION_FAILED, a proven change FORMAL_SAVE_CHANGED
+            code = "FORMAL_SAVE_PROTECTION_FAILED" if unverified is not None else "FORMAL_SAVE_CHANGED"
+            why = "R8b: the formal precheck of the producer failed" if unverified is None else f"R8b: the formal precheck of the producer could not be completed ({unverified})"
             held = not_started_blocker(result, captured, c.omitted, False, set(blobs))
-            return row("R8b") if held is None else row("R8b", reasons=["R8b: the formal precheck of the producer failed", *held["reasons"][1:]],
-                                                        codes=[held["code"], *held["codes"]], paths=held["paths"], alarm=held["alarm"])
+            if held is None:
+                return row("R8b", code=code, reasons=[] if unverified is None else [why])
+            return row("R8b", code=code, reasons=[why, *held["reasons"][1:]], codes=[held["code"], *held["codes"]], paths=held["paths"], alarm=held["alarm"])
         refused = variant == api.QA_VARIANTS[3] and not started  # a started-form result without a game process: the startup refusal
         unresolved = api.qa_nxm_unresolved(result)  # rule NXM-1: MO2's nxm-registration box was left unresolved; the record never raises a verdict by itself, this row does
         game_ran = variant == api.QA_VARIANTS[3] and started and ("verdict.json" in blobs or "verdict.pending.json" in blobs)
@@ -7863,11 +7963,26 @@ class ObservedRuntime:
             return dict(runtime_row(name, code=done["code"], alarm=row["alarm"]), **{k: row[k] for k in ("pre", "reasons", "codes", "paths")}, disposition="RETAINED", restore_sha=None)
         rel = c.prefix + "/restore-record.json"
         c.post.restore = {"rel": rel, "sha256": done["restore_record_sha256"]}
-        problem = lr.verify_restored(_decode(a.read(rel)))  # R6, after S7
+        try:
+            problem = lr.verify_restored(_decode(a.read(rel)))  # R6, after S7
+        except Exception as exc:  # F-4c-1: the marker is gone by now (S7), so an exception here is the row R6 over a REMOVED marker, never a blocker that says RETAINED
+            if isinstance(exc, Stop) and exc.code in RUNTIME_FATAL_CODES:
+                raise  # ownership and journal integrity still propagate; retain() then records the marker's actual state
+            problem = f"VERIFY_EXCEPTION:{type(exc).__name__}"
         if problem is not None:
             return dict(runtime_row("R6", alarm=row["alarm"]), **{k: row[k] for k in ("pre", "codes", "paths")}, reasons=[*row["reasons"], str(problem)[:300]],
                         disposition="REMOVED", restore_sha=done["restore_record_sha256"])
         return dict(pre, **row, disposition="REMOVED", restore_sha=done["restore_record_sha256"])
+
+    def outcome_document(self, c, final, code, facts):
+        """The runtime-outcome.json document (4.7) of a final row: the launch-plan binding, the pre-restore row, the marker's disposition and the variable evidence. `code` is the code
+        of the Stop the stage raises, listed first among the codes. finish() writes it for every ended stage, retain() for an exception that left before finish() could (F-xr-1)."""
+        return {"schema": OUTCOME_SCHEMA, "launch_plan_sha256": digest(c.plan_raw), "marker_descriptor": c.plan["marker_descriptor"], "session": c.plan["session"],
+                "pre_restore": {"table": final["pre"]["table"], "row": final["pre"]["row"], "code": final["pre"]["code"]},
+                "marker_disposition": "REMOVED_AFTER_VERIFIED_RESTORE" if final["disposition"] == "REMOVED" else "RETAINED", "restore_record_sha256": final["restore_sha"],
+                "facts": facts, "reasons": [str(r)[:1024] for r in final["reasons"][:64]], "codes": [str(x)[:1024] for x in [code, *final["codes"]][:64]],
+                "paths": [str(x)[:1024] for x in final["paths"][:256]], "alarm": bool(final["alarm"]) or any(x in RUNTIME_ALARM_CODES for x in [code, *final["codes"]]),
+                "alarm_codes": sorted({x for x in [code, *final["codes"]] if x in RUNTIME_ALARM_CODES})}
 
     def finish(self, c, final):
         """runtime-outcome.json (4.7), then the stage's result: non-terminal for a clean launch row, the Stop of the final row otherwise."""
@@ -7877,16 +7992,12 @@ class ObservedRuntime:
         inconsistent = final["clean"] and not clean  # a clean row is the launch row itself and its marker is gone after a verified restore, or the stage is inconsistent
         if clean and final["pre"]["table"] == "R":  # a clean not-started DEFER: STOP and the deadline are merged over it (4.6)
             terminal, code, exit_code, details = runtime_merge(terminal, code, facts, self.j.caps["stage_wall_seconds"])
-        doc = {"schema": OUTCOME_SCHEMA, "launch_plan_sha256": digest(c.plan_raw), "marker_descriptor": c.plan["marker_descriptor"], "session": c.plan["session"],
-               "pre_restore": {"table": final["pre"]["table"], "row": final["pre"]["row"], "code": final["pre"]["code"]},
-               "marker_disposition": "REMOVED_AFTER_VERIFIED_RESTORE" if final["disposition"] == "REMOVED" else "RETAINED", "restore_record_sha256": final["restore_sha"],
-               "facts": facts, "reasons": [str(r)[:1024] for r in final["reasons"][:64]], "codes": [str(x)[:1024] for x in [code, *final["codes"]][:64]],
-               "paths": [str(x)[:1024] for x in final["paths"][:256]], "alarm": bool(final["alarm"]) or any(x in RUNTIME_ALARM_CODES for x in [code, *final["codes"]]),
-               "alarm_codes": sorted({x for x in [code, *final["codes"]] if x in RUNTIME_ALARM_CODES})}
+        doc = self.outcome_document(c, final, code, facts)
         if runtime_outcome_problem(doc) is not None:
             raise Stop("AUTOPILOT_EVIDENCE_INVALID")
         rel = c.prefix + "/runtime-outcome.json"
         c.writer.json(rel, doc, "runtime")  # written before anything below raises, so that every retained marker has its finalized binding
+        c.outcome_rel = rel  # retain() writes no second document
         if inconsistent:
             stop = Stop("AUTOPILOT_EVIDENCE_INVALID")
             stop.evidence = rel
@@ -8416,7 +8527,8 @@ def recover_launch_command(run_dir, out):
     result = recover_launch(run_dir, out, root=root)
     print(f"{result['result']}: {result['code']}; record: {result['record'] or 'not written'}")
     if result["reasons"]:
-        print("reasons: " + "; ".join(result["reasons"][:8]))
+        reasons = sorted(result["reasons"], key=lambda reason: not str(reason).startswith("FORMAL_AFTER:"))  # F-5-1: a formal fact first, the line shows at most 8 (the record keeps every one)
+        print("reasons: " + "; ".join(reasons[:8]))
     if result.get("record_error"):
         print(f"warning: record NOT_WRITTEN: {result['record_error']}")
     if result.get("next_action"):

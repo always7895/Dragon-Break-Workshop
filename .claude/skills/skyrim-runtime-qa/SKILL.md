@@ -106,6 +106,7 @@ The automatic pipeline's observed launch runs only in a separate **dedicated MO2
 - **Error dialogs:** a CommonLib failure opens a modal dialog titled with the DLL's name. `Get-QaDialogs` reads it and `Close-QaDialogs` dismisses it.
 - **MO2 nxm registration box (2026-10-10, QS0a).** MO2 2.5.2 runs `<root>\nxmhandler.exe reg …` at every start. Without that file, it shows a modal Qt box titled `Failed` ("Failed to start the helper application") before the main window, and the start stalls. MO2's log records it as `failed to invoke 'open …/nxmhandler.exe reg …'`.
   - **Dedicated instance:** only the reviewed rule NXM-1 (`PLAN-S5a-NXM-1.md`) may close it. NXM-1 sends one `WM_CLOSE` after an exact match on the title, the process, `nxmhandler.exe` being absent and the log line.
+  - **Run mode unproven:** the NXM-1 path inside an automated observed launch has not been exercised at runtime. QS2 run-5 saw no box (`NXM_BOX_NOT_SEEN`); only the first start of the dedicated copy (QS0a attempt 2) has closed one. Report it as unproven until a launch exercises it.
   - **Everything else:** every other window still fails closed.
   - Qt boxes have no Win32 child controls: their text cannot be read with `GetWindowText`.
 - **Credentials:** never automate Nexus login or CAPTCHA pages.

@@ -7600,6 +7600,7 @@ QA_EVIDENCE_LINE = re.compile(r"modops-trial-evidence-v1 [ -~]*")
 QA_REFUSAL_REASONS = ("CONTRACT", "ARGS", "IDLE_THRESHOLD", "MARKER_BINDING", "DEDICATED", "DISABLED", "PATH", "COVERAGE", "INPUTS")
 QA_BINDING_REASONS = ("COVERAGE", "PATH", "PREAUDIT_BLOCKED", "PREAUDIT_DRIFT", "PREAUDIT_TIMEOUT", "INPUTS_CHANGED", "DEDICATED", "DISABLED", "SEED_INI", "OTHER")
 QA_FORMAL_UNVERIFIED = ("FILE_LIMIT", "DEADLINE", "BASELINE_CHANGED", "ERROR")
+QA_FORMAL_PRECHECK_UNVERIFIED = tuple(r for r in QA_FORMAL_UNVERIFIED if r != "BASELINE_CHANGED")  # the reasons the formal PRE-check can state; BASELINE_CHANGED is the post-check's own (F-xr-3)
 QA_NOT_STARTED = ("OWNER_ACTIVE", "OWNER_PROCESS_RUNNING", "STEAM_NOT_RUNNING", "SESSION_LOCKED", "TRIAL_BINDING_FAILED", "FORMAL_PRECHECK_FAILED")
 QA_PRESTART_NOT_STARTED = QA_NOT_STARTED[:5]
 QA_EVIDENCE_EXITS = (0, 1, 3, 4)
@@ -7607,6 +7608,7 @@ QA_VARIANTS = ("early-owner-refusal", "formal-precheck-failure", "pre-start-not-
 # The key lists of the four explicit result variants (ASTRA-10). The early owner refusal and the formal-precheck failure are exactly TF_RESULT_OWNER
 # minus the two keys of a launch that never reached its pre-audit.
 TF_AUTOMATED_EARLY = tuple(k for k in TF_RESULT_OWNER if k not in ("trial_binding", "profile_lists_sha256"))
+TF_AUTOMATED_EARLY_OPTIONAL = ("formal_unverified_reason",)  # only the formal-precheck failure carries it: the check could not be completed, which is not a proven change (F-xr-3)
 TF_AUTOMATED_PRESTART_OPTIONAL = ("profile_lists_sha256", "trial_binding", "trial_binding_failure", "trial_binding_reason")
 TF_AUTOMATED_STARTED_REQUIRED = TF_RESULT_COMMON + ("lifecycle_errors", "launch_record", "finished", "screenshots_skipped", "stray_save_move")
 TF_AUTOMATED_STARTED_OPTIONAL = ("pid", "creation_filetime", "exited_after_s", "exit_code", "dialog_blocked_s", "target_capture_error", "remaining", "game_stop",
@@ -7730,10 +7732,11 @@ def tf_result_automated_check(result) -> str:
         reason = result["not_started"]
         if result.get("dialogs") != [] or "formal_saves_before" not in result or "owner_idle_s" not in result or "finished" not in result:
             bad("is a not-started form with dialogs or without the formal check, the idle reading or a finish time")
-        if keys == set(TF_AUTOMATED_EARLY):
-            if reason == "OWNER_ACTIVE" and passed is True:
+        if keys in (set(TF_AUTOMATED_EARLY), set(TF_AUTOMATED_EARLY) | set(TF_AUTOMATED_EARLY_OPTIONAL)):
+            unverified = result.get("formal_unverified_reason")
+            if reason == "OWNER_ACTIVE" and passed is True and unverified is None:
                 return QA_VARIANTS[0]
-            if reason == "FORMAL_PRECHECK_FAILED" and passed is False:
+            if reason == "FORMAL_PRECHECK_FAILED" and passed is False and (unverified is None or unverified in QA_FORMAL_PRECHECK_UNVERIFIED):
                 return QA_VARIANTS[1]
             bad("is an early not-started form with another reason or another formal check than its variant allows")
         optional = set(TF_AUTOMATED_PRESTART_OPTIONAL)
@@ -9177,7 +9180,7 @@ def tf_assess_automated(launch_dir, manifest, expect_sha, formal_baseline, targe
     if variant != QA_VARIANTS[3] or "pid" not in result:  # a not-started form or a startup refusal is Table R's (R7 to R9), never Table F's
         before, after = result.get("formal_saves_before"), result.get("formal_saves_after")
         held = [("F1", TF_ASSESS_TABLE["F1"][4])] if (result.get("formal_root_new_files") or (type(after) is dict and after["pass"] is not True)
-                                                       or (type(before) is dict and before["pass"] is not True)) else []
+                                                       or (type(before) is dict and before["pass"] is not True and "formal_unverified_reason" not in result)) else []  # F-xr-3: a pre-check that could not be completed is F1b below, not a proven change
         held += [("F1b", TF_ASSESS_TABLE["F1b"][4])] if ("formal_unverified_reason" in result or (variant == QA_VARIANTS[3] and after is None)) else []
         return finish(held + [("F11", "result.json is not a started launch with a game process: Table F does not describe it")],
                       {"facts": {k: result.get(k) for k in ("not_started", "trial_binding_reason", "startup_refusal", "formal_unverified_reason")}})
@@ -10678,6 +10681,22 @@ def to_show(lines):
     print("\n".join(shown))
 
 
+def to_launch_gates(cap) -> None:
+    """F-s5a-otf-steam. This path launches MO2 inside the session's job, and since S5a-JOB the job lets MO2's own `startSteam` break away from the inner job: a stored or clicked
+    'Start Steam' would start Steam inside the job, where the session ends it with the job (TRIALFEEDBACK_NATIVE_INCOMPLETE). The autopilot's runtime stage refuses both before
+    its launch (DG4/R8 and rule P13); this path has the same two gates, read-only and immediately before the producer is started: the registered Steam must be alive in this session
+    (autopilot.steam_alive), and the target's ModOrganizer.ini must hold no stored Steam answer under [DialogChoices] (stored_steam_answer, P13's rule). An INI that cannot be read or
+    parsed proves nothing and refuses. The producer script and every other behaviour of this path are unchanged."""
+    if not toolkit_sibling("autopilot").steam_alive():
+        tf_fail("STEAM_NOT_RUNNING", "Steam is not running as the registered Steam of this session: MO2 would offer to start it inside the observation job; start Steam, then use a fresh session id")
+    try:
+        found = stored_steam_answer(_dedicated_ini_text(Path(cap["target"])))
+    except (ModopsError, OSError, ValueError):
+        tf_fail("STEAM_ANSWER_UNPROVEN", "the target's ModOrganizer.ini cannot be read and parsed, so a stored Steam answer cannot be excluded; nothing was started")
+    if found is not None:
+        tf_fail("STEAM_ANSWER_STORED", f"the target's ModOrganizer.ini holds a stored Steam answer or an ambiguous section name ({found}); MO2 would start Steam without showing its box; nothing was started")
+
+
 def to_execute(args, cap, run, command, feedback_args):
     records, phase, code, checked, session, native, pin_count = {}, "REFUSED", 1, None, None, None, 0
     problem, child_log = None, []
@@ -10701,7 +10720,8 @@ def to_execute(args, cap, run, command, feedback_args):
                              pins=pins, ownership=session.acquire_record)
             to_validate_launch(launch, cap, records["intent"], command)
             records["launch_intent"] = to_publish(run, cap["paths"]["launch_intent"], launch, "launch intent")
-            # The last recheck sits BEFORE the phase moves: an expiry with no child started ends as REFUSED, which is what it is. The freshness is never renewed.
+            # The last rechecks sit BEFORE the phase moves: a refusal with no child started ends as REFUSED, which is what it is. The freshness is never renewed.
+            to_launch_gates(cap)
             to_owner_recheck(cap, "before the producer was started")
             phase = "NATIVE_INCOMPLETE"
             outcome = session.run_producer(command["argv"], command["working_directory"], environment_overrides=command["environment_overrides"],
@@ -11392,7 +11412,10 @@ def _qt_value(raw: str) -> list:
                 digits = re.match(r"[0-9a-fA-F]*", raw[i:]).group(0)
                 if not digits:
                     raise ValueError("an empty hex escape")
-                current.append(chr(int(digits, 16)))
+                code_point = int(digits, 16)
+                if code_point > 0x10FFFF:  # chr() would raise OverflowError for a long run of digits: an out-of-range escape is the strict parser's refusal (ValueError)
+                    raise ValueError("an out-of-range hex escape")
+                current.append(chr(code_point))
                 i += len(digits)
             elif ch in "01234567":
                 digits = re.match(r"[0-7]{0,2}", raw[i:]).group(0)
@@ -11411,6 +11434,32 @@ def _qt_value(raw: str) -> list:
         raise ValueError("an unterminated quote")
     finish()
     return elements
+
+
+def dedicated_steam_choice_key(full: str) -> bool:
+    """Rule P13 and the observe-trial-feedback launch gate (F-s5a-otf-steam): `full` is the casefolded key of an INI entry ('section/key', or the bare key of [General]). True for an
+    answer MO2 2.5.2 remembers under [DialogChoices] for a Steam box (steamQuery "Launch Steam", steamAdminQuery): a stored answer lets MO2 start Steam, or restart itself as
+    administrator, without showing the box."""
+    return full.startswith("dialogchoices/") and "steam" in full
+
+
+def dedicated_section_odd(section: str) -> bool:
+    """Rule P13 and the gate: Qt may trim or reject a section name this parser keeps verbatim (whitespace inside the brackets, a control character), so the name that the matches see
+    is then not the one Qt reads. Such a name is refused outright."""
+    return section != section.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in section)
+
+
+def stored_steam_answer(data: bytes):
+    """What the observe-trial-feedback launch gate refuses in the ModOrganizer.ini bytes `data`: '[section] key' of the first stored Steam answer, or '[section]' of the first section name
+    Qt may read differently (rule P13's own two Steam rules, see dedicated_steam_choice_key and dedicated_section_odd); None when there is none. ValueError for an INI the strict
+    parser refuses."""
+    for section, key, _ in _dedicated_parse_ini(data):
+        full = (key if section.casefold() == "general" else section + "/" + key).casefold()
+        if dedicated_steam_choice_key(full):
+            return f"[{ascii(section)[:64]}] {ascii(key)[:64]}"
+        if dedicated_section_odd(section):
+            return f"[{ascii(section)[:64]}]"
+    return None
 
 
 def _dedicated_parse_ini(data: bytes) -> list:
@@ -11562,12 +11611,12 @@ def dedicated_check(target_arg, *, for_mark: bool = False, only=None) -> dict:
             custom = full.startswith("settings/") and (full.endswith("_directory") or "steam" in full)
             # S5a-JOB: MO2 2.5.2 remembers the answer of a box under [DialogChoices] (steamQuery "Launch Steam", steamAdminQuery); a stored Steam answer would
             # let MO2 start Steam (or restart itself as administrator) without showing the box, so it is refused like the [Settings] Steam keys.
-            custom = custom or (full.startswith("dialogchoices/") and "steam" in full)
+            custom = custom or dedicated_steam_choice_key(full)
             if custom or any("%base_dir%" in element.casefold() for element in elements):
                 return "RUNTIME_MO2_PATHS_CUSTOM", f"[{section}] {key[:64]}: a custom path, a path macro or a stored Steam choice"
             # Qt may trim or reject a section name this parser keeps verbatim (whitespace inside the brackets, a control character): the name that the
             # matches above see is then not the one Qt reads. Such a name is refused outright; a plain space inside a name (Foo%20Bar) still passes.
-            if section != section.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in section):
+            if dedicated_section_odd(section):
                 return "RUNTIME_MO2_PATHS_CUSTOM", f"[{ascii(section)[:64]}]: a section name with surrounding whitespace or a control character"
         return None
 

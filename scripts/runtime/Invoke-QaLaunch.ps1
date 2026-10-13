@@ -181,8 +181,10 @@ $script:QaAutoPostStart = 635
 # The closed lists of tools/modops.py (QA_BINDING_REASONS, QA_FORMAL_UNVERIFIED, QA_NOT_STARTED, TF_AUTOMATED_*); pinned by the tests.
 $script:QaAutoBindingReasons = @('COVERAGE', 'PATH', 'PREAUDIT_BLOCKED', 'PREAUDIT_DRIFT', 'PREAUDIT_TIMEOUT', 'INPUTS_CHANGED', 'DEDICATED', 'DISABLED', 'SEED_INI', 'OTHER')
 $script:QaAutoFormalReasons = @('FILE_LIMIT', 'DEADLINE', 'BASELINE_CHANGED', 'ERROR')
+$script:QaAutoFormalPrecheckReasons = @('FILE_LIMIT', 'DEADLINE', 'ERROR')
 $script:QaAutoNotStarted = @('OWNER_ACTIVE', 'OWNER_PROCESS_RUNNING', 'STEAM_NOT_RUNNING', 'SESSION_LOCKED', 'TRIAL_BINDING_FAILED', 'FORMAL_PRECHECK_FAILED')
 $script:QaAutoKeysEarly = @('skipped_screenshots_unfocused', 'skipped_screenshots_target_unavailable', 'skipped_screenshots_not_ready', 'profile', 'started', 'keep_running', 'dialogs', 'screenshots', 'auto_frames_requested', 'formal_saves_before', 'not_started', 'owner_idle_s', 'finished')
+$script:QaAutoKeysEarlyOptional = @('formal_unverified_reason')
 $script:QaAutoKeysPrestartOptional = @('profile_lists_sha256', 'trial_binding', 'trial_binding_failure', 'trial_binding_reason')
 $script:QaAutoKeysStartedRequired = @('skipped_screenshots_unfocused', 'skipped_screenshots_target_unavailable', 'skipped_screenshots_not_ready', 'profile', 'started', 'keep_running', 'dialogs', 'screenshots', 'auto_frames_requested', 'formal_saves_before', 'profile_lists_sha256', 'trial_binding', 'lifecycle_errors', 'launch_record', 'finished', 'screenshots_skipped', 'stray_save_move')
 $script:QaAutoKeysStartedOptional = @('pid', 'creation_filetime', 'exited_after_s', 'exit_code', 'dialog_blocked_s', 'target_capture_error', 'remaining', 'game_stop', 'game_exit_code', 'stray_save_files_moved', 'formal_root_new_files', 'formal_saves_after', 'formal_unverified_reason', 'crash_logs', 'vision', 'verdict', 'remaining_owned', 'remaining_foreign', 'remaining_unknown', 'steam_in_job', 'owner_input_at_s', 'game_parent', 'startup_refusal', 'nxm_box')
@@ -577,7 +579,7 @@ function Test-QaFormalSavesBounded([string]$Baseline) {
   return [pscustomobject]@{ Pass = (-not $unverified -and -not ($added.Count + $removed.Count + $changed.Count)); Current = $current.Count; Added = $added; Removed = $removed; Changed = $changed; Unverified = $unverified }
 }
 function Save-QaAutoResult {
-  $allowed = $script:QaAutoKeysEarly + $script:QaAutoKeysPrestartOptional + $script:QaAutoKeysStartedRequired + $script:QaAutoKeysStartedOptional
+  $allowed = $script:QaAutoKeysEarly + $script:QaAutoKeysEarlyOptional + $script:QaAutoKeysPrestartOptional + $script:QaAutoKeysStartedRequired + $script:QaAutoKeysStartedOptional
   foreach ($key in $script:QaR.Keys) { if ($allowed -cnotcontains $key) { throw "result.json would carry the unmodelled key $key" } }
   [IO.File]::WriteAllText($script:QaRPath, ($script:QaR | ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($false))
 }
@@ -780,9 +782,13 @@ function Invoke-QaAutomatedLaunch {
     # 3: the idle gate (D10, 600 s); 4: the formal pre-check, bounded and read-only. A refusal here runs neither the pre-audit nor qa-verdict.
     $script:QaAutoIdle = [double](Get-QaOwnerIdleSeconds)
     $formalBefore = $null
-    try { $formalBefore = Test-QaFormalSavesBounded $trial.baseline.path } catch { $formalBefore = [pscustomobject]@{ Pass = $false; Current = 0 } }
+    try { $formalBefore = Test-QaFormalSavesBounded $trial.baseline.path } catch { $formalBefore = [pscustomobject]@{ Pass = $false; Current = 0; Unverified = 'ERROR' } }
     $script:QaR.formal_saves_before = [ordered]@{ pass = [bool]$formalBefore.Pass; count = [int]$formalBefore.Current }
-    if (-not $formalBefore.Pass) { Stop-QaAutoNotStarted 'FORMAL_PRECHECK_FAILED' 1 }
+    if (-not $formalBefore.Pass) {
+      # A check that could not be completed (a bound, the deadline, an error) is not a proven change: it states its reason, and the reader maps it to FORMAL_SAVE_PROTECTION_FAILED (F-xr-3).
+      if ($formalBefore.Unverified) { $script:QaR.formal_unverified_reason = $(if ($script:QaAutoFormalPrecheckReasons -ccontains [string]$formalBefore.Unverified) { [string]$formalBefore.Unverified } else { 'ERROR' }) }
+      Stop-QaAutoNotStarted 'FORMAL_PRECHECK_FAILED' 1
+    }
     if ($script:QaAutoIdle -lt $script:QaAutoIdleNeed) { Stop-QaAutoNotStarted 'OWNER_ACTIVE' 4 }
     # 5: the pre-audit and the binding
     $script:QaAutoReason = $null

@@ -899,6 +899,7 @@ F4 = ("F", "F4", "HARD_STOP", "RUNTIME_MEMBERSHIP_UNKNOWN", False)
 F5 = ("F", "F5", "HARD_STOP", "RUNTIME_PROCESSES_REMAINING", False)
 F7B = ("F", "F7b", "HARD_STOP", "RUNTIME_TRIAL_PROFILE_CHANGED", False)
 R8B = ("R", "R8b", "HARD_STOP", "FORMAL_SAVE_CHANGED", False)
+R8B_UNVERIFIED = ("R", "R8b", "HARD_STOP", "FORMAL_SAVE_PROTECTION_FAILED", False)  # F-xr-3: a pre-check that could not be completed is not a proven change
 R11U = ("R", "R11", "HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", False)
 # What the producer writes on the startup-refusal path (Invoke-QaLaunch.ps1 Invoke-QaAutomatedLaunch: Start-QaGame throws before a game object exists, the catch sets
 # startup_refusal, the finally block runs Stop-QaGame $null which closes nothing and reports every running ModOrganizer / SkyrimSE / skse64_loader process by name; the guarded
@@ -1064,6 +1065,15 @@ CLASSIFY = {
     "F5 the same launch with its MO2 still running": (dict(startup(**DID_NOT_START_OWNED), captured=RUN5), F5),
     "F9 over files the capture left out": (dict(omitted=2), F2C),
     "R8b formal precheck failure": (dict(variant="precheck-failure"), ("R", "R8b", "HARD_STOP", "FORMAL_SAVE_CHANGED", False)),
+    # F-xr-3 (PLAN-S5a-R4 invariant 3): FORMAL_SAVE_CHANGED is the proven change; a pre-check the producer could not complete (the file bound, the deadline, an exception) states its
+    # reason and is FORMAL_SAVE_PROTECTION_FAILED. R8b keeps its place and its merges.
+    "R8b formal precheck unverifiable: the file bound": (dict(variant="precheck-failure", result={"formal_unverified_reason": "FILE_LIMIT"}), R8B_UNVERIFIED),
+    "R8b formal precheck unverifiable: the deadline": (dict(variant="precheck-failure", result={"formal_unverified_reason": "DEADLINE"}), R8B_UNVERIFIED),
+    "R8b formal precheck unverifiable: an error": (dict(variant="precheck-failure", result={"formal_unverified_reason": "ERROR"}), R8B_UNVERIFIED),
+    "R8b formal precheck unverifiable beside a crash dump": (dict(variant="precheck-failure", result={"formal_unverified_reason": "DEADLINE"}, captured={"crash_dumps": ["crashDumps/x.dmp"]}),
+                                                              R8B_UNVERIFIED),
+    "R5b formal precheck failure with the reason of the post-check": (dict(variant="precheck-failure", result={"formal_unverified_reason": "BASELINE_CHANGED"}), R5B),
+    "R5b early owner refusal with a formal reason": (dict(variant="early-owner", result={"formal_unverified_reason": "DEADLINE"}), R5B),
     "R9 binding failed": (dict(variant="prestart", reason="TRIAL_BINDING_FAILED"), ("R", "R9", "HARD_STOP", "RUNTIME_BINDING_FAILED", False)),
     "R5b unknown key": (dict(result={"surprise": 1}), R5B),
     "R5b wrong type": (dict(result={"pid": "x"}), R5B),
@@ -1134,6 +1144,7 @@ DETAIL = {
     "R7 startup refusal beside a new formal file and an unverified postflight": (True, ["FORMAL_SAVE_PROTECTION_FAILED"], [], ["F1", "F1b"]),
     "R7 startup refusal: unverified postflight beside Steam in the job": (True, ["RUNTIME_STEAM_IN_JOB"], [], ["F1b", "F3"]),
     "R8b formal precheck failure beside a crash dump": (True, [CRASH], [DUMP], ["F2"]),
+    "R8b formal precheck unverifiable beside a crash dump": (True, [CRASH], [DUMP], ["F2"]),
     "R8b formal precheck failure over files the capture left out": (True, [CRASH], [], ["F2"]),
     "R8b formal precheck failure beside a trial change": (False, [TRIAL_CODE], [TRIAL_PATH], ["F7b"]),
     "R8b formal precheck failure beside a crash dump and a trial change": (True, [CRASH, TRIAL_CODE], [DUMP, TRIAL_PATH], ["F2", "F7b"]),
@@ -1447,6 +1458,7 @@ class PipelineTests(RuntimeFixture):
                  "crash dump beside R8 session locked": ("R8 session locked beside a crash dump", {"status": "PASS"}, ok),
                  "crash dump beside a startup refusal": ("R7 startup refusal beside a crash dump", {"status": "PASS"}, ok),
                  "crash dump beside a formal precheck failure": ("R8b formal precheck failure beside a crash dump", {"status": "PASS"}, ok),
+                 "crash dump beside an unverifiable formal precheck": ("R8b formal precheck unverifiable beside a crash dump", {"status": "PASS"}, ok),
                  "startup refusal beside an owned remaining process": ("R7 startup refusal beside an owned remaining process", {"status": "PASS"}, ok),
                  "startup refusal beside an entry the partition does not explain": ("R7 startup refusal beside an entry the partition does not explain", {"status": "PASS"}, ok),
                  "trial change beside R7": ("R7 early owner refusal beside a trial change", {"status": "PASS"}, ok),
@@ -1474,6 +1486,25 @@ class PipelineTests(RuntimeFixture):
                 rt.a = real
             found[f"settle S7 problem={problem}"] = (final["row"], final["code"], final["disposition"], final["restore_sha"], final["pre"]["row"], c.post.restore,
                                                        final["reasons"][-1:] if problem else None)
+        c.post.restore = None  # F-4c-1: the second verification raises after S7 removed the marker: the row R6 over a REMOVED marker, never a blocker that says RETAINED
+        real, rt.a = rt.a, c.sink
+        try:
+            with mock.patch.object(c.lr, "settle", return_value=s7), mock.patch.object(c.lr, "verify_restored", side_effect=RuntimeError("a bug after the removal")):
+                final = rt.settle(c, ok, {"status": "PASS"}, pre)
+        finally:
+            rt.a = real
+        found["settle S7 verify raises"] = (final["row"], final["code"], final["disposition"], final["restore_sha"], final["pre"]["row"], c.post.restore, final["reasons"][-1:])
+        c.post.restore = None
+        real, rt.a = rt.a, c.sink
+        try:
+            with mock.patch.object(c.lr, "settle", return_value=s7), mock.patch.object(c.lr, "verify_restored", side_effect=ap.Stop("AUTOPILOT_FILE_CHANGED")):
+                try:
+                    rt.settle(c, ok, {"status": "PASS"}, pre)
+                    found["settle S7 verify fatal"] = "swallowed"
+                except ap.Stop as exc:
+                    found["settle S7 verify fatal"] = (exc.code, c.post.restore)
+        finally:
+            rt.a = real
         quiet = self.producer(touch=False, bind=False)
         drives = {"pin drift": dict(pin_error="PIN_DRIFT"), "pin refused": dict(pin_error="PIN_OPEN"), "run refused": dict(run_error="ARGV"), "run raises": dict(run_raises=True),
                   "recheck raises": dict(recheck_raises=True), "pins changed": dict(pins_changed=True), "close raises": dict(close_raises=True),
@@ -1909,6 +1940,7 @@ class PipelineTests(RuntimeFixture):
                            "crash dump beside R7": blocker("F2", "RUNTIME_CRASH", True), "crash dump beside R8 session locked": blocker("F2", "RUNTIME_CRASH", True),
                            "crash dump beside a startup refusal": blocker("F2", "RUNTIME_CRASH", True),
                            "crash dump beside a formal precheck failure": blocker("R8b", "FORMAL_SAVE_CHANGED", True),
+                           "crash dump beside an unverifiable formal precheck": blocker("R8b", "FORMAL_SAVE_PROTECTION_FAILED", True),
                            "startup refusal beside an owned remaining process": blocker("F5", "RUNTIME_PROCESSES_REMAINING"),
                            "startup refusal beside an entry the partition does not explain": blocker("F4", "RUNTIME_MEMBERSHIP_UNKNOWN"),
                            "trial change beside R7": blocker("F7b", "RUNTIME_TRIAL_PROFILE_CHANGED"),
@@ -1920,6 +1952,9 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual(f["settle S7 problem=None"], ("F9", "TRIAL_CODE_SIGNALS_ONLY", "REMOVED", "a" * 64, "F9", record, None), "restored and verified: the launch row stands")
         self.assertEqual(f["settle S7 problem=RESTORED_STATE_DIFFERS"], ("R6", "AUTOPILOT_TARGET_CHANGED", "REMOVED", "a" * 64, "F9", record, ["RESTORED_STATE_DIFFERS"]),
                          "R6: the verification of the published record disagrees; the marker is already gone, and the problem code is kept as a reason")
+        self.assertEqual(f["settle S7 verify raises"], ("R6", "AUTOPILOT_TARGET_CHANGED", "REMOVED", "a" * 64, "F9", record, ["VERIFY_EXCEPTION:RuntimeError"]),
+                         "F-4c-1: an exception of the second verification after the removal is R6 over a REMOVED marker with the restore record's digest, not RETAINED")
+        self.assertEqual(f["settle S7 verify fatal"], ("AUTOPILOT_FILE_CHANGED", record), "and a fatal code of ownership or journal integrity still propagates (retain() records the marker's state)")
         drives = {"pin drift": ("N2", "AUTOPILOT_INPUTS_CHANGED", "HARD_STOP"), "pin refused": ("N3", "RUNTIME_NATIVE_REFUSED", "HARD_STOP"),
                   "run refused": ("N3", "RUNTIME_NATIVE_REFUSED", "HARD_STOP"), "run raises": ("N4", "RUNTIME_NATIVE_INCOMPLETE", "HARD_STOP"),
                   "recheck raises": ("N4", "RUNTIME_NATIVE_INCOMPLETE", "HARD_STOP"), "pins changed": ("N4", "RUNTIME_NATIVE_INCOMPLETE", "HARD_STOP"),
@@ -2709,8 +2744,12 @@ class PipelineTests(RuntimeFixture):
         self.assert_summary(summary, "HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", "STOPPED", "STOPPED")
         self.assert_guidance(self.report_of(), None)
 
-    def post_marker_failure(self, patch, row, want_code):
-        """A failure after the marker that leaves no runtime outcome document: the projection says the marker's state is unknown (fail closed), with its own guidance."""
+    def post_marker_failure(self, patch, row, want_code, bound=False, removed=False):
+        """A failure after the marker. Since F-xr-1 the stage binds a runtime-outcome.json to the row before it re-raises (bound=True) that records the marker's actual state: RETAINED
+        while the marker is there (the projection says so, with the Restore guidance, and Restore accepts the run: tests/test_modops_autopilot_recovery.py PostMarkerFailureTests),
+        or REMOVED after a verified restore when the exception came after the engine removed it (removed=True: the stage cannot be trusted, so the restore does not count as verified).
+        Only a document that cannot be bound at all (bound=False: the document builder itself is refused) leaves no outcome document: the projection says the marker's state is unknown
+        (fail closed), with its own guidance."""
         self.guard_watch()
         patch.start()
         self.addCleanup(patch.stop)
@@ -2718,17 +2757,25 @@ class PipelineTests(RuntimeFixture):
         result = self.pipeline(report=summary)
         run = self.journal_doc()
         self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-1:], [row])
-        self.assertIsNone(run["outcomes"][-1]["evidence"], "no outcome document is bound to the row")
+        last = run["outcomes"][-1]
+        if bound:
+            self.assertEqual(last["evidence"], f"stages/{last['sequence']:05d}-runtime/runtime-outcome.json", "the outcome document is bound to the row")
+            self.assertEqual(self.artifact(last["evidence"])["marker_disposition"], "REMOVED_AFTER_VERIFIED_RESTORE" if removed else "RETAINED")
+            self.assertEqual((self.ded / "modops" / "launch-restore-pending.json").exists(), not removed, "the document says what the marker's state really is")
+        else:
+            self.assertIsNone(last["evidence"], "no outcome document is bound to the row")
+        runtime, state, guidance = (("RESTORE_FAILED", "RESTORE_NOT_VERIFIED", ap.RESTORE_NOT_VERIFIED_GUIDANCE) if removed else
+                                    ("RESTORE_PENDING", "MARKER_RETAINED", ap.RESTORE_PENDING_GUIDANCE) if bound else ("RESTORE_PENDING", "MARKER_STATE_UNKNOWN", ap.RESTORE_UNKNOWN_GUIDANCE))
         self.assertEqual((result["finalized"], result["terminal"], result["code"]), (True, "HARD_STOP", want_code))
-        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_PENDING", "MARKER_STATE_UNKNOWN"))
-        self.assert_summary(summary, "HARD_STOP", want_code, "RESTORE_PENDING", "MARKER_STATE_UNKNOWN")
-        self.assert_guidance(self.report_of(), ap.RESTORE_UNKNOWN_GUIDANCE)
+        self.assertEqual((result["runtime"], result["runtime_reason"]), (runtime, state))
+        self.assert_summary(summary, "HARD_STOP", want_code, runtime, state)
+        self.assert_guidance(self.report_of(), guidance)
         return run
 
-    def test_a_fatal_stop_after_the_marker_recorded_as_a_safety_fact_is_a_marker_in_an_unknown_state(self):
+    def test_a_fatal_stop_after_the_marker_recorded_as_a_safety_fact_binds_a_retained_outcome(self):
         def capture(lr, publish):
             raise ap.Stop("AUTOPILOT_FILE_CHANGED")  # a fatal code of the post-launch mode: _failure rewrites it to AUTOPILOT_SAFETY_FACT
-        run = self.post_marker_failure(mock.patch.object(ap.LaunchRestore, "capture_evidence", capture), ("runtime", "HARD_STOP", "AUTOPILOT_SAFETY_FACT", 1), "AUTOPILOT_SAFETY_FACT")
+        run = self.post_marker_failure(mock.patch.object(ap.LaunchRestore, "capture_evidence", capture), ("runtime", "HARD_STOP", "AUTOPILOT_SAFETY_FACT", 1), "AUTOPILOT_SAFETY_FACT", bound=True)
         self.assertEqual(run["outcomes"][-1]["classification"]["reason"], "FACT:protection_failed")
         self.assertTrue((self.ded / "modops" / "launch-restore-pending.json").exists(), "and the marker really is there")
 
@@ -2739,14 +2786,48 @@ class PipelineTests(RuntimeFixture):
             return "FORCED_OUTCOME_SHAPE" if self.in_guard and isinstance(doc, dict) and "marker_disposition" in doc else real(doc)  # the call of finish() writes the document
         self.post_marker_failure(mock.patch.object(ap, "runtime_outcome_problem", problem), ("runtime", "HARD_STOP", "AUTOPILOT_EVIDENCE_INVALID", 1), "AUTOPILOT_EVIDENCE_INVALID")
 
-    def test_a_stage_exception_after_the_marker_is_a_marker_in_an_unknown_state(self):
+    def test_a_stage_exception_after_the_marker_binds_a_retained_outcome(self):
         real = ap.PostLaunchGuard.observe
 
         def observe(guard, *, owners=False):
             if not owners:
-                raise RuntimeError("a bug after the marker")  # the call of finish() before it writes the outcome document
+                raise RuntimeError("a bug after the marker")  # the call of finish() before it writes the outcome document; retain() records the facts it cannot observe as not seen
             return real(guard, owners=owners)
-        self.post_marker_failure(mock.patch.object(ap.PostLaunchGuard, "observe", observe), ("runtime", "HARD_STOP", "AUTOPILOT_STAGE_EXCEPTION", 1), "AUTOPILOT_STAGE_EXCEPTION")
+        run = self.post_marker_failure(mock.patch.object(ap.PostLaunchGuard, "observe", observe), ("runtime", "HARD_STOP", "AUTOPILOT_STAGE_EXCEPTION", 1), "AUTOPILOT_STAGE_EXCEPTION",
+                                       bound=True, removed=True)  # finish() runs after the engine restored the instance and removed the marker: the document says so
+        outcome = self.artifact(run["outcomes"][-1]["evidence"])  # the facts could not be observed (the exception IS the failing observation): recorded as unobserved, not as observed False
+        self.assertEqual(outcome["facts"], {"stop_seen": True, "owner_seen": True, "deadline_exceeded": True}, "the conservative value of an uninspectable fact")
+        self.assertIn("FACTS_UNOBSERVED", outcome["reasons"])
+
+    def test_an_exception_of_the_second_verification_after_the_marker_was_removed_records_the_marker_as_removed(self):
+        """F-4c-1: ObservedRuntime.settle verifies the restore record once more after the engine removed the marker (S7). An exception there used to become an N4 blocker whose outcome
+        document said RETAINED beside a marker that was gone, so the projection pointed the owner at a Restore that would refuse. The marker's actual state is recorded: R6 over a
+        REMOVED marker, with the restore record's digest."""
+        self.guard_watch()
+        real, calls = ap.LaunchRestore.verify_restored, []
+
+        def verify(lr, record):
+            calls.append(1)
+            if len(calls) == 2:  # the first call is the engine's own, inside LaunchRestore.settle, before the marker goes; the second is the stage's
+                raise RuntimeError("a bug after the removal")
+            return real(lr, record)
+        patch = mock.patch.object(ap.LaunchRestore, "verify_restored", verify)
+        patch.start()
+        self.addCleanup(patch.stop)
+        summary = self.root / "summary.json"
+        result = self.pipeline(report=summary)
+        run = self.journal_doc()
+        row = run["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"], row["code"]), ("runtime", "HARD_STOP", "AUTOPILOT_TARGET_CHANGED"), "R6")
+        outcome = self.artifact(row["evidence"])
+        record = (self.run / row["evidence"]).with_name("restore-record.json").read_bytes()
+        self.assertEqual((outcome["marker_disposition"], outcome["restore_record_sha256"], outcome["pre_restore"]["row"]), ("REMOVED_AFTER_VERIFIED_RESTORE", sha(record), "F9"))
+        self.assertEqual(outcome["reasons"][-1], "VERIFY_EXCEPTION:RuntimeError")
+        self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists(), "and the marker really is gone")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_FAILED", "RESTORE_NOT_VERIFIED"), "the projection no longer points at a marker that does not exist")
+        self.assert_summary(summary, "HARD_STOP", "AUTOPILOT_TARGET_CHANGED", "RESTORE_FAILED", "RESTORE_NOT_VERIFIED")
+        self.assert_guidance(self.report_of(), ap.RESTORE_NOT_VERIFIED_GUIDANCE)
+        self.assertGreaterEqual(len(calls), 2)
 
     def test_a_refusal_before_the_marker_with_its_reason_document_is_not_run_whatever_the_failure(self):
         """Proof kind 1: the stage's own runtime-reason.json (written before the marker only) turns a failure into 'refused before the launch'."""

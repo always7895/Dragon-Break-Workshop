@@ -539,6 +539,225 @@ class TableSTests(Instance):
         self.assertTrue(self.pending())
 
 
+class RemoveSwapTests(Instance):
+    """F-xr-2: LaunchRestore._remove lstats a new folder and then scans it. A same-user process that swaps the folder in that window (for a junction, another folder or a file) must not
+    make the scan, the hashing and the unlinks leave the instance: the folder is checked again, immediately before the scan, to be the same plain folder, and any change is S5 with
+    the marker kept. The seam is the re-check itself: the swap happens just before it, which is after the first lstat and before the scan."""
+
+    def swapped(self, swap):
+        """settle() with `swap(path)` run once, for the first DELETE-NEW folder the removal re-checks (webcache), between the first lstat and the re-check."""
+        self.launch()
+        real, hits = ap.LaunchRestore._same_plain_dir, []
+
+        def seam(path, long, before):
+            if path.name == "webcache" and not hits:
+                hits.append(path)
+                swap(path)
+            return real(path, long, before)
+        with mock.patch.object(ap.LaunchRestore, "_same_plain_dir", staticmethod(seam)):
+            return self.settle(), hits
+
+    def assert_refused(self, result, hits):
+        self.assertEqual(len(hits), 1, "the re-check ran for the folder that was swapped")
+        self.assertEqual((result["row"], result["code"], result["terminal"], result["exit"]), ("S5", "RUNTIME_RESTORE_FAILED", "ROLLBACK_FAILED", 5), result)
+        self.assertEqual(result["reasons"], ["RUNTIME_RESTORE_PATH"])
+        self.assertTrue(self.pending(), "the marker is kept")
+
+    def test_a_folder_swapped_for_a_junction_before_the_scan_is_refused_and_nothing_outside_is_touched(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "precious.txt").write_bytes(b"keep")
+        link_made = []
+
+        def swap(path):
+            os.rename(path, path.with_name("webcache.moved"))
+            junction(self, path, outside)
+            link_made.append(path)
+        with Spy(outside) as spy:
+            result, hits = self.swapped(swap)
+        self.assert_refused(result, hits)
+        self.assertEqual((outside / "precious.txt").read_bytes(), b"keep")
+        self.assertEqual((spy.writes, spy.opens), ([], []), "nothing outside the instance was written, hashed or opened")
+        self.assertEqual(os.listdir(outside), ["precious.txt"])
+
+    def test_a_folder_swapped_for_another_plain_folder_before_the_scan_is_refused(self):
+        def swap(path):
+            os.rename(path, path.with_name("webcache.moved"))
+            path.mkdir()
+            (path / "other.bin").write_bytes(b"not what was there")
+        result, hits = self.swapped(swap)
+        self.assert_refused(result, hits)
+        self.assertEqual((self.root / "webcache" / "other.bin").read_bytes(), b"not what was there", "the swapped-in folder was not scanned or emptied")
+
+    def test_a_folder_swapped_for_a_file_before_the_scan_is_refused(self):
+        def swap(path):
+            os.rename(path, path.with_name("webcache.moved"))
+            path.write_bytes(b"a file now")
+        result, hits = self.swapped(swap)
+        self.assert_refused(result, hits)
+        self.assertEqual((self.root / "webcache").read_bytes(), b"a file now")
+
+    def test_the_parent_check_of_a_top_level_entry_is_a_plain_chain(self):
+        """Repair 1: a top-level entry has no scanned parent; the folder it is in is only checked to be a plain chain, before the entry is looked at and before it is deleted."""
+        outside = self.tmp / "outside-top"
+        (outside / "inner").mkdir(parents=True)
+        junction(self, self.tmp / "link-top", outside)
+        self.assertIsNone(ap.LaunchRestore._parent_unchanged(self.root / "overwrite" / "x", None))
+        with self.assertRaises(ap.Stop) as caught:
+            ap.LaunchRestore._parent_unchanged(self.tmp / "link-top" / "inner" / "x", None)
+        self.assertEqual(caught.exception.code, "RUNTIME_RESTORE_PATH")
+
+    # ---- repair 1: the swap AFTER the scan. Every child is lstat'd, hashed and unlinked through the folder's path again, so the folder is re-checked before each of those, and the
+    # folder itself again before it goes. The swaps below happen exactly there (a seam each); the file of the same name outside the instance is a canary.
+    def sub_and_outside(self):
+        """logs/sub/x.log (a new folder the removal scans and whose files it hashes) and an outside folder holding a file of the same name."""
+        sub, outside = self.root / "logs" / "sub", self.tmp / "outside-sub"
+        sub.mkdir()
+        (sub / "x.log").write_bytes(b"inside")
+        outside.mkdir()
+        (outside / "x.log").write_bytes(b"precious")
+        return sub, outside
+
+    def to_junction(self, sub, outside):
+        os.rename(sub, sub.with_name("sub.moved"))
+        junction(self, sub, outside)
+
+    def armed_swap(self, seams, sub, outside):
+        """settle() with the seams of `seams` (a dict: "scan", "read" or "unlink" -> True) swapping logs/sub for a junction to `outside` at that moment, once, while the removal
+        works on logs/sub."""
+        self.launch()
+        done, armed, hashed_after = [], [], []
+        real_check, real_scandir, real_read, real_unlink = ap.LaunchRestore._same_plain_dir, os.scandir, ap.LaunchRestore._read.__func__, os.unlink
+
+        def swap():
+            if armed and not done:
+                done.append(1)
+                self.to_junction(sub, outside)
+
+        def check(path, long, before):
+            if path.name == "sub":
+                armed.append(1)
+            return real_check(path, long, before)
+
+        class Scan:
+            def __init__(this, inner):
+                this.inner = inner
+
+            def __enter__(this):
+                return this.inner.__enter__()
+
+            def __exit__(this, *exc):
+                result = this.inner.__exit__(*exc)
+                swap()  # the listing is done and the first child is not touched yet
+                return result
+
+        def scandir(path, *args, **kwargs):
+            inner = real_scandir(path, *args, **kwargs)
+            return Scan(inner) if seams.get("scan") and armed and not done and os.path.basename(os.fspath(path)) == "sub" else inner
+
+        def read(cls, path, row, check_):
+            if done:
+                hashed_after.append(str(path))  # a file read through the folder after it was swapped (Spy cannot see it: its path is still inside the instance)
+            data = real_read(cls, path, row, check_)
+            if seams.get("read") and path.name == "x.log":
+                swap()  # the bytes of the file were hashed through the real folder; the unlink has not run
+            return data
+
+        def unlink(path, *args, **kwargs):
+            real_unlink(path, *args, **kwargs)
+            if seams.get("unlink") and os.path.basename(os.fspath(path)) == "x.log":
+                swap()  # the last child is gone; the folder itself has not been removed
+        with mock.patch.object(ap.LaunchRestore, "_same_plain_dir", staticmethod(check)), mock.patch.object(os, "scandir", scandir), \
+                mock.patch.object(ap.LaunchRestore, "_read", classmethod(read)), mock.patch.object(os, "unlink", unlink):
+            result = self.settle()
+        self.hashed_after_the_swap = hashed_after
+        return result, done
+
+    def assert_swap_refused(self, result, done, outside, spy):
+        self.assertEqual(len(done), 1, "the swap seam was reached")
+        self.assertEqual(self.hashed_after_the_swap, [], "nothing was hashed through the swapped folder")
+        self.assertEqual((result["row"], result["code"], result["terminal"], result["exit"]), ("S5", "RUNTIME_RESTORE_FAILED", "ROLLBACK_FAILED", 5), result)
+        self.assertEqual(result["reasons"], ["RUNTIME_RESTORE_PATH"])
+        self.assertTrue(self.pending(), "the marker is kept")
+        self.assertEqual((outside / "x.log").read_bytes(), b"precious", "the file outside the instance was not deleted")
+        self.assertEqual(os.listdir(outside), ["x.log"])
+        self.assertEqual((spy.writes, spy.opens), ([], []), "nothing outside the instance was written, hashed or opened")
+
+    def test_a_folder_swapped_for_a_junction_after_the_scan_is_not_hashed_or_emptied(self):
+        sub, outside = self.sub_and_outside()
+        with Spy(outside) as spy:
+            result, done = self.armed_swap({"scan": True}, sub, outside)
+        self.assert_swap_refused(result, done, outside, spy)
+
+    def test_a_folder_swapped_for_a_junction_between_the_hash_and_the_unlink_is_not_emptied(self):
+        sub, outside = self.sub_and_outside()
+        with Spy(outside) as spy:
+            result, done = self.armed_swap({"read": True}, sub, outside)
+        self.assert_swap_refused(result, done, outside, spy)
+
+    def test_a_folder_swapped_for_a_junction_before_its_own_removal_is_kept(self):
+        sub, outside = self.sub_and_outside()
+        with Spy(outside) as spy:
+            result, done = self.armed_swap({"unlink": True}, sub, outside)
+        self.assert_swap_refused(result, done, outside, spy)
+        self.assertTrue(os.path.lexists(sub), "the swapped-in link was not removed as if it were the folder")
+
+    def test_a_folder_swapped_before_a_link_entry_is_removed_keeps_what_is_outside(self):
+        """The link branch of _remove (reachable by a forged manifest only: the plan refuses a link in the observed rows): between the lstat that found the link and the removal the
+        folder it is in is swapped for a junction to a folder that holds an entry of the same name. The parent is checked again immediately before the link is removed."""
+        sub, outside, elsewhere = self.root / "logs" / "sub", self.tmp / "outside-link", self.tmp / "elsewhere"
+        for folder in (sub, outside, elsewhere, outside / "lnk"):
+            folder.mkdir(parents=True, exist_ok=True)
+        junction(self, sub / "lnk", elsewhere)  # the link entry itself
+        link_ino, swapped, real = os.lstat(sub / "lnk").st_ino, [], modops._acq_is_link
+
+        def is_link(st):
+            answer = real(st)
+            if answer and st.st_ino == link_ino and not swapped:
+                swapped.append(1)  # the lstat of the link entry has just been judged a link; nothing has been removed yet
+                self.to_junction(sub, outside)
+            return answer
+        engine, out = self.engine(), []
+        parent = (sub, modops.win_long(sub), os.lstat(sub))
+        with Spy(outside) as spy, mock.patch.object(modops, "_acq_is_link", is_link):
+            with self.assertRaises(ap.Stop) as caught:
+                engine._remove(sub / "lnk", "logs/sub/lnk", out, [ap.REMOVE_HASH_BUDGET], parent)
+        self.assertEqual(swapped, [1])
+        self.assertEqual(caught.exception.code, "RUNTIME_RESTORE_PATH")
+        self.assertTrue((outside / "lnk").is_dir(), "the entry outside the instance was not removed through the swapped folder")
+        self.assertEqual(spy.writes, [])
+
+    def test_a_folder_that_is_still_the_same_plain_folder_is_removed_as_before(self):
+        result, hits = self.swapped(lambda path: None)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual((result["row"], result["marker"]), ("S7", "REMOVED"), result)
+        self.assertFalse((self.root / "webcache").exists())
+
+    def test_the_recheck_is_a_plain_chain_a_folder_and_an_identity_comparison(self):
+        """The helper alone, one clause at a time. Each refusing case describes itself with its own lstat (the same identity) wherever the identity is not the clause under test,
+        so that clause alone can refuse: a changed identity, a link, a file, a link in the chain and a vanished folder are RUNTIME_RESTORE_PATH; the same folder passes."""
+        folder = self.root / "overwrite"
+        before = os.lstat(folder)
+        self.assertIsNone(ap.LaunchRestore._same_plain_dir(folder, modops.win_long(folder), before))
+        other = types.SimpleNamespace(st_dev=before.st_dev, st_ino=before.st_ino + 1)  # another file id on the same volume
+        outside = self.tmp / "outside"
+        (outside / "inner").mkdir(parents=True)
+        junction(self, self.tmp / "link", outside)
+        (self.root / "plain.bin").write_bytes(b"a file")
+        link, chain = self.tmp / "link", self.tmp / "link" / "inner"  # `chain` is a plain folder under a link
+        # plain_chain looks at the same entries as the final lstat, only earlier: it alone would refuse a link or a file, so these two cases run with it replaced by a no-op, which is
+        # what a swap between the chain check and the final lstat looks like; the clauses on the final lstat are then the only ones that can refuse
+        swapped_after_the_chain = mock.patch.object(ap, "plain_chain", lambda path: None)
+        cases = (("another identity", folder, other, contextlib.nullcontext()), ("a link", link, os.lstat(link), swapped_after_the_chain),
+                 ("a file", self.root / "plain.bin", os.lstat(self.root / "plain.bin"), swapped_after_the_chain),
+                 ("a link in the chain", chain, os.lstat(chain), contextlib.nullcontext()), ("a vanished folder", self.root / "no-such-folder", before, contextlib.nullcontext()))
+        for name, path, seen, context in cases:
+            with self.subTest(name), context:
+                with self.assertRaises(ap.Stop) as caught:
+                    ap.LaunchRestore._same_plain_dir(path, modops.win_long(path), seen)
+                self.assertEqual(caught.exception.code, "RUNTIME_RESTORE_PATH")
+
+
 class ContainmentTests(Instance):
     def test_a_forged_manifest_naming_an_outside_path_writes_nothing_outside(self):
         outside = self.tmp / "outside.ini"
