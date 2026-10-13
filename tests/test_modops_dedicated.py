@@ -684,10 +684,34 @@ class ManifestLimitTests(DedicatedFixture):
                     clock = self.Clock()
                     with mock.patch.object(modops.time, "monotonic", side_effect=clock), self.expiring(clock, **kw):
                         self.expect_limit(call, code)
-        # a final webcache-only pass: its files are never hashed, so only the metadata and return checks can notice
+        # the stat of a webcache file (never hashed). Not the final step here: the walk pops webcache first (LIFO) and still lists the other
+        # folders afterwards, whose own enumeration checks notice; test_tree_clock_expiring_during_the_stat_of_the_last_webcache_file_is_final
+        # pins the metadata and return checks on a target where webcache really is last (F-0a-1)
         clock = self.Clock()
         with mock.patch.object(modops.time, "monotonic", side_effect=clock), self.expiring(clock, stat_of="z-last.bin"):
             self.expect_limit(tree, "DEDICATED_TREE_LIMIT")
+        self.assertFalse(out.exists(), "nothing was published")
+
+    def test_tree_clock_expiring_during_the_stat_of_the_last_webcache_file_is_final(self):
+        """F-0a-1: a target whose only entry is webcache/, so it is the last folder the walk lists. Its files are never hashed and no
+        folder is listed afterwards, so the only checks left after the last stat are the per-entry metadata check and the one before the
+        return; with the clock checked only while entries are counted, the expiry would go unnoticed and a result would be built."""
+        shutil.rmtree(self.target)
+        (self.target / "webcache").mkdir(parents=True)
+        (self.target / "webcache" / "a.bin").write_bytes(b"a")
+        (self.target / "webcache" / "z-last.bin").write_bytes(b"z")
+        out = self.tmp / "evidence" / "t.json"
+        clock = self.Clock()
+        with mock.patch.object(modops.time, "monotonic", side_effect=clock):
+            doc = modops.dedicated_tree(self.target, out)  # control: a live clock changes nothing
+        self.assertEqual([e["path"] for e in doc["entries"]], ["webcache", "webcache/a.bin", "webcache/z-last.bin"])
+        self.assertEqual(doc["hashed_bytes"], 0)
+        clock = self.Clock()
+        with mock.patch.object(modops.time, "monotonic", side_effect=clock), self.expiring(clock, stat_of="z-last.bin"):
+            with self.assertRaises(modops.ModopsError) as caught:
+                modops.dedicated_tree(self.target, out)
+        self.assertEqual(caught.exception.code, "DEDICATED_TREE_LIMIT")
+        self.assertIn("time limit", str(caught.exception))
         self.assertFalse(out.exists(), "nothing was published")
 
     def test_manifest_and_tree_check_the_clock_immediately_before_returning(self):

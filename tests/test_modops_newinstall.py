@@ -7,12 +7,14 @@ import hashlib
 import io
 import json
 import os
+import random
 import struct
 import sys
 import tempfile
 import time
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -30,6 +32,35 @@ def tes4(masters=(), flags=0) -> bytes:
     return b"TES4" + struct.pack("<IIIIHH", len(body), flags, 0, 0, 44, 0) + body
 
 
+def flag_encrypted(data: bytearray, encrypted) -> list:
+    """Set the 'encrypted' bit (general-purpose flag bit 0) in the central-directory header of every entry named in `encrypted`; returns
+    the entry names in order. The central directory is found through the end-of-central-directory record, which must be the last 22 bytes,
+    and walked header by header by the lengths each one records. Member data is never scanned: a stored member that happens to contain a
+    header signature (os.urandom filler did, F-2b-2) is not mistaken for one. A commented, zip64, multi-disk or otherwise unexpected
+    archive is refused rather than guessed at, and the walk must visit exactly the recorded entries and end at the record."""
+    end = len(data) - 22
+    if end < 0 or bytes(data[end:end + 4]) != b"PK\x05\x06":
+        raise AssertionError("make_zip: the last 22 bytes are not an end-of-central-directory record (a commented archive?)")
+    disk, directory_disk, here, total, size, offset, comment = struct.unpack_from("<HHHHIIH", data, end + 4)
+    if comment or disk or directory_disk or here != total or 0xFFFF in (here, total) or 0xFFFFFFFF in (size, offset):
+        raise AssertionError("make_zip: a commented, multi-disk or zip64 archive is not expected here")
+    if offset + size != end:
+        raise AssertionError(f"make_zip: the central directory ({offset}+{size}) does not end at the end record ({end})")
+    pos, names = offset, []
+    for _ in range(total):
+        if bytes(data[pos:pos + 4]) != b"PK\x01\x02":
+            raise AssertionError(f"make_zip: no central-directory header at {pos} (entry {len(names)} of {total})")
+        flags = struct.unpack_from("<H", data, pos + 8)[0]
+        nlen, xlen, clen = struct.unpack_from("<HHH", data, pos + 28)
+        names.append(bytes(data[pos + 46:pos + 46 + nlen]).decode())
+        if names[-1] in encrypted:
+            struct.pack_into("<H", data, pos + 8, flags | 0x1)
+        pos += 46 + nlen + xlen + clen
+    if pos != end:
+        raise AssertionError(f"make_zip: the walk of {total} headers ended at {pos}, not at the end record ({end})")
+    return names
+
+
 def make_zip(path: Path, files: dict, raw=None, encrypted=()):
     """A real zip; `encrypted` names entries whose central-directory flag then says encrypted (their bytes are plain)."""
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -38,14 +69,18 @@ def make_zip(path: Path, files: dict, raw=None, encrypted=()):
         for info, data in raw or ():
             z.writestr(info, data)
     data = bytearray(path.read_bytes())
-    pos = data.find(b"PK\x01\x02")
-    while pos >= 0:
-        flags, (nlen, xlen, clen) = struct.unpack_from("<H", data, pos + 8)[0], struct.unpack_from("<HHH", data, pos + 28)
-        if bytes(data[pos + 46:pos + 46 + nlen]).decode() in encrypted:
-            struct.pack_into("<H", data, pos + 8, flags | 0x1)
-        pos = data.find(b"PK\x01\x02", pos + 46 + nlen + xlen + clen)
+    flag_encrypted(data, encrypted)
     path.write_bytes(bytes(data))
     return path
+
+
+def quiet_noise(size: int, seed: int = 0x5EED) -> bytes:
+    """Deterministic, incompressible filler for an archive member. make_zip used to scan the whole finished zip for the
+    central-directory signature (PK, 1, 2) and decode the bytes after every hit as a file name, so os.urandom filler (stored,
+    uncompressible) broke it whenever that signature happened to occur in it (F-2b-2); flag_encrypted now walks the directory
+    through the end record and never scans member data. A fixed seed still makes the archive the same bytes every run, and no
+    PK pair is left in the filler."""
+    return random.Random(seed).randbytes(size).replace(b"PK", b"QK")
 
 
 def fomod_xml(groups, steps_order="Explicit", extra="") -> bytes:
@@ -684,8 +719,69 @@ class ArchiveSafetyTests(Fixture):
         self.failing_ui(files=ui_files(extra={f"UI Mod/many/{i}.txt": b"" for i in range(40)}), finding="INSTALL_ARCHIVE_LIMIT",
                         extra=("--max-files", "20"))
         self.setUp()
-        self.failing_ui(files=ui_files(extra={"UI Mod/big.bin": os.urandom(3 << 20)}), finding="INSTALL_ARCHIVE_LIMIT",
+        self.failing_ui(files=ui_files(extra={"UI Mod/big.bin": quiet_noise(3 << 20)}), finding="INSTALL_ARCHIVE_LIMIT",
                         extra=("--max-extract-mib", "2"))
+
+    def test_big_member_filler_is_deterministic_and_leaves_no_stray_zip_signature(self):
+        """F-2b-2: the filler of the two size-limit tests is the same bytes every run, has no PK pair, stays incompressible (so
+        the ratio limit cannot be what those tests hit) and leaves make_zip only the real central-directory headers to find."""
+        for size in (3 << 20, 256 << 10, 4096):
+            data = quiet_noise(size)
+            self.assertEqual(len(data), size)
+            self.assertEqual(data, quiet_noise(size))
+            self.assertNotIn(b"PK", data)
+        self.assertGreater(len(zlib.compress(quiet_noise(3 << 20), 6)), (3 << 20) * 99 // 100)
+        for files in (ui_files(extra={"UI Mod/big.bin": quiet_noise(3 << 20)}), self.explosion_files()):
+            raw = make_zip(self.dir / "noise.zip", files).read_bytes()
+            self.assertEqual(raw.count(b"PK\x01\x02"), len(files))
+
+    @staticmethod
+    def fake_directory_header(name: bytes) -> bytes:
+        """46 bytes of a central-directory file header followed by `name`: what the old whole-file scan took for a real entry."""
+        return struct.pack("<4s6H3I5HII", b"PK\x01\x02", 20, 20, 0, 0, 0, 0, 0, 5, 5, len(name), 0, 0, 0, 0, 0, 0) + name
+
+    def test_make_zip_never_scans_member_data_for_a_directory_header(self):
+        """F-2b-2, repair 1: a stored member embedding directory-header signatures (one with the name of the entry to flag, one with a
+        name that is not even UTF-8) used to break the scan in make_zip (an exception, or the flag set inside the member's bytes). The
+        directory is now found through the end record, so the archive opens, the member comes back byte for byte and only the named
+        entry carries the flag."""
+        secret = "UI Mod/core/secret.txt"
+        files = ui_files(extra={secret: b"plain"})
+        payload = b"head" + self.fake_directory_header(secret.encode()) + b"mid" + self.fake_directory_header(b"\xff\xfe\xfd") + b"tail"
+        member = zipfile.ZipInfo("UI Mod/core/stored.bin")  # a ZipInfo is stored as it is: the signatures are in the archive verbatim
+        path = make_zip(self.dir / "pin.zip", files, raw=[(member, payload)], encrypted=(secret,))
+        self.assertEqual(path.read_bytes().count(b"PK\x01\x02"), len(files) + 1 + 2, "the two fake headers really are in the archive")
+        with zipfile.ZipFile(path) as z:
+            self.assertEqual(z.namelist(), list(files) + ["UI Mod/core/stored.bin"])
+            self.assertEqual({i.filename for i in z.infolist() if i.flag_bits & 0x1}, {secret})
+            self.assertEqual(z.read("UI Mod/core/stored.bin"), payload, "the member's bytes are untouched")
+
+    def test_make_zip_refuses_an_archive_it_does_not_expect_instead_of_guessing(self):
+        """The walk must account for exactly the recorded entries and end at the end record; a commented or zip64 archive is refused."""
+        path = make_zip(self.dir / "good.zip", ui_files())
+        good = path.read_bytes()
+        end = len(good) - 22
+        entries = len(ui_files())
+        self.assertEqual(flag_encrypted(bytearray(good), ()), list(ui_files()), "control: the unmodified archive is walked completely")
+        with zipfile.ZipFile(self.dir / "commented.zip", "w") as z:
+            z.writestr("a.txt", b"a")
+            z.comment = b"a comment"
+        patched = {name: bytearray(good) for name in ("zip64", "more", "fewer", "length")}
+        struct.pack_into("<I", patched["zip64"], end + 16, 0xFFFFFFFF)  # the directory offset field says 'see the zip64 record'
+        struct.pack_into("<HH", patched["more"], end + 8, entries + 1, entries + 1)
+        struct.pack_into("<HH", patched["fewer"], end + 8, entries - 1, entries - 1)
+        first = struct.unpack_from("<I", good, end + 16)[0]
+        struct.pack_into("<H", patched["length"], first + 28, struct.unpack_from("<H", good, first + 28)[0] + 1)  # a name length that lies
+        for label, data, message in (("a comment", bytearray((self.dir / "commented.zip").read_bytes()), "end-of-central-directory"),
+                                     ("zip64", patched["zip64"], "zip64"), ("more entries than headers", patched["more"], "no central-directory header"),
+                                     ("fewer entries than headers", patched["fewer"], "ended at"), ("a lying name length", patched["length"], "no central-directory header")):
+            with self.subTest(label):
+                with self.assertRaises(AssertionError) as caught:
+                    flag_encrypted(data, ())
+                self.assertIn(message, str(caught.exception))
+        unchanged = bytearray(good)  # a name that is not an entry flags nothing (the link case of the bomb test passes the other case's name)
+        flag_encrypted(unchanged, ("UI Mod/not-there.txt",))
+        self.assertEqual(bytes(unchanged), good)
 
     def test_fomod_answers_must_be_explicit_and_complete(self):
         cases = [
@@ -751,7 +847,7 @@ class ArchiveSafetyTests(Fixture):
         dark = ['<folder source="dark" destination="interface"/>'] + [
             f'<file source="extras/big.bin" destination="big/copy{i}.bin"/>' for i in range(copies)]
         xml = fomod_xml([("Main", "Style", "SelectExactlyOne", [("Dark", dark, "Optional"), UI_GROUPS[0][3][1]]), UI_GROUPS[1]])
-        return ui_files(xml, extra={"UI Mod/extras/big.bin": os.urandom(size)})
+        return ui_files(xml, extra={"UI Mod/extras/big.bin": quiet_noise(size)})
 
     def test_fomod_mapping_explosion_is_bounded_before_staging(self):
         """Review finding 5: the expanded installer mapping is bounded (bytes, files, free space) before anything is copied."""

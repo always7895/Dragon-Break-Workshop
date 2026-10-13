@@ -646,6 +646,17 @@ class JobRefused(unittest.SkipTest):
 GROUP_TIMEOUT = 300  # seconds a PowerShell group may take; a test may lower it
 
 
+def end_group(proc, ledger):
+    """Ends one group of Rig.run that has not finished: kills its root (the Popen handle pins this PID: it is the group's own root), waits for it (30 s at most; a
+    TimeoutExpired is the caller's to handle) and ends the helper processes of its ledger, each by exact PID plus creation time through its own handle, never by name, parent
+    or tree. Returns the PIDs it ended."""
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=30)
+    entries = [line.split() for line in ledger.read_text().splitlines() if line.strip()] if ledger.exists() else []
+    return [int(e[1]) for e in entries if len(e) == 3 and ours_alive(int(e[1]), int(e[2]), terminate=True)]
+
+
 class Rig:
     """Runs groups of PowerShell case bodies, each group in a fresh Windows PowerShell 5.1 that joined its own job object, concurrently; returns {case: result}."""
 
@@ -683,24 +694,33 @@ class Rig:
             log = log_path.open("wb")  # a file, not a pipe: no process that outlives its group can ever hold a reader of ours
             procs.append((out, subprocess.Popen([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)], env=environment,
                                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT), log, log_path, self.work / f"group-{n}.pids"))
-        results = {}
-        for out, proc, log, log_path, ledger in procs:
-            try:
-                proc.wait(timeout=GROUP_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                proc.kill()  # the Popen handle pins this PID: it is the group's own root
-                proc.wait(timeout=30)
-                entries = [line.split() for line in ledger.read_text().splitlines() if line.strip()] if ledger.exists() else []
-                terminated = [int(e[1]) for e in entries if len(e) == 3 and ours_alive(int(e[1]), int(e[2]), terminate=True)]  # exact PID plus creation time, through its own handle; never by name, parent or tree
-                raise AssertionError(f"a PowerShell group did not finish (killed; helper processes ended through its ledger: {terminated})\n" + log_path.read_text("utf-8", errors="replace"))
-            finally:
-                log.close()
-            if not out.exists():
-                raise AssertionError(f"a PowerShell group wrote no result (exit {proc.returncode})\n" + log_path.read_text("utf-8", errors="replace"))
-            doc = json.loads(out.read_text("utf-8"))
-            if "__skip__" in doc:
-                raise JobRefused(doc["__skip__"])
-            results.update(doc)
+        results, ended = {}, set()
+        try:
+            for n, (out, proc, log, log_path, ledger) in enumerate(procs):
+                try:
+                    proc.wait(timeout=GROUP_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    terminated = end_group(proc, ledger)
+                    ended.add(n)
+                    raise AssertionError(f"a PowerShell group did not finish (killed; helper processes ended through its ledger: {terminated})\n" + log_path.read_text("utf-8", errors="replace"))
+                finally:
+                    log.close()
+                ended.add(n)
+                if not out.exists():
+                    raise AssertionError(f"a PowerShell group wrote no result (exit {proc.returncode})\n" + log_path.read_text("utf-8", errors="replace"))
+                doc = json.loads(out.read_text("utf-8"))
+                if "__skip__" in doc:
+                    raise JobRefused(doc["__skip__"])
+                results.update(doc)
+        finally:  # F-2c-ci2-2: a timeout, a missing result or a skip in one group must not abandon the groups after it (never waited, their logs open, their work folder stuck in TEMP)
+            for n, (out, proc, log, log_path, ledger) in enumerate(procs):
+                try:
+                    if n not in ended:
+                        end_group(proc, ledger)
+                except subprocess.TimeoutExpired:
+                    print(f"rig cleanup: the root of group {n} (pid {proc.pid}) did not exit within 30 s after the kill", file=sys.stderr)  # the other groups are still ended
+                finally:
+                    log.close()
         return results
 
 
@@ -1675,13 +1695,17 @@ class PreflightMismatchTests(unittest.TestCase):
         self.assertFalse(c_signature(json.loads(texts[0].partition("preflight diagnostic: ")[2])))
 
     def test_a_preamble_that_throws_after_the_helper_started_is_one_failure(self):
-        for seam in ("preamble_throws", "ledger_throws"):  # the second throws right after the ledger append, before anything else ran
+        # the second throws right after the ledger append, before anything else ran; the marker is what each throw says, ASCII and not localised
+        for seam, marker in (("preamble_throws", "forced PREAMBLE failure after the helper process started"), ("ledger_throws", "forced PREAMBLE failure right after the ledger append")):
             with self.subTest(seam):
                 code, transcript = forced_child(seam, True)
                 self.assertEqual([status for _, status in outcomes(transcript)[PREFLIGHT_TEST]], ["FAIL"], transcript[-3000:])
                 self.assertEqual(len(re.findall(r"^FAIL: ", transcript, re.M)), 1)
                 self.assertNotEqual(code, 0)
-                self.assertNotIn("is not recognized", transcript, "the trap's Stop-Outsider exists wherever the error happens")
+                # F-2c-ci2-1: not "is not recognized": Windows PowerShell 5.1 localises that text (zh-TW hosts print another sentence), so it never matched there. The error record's
+                # FullyQualifiedErrorId carries the exception type, which is not localised.
+                self.assertNotIn("CommandNotFoundException", transcript, "the trap's Stop-Outsider exists wherever the error happens")
+                self.assertIn(marker, transcript, "the group's log tail with the PowerShell error record is in the failure text, so the check above read the real error output")
 
     def test_a_group_that_hangs_is_ended_through_its_ledger_and_leaves_nothing_alive(self):
         work = Path(tempfile.mkdtemp(prefix="nxmhang", dir=_STATE.get("work")))
@@ -1704,6 +1728,56 @@ class PreflightMismatchTests(unittest.TestCase):
         finally:
             for entry in entries:
                 ours_alive(int(entry[1]), int(entry[2]), terminate=True)
+            shutil.rmtree(work, ignore_errors=True)
+
+    def test_a_timeout_in_one_group_ends_the_other_groups_of_the_run_too(self):
+        """F-2c-ci2-2: the groups of one run() start together and are waited for one after the other; the first group that timed out used to abandon the rest (never waited, their
+        logs open, their helper processes alive, their work folder stuck in TEMP). The timeout stays a failure; every group is killed, waited for and ended through its ledger."""
+        work = Path(tempfile.mkdtemp(prefix="nxmhang2", dir=_STATE.get("work")))
+        body = "$d = New-Tmp 'hang'; $script:FakeArgs = ('--role probe --events \"{0}\" --life 90' -f (Join-Path $d 'e.txt'))\n$null = Start-QaOwnedMo2Process 'x' ''\nStart-Sleep -Seconds 120\n"
+        launched, entries, real_popen = [], [], subprocess.Popen
+
+        def recording(cmd, *args, **kwargs):
+            proc = real_popen(cmd, *args, **kwargs)
+            launched.append((proc, kwargs.get("stdout")))
+            return proc
+        try:
+            with mock.patch.object(sys.modules[__name__], "GROUP_TIMEOUT", 25), mock.patch.object(subprocess, "Popen", recording):
+                with self.assertRaises(AssertionError) as caught:
+                    Rig(work, {}).run([{"hang_a": body}, {"hang_b": body}])
+            self.assertIn("did not finish", str(caught.exception), "the timeout is still a failure")
+            self.assertEqual(len(launched), 2, "both groups were started")
+            for proc, log in launched:
+                self.assertIsNotNone(proc.poll(), "the root of every group is killed and waited for, none is abandoned")
+                self.assertTrue(log.closed, "the log of every group is closed")
+            for n in (0, 1):
+                group = [line.split() for line in (work / f"group-{n}.pids").read_text().splitlines() if line.strip()]
+                self.assertIn("outsider", {entry[0] for entry in group}, f"group {n} had started its helper process")
+                entries += group
+            deadline = time.time() + 10
+            alive = [entry for entry in entries if ours_alive(int(entry[1]), int(entry[2]))]
+            while alive and time.time() < deadline:
+                time.sleep(0.2)
+                alive = [entry for entry in alive if ours_alive(int(entry[1]), int(entry[2]))]
+            self.assertEqual(alive, [], "the helper processes of both groups are ended")
+            deadline = time.time() + 10
+            while True:  # a killed process can hold its files for a moment more; nothing may hold them for long
+                try:
+                    shutil.rmtree(work)
+                    break
+                except PermissionError:
+                    if time.time() > deadline:
+                        raise
+                    time.sleep(0.2)
+        finally:
+            for proc, _ in launched:
+                if proc.poll() is None:
+                    proc.kill()
+            for ledger in (work / "group-0.pids", work / "group-1.pids"):  # whatever failed above, nothing of this test outlives it
+                for line in (ledger.read_text().splitlines() if ledger.exists() else []):
+                    entry = line.split()
+                    if len(entry) == 3:
+                        ours_alive(int(entry[1]), int(entry[2]), terminate=True)
             shutil.rmtree(work, ignore_errors=True)
 
     def test_a_wrong_hwnd_or_a_wrongly_cased_title_is_a_mismatch(self):

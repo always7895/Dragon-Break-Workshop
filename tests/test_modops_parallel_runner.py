@@ -64,6 +64,56 @@ class RemoveTreeTests(unittest.TestCase):
             shutil.rmtree(work, ignore_errors=True)
 
 
+class RemoveWorkFolderTests(unittest.TestCase):
+    """F-runner-2: the runner's own bounded removal of a work folder that a just-killed worker can still hold."""
+
+    def test_a_folder_held_open_for_a_moment_is_removed_once_it_is_released(self):
+        work = tempfile.mkdtemp()
+        held = open(os.path.join(work, "worker-1.log"), "w")  # open() shares no delete access on Windows: rmtree is refused until it is closed
+        timer = threading.Timer(1.0, held.close)
+        timer.start()
+        try:
+            started = time.monotonic()
+            self.assertIsNone(runner.remove_work_folder(work, seconds=10.0, step=0.1))
+            self.assertFalse(os.path.exists(work))
+            self.assertGreaterEqual(time.monotonic() - started, 0.8, "it had to wait for the release")
+        finally:
+            timer.join()
+            held.close()
+            shutil.rmtree(work, ignore_errors=True)
+
+    def test_a_folder_that_stays_held_is_reported_with_its_path_after_the_bound_not_swallowed(self):
+        work = tempfile.mkdtemp()
+        held = open(os.path.join(work, "worker-1.log"), "w")
+        try:
+            started = time.monotonic()
+            problem = runner.remove_work_folder(work, seconds=0.6, step=0.1)
+            took = time.monotonic() - started
+            self.assertIsInstance(problem, str)
+            self.assertIn(work, problem)
+            self.assertIn("still held after 0.6 s", problem)
+            self.assertTrue(os.path.exists(work), "the failure leaves the folder, it does not hide it")
+            self.assertLess(took, 5.0, "the retry is bounded")
+        finally:
+            held.close()
+            shutil.rmtree(work, ignore_errors=True)
+
+    def test_other_errors_and_a_missing_folder_are_not_retried(self):
+        work = tempfile.mkdtemp()
+        try:
+            with mock.patch.object(runner.shutil, "rmtree", side_effect=PermissionError(13, "denied")) as rmtree, \
+                    mock.patch.object(runner.time, "sleep") as sleep:
+                problem = runner.remove_work_folder(work, seconds=10.0, step=0.1)
+            self.assertIn(work, problem)
+            self.assertIn("could not be removed", problem)
+            self.assertEqual(rmtree.call_count, 1)
+            sleep.assert_not_called()
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        self.assertIsNone(runner.remove_work_folder(work))  # already gone: nothing to report
+        self.assertFalse(os.path.exists(work))
+
+
 class PartitionTests(unittest.TestCase):
     SIZES = {"m.A": 3, "m.B": 1, "m.C": 2, "n.D": 5, "n.E": 1}
 
@@ -277,6 +327,112 @@ class RunnerProcessTests(unittest.TestCase):
         proc, out = run_runner(self.tree(files), "--workers", "1", "--timeout", "3")
         self.assertEqual(proc.returncode, 1, out)
         self.assertIn("timed out", out)
+
+    SLEEPER = {"test_modops_slow.py": """
+        import time, unittest
+        class S(unittest.TestCase):
+            def test_sleeps(self): time.sleep(60)
+        """}
+
+    def run_main_holding_the_worker_log(self, tests, hold_for, *extra, planner=False):
+        """runner.main in this process; right after the workers are done (killed or not) this process opens worker-1.log without delete
+        sharing for `hold_for` seconds, as a child of a killed worker can still do: removing the work folder meanwhile fails with
+        WinError 32. With planner=True it is planner.log in the planner's folder, right after the planner returned. Returns (exit code,
+        output, the held work folder, the number of rmtree calls on it)."""
+        import contextlib
+        import io
+        real_run_workers, real_run_planner, real_rmtree = runner.run_workers, runner.run_planner, shutil.rmtree
+        seen, held = {}, []
+        calls = []
+
+        def hold(workdir, name):
+            seen["workdir"] = workdir
+            handle = open(os.path.join(workdir, name), "ab")
+            held.append(handle)
+            timer = threading.Timer(hold_for, handle.close)
+            timer.start()
+            held.append(timer)
+
+        def run_workers_then_hold(bins, args, workdir, *a, **kw):
+            done = real_run_workers(bins, args, workdir, *a, **kw)
+            hold(workdir, "worker-1.log")
+            return done
+
+        def run_planner_then_hold(spec, workdir, *a, **kw):
+            done = real_run_planner(spec, workdir, *a, **kw)
+            hold(workdir, "planner.log")
+            return done
+        patched = mock.patch.object(runner, "run_planner", run_planner_then_hold) if planner else mock.patch.object(runner, "run_workers", run_workers_then_hold)
+
+        def counting_rmtree(path, *a, **kw):
+            calls.append(path)
+            return real_rmtree(path, *a, **kw)
+        out, err = (io.TextIOWrapper(io.BytesIO(), encoding="utf-8") for _ in range(2))
+        cwd, path = os.getcwd(), list(sys.path)
+        try:
+            os.chdir(tests.parent)
+            with patched, mock.patch.object(runner.shutil, "rmtree", counting_rmtree), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = runner.main(["--start-dir", str(tests), *extra])
+        finally:
+            os.chdir(cwd)
+            sys.path[:] = path
+            for item in held:
+                if isinstance(item, threading.Timer):
+                    item.join()
+                else:
+                    item.close()
+        out.flush()
+        err.flush()
+        text = out.buffer.getvalue().decode("utf-8") + err.buffer.getvalue().decode("utf-8")
+        workdir = seen.get("workdir")
+        return code, text, workdir, len([c for c in calls if c == workdir])
+
+    def test_a_timed_out_workers_log_held_for_a_moment_does_not_break_the_cleanup(self):
+        """F-runner-2: the workers' work folder was a TemporaryDirectory; its cleanup raised WinError 32 on worker-1.log for a killed
+        worker and the run died with a traceback before it could report the timeout. It is now removed with a bounded retry."""
+        code, out, workdir, rmtree_calls = self.run_main_holding_the_worker_log(self.tree(self.SLEEPER), 1.5, "--workers", "1", "--timeout", "6")
+        self.assertEqual(code, 1, out)
+        self.assertIn("worker 1 timed out after 6 s", out)  # the planner needs a few seconds of the same budget under load: a worker that sleeps 60 s outlives it
+        self.assertIn("FAILED (run problems=", out)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("CLEANUP PROBLEM", out)
+        self.assertIsNotNone(workdir)
+        self.assertFalse(os.path.exists(workdir), "the work folder is removed")
+        self.assertGreater(rmtree_calls, 1, "the first removal was refused while the log was held, and it was retried")
+
+    def test_a_work_folder_that_stays_held_fails_the_run_and_names_it(self):
+        """A folder that is still held after the bound is a failed run with its path, never a quiet leftover or a crash."""
+        with mock.patch.object(runner, "CLEANUP_WAIT", 0.6), mock.patch.object(runner, "CLEANUP_STEP", 0.1):
+            code, out, workdir, rmtree_calls = self.run_main_holding_the_worker_log(self.tree(PASSING), 4.0, "--workers", "1")
+        try:
+            self.assertEqual(code, 1, out)
+            self.assertIn("Ran 7 tests", out)
+            self.assertIn("RUN PROBLEM: the work folder ", out)
+            self.assertIn("was still held after 0.6 s", out)
+            self.assertIn(workdir, out)
+            self.assertIn("FAILED (run problems=1,", out)  # the one problem is the folder; the 7 tests themselves passed
+            self.assertNotIn("Traceback", out)
+        finally:  # the helper has released the log by now; do not leave the folder in TEMP
+            remove_tree_with_retry(workdir)
+
+    def test_a_planner_folder_that_stays_held_fails_the_run_and_names_it(self):
+        """Repair 1 (P3): the planner's own folder (modops-plan-) gets the same bounded removal and the same failure: without it the leftover
+        was dropped from the run's problems and the run went on to pass."""
+        with mock.patch.object(runner, "CLEANUP_WAIT", 0.6), mock.patch.object(runner, "CLEANUP_STEP", 0.1):
+            code, out, planner_dir, rmtree_calls = self.run_main_holding_the_worker_log(self.tree(PASSING), 4.0, "--workers", "1", planner=True)
+        try:
+            self.assertIsNotNone(planner_dir)
+            self.assertIn("modops-plan-", planner_dir)
+            self.assertEqual(code, 1, out)
+            self.assertIn("RUN PROBLEM: the work folder ", out)
+            self.assertIn(planner_dir, out)
+            self.assertIn("was still held after 0.6 s", out)
+            self.assertIn("FAILED (run problems=1", out)
+            self.assertNotIn("Traceback", out)
+            self.assertNotIn("modops-tests-", out, "a run whose planner folder could not be removed starts no worker")
+            self.assertGreater(rmtree_calls, 1, "the removal was retried before it was given up")
+        finally:  # the helper has released the log by now; do not leave the folder in TEMP
+            remove_tree_with_retry(planner_dir)
 
     def test_serial_classes_run_in_their_own_worker_and_unknown_names_fail(self):
         tests = self.tree(PASSING)

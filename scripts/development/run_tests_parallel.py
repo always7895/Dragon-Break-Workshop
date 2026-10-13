@@ -34,6 +34,9 @@ directory, sys.path, module state) stay inside the planner and the workers; the 
 any path after a test module could have changed the working directory. Outside the guarantee, as accepted residual: deliberate
 import-time monkeypatching of unittest or of this runner's own internals, state shared between different discovery modules,
 and order dependence between discovery modules. A planner crash, nonzero exit, timeout or malformed result fails the run.
+Work folders: the planner and the workers log into temporary folders. After a kill, a process that has just exited (or a child of
+it) can still hold its log for a moment (Windows: WinError 32 or 5), so removing a folder retries those two errors for at most
+CLEANUP_WAIT seconds; a folder that stays held, or any other removal error, fails the run and is reported, never swallowed.
 Standard library only.
 """
 import argparse
@@ -42,6 +45,7 @@ import copy
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,6 +57,8 @@ DEFAULT_START = "tests"
 DEFAULT_PATTERN = "test_modops*.py"
 DEFAULT_TIMEOUT = 1200.0
 KILL_WAIT = 30.0
+CLEANUP_WAIT = 20.0
+CLEANUP_STEP = 0.2
 RESULT_KEYS = ("ran", "failures", "errors", "skipped", "expected_failures", "unexpected_successes", "wall")
 FIXTURE_SKIP = re.compile(r"^(setUpClass|setUpModule) \((.+)\)$")
 SHARD_SCHEMA = "modops.test-shard-classes.v1"
@@ -639,6 +645,30 @@ def kill_tree(proc):
     return problems
 
 
+def remove_work_folder(path, seconds=None, step=None):
+    """Remove a work folder; returns None when it is gone, else the problem text (never raises for a removal error).
+
+    A process that was just killed, or a child of it, can keep a file of the folder open for a moment after its parent has exited and
+    the parent's own handles are closed (Windows: WinError 32 sharing violation, 5 access denied). Only those two errors are retried,
+    every `step` seconds and for at most `seconds` (CLEANUP_WAIT, CLEANUP_STEP); any other error, and a folder still held after that,
+    is returned at once so the run fails with it."""
+    seconds = CLEANUP_WAIT if seconds is None else seconds
+    step = CLEANUP_STEP if step is None else step
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            shutil.rmtree(path)
+            return None
+        except OSError as exc:
+            if not os.path.lexists(path):  # already gone (including a FileNotFoundError from a folder that vanished meanwhile)
+                return None
+            if getattr(exc, "winerror", None) not in (32, 5):
+                return f"the work folder {path} could not be removed: {exc!r}"
+            if time.monotonic() >= deadline:
+                return f"the work folder {path} was still held after {seconds:g} s: {exc!r}"
+            time.sleep(step)
+
+
 def run_workers(bins, args, workdir, units, unfiltered=False, split=(), base_env=None, base_cwd=None):
     """Start one fresh process per bin and wait for all of them. Returns (results, logs, problems).
 
@@ -732,10 +762,16 @@ def main(argv=None):
         stream.reconfigure(errors="backslashreplace")
     started = time.monotonic()
     units, unit_classes, manifest, problems, ids, split, kind, fallback = {}, {}, {}, [], [], [], "nodes", []
-    with tempfile.TemporaryDirectory(prefix="modops-plan-") as plan_dir:
+    plan_dir, plan_cleanup = tempfile.mkdtemp(prefix="modops-plan-"), []
+    try:
         plan, plan_problems = run_planner({"start_dir": start_dir, "pattern": args.pattern, "shard_modules": shard_modules},
                                           plan_dir, args.timeout, invocation_env, invocation_cwd)
-    problems += plan_problems
+    finally:  # bounded retry for a just-killed planner that still holds its log; a folder that stays held fails the run
+        left = remove_work_folder(plan_dir)
+        if left:
+            plan_cleanup.append(left)
+            print(f"CLEANUP PROBLEM: {left}", file=sys.stderr)
+    problems += plan_problems + plan_cleanup
     if not plan_problems:  # every successful planner result is validated, JSON null and every other shape included
         units, unit_classes, manifest, bad = validate_plan(plan)
         problems += bad
@@ -776,11 +812,17 @@ def main(argv=None):
             print(f"PLAN: worker {n + 1}: {len(b)} units, {sum(sizes[u] for u in b)} tests: {shown}")
     results, logs = [], []
     if not problems:
-        with tempfile.TemporaryDirectory(prefix="modops-tests-") as workdir:
+        workdir, work_cleanup = tempfile.mkdtemp(prefix="modops-tests-"), []
+        try:
             results, logs, run_problems = run_workers(bins, args, workdir, units, unfiltered=bool(fallback), split=split,
                                                        base_env=invocation_env, base_cwd=invocation_cwd)
+        finally:  # run_workers has waited for each killed worker and closed every log; a child of it may still hold one (F-runner-2)
+            left = remove_work_folder(workdir)
+            if left:
+                work_cleanup.append(left)
+                print(f"CLEANUP PROBLEM: {left}", file=sys.stderr)
         assigned = [[i for u in b for i in units[u]] for b in bins]
-        problems += run_problems
+        problems += run_problems + work_cleanup
         problems += check_results(ids, results, manifest, assigned)
     counts = totals(results)
     ok, line = verdict(counts, problems)
