@@ -7410,7 +7410,9 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
 
         required = {
             "docs/AUTOMATION-STATUS.md": (
-                "Autonomy (S0–S6b and S5a source)", "S5a is in source and off", "Next: S3a, S5b, S4.", "`audit_launch_gate`", "`seed_ini_launch_problem`", "`autopilot --recover-launch`",
+                "Autonomy (S0–S6b and S5a source)", "S5a is in source and off", "Next: SX, S5b, S4.", "S3a is in source: the System-One calibration schema, evaluator and binding check in `tools/system_one.py`",
+                "no gate is configured in the policy and no calibration exists, so every System-One question is FAIL (`NO_GATE`), and the labels and the limits are owner decisions",
+                "`audit_launch_gate`", "`seed_ini_launch_problem`", "`autopilot --recover-launch`",
                 "they describe the manual and legacy paths, which are unchanged", "works in the marked dedicated MO2 instance only", "applies exemption rule v1", rule,
                 "`AUDIT_LAUNCH_PASSABLE`", "a run that asked for a launch never exits 0", "`TRIAL_CODE_SIGNALS_ONLY` exits 3", "`-TrialAutomatedInputs`", "S5a-4b replaced the temporary row P24",
                 "Since S5a-PREFS the install also seeds SkyrimPrefs.ini as a byte copy", "walks the unresolved path root down from directory metadata (`root_down_walk`) before anything resolves it", "That enforcement is in source",
@@ -7472,7 +7474,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
             ),
         }
         forbidden = {
-            "docs/AUTOMATION-STATUS.md": ("until S5a-4b it ends HARD_STOP", "that audit predicate is S5a-1 and is not yet in source", "Next: S5a, S3a, S5b, S4.", "S5 launch enforcement is a future slice",
+            "docs/AUTOMATION-STATUS.md": ("until S5a-4b it ends HARD_STOP", "that audit predicate is S5a-1 and is not yet in source", "Next: S5a, S3a, S5b, S4.", "Next: S3a, S5b, S4.", "S5 launch enforcement is a future slice",
                                           "SkyrimPrefs.ini is unseeded", "Only the baseline-covered, audit-PASS subset is handled", "remain `SEEDED_UNCHANGED`, checked before and after the launch",
                                           "applied before the launch at row DG8b and after it by the automated assessor with `after_launch=True`, with an exact PowerShell mirror"),
             "README.md": ("There is no runtime QA or localization on this page", "a future item-(e) observed launch", "`SkyrimPrefs.ini` stays unseeded", "S5 must check unchanged",

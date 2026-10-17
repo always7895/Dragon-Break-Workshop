@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -28,6 +29,11 @@ CODE_EXTENSIONS = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex p
 CAP_RANGES = {"attempts": (1, 50), "exclusions": (1, 500), "stage_wall_seconds": (60, 86400),
               "download_bytes": (1, 2**40), "disk_bytes": (1, 2**42), "nexus_requests": (1, 2000),
               "network_requests": (1, 20000), "network_bytes": (1, 2**40)}
+# S3a: the optional policy key system_one holds the gates of the System-One questions (tools/system_one.py reads them).
+GATE_KEY = r"[a-z][a-z0-9_]{0,39}"
+GATE_KINDS = ("defect", "positive")
+GATE_FIELDS = ("kind", "decision_threshold", "min_precision", "min_recall", "max_false_negative_rate", "min_frames_per_class")
+MAX_GATES = 32
 # Consent statements (S0 approved 2026-10-08). Text changes invalidate older recorded consents.
 CONSENT_STATEMENTS = {
     # Exact literal: autonomy-s1b-20261007/PLAN-R3.md (supersedes R2).
@@ -123,10 +129,47 @@ def _list(value, low, high, where):
     _require(isinstance(value, list) and low <= len(value) <= high, where + ": invalid list")
 
 
+def _number(value, low, high, strict=False):
+    """A JSON number (never a bool) inside [low, high], or inside (low, high) when strict."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or (isinstance(value, float) and not math.isfinite(value)):
+        return False
+    return low < value < high if strict else low <= value <= high
+
+
+def _validate_gates(section):
+    """The closed schema of the optional system_one policy key: {"questions": {<key>: <gate>}}."""
+    _object(section, ("questions",), "system_one")
+    questions = section["questions"]
+    _require(isinstance(questions, dict) and len(questions) <= MAX_GATES, "system_one.questions")
+    for key, gate in questions.items():
+        _require(_match(GATE_KEY, key), "system_one question key")
+        _object(gate, GATE_FIELDS, "system_one gate")
+        _require(isinstance(gate["kind"], str) and gate["kind"] in GATE_KINDS, "system_one gate kind")
+        _require(_number(gate["decision_threshold"], 0, 1, strict=True), "system_one decision_threshold")
+        _require(_number(gate["min_precision"], 0, 1), "system_one min_precision")
+        _require(_number(gate["min_recall"], 0, 1), "system_one min_recall")
+        limit = gate["max_false_negative_rate"]
+        _require(_number(limit, 0, 1) if gate["kind"] == "defect" else limit is None, "system_one max_false_negative_rate")
+        _require(_integer(gate["min_frames_per_class"], 20, 100000), "system_one min_frames_per_class")
+
+
+def system_one_gates(policy):
+    """The validated system_one section of a policy; a policy without the key has no gates."""
+    section = policy["system_one"] if "system_one" in policy else {"questions": {}}
+    _validate_gates(section)
+    return section
+
+
+def gates_sha256(policy):
+    """SHA-256 of the canonical gate section (of {"questions": {}} when the policy has none)."""
+    return _sha(_canonical(system_one_gates(policy)))
+
+
 def _validate_policy(p):
     # v3 (S5a-0b) adds observed_launch_exemption_rule_sha256: null until the owner binds exemption rule v1. A v2 document lacks it.
     _require(not isinstance(p, dict) or p.get("schema") != "modops.autonomy-policy.v2", "schema v2 superseded")
-    _object(p, ("schema", "owner_amendment", "code_paths", "observed_launch_exemption_rule_sha256", "rights", "acquisition", "owner_pins", "caps"), "policy")
+    _object(p, ("schema", "owner_amendment", "code_paths", "observed_launch_exemption_rule_sha256", "rights", "acquisition", "owner_pins", "caps") +
+            (("system_one",) if isinstance(p, dict) and "system_one" in p else ()), "policy")
     _require(p["schema"] != "modops.autonomy-policy.v1", "schema v1 superseded")
     _require(p["schema"] == POLICY_SCHEMA, "schema")
     _require(p["observed_launch_exemption_rule_sha256"] is None or _hex(p["observed_launch_exemption_rule_sha256"]),
@@ -185,6 +228,8 @@ def _validate_policy(p):
         _require(_integer(p["caps"][key], low, high), "caps." + key)
     _require(p["caps"]["download_bytes"] <= p["caps"]["network_bytes"], "download_bytes exceeds network_bytes")
     _require(p["caps"]["nexus_requests"] <= p["caps"]["network_requests"], "nexus_requests exceeds network_requests")
+    if "system_one" in p:
+        _validate_gates(p["system_one"])
 
 
 def load_policy(path):

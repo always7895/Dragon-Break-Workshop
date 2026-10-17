@@ -298,6 +298,107 @@ class PolicyTests(TempCase):
         self.assertNotIn("private path", str(caught.exception))
 
 
+class SystemOnePolicyTests(TempCase):
+    """S3a: the optional top-level key system_one holds the gates of the System-One questions; the schema stays v3 and a policy without it means no gates."""
+    DEFECT = {"kind": "defect", "decision_threshold": 0.5, "min_precision": 0.9, "min_recall": 0.8, "max_false_negative_rate": 0.05, "min_frames_per_class": 20}
+    POSITIVE = {"kind": "positive", "decision_threshold": 0.25, "min_precision": 0.0, "min_recall": 1, "max_false_negative_rate": None, "min_frames_per_class": 100000}
+
+    def refuse(self, p):
+        self.put(p)
+        with self.assertRaises(a.AutonomyPolicyError) as caught:
+            a.load_policy(self.path)
+        self.assertEqual(caught.exception.code, "POLICY_INVALID")
+
+    def with_gates(self, questions):
+        p = policy()
+        p["system_one"] = {"questions": questions}
+        return p
+
+    def test_a_policy_without_the_key_is_valid_and_has_no_gates(self):
+        raw, p = a.load_policy(ROOT / a.POLICY_PATH)
+        self.assertEqual(raw, DEFAULT)
+        self.assertEqual(sha(raw), DEFAULT_SHA256)  # the shipped policy is byte-identical
+        self.assertNotIn(b"system_one", DEFAULT)
+        self.assertNotIn("system_one", p)
+        self.assertEqual(a.system_one_gates(p), {"questions": {}})
+        empty = self.with_gates({})
+        a.load_policy(self.put(empty))
+        self.assertEqual(a.gates_sha256(empty), a.gates_sha256(p))  # present but empty is the same as absent
+        self.assertEqual(a.gates_sha256(p), sha(canonical({"questions": {}})))
+
+    def test_valid_gates_of_both_kinds_and_their_bounds(self):
+        p = self.with_gates({"health_bar": self.DEFECT, "main_menu": self.POSITIVE})
+        raw, loaded = a.load_policy(self.put(p))
+        self.assertEqual(loaded["system_one"], p["system_one"])
+        self.assertEqual(a.gates_sha256(loaded), sha(canonical(p["system_one"])))
+        self.assertNotEqual(a.gates_sha256(loaded), a.gates_sha256(policy()))
+        for field, values in (("decision_threshold", [0.000001, 0.5, 0.999999]), ("min_precision", [0, 1, 0.0, 1.0, 0.5]), ("min_recall", [0, 1, 0.0, 1.0, 0.5]),
+                              ("max_false_negative_rate", [0, 1, 0.0, 1.0, 0.5]), ("min_frames_per_class", [20, 100000])):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    gate = dict(self.DEFECT, **{field: value})
+                    a.load_policy(self.put(self.with_gates({"q": gate})))
+        for key in ("a", "a" * 40, "q_1", "a0_"):
+            a.load_policy(self.put(self.with_gates({key: self.DEFECT})))
+        a.load_policy(self.put(self.with_gates({f"q{i}": self.DEFECT for i in range(32)})))
+
+    def test_each_gate_field_refusal(self):
+        cases = {
+            "kind": [None, "", "Defect", "other", True, 1, ["defect"], {"defect": 1}],
+            "decision_threshold": [0, 1, 0.0, 1.0, -0.1, 1.1, True, False, "0.5", None, [], float("nan"), float("inf"), -1e-9],
+            "min_precision": [-0.1, 1.1, 2, -1, True, False, "0.5", None, [], float("nan")],
+            "min_recall": [-0.1, 1.1, 2, -1, True, False, "0.5", None, [], float("nan")],
+            "max_false_negative_rate": [None, -0.1, 1.1, 2, True, False, "0.1", [], float("nan")],
+            "min_frames_per_class": [19, 0, -1, 100001, True, False, 20.0, 20.5, "20", None, []],
+        }
+        for field, values in cases.items():
+            for value in values:
+                with self.subTest(field=field, value=str(value)):
+                    self.refuse(self.with_gates({"q": dict(self.DEFECT, **{field: value})}))
+        for value in (0.1, 0, 1, False, True, "0.1", []):  # a positive gate has no false-negative limit
+            with self.subTest(positive_limit=value):
+                self.refuse(self.with_gates({"q": dict(self.POSITIVE, max_false_negative_rate=value)}))
+        # an invalid kind on a gate that no other rule refuses (its false-negative limit is null, as a positive gate's is): only the kind rule can reject it
+        a.load_policy(self.put(self.with_gates({"q": self.POSITIVE})))  # the control: the same gate with a valid kind loads
+        for value in ("other", "", "Defect", None, 1, True, ["defect"]):
+            with self.subTest(kind_only=value):
+                self.put(self.with_gates({"q": dict(self.POSITIVE, kind=value)}))
+                with self.assertRaises(a.AutonomyPolicyError) as caught:
+                    a.load_policy(self.path)
+                self.assertEqual(caught.exception.code, "POLICY_INVALID")
+                self.assertIn("system_one gate kind", caught.exception.detail)  # the kind refusal itself, not another rule's
+        for field in self.DEFECT:
+            gate = dict(self.DEFECT)
+            del gate[field]
+            with self.subTest(missing=field):
+                self.refuse(self.with_gates({"q": gate}))
+        self.refuse(self.with_gates({"q": dict(self.DEFECT, extra=1)}))
+        for gate in (None, [], "defect", 1, {}):
+            self.refuse(self.with_gates({"q": gate}))
+
+    def test_section_shape_count_and_key_refusals(self):
+        for section in (None, [], "x", 1, {}, {"questions": []}, {"questions": None}, {"questions": "x"}, {"questions": {}, "extra": 1}, {"extra": {}}):
+            with self.subTest(section=str(section)):
+                p = policy()
+                p["system_one"] = section
+                self.refuse(p)
+        self.refuse(self.with_gates({f"q{i}": self.DEFECT for i in range(33)}))
+        for key in ("", "Q", "1q", "q-1", "q 1", "q\n", "a" * 41, "é"):
+            with self.subTest(key=key):
+                self.refuse(self.with_gates({key: self.DEFECT}))
+        p = policy()
+        p["system_one"] = {"questions": {"q": self.DEFECT}}
+        p["system_two"] = {}
+        self.refuse(p)  # the top level stays closed: system_one is the only optional key
+
+    def test_the_gate_section_is_validated_by_the_helpers_too(self):
+        with self.assertRaises(ValueError):
+            a.system_one_gates({"system_one": {"questions": {"q": {}}}})
+        with self.assertRaises(ValueError):
+            a.gates_sha256({"system_one": []})
+        self.assertEqual((a.MAX_GATES, a.GATE_KINDS), (32, ("defect", "positive")))
+
+
 class DeveloperTests(TempCase):
     def git(self, *args):
         # Test writes are confined to this disposable repository, never the checkout.
