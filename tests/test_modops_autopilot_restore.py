@@ -656,8 +656,8 @@ class RemoveSwapTests(Instance):
             return Scan(inner) if seams.get("scan") and armed and not done and os.path.basename(os.fspath(path)) == "sub" else inner
 
         def read(cls, path, row, check_):
-            if done:
-                hashed_after.append(str(path))  # a file read through the folder after it was swapped (Spy cannot see it: its path is still inside the instance)
+            if done and os.path.normcase(str(path)).startswith(os.path.normcase(str(sub)) + os.sep):
+                hashed_after.append(str(path))  # a file read through the swapped folder (Spy cannot see it: its path is still inside the instance); a read elsewhere is not that
             data = real_read(cls, path, row, check_)
             if seams.get("read") and path.name == "x.log":
                 swap()  # the bytes of the file were hashed through the real folder; the unlink has not run

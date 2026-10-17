@@ -594,8 +594,15 @@ OLD_BUILD_WINDOW = (520128000, 1748217600)
 
 # ---------------------------------------------------------------- PE parsing
 
+PE_RESOURCE_DEPTH = 3  # type, name, language: the levels of the resource directory the manifest reader walks; the third holds data entries only
+PE_RESOURCE_ENTRIES = 1024  # directory entries it reads in all, before the table is judged unreadable
+PE_RESOURCE_MANIFEST = 24  # RT_MANIFEST
+PE_MANIFEST_LIMIT = 1 << 16  # bytes of one embedded manifest
+PE_MANIFEST_COUNT = 8  # embedded manifests of one image
+
+
 class PEFile:
-    """Minimal PE32/PE32+ reader: build timestamp, sections and named exports."""
+    """Minimal PE32/PE32+ reader: build timestamp, sections, named exports and the embedded application manifests."""
 
     def __init__(self, data: bytes):
         if data[:2] != b"MZ":
@@ -608,19 +615,109 @@ class PEFile:
         opt_size = struct.unpack_from("<H", data, pe + 20)[0]
         opt = pe + 24
         magic = struct.unpack_from("<H", data, opt)[0]
-        dirs = opt + (112 if magic == 0x20B else 96)
+        dirs = self.dirs = opt + (112 if magic == 0x20B else 96)
         self.export_rva, self.export_size = struct.unpack_from("<II", data, dirs)
-        self.sections = []
+        self.sections, self.raw = [], []  # raw: (virtual address, raw size, raw pointer), the bytes that really are in the file
         sec = opt + opt_size
         for i in range(nsections):
             vsize, vaddr, rawsize, rawptr = struct.unpack_from("<IIII", data, sec + i * 40 + 8)
             self.sections.append((vaddr, max(vsize, rawsize), rawptr))
+            self.raw.append((vaddr, rawsize, rawptr))
 
     def offset(self, rva: int) -> int:
         for vaddr, size, rawptr in self.sections:
             if vaddr <= rva < vaddr + size:
                 return rawptr + rva - vaddr
         raise ValueError(f"RVA {rva:#x} outside sections")
+
+    def raw_offset(self, rva: int, size: int) -> int:
+        """The file offset of `size` bytes at `rva`, which must lie inside the raw data of one section and inside the file (ValueError otherwise)."""
+        for vaddr, rawsize, rawptr in self.raw:
+            if vaddr <= rva and size >= 0 and rva + size <= vaddr + rawsize and rawptr + (rva - vaddr) + size <= len(self.data):
+                return rawptr + rva - vaddr
+        raise ValueError(f"{size} bytes at RVA {rva:#x} are not in the file")
+
+    def manifests(self) -> list[bytes]:
+        """The RT_MANIFEST resources (type 24, any name and language) as bytes; [] when the image has no resource directory or no manifest. ValueError for a resource table
+        that is malformed or passes a bound (PE_RESOURCE_DEPTH, PE_RESOURCE_ENTRIES, PE_MANIFEST_LIMIT, PE_MANIFEST_COUNT); nothing is read outside the file or outside a section's raw data."""
+        d = self.data
+        if struct.unpack_from("<I", d, self.dirs - 4)[0] < 3:  # NumberOfRvaAndSizes: no resource entry in the data directory
+            return []
+        base, size = struct.unpack_from("<II", d, self.dirs + 16)
+        if not base and not size:
+            return []
+        if not base or not size:
+            raise ValueError("a resource directory with only an address or only a size")
+        seen, found = [0], []
+
+        def entries(rel: int) -> list:
+            head = self.raw_offset(base + rel, 16)
+            named, ids = struct.unpack_from("<HH", d, head + 12)
+            seen[0] += named + ids
+            if seen[0] > PE_RESOURCE_ENTRIES:
+                raise ValueError("too many resource directory entries")
+            if not named + ids:
+                return []
+            at = self.raw_offset(base + rel + 16, 8 * (named + ids))
+            rows = [(index < named, *struct.unpack_from("<II", d, at + 8 * index)) for index in range(named + ids)]
+            if any(not is_name and ident & 0xFFFF0000 for is_name, ident, _ in rows):  # an Id is 16 bits: a loader that reads only those must not find what the walk skipped
+                raise ValueError("a resource Id entry with a high bit or a high word")
+            return rows
+
+        def walk(rel: int, depth: int) -> None:
+            for is_name, ident, target in entries(rel):
+                if depth == 1 and (is_name or ident != PE_RESOURCE_MANIFEST):
+                    continue
+                if depth < PE_RESOURCE_DEPTH:  # type, then name: a directory each
+                    if not target & 0x80000000:
+                        raise ValueError("a manifest resource is not nested as type, name and language")
+                    walk(target & 0x7FFFFFFF, depth + 1)
+                    continue
+                if target & 0x80000000:  # the language level holds data entries only
+                    raise ValueError("the manifest resource directory is nested too deeply")
+                rva, length = struct.unpack_from("<II", d, self.raw_offset(base + target, 16))
+                if not 0 < length <= PE_MANIFEST_LIMIT or len(found) >= PE_MANIFEST_COUNT:
+                    raise ValueError("a manifest is empty, too large or one too many")
+                start = self.raw_offset(rva, length)
+                found.append(bytes(d[start:start + length]))
+        walk(0, 1)
+        return found
+
+    @staticmethod
+    def manifest_levels(data: bytes) -> list[str]:
+        """The `level` of every requestedExecutionLevel element (see manifest_requests)."""
+        return [level for level, _ in PEFile.manifest_requests(data)]
+
+    @staticmethod
+    def manifest_requests(data: bytes) -> list[tuple]:
+        """One `(level, uiAccess)` per requestedExecutionLevel element of the application manifests embedded in the PE image `data`: the `level` attribute as written and the
+        `uiAccess` attribute as written or None when absent ([] for an image with no manifest or with no such element). ValueError when the image cannot be judged: not a PE image, a resource table that is malformed or passes a bound of manifests(), a
+        manifest that is not well-formed XML, declares a DTD (the document is parsed only after expat refused every DOCTYPE, so no entity exists and nothing external is ever
+        resolved) or an element without a level."""
+        try:
+            manifests = PEFile(data).manifests()
+        except (ValueError, struct.error) as exc:
+            raise ValueError(f"not a readable PE image ({str(exc)[:120]})") from None
+
+        def refuse(*_args):
+            raise ValueError("a manifest declares a DTD")
+        levels = []  # (level, uiAccess or None), as written
+        for raw in manifests:
+            raw = raw.rstrip(b"\0")  # some linkers pad the resource with NULs
+            try:
+                parser = xml.parsers.expat.ParserCreate()
+                parser.StartDoctypeDeclHandler = refuse
+                parser.Parse(raw, True)
+                root = ET.fromstring(raw)
+            except (xml.parsers.expat.ExpatError, ET.ParseError, LookupError) as exc:
+                raise ValueError(f"a manifest is not readable XML ({str(exc)[:120]})") from None
+            for element in root.iter():
+                if isinstance(element.tag, str) and element.tag.rsplit("}", 1)[-1] == "requestedExecutionLevel":
+                    level = element.get("level")
+                    if level is None:
+                        raise ValueError("a requestedExecutionLevel without a level")
+                    levels.append((level, element.get("uiAccess")))
+        return levels
 
     def exports(self) -> dict[str, int]:
         if not self.export_rva:

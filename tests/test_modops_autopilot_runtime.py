@@ -24,7 +24,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from mo2fixture import modops
+from mo2fixture import exe_image, manifest_xml, modops
 import test_modops_autopilot as apt
 import test_modops_dedicated as ded
 import test_modops_autonomy_pipeline as pipe
@@ -187,17 +187,33 @@ class RuntimeFixture(ded.ObservedFixture):
         self.real_session_class = self.real.NativeSession  # kept for tests/test_modops_native_session.py; it is trapped below
         self.events, self.pins, self.matches, self.locked, self.registry, self.job_held, self.census_complete = [], [], [], False, {}, False, True
         self.behaviour, self.binding_checks = {}, []
+        # H2a: the two launched binaries are valid synthetic images whose manifest asks for nothing, and the compatibility-layer registry is the seam `self.layers`
+        # ((hive, view) -> [(value name, data)], or an exception to raise; an absent pair is an absent key). The real registry is never read.
+        for name in ap.ELEVATION_BINARIES:
+            (self.game_root / name).write_bytes(exe_image(manifest_xml("asInvoker")))
+        self.layers = {}
         FakeGuard.held, FakeGuard.log = set(), []
         for patch in (mock.patch.object(pipe.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64}),
                       mock.patch.object(self.real, "NativeSession", Trap),
                       mock.patch.object(ap, "guarded_census", side_effect=lambda **kw: {"complete": self.census_complete, "matches": list(self.matches), "paths": {}}),
                       mock.patch.object(ap, "owner_processes", return_value=[]),  # the host's tasklist is never read; a test that needs an owner patches it itself
                       mock.patch.object(ap, "session_locked", side_effect=lambda *a, **k: self.locked),
+                      mock.patch.object(ap, "compat_layer_values", side_effect=self.layer_values),
+                      mock.patch.dict(os.environ),
                       mock.patch.object(ap, "outside_registry", side_effect=lambda check=None: copy.deepcopy(self.registry)),
                       mock.patch.object(ap, "INSTANCE_LOG_PATTERN", PATTERN),
                       mock.patch.object(ap.RecoveryGuard, "acquire", staticmethod(self.acquire_guard))):
             patch.start()
             self.addCleanup(patch.stop)
+        os.environ.pop("__COMPAT_LAYER", None)  # the host's own environment never decides a test
+
+    def layer_values(self, hive, view):
+        if (hive, view) not in self.layers:
+            raise FileNotFoundError(2, "no such key")
+        found = self.layers[hive, view]
+        if isinstance(found, BaseException):
+            raise found
+        return list(found)
 
     def acquire_guard(self, root_id):
         name = "guard-" + "-".join(root_id)
@@ -437,6 +453,7 @@ def stop_of(fn):
 
 
 def fake_reason(this, prefix, row, *, reasons=(), codes=(), paths=(), details=None, code=None):
+    this.__dict__.setdefault("seen_reasons", []).append((row, list(reasons)))  # H2a: what a probe was refused for
     return ap.runtime_stop(row, details=details, code=code)
 
 
@@ -557,7 +574,8 @@ def outcome_doc(disposition, *, row="F2", table="F", code="RUNTIME_CRASH", **mor
 ORACLE = {
     "DG1": ("STOPPED", "STOPPED", 3), "DG2": ("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3), "DG3": ("DEFER", "RUNTIME_OWNER_ACTIVE", 4),
     "DG4": ("DEFER", "STEAM_NOT_RUNNING", 4), "DG4b": ("DEFER", "RUNTIME_SESSION_LOCKED", 4), "DG5": ("HARD_STOP", "RUNTIME_PREAUDIT_TIMING_MISSING", 1),
-    "DG6": ("CAP_REACHED", "CAP_REACHED", 3), "DG7": ("HARD_STOP", "RUNTIME_ENVIRONMENT_TOO_LARGE", 1), "DG8": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
+    "DG6": ("CAP_REACHED", "CAP_REACHED", 3), "DG7": ("HARD_STOP", "RUNTIME_ENVIRONMENT_TOO_LARGE", 1), "DG7b": ("HARD_STOP", "RUNTIME_ELEVATION_REQUESTED", 1),
+    "DG8": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
     "DG8b": ("HARD_STOP", "RUNTIME_SEED_INI_CHANGED", 1), "DG9": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1), "DG10": ("HARD_STOP", "FORMAL_SAVE_PROTECTION_FAILED", 1),
     "N1": ("DEFER", "RUNTIME_JOB_BUSY", 4), "N2": ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED", 1), "N2b": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", 5),
     "N3": ("HARD_STOP", "RUNTIME_NATIVE_REFUSED", 1), "N4": ("HARD_STOP", "RUNTIME_NATIVE_INCOMPLETE", 1),
@@ -570,6 +588,7 @@ ORACLE = {
     "S1": ("ROLLBACK_FAILED", "RUNTIME_CLEANUP_UNPROVEN", 5), "S2": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "S3": ("HARD_STOP", "RUNTIME_RESTORE_BLOCKED", 1),
     "S4": ("HARD_STOP", "RUNTIME_RESTORE_DEFERRED", 1), "S5": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", 5), "S6": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_UNSCOPED", 5),
 }
+ELEVATION = ("HARD_STOP", "RUNTIME_ELEVATION_REQUESTED", 1, None)  # H2a: row DG7b, a HARD_STOP of the pre-marker checks (never a DEFER: a setting does not go away by waiting)
 NEW_DEFER = {"STEAM_NOT_RUNNING", "RUNTIME_OWNER_ACTIVE", "RUNTIME_SESSION_LOCKED", "RUNTIME_JOB_BUSY", "RUNTIME_OWNER_INTERFERED"}
 
 
@@ -1325,6 +1344,26 @@ class PipelineTests(RuntimeFixture):
                     found["DG6 limit"] = "passed"  # 360 s x 1.5 + 60 s = 600 s is within the budget
             with mock.patch.dict(os.environ, {"MODOPS_TEST_BLOCK_1": "x" * 20000, "MODOPS_TEST_BLOCK_2": "x" * 20000}):
                 found["DG7"] = stop_of(lambda: rt.prepare(prefix))
+            loader, game_exe = self.game_root / "skse64_loader.exe", self.game_root / "SkyrimSE.exe"
+            real_environment = ap.runtime_environment
+            command_env = mock.patch.object(ap, "runtime_environment", lambda p_: dict(real_environment(p_), __COMPAT_LAYER="RUNASADMIN"))  # an override of the command itself, none in the process
+            for name, setup, undo in (
+                    ("layer", lambda: self.layers.__setitem__(("HKCU", 32), [(str(game_exe), "~ RUNASADMIN")]), self.layers.clear),
+                    ("layer in an unreadable hive", lambda: self.layers.__setitem__(("HKLM", 64), PermissionError(5, "denied")), self.layers.clear),
+                    ("environment", lambda: os.environ.__setitem__("__COMPAT_LAYER", "~ RunAsAdmin"), lambda: os.environ.pop("__COMPAT_LAYER", None)),
+                    ("environment of the command", lambda: command_env.start(), lambda: command_env.stop()),
+                    ("manifest", lambda: loader.write_bytes(exe_image(manifest_xml("highestAvailable"))), lambda: loader.write_bytes(exe_image(manifest_xml("asInvoker")))),
+                    ("binary missing", game_exe.unlink, lambda: game_exe.write_bytes(exe_image(manifest_xml("asInvoker"))))):
+                setup()
+                try:
+                    with mock.patch.object(ap, "observed_launch_table", side_effect=Sentinel):  # the step after the gate: a probe that is not refused stops here and leaves no stage behind
+                        try:
+                            found["DG7b " + name] = stop_of(lambda: rt.prepare(prefix))
+                        except Sentinel:
+                            found["DG7b " + name] = "not refused"
+                finally:
+                    undo()
+                found["DG7b " + name + " | reasons"] = rt.seen_reasons[-1]
             frozen = frozen_plan(rt)
             with mock.patch.object(ap, "observed_launch_table", return_value=(None, {"row": "P17", "reason": "overwrite is not empty", "codes": ["X"], "paths": []})):
                 found["DG8 refusal"] = stop_of(lambda: rt.prepare(prefix))
@@ -1382,6 +1421,24 @@ class PipelineTests(RuntimeFixture):
             probe("DG3 owner activity")
         probe("DG4 steam", setup=lambda: setattr(self, "steam", False), undo=lambda: setattr(self, "steam", True))
         probe("DG4b locked", setup=lambda: setattr(self, "locked", True), undo=lambda: setattr(self, "locked", False))
+        game_exe = self.game_root / "SkyrimSE.exe"
+        real_context = rt.context
+
+        def planned(prefix_):  # the frozen plan carries an override of its own: the launch passes it on, so the gate judges it (the process environment holds none)
+            c = real_context(prefix_)
+            c.plan = dict(c.plan, env=dict(c.plan["env"], __COMPAT_LAYER="~ RunAsAdmin"))
+            return c
+        with mock.patch.object(rt.p, "target_activity", side_effect=ap.Stop("DG7B_GATE_PASSED")):  # the step after the gate: a probe that is not refused stops here, before the guard and the marker
+            probe("DG7b layer before the marker", setup=lambda: self.layers.__setitem__(("HKLM", 64), [(str(self.game_root / "skse64_loader.exe"), "$ RUNASADMIN")]), undo=self.layers.clear)
+            found["DG7b layer before the marker | reasons"] = rt.seen_reasons[-1]
+            probe("DG7b environment before the marker", setup=lambda: os.environ.__setitem__("__COMPAT_LAYER", "RUNASADMIN"), undo=lambda: os.environ.pop("__COMPAT_LAYER", None))
+            found["DG7b environment before the marker | reasons"] = rt.seen_reasons[-1]
+            probe("DG7b manifest before the marker", setup=lambda: game_exe.write_bytes(exe_image(manifest_xml("requireAdministrator"))),
+                  undo=lambda: game_exe.write_bytes(exe_image(manifest_xml("asInvoker"))))
+            found["DG7b manifest before the marker | reasons"] = rt.seen_reasons[-1]
+            with mock.patch.object(rt, "context", planned):
+                probe("DG7b environment of the frozen plan")
+            found["DG7b environment of the frozen plan | reasons"] = rt.seen_reasons[-1]
         with mock.patch.object(rt.p, "target_activity", side_effect=ap.Stop("AUTOPILOT_TARGET_CHANGED")):
             probe("DG9 target changed")
         probe("N1 recovery guard held", setup=lambda: setattr(self, "job_held", True), undo=lambda: setattr(self, "job_held", False))
@@ -1821,6 +1878,11 @@ class PipelineTests(RuntimeFixture):
                   "DG3": ("DEFER", "RUNTIME_OWNER_ACTIVE", 4, None), "DG4": ("DEFER", "STEAM_NOT_RUNNING", 4, None), "DG4b": ("DEFER", "RUNTIME_SESSION_LOCKED", 4, None),
                   "DG5 missing": ("HARD_STOP", "RUNTIME_PREAUDIT_TIMING_MISSING", 1, None), "DG6": ("CAP_REACHED", "CAP_REACHED", 3, {"bound": "preaudit_seconds", "limit": 600}),
                   "DG6 limit": "passed", "DG7": ("HARD_STOP", "RUNTIME_ENVIRONMENT_TOO_LARGE", 1, None), "DG8 refusal": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1, None),
+                  "DG7b layer": ELEVATION, "DG7b layer in an unreadable hive": ELEVATION, "DG7b environment": ELEVATION, "DG7b environment of the command": ELEVATION, "DG7b manifest": ELEVATION, "DG7b binary missing": ELEVATION,
+                  "DG7b layer | reasons": ("DG7b", ["SkyrimSE.exe:LAYER:HKCU32"]), "DG7b layer in an unreadable hive | reasons": ("DG7b", ["skse64_loader.exe:LAYER_UNREADABLE:HKLM64", "SkyrimSE.exe:LAYER_UNREADABLE:HKLM64"]),
+                  "DG7b environment | reasons": ("DG7b", ["environment:COMPAT_LAYER"]), "DG7b environment of the command | reasons": ("DG7b", ["environment:COMPAT_LAYER"]),
+                  "DG7b manifest | reasons": ("DG7b", ["skse64_loader.exe:MANIFEST:highestAvailable"]),
+                  "DG7b binary missing | reasons": ("DG7b", ["SkyrimSE.exe:MISSING"]),
                   "DG8 differs": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1, None), "DG8b": ("HARD_STOP", "RUNTIME_SEED_INI_CHANGED", 1, None),
                   "DG9": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1, None), "DG9 rows": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1, None),
                   "DG10": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1, None)}
@@ -1908,15 +1970,23 @@ class PipelineTests(RuntimeFixture):
         pre = {"DG2": ("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, {"observed_launch": "CONSENT_NOT_GRANTED"}, []), "N1": ("DEFER", "RUNTIME_JOB_BUSY", 4, None, ["acquire"]),
                "N3": ("HARD_STOP", "RUNTIME_NATIVE_REFUSED", 1, None, ["acquire"]), "DG3": ("DEFER", "RUNTIME_OWNER_ACTIVE", 4, None, ["acquire", "close"]),
                "DG4": ("DEFER", "STEAM_NOT_RUNNING", 4, None, ["acquire", "close"]), "DG4b": ("DEFER", "RUNTIME_SESSION_LOCKED", 4, None, ["acquire", "close"]),
-               "DG9": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1, None, ["acquire", "close"])}
+               "DG9": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1, None, ["acquire", "close"]), "DG7b": (*ELEVATION, ["acquire", "close"])}
         for name, row in (("step 1 consent withdrawn", "DG2"), ("N1 job exists", "N1"), ("N3 job namespace", "N3"), ("DG3 guarded process", "DG3"),
-                          ("DG3 census incomplete", "DG3"), ("DG3 owner activity", "DG3"), ("DG4 steam", "DG4"), ("DG4b locked", "DG4b"), ("DG9 target changed", "DG9"),
+                          ("DG3 census incomplete", "DG3"), ("DG3 owner activity", "DG3"), ("DG4 steam", "DG4"), ("DG4b locked", "DG4b"), ("DG7b layer before the marker", "DG7b"),
+                          ("DG7b environment before the marker", "DG7b"), ("DG7b manifest before the marker", "DG7b"), ("DG7b environment of the frozen plan", "DG7b"),
+                          ("DG9 target changed", "DG9"),
                           ("N1 recovery guard held", "N1"), ("DG9 trial changed since the snapshot", "DG9")):
             with self.subTest(probe=name):
                 *want, events = pre[row]
                 self.assertEqual(f[name], tuple(want))
                 self.assertEqual((f[name + " | events"], f[name + " | marker"], f[name + " | held"]),
                                  (["acquire", "close"] if name == "N1 recovery guard held" else events, False, []), "no marker, no process and no guard is left behind")
+        for name, want in {"DG7b layer before the marker | reasons": ("DG7b", ["skse64_loader.exe:LAYER:HKLM64"]),
+                           "DG7b environment before the marker | reasons": ("DG7b", ["environment:COMPAT_LAYER"]),
+                           "DG7b manifest before the marker | reasons": ("DG7b", ["SkyrimSE.exe:MANIFEST:requireAdministrator"]),
+                           "DG7b environment of the frozen plan | reasons": ("DG7b", ["environment:COMPAT_LAYER"])}.items():
+            with self.subTest(reasons=name):
+                self.assertEqual(f[name], want, "the refusal names the binary and the kind of the finding, nothing else")
         for tag, (options, want) in CLASSIFY.items():
             with self.subTest(classify=tag):
                 self.assertEqual(f["classification"][tag], want)
@@ -2791,7 +2861,7 @@ class PipelineTests(RuntimeFixture):
 
         def observe(guard, *, owners=False):
             if not owners:
-                raise RuntimeError("a bug after the marker")  # the call of finish() before it writes the outcome document; retain() records the facts it cannot observe as not seen
+                raise RuntimeError("a bug after the marker")  # the call of finish() before it writes the outcome document; retain() records the facts it cannot observe as unobserved (FACTS_UNOBSERVED, all True)
             return real(guard, owners=owners)
         run = self.post_marker_failure(mock.patch.object(ap.PostLaunchGuard, "observe", observe), ("runtime", "HARD_STOP", "AUTOPILOT_STAGE_EXCEPTION", 1), "AUTOPILOT_STAGE_EXCEPTION",
                                        bound=True, removed=True)  # finish() runs after the engine restored the instance and removed the marker: the document says so
@@ -2947,6 +3017,55 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual(evidence["prepare_reason"], {"path": rel, "sha256": listed["sha256"], "bytes": listed["bytes"], "document": self.artifact(rel)})
         self.assertEqual(self.artifact(rel)["row"], "DG4")
         self.assertEqual([k for k in ("reason", "feedback_reason") if evidence[k]], [], "and no other stage's reason is named")
+
+    def test_an_elevation_request_refuses_runtime_prepare_and_names_the_binary_and_the_kind(self):
+        """H2a, DG7b in runtime-prepare: a compatibility layer on the game's executable (the value's path spelled in upper case, as Windows would match it) ends the run as a
+        HARD_STOP before any job, pin, producer or marker; the reason document names the binary and the kind and no registry value or path."""
+        self.guard_watch()
+        summary = self.root / "summary.json"
+        game_exe = self.game_root / "SkyrimSE.exe"
+        self.hook("prepare", before=lambda rt, prefix: self.layers.__setitem__(("HKCU", 64), [(str(game_exe).upper(), "~ WIN7RTM RUNASADMIN")]))
+        result = self.pipeline(report=summary)
+        run = self.journal_doc()
+        row = run["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"], row["code"], row["exit"]), ("runtime-prepare", "HARD_STOP", "RUNTIME_ELEVATION_REQUESTED", 1))
+        rel = f"stages/{row['sequence']:05d}-runtime-prepare/runtime-reason.json"
+        self.assertEqual(row["evidence"], rel)
+        reason = self.artifact(rel)
+        self.assertEqual((reason["row"], reason["code"], reason["reasons"], reason["codes"], reason["paths"]), ("DG7b", "RUNTIME_ELEVATION_REQUESTED", ["SkyrimSE.exe:LAYER:HKCU64"], [], []))
+        raw = (self.run / rel).read_text(encoding="utf-8")
+        self.assertFalse(any(text in raw for text in ("RUNASADMIN", "WIN7RTM", str(self.game_root), str(self.game_root).upper())), "no registry value and no path in the document")
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, "RUNTIME_ELEVATION_REQUESTED"))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("NOT_RUN", "PREPARE_REFUSED"))
+        self.assert_summary(summary, "HARD_STOP", "RUNTIME_ELEVATION_REQUESTED", "NOT_RUN", "PREPARE_REFUSED")
+        self.assertEqual(self.report_of()["runtime_evidence"]["prepare_reason"]["document"]["row"], "DG7b")
+        self.assertEqual(self.events, [], "no job, no pin, no producer")
+        self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists())
+        self.assertEqual(FakeGuard.log, [])
+
+    def test_an_elevation_request_that_appears_after_prepare_refuses_the_launch_before_the_marker(self):
+        """H2a, DG7b again in the runtime stage, beside the Steam check: a manifest that asks for elevation after runtime-prepare passed. The job was acquired and is closed; the
+        recovery guard was never taken, no marker exists and the instance is untouched."""
+        self.guard_watch()
+        summary = self.root / "summary.json"
+        before = {}
+        loader = self.game_root / "skse64_loader.exe"
+        self.hook("launch", before=lambda rt, prefix: (before.update(self.instance_tree()), loader.write_bytes(exe_image(manifest_xml("requireAdministrator")))))
+        result = self.pipeline(report=summary)
+        run = self.journal_doc()
+        row = run["outcomes"][-1]
+        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-2:],
+                         [("runtime-prepare", None, "RUNTIME_PREPARED", 0), ("runtime", "HARD_STOP", "RUNTIME_ELEVATION_REQUESTED", 1)])
+        self.assertEqual(row["evidence"], f"stages/{row['sequence']:05d}-runtime/runtime-reason.json")
+        reason = self.artifact(row["evidence"])
+        self.assertEqual((reason["row"], reason["code"], reason["reasons"]), ("DG7b", "RUNTIME_ELEVATION_REQUESTED", ["skse64_loader.exe:MANIFEST:requireAdministrator"]))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("NOT_RUN", "REFUSED_BEFORE_LAUNCH"), "the reason document proves the marker was never written")
+        self.assert_summary(summary, "HARD_STOP", "RUNTIME_ELEVATION_REQUESTED", "NOT_RUN", "REFUSED_BEFORE_LAUNCH")
+        self.assertEqual(self.events, ["acquire", "close"], "the job was acquired and closed again; no pin and no producer")
+        self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists())
+        self.assertEqual(FakeGuard.log, [], "the recovery guard is taken only after the pre-marker checks")
+        self.assertEqual(self.instance_tree(), before, "the instance is untouched")
+        self.assertEqual(self.ordinary, [])
 
     def test_the_reason_document_of_a_refused_feedback_stage_is_listed_in_the_report(self):
         """Repair 1 (L2F3): an R5b refusal's runtime-reason.json is runtime_evidence.feedback_reason, validated."""

@@ -109,6 +109,70 @@ def _pe(exports: dict, timestamp: int) -> bytes:
     return bytes(head) + bytes(sec)
 
 
+RSRC_RVA, RSRC_RAW = 0x1000, 0x200  # where exe_image puts its one .rsrc section (virtual address, file offset)
+
+
+def manifest_xml(level: str = "asInvoker", *, element: bool = True, extra: str = "") -> bytes:
+    """An application manifest (UTF-8, the shape Visual Studio writes) that asks for `level`; element=False writes none."""
+    ask = f'<requestedExecutionLevel level="{level}" uiAccess="false"/>' if element else ""
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + extra
+            + '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">\n'
+            '  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>' + ask + '</requestedPrivileges></security></trustInfo>\n'
+            '</assembly>\n').encode("utf-8")
+
+
+def exe_image(manifest=None, *, resources=None, pe32: bool = False, edit=None) -> bytes:
+    """A minimal PE32+ image (PE32 with pe32=True) with one .rsrc section holding `resources` {type: {name: {language: bytes}}}; `manifest` (bytes) is the shorthand for
+    {24: {1: {1033: manifest}}}, and no resources at all leaves the resource directory empty. `edit(head, section)` may change the header and section bytes (bytearrays) before
+    they are joined, for the malformed cases. Enough for modops.PEFile.manifests."""
+    tree = dict(resources or {})
+    if manifest is not None:
+        tree.setdefault(24, {})[1] = {1033: manifest}
+    types = sorted(tree)
+    pos = 16 + 8 * len(types)
+    type_at, name_at, leaf_at, blob_at = {}, {}, {}, {}
+    for t in types:
+        type_at[t], pos = pos, pos + 16 + 8 * len(tree[t])
+    for t in types:
+        for n in sorted(tree[t]):
+            name_at[t, n], pos = pos, pos + 16 + 8 * len(tree[t][n])
+    for t in types:
+        for n in sorted(tree[t]):
+            for lang in sorted(tree[t][n]):
+                leaf_at[t, n, lang], pos = pos, pos + 16
+    for t in types:
+        for n in sorted(tree[t]):
+            for lang in sorted(tree[t][n]):
+                blob_at[t, n, lang], pos = pos, pos + (len(tree[t][n][lang]) + 3) // 4 * 4
+    sec = bytearray(pos if tree else 16)
+    if tree:
+        struct.pack_into("<IIHHHH", sec, 0, 0, 0, 0, 0, 0, len(types))
+    for i, t in enumerate(types):
+        struct.pack_into("<II", sec, 16 + 8 * i, t, 0x80000000 | type_at[t])
+        struct.pack_into("<IIHHHH", sec, type_at[t], 0, 0, 0, 0, 0, len(tree[t]))
+        for j, n in enumerate(sorted(tree[t])):
+            struct.pack_into("<II", sec, type_at[t] + 16 + 8 * j, n, 0x80000000 | name_at[t, n])
+            struct.pack_into("<IIHHHH", sec, name_at[t, n], 0, 0, 0, 0, 0, len(tree[t][n]))
+            for k, lang in enumerate(sorted(tree[t][n])):
+                data = tree[t][n][lang]
+                struct.pack_into("<II", sec, name_at[t, n] + 16 + 8 * k, lang, leaf_at[t, n, lang])
+                struct.pack_into("<IIII", sec, leaf_at[t, n, lang], RSRC_RVA + blob_at[t, n, lang], len(data), 0, 0)
+                sec[blob_at[t, n, lang]:blob_at[t, n, lang] + len(data)] = data
+    opt_size, dirs = (224, 0x58 + 96) if pe32 else (240, 0x58 + 112)
+    head = bytearray(RSRC_RAW)
+    head[0:2] = b"MZ"
+    struct.pack_into("<I", head, 0x3C, 0x40)
+    head[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", head, 0x44, 0x14C if pe32 else 0x8664, 1, 0, 0, 0, opt_size, 0x2022)
+    struct.pack_into("<H", head, 0x58, 0x10B if pe32 else 0x20B)
+    struct.pack_into("<I", head, dirs - 4, 16)
+    struct.pack_into("<II", head, dirs + 16, RSRC_RVA if tree else 0, len(sec) if tree else 0)
+    struct.pack_into("<8sIIII", head, 0x58 + opt_size, b".rsrc", len(sec), RSRC_RVA, len(sec), RSRC_RAW)
+    if edit is not None:
+        edit(head, sec)
+    return bytes(head) + bytes(sec)
+
+
 def skse_dll(verdict: str, name: str = "Plugin") -> bytes:
     """DLL bytes that modops.skse_plugin_info judges as `verdict` (LOADS, LOADS_UNVERIFIED, REJECT or LEGACY_SE_ONLY)."""
     if verdict == "LEGACY_SE_ONLY":

@@ -35,6 +35,7 @@ The automatic pipeline's observed launch runs only in a separate **dedicated MO2
   The owner's Bash allow rules cover exactly `python -I private-evidence/reviews/autonomy-s5a-20261009/qs0a/<tool>.py …` and `…/qs2/qs2_measure.py …`. Keep that exact spelling. Never add `-B`.
 - **The copy has no `nxmhandler.exe`** (PLAN-QS0a N1). With it, MO2 would register the copy in the real `nxmhandler.ini`.
 - **Formal saves are OneDrive-backed** (cloud reparse tags). Read them only through `autopilot.FormalSaves`, which refuses recall placeholders. A plain `os.lstat` or `open` on a save root can hydrate a file.
+- **Elevation (H2a):** the observed launch refuses a game folder whose `skse64_loader.exe` or `SkyrimSE.exe` asks for administrator rights, in `runtime-prepare` and again before the marker (HARD_STOP `RUNTIME_ELEVATION_REQUESTED`, row DG7b). A request is a manifest level of `requireAdministrator` or `highestAvailable`, a `uiAccess` of `true`, an external `<binary>.manifest` beside the binary, a `RUNASADMIN` or `RUNASHIGHEST` layer under `AppCompatFlags\Layers` (HKCU or HKLM, both registry views; by the binary's full path or its file name in any folder) or in `__COMPAT_LAYER`; a binary, manifest, registry key or folder listing that cannot be judged also refuses. MO2 would answer the request with a box that only a human click resolves. The manual launch and the PowerShell producer are unchanged.
 - **Owner-only:** marking the instance, consent and enabling (QS4) are launcher actions.
 
 ## Session procedure

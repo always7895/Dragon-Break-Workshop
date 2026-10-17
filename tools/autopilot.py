@@ -195,6 +195,168 @@ def steam_alive(facts=None):
         return False
 
 
+# ---------------------------------------------------------------- H2a: an observed launch never reaches a binary that asks for elevation (F-s5a-elevation)
+# MO2 2.5.2 answers ERROR_ELEVATION_REQUIRED of a launched binary by a box with no stored answer and, after a human click, by restarting itself elevated (spawn.cpp 719-720, 249, 510):
+# a path nothing shows to stay inside the job. So the game folder's two launched binaries are judged before the marker, read-only and without a child process (the PowerShell producer
+# is not changed: this runs before it starts). A finding is a string "<binary>:<kind>" (or "environment:COMPAT_LAYER"); an empty list is "no request". Anything that cannot be
+# judged is a finding (UNREADABLE, MISSING, NOT_PLAIN), never a pass.
+ELEVATION_BINARIES = ("skse64_loader.exe", "SkyrimSE.exe")  # what P15 binds (the SKSE entry of ModOrganizer.ini) and what the loader starts
+ELEVATION_PE_LIMIT = 512 << 20  # bytes of one binary
+ELEVATION_LAYERS_KEY = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"
+ELEVATION_LAYER_VALUES = 65536  # values of one Layers key; more is UNREADABLE
+ELEVATION_LAYER_RE = re.compile(r"(?<![A-Za-z0-9_])(?:RUNASADMIN|RUNASHIGHEST)(?![A-Za-z0-9_])", re.IGNORECASE)  # `~ RUNASADMIN`, `$ WIN7RTM RUNASADMIN`, `~RUNASADMIN`
+ELEVATION_LEVELS = {"requireadministrator": "requireAdministrator", "highestavailable": "highestAvailable"}  # requestedExecutionLevel values that ask for elevation (compared case-insensitively)
+ELEVATION_NO_REQUEST = frozenset({"asinvoker"})  # the one value that does not; any other value cannot be judged
+ELEVATION_MANIFEST_ENTRIES = 100000  # entries of the game folder listed for an external manifest; more is UNREADABLE
+ELEVATION_VIEWS = (("HKCU", 64), ("HKCU", 32), ("HKLM", 64), ("HKLM", 32))
+
+
+def compat_layer_values(hive, view):
+    """[(value name, data)] of the AppCompatFlags\\Layers key of `hive` ("HKCU" or "HKLM") in the 64-bit or 32-bit registry `view` (read-only; tests replace this function). Raises
+    FileNotFoundError when the key does not exist; any other error means the key cannot be judged."""
+    import winreg
+    root = {"HKCU": winreg.HKEY_CURRENT_USER, "HKLM": winreg.HKEY_LOCAL_MACHINE}[hive]
+    access = winreg.KEY_READ | {64: winreg.KEY_WOW64_64KEY, 32: winreg.KEY_WOW64_32KEY}[view]
+    with winreg.OpenKey(root, ELEVATION_LAYERS_KEY, 0, access) as key:
+        count = winreg.QueryInfoKey(key)[1]
+        if count > ELEVATION_LAYER_VALUES:
+            raise OSError("too many compatibility layer values")
+        return [winreg.EnumValue(key, index)[:2] for index in range(count)]
+
+
+def launch_environment(overrides):
+    """The environment the producer inherits: this process's variables with the plan's overrides applied (None removes a variable), names upper-cased as NativeSession builds its block."""
+    env = {str(key).upper(): value for key, value in os.environ.items()}
+    for name, value in dict(overrides).items():
+        if value is None:
+            env.pop(str(name).upper(), None)
+        else:
+            env[str(name).upper()] = value
+    return env
+
+
+def _plain_binary(path):
+    """The bytes of a plain, single-link regular file of at most ELEVATION_PE_LIMIT bytes whose identity and size did not change while it was read (ValueError otherwise; OSError
+    from the file system). It reads the file's own size, never the limit, so a 70 MB binary costs 70 MB."""
+    long = api.win_long(path)
+    before = os.lstat(long)
+    if api._acq_is_link(before) or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > ELEVATION_PE_LIMIT:
+        raise ValueError("not a plain single-link file within its size limit")
+    with open(long, "rb") as fh:
+        opened = os.fstat(fh.fileno())  # the handle that is read, not the name that was looked at
+        if (opened.st_dev, opened.st_ino, opened.st_size) != (before.st_dev, before.st_ino, before.st_size) or not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            raise ValueError("the opened file is not the file that was looked at")
+        data = fh.read(before.st_size + 1)
+    after = os.lstat(long)
+    if len(data) != before.st_size or (before.st_dev, before.st_ino, before.st_size) != (after.st_dev, after.st_ino, after.st_size):
+        raise ValueError("the file changed while it was read")
+    return data
+
+
+def _layer_path(text):
+    text = str(text)
+    return os.path.normcase(os.path.normpath(text[4:] if text.startswith("\\\\?\\") else text))
+
+
+def _external_manifests(game):
+    """{binary: entry name} of the entries of the game folder, of any type, whose name casefolds to `<binary>.manifest` (an external manifest is used when none is embedded, and
+    always under PreferExternalManifest: its presence alone refuses). One bounded listing; OSError when it cannot be made or passes the bound."""
+    wanted = {name.casefold() + ".manifest": name for name in ELEVATION_BINARIES}
+    found = {}
+    with os.scandir(api.win_long(game)) as it:
+        for count, entry in enumerate(it, 1):
+            if count > ELEVATION_MANIFEST_ENTRIES:
+                raise OSError("too many entries in the game folder")
+            if entry.name.casefold() in wanted:
+                found[wanted[entry.name.casefold()]] = entry.name
+    return found
+
+
+def elevation_requests(game_dir, environ):
+    """The reasons the launched binaries of the game folder `game_dir` (skse64_loader.exe and SkyrimSE.exe) would request elevation, as "<binary>:<kind>" strings; [] when none does.
+    Sources: a RUNASADMIN (or RUNASHIGHEST) compatibility layer registered for the binary's full path in HKCU or HKLM, 64-bit or 32-bit view (LAYER:<hive><view>); the same token in
+    `__COMPAT_LAYER` of `environ` (the launch environment); an application manifest whose requestedExecutionLevel is requireAdministrator or highestAvailable (MANIFEST:<level>). Not
+    judged is a finding too: a binary that is missing (MISSING), not a plain file (NOT_PLAIN) or unreadable (UNREADABLE), a manifest or PE image that cannot be read within the bounds
+    of PEFile (MANIFEST_UNREADABLE), a registry key that cannot be read (LAYER_UNREADABLE:<hive><view>), a level that is neither of the two lists. Also a request or a finding: a
+    `uiAccess` of true (MANIFEST:uiAccess; an unknown value is MANIFEST_UNREADABLE), an external `<binary>.manifest` entry of any type beside a binary (EXTERNAL_MANIFEST), a layer value
+    named by the binary's full path or by its file name in any folder, and a folder listing that fails, passes its bound, or fails while a binary was read (UNREADABLE for both). Never raises."""
+    try:
+        return _elevation_requests(Path(game_dir), environ)
+    except Exception:  # fail closed: a bug here must refuse the launch, not end the stage
+        return ["elevation:CHECK_FAILED"]
+
+
+def _elevation_requests(game, environ):
+    found, paths, missing = [], {name: game / name for name in ELEVATION_BINARIES}, set()
+    for name, path in paths.items():
+        try:
+            data = _plain_binary(path)
+        except (FileNotFoundError, NotADirectoryError):
+            found.append(f"{name}:MISSING")
+            missing.add(name)
+            continue
+        except ValueError:
+            found.append(f"{name}:NOT_PLAIN")
+            continue
+        except Exception:
+            found.append(f"{name}:UNREADABLE")
+            continue
+        try:
+            levels = api.PEFile.manifest_requests(data)
+        except Exception:
+            found.append(f"{name}:MANIFEST_UNREADABLE")
+            continue
+        for level, ui_access in levels:
+            key = str(level).strip().casefold()
+            if key in ELEVATION_LEVELS:
+                found.append(f"{name}:MANIFEST:{ELEVATION_LEVELS[key]}")
+            elif key not in ELEVATION_NO_REQUEST:
+                found.append(f"{name}:MANIFEST_UNREADABLE")
+            if ui_access is not None:  # uiAccess="true" makes CreateProcess fail with ERROR_ELEVATION_REQUIRED too
+                flag = str(ui_access).strip().casefold()
+                if flag in ("true", "1"):
+                    found.append(f"{name}:MANIFEST:uiAccess")
+                elif flag not in ("false", "0"):
+                    found.append(f"{name}:MANIFEST_UNREADABLE")
+    try:
+        external = _external_manifests(game)
+    except (FileNotFoundError, NotADirectoryError):
+        external = {}
+        if missing != set(paths):  # benign only when there is nothing to launch; a folder that vanished after the binaries were read is an unexamined listing
+            found += [f"{name}:UNREADABLE" for name in paths]
+    except Exception:
+        found += [f"{name}:UNREADABLE" for name in paths]
+        external = {}
+    found += [f"{name}:EXTERNAL_MANIFEST" for name in paths if name in external]
+    wanted = {_layer_path(path): name for name, path in paths.items()}
+    by_name = {name.casefold(): name for name in paths}
+    for hive, view in ELEVATION_VIEWS:
+        tag = f"{hive}{view}"
+        try:
+            values = compat_layer_values(hive, view)
+        except FileNotFoundError:
+            continue
+        except Exception:
+            found += [f"{name}:LAYER_UNREADABLE:{tag}" for name in paths]
+            continue
+        try:
+            for value_name, data in values:
+                folded = _layer_path(value_name)
+                name = wanted.get(folded) or by_name.get(folded.rsplit("\\", 1)[-1])  # the binary's path, or its file name in any folder (subst, 8.3 folder, another install)
+                if name is None:
+                    continue
+                if not isinstance(data, str):
+                    found.append(f"{name}:LAYER_UNREADABLE:{tag}")
+                elif ELEVATION_LAYER_RE.search(data):
+                    found.append(f"{name}:LAYER:{tag}")
+        except Exception:
+            found += [f"{name}:LAYER_UNREADABLE:{tag}" for name in paths]
+    for key, value in dict(environ).items():
+        if str(key).upper() == "__COMPAT_LAYER" and (not isinstance(value, str) or ELEVATION_LAYER_RE.search(value)):
+            found.append("environment:COMPAT_LAYER")
+    return found
+
+
 WTS_INFO_LEVEL = 1
 WTS_SESSIONSTATE_UNLOCK = 1  # WTSINFOEX_LEVEL1_W.SessionFlags on Windows 10/11; 0 is LOCK and 0xFFFFFFFF is unknown
 
@@ -492,7 +654,8 @@ RUNTIME_ROWS = {  # row -> (terminal, code, exit)
     "DG1": ("STOPPED", "STOPPED", 3), "DG2": ("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3),
     "DG3": ("DEFER", "RUNTIME_OWNER_ACTIVE", 4), "DG4": ("DEFER", "STEAM_NOT_RUNNING", 4), "DG4b": ("DEFER", "RUNTIME_SESSION_LOCKED", 4),
     "DG5": ("HARD_STOP", "RUNTIME_PREAUDIT_TIMING_MISSING", 1), "DG6": ("CAP_REACHED", "CAP_REACHED", 3),
-    "DG7": ("HARD_STOP", "RUNTIME_ENVIRONMENT_TOO_LARGE", 1), "DG8": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
+    "DG7": ("HARD_STOP", "RUNTIME_ENVIRONMENT_TOO_LARGE", 1), "DG7b": ("HARD_STOP", "RUNTIME_ELEVATION_REQUESTED", 1),  # H2a: a binary asks for elevation; a fixed setting, so never a DEFER
+    "DG8": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
     "DG8b": ("HARD_STOP", "RUNTIME_SEED_INI_CHANGED", 1), "DG9": ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", 1),
     "DG10": ("HARD_STOP", "FORMAL_SAVE_PROTECTION_FAILED", 1),
     "N1": ("DEFER", "RUNTIME_JOB_BUSY", 4), "N2": ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED", 1), "N2b": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", 5),
@@ -7535,6 +7698,9 @@ class ObservedRuntime:
         size = environment_estimate(os.environ, {k: v for k, v in {**env, **self.native.contract_environment(session)}.items() if v is not None})  # DG7
         if size > RUNTIME_ENVIRONMENT_LIMIT:
             raise self.reason(prefix, "DG7", reasons=[f"ENVIRONMENT_BLOCK_{size}"])
+        elevation = elevation_requests(p.game, launch_environment(env))  # DG7b (H2a): neither launched binary may ask for elevation, by manifest, compatibility layer or environment
+        if elevation:
+            raise self.reason(prefix, "DG7b", reasons=elevation)
         again, refusal = observed_launch_table(p, trial=self.profile)  # DG8: Table P again (P3-P20, this run's own trial left out) must equal the plan frozen at preflight
         if refusal is not None or again != PreflightEvidence.read(a, o.preflight_rel, RUN_SCHEMA_V3)["runtime_plan"]:
             row = refusal or {"row": "P?", "reason": "the frozen runtime plan differs", "codes": [], "paths": []}
@@ -7631,6 +7797,9 @@ class ObservedRuntime:
             raise self.reason(c.prefix, "DG4", reasons=["STEAM_NOT_RUNNING"])
         if session_locked():
             raise self.reason(c.prefix, "DG4b", reasons=["SESSION_LOCKED"])
+        elevation = elevation_requests(p.game, launch_environment(c.plan["env"]))  # DG7b again (H2a), beside the Steam check: the frozen plan's environment, the folder as it is now
+        if elevation:
+            raise self.reason(c.prefix, "DG7b", reasons=elevation)
         p.target_activity(o.lease)  # the instance still is the snapshot's preimage, and so is the trial
         if LaunchRestore.trial_observation(p.target, self.profile, self.iid, p.tick) != c.manifest["trial"]:
             raise self.reason(c.prefix, "DG9", reasons=["TRIAL_CHANGED_SINCE_SNAPSHOT"])
