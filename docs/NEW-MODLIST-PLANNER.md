@@ -18,9 +18,24 @@ python tools/modops.py --report plan-report.json plan-new-modlist --candidates c
 
 The planner writes only `--out` (and `--report`). It reads the MO2 instance given by `--target-mo2` only to list the names of its mod folders. Without `--target-mo2` it reads no MO2 instance at all.
 
-Every path (`--out`, `--report`, `--target-mo2` and the three inputs) must be spelled as an ordinary drive, relative or UNC path. A Windows device or extended-length namespace prefix (two slashes of either kind, then `?` or `.` and a slash; or `\??\`), a colon after the drive (an alternate data stream) or a name ending in a dot or space (which Windows drops) is refused (`PLAN_PATH_UNSUPPORTED`) before either destination is checked, so neither file is written, not even the report; the refusal goes to stderr only. Such a spelling could name the target, an input or the other destination while comparing as a different path. After resolving links and mapped paths, all six paths must be local-drive paths, or all must use the same UNC server/share root (case-insensitive). Mixing local and UNC paths, or distinct UNC roots, is refused before either writer exists, including absent destinations. Share aliases cannot otherwise be proved different from local inputs, the target or the other output. A mapped or unknown drive whose resolution does not identify its share is also refused. Use one consistent namespace; ordinary local paths on different drives and same-root UNC paths remain supported.
+Every path (`--out`, `--report`, `--target-mo2` and the three inputs) must be spelled as an ordinary drive, relative or UNC path.
+- A Windows device or extended-length namespace prefix (two slashes of either kind, then `?` or `.` and a slash; or `\??\`), a colon after the drive (an alternate data stream) or a name ending in a dot or space (which Windows drops) is refused (`PLAN_PATH_UNSUPPORTED`) before either destination is checked, so neither file is written, not even the report; the refusal goes to stderr only.
+- Such a spelling could name the target, an input or the other destination while comparing as a different path.
+- After resolving links and mapped paths, all six paths must be local-drive paths, or all must use the same UNC server/share root (case-insensitive).
+- Mixing local and UNC paths, or distinct UNC roots, is refused before either writer exists, including absent destinations.
+- Share aliases cannot otherwise be proved different from local inputs, the target or the other output.
+- A mapped or unknown drive whose resolution does not identify its share is also refused.
+- Use one consistent namespace; ordinary local paths on different drives and same-root UNC paths remain supported.
 
-Both destinations are checked before any input is read. Each is refused when it is inside the `--target-mo2` instance (`PLAN_OUT_IN_TARGET`), is the same file as an input or as the other destination (compared after resolving links and case), or already exists as something other than a plain file with a single name: a folder, a symbolic link or reparse point, or a file with more than one hard link (`PLAN_OUTPUT_UNSAFE`). A refused `--report` is never written, not even by the final stage report; the refusal goes to stderr only. When only `--out` is refused, the report records why. An existing file at a refused destination keeps its bytes, and an absent one stays absent. Otherwise an existing plan or report file is replaced. Each file is written to a new, uniquely named temporary file in the same folder, created exclusively so it never opens or overwrites an existing file, and then moved over the destination after one more check. On failure only that temporary file is removed. The checks can't close every race with another process changing the folder between the check and the move.
+Both destinations are checked before any input is read.
+- Each is refused when it is inside the `--target-mo2` instance (`PLAN_OUT_IN_TARGET`), is the same file as an input or as the other destination (compared after resolving links and case), or already exists as something other than a plain file with a single name: a folder, a symbolic link or reparse point, or a file with more than one hard link (`PLAN_OUTPUT_UNSAFE`).
+- A refused `--report` is never written, not even by the final stage report; the refusal goes to stderr only.
+- When only `--out` is refused, the report records why.
+- An existing file at a refused destination keeps its bytes, and an absent one stays absent.
+- Otherwise an existing plan or report file is replaced.
+- Each file is written to a new, uniquely named temporary file in the same folder, created exclusively so it never opens or overwrites an existing file, and then moved over the destination after one more check.
+- On failure only that temporary file is removed.
+- The checks can't close every race with another process changing the folder between the check and the move.
 
 ## Input rules (all three files)
 
@@ -98,8 +113,24 @@ or the `hardware --json` output (`modops.hardware.v1`). Its GiB values are round
 
 1. **Static eligibility.** A candidate can't be selected when it is excluded, lacks the right to acquire, is not free, has no trusted expected hash, doesn't support the target runtime or has unknown runtime or SKSE status, has undecided FOMOD answers, unknown resources or unreviewed scores, exceeds a budget on its own, or has a required (or requested optional) dependency that is missing, bound to another version, ineligible, or part of a dependency loop with no alternative.
 2. **Ranking.** Options are ordered by the reviewed scores in the order of the [selection policy](development/adaptive-best-available-policy.md), compared criterion by criterion. Names, frameworks and popularity play no part. At identical scores an option that is already selected comes first, because it installs nothing more.
-3. **Search.** A depth-first search fills pending dependencies first, then the categories in request order, and tries the best-ranked option first. It gives up a better option only when no complete plan can use it, and then takes the next compatible one. It enforces families, declared conflicts in both directions, the summed budgets and an acyclic dependency order. Every dependency names one chosen alternative from its `any_of` (possibly one already selected for another reason). The dependency order, cycle checks, `dependencies` and `after` follow these chosen alternatives only, so an alternative that is merely also selected adds no edge. A requested optional dependency counts only as the chosen alternative of an optional dependency that a selected candidate declares; a combination without that isn't complete, and the search goes on to the next one. The first complete assignment is the plan, so earlier categories in the request have priority.
-4. **Ties.** The search then tries the other options with identical scores at each choice of the plan, and at each choice of every complete plan found that way. Where the chosen option is new, these are the other new options; where a dependency's chosen alternative was already selected, they are its other already-selected alternatives, because another dependency edge can change which later choices fit and so which candidates the plan needs. Plans are compared only once they are complete. A complete plan whose candidates strictly include another one's is dropped, because it only adds something nothing needs (`EQUAL_RANK_NOT_NEEDED`). Plans with the same candidates are equivalent: they differ only in which candidate is credited with a category or a dependency. If exactly one set of candidates remains, its first plan is used. If more remain, the choice is `AMBIGUOUS_CHOICE` until a pin, an exclusion or a reviewed difference decides. An option with identical scores that can't complete a plan is no ambiguity. These tie attempts count against `search_limit` too.
+3. **Search.**
+   - A depth-first search fills pending dependencies first, then the categories in request order, and tries the best-ranked option first.
+   - It gives up a better option only when no complete plan can use it, and then takes the next compatible one.
+   - It enforces families, declared conflicts in both directions, the summed budgets and an acyclic dependency order.
+   - Every dependency names one chosen alternative from its `any_of` (possibly one already selected for another reason).
+   - The dependency order, cycle checks, `dependencies` and `after` follow these chosen alternatives only, so an alternative that is merely also selected adds no edge.
+   - A requested optional dependency counts only as the chosen alternative of an optional dependency that a selected candidate declares; a combination without that isn't complete, and the search goes on to the next one.
+   - The first complete assignment is the plan, so earlier categories in the request have priority.
+4. **Ties.**
+   - The search then tries the other options with identical scores at each choice of the plan, and at each choice of every complete plan found that way.
+   - Where the chosen option is new, these are the other new options; where a dependency's chosen alternative was already selected, they are its other already-selected alternatives, because another dependency edge can change which later choices fit and so which candidates the plan needs.
+   - Plans are compared only once they are complete.
+   - A complete plan whose candidates strictly include another one's is dropped, because it only adds something nothing needs (`EQUAL_RANK_NOT_NEEDED`).
+   - Plans with the same candidates are equivalent: they differ only in which candidate is credited with a category or a dependency.
+   - If exactly one set of candidates remains, its first plan is used.
+   - If more remain, the choice is `AMBIGUOUS_CHOICE` until a pin, an exclusion or a reviewed difference decides.
+   - An option with identical scores that can't complete a plan is no ambiguity.
+   - These tie attempts count against `search_limit` too.
 5. **Fail closed.** A required category with no candidate (`CATEGORY_ABSENT`) or no eligible candidate, an exhausted search (`NO_COMPATIBLE_SELECTION`), an ambiguous choice, a budget above the hardware, an unknown pin, exclusion or optional dependency, or a requested optional dependency that no complete selection uses (`REQUESTED_OPTIONAL_UNUSED`) blocks the plan. So does the search limit (`SEARCH_LIMIT_REACHED`), even when a plan was already found but its ties were not all checked. A partial or unchecked plan is never used.
 
 ## The plan (`modops.new-modlist-plan.v1`)

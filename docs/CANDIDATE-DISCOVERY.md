@@ -2,7 +2,7 @@
 
 `discover-candidates` adds source discovery before `candidate-intake` and the new-modlist planner. It searches the public Nexus Skyrim SE catalogue or GitHub repositories, observes explicitly watched releases/files, and compares metadata across captures. It does not download a mod, log in, install, score quality or approve compatibility.
 
-**Current implementation status (2026-10-06):** the AGENTS checks pass on this source, committed to the develop branch. It remains runtime-unqualified and unaccepted; static/synthetic checks are not live discovery or end-to-end qualification.
+**Status.** `discover-candidates` remains runtime-unqualified and unaccepted; static/synthetic checks are not live discovery or end-to-end qualification.
 
 ## Request
 
@@ -18,7 +18,16 @@
 }
 ```
 
-Queries have unique lowercase ids, wildcard query text up to 200 characters, and count 1–50. At most 20 queries and 50 explicit watched mod ids/selections are accepted. A request needs at least one query, watched id or selection. `max_calls` is 1–121 (default 31), counting search/info/file-list calls. Each discovery call uses one credential-free GraphQL POST with no redirects or automatic retries, an 8 MiB accepted JSON-body limit checked before parsing, and a 30-second network deadline. Optional `deadline_s` is 10–600 (default 180) and bounds the combined network work through shared DNS/TLS/socket budgets. This bounded adapter is specific to discovery; existing standalone Nexus operations retain their transport. A capture observes at most 50 mods and retains at most 1000 tracking fingerprints. Unobserved work is queued before the next refresh's already-observed ids, so a bounded capture can resume instead of repeatedly reading only its first page. Scope overflow is listed explicitly, never called a mod removal.
+Queries have unique lowercase ids, wildcard query text up to 200 characters, and count 1–50.
+- At most 20 queries and 50 explicit watched mod ids/selections are accepted.
+- A request needs at least one query, watched id or selection.
+- `max_calls` is 1–121 (default 31), counting search/info/file-list calls.
+- Each discovery call uses one credential-free GraphQL POST with no redirects or automatic retries, an 8 MiB accepted JSON-body limit checked before parsing, and a 30-second network deadline.
+- Optional `deadline_s` is 10–600 (default 180) and bounds the combined network work through shared DNS/TLS/socket budgets.
+- This bounded adapter is specific to discovery; existing standalone Nexus operations retain their transport.
+- A capture observes at most 50 mods and retains at most 1000 tracking fingerprints.
+- Unobserved work is queued before the next refresh's already-observed ids, so a bounded capture can resume instead of repeatedly reading only its first page.
+- Scope overflow is listed explicitly, never called a mod removal.
 
 When actual mod/file ids have been examined, a selection is:
 

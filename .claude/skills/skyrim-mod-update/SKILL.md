@@ -1,6 +1,6 @@
 ---
 name: skyrim-mod-update
-description: Finds and installs Skyrim mod updates for the current game runtime (1.7.104) — predicts which SKSE DLLs the loader will refuse, finds compatible builds on GitHub or Nexus, installs them with the right FOMOD option, fixes plugin lists and verifies in game. Use after a game or SKSE update, when mods stop loading, or when refreshing the modlist.
+description: Finds and installs Skyrim mod updates for game runtime 1.7.104: predicts which SKSE DLLs the loader will refuse, finds compatible builds on GitHub or Nexus, installs them with the right FOMOD option, fixes plugin lists and verifies in game. Use after a game or SKSE update, when mods stop loading, or when refreshing the modlist.
 ---
 
 # Skyrim mod update
@@ -9,7 +9,21 @@ Tools: `python tools/modops.py <command>` (standard library only) and `scripts/r
 
 ## 0. The update cycle (default path)
 
-`python tools/modops.py auto` is the whole job in one command: it detects the hardware, checks the display settings, runs `nexus-check --list-out` and `github-check` on the QA profile's enabled mods and starts `update-cycle` on the unambiguous updates (a GitHub rate limit only skips the GitHub part) (profiles from `rules.qa_profile`/`formal_profile`, evidence under `private-evidence/auto/<UTC stamp>/`, the formal-saves baseline found automatically). Run it again after exit 3 or 4 and it resumes the open cycle; `open-downloads` opens the Nexus page of each file the cycle waits for. Owner decision (2026-09-26, accepting the risk under Nexus ToS §11): the controller clicks the download itself through computer-use. Open the exact `file_id` URL (`launch_app` with `urls`), check that the page names the listed file, click **Slow download** once (files over 500 MB ask again: choose **Standard download**), one file at a time, and confirm with `cycle_downloads` before running `auto` again. Then close the tab you opened (Ctrl+W, foreground delivery, after the window title shows that Nexus page), so only the owner's own tabs stay. Never log in or fill a form; a login, CAPTCHA or challenge page goes to the owner. Nexus files it cannot pin to the installed file's successor (another edition, config or patch on the same page) come back as `UPDATE_AMBIGUOUS` warnings for a person. When the installed file was retired, `nexus-check` first follows the author's declared update chain (Nexus v1 `file_updates`, read with the owner's API key from `NEXUS_API_KEY` or MO2's login); only one unforked chain ending at a current file counts. The `nexus` MCP server (`tools/nexus_mcp.py`) answers the same questions interactively: `nexus_file_successor`, `nexus_mod_files`, `nexus_mod` for requirements, `nexus_identify_archive` and `modops_pending_downloads`. Before adding a new mod, `python tools/modops.py mod-check <Nexus URL or id>` reports its requirements in the QA profile, game-1.7 notes, rules holds and a verdict; its `--list-out` list goes to `update-cycle --list`. The launcher's (`tools/Launcher`) 安裝模組 page does the same, and its 開始全自動更新 button runs the same command and resumes it by itself after exit 3 or 4.
+`python tools/modops.py auto` is the whole job in one command:
+- It detects the hardware, checks the display settings, runs `nexus-check --list-out` and `github-check` on the QA profile's enabled mods (a GitHub rate limit only skips the GitHub part) and starts `update-cycle` on the unambiguous updates.
+- Profiles come from `rules.qa_profile` / `formal_profile`, evidence goes under `private-evidence/auto/<UTC stamp>/`, and the formal-saves baseline is found automatically.
+- Run it again after exit 3 or 4 and it resumes the open cycle. `open-downloads` opens the Nexus page of each file the cycle waits for.
+
+Nexus downloads: owner decision (2026-09-26, accepting the risk under Nexus ToS §11), the controller clicks the download itself through computer-use.
+- Open the exact `file_id` URL (`launch_app` with `urls`), check that the page names the listed file, click **Slow download** once (files over 500 MB ask again: choose **Standard download**), one file at a time, and confirm with `cycle_downloads` before running `auto` again.
+- Then close the tab you opened (Ctrl+W, foreground delivery, after the window title shows that Nexus page), so only the owner's own tabs stay.
+- Never log in or fill a form; a login, CAPTCHA or challenge page goes to the owner.
+
+Update lookup:
+- Nexus files it cannot pin to the installed file's successor (another edition, config or patch on the same page) come back as `UPDATE_AMBIGUOUS` warnings for a person.
+- When the installed file was retired, `nexus-check` first follows the author's declared update chain (Nexus v1 `file_updates`, read with the owner's API key from `NEXUS_API_KEY` or MO2's login); only one unforked chain ending at a current file counts.
+- The `nexus` MCP server (`tools/nexus_mcp.py`) answers the same questions interactively: `nexus_file_successor`, `nexus_mod_files`, `nexus_mod` for requirements, `nexus_identify_archive` and `modops_pending_downloads`.
+- Before adding a new mod, `python tools/modops.py mod-check <Nexus URL or id>` reports its requirements in the QA profile, game-1.7 notes, rules holds and a verdict; its `--list-out` list goes to `update-cycle --list`. The launcher's (`tools/Launcher`) 安裝模組 page does the same, and its 開始全自動更新 button runs the same command and resumes it by itself after exit 3 or 4.
 
 With a hand-made download list (section 2), one command runs every stage in `rules.update_cycle` order, each with `--report`:
 
@@ -24,7 +38,7 @@ Stages: preflight (tool guard, formal saves, free disk) → snapshot → install
 - DEFER (owner at the PC, `--no-runtime`, rate limit) parks the cycle. `update-cycle --resume <dir>/cycle.json` keeps PASS stages whose recorded inputs are unchanged and reruns the rest.
 - profile-sync runs only after a runtime PASS and cleanup-mods only after a profile-sync PASS.
 - Driving it: run `python tools/modops.py next --cycle <dir>/cycle.json`, execute the one command it prints, and stop on exit 3, 4 or 5. `python tools/modops.py status --cycle <dir>/cycle.json` prints a short JSON summary. The sections below describe what each stage does and how to run it alone.
-- Local mods: `python tools/modops.py backup-local --apply` mirrors the enabled local and translation mods to `E:\Skyrim-ModOps-Backups` (the owner's chosen place); run it after a cycle changes them. A rebuild on another machine is `plan-modlist` → `update-cycle --list <plan>` → `restore-local --apply`.
+- Local mods: `python tools/modops.py backup-local --apply` mirrors the enabled local and translation mods to `E:/Skyrim-ModOps-Backups` (the owner's chosen place); run it after a cycle changes them. A rebuild on another machine is `plan-modlist` → `update-cycle --list <plan>` → `restore-local --apply`.
 
 ## 1. Find what is broken
 
@@ -43,6 +57,7 @@ Stages: preflight (tool guard, formal saves, free disk) → snapshot → install
 - Nexus pages return 403 to scripts. Read file lists with the API:
   `modFiles(modId: N, gameId: 1704) { fileId name version date category description }`.
   The account is not Premium, so Nexus files come through the website's Slow download (section 0), never through API download links. Then run `install-list` on the downloads.
+- Mods disabled for lack of a 1.7.104 build are listed in `.pi/HANDOFF.md`. `auto` checks only enabled mods, so look for their builds with `python tools/modops.py nexus-check --profile <QA> --newer-only` (without `--enabled-only` it includes disabled mods) or by hand on GitHub, and run the loader prediction (section 1) before enabling one.
 - Prefer the original author. An unofficial port is acceptable when its page states 1.7.99+ or 1.7.104 support; label it as a port.
 
 ## 3. Install
@@ -72,8 +87,8 @@ The zh-TW overlays (`zz - FastLean V8 Unified Taiwan CHT Overlay`, `CHT - *`) sh
 - **Old script (`.pex`) in an overlay:** hide it (`.mohidden`) so the new version runs. A mismatch shows in game, for example an MCM reporting the old script version next to the new DLL.
 - **Translation file (`*_ENGLISH.txt`, UTF-16):** merge by the new file's keys. Keep the existing Chinese and translate the new keys.
 - `modops.py overlay-sync --profile <QA> --install-report install-report.json --apply` does the three steps above for every updated mod; binary conflicts it cannot merge stop as NEEDS_HUMAN.
-- `modops.py zhtw-queue export --profile <QA> --out queue.jsonl`, then `modops.py zhtw-translate --in queue.jsonl --out done.jsonl` (only with `MODOPS_LLM_BASE_URL` and `MODOPS_LLM_MODEL` set to a local OpenAI-compatible server) and `modops.py zhtw-queue import --profile <QA> --in done.jsonl --apply`. Every string passes the deterministic validator first.
-- `modops.py zhtw-check --profile <profile>` reports winning interface strings still in English, containing Simplified-only characters or Mainland terms (`rules.zhtw_terms`, for example 默認, 菜單, 圖標; phrases in `rules.zhtw_terms_ok` such as 地圖標記 are correct Taiwan usage). It also reports keys the winning copy of a translation file lacks although the mod in use (its own, non-overlay copy) or, for `translate_english.txt`, the game's own file in `Skyrim - Interface.bsa` has them (`ZHTW_KEYS_LOST`; the game shows those raw, as `$CREATIONS` did on 2026-09-27 because Nordic UI ships an older `translate_english.txt`). Keys a mod retired stay dropped. Translation mods must match `rules.translation_overlays`, or they count as the mod in use. `zhtw-queue export` queues all of these, a lost key with the lower copy's text, and the validator rejects a translation with a Mainland term (`MAINLAND:<term>`). New translations go into `CHT - Updated Mod Translations <date>` at top priority, so the older overlays stay untouched.
+- `modops.py zhtw-queue export --profile <QA> --out queue.jsonl`, then `modops.py zhtw-translate --in queue.jsonl --out done.jsonl` (only with `MODOPS_LLM_BASE_URL` and `MODOPS_LLM_MODEL` set to a local OpenAI-compatible server; translators and their limits: `AGENTS.md`, "System-One sidecar and text models") and `modops.py zhtw-queue import --profile <QA> --in done.jsonl --apply`. Every string passes the deterministic validator first.
+- `modops.py zhtw-check --profile <profile>` reports winning interface strings still in English, containing Simplified-only characters or Mainland terms (`rules.zhtw_terms`, for example 默認, 菜單, 圖標; phrases in `rules.zhtw_terms_ok` such as 地圖標記 are correct Taiwan usage). It also reports keys the winning copy of a translation file lacks although the mod in use (its own, non-overlay copy) or, for `translate_english.txt`, the game's own file in `Skyrim - Interface.bsa` has them (`ZHTW_KEYS_LOST`; the game shows those raw, as `$CREATIONS` once did because Nordic UI ships an older `translate_english.txt`). Keys a mod retired stay dropped. Translation mods must match `rules.translation_overlays`, or they count as the mod in use. `zhtw-queue export` queues all of these, a lost key with the lower copy's text, and the validator rejects a translation with a Mainland term (`MAINLAND:<term>`). New translations go into `CHT - Updated Mod Translations <date>` at top priority, so the older overlays stay untouched.
 
 ## 5. Verify, sync and clean up
 
@@ -82,8 +97,10 @@ The zh-TW overlays (`zz - FastLean V8 Unified Taiwan CHT Overlay`, `CHT - *`) sh
 - `python tools/modops.py cleanup-mods --install-report install-report.json --sync-report <profile-sync report> --apply` deletes the replaced old folders that no profile enables and no MO2 executable uses (`rules.never_delete` protects others).
 - Community Shaders changes need an empty shader cache: `post_install.clear_paths` in the rules file clears `overwrite/ShaderCache` after a CS install.
 
-## Known state (2026-09-25)
+## Old patterns
 
-- **Community Shaders 1.9.1** (AIO, one mod) and **Engine Fixes 7.0.21-beta5** load on 1.7.104. CS requires `EngineFixes.dll`. With both loaded, PBR and parallax surfaces render correctly again, which fixes the white textures.
-- **No 1.7.x build yet:** RaceMenu, Fuz Ro D-oh (use Silent Dialogue Universal), Light Placer, Skyrim Souls RE (fixed in source, not released), Seamless Saving, Skyrim Save Manager, Precision NPC Combat Fix, Bound Weapon Fix, Dialogue Movement Enabler, Immersive Equipment Displays, Loading Menu Overhaul, OneClickTravel. Keep these disabled until an update ships.
+Historical state kept for context. Check `.pi/HANDOFF.md` and the profile before relying on any of it.
+
+- **Known state (2026-09-25).** Community Shaders 1.9.1 (AIO, one mod) and Engine Fixes 7.0.21-beta5 load on 1.7.104. CS requires `EngineFixes.dll`. With both loaded, PBR and parallax surfaces render correctly again, which fixes the white textures.
+- **No 1.7.x build then:** RaceMenu, Fuz Ro D-oh (use Silent Dialogue Universal), Light Placer, Skyrim Souls RE (fixed in source, not released), Seamless Saving, Skyrim Save Manager, Precision NPC Combat Fix, Bound Weapon Fix, Dialogue Movement Enabler, Immersive Equipment Displays, Loading Menu Overhaul, OneClickTravel. They stay disabled until an update ships.
 - **Research records:** `private-evidence/project-final/evidence/claude-modlist-117-01/`.

@@ -7478,7 +7478,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "the one observation child always gets the captured `MODOPS_SYSTEM_ONE_DIR` and `MODOPS_SYSTEM_ONE_URL` (an empty captured URL is passed as the client's default `http://127.0.0.1:30001`",
                 "so the child never reads `system_one_url` from the settings file after the boundary", "and no `MODOPS_DECIDER_*` variable",
                 "`Invoke-QaLaunch.ps1` (`python tools/system_one_client.py status --require-folder`; otherwise `vision: UNAVAILABLE` and the verdict fails closed)",
-                "The model page's **Check sidecar** button runs plain `status`, which checks only that the server is ready and needs no folder, and only reads the status",
+                "The model page's **Check sidecar** button runs plain `status`, which checks that the server is ready and reads images and, when a folder is configured, that it serves a model from that folder; it needs no folder and never hashes",
             ),
             ".claude/skills/skyrim-runtime-qa/SKILL.md": (
                 "`-TrialAutomatedInputs`", "no stray-save move (`stray_save_move` is `SKIPPED_AUTOMATED`)", "its text is not echoed", "its own exit code (0, 1, 3 or 4)", "`evidence-manifest.json`",
@@ -7513,7 +7513,8 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                           "checks unchanged Skyrim.ini and SkyrimCustom.ini before and after the launch", "v2 keys plus `runtime` and `runtime_reason`", "a Windows shutdown, a crash or a killed Python process"),
             "docs/NEW-MODLIST-LAUNCHER.md": ("OBSERVED_LAUNCH_NOT_IMPLEMENTED", "v2 keys plus `runtime` and `runtime_reason`", "A Windows shutdown, a crash or a killed Python process",
                                              "verifies it with the same check again", "malformed or network path is refused", "Until slice SX2 changes the launcher itself", "Settings.DeciderOk",
-                                             "only when a URL is set", "(`python tools/system_one_client.py status`; otherwise", "button, which only reads the status"),
+                                             "only when a URL is set", "(`python tools/system_one_client.py status`; otherwise", "button, which only reads the status",
+                                             "checks only that the server is ready and needs no folder, and only reads the status"),
         }
         for name, phrases in required.items():
             text = flat(name)
@@ -7725,7 +7726,8 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         end = core.index("public static bool SystemOneOk(string dir)")
         comment = " ".join(re.sub(r"[ \t]*//[ \t]*", " ", core[core.rindex("\n\n", 0, end):end]).split())
         self.assertIn("Invoke-QaLaunch.ps1 runs `system_one_client.py status --require-folder`", comment)
-        self.assertIn("The model page's Check sidecar button runs plain `status`, which checks only that the server is ready and needs no folder", comment)
+        self.assertIn("The model page's Check sidecar button runs plain `status`, which checks that the server is ready and reads images and, when a folder is configured, that it serves a model from that folder; it needs no folder and never hashes", comment)
+        self.assertNotIn("checks only that the server is ready and needs no folder", comment)
         self.assertNotIn("runs `system_one_client.py status`;", comment)
 
     def test_s5a5_a_subset_run_can_never_stand_in_for_the_full_launcher_test(self):

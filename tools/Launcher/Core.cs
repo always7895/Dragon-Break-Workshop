@@ -901,8 +901,9 @@ namespace SkyrimModOps
         // The static precondition of every runtime-QA action and of the observed launch: the System One folder holds a models folder with a model and a vision
         // projector, that is, at least one *.gguf that is not mmproj* and at least one mmproj*.gguf directly in <dir>\models. It says nothing about whether the
         // server is running: that is checked at run time (Invoke-QaLaunch.ps1 runs `system_one_client.py status --require-folder`; without a ready sidecar
-        // `vision` stays UNAVAILABLE and the verdict fails closed). The model page's Check sidecar button runs plain `status`, which checks only that the server
-        // is ready and needs no folder; this precondition is what the folder lines on the same card show. Any path the file system refuses is "not ok".
+        // `vision` stays UNAVAILABLE and the verdict fails closed). The model page's Check sidecar button runs plain `status`, which checks that the server
+        // is ready and reads images and, when a folder is configured, that it serves a model from that folder; it needs no folder and never hashes;
+        // this precondition is what the folder lines on the same card show. Any path the file system refuses is "not ok".
         public static bool SystemOneOk(string dir)
         {
             bool folder, model, projector;

@@ -5,11 +5,9 @@ description: Runs the project's independent exact-byte review. Read-only Opus 5.
 
 # Exact review
 
-This is the Roles review gate of `AGENTS.md`: an independent review of every code diff before commit, and of every high-risk plan before it runs.
-- **Primary route:** a read-only Opus 5.5 Workflow, with mechanical quote verification.
-- **History:** Codex/GPT-6 Astra was retired on 2026-10-09. A Gemini review that cited 9 identifiers that do not exist showed that model output alone is not evidence.
+This is the Roles review gate of `AGENTS.md`: an independent review of every code diff before commit, and of every high-risk plan before it runs. The route is a read-only Opus 5.5 Workflow with mechanical quote verification, plus one Gemini lens (review sets: `AGENTS.md`, Roles; the Gemini form for Claude Code: `CLAUDE.md`, Dispatch).
 
-Start every review from the Opus controller session, in the checkout root `w/`.
+Start every review from the Opus controller session, in the checkout root `w/`. Never accept an unverified model claim as evidence: a Gemini review once cited 9 identifiers that do not exist.
 
 ## Procedure
 
@@ -18,15 +16,16 @@ Start every review from the Opus controller session, in the checkout root `w/`.
    - Plans and tools: hash every input file.
    - Hash every input outside the diff that the lenses judge, such as untracked or ignored `.pi/*.md` files.
    - Record `git status --porcelain` and all these hashes **before the run**.
-2. **Run the lenses**, as one Workflow, which counts as one review worker.
+2. **Run the lenses**: the Opus lenses as one Workflow, which counts as one review worker, and the Gemini lens (review sets: `AGENTS.md`, Roles).
    - Code: `Workflow({scriptPath: ".claude/skills/exact-review/code-review.js", args: {slice, author, base, delta, deltaSha, plan, planSection, taskFile, resultFile, evidenceIndex, context, lenses: [{key, focus}]}})`. For a re-review, also pass `interdiff`, `interdiffSha` and `dispositions`.
    - Plan or tool: `.claude/skills/exact-review/plan-review.js` with `{subject, inputs: [..], context, lenses}`.
    - **Lens agents:** each lens runs as the agent `exact-reviewer` (`.claude/agents/`), which has only the tools Read, Grep and Glob and is pinned to Opus. A session started before that file existed must pass `agentType: "general-purpose"`. In that case the read-only rule is prompt-only, and step 3's comparison is the guard.
    - **Lens design:** write 2-5 lenses, each naming exact contracts to check and adversarial scenarios. A focused re-review needs only 1-2 lenses.
+   - **Gemini lens:** run it as well (dispatch form: `CLAUDE.md`, Dispatch; Pi: `.pi/MODEL_ROUTING.md`), then convert its answer with `python -B private-evidence/reviews/gemini_to_lenses.py <agy result.json> <gemini-lens-results.json>`, which extracts the lens JSON and is create-only (local), and verify it with `verify_quotes.py` in step 4 like every Opus lens. It is never the only review of a high-risk change.
 3. **Collect and check that the review is complete.** Run `python -B .claude/skills/exact-review/journal_to_lenses.py <workflow journal.jsonl> <ev>/<review>/lens-results.json`. It is create-only, and prints the non-PASS checks and the findings as `LiFj`.
    - **Missing lenses:** the Workflow result lists `missing` lens keys. Re-run any missing lens; never treat a partial set as complete.
    - **Bytes changed during the run:** re-run the step 1 freeze into a new file (the same `git diff --binary <base> -- <paths>`, plus the hashes of untracked inputs). Compare its SHA256 with the recorded one, and compare `git status --porcelain` too. A change during the run discards the review.
-4. **Verify the quotes.** `python -B .claude/skills/exact-review/verify_quotes.py <lens-results.json> <quote-verification.json>`.
+4. **Verify the quotes**, for the Opus lenses and for the converted Gemini lens alike. `python -B .claude/skills/exact-review/verify_quotes.py <lens-results.json> <quote-verification.json>`.
 
    | Result | Meaning | What to do |
    |---|---|---|
@@ -51,5 +50,10 @@ Start every review from the Opus controller session, in the checkout root `w/`.
 
 - **Lenses are read-only.** They use only the Read, Grep and Glob tools and never run anything.
 - **Independence.** An independent reviewer never reviews its own implementation. If the controller wrote the bytes, a fresh lens reviews them.
-- **Gemini fallback.** Gemini through agy in a Herdr pane is allowed only as a fallback. Every identifier it cites is grep-verified before the review counts, and it is never the only review of a high-risk slice.
 - **Synthetic tests are not runtime PASS.**
+
+## Fallbacks
+
+Used only when the primary route is unavailable (order: `AGENTS.md`, Roles).
+- **Gemini 3.8 Flash alone**, through agy in a Herdr pane. Every identifier it cites is grep-verified before the review counts, and it is never the only review of a high-risk slice.
+- **ChatGPT in the browser:** `python -B tools/chatgpt_review.py review <diff>` sends the exact bytes of the diff file through the owner's local chatgpt-web-mcp server (`D:/chatgpt-web-mcp`, registered as `chatgpt` in `.pi/mcp.json`) on its own Chrome profile (`~/.chatgpt-web-mcp-skyrim`), and reads the answer from that browser over DevTools. The answer tier is Pro first, and 极高 only when Pro is out of quota. The owner decided this on 2026-09-26, knowing that OpenAI's Terms of Use restrict programmatic use of the chat. Send one real prompt per review, never a probe, test or follow-up, and never during a runtime QA session.

@@ -64,7 +64,16 @@ Archives are handled in plan order. For each one: a verified copy in the cache, 
 
 ## Paths
 
-Every path is checked before any input is read, with the planner's rules: ordinary spellings (no device or extended-length prefix, stream colon or trailing dot or space), one local or UNC namespace. The implicit roots (the target's game folder and the configured MO2 instance and game) take part in the spelling and namespace checks too, before either writer exists: a configured MO2 on a local drive while the given paths go through a UNC share is refused, because the two spellings cannot be proven disjoint. A configured root on a drive that does not resolve refuses the run as well. The cache must not overlap the target MO2 instance, its game folder, the configured MO2 instance or game, the inputs or any `--local` folder. `--manifest` and `--report` must be outside the target, those folders, the cache and every `--local` folder (read only: a report never replaces a downloaded archive), must not be an input or each other, and must not be a link or a hard-linked file. A malformed plan changes nothing here: the destinations are checked before the plan is read. A plan whose `planner` or `inputs` field has the wrong type is `ACQUIRE_PLAN_TAMPERED`. A refused `--report` is never written, not even by the final report. Outputs are written through a new, exclusively created temporary file. The checks cannot close every race with another process changing folders between the check and the write.
+Every path is checked before any input is read, with the planner's rules: ordinary spellings (no device or extended-length prefix, stream colon or trailing dot or space), one local or UNC namespace.
+- The implicit roots (the target's game folder and the configured MO2 instance and game) take part in the spelling and namespace checks too, before either writer exists: a configured MO2 on a local drive while the given paths go through a UNC share is refused, because the two spellings cannot be proven disjoint.
+- A configured root on a drive that does not resolve refuses the run as well.
+- The cache must not overlap the target MO2 instance, its game folder, the configured MO2 instance or game, the inputs or any `--local` folder.
+- `--manifest` and `--report` must be outside the target, those folders, the cache and every `--local` folder (read only: a report never replaces a downloaded archive), must not be an input or each other, and must not be a link or a hard-linked file.
+- A malformed plan changes nothing here: the destinations are checked before the plan is read.
+- A plan whose `planner` or `inputs` field has the wrong type is `ACQUIRE_PLAN_TAMPERED`.
+- A refused `--report` is never written, not even by the final report.
+- Outputs are written through a new, exclusively created temporary file.
+- The checks cannot close every race with another process changing folders between the check and the write.
 
 ## The manifest (`modops.new-modlist-acquisition.v1`, `--execute` only)
 

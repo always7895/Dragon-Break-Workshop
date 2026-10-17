@@ -2975,11 +2975,6 @@ def packed_row_errors(row, baseline, packed):
     return []
 
 
-def translation_winners(mo2: Path, profile: str) -> dict[str, tuple[str, Path]]:
-    """{lower-case rel: (winning mod, path)} for interface/translate_english.txt and interface/translations/*_english.txt."""
-    return {rel: found[0] for rel, found in translation_copies(mo2, profile).items()}
-
-
 def is_translation_overlay(mod: str, rules: dict) -> bool:
     return name_matches(mod, rules.get("translation_overlays", [])) or (mod.lower() == (rules.get("translation_mod") or "").lower())
 
@@ -17300,10 +17295,6 @@ def ni_inventory(root: Path, hashes: bool = True) -> dict:
             else:
                 raise _NiForeign(f"has a special entry ({sub})")
     return {"files": dict(sorted(files.items())), "dirs": sorted(dirs)}
-
-
-def ni_inventory_sha(inv: dict) -> str:
-    return hashlib.sha256(json.dumps(inv, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def ni_owned(path: Path, dir_id, inv: dict) -> str | None:

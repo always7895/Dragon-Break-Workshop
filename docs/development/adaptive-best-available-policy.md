@@ -49,4 +49,4 @@ PBR、BFCO、特定動畫框架、材質系統、UI 或任何現有 MOD 都不�
 
 本策略是選型與規劃政策，本身不是 runtime 授權。實際權限以 AGENTS.md 的 Authority、Cost 與 Runtime safety 為準；FREE_ONLY、最大 paid spend **USD0** 不變。
 
-執行已評估的替換仍須 snapshot、rollback 路徑、有界執行、寫入後驗證及適用的 runtime 驗證，並保留 `pipeline_not_autorun`、MO2 寫入時的獨占 ownership、replay safety 與正式存檔保護。局部文件更新不是 accepted checkpoint；規劃結果（包括 `plan-new-modlist` 的 SELECTED）也不是下載、安裝或 runtime 授權。舊版以 Event 時期 registry 與 ALL_FALSE 為基礎的界線說明保留於 Git 歷史。
+執行已評估的替換仍須 snapshot、rollback 路徑、有界執行、寫入後驗證及適用的 runtime 驗證，並保留 `pipeline_not_autorun`、MO2 寫入時的獨占 ownership、replay safety 與正式存檔保護。局部文件更新不是 accepted checkpoint；規劃結果（包括 `plan-new-modlist` 的 SELECTED）也不是下載、安裝或 runtime 授權。

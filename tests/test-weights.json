@@ -110,7 +110,6 @@
  "test_modops_chatgpt_review.ClientBoundsTests": 12.61,
  "test_modops_chatgpt_review.PageScriptTests": 0.22,
  "test_modops_claude.ClaudeSubscriptionTests": 11.03,
- "test_modops_codex_mcp.CodexReviewTests": 6.94,
  "test_modops_cycle.CycleTests": 2.02,
  "test_modops_cycle.DocumentationTests": 0.01,
  "test_modops_dedicated.AliasContainmentTests": 0.05,
