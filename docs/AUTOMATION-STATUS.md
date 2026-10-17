@@ -62,6 +62,10 @@ read once and bounded (seed record `modops.autopilot-ini-seed.v2`; v1 records, w
 left it unseeded, stay readable). Missing/unsafe or strictly unreadable/incomplete
 defaults, or an absent, non-plain, oversized, unreadable or unresolved global
 SkyrimPrefs.ini (`PREFS_*`), remain unseeded with a closed report gap.
+Every preflight check of a path under Documents or of a formal-save baseline root walks
+the unresolved path root down from directory metadata (`root_down_walk`) before anything
+resolves it, so a link or cloud placeholder in the ancestry is refused before it is followed
+or its host contacted.
 The seed-source decision remains open; enabling autopilot does not decide it.
 
 **S5 must refuse an observed launch unless Skyrim.ini and SkyrimCustom.ini are

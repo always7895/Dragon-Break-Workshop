@@ -7236,10 +7236,182 @@ def tf_plain(path: Path, what: str):
     return last
 
 
+ROOT_DOWN_ENTRY_LIMIT = 200000  # directory entries read per folder of a root-down walk
+
+
+class _RootDownStop(Exception):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _root_down_alias(parent, name):
+    """The long name (cFileName) of the exactly one entry of the admitted folder `parent` whose 8.3 alias (cAlternateFileName) is `name`, read
+    from the parent's own directory entry with FindFirstFileW (the named entry is not opened and a reparse point is not followed).
+    FileNotFoundError ("the listing of the admitted parent has no entry of that name") only for ERROR_FILE_NOT_FOUND (2) and on a platform
+    without 8.3 aliases; _RootDownStop('UNREADABLE') for anything else: ERROR_PATH_NOT_FOUND (3, the parent path itself is not found, for
+    example past MAX_PATH), 206 and every other error, a second entry, an entry that is not named by its alias, a wildcard in the name."""
+    if os.name != "nt":
+        raise FileNotFoundError(str(Path(parent) / name))
+    import ctypes
+    from ctypes import wintypes
+    if any(c in name for c in '*?<>"|:/' + chr(92)):
+        raise _RootDownStop("UNREADABLE")
+
+    class FindData(ctypes.Structure):
+        _fields_ = [("dwFileAttributes", wintypes.DWORD), ("ftCreationTime", wintypes.FILETIME), ("ftLastAccessTime", wintypes.FILETIME),
+                    ("ftLastWriteTime", wintypes.FILETIME), ("nFileSizeHigh", wintypes.DWORD), ("nFileSizeLow", wintypes.DWORD),
+                    ("dwReserved0", wintypes.DWORD), ("dwReserved1", wintypes.DWORD), ("cFileName", wintypes.WCHAR * 260),
+                    ("cAlternateFileName", wintypes.WCHAR * 14)]
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.FindFirstFileW.restype = wintypes.HANDLE
+    kernel.FindFirstFileW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(FindData)]
+    kernel.FindNextFileW.restype = wintypes.BOOL
+    kernel.FindNextFileW.argtypes = [wintypes.HANDLE, ctypes.POINTER(FindData)]
+    kernel.FindClose.restype = wintypes.BOOL
+    kernel.FindClose.argtypes = [wintypes.HANDLE]
+    data = FindData()
+    handle = kernel.FindFirstFileW(str(Path(parent) / name), ctypes.byref(data))
+    if handle in (None, wintypes.HANDLE(-1).value):
+        if ctypes.get_last_error() == 2:  # ERROR_FILE_NOT_FOUND: the only error that means "no such entry" (3 and 206 are not absence)
+            raise FileNotFoundError(str(Path(parent) / name))
+        raise _RootDownStop("UNREADABLE")
+    try:
+        long_name, alias = data.cFileName, data.cAlternateFileName
+        if os.path.normcase(alias) != os.path.normcase(name) or not long_name:
+            raise _RootDownStop("UNREADABLE")
+        if kernel.FindNextFileW(handle, ctypes.byref(FindData())) or ctypes.get_last_error() != 18:  # a second entry, or an error other than ERROR_NO_MORE_FILES
+            raise _RootDownStop("UNREADABLE")
+        return long_name
+    finally:
+        kernel.FindClose(handle)
+
+
+def _root_down_rewritten(name):
+    """True for a name that Win32 path normalisation would rewrite when it is passed on unescaped (to os.scandir or FindFirstFileW): a
+    trailing dot or space, a reserved device name, or the conin$ / conout$ / clock$ form (the patterns ni_member refuses in a supplied name).
+    _root_down_entry applies it to the INPUT component first (a device name such as com1 or nul is never handed to the kernel, even when
+    nothing in the listing matches it) and to every alias-mapped long name."""
+    return bool(name[-1:] in (".", " ") or NEW_PLAN_RESERVED.fullmatch(name) or re.fullmatch(r"(?i)(conin\$|conout\$|clock\$) *(\..*)?", name))
+
+
+def _root_down_entry(parent, name):
+    """(DirEntry metadata (never following a link), long name) of the exactly one entry of the admitted folder `parent` named `name`
+    (case-insensitive), or None when the entry is absent. Absent is decided positively only: the listing of `parent` succeeded, no entry
+    matched and _root_down_alias got ERROR_FILE_NOT_FOUND (or the platform has no 8.3 aliases). When no listed entry has that name, `name`
+    may be an 8.3 alias: _root_down_alias maps it to the entry's long name, whose DirEntry (exactly one match) supplies the metadata.
+    _RootDownStop('UNREADABLE') for everything else: a listing that fails (a FileNotFoundError or NotADirectoryError from os.scandir of
+    a folder that was just admitted included), a lookup error other than 2, a vanished long name, and, on Windows, a matched entry (direct
+    or reached through its alias) whose name Win32 would rewrite (_root_down_rewritten), so such a name never reaches os.scandir or
+    FindFirstFileW; _RootDownStop('AMBIGUOUS') for two matches and _RootDownStop('TOO_MANY') past ROOT_DOWN_ENTRY_LIMIT entries.
+    On Windows an input component that Win32 would rewrite (_root_down_rewritten: a trailing dot or space, a reserved device name) is
+    refused first with _RootDownStop('UNREADABLE'), before any os.scandir of the parent and before _root_down_alias, so a device name is
+    never passed to FindFirstFileW."""
+    if os.name == "nt" and _root_down_rewritten(name):
+        raise _RootDownStop("UNREADABLE")
+
+    def lookup(wanted):
+        found, key = None, os.path.normcase(wanted)
+        try:
+            with os.scandir(str(parent)) as entries:
+                for i, entry in enumerate(entries):
+                    if i >= ROOT_DOWN_ENTRY_LIMIT:
+                        raise _RootDownStop("TOO_MANY")
+                    if os.path.normcase(entry.name) == key:
+                        if os.name == "nt" and _root_down_rewritten(entry.name):
+                            raise _RootDownStop("UNREADABLE")
+                        if found is not None:
+                            raise _RootDownStop("AMBIGUOUS")
+                        found = (entry.stat(follow_symlinks=False), entry.name)
+        except (FileNotFoundError, NotADirectoryError):
+            raise _RootDownStop("UNREADABLE") from None  # the folder was admitted a moment ago: a failing listing is not absence
+        return found
+    found = lookup(name)
+    if found is None:
+        try:
+            long_name = _root_down_alias(parent, name)
+        except FileNotFoundError:
+            return None
+        found = lookup(long_name)  # the same lookup refuses a long name that Win32 would rewrite
+        if found is None:
+            raise _RootDownStop("UNREADABLE")
+    return found
+
+
+def root_down_admit_link(st, directory):
+    """Admission rule 'link' (tf_plain, checked_path of an ordinary path): any link or reparse point refuses; directory True/False also
+    requires a folder/regular file (None: any type). None when admitted, otherwise a reason."""
+    if _acq_is_link(st):
+        return "REPARSE_POINT"
+    if directory is True and not stat.S_ISDIR(st.st_mode):
+        return "NOT_FOLDER"
+    if directory is False and not stat.S_ISREG(st.st_mode):
+        return "NOT_FILE"
+    return None
+
+
+def root_down_admit_strict(st, directory):
+    """Admission rule 'strict' (qa_plain_problem): any link or reparse point and any QA_CLOUD_ATTRIBUTES bit refuses; no type check."""
+    if _acq_is_link(st):
+        return "REPARSE_POINT"
+    if getattr(st, "st_file_attributes", 0) & QA_CLOUD_ATTRIBUTES:
+        return "CLOUD_PLACEHOLDER"
+    return None
+
+
+def root_down_walk(path, admit, *, leaf_directory=True):
+    """Walk the UNRESOLVED absolute `path` root down, reading each node's metadata from the DirEntry of its already admitted parent
+    folder, and return (reason, exists, st): reason None when every existing node was admitted by admit(st, directory) (directory is
+    True for every ancestor and leaf_directory for the last node), otherwise the reason of the first refusal (admit's own, or
+    'AMBIGUOUS' for two case-insensitive matches, 'TOO_MANY' past ROOT_DOWN_ENTRY_LIMIT entries in one folder, 'UNREADABLE' for every
+    failure to decide, including a folder that cannot be listed); exists is False only when absence was decided positively: the drive
+    root's lstat raised FileNotFoundError, an admitted non-final node is not a folder (decided from its own metadata, before any
+    listing: nothing exists below it), or the listing of the admitted parent succeeded, no entry matched and the 8.3 lookup got
+    ERROR_FILE_NOT_FOUND; nothing below an absent node is looked at; st is the last node's metadata. A component that is an 8.3 alias is mapped to its entry through the admitted parent (_root_down_alias) and the walk goes on
+    with the long name. It resolves nothing and never lists a folder before that folder was admitted, so a link, junction or cloud
+    placeholder in the ancestry is refused before it is followed or its host contacted. Only the drive root itself is lstat-ed."""
+    node_path = Path(path)
+    chain = [node_path, *node_path.parents][::-1]
+    st, current = None, None  # current: the path walked so far, spelled with the entries' long names (an 8.3 alias is never carried down)
+    last = len(chain) - 1
+    for index, node in enumerate(chain):
+        directory = leaf_directory if index == last else True
+        try:
+            if node == node.parent:
+                st, current = os.lstat(str(node)), node
+            else:
+                entry = _root_down_entry(current, node.name)
+                if entry is None:
+                    return None, False, None
+                st, long_name = entry
+                current = current / long_name
+        except _RootDownStop as exc:
+            return exc.reason, True, None
+        except FileNotFoundError:
+            if node == node.parent:
+                return None, False, None  # the drive root itself is not there
+            return "UNREADABLE", True, None
+        except (OSError, ValueError):
+            return "UNREADABLE", True, None
+        reason = admit(st, directory)
+        if reason is not None:
+            return reason, True, st
+        if index < last and not stat.S_ISDIR(st.st_mode):
+            return None, False, None  # an admitted ancestor that is not a folder: nothing exists below it
+    return None, True, st
+
+
 def tf_checked(text, what: str):
-    """(path, lstat or None): an ordinary spelling, a path equal to its own resolved path (case-insensitively, so a SUBST drive, short
-    name, junction or network alias is refused instead of adopted) and a plain ancestry. Metadata only."""
+    """(path, lstat or None): an ordinary spelling, a plain ancestry walked root down from directory metadata BEFORE anything resolves the
+    path (a link in the ancestry is refused before it is followed), a path equal to its own resolved path (case-insensitively, so a SUBST
+    drive, short name, junction or network alias is refused instead of adopted) and a plain ancestry. Metadata only."""
     path = tf_path(text, what)
+    reason, _, _ = root_down_walk(path, root_down_admit_link, leaf_directory=None)
+    if reason in ("UNREADABLE", "TOO_MANY"):
+        tf_fail("PATH_UNREADABLE", f"{what} cannot be inspected ({reason})")
+    if reason is not None:
+        tf_fail("PATH_ALIAS", f"{what} is or lies below a link or reparse point, something that is not a folder, or a name with two "
+                f"entries ({reason}): {path}")
     try:
         resolved = os.path.realpath(str(path))
     except (OSError, ValueError, RuntimeError):
@@ -17645,6 +17817,15 @@ def ni_named_roots(named: list) -> set:
         ni_fail("PLAN_PATH_UNSUPPORTED", "all paths must resolve within local-drive namespaces or within one UNC share; "
                 "cross-namespace aliases cannot be verified, so nothing is written")
     return roots
+
+
+def ni_named_spelling(named: list) -> None:
+    """The lexical half of ni_named_roots (kept separate so that helper stays byte-identical): every given [(label, path text)] must
+    have an ordinary spelling. Resolves and reads nothing, so a caller may run it before it walks the ancestry (root_down_walk)."""
+    for label, text in named:
+        problem = _plan_path_spelling(str(text))
+        if problem:
+            ni_fail("PLAN_PATH_UNSUPPORTED", f"{label} {problem}; use an ordinary path")
 
 
 def ni_protected_roots(target: Path) -> list:

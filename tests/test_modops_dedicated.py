@@ -529,8 +529,12 @@ class ManifestLimitTests(DedicatedFixture):
         self.assertEqual(endless.n, 51)
 
     def test_tree_entry_limit_stops_an_endless_listing_during_enumeration(self):
-        endless = self.Endless()
-        with mock.patch.object(modops, "DEDICATED_TREE_ENTRIES", 50), mock.patch.object(modops.os, "scandir", return_value=endless):
+        endless, real = self.Endless(), modops.os.scandir
+        norm = lambda path: modops.os.path.normcase(str(path)).replace(chr(92) * 2 + "?" + chr(92), "")  # H2b: only the target's own listing is endless; the root-down ancestry walks list the real folders
+
+        def scandir(path, *args, **kwargs):
+            return endless if norm(path) == norm(self.target) else real(path, *args, **kwargs)
+        with mock.patch.object(modops, "DEDICATED_TREE_ENTRIES", 50), mock.patch.object(modops.os, "scandir", scandir):
             with self.assertRaises(modops.ModopsError) as caught:
                 modops.dedicated_tree(self.target, self.tmp / "evidence" / "t.json")
         self.assertEqual(caught.exception.code, "DEDICATED_TREE_LIMIT")

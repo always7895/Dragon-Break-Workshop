@@ -279,7 +279,7 @@ def elevation_requests(game_dir, environ):
     judged is a finding too: a binary that is missing (MISSING), not a plain file (NOT_PLAIN) or unreadable (UNREADABLE), a manifest or PE image that cannot be read within the bounds
     of PEFile (MANIFEST_UNREADABLE), a registry key that cannot be read (LAYER_UNREADABLE:<hive><view>), a level that is neither of the two lists. Also a request or a finding: a
     `uiAccess` of true (MANIFEST:uiAccess; an unknown value is MANIFEST_UNREADABLE), an external `<binary>.manifest` entry of any type beside a binary (EXTERNAL_MANIFEST), a layer value
-    named by the binary's full path or by its file name in any folder, and a folder listing that fails, passes its bound, or fails while a binary was read (UNREADABLE for both). Never raises."""
+    named by the binary's full path or by its file name in any folder, and a folder listing that fails or passes its bound (UNREADABLE for both binaries), except a game folder that is not there when every binary is already MISSING (then the listing adds nothing). Never raises."""
     try:
         return _elevation_requests(Path(game_dir), environ)
     except Exception:  # fail closed: a bug here must refuse the launch, not end the stage
@@ -600,7 +600,12 @@ def observed_launch_table(p, trial=None):
                 full = api.qa_full_path(str(path))
             except ValueError as exc:
                 return _refusal("P19", f"{label}_{exc}", paths=[path], codes=[str(exc)])
-            reason = api.qa_plain_problem(full) or ("TOO_LONG" if len(full) > limit else None)
+            if label in ("MY_GAMES", "BASELINE_ROOT"):
+                # Under Documents (and a formal-save root) a link may point at another host: walk root down before anything resolves (F-p19-cloud).
+                reason, _, _ = api.root_down_walk(full, api.root_down_admit_strict, leaf_directory=None)
+                reason = {None: None, "UNREADABLE": "METADATA_UNREADABLE"}.get(reason, reason) or ("TOO_LONG" if len(full) > limit else None)
+            else:
+                reason = api.qa_plain_problem(full) or ("TOO_LONG" if len(full) > limit else None)
             if reason:
                 return _refusal("P19", f"{label}_{reason}", paths=[full], codes=[reason])
         return None
@@ -993,29 +998,31 @@ def plain_file(path, *, formal=False, cloud_tag=None):
     return st
 
 
+def formal_admit(st, directory):
+    """Admission rule 'formal' of root_down_walk: formal_safe (the resident-cloud exception)."""
+    return None if formal_safe(st, directory=directory) else "FORMAL_SAFE_REFUSED"
+
+
 def checked_path(text, *, directory=True, absent=False, formal=False):
-    """Check supplied ancestry BEFORE resolving ordinary 8.3 aliases; never follow reparses."""
-    api.ni_named_roots([("autopilot path", text)])
+    """Check supplied ancestry root down, from directory metadata, BEFORE anything resolves the path (F-p19-cloud): a link, junction or
+    cloud placeholder in the ancestry is refused before it is followed and before any host behind it is contacted. Only then do the
+    namespace check and the resolution of ordinary 8.3 aliases run (during the walk an 8.3 alias is mapped to its directory entry through the
+    admitted parent folder, and the walk continues with the entry's long name, so an alias never hides a link); never follows reparses."""
+    api.ni_named_spelling([("autopilot path", text)])  # lexical only
     path = Path(text)
     if (not str(text) or ".." in path.parts or path.drive and not path.is_absolute()):
         raise Stop("AUTOPILOT_PATH_UNSAFE")
     path = Path(os.path.abspath(path))
-    missing = False
-    for node in reversed((path, *path.parents)):
-        presence = api.ni_lookup(node)
-        if presence == "unknown":
-            raise Stop("AUTOPILOT_PATH_UNSAFE")
-        if presence == "absent":
-            missing = True
-            continue
-        st = node.lstat()
-        unsafe = (not formal_safe(formal_stat(node), directory=node != path or directory)
-                  if formal else api._acq_is_link(st))
-        if (missing or unsafe or (node != path or directory) and not stat.S_ISDIR(st.st_mode)
-                or node == path and not directory and (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1)):
-            raise Stop("AUTOPILOT_PATH_UNSAFE")
-    if missing and not absent:
+    reason, exists, _ = api.root_down_walk(path, formal_admit if formal else api.root_down_admit_link, leaf_directory=directory)
+    if reason == "TOO_MANY" and formal:
+        raise Stop("FORMAL_SAVE_PROTECTION_FAILED")
+    if reason is not None or not exists and not absent:
         raise Stop("AUTOPILOT_PATH_UNSAFE")
+    if exists and not directory:
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise Stop("AUTOPILOT_PATH_UNSAFE")
+    api.ni_named_roots([("autopilot path", text)])  # resolves: only after the walk passed (8.3 aliases were mapped to their entries by the walk)
     resolved = path.resolve()
     # Member checks after expansion accept the runner's ordinary short TMP, not
     # reserved Windows names, streams, trailing spaces or wildcard components.
@@ -1444,9 +1451,15 @@ class DownloadsPreflight:
             # environment change nor a new resolver result may redirect protection.
             self.formal = FormalSaves(self.toolkit, api.FORMAL_BASELINE, check=self.tick)
             protected = api.ni_protected_roots(self.target)
+            def saves_folder_in_a_root(path):
+                # _acq_within resolves both spellings: the unresolved Documents path is walked root down first (the formal rule, which refuses
+                # every junction and symbolic link and admits only a resident cloud entry), so a link in its ancestry is refused before it is followed.
+                # With roots the formal rule also refuses a recall or offline bit that the link rule would admit: this fails closed and is accepted.
+                checked_path(path, absent=True, formal=True)
+                return any(api._acq_within(root, path) for root in self.formal.roots)
             self.formal_protected = set(self.formal.roots) | {
                 path for label, path in protected if label == "the game's saves and settings folder"
-                and any(api._acq_within(root, path) for root in self.formal.roots)}
+                and self.formal.roots and saves_folder_in_a_root(path)}
             self.protected = [(label, self.protected_path(path)) for label, path in protected]
             if self.mo2_downloads is not None:
                 self.protected.append(("MO2 downloads", self.mo2_downloads))
@@ -1560,13 +1573,14 @@ class DownloadsPreflight:
 
     def root_check(self):
         named = [("run", self.run), ("downloads", self.downloads), ("target", self.target), *self.protected]
-        api.ni_named_roots(named)
+        api.ni_named_spelling(named)  # lexical only: ni_named_roots resolves, so it runs after the walks below
         # Resolve each root in this observation once, after checking its complete
         # ancestry. Containment below uses these fresh canonical keys, not a
         # second filesystem resolution for every pair. Nothing is cached across
         # guard calls: a new reparse, alias or missing input must still refuse.
         resolved = {path: os.path.normcase(str(self.protected_path(path, absent=path not in (self.downloads, self.target))))
                     for path in dict.fromkeys(path for _, path in named)}
+        api.ni_named_roots(named)  # resolves every root: only now, after protected_path walked each of them root down
         def within(inner, outer):
             return inner == outer or inner.startswith(outer.rstrip("\\/") + os.sep)
         for _, path in self.protected:
@@ -3570,8 +3584,8 @@ def read_trial_prefs(my_games):
     """Read the owner's global My Games SkyrimPrefs.ini once and bounded: (data, None) or (None, ABSENT|NOT_PLAIN|TOO_LARGE|UNREADABLE).
 
     Every check runs before the file is opened. Nothing here resolves a path through links: the ancestry is walked root down from
-    directory metadata, so a redirected Documents folder is never contacted by this function (preflight's own resolution is a
-    disclosed, separate limit). Only the folder name 'Skyrim Special Edition' is supported."""
+    directory metadata, so a redirected Documents folder is never contacted by this function. Preflight walks the same ancestry
+    root down before it resolves anything (checked_path, tf_checked and the P19 My Games probe use api.root_down_walk; slice H2b). Only the folder name 'Skyrim Special Edition' is supported."""
     try:
         path = Path(api.qa_full_path(str(my_games)))
         for node in reversed((path, *path.parents)):

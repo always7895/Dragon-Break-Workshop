@@ -1544,6 +1544,34 @@ S5A_PREFS = (b"[Display]\r\nbBorderless=1\r\nsD3DDevice=\"Synthetic GPU\"\r\n"
 
 
 @contextlib.contextmanager
+def entry_is_link(*paths):
+    """H2b: make the DirEntry metadata of the given paths read as a symbolic link. Preflight now walks every ancestry root down from DirEntry metadata,
+    which has no inode on Windows, so the inode-based `_acq_is_link` seams below cannot see the link there; this seam is added next to them, not instead."""
+    marked, real = {ap.os.path.normcase(str(p)) for p in paths}, ap.os.scandir
+
+    def scandir(path, *args, **kwargs):
+        folder, inner = ap.os.path.normcase(str(path)), real(path, *args, **kwargs)
+
+        class Listing:
+            def __enter__(self):
+                inner.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return inner.__exit__(*exc)
+
+            def __iter__(self):
+                for entry in inner:
+                    if ap.os.path.normcase(ap.os.path.join(folder, entry.name)) in marked:
+                        yield _Entry(entry.name, mock.Mock(st_mode=stat.S_IFLNK, st_file_attributes=0x400, st_reparse_tag=0xA000000C, st_nlink=1))
+                    else:
+                        yield entry
+        return Listing()
+    with mock.patch.object(ap.os, "scandir", scandir):
+        yield
+
+
+@contextlib.contextmanager
 def vanish_after_first_lstat(target):
     """Path.lstat of `target` works once (the reader's first look) and then finds no file (the post-read re-check)."""
     real, seen = Path.lstat, []
@@ -2618,7 +2646,7 @@ class PreflightTests(ProtectionFixture):
         finally:
             hidden.rename(self.downloads)
         original, ident = modops._acq_is_link, self.downloads.stat().st_ino
-        with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == ident or original(st)):
+        with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == ident or original(st)), entry_is_link(self.downloads):
             self.stopped("AUTOPILOT_PATH_UNSAFE", p.root_check)
         p.root_check()
         with mock.patch.object(modops, "ni_named_roots", side_effect=modops.ModopsError("PLAN_PATH_UNSUPPORTED", "synthetic namespace drift")):
@@ -2700,7 +2728,7 @@ class PreflightTests(ProtectionFixture):
         link.mkdir()
         original = modops._acq_is_link
         ident = link.stat().st_ino
-        with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == ident or original(st)):
+        with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == ident or original(st)), entry_is_link(link):
             self.stopped("AUTOPILOT_PATH_UNSAFE", lambda: self.inspect_preflight(run=link / "new"))
         for text in (str(self.root / "trailing. "), str(self.run) + ":ads", "\\\\?\\" + str(self.run)):
             with self.subTest(text=text), self.assertRaises((ap.Stop, modops.ModopsError)):
@@ -5651,7 +5679,7 @@ class TargetActivityTests(ProtectionFixture):
         inside.mkdir()
         ini.write_bytes(original + b"[Settings]\ndownload_directory=%BASE_DIR%/unsafe-downloads\n")
         identity, link = inside.stat().st_ino, modops._acq_is_link
-        with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == identity or link(st)):
+        with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == identity or link(st)), entry_is_link(inside):
             self.stopped("AUTOPILOT_PATH_UNSAFE", self.inspect_preflight)
 
     def test_r7_target_entry_bound_is_cap_reached_with_limit(self):
@@ -5869,7 +5897,13 @@ class TargetActivityTests(ProtectionFixture):
         identity, original = path.stat().st_ino, modops._acq_is_link
         with mock.patch.object(modops, "_acq_is_link", side_effect=lambda st: st.st_ino == identity or original(st)):
             self.stopped("AUTOPILOT_ACTIVITY_UNKNOWN", p.target_activity)
-        with mock.patch.object(ap.os, "scandir", side_effect=PermissionError("synthetic inaccessible tree")):
+        real_scandir, inside = ap.os.scandir, ap.os.path.normcase(str(self.mo2))
+
+        def inaccessible(path, *args, **kwargs):  # only the target tree is inaccessible: the root-down ancestry walks of tick() still list their folders
+            if ap.os.path.normcase(str(path)).startswith(inside):
+                raise PermissionError("synthetic inaccessible tree")
+            return real_scandir(path, *args, **kwargs)
+        with mock.patch.object(ap.os, "scandir", inaccessible):
             self.stopped("AUTOPILOT_ACTIVITY_UNKNOWN", p.target_activity)
 
     def test_bounded_tree_enumeration_stop_and_deadline_checks(self):
@@ -7379,7 +7413,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "Autonomy (S0–S6b and S5a source)", "S5a is in source and off", "Next: S3a, S5b, S4.", "`audit_launch_gate`", "`seed_ini_launch_problem`", "`autopilot --recover-launch`",
                 "they describe the manual and legacy paths, which are unchanged", "works in the marked dedicated MO2 instance only", "applies exemption rule v1", rule,
                 "`AUDIT_LAUNCH_PASSABLE`", "a run that asked for a launch never exits 0", "`TRIAL_CODE_SIGNALS_ONLY` exits 3", "`-TrialAutomatedInputs`", "S5a-4b replaced the temporary row P24",
-                "Since S5a-PREFS the install also seeds SkyrimPrefs.ini as a byte copy", "That enforcement is in source",
+                "Since S5a-PREFS the install also seeds SkyrimPrefs.ini as a byte copy", "walks the unresolved path root down from directory metadata (`root_down_walk`) before anything resolves it", "That enforcement is in source",
                 "S5a is in source and off: the policy code path `observed_launch` is false, the policy key `observed_launch_exemption_rule_sha256` is null, and marking the dedicated instance, "
                 "the consent, enabling the path and Restore belong to the owner",
                 "source only and off: the policy code path `observed_launch` is false and the policy key `observed_launch_exemption_rule_sha256` is null",
@@ -7795,7 +7829,7 @@ class TrialIniReaderTests(SourceFixture):
                 if path == linked:
                     return mock.Mock(st_mode=st.st_mode, st_nlink=1, st_file_attributes=0x400)
                 return st
-            with self.subTest(linked=linked.name), mock.patch.object(Path, "lstat", reparse), \
+            with self.subTest(linked=linked.name), mock.patch.object(Path, "lstat", reparse), entry_is_link(linked), \
                     mock.patch.object(Path, "open", side_effect=AssertionError("reparse must never be opened")):
                 self.assertEqual(ap.read_trial_ini(self.game), (None, "NOT_PLAIN"))
 
