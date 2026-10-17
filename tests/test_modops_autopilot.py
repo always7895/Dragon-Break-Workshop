@@ -7410,7 +7410,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
 
         required = {
             "docs/AUTOMATION-STATUS.md": (
-                "Autonomy (S0–S6b and S5a source)", "S5a is in source and off", "Next: SX, S5b, S4.", "S3a is in source: the System-One calibration schema, evaluator and binding check in `tools/system_one.py`",
+                "Autonomy (S0–S6b and S5a source)", "S5a is in source and off", "Next: S5b, S4.", "S3a is in source: the System-One calibration schema, evaluator and binding check in `tools/system_one.py`",
                 "no gate is configured in the policy and no calibration exists, so every System-One question is FAIL (`NO_GATE`), and the labels and the limits are owner decisions",
                 "`audit_launch_gate`", "`seed_ini_launch_problem`", "`autopilot --recover-launch`",
                 "they describe the manual and legacy paths, which are unchanged", "works in the marked dedicated MO2 instance only", "applies exemption rule v1", rule,
@@ -7433,7 +7433,10 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 # SX1: the System-One sidecar is xor 1.2, reached only through the client
                 "SX1 is in source: the System-One sidecar is now xor 1.2", "`tools/system_one_client.py` is the only code that talks to it",
                 "`Invoke-QaLaunch.ps1` leaves `vision: UNAVAILABLE` (and fails a pilot scenario) unless `python tools/system_one_client.py status --require-folder` exits 0",
-                "`modops.py status` reports `system_one` instead of `decider`", "the launcher still shows the old folder setting until SX2", "Next: SX, S5b, S4.",
+                "`modops.py status` reports `system_one` instead of `decider`", "Next: S5b, S4.",
+                # SX2: the launcher is on the System One folder and URL
+                "SX2 is in source", "a read-only Check sidecar button", "the System One folder and loopback URL (`system_one_dir`, `system_one_url`; an old `decider_dir` is ignored)",
+                "the static precondition `Settings.SystemOneOk` in place of the decider folder", "its bundle carries `tools/system_one_client.py`",
             ),
             "docs/TRIAL-FEEDBACK.md": (
                 "This describes the manual and legacy paths, which are unchanged", "marked dedicated MO2 instance only", "applies exemption rule v1", "seven (e) incomplete-analysis classes", "`audit_launch_gate`",
@@ -7467,6 +7470,15 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "the launcher refuses a relative, drive-relative, root-relative, quoted or malformed path, a UNC path and any path that does not start with a drive letter and a separator",
                 "it makes no claim about a mapped network drive letter", "verifies it with a plain `dedicated-instance check` (without `--for-mark`)",
                 "the instance stays blocked until the owner runs Restore (ASTRA-5)", "Clearing the record never clears a pending `launch-restore-pending.json`",
+                # SX2: the launcher is on the System One folder and URL
+                "the retired `MODOPS_DECIDER_DIR`, `MODOPS_DECIDER_PYTHON` and `MODOPS_DECIDER_VISION`", "An old `decider_dir` stays in the settings file as an unknown key and is never read",
+                "The existing Settings precondition (`Settings.SystemOneOk`, the same one the other observed launches use)",
+                "the same existing Settings precondition (`Settings.SystemOneOk`) must hold; inspection does not need it", "**The System One folder and URL are bound by the click.**",
+                # SX2 repair 1 (S-F0, U-F0): the observed child always gets the URL, and the doc tells the button's plain `status` from the launch gate's `status --require-folder`
+                "the one observation child always gets the captured `MODOPS_SYSTEM_ONE_DIR` and `MODOPS_SYSTEM_ONE_URL` (an empty captured URL is passed as the client's default `http://127.0.0.1:30001`",
+                "so the child never reads `system_one_url` from the settings file after the boundary", "and no `MODOPS_DECIDER_*` variable",
+                "`Invoke-QaLaunch.ps1` (`python tools/system_one_client.py status --require-folder`; otherwise `vision: UNAVAILABLE` and the verdict fails closed)",
+                "The model page's **Check sidecar** button runs plain `status`, which checks only that the server is ready and needs no folder, and only reads the status",
             ),
             ".claude/skills/skyrim-runtime-qa/SKILL.md": (
                 "`-TrialAutomatedInputs`", "no stray-save move (`stray_save_move` is `SKIPPED_AUTOMATED`)", "its text is not echoed", "its own exit code (0, 1, 3 or 4)", "`evidence-manifest.json`",
@@ -7493,13 +7505,15 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         forbidden = {
             "AGENTS.md": ("run with the decider's own environment", "System-One sidecar** `Mapika/decider-2b-vision`"),
             ".claude/skills/skyrim-runtime-qa/SKILL.md": ("**decider-2b-vision**", "(decider venv Python)", "decider venv"),
-            "docs/AUTOMATION-STATUS.md": ("until S5a-4b it ends HARD_STOP", "that audit predicate is S5a-1 and is not yet in source", "Next: S5a, S3a, S5b, S4.", "Next: S3a, S5b, S4.", "S5 launch enforcement is a future slice",
+            "docs/AUTOMATION-STATUS.md": ("until S5a-4b it ends HARD_STOP", "that audit predicate is S5a-1 and is not yet in source", "Next: S5a, S3a, S5b, S4.", "Next: S3a, S5b, S4.", "Next: SX, S5b, S4.", "S5 launch enforcement is a future slice",
                                           "SkyrimPrefs.ini is unseeded", "Only the baseline-covered, audit-PASS subset is handled", "remain `SEEDED_UNCHANGED`, checked before and after the launch",
-                                          "applied before the launch at row DG8b and after it by the automated assessor with `after_launch=True`, with an exact PowerShell mirror"),
+                                          "applied before the launch at row DG8b and after it by the automated assessor with `after_launch=True`, with an exact PowerShell mirror",
+                                          "the launcher still shows the old folder setting until SX2", "Settings.DeciderOk"),
             "README.md": ("There is no runtime QA or localization on this page", "a future item-(e) observed launch", "`SkyrimPrefs.ini` stays unseeded", "S5 must check unchanged",
                           "checks unchanged Skyrim.ini and SkyrimCustom.ini before and after the launch", "v2 keys plus `runtime` and `runtime_reason`", "a Windows shutdown, a crash or a killed Python process"),
             "docs/NEW-MODLIST-LAUNCHER.md": ("OBSERVED_LAUNCH_NOT_IMPLEMENTED", "v2 keys plus `runtime` and `runtime_reason`", "A Windows shutdown, a crash or a killed Python process",
-                                             "verifies it with the same check again", "malformed or network path is refused"),
+                                             "verifies it with the same check again", "malformed or network path is refused", "Until slice SX2 changes the launcher itself", "Settings.DeciderOk",
+                                             "only when a URL is set", "(`python tools/system_one_client.py status`; otherwise", "button, which only reads the status"),
         }
         for name, phrases in required.items():
             text = flat(name)
@@ -7670,6 +7684,50 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         self.assertEqual(modops.exemption_rule_digest(root), modops.EXEMPTION_RULE_SHA256, "the document in the tree is rule v1")
         self.assertLess(build.index("$ruleSha"), build.index("$stampOutput = @("), "the rule is checked before the payload is stamped")
 
+    def test_sx2_the_bundle_carries_the_system_one_client_and_its_calibration_module(self):
+        """A launcher outside a checkout runs `tools/system_one_client.py` (`status` for the model page's Check sidecar button, `status --require-folder` for Invoke-QaLaunch.ps1), and the client loads
+        `tools/system_one.py` from beside itself: both files are in the payload list and in the required-module list, and both exist in the tree."""
+        root = Path(__file__).resolve().parents[1]
+        build = (self.LAUNCHER / "Build-Launcher.ps1").read_bytes().decode("utf-8-sig")
+        for name in ("tools/system_one_client.py", "tools/system_one.py"):
+            with self.subTest(name=name):
+                self.assertEqual(build.count("'" + name + "'"), 2, "the payload list and the required-module list")
+                self.assertTrue((root / name).is_file())
+
+    def test_sx2_the_launcher_default_url_is_the_clients_default(self):
+        """S-F0 (SX2 review 1): an empty captured URL is pinned for the observed child as SystemOneUrl.Default, so that literal in Core.cs must be the DEFAULT_URL of
+        tools/system_one_client.py, the client's own rule must accept it, and ObserveBinding.Pinned must use it for an empty URL and put the URL in unconditionally."""
+        import importlib.util
+        import re
+        root = Path(__file__).resolve().parents[1]
+        core = (self.LAUNCHER / "Core.cs").read_bytes().decode("utf-8-sig")
+        start = core.index("public static class SystemOneUrl")
+        literals = re.findall(r'public const string Default = "([^"\\]*)";', core[start:start + 4000])
+        self.assertEqual(len(literals), 1, "one Default literal in the SystemOneUrl class")
+        client_source = (root / "tools" / "system_one_client.py").read_text(encoding="utf-8")
+        defaults = re.findall(r'^DEFAULT_URL = "([^"\\]*)"$', client_source, re.M)
+        self.assertEqual(len(defaults), 1, "one DEFAULT_URL literal in the client")
+        self.assertEqual(literals[0], defaults[0], "the launcher's Default is the client's DEFAULT_URL")
+        spec = importlib.util.spec_from_file_location("system_one_client_default_pin", root / "tools" / "system_one_client.py")
+        client = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(client)
+        self.assertEqual(client.DEFAULT_URL, literals[0])
+        self.assertEqual(client.validate_url(literals[0]), literals[0], "the client accepts its default as is")
+        observed = (self.LAUNCHER / "ObservedLaunch.cs").read_bytes().decode("utf-8-sig")
+        self.assertIn('{ "MODOPS_SYSTEM_ONE_URL", string.IsNullOrEmpty(systemOneUrl) ? SystemOneUrl.Default : systemOneUrl },', observed)
+        self.assertNotIn('pinned["MODOPS_SYSTEM_ONE_URL"]', observed, "the URL is no longer added only when one is configured")
+
+    def test_sx2_the_systemoneok_comment_names_the_launch_gate_and_the_buttons_plain_status(self):
+        """U-F0 (SX2 review 1): Invoke-QaLaunch.ps1 runs `status --require-folder`; the model page's Check sidecar button runs plain `status`. The comment of
+        Settings.SystemOneOk says both, as the launcher doc does."""
+        import re
+        core = (self.LAUNCHER / "Core.cs").read_bytes().decode("utf-8-sig")
+        end = core.index("public static bool SystemOneOk(string dir)")
+        comment = " ".join(re.sub(r"[ \t]*//[ \t]*", " ", core[core.rindex("\n\n", 0, end):end]).split())
+        self.assertIn("Invoke-QaLaunch.ps1 runs `system_one_client.py status --require-folder`", comment)
+        self.assertIn("The model page's Check sidecar button runs plain `status`, which checks only that the server is ready and needs no folder", comment)
+        self.assertNotIn("runs `system_one_client.py status`;", comment)
+
     def test_s5a5_a_subset_run_can_never_stand_in_for_the_full_launcher_test(self):
         """D10: MODOPS_CORETESTS_ONLY (the mutation campaign's fast path) announces itself, ends on its own result line and makes the full Test-Launcher.ps1 refuse."""
         import os
@@ -7684,7 +7742,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         self.assertLess(script.index("if ($PinsOnly) {"), script.index("$csc = "), "-PinsOnly stops before the compiler")
         self.assertLess(core.index('Console.WriteLine("SUBSET: " + only)'), core.index('wanted("QAPROFILE")'))
         self.assertIn('(subset == null ? "LAUNCHER_CORE_TESTS=" : "LAUNCHER_CORE_TESTS_SUBSET=")', core)
-        for group in ("QAPROFILE", "SETTINGS", "JSONRULES", "AUTONOMY", "APSTOPS", "APINPUTS", "APSUMMARIES", "FULLQA", "OBSLAUNCH", "ORPHANS", "CLAUDE", "GEMINI"):
+        for group in ("QAPROFILE", "SETTINGS", "JSONRULES", "AUTONOMY", "APSTOPS", "APINPUTS", "APSUMMARIES", "FULLQA", "OBSLAUNCH", "ORPHANS", "CLAUDE", "GEMINI", "SYSTEMONE"):
             self.assertIn('wanted("' + group + '")', core, "every old group is a named group, so a subset skips it unless named")
         self.assertIn("ObservedTests.Run(root, args[0], self, wanted)", core)
         if os.name == "nt":

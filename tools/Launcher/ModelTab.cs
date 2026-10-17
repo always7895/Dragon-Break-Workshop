@@ -86,6 +86,8 @@ namespace SkyrimModOps
         readonly CheckBox attestBox = new CheckBox();
         readonly ComboBox geminiModelBox = new ComboBox();
         readonly Label currentLabel = new Label();
+        readonly Label sidecarLabel = new Label();
+        volatile bool checkingSidecar;
         Candidate selected;
         string savedKeyBlob;
 
@@ -187,13 +189,26 @@ namespace SkyrimModOps
             FlowLayoutPanel vision = Theme.Card(flow, Lang.T("model.vision"), width);
             vision.Controls.Add(Theme.Muted(Lang.T("model.vision.intro"), inner));
             Settings s = Settings.Load();
-            string dir = s.DeciderDir;
+            string dir = s.SystemOneDir;
             bool hasDir = dir.Length > 0 && Directory.Exists(dir);
-            bool hasModel = hasDir && Directory.Exists(Path.Combine(dir, "model"));
-            bool hasPython = hasDir && File.Exists(Path.Combine(dir, ".venv", "Scripts", "python.exe"));
+            bool hasFolder, hasModel, hasProjector;
+            Settings.SystemOneParts(dir, out hasFolder, out hasModel, out hasProjector);
+            bool urlOk = s.SystemOneUrl.Length == 0 || SystemOneUrl.Normalize(s.SystemOneUrl) != null;
+            List<string> missing = new List<string>();
+            if (!hasFolder) { missing.Add(Lang.T("model.vision.nomodels")); }
+            else
+            {
+                if (!hasModel) { missing.Add(Lang.T("model.vision.nomodel")); }
+                if (!hasProjector) { missing.Add(Lang.T("model.vision.noprojector")); }
+            }
             vision.Controls.Add(Theme.Line("●  " + Lang.T("model.vision.dir") + "：" + (dir.Length > 0 ? dir : Lang.T("missing")), hasDir ? Theme.Good : Theme.Grey, inner));
-            vision.Controls.Add(Theme.Line("●  " + Lang.T("model.vision.model"), hasModel ? Theme.Good : Theme.Grey, inner));
-            vision.Controls.Add(Theme.Line("●  " + Lang.T("model.vision.python"), hasPython ? Theme.Good : Theme.Grey, inner));
+            vision.Controls.Add(Theme.Line("●  " + Lang.T("model.vision.models") + (missing.Count > 0 ? "：" + string.Join("、", missing.ToArray()) : ""),
+                                           hasFolder && hasModel && hasProjector ? Theme.Good : Theme.Grey, inner));
+            vision.Controls.Add(Theme.Line("●  " + Lang.T("model.vision.url") + "：" + (s.SystemOneUrl.Length > 0 ? s.SystemOneUrl : SystemOneUrl.Default + "（" + Lang.T("model.vision.default") + "）"),
+                                           urlOk ? Theme.Good : Theme.Bad, inner));
+            sidecarLabel.AutoSize = true; sidecarLabel.ForeColor = Theme.Text; sidecarLabel.MaximumSize = new Size(inner, 0); sidecarLabel.Margin = Ui.Pd(0, 4, 0, 4); sidecarLabel.Tag = "flex";
+            sidecarLabel.Text = "";
+            vision.Controls.Add(sidecarLabel);
             FlowLayoutPanel visionRow = Theme.Row();
             Button pick = Theme.Secondary(Lang.T("model.vision.pick"));
             pick.Click += delegate
@@ -203,15 +218,44 @@ namespace SkyrimModOps
                     if (d.ShowDialog() != DialogResult.OK) { return; }
                     Settings current = Settings.Load();
                     if (current.Invalid) { host.Log(Lang.T("settings.invalid") + Places.SettingsFile); return; }
-                    current.DeciderDir = d.SelectedPath;
+                    current.SystemOneDir = d.SelectedPath;
                     current.Save();
                     host.ShowPage("models");
                 }
             };
+            // Reads the sidecar's status through the client; it never starts, stops or kills the server (the card says so).
+            Button check = Theme.Secondary(Lang.T("model.vision.check"));
+            check.Click += delegate { CheckSidecar(); };
             Button qa = Theme.Secondary(Lang.T("model.vision.qa"));
             qa.Click += delegate { host.ShowPage("qa"); };
-            visionRow.Controls.Add(pick); visionRow.Controls.Add(qa);
+            visionRow.Controls.Add(pick); visionRow.Controls.Add(check); visionRow.Controls.Add(qa);
             vision.Controls.Add(visionRow);
+            vision.Controls.Add(Theme.Muted(Lang.T("model.vision.check.note"), inner));
+        }
+
+        // Runs `python tools\system_one_client.py status` through the bounded child-process path (SystemOneSidecar: its own kill-on-close job, at most 20 s) and
+        // shows ready or unavailable with the server's model_path. It starts, stops and kills nothing of the sidecar and sends no image.
+        void CheckSidecar()
+        {
+            string python = host.PythonExe, root = Places.Root;
+            if (python == null) { host.Log(Lang.T("check.python") + "：" + Lang.T("notfound")); host.ShowLog(); return; }
+            if (root == null) { host.Log("toolkit: " + Lang.T("notfound")); host.ShowLog(); return; }
+            if (Settings.Load().Invalid) { host.Log(Lang.T("settings.invalid") + Places.SettingsFile); host.ShowLog(); return; }
+            if (checkingSidecar) { return; }   // one check at a time
+            checkingSidecar = true;
+            string settingsFile = Places.SettingsFile;
+            host.Log(Lang.T("model.vision.checking"));
+            sidecarLabel.Text = Lang.T("model.vision.checking");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string text;
+                try { text = SystemOneSidecar.Run(python, root, settingsFile).Text(); }
+                catch (Exception ex) { text = Lang.T("model.fail") + ex.Message; }
+                finally { checkingSidecar = false; }
+                host.Log(text);
+                try { if (sidecarLabel.IsHandleCreated && !sidecarLabel.IsDisposed) { sidecarLabel.BeginInvoke(new Action(delegate { sidecarLabel.Text = text; })); } }
+                catch (Exception) { }
+            });
         }
 
         static Label Section(string text)

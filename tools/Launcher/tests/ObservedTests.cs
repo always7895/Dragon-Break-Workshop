@@ -143,7 +143,10 @@ namespace SkyrimModOps
                 s.Mo2Root = mo2; s.AutopilotMo2Root = ded;
                 Check(!Throws(s.Save), "Save accepts a usable dedicated root");
                 Settings back = Settings.Load();
-                Check(back.AutopilotMo2Root == ded && back.Mo2Root == mo2 && back.DeciderDir == "keep-me", "the dedicated root round-trips with the other settings");
+                Check(back.AutopilotMo2Root == ded && back.Mo2Root == mo2 && back.SystemOneDir == "", "the dedicated root round-trips with the other settings");
+                Dictionary<string, object> keptKeys = Json.ReadStringObject(file);
+                Check(keptKeys != null && Json.Str(keptKeys, "decider_dir") == "keep-me" && Json.Str(keptKeys, "extra_key") == "kept",
+                      "an old decider_dir stays in the file as an unknown string key and is never read as the System One folder");
                 Check(File.ReadAllText(file).Contains("\"autopilot_mo2_root\"") && File.ReadAllText(file).Contains("\"extra_key\""), "the key name is the one tools/modops.py reads and unknown string keys survive");
                 byte[] before = File.ReadAllBytes(file);
                 foreach (string bad in new[] { Path.Combine(mo2, "inner"), mo2, Path.GetDirectoryName(mo2), "relative" })
@@ -207,6 +210,7 @@ namespace SkyrimModOps
                 s.AutopilotMo2Root = ded;
                 Check(Thrown(() => s.Save(true)) == "InvalidOperationException:BUSY" && Same(File.ReadAllBytes(file), unset), "busy: an unset dedicated root cannot be set either");
                 Check(!Throws(() => s.Save(false)) && Settings.Load().AutopilotMo2Root == ded, "not busy: it can");
+                Check(Settings.Load().SystemOneDir == "" && Json.Str(Json.ReadStringObject(file), "decider_dir") == "keep-me", "the old decider_dir survives the save as an unknown key and SystemOneDir stays empty");
                 s.AutopilotMo2Root = "";
                 Check(!Throws(s.Save), "the dedicated root is cleared again");
 

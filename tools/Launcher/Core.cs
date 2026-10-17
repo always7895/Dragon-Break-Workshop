@@ -213,11 +213,24 @@ namespace SkyrimModOps
             { "model.customsrc", new[] { "自訂本機端點", "Custom local endpoint" } },
             { "model.notlocal", new[] { "只接受本機位址（127.0.0.1 或 localhost）。", "Only local addresses (127.0.0.1 or localhost) count as local." } },
             { "model.vision", new[] { "System One 視覺模型（實機測試）", "System One vision model (runtime QA)" } },
-            { "model.vision.intro", new[] { "實機測試時由 Mapika/decider-2b-vision 看畫面回答固定的問題（例如是否顯示血條），據此操作遊戲；它不做任何決定，判定一律由程式完成。",
-                                            "During runtime QA, Mapika/decider-2b-vision looks at the screen and answers fixed questions (is the health bar showing?) to drive the game; it decides nothing, every verdict comes from code." } },
-            { "model.vision.dir", new[] { "資料夾", "Folder" } }, { "model.vision.model", new[] { "模型檔（model 資料夾）", "Model files (model folder)" } },
-            { "model.vision.python", new[] { "Python 環境（.venv）", "Python environment (.venv)" } },
+            { "model.vision.intro", new[] { "實機測試時由 xor 1.2（Qwen3.6-35B-A3B 加視覺投影檔，由 llama.cpp 在本機回送位址提供服務，以 CPU 為主，讓遊戲保有 GPU）看畫面回答固定的問題（例如是否顯示血條），據此操作遊戲；它不做任何決定，判定一律由程式完成。",
+                                            "During runtime QA, xor 1.2 (Qwen3.6-35B-A3B with its vision projector, served by llama.cpp on loopback, CPU-first so the game keeps the GPU) looks at the screen and answers fixed questions (is the health bar showing?) to drive the game; it decides nothing, every verdict comes from code." } },
+            { "model.vision.dir", new[] { "資料夾", "Folder" } },
+            { "model.vision.models", new[] { "models 資料夾（模型檔與視覺投影檔 mmproj）", "models folder (a model file and its vision projector, mmproj)" } },
+            { "model.vision.nomodels", new[] { "沒有 models 資料夾", "no models folder" } }, { "model.vision.nomodel", new[] { "沒有模型檔", "no model file" } },
+            { "model.vision.noprojector", new[] { "沒有視覺投影檔", "no vision projector" } },
+            { "model.vision.url", new[] { "本機網址", "Loopback URL" } }, { "model.vision.default", new[] { "預設", "default" } },
             { "model.vision.pick", new[] { "選擇資料夾…", "Choose folder…" } }, { "model.vision.qa", new[] { "前往實機測試", "Go to runtime QA" } },
+            { "model.vision.check", new[] { "檢查 sidecar 狀態", "Check sidecar" } },
+            { "model.vision.check.note", new[] { "只讀取狀態：不會啟動、停止或結束伺服器，也不會傳送畫面。伺服器是否在執行，只在這裡和實機測試啟動時檢查。",
+                                                 "Reads the status only: it never starts, stops or kills the server and sends no image. Whether the server runs is checked only here and when a runtime QA launch starts." } },
+            { "model.vision.checking", new[] { "正在檢查 System One sidecar…（最多 20 秒）", "Checking the System One sidecar… (20 seconds at most)" } },
+            { "sidecar.ready", new[] { "System One sidecar 已就緒，模型：{0}", "The System One sidecar is ready, model: {0}" } },
+            { "sidecar.unavailable", new[] { "System One sidecar 無法使用：{0}", "The System One sidecar is unavailable: {0}" } },
+            { "sidecar.timeout", new[] { "{0} 秒內沒有回應", "no answer within {0} seconds" } },
+            { "sidecar.unreadable", new[] { "狀態輸出無法讀取", "the status output could not be read" } },
+            { "sidecar.exit", new[] { "程式結束碼 {0}", "exit code {0}" } },
+            { "sidecar.noclient", new[] { "找不到 tools/system_one_client.py", "tools/system_one_client.py was not found" } },
             { "language", new[] { "語言", "Language" } },
             { "auto.start", new[] { "開始全自動更新", "Start full automatic update" } },
             { "auto.stop", new[] { "停止", "Stop" } },
@@ -236,7 +249,7 @@ namespace SkyrimModOps
             { "check.title", new[] { "環境檢查", "Environment" } },
             { "check.python", new[] { "Python 3.11 以上", "Python 3.11 or newer" } }, { "check.mo2", new[] { "MO2 實例", "MO2 instance" } },
             { "check.game", new[] { "遊戲 Data 資料夾", "Game Data folder" } }, { "check.profiles", new[] { "測試與正式設定檔", "QA and main profiles" } },
-            { "check.decider", new[] { "視覺模型（實機測試用，可選）", "Vision model (runtime QA, optional)" } },
+            { "check.system_one", new[] { "System One 視覺模型 xor 1.2（實機測試用，可選）", "System One vision model xor 1.2 (runtime QA, optional)" } },
             { "check.baseline", new[] { "正式存檔基準（實機測試用）", "Formal-save baseline (runtime QA)" } },
             { "check.nexus", new[] { "Nexus API 金鑰（檢查更新用）", "Nexus API key (update checks)" } },
             { "nexus.mo2", new[] { "使用 MO2 登入的 Nexus 帳號", "from the Nexus account MO2 is logged into" } },
@@ -249,7 +262,10 @@ namespace SkyrimModOps
             { "settings.mo2", new[] { "MO2 實例資料夾（含 ModOrganizer.exe 的可攜版）", "MO2 instance folder (portable, with ModOrganizer.exe)" } },
             { "settings.game", new[] { "遊戲 Data 資料夾", "Game Data folder" } },
             { "settings.backup", new[] { "備份資料夾（MO2 與本程式以外）", "Backup folder (outside MO2 and this program)" } },
-            { "settings.decider", new[] { "視覺模型資料夾 decider-2b-vision（可選）", "Vision model folder decider-2b-vision (optional)" } },
+            { "settings.system_one", new[] { "System One 資料夾（xor 1.2，內含 models 資料夾；可選）", "System One folder (xor 1.2, holds the models folder; optional)" } },
+            { "settings.system_one_url", new[] { "System One 本機網址（可留空，預設 http://127.0.0.1:30001）", "System One loopback URL (may stay empty; default http://127.0.0.1:30001)" } },
+            { "settings.system_one_url.bad", new[] { "System One 網址只接受 http://127.0.0.1:<埠>、http://[::1]:<埠> 或 http://localhost:<埠>（埠 1 到 65535）。未儲存任何設定。",
+                                                     "The System One URL must be http://127.0.0.1:<port>, http://[::1]:<port> or http://localhost:<port> (port 1 to 65535). Nothing was saved." } },
             { "settings.qa", new[] { "測試用設定檔（會被修改）", "QA profile (gets changed)" } },
             { "settings.formal", new[] { "正式設定檔（測試通過後才同步）", "Main profile (synced only after QA passes)" } },
             { "settings.nexus", new[] { "Nexus API 金鑰（nexusmods.com → 帳號設定 → API Keys；以 Windows DPAPI 加密保存）", "Nexus API key (nexusmods.com → Settings → API Keys; stored encrypted with Windows DPAPI)" } },
@@ -295,7 +311,7 @@ namespace SkyrimModOps
             { "qa.status.DEFER", new[] { "延後（你正在使用電腦或遊戲視窗被切走）", "deferred (you were using the PC or the game lost focus)" } },
             { "qa.status.NEEDS_HUMAN", new[] { "需要你處理", "needs you" } }, { "qa.status.STOPPED", new[] { "已停止", "stopped" } },
             { "qa.status.NOT_RUN", new[] { "未執行", "not run" } },
-            { "qa.needs", new[] { "實機測試需要：視覺模型資料夾、正式存檔基準、測試用設定檔。", "Runtime QA needs the vision model folder, a formal-save baseline and the QA profile." } },
+            { "qa.needs", new[] { "實機測試需要：System One 資料夾（xor 1.2 的模型檔與視覺投影檔）、正式存檔基準、測試用設定檔。", "Runtime QA needs the System One folder (the xor 1.2 model and its vision projector), a formal-save baseline and the QA profile." } },
             { "qa.legacy.title", new[] { "進階：舊版單次觀察啟動", "Advanced: legacy single observed launch" } },
             { "qa.legacy.show", new[] { "▸ 顯示進階選項", "▸ Show advanced options" } }, { "qa.legacy.hide", new[] { "▾ 隱藏進階選項", "▾ Hide advanced options" } },
             { "qa.legacy.intro", new[] { "舊版的單次觀察啟動：在測試用設定檔上啟動遊戲一次，不執行任何情境腳本（不走動、不存檔、不戰鬥），只觀察啟動、對話框、SKSE 與當機紀錄和正常關閉，再由程式判定；啟動前後一樣核對正式存檔沒有被改動。按下後遊戲會立刻啟動並佔用畫面，不會等你離開電腦。這只是觀察，不是完整的實機驗收，也不取代上面的一鍵自動檢查。它的紀錄是單次啟動，所以同步按鈕仍依原本的規則判斷它（這個 MO2 與這組設定檔、判定為通過、之後清單沒有變）；規則沒有放寬，同步前請自行完成其餘的檢查。",
@@ -691,7 +707,9 @@ namespace SkyrimModOps
     // Machine settings: the same keys and file tools/modops.py reads (a JSON object of strings, UTF-8).
     public class Settings
     {
-        public string Mo2Root = "", GameData = "", BackupDir = "", DeciderDir = "", AutopilotMo2Root = "";
+        // SystemOneDir / SystemOneUrl: the xor 1.2 sidecar's folder and loopback URL (keys system_one_dir and system_one_url; empty URL = the client's default).
+        // An old decider_dir stays in the file as an unknown string key (see Save): it is never read and never deleted.
+        public string Mo2Root = "", GameData = "", BackupDir = "", SystemOneDir = "", SystemOneUrl = "", AutopilotMo2Root = "";
         public bool Invalid;  // the file exists but is not a UTF-8 JSON object of strings; every command would refuse it
 
         public static Settings Load()
@@ -701,7 +719,7 @@ namespace SkyrimModOps
             Dictionary<string, object> d = Json.ReadStringObject(Places.SettingsFile);
             if (d == null) { s.Invalid = true; return s; }
             s.Mo2Root = Json.Str(d, "mo2_root"); s.GameData = Json.Str(d, "game_data");
-            s.BackupDir = Json.Str(d, "backup_dir"); s.DeciderDir = Json.Str(d, "decider_dir");
+            s.BackupDir = Json.Str(d, "backup_dir"); s.SystemOneDir = Json.Str(d, "system_one_dir"); s.SystemOneUrl = Json.Str(d, "system_one_url");
             s.AutopilotMo2Root = Json.Str(d, "autopilot_mo2_root");
             return s;
         }
@@ -729,7 +747,7 @@ namespace SkyrimModOps
             }
             catch (InvalidOperationException) { throw; }
             catch (Exception) { throw new InvalidOperationException("ABSOLUTE"); }
-            d["mo2_root"] = Mo2Root; d["game_data"] = GameData; d["backup_dir"] = BackupDir; d["decider_dir"] = DeciderDir; d["autopilot_mo2_root"] = dedicated;
+            d["mo2_root"] = Mo2Root; d["game_data"] = GameData; d["backup_dir"] = BackupDir; d["system_one_dir"] = SystemOneDir; d["system_one_url"] = SystemOneUrl; d["autopilot_mo2_root"] = dedicated;
             List<string> empty = new List<string>();
             foreach (KeyValuePair<string, object> kv in d) { if (kv.Value is string && ((string)kv.Value).Length == 0) { empty.Add(kv.Key); } }
             foreach (string k in empty) { d.Remove(k); }
@@ -880,9 +898,38 @@ namespace SkyrimModOps
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SkyrimModOps-Backups");
         }
 
-        public static bool DeciderOk(string dir)
+        // The static precondition of every runtime-QA action and of the observed launch: the System One folder holds a models folder with a model and a vision
+        // projector, that is, at least one *.gguf that is not mmproj* and at least one mmproj*.gguf directly in <dir>\models. It says nothing about whether the
+        // server is running: that is checked at run time (Invoke-QaLaunch.ps1 runs `system_one_client.py status --require-folder`; without a ready sidecar
+        // `vision` stays UNAVAILABLE and the verdict fails closed). The model page's Check sidecar button runs plain `status`, which checks only that the server
+        // is ready and needs no folder; this precondition is what the folder lines on the same card show. Any path the file system refuses is "not ok".
+        public static bool SystemOneOk(string dir)
         {
-            return !string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, ".venv", "Scripts", "python.exe")) && Directory.Exists(Path.Combine(dir, "model"));
+            bool folder, model, projector;
+            SystemOneParts(dir, out folder, out model, out projector);
+            return folder && model && projector;
+        }
+
+        // The three parts of that precondition, for the model page's lines: <dir>\models is a folder, it holds a model (a *.gguf that is not mmproj*) and it
+        // holds a vision projector (mmproj*.gguf). Names are compared case-insensitively, as Windows does; nothing in a sub-folder counts.
+        public static void SystemOneParts(string dir, out bool modelsFolder, out bool model, out bool projector)
+        {
+            modelsFolder = model = projector = false;
+            if (string.IsNullOrEmpty(dir)) { return; }
+            try
+            {
+                string models = Path.Combine(dir, "models");
+                if (!Directory.Exists(models)) { return; }
+                bool anyModel = false, anyProjector = false;
+                foreach (string file in Directory.GetFiles(models))
+                {
+                    string name = Path.GetFileName(file);
+                    if (name.Length <= 5 || !name.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)) { continue; }
+                    if (name.StartsWith("mmproj", StringComparison.OrdinalIgnoreCase)) { anyProjector = true; } else { anyModel = true; }
+                }
+                modelsFolder = true; model = anyModel; projector = anyProjector;
+            }
+            catch (Exception) { modelsFolder = model = projector = false; }
         }
 
         // A QA profile next to the main one: its lists and INIs, no saves, and LocalSaves=true so the QA character's saves
@@ -1381,6 +1428,184 @@ namespace SkyrimModOps
             return new Dictionary<string, object> {
                 { "schema", "modops.model-choice.v1" }, { "provider", "gemini-subscription" }, { "source", "Gemini (Google account, Gemini CLI)" },
                 { "base_url", Endpoint }, { "model", model }, { "remote", true } };
+        }
+    }
+
+    // The loopback rule for the System One URL, mirrored from tools/system_one_client.py (URL_PATTERN and validate_url) so that a URL the client would refuse is
+    // refused when it is saved on the Settings page. The Python client stays authoritative: it applies its own rule at every run and refuses anything it does not
+    // accept, so this mirror only moves the refusal forward. Accepted: http://127.0.0.1:<port>, http://[::1]:<port> or http://localhost:<port>; at most 64
+    // characters; scheme and host in any ASCII case; a port of one to five ASCII digits with a value from 1 to 65535 (leading zeros allowed); at most one trailing
+    // "/". The whole string must match, so no space or newline is accepted around it, and a string with any non-ASCII character is refused (the client matches with
+    // re.ASCII after an isascii pre-check, so U+017F is no "s" and no Unicode digit is a port digit). The accepted set is meant to equal the client's exactly;
+    // the campaign folder's url_diff.py compares the two on a few hundred thousand strings.
+    public static class SystemOneUrl
+    {
+        // The client's default when no URL is configured (DEFAULT_URL in tools/system_one_client.py; a Python pin keeps the two literals equal). The observed
+        // launch passes it to its child when the token's URL is empty, so the child never reads system_one_url from the settings file after the boundary.
+        public const string Default = "http://127.0.0.1:30001";
+        public const int MaxLength = 64;
+        static readonly string[] Hosts = { "127.0.0.1", "[::1]", "localhost" };
+
+        // The Settings page's URL field, the whole rule of that field in one place: "" when the text is empty or only white space (the client's default applies),
+        // otherwise Normalize of the RAW text, so white space around a URL (for example a U+3000 that an IME inserts) is refused like the client refuses it. Null
+        // when the text is refused. The page keeps no trim of its own.
+        public static string FromField(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) { return ""; }
+            return Normalize(text);
+        }
+
+        // The normalised base URL (lower-case host, port without leading zeros, no trailing slash), or null when the text is refused.
+        public static string Normalize(string url)
+        {
+            if (url == null || url.Length > MaxLength) { return null; }
+            StringBuilder lower = new StringBuilder(url.Length);
+            foreach (char c in url) { lower.Append(c >= 'A' && c <= 'Z' ? (char)(c + 32) : c); }   // ASCII letters only, never a culture or Unicode fold
+            string text = lower.ToString();
+            if (!text.StartsWith("http://", StringComparison.Ordinal)) { return null; }
+            string rest = text.Substring(7);
+            if (rest.EndsWith("/", StringComparison.Ordinal)) { rest = rest.Substring(0, rest.Length - 1); }
+            foreach (string host in Hosts)
+            {
+                if (!rest.StartsWith(host + ":", StringComparison.Ordinal)) { continue; }
+                string port = rest.Substring(host.Length + 1);
+                if (port.Length < 1 || port.Length > 5) { return null; }
+                foreach (char c in port) { if (c < '0' || c > '9') { return null; } }   // ASCII digits only, never a Unicode digit
+                int number;
+                if (!int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out number) || number < 1 || number > 65535) { return null; }
+                return "http://" + host + ":" + number.ToString(CultureInfo.InvariantCulture);
+            }
+            return null;
+        }
+    }
+
+    // The path overrides every child of the launcher loses from its inherited environment before the launcher sets what this window shows (review 2026-09-28):
+    // an inherited variable would silently point a child at another instance, folder or sidecar. Nothing reads the three MODOPS_DECIDER_* names any more; they stay
+    // in the list so that a stale environment can never reach a child.
+    public static class ChildEnvironment
+    {
+        public static readonly string[] Removed = { "MODOPS_MO2_ROOT", "MODOPS_GAME_DATA", "MODOPS_BACKUP_DIR", "MODOPS_SYSTEM_ONE_URL", "MODOPS_SYSTEM_ONE_DIR",
+                                                    "MODOPS_DECIDER_DIR", "MODOPS_DECIDER_PYTHON", "MODOPS_DECIDER_VISION", "MODOPS_LOCAL_SETTINGS", "MODOPS_RULES",
+                                                    "MODOPS_EVIDENCE", "MODOPS_AUTOPILOT_MO2_ROOT" };
+
+        public static void Scrub(System.Collections.Specialized.StringDictionary environment)
+        {
+            foreach (string name in Removed) { environment.Remove(name); }
+        }
+    }
+
+    // The model page's Check sidecar button: runs the toolkit's Python on `tools/system_one_client.py status` in its own kill-on-close job, from the toolkit
+    // folder, waits at most TimeoutMs for its one JSON line (stderr is discarded) and reports ready or unavailable. It starts, stops and kills nothing of the
+    // sidecar and sends no image; the client alone talks to the server and applies its own loopback and identity rules. The child reads exactly the settings this
+    // window shows: every inherited path override is removed and MODOPS_LOCAL_SETTINGS names the launcher's settings file.
+    public static class SystemOneSidecar
+    {
+        public const int TimeoutMs = 20000;
+        const int OutputLimit = 65536;
+
+        public sealed class Status
+        {
+            public bool Ready, TimedOut;
+            public string Kind = "unreadable";   // ready, refused (the client said ok:false), exit, timeout, noclient, start or unreadable
+            public string ModelPath = "", Code = "", Detail = "";
+            public int ExitCode = -1;
+
+            // One localized line for the log and the card.
+            public string Text()
+            {
+                if (Ready) { return Lang.F("sidecar.ready", ModelPath); }
+                string why = Kind == "refused" ? Code + (Detail.Length > 0 ? ": " + Detail : "")
+                    : Kind == "timeout" ? Lang.F("sidecar.timeout", TimeoutMs / 1000)
+                    : Kind == "exit" ? Lang.F("sidecar.exit", ExitCode)
+                    : Kind == "noclient" ? Lang.T("sidecar.noclient")
+                    : Kind == "start" ? Detail
+                    : Lang.T("sidecar.unreadable");
+                return Lang.F("sidecar.unavailable", why);
+            }
+        }
+
+        // Control characters never reach the log or a label from the server's own text.
+        static string Clean(string text, int limit)
+        {
+            StringBuilder b = new StringBuilder();
+            foreach (char c in text) { if (b.Length >= limit) { break; } b.Append(c < 32 || c == 127 ? '?' : c); }
+            return b.ToString();
+        }
+
+        // `status` prints exactly one JSON object and exits 0 only when the server is ready and reads images. Ready needs both: exit code 0 and an object with
+        // ok true and a model_path. A client refusal ({"ok": false, "code": ..., "detail": ...}), another exit code, more than one line or anything unreadable is
+        // not ready: valid-looking fields with a nonzero exit do not count.
+        public static Status Parse(string output, int exitCode)
+        {
+            Status s = new Status { ExitCode = exitCode };
+            List<string> lines = new List<string>();
+            foreach (string raw in (output ?? "").Split('\n')) { string line = raw.Trim(); if (line.Length > 0) { lines.Add(line); } }
+            Dictionary<string, object> d = null;
+            if (lines.Count == 1)
+            {
+                try { d = Json.ParseStrictObject(Encoding.UTF8.GetBytes(lines[0]), OutputLimit, 8, 200); } catch (Exception) { d = null; }
+            }
+            object ok;
+            if (d == null || !d.TryGetValue("ok", out ok) || !(ok is bool))
+            {
+                s.Kind = exitCode != 0 && lines.Count == 0 ? "exit" : "unreadable";
+                return s;
+            }
+            if (!(bool)ok)
+            {
+                s.Kind = "refused"; s.Code = Clean(Json.Str(d, "code"), 64); s.Detail = Clean(Json.Str(d, "detail"), 200);
+                return s;
+            }
+            string path = Json.Str(d, "model_path");
+            if (exitCode != 0) { s.Kind = "exit"; return s; }
+            if (path.Length == 0) { return s; }
+            s.Ready = true; s.Kind = "ready"; s.ModelPath = Clean(path, 300);
+            return s;
+        }
+
+        // The child's environment: the inherited one without any path override (ChildEnvironment.Removed), then the launcher's settings file and Python's UTF-8 mode.
+        public static System.Collections.Specialized.StringDictionary ChildVariables(System.Collections.IDictionary inherited, string settingsFile)
+        {
+            System.Collections.Specialized.StringDictionary env = new System.Collections.Specialized.StringDictionary();
+            foreach (System.Collections.DictionaryEntry e in inherited) { env[e.Key.ToString()] = e.Value == null ? "" : e.Value.ToString(); }
+            ChildEnvironment.Scrub(env);
+            env["MODOPS_LOCAL_SETTINGS"] = settingsFile;
+            env["PYTHONIOENCODING"] = "utf-8"; env["PYTHONUTF8"] = "1"; env["PYTHONUNBUFFERED"] = "1";
+            return env;
+        }
+
+        // The bounded run: timeoutMs may not exceed TimeoutMs. After a timeout, or whenever the job cannot be proven empty, the answer is "not ready".
+        public static Status Check(string exe, string arguments, string workDir, System.Collections.Specialized.StringDictionary env, int timeoutMs)
+        {
+            if (timeoutMs < 1 || timeoutMs > TimeoutMs) { throw new ArgumentOutOfRangeException("timeoutMs"); }
+            StringBuilder output = new StringBuilder();
+            bool finished;
+            int code;
+            try
+            {
+                using (JobObject job = new JobObject(true))
+                {
+                    using (ChildProcess p = ChildProcess.Start(exe, arguments, workDir, env, job))
+                    {
+                        Thread o = ChildProcess.Pump(p.Output, delegate(string line) { lock (output) { if (output.Length < OutputLimit) { output.AppendLine(line); } } });
+                        ChildProcess.Pump(p.Error, delegate(string line) { });
+                        finished = o.Join(timeoutMs);
+                        code = p.WaitForExit(finished ? 5000 : 0);
+                    }
+                    if (!job.Terminate(5000)) { finished = false; }
+                }
+            }
+            catch (Exception ex) { return new Status { Kind = "start", Detail = Clean(ex.Message, 200) }; }
+            if (!finished) { return new Status { Kind = "timeout", TimedOut = true }; }
+            lock (output) { return Parse(output.ToString(), code); }
+        }
+
+        // `python -B tools\system_one_client.py status` from the toolkit folder with the launcher's settings.
+        public static Status Run(string python, string toolkitRoot, string settingsFile)
+        {
+            string script = Path.Combine(toolkitRoot, "tools", "system_one_client.py");
+            if (!File.Exists(script)) { return new Status { Kind = "noclient" }; }
+            return Check(python, "-B " + CommandLine.Quote(script) + " status", toolkitRoot, ChildVariables(Environment.GetEnvironmentVariables(), settingsFile), TimeoutMs);
         }
     }
 

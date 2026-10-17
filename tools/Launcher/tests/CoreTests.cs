@@ -18,6 +18,23 @@ namespace SkyrimModOps
             if (!ok) { failures++; }
         }
 
+        // A printable, ASCII-only form of a test string for its label: a control character or anything outside printable ASCII is written as \n, \r, \t, \0 or \uXXXX.
+        static string Show(string text)
+        {
+            if (text == null) { return "(null)"; }
+            StringBuilder b = new StringBuilder();
+            foreach (char c in text)
+            {
+                if (c == '\n') { b.Append("\\n"); }
+                else if (c == '\r') { b.Append("\\r"); }
+                else if (c == '\t') { b.Append("\\t"); }
+                else if (c == '\0') { b.Append("\\0"); }
+                else if (c < ' ' || c > '~') { b.Append("\\u").Append(((int)c).ToString("X4")); }
+                else { b.Append(c); }
+            }
+            return b.ToString();
+        }
+
         static bool Throws(Action a)
         {
             try { a(); return false; } catch (Exception) { return true; }
@@ -66,6 +83,33 @@ namespace SkyrimModOps
                 ClaudeSubscription.ReadStatus(self, out problem);
                 return 0;
             }
+            if ((args.Length == 2 && args[0] == "--fake-sidecar") || (args.Length == 3 && args[0] == "-B" && args[2] == "status" && Environment.GetEnvironmentVariable("MODOPS_FAKE_SIDECAR_RUN") != null))
+            {
+                // stands in for `python tools/system_one_client.py status`, which prints one JSON line and exits 0 only when the sidecar is ready
+                string mode = args[0] == "--fake-sidecar" ? args[1] : "run";
+                Func<string, string> flat = v => (v ?? "-").Replace('\\', '/');
+                Func<string, string> env = name => flat(Environment.GetEnvironmentVariable(name));
+                string ready = "{\"ok\":true,\"build_info\":\"b0\",\"n_ctx\":8192,\"url\":\"http://127.0.0.1:30001\",\"weights_sha256\":null,\"weights_state\":\"no_folder\",\"model_path\":\"";
+                if (mode == "hang")
+                {
+                    File.WriteAllText(Environment.GetEnvironmentVariable("MODOPS_FAKE_SIDECAR_PID"), Process.GetCurrentProcess().Id.ToString());
+                    System.Threading.Thread.Sleep(120000);
+                    return 0;
+                }
+                Console.Error.WriteLine("Traceback: noise on stderr that is discarded");
+                if (mode == "down") { Console.WriteLine("{\"advisory\":true,\"code\":\"UNREACHABLE\",\"detail\":\"/health: connection refused\",\"ok\":false}"); return 1; }
+                if (mode == "twolines") { Console.WriteLine(ready + "a.gguf\"}"); Console.WriteLine(ready + "b.gguf\"}"); return 0; }
+                if (mode == "readyexit1") { Console.WriteLine(ready + "a.gguf\"}"); return 1; }
+                if (mode == "env")
+                {
+                    Console.WriteLine(ready + "url=" + env("MODOPS_SYSTEM_ONE_URL") + "|dir=" + env("MODOPS_SYSTEM_ONE_DIR") + "|decider=" + env("MODOPS_DECIDER_DIR") + "|" + env("MODOPS_DECIDER_PYTHON") + "|" +
+                                      env("MODOPS_DECIDER_VISION") + "|mo2=" + env("MODOPS_MO2_ROOT") + "|settings=" + env("MODOPS_LOCAL_SETTINGS") + "|utf8=" + env("PYTHONUTF8") + "|keep=" + env("MODOPS_LAUNCHER_KEEP") + "\"}");
+                    return 0;
+                }
+                if (mode == "run") { Console.WriteLine(ready + "script=" + flat(args[1]) + "|cwd=" + flat(Directory.GetCurrentDirectory()) + "\"}"); return 0; }
+                Console.WriteLine(ready + "D:/xor/models/model.gguf\"}");
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--child")
             {
                 Process ping = Process.Start(new ProcessStartInfo("ping", "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true });
@@ -94,6 +138,7 @@ namespace SkyrimModOps
                 if (wanted("ORPHANS")) { Orphans(root); }
                 if (wanted("CLAUDE")) { Claude(self); }
                 if (wanted("GEMINI")) { Gemini(); }
+                if (wanted("SYSTEMONE")) { SystemOne(root, self); }
                 failures += ObservedTests.Run(root, args[0], self, wanted);
             }
             finally { Directory.Delete(root, true); }
@@ -638,7 +683,7 @@ namespace SkyrimModOps
             Directory.CreateDirectory(Path.Combine(game, "Data"));
             File.WriteAllText(Path.Combine(mo2, "ModOrganizer.ini"), "[General]\r\ngamePath=@ByteArray(" + game.Replace("\\", "\\\\") + ")\r\n");
             Check(SkyrimModOps.Settings.DetectGameData(mo2) == Path.Combine(game, "Data"), "the game Data folder comes from ModOrganizer.ini");
-            Check(!SkyrimModOps.Settings.DeciderOk(root) && !SkyrimModOps.Settings.DeciderOk(""), "a folder without .venv and model is no decider");
+            Check(!SkyrimModOps.Settings.SystemOneOk(root) && !SkyrimModOps.Settings.SystemOneOk(""), "a folder without a models folder is no System One folder");
 
             string profile = Path.Combine(mo2, "profiles", "Iso");
             Directory.CreateDirectory(profile);
@@ -762,6 +807,252 @@ namespace SkyrimModOps
                 ClaudeSubscription.PolicyDir = savedDir; ClaudeSubscription.PolicyKey = savedKey;
                 Directory.Delete(root, true);
             }
+        }
+
+        // Slice SX2: the launcher on the xor 1.2 sidecar. Synthetic folders and fake child processes only; the real sidecar is never contacted.
+        static void SystemOne(string root, string self)
+        {
+            Func<string, bool> ok = SkyrimModOps.Settings.SystemOneOk;
+            Func<string, string[], string> make = delegate(string name, string[] files)
+            {
+                string dir = Path.Combine(root, "so-" + name);
+                string models = Path.Combine(dir, "models");
+                Directory.CreateDirectory(models);
+                foreach (string f in files) { File.WriteAllText(Path.Combine(models, f), "x"); }
+                return dir;
+            };
+            // ---- SystemOneOk: a models folder with a model and a vision projector
+            string noModels = Path.Combine(root, "so-nomodels");
+            Directory.CreateDirectory(noModels);
+            string modelOnly = make("model-only", new[] { "xor-q4_k_m.gguf" }), projectorOnly = make("projector-only", new[] { "mmproj-F16.gguf" });
+            string both = make("both", new[] { "xor-q4_k_m.gguf", "mmproj-F16.gguf" });
+            Check(!ok("") && !ok(null), "SystemOneOk: an empty folder name is no System One folder");
+            Check(!ok(Path.Combine(root, "so-missing")), "SystemOneOk: a missing folder is not ok");
+            Check(!ok(noModels), "SystemOneOk: a folder without a models folder is not ok");
+            Check(!ok(make("empty", new string[0])), "SystemOneOk: an empty models folder is not ok");
+            Check(!ok(modelOnly), "SystemOneOk: a model without a projector is not ok");
+            Check(!ok(projectorOnly), "SystemOneOk: a projector without a model is not ok");
+            Check(ok(both), "SystemOneOk: a model and a projector are ok");
+            Check(ok(make("case", new[] { "MODEL.GGUF", "MMPROJ-F16.GGUF" })), "SystemOneOk: the names are compared case-insensitively, as Windows does");
+            Check(!ok(make("not-gguf", new[] { "model.bin", "mmproj-F16.bin", "model.gguf.part", "notes.txt" })), "SystemOneOk: only *.gguf files count");
+            Check(!ok(make("dot", new[] { ".gguf", "mmproj.gguf" })), "SystemOneOk: a file named only .gguf is no model");
+            string nested = Path.Combine(root, "so-nested");
+            Directory.CreateDirectory(Path.Combine(nested, "models", "inner"));
+            File.WriteAllText(Path.Combine(nested, "models", "inner", "model.gguf"), "x");
+            File.WriteAllText(Path.Combine(nested, "models", "inner", "mmproj.gguf"), "x");
+            Check(!ok(nested), "SystemOneOk: files in a sub-folder of models do not count");
+            string fileModels = Path.Combine(root, "so-models-is-a-file");
+            Directory.CreateDirectory(fileModels);
+            File.WriteAllText(Path.Combine(fileModels, "models"), "x");
+            Check(!ok(fileModels), "SystemOneOk: models must be a folder");
+            Check(!Throws(() => ok("bad<>|name")) && !ok("bad<>|name"), "SystemOneOk: a name the file system refuses is not ok and never throws");
+            bool hasFolder, hasModel, hasProjector;
+            SkyrimModOps.Settings.SystemOneParts(modelOnly, out hasFolder, out hasModel, out hasProjector);
+            Check(hasFolder && hasModel && !hasProjector, "SystemOneParts: a model without a projector");
+            SkyrimModOps.Settings.SystemOneParts(projectorOnly, out hasFolder, out hasModel, out hasProjector);
+            Check(hasFolder && !hasModel && hasProjector, "SystemOneParts: a projector without a model");
+            SkyrimModOps.Settings.SystemOneParts(noModels, out hasFolder, out hasModel, out hasProjector);
+            Check(!hasFolder && !hasModel && !hasProjector, "SystemOneParts: no models folder");
+
+            // ---- the settings keys: both round-trip, an old decider_dir and another unknown key are kept and never read
+            string oldRoot = Places.Root;
+            bool oldDev = Places.DevMode;
+            try
+            {
+                string dev = Path.Combine(root, "so-dev-checkout");
+                Directory.CreateDirectory(Path.Combine(dev, "config"));
+                Places.Root = dev; Places.DevMode = true;
+                string file = Places.SettingsFile;
+                File.WriteAllText(file, "{\"decider_dir\": \"old-decider\", \"extra_key\": \"kept\"}", new UTF8Encoding(false));
+                SkyrimModOps.Settings s = SkyrimModOps.Settings.Load();
+                Check(!s.Invalid && s.SystemOneDir == "" && s.SystemOneUrl == "", "an old decider_dir is never read as the System One folder");
+                s.Mo2Root = Path.Combine(root, "so-mo2");
+                s.SystemOneDir = both; s.SystemOneUrl = "http://127.0.0.1:31000";
+                s.Save();
+                SkyrimModOps.Settings back = SkyrimModOps.Settings.Load();
+                Dictionary<string, object> saved = Json.ReadStringObject(file);
+                Check(back.SystemOneDir == both && back.SystemOneUrl == "http://127.0.0.1:31000", "the System One folder and URL round-trip");
+                Check(saved != null && Json.Str(saved, "system_one_dir") == both && Json.Str(saved, "system_one_url") == "http://127.0.0.1:31000",
+                      "under the keys system_one_dir and system_one_url that tools/system_one_client.py reads");
+                Check(saved != null && Json.Str(saved, "decider_dir") == "old-decider" && Json.Str(saved, "extra_key") == "kept", "an old decider_dir and another unknown string key stay in the file");
+                s.SystemOneUrl = "";
+                s.Save();
+                saved = Json.ReadStringObject(file);
+                Check(SkyrimModOps.Settings.Load().SystemOneUrl == "" && saved != null && !saved.ContainsKey("system_one_url") && Json.Str(saved, "system_one_dir") == both &&
+                      Json.Str(saved, "decider_dir") == "old-decider", "an empty URL drops its key (the client's default applies) and nothing else changes");
+                File.WriteAllText(file, "{\"decider_dir\": \"D:/AI/system-one/decider-2b-vision\"}", new UTF8Encoding(false));
+                Check(SkyrimModOps.Settings.Load().SystemOneDir == "" && !ok(SkyrimModOps.Settings.Load().SystemOneDir), "a settings file with only the old key has no System One folder");
+            }
+            finally { Places.Root = oldRoot; Places.DevMode = oldDev; }
+
+            // ---- the URL rule mirrored from tools/system_one_client.py (the same table as the client's own tests)
+            string[][] accepted = {
+                new[] { "http://127.0.0.1:30001", "http://127.0.0.1:30001" }, new[] { "http://127.0.0.1:30001/", "http://127.0.0.1:30001" },
+                new[] { "http://[::1]:8080", "http://[::1]:8080" }, new[] { "http://localhost:1", "http://localhost:1" },
+                new[] { "http://LocalHost:65535/", "http://localhost:65535" }, new[] { "http://127.0.0.1:00080", "http://127.0.0.1:80" },
+                new[] { "HTTP://127.0.0.1:30001", "http://127.0.0.1:30001" }, new[] { "http://[::1]:5/", "http://[::1]:5" }, new[] { "http://LOCALHOST:30001", "http://localhost:30001" } };
+            foreach (string[] row in accepted) { Check(SystemOneUrl.Normalize(row[0]) == row[1], "URL accepted and normalised: " + row[0]); }
+            string[] refused = {
+                "http://127.0.0.1", "https://127.0.0.1:30001", "http://127.0.0.2:30001", "http://0.0.0.0:30001", "http://example.com:30001", "http://127.0.0.1:0",
+                "http://127.0.0.1:65536", "http://127.0.0.1:30001/v1", "http://user@127.0.0.1:30001", "http://127.0.0.1:30001?x=1", "http://127.0.0.1:30001#x",
+                "http://127.0.0.1.:30001", "http://[::2]:30001", "http://localhost.:30001", "http://localhost.evil.test:30001", "http://192.168.0.5:30001", "",
+                " http://127.0.0.1:30001", "http://127.0.0.1:30001 ", "http://127.0.0.1:3000x",
+                "http://127.0.0.1:30001\n", "http://127.0.0.1:30001/\n", "\nhttp://127.0.0.1:30001", "http://127.0.0.1:30001//", "http://127.0.0.1:123456",
+                "http://127.0.0.1:\u0663\u0660", "http://127.0.0.1:\uFF13\uFF10", "http://localho\u017Ft:30001", "http://LOCALHO\u017Ft:30001", "http://localhost:3000\u0661",
+                "http://\u0661\u0662\u0667.0.0.1:30001", "http://127.0.0.1:", "http://:30001", "127.0.0.1:30001",
+                "http://" + new string('a', 60) + ":1", "ftp://localhost:21", "htxp://127.0.0.1:30001", "http://localhost:30001:1", null,
+                // a trailing NUL: .NET Framework's int.TryParse (NumberStyles.None) accepts trailing NUL characters, so only the explicit ASCII digit loop refuses these
+                "http://127.0.0.1:1\u0000", "http://localhost:3000\u0000", "http://[::1]:5\u0000/" };
+            foreach (string url in refused) { Check(SystemOneUrl.Normalize(url) == null, "URL refused: " + Show(url)); }
+            Check(SystemOneUrl.Normalize(SystemOneUrl.Default) == SystemOneUrl.Default, "the client's default URL passes its own rule");
+
+            // ---- the Settings page's URL field (SystemOneUrl.FromField): blank is the client's default, any other text goes raw through the rule with no trim
+            string[] blank = { "", "   ", "\u3000", "\t \u3000\r\n", null };
+            foreach (string text in blank) { Check(SystemOneUrl.FromField(text) == "", "FromField: blank text is the empty default: " + Show(text)); }
+            string[] untrimmed = { " http://127.0.0.1:30001", "http://127.0.0.1:30001\u3000", "\thttp://127.0.0.1:30001", "http://127.0.0.1:30001 ", "\u3000http://localhost:1\u3000", "http://127.0.0.1:30001\n" };
+            foreach (string text in untrimmed) { Check(SystemOneUrl.FromField(text) == null, "FromField: white space around a URL is refused: " + Show(text)); }
+            string[][] fields = {
+                new[] { "http://127.0.0.1:30001", "http://127.0.0.1:30001" }, new[] { "HTTP://LocalHost:00080/", "http://localhost:80" }, new[] { "http://[::1]:5/", "http://[::1]:5" } };
+            foreach (string[] row in fields) { Check(SystemOneUrl.FromField(row[0]) == row[1], "FromField: a valid URL is normalised: " + Show(row[0])); }
+            Check(SystemOneUrl.FromField("http://example.com:30001") == null && SystemOneUrl.FromField("http://127.0.0.1:0") == null && SystemOneUrl.FromField("x") == null,
+                  "FromField: a text the rule refuses is refused, not blank");
+
+            // ---- the names every child loses from its inherited environment
+            string[] removed = { "MODOPS_MO2_ROOT", "MODOPS_GAME_DATA", "MODOPS_BACKUP_DIR", "MODOPS_SYSTEM_ONE_URL", "MODOPS_SYSTEM_ONE_DIR", "MODOPS_DECIDER_DIR",
+                                 "MODOPS_DECIDER_PYTHON", "MODOPS_DECIDER_VISION", "MODOPS_LOCAL_SETTINGS", "MODOPS_RULES", "MODOPS_EVIDENCE", "MODOPS_AUTOPILOT_MO2_ROOT" };
+            Check(ChildEnvironment.Removed.Length == removed.Length && new HashSet<string>(ChildEnvironment.Removed, StringComparer.Ordinal).SetEquals(removed),
+                  "the children lose exactly the path overrides: the System One URL and folder next to the old ones, and the three retired decider names");
+            foreach (string name in removed)
+            {
+                System.Collections.Specialized.StringDictionary env = new ProcessStartInfo().EnvironmentVariables;
+                env[name] = "x"; env["MODOPS_PYTHON"] = "keep";
+                ChildEnvironment.Scrub(env);
+                Check(!env.ContainsKey(name) && env["MODOPS_PYTHON"] == "keep", "Scrub removes " + name + " and nothing else");
+            }
+
+            // ---- the observe-once binding: a changed folder or URL refuses, the child gets the captured values
+            SkyrimModOps.Settings bound = new SkyrimModOps.Settings { Mo2Root = "M", GameData = "G", SystemOneDir = both, SystemOneUrl = "http://127.0.0.1:31000" };
+            Check(!ObserveBinding.SettingsChanged(bound, "M", "G", both, "http://127.0.0.1:31000"), "unchanged settings are no change");
+            Check(ObserveBinding.SettingsChanged(bound, "M", "G", both + "-other", "http://127.0.0.1:31000"), "a changed System One folder refuses");
+            Check(ObserveBinding.SettingsChanged(bound, "M", "G", both.ToUpperInvariant(), "http://127.0.0.1:31000"), "the folder is compared ordinally, not case-insensitively");
+            Check(ObserveBinding.SettingsChanged(bound, "M", "G", both, "http://127.0.0.1:31001"), "a changed System One URL refuses");
+            Check(ObserveBinding.SettingsChanged(bound, "M", "G", both, ""), "a URL captured as empty while one is saved refuses");
+            bound.SystemOneUrl = "";
+            Check(!ObserveBinding.SettingsChanged(bound, "M", "G", both, "") && ObserveBinding.SettingsChanged(bound, "M", "G", both, "http://127.0.0.1:31000"), "an empty saved URL equals only an empty captured URL");
+            bound.SystemOneUrl = "http://127.0.0.1:31000";
+            Check(ObserveBinding.SettingsChanged(bound, "N", "G", both, "http://127.0.0.1:31000") && ObserveBinding.SettingsChanged(bound, "M", "H", both, "http://127.0.0.1:31000"),
+                  "a changed MO2 target or game Data folder still refuses");
+            bound.Invalid = true;
+            Check(ObserveBinding.SettingsChanged(bound, "M", "G", both, "http://127.0.0.1:31000") && ObserveBinding.SettingsChanged(null, "M", "G", both, ""), "unusable settings refuse");
+            Dictionary<string, string> pinned = ObserveBinding.Pinned("M", "G", both, "http://127.0.0.1:31000", "B");
+            Check(pinned.Count == 5 && pinned["MODOPS_MO2_ROOT"] == "M" && pinned["MODOPS_GAME_DATA"] == "G" && pinned["MODOPS_SYSTEM_ONE_DIR"] == both &&
+                  pinned["MODOPS_SYSTEM_ONE_URL"] == "http://127.0.0.1:31000" && pinned["MODOPS_FORMAL_SAVES_BASELINE"] == "B", "the child gets the captured folder and URL, and the other captured values");
+            bool decider = false;
+            foreach (string key in pinned.Keys) { if (key.StartsWith("MODOPS_DECIDER", StringComparison.OrdinalIgnoreCase)) { decider = true; } }
+            Check(!decider, "the child gets no MODOPS_DECIDER_* variable");
+            Dictionary<string, string> noUrl = ObserveBinding.Pinned("M", "G", both, "", "B");
+            Check(noUrl.Count == 5 && noUrl.ContainsKey("MODOPS_SYSTEM_ONE_URL") && noUrl["MODOPS_SYSTEM_ONE_URL"] == "http://127.0.0.1:30001" && noUrl["MODOPS_SYSTEM_ONE_DIR"] == both,
+                  "an empty URL is pinned as the client's default http://127.0.0.1:30001, never left to the settings file");
+            Check(noUrl.ContainsKey("MODOPS_SYSTEM_ONE_URL") && noUrl["MODOPS_SYSTEM_ONE_URL"] == SystemOneUrl.Default && SystemOneUrl.Normalize(noUrl["MODOPS_SYSTEM_ONE_URL"]) == noUrl["MODOPS_SYSTEM_ONE_URL"],
+                  "the pinned default is SystemOneUrl.Default and passes the URL rule");
+            Dictionary<string, string> nullUrl = ObserveBinding.Pinned("M", "G", both, null, "B");
+            Check(nullUrl.Count == 5 && nullUrl.ContainsKey("MODOPS_SYSTEM_ONE_URL") && nullUrl["MODOPS_SYSTEM_ONE_URL"] == "http://127.0.0.1:30001", "a null URL is pinned as the client's default too");
+
+            // ---- the status line of the client
+            bool oldEnglish = Lang.English;
+            string readyLine = "{\"ok\":true,\"model_path\":\"D:/xor/models/model.gguf\",\"n_ctx\":8192}";
+            try
+            {
+                Lang.English = true;
+                SystemOneSidecar.Status st = SystemOneSidecar.Parse(readyLine + "\n", 0);
+                Check(st.Ready && st.Kind == "ready" && st.ModelPath == "D:/xor/models/model.gguf" && st.Text() == "The System One sidecar is ready, model: D:/xor/models/model.gguf", "a ready line with exit 0 is ready and shows the model path");
+                st = SystemOneSidecar.Parse(readyLine, 1);
+                Check(!st.Ready && st.Kind == "exit", "valid-looking fields with a nonzero exit are not ready");
+                st = SystemOneSidecar.Parse("{\"ok\":false,\"code\":\"UNREACHABLE\",\"detail\":\"/health: refused\",\"advisory\":true}", 1);
+                Check(!st.Ready && st.Kind == "refused" && st.Code == "UNREACHABLE" && st.Text() == "The System One sidecar is unavailable: UNREACHABLE: /health: refused", "the client's own refusal is shown with its code and detail");
+                Check(SystemOneSidecar.Parse("", 1).Kind == "exit" && !SystemOneSidecar.Parse("", 0).Ready && SystemOneSidecar.Parse("", 0).Kind == "unreadable", "no output is never ready");
+                foreach (string bad in new[] { "not json", "[1]", "{\"ok\":true}", "{\"ok\":true,\"model_path\":\"\"}", "{\"ok\":true,\"model_path\":5}", "{\"ok\":\"yes\",\"model_path\":\"m\"}",
+                                               "{\"model_path\":\"m\"}", "{\"ok\":false,\"ok\":true,\"model_path\":\"m\"}", readyLine + "\n" + readyLine, readyLine + " trailing" })
+                {
+                    Check(!SystemOneSidecar.Parse(bad, 0).Ready, "not ready: " + bad.Replace("\n", "\\n"));
+                }
+                Check(SystemOneSidecar.Parse("{\"ok\":true,\"model_path\":\"a\\u0007b\"}", 0).ModelPath == "a?b", "control characters from the server never reach the log");
+                Check(SystemOneSidecar.Parse(readyLine.Replace("D:/xor/models/model.gguf", new string('p', 500)), 0).ModelPath.Length == 300, "an over-long model path is cut");
+                Lang.English = false;
+                Check(SystemOneSidecar.Parse(readyLine, 0).Text() == "System One sidecar 已就緒，模型：D:/xor/models/model.gguf", "the zh-TW line");
+            }
+            finally { Lang.English = oldEnglish; }
+
+            // ---- the bounded run, against fakes of the client (this program started with --fake-sidecar)
+            string settingsFile = Path.Combine(root, "so-launcher-settings.json");
+            Func<string, int, SystemOneSidecar.Status> fake = delegate(string mode, int ms)
+            {
+                return SystemOneSidecar.Check(self, "--fake-sidecar " + mode, root, SystemOneSidecar.ChildVariables(Environment.GetEnvironmentVariables(), settingsFile), ms);
+            };
+            SystemOneSidecar.Status ran = fake("ready", 15000);
+            Check(ran.Ready && ran.ModelPath == "D:/xor/models/model.gguf" && ran.ExitCode == 0, "a ready client is ready, with stderr noise discarded");
+            ran = fake("down", 15000);
+            Check(!ran.Ready && ran.Kind == "refused" && ran.Code == "UNREACHABLE" && ran.ExitCode == 1, "a client that cannot reach the server is unavailable");
+            Check(!fake("readyexit1", 15000).Ready && !fake("twolines", 15000).Ready, "a ready line with a nonzero exit, or two lines, are not ready");
+            string[] strays = { "MODOPS_SYSTEM_ONE_URL", "MODOPS_SYSTEM_ONE_DIR", "MODOPS_DECIDER_DIR", "MODOPS_DECIDER_PYTHON", "MODOPS_DECIDER_VISION", "MODOPS_MO2_ROOT", "MODOPS_LOCAL_SETTINGS", "MODOPS_LAUNCHER_KEEP" };
+            Dictionary<string, string> savedEnv = new Dictionary<string, string>();
+            foreach (string name in strays) { savedEnv[name] = Environment.GetEnvironmentVariable(name); Environment.SetEnvironmentVariable(name, name == "MODOPS_LAUNCHER_KEEP" ? "kept" : @"Z:\stray\" + name); }
+            try
+            {
+                ran = fake("env", 15000);
+                string seen = ran.ModelPath;
+                Check(ran.Ready && seen.Contains("url=-|dir=-|decider=-|-|-|mo2=-|"), "the check's child gets no inherited System One, decider or MO2 override");
+                Check(seen.Contains("settings=" + settingsFile.Replace('\\', '/') + "|utf8=1|keep=kept"), "it reads the launcher's own settings file in Python's UTF-8 mode, and keeps unrelated variables");
+            }
+            finally { foreach (string name in strays) { Environment.SetEnvironmentVariable(name, savedEnv[name]); } }
+            string pidFile = Path.Combine(root, "so-hang.pid");
+            Environment.SetEnvironmentVariable("MODOPS_FAKE_SIDECAR_PID", pidFile);
+            try
+            {
+                Stopwatch watch = Stopwatch.StartNew();
+                ran = fake("hang", 1500);
+                watch.Stop();
+                Check(!ran.Ready && ran.TimedOut && ran.Kind == "timeout" && watch.ElapsedMilliseconds < 15000, "a client that does not answer ends as a timeout inside its bound");
+                int pid = WaitPid(pidFile);
+                Check(pid > 0 && Gone(pid, 5000), "and its process is gone, not left running");
+            }
+            finally { Environment.SetEnvironmentVariable("MODOPS_FAKE_SIDECAR_PID", null); }
+            Check(SystemOneSidecar.TimeoutMs <= 20000 && Throws(() => fake("ready", SystemOneSidecar.TimeoutMs + 1)) && Throws(() => fake("ready", 0)), "the wait is at most 20 seconds and cannot be raised or zero");
+            ran = SystemOneSidecar.Check(Path.Combine(root, "no-such-python.exe"), "-B x status", root, SystemOneSidecar.ChildVariables(Environment.GetEnvironmentVariables(), settingsFile), 1000);
+            Check(!ran.Ready && ran.Kind == "start", "a Python that cannot start is unavailable, not an exception");
+            string toolkit = Path.Combine(root, "so-toolkit");
+            Directory.CreateDirectory(Path.Combine(toolkit, "tools"));
+            Check(SystemOneSidecar.Run(self, toolkit, settingsFile).Kind == "noclient", "without tools/system_one_client.py there is nothing to run");
+            string clientPath = Path.Combine(toolkit, "tools", "system_one_client.py");
+            File.WriteAllText(clientPath, "# synthetic client");
+            Environment.SetEnvironmentVariable("MODOPS_FAKE_SIDECAR_RUN", "1");
+            try
+            {
+                ran = SystemOneSidecar.Run(self, toolkit, settingsFile);
+                Check(ran.Ready && ran.ModelPath.Contains("script=" + clientPath.Replace('\\', '/') + "|cwd=" + toolkit.Replace('\\', '/')), "Run starts the client with -B and its status command from the toolkit folder");
+            }
+            finally { Environment.SetEnvironmentVariable("MODOPS_FAKE_SIDECAR_RUN", null); }
+
+            // ---- the strings: both languages, the new names, none of the decider's
+            try
+            {
+                foreach (bool english in new[] { false, true })
+                {
+                    Lang.English = english;
+                    foreach (string key in new[] { "check.system_one", "settings.system_one", "settings.system_one_url", "settings.system_one_url.bad", "qa.needs", "model.vision.intro",
+                                                   "model.vision.models", "model.vision.url", "model.vision.check", "model.vision.check.note", "model.vision.checking",
+                                                   "sidecar.ready", "sidecar.unavailable", "sidecar.timeout", "sidecar.unreadable", "sidecar.exit", "sidecar.noclient" })
+                    {
+                        Check(Lang.T(key) != key && Lang.Zh(key) != Lang.En(key), "string in both languages: " + key + (english ? " (en)" : " (zh-TW)"));
+                    }
+                    foreach (string key in new[] { "check.decider", "settings.decider", "model.vision.python", "model.vision.model" })
+                    {
+                        Check(Lang.T(key) == key, "string of the decider is gone: " + key);
+                    }
+                    Check(Lang.T("model.vision.intro").Contains("xor 1.2") && !Lang.T("model.vision.intro").Contains("decider"), "the vision card names xor 1.2, not the decider");
+                }
+            }
+            finally { Lang.English = oldEnglish; }
         }
 
         static int WaitPid(string file)

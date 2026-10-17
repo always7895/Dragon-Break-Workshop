@@ -203,7 +203,11 @@ namespace SkyrimModOps
                 if (d != null) { box.Text = d; } else { Log(Lang.T("check.game") + "：" + Lang.T("notfound")); ShowLog(); }
             });
             TextBox backup = PathRow(paths, width, Lang.T("settings.backup"), s.BackupDir.Length > 0 ? s.BackupDir : Settings.DefaultBackup(), null);
-            TextBox decider = PathRow(paths, width, Lang.T("settings.decider"), s.DeciderDir, null);
+            // The xor 1.2 sidecar: its folder (a models folder with a model and a vision projector) and its loopback URL (empty = the client's default).
+            TextBox systemOne = PathRow(paths, width, Lang.T("settings.system_one"), s.SystemOneDir, null);
+            paths.Controls.Add(new Label { Text = Lang.T("settings.system_one_url"), AutoSize = true, ForeColor = Theme.Text, MaximumSize = new Size(width - Ui.S(40), 0), Margin = Ui.Pd(0, 8, 0, 2) });
+            TextBox systemOneUrl = new TextBox { Text = s.SystemOneUrl ?? "", Width = width - Ui.S(260), Tag = "flex" };
+            paths.Controls.Add(systemOneUrl);
             // The dedicated MO2 instance of the observed launch. The mark button acts on the SAVED value, because tools/modops.py reads the saved file.
             TextBox dedicated = PathRow(paths, width, Lang.T("ap.dedicated.root"), s.AutopilotMo2Root, null);
             string saved = s.AutopilotMo2Root;
@@ -272,7 +276,12 @@ namespace SkyrimModOps
             save.Click += delegate
             {
                 if (mo2.Text.Length > 0 && !Settings.IsMo2(mo2.Text)) { Log(Lang.T("settings.mo2bad")); ShowLog(); return; }
-                s.Mo2Root = mo2.Text.Trim(); s.GameData = game.Text.Trim(); s.BackupDir = backup.Text.Trim(); s.DeciderDir = decider.Text.Trim(); s.AutopilotMo2Root = dedicated.Text.Trim();
+                // The URL field goes to SystemOneUrl.FromField with its raw text and no trim of its own: blank means the client's default, anything else must pass
+                // the loopback rule of tools/system_one_client.py (SystemOneUrl mirrors it, white space around the URL included) or it is refused and nothing is
+                // saved. The Python client stays authoritative: it applies its own rule at every run and refuses what it does not accept.
+                string normalizedUrl = SystemOneUrl.FromField(systemOneUrl.Text);
+                if (normalizedUrl == null) { Log(Lang.T("settings.system_one_url.bad")); ShowLog(); return; }
+                s.Mo2Root = mo2.Text.Trim(); s.GameData = game.Text.Trim(); s.BackupDir = backup.Text.Trim(); s.SystemOneDir = systemOne.Text.Trim(); s.SystemOneUrl = normalizedUrl; s.AutopilotMo2Root = dedicated.Text.Trim();
                 try { s.Save(Occupied); }
                 catch (InvalidOperationException ex)
                 {

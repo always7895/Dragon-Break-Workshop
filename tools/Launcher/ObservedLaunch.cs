@@ -361,4 +361,29 @@ namespace SkyrimModOps
             return b.ToString();
         }
     }
+
+    // What the observe-once hand-over binds from the Settings page. The values are captured at the click (ObserveToken); the hand-over refuses when the saved
+    // settings differ at the boundary, and the one observation child gets exactly the captured values after the usual environment cleanup.
+    public static class ObserveBinding
+    {
+        // True when the saved settings are unusable or differ, ordinally, from the captured MO2 target, game Data folder, System One folder or System One URL.
+        public static bool SettingsChanged(Settings saved, string mo2Root, string gameData, string systemOneDir, string systemOneUrl)
+        {
+            return saved == null || saved.Invalid ||
+                !string.Equals(saved.Mo2Root, mo2Root, StringComparison.Ordinal) || !string.Equals(saved.GameData, gameData, StringComparison.Ordinal) ||
+                !string.Equals(saved.SystemOneDir, systemOneDir, StringComparison.Ordinal) || !string.Equals(saved.SystemOneUrl, systemOneUrl, StringComparison.Ordinal);
+        }
+
+        // The variables set for the child after the usual cleanup. The child always gets MODOPS_SYSTEM_ONE_URL: the captured URL, or SystemOneUrl.Default (the
+        // client's own default) when the token's URL is empty. Without it Invoke-QaLaunch.ps1 would read system_one_url from the settings file when it starts,
+        // after the boundary re-check, and a URL saved during the hand-over would drive the vision verdicts without ever being bound.
+        public static Dictionary<string, string> Pinned(string mo2Root, string gameData, string systemOneDir, string systemOneUrl, string baseline)
+        {
+            return new Dictionary<string, string> {
+                { "MODOPS_MO2_ROOT", mo2Root }, { "MODOPS_GAME_DATA", gameData }, { "MODOPS_SYSTEM_ONE_DIR", systemOneDir },
+                { "MODOPS_SYSTEM_ONE_URL", string.IsNullOrEmpty(systemOneUrl) ? SystemOneUrl.Default : systemOneUrl },
+                { "MODOPS_FORMAL_SAVES_BASELINE", baseline }
+            };
+        }
+    }
 }

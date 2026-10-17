@@ -16,6 +16,7 @@ namespace SkyrimModOps
     {
         readonly Dictionary<string, object> state;
         string python;
+        internal string PythonExe { get { return python; } }   // the model page's Check sidecar button runs the client with the toolkit's Python
         ChildProcess running;
         // one job at a time, reserved on the UI thread before anything is queued; Stop may arrive before the process starts
         readonly object gate = new object();
@@ -304,7 +305,7 @@ namespace SkyrimModOps
                 new[] { "check.profiles", s.Invalid ? "bad" : profilesOk ? "ok" : "bad", s.Invalid ? Lang.T("settings.invalid") + Places.SettingsFile : prof[0] + " / " + prof[1] },
                 new[] { "check.isolated", Settings.UsesLocalSaves(s.Mo2Root, prof[0]) ? "ok" : "bad", prof[0].Length > 0 ? prof[0] : Lang.T("missing") },
                 new[] { "check.nexus", nexus ? "ok" : "bad", nexus ? (mo2Key ? Lang.T("nexus.mo2") : Lang.T("ok")) : Lang.T("missing") },
-                new[] { "check.decider", Settings.DeciderOk(s.DeciderDir) ? "ok" : "optional", Settings.DeciderOk(s.DeciderDir) ? s.DeciderDir : Lang.T("optional") },
+                new[] { "check.system_one", Settings.SystemOneOk(s.SystemOneDir) ? "ok" : "optional", Settings.SystemOneOk(s.SystemOneDir) ? s.SystemOneDir : Lang.T("optional") },
                 new[] { "check.baseline", File.Exists(Places.Baseline) ? "ok" : "optional", File.Exists(Places.Baseline) ? Places.Baseline : Lang.T("missing") } };
         }
 
@@ -383,12 +384,9 @@ namespace SkyrimModOps
                 psi.EnvironmentVariables["PATH"] = Path.GetDirectoryName(python) + ";" + psi.EnvironmentVariables["PATH"];
             }
             // The children read exactly the settings this window shows: inherited path overrides would silently point them
-            // elsewhere (review 2026-09-28).
-            foreach (string name in new[] { "MODOPS_MO2_ROOT", "MODOPS_GAME_DATA", "MODOPS_BACKUP_DIR", "MODOPS_DECIDER_DIR", "MODOPS_DECIDER_PYTHON",
-                                            "MODOPS_DECIDER_VISION", "MODOPS_LOCAL_SETTINGS", "MODOPS_RULES", "MODOPS_EVIDENCE", "MODOPS_AUTOPILOT_MO2_ROOT" })
-            {
-                psi.EnvironmentVariables.Remove(name);
-            }
+            // elsewhere (review 2026-09-28). The list (ChildEnvironment.Removed) holds the System One URL and folder next to the other path overrides, and
+            // keeps the three retired MODOPS_DECIDER_* names so that a stale environment can never reach a child.
+            ChildEnvironment.Scrub(psi.EnvironmentVariables);
             if (!Places.DevMode)
             {
                 psi.EnvironmentVariables["MODOPS_LOCAL_SETTINGS"] = Places.SettingsFile;
@@ -1007,7 +1005,7 @@ namespace SkyrimModOps
         bool RuntimeWanted()
         {
             Settings s = Settings.Load();
-            bool runtime = Flag("runtime", true) && Settings.DeciderOk(s.DeciderDir) && File.Exists(Places.Baseline);
+            bool runtime = Flag("runtime", true) && Settings.SystemOneOk(s.SystemOneDir) && File.Exists(Places.Baseline);
             if (runtime && !Settings.UsesLocalSaves(s.Mo2Root, Rules.Profiles()[0])) { Log(Lang.T("qa.notisolated")); runtime = false; }
             return runtime;
         }
@@ -1168,7 +1166,7 @@ namespace SkyrimModOps
             if (Occupied) { Log(Lang.T("busy")); ShowLog(); return; }
             Settings s = Settings.Load();
             string qa = Rules.Profiles()[0];
-            if (!Settings.DeciderOk(s.DeciderDir) || !File.Exists(Places.Baseline) || qa.Length == 0) { Log(Lang.T("qa.needs")); ShowLog(); return; }
+            if (!Settings.SystemOneOk(s.SystemOneDir) || !File.Exists(Places.Baseline) || qa.Length == 0) { Log(Lang.T("qa.needs")); ShowLog(); return; }
             if (!Settings.UsesLocalSaves(s.Mo2Root, qa)) { Log(Lang.T("qa.notisolated")); ShowLog(); return; }
             string dir = NewRunFolder(Path.Combine(Places.Evidence, "qa"));
             QaSuiteRun run = new QaSuiteRun(dir, qa, Path.GetFullPath(s.Mo2Root));
@@ -1267,7 +1265,7 @@ namespace SkyrimModOps
             if (Occupied) { Log(Lang.T("busy")); ShowLog(); return; }
             Settings s = Settings.Load();
             string qa = Rules.Profiles()[0];
-            if (!Settings.DeciderOk(s.DeciderDir) || !File.Exists(Places.Baseline) || qa.Length == 0) { Log(Lang.T("qa.needs")); ShowLog(); return; }
+            if (!Settings.SystemOneOk(s.SystemOneDir) || !File.Exists(Places.Baseline) || qa.Length == 0) { Log(Lang.T("qa.needs")); ShowLog(); return; }
             if (!Settings.UsesLocalSaves(s.Mo2Root, qa)) { Log(Lang.T("qa.notisolated")); ShowLog(); return; }
             string root = Path.GetFullPath(s.Mo2Root);
             string outDir = NewRunFolder(Path.Combine(Places.Evidence, "qa"));

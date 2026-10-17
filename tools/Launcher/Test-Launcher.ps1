@@ -403,7 +403,7 @@ function Test-ObservedFormPins([string]$formSource, [string]$others) {
   $f = Get-Flat $formSource
   foreach ($required in @(
     'bool alarm = AutopilotRun.Alarm(result, code); alarm = alarm || AutopilotRun.ObservedNoSummary(autopilotSession, code); if ((code != 0 && code != 3 && code != 4) || alarm) { repeatTimer.Stop(); }',
-    '"MODOPS_EVIDENCE", "MODOPS_AUTOPILOT_MO2_ROOT" })',
+    'ChildEnvironment.Scrub(psi.EnvironmentVariables);',
     'ChildProcess.Pump(p.Output, Tap(taps == null ? null : taps.Out)), errPump = ChildProcess.Pump(p.Error, Tap(taps == null ? null : taps.Err));')) { if (-not $f.Contains($required)) { return $false } }
   # the marker has exactly one writer: behind the YesNo whose default is No, and followed by the CLI's own check
   $mark = [regex]::Match($f, 'internal void MarkDedicated\(\).*?(?=internal LaunchRecovery\.MarkerKind RestoreMarker)').Value
@@ -424,7 +424,7 @@ if (-not (Test-ObservedFormPins $form $others)) { throw 'S5a-5 observed form pin
 $formFlat = Get-Flat $form
 foreach ($row in @(
   @('observed no-summary alarm', ' alarm = alarm || AutopilotRun.ObservedNoSummary(autopilotSession, code);', ''),
-  @('scrub list', ', "MODOPS_AUTOPILOT_MO2_ROOT" })', ' })'),
+  @('scrub list', 'ChildEnvironment.Scrub(psi.EnvironmentVariables);', ''),
   @('output tap', 'Tap(taps == null ? null : taps.Out)', 'Log'),
   @('mark YesNo', 'MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; } if (Occupied) { MarkFailed(Lang.T("busy")); return; } try { DedicatedMark.WriteMarker(root, marker); }', 'MessageBoxDefaultButton.Button2) != DialogResult.Yes) { } if (Occupied) { MarkFailed(Lang.T("busy")); return; } try { DedicatedMark.WriteMarker(root, marker); }'),
   @('mark default button', 'MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; } if (Occupied)', 'MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1) != DialogResult.Yes) { return; } if (Occupied)'),
@@ -500,7 +500,8 @@ foreach ($row in @(
 $buildSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Build-Launcher.ps1'))
 function Test-BuildPins([string]$text) {
   $name = "'docs/development/dedicated-instance-exemption.md'"
-  return ([regex]::Matches($text, [regex]::Escape($name)).Count -eq 2 -and $text.Contains("`$ruleSha = '230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6'") -and
+  return ([regex]::Matches($text, [regex]::Escape("'tools/system_one_client.py'")).Count -eq 2 -and [regex]::Matches($text, [regex]::Escape("'tools/system_one.py'")).Count -eq 2 -and
+    [regex]::Matches($text, [regex]::Escape($name)).Count -eq 2 -and $text.Contains("`$ruleSha = '230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6'") -and
     $text.Contains('-cne $ruleSha) { throw ') -and $text.IndexOf('$ruleSha') -lt $text.IndexOf('$stampOutput = @('))
 }
 if (-not (Test-BuildPins $buildSource)) { throw 'S5a-5 bundle pins missing: the exemption rule document, its digest check' }
@@ -508,6 +509,10 @@ foreach ($row in @(
   @('first path list', "'config/autonomy-policy.json', 'docs/development/dedicated-instance-exemption.md'", "'config/autonomy-policy.json'"),
   @('required list', "'scripts/development/Generation-Native.ps1', 'docs/development/dedicated-instance-exemption.md')", "'scripts/development/Generation-Native.ps1')"),
   @('digest check', '-cne $ruleSha) { throw ', '-cne $ruleSha) { Write-Host '),
+  @('System One client, first path list', "'tools/system_one.py', 'tools/system_one_client.py', 'scripts/runtime'", "'tools/system_one.py', 'scripts/runtime'"),
+  @('System One client, required list', "'tools/system_one.py', 'tools/system_one_client.py', 'config/autonomy-policy.json'", "'tools/system_one.py', 'config/autonomy-policy.json'"),
+  @('System One module, first path list', "'tools/autopilot.py', 'tools/system_one.py', 'tools/system_one_client.py', 'scripts/runtime'", "'tools/autopilot.py', 'tools/system_one_client.py', 'scripts/runtime'"),
+  @('System One module, required list', "'tools/autopilot.py', 'tools/system_one.py', 'tools/system_one_client.py', 'config/autonomy-policy.json'", "'tools/autopilot.py', 'tools/system_one_client.py', 'config/autonomy-policy.json'"),
   @('digest literal', "`$ruleSha = '230e4a58", "`$ruleSha = '330e4a58"))) {
   $mutant = $buildSource.Replace($row[1], $row[2])
   if ($mutant -eq $buildSource) { throw "S5a-5 bundle mutation did not change its site: $($row[0])" }
@@ -524,6 +529,72 @@ foreach ($source in @($pageSource, $runSource, $observedLaunchSource)) {
   if ($source -match '(?i)nxm|startup box' -or $source -cmatch 'runtime_evidence|prepare_reason|feedback_reason') { throw 'S5a-5: the launcher must not claim the nxm box or the report-only runtime evidence' }
 }
 'PASS S5a-5 helper isolation and no report-only claims'
+# SX2: the launcher is on the xor 1.2 sidecar. The decider's names are gone from the launcher sources and each integration point is pinned at its own site
+# (the logic itself is tested in CoreTests: SystemOneOk, the URL rule, ChildEnvironment, ObserveBinding and the sidecar check).
+function Test-SystemOnePins([hashtable]$flat, [string]$allText) {
+  $required = [ordered]@{
+    'NewModlistPage.cs' = @(
+      'return new ObserveToken(s.Mo2Root, s.GameData, s.SystemOneDir, s.SystemOneUrl, Places.Root, python, Places.Evidence, launcherRoot, baseline, trial, utc, uptime);',
+      'if (ObserveBinding.SettingsChanged(s, token.Mo2Root, token.GameData, token.SystemOneDir, token.SystemOneUrl)) return NewListText(',
+      'if (!Settings.SystemOneOk(token.SystemOneDir)) { return Lang.T("qa.needs"); }',
+      'Dictionary<string, string> pinned = ObserveBinding.Pinned(token.Mo2Root, token.GameData, token.SystemOneDir, token.SystemOneUrl, token.Baseline);',
+      'if (!Settings.SystemOneOk(s.SystemOneDir)) { throw new InvalidOperationException(Lang.T("qa.needs")); }')
+    'Pages.cs' = @(
+      'string normalizedUrl = SystemOneUrl.FromField(systemOneUrl.Text); if (normalizedUrl == null) { Log(Lang.T("settings.system_one_url.bad")); ShowLog(); return; }',
+      's.SystemOneDir = systemOne.Text.Trim(); s.SystemOneUrl = normalizedUrl; s.AutopilotMo2Root = dedicated.Text.Trim(); try { s.Save(Occupied); }',
+      'TextBox systemOneUrl = new TextBox { Text = s.SystemOneUrl ?? "",')
+    'ModelTab.cs' = @(
+      'Button check = Theme.Secondary(Lang.T("model.vision.check")); check.Click += delegate { CheckSidecar(); };',
+      'try { text = SystemOneSidecar.Run(python, root, settingsFile).Text(); }',
+      'vision.Controls.Add(Theme.Muted(Lang.T("model.vision.check.note"), inner));',
+      'Settings.SystemOneParts(dir, out hasFolder, out hasModel, out hasProjector);',
+      'current.SystemOneDir = d.SelectedPath;')
+    'MainForm.cs' = @(
+      'ChildEnvironment.Scrub(psi.EnvironmentVariables);',
+      'internal string PythonExe { get { return python; } }',
+      'bool runtime = Flag("runtime", true) && Settings.SystemOneOk(s.SystemOneDir) && File.Exists(Places.Baseline);')
+  }
+  foreach ($file in $required.Keys) { foreach ($r in $required[$file]) { if (-not $flat[$file].Contains($r)) { return $false } } }
+  if ([regex]::Matches($flat['MainForm.cs'], [regex]::Escape('Settings.SystemOneOk(s.SystemOneDir)')).Count -ne 5) { return $false }
+  if ([regex]::Matches($flat['NewModlistPage.cs'], [regex]::Escape('Settings.SystemOneOk(')).Count -ne 4) { return $false }
+  # the URL field keeps no trim of its own: the rule (SystemOneUrl.FromField) takes the raw text, white space around a URL included
+  if ($flat['Pages.cs'].Contains('systemOneUrl.Text.Trim()')) { return $false }
+  # nothing of the decider is left in the launcher sources (the three retired MODOPS_DECIDER_* names stay in ChildEnvironment only, as variable names)
+  if ($allText -match 'DeciderOk|DeciderDir|"decider_dir"|check\.decider|settings\.decider|model\.vision\.python|"model\.vision\.model"|\.venv') { return $false }
+  if ([regex]::Matches($allText, '"MODOPS_DECIDER_[A-Z]+"').Count -ne 3) { return $false }
+  return $true
+}
+$sx2Flat = @{}
+foreach ($name in @('NewModlistPage.cs', 'Pages.cs', 'ModelTab.cs', 'MainForm.cs')) { $sx2Flat[$name] = Get-Flat ([IO.File]::ReadAllText((Join-Path $PSScriptRoot $name))) }
+if (-not (Test-SystemOnePins $sx2Flat $allSource)) { throw 'SX2 pins missing: the System One folder and URL at the settings page, the model page, the check row, the QA buttons and the observed-launch token, or a trace of the decider' }
+foreach ($row in @(
+  @('NewModlistPage.cs', 'the token captures the folder and URL', 'return new ObserveToken(s.Mo2Root, s.GameData, s.SystemOneDir, s.SystemOneUrl, Places.Root,', 'return new ObserveToken(s.Mo2Root, s.GameData, s.SystemOneDir, "", Places.Root,'),
+  @('NewModlistPage.cs', 'the boundary re-check', 'if (ObserveBinding.SettingsChanged(s, token.Mo2Root, token.GameData, token.SystemOneDir, token.SystemOneUrl)) return NewListText(', 'if (s.Invalid) return NewListText('),
+  @('NewModlistPage.cs', 'the boundary precondition', 'if (!Settings.SystemOneOk(token.SystemOneDir)) { return Lang.T("qa.needs"); }', ''),
+  @('NewModlistPage.cs', 'the pinned child variables', 'Dictionary<string, string> pinned = ObserveBinding.Pinned(token.Mo2Root, token.GameData, token.SystemOneDir, token.SystemOneUrl, token.Baseline);', 'Dictionary<string, string> pinned = new Dictionary<string, string> { { "MODOPS_MO2_ROOT", token.Mo2Root } };'),
+  @('NewModlistPage.cs', 'the click precondition', 'if (!Settings.SystemOneOk(s.SystemOneDir)) { throw new InvalidOperationException(Lang.T("qa.needs")); }', ''),
+  @('Pages.cs', 'the URL field goes through the rule with its raw text', 'string normalizedUrl = SystemOneUrl.FromField(systemOneUrl.Text);', 'string normalizedUrl = SystemOneUrl.Normalize(systemOneUrl.Text.Trim());'),
+  @('Pages.cs', 'a trim of the URL text beside the rule', 'string normalizedUrl = SystemOneUrl.FromField(systemOneUrl.Text);', 'string normalizedUrl = SystemOneUrl.FromField(systemOneUrl.Text); systemOneUrl.Text = systemOneUrl.Text.Trim();'),
+  @('Pages.cs', 'the URL refusal', 'if (normalizedUrl == null) { Log(Lang.T("settings.system_one_url.bad")); ShowLog(); return; }', ''),
+  @('Pages.cs', 'the URL is saved', 's.SystemOneUrl = normalizedUrl;', ''),
+  @('Pages.cs', 'the URL row', 'TextBox systemOneUrl = new TextBox { Text = s.SystemOneUrl ?? "",', 'TextBox systemOneUrl = new TextBox { Text = "",'),
+  @('ModelTab.cs', 'the Check sidecar button', 'check.Click += delegate { CheckSidecar(); };', ''),
+  @('ModelTab.cs', 'the bounded check', 'SystemOneSidecar.Run(python, root, settingsFile).Text()', '"ready"'),
+  @('ModelTab.cs', 'the read-only note', 'vision.Controls.Add(Theme.Muted(Lang.T("model.vision.check.note"), inner));', ''),
+  @('ModelTab.cs', 'the parts lines', 'Settings.SystemOneParts(dir, out hasFolder, out hasModel, out hasProjector);', 'hasFolder = hasModel = hasProjector = true;'),
+  @('ModelTab.cs', 'the folder picker', 'current.SystemOneDir = d.SelectedPath;', ''),
+  @('MainForm.cs', 'the child environment cleanup', 'ChildEnvironment.Scrub(psi.EnvironmentVariables);', ''),
+  @('MainForm.cs', 'the Python accessor', 'internal string PythonExe { get { return python; } }', ''),
+  @('MainForm.cs', 'a QA precondition', 'Settings.SystemOneOk(s.SystemOneDir)', 'true'))) {
+  $mutant = $sx2Flat.Clone()
+  $mutant[$row[0]] = $sx2Flat[$row[0]].Replace($row[2], $row[3])
+  if ($mutant[$row[0]] -ceq $sx2Flat[$row[0]]) { throw "SX2 mutation did not change its site: $($row[1])" }
+  if (Test-SystemOnePins $mutant $allSource) { throw "SX2 mutation survived: $($row[1])" }
+}
+foreach ($trace in @(@('DeciderOk(', 'the old precondition'), @('"decider_dir"', 'the old settings key'), @('model.vision.python', 'the .venv line'), @('"MODOPS_DECIDER_DIR"', 'a fourth retired name'))) {
+  if (Test-SystemOnePins $sx2Flat ($allSource + "`n" + $trace[0])) { throw "SX2 mutation survived: a trace of the decider ($($trace[1]))" }
+}
+'PASS SX2 pins: the launcher is on the System One folder and URL, with deletion mutations'
 if ($PinsOnly) { 'PASS source pins only (compile and runtime tests skipped)'; return }
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw "csc.exe not found at $csc" }

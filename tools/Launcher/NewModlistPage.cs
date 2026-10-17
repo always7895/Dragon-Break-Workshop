@@ -1501,8 +1501,9 @@ namespace SkyrimModOps
                         return;
                     }
                 }
-                // The existing Settings precondition of every observed launch: the vision model folder the script's own sidecar checks use.
-                if (!Settings.DeciderOk(s.DeciderDir)) { Log(Lang.T("qa.needs")); ShowLog(); return; }
+                // The existing Settings precondition of every observed launch: a System One folder with a model and a vision projector (static; whether the sidecar
+                // runs is checked by the script itself, which leaves vision UNAVAILABLE otherwise).
+                if (!Settings.SystemOneOk(s.SystemOneDir)) { Log(Lang.T("qa.needs")); ShowLog(); return; }
                 string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
                 // Every value goes through Quote() (trailing backslashes doubled) because none of QaObserved.Arguments' parts is quoted that way.
                 string args = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + Quote(script) + " -ProfileName " + Quote(profile) +
@@ -1594,8 +1595,8 @@ namespace SkyrimModOps
                     }
                 }
                 // The same Settings precondition the observed launch requires: this action starts the game and its native capture, and the
-                // vision model folder is part of that bounded native session. A missing folder stops here rather than starting a partial run.
-                if (!Settings.DeciderOk(s.DeciderDir)) { Log(Lang.T("qa.needs")); ShowLog(); return; }
+                // System One folder is part of that bounded native session. A missing folder stops here rather than starting a partial run.
+                if (!Settings.SystemOneOk(s.SystemOneDir)) { Log(Lang.T("qa.needs")); ShowLog(); return; }
                 string launcherRoot;
                 if (!TrialFeedbackLauncherRoot(out launcherRoot)) { return; }
                 string sessionId = Guid.NewGuid().ToString("N");   // a fresh id per explicit execute click
@@ -1892,17 +1893,17 @@ namespace SkyrimModOps
         sealed class ObserveToken
         {
             // Immutable, nonsecret, captured at the click: the settings the hand-over may use and the clocks it expires by.
-            public readonly string Mo2Root, GameData, DeciderDir, ToolkitRoot, PythonExe, EvidenceRoot, LauncherRoot, Baseline, Trial, UtcText;
+            public readonly string Mo2Root, GameData, SystemOneDir, SystemOneUrl, ToolkitRoot, PythonExe, EvidenceRoot, LauncherRoot, Baseline, Trial, UtcText;
             public readonly DateTime Utc;
             public readonly UInt64 UptimeMs;
             public NewModlistRun Run;
             public string SessionId = "";
             public ObserveState State = ObserveState.Installing;   // changed only under gate
 
-            public ObserveToken(string mo2Root, string gameData, string deciderDir, string toolkitRoot, string pythonExe, string evidenceRoot,
+            public ObserveToken(string mo2Root, string gameData, string systemOneDir, string systemOneUrl, string toolkitRoot, string pythonExe, string evidenceRoot,
                                 string launcherRoot, string baseline, string trial, DateTime utc, UInt64 uptimeMs)
             {
-                Mo2Root = mo2Root; GameData = gameData; DeciderDir = deciderDir; ToolkitRoot = toolkitRoot; PythonExe = pythonExe; EvidenceRoot = evidenceRoot;
+                Mo2Root = mo2Root; GameData = gameData; SystemOneDir = systemOneDir; SystemOneUrl = systemOneUrl; ToolkitRoot = toolkitRoot; PythonExe = pythonExe; EvidenceRoot = evidenceRoot;
                 LauncherRoot = launcherRoot; Baseline = baseline; Trial = trial; Utc = utc; UptimeMs = uptimeMs; UtcText = OwnerClock.UtcText(utc);
             }
 
@@ -1950,7 +1951,7 @@ namespace SkyrimModOps
                     "The MO2 target and the game Data folder in Settings must be ordinary drive paths. No run was created."));
             if (Places.Root == null) { throw new InvalidOperationException("toolkit: " + Lang.T("notfound")); }
             if (python == null) { throw new InvalidOperationException(Lang.T("check.python") + ": " + Lang.T("notfound")); }
-            if (!Settings.DeciderOk(s.DeciderDir)) { throw new InvalidOperationException(Lang.T("qa.needs")); }
+            if (!Settings.SystemOneOk(s.SystemOneDir)) { throw new InvalidOperationException(Lang.T("qa.needs")); }
             // The profile the installer will create is "<label> -nm-<12 hex>"; its spelling is checked here with a placeholder id and again with the real one.
             if (!TrialLaunchProfileSpelling(trial + " -nm-000000000000"))
                 throw new InvalidOperationException(NewListText("試驗標籤無法組成觀察啟動可用的一般設定檔名稱（<標籤> -nm-<安裝 id>）。未建立任何流程。",
@@ -1966,7 +1967,7 @@ namespace SkyrimModOps
             // The clocks come last: the five minutes run from here, through the installation and every prelaunch step, and are never renewed.
             DateTime utc = OwnerClock.UtcNowMs();
             UInt64 uptime = OwnerClock.UptimeMs();
-            return new ObserveToken(s.Mo2Root, s.GameData, s.DeciderDir, Places.Root, python, Places.Evidence, launcherRoot, baseline, trial, utc, uptime);
+            return new ObserveToken(s.Mo2Root, s.GameData, s.SystemOneDir, s.SystemOneUrl, Places.Root, python, Places.Evidence, launcherRoot, baseline, trial, utc, uptime);
         }
 
         // Every pause, stop, cancel, replacement, resume and restart ends the live authorization; nothing is kept for a later click, and an absent artifact or a
@@ -2057,10 +2058,9 @@ namespace SkyrimModOps
             if (clock != null)
                 return NewListText("初始授權已失效（五分鐘包含安裝與預備步驟）：", "the initial authorization expired (five minutes, including installation and preparation): ") + clock + ".";
             Settings s = Settings.Load();
-            if (s.Invalid || !string.Equals(s.Mo2Root, token.Mo2Root, StringComparison.Ordinal) || !string.Equals(s.GameData, token.GameData, StringComparison.Ordinal) ||
-                !string.Equals(s.DeciderDir, token.DeciderDir, StringComparison.Ordinal))
+            if (ObserveBinding.SettingsChanged(s, token.Mo2Root, token.GameData, token.SystemOneDir, token.SystemOneUrl))
                 return NewListText("設定在這次呼叫期間被更動；不會改用新設定。", "the settings changed during this invocation; they are never followed.");
-            if (!Settings.DeciderOk(token.DeciderDir)) { return Lang.T("qa.needs"); }
+            if (!Settings.SystemOneOk(token.SystemOneDir)) { return Lang.T("qa.needs"); }
             if (Places.Root != token.ToolkitRoot || python != token.PythonExe || !string.Equals(Places.Evidence, token.EvidenceRoot, StringComparison.Ordinal))
                 return NewListText("工具程式、Python 或證據資料夾在這次呼叫期間改變。", "the toolkit, Python or evidence folder changed during this invocation.");
             string launcherRoot;
@@ -2103,10 +2103,7 @@ namespace SkyrimModOps
                 " --initial-owner-utc " + Quote(token.UtcText) + " --initial-owner-tick-ms " + Quote(token.UptimeMs.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (token.LauncherRoot != null) { command += " --launcher-evidence-root " + Quote(token.LauncherRoot); }
             // The captured nonsecret settings, pinned: nothing edited since the click can redirect the child (the usual cleanup removes these names first).
-            Dictionary<string, string> pinned = new Dictionary<string, string> {
-                { "MODOPS_MO2_ROOT", token.Mo2Root }, { "MODOPS_GAME_DATA", token.GameData }, { "MODOPS_DECIDER_DIR", token.DeciderDir },
-                { "MODOPS_FORMAL_SAVES_BASELINE", token.Baseline }
-            };
+            Dictionary<string, string> pinned = ObserveBinding.Pinned(token.Mo2Root, token.GameData, token.SystemOneDir, token.SystemOneUrl, token.Baseline);
             bool reserved;
             lock (gate)
             {
