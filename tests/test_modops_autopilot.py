@@ -7430,6 +7430,10 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "ends the run as HARD_STOP `RUNTIME_ELEVATION_REQUESTED` (row DG7b)", "the PowerShell producer and the manual launch are unchanged",
                 "a `uiAccess` of `true`, an external `<binary>.manifest` file or folder beside the binary, a `RUNASADMIN` or `RUNASHIGHEST` compatibility layer", "by the binary's full path or by its file name in any folder",
                 "or a binary, manifest, registry key or listing that cannot be judged",
+                # SX1: the System-One sidecar is xor 1.2, reached only through the client
+                "SX1 is in source: the System-One sidecar is now xor 1.2", "`tools/system_one_client.py` is the only code that talks to it",
+                "`Invoke-QaLaunch.ps1` leaves `vision: UNAVAILABLE` (and fails a pilot scenario) unless `python tools/system_one_client.py status --require-folder` exits 0",
+                "`modops.py status` reports `system_one` instead of `decider`", "the launcher still shows the old folder setting until SX2", "Next: SX, S5b, S4.",
             ),
             "docs/TRIAL-FEEDBACK.md": (
                 "This describes the manual and legacy paths, which are unchanged", "marked dedicated MO2 instance only", "applies exemption rule v1", "seven (e) incomplete-analysis classes", "`audit_launch_gate`",
@@ -7471,9 +7475,24 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "**Elevation (H2a):** the observed launch refuses a game folder whose `skse64_loader.exe` or `SkyrimSE.exe` asks for administrator rights", "(HARD_STOP `RUNTIME_ELEVATION_REQUESTED`, row DG7b)",
                 "The manual launch and the PowerShell producer are unchanged.", "a `uiAccess` of `true`, an external `<binary>.manifest` beside the binary, a `RUNASADMIN` or `RUNASHIGHEST` layer",
                 "by the binary's full path or its file name in any folder", "a binary, manifest, registry key or folder listing that cannot be judged also refuses",
+                # SX1: the visual judgments use the xor 1.2 sidecar through the client; nothing falls back
+                "System-One sidecar **xor 1.2**", "`python tools/system_one_client.py status --require-folder` exits 0 only when a System-One folder with a `models` folder is configured",
+                "the server is ready, reads images and serves a model from that folder's `models`; it never hashes. Otherwise `vision` stays `UNAVAILABLE` and a pilot scenario fails its verdict", "Nothing falls back to another model or a guess.",
+                "`python tools/system_one_client.py ask --image F --question Q --options a,b`", "`\"advisory\": true`", "`SYSTEM_ONE_UNAVAILABLE` before the game is touched",
+            ),
+            "AGENTS.md": (
+                "use only the standard library and talk to the xor 1.2 sidecar's loopback llama-server through `tools/system_one_client.py`",
+                "**System-One sidecar** xor 1.2 (Qwen3.6-35B-A3B with its vision projector, served by llama.cpp on loopback from",
+                "owner change 2026-10-17, replacing `Mapika/decider-2b-vision`; fallback: Von 1.2; CPU-first, so the game keeps the GPU; one sidecar at a time)",
+                "an optional free local translator (every string still passes the deterministic validator)",
+                "read-only screenshot or log triage for any agent (`python tools/system_one_client.py ask`), which is advice whose claims are checked like Gemini's",
+                "Only `tools/system_one_client.py` talks to it, never through a fallback.",
+                "`MODOPS_LLM_BASE_URL=http://127.0.0.1:30001/v1`, `MODOPS_LLM_MODEL=xor` and `MODOPS_LLM_NO_THINKING=1` (no reasoning block) make it the free local translator",
             ),
         }
         forbidden = {
+            "AGENTS.md": ("run with the decider's own environment", "System-One sidecar** `Mapika/decider-2b-vision`"),
+            ".claude/skills/skyrim-runtime-qa/SKILL.md": ("**decider-2b-vision**", "(decider venv Python)", "decider venv"),
             "docs/AUTOMATION-STATUS.md": ("until S5a-4b it ends HARD_STOP", "that audit predicate is S5a-1 and is not yet in source", "Next: S5a, S3a, S5b, S4.", "Next: S3a, S5b, S4.", "S5 launch enforcement is a future slice",
                                           "SkyrimPrefs.ini is unseeded", "Only the baseline-covered, audit-PASS subset is handled", "remain `SEEDED_UNCHANGED`, checked before and after the launch",
                                           "applied before the launch at row DG8b and after it by the automated assessor with `after_launch=True`, with an exact PowerShell mirror"),

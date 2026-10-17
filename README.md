@@ -32,9 +32,9 @@ Private tooling for the owner's Skyrim Special Edition modlist, run through Mod 
 | `python tools/modops.py snapshot` / `restore` | Copy profile lists, `ModOrganizer.ini` or mod files with a SHA256 manifest; restore only after the copies verify |
 | `python tools/modops.py backup-local` / `restore-local` | Mirror the enabled local and translation mods (the ones no download brings back) to the `backup_dir` of `config/local-settings.json`: incremental, SHA256-verified, pruned to the current set; `--verify` re-hashes it; `restore-local` copies them back into an MO2 instance (a rebuild with `plan-modlist`) |
 | `scripts/runtime/Invoke-QaLaunch.ps1` | One observed game launch: dialogs, SKSE logs, crash logs, pilot scenarios, formal-save check, then `qa-verdict` |
-| `scripts/runtime/qa_pilot.py` | Drive the game from a pre-authored scenario with a local System-One vision model, only after the owner has been idle |
+| `scripts/runtime/qa_pilot.py` | Drive the game from a pre-authored scenario with the xor 1.2 System-One sidecar (`tools/system_one_client.py`), only after the owner has been idle |
 
-Machine folders (MO2 root, game Data, backup folder, decider) come from environment variables or the untracked `config/local-settings.json` (template `config/local-settings.example.json`).
+Machine folders (MO2 root, game Data, backup folder, the xor 1.2 System-One folder and its loopback URL) come from environment variables or the untracked `config/local-settings.json` (template `config/local-settings.example.json`).
 
 Owner decisions (FOMOD answers, keep-disabled mods, preserved config keys, generators, performance baseline, stage order) are data in `config/modops-rules.json`.
 

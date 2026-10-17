@@ -419,6 +419,38 @@ class FrameStatsTests(unittest.TestCase):
             self.assertEqual(discrete["avg_fps"], 60.0)
 
 
+PILOT_CONTEXT = "This is a screenshot from the video game The Elder Scrolls V: Skyrim Special Edition."  # qa_pilot's default context
+
+
+class StubClientError(Exception):
+    """Stands in for the System-One client's SystemOneError in the pilot tests."""
+
+    def __init__(self, code="UNREACHABLE", detail="stub"):
+        self.code, self.detail = code, detail
+        super().__init__(f"{code}: {detail}")
+
+
+def stub_sidecar(client, weights="a" * 64):
+    """What qa_pilot.open_sidecar returns: (client module, client, identity, producer)."""
+    from types import SimpleNamespace
+    identity = {"url": "http://127.0.0.1:1", "model_path": "xor.gguf", "build_info": "b1", "n_ctx": 8192, "media_marker": "<m>",
+                "weights_sha256": weights, "weights_state": "bound" if weights else "no_folder"}
+    return SimpleNamespace(SystemOneError=StubClientError), client, identity, {"name": "modops-xor-client", "config_sha256": "c" * 64}
+
+
+def agreed(option, probability, options=("no", "yes"), image_tokens=200):
+    """A client result in which the forward and the reversed request agree on `option` with the mean `probability`; `answer` keeps the client's 0.75 floor."""
+    rest = (1 - probability) / (len(options) - 1)
+    return {"answer": option if probability >= .75 else "UNSURE", "confidence": probability, "agree": True, "winner": option, "winner_probability": probability,
+            "probabilities": {o: (probability if o == option else rest) for o in options}, "image_tokens": image_tokens}
+
+
+def disagreed(options=("no", "yes"), image_tokens=200):
+    """A client result with no agreed option (a disagreement or a tie)."""
+    return {"answer": "UNSURE", "confidence": 1 / len(options), "agree": False, "winner": None, "winner_probability": None,
+            "probabilities": {o: 1 / len(options) for o in options}, "image_tokens": image_tokens}
+
+
 class OwnedFrameCollectorTests(unittest.TestCase):
     def test_normal_owned_helper_lifecycle_with_local_substitute(self):
         import qa_pilot
@@ -461,29 +493,19 @@ class OwnedFrameCollectorTests(unittest.TestCase):
             frame = mock.Mock(width=1280, height=720)
             frame.info = {"sampled_qpc_s": 1000.0}
             frame.resize.return_value = frame
+            frame.to_png.return_value = b"synthetic-png"
             frame.save.side_effect = lambda path: Path(path).write_bytes(b"synthetic-ready-frame")
-            torch = mock.MagicMock()
-            torch.cuda.is_available.return_value = False
-            torch.softmax.return_value.__getitem__.return_value.tolist.return_value = [.01, .99]
-            model = mock.Mock()
-            model.to.return_value = model.eval.return_value = model
-            model.slot_logits.return_value = [[0, 1]]
-            modules = {"torch": torch, "decider": mock.Mock(),
-                       "decider.infer": SimpleNamespace(Example=mock.Mock(),
-                           Q=lambda text, options, index: SimpleNamespace(text=text, options=options)),
-                       "decider.vision": SimpleNamespace(VisionDecisionModel=mock.Mock(return_value=model)),
-                       "qa_vision": SimpleNamespace(speed_up=lambda value: value)}
+            client = mock.Mock()
+            client.ask.return_value = agreed("yes", .99, image_tokens=220)
+            sidecar = stub_sidecar(client)
             start_owned = qa_pilot.start_owned_capture
             def substitute(argv):
                 proc = start_owned([sys.executable, "-B", "-c", "print('collector substitute PASS')"])
                 self.addCleanup(proc.wait, timeout=10)
                 return proc
             with ExitStack() as stack:
-                stack.enter_context(mock.patch.dict(sys.modules, modules))
-                stack.enter_context(mock.patch.object(sys, "path", sys.path[:]))
-                for name, value in {"start_gate": (True, 601), "bind_target": True, "focus_game": True,
-                                    "capture_target": frame, "require_game_focus": None,
-                                    "configure_cpu_kernels": None}.items():
+                for name, value in {"start_gate": (True, 601), "bind_target": True, "focus_game": True, "last_input_tick": 7,
+                                    "capture_target": frame, "require_game_focus": None, "open_sidecar": sidecar}.items():
                     stack.enter_context(mock.patch.object(qa_pilot, name, return_value=value))
                 stack.enter_context(mock.patch.object(qa_pilot, "user32", mock.Mock()))
                 register = stack.enter_context(mock.patch("atexit.register"))
@@ -493,11 +515,16 @@ class OwnedFrameCollectorTests(unittest.TestCase):
                 start = stack.enter_context(mock.patch.object(qa_pilot, "start_owned_capture", side_effect=substitute))
                 wait = stack.enter_context(mock.patch.object(qa_pilot, "wait_owned_capture", wraps=qa_pilot.wait_owned_capture))
                 with self.assertRaises(SystemExit) as stopped:
-                    qa_pilot.main([str(scenario), "--out", str(tmp / "pilot"), "--model", str(tmp / "unused-model"),
+                    qa_pilot.main([str(scenario), "--out", str(tmp / "pilot"),
                                    "--pid", "123", "--hwnd", "0xABC", "--creation-filetime", "456",
                                    "--frame-capture-config", str(request)])
             self.assertEqual(stopped.exception.code, 0)
             summary = json.loads((tmp / "pilot" / "pilot.json").read_text("utf-8"))
+            # the sidecar: the model name, the producer and the weights are recorded, and every decision carries its milliseconds and image tokens
+            self.assertEqual((summary["model"], summary["producer"], summary["weights_sha256"]), ("xor 1.2", sidecar[3], sidecar[2]["weights_sha256"]))
+            self.assertEqual(summary["sidecar"]["model_path"], "xor.gguf")
+            self.assertEqual((summary["decisions"][0]["image_tokens"], isinstance(summary["decisions"][0]["infer_ms"], int)), (220, True))
+            self.assertEqual(client.ask.call_args.args, (b"synthetic-png", PILOT_CONTEXT + "\n\nworld HUD visible?", ["no", "yes"]))
             capture = summary["frame_capture"]
             self.assertEqual((summary["result"], capture["status"], capture["exit_code"]), ("PASS", "PASS", 0))
             self.assertIn("collector substitute PASS", capture["stdout"])
@@ -518,6 +545,373 @@ class OwnedFrameCollectorTests(unittest.TestCase):
         rules = [{"ask": "world HUD visible?", "yes": ready}]
         self.assertEqual(qa_pilot.action_confidence(rules, [("yes", .94)], ready), .94)
         self.assertIsNone(qa_pilot.pick_action(rules, [("yes", .70)], .75, {}))
+
+
+class PilotSidecarTests(unittest.TestCase):
+    """qa_pilot on the xor 1.2 sidecar (slice SX1): a stubbed client and synthetic frames; no game, no real server."""
+
+    RULES = [{"ask": "hud?", "yes": {"keys": ["Tab"]}}, {"choose": "which?", "options": {"a": {"goto": "x"}, "b": {"goto": "y"}}}]
+
+    def pilot_stack(self, stack, qa_pilot, frame, sidecar, **more):
+        for name, value in {"start_gate": (True, 601), "bind_target": True, "focus_game": True, "capture_target": frame, "require_game_focus": None,
+                            "last_input_tick": 7, "open_sidecar": sidecar, **more}.items():
+            stack.enter_context(mock.patch.object(qa_pilot, name, return_value=value))
+        stack.enter_context(mock.patch.object(qa_pilot, "user32", mock.Mock()))
+        stack.enter_context(mock.patch("atexit.register"))
+
+    def test_every_rule_is_asked_through_the_client_and_unsure_counts_as_no_probability(self):
+        import qa_pilot
+        client = mock.Mock()
+        client.ask.side_effect = [agreed("yes", .9), disagreed(("a", "b"))]
+        answers, entries, error, tokens, milliseconds = qa_pilot.ask_tick(client, StubClientError, b"png", self.RULES, "CTX")
+        self.assertEqual(client.ask.call_args_list, [mock.call(b"png", "CTX\n\nhud?", ["no", "yes"]), mock.call(b"png", "CTX\n\nwhich?", ["a", "b"])])
+        self.assertEqual((answers, error, tokens), ([("yes", .9), ("UNSURE", 0.0)], None, 200))
+        self.assertEqual(entries, [{"q": "hud?", "answer": "yes", "p": .9}, {"q": "which?", "answer": "UNSURE", "p": 0.0}])
+        self.assertIsInstance(milliseconds, int)
+        self.assertEqual(qa_pilot.pick_action(self.RULES, answers, .75, {}), {"keys": ["Tab"]})
+        self.assertIsNone(qa_pilot.pick_action(self.RULES, [("UNSURE", 0.0), ("UNSURE", 0.0)], .75, {}))
+
+    def test_an_agreed_answer_below_the_floor_fires_a_min_p_rule_and_a_disagreement_or_tie_never_does(self):
+        # L1F1: the client calls an agreed 0.70 'no' UNSURE (its 0.75 floor, for the answers document and the gates); the pilot's min_p 0.6 recovery rules still work on it
+        import qa_pilot
+        rules = [{"ask": "hud?", "yes": {"goto": "walk"}, "no": {"keys": ["Tab"], "after": 2, "min_p": 0.6}}]
+        recovery = {"keys": ["Tab"], "after": 2, "min_p": 0.6}
+        streak = {}
+
+        def tick(result):
+            client = mock.Mock()
+            client.ask.return_value = result
+            answers, entries, error, tokens, milliseconds = qa_pilot.ask_tick(client, StubClientError, b"png", rules, "CTX")
+            return answers, entries, qa_pilot.pick_action(rules, answers, 0.75, streak)
+        answers, entries, action = tick(agreed("no", 0.70))
+        self.assertEqual((answers, entries[0]["answer"], entries[0]["p"], action), ([("no", 0.70)], "no", 0.7, None))  # the streak is not due yet
+        self.assertEqual(tick(agreed("no", 0.70))[2], recovery)  # two in a row: due
+        streak.clear()
+        self.assertIsNone(tick(agreed("no", 0.55))[2])  # below the rule's own min_p
+        self.assertIsNone(tick(agreed("no", 0.55))[2])
+        streak.clear()
+        for result in (disagreed(), disagreed(), disagreed()):  # a disagreement or a tie names no option: p 0, never fires
+            answers, entries, action = tick(result)
+            self.assertEqual((answers, entries[0]["answer"], action), ([("UNSURE", 0.0)], "UNSURE", None))
+        # an agreed answer needs a named winner with a number: anything less is unsure
+        for broken in ({"answer": "UNSURE", "agree": True, "winner": None, "winner_probability": 0.7, "image_tokens": 1},
+                       {"answer": "UNSURE", "agree": True, "winner": "no", "winner_probability": None, "image_tokens": 1},
+                       {"answer": "yes", "agree": 1, "winner": "yes", "winner_probability": 0.9, "image_tokens": 1}, {"answer": "yes", "image_tokens": 1},
+                       {"answer": "UNSURE", "agree": False, "winner": "no", "winner_probability": 0.7, "image_tokens": 1}):  # the flag decides, not the fields beside it
+            with self.subTest(broken=broken):
+                self.assertEqual(tick(broken)[0], [("UNSURE", 0.0)])
+
+    def test_a_client_error_ends_the_tick_as_nothing_confident(self):
+        import qa_pilot
+        rules = [{"ask": "one?", "yes": {"keys": ["Tab"]}}, {"ask": "two?", "yes": {"keys": ["Enter"]}}, {"ask": "three?", "yes": {"keys": ["Esc"]}}]
+        client = mock.Mock()
+        client.ask.side_effect = [agreed("yes", .95), StubClientError("LABEL_MASS")]
+        answers, entries, error, tokens, milliseconds = qa_pilot.ask_tick(client, StubClientError, b"png", rules, "CTX")
+        self.assertEqual(error, "LABEL_MASS")
+        self.assertEqual(answers, [("ERROR", 0.0)] * 3)  # the whole tick is unanswered, even the rule that had answered
+        self.assertEqual([(e["answer"], e["p"]) for e in entries], [("yes", .95), ("ERROR", 0.0), ("NOT_ASKED", 0.0)])
+        self.assertEqual(entries[1]["error"], "LABEL_MASS")
+        self.assertEqual(client.ask.call_count, 2)  # the third question is never asked
+        self.assertIsNone(qa_pilot.pick_action(rules, answers, .75, {}))
+        # a rule that could not be answered never lets a later, confident rule fire in its place
+        client = mock.Mock()
+        client.ask.side_effect = [StubClientError("UNREACHABLE")]
+        answers, entries, error, tokens, milliseconds = qa_pilot.ask_tick(client, StubClientError, b"png", rules[:2], "CTX")
+        self.assertEqual((answers, error, tokens, client.ask.call_count), ([("ERROR", 0.0)] * 2, "UNREACHABLE", None, 1))
+        self.assertIsNone(qa_pilot.pick_action(rules[:2], answers, .75, {}))
+        self.assertEqual([e["answer"] for e in entries], ["ERROR", "NOT_ASKED"])
+
+    def test_three_ticks_with_client_errors_end_the_run_without_firing_anything(self):
+        import qa_pilot
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            scenario = tmp / "scenario.json"
+            scenario.write_text(json.dumps({"name": "errors", "start": "world", "timeout_s": 60, "states": {
+                "world": {"rules": [{"ask": "hud?", "yes": {"keys": ["Tab"]}}], "otherwise": {"wait_s": 0}}}}), encoding="utf-8")
+            frame = mock.Mock(width=1280, height=720)
+            frame.info = {"sampled_qpc_s": 1.0}
+            frame.resize.return_value = frame
+            frame.to_png.return_value = b"png"
+            client = mock.Mock()
+            client.ask.side_effect = StubClientError("UNREACHABLE", "gone")
+            actions = mock.Mock()
+            with ExitStack() as stack:
+                self.pilot_stack(stack, qa_pilot, frame, stub_sidecar(client))
+                stack.enter_context(mock.patch.object(qa_pilot, "run_action", actions))
+                with self.assertRaises(SystemExit) as stopped:
+                    qa_pilot.main([str(scenario), "--out", str(tmp / "pilot"), "--pid", "1", "--hwnd", "0x2", "--creation-filetime", "3"])
+            self.assertEqual(stopped.exception.code, 1)
+            summary = json.loads((tmp / "pilot" / "pilot.json").read_text("utf-8"))
+            self.assertEqual((summary["result"], summary["system_one_error"]), ("SYSTEM_ONE_ERROR", "UNREACHABLE on 3 ticks in a row"))
+            self.assertEqual([d["system_one_error"] for d in summary["decisions"]], ["UNREACHABLE"] * 3)
+            self.assertEqual(summary["decisions"][0]["answers"], [{"q": "hud?", "answer": "ERROR", "p": 0.0, "error": "UNREACHABLE"}])
+            self.assertEqual(actions.call_count, 2)  # the two "otherwise" waits; the third error tick ends the run before any action
+            self.assertTrue(all(call.args[0] == {"wait_s": 0} for call in actions.call_args_list))
+
+    def test_a_confident_tick_resets_the_error_count(self):
+        import qa_pilot
+        from contextlib import ExitStack
+        good = agreed("no", .95)
+        acting = agreed("yes", .95)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            scenario = tmp / "scenario.json"
+            scenario.write_text(json.dumps({"name": "flaky", "start": "world", "timeout_s": 60, "states": {
+                "world": {"rules": [{"ask": "hud?", "yes": {"keys": ["Tab"]}, "no": {"done": "PASS"}}], "otherwise": {"wait_s": 0}}}}), encoding="utf-8")
+            frame = mock.Mock(width=1280, height=720)
+            frame.info = {"sampled_qpc_s": 1.0}
+            frame.resize.return_value = frame
+            frame.to_png.return_value = b"png"
+            frame.save.side_effect = lambda path: Path(path).write_bytes(b"frame")
+            client = mock.Mock()
+            # two errors, an answer that acts, one more error, an answer that ends the run: three errors in all, never three in a row
+            client.ask.side_effect = [StubClientError(), StubClientError(), acting, StubClientError(), good]
+            with ExitStack() as stack:
+                self.pilot_stack(stack, qa_pilot, frame, stub_sidecar(client))
+                stack.enter_context(mock.patch.object(qa_pilot, "run_action", mock.Mock()))
+                with self.assertRaises(SystemExit) as stopped:
+                    qa_pilot.main([str(scenario), "--out", str(tmp / "pilot"), "--pid", "1", "--hwnd", "0x2", "--creation-filetime", "3"])
+            self.assertEqual(stopped.exception.code, 0)
+            self.assertEqual(json.loads((tmp / "pilot" / "pilot.json").read_text("utf-8"))["result"], "PASS")
+
+    def test_a_sidecar_that_cannot_be_bound_ends_the_run_before_the_game_is_touched(self):
+        import hashlib
+        import qa_pilot
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            scenario = tmp / "scenario.json"
+            scenario.write_text(json.dumps({"name": "nosidecar", "start": "world", "states": {"world": {"rules": []}}}), encoding="utf-8")
+            with ExitStack() as stack:
+                for name, value in {"start_gate": (True, 601), "bind_target": True, "last_input_tick": 7}.items():
+                    stack.enter_context(mock.patch.object(qa_pilot, name, return_value=value))
+                stack.enter_context(mock.patch.object(qa_pilot, "user32", mock.Mock()))
+                stack.enter_context(mock.patch("atexit.register"))
+                stack.enter_context(mock.patch.object(qa_pilot, "open_sidecar", side_effect=qa_pilot.SidecarUnavailable("UNREACHABLE", "no server")))
+                focus = stack.enter_context(mock.patch.object(qa_pilot, "focus_game", side_effect=AssertionError("the game must not be touched")))
+                capture = stack.enter_context(mock.patch.object(qa_pilot, "capture_target", side_effect=AssertionError("no frame is captured")))
+                with self.assertRaises(SystemExit) as stopped:
+                    qa_pilot.main([str(scenario), "--out", str(tmp / "pilot"), "--pid", "1", "--hwnd", "0x2", "--creation-filetime", "3"])
+            self.assertEqual(stopped.exception.code, 1)
+            summary = json.loads((tmp / "pilot" / "pilot.json").read_text("utf-8"))
+            self.assertEqual((summary["result"], summary["model"], summary["decisions"]), ("SYSTEM_ONE_UNAVAILABLE", "xor 1.2", []))
+            self.assertEqual(summary["system_one_error"], {"code": "UNREACHABLE", "detail": "no server"})
+            self.assertEqual(summary["scenario_sha256"], hashlib.sha256(scenario.read_bytes()).hexdigest())  # the trial reader needs the binding
+            focus.assert_not_called()
+            capture.assert_not_called()
+
+    def test_open_sidecar_binds_the_client_or_says_why_not(self):
+        # SX1 repair 1 (L1F0): a System-One folder is required, so the old no-folder success of this test became a NO_FOLDER refusal and the success got a folder
+        import qa_pilot
+        from system_one_fake import FakeLlama, closed_port_url
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "xor"
+            (folder / "models").mkdir(parents=True)
+            (folder / "models" / "xor.gguf").write_bytes(b"weights")
+            settings = {"MODOPS_LOCAL_SETTINGS": str(Path(tmp) / "none.json")}
+            with FakeLlama(model_path=str(folder / "models" / "xor.gguf")) as fake:
+                with mock.patch.dict(os.environ, dict(settings, MODOPS_SYSTEM_ONE_URL=fake.url, MODOPS_SYSTEM_ONE_DIR=str(folder))):
+                    module, client, identity, producer = qa_pilot.open_sidecar()
+                    self.assertIsInstance(client, module.SystemOneClient)
+                    self.assertEqual((identity["url"], identity["weights_state"], producer["name"]), (fake.url, "bound", "modops-xor-client"))
+                    self.assertRegex(identity["weights_sha256"], r"^[0-9a-f]{64}$")
+                    self.assertNotEqual(identity["weights_sha256"], "0" * 64)
+                served = len(fake.requests)
+                for label, extra in (("no folder", {}), ("no models folder", {"MODOPS_SYSTEM_ONE_DIR": str(Path(tmp) / "empty")})):
+                    with self.subTest(label), mock.patch.dict(os.environ, dict(settings, MODOPS_SYSTEM_ONE_URL=fake.url, **extra)):
+                        if not extra:
+                            os.environ.pop("MODOPS_SYSTEM_ONE_DIR", None)
+                        with self.assertRaises(qa_pilot.SidecarUnavailable) as caught:
+                            qa_pilot.open_sidecar()
+                        self.assertEqual(caught.exception.code, "NO_FOLDER")
+                        self.assertEqual(len(fake.requests), served)  # refused before the server was contacted
+            with mock.patch.dict(os.environ, dict(settings, MODOPS_SYSTEM_ONE_URL=closed_port_url(), MODOPS_SYSTEM_ONE_DIR=str(folder))):
+                with self.assertRaises(qa_pilot.SidecarUnavailable) as caught:
+                    qa_pilot.open_sidecar()
+                self.assertEqual(caught.exception.code, "UNREACHABLE")
+            with mock.patch.object(qa_pilot, "load_client", side_effect=FileNotFoundError("system_one_client.py")):
+                with self.assertRaises(qa_pilot.SidecarUnavailable) as caught:
+                    qa_pilot.open_sidecar()
+                self.assertEqual(caught.exception.code, "SYSTEM_ONE_CLIENT_MISSING")
+
+    def gate_run(self, ticks, idle=999.0, threshold=0.0, order=None):
+        """Run qa_pilot.main up to the gate with a stubbed sidecar; returns (exit code, pilot.json or None, the focus_game mock)."""
+        import qa_pilot
+        from contextlib import ExitStack
+        sequence = iter(ticks)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            scenario = tmp / "scenario.json"
+            scenario.write_text(json.dumps({"name": "gate", "start": "world", "states": {"world": {"rules": []}}}), encoding="utf-8")
+
+            def bind():
+                if order is not None:
+                    order.append("bind")
+                return stub_sidecar(mock.Mock())
+
+            def judge(idle_fn=None, threshold_=None):
+                if order is not None:
+                    order.append("gate")
+                return qa_pilot_real_gate(idle_fn)
+            qa_pilot_real_gate = qa_pilot.start_gate
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(qa_pilot, "IDLE_S", threshold))
+                stack.enter_context(mock.patch.object(qa_pilot, "open_sidecar", side_effect=bind))
+                stack.enter_context(mock.patch.object(qa_pilot, "start_gate", side_effect=judge))
+                stack.enter_context(mock.patch.object(qa_pilot, "bind_target", return_value=True))
+                stack.enter_context(mock.patch.object(qa_pilot, "user32", mock.Mock()))
+                stack.enter_context(mock.patch("atexit.register"))
+                focus = stack.enter_context(mock.patch.object(qa_pilot, "focus_game", return_value=False))
+                with self.assertRaises(SystemExit) as stopped:
+                    qa_pilot.main([str(scenario), "--out", str(tmp / "pilot"), "--pid", "1", "--hwnd", "0x2", "--creation-filetime", "3"],
+                                  idle_fn=lambda: idle, input_fn=lambda: next(sequence))
+            summary_path = tmp / "pilot" / "pilot.json"
+            return stopped.exception.code, (json.loads(summary_path.read_text("utf-8")) if summary_path.exists() else None), focus
+
+    def test_the_owner_gate_is_judged_after_the_sidecar_is_bound(self):
+        # L1F2: binding hashes the whole models folder (minutes); the gate is judged when it has finished, not before
+        order = []
+        code, summary, focus = self.gate_run([100, 100], idle=5.0, threshold=600.0, order=order)
+        self.assertEqual(order, ["bind", "gate"])
+        self.assertEqual((code, summary["result"], summary["input_during_binding"]), (4, "OWNER_ACTIVE", False))
+        focus.assert_not_called()
+
+    def test_input_during_the_binding_refuses_whatever_the_idle_threshold_is(self):
+        # MODOPS_QA_IDLE_S=0 (the later scenarios of a launch): the idle gate passes, and input while the sidecar was being bound still refuses
+        code, summary, focus = self.gate_run([100, 105])
+        self.assertEqual((code, summary["result"], summary["input_during_binding"], summary["seconds"], summary["decisions"]), (4, "OWNER_ACTIVE", True, 0, []))
+        focus.assert_not_called()
+        # re-review 2 (L1F2): MODOPS_QA_IDLE_S=600 (the first pilot of a launch) and an owner who moved the mouse during a long binding and has been idle for
+        # 999 s since: the idle gate passes by itself, and the input during the binding alone refuses
+        code, summary, focus = self.gate_run([100, 105], idle=999.0, threshold=600.0)
+        self.assertEqual((code, summary["result"], summary["input_during_binding"], summary["idle_s"], summary["required_idle_s"], summary["seconds"], summary["decisions"]),
+                         (4, "OWNER_ACTIVE", True, 999.0, 600.0, 0, []))
+        focus.assert_not_called()
+        # the unreadable tick fails closed, before or after the binding
+        for ticks in ([None, None], [None, 100], [100, None]):
+            with self.subTest(ticks=ticks):
+                code, summary, focus = self.gate_run(ticks)
+                self.assertEqual((code, summary["result"], summary["input_during_binding"]), (4, "OWNER_ACTIVE", True))
+                focus.assert_not_called()
+
+    def test_no_input_during_the_binding_and_an_idle_owner_reach_the_game(self):
+        code, summary, focus = self.gate_run([100, 100])
+        self.assertEqual((code, summary), ("Skyrim window not found", None))  # past the gate and the target binding, the stubbed window is not found
+        focus.assert_called_once()
+        # the same with a threshold above 0: an owner idle for 999 s and no input during the binding is not refused
+        code, summary, focus = self.gate_run([100, 100], idle=999.0, threshold=600.0)
+        self.assertEqual((code, summary), ("Skyrim window not found", None))
+        focus.assert_called_once()
+
+    def test_a_dead_sidecar_ends_before_the_gate_even_with_an_active_owner(self):
+        import qa_pilot
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            scenario = tmp / "scenario.json"
+            scenario.write_text(json.dumps({"name": "gate", "start": "world", "states": {"world": {"rules": []}}}), encoding="utf-8")
+            with mock.patch.object(qa_pilot, "open_sidecar", side_effect=qa_pilot.SidecarUnavailable("NO_FOLDER", "none")), \
+                    mock.patch.object(qa_pilot, "last_input_tick", return_value=7), mock.patch.object(qa_pilot, "focus_game", side_effect=AssertionError):
+                with self.assertRaises(SystemExit) as stopped:
+                    qa_pilot.main([str(scenario), "--out", str(tmp / "pilot")], idle_fn=lambda: 1.0)
+            self.assertEqual(stopped.exception.code, 1)
+            self.assertEqual(json.loads((tmp / "pilot" / "pilot.json").read_text("utf-8"))["result"], "SYSTEM_ONE_UNAVAILABLE")
+
+    def test_the_capture_child_hands_its_frame_over_as_raw_rgb(self):
+        import qa_pilot
+        frame = qa_pilot.Frame(3, 2, bytes(range(18)), {"sampled_qpc_s": 2.0})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "f.rgb"
+            qa_pilot.write_raw_frame(path, frame)
+            self.assertEqual(path.read_bytes(), b"MODOPS-RGB1 3 2\n" + bytes(range(18)))
+            back = qa_pilot.read_raw_frame(path)
+            self.assertEqual((back.width, back.height, back.rgb), (3, 2, bytes(range(18))))
+            for name, raw in (("no header", b"junk"), ("short", b"MODOPS-RGB1 3 2\n" + bytes(17)), ("long", b"MODOPS-RGB1 3 2\n" + bytes(19)),
+                              ("zero", b"MODOPS-RGB1 0 2\n"), ("huge", b"MODOPS-RGB1 99999 99999\n" + bytes(10)), ("wrong magic", b"MODOPS-RGB2 3 2\n" + bytes(18)), ("empty", b"")):
+                with self.subTest(name=name):
+                    path.write_bytes(raw)
+                    with self.assertRaises(qa_pilot.FocusLost):
+                        qa_pilot.read_raw_frame(path)
+            with self.assertRaises(qa_pilot.FocusLost):
+                qa_pilot.read_raw_frame(Path(tmp) / "missing.rgb")
+
+
+class SystemOneStatusTests(unittest.TestCase):
+    """modops.py status reports the xor 1.2 sidecar as `system_one` (slice SX1); the old `decider` key is gone."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in ("MODOPS_SYSTEM_ONE_URL", "MODOPS_SYSTEM_ONE_DIR", "MODOPS_LLM_BASE_URL", "HTTP_PROXY", "http_proxy"):
+            os.environ.pop(name, None)
+        os.environ["MODOPS_LOCAL_SETTINGS"] = str(Path(self.tmp.name) / "none.json")
+
+    def test_present_for_a_ready_sidecar_that_reads_images_and_missing_otherwise(self):
+        from system_one_fake import FakeLlama, closed_port_url
+        with FakeLlama() as fake:
+            os.environ["MODOPS_SYSTEM_ONE_URL"] = fake.url
+            self.assertEqual(modops.system_one_state(), "present")
+            fake.health = (503, {"error": "loading"})
+            self.assertEqual(modops.system_one_state(), "missing")
+            fake.health = (200, {"status": "ok"})
+            fake.vision = False
+            self.assertEqual(modops.system_one_state(), "missing")
+            fake.vision = True
+            folder = Path(self.tmp.name) / "xor"  # a configured folder that does not exist: the weights are not hashed by status
+            fake.model_path = str(folder / "models" / "xor.gguf")
+            os.environ["MODOPS_SYSTEM_ONE_DIR"] = str(folder)
+            self.assertEqual(modops.system_one_state(), "present")
+            fake.model_path = str(Path(self.tmp.name) / "elsewhere.gguf")
+            self.assertEqual(modops.system_one_state(), "missing")
+        os.environ.pop("MODOPS_SYSTEM_ONE_DIR")
+        os.environ["MODOPS_SYSTEM_ONE_URL"] = closed_port_url()
+        self.assertEqual(modops.system_one_state(), "missing")
+        os.environ["MODOPS_SYSTEM_ONE_URL"] = "http://example.com:30001"
+        self.assertEqual(modops.system_one_state(), "missing")
+
+    def test_a_missing_or_broken_client_file_is_missing_and_leaves_no_module_behind(self):
+        # L0F5: the bundled copy of the launcher has no tools/system_one_client.py until SX2; status must answer `missing`, not raise
+        from system_one_fake import FakeLlama
+        key = "_modops_bundled_system_one_client"
+        tmp = Path(self.tmp.name)
+        (tmp / "broken_client.py").write_text("def (:\n", encoding="utf-8")
+        (tmp / "client.txt").write_text("not python\n", encoding="utf-8")
+        (tmp / "raises_client.py").write_text("raise RuntimeError('a client that fails while it loads')\n", encoding="utf-8")
+        with FakeLlama() as fake:
+            os.environ["MODOPS_SYSTEM_ONE_URL"] = fake.url  # a ready sidecar is no help without a client
+            for name in ("absent_client.py", "broken_client.py", "client.txt", "raises_client.py"):
+                with self.subTest(name), mock.patch.dict(sys.modules):
+                    sys.modules.pop(key, None)
+                    self.assertEqual(modops.system_one_state(tmp / name), "missing")
+                    self.assertNotIn(key, sys.modules)
+            with mock.patch.dict(sys.modules):  # the real client file, the same sidecar: present
+                sys.modules.pop(key, None)
+                self.assertEqual(modops.system_one_state(ROOT / "tools" / "system_one_client.py"), "present")
+
+    def test_the_status_command_has_a_system_one_key_and_no_decider_key(self):
+        import contextlib
+        import io
+        from system_one_fake import FakeLlama
+        from mo2fixture import fake_tasklist
+        mo2 = make_mo2(self.tmp.name, profiles={"QA": {"modlist": "+A\r\n"}})
+        rules = Path(self.tmp.name) / "rules.json"
+        rules.write_text(json.dumps({"schema": "modops.rules.v1"}), encoding="utf-8")
+        with FakeLlama() as fake:
+            os.environ["MODOPS_SYSTEM_ONE_URL"] = fake.url
+            out = io.StringIO()
+            with fake_tasklist(""), contextlib.redirect_stdout(out):
+                self.assertEqual(run(["--mo2", str(mo2), "--rules", str(rules), "status"]), 0)
+            document = json.loads(out.getvalue())
+            self.assertEqual(document["system_one"], "present")
+            self.assertNotIn("decider", document)
+        os.environ["MODOPS_SYSTEM_ONE_URL"] = "http://127.0.0.1:1"
+        out = io.StringIO()
+        with fake_tasklist(""), contextlib.redirect_stdout(out):
+            run(["--mo2", str(mo2), "--rules", str(rules), "status"])
+        self.assertEqual(json.loads(out.getvalue())["system_one"], "missing")
 
 
 class CrashTriageTests(unittest.TestCase):
@@ -633,12 +1027,14 @@ class PilotIdleGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             scenario = Path(tmp) / "s.json"
             scenario.write_text(json.dumps({"name": "t6-stability", "start": "menu", "states": {}}), encoding="utf-8")
-            with mock.patch.object(qa_pilot, "focus_game", side_effect=AssertionError("must not take the foreground")):
+            # SX1 repair 1 (L1F2): the sidecar is bound before the gate is judged, so this test binds a stubbed sidecar and gives the input ticks
+            with mock.patch.object(qa_pilot, "focus_game", side_effect=AssertionError("must not take the foreground")), \
+                    mock.patch.object(qa_pilot, "open_sidecar", return_value=stub_sidecar(mock.Mock())):
                 with self.assertRaises(SystemExit) as stop:
-                    qa_pilot.main([str(scenario), "--out", str(Path(tmp) / "out")], idle_fn=lambda: 5.0)
+                    qa_pilot.main([str(scenario), "--out", str(Path(tmp) / "out")], idle_fn=lambda: 5.0, input_fn=lambda: 7)
             self.assertEqual(stop.exception.code, 4)
             pilot = json.loads((Path(tmp) / "out" / "pilot.json").read_text(encoding="utf-8"))
-            self.assertEqual((pilot["result"], pilot["scenario"]), ("OWNER_ACTIVE", "t6-stability"))
+            self.assertEqual((pilot["result"], pilot["scenario"], pilot["model"]), ("OWNER_ACTIVE", "t6-stability", "xor 1.2"))
 
     def test_later_scenarios_skip_the_idle_gate(self):
         # A scenario's own SendInput keys reset GetLastInputInfo, so Invoke-QaLaunch checks the gate before the first
@@ -838,7 +1234,7 @@ class LocalSettingsTests(unittest.TestCase):
     def run_py(self, code, settings):
         import subprocess
         env = dict(os.environ, MODOPS_LOCAL_SETTINGS=str(settings), MODOPS_NO_MODEL_CONFIG="1")
-        for name in ("MODOPS_MO2_ROOT", "MODOPS_GAME_DATA", "MODOPS_BACKUP_DIR", "MODOPS_DECIDER_DIR"):
+        for name in ("MODOPS_MO2_ROOT", "MODOPS_GAME_DATA", "MODOPS_BACKUP_DIR", "MODOPS_SYSTEM_ONE_URL", "MODOPS_SYSTEM_ONE_DIR"):
             env.pop(name, None)
         return subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
 

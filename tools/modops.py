@@ -3314,7 +3314,10 @@ def llm_chat(base_url: str, model: str, messages: list, timeout: float, usage: d
     headers = {"Content-Type": "application/json"}
     if os.environ.get("MODOPS_LLM_API_KEY"):
         headers["Authorization"] = "Bearer " + os.environ["MODOPS_LLM_API_KEY"]
-    body = json.dumps({"model": model, "temperature": 0, "messages": messages}).encode("utf-8")
+    request = {"model": model, "temperature": 0, "messages": messages}
+    if os.environ.get("MODOPS_LLM_NO_THINKING") == "1":  # a thinking model (xor 1.2 on its loopback llama-server) answers without a reasoning block
+        request["chat_template_kwargs"] = {"enable_thinking": False}
+    body = json.dumps(request).encode("utf-8")
     req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=body, headers=headers)
     started = time.monotonic()
     usage["requests"] += 1
@@ -29053,12 +29056,29 @@ def cmd_settings_check(args):
     print(f"wrote {target}")
 
 
-def decider_python() -> Path | None:
-    """The System-One sidecar's Python: MODOPS_DECIDER_PYTHON, else <decider_dir>/.venv/Scripts/python.exe, else None."""
-    if os.environ.get("MODOPS_DECIDER_PYTHON"):
-        return Path(os.environ["MODOPS_DECIDER_PYTHON"])
-    root = local_setting("MODOPS_DECIDER_DIR", "decider_dir")
-    return Path(root) / ".venv" / "Scripts" / "python.exe" if isinstance(root, str) else None
+def system_one_state(client_file=None) -> str:
+    """`present` when the System-One sidecar (xor 1.2, a loopback llama-server) is ready and reads images, else `missing`.
+
+    tools/system_one_client.py answers within about 3 seconds per request (MODOPS_SYSTEM_ONE_URL / MODOPS_SYSTEM_ONE_DIR or the local
+    settings choose the sidecar); the weights are not hashed here. Any failure, including a missing or unusable client file (`client_file`
+    names another file for the tests), is `missing`, and a client file that failed to load leaves no module behind."""
+    key = "_modops_bundled_system_one_client"
+    try:
+        import importlib.util
+        module = sys.modules.get(key)
+        if module is None:
+            spec = importlib.util.spec_from_file_location(key, client_file or Path(__file__).resolve().with_name("system_one_client.py"))
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[key] = module
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                sys.modules.pop(key, None)
+                raise
+        module.SystemOneClient(timeout=3.0).identity(hash_weights=False)
+    except Exception:
+        return "missing"
+    return "present"
 
 
 def cmd_status(args):
@@ -29076,9 +29096,8 @@ def cmd_status(args):
         processes = running_tools(tasklist_csv())
     except ModopsError:
         processes = ["UNKNOWN"]
-    decider = decider_python()
     out = {"processes": processes, "lists": lists, "lists_equal": len(lists) == 2 and len({json.dumps(v, sort_keys=True) for v in lists.values()}) == 1,
-           "llm": llm_state(), "decider": "present" if decider and decider.is_file() else "missing"}
+           "llm": llm_state(), "system_one": system_one_state()}
     if cy:
         runtime = next((s for s in cy["stages"] if isinstance(s, dict) and s.get("stage") == "runtime"), {})
         verdict = Path(runtime.get("outputs", {}).get("verdict", "")) if runtime.get("outputs", {}).get("verdict") else None

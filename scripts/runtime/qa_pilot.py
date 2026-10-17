@@ -1,11 +1,15 @@
-"""Drive Skyrim quickly with a System-One vision model and a pre-authored scenario.
+"""Drive Skyrim with the System-One sidecar xor 1.2 and a pre-authored scenario. Standard library only.
 
-    <decider_dir>/.venv/Scripts/python.exe scripts/runtime/qa_pilot.py \\
+    python scripts/runtime/qa_pilot.py \\
         scripts/runtime/scenarios/continue-walk-save.json --pid <game PID> --hwnd <game HWND> \\
         --creation-filetime <exact process creation FILETIME integer> --out <evidence dir>
 
-The scenario is a small state machine written in advance. Each tick the pilot grabs one frame, asks every question of
-the current state in a single forward pass, and runs the action of the first rule answered with enough confidence:
+The sidecar is the owner's loopback llama-server; tools/system_one_client.py is the only code that talks to it. The scenario is a
+small state machine written in advance. Each tick the pilot grabs one frame, asks every question of the current state through the
+client (the server caches the frame's image after the first question), and runs the action of the first rule answered with enough
+confidence. A client error for any question (an unreachable server, a reply that is not an option code, an image the server did
+not read) ends the tick as "nothing confident": every answer of that tick counts as unanswered, so a rule that could not be
+answered never lets a later rule fire in its place, and three such ticks in a row end the run with result SYSTEM_ONE_ERROR.
   {"ask": "<yes/no question>", "yes": <action>, "no": <action>}  fires on a confident "yes" (or "no", when given)
   {"choose": "<question>", "options": {"<option>": <action>}}    runs the chosen option's action
 An action may hold: "keys" (names, or [name, hold_ms]), "chord" [[names], hold_ms], "click" (["left"|"right"|"middle", hold_ms]),
@@ -17,15 +21,20 @@ without ever firing on a frame where the model merely was unsure.
 Nothing confident -> the state's "otherwise" action (default: wait 1 s). A state may cap its ticks (whatever fires) with "max_ticks" and
 "on_max". The whole run stops at "timeout_s" with result TIMEOUT. Every decision is logged with its probabilities.
 The model only picks among these pre-written options; pass/fail still comes from SKSE logs, crash logs and save hashes.
+A sidecar that cannot be bound at the start ends the run with result SYSTEM_ONE_UNAVAILABLE before the game is touched.
 
 The pilot takes the foreground only when the owner has not touched keyboard or mouse for MODOPS_QA_IDLE_S seconds
-(default 600, checked once before starting); otherwise it writes pilot.json with result OWNER_ACTIVE and exits 4.
+(default 600, checked once before starting); otherwise it writes pilot.json with result OWNER_ACTIVE and exits 4. The sidecar is bound
+first (binding hashes the whole models folder and takes minutes), so the gate is judged after it, and any keyboard or mouse input that
+happened while it was being bound is refused the same way (OWNER_ACTIVE, exit 4, whatever MODOPS_QA_IDLE_S is). The weights must be
+bound: without a System-One folder the run ends SYSTEM_ONE_UNAVAILABLE (NO_FOLDER).
 """
 import argparse
 import ctypes
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,7 +43,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from qa_vision import configure_cpu_kernels, decider_model  # noqa: E402  (standard library only at import time)
+from qa_vision import Frame, load_client  # noqa: E402  (the shared standard-library frame and client loader)
 SCAN = {"Esc": 0x01, "Enter": 0x1C, "Tab": 0x0F, "Space": 0x39, "W": 0x11, "A": 0x1E, "S": 0x1F, "D": 0x20,
         "E": 0x12, "R": 0x13, "I": 0x17, "J": 0x24, "M": 0x32, "F5": 0x3F, "F9": 0x43, "Up": 0xC8, "Down": 0xD0,
         "Left": 0xCB, "Right": 0xCD, "LShift": 0x2A, "LAlt": 0x38, "LCtrl": 0x1D, "CapsLock": 0x3A, "C": 0x2E,
@@ -77,12 +86,20 @@ class LASTINPUTINFO(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
 
 
-def owner_idle_seconds():
-    """Seconds since the last keyboard or mouse input in this session (GetLastInputInfo); 0 when it cannot be read."""
+def last_input_tick():
+    """The tick (ms) of the last keyboard or mouse input in this session (GetLastInputInfo); None when it cannot be read."""
     info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
     if not user32.GetLastInputInfo(ctypes.byref(info)):
+        return None
+    return info.dwTime
+
+
+def owner_idle_seconds():
+    """Seconds since the last keyboard or mouse input in this session (GetLastInputInfo); 0 when it cannot be read."""
+    tick = last_input_tick()
+    if tick is None:
         return 0.0
-    return ((kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000
+    return ((kernel32.GetTickCount() - tick) & 0xFFFFFFFF) / 1000
 
 
 def start_gate(idle_fn=None, threshold=None):
@@ -217,7 +234,6 @@ def _print_window_rgb():
     PW_RENDERFULLCONTENT is the same renderer path verified by the PowerShell capture, not a desktop fallback.
     Runs exclusively inside the owned, timed capture child.
     """
-    from PIL import Image
     class Header(ctypes.Structure):
         _fields_ = [("size", wintypes.DWORD), ("width", wintypes.LONG), ("height", wintypes.LONG),
                     ("planes", wintypes.WORD), ("bits", wintypes.WORD), ("compression", wintypes.DWORD),
@@ -268,9 +284,7 @@ def _print_window_rgb():
         if not target_matches() or not user32.GetWindowRect(TARGET_HWND, ctypes.byref(after)) or (
                 after.left, after.top, after.right, after.bottom) != (before.left, before.top, before.right, before.bottom):
             raise FocusLost("TARGET_LOST: window changed during render")
-        frame = Image.frombytes("RGB", (width, height), ctypes.string_at(bits, size), "raw", "BGRX", 0, 1)
-        frame.info["sampled_qpc_s"] = sampled_qpc_s
-        return frame
+        return Frame.from_bgrx(width, height, ctypes.string_at(bits, size), {"sampled_qpc_s": sampled_qpc_s})
     finally:
         if old:
             gdi.SelectObject(dc, old)
@@ -293,20 +307,45 @@ def _capture_target_direct():
         raise FocusLost("TARGET_LOST: bound game process/window changed during capture")
     global LAST_CAPTURE_QPC
     LAST_CAPTURE_QPC = frame.info["sampled_qpc_s"]
-    if frame.width <= 0 or frame.height <= 0 or all(lo == hi for lo, hi in frame.getextrema()):
+    if frame.width <= 0 or frame.height <= 0 or frame.is_uniform():
         return None
     return frame
 
 
 CAPTURE_TIMEOUT = 4
 LAST_CAPTURE_QPC = None
+RAW_FRAME_LIMIT = 256 * 1024 * 1024
+
+
+def write_raw_frame(path, frame):
+    """The capture child's hand-over file: one header line `MODOPS-RGB1 <width> <height>` and the RGB bytes (a temporary file, never evidence)."""
+    with open(path, "wb") as stream:
+        stream.write(f"MODOPS-RGB1 {frame.width} {frame.height}\n".encode("ascii"))
+        stream.write(frame.rgb)
+
+
+def read_raw_frame(path):
+    """The Frame of a hand-over file; FocusLost when it is malformed or its size does not match its header."""
+    try:
+        with open(path, "rb") as stream:
+            head = re.fullmatch(rb"MODOPS-RGB1 ([0-9]{1,5}) ([0-9]{1,5})\n", stream.readline(40))
+            if head is None:
+                raise FocusLost("TARGET_CAPTURE_FAILED: child produced an invalid image")
+            width, height = int(head[1]), int(head[2])
+            size = width * height * 3
+            data = stream.read(size + 1) if 0 < size <= RAW_FRAME_LIMIT else b""
+    except OSError as exc:
+        raise FocusLost(f"TARGET_CAPTURE_FAILED: child image unreadable: {exc.__class__.__name__}") from exc
+    if len(data) != size or size <= 0:
+        raise FocusLost("TARGET_CAPTURE_FAILED: child produced an invalid image")
+    return Frame(width, height, data)
 
 
 def capture_target(timeout=CAPTURE_TIMEOUT):
     """Capture the exact bound HWND in an owned child so synchronous GDI cannot block pilot cleanup."""
     if not target_matches():
         raise FocusLost("TARGET_LOST: bound game process/window is no longer valid")
-    fd, path = tempfile.mkstemp(prefix="modops-qa-capture-", suffix=".png")
+    fd, path = tempfile.mkstemp(prefix="modops-qa-capture-", suffix=".rgb")
     os.close(fd)
     os.unlink(path)
     argv = [sys.executable, str(Path(__file__).resolve()), "--capture-worker", str(TARGET_PID),
@@ -324,11 +363,7 @@ def capture_target(timeout=CAPTURE_TIMEOUT):
         if proc.returncode != 0 or not target_matches() or not os.path.isfile(path):
             detail = proc.stderr.decode("utf-8", "replace")[-1000:]
             raise FocusLost("TARGET_CAPTURE_FAILED: owned window-capture child failed " + detail)
-        from PIL import Image
-        with Image.open(path) as image:
-            frame = image.convert("RGB")
-        if frame.width <= 0 or frame.height <= 0:
-            raise FocusLost("TARGET_CAPTURE_FAILED: child produced an invalid image")
+        frame = read_raw_frame(path)
         frame.info["sampled_qpc_s"] = LAST_CAPTURE_QPC
         return frame
     finally:
@@ -347,7 +382,7 @@ def capture_worker(argv):
         print(json.dumps({"sampled_qpc_s": LAST_CAPTURE_QPC}), flush=True)
         if frame is None:
             return 3
-        frame.save(argv[3], format="PNG")
+        write_raw_frame(argv[3], frame)
         return 0
     except FocusLost as exc:
         print(str(exc), file=sys.stderr)
@@ -512,7 +547,65 @@ def run_action(action, log, record=None):
     log["action"] = {k: v for k, v in action.items()}
 
 
-def main(argv=None, idle_fn=None):
+MODEL_NAME = "xor 1.2"
+MAX_ERROR_TICKS = 3  # ticks in a row with a client error after which the run ends with result SYSTEM_ONE_ERROR
+
+
+class SidecarUnavailable(Exception):
+    """The System-One sidecar could not be bound; `code` and `detail` mirror the client's SystemOneError."""
+
+    def __init__(self, code, detail):
+        self.code, self.detail = code, detail
+        super().__init__(f"{code}: {detail}")
+
+
+def open_sidecar():
+    """(client module, client, identity, producer) of the xor 1.2 sidecar bound to this process (a System-One folder is required and its
+    weights are hashed); SidecarUnavailable (NO_FOLDER without a folder) when it cannot be bound."""
+    try:
+        module = load_client()
+    except (OSError, ImportError, SyntaxError) as exc:
+        raise SidecarUnavailable("SYSTEM_ONE_CLIENT_MISSING", str(exc)) from None
+    try:
+        client = module.SystemOneClient()
+        client.require_folder()  # no folder, no bound weights: the run ends before the game is touched
+        identity = client.identity()
+        return module, client, identity, client.producer()
+    except module.SystemOneError as exc:
+        raise SidecarUnavailable(exc.code, exc.detail) from None
+
+
+def ask_tick(client, error_type, png, rules, context):
+    """(answers, entries, error, image_tokens, infer_ms) for one frame: every rule's question through the client.
+
+    answers holds (option, probability) per rule as pick_action wants it; entries are the log rows. A client error for any rule
+    makes the whole tick "nothing confident": no later rule is asked and every answer is ("ERROR", 0.0), so a rule that could not
+    be answered never lets a later rule fire in its place. When the forward and the reversed request agree on one option (the
+    client's `agree`), the answer is that option with its mean probability, even below the client's 0.75 floor, so a rule's `min_p`
+    (the scenarios use 0.6) and the scenario threshold decide as before; a disagreement or a tie counts as ("UNSURE", 0.0)."""
+    began = time.monotonic()
+    answers, entries, tokens = [], [], None
+    for index, rule in enumerate(rules):
+        text = rule["ask"] if "ask" in rule else rule["choose"]
+        options = ["no", "yes"] if "ask" in rule else list(rule["options"])
+        try:
+            result = client.ask(png, context + "\n\n" + text, options)
+        except error_type as exc:
+            entries.append({"q": text, "answer": "ERROR", "p": 0.0, "error": exc.code})
+            entries += [{"q": r["ask"] if "ask" in r else r["choose"], "answer": "NOT_ASKED", "p": 0.0} for r in rules[index + 1:]]
+            return [("ERROR", 0.0)] * len(rules), entries, exc.code, tokens, int((time.monotonic() - began) * 1000)
+        winner, mean = result.get("winner"), result.get("winner_probability")
+        if result.get("agree") is True and winner is not None and isinstance(mean, (int, float)):
+            option, probability = winner, mean
+        else:
+            option, probability = "UNSURE", 0.0
+        answers.append((option, probability))
+        entries.append({"q": text, "answer": option, "p": round(probability, 3)})
+        tokens = result["image_tokens"]
+    return answers, entries, None, tokens, int((time.monotonic() - began) * 1000)
+
+
+def main(argv=None, idle_fn=None, input_fn=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "--capture-worker":
         return capture_worker(argv[1:])
@@ -522,7 +615,6 @@ def main(argv=None, idle_fn=None):
     ap.add_argument("--pid", type=int, help="required for active runs: game PID supplied by the observed launcher")
     ap.add_argument("--hwnd", type=lambda value: int(value, 0), help="required for active runs: game HWND supplied by the observed launcher")
     ap.add_argument("--creation-filetime", type=int, help="exact Windows process creation FILETIME integer supplied by the observed launcher")
-    ap.add_argument("--model", help="model folder (default MODOPS_DECIDER_VISION or <decider_dir>/model)")
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--save-frames", action="store_true", help="keep every frame, not only the ones where an action fired")
     ap.add_argument("--duration", type=float, help="override the scenario's duration_s")
@@ -530,29 +622,6 @@ def main(argv=None, idle_fn=None):
     args = ap.parse_args(argv)
     sc = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
-    may_start, idle = start_gate(idle_fn)
-    if not may_start:
-        summary = {"scenario": sc["name"], "model": "Mapika/decider-2b-vision", "result": "OWNER_ACTIVE", "idle_s": round(idle, 1),
-                   "required_idle_s": IDLE_S, "seconds": 0, "decisions": []}
-        (out / "pilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
-        print(f"RESULT OWNER_ACTIVE: last input {idle:.0f} s ago, {IDLE_S:.0f} s needed; the game was not touched")
-        sys.exit(4)
-    if args.pid is None or args.hwnd is None or args.creation_filetime is None:
-        sys.exit("TARGET_UNAVAILABLE: active runs require observed launcher PID, HWND and creation FILETIME")
-    if not bind_target(args.pid, args.hwnd, args.creation_filetime):
-        sys.exit("TARGET_UNAVAILABLE: supplied PID/HWND/creation FILETIME do not identify the observed live game")
-    import atexit
-    atexit.register(close_target)
-    user32.SetProcessDPIAware()  # preserve native target-window dimensions
-
-    import torch
-    args.model = args.model or decider_model()
-    device = "cuda" if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 5 * 2**30 else "cpu"
-    configure_cpu_kernels(device)
-    sys.path.insert(0, args.model)
-    from decider.infer import Example, Q
-    from decider.vision import VisionDecisionModel
-
     frame_config = json.loads(Path(args.frame_capture_config).read_text(encoding="utf-8-sig")) if args.frame_capture_config else None
     scenario_hash = hashlib.sha256(Path(args.scenario).read_bytes()).hexdigest()
     if frame_config and frame_config["scenario_sha256"] != scenario_hash:
@@ -563,13 +632,42 @@ def main(argv=None, idle_fn=None):
         raise ValueError("requested frame capture requires an explicit frames_ready action in this scenario")
     if args.duration:
         sc["duration_s"] = args.duration
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from qa_vision import speed_up
-    model = speed_up(VisionDecisionModel(args.model, grad_ckpt=False).to(device).eval())
+    # The sidecar is bound first: binding hashes the whole models folder and takes minutes, so the owner-idle gate below is judged after it,
+    # and any keyboard or mouse input during the binding refuses too (the tick of the last input is compared with one taken just before).
+    last_input = input_fn or last_input_tick
+    input_before = last_input()
+    try:  # nothing of the game is touched until the sidecar is bound and the scenario clock has not started
+        module, client, identity, producer = open_sidecar()
+    except SidecarUnavailable as exc:
+        summary = {"scenario": sc["name"], "scenario_sha256": scenario_hash, "model": MODEL_NAME, "result": "SYSTEM_ONE_UNAVAILABLE",
+                   "system_one_error": {"code": exc.code, "detail": exc.detail}, "seconds": 0, "decisions": []}
+        (out / "pilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"RESULT SYSTEM_ONE_UNAVAILABLE: {exc.code}: {exc.detail}; the game was not touched")
+        sys.exit(1)
+    input_after = last_input()
+    may_start, idle = start_gate(idle_fn)
+    typed = input_before is None or input_after is None or input_after != input_before  # an unreadable tick fails closed
+    if not may_start or typed:
+        summary = {"scenario": sc["name"], "model": MODEL_NAME, "result": "OWNER_ACTIVE", "idle_s": round(idle, 1),
+                   "required_idle_s": IDLE_S, "input_during_binding": typed, "seconds": 0, "decisions": []}
+        (out / "pilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+        if typed:
+            print("RESULT OWNER_ACTIVE: keyboard or mouse input while the sidecar was being bound; the game was not touched")
+        else:
+            print(f"RESULT OWNER_ACTIVE: last input {idle:.0f} s ago, {IDLE_S:.0f} s needed; the game was not touched")
+        sys.exit(4)
+    if args.pid is None or args.hwnd is None or args.creation_filetime is None:
+        sys.exit("TARGET_UNAVAILABLE: active runs require observed launcher PID, HWND and creation FILETIME")
+    if not bind_target(args.pid, args.hwnd, args.creation_filetime):
+        sys.exit("TARGET_UNAVAILABLE: supplied PID/HWND/creation FILETIME do not identify the observed live game")
+    import atexit
+    atexit.register(close_target)
+    user32.SetProcessDPIAware()  # preserve native target-window dimensions
     context = sc.get("context", "This is a screenshot from the video game The Elder Scrolls V: Skyrim Special Edition.")
     threshold = sc.get("min_confidence", 0.75)
     state, ticks, result, decisions, streak = sc["start"], 0, "TIMEOUT", [], {}
-    capture_error = None
+    capture_error = system_one_error = None
+    error_ticks = 0
     frame_capture = {"requested": bool(frame_config), "status": "NOT_STARTED" if frame_config else "NOT_REQUESTED"}
     frame_process = None
     observations = []
@@ -583,7 +681,6 @@ def main(argv=None, idle_fn=None):
     last_usable = None
     while time.time() - started < sc.get("timeout_s", 300):
         st = sc["states"][state]
-        t0 = time.time()
         try:
             require_game_focus()  # also keeps screenshots from capturing the owner's desktop
         except FocusLost:
@@ -630,17 +727,18 @@ def main(argv=None, idle_fn=None):
             last_usable = None
         ticks += 1
         small = frame.resize((args.width, round(frame.height * args.width / frame.width)))
-        qs = [Q(r["ask"], ["no", "yes"], 0) if "ask" in r else Q(r["choose"], list(r["options"]), 0) for r in st["rules"]]
-        with torch.no_grad():
-            logits = model.slot_logits(model.prepare([(small, Example(st.get("context", context), qs))]))
+        answers, entries, tick_error, image_tokens, infer_ms = ask_tick(client, module.SystemOneError, small.to_png(), st["rules"], st.get("context", context))
         log = {"t": round(time.time() - started, 1), "sampled_qpc_s": sampled_qpc_s, "state": state,
-               "infer_ms": int((time.time() - t0) * 1000), "answers": []}
-        answers = []
-        for q, lg in zip(qs, logits):
-            probs = torch.softmax(lg, -1)[:len(q.options)].tolist()
-            best = max(range(len(probs)), key=probs.__getitem__)
-            log["answers"].append({"q": q.text, "answer": q.options[best], "p": round(probs[best], 3)})
-            answers.append((q.options[best], probs[best]))
+               "infer_ms": infer_ms, "image_tokens": image_tokens, "answers": entries}
+        if tick_error:
+            log["system_one_error"] = tick_error
+            error_ticks += 1
+        else:
+            error_ticks = 0
+        if error_ticks >= MAX_ERROR_TICKS:  # the sidecar is not answering: do not keep pressing the otherwise action blind
+            decisions.append(log)
+            result, system_one_error = "SYSTEM_ONE_ERROR", f"{tick_error} on {error_ticks} ticks in a row"
+            break
         supporting = next((dict(answer, p=p) for answer, (option, p) in zip(log["answers"], answers)
                            if answer["q"] in ready_questions and option == "yes" and p >= threshold), None)
         # Qualify only the existing readiness question's confident affirmative, never mere nonblank pixels.
@@ -764,14 +862,15 @@ def main(argv=None, idle_fn=None):
     frame_capture.update(observation={"clock": "windows-qpc-seconds", "samples": observations,
                                       "scene_basis": "scenario/operator provenance; not independently classified"})
     summary = {"scenario": sc["name"], "scenario_sha256": scenario_hash, "confidence_threshold": threshold,
-               "model": "Mapika/decider-2b-vision", "device": device, "result": result,
-               "capture_error": capture_error, "frame_capture": frame_capture,
+               "model": MODEL_NAME, "producer": producer, "weights_sha256": identity["weights_sha256"], "weights_state": identity["weights_state"],
+               "sidecar": {k: identity[k] for k in ("url", "model_path", "build_info", "n_ctx")}, "result": result,
+               "system_one_error": system_one_error, "capture_error": capture_error, "frame_capture": frame_capture,
                "seconds": round(time.time() - started, 1), "decisions": decisions}
     (out / "pilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
     if frame_process is not None:
         import atexit
         atexit.unregister(join_owned_capture)
-    print(f"RESULT {result} in {summary['seconds']} s, {len(decisions)} ticks on {device}")
+    print(f"RESULT {result} in {summary['seconds']} s, {len(decisions)} ticks on {MODEL_NAME}")
     sys.exit(0 if result == "PASS" else 1)
 
 

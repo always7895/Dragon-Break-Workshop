@@ -1,7 +1,8 @@
 {
- "_comment": "Copy to config/local-settings.json (untracked) and fill in this machine's folders. An environment variable wins over each key: MODOPS_MO2_ROOT, MODOPS_GAME_DATA, MODOPS_BACKUP_DIR, MODOPS_DECIDER_DIR.",
+ "_comment": "Copy to config/local-settings.json (untracked) and fill in this machine's folders. An environment variable wins over each key: MODOPS_MO2_ROOT, MODOPS_GAME_DATA, MODOPS_BACKUP_DIR, MODOPS_SYSTEM_ONE_URL, MODOPS_SYSTEM_ONE_DIR.",
  "mo2_root": "folder that holds ModOrganizer.exe (a portable instance)",
  "game_data": "the game's Data folder (Skyrim Special Edition/Data)",
  "backup_dir": "a folder outside MO2 and this repository for backup-local",
- "decider_dir": "optional: the System-One decider-2b-vision folder (with .venv and model) for runtime QA"
+ "system_one_url": "optional: the System-One sidecar (xor 1.2, a llama-server) as http://127.0.0.1:<port>, default http://127.0.0.1:30001; loopback only",
+ "system_one_dir": "optional: the sidecar folder (with its models folder) for runtime QA; its models are hashed and the server's model must lie inside"
 }

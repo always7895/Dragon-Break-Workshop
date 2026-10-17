@@ -1138,7 +1138,7 @@ function Test-QaTrialSafeName([string]$Name) {
 function Get-QaTrialToolkitHashes([string]$Checkout) {
   $required = @('modops.py', 'nexus_mcp.py', 'semantic_patch.py', 'candidate_sources.py', 'candidate_research.py', 'candidate_review.py', 'trial_localization.py', 'artifact_intake.py',
     'localization_binary.py', 'localization_inline.py', 'localization_inline_intent.py', 'generation_native.py', 'generation_output.py', 'generation_execution.py', 'generation_package.py',
-    'native_admission.py', 'native_archive.py', 'native_intent.py', 'admission_continuation.py', 'font_coverage.py')
+    'native_admission.py', 'native_archive.py', 'native_intent.py', 'admission_continuation.py', 'font_coverage.py', 'system_one_client.py', 'system_one.py')
   $folders = @($Checkout, (Join-Path $Checkout 'tools'), (Join-Path $Checkout 'scripts\runtime'), (Join-Path $Checkout 'scripts\development'))
   foreach ($folder in $folders) {
     if (-not [IO.Directory]::Exists($folder)) { throw "the toolkit folder is missing: $folder" }
@@ -1664,11 +1664,21 @@ foreach ($existing in @($resultPath,$verdictPath,$launchRecord,"$launchRecord.ga
 $skse = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'My Games\Skyrim Special Edition\SKSE'
 $python = if ($env:MODOPS_PYTHON) { $env:MODOPS_PYTHON } else { 'python' }
 $modops = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\tools\modops.py'))
-# The sidecar's Python; a path that does not exist when nothing is configured, so the checks below fail closed.
-$deciderPython = $env:MODOPS_DECIDER_PYTHON
-if (-not $deciderPython) {
-  $deciderDir = Get-ModOpsSetting 'MODOPS_DECIDER_DIR' 'decider_dir'
-  $deciderPython = if ($deciderDir) { Join-Path $deciderDir '.venv\Scripts\python.exe' } else { Join-Path $OutDir 'decider-not-configured' }
+# The System-One sidecar is xor 1.2, the owner's loopback llama-server; tools/system_one_client.py is the only code that talks to it, and
+# qa_pilot.py and qa_vision.py run with the toolkit's Python ($python) like modops.py. MODOPS_SYSTEM_ONE_URL / MODOPS_SYSTEM_ONE_DIR (or
+# system_one_url / system_one_dir in the local settings) reach those children through the environment. The sidecar is ready only when
+# `system_one_client.py status --require-folder` exits 0 (a System-One folder with a models folder is configured, the server is ready,
+# reads images and serves a model inside that folder; nothing is hashed here); otherwise a pilot scenario is skipped (its missing
+# pilot.json fails the verdict) and vision stays UNAVAILABLE, as it did when the sidecar's folder was not configured.
+$systemOneClient = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\tools\system_one_client.py'))
+foreach ($pair in @(@('MODOPS_SYSTEM_ONE_URL', 'system_one_url'), @('MODOPS_SYSTEM_ONE_DIR', 'system_one_dir'))) {
+  $setting = Get-ModOpsSetting $pair[0] $pair[1]
+  if ($setting) { [Environment]::SetEnvironmentVariable($pair[0], [string]$setting, 'Process') }
+}
+$systemOneReady = $false
+if (($Pilot.Count -gt 0 -or -not $NoVision) -and [IO.File]::Exists($systemOneClient)) {
+  try { $systemOneReady = ((Invoke-QaRecordedNative -Name 'system-one-status' -FilePath $python -NativeArgs @('-B', $systemOneClient, 'status', '--require-folder') -TimeoutSec 60).ExitCode -eq 0) }
+  catch { $systemOneReady = $false }
 }
 $profileDir = Join-Path $script:Mo2Root "profiles\$ProfileName"
 if (-not (Test-QaLocalSaves $profileDir)) { throw "the QA profile $ProfileName does not use local saves (settings.ini [General] LocalSaves=true); its saves would go where formal saves live" }
@@ -1785,7 +1795,7 @@ $phase = 'pilots'
     foreach ($scenario in $Pilot) {
       $pilotDir = Join-Path $OutDir ('pilot-' + [IO.Path]::GetFileNameWithoutExtension($scenario))
       $pilotFiles += (Join-Path $pilotDir 'pilot.json')
-      if (-not (Test-Path -LiteralPath $deciderPython)) { continue }  # a missing pilot.json fails the verdict
+      if (-not $systemOneReady) { continue }  # a missing pilot.json fails the verdict
       if ($gameWindow -ne [IntPtr]::Zero) { $result.hwnd = '0x{0:X}' -f $gameWindow.ToInt64() }
       $extraPilotArgs = @()
       if ($AutoFrames -and [IO.Path]::GetFileName($scenario) -eq [IO.Path]::GetFileName($FramePilot)) {
@@ -1801,7 +1811,10 @@ $phase = 'pilots'
       $pilotArgs = @('-B',(Join-Path $PSScriptRoot 'qa_pilot.py'),$scenario,'--pid',[string]$game.Id,'--hwnd',('0x{0:X}' -f $gameWindow.ToInt64()),'--creation-filetime',[string]$result.creation_filetime,'--out',$pilotDir) + $extraPilotArgs
       $pilotExit = $null
       try {
-        $native = Invoke-QaRecordedNative -Name ('pilot-' + $pilotFiles.Count) -FilePath $deciderPython -NativeArgs $pilotArgs -TimeoutSec 1800
+        # 1800 s is the most Invoke-BoundedNative allows (ValidateRange 1..1800). The pilot binds the sidecar first (it hashes the whole models folder once), then runs
+        # its scenario for at most timeout_s (1200 s for t6-stability, 240 to 300 s for the others) and finishes the tick in flight (a CPU request is bounded at 300 s by
+        # the client): a t6 run fits when the bind and that tick take under 600 s together. The scenario timeouts were set for a GPU model; they are measured again at runtime.
+        $native = Invoke-QaRecordedNative -Name ('pilot-' + $pilotFiles.Count) -FilePath $python -NativeArgs $pilotArgs -TimeoutSec 1800
         $pilotExit = $native.ExitCode
         [IO.File]::WriteAllText("$pilotDir.log",($native.Stdout + $native.Stderr),[Text.UTF8Encoding]::new($false))
       } catch {
@@ -1902,18 +1915,45 @@ try {
   $visionShots = @($result.screenshots | Where-Object { $_ -match 'screen-(\d+)s\.png$' -and [int]$Matches[1] -ge 20 })
   if ($result.keep_running -or $result.lifecycle_errors.Count -or $result.remaining.Count) {
     $result.vision = 'LIFECYCLE_INCOMPLETE'
-  } elseif ($NoVision -or -not (Test-Path -LiteralPath $deciderPython)) {
+  } elseif ($NoVision -or -not $systemOneReady) {
     $result.vision = 'UNAVAILABLE'
   } elseif (-not $visionShots.Count) {
     $result.vision = 'NO_FRAMES'
   } else {
     $visionJson = Join-Path $OutDir 'vision.json'
+    $visionMeta = "$visionJson.meta.json"
     $visionArgs = @('-B',(Join-Path $PSScriptRoot 'qa_vision.py')) + $visionShots + @('--json',$visionJson)
-    $visionRun = Invoke-QaRecordedNative -Name 'vision' -FilePath $deciderPython -NativeArgs $visionArgs -TimeoutSec 300
-    if ($visionRun.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $visionJson)) { throw 'decider-2b-vision did not produce a successful result' }
+    # The bound is frames x questions x seconds per request on the CPU sidecar: 720 s per frame = 300 s for the first request (the client's own bound; the
+    # image is prefilled once) + 7 further requests (4 questions x 2 requests, each forward and reversed) x 60 s with the image cached, plus 900 s to bind
+    # the sidecar (it hashes the whole models folder) and to start. Invoke-BoundedNative allows at most 1800 s (ValidateRange 1..1800), so the bound is capped there:
+    # it covers one frame in that worst case; how many frames fit at the real CPU speed is unmeasured until the runtime calibration (F-sx1-cpu-calibration), and a run
+    # that needs longer ends as vision FAILED (fail closed), never as a guess.
+    $visionTimeout = [Math]::Min(1800, 900 + 720 * $visionShots.Count)
+    $visionRun = Invoke-QaRecordedNative -Name 'vision' -FilePath $python -NativeArgs $visionArgs -TimeoutSec $visionTimeout
+    if ($visionRun.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $visionJson) -or -not (Test-Path -LiteralPath $visionMeta)) { throw 'the xor 1.2 System-One sidecar did not produce a successful vision result' }
+    # The answers document (modops.system-one-answers.v1) holds one row per frame hash; the meta file names every image, so each image gets its row by hash.
     $vision = Get-Content -LiteralPath $visionJson -Raw -Encoding utf8 | ConvertFrom-Json
-    $result.vision = @($vision.results | ForEach-Object { [ordered]@{ image = $_.image; health_bar = $_.health_bar.answer; compass = $_.compass.answer; menu_list = $_.menu_list.answer; white_textures = $_.white_textures.answer } })
-    $result.white_textures_seen = @($vision.results | Where-Object { $_.white_textures.answer -ne 'no' }).Count
+    $visionFrames = @((Get-Content -LiteralPath $visionMeta -Raw -Encoding utf8 | ConvertFrom-Json).frames)
+    # Fail closed on anything but a clean join: the meta file must name exactly the screenshots passed, in order, and the document must hold one row per frame hash.
+    if ($visionFrames.Count -ne $visionShots.Count) { throw "the System-One meta file names $($visionFrames.Count) frames for $($visionShots.Count) screenshots" }
+    for ($visionIndex = 0; $visionIndex -lt $visionShots.Count; $visionIndex++) {
+      $visionName = [IO.Path]::GetFileName([string]$visionShots[$visionIndex])
+      if (-not [string]::Equals([string]$visionFrames[$visionIndex].image, $visionName, [StringComparison]::Ordinal)) { throw "the System-One meta file names frame $visionIndex as $($visionFrames[$visionIndex].image), not $visionName" }
+    }
+    $answersByFrame = @{}
+    foreach ($row in @($vision.results)) {
+      $visionKey = [string]$row.sha256
+      if ($answersByFrame.ContainsKey($visionKey)) { throw 'the System-One answers document holds two rows for one frame hash' }
+      $answersByFrame[$visionKey] = $row.answers
+    }
+    $visionRows = @()
+    foreach ($frame in $visionFrames) {
+      $answers = $answersByFrame[[string]$frame.sha256]
+      if ($null -eq $answers) { throw "the xor 1.2 System-One sidecar gave no answers for $($frame.image)" }
+      $visionRows += [ordered]@{ image = [string]$frame.image; health_bar = $answers.health_bar.answer; compass = $answers.compass.answer; menu_list = $answers.menu_list.answer; white_textures = $answers.white_textures.answer }
+    }
+    $result.vision = $visionRows
+    $result.white_textures_seen = @($visionRows | Where-Object { $_.white_textures -ne 'no' }).Count
   }
 } catch { $result.lifecycle_errors += "vision: $($_.Exception.Message)"; $result.vision = 'FAILED' }
 $result.finished = (Get-Date).ToUniversalTime().ToString('o')

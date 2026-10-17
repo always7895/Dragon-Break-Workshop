@@ -784,6 +784,25 @@ class TranslateTests(unittest.TestCase):
         usage = json.loads(next(f for f in stage["findings"] if f["code"] == "LLM_USAGE")["detail"])
         self.assertEqual((usage["requests"], usage["prompt_tokens"], usage["completion_tokens"], usage["cost_usd"]), (1, 10, 5, 0))
 
+    def test_thinking_is_switched_off_only_with_the_flag(self):
+        # SX1: the xor 1.2 sidecar's llama-server serves /v1/chat/completions on loopback; MODOPS_LLM_NO_THINKING=1 keeps its reasoning block out of the answer
+        for value, expected in ((None, False), ("1", True), ("0", False), ("true", False), ("", False), (" 1", False)):
+            with self.subTest(flag=value):
+                for name in ("translated.jsonl", "translated.remaining.jsonl", "stage.json"):
+                    (self.tmp / name).unlink(missing_ok=True)
+                Stub.replies, Stub.seen = [self.answers("拿取 %d 件物品", "開啟")], []
+                with mock.patch.dict(modops.os.environ, {"MODOPS_LLM_NO_THINKING": value or ""}):
+                    if value is None:
+                        modops.os.environ.pop("MODOPS_LLM_NO_THINKING")
+                    code, stage = self.translate()
+                self.assertEqual(code, 0)
+                path, body = Stub.seen[0]
+                self.assertEqual((path, body["model"], body["temperature"]), ("/v1/chat/completions", "local-model", 0))
+                if expected:
+                    self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+                else:
+                    self.assertNotIn("chat_template_kwargs", body)
+
     def test_packed_fields_pass_through_success_retry_remaining_and_untranslatable(self):
         binding = {"origin": "packed", "archive": {"mod": "Packed", "rel": "Foo.bsa", "bytes": 100, "sha256": "a" * 64},
                    "member": TR}

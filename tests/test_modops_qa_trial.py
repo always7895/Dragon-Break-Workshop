@@ -35,7 +35,7 @@ HEX = "0123456789abcdef"
 TOOLKIT_NAMES = ("modops.py", "nexus_mcp.py", "semantic_patch.py", "candidate_sources.py", "candidate_research.py", "candidate_review.py",
                  "trial_localization.py", "artifact_intake.py", "localization_binary.py", "localization_inline.py", "localization_inline_intent.py",
                  "generation_native.py", "generation_output.py", "generation_execution.py", "generation_package.py", "native_admission.py",
-                 "native_archive.py", "native_intent.py", "admission_continuation.py", "font_coverage.py")
+                 "native_archive.py", "native_intent.py", "admission_continuation.py", "font_coverage.py", "system_one_client.py", "system_one.py")
 SEVEN = ("AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", "AUDIT_RECORD_ORDER_UNQUALIFIED", "AUDIT_RECORD_ORIGIN_GAPS", "AUDIT_RECORDS_NOT_ANALYSED",
          "AUDIT_CONTAINERS_NOT_PARSED", "AUDIT_CONTAINER_ORDER_UNQUALIFIED", "AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED")
 
@@ -895,6 +895,10 @@ def refusal_scenarios(base):
                                                                                 "files": [{"path": str(w.saves_root / "a.ess"), "sha256": sha(b"formal save")}]})))
     add("path outdir not fresh", lambda w: w.put(w.out / "stale.txt", b"x"))
     add("path baseline root relative", lambda w: w.put(w.baseline, json.dumps({"roots": ["relative"], "count": 0, "files": []})))
+    # C1 (SX1 repair 1): the toolkit binding requires the System-One client and the calibration module it loads; a checkout without one is not an early start
+    add("path toolkit file missing: system_one_client.py", lambda w: (w.checkout / "tools/system_one_client.py").unlink())
+    add("path toolkit file missing: system_one.py", lambda w: (w.checkout / "tools/system_one.py").unlink())
+    add("path toolkit file missing: font_coverage.py", lambda w: (w.checkout / "tools/font_coverage.py").unlink())  # the check itself: an older name is still required
     return items
 
 

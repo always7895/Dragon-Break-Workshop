@@ -3,7 +3,7 @@
     python scripts/runtime/qa_keys.py --pid <game PID> --hwnd <game HWND> --creation-filetime <exact process creation FILETIME integer> --out shot.png I wait:2 Esc "W:1500" click:left
 Tokens: key names from qa_pilot.SCAN (optionally NAME:hold_ms), wait:<seconds>, click:left|right[:hold_ms],
 mouse:<dx>,<dy>, console (toggle the ~ console), "type:<text>" (letters, digits, space, dot, underscore).
-Example for disposable QA saves only: console "type:coc riverwood" Enter wait:20 console Runs with any Python that has Pillow (the decider venv has it).
+Example for disposable QA saves only: console "type:coc riverwood" Enter wait:20 console Runs with the toolkit's Python (standard library only; the frame comes from qa_pilot).
 """
 import argparse
 import sys
