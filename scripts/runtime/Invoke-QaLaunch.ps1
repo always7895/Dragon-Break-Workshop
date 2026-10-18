@@ -17,7 +17,7 @@ param(
   [switch]$AutoFrames,
   [string]$FramePilot = 't6-stability.json',
   [ValidateRange(60,900)][int]$FrameSeconds = 180,
-  [string]$PresentMon = 'E:\Modding\Skyrim\Tools\PresentMon\PresentMon-2.6.0-x64.exe',
+  [string]$PresentMon,
   [string]$PresentMonSha256 = 'b2a706bc6ad475749e3b7e3409263aa1e6906d45bdcf993f6dbc0f660188f1af',
   [switch]$KeepRunning,
   [switch]$NoVision,
@@ -78,7 +78,6 @@ if ($AutoFrames) {
   if ($Frames) { throw '-AutoFrames cannot be combined with manual -Frames' }
   $matchingPilot = @($Pilot | Where-Object { [IO.Path]::GetFileName($_) -eq [IO.Path]::GetFileName($FramePilot) })
   if ($matchingPilot.Count -ne 1) { throw "-AutoFrames requires exactly one -Pilot matching -FramePilot $FramePilot" }
-  if ((Get-FileHash -LiteralPath $PresentMon -Algorithm SHA256).Hash.ToLowerInvariant() -ne $PresentMonSha256.ToLowerInvariant()) { throw 'pinned PresentMon SHA256 mismatch' }
 }
 # Idle threshold for the pre-launch gate below: qa_pilot's variable and default; anything but a finite number >= 0 stops here
 # (review 2026-09-27: NaN compared false with 0 and skipped the gate).
@@ -93,6 +92,13 @@ if ($env:MODOPS_QA_IDLE_S -and -not $automated) {
 }
 if (-not $FormalSavesBaseline) { throw 'pass -FormalSavesBaseline or set MODOPS_FORMAL_SAVES_BASELINE: the formal-save check is mandatory' }
 . (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
+if ($AutoFrames) {
+  # The PresentMon binary is a machine path and has no default in this file: -PresentMon, else MODOPS_PRESENTMON, else "presentmon" in
+  # config/local-settings.json (untracked). Nothing configured stops here, before the game starts; the SHA256 pin is checked as before.
+  if (-not $PresentMon) { $PresentMon = Get-ModOpsSetting 'MODOPS_PRESENTMON' 'presentmon' }
+  if (-not $PresentMon) { throw 'PRESENTMON_NOT_CONFIGURED: -AutoFrames needs -PresentMon, MODOPS_PRESENTMON or "presentmon" in config/local-settings.json' }
+  if ((Get-FileHash -LiteralPath $PresentMon -Algorithm SHA256).Hash.ToLowerInvariant() -ne $PresentMonSha256.ToLowerInvariant()) { throw 'pinned PresentMon SHA256 mismatch' }
+}
 # Owned orchestration (tools/trial_qa_native.py): an internal inherited contract that is ABSENT in every legacy launch. With all
 # three variables absent nothing below changes this script's behavior. A partial, malformed or unverifiable contract refuses
 # here, before the trial binding, the output folder or any game action. It needs -TrialReceipt (never a legacy unbound launch),
@@ -998,7 +1004,7 @@ function Get-QaTrialDriveDevice([string]$Letter, [string]$What) {
   } else { $script:QaTrialDrivePins[$drive] = $device }
   return $device
 }
-# Comparison key only: device plus the validated suffix of an absolute X:\ path. Two letters naming one device give one key. IO
+# Comparison key only: device plus the validated suffix of an absolute drive-letter path. Two letters naming one device give one key. IO
 # always keeps the original filesystem path, never this key.
 function Get-QaTrialDeviceKey([string]$Full, [string]$What) {
   return ((Get-QaTrialDriveDevice $Full.Substring(0, 1) $What) + $Full.Substring(2))
@@ -1590,11 +1596,11 @@ function Test-QaTrialSeedIniBinding($Receipt, $Audit, [string]$ProfileDir) {
   }
   if ($null -eq $states) { return 'AUDIT_INVALID' }
   foreach ($state in $states.PSObject.Properties) { if ($state.Value -isnot [string]) { return 'AUDIT_INVALID' } }
-  $files = @(@{ name = 'Skyrim.ini'; token = 'SKYRIM_INI' }, @{ name = 'SkyrimCustom.ini'; token = 'SKYRIM_CUSTOM_INI' })
+  $files = @(@{ name = 'Skyrim.ini'; prefix = 'SKYRIM_INI' }, @{ name = 'SkyrimCustom.ini'; prefix = 'SKYRIM_CUSTOM_INI' })
   foreach ($file in $files) {
-    if (-not $seeds.ContainsKey($file.name)) { return $file.token + '_UNSEEDED' }
+    if (-not $seeds.ContainsKey($file.name)) { return $file.prefix + '_UNSEEDED' }
     $stateMember = & $prop $states $file.name
-    if ($null -eq $stateMember -or -not (Test-QaTrialString $stateMember.Value 'SEEDED_UNCHANGED')) { return $file.token + '_AUDIT_STATUS' }
+    if ($null -eq $stateMember -or -not (Test-QaTrialString $stateMember.Value 'SEEDED_UNCHANGED')) { return $file.prefix + '_AUDIT_STATUS' }
   }
   if ($ProfileDir -cnotmatch '^[A-Za-z]:[\\/]') { return 'PROFILE_NOT_PLAIN' }
   try {
@@ -1607,17 +1613,17 @@ function Test-QaTrialSeedIniBinding($Receipt, $Audit, [string]$ProfileDir) {
   foreach ($file in $files) {
     $seed = $seeds[$file.name]
     if ($names -cnotcontains $file.name) {
-      foreach ($other in $names) { if ([string]::Equals($other, $file.name, [StringComparison]::OrdinalIgnoreCase)) { return $file.token + '_SPELLING' } }
-      return $file.token + '_MISSING'
+      foreach ($other in $names) { if ([string]::Equals($other, $file.name, [StringComparison]::OrdinalIgnoreCase)) { return $file.prefix + '_SPELLING' } }
+      return $file.prefix + '_MISSING'
     }
     $path = Join-Path $ProfileDir $file.name
     try {
       $attributes = [IO.File]::GetAttributes($path)
-      if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or ($attributes -band [IO.FileAttributes]::Directory) -ne 0 -or ([int]$attributes -band 0x441000) -ne 0) { return $file.token + '_UNREADABLE' }
-      if ((New-Object IO.FileInfo $path).Length -ne $seed.bytes) { return $file.token + '_CHANGED' }
+      if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or ($attributes -band [IO.FileAttributes]::Directory) -ne 0 -or ([int]$attributes -band 0x441000) -ne 0) { return $file.prefix + '_UNREADABLE' }
+      if ((New-Object IO.FileInfo $path).Length -ne $seed.bytes) { return $file.prefix + '_CHANGED' }
       $data = Read-QaTrialFile $path 1048576 $file.name $false
-    } catch { return $file.token + '_UNREADABLE' }
-    if ($data.Length -ne $seed.bytes -or (Get-QaTrialSha256 $data) -cne $seed.sha256) { return $file.token + '_CHANGED' }
+    } catch { return $file.prefix + '_UNREADABLE' }
+    if ($data.Length -ne $seed.bytes -or (Get-QaTrialSha256 $data) -cne $seed.sha256) { return $file.prefix + '_CHANGED' }
   }
   return $null
 }

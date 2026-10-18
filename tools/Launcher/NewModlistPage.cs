@@ -1974,17 +1974,17 @@ namespace SkyrimModOps
         // stored run id never grants a launch. An empty reason revokes silently.
         void RevokeObserve(string why)
         {
-            ObserveToken token;
+            ObserveToken revoked;
             bool wasReserved;
             lock (gate)
             {
-                token = observeToken;
+                revoked = observeToken;
                 observeToken = null;
                 ownedOwner = null; ownedTicket = null;
-                wasReserved = token != null && token.State == ObserveState.Reserved;
-                if (token != null && token.State != ObserveState.Finished) { token.State = ObserveState.Revoked; }
+                wasReserved = revoked != null && revoked.State == ObserveState.Reserved;
+                if (revoked != null && revoked.State != ObserveState.Finished) { revoked.State = ObserveState.Revoked; }
             }
-            if (token == null || string.IsNullOrEmpty(why)) { return; }
+            if (revoked == null || string.IsNullOrEmpty(why)) { return; }
             Log(wasReserved
                 ? NewListText("單次觀察的即時授權已撤銷（", "The live observe-once authorization was revoked (") + why + NewListText("）；其程序正在被終止或已結束，交接不會恢復。", "); its process is being terminated or has ended, and the hand-over is never restored.")
                 : NewListText("觀察未開始：", "observation not started: ") + why);
@@ -2155,7 +2155,7 @@ namespace SkyrimModOps
         {
             if (!object.ReferenceEquals(newList, run) || IsDisposed) { return; }
             // The live observe-once token of this very run, if the click carried the consent; a run without one is exactly the unchanged legacy flow.
-            ObserveToken token = observeToken != null && object.ReferenceEquals(observeToken.Run, run) ? observeToken : null;
+            ObserveToken activeObserve = observeToken != null && object.ReferenceEquals(observeToken.Run, run) ? observeToken : null;
             try
             {
                 Settings s = Settings.Load();
@@ -2164,7 +2164,7 @@ namespace SkyrimModOps
                 { throw new InvalidOperationException(NewListText("目標設定已變更；流程停止，未切換目標。", "Target settings changed; stopped without switching targets.")); }
                 var step = run.PrepareStep();
                 NewListStatus(NewListText("新配單：", "Fresh list: ") + step.Command);
-                if (token != null) { StartOwnedStep(run, token, step); return; }
+                if (activeObserve != null) { StartOwnedStep(run, activeObserve, step); return; }
                 bool started;
                 newListStepStarting = true;
                 try
@@ -2189,8 +2189,8 @@ namespace SkyrimModOps
             catch (Exception ex)
             {
                 newList = null; newListStepStarting = false;
-                if (token != null) { RevokeObserve(""); }
-                NewListStatus(ex.Message + (token != null ? NewListText(" 觀察未開始。", " observation not started.") : "")); ShowLog();
+                if (activeObserve != null) { RevokeObserve(""); }
+                NewListStatus(ex.Message + (activeObserve != null ? NewListText(" 觀察未開始。", " observation not started.") : "")); ShowLog();
             }
         }
     }

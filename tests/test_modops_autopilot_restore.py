@@ -342,6 +342,118 @@ class CleanRestoreTests(Instance):
             self.assertIn(self.engine(bundle=None, marker=None).verify_restored({**record, **forged}), ("RECORD_FOREIGN", "RECORD_INVALID"), forged)
 
 
+class MarkerUnlinkRetryTests(Instance):
+    """D5: the launcher's timer reads the marker every second, so the restore's final unlink can meet a sharing violation. That one error is retried a few times, bounded;
+    nothing else is retried, and the last failure still fails the restore (a locked file is never forced)."""
+    MARKER = "launch-restore-pending.json"
+
+    def sharing(self):
+        exc = OSError(13, "The process cannot access the file because it is being used by another process", None, 32)
+        self.assertEqual(getattr(exc, "winerror", None), 32, "this error is the sharing violation on Windows")
+        return exc
+
+    def failing(self, errors):
+        """os.unlink that raises the next of `errors` for the marker (None = delete it), then deletes it; any other path is unlinked as usual."""
+        real, calls, queue = os.unlink, [], list(errors)
+
+        def unlink(path, *args, **kwargs):
+            if str(path).endswith(self.MARKER):
+                calls.append(1)
+                if queue:
+                    error = queue.pop(0)
+                    if error is not None:
+                        raise error
+            return real(path, *args, **kwargs)
+        return unlink, calls
+
+    def remove(self, errors):
+        unlink, calls = self.failing(errors)
+        pauses = []
+        with mock.patch.object(ap.os, "unlink", unlink), mock.patch.object(ap, "marker_unlink_sleep", pauses.append):
+            try:
+                ap.LaunchRestore.remove_marker(self.root, self.marker)
+                outcome = None
+            except OSError as exc:
+                outcome = exc
+        return outcome, len(calls), pauses
+
+    def test_a_sharing_violation_is_retried_and_the_marker_goes(self):
+        outcome, calls, pauses = self.remove([self.sharing(), self.sharing(), self.sharing()])
+        self.assertEqual((outcome, calls, pauses), (None, 4, [0.2, 0.2, 0.2]))
+        self.assertFalse(modops.launch_restore_pending(self.root))
+
+    def test_the_retry_is_bounded_five_tries_four_pauses_and_the_last_failure_surfaces(self):
+        self.assertEqual((ap.MARKER_UNLINK_TRIES, ap.MARKER_UNLINK_PAUSE, ap.MARKER_SHARING_VIOLATION), (5, 0.2, 32))
+        outcome, calls, pauses = self.remove([self.sharing() for _ in range(9)])
+        self.assertIsInstance(outcome, OSError)
+        self.assertEqual((outcome.winerror, calls, pauses), (32, 5, [0.2] * 4))
+        self.assertTrue(modops.launch_restore_pending(self.root), "the marker stays when the unlink never worked")
+
+    def test_the_fifth_try_can_still_succeed(self):
+        outcome, calls, pauses = self.remove([self.sharing() for _ in range(4)])
+        self.assertEqual((outcome, calls, len(pauses)), (None, 5, 4))
+        self.assertFalse(modops.launch_restore_pending(self.root))
+
+    def test_any_other_error_is_not_retried(self):
+        for error in (OSError(13, "Access is denied", None, 5), PermissionError(13, "denied"), FileNotFoundError(2, "gone"), OSError(5, "io")):
+            with self.subTest(repr(error)):
+                outcome, calls, pauses = self.remove([error])
+                self.assertIs(outcome, error)
+                self.assertEqual((calls, pauses), (1, []))
+                self.assertTrue(modops.launch_restore_pending(self.root))
+
+    def test_a_marker_that_changed_is_refused_before_any_unlink(self):
+        unlink, calls = self.failing([])
+        with mock.patch.object(ap.os, "unlink", unlink), self.assertRaises(ap.Stop) as caught:
+            ap.LaunchRestore.remove_marker(self.root, dict(self.marker, run="x"))
+        self.assertEqual((caught.exception.code, len(calls)), ("RUNTIME_MARKER_INVALID", 0))
+
+    def test_a_restore_whose_final_unlink_meets_a_reader_still_ends_s7_removed(self):
+        self.launch()
+        unlink, calls = self.failing([self.sharing(), self.sharing()])
+        with mock.patch.object(ap.os, "unlink", unlink), mock.patch.object(ap, "marker_unlink_sleep", lambda s: None):
+            result = self.settle()
+        self.assertEqual((result["row"], result["marker"], result["exit"], result["terminal"]), ("S7", "REMOVED", 0, None), result)
+        self.assertEqual(len(calls), 3)
+        self.assertFalse(modops.launch_restore_pending(self.root))
+
+    def test_a_restore_whose_final_unlink_never_works_is_s5_with_the_marker_kept(self):
+        self.launch()
+        unlink, calls = self.failing([self.sharing() for _ in range(20)])
+        with mock.patch.object(ap.os, "unlink", unlink), mock.patch.object(ap, "marker_unlink_sleep", lambda s: None):
+            result = self.settle()
+        self.assertEqual((result["row"], result["code"], result["terminal"], result["exit"]), ("S5", "RUNTIME_RESTORE_FAILED", "ROLLBACK_FAILED", 5), result)
+        self.assertEqual(len(calls), 5)
+        self.assertTrue(modops.launch_restore_pending(self.root), "a failed final unlink keeps the marker")
+
+    @unittest.skipUnless(os.name == "nt", "the sharing violation of an open handle is the Windows behaviour")
+    def test_a_real_reader_that_lets_go_within_the_bound_does_not_fail_the_restore(self):
+        import threading
+        path = self.root / "modops" / self.MARKER
+        reader = open(path, "rb")  # CPython opens with read and write sharing but not delete: the unlink meets ERROR_SHARING_VIOLATION
+        self.addCleanup(reader.close)
+        with self.assertRaises(PermissionError) as direct:
+            os.unlink(path)
+        self.assertEqual(direct.exception.winerror, 32, "the control: an open reader does block a plain unlink")
+        timer = threading.Timer(0.3, reader.close)
+        timer.start()
+        self.addCleanup(timer.join)
+        ap.LaunchRestore.remove_marker(self.root, self.marker)
+        self.assertFalse(modops.launch_restore_pending(self.root))
+
+    @unittest.skipUnless(os.name == "nt", "the sharing violation of an open handle is the Windows behaviour")
+    def test_a_real_reader_that_never_lets_go_still_fails_after_the_bounded_retries(self):
+        path = self.root / "modops" / self.MARKER
+        reader = open(path, "rb")
+        self.addCleanup(reader.close)
+        started = time.monotonic()
+        with self.assertRaises(PermissionError) as caught:
+            ap.LaunchRestore.remove_marker(self.root, self.marker)
+        self.assertEqual(caught.exception.winerror, 32)
+        self.assertGreaterEqual(time.monotonic() - started, 0.8 - 0.05)
+        self.assertTrue(path.exists())
+
+
 class BlockerTests(Instance):
     """ASTRA-5 and R3 finding 14: after a crash, a regression, malformed evidence or a formal-protection failure the instance is not touched."""
     def blocked(self, expected_row, expected_code, expected_terminal, *, launched=False, **kw):

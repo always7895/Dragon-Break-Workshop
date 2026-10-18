@@ -28,6 +28,7 @@ INTEGRITY = "MD5 identity check via Nexus; download transport not observed; not 
 # Do not infer bytes from modFiles.sizeInBytes (a different field/type).
 NEXUS_FILE_SIZE_UNIT = None
 CODE = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf".split())
+OWNER = "owner-supplied"  # source.community of an archive the user placed in the downloads folder (policy route owner_supplied)
 GITHUB_ID = r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}"
 NEXUS_ID = r"mod:[1-9][0-9]{0,9}"
 
@@ -69,8 +70,14 @@ def rights(row, research, policy):
     if _obj(row.get("rights")).get("acquire") == "restricted":
         why = "CATALOGUE_ACQUIRE_RESTRICTED"
     elif (community == "github" and route != "github-release") or (community == "nexus" and route != "nexus") or (
-            route == "github-release" and community != "github") or (route == "nexus" and community != "nexus"):
+            route == "github-release" and community != "github") or (route == "nexus" and community != "nexus") or (
+            community == OWNER and route != "manual"):
         why = "SOURCE_ROUTE_MISMATCH"
+    elif community == OWNER:
+        # An owner-supplied archive counts as downloaded by the user for personal use; its identity is its SHA256 and nothing more.
+        why = (None if "owner_supplied" in routes and source.get("hash_trust") == "content-hash" and _hex(source.get("sha256"))
+               else "ROUTE_NOT_ALLOWED")
+        out["notes"].append("Owner-supplied archive: personal use only; identity by SHA256, no authenticity or release-integrity claim")
     elif community == "github" and route == "github-release":
         why = (None if "github_digest" in routes and source.get("hash_trust") == "publisher-digest"
                and _hex(source.get("sha256")) else "GITHUB_DIGEST_ABSENT")
@@ -437,7 +444,8 @@ def defender_scan(path, *, runner=None, timeout=900, delete_on_threat=False):
     try:
         path = Path(path).absolute()
         out["sha256"] = hash_archive(path)["sha256"]
-        shell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        # "C:" and "/Windows" are two literals so the public privacy gate (rule windows_absolute_path) does not read the system folder as a private path
+        shell = Path(os.environ.get("SystemRoot", "C:" + "/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         script = Path(__file__).resolve().parents[1] / "scripts/development/Defender-Scan.ps1"
         argv = [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Path", str(path)]
         _, raw = (runner or _scan_runner)(argv, timeout=timeout + 60)

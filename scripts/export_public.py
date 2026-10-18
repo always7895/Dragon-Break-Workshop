@@ -25,12 +25,43 @@ from pathlib import Path, PurePosixPath
 REPO = Path(__file__).resolve().parents[1]
 # Shipped: the toolkit, its runtime QA scripts, tests and policy docs. Everything else in the private repository (agent
 # guidance, CI for the private runner, review tools bound to the owner's accounts, the owner's modlist catalog and the
-# staged translations of other authors' mods) stays private.
-INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/Launcher/", "scripts/runtime/", "scripts/development/",
-           "tests/", "docs/", "config/modops-rules.json", "config/local-settings.example.json", ".gitattributes", ".gitignore")
-EXCLUDE = ("tests/test_modops_chatgpt_review.py", "tests/test_modops_codex_mcp.py")
-REPLACE = {"README.md": "release/public/README.md", "LICENSE": "release/public/LICENSE"}
+# staged translations of other authors' mods) stays private. docs/ holds private policy history (retired code, agent
+# routing), so the public source policy comes from release/public/ instead. Every tools/ module that shipped code or shipped
+# tests import or run is listed by path, and tools/ files that stay home are named in PRIVATE; tests/test_modops_export_public.py
+# fails when a tracked tools/ file is in neither. The Autonomy amendment (docs/AUTONOMY-AMENDMENT.md) is not shipped, so the
+# automatic pipeline cannot bind there and stays inert; the launcher build still needs the policy and the exemption rule document.
+INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/candidate_sources.py", "tools/candidate_research.py", "tools/candidate_review.py",
+           "tools/semantic_patch.py", "tools/trial_localization.py", "tools/artifact_intake.py", "tools/localization_binary.py",
+           "tools/container_layer.py", "tools/generation_native.py", "tools/generation_output.py", "tools/generation_execution.py",
+           "tools/generation_package.py", "tools/generation_host.py", "tools/GenerationHost/",
+           "tools/native_admission.py", "tools/native_archive.py", "tools/native_intent.py",
+           "tools/localization_inline.py", "tools/localization_inline_intent.py", "tools/admission_continuation.py", "tools/font_coverage.py",
+           "tools/autonomy.py", "tools/autonomy_supply.py", "tools/autonomy_synth.py", "tools/autopilot.py", "tools/trial_qa_native.py",
+           "tools/system_one.py", "tools/system_one_client.py",
+           "tools/Launcher/", "scripts/runtime/", "scripts/development/",
+           "tests/", "config/modops-rules.json", "config/local-settings.example.json", "config/autonomy-policy.json",
+           "docs/development/dedicated-instance-exemption.md", ".gitattributes", ".gitignore")
+PRIVATE = ("tools/chatgpt_review.py",)  # tools/ files that deliberately do not ship: the browser review tool is bound to the owner's account
+# Test files the export does not carry. test_modops_export_public.py tests scripts/export_public.py itself, which is not shipped.
+# The Launcher harness (Test-Launcher.ps1 compiles CoreTests.cs and ObservedTests.cs) holds synthetic drive paths as well.
+HARNESS_TESTS = (
+    "tests/test_modops_acquire.py", "tests/test_modops_audit_gate.py", "tests/test_modops_autonomy_guards.py",
+    "tests/test_modops_autonomy_supply.py", "tests/test_modops_autopilot.py", "tests/test_modops_autopilot_restore.py",
+    "tests/test_modops_autopilot_runtime.py", "tests/test_modops_dedicated.py", "tests/test_modops_elevation.py", "tests/test_modops_gemini.py",
+    "tests/test_modops_generation.py", "tests/test_modops_materialize.py", "tests/test_modops_native_session.py", "tests/test_modops_newinstall.py",
+    "tests/test_modops_nxm_box.py", "tests/test_modops_pandora.py", "tests/test_modops_qa_lifecycle.py", "tests/test_modops_trial_assess.py",
+)
+DEPENDENT_TESTS = (
+    "tests/test_modops_autonomy_pipeline.py", "tests/test_modops_autonomy_synth_clashes.py", "tests/test_modops_autonomy_synth_rules.py",
+    "tests/test_modops_autopilot_recovery.py", "tests/test_modops_newaudit.py", "tests/test_modops_packed_e2e.py", "tests/test_modops_qa_trial.py",
+    "tests/test_modops_owner_supplied.py", "tests/test_modops_records.py", "tests/test_modops_rootdown.py",
+)
+EXCLUDE = ("tests/test_modops_chatgpt_review.py", "tests/test_modops_export_public.py",
+           "tools/Launcher/Test-Launcher.ps1", "tools/Launcher/tests/CoreTests.cs", "tools/Launcher/tests/ObservedTests.cs") + HARNESS_TESTS + DEPENDENT_TESTS
+REPLACE = {"README.md": "release/public/README.md", "LICENSE": "release/public/LICENSE",
+           "docs/MOD-SOURCE-POLICY.md": "release/public/MOD-SOURCE-POLICY.md"}
 GENERIC_PROFILES = {"qa_profile": "QA", "formal_profile": "Main"}
+GATE_STDERR_LINES = 20  # the last lines of the gate's stderr that a failed export prints and records
 
 
 def shipped(path: str) -> bool:
@@ -81,6 +112,7 @@ def build(commit: str, out: Path) -> list[str]:
         target.write_bytes(data)
         written.append(str(rel))
     for dest, src in REPLACE.items():
+        (out / dest).parent.mkdir(parents=True, exist_ok=True)
         (out / dest).write_bytes(git("show", f"{commit}:{src}"))
         written.append(dest)
     return sorted(written)
@@ -108,20 +140,26 @@ def main(argv=None) -> int:
             "--forbid-owner", args.forbid_owner, "--forbid-repository", args.forbid_repository]
     for term in args.forbid_term:
         gate += ["--forbid-term", term]
-    privacy = subprocess.run(gate, capture_output=True, text=True)
-    env = dict(os.environ, MODOPS_NO_MODEL_CONFIG="1", PYTHONDONTWRITEBYTECODE="1")
+    # Both children print UTF-8; decoding with the console code page (cp950 here) crashed the export (2026-09-28).
+    env = dict(os.environ, MODOPS_NO_MODEL_CONFIG="1", PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+    privacy = subprocess.run(gate, env=env, capture_output=True, encoding="utf-8", errors="replace")
     for name in ("MODOPS_LOCAL_SETTINGS", "MODOPS_MO2_ROOT", "MODOPS_GAME_DATA", "MODOPS_BACKUP_DIR", "MODOPS_DECIDER_DIR",
-                 "MODOPS_RULES"):
+                 "MODOPS_SYSTEM_ONE_URL", "MODOPS_SYSTEM_ONE_DIR", "MODOPS_RULES"):
         env.pop(name, None)  # the export must pass on its own, without this machine's settings
     tests = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_modops*.py"],
-                           cwd=out, env=env, capture_output=True, text=True)
+                           cwd=out, env=env, capture_output=True, encoding="utf-8", errors="replace")
     result = {"schema": "modops.public-export.v1", "commit": commit, "files": len(files),
               "sha256": {f: hashlib.sha256((out / f).read_bytes()).hexdigest() for f in files},
               "privacy": {"exit": privacy.returncode, "tail": privacy.stdout.strip().splitlines()[-1:]},
               "tests": {"exit": tests.returncode, "tail": tests.stderr.strip().splitlines()[-3:]}}
+    if privacy.returncode != 0:
+        # The gate prints its findings (redacted path identity and rule code) and its verdict on stderr; without them a failed export says only that it failed.
+        result["privacy"]["stderr_tail"] = privacy.stderr.strip().splitlines()[-GATE_STDERR_LINES:]
     if manifest:
         manifest.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
     print(privacy.stdout.strip())
+    if privacy.returncode != 0:
+        print("\n".join(result["privacy"]["stderr_tail"]))
     print("\n".join(result["tests"]["tail"]))
     ok = privacy.returncode == 0 and tests.returncode == 0
     print(f"PUBLIC_EXPORT={'PASS' if ok else 'FAIL'} files={len(files)}")

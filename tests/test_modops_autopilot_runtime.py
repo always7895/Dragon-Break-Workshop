@@ -192,8 +192,14 @@ class RuntimeFixture(ded.ObservedFixture):
         for name in ap.ELEVATION_BINARIES:
             (self.game_root / name).write_bytes(exe_image(manifest_xml("asInvoker")))
         self.layers = {}
+        # D5: the owner-away wait never reads the real input state, the real clock or a real sleep. By default the owner has been away for hours (no wait happens); a test that
+        # wants a wait sets `idle_waiting`, moves `idle_input_at` (the fake clock instant of the owner's last input), or replaces `idle_reading` by a callable of its own.
+        self.idle_clock, self.idle_input_at, self.idle_reading, self.idle_waiting, self.idle_sleeps, self.on_idle_sleep = 0.0, -36000.0, None, False, [], None
         FakeGuard.held, FakeGuard.log = set(), []
         for patch in (mock.patch.object(pipe.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64}),
+                      mock.patch.object(ap, "owner_idle_seconds", side_effect=self.read_idle),
+                      mock.patch.object(ap, "idle_wait_clock", side_effect=lambda: self.idle_clock),
+                      mock.patch.object(ap, "idle_wait_sleep", side_effect=self.sleep_idle),
                       mock.patch.object(self.real, "NativeSession", Trap),
                       mock.patch.object(ap, "guarded_census", side_effect=lambda **kw: {"complete": self.census_complete, "matches": list(self.matches), "paths": {}}),
                       mock.patch.object(ap, "owner_processes", return_value=[]),  # the host's tasklist is never read; a test that needs an owner patches it itself
@@ -206,6 +212,16 @@ class RuntimeFixture(ded.ObservedFixture):
             patch.start()
             self.addCleanup(patch.stop)
         os.environ.pop("__COMPAT_LAYER", None)  # the host's own environment never decides a test
+
+    def read_idle(self):
+        return self.idle_reading() if self.idle_reading is not None else self.idle_clock - self.idle_input_at
+
+    def sleep_idle(self, seconds):
+        self.assertTrue(self.idle_waiting, "the owner-away wait slept in a test that did not ask for a wait")
+        self.idle_sleeps.append(seconds)
+        self.idle_clock += seconds
+        if self.on_idle_sleep is not None:
+            self.on_idle_sleep(len(self.idle_sleeps))
 
     def layer_values(self, hive, view):
         if (hive, view) not in self.layers:
@@ -3194,6 +3210,355 @@ class PipelineTests(RuntimeFixture):
         for name, (rel, stage, edit, files, want) in cases.items():
             with self.subTest(check=name):
                 self.assertEqual(check(stage, rel, edit, files), want)
+
+
+# ---------------------------------------------------------------------------------------------------------------- D5: the observed launch waits for the owner to be away
+class IdleWaitHarness:
+    """The collaborators of ObservedRuntime.idle_wait and reason as plain fakes: a plan whose tick, owner activity, census and journal check a test scripts, and a store that
+    records the reason documents."""
+    idle_wait = ap.ObservedRuntime.idle_wait
+    reason = ap.ObservedRuntime.reason
+
+    def __init__(self):
+        self.docs, self.matches, self.owner, self.on_tick, self.on_check = [], [], False, None, None
+        self.ticks = self.checks = self.owner_checks = self.census_calls = 0
+        self.idle_record = self.idle_note = None
+        self.p = types.SimpleNamespace(tick=self.tick, owner_active=self.owner_active)
+        self.j = types.SimpleNamespace(check=self.check)
+        self.a = types.SimpleNamespace(json=lambda rel, doc, stage: self.docs.append((rel, doc, stage)))
+
+    def tick(self):
+        self.ticks += 1
+        if self.on_tick is not None:
+            self.on_tick(self.ticks)
+
+    def check(self):
+        self.checks += 1
+        if self.on_check is not None:
+            self.on_check(self.checks)
+
+    def owner_active(self):
+        self.owner_checks += 1
+        return self.owner
+
+    def census(self):
+        self.census_calls += 1
+        return {"complete": True, "matches": list(self.matches), "paths": {}}
+
+
+def raise_stop(*args):
+    raise ap.Stop(*args)
+
+
+REAL_OWNER_IDLE_SECONDS = ap.owner_idle_seconds  # captured at import, before any fixture replaces it
+
+
+class IdleWaitTests(unittest.TestCase):
+    """D5, unit level: ObservedRuntime.idle_wait on the fake collaborators, with a fake clock whose every sleep advances it by the requested seconds."""
+    PREFIX = "stages/00018-runtime-prepare"
+
+    def setUp(self):
+        self.reset()
+        for patch in (mock.patch.object(ap, "owner_idle_seconds", side_effect=self.reading), mock.patch.object(ap, "idle_wait_clock", side_effect=lambda: self.clock),
+                      mock.patch.object(ap, "idle_wait_sleep", side_effect=self.sleep), mock.patch.object(ap, "steam_alive", side_effect=lambda *a, **k: self.steam),
+                      mock.patch.object(ap, "session_locked", side_effect=lambda *a, **k: self.locked)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def reset(self):
+        self.clock, self.sleeps, self.on_sleep, self.readings, self.read, self.last_input = 0.0, [], None, [3.0], None, None
+        self.steam, self.locked = True, False
+        self.h = IdleWaitHarness()
+
+    def reading(self):
+        if self.read is not None:
+            return self.read()
+        value = self.readings[min(len(self.sleeps), len(self.readings) - 1)]
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.clock += seconds
+        if self.on_sleep is not None:
+            self.on_sleep(len(self.sleeps))
+
+    def waiting(self):
+        """A reading that grows with the fake clock from 3 s (the Start click); `last_input` is the clock instant of the owner's last input."""
+        self.last_input = self.clock - 3.0
+        self.read = lambda: self.clock - self.last_input
+
+    def stop_of(self):
+        return stop_of(lambda: self.h.idle_wait(self.PREFIX))
+
+    def stop_after(self, make, after):
+        def go(n):
+            if n == after:
+                make()
+        self.on_sleep = go
+        return self.stop_of()
+
+    def test_an_owner_who_is_already_away_is_not_waited_for_and_nothing_is_recorded(self):
+        self.readings = [ap.OBSERVED_IDLE_REQUIRED_S]
+        self.h.idle_wait(self.PREFIX)
+        self.assertEqual((self.sleeps, self.h.idle_record, self.h.idle_note, self.h.ticks, self.h.checks, self.h.census_calls), ([], None, None, 1, 0, 0))
+        self.assertEqual(self.h.docs, [], "no wait and no document")
+
+    def test_the_requirement_is_the_producers_600_seconds_plus_the_margin_and_not_a_second_less(self):
+        self.assertEqual((ap.QA_IDLE_SECONDS, ap.OBSERVED_IDLE_MARGIN_S, ap.OBSERVED_IDLE_REQUIRED_S), (600, 15, 615))
+        self.readings = [614.9, 615.0]
+        self.h.idle_wait(self.PREFIX)
+        self.assertEqual(self.sleeps, [1], "614.9 s is not enough, 615.0 s is")
+        self.assertEqual(self.h.idle_record["idle_ms"], 615000)
+
+    def test_it_waits_until_ten_quiet_minutes_and_records_the_wait(self):
+        self.waiting()
+        self.h.idle_wait(self.PREFIX)
+        self.assertEqual(len(self.sleeps), 612, "from 3 s of idle time to 615 s, one poll a second")
+        self.assertEqual(set(self.sleeps), {ap.OBSERVED_IDLE_POLL_S})
+        self.assertEqual(self.h.idle_record, {"schema": ap.IDLE_WAIT_SCHEMA, "outcome": "IDLE_REACHED", "required_s": 615, "bound_s": 1800, "waited_s": 612, "idle_ms": 615000,
+                                              "input_seen": 0, "unreadable": 0, "polls": 613})
+        self.assertIsNone(ap.idle_wait_problem(self.h.idle_record))
+        self.assertEqual(self.h.docs, [], "a wait that succeeded writes nothing itself: the stage lists the record with its other files")
+        self.assertEqual(self.h.ticks, 613, "a stop request is looked for at every poll")
+
+    def test_input_during_the_wait_restarts_it(self):
+        self.waiting()
+
+        def touch():
+            self.last_input = self.clock  # the owner touches the PC
+        self.assertEqual(self.stop_after(touch, 100), None)
+        self.assertEqual(len(self.sleeps), 100 + 615, "ten quiet minutes and the margin counted from the input")
+        self.assertEqual((self.h.idle_record["input_seen"], self.h.idle_record["waited_s"]), (1, 715))
+        self.assertIn("restarted it 1 time(s)", ap.idle_wait_sentence(self.h.idle_record))
+
+    def test_the_wait_is_bounded_and_ends_in_the_dg3_defer_with_nothing_written_but_the_reason(self):
+        self.readings = [1.0]
+        self.assertEqual(self.stop_of(), ("DEFER", "RUNTIME_OWNER_ACTIVE", 4, None))
+        self.assertEqual(len(self.sleeps), ap.OBSERVED_IDLE_WAIT_MAX_S, "the bound is one constant")
+        self.assertIsNone(self.h.idle_record, "no record means the stage lists no idle-wait file")
+        self.assertEqual([(rel, doc["row"], doc["code"]) for rel, doc, stage in self.h.docs], [(self.PREFIX + "/runtime-reason.json", "DG3", "RUNTIME_OWNER_ACTIVE")])
+        reasons = self.h.docs[0][1]["reasons"]
+        self.assertEqual(reasons[:3], ["IDLE_WAIT_BOUND_REACHED", "REQUIRED_S=615", "BOUND_S=1800"])
+        self.assertEqual(reasons[3], "IDLE_WAIT:waited_s=1800,idle_ms=1000", "the refusal states that the run waited, how long and what the last reading was")
+
+    def test_a_poll_at_or_past_the_bound_is_the_defer_even_when_the_owner_is_idle_by_then(self):
+        """B1-2 (review b-1): a long gap between two polls (a suspended PC, a stalled check) must not turn into a success that the report then refuses."""
+        for jump in (1700, 1800, 5000):  # the 100th sleep ends at clock 100 + jump, with the owner idle for all of it
+            with self.subTest(jump=jump):
+                self.reset()
+                self.waiting()
+                self.on_sleep = lambda n, jump=jump: setattr(self, "clock", self.clock + jump) if n == 100 else None
+                self.assertEqual(self.stop_of(), ("DEFER", "RUNTIME_OWNER_ACTIVE", 4, None))
+                self.assertIsNone(self.h.idle_record, "no record, so no idle-wait.json for the report to refuse")
+                self.assertEqual([(doc["row"], doc["reasons"][0]) for rel, doc, stage in self.h.docs], [("DG3", "IDLE_WAIT_BOUND_REACHED")])
+                self.assertEqual(len(self.sleeps), 100, "no further sleep after the poll that found the bound passed")
+                self.assertTrue(self.h.docs[0][1]["reasons"][-1].startswith("IDLE_WAIT:waited_s=%d," % (100 + jump)))
+        # a wait that ends one second under the bound is still a success, and its record passes the validator
+        self.reset()
+        self.waiting()
+        self.on_sleep = lambda n: setattr(self, "clock", 1799.0) if n == 1 else None  # the owner is idle (reading 700 s) when the clock reads 1799
+        self.read = lambda: 700.0 if self.clock >= 1799 else 3.0
+        self.h.idle_wait(self.PREFIX)
+        self.assertEqual(self.h.idle_record["waited_s"], 1799)
+        self.assertIsNone(ap.idle_wait_problem(self.h.idle_record))
+
+    def test_a_stop_request_during_the_wait_is_a_clean_stopped_at_the_next_poll(self):
+        self.waiting()
+        self.h.on_tick = lambda n: raise_stop("STOPPED", "STOPPED", 3) if n == 8 else None
+        self.assertEqual(self.stop_of(), ("STOPPED", "STOPPED", 3, None))
+        self.assertEqual(len(self.sleeps), 7)
+        self.assertEqual(self.h.docs, [], "a stop writes no reason document")
+
+    def test_a_guarded_process_during_the_wait_gives_the_dg3_outcome_at_the_next_check(self):
+        self.waiting()
+        got = self.stop_after(lambda: self.h.matches.append({"name": "SkyrimSE.exe", "pid": 9}), 40)
+        self.assertEqual(got, ("DEFER", "RUNTIME_OWNER_ACTIVE", 4, None))
+        self.assertEqual(len(self.sleeps), 60, "the process appeared after 40 s and the checks run at 0, 30 and 60 s")
+        self.assertEqual((self.h.docs[0][1]["row"], self.h.docs[0][1]["reasons"][0]), ("DG3", "OWNER_ACTIVE"))
+        self.assertEqual(self.h.docs[0][1]["reasons"][1], "IDLE_WAIT:waited_s=60,idle_ms=63000")
+
+    def test_owner_activity_of_the_modlist_stamps_gives_the_dg3_outcome(self):
+        self.waiting()
+        got = self.stop_after(lambda: setattr(self.h, "owner", True), 5)
+        self.assertEqual(got, ("DEFER", "RUNTIME_OWNER_ACTIVE", 4, None))
+        self.assertEqual(len(self.sleeps), 30)
+
+    def test_steam_gone_and_a_locked_session_give_the_dg4_and_dg4b_outcomes(self):
+        for name, setup, want, reason in (("steam", lambda: setattr(self, "steam", False), ("DEFER", "STEAM_NOT_RUNNING", 4, None), "STEAM_NOT_RUNNING"),
+                                          ("locked", lambda: setattr(self, "locked", True), ("DEFER", "RUNTIME_SESSION_LOCKED", 4, None), "SESSION_LOCKED")):
+            with self.subTest(name):
+                self.reset()
+                self.waiting()
+                self.assertEqual(self.stop_after(setup, 3), want)
+                self.assertEqual((len(self.sleeps), self.h.docs[0][1]["reasons"][0]), (30, reason))
+
+    def test_the_first_poll_already_runs_the_checks_so_a_running_game_is_noticed_at_once(self):
+        self.waiting()
+        self.h.matches.append({"name": "SkyrimSE.exe", "pid": 9})
+        self.assertEqual(self.stop_of(), ("DEFER", "RUNTIME_OWNER_ACTIVE", 4, None))
+        self.assertEqual((self.sleeps, self.h.census_calls), ([], 1))
+
+    def test_the_journal_guard_with_the_stage_deadline_is_asked_at_the_same_cadence(self):
+        self.waiting()
+        self.h.on_check = lambda n: raise_stop("CAP_REACHED", "CAP_REACHED", 3) if n == 3 else None
+        self.assertEqual(self.stop_of(), ("CAP_REACHED", "CAP_REACHED", 3, None))
+        self.assertEqual((len(self.sleeps), self.h.checks), (60, 3))
+
+    def test_a_reading_that_fails_or_cannot_be_believed_counts_as_an_active_owner(self):
+        for value in (None, float("nan"), -1.0, True, False, "900", [900], 1e12, float("inf")):
+            with self.subTest(value=repr(value)):
+                self.assertIsNone(ap.idle_reading(lambda v=value: v))
+        self.assertIsNone(ap.idle_reading(lambda: raise_stop("X")))
+        self.assertEqual((ap.idle_reading(lambda: 5), ap.idle_reading(lambda: 7.5), ap.idle_reading(lambda: 0)), (5.0, 7.5, 0.0))
+        self.readings = [ap.Stop("X"), None, float("nan"), -5.0, 1e12, 900.0]
+        self.h.idle_wait(self.PREFIX)
+        self.assertEqual(len(self.sleeps), 5, "five unusable readings are five polls of an active owner, then the first good one")
+        self.assertEqual((self.h.idle_record["unreadable"], self.h.idle_record["polls"]), (5, 6), "an exception, nothing, NaN, a negative and a huge reading are five polls of an active owner")
+
+    def test_readings_that_never_come_back_end_in_the_bounded_defer_not_in_a_launch(self):
+        self.readings = [OSError("no input info")]
+        self.assertEqual(self.stop_of(), ("DEFER", "RUNTIME_OWNER_ACTIVE", 4, None))
+        self.assertEqual((len(self.sleeps), self.h.idle_record), (1800, None))
+        self.assertEqual(self.h.docs[0][1]["reasons"][3], "IDLE_WAIT:waited_s=1800,idle_ms=UNREADABLE")
+
+    def test_the_real_reader_returns_a_plausible_number_or_nothing_and_matches_the_producers_formula(self):
+        value = REAL_OWNER_IDLE_SECONDS()
+        self.assertTrue(value is None or isinstance(value, float) and 0 <= value <= ap.OBSERVED_IDLE_PLAUSIBLE_MAX_S, value)
+        source = inspect.getsource(REAL_OWNER_IDLE_SECONDS)
+        self.assertIn("GetLastInputInfo", source)
+        self.assertIn("(k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000", source, "unsigned 32-bit difference in milliseconds, as SkyrimQa.ps1 and qa_pilot.py compute it")
+        producer = (ROOT / "scripts" / "runtime" / "SkyrimQa.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("unchecked((uint)System.Environment.TickCount - i.dwTime) / 1000.0", producer)
+
+    def test_the_budget_pin_the_wait_bound_and_prepare_work_fit_in_the_runtime_stage_minimum(self):
+        self.assertEqual((ap.OBSERVED_IDLE_WAIT_MAX_S, ap.RUNTIME_PREPARE_RESERVE, ap.RUNTIME_STAGE_MIN), (1800, 600, 2800))
+        self.assertLessEqual(ap.OBSERVED_IDLE_WAIT_MAX_S + ap.RUNTIME_PREPARE_RESERVE, ap.RUNTIME_STAGE_MIN,
+                             "runtime-prepare has its own stage clock, which P21 holds at RUNTIME_STAGE_MIN or more: the bound leaves prepare's own work its reserve")
+        self.assertEqual(ap.RUNTIME_STAGE_MIN, 60 + 1800 + 15 + 7 + 120 + 60 + 300 + 300 + 120 + 18, "the budget sum of the runtime stage itself is unchanged")
+        self.assertGreater(ap.OBSERVED_IDLE_CHECK_S, ap.OBSERVED_IDLE_POLL_S)
+        source = (ROOT / "tools" / "autopilot.py").read_text(encoding="utf-8")
+        self.assertEqual(source.count('"MODOPS_QA_IDLE_S": str(QA_IDLE_SECONDS)'), 2, "both places that give the producer its threshold use the one constant")
+        producer = (ROOT / "scripts" / "runtime" / "Invoke-QaLaunch.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("$idleParsed -lt 600) { Stop-QaPreRefusal 'IDLE_THRESHOLD' }", producer, "the producer refuses a threshold below 600: the wait asks for the same")
+
+    def test_the_idle_wait_document_is_closed(self):
+        good = {"schema": ap.IDLE_WAIT_SCHEMA, "outcome": "IDLE_REACHED", "required_s": 615, "bound_s": 1800, "waited_s": 40, "idle_ms": 615500, "input_seen": 1, "unreadable": 0, "polls": 41}
+        self.assertIsNone(ap.idle_wait_problem(good))
+        self.assertIsNone(ap.idle_wait_problem(dict(good, waited_s=ap.OBSERVED_IDLE_WAIT_MAX_S - 1)), "one second under the bound is the longest a successful wait can be")
+        for name, edit in (("schema", {"schema": "x"}), ("outcome", {"outcome": "BOUND"}), ("required", {"required_s": 600}), ("bound", {"bound_s": 1801}),
+                           ("waited negative", {"waited_s": -1}), ("waited huge", {"waited_s": 5000}), ("waited at the bound", {"waited_s": 1800}),
+                           ("waited just past the bound", {"waited_s": 1801}), ("idle short", {"idle_ms": 614999}), ("idle text", {"idle_ms": "615500"}),
+                           ("idle float", {"idle_ms": 615500.0}), ("input more than polls", {"input_seen": 42}), ("unreadable more than polls", {"unreadable": 42}),
+                           ("one poll", {"polls": 1}), ("bool", {"input_seen": True}), ("extra key", {"x": 1})):
+            with self.subTest(name):
+                self.assertIsNotNone(ap.idle_wait_problem(dict(good, **edit)))
+        self.assertIsNotNone(ap.idle_wait_problem({k: v for k, v in good.items() if k != "polls"}))
+        self.assertIsNotNone(ap.idle_wait_problem([good]))
+
+
+class IdleWaitPipelineTests(RuntimeFixture):
+    """D5, pipeline level: a real run, a fake clock and a scripted owner. The stage lists the wait, the report states it, and nothing of the stage is written before it ends."""
+    PREPARED = {"rows.json", "snapshot-bundle.bin", "snapshot-manifest.json", "launch-plan.json", "launch-inputs.json", "runtime-prepared.json", "trial-lists-before.json", "idle-wait.json"}
+
+    def stage_files(self):
+        return sorted(p.name for p in self.run.glob("stages/*-runtime-prepare/*") if p.is_file())
+
+    def test_the_run_waits_for_ten_quiet_minutes_before_the_stage_writes_anything_and_input_restarts_it(self):
+        marker = self.ded / "modops" / "launch-restore-pending.json"
+        self.idle_waiting, self.idle_input_at = True, -3.0
+        seen = []
+
+        def on_sleep(n):
+            if n == 100:
+                self.idle_input_at = self.idle_clock  # the owner touches the PC
+            seen.append((marker.exists(), len(self.events), sorted(set(self.stage_files()) & self.PREPARED)))
+        self.on_idle_sleep = on_sleep
+        summary = self.root / "summary.json"
+        result = self.pipeline(self.native({"producer": self.producer(result={"nxm_box": NXM_OK})}), report=summary)
+        self.assertEqual(len(seen), 715)
+        self.assertEqual(set(map(repr, seen)), {repr((False, 0, []))}, "no marker, no native session and no file of the stage while the wait lasts")
+        self.assertEqual((result["finalized"], result["terminal"], result["code"], result["runtime"]), (True, "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY"))
+        run = self.journal_doc()
+        rel = next(f["path"] for f in run["files"] if f["path"].endswith("-runtime-prepare/idle-wait.json"))
+        record = self.artifact(rel)
+        want = {"schema": ap.IDLE_WAIT_SCHEMA, "outcome": "IDLE_REACHED", "required_s": 615, "bound_s": 1800, "waited_s": 715, "idle_ms": 615000, "input_seen": 1, "unreadable": 0,
+                "polls": 716}
+        self.assertEqual(record, want)
+        self.assertIn("idle-wait.json", self.stage_files())
+        report = json.loads((self.run / "report.json").read_bytes())
+        listed = {f["path"]: f for f in run["files"]}[rel]
+        self.assertEqual(report["idle_wait"], {"path": rel, "sha256": listed["sha256"], "bytes": listed["bytes"], "document": want})
+        text = (self.run / "REPORT.md").read_text(encoding="utf-8")
+        self.assertIn(ap.idle_wait_sentence(want) + "\n", text)
+        self.assertIn("The run waited 715 s for the owner to be away: 615 s without keyboard or mouse input, bounded at 1800 s; input during the wait restarted it 1 time(s). "
+                      "It delays the launch only and has no PASS meaning.", text)
+        doc = json.loads(summary.read_bytes())
+        self.assertEqual(set(doc), V4_KEYS, "no new key, terminal or reason in the summary")
+        self.assertEqual((doc["terminal"], doc["runtime"], doc["runtime_reason"]), ("TRIAL_CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY"))
+
+    def test_a_run_that_finds_the_owner_away_lists_no_wait_and_the_report_has_no_idle_wait_key(self):
+        result = self.pipeline(self.native({"producer": self.producer(result={"nxm_box": NXM_OK})}))
+        self.assertEqual((result["terminal"], result["runtime"]), ("TRIAL_CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY"))
+        self.assertEqual(self.idle_sleeps, [])
+        self.assertNotIn("idle-wait.json", self.stage_files())
+        self.assertNotIn("idle_wait", json.loads((self.run / "report.json").read_bytes()))
+        self.assertNotIn("for the owner to be away", (self.run / "REPORT.md").read_text(encoding="utf-8"))
+
+    def test_a_run_that_never_sees_ten_quiet_minutes_ends_in_a_defer_before_the_launch_with_nothing_to_restore(self):
+        marker = self.ded / "modops" / "launch-restore-pending.json"
+        self.idle_waiting, self.idle_reading = True, (lambda: 1.0)
+        summary = self.root / "summary.json"
+        result = self.pipeline(self.native(), report=summary)
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("DEFER", 4, "RUNTIME_OWNER_ACTIVE"))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("DEFERRED", "OWNER_ACTIVE"))
+        self.assertEqual(len(self.idle_sleeps), 1800)
+        self.assertEqual((self.events, marker.exists(), FakeGuard.log), ([], False, []), "no job, no pin, no producer, no marker, no recovery guard")
+        row = self.journal_doc()["outcomes"][-1]
+        self.assertEqual((row["stage"], row["terminal"], row["code"], row["exit"]), ("runtime-prepare", "DEFER", "RUNTIME_OWNER_ACTIVE", 4))
+        self.assertEqual(self.stage_files(), ["runtime-reason.json"], "the stage wrote its reason document and nothing else")
+        reason = self.artifact(row["evidence"])
+        self.assertEqual((reason["row"], reason["reasons"][0], reason["reasons"][3]), ("DG3", "IDLE_WAIT_BOUND_REACHED", "IDLE_WAIT:waited_s=1800,idle_ms=1000"))
+        self.assertEqual(json.loads(summary.read_bytes())["runtime_reason"], "OWNER_ACTIVE")
+        self.assertNotIn("idle_wait", json.loads((self.run / "report.json").read_bytes()))
+
+    def test_a_stop_request_during_the_wait_ends_the_run_stopped_before_the_launch(self):
+        self.idle_waiting, self.idle_input_at = True, -3.0
+        self.on_idle_sleep = lambda n: (self.run / "STOP").write_bytes(b"") if n == 20 else None
+        result = self.pipeline(self.native())
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("STOPPED", 3, "STOPPED"))
+        self.assertEqual((len(self.idle_sleeps), self.events, FakeGuard.log), (20, [], []))
+        self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists())
+        self.assertEqual(self.stage_files(), [])
+
+    def test_the_note_of_the_wait_stays_out_of_the_reasons_of_the_runtime_stage(self):
+        """The note belongs to the refusals of runtime-prepare: a refusal of the next stage (a game started after the wait, before the marker) carries only its own reason."""
+        self.idle_waiting, self.idle_input_at = True, -3.0
+        real = ap.ObservedRuntime.launch
+
+        def launch(rt, prefix):
+            self.matches.append({"name": "SkyrimSE.exe", "pid": 9})
+            return real(rt, prefix)
+        with mock.patch.object(ap.ObservedRuntime, "launch", launch):
+            result = self.pipeline(self.native())
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("DEFER", 4, "RUNTIME_OWNER_ACTIVE"))
+        row = self.journal_doc()["outcomes"][-1]
+        self.assertEqual(row["stage"], "runtime")
+        self.assertEqual(self.artifact(row["evidence"])["reasons"], ["OWNER_PROCESS_BEFORE_MARKER"])
+        self.assertIn("idle-wait.json", self.stage_files(), "the wait itself is still listed")
+        self.assertEqual(self.events, ["acquire", "close"], "the job was acquired and closed, nothing ran")
+
+    def test_a_guarded_process_during_the_wait_ends_the_run_in_the_dg3_defer_with_the_wait_in_its_reasons(self):
+        self.idle_waiting, self.idle_input_at = True, -3.0
+        self.on_idle_sleep = lambda n: self.matches.append({"name": "SkyrimSE.exe", "pid": 9}) if n == 40 else None
+        result = self.pipeline(self.native())
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("DEFER", 4, "RUNTIME_OWNER_ACTIVE"))
+        self.assertEqual(len(self.idle_sleeps), 60)
+        row = self.journal_doc()["outcomes"][-1]
+        reason = self.artifact(row["evidence"])
+        self.assertEqual((reason["row"], reason["reasons"]), ("DG3", ["OWNER_ACTIVE", "IDLE_WAIT:waited_s=60,idle_ms=63000"]))
+        self.assertEqual((self.events, FakeGuard.log), ([], []))
 
 
 # ---------------------------------------------------------------------------------------------------------------- S5a-4c: Table C, the runtime projection, summary v4 and the disclosure (pure)

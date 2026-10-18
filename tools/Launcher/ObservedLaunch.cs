@@ -199,6 +199,10 @@ namespace SkyrimModOps
     {
         public enum MarkerKind { Absent, Present, Unreadable }
 
+        // The launcher's timer reads the marker every second; the restore ends by deleting it. Opening with FileShare.Delete (and ReadWrite) keeps a read in progress from
+        // making that final delete fail with a sharing violation. Drift-pinned by test_modops_autopilot.py and exercised by ObservedTests.
+        public const FileShare MarkerShare = FileShare.ReadWrite | FileShare.Delete;
+
         public sealed class Marker
         {
             public string RunDir, RunId;
@@ -229,7 +233,7 @@ namespace SkyrimModOps
             if (!entry.PlainFile || entry.Error != null) { return MarkerKind.Unreadable; }
             try
             {
-                Dictionary<string, object> d = Json.ParseStrictObject(AutopilotRun.ReadPlain(path, 4096), 4096, 4, 64);
+                Dictionary<string, object> d = Json.ParseStrictObject(AutopilotRun.ReadPlain(path, 4096, MarkerShare), 4096, 4, 64);
                 if (d.Count != 4 || !d.ContainsKey("run") || !d.ContainsKey("snapshot_sha256") || !d.ContainsKey("launch_plan_sha256") || !d.ContainsKey("root_id")) { return MarkerKind.Unreadable; }
                 string run = d["run"] as string;
                 List<object> ident = d["root_id"] as List<object>;

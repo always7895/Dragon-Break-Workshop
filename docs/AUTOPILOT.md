@@ -1,13 +1,13 @@
 # Autopilot and autonomy status
 
-The downloads-only `autopilot` command and the autonomy layers around it (policy, consent, supply gates). Every code path here is **off** until the owner enables it in `config/autonomy-policy.json` and the installation user grants consent; no agent or CLI writes consent. The launcher's **Automatic install (trial)** page that starts these runs, its capped series and the observed launch are described in [the launcher page](NEW-MODLIST-LAUNCHER.md#automatic-install-trial). What exists in source, and what is still unqualified, is in [AUTOMATION-STATUS.md](AUTOMATION-STATUS.md).
+The downloads-only `autopilot` command and the autonomy layers around it (policy, consent, supply gates). Since 2026-10-18 (owner delegation, QS4) the committed `config/autonomy-policy.json` enables `autopilot`, `automated_review`, `network_capture` and `observed_launch` and binds exemption rule v1; `localization_admission` stays off. A path runs only after the installation user grants the matching consent; no agent or CLI writes consent. No runtime acceptance exists: the first real observed launch (QS5) has not run. The launcher's **Automatic install (trial)** page that starts these runs, its capped series and the observed launch are described in [the launcher page](NEW-MODLIST-LAUNCHER.md#automatic-install-trial). What exists in source, and what is still unqualified, is in [AUTOMATION-STATUS.md](AUTOMATION-STATUS.md).
 
 ## Policy, consent and bundle stamp
 
 ### Status command
 
 - `python -B tools/modops.py autonomy-status [--json PATH]` reports the strict v2 policy, unsigned-HEAD amendment binding and installation consent without network access or running the pipeline.
-- All five flags still ship disabled; the amendment hash is bound to the owner-approved AGENTS.md section (2026-10-08).
+- Four of the five flags ship enabled since 2026-10-18 (owner delegation, QS4: `autopilot`, `automated_review`, `network_capture`, `observed_launch`; `localization_admission` stays off). The amendment hash is bound to the owner-approved section in `docs/AUTONOMY-AMENDMENT.md` (approved 2026-10-08, re-bound on 2026-10-18 for the owner-supplied archive rules), and the exemption rule key binds rule v1.
 - The v2 policy requires scanning and shared request/byte caps across acquisition routes.
 
 ### Consent page
@@ -16,13 +16,14 @@ The downloads-only `autopilot` command and the autonomy layers around it (policy
 - Its zh-TW explanations are keyed to those hashes; the English text is authoritative.
 - Only your **Save consent** click writes your choices to the RoamingAppData `SkyrimModOps/autonomy-consent.json`; **Withdraw all** clears all grants even if status or statements cannot be read.
 - A stale statement is not pre-checked.
+- Two statements changed on 2026-10-18 (review b-1): the `autopilot` statement now says that archives you put into the downloads folder yourself, from any mod site, are used and identified only by their SHA256, and the `observed_launch` statement now says that the run first waits up to 30 minutes for 10 minutes without input. A consent recorded under the earlier text reads `CONSENT_STATEMENT_CHANGED`, honours nothing and has to be granted again on this page.
 - The `autopilot` consent also covers `automated_review`.
 - Saving consent does not enable a disabled code path.
-- The owner approved the autonomy amendment on 2026-10-08; every code path still stays disabled until the owner enables it in the policy, and no agent or CLI writes consent.
+- The owner approved the autonomy amendment on 2026-10-08; the committed policy has enabled four code paths since 2026-10-18, each honoured only after the user's matching consent, and no agent or CLI writes consent.
 
 ### Build stamp and procedural limits
 
-- Build-Launcher includes `config/autonomy-build.json` only when the committed policy and AGENTS.md amendment bind and the staged payload matches HEAD (the rules' known profile-name transform is checked against the clean checkout input).
+- Build-Launcher includes `config/autonomy-build.json` only when the committed policy and the amendment in `docs/AUTONOMY-AMENDMENT.md` bind and the staged payload matches HEAD (the rules' known profile-name transform is checked against the clean checkout input).
 - Otherwise an unbound build prints `autonomy: not bound (<reason>)` and ships no stamp.
 - Bundles require a matching stamp to honour any path.
 - The stamp records a build-time check, not authentication: a same-user process can forge the policy, consent and stamp together, or drop a stamp into the unpacked toolkit folder.
@@ -36,8 +37,9 @@ The downloads-only `autopilot` command and the autonomy layers around it (policy
 python -B tools/modops.py autopilot --run <new-dir> --downloads <dir> --target-mo2 <dir> --trial <new-label> [--runtime <x.y.z>] [--report <path>]
 ```
 
-- The command exists but stays **off until the owner enables `autopilot`, `automated_review` and `network_capture` in the policy and the user consents**; no command grants either.
+- The policy enables `autopilot`, `automated_review` and `network_capture` (2026-10-18); the command still **runs only after the user's consent** on the launcher consent page, and no command grants it.
 - It works only from already-downloaded archives.
+- An archive that Nexus does not identify unambiguously (`NOT_FOUND` or `AMBIGUOUS`; from GitHub, LoversLab, ModDB or any other site) goes to the policy route `owner_supplied` when the policy lists it; otherwise it is excluded as before. See [Owner-supplied archives](#owner-supplied-archives).
 - Bounded Nexus identity/facts lookups use the shared network budget; it never downloads mods or tools.
 - Policies permitting Nexus Premium fetching are refused in this mode.
 - Set `--runtime` for your target game (toolkit default: `1.7.104`).
@@ -85,8 +87,8 @@ python -B tools/modops.py autopilot --run <new-dir> --downloads <dir> --target-m
 - An absent, unsafe, oversized, unreadable, malformed or incomplete default is not seeded.
 - The report retains `TRIAL_INI_NOT_SEEDED:<reason>` with reason `ABSENT`, `NOT_PLAIN`, `TOO_LARGE`, `UNREADABLE`, `INI_UNREADABLE` or `LISTS_INCOMPLETE` for the game default, and `PREFS_ABSENT`, `PREFS_NOT_PLAIN`, `PREFS_TOO_LARGE`, `PREFS_UNREADABLE` or `PREFS_UNRESOLVED` for the global SkyrimPrefs.ini; it never synthesizes archive lists.
 - Seeded or unseeded INI-binding disagreements hard-stop.
-- **Owner decision 4 (the seed source) remains open; all code paths remain off.**
-- This recommendation can let BSA trials reach the incomplete-analysis terminal and therefore matters to the item-(e) observed launch (`--observed-launch`, in source and off); enabling autopilot is not itself approval of the seed-source decision.
+- **Owner decision 4 (the seed source), owner decision 2026-10-18:** the trial's `Skyrim.ini` seed is the game folder's `Skyrim_Default.ini`, as implemented (this also confirms the 2026-10-09 OQ8 reading). Enabling or disabling a code path is a separate decision.
+- This seed can let BSA trials reach the incomplete-analysis terminal and therefore matters to the item-(e) observed launch (`--observed-launch`, enabled in the committed policy and needing the user's consent); the seed-source decision does not enable it.
 - The observed launch binds Skyrim.ini and SkyrimCustom.ini to this seed before and after the launch: [the INI binding section of AUTOMATION-STATUS.md](AUTOMATION-STATUS.md#s5-observed-launch-precondition-trial-ini-binding).
 
 ## Pre-install conflicts
@@ -102,7 +104,8 @@ python -B tools/modops.py autopilot --run <new-dir> --downloads <dir> --target-m
 ### Terminals
 
 - Without `--observed-launch` it ends at best at `TRIAL_INSTALLED_AUDITED`: **automated-policy trial install; not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed**.
-- A launch-requested run never exits 0 (see [the observed launch](NEW-MODLIST-LAUNCHER.md#observed-launch-single-run-source-only-off)).
+- A launch-requested run never exits 0 (see [the observed launch](NEW-MODLIST-LAUNCHER.md#observed-launch-single-run-source-only-enabled-in-the-policy)).
+- A launch-requested run installs and audits, then waits up to 30 minutes for 10 minutes without keyboard or mouse input before it launches (the Start click counts as input). Touching the PC during the wait restarts it, **Stop** ends it at once, and a run that never sees 10 quiet minutes ends DEFER (`RUNTIME_OWNER_ACTIVE`) before the launch with no marker and nothing to restore. The report states the wait; it has no PASS meaning.
 - Plugins or other incomplete analysis can instead end at `TRIAL_INSTALLED_AUDIT_INCOMPLETE` or `AUDIT_FINDINGS`.
 - `REPORT.md` and `report.json` in the run directory bind its terminal closure.
 
@@ -205,5 +208,16 @@ python -B tools/modops.py autopilot --run <new-dir> --downloads <dir> --target-m
 - The SPDX table lists **allowlistable licences**, not permission grants.
 - Modification needs a later evidence-bearing owner allowlist schema bound to the exact release and affected files; current bare source entries grant nothing.
 - S3 must also re-check the final FOMOD placement map before staging.
-- All autonomy paths remain off until the owner enables them in the policy; runtime QA and localization admission are later slices.
-- The launcher's **Automatic install (trial)** page ([launcher page](NEW-MODLIST-LAUNCHER.md#automatic-install-trial)) also remains off until enabled.
+- Four autonomy paths are enabled in the committed policy (2026-10-18) and run only after the user's consent; `localization_admission` stays off, and runtime QA is not accepted (the first real observed launch, QS5, has not run).
+- The launcher's **Automatic install (trial)** page ([launcher page](NEW-MODLIST-LAUNCHER.md#automatic-install-trial)) starts only while those paths are honoured.
+
+## Owner-supplied archives
+
+Owner decision 2026-10-18 (「開放GitHub 來源、各大網站的MOD都開放權限」): an archive you placed in the downloads folder from GitHub, Nexus or any other mod site can be selected and installed into a disposable trial profile, identified by its content hash.
+
+- **Route.** The policy lists `owner_supplied` in `acquisition.routes` (the committed policy does since 2026-10-18). Each archive directly in `--downloads` is first offered to the Nexus MD5 identification, with the same network budget as before. An archive that Nexus does not identify unambiguously (`NOT_FOUND` or `AMBIGUOUS`) becomes `OWNER_SUPPLIED`; an archive that Nexus identified but that fails later (`CAPTURE_INVALID`, `FILE_NOT_MAIN`, a name collision) stays excluded as before. Without the route in the policy the archive is excluded as an unidentified archive, exactly as before.
+- **Identity is the SHA256 and nothing else.** The archive is hashed, copied into the run's quarantine and bound by that SHA256 into the plan before any extraction or installation (the gate compares the hash first; a changed byte stops with `HASH_MISMATCH` or `ARCHIVE_CHANGED`). Its candidate id is `owner.<first 16 hex of the SHA256>`, its name the archive's file name without the extension, its version the label `0.<first 12 hex>`, and its hash trust `content-hash`. This never claims authenticity, authorship or the integrity of a publisher's release.
+- **The source is recorded, never followed.** If an MO2 download metadata file `<archive>.meta` sits next to the archive, its `[General]` keys `url` (a public https URL on a DNS host), `repository` (a short label) and `installationFile` (a plain file name) are read in that order of preference, strictly: a duplicate key, a malformed line, a control character, a path instead of a URL, a signed or credential-bearing URL, any of the three values that is present but unusable (the next key is never used instead) or an oversized file makes the whole file unusable; a value that is empty (MO2 writes one for what it does not know) is no claim and is skipped. Anything else is `SOURCE_UNVERIFIED`. No request is made for this route and the metadata is not fetched or resolved; its SHA256 is recorded in the intake row.
+- **Gate.** Inspection, the extension allowlist, the Defender scan and every existing exclusion apply unchanged: a DLL, EXE, script or unscannable member inside the archive is still excluded (no native-code allowlist entry applies to this route). Rights: `acquire` and `install_personal` are allowed (the archive counts as downloaded by you for personal use); `modify_translate_private` stays UNKNOWN (no owner allowlist entry can grant it for this route); redistribution is never allowed.
+- **Dependency basis `DEPENDENCIES_MASTERS_ONLY`.** There is no author-declared list, so only the plugin masters are checked: each master must be the base game, a plugin that another selected candidate installs in the Data root under the bound installer answers, or the candidate is excluded (`DEPENDENCIES_UNKNOWN`). Every other dependency is unknown and not verified. The same basis applies to a Nexus archive whose capture holds no requirement list at all; a list that is there but incomplete (another page, truncated, a count that differs, too many nodes) is not an absent list, so its dependencies stay unknown and the candidate is excluded (`DEPENDENCIES_UNKNOWN`). Such a candidate ranks below one with a declared list; where they conflict it is the one excluded (`RANKED_BELOW_DECLARED_DEPENDENCIES`), and equal ranks are still ties that only an owner pin resolves (`autopilot.conflict.owner.<16 hex>` pins a candidate).
+- **Reports.** The report and the plan gaps name the route and the labels: `ROUTE_OWNER_SUPPLIED`, `SOURCE_UNVERIFIED` (when no usable source was named) and `DEPENDENCIES_MASTERS_ONLY`. No terminal and no PASS meaning changes.

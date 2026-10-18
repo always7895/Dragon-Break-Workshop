@@ -14,6 +14,7 @@ import types
 import unittest
 from unittest import mock
 
+import private_only
 from mo2fixture import modops, run
 from test_modops_newplan import cand, catalogue, dep, request
 import autonomy as a
@@ -22,22 +23,45 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
 # PLAN-R3 (autonomy-s1b-20261007): v2 replaces v1; retain the authoritative literal comparison and CI pin.
 # Owner approval of the S0 amendment (2026-10-08, autonomy-programme-20261006/OWNER-APPROVAL-S0.md) binds
-# owner_amendment.sha256 to the committed AGENTS.md section; nothing else in the literal changes.
+# owner_amendment.sha256 to the committed amendment section (in AGENTS.md then, in docs/AUTONOMY-AMENDMENT.md since 2026-10-18, the same bytes); nothing else in the literal changes.
 # S5a-0b (private-evidence/reviews/autonomy-s5a-20261009/PLAN-S5a-R4.md 0b.3): schema v3 changes that literal in exactly two places, the schema
 # string and the new top-level key observed_launch_exemption_rule_sha256, which stays null until the owner binds exemption rule v1 (QS4).
-DEFAULT_SHA256 = "967a9f25a4b2b3fe4c390f8663d0946ee75487041beafaecd2088501e65a072c"
+# QS4 (owner delegation 2026-10-18, items 1 and 2 of 「1~9都授權你進行」; triage private-evidence/reviews/delegation-20261018/QS4-TRIAGE.md): the committed
+# policy enables autopilot, automated_review, network_capture and observed_launch, leaves localization_admission off, and binds exemption rule v1
+# (observed_launch_exemption_rule_sha256 = modops.EXEMPTION_RULE_SHA256). D4 (owner decision 2026-10-18, 「開放GitHub 來源、各大網站的MOD都開放權限」):
+# acquisition.routes gains owner_supplied and owner_amendment.sha256 is re-bound to the amendment section that adds the owner-supplied archive rules.
+# DEFAULT_SHA256 below is the sha256 of config/autonomy-policy.json with exactly those edits. Before 2026-10-18 it was
+# 967a9f25a4b2b3fe4c390f8663d0946ee75487041beafaecd2088501e65a072c.
+DEFAULT_SHA256 = "086e3345bfaef597f691ba4604180cb784b0d4ab8ad97f8c7eb0ae4e0955c669"
 V3_SCHEMA_EDIT = (b'"schema": "modops.autonomy-policy.v2",', b'"schema": "modops.autonomy-policy.v3",')
 V3_KEY_ANCHOR = b'                 "observed_launch": false, "localization_admission": false},\n'
 V3_KEY_LINE = b'  "observed_launch_exemption_rule_sha256": null,\n'
-AMENDMENT_SHA256 = "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd442a85b5"
+AMENDMENT_SHA256_S0 = "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd442a85b5"  # 2026-10-08 binding of the AGENTS.md section; the derivation starts here
+AMENDMENT_SHA256 = "d1c49f62fb308e8107712719dfee45eea477f2e22037c2e825318eac83324be2"  # 2026-10-18 binding of docs/AUTONOMY-AMENDMENT.md (items E1 to E4)
+EXEMPTION_RULE_V1 = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
+QS4_EDITS = (
+    (b'"code_paths": {"autopilot": false, "automated_review": false, "network_capture": false,\n                 "observed_launch": false, "localization_admission": false},',
+     b'"code_paths": {"autopilot": true, "automated_review": true, "network_capture": true,\n                 "observed_launch": true, "localization_admission": false},'),
+    (b'"observed_launch_exemption_rule_sha256": null,', b'"observed_launch_exemption_rule_sha256": "' + EXEMPTION_RULE_V1.encode() + b'",'),
+    (b'"sha256": "' + AMENDMENT_SHA256_S0.encode() + b'"}', b'"sha256": "' + AMENDMENT_SHA256.encode() + b'"}'),
+    (b'"routes": ["github_digest", "nexus_present"],', b'"routes": ["github_digest", "nexus_present", "owner_supplied"],'),
+)
+ENABLED_PATHS = {"autopilot": True, "automated_review": True, "network_capture": True, "observed_launch": True, "localization_admission": False}
 # The literal consent statements of PLAN-R5 P3-5 (S1 code review P3-2); an edit makes recorded consents stale.
 STATEMENT_SHA256 = {
-    # autonomy-s1b-20261007/PLAN-R3.md P3-h supersedes the R5 and R2 autopilot literals.
-    "autopilot": "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d",
+    # autonomy-s1b-20261007/PLAN-R3.md P3-h supersedes the R5 and R2 autopilot literals. Changed 2026-10-18 (review b-1, B1-1; D4): the statement discloses the
+    # owner-supplied route (archives the user puts into the downloads folder from any mod site, identified only by their SHA256).
+    "autopilot": "8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d",
     "network_capture": "c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e",
     # S5a-5 (LAUNCH-3, PLAN-S5a-R4 section S5a-5 with PLAN-S5a-3m drafts 2 to 5): the restore, termination, webcache, SKSE-folder and trial-profile-rewrite sentences; rule v1 is inside it.
-    "observed_launch": "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1",
+    # Changed 2026-10-18 (review b-1, B1-1; D5): the statement discloses the wait for 10 minutes without input before the launch.
+    "observed_launch": "cde209a4de32340f95d598837dd8e8cbcf49b42ad47c23f24e0062447087c7a1",
     "localization_admission": "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e",
+}
+# The two statements before 2026-10-18. A consent recorded under either one must read CONSENT_STATEMENT_CHANGED now.
+EARLIER_STATEMENT_SHA256 = {
+    "autopilot": "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d",
+    "observed_launch": "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1",
 }
 
 
@@ -87,27 +111,42 @@ class PolicyTests(TempCase):
             literal = plan.read_bytes().split(b"```json\n", 1)[1].split(b"```", 1)[0]
             unset = b'"owner_amendment": {"heading": "## Autonomy amendment", "sha256": null}'
             self.assertEqual(literal.count(unset), 1)
-            bound = unset.replace(b"null", b'"' + AMENDMENT_SHA256.encode() + b'"')
+            bound = unset.replace(b"null", b'"' + AMENDMENT_SHA256_S0.encode() + b'"')
             v2 = literal.replace(unset, bound)
             for old in (V3_SCHEMA_EDIT[0], V3_KEY_ANCHOR):
                 self.assertEqual(v2.count(old), 1)
             v3 = v2.replace(*V3_SCHEMA_EDIT).replace(V3_KEY_ANCHOR, V3_KEY_ANCHOR + V3_KEY_LINE)
-            self.assertEqual(DEFAULT, v3)
+            # then exactly the QS4 and D4 edits of 2026-10-18, each applied once
+            final = v3
+            for old, new in QS4_EDITS:
+                self.assertEqual(final.count(old), 1, old)
+                final = final.replace(old, new)
+            self.assertEqual(DEFAULT, final)
         self.assertEqual(sha(DEFAULT), DEFAULT_SHA256)
         self.assertNotIn(b"\r", DEFAULT)
         self.assertFalse(DEFAULT.startswith(b"\xef\xbb\xbf"))
         self.assertTrue(DEFAULT.endswith(b"\n"))
         raw, p = a.load_policy(ROOT / a.POLICY_PATH)
         self.assertEqual(raw, DEFAULT)
-        self.assertFalse(any(p["code_paths"].values()))
+        self.assertEqual(p["code_paths"], ENABLED_PATHS)  # exactly the four QS4 paths on; localization_admission stays off (owner-only, separate amendment)
+        self.assertFalse(p["code_paths"]["localization_admission"])
         self.assertEqual(p["owner_amendment"]["sha256"], AMENDMENT_SHA256)
         self.assertEqual(p["schema"], "modops.autonomy-policy.v3")
         self.assertIn("observed_launch_exemption_rule_sha256", p)
-        self.assertIsNone(p["observed_launch_exemption_rule_sha256"])  # nothing is enabled: a null key makes Table P row P1 refuse
-        agents = ROOT / "AGENTS.md"
-        if agents.is_file():
+        # rule v1 is bound: the key equals the toolkit's own digest and the sha256 of the shipped rule document
+        self.assertEqual(p["observed_launch_exemption_rule_sha256"], EXEMPTION_RULE_V1)
+        self.assertEqual(p["observed_launch_exemption_rule_sha256"], modops.EXEMPTION_RULE_SHA256)
+        self.assertEqual(sha((ROOT / "docs/development/dedicated-instance-exemption.md").read_bytes()), EXEMPTION_RULE_V1)
+        self.assertEqual(p["acquisition"]["routes"], ["github_digest", "nexus_present", "owner_supplied"])
+        self.assertIn("owner_supplied", a.ACQUISITION_ROUTES)
+        # The amendment section is hashed from its heading to the end of the file. In the private repository the file must exist (a missing file
+        # fails here); the public export ships the policy but not the amendment text, so only there is the hash check skipped.
+        if private_only.private_repository():
+            private_only.require(a.AMENDMENT_PATH)
+        amendment = ROOT / a.AMENDMENT_PATH
+        if amendment.is_file():
             # Same section rule as autonomy.developer_layer, over the working-tree file.
-            lines = agents.read_bytes().split(b"\n")
+            lines = amendment.read_bytes().split(b"\n")
             if lines[-1] == b"":
                 lines.pop()
             starts = [i for i, line in enumerate(lines) if line == p["owner_amendment"]["heading"].encode()]
@@ -250,10 +289,12 @@ class PolicyTests(TempCase):
 
     def test_v3_exemption_rule_key_is_required_closed_and_null_or_lowercase_hex(self):
         p = policy()
-        self.assertIsNone(p["observed_launch_exemption_rule_sha256"])
+        self.assertEqual(p["observed_launch_exemption_rule_sha256"], EXEMPTION_RULE_V1)  # bound at QS4 (2026-10-18)
+        a.load_policy(self.put(p))
+        p["observed_launch_exemption_rule_sha256"] = None  # and a null key is still a valid document (Table P row P1 refuses it at run time)
         a.load_policy(self.put(p))
         p["observed_launch_exemption_rule_sha256"] = "a" * 64
-        a.load_policy(self.put(p))  # the owner binds a rule at QS4 by committing exactly this change
+        a.load_policy(self.put(p))
         p = policy()
         del p["observed_launch_exemption_rule_sha256"]
         self.refuse(p)  # a v2-shaped document is never accepted as v3
@@ -265,8 +306,8 @@ class PolicyTests(TempCase):
         with self.assertRaisesRegex(a.AutonomyPolicyError, "schema v2 superseded"):
             a.load_policy(self.put(p))
         self.assertEqual(a.POLICY_SCHEMA, "modops.autonomy-policy.v3")
-        for name in a.CODE_CONSENTS:  # the key enables nothing: every code path stays false in the shipped policy
-            self.assertFalse(policy()["code_paths"][name])
+        for name in a.CODE_CONSENTS:  # the shipped policy enables exactly the four QS4 paths; the key alone enables nothing without the user's consent
+            self.assertEqual(policy()["code_paths"][name], ENABLED_PATHS[name], name)
 
     def test_v1_superseded_message_and_required_scan(self):
         p = policy()
@@ -405,7 +446,7 @@ class DeveloperTests(TempCase):
         return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, timeout=20,
                               shell=False, env={k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}).stdout
 
-    def checkout(self, blob=b"# Contract\n## Autonomy amendment\nApproved.\n", expected=None, flags=False):
+    def checkout(self, blob=b"# Contract\n## Autonomy amendment\nApproved.\n", expected=None, flags=False, path=None):
         self.git("init", "--quiet")
         self.git("config", "core.autocrlf", "false")
         (self.root / "config").mkdir(exist_ok=True)
@@ -414,8 +455,10 @@ class DeveloperTests(TempCase):
         p["code_paths"] = dict.fromkeys(a.CODE_CONSENTS, flags)
         raw = canonical(p)
         (self.root / a.POLICY_PATH).write_bytes(raw)
-        (self.root / "AGENTS.md").write_bytes(blob)
-        self.git("add", "--", "AGENTS.md", a.POLICY_PATH)
+        path = path or a.AMENDMENT_PATH
+        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / path).write_bytes(blob)
+        self.git("add", "--", path, a.POLICY_PATH)
         self.git("-c", "user.name=Autonomy Test", "-c", "user.email=autonomy-test@local.invalid", "-c", "commit.gpgsign=false",
                  "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "--allow-empty", "-m", "synthetic fixture")
         return raw, p
@@ -438,6 +481,16 @@ class DeveloperTests(TempCase):
                 self.assertEqual(result["amendment_bound"], reason == "AMENDMENT_BOUND")
                 self.assertEqual(result["amendment_section_sha256"], p["owner_amendment"]["sha256"] if reason == "AMENDMENT_BOUND" else None)
 
+    def test_a_section_committed_only_in_agents_md_is_not_bound(self):
+        # Since 2026-10-18 the amendment lives in docs/AUTONOMY-AMENDMENT.md; the same section in AGENTS.md binds nothing.
+        self.assertEqual(a.AMENDMENT_PATH, "docs/AUTONOMY-AMENDMENT.md")
+        raw, p = self.checkout(path="AGENTS.md")
+        result = a.developer_layer(self.root, raw, p)
+        self.assertEqual(result["mode"], "checkout")
+        self.assertEqual(result["amendment_reason"], "HEAD_AMENDMENT_UNREADABLE")
+        self.assertFalse(result["amendment_bound"])
+        self.assertIsNone(result["amendment_section_sha256"])
+
     def test_mismatch_and_bundle(self):
         raw, p = self.checkout()
         result = a.developer_layer(self.root, raw + b"\n", p)
@@ -452,9 +505,70 @@ class DeveloperTests(TempCase):
         self.assertEqual(a.developer_layer(nested, raw, p)["amendment_reason"], "BUNDLE_STAMP_MISSING")
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(a.developer_layer(tmp, raw, p)["amendment_reason"], "BUNDLE_STAMP_MISSING")
-        # Working-copy AGENTS changes do not replace the HEAD section.
-        (self.root / "AGENTS.md").write_bytes(b"uncommitted")
+        # Working-copy amendment changes do not replace the HEAD section.
+        (self.root / a.AMENDMENT_PATH).write_bytes(b"uncommitted")
         self.assertEqual(a.developer_layer(self.root, raw, p)["amendment_section_sha256"], sha(b"## Autonomy amendment\nApproved.\n"))
+
+    def test_the_committed_policy_paths_are_enabled_but_every_one_still_needs_the_users_consent(self):  # D2 item 4
+        """QS4 (2026-10-18): the shipped policy and amendment, committed to a synthetic repository, bind; with an empty consent store the four
+        enabled paths are configured but refuse for the missing consent (layer two), and localization_admission stays off. Nothing reads %APPDATA%."""
+        private_only.require(a.AMENDMENT_PATH)
+        self.git("init", "--quiet")
+        self.git("config", "core.autocrlf", "false")
+        for rel in (a.POLICY_PATH, a.AMENDMENT_PATH):
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_bytes((ROOT / rel).read_bytes())
+        self.git("add", "--", a.AMENDMENT_PATH, a.POLICY_PATH)
+        self.git("-c", "user.name=Autonomy Test", "-c", "user.email=autonomy-test@local.invalid", "-c", "commit.gpgsign=false",
+                 "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m", "synthetic committed policy")
+        empty = self.root / "empty-consent-store" / "autonomy-consent.json"  # absent: the user has granted nothing
+        result = a.status(root=self.root, consent_path=empty)
+        self.assertEqual((result["mode"], result["amendment_reason"], result["amendment_bound"]), ("checkout", "AMENDMENT_BOUND", True))
+        self.assertEqual(result["amendment_section_sha256"], AMENDMENT_SHA256)
+        for flag, row in result["code_paths"].items():
+            with self.subTest(flag=flag):
+                self.assertEqual((row["configured"], row["honoured"], row["reason"]),
+                                 (True, False, "CONSENT_ABSENT") if ENABLED_PATHS[flag] else (False, False, "CODE_PATH_DISABLED"))
+                self.assertFalse(a.enabled(flag, root=self.root, consent_path=empty))
+        self.assertEqual(result["autonomy"], "DISABLED")
+        # the user's consent, and only that, honours a path: autopilot's consent also covers automated_review; observed_launch is a separate grant
+        doc = consent()
+        for name in doc["consents"]:
+            doc["consents"][name]["granted"] = name == "autopilot"
+        granted = self.put(doc)
+        result = a.status(root=self.root, consent_path=granted)
+        self.assertEqual({k: v["honoured"] for k, v in result["code_paths"].items()},
+                         {"autopilot": True, "automated_review": True, "network_capture": False, "observed_launch": False, "localization_admission": False})
+        self.assertEqual(result["code_paths"]["observed_launch"]["reason"], "CONSENT_NOT_GRANTED")
+        self.assertEqual(result["autonomy"], "PARTIAL")
+
+    def test_a_grant_recorded_under_an_earlier_autopilot_or_observed_launch_statement_honours_nothing(self):
+        """B1-1 (review b-1): the autopilot statement now discloses the owner-supplied route and the observed_launch statement the wait before the launch. A consent
+        file recorded under either earlier text reads CONSENT_STATEMENT_CHANGED, so autopilot (and with it automated_review and the owner-supplied route) and
+        observed_launch are not honoured until the user grants again on the launcher consent page; the grants that did not change stay honoured."""
+        self.checkout(flags=True)
+        fresh = a.status(root=self.root, consent_path=self.put(consent()))
+        self.assertEqual({k: v["honoured"] for k, v in fresh["code_paths"].items()},
+                         {"autopilot": True, "automated_review": True, "network_capture": True, "observed_launch": True, "localization_admission": True})
+        for names in (("autopilot",), ("observed_launch",), ("autopilot", "observed_launch")):
+            with self.subTest(names=names):
+                doc = consent()
+                for name in names:
+                    doc["consents"][name]["statement_sha256"] = EARLIER_STATEMENT_SHA256[name]
+                path = self.put(doc)
+                loaded = a.load_consent(path)["consents"]
+                for name in names:
+                    self.assertEqual(loaded[name], {"granted": False, "reason": "CONSENT_STATEMENT_CHANGED"})
+                result = a.status(root=self.root, consent_path=path)
+                honoured = {k: v["honoured"] for k, v in result["code_paths"].items()}
+                self.assertEqual(honoured, {"autopilot": "autopilot" not in names, "automated_review": "autopilot" not in names, "network_capture": True,
+                                            "observed_launch": "observed_launch" not in names, "localization_admission": True})
+                for flag in ("autopilot", "automated_review") if "autopilot" in names else ():
+                    self.assertEqual(result["code_paths"][flag]["reason"], "CONSENT_STATEMENT_CHANGED")
+                    self.assertFalse(a.enabled(flag, root=self.root, consent_path=path))
+                if "observed_launch" in names:
+                    self.assertEqual(result["code_paths"]["observed_launch"]["reason"], "CONSENT_STATEMENT_CHANGED")
+                    self.assertFalse(a.enabled("observed_launch", root=self.root, consent_path=path))
 
     def test_bounded_git_environment_and_failures(self):
         raw, p = self.checkout()
@@ -469,7 +583,7 @@ class DeveloperTests(TempCase):
         for exc in (FileNotFoundError(), subprocess.TimeoutExpired("git", 20), subprocess.CalledProcessError(1, "git")):
             with mock.patch.object(a, "_git", side_effect=exc):
                 self.assertFalse(a.developer_layer(self.root, raw, p)["amendment_bound"])
-        for index, reason in ((1, "HEAD_POLICY_UNREADABLE"), (2, "HEAD_AGENTS_UNREADABLE")):
+        for index, reason in ((1, "HEAD_POLICY_UNREADABLE"), (2, "HEAD_AMENDMENT_UNREADABLE")):
             outputs = [str(self.root).encode(), raw, b"irrelevant"]
             outputs[index] = subprocess.CalledProcessError(1, "git")
             with mock.patch.object(a, "_git", side_effect=outputs):
@@ -1068,6 +1182,28 @@ class ReviewGateTests(TempCase):
             self.assertEqual(caught.exception.code, "PLAN_INPUT_INVALID")
 
 
+class AmendmentLocationTests(unittest.TestCase):
+    """Since 2026-10-18 the Autonomy amendment lives in docs/AUTONOMY-AMENDMENT.md; AGENTS.md only points at it."""
+
+    def test_the_heading_is_in_the_amendment_file_once_and_not_in_agents_md(self):
+        private_only.require("AGENTS.md", a.AMENDMENT_PATH)
+        heading = b"## Autonomy amendment"
+        amendment = (ROOT / a.AMENDMENT_PATH).read_bytes().split(b"\n")
+        agents = (ROOT / "AGENTS.md").read_bytes().split(b"\n")
+        self.assertEqual(amendment.count(heading), 1)
+        self.assertEqual(agents.count(heading), 0)
+        # only the one section follows the heading in the amendment file, so its bytes to EOF are the bound bytes
+        start = amendment.index(heading)
+        self.assertEqual([line for line in amendment[start + 1:] if line.startswith(b"## ")], [])
+        self.assertTrue(amendment[-1] == b"")  # a final newline
+
+    def test_agents_md_points_at_the_amendment_file(self):
+        private_only.require("AGENTS.md", a.AMENDMENT_PATH)
+        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("`" + a.AMENDMENT_PATH + "`", text)
+        self.assertNotIn('see "Autonomy amendment"', text)
+
+
 class StatementPinTests(unittest.TestCase):
     def test_s33d_launcher_intro_names_the_autonomy_amendment(self):
         text = (ROOT / "tools/Launcher/Core.cs").read_text(encoding="utf-8-sig")
@@ -1082,7 +1218,7 @@ class StatementPinTests(unittest.TestCase):
     def test_the_observed_launch_statement_carries_the_rule_and_the_disclosures_it_must(self):
         text = a.CONSENT_STATEMENTS["observed_launch"]
         self.assertTrue(text.isascii() and "\r" not in text and "\n" not in text and '"' not in text and "\\" not in text)
-        self.assertEqual(len(text), 2750)
+        self.assertEqual(len(text), 2937)
         self.assertEqual(text.count("SHA256 " + modops.EXEMPTION_RULE_SHA256 + ")"), 1, "exemption rule v1 is named once, by its digest")
         self.assertNotIn("<hex>", text)
         self.assertTrue(text.endswith("It reports code signals only, never a PASS."))
@@ -1091,9 +1227,31 @@ class StatementPinTests(unittest.TestCase):
                        "If only the launcher is killed, the launch may continue in the background, and the restore refuses until it has ended.",
                        "After a crash, a regression, a protection failure, malformed evidence or an unknown outcome it restores and deletes nothing",
                        "while Steam is not running", "any Steam process started during the launch is closed with the game",
-                       "MO2, Steam and the game may use the network outside the toolkit's network budget"):
+                       "MO2, Steam and the game may use the network outside the toolkit's network budget",
+                       # D5 (review b-1, B1-1): the wait before the launch, and the deferral that remains for every other case
+                       "If I used the keyboard or mouse in the last 10 minutes, it first waits up to 30 minutes for 10 minutes without input, and any input restarts that wait; "
+                       "otherwise, and in the other cases, it ends that run as deferred instead, does not reuse the install, and never starts Steam."):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+        self.assertNotIn("while Steam is not running; it ends that run as deferred", text, "the earlier sentence, which promised a deferral where the run now waits")
+
+    def test_the_autopilot_statement_discloses_the_owner_supplied_route(self):
+        """D4 (review b-1, B1-1): the consent names what the committed owner_supplied route does, so a grant under the earlier text cannot cover it."""
+        text = a.CONSENT_STATEMENTS["autopilot"]
+        self.assertTrue(text.isascii() and "\r" not in text and "\n" not in text and '"' not in text and "\\" not in text)
+        self.assertEqual(len(text), 1057)
+        for phrase in ("or archives that I put into its downloads folder myself from any mod site",
+                       "an archive I supplied myself is quarantined and identified only by its SHA256 (with the source named in its MO2 .meta file when there is one)",
+                       "which proves neither who published it nor that it is genuine",
+                       "it counts as downloaded by me for my personal use",
+                       "Nexus files are quarantined, matched to the planned mod and file by Nexus (an identity check, not a cryptographic integrity proof) and hashed before use",
+                       "Automated review never claims human review or measured quality.",
+                       "never changes my formal profile or saves, never promotes, merges or releases, and never enters credentials."):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn("or Nexus files that are already downloaded", text, "the earlier, narrower list of sources")
+        for name, earlier in EARLIER_STATEMENT_SHA256.items():
+            self.assertNotEqual(sha(a.CONSENT_STATEMENTS[name].encode("utf-8")), earlier, name)
 
     def test_every_launcher_translation_is_keyed_by_a_current_statement_hash(self):
         """A stale or missing zh-TW translation fails here as well as in the launcher tests."""
@@ -1104,8 +1262,17 @@ class StatementPinTests(unittest.TestCase):
         self.assertEqual(set(re.findall(r'\{ "([0-9a-f]{64})", "', block)), set(STATEMENT_SHA256.values()))
         zh = re.search(r'\{ "' + STATEMENT_SHA256["observed_launch"] + r'", "([^"]*)" \}', block)[1]
         self.assertEqual(zh.count(modops.EXEMPTION_RULE_SHA256), 1)
-        for phrase in ("webcache", "SKSE", "既不會強制結束也不會接管它", "在它結束之前還原會拒絕執行"):
+        for phrase in ("webcache", "SKSE", "既不會強制結束也不會接管它", "在它結束之前還原會拒絕執行",
+                       "先最多等待 30 分鐘，直到連續 10 分鐘沒有輸入，期間任何輸入都會使等待重新計時", "否則，以及在其他情況下，該次執行改為延後結束"):
             self.assertIn(phrase, zh)
+        self.assertNotIn("不會開始啟動；該次執行改為延後結束", zh, "the earlier sentence, which promised a deferral where the run now waits")
+        zh_autopilot = re.search(r'\{ "' + STATEMENT_SHA256["autopilot"] + r'", "([^"]*)" \}', block)[1]
+        for phrase in ("來自任何模組網站的壓縮檔", "僅以其 SHA256 識別", "MO2 .meta 檔", "這既不能證明發布者是誰，也不能證明它是真品", "視為我自己下載、僅供個人使用",
+                       "透過 Nexus 核對規劃的模組與檔案身分（這是身分檢查，不是密碼學完整性證明）", "不升格、不合併、不發行，也不輸入憑證"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, zh_autopilot)
+        for earlier in EARLIER_STATEMENT_SHA256.values():
+            self.assertNotIn(earlier, block, "a translation keyed by an earlier statement hash is dead weight and would mislead")
 
 
 class CommandTests(TempCase):
@@ -1144,7 +1311,24 @@ class CommandTests(TempCase):
                 head_policy = self.S._git(ROOT, "cat-file", "blob", "HEAD:" + self.S.POLICY_PATH)
             except (OSError, subprocess.SubprocessError):
                 head_policy = None
-            if doc["mode"] == "checkout" and head_policy == DEFAULT:
+            try:
+                self.S._git(ROOT, "cat-file", "blob", "HEAD:" + self.S.AMENDMENT_PATH)
+                head_amendment = True
+            except (OSError, subprocess.SubprocessError):
+                head_amendment = False
+            try:
+                head_agents = self.S._git(ROOT, "cat-file", "blob", "HEAD:AGENTS.md").split(b"\n")
+            except (OSError, subprocess.SubprocessError):
+                head_agents = []
+            # The one commit that may lack the amendment file is the base that still holds the heading in AGENTS.md (the commit before the section moved to
+            # docs/AUTONOMY-AMENDMENT.md). A HEAD that holds the section in neither place is a defect, whatever its policy is: the developer layer reads the
+            # amendment before it compares the policy, so such a HEAD is HEAD_AMENDMENT_UNREADABLE and the policy comparison never happens.
+            pre_move = not head_amendment and b"## Autonomy amendment" in head_agents
+            if doc["mode"] == "checkout" and not head_amendment:
+                self.assertTrue(pre_move, "HEAD holds the amendment section in neither docs/AUTONOMY-AMENDMENT.md nor AGENTS.md")
+                self.assertEqual(doc["amendment_reason"], "HEAD_AMENDMENT_UNREADABLE")
+                self.assertFalse(doc["amendment_bound"])
+            elif doc["mode"] == "checkout" and head_policy == DEFAULT:
                 self.assertEqual(doc["amendment_reason"], "AMENDMENT_BOUND")
                 self.assertTrue(doc["amendment_bound"])
                 self.assertEqual(doc["amendment_section_sha256"], AMENDMENT_SHA256)

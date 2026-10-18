@@ -262,7 +262,7 @@ Inspection of a retained observation uses the **same required fields and the sam
 - Input handles are frozen once, and the **baseline is read first** under the unchanged baseline-first, protected-path, alias/device/reparse and marker guards.
 - The producer's own unsupported cases stay unsupported: a baseline that does not cover the required scope, and an audit that needs a human decision, still refuse here as they always did.
 - This describes the manual and legacy paths, which are unchanged.
-- The automated observed-launch mode of the autopilot (`--observed-launch`, source only and off) is separate: it works in the marked dedicated MO2 instance only, applies exemption rule v1 to other pipeline-created trial profiles, and lets a NEEDS_HUMAN audit through to its launch only when every human finding is one of the seven (e) incomplete-analysis classes (`audit_launch_gate`); see [AUTOMATION-STATUS.md](AUTOMATION-STATUS.md).
+- The automated observed-launch mode of the autopilot (`--observed-launch`, source only; enabled in the committed policy since 2026-10-18 and needing the user's consent) is separate: it works in the marked dedicated MO2 instance only, applies exemption rule v1 to other pipeline-created trial profiles, and lets a NEEDS_HUMAN audit through to its launch only when every human finding is one of the seven (e) incomplete-analysis classes (`audit_launch_gate`); see [AUTOMATION-STATUS.md](AUTOMATION-STATUS.md).
 
 **Artifacts.**
 - All destinations are derived inside the **existing saved-run folder** using the prescribed session names, and every session destination must initially be **absent** — even an orphan blocks reuse, and no destination is ever replaced.

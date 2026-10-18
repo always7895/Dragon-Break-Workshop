@@ -4,13 +4,13 @@ Inputs are bytes (or, for policy/request, a mapping bound by compact sorted JSON
  or an exact (bytes, decoded-mapping) pair). Sources are versioned capture
 projections, not new authenticity claims:
   {schema: modops.autonomy-source.v1, intake: {id,name,version,family,categories,
-   source,rights}, nexus_requirements: unknown | {mod_id,required_mod_ids,external},
+   source,rights}, nexus_requirements: unknown | incomplete | {mod_id,required_mod_ids,external},
    github_license: null | {repo,tag,commit_sha,blob_sha,spdx_id,modify,translate}}
 `source` is the existing intake source projection; its GitHub sha256 is the
 published asset digest, not an archive-derived replacement. `rights` contains
 acquire/modify/translate/redistribute observations (unknown or restricted).
 Nexus requirements must be explicitly projected from the captured mod payload;
-missing/unreadable requirements are unknown, never an empty list. S3-3 must bind
+missing requirements are unknown (masters only, item (f)) and an incomplete list is incomplete (dependencies unknown, the candidate excluded), never an empty list. S3-3 must bind
 these projections to its own capture ledger. Same-user forgery remains possible.
 
 Each bundle candidate carries the identical intake, source_ref (capture SHA256),
@@ -44,6 +44,18 @@ CODE = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf".spl
 BUDGETS = ("disk_mib", "vram_mib", "ram_mib", "full_plugins", "light_plugins")
 UNASSESSED = ("quality", "stability", "performance", "integration")
 IDENTITY = ("id", "name", "version", "family", "categories", "source", "rights")
+# owner_supplied (owner decision 2026-10-18): an archive the user placed in the downloads folder that no other route identifies. Its identity is
+# its SHA256 and nothing else (hash_trust content-hash, never an authenticity claim); the planner sees it as a manual retrieval.
+ROUTES = ("github_digest", "nexus_present", "nexus_premium", "owner_supplied")
+OWNER = "owner-supplied"
+OWNER_TRUST = "content-hash"
+OWNER_SOURCES = ("SOURCE_UNVERIFIED", "META_URL", "META_REPOSITORY", "META_INSTALLATION_FILE")
+MASTERS_ONLY = "masters-only"
+# nexus_requirements besides the projected object: "unknown" is a capture that holds no requirement list at all; "incomplete" is a list that was there but cannot
+# be trusted whole (truncated, paged, a count that differs, more nodes than the limit, or a shape that is not the expected page). Review b-1, B1-3.
+NR_UNKNOWN = "unknown"
+NR_INCOMPLETE = "incomplete"
+NR_MARKERS = (NR_UNKNOWN, NR_INCOMPLETE)
 ARCHIVE_FIELDS = ("unpacked_bytes", "dds_bytes", "non_dds_bytes", "plugins", "bsa", "nif", "hkx",
                   "generator_inputs", "exterior", "installed_paths", "lod_grass_unmodelled")
 CONFLICT_EVIDENCE = "no machine-readable conflict facts; integration UNASSESSED_AUTOMATED"
@@ -225,15 +237,23 @@ def evidence(v, needed=True):
 
 def source(v, automated=False):
     obj(v, ("community", "page_url", "release", "file_id", "file_name", "sha256", "hash_trust", "retrieval"))
-    enum(v["community"], ("nexus", "github"))
+    enum(v["community"], ("nexus", "github", OWNER))
     url(v["page_url"])
     text(v["release"], limit=128)
-    text(v["file_id"], r"[1-9][0-9]{0,19}", 128)
+    owner = v["community"] == OWNER
+    text(v["file_id"], HEX if owner else r"[1-9][0-9]{0,19}", 128)
     if v["file_name"] != "unknown":
         filename(v["file_name"], True)
-    text(v["sha256"], HEX if automated else HEX + "|unknown")
+    text(v["sha256"], HEX if automated or owner else HEX + "|unknown")
     r = v["retrieval"]
-    if v["community"] == "nexus":
+    if owner:
+        # No locator beyond the content hash: the planner treats the archive as one that a person provides (manual), by its SHA256.
+        obj(r, ("route",))
+        enum(r["route"], ("manual",))
+        if v["file_name"] == "unknown" or v["file_id"] != v["sha256"]:
+            fail("owner-supplied identity mismatch")
+        trust = OWNER_TRUST
+    elif v["community"] == "nexus":
         obj(r, ("route", "game", "mod_id", "file_id"))
         enum(r["route"], ("nexus",))
         enum(r["game"], ("skyrimspecialedition",))
@@ -252,7 +272,7 @@ def source(v, automated=False):
         if v["page_url"] != "https://github.com/" + r["repo"] + "/releases/tag/" + urllib.parse.quote(r["tag"], safe=""):
             fail("GitHub intake page mismatch")
         trust = "publisher-digest"
-    enum(v["hash_trust"], (trust,) if automated else ("unverified", trust))
+    enum(v["hash_trust"], (trust,) if automated or owner else ("unverified", trust))
     if v["sha256"] == "unknown" and v["hash_trust"] != "unverified":
         fail("unknown digest cannot be trusted")
 
@@ -273,7 +293,11 @@ def intake(v):
     r = src["retrieval"]
     if src["release"] != v["version"]:
         fail("intake release/version mismatch")
-    if src["community"] == "nexus":
+    if src["community"] == OWNER:
+        # One archive, one identity: the planner's family rule must never merge two archives the user supplied.
+        if cid != "owner." + src["sha256"][:16] or v["family"] != cid:
+            fail("owner-supplied intake id mismatch")
+    elif src["community"] == "nexus":
         if cid != f"nexus.{r['mod_id']}.{r['file_id']}":
             fail("intake id mismatch")
     elif not re.fullmatch(r"github\.[1-9][0-9]{0,18}\." + re.escape(src["file_id"]), cid) or r["tag"] != v["version"]:
@@ -471,7 +495,7 @@ def validate_facts(facts_bytes, sources, policy, request):
     request_input(req)
     if not isinstance(p, dict) or not isinstance(p.get("acquisition"), dict):
         fail("policy lacks acquisition rules")
-    sequence(p["acquisition"].get("routes"), lambda v: enum(v, ("github_digest", "nexus_present", "nexus_premium")), 3)
+    sequence(p["acquisition"].get("routes"), lambda v: enum(v, ROUTES), 4)
     f = obj(decode(facts_bytes), ("schema", "captured_on", "policy_sha256", "request_sha256", "sources", "candidates"))
     enum(f["schema"], (FACTS_SCHEMA,))
     date(f["captured_on"])
@@ -495,12 +519,26 @@ def validate_facts(facts_bytes, sources, policy, request):
     for digest, raw in sources.items():
         if not isinstance(raw, bytes) or sha(raw) != digest:
             fail("source bytes differ", "AUTOMATED_SOURCE_MISMATCH")
-        s = obj(decode(raw), ("schema", "intake", "nexus_requirements", "github_license"))
+        s = obj(decode(raw), ("schema", "intake", "nexus_requirements", "github_license"), ("owner_source",))
         enum(s["schema"], (SOURCE_SCHEMA,))
         intake(s["intake"])
         nr, lic = s["nexus_requirements"], s["github_license"]
         community = s["intake"]["source"]["community"]
-        if nr != "unknown":
+        # What the MO2 download metadata named, recorded and never followed; absent for every other community.
+        if (community == OWNER) != ("owner_source" in s):
+            fail("owner source record differs from the community")
+        if community == OWNER:
+            os_ = obj(s["owner_source"], ("state", "value"))
+            enum(os_["state"], OWNER_SOURCES)
+            if (os_["state"] == "SOURCE_UNVERIFIED") != (os_["value"] is None):
+                fail("owner source value differs from its state")
+            if os_["value"] is not None:
+                text(os_["value"], limit=512)
+            if nr != NR_UNKNOWN or s["github_license"] is not None:
+                fail("owner-supplied archive carries no Nexus or GitHub facts")
+        if nr == NR_INCOMPLETE and community != "nexus":
+            fail("an incomplete requirement list belongs to a Nexus capture")
+        if nr not in NR_MARKERS:
             obj(nr, ("mod_id", "required_mod_ids", "external"))
             integer(nr["mod_id"], 1, 2**31-1)
             sequence(nr["required_mod_ids"], lambda v: integer(v, 1, 2**31-1), 5000)
@@ -588,7 +626,10 @@ def validate_row(c):
         fail("duplicate conflict target")
     if c["generators"] != "unknown" and c["generators"] != []:
         fail("generation is excluded")
-    rank = obj(c["ranking"], ("kind", "compatibility_recorded", "recorded_conflicts", "zh_tw_evidence", "evidence") + UNASSESSED)
+    # dependency_basis exists only on a masters-only row (item (f)); a row with an author-declared list keeps the original key set byte for byte
+    rank = obj(c["ranking"], ("kind", "compatibility_recorded", "recorded_conflicts", "zh_tw_evidence", "evidence") + UNASSESSED, ("dependency_basis",))
+    if "dependency_basis" in rank:
+        enum(rank["dependency_basis"], (MASTERS_ONLY,))
     enum(rank["kind"], ("automated-policy",))
     for k in UNASSESSED:
         enum(rank[k], ("UNASSESSED_AUTOMATED",))
@@ -637,7 +678,10 @@ def validate_structure(data):
     for c in rows.values():
         s = c["source"]
         r = s["retrieval"]
-        locator = (r["game"], r["file_id"]) if r["route"] == "nexus" else (r["repo"].casefold(), r["tag"], s["file_name"].casefold())
+        if s["community"] == OWNER:
+            locator = (OWNER, s["sha256"])
+        else:
+            locator = (r["game"], r["file_id"]) if r["route"] == "nexus" else (r["repo"].casefold(), r["tag"], s["file_name"].casefold())
         for k, val in (("name", c["name"].casefold()), ("file_name", s["file_name"].casefold()), ("sha256", s["sha256"]), ("locator", locator)):
             if k == "file_name" and val == "unknown":
                 continue
@@ -691,10 +735,12 @@ def _exclusion(c, p, pdigest):
     r = f["route"]
     if r["route"] != src["retrieval"]["route"] or r["quarantine"] is not True:
         return "SOURCE_ROUTE_MISMATCH"
-    if src["community"] == "nexus" and "acquisition_route" not in r:
+    if src["community"] in ("nexus", OWNER) and "acquisition_route" not in r:
         return "ROUTE_UNRECORDED"
     mode = r.get("acquisition_route", "github_digest")
-    if (mode not in p["acquisition"]["routes"] or (src["community"] == "github") != (mode == "github_digest")
+    # each community has its own routes: an owner-supplied archive is only ever the owner_supplied route, and no other community may use it
+    kinds = {"github": ("github_digest",), OWNER: ("owner_supplied",)}.get(src["community"], ("nexus_present", "nexus_premium"))
+    if (mode not in p["acquisition"]["routes"] or mode not in kinds
             or (mode == "nexus_premium" and r.get("entitled") is not True)):
         return "ROUTE_NOT_ALLOWED"
     ins = a["inspection"]
@@ -727,12 +773,20 @@ def _install(a):
 
 
 def _dependencies(c, admitted, candidates, s):
+    """(dependencies, evidence, basis). The basis is None for an author-declared list and MASTERS_ONLY where none exists (item (f)): an owner-supplied archive, or a
+    Nexus capture that holds no requirement list at all. Then only the plugin masters are checked. A list that is there but incomplete (paged, truncated, a count that
+    differs) is not an absent list: its dependencies are unknown and the candidate is excluded, as before item (f)."""
     a, digest = c["archive_facts"], c["source_ref"]
-    if c["intake"]["source"]["community"] == "github":
-        return "unknown", "GitHub structured requirements unavailable; dependencies unknown"
+    community = c["intake"]["source"]["community"]
+    if community == "github":
+        return "unknown", "GitHub structured requirements unavailable; dependencies unknown", None
     nr = s["nexus_requirements"]
-    if nr == "unknown" or nr["external"] or a["plugins"] == "unknown":
-        return "unknown", "author-declared requirements or plugin masters unresolved at capture " + digest
+    if nr == NR_INCOMPLETE:
+        return "unknown", "Nexus requirement list incomplete (truncated or paged); dependencies unknown", None
+    masters_only = community == OWNER or nr == NR_UNKNOWN
+    basis = MASTERS_ONLY if masters_only else None
+    if a["plugins"] == "unknown" or (not masters_only and nr["external"]):
+        return "unknown", "author-declared requirements or plugin masters unresolved at capture " + digest, basis
     dependencies = []
     def add(provider, reason):
         dependencies.append({"kind": "required", "any_of": [{"id": provider["id"], "version": provider["intake"]["version"]}], "reason": reason})
@@ -742,18 +796,23 @@ def _dependencies(c, admitted, candidates, s):
                      and v["archive_facts"]["plugins"] != "unknown"
                      and any(p["name"].casefold() == master.casefold() for p in v["archive_facts"]["plugins"])]
         if len(providers) != 1:
-            return "unknown", "plugin master provider not unique: " + master
+            return "unknown", "plugin master provider not unique: " + master, basis
         add(providers[0], "plugin master: " + master + "; installed Data-root provider")
+    if masters_only:
+        # Nothing else is inferred: every other dependency of this archive is unknown and not verified.
+        return dependencies, ("no author-declared list; plugin masters only (DEPENDENCIES_MASTERS_ONLY): "
+                              + ("masters provided by the installed Data-root providers above" if dependencies else "no plugin master beyond the base game")
+                              + "; every other dependency is unknown and not verified"), basis
     admitted_ids = {v["id"] for v in admitted if v["id"] != c["id"]}
     for mid in sorted(nr["required_mod_ids"]):
         providers = [v for v in candidates if v["intake"]["source"]["community"] == "nexus"
                      and v["intake"]["source"]["retrieval"]["mod_id"] == mid]
         if len(providers) != 1 or providers[0]["id"] not in admitted_ids:
-            return "unknown", "author-declared Nexus requirement not uniquely admitted: mod " + str(mid) + " at capture " + digest
+            return "unknown", "author-declared Nexus requirement not uniquely admitted: mod " + str(mid) + " at capture " + digest, basis
         add(providers[0], "author-declared Nexus requirement: mod " + str(mid) + " at capture " + digest)
     if not dependencies:
-        return [], "author declared no requirements on the Nexus page at capture " + digest + "; plugin masters base-game only"
-    return dependencies, "author-declared Nexus requirements plus installed plugin masters at capture " + digest + "; declared, not verified"
+        return [], "author declared no requirements on the Nexus page at capture " + digest + "; plugin masters base-game only", basis
+    return dependencies, "author-declared Nexus requirements plus installed plugin masters at capture " + digest + "; declared, not verified", basis
 
 
 def _runtime(a, runtime):
@@ -833,10 +892,18 @@ def synthesize(facts_bytes, sources, policy, request):
         a, i, cid = c["archive_facts"], c["intake"], c["id"]
         snapshot = snapshots[c["source_ref"]]
         install, inst_ev = _install(a)
-        deps, deps_ev = _dependencies(c, admitted, f["candidates"], snapshot)
+        deps, deps_ev, basis = _dependencies(c, admitted, f["candidates"], snapshot)
+        community = i["source"]["community"]
         route = c["gate"]["facts"]["route"]
-        mode = route["acquisition_route"] if i["source"]["community"] == "nexus" else route.get("acquisition_route", "github_digest")
+        mode = route["acquisition_route"] if community in ("nexus", OWNER) else route.get("acquisition_route", "github_digest")
         route_ev = "S2 route: " + mode + ("; existing entitlement recorded" if mode == "nexus_premium" else "")
+        if basis is not None:
+            gaps.add("DEPENDENCIES_MASTERS_ONLY")
+        if community == OWNER:
+            origin = snapshot["owner_source"]
+            gaps.update(("ROUTE_OWNER_SUPPLIED", "SOURCE_UNVERIFIED") if origin["state"] == "SOURCE_UNVERIFIED" else ("ROUTE_OWNER_SUPPLIED",))
+            ev.append(cid + ": owner-supplied archive; identity by SHA256 only, no authenticity, authorship or release-integrity claim; source "
+                      + origin["state"] + ("" if origin["value"] is None else " " + json.dumps(origin["value"], ensure_ascii=True)))
         generators = ([] if a["generator_inputs"] == [] and a["exterior"] is False and a["hkx"] != "unknown"
                       and a["hkx"]["checked"] == 0 and not any(v.endswith(".hkx") for v in paths[cid]) else "unknown")
         gen_ev = ("archive_facts.generator_inputs=[]; exterior=false; hkx.checked=0" if generators == [] else
@@ -847,15 +914,18 @@ def synthesize(facts_bytes, sources, policy, request):
         license_fact = snapshot["github_license"] or {}
         rights = {k: "restricted" if i["rights"][k] == "restricted" or license_fact.get(k) == "restricted" else "unknown" for k in ("modify", "translate")}
         rights.update(acquire="allowed", redistribute="restricted", evidence=[route_ev, "S2 never grants modification/translation; NEVER_REDISTRIBUTE"])
-        src = dict(i["source"], sha256=a["sha256"], hash_trust="nexus-identity" if i["source"]["community"] == "nexus" else "publisher-digest")
+        trust = {"nexus": "nexus-identity", "github": "publisher-digest", OWNER: OWNER_TRUST}[community]
+        src = dict(i["source"], sha256=a["sha256"], hash_trust=trust)
+        ranking = {"kind": "automated-policy", **dict.fromkeys(UNASSESSED, "UNASSESSED_AUTOMATED"),
+                   "compatibility_recorded": False, "recorded_conflicts": len(conflicts[cid]),
+                   "zh_tw_evidence": "none", "evidence": [CONFLICT_EVIDENCE]}
+        if basis is not None:
+            ranking["dependency_basis"] = basis  # ranks below every row with an author-declared list; only this row carries the key
         row = {k: i[k] for k in ("id", "name", "version", "family", "categories")}
         row.update(source=src, rights=rights, cost="free", runtime=_runtime(a, req["game_runtime"]),
                    skse={"plugins": False, "status": "not-applicable", "evidence": ["S2 inspection: no .dll"]},
                    install=install, dependencies=deps, conflicts=conflicts[cid], generators=generators,
-                   resources=_resources(a), localization={"zh_tw": "unknown"},
-                   ranking={"kind": "automated-policy", **dict.fromkeys(UNASSESSED, "UNASSESSED_AUTOMATED"),
-                            "compatibility_recorded": False, "recorded_conflicts": len(conflicts[cid]),
-                            "zh_tw_evidence": "none", "evidence": [CONFLICT_EVIDENCE]})
+                   resources=_resources(a), localization={"zh_tw": "unknown"}, ranking=ranking)
         ev.extend(cid + ": " + value for value in (route_ev, inst_ev, deps_ev, CONFLICT_EVIDENCE, gen_ev))
         rows.append(row)
     digest = sha(facts_bytes)

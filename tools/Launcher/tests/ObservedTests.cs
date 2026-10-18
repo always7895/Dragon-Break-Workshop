@@ -17,7 +17,7 @@ namespace SkyrimModOps
         const string Drive = "C" + ":";
         static string Rec(string leaf) { return "RecordFolder" + B + leaf; }
         const string GoldenRoot = "/ModOpsGolden/MO2-Autopilot";
-        const string ConsentHash = "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1";
+        const string ConsentHash = "cde209a4de32340f95d598837dd8e8cbcf49b42ad47c23f24e0062447087c7a1";
         const string RuleHash = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6";
 
         static void Check(bool ok, string what)
@@ -658,6 +658,29 @@ namespace SkyrimModOps
             Check(LaunchRecovery.ReadMarker(ded, out marker) == LaunchRecovery.MarkerKind.Absent && marker == null, "no marker file: absent");
             File.WriteAllText(DedicatedMark.PendingPath(ded), MarkerJson(run), new UTF8Encoding(false));
             Check(LaunchRecovery.ReadMarker(ded, out marker) == LaunchRecovery.MarkerKind.Present && marker.RunDir == run && marker.RunId == "run-20261013T010203456Z-0123abcd", "a valid marker names the dead run's folder and id");
+            // D5: the timer's read must never make the restore's final delete fail. The reader opens with ReadWrite | Delete: it still reads while another handle holds the
+            // marker open for writing (a reader that asked for FileShare.Read only is refused then), and a handle opened that way lets the delete go through, where the old
+            // FileShare.Read share blocks it.
+            Check(LaunchRecovery.MarkerShare == (FileShare.ReadWrite | FileShare.Delete), "the marker reader opens with FileShare.ReadWrite | FileShare.Delete");
+            using (FileStream writer = new FileStream(DedicatedMark.PendingPath(ded), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            {
+                Check(LaunchRecovery.ReadMarker(ded, out marker) == LaunchRecovery.MarkerKind.Present && marker != null && marker.RunDir == run, "a marker another handle holds open for writing is still read");
+            }
+            string markerFile = DedicatedMark.PendingPath(ded);
+            bool deletedWhileRead = false, oldShareBlocks = false;
+            using (FileStream reader = new FileStream(markerFile, FileMode.Open, FileAccess.Read, LaunchRecovery.MarkerShare))
+            {
+                try { File.Delete(markerFile); deletedWhileRead = true; } catch (IOException) { }
+            }
+            Check(deletedWhileRead && !File.Exists(markerFile), "the final delete succeeds while a reader with the marker share holds the file");
+            File.WriteAllText(markerFile, MarkerJson(run), new UTF8Encoding(false));
+            using (FileStream oldReader = new FileStream(markerFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                try { File.Delete(markerFile); } catch (IOException) { oldShareBlocks = true; } catch (UnauthorizedAccessException) { oldShareBlocks = true; }
+            }
+            Check(oldShareBlocks, "control: a reader with the old FileShare.Read share blocks the delete");
+            File.Delete(markerFile);
+            File.WriteAllText(DedicatedMark.PendingPath(ded), MarkerJson(run), new UTF8Encoding(false));
             string[] bad = {
                 "{}", "[]", "not json", MarkerJson(run).Replace("\"root_id\"", "\"extra\":1,\"root_id\""), MarkerJson(run).Replace(PlanSha, "ABC"), MarkerJson(run).Replace("\"snapshot_sha256\":\"" + PlanSha + "\"", "\"snapshot_sha256\":\"ABC\""),
                 MarkerJson(run).Replace("\"launch_plan_sha256\":\"" + PlanSha + "\"", "\"launch_plan_sha256\":\"ABC\""), MarkerJson(run).Replace("[\"1\",\"2\"]", "[\"1\"]"),
@@ -889,8 +912,16 @@ namespace SkyrimModOps
                 Lang.English = false;
                 string zh = AutonomyConsent.Translation(ConsentHash);
                 Check(zh != Lang.T("autonomy.translation.missing") && zh.Contains(RuleHash), "the new observed_launch statement has a translation carrying the rule hash");
-                foreach (string token in new[] { "webcache", "SKSE", "既不會強制結束也不會接管它", "在它結束之前還原會拒絕執行", "只回報程式訊號，絕不回報 PASS" })
+                foreach (string token in new[] { "webcache", "SKSE", "既不會強制結束也不會接管它", "在它結束之前還原會拒絕執行", "只回報程式訊號，絕不回報 PASS",
+                                                 "先最多等待 30 分鐘，直到連續 10 分鐘沒有輸入", "任何輸入都會使等待重新計時", "否則，以及在其他情況下，該次執行改為延後結束" })
                 { Check(zh.Contains(token), "the zh-TW statement says " + token); }
+                Check(!zh.Contains("不會開始啟動；該次執行改為延後結束"), "the zh-TW statement no longer promises a deferral where the run now waits (B1-1)");
+                string zhAutopilot = AutonomyConsent.Translation("8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d");
+                Check(zhAutopilot != Lang.T("autonomy.translation.missing"), "the new autopilot statement has a translation");
+                foreach (string token in new[] { "來自任何模組網站的壓縮檔", "僅以其 SHA256 識別", "MO2 .meta 檔", "這既不能證明發布者是誰，也不能證明它是真品", "視為我自己下載、僅供個人使用" })
+                { Check(zhAutopilot.Contains(token), "the zh-TW autopilot statement says " + token); }
+                foreach (string earlier in new[] { "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d", "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1" })
+                { Check(AutonomyConsent.Translation(earlier) == Lang.T("autonomy.translation.missing"), "the earlier statement hash no longer has a translation: " + earlier.Substring(0, 8)); }
                 Check(AutonomyConsent.Translation("e6d118391832c90444e31b7ab8ad02168263f0cb0d9e9043c6e06b979817594e") == Lang.T("autonomy.translation.missing"), "the old statement hash no longer has a translation");
                 Lang.English = true;
                 Check(AutonomyConsent.Translation("stale") == "(translation unavailable; the English text is authoritative)", "a stale hash still shows the English miss");
@@ -907,7 +938,7 @@ namespace SkyrimModOps
             {
                 Lang.English = true;
                 Check(Lang.T("ap.observed") == "Observed launch (code signals only)", "the checkbox label");
-                Check(Lang.T("ap.observed.idle") == "Leave the PC idle and unlocked. Any input in the 10 minutes before the launch defers the run, and the install is not reused.", "the idle note is the plan's sentence");
+                Check(Lang.T("ap.observed.idle") == "Leave the PC idle and unlocked. After the install and audit the run waits up to 30 minutes for 10 minutes without input before it launches; touching the PC restarts that wait, and a run that never sees 10 quiet minutes is deferred before the launch with nothing to restore.", "the idle note says the run waits (D5)");
                 Check(Lang.T("ap.dedicated.confirm") == "Never play in this instance; saves of disposable trial profiles here are exempt from formal-save baseline coverage (rule v1); it becomes the only automatic launch target.", "the mark dialog text is the plan's sentence");
                 Check(Lang.T("ap.restoreinstance") == "Restore the dedicated MO2 instance after an interrupted launch", "the Restore label is the plan's");
                 Check(Lang.T("ap.defer.interfered") == "The trial was launched; observation was deferred because owner interference was recorded. This is not PASS. A new Start creates a new installation.", "the F6 text is the plan's sentence");

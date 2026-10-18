@@ -673,7 +673,7 @@ def main(argv=None, idle_fn=None, input_fn=None):
     observations = []
     ready_questions = {rule["ask"] for entry in sc.get("states", {}).values() for rule in entry.get("rules", [])
                        if rule.get("yes", {}).get("frames_ready") and "ask" in rule}
-    frame_session = frame_owner_token = frame_ownership_path = None
+    frame_session = frame_owner_id = frame_ownership_path = None
     started = time.time()
     if not focus_game():
         sys.exit("Skyrim window not found")
@@ -796,7 +796,7 @@ def main(argv=None, idle_fn=None, input_fn=None):
             observations.append(observation)
             import uuid
             frame_session = "ModOps-" + uuid.uuid4().hex
-            frame_owner_token = uuid.uuid4().hex
+            frame_owner_id = uuid.uuid4().hex
             frame_ownership_path = str(Path(frame_config["receipt"]).with_suffix(".ownership.json"))
             ready_image = out / f"pilot-{len(decisions)-1:03d}-{state}.png"
             ready = {"scenario": sc["name"], "scenario_sha256": frame_config["scenario_sha256"],
@@ -816,13 +816,13 @@ def main(argv=None, idle_fn=None, input_fn=None):
                     "-CreationFiletime", str(args.creation_filetime), "-Seconds", str(frame_config["seconds"]),
                     "-OutputCsv", frame_config["csv"], "-Receipt", frame_config["receipt"],
                     "-ReadyMarker", frame_config["ready_marker"], "-Scene", frame_config["scene"], "-ScenarioHash", frame_config["scenario_sha256"],
-                    "-SessionName", frame_session, "-OwnerToken", frame_owner_token, "-OwnershipPath", frame_ownership_path]
+                    "-SessionName", frame_session, "-OwnerToken", frame_owner_id, "-OwnershipPath", frame_ownership_path]
             try:
                 frame_process = start_owned_capture(argv)
                 import atexit
                 def join_owned_capture():
                     frame_capture["emergency"] = persist_emergency_capture(
-                        frame_process, frame_config, frame_session, frame_owner_token, frame_ownership_path)
+                        frame_process, frame_config, frame_session, frame_owner_id, frame_ownership_path)
                 atexit.register(join_owned_capture)
                 frame_capture.update(status="RUNNING", argv=argv, ready=ready)
             except OSError as exc:
@@ -851,7 +851,7 @@ def main(argv=None, idle_fn=None, input_fn=None):
             stdout, stderr = frame_process.communicate(timeout=10)
             frame_capture.update(status="INVALID", error="owned collector exceeded its bounded lifetime",
                                  stdout=stdout.decode("utf-8", "replace"), stderr=stderr.decode("utf-8", "replace"))
-        frame_capture["session_cleanup"] = cleanup_owned_session(frame_config, frame_session, frame_owner_token, frame_ownership_path)
+        frame_capture["session_cleanup"] = cleanup_owned_session(frame_config, frame_session, frame_owner_id, frame_ownership_path)
         if frame_capture["session_cleanup"].get("status") != "PASS":
             frame_capture["status"] = "INVALID"
         if frame_capture["status"] != "PASS" and result == "PASS":

@@ -6,6 +6,7 @@ Existing S3-1b golden fixtures are deliberately not updated.
 import ast
 import contextlib
 import copy
+import getpass
 import inspect
 import io
 import json
@@ -19,6 +20,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import private_only
 from mo2fixture import make_mo2, modops
 from test_modops_autonomy_synth import plugin
 import test_modops_autonomy_pipeline as pipeline
@@ -317,6 +319,9 @@ class SourceFixture(unittest.TestCase):
         self.downloads.mkdir()
         self.files, self.counters, self.checkpoints = [], {}, []
         self.policy = copy.deepcopy(pipeline.POLICY)
+        # D4 (2026-10-18): the committed policy lists the owner_supplied route. The fixtures of the earlier slices model a policy without it, where an archive no
+        # route identifies stays an excluded, unidentified archive; the tests of the owner-supplied route (tests/test_modops_owner_supplied.py) set their own routes.
+        self.policy["acquisition"]["routes"] = [r for r in self.policy["acquisition"]["routes"] if r != "owner_supplied"]
         self.check = mock.Mock()
         self.store = ap.Artifacts(self.run, self.files, self.counters, self.policy["caps"],
                                  checkpoint=lambda: self.checkpoints.append(copy.deepcopy((self.files, self.counters))),
@@ -669,13 +674,22 @@ class IntakeTests(SourceFixture):
         for value in ("01", "0", -1, True, 1.5, None, "10000000000", "2147483648"):
             projected = ap.project_requirements({"modRequirements": {"nexusRequirements": {"totalCount": 1, "nodes": [{"modId": value}]}}}, 1)
             self.assertTrue(projected["external"])
-        for payload in ({}, {"modRequirements": None}, {"modRequirements": {"nexusRequirements": {"totalCount": 1, "nodes": [None]}}},
+        # Review b-1, B1-3: a capture with no requirement list at all is "unknown" (masters only, item (f)); a list that is there but cannot be trusted whole
+        # (a node that is not an object, a page info of the wrong shape, a count that differs, another page, a truncated page, a payload of the wrong type) is "incomplete"
+        # and its dependencies stay unknown, so the candidate stays excluded.
+        for payload in ({}, {"modRequirements": None}, {"modRequirements": {}}, {"modRequirements": {"nexusRequirements": None}}):
+            with self.subTest(payload=payload):
+                self.assertEqual(ap.project_requirements(payload, 1), "unknown")
+        for payload in ({"modRequirements": {"nexusRequirements": {"totalCount": 1, "nodes": [None]}}},
                         {"modRequirements": {"nexusRequirements": {"totalCount": 0, "nodes": [], "pageInfo": None}}},
                         {"modRequirements": {"nexusRequirements": {"nodes": [], "totalCount": 2}}},
                         {"modRequirements": {"nexusRequirements": {"totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": True}}}},
-                        {"modRequirements": {"nexusRequirements": {"totalCount": 0, "nodes": [], "truncated": True}}}):
-            with self.subTest(payload=payload):
-                self.assertEqual(ap.project_requirements(payload, 1), "unknown")
+                        {"modRequirements": {"nexusRequirements": {"totalCount": 1, "nodes": [{"modId": 2}], "pageInfo": {"hasNextPage": True}}}},
+                        {"modRequirements": {"nexusRequirements": {"totalCount": 0, "nodes": [], "truncated": True}}},
+                        {"modRequirements": {"nexusRequirements": {"totalCount": 5001, "nodes": [{"modId": 2}] * 5001}}},
+                        {"modRequirements": {"nexusRequirements": "malformed"}}, {"modRequirements": "malformed"}, {"modRequirements": []}):
+            with self.subTest(payload=str(payload)[:100]):
+                self.assertEqual(ap.project_requirements(payload, 1), "incomplete")
         self.assertEqual(ap.project_requirements({"modRequirements": {"nexusRequirements": {
             "totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": False}}}}, 1),
             {"mod_id": 1, "required_mod_ids": [], "external": False})
@@ -683,18 +697,18 @@ class IntakeTests(SourceFixture):
             "totalCount": 2, "nodes": [{"modId": 2, "externalRequirement": True}, {"url": "external"}]}}}, 1),
             {"mod_id": 1, "required_mod_ids": [2], "external": True})
 
-    def test_missing_count_is_unknown_and_capture_has_no_false_flattened_claim(self):
+    def test_missing_count_is_incomplete_and_capture_has_no_false_flattened_claim(self):
         self.add()
         del self.mods[1]["modRequirements"]["nexusRequirements"]["totalCount"]
-        self.assertEqual(self.intake()[0]["requirements"], "unknown")
+        self.assertEqual(self.intake()[0]["requirements"], "incomplete")
         cap = json.loads(self.store.read("s1/captures/1.json"))
         self.assertNotIn("requirements", cap["mod"])
-        self.assertEqual(cap["requirements"], "unknown")
+        self.assertEqual(cap["requirements"], "incomplete")
         query = next(c.args[0] for c in self.transport.call_args_list if "mod(modId:" in c.args[0])
         self.assertIn("nexusRequirements { totalCount nodes", query)
         for count in (None, True, "0", -1):
             self.assertEqual(ap.project_requirements({"modRequirements": {"nexusRequirements": {
-                "nodes": [], "totalCount": count}}}, 1), "unknown")
+                "nodes": [], "totalCount": count}}}, 1), "incomplete")
 
     def test_r7_out_of_range_file_dates_exclude_only_affected_mods(self):
         for mid in (1, 2, 3):
@@ -738,12 +752,12 @@ class IntakeTests(SourceFixture):
             with mock.patch.object(self.adapter, "capture", side_effect=exc):
                 self.assertIs(self.stopped(exc.code, lambda: self.intake(prefix=f"fail{index}")), exc)
 
-    def test_missing_requirements_capture_stays_unknown(self):
+    def test_missing_requirements_capture_is_unknown_and_a_malformed_one_is_incomplete(self):
         self.add()
         self.add(2)
         del self.mods[1]["modRequirements"]
         self.mods[2]["modRequirements"] = {"nexusRequirements": "malformed"}
-        self.assertEqual([r["requirements"] for r in self.intake()], ["unknown", "unknown"])
+        self.assertEqual([r["requirements"] for r in self.intake()], ["unknown", "incomplete"])
 
     def test_hash_cap_and_stop_inside_hash_loop(self):
         path = self.add()
@@ -7375,6 +7389,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 self.assertEqual((folder / ("autopilot-summary-v3-" + name + ".json")).read_bytes(), ap.canonical(expected))
 
     def test_series_docs_disclose_budget_retry_limits_and_owner_gate(self):
+        private_only.require("docs/NEW-MODLIST-LAUNCHER.md", "docs/AUTOMATION-STATUS.md")
         root = Path(__file__).resolve().parents[1]
         for name in ("README.md", "docs/NEW-MODLIST-LAUNCHER.md", "docs/AUTOMATION-STATUS.md"):
             text = (root / name).read_text(encoding="utf-8")
@@ -7383,6 +7398,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                     self.assertTrue(phrase in text, name + ": " + phrase)
 
     def test_r3_launcher_docs_disclose_recovery_and_qualification(self):
+        private_only.require("docs/NEW-MODLIST-LAUNCHER.md")
         root = Path(__file__).resolve().parents[1]
         for name in ("README.md", "docs/NEW-MODLIST-LAUNCHER.md"):
             text = (root / name).read_text(encoding="utf-8")
@@ -7398,27 +7414,62 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 self.assertIn("the result comes from its summary", text)
                 self.assertIn("no machine-readable result; see REPORT.md", text)
 
+    def test_d5_docs_and_the_launcher_say_the_run_waits_for_the_owner_to_be_away_and_the_marker_reader_does_not_block_the_unlink(self):
+        """D5: the observed launch waits (bounded, stop-aware, fail closed) for 10 quiet minutes before the runtime stage writes anything; the launcher's marker reader opens
+        with FileShare.ReadWrite | FileShare.Delete. Line wraps do not matter."""
+        root = Path(__file__).resolve().parents[1]
+        private_only.require("docs/AUTOMATION-STATUS.md", "docs/NEW-MODLIST-LAUNCHER.md")
+        flat = lambda name: " ".join((root / name).read_text(encoding="utf-8").split())
+        for name, phrases in {
+                "docs/NEW-MODLIST-LAUNCHER.md": ("After the trial is installed and audited the run waits, before it writes anything for the launch, until the PC has had 10 minutes (plus a 15 s margin) "
+                                                "without keyboard or mouse input", "the Start click counts as input", "The wait is bounded at 30 minutes", "touching the PC restarts it",
+                                                "A run that never sees 10 quiet minutes ends DEFER (`RUNTIME_OWNER_ACTIVE`, `runtime` `DEFERRED`) before the launch, with no restore marker and nothing to restore"),
+                "docs/AUTOPILOT.md": ("waits up to 30 minutes for 10 minutes without keyboard or mouse input before it launches", "ends DEFER (`RUNTIME_OWNER_ACTIVE`) before the launch with no marker and nothing to restore",
+                                      # review b-1: B1-1 (the two consent statements), B1-3 (an incomplete list is not an absent one), B1-4 (a present but unusable meta value)
+                                      "A consent recorded under the earlier text reads `CONSENT_STATEMENT_CHANGED`, honours nothing and has to be granted again on this page",
+                                      "a list that is there but incomplete (another page, truncated, a count that differs, too many nodes) is not an absent list, so its dependencies stay unknown and the candidate is excluded",
+                                      "any of the three values that is present but unusable (the next key is never used instead)"),
+                "docs/AUTOMATION-STATUS.md": ("D5 (observed launch, owner-away wait; in source, never run for real)", "reaches the producer's 600 s plus a 15 s margin",
+                                              "counts an unreadable or implausible reading as an active owner", "is bounded at 1800 s", "A run that waited lists `idle-wait.json` in that stage",
+                                              "`FileShare.ReadWrite | FileShare.Delete`", "retries the marker's final unlink on a sharing violation (5 tries, 0.2 s apart)"),
+        }.items():
+            text = flat(name)
+            for phrase in phrases:
+                with self.subTest(path=name, phrase=phrase):
+                    self.assertIn(phrase, text)
+        self.assertNotIn("any input in the 10 minutes before the launch defers the run", flat("docs/NEW-MODLIST-LAUNCHER.md"))
+        launcher = (root / "tools" / "Launcher" / "ObservedLaunch.cs").read_text(encoding="utf-8")
+        self.assertIn("public const FileShare MarkerShare = FileShare.ReadWrite | FileShare.Delete;", launcher)
+        self.assertIn("AutopilotRun.ReadPlain(path, 4096, MarkerShare)", launcher, "the one reader of launch-restore-pending.json opens it with the marker share")
+        self.assertEqual(launcher.count("DedicatedMark.PendingPath("), 1, "ReadMarker is the launcher's only reader of launch-restore-pending.json")
+        core = (root / "tools" / "Launcher" / "Core.cs").read_text(encoding="utf-8")
+        self.assertIn("After the install and audit the run waits up to 30 minutes for 10 minutes without input before it launches", core)
+        self.assertNotIn("Any input in the 10 minutes before the launch defers the run", core)
+
     def test_s5a5_docs_disclose_the_observed_launch_scoped_off_owner_only_and_unexercised(self):
         """LAUNCH-8: the owner-facing docs say what S5a put into source, scoped (manual and legacy paths unchanged; automated mode in the marked dedicated instance only,
         exemption rule v1 and (e)-only NEEDS_HUMAN), off, owner-only and not exercised, and no longer carry the sentences S5a made stale. Line wraps do not matter."""
         root = Path(__file__).resolve().parents[1]
         rule = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
         self.assertEqual(modops.EXEMPTION_RULE_SHA256, rule, "the digest the docs print is the toolkit's rule digest")
+        private_only.require("docs/AUTOMATION-STATUS.md", "docs/TRIAL-FEEDBACK.md", "docs/NEW-MODLIST-LAUNCHER.md", "AGENTS.md",
+                             ".claude/skills/skyrim-runtime-qa/SKILL.md", ".claude/skills/project-maintenance/SKILL.md")
 
         def flat(name):
             return " ".join((root / name).read_text(encoding="utf-8").split())
 
         required = {
             "docs/AUTOMATION-STATUS.md": (
-                "Autonomy (S0–S6b and S5a source)", "S5a is in source and off", "Next: S5b, S4.", "S3a is in source: the System-One calibration schema, evaluator and binding check in `tools/system_one.py`",
+                "Autonomy (S0–S6b and S5a source)", "S5a is in source and, since 2026-10-18 (owner delegation, QS4), enabled in the committed policy", "Next: S5b, S4.", "S3a is in source: the System-One calibration schema, evaluator and binding check in `tools/system_one.py`",
                 "no gate is configured in the policy and no calibration exists, so every System-One question is FAIL (`NO_GATE`), and the labels and the limits are owner decisions",
                 "`audit_launch_gate`", "`seed_ini_launch_problem`", "`autopilot --recover-launch`",
                 "they describe the manual and legacy paths, which are unchanged", "works in the marked dedicated MO2 instance only", "applies exemption rule v1", rule,
                 "`AUDIT_LAUNCH_PASSABLE`", "a run that asked for a launch never exits 0", "`TRIAL_CODE_SIGNALS_ONLY` exits 3", "`-TrialAutomatedInputs`", "S5a-4b replaced the temporary row P24",
                 "Since S5a-PREFS the install also seeds SkyrimPrefs.ini as a byte copy", "walks the unresolved path root down from directory metadata (`root_down_walk`) before anything resolves it", "That enforcement is in source",
-                "S5a is in source and off: the policy code path `observed_launch` is false, the policy key `observed_launch_exemption_rule_sha256` is null, and marking the dedicated instance, "
-                "the consent, enabling the path and Restore belong to the owner",
-                "source only and off: the policy code path `observed_launch` is false and the policy key `observed_launch_exemption_rule_sha256` is null",
+                "the policy code path `observed_launch` is true and the policy key `observed_launch_exemption_rule_sha256` binds exemption rule v1. It runs only after the user grants the matching consent, "
+                "and marking the dedicated instance, writing the consent, enabling or disabling a policy code path and starting Restore belong to the owner",
+                "enabled in the committed policy since 2026-10-18, owner delegation, QS4: the policy code path `observed_launch` is true and the policy key `observed_launch_exemption_rule_sha256` binds rule v1; "
+                "it runs only after the user's consent",
                 "are `SEEDED_UNCHANGED` before the launch and, after it, still the seed or exactly the state MO2's launch measurably leaves them in",
                 "before the launch, at row DG8b, the two files must equal the receipt's seed byte for byte", "it also accepts exactly MO2's measured launch rewrite",
                 "Skyrim.ini = the seed followed by MO2's fixed `[Launcher]` append (`MO2_SKYRIM_INI_APPEND`", "SkyrimCustom.ini = MO2's fixed content (`MO2_SKYRIM_CUSTOM_INI`) over an empty seed",
@@ -7440,14 +7491,15 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
             ),
             "docs/TRIAL-FEEDBACK.md": (
                 "This describes the manual and legacy paths, which are unchanged", "marked dedicated MO2 instance only", "applies exemption rule v1", "seven (e) incomplete-analysis classes", "`audit_launch_gate`",
-                "(`--observed-launch`, source only and off)",
+                "(`--observed-launch`, source only; enabled in the committed policy since 2026-10-18 and needing the user's consent)",
             ),
             "README.md": (
-                "**Observed launch (single run; source only, off).**", "manual and legacy paths unchanged", "marked dedicated MO2 instance only", "exemption rule v1", rule, "(e)-only NEEDS_HUMAN",
+                "**Observed launch (single run; source only, enabled in the policy).**", "manual and legacy paths unchanged", "marked dedicated MO2 instance only", "exemption rule v1", rule, "(e)-only NEEDS_HUMAN",
                 "synthetic non-UI tests and static pins only", "not been exercised in a running launcher or against a real MO2", "a launch-requested run never exits 0", "`TRIAL_CODE_SIGNALS_ONLY` (exit 3)",
                 "Restore the dedicated MO2 instance after an interrupted launch", "autopilot --recover-launch <dead run dir> --out <new folder>", "neither kills nor adopts the runtime",
                 "if only the launcher process is killed", "a Windows shutdown, a PC crash or a killed Python process leaves an interrupted run that needs Restore", "`seed_ini_launch_problem`",
-                "Everything is off: the policy path `observed_launch` is false, and marking the dedicated instance, the consent, enabling the path and Restore belong to the owner",
+                "The policy path `observed_launch` is true (2026-10-18, owner delegation, QS4) and rule v1 is bound",
+                "Marking the dedicated instance, writing the consent, enabling or disabling a policy code path and starting Restore belong to the owner. The first real observed launch (QS5) has not run.",
                 "not PASS, not runtime QA, not FINAL_ACCEPT",
                 "requires Skyrim.ini and SkyrimCustom.ini to equal the seed byte for byte before the launch and, after it, to be the seed or exactly MO2's measured launch rewrite",
                 "(`seed_ini_launch_problem`, `after_launch=True`); any other change fails",
@@ -7455,15 +7507,15 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "a byte copy of the owner's global My Games `SkyrimPrefs.ini`", "no runtime QA: the optional observed launch below is one launch for code signals only",
             ),
             "docs/NEW-MODLIST-LAUNCHER.md": (
-                "### Observed launch (single run; source only, off)", "Scope: manual and legacy paths unchanged; automated mode in the marked dedicated instance only", rule, "and (e)-only NEEDS_HUMAN",
+                "### Observed launch (single run; source only, enabled in the policy)", "Scope: manual and legacy paths unchanged; automated mode in the marked dedicated instance only", rule, "and (e)-only NEEDS_HUMAN",
                 "synthetic non-UI tests and static pins only", "not been exercised in a running launcher or against a real MO2", "**Mark as dedicated instance** is owner only", "**No as the default**",
                 "writes `modops/dedicated-instance.json` only after Yes", "never a series (no series budget), never retried", "`modops.autopilot-summary.v4`", "`OBSERVED_EXIT_ZERO`", "a v2 or v3 file is not read for it",
                 "**Restore (owner only).**", "The confirmation names the run id", "`RECOVERY_GUARD_HELD`", "the live-holder refusal", "`FORMAL_SAVE_CHANGED` or `FORMAL_SAVE_PROTECTION_FAILED`",
                 "block new runs in that launcher window", "even after a later restore reports RECOVERED", "tells three cases apart (ASTRA-13)", "only when this launcher window owns the launch",
                 "neither kills nor adopts the runtime", "If only the launcher process is killed", "A Windows shutdown, a PC crash or a killed Python process leaves an interrupted run",
                 "After a crash of the launched game, a regression",
-                "All of it is off: the policy code path `observed_launch` is false and the policy key `observed_launch_exemption_rule_sha256` is null",
-                "Marking the dedicated instance, writing the consent, enabling the path and starting Restore belong to the owner; an agent does none of them on a real instance",
+                "Enabled in the committed policy on 2026-10-18 (owner delegation, QS4): the policy code path `observed_launch` is true and the policy key `observed_launch_exemption_rule_sha256` binds rule v1",
+                "Marking the dedicated instance, writing the consent, enabling or disabling a policy code path and starting Restore belong to the owner; an agent does none of them on a real instance",
                 "not PASS, not full QA, not FINAL_ACCEPT",
                 "(the v2 keys plus `runtime_reason`; `runtime` then takes one of the closed states `NOT_RUN`, `DEFERRED`, `CODE_SIGNALS_ONLY`, `STOPPED`, `RESTORE_PENDING` and `RESTORE_FAILED`, while v2 and v3 always say `NOT_RUN`)",
                 "a DEFER before the runtime stages (`runtime` `NOT_RUN`) keeps the ordinary DEFER text",
@@ -7655,7 +7707,9 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         self.assertEqual(json.loads(golden), check["marker"], "the golden marker is the marker of the golden check")
         canonical = lambda marker: json.dumps(marker, ensure_ascii=True, separators=(",", ":")).encode("ascii") + b"\n"
         self.assertEqual(golden, canonical(check["marker"]))
-        for private in (b"Users", b"AppData", b"Temp", b"moon9"):
+        # the account name of whoever runs the tests (not a literal: this file must not name the owner); a very short name would match by accident
+        account = getpass.getuser().encode("utf-8")
+        for private in (b"Users", b"AppData", b"Temp") + ((account,) if len(account) >= 4 else ()):
             self.assertNotIn(private, golden + (tests / "dedicated-check-for-mark.json").read_bytes())
         self.assertIn(b"caf\\u00e9.py", golden, "a non-ASCII path is escaped exactly as ensure_ascii does")
         with tempfile.TemporaryDirectory() as tmp:

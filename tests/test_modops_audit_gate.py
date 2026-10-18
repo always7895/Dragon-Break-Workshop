@@ -1,4 +1,4 @@
-"""S5a-1: the shared audit launch predicate (AGENTS.md "Autonomy amendment" (e), owner decision S5a-OD4) and the seeded-INI launch binding
+"""S5a-1: the shared audit launch predicate (the Autonomy amendment (e) in docs/AUTONOMY-AMENDMENT.md, owner decision S5a-OD4) and the seeded-INI launch binding
 (ASTRA-9), with their PowerShell mirrors. Synthetic folders only.
 
 Nothing here launches MO2 or the game, enables a code path, writes consent or a marker, or touches a real instance, formal save, baseline
@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import private_only
 from mo2fixture import modops
 import test_modops_autopilot as apt
 
@@ -110,8 +111,10 @@ def oracle(findings, humans):
 
 # ------------------------------------------------------------------------------------------------ the shared constant
 class PassableSetTests(unittest.TestCase):
-    def test_the_set_is_exactly_the_seven_names_of_agents_md_item_e(self):
-        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    def test_the_set_is_exactly_the_seven_names_of_amendment_item_e(self):
+        amendment = modops.toolkit_sibling("autonomy").AMENDMENT_PATH  # the file the binding reads, not a copy of its name
+        private_only.require(amendment)
+        text = (ROOT / amendment).read_text(encoding="utf-8")
         item = text[text.index("- **(e) Audit incomplete analysis.**"):text.index("- **(f) Dependency basis.**")]
         lines = [line for line in item.splitlines() if "The listed classes are exactly" in line]
         self.assertEqual(len(lines), 1)

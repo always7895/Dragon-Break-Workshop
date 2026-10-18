@@ -880,7 +880,7 @@ namespace SkyrimModOps
                 saved = Json.ReadStringObject(file);
                 Check(SkyrimModOps.Settings.Load().SystemOneUrl == "" && saved != null && !saved.ContainsKey("system_one_url") && Json.Str(saved, "system_one_dir") == both &&
                       Json.Str(saved, "decider_dir") == "old-decider", "an empty URL drops its key (the client's default applies) and nothing else changes");
-                File.WriteAllText(file, "{\"decider_dir\": \"D:/AI/system-one/decider-2b-vision\"}", new UTF8Encoding(false));
+                File.WriteAllText(file, "{\"decider_dir\": \"old-decider-folder\"}", new UTF8Encoding(false));
                 Check(SkyrimModOps.Settings.Load().SystemOneDir == "" && !ok(SkyrimModOps.Settings.Load().SystemOneDir), "a settings file with only the old key has no System One folder");
             }
             finally { Places.Root = oldRoot; Places.DevMode = oldDev; }
@@ -1223,7 +1223,7 @@ namespace SkyrimModOps
                 Lang.English = false;
                 Check(AutonomyConsent.Translation(hash).Contains("請求次數") && AutonomyConsent.Translation("network_capture") == "(無對應翻譯；以英文原文為準)",
                       "autonomy zh-TW translations are hash-keyed, never name-keyed");
-                foreach (string pin in new[] { "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d", "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1", "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e" })
+                foreach (string pin in new[] { "8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d", "cde209a4de32340f95d598837dd8e8cbcf49b42ad47c23f24e0062447087c7a1", "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e" })
                 { Check(AutonomyConsent.Translation(pin) != Lang.T("autonomy.translation.missing"), "autonomy current statement has a translation: " + pin); }
                 Lang.English = true;
                 Check(AutonomyConsent.Translation("stale") == "(translation unavailable; the English text is authoritative)", "autonomy stale hash has an explicit English translation miss");

@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import types
+import urllib.parse
 
 api = _modops_api
 CATEGORY = "autopilot.downloads"
@@ -63,11 +64,18 @@ PRODUCER_TIMEOUT = 1800
 PIN_DEADLINE = 60
 RESTORE_WAIT = 300
 RESTORE_BUDGET = 300
+MARKER_UNLINK_TRIES = 5  # D5: the final unlink of the marker retries a sharing violation (a reader that has the file open) this often, MARKER_UNLINK_PAUSE seconds apart
+MARKER_UNLINK_PAUSE = 0.2
+MARKER_SHARING_VIOLATION = 32  # ERROR_SHARING_VIOLATION
 # MO2 helper processes that count as "present" next to api.GUARDED_TOOLS; additions from the QS2 measurement go into CENSUS_EXTRA as data.
 # S5a-3m: none of these four ran in J1 during QS2 run-5. The list stays a census superset (it fails closed: an extra name only ever makes the census report a process).
 MO2_HELPER_NAMES = ("usvfs_proxy_x64.exe", "usvfs_proxy_x86.exe", "nxmhandler.exe", "lootcli.exe")
 CENSUS_EXTRA = ()
 CENSUS_MAX_PROCESSES = 32768
+
+
+def marker_unlink_sleep(seconds):
+    time.sleep(seconds)  # a seam of the tests
 
 
 def toolhelp_processes():
@@ -420,6 +428,84 @@ def session_locked(state=None):
         return True
 
 
+# ---------------------------------------------------------------- D5: the observed launch waits for the owner to be away
+# The producer (Invoke-QaLaunch.ps1, MODOPS_QA_IDLE_S = QA_IDLE_SECONDS) checks the owner's input idle time once at each of two gates and never waits, and the Start click is
+# itself input. So runtime-prepare waits here, before DG3 and before anything the stage writes, until the idle time reaches the producer's requirement plus a margin; the
+# producer's own gates then pass without new input. The wait only delays: it ends in the existing DG3 DEFER (RUNTIME_OWNER_ACTIVE) when the bound is reached, with no marker,
+# no snapshot and nothing for the restore to do. It is part of the runtime-prepare stage, which has its own stage_wall_seconds clock that P21 already holds at
+# RUNTIME_STAGE_MIN or more: the bound plus RUNTIME_PREPARE_RESERVE (prepare's own bounded work) stays within RUNTIME_STAGE_MIN, so P21 needs no change.
+QA_IDLE_SECONDS = 600  # MODOPS_QA_IDLE_S the producer is given (and enforces at both gates, at least 600)
+OBSERVED_IDLE_MARGIN_S = 15
+OBSERVED_IDLE_REQUIRED_S = QA_IDLE_SECONDS + OBSERVED_IDLE_MARGIN_S
+OBSERVED_IDLE_WAIT_MAX_S = 1800
+RUNTIME_PREPARE_RESERVE = 600
+OBSERVED_IDLE_POLL_S = 1
+OBSERVED_IDLE_CHECK_S = 30  # the census, owner activity, Steam and the session are checked at least this often during the wait
+OBSERVED_IDLE_PLAUSIBLE_MAX_S = (1 << 32) / 1000  # the largest idle time a 32-bit millisecond tick difference can state
+OBSERVED_IDLE_DROP_S = 2  # a reading that falls by more than this since the last one is input during the wait
+IDLE_WAIT_SCHEMA = "modops.autopilot-idle-wait.v1"
+IDLE_WAIT_NAME = "idle-wait.json"
+IDLE_WAIT_KEYS = ("schema", "outcome", "required_s", "bound_s", "waited_s", "idle_ms", "input_seen", "unreadable", "polls")
+
+
+def owner_idle_seconds():
+    """Seconds since the last keyboard or mouse input in this interactive session, read as Get-QaOwnerIdleSeconds reads it: GetLastInputInfo against the 32-bit tick count
+    (tests replace this function). None when it cannot be read; the caller counts that as an active owner."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+    user32, k32 = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
+    user32.GetLastInputInfo.argtypes, user32.GetLastInputInfo.restype = [ctypes.POINTER(LASTINPUTINFO)], wintypes.BOOL
+    k32.GetTickCount.argtypes, k32.GetTickCount.restype = [], wintypes.DWORD
+    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+    if not user32.GetLastInputInfo(ctypes.byref(info)):
+        return None
+    return ((k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000
+
+
+def idle_reading(read=None):
+    """The owner's idle seconds as a plain finite number in 0..OBSERVED_IDLE_PLAUSIBLE_MAX_S, else None. A failed, missing, non-numeric or implausible reading is None, and
+    the wait counts None as an active owner (fail closed)."""
+    try:
+        value = (read or owner_idle_seconds)()
+    except Exception:
+        return None
+    if type(value) not in (int, float) or value != value or not 0 <= value <= OBSERVED_IDLE_PLAUSIBLE_MAX_S:
+        return None
+    return float(value)
+
+
+def idle_wait_clock():
+    return time.monotonic()
+
+
+def idle_wait_sleep(seconds):
+    time.sleep(seconds)
+
+
+def idle_wait_problem(doc):
+    """None for a closed idle-wait document, else the fixed code of the first defect."""
+    if not isinstance(doc, dict) or set(doc) != set(IDLE_WAIT_KEYS):
+        return "SHAPE"
+    ints = [doc[k] for k in ("waited_s", "idle_ms", "input_seen", "unreadable", "polls")]
+    if (doc["schema"] != IDLE_WAIT_SCHEMA or doc["outcome"] != "IDLE_REACHED" or doc["required_s"] != OBSERVED_IDLE_REQUIRED_S or doc["bound_s"] != OBSERVED_IDLE_WAIT_MAX_S
+            or any(type(v) is not int for v in ints) or not 0 <= doc["waited_s"] < OBSERVED_IDLE_WAIT_MAX_S
+            or not OBSERVED_IDLE_REQUIRED_S * 1000 <= doc["idle_ms"] <= OBSERVED_IDLE_PLAUSIBLE_MAX_S * 1000 or not 0 <= doc["input_seen"] <= doc["polls"]
+            or not 0 <= doc["unreadable"] <= doc["polls"] or not 2 <= doc["polls"] <= OBSERVED_IDLE_WAIT_MAX_S + 2):
+        return "VALUES"
+    return None
+
+
+def idle_wait_sentence(doc):
+    """The one sentence the report states about a validated idle-wait document."""
+    return (f"The run waited {doc['waited_s']} s for the owner to be away: {doc['required_s']} s without keyboard or mouse input, bounded at {doc['bound_s']} s; "
+            f"input during the wait restarted it {doc['input_seen']} time(s). It delays the launch only and has no PASS meaning.")
+
+
 # ---------------------------------------------------------------- S5a-0b: Table P, runtime plan and refusal document (read-only, OFF)
 # Only a run that asked for an observed launch (`--observed-launch`, run schema v3) evaluates these rows, and only after the policy and the
 # user's consent enabled observed_launch. A run that passes every row (P24) continues into the pipeline and the runtime stages of S5a-4b (see the end of this
@@ -473,7 +559,7 @@ def launch_environment_overrides(p):
     """The overrides the observed launch's producer would add (plan 2.1): an estimate, since the job and session values are not known yet."""
     return {"MODOPS_MO2_ROOT": str(p.target), "MODOPS_GAME_DATA": str(p.game_data), "MODOPS_EVIDENCE": str(p.run),
             "MODOPS_LOCAL_SETTINGS": str(api.LOCAL_SETTINGS), "MODOPS_FORMAL_SAVES_BASELINE": str(p.formal.path),
-            "MODOPS_PYTHON": str(sys.executable), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "MODOPS_QA_IDLE_S": "600",
+            "MODOPS_PYTHON": str(sys.executable), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "MODOPS_QA_IDLE_S": str(QA_IDLE_SECONDS),
             "MODOPS_TRIAL_QA_JOB": "x" * 80, "MODOPS_TRIAL_QA_VERSION": "1", "MODOPS_TRIAL_QA_SESSION": "0" * 32}
 
 
@@ -2432,7 +2518,7 @@ class NexusAdapter:
             data = self.query(query, variables)
             observed.update(copy.deepcopy(data))
             if isinstance(data.get("mod"), dict):
-                if project_requirements(observed.get("mod"), mod_id) == "unknown":
+                if project_requirements(observed.get("mod"), mod_id) in ("unknown", "incomplete"):
                     data["mod"]["modRequirements"] = None
             return data
         mod = self.mcp.mod_info({"mod_id": mod_id}, query_fn=query)
@@ -2461,17 +2547,22 @@ def canonical_id(value):
 
 
 def project_requirements(mod, mod_id):
+    """The requirement projection of a captured mod: a dict for a complete page, "unknown" when the capture holds no requirement list at all (no payload; masters only,
+    item (f)), and "incomplete" for a list that is there but cannot be trusted whole (a payload or page of the wrong shape, truncated, paged, a count that differs,
+    more nodes than the limit): its dependencies stay unknown and the candidate is excluded (review b-1, B1-3)."""
     if not isinstance(mod, dict):
         return "unknown"
     payload = mod.get("modRequirements")
-    if not isinstance(payload, dict) or not isinstance(payload.get("nexusRequirements"), dict):
+    if payload is None or isinstance(payload, dict) and payload.get("nexusRequirements") is None:
         return "unknown"
+    if not isinstance(payload, dict) or not isinstance(payload.get("nexusRequirements"), dict):
+        return "incomplete"
     page = payload["nexusRequirements"]
     nodes, info = page.get("nodes"), page.get("pageInfo", {})
     if (not isinstance(nodes, list) or len(nodes) > 5000 or any(not isinstance(n, dict) for n in nodes)
             or not isinstance(info, dict) or page.get("truncated") or info.get("hasNextPage")
             or type(page.get("totalCount")) is not int or page["totalCount"] != len(nodes)):
-        return "unknown"
+        return "incomplete"
     ids, external = set(), False
     for node in nodes:
         mid = canonical_id(node.get("modId"))
@@ -2493,7 +2584,7 @@ def owner_pins(pins):
         if match and canonical_id(value) is not None and isinstance(value, str):
             files[int(match[1])] = int(value)
             continue
-        match = re.fullmatch(r"autopilot\.conflict\.(nexus\.[1-9][0-9]{0,9}\.[1-9][0-9]{0,9})", key)
+        match = re.fullmatch(r"autopilot\.conflict\.(nexus\.[1-9][0-9]{0,9}\.[1-9][0-9]{0,9}|owner\.[0-9a-f]{16})", key)
         if match and value == "keep":
             conflicts.add(match[1])
             continue
@@ -2569,8 +2660,107 @@ def capture_mod(mod_id, adapter, artifacts, rel):
     return cap
 
 
-def intake_downloads(identified, adapter, artifacts, prefix, captured_on, pins, *, captures=None):
-    """All-members rules. A driver supplies read-back captures to avoid a hidden stage."""
+META_LIMIT = 16 << 10
+OWNER_COMMUNITY = "owner-supplied"
+OWNER_UNVERIFIED = {"state": "SOURCE_UNVERIFIED", "value": None}
+OWNER_ID = re.compile(r"owner\.[0-9a-f]{16}")
+
+
+def parse_meta_source(text):
+    """The source that an MO2 download metadata file (<archive>.meta) names, or SOURCE_UNVERIFIED. Strict and never followed: only the [General]
+    keys url (a public https URL on a DNS host), repository (a short label) and installationFile (a plain file name, never a path) are read, in
+    that order of preference; a duplicate key, a line that is neither a section, a comment nor key=value, a control character, or a value that is
+    present but unusable makes the whole file unusable (an empty value is no claim and is skipped). Nothing is fetched, resolved or opened."""
+    syn = api.toolkit_sibling("autonomy_synth")
+    if not isinstance(text, str) or any(ord(c) < 32 and c not in "\r\n\t" for c in text):
+        return dict(OWNER_UNVERIFIED)
+    section, found = None, {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in ";#":
+            continue
+        if line[0] == "[":
+            if line[-1] != "]":
+                return dict(OWNER_UNVERIFIED)
+            section = line[1:-1]
+            continue
+        if "=" not in line:
+            return dict(OWNER_UNVERIFIED)
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if section == "General" and key in ("url", "repository", "installationFile"):
+            if key in found:
+                return dict(OWNER_UNVERIFIED)
+            found[key] = value
+    def url_ok(value):
+        try:
+            syn.url(value)
+            parts = urllib.parse.urlsplit(value)
+            return len(value) <= 512 and value.isascii() and api.NEW_PLAN_HOST.fullmatch(parts.hostname or "") is not None and parts.port is None
+        except (ValueError, syn.SynthError):
+            return False
+    checks = (("url", "META_URL", url_ok),
+              ("repository", "META_REPOSITORY", lambda v: re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}", v) is not None),
+              ("installationFile", "META_INSTALLATION_FILE",
+               lambda v: re.fullmatch(r"[^\\/:*?\"<>|\x00-\x1f]{1,255}", v) is not None and v not in (".", "..")))
+    chosen = None
+    for key, state, ok in checks:
+        value = found.get(key, "")
+        if value == "":  # unset: MO2 writes an empty value for what it does not know, which is no claim and no failure
+            continue
+        if not ok(value):  # present but unusable: the whole file's source is unverified, never the next key (review b-1, B1-4)
+            return dict(OWNER_UNVERIFIED)
+        if chosen is None:
+            chosen = {"state": state, "value": value}
+    return chosen if chosen is not None else dict(OWNER_UNVERIFIED)
+
+
+def read_meta_source(archive):
+    """(source record, meta SHA256 or None) for the metadata file next to a downloaded archive. A missing, linked, oversized or non-UTF-8 file
+    is SOURCE_UNVERIFIED; the run never fails for it."""
+    meta = Path(str(archive) + ".meta")
+    try:
+        if api.ni_lookup(meta) != "present":
+            return dict(OWNER_UNVERIFIED), None
+        try:
+            plain_file(meta)
+        except Stop as exc:
+            if exc.code not in ("AUTOPILOT_FILE_UNSAFE", "AUTOPILOT_PATH_UNSAFE"):
+                raise
+            return dict(OWNER_UNVERIFIED), None
+        with meta.open("rb") as stream:
+            raw = stream.read(META_LIMIT + 1)
+        if len(raw) > META_LIMIT:
+            return dict(OWNER_UNVERIFIED), None
+        return parse_meta_source(raw.decode("utf-8-sig")), digest(raw)
+    except (OSError, UnicodeError):
+        return dict(OWNER_UNVERIFIED), None
+
+
+def owner_identity(row, source):
+    """The intake projection of an archive the user supplied (item "Owner-supplied archives" of the amendment): its SHA256 is its whole identity,
+    its name the archive's file name and its version a label derived from the hash. Raises ValueError for a name the catalogue cannot hold."""
+    syn = api.toolkit_sibling("autonomy_synth")
+    sha = row["sha256"]
+    version = "0." + sha[:12]
+    page = source["value"] if source["state"] == "META_URL" else "https://owner-supplied.invalid/" + sha
+    intake = {"id": "owner." + sha[:16], "name": Path(row["file"]).stem, "version": version, "family": "owner." + sha[:16],
+              "categories": [CATEGORY],
+              "source": {"community": OWNER_COMMUNITY, "page_url": page, "release": version, "file_id": sha, "file_name": row["file"],
+                         "sha256": sha, "hash_trust": "content-hash", "retrieval": {"route": "manual"}},
+              "rights": {"acquire": "unknown", "modify": "unknown", "translate": "unknown", "redistribute": "unknown"}}
+    try:
+        syn.intake(intake)
+    except syn.SynthError as exc:
+        raise ValueError(str(exc)) from None
+    return intake
+
+
+def intake_downloads(identified, adapter, artifacts, prefix, captured_on, pins, *, captures=None, owner_supplied=False):
+    """All-members rules. A driver supplies read-back captures to avoid a hidden stage.
+
+    owner_supplied (the policy lists the owner_supplied route): an archive that Nexus did not identify unambiguously (NOT_FOUND or AMBIGUOUS)
+    becomes OWNER_SUPPLIED, identified by its SHA256 alone. No request is made for it; the .meta file next to it is read, never followed."""
     file_pins, conflict_pins = owner_pins(pins)
     rows = copy.deepcopy(identified)
     mids = sorted({r["mod_id"] for r in rows if r["status"] == "IDENTIFIED"})
@@ -2620,9 +2810,23 @@ def intake_downloads(identified, adapter, artifacts, prefix, captured_on, pins, 
             row["status"] = "ARCHIVE_NAME_UNKNOWN"
         else:
             row.update(intake=intake, requirements=cap["requirements"])
+    if owner_supplied:
+        for row in rows:
+            artifacts.check()
+            if row["status"] not in ("NOT_FOUND", "AMBIGUOUS"):
+                continue
+            source, meta_sha = read_meta_source(row["path"])
+            try:
+                identity = owner_identity(row, source)
+            except ValueError:
+                row["status"] = "OWNER_NAME_INVALID"
+                continue
+            row.update(status="OWNER_SUPPLIED", intake=identity, requirements="unknown", owner_source=source)
+            if meta_sha is not None:
+                row["meta_sha256"] = meta_sha
     groups = {}
     for row in rows:
-        if row["status"] == "IDENTIFIED":
+        if row["status"] in ("IDENTIFIED", "OWNER_SUPPLIED"):
             groups.setdefault(api.name_key(row["intake"]["name"]), []).append(row)
     for group in groups.values():
         if len(group) > 1:
@@ -2630,7 +2834,7 @@ def intake_downloads(identified, adapter, artifacts, prefix, captured_on, pins, 
                 row["status"] = "NAME_COLLISION"
     # A pin to a gate/eligibility-excluded candidate will later be void. A pin to
     # an archive that never became a candidate is invalid, not silently ignored.
-    present = {r["intake"]["id"] for r in rows if r["status"] == "IDENTIFIED"}
+    present = {r["intake"]["id"] for r in rows if r["status"] in ("IDENTIFIED", "OWNER_SUPPLIED")}
     if conflict_pins - present:
         raise Stop("PIN_INVALID", "PIN_INVALID", 3)
     artifacts.json(prefix + "/intake.json", rows, "intake")
@@ -2730,13 +2934,17 @@ def gate_pass(row, adapter, artifacts, prefix, policy, pass_no, *, runner=None):
             failures.append(exc)  # S2 catches Exception; never exclude on a cap/STOP.
             raise
     intake = copy.deepcopy(row["intake"])
+    # An owner-supplied archive already carries its SHA256 and has no identity lookup: one pass, and that pass is the whole gate.
+    owner = row.get("status") == "OWNER_SUPPLIED"
+    if owner and (pass_no != 1 or intake["source"]["community"] != OWNER_COMMUNITY):
+        raise Stop("AUTOPILOT_GATE_INVALID")
     if pass_no == 2:
         intake["source"].update(sha256=row["sha256"], hash_trust="nexus-identity")
     deps = {"identify": adapter.identify, "work": work, "limits": limits, "runner": runner, "lister": lister}
     artifacts.check()
     adapter.pending_stop = None
     with offline_seven_zip():
-        record = supply.gate(intake, qpath, None, policy, deps=deps, acquisition_route="nexus_present")
+        record = supply.gate(intake, qpath, None, policy, deps=deps, acquisition_route="owner_supplied" if owner else "nexus_present")
     artifacts.json(f"{prefix}/gates/{cid}.{pass_no}.json", record, "gate")
     if adapter.pending_stop is not None:
         raise adapter.pending_stop
@@ -2754,7 +2962,7 @@ def gate_pass(row, adapter, artifacts, prefix, policy, pass_no, *, runner=None):
         if (not codes or codes - GATE_EXCLUSIONS - ({"ARCHIVE_CHANGED"} if deleted else set())
                 or ("THREAT" in codes and not deleted)):
             raise Stop("AUTOPILOT_GATE_INVALID")
-    elif (record["verdict"] != ("IDENTIFIED_AWAITING_REBIND" if pass_no == 1 else "PASS")
+    elif (record["verdict"] != ("IDENTIFIED_AWAITING_REBIND" if pass_no == 1 and not owner else "PASS")
           or any(record["facts"].get(k) != row[k] for k in ("sha256", "md5", "size"))):
         raise Stop("AUTOPILOT_REBIND_INVALID")
     return record
@@ -2771,7 +2979,8 @@ def inspect_facts(row, record, artifacts, prefix, policy, runtime):
         qpath = artifacts.path(f"q/{row['sha256']}/{row['intake']['source']['file_name']}")
         work = artifacts.path(f"work/{prefix}/{cid}/anchor", mkdir=True).parent
         intake = copy.deepcopy(row["intake"])
-        intake["source"].update(sha256=row["sha256"], hash_trust="nexus-identity")
+        if row.get("status") != "OWNER_SUPPLIED":  # an owner-supplied intake already holds its SHA256 and content-hash trust
+            intake["source"].update(sha256=row["sha256"], hash_trust="nexus-identity")
         kind = "zip" if qpath.suffix.lower() == ".zip" else ("7z" if qpath.suffix.lower() == ".7z" else "rar")
         with offline_seven_zip():
             facts = supply.archive_facts(qpath, kind, policy, work=work, limits=api.ni_default_limits(), row=intake, runtime=runtime)
@@ -2791,7 +3000,7 @@ def gate_and_facts(row, adapter, artifacts, prefix, policy, runtime, *, before_m
     with offline_seven_zip():
         quarantine_copy(row, artifacts, before_mutation=before_mutation)
     record = gate_pass(row, adapter, artifacts, prefix, policy, 1, runner=runner)
-    if record["verdict"] != "EXCLUDE":
+    if record["verdict"] != "EXCLUDE" and row.get("status") != "OWNER_SUPPLIED":
         record = gate_pass(row, adapter, artifacts, prefix, policy, 2, runner=runner)
     facts = inspect_facts(row, record, artifacts, prefix, policy, runtime)
     return {"id": row["intake"]["id"], "intake": row["intake"], "gate": record, "archive_facts": facts}
@@ -2809,12 +3018,14 @@ def synthesize_attempt(artifacts, attempt, request, candidates, requirements, po
         artifacts.check()
         src = {"schema": syn.SOURCE_SCHEMA, "intake": candidate["intake"],
                "nexus_requirements": requirements[candidate["id"]], "github_license": None}
+        if "owner_source" in candidate:  # what the download metadata named (or SOURCE_UNVERIFIED); present exactly for an owner-supplied archive
+            src["owner_source"] = candidate["owner_source"]
         raw = canonical(src)
         sha = digest(raw)
         artifacts.put(f"{prefix}/sources/{sha}.json", raw, "facts")
         sources[sha] = raw
         refs.append({"file": sha + ".json", "sha256": sha})
-        rows.append(dict(candidate, source_ref=sha))
+        rows.append(dict({k: v for k, v in candidate.items() if k != "owner_source"}, source_ref=sha))
     facts = {"schema": syn.FACTS_SCHEMA, "captured_on": captured_on, "policy_sha256": digest(syn.bound(policy)[0]),
              "request_sha256": digest(rbytes), "sources": refs, "candidates": rows}
     fbytes = canonical(facts)
@@ -3400,6 +3611,14 @@ def resolve_candidates(artifacts, catalogue, request, pins, prefix, *, on_update
             for cid in sorted(neighbours):
                 exclude(cid, "CONFLICT_WITH_OWNER_PIN")
             continue  # cascades can void another pin or split a component
+        # Item (f): a masters-only candidate (no author-declared dependency list) ranks below one that has a list, so where the two conflict the
+        # masters-only one is the loser; equal ranks still tie below. A pinned candidate is never removed here.
+        below = {cid for cid in remaining - keep if rows[cid]["ranking"].get("dependency_basis") == "masters-only"
+                 and any(rows[other]["ranking"].get("dependency_basis") != "masters-only" for other in graph[cid])}
+        if below:
+            for cid in sorted(below):
+                exclude(cid, "RANKED_BELOW_DECLARED_DEPENDENCIES")
+            continue
         seen, tied = set(), set()
         for cid in sorted(remaining):
             if cid in seen:
@@ -3695,9 +3914,14 @@ class TrialStages:
             raise Stop("AUTOPILOT_EVIDENCE_INVALID")
         for item in items:
             gate = rows.get(item["id"], {}).get("gate", {})
-            if (item.get("retrieval", {}).get("route") != "nexus" or item.get("hash_trust") != "nexus-identity"
-                    or gate.get("verdict") != "PASS" or gate.get("facts", {}).get("sha256") != item["sha256"]
-                    or gate.get("facts", {}).get("route", {}).get("acquisition_route") != "nexus_present"):
+            taken = gate.get("facts", {}).get("route", {}).get("acquisition_route")
+            nexus_item = (item.get("retrieval", {}).get("route") == "nexus" and item.get("hash_trust") == "nexus-identity"
+                          and taken == "nexus_present")
+            # an owner-supplied archive is a local copy bound by its SHA256 (retrieval manual, nothing fetched), and only while the policy lists the route
+            owner_item = (item.get("community") == OWNER_COMMUNITY and item.get("retrieval", {}).get("route") == "manual"
+                          and item.get("hash_trust") == "content-hash" and taken == "owner_supplied" and "owner_supplied" in routes)
+            if (not (nexus_item or owner_item) or gate.get("verdict") != "PASS"
+                    or gate.get("facts", {}).get("sha256") != item["sha256"]):
                 raise Stop("ROUTE_WOULD_FETCH", "ROUTE_WOULD_FETCH", 3)
         return plan, cat, rows
 
@@ -3937,7 +4161,8 @@ COUNTERS = frozenset({"network_requests", "nexus_requests", "network_bytes", "do
                       "disk_bytes", "exclusions", "attempts"})
 IDENTIFY_CODES = frozenset({"IDENTIFIED", "NOT_FOUND", "AMBIGUOUS", "DUPLICATE_ARCHIVE"})
 INTAKE_CODES = IDENTIFY_CODES | frozenset({"CAPTURE_INVALID", "FILE_NOT_MAIN", "MOD_FILES_AMBIGUOUS",
-                                        "ARCHIVE_NAME_UNKNOWN", "NAME_COLLISION", "PLAN_INPUT_INVALID"})
+                                        "ARCHIVE_NAME_UNKNOWN", "NAME_COLLISION", "PLAN_INPUT_INVALID",
+                                        "OWNER_SUPPLIED", "OWNER_NAME_INVALID"})  # the last two: the owner_supplied route (identify rows never carry them)
 INTERNAL_CODES = {"ownership": "OWNERSHIP_COMPLETE", "preflight": "PREFLIGHT_COMPLETE", "identify": "IDENTIFY_COMPLETE", "capture": "CAPTURE_COMPLETE", "intake": "INTAKE_COMPLETE",
                   "quarantine": "QUARANTINE_COMPLETE", "gate": "GATE_COMPLETE", "facts": "FACTS_COMPLETE",
                   "synthesize": "SYNTHESIS_COMPLETE", "resolve": "RESOLUTION_COMPLETE",
@@ -3956,7 +4181,7 @@ def _quarantine_document(artifacts, doc):
     syn.obj(doc, ("schema", "candidate", "archive", "marker", "sha256", "md5", "size"))
     if (doc["schema"] != "modops.autopilot-quarantine.v1"
             or not isinstance(doc["candidate"], str)
-            or not re.fullmatch(r"nexus\.[1-9][0-9]{0,9}\.[1-9][0-9]{0,9}", doc["candidate"])
+            or not re.fullmatch(r"nexus\.[1-9][0-9]{0,9}\.[1-9][0-9]{0,9}|owner\.[0-9a-f]{16}", doc["candidate"])
             or not re.fullmatch(r"[0-9a-f]{64}", doc["sha256"])
             or not re.fullmatch(r"[0-9a-f]{32}", doc["md5"])
             or type(doc["size"]) is not int or doc["size"] < 0):
@@ -3983,7 +4208,7 @@ def internal_outcome(artifacts, stage, evidence_rel, run_schema=None):
     doc = _decode(raw)
     syn = api.toolkit_sibling("autonomy_synth")
     def requirements(value, mid):
-        if value != "unknown":
+        if value not in ("unknown", "incomplete"):
             syn.obj(value, ("mod_id", "required_mod_ids", "external"))
             syn.integer(value["mod_id"], 1, 2**31 - 1)
             syn.sequence(value["required_mod_ids"], lambda v: syn.integer(v, 1, 2**31 - 1), 5000)
@@ -4019,6 +4244,20 @@ def internal_outcome(artifacts, stage, evidence_rel, run_schema=None):
                         if row["intake"]["id"] != f"nexus.{row['mod_id']}.{row['file_id']}":
                             raise ValueError("intake identity")
                         requirements(row["requirements"], row["mod_id"])
+                elif row["status"] == "OWNER_SUPPLIED":
+                    # intake rows only (identify rows cannot carry the code): identity is the SHA256, nothing from Nexus
+                    if any(k in row for k in ("mod_id", "file_id")) or row.get("requirements") != "unknown":
+                        raise ValueError("owner-supplied identity")
+                    syn.intake(row["intake"])
+                    src = row["intake"]["source"]
+                    if (src["community"] != OWNER_COMMUNITY or src["sha256"] != row["sha256"] or src["file_name"] != row["file"]
+                            or row["intake"]["id"] != "owner." + row["sha256"][:16]):
+                        raise ValueError("owner-supplied intake identity")
+                    given = syn.obj(row["owner_source"], ("state", "value"))
+                    syn.enum(given["state"], syn.OWNER_SOURCES)
+                    if (given["state"] == "SOURCE_UNVERIFIED") != (given["value"] is None) or (
+                            given["state"] == "META_URL") != (src["page_url"] == given["value"]):
+                        raise ValueError("owner source")
         elif stage == "capture":
             if isinstance(doc, dict) and set(doc) == {"mod_id", "status"}:
                 if canonical_id(doc["mod_id"]) is None or doc["status"] != "CAPTURE_INVALID":
@@ -4785,10 +5024,22 @@ class TerminalReport:
             raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
         return reference
 
+    @staticmethod
+    def idle_wait_reference(store, rel, record):
+        """The listed idle-wait document as the report names it (D5): its path, SHA256 and size and the closed document; a document that fails its validator refuses the
+        report (AUTOPILOT_EVIDENCE_INVALID)."""
+        try:
+            doc = _decode(store.read(rel))
+            if idle_wait_problem(doc) is not None:
+                raise ValueError("idle wait")
+        except (ValueError, KeyError, TypeError):
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
+        return {"path": rel, "sha256": record["sha256"], "bytes": record["bytes"], "document": doc}
+
     @classmethod
     def project(cls, run, store, result, protections, *, interrupted=False, target_released=False, final=None):
         archives, exclusions, selected, gaps, findings = {}, {}, [], {"QUALITY_UNASSESSED", "DEPENDENCIES_AUTHOR_DECLARED"}, []
-        over_budget, ledger, stops, ini_seed = [], None, [], None
+        over_budget, ledger, stops, ini_seed, owner_taken, idle_wait = [], None, [], None, set(), None
         v3, evidence, audit_codes = run.get("schema") == RUN_SCHEMA_V3, dict.fromkeys(RUNTIME_EVIDENCE_NAMES.values()), []  # S5a-4c: report v2 only for a run that asked for a launch
         completed_gates = {row["evidence"] for row in run["outcomes"]
                            if row["stage"] == "gate" and row["terminal"] is None}
@@ -4814,10 +5065,12 @@ class TerminalReport:
             match = re.fullmatch(r"stages/[0-9]{5}-(identify|intake)/(identify|intake)\.json", rel)
             if match and match[1] == match[2]:
                 for row in _decode(store.read(rel)):
-                    if row["status"] != "IDENTIFIED":
+                    if row["status"] == "OWNER_SUPPLIED":  # selected like any identified archive; its identify row (NOT_FOUND or AMBIGUOUS) is withdrawn below
+                        owner_taken.add((row["file"], row["sha256"]))
+                    elif row["status"] != "IDENTIFIED":
                         key = (row["file"], row["sha256"], row["status"])
                         archives.setdefault(key, set()).add(rel)
-            elif re.fullmatch(r"stages/[0-9]{5}-gate/gates/nexus\.[0-9]+\.[0-9]+\.[12]\.json", rel):
+            elif re.fullmatch(r"stages/[0-9]{5}-gate/gates/(?:nexus\.[0-9]+\.[0-9]+|owner\.[0-9a-f]{16})\.[12]\.json", rel):
                 doc = _decode(store.read(rel))
                 if doc["verdict"] == "EXCLUDE":
                     cid = rel.rsplit("/", 1)[1].rsplit(".", 2)[0]
@@ -4849,6 +5102,10 @@ class TerminalReport:
                 audit_codes = sorted({row["code"] for row in rep["human_actions"]} & AUDIT_INCOMPLETE_CODES)
             elif v3 and RUNTIME_EVIDENCE_RE.fullmatch(rel):
                 evidence[RUNTIME_EVIDENCE_NAMES[RUNTIME_EVIDENCE_RE.fullmatch(rel)[1]]] = cls.runtime_reference(store, rel, record)
+            elif v3 and re.fullmatch(r"stages/[0-9]{5}-runtime-prepare/" + re.escape(IDLE_WAIT_NAME), rel):  # D5: the owner-away wait, present only when the run waited
+                idle_wait = cls.idle_wait_reference(store, rel, record)
+        for key in [k for k in archives if k[:2] in owner_taken and k[2] in ("NOT_FOUND", "AMBIGUOUS")]:
+            del archives[key]  # the route took it; it is a candidate now (or an excluded candidate), not an unidentified archive
         if run["ledger"] is not None:
             ledger = _decode(store.read(run["ledger"]["resolution"]))["ledger"]
             for row in ledger["entries"]:
@@ -4871,6 +5128,8 @@ class TerminalReport:
             extra = {"runtime_reason": projected["runtime_reason"], "runtime_evidence": dict(evidence, formal_observations=formal_observations),
                      "runtime_disclosure": runtime_disclosure(signals, signals and runtime_nxm_closed(run, store)),
                      "audit_state": {"state": state, "codes": audit_codes if state == "INCOMPLETE" else []}}
+            if idle_wait is not None:
+                extra["idle_wait"] = idle_wait
         return {**extra, "schema": REPORT_V2 if v3 else cls.SCHEMA, "run_sha256": run["self_sha256"], "result": copy.deepcopy(result),
                 "finalization": cls.CONDITIONAL, "closure": RunClosure.NAME, "release_proof": RunClosure.RELEASE,
                 "runtime": runtime, "honesty": cls.HONESTY, "downloads": cls.DOWNLOADS,
@@ -4921,7 +5180,10 @@ class TerminalReport:
                  "", "## Audit findings", *["    " + text(v) for v in doc["audit_findings"]],
                  "", "## Protection observations", *["    " + text(v) for v in doc["protection_observations"]]]
         if doc["schema"] == REPORT_V2:
-            lines += ["", "## Runtime observation", doc["runtime_disclosure"], "Audit state: " + text(doc["audit_state"]), *["    " + k + ": " + text(v) for k, v in doc["runtime_evidence"].items()]]
+            lines += ["", "## Runtime observation", doc["runtime_disclosure"], "Audit state: " + text(doc["audit_state"]),
+                      *([idle_wait_sentence(doc["idle_wait"]["document"])] if "idle_wait" in doc else []), *["    " + k + ": " + text(v) for k, v in doc["runtime_evidence"].items()]]
+            if "idle_wait" in doc:
+                lines.append("    idle_wait: " + text(doc["idle_wait"]))
         return ("\n".join(lines) + "\n").encode("utf-8")
 
     @classmethod
@@ -6063,15 +6325,17 @@ class DownloadsDriver:
                 capture_mod(mid, self.adapter, a, rel)
                 return rel
             _, capture_paths[mid] = self.stage("capture", capture_one, inputs=[identified_rel])
+        owner_route = "owner_supplied" in self.policy[1]["acquisition"]["routes"]
         def intake(prefix):
             intake_downloads(self.document(identified_rel), self.adapter, a, prefix, captured_on, pins,
-                             captures={mid: self.document(rel) for mid, rel in capture_paths.items()})
+                             captures={mid: self.document(rel) for mid, rel in capture_paths.items()}, owner_supplied=owner_route)
             return prefix + "/intake.json"
         _, intake_rel = self.stage("intake", intake, inputs=[identified_rel, *capture_paths.values()])
         candidate_edges = []
         for row in self.document(intake_rel):
-            if row["status"] != "IDENTIFIED":
+            if row["status"] not in ("IDENTIFIED", "OWNER_SUPPLIED"):
                 continue
+            owner = row["status"] == "OWNER_SUPPLIED"
             cid = row["intake"]["id"]
             def quarantine(prefix):
                 qpath = quarantine_copy(row, a, before_mutation=self.before_mutation)
@@ -6083,7 +6347,7 @@ class DownloadsDriver:
                 return rel
             _, quarantine_rel = self.stage("quarantine", quarantine, inputs=[intake_rel])
             gate_rel = None
-            for pass_no in (1, 2):
+            for pass_no in ((1,) if owner else (1, 2)):  # an owner-supplied archive has no identity rebind: its one pass is the whole gate
                 def gate_one(prefix):
                     # The copy is disposable, but each pass rechecks its identity;
                     # do not use a cached success to skip a missing/changed copy.
@@ -6100,8 +6364,9 @@ class DownloadsDriver:
             candidate_edges.append((cid, gate_rel, facts_rel))
 
         def candidates():
-            rows = {r["intake"]["id"]: r for r in self.document(intake_rel) if r["status"] == "IDENTIFIED"}
+            rows = {r["intake"]["id"]: r for r in self.document(intake_rel) if r["status"] in ("IDENTIFIED", "OWNER_SUPPLIED")}
             return ([{"id": cid, "intake": rows[cid]["intake"], "gate": self.document(g), "archive_facts": self.document(f)}
+                     | ({"owner_source": rows[cid]["owner_source"]} if rows[cid]["status"] == "OWNER_SUPPLIED" else {})
                      for cid, g, f in candidate_edges], {cid: rows[cid]["requirements"] for cid in rows})
         synth_inputs = [hardware_rel, intake_rel, *[p for _, g, f in candidate_edges for p in (g, f)]]
         def synthesize_first(prefix):
@@ -6701,10 +6966,20 @@ class LaunchRestore:
 
     @classmethod
     def remove_marker(cls, root, marker):
-        """Remove the marker if and only if it is still exactly `marker`; the LAST step of a verified restore."""
+        """Remove the marker if and only if it is still exactly `marker`; the LAST step of a verified restore. A reader that holds the file open (the launcher's timer reads it
+        every second) can make the unlink fail with a sharing violation (ERROR_SHARING_VIOLATION, 32): that one error is retried a few times, bounded (MARKER_UNLINK_TRIES
+        tries, MARKER_UNLINK_PAUSE seconds apart), and any other error, or the last failure, surfaces as before (a locked file is never forced)."""
         if cls.read_marker(root) != marker:
             raise Stop("RUNTIME_MARKER_INVALID")
-        os.unlink(api.win_long(Path(root).joinpath(*api.LAUNCH_RESTORE_PENDING)))
+        path = api.win_long(Path(root).joinpath(*api.LAUNCH_RESTORE_PENDING))
+        for attempt in range(MARKER_UNLINK_TRIES):
+            try:
+                os.unlink(path)
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != MARKER_SHARING_VIOLATION or attempt == MARKER_UNLINK_TRIES - 1:
+                    raise
+                marker_unlink_sleep(MARKER_UNLINK_PAUSE)
         if api.ni_lookup(Path(root).joinpath(*api.LAUNCH_RESTORE_PENDING)) != "absent":
             raise Stop("RUNTIME_MARKER_INVALID")
 
@@ -7331,7 +7606,7 @@ def runtime_environment(p):
     """The environment overrides of the producer (plan 2.1): the dedicated instance, its marker root (F-2b-1, so --verify-launch-marker finds it) and the idle threshold."""
     return {"MODOPS_MO2_ROOT": str(p.target), "MODOPS_GAME_DATA": str(p.game_data), "MODOPS_EVIDENCE": str(p.run), "MODOPS_LOCAL_SETTINGS": str(api.LOCAL_SETTINGS),
             "MODOPS_FORMAL_SAVES_BASELINE": str(p.formal.path), "MODOPS_PYTHON": str(sys.executable), "PSModulePath": None, "PYTHONUTF8": "1",
-            "PYTHONIOENCODING": "utf-8", "MODOPS_QA_IDLE_S": "600", "MODOPS_AUTOPILOT_MO2_ROOT": str(p.target)}
+            "PYTHONIOENCODING": "utf-8", "MODOPS_QA_IDLE_S": str(QA_IDLE_SECONDS), "MODOPS_AUTOPILOT_MO2_ROOT": str(p.target)}
 
 
 def instance_line(root, manifest):
@@ -7613,6 +7888,7 @@ class ObservedRuntime:
         driver.runtime_gate = self.fresh_status
         self.census = lambda: guarded_census()  # looked up at call time: the process census is a seam of the tests
         self.prepared_rel = self.launched_rel = None
+        self.idle_record = self.idle_note = None  # D5: the document and the reason note of the owner-away wait of the current runtime-prepare
 
     def run(self):
         d, t = self.d, self.trial
@@ -7629,6 +7905,8 @@ class ObservedRuntime:
     def reason(self, prefix, row, *, reasons=(), codes=(), paths=(), details=None, code=None):
         """The Stop of one outcome-table row; the variable reasons go into a listed document the failed row binds as its evidence."""
         stop = runtime_stop(row, details=details, code=code)
+        if self.idle_note is not None:
+            reasons = [*reasons, self.idle_note]  # D5: a refusal after the owner-away wait states that the run waited
         try:
             rel = prefix + "/runtime-reason.json"
             self.a.json(rel, {"schema": REASON_SCHEMA, "row": row, "code": stop.code, "reasons": [str(r)[:300] for r in list(reasons)[:64]],
@@ -7692,10 +7970,60 @@ class ObservedRuntime:
         return doc
 
     # ---- runtime-prepare (Table DG)
+    def idle_wait(self, prefix):
+        """D5: wait, before DG3 and before anything this stage writes, until the owner's input idle time reaches the producer's requirement plus the margin
+        (OBSERVED_IDLE_REQUIRED_S), so that the producer's own gates then pass without new input. Polls once a second; a stop request is a clean STOPPED at every poll; the
+        guarded-process census, owner activity (processes and modlist stamps), Steam and the session lock are checked on the first poll and then at least every
+        OBSERVED_IDLE_CHECK_S, with the existing DG3, DG4 and DG4b outcomes; the stage's journal guard (including its deadline) is asked at the same cadence. Input during the
+        wait restarts it (the idle time resets). An unreadable or implausible reading counts as an active owner. Bounded by OBSERVED_IDLE_WAIT_MAX_S, tested before the reading at every poll (so
+        a poll at or past the bound is never a success, whatever the reading): the end is the DG3 DEFER (RUNTIME_OWNER_ACTIVE) with nothing written to the instance, never a launch. Sets self.idle_record (the document the stage lists) only when it waited at least once."""
+        p, j = self.p, self.j
+        self.idle_record = self.idle_note = None
+        clock, sleep, start = idle_wait_clock, idle_wait_sleep, idle_wait_clock()
+        checked, polls, restarts, unreadable, last = None, 0, 0, 0, None
+        while True:
+            p.tick()  # a stop request is a clean STOPPED at every poll
+            now = clock()
+            waited, idle = max(0, int(now - start)), idle_reading()
+            polls += 1
+            if idle is None:
+                unreadable += 1
+            else:
+                if last is not None and idle + OBSERVED_IDLE_DROP_S < last:
+                    restarts += 1
+                last = idle
+            ready = idle is not None and idle >= OBSERVED_IDLE_REQUIRED_S
+            ms = int(idle * 1000) if idle is not None else -1
+            self.idle_note = None if polls == 1 else f"IDLE_WAIT:waited_s={waited},idle_ms={'UNREADABLE' if idle is None else ms}"
+            if waited >= OBSERVED_IDLE_WAIT_MAX_S:  # tested before the reading (B1-2 of review b-1): a poll at or past the bound always ends in the DEFER, even if the owner is idle now
+                raise self.reason(prefix, "DG3", reasons=["IDLE_WAIT_BOUND_REACHED", f"REQUIRED_S={OBSERVED_IDLE_REQUIRED_S}", f"BOUND_S={OBSERVED_IDLE_WAIT_MAX_S}"])
+            if ready:
+                break
+            if checked is None or now - checked >= OBSERVED_IDLE_CHECK_S:
+                checked = now
+                j.check()
+                if census_present(self.census()) or p.owner_active():
+                    raise self.reason(prefix, "DG3", reasons=["OWNER_ACTIVE"])
+                if not steam_alive():
+                    raise self.reason(prefix, "DG4", reasons=["STEAM_NOT_RUNNING"])
+                if session_locked():
+                    raise self.reason(prefix, "DG4b", reasons=["SESSION_LOCKED"])
+            sleep(OBSERVED_IDLE_POLL_S)
+        if polls > 1:
+            self.idle_record = {"schema": IDLE_WAIT_SCHEMA, "outcome": "IDLE_REACHED", "required_s": OBSERVED_IDLE_REQUIRED_S, "bound_s": OBSERVED_IDLE_WAIT_MAX_S,
+                                "waited_s": waited, "idle_ms": ms, "input_seen": restarts, "unreadable": unreadable, "polls": polls}
+
     def prepare(self, prefix):
+        try:
+            return self.prepare_stage(prefix)
+        finally:
+            self.idle_note = None  # the note belongs to this stage's refusals only
+
+    def prepare_stage(self, prefix):
         p, o, j, a, t = self.p, self.o, self.j, self.a, self.trial
         p.tick()  # DG1: a stop request is a clean STOPPED (the guards of begin() ran already)
         self.fresh_status()  # DG2
+        self.idle_wait(prefix)  # D5: the owner is away (10 minutes without input) before anything below is read or written
         if p.owner_active():
             raise self.reason(prefix, "DG3", reasons=["OWNER_ACTIVE"])
         if not steam_alive():
@@ -7734,6 +8062,8 @@ class ObservedRuntime:
                                                   trial=LaunchRestore.trial_observation(p.target, self.profile, self.iid, p.tick, keep=kept))
         manifest_raw, inputs_raw = canonical(manifest), canonical(self.launch_inputs())
         a.put(prefix + "/" + TRIAL_LISTS_BEFORE_NAME, canonical(LaunchRestore.lists_before_document(kept)), "runtime-prepare")  # evidence, never restored
+        if self.idle_record is not None:  # D5: the owner-away wait, when the run waited at all (a run that found the owner already away lists no such file)
+            a.put(prefix + "/" + IDLE_WAIT_NAME, canonical(self.idle_record), "runtime-prepare")
         a.put(prefix + "/rows.json", rows_raw, "runtime-prepare")
         a.put(prefix + "/snapshot-bundle.bin", bundle, "runtime-prepare")
         a.put(prefix + "/snapshot-manifest.json", manifest_raw, "runtime-prepare")

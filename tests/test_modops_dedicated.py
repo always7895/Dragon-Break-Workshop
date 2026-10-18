@@ -1677,11 +1677,14 @@ class RuleDocumentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 modops.exemption_rule_digest(root)
 
-    def test_the_shipped_policy_binds_nothing(self):
+    def test_the_shipped_policy_binds_rule_v1_and_enables_exactly_the_qs4_paths(self):
+        # QS4 (owner delegation 2026-10-18): before it the shipped policy bound nothing (rule key null, every path false)
         autonomy = modops.toolkit_sibling("autonomy")
         _, policy = autonomy.load_policy(ROOT / autonomy.POLICY_PATH)
-        self.assertIsNone(policy["observed_launch_exemption_rule_sha256"])
-        self.assertFalse(any(policy["code_paths"].values()))
+        self.assertEqual(policy["observed_launch_exemption_rule_sha256"], RULE_SHA)
+        self.assertEqual(policy["observed_launch_exemption_rule_sha256"], modops.EXEMPTION_RULE_SHA256)
+        self.assertEqual(policy["code_paths"], {"autopilot": True, "automated_review": True, "network_capture": True,
+                                                "observed_launch": True, "localization_admission": False})
 
 
 class PathMirrorTests(unittest.TestCase):

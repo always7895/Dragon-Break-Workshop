@@ -17,7 +17,10 @@ import subprocess
 import tempfile
 
 POLICY_PATH = "config/autonomy-policy.json"
+AMENDMENT_PATH = "docs/AUTONOMY-AMENDMENT.md"
 POLICY_SCHEMA = "modops.autonomy-policy.v3"
+# owner_supplied (owner decision 2026-10-18): an archive the user placed in the downloads folder, identified by its SHA256 only
+ACQUISITION_ROUTES = ("github_digest", "nexus_present", "nexus_premium", "owner_supplied")
 BUILD_SCHEMA = "modops.autonomy-build.v1"
 BUILD_PATH = "config/autonomy-build.json"
 CONSENT_SCHEMA = "modops.autonomy-consent.v1"
@@ -34,12 +37,13 @@ GATE_KEY = r"[a-z][a-z0-9_]{0,39}"
 GATE_KINDS = ("defect", "positive")
 GATE_FIELDS = ("kind", "decision_threshold", "min_precision", "min_recall", "max_false_negative_rate", "min_frames_per_class")
 MAX_GATES = 32
-# Consent statements (S0 approved 2026-10-08). Text changes invalidate older recorded consents.
+# Consent statements (S0 approved 2026-10-08). Text changes invalidate older recorded consents. Two statements changed on 2026-10-18 (review b-1, B1-1): autopilot now
+# discloses the owner-supplied route (D4) and observed_launch the owner-away wait (D5), so a grant recorded under the earlier text reads CONSENT_STATEMENT_CHANGED.
 CONSENT_STATEMENTS = {
     # Exact literal: autonomy-s1b-20261007/PLAN-R3.md (supersedes R2).
-    "autopilot": "I allow Skyrim-ModOps to run the automatic pipeline (automated-policy candidate review, planning, acquisition, installation and audit) into a new disposable trial profile only, without asking me at each step. Acquisition uses only GitHub files whose bytes match their published SHA256 digest, or Nexus files that are already downloaded or that my Premium account can download through its API key; Nexus files are quarantined, matched to the planned mod and file by Nexus (an identity check, not a cryptographic integrity proof) and hashed before use. Automated review never claims human review or measured quality. It never changes my formal profile or saves, never promotes, merges or releases, and never enters credentials.",
+    "autopilot": "I allow Skyrim-ModOps to run the automatic pipeline (automated-policy candidate review, planning, acquisition, installation and audit) into a new disposable trial profile only, without asking me at each step. Acquisition uses only GitHub files whose bytes match their published SHA256 digest, Nexus files that are already downloaded or that my Premium account can download through its API key, or archives that I put into its downloads folder myself from any mod site; Nexus files are quarantined, matched to the planned mod and file by Nexus (an identity check, not a cryptographic integrity proof) and hashed before use; an archive I supplied myself is quarantined and identified only by its SHA256 (with the source named in its MO2 .meta file when there is one), which proves neither who published it nor that it is genuine, and it counts as downloaded by me for my personal use. Automated review never claims human review or measured quality. It never changes my formal profile or saves, never promotes, merges or releases, and never enters credentials.",
     "network_capture": "I allow Skyrim-ModOps to fetch public author pages and API facts (GitHub, Nexus) for candidate discovery and rights checks within the configured request and byte caps, without asking me at each fetch. It never signs in, solves challenges or buys anything.",
-    "observed_launch": "I allow Skyrim-ModOps to launch Skyrim through Mod Organizer 2 for automated code-signal checks, without asking me at each launch, only on a disposable trial profile that its automatic pipeline created and only in the separate MO2 instance I marked for it, never in my own MO2 instance or on my formal profile. It re-hashes my formal saves before and after each launch and never changes them. It does not start a launch while I am using my PC, Skyrim or MO2, while my session is locked or while Steam is not running; it ends that run as deferred instead, does not reuse the install, and never starts Steam. Once the game has started it runs in front of my desktop for about two minutes and takes no screenshots; any Steam process started during the launch is closed with the game. Before each launch it copies the marked instance's own MO2 files that MO2 or the game may change (such as ModOrganizer.ini and logs); afterwards, only when the launch ended cleanly, it restores them and deletes new files in overwrite, logs, webcache and crash dumps, keeping bounded copies of new logs and crash dumps as evidence. After a crash, a regression, a protection failure, malformed evidence or an unknown outcome it restores and deletes nothing, keeps the evidence, and the marked instance stays blocked until I run the restore. It does not restore the launched trial profile, which keeps its new saves and settings; MO2 and the game rewrite its lists and INI files at each launch. Saves of disposable trial profiles in the marked instance are not covered by my formal-save baseline (exemption rule v1, SHA256 230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6). Each launch also lets SKSE and its plugins write files, such as their logs and data, in my My Games SKSE folder, which it does not check for changes or restore; after each launch attempt it keeps bounded copies of the files written at that folder's top level since the attempt began, even by a game I started myself, as evidence. It does not restore files outside the marked instance: if the launch changed my Skyrim INI files in My Games, Mod Organizer registry settings or MO2's application data, it stops and leaves them to me. If the restore fails or is interrupted, including when I confirm closing the launcher while it owns a launch (which kills MO2 and Skyrim; closing a restored or unknown-ownership session neither kills nor adopts it) or the PC shuts down or crashes, the marked instance stays blocked until I run the restore. If only the launcher is killed, the launch may continue in the background, and the restore refuses until it has ended. MO2, Steam and the game may use the network outside the toolkit's network budget. It reports code signals only, never a PASS.",
+    "observed_launch": "I allow Skyrim-ModOps to launch Skyrim through Mod Organizer 2 for automated code-signal checks, without asking me at each launch, only on a disposable trial profile that its automatic pipeline created and only in the separate MO2 instance I marked for it, never in my own MO2 instance or on my formal profile. It re-hashes my formal saves before and after each launch and never changes them. It does not start a launch while I am using my PC, Skyrim or MO2, while my session is locked or while Steam is not running. If I used the keyboard or mouse in the last 10 minutes, it first waits up to 30 minutes for 10 minutes without input, and any input restarts that wait; otherwise, and in the other cases, it ends that run as deferred instead, does not reuse the install, and never starts Steam. Once the game has started it runs in front of my desktop for about two minutes and takes no screenshots; any Steam process started during the launch is closed with the game. Before each launch it copies the marked instance's own MO2 files that MO2 or the game may change (such as ModOrganizer.ini and logs); afterwards, only when the launch ended cleanly, it restores them and deletes new files in overwrite, logs, webcache and crash dumps, keeping bounded copies of new logs and crash dumps as evidence. After a crash, a regression, a protection failure, malformed evidence or an unknown outcome it restores and deletes nothing, keeps the evidence, and the marked instance stays blocked until I run the restore. It does not restore the launched trial profile, which keeps its new saves and settings; MO2 and the game rewrite its lists and INI files at each launch. Saves of disposable trial profiles in the marked instance are not covered by my formal-save baseline (exemption rule v1, SHA256 230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6). Each launch also lets SKSE and its plugins write files, such as their logs and data, in my My Games SKSE folder, which it does not check for changes or restore; after each launch attempt it keeps bounded copies of the files written at that folder's top level since the attempt began, even by a game I started myself, as evidence. It does not restore files outside the marked instance: if the launch changed my Skyrim INI files in My Games, Mod Organizer registry settings or MO2's application data, it stops and leaves them to me. If the restore fails or is interrupted, including when I confirm closing the launcher while it owns a launch (which kills MO2 and Skyrim; closing a restored or unknown-ownership session neither kills nor adopts it) or the PC shuts down or crashes, the marked instance stays blocked until I run the restore. If only the launcher is killed, the launch may continue in the background, and the restore refuses until it has ended. MO2, Steam and the game may use the network outside the toolkit's network budget. It reports code signals only, never a PASS.",
     "localization_admission": "I allow Skyrim-ModOps to add machine translations that pass its deterministic checks into the disposable trial profile only, labelled QUALITY_UNVERIFIED. They are not linguistically reviewed.",
 }
 LIMITS = {
@@ -47,7 +51,7 @@ LIMITS = {
     "amendment_bound": "amendment_bound binds the text of an unsigned HEAD commit: a procedural record, not authentication.",
     "ledger": "self_sha256 detects corruption; it does not authenticate the ledger.",
     "marker": "The dedicated-instance marker records the owner's confirmation that one MO2 folder is the dedicated instance for observed launches. Only the launcher writes it, after a confirmation whose default is No; no agent or CLI command writes it. It is a procedural record, not authentication: a process with the user's write access can forge the marker together with the instance it names.",
-    "bundle_stamp": "The bundle stamp records a build-time check that the committed policy and AGENTS.md section matched HEAD and the payload was clean; it is a procedural record, not authentication. A same-user process can forge the stamp, the policy and the consent together, or drop a stamp file into the unpacked toolkit folder.",
+    "bundle_stamp": "The bundle stamp records a build-time check that the committed policy and amendment section (docs/AUTONOMY-AMENDMENT.md) matched HEAD and the payload was clean; it is a procedural record, not authentication. A same-user process can forge the stamp, the policy and the consent together, or drop a stamp file into the unpacked toolkit folder.",
 }
 
 
@@ -201,9 +205,8 @@ def _validate_policy(p):
         seen.add(repo.lower())
     a = p["acquisition"]
     _object(a, ("routes", "data_extensions", "native_code_allowlist", "scan"), "acquisition")
-    _list(a["routes"], 1, 3, "routes")
-    _require(all(isinstance(v, str) and v in ("github_digest", "nexus_present", "nexus_premium")
-                 for v in a["routes"]), "routes entry")
+    _list(a["routes"], 1, 4, "routes")
+    _require(all(isinstance(v, str) and v in ACQUISITION_ROUTES for v in a["routes"]), "routes entry")
     _require(len(set(a["routes"])) == len(a["routes"]), "duplicate route")
     _list(a["data_extensions"], 1, 100, "data_extensions")
     _require(all(_match(r"[a-z0-9]{1,10}", v) and v not in CODE_EXTENSIONS for v in a["data_extensions"]),
@@ -296,9 +299,9 @@ def developer_layer(root, policy_bytes, policy, *, head="HEAD", consult_stamp=Tr
         return result
     policy_matches = head_policy == policy_bytes
     try:
-        blob = _git(root, "cat-file", "blob", head + ":AGENTS.md")
+        blob = _git(root, "cat-file", "blob", head + ":" + AMENDMENT_PATH)
     except (OSError, subprocess.SubprocessError):
-        result["amendment_reason"] = "HEAD_AGENTS_UNREADABLE"
+        result["amendment_reason"] = "HEAD_AMENDMENT_UNREADABLE"
         return result
     lines = blob.split(b"\n")
     if lines[-1] == b"":

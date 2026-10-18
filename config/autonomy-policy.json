@@ -1,9 +1,9 @@
 {
   "schema": "modops.autonomy-policy.v3",
-  "owner_amendment": {"heading": "## Autonomy amendment", "sha256": "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd442a85b5"},
-  "code_paths": {"autopilot": false, "automated_review": false, "network_capture": false,
-                 "observed_launch": false, "localization_admission": false},
-  "observed_launch_exemption_rule_sha256": null,
+  "owner_amendment": {"heading": "## Autonomy amendment", "sha256": "d1c49f62fb308e8107712719dfee45eea477f2e22037c2e825318eac83324be2"},
+  "code_paths": {"autopilot": true, "automated_review": true, "network_capture": true,
+                 "observed_launch": true, "localization_admission": false},
+  "observed_launch_exemption_rule_sha256": "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6",
   "rights": {
     "spdx": {
       "MIT": "ALLOW", "BSD-2-Clause": "ALLOW", "BSD-3-Clause": "ALLOW", "Apache-2.0": "ALLOW", "MPL-2.0": "ALLOW",
@@ -17,7 +17,7 @@
     "github_allowlist": []
   },
   "acquisition": {
-    "routes": ["github_digest", "nexus_present"],
+    "routes": ["github_digest", "nexus_present", "owner_supplied"],
     "data_extensions": ["esp", "esm", "esl", "nif", "dds", "tga", "png", "jpg", "bmp", "bsa", "ba2", "wav", "xwm", "fuz",
                         "lip", "seq", "tri", "hkx", "bgsm", "bgem", "btr", "bto", "strings", "dlstrings", "ilstrings",
                         "txt", "ini", "json", "xml", "md"],

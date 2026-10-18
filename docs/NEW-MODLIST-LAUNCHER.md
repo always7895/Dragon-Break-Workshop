@@ -4,10 +4,10 @@ The **建立新配單 / New modlist** page connects hardware, planner, acquirer,
 
 ## Automatic install (trial)
 
-Built and checked by synthetic non-UI tests and static pins only. The page has not been exercised in a running launcher or against a real MO2 instance in this slice; there is no runtime QA or owner acceptance. Exercising it still requires the owner to enable the paths and the installation user to grant consent.
+Built and checked by synthetic non-UI tests and static pins only. The page has not been exercised in a running launcher or against a real MO2 instance in this slice; there is no runtime QA or owner acceptance. The committed policy has enabled the paths since 2026-10-18 (owner delegation, QS4); exercising the page still requires the installation user to grant the matching consent, and the first real observed launch (QS5) has not run.
 
 The separate **自動安裝（試用） / Automatic install (trial)** page starts a downloads-only `autopilot` series of at most five runs (one user Start and four automatic dispatches), or, with the **Observed launch** checkbox, one single observed run in the dedicated MO2 instance (see *Observed launch* below), not the reviewed-catalogue chain below or Home's automatic update.
-- It remains **off** until the owner enables `autopilot`, `automated_review` and `network_capture` and the user grants their consent.
+- It is honoured only when the user has granted the consent for `autopilot`, `automated_review` and `network_capture`; the committed policy enables all three (2026-10-18), and `localization_admission` stays off.
 - On open and before Start it checks all three paths: `CODE_PATH_DISABLED` means policy enablement is missing, `CONSENT_*` points to **Automation consent** (autopilot consent also covers automated review), and `BUNDLE_*` means this launcher build is not bound and cannot enable the path.
 - No policy or consent is written by this page.
 
@@ -17,6 +17,7 @@ The target is **Settings' MO2 root** (with **Observed launch** ticked, the dedic
 - Autopilot leaves existing profiles, mods and saves unchanged; MO2 itself lists the new folders unticked in every profile and may write them into a profile's mod list when next opened.
 - Do not use MO2 or Skyrim during a run.
 - The downloads picker is read-only to the pipeline, using only archives directly in that folder.
+- An archive in that folder that Nexus does not identify (from GitHub or any other mod site) is used when the policy lists the `owner_supplied` route (the committed policy does): it is identified by its SHA256 alone, the MO2 `.meta` file next to it only names its source (never followed, no request), and its dependencies are checked by the plugin masters only (`DEPENDENCIES_MASTERS_ONLY`). The run report names `ROUTE_OWNER_SUPPLIED`, `SOURCE_UNVERIFIED` and `DEPENDENCIES_MASTERS_ONLY`; see [Owner-supplied archives](AUTOPILOT.md#owner-supplied-archives). The page needs no setting for it.
 - `<MO2>/downloads` is the default only when the INI has neither `download_directory` nor `base_directory` and the folder exists; no path-setting values are interpreted by the launcher.
 - Otherwise select the folder yourself.
 
@@ -45,7 +46,7 @@ Only an observed exit 4 with DEFER / `NO_OBSERVATION_OWNER_ACTIVE` or `TOOLS_RUN
 - Clear, recovery, any stop-token rotation and window closure end the series.
 - Pending or unreadable stop entries end it at the retry decision or just before dispatch; they are never automatically cleared.
 
-Owner **decision (g)** gates acceptance of this reading of the persisted budget: `series_spent` plus the finalized member counters persists in each member; the in-memory series cannot survive the window, and a user Start is not a retry.
+Owner **decision (g)** (owner decision, 2026-10-18) accepts this reading of the persisted budget as implemented: `series_spent` plus the finalized member counters persists in each member; the in-memory series cannot survive the window (closing it ends the series), and a user Start opens a fresh budget and is not a retry.
 - Durable cross-start budgeting is a separate slice.
 - Managed 7-Zip (`MODOPS_7Z_ROOT`, otherwise LocalAppData `SkyrimModOps/tools/7zip`) must already exist; if missing, the page points to `ensure-tools` in **Tools > custom command**, which downloads pinned 7-Zip outside autopilot's network budget.
 - It never runs that command for you.
@@ -104,11 +105,11 @@ Even exit 0 is only **an automated-policy trial install, installed and staticall
 - Legacy unflagged CLI runs retain summary v2.
 - The page shows a v2 summary only for a session without series spend (a restored run, whose launcher record does not carry series spend, or an older launcher's run); no series decision ever uses v2 or treats its absent counters as zero.
 
-### Observed launch (single run; source only, off)
+### Observed launch (single run; source only, enabled in the policy)
 
 Scope: manual and legacy paths unchanged; automated mode in the marked dedicated instance only: exemption rule v1 (SHA256 230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6) and (e)-only NEEDS_HUMAN, that is, a NEEDS_HUMAN audit goes on to the launch only when every human finding is one of the seven (e) incomplete-analysis classes.
-- All of it is off: the policy code path `observed_launch` is false and the policy key `observed_launch_exemption_rule_sha256` is null.
-- Marking the dedicated instance, writing the consent, enabling the path and starting Restore belong to the owner; an agent does none of them on a real instance.
+- Enabled in the committed policy on 2026-10-18 (owner delegation, QS4): the policy code path `observed_launch` is true and the policy key `observed_launch_exemption_rule_sha256` binds rule v1. It runs only after the user grants the matching consent, needs `autopilot_mo2_root` and a marked dedicated MO2 instance, and has not run for real (QS5).
+- Marking the dedicated instance, writing the consent, enabling or disabling a policy code path and starting Restore belong to the owner; an agent does none of them on a real instance.
 - The launcher parts below (the checkbox, the Settings controls, summary v4, the alarm, the close text and Restore) were built and checked by synthetic non-UI tests and static pins only and have not been exercised in a running launcher or against a real MO2.
 
 **Settings.**
@@ -122,7 +123,7 @@ Scope: manual and legacy paths unchanged; automated mode in the marked dedicated
 - Start checks every guard and the saved dedicated root again before it dispatches, and the checkbox is frozen while a start is in progress.
 - One Start (`autopilot ... --observed-launch`) is one trial install and static audit, then one observed launch of Skyrim through the dedicated instance for code signals only.
 - It is a single run: never a series (no series budget), never retried, and its target is the dedicated instance, not Settings' MO2 root.
-- Leave the PC idle and unlocked: any input in the 10 minutes before the launch defers the run, and the install is not reused.
+- Leave the PC idle and unlocked. After the trial is installed and audited the run waits, before it writes anything for the launch, until the PC has had 10 minutes (plus a 15 s margin) without keyboard or mouse input; the Start click counts as input, so a short trial waits for the rest. The wait is bounded at 30 minutes, polls once a second and ends at once on **Stop**; touching the PC restarts it, and a locked session, a missing Steam or a running game or MO2 still defer the run (checked at least every 30 seconds). A run that never sees 10 quiet minutes ends DEFER (`RUNTIME_OWNER_ACTIVE`, `runtime` `DEFERRED`) before the launch, with no restore marker and nothing to restore. The report says that the run waited and for how long; the wait has no PASS meaning.
 
 **Result, summary v4 and the alarm.**
 - The page shows `Runtime: <state> (<reason>)` from the v4 summary.

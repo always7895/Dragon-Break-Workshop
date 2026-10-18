@@ -17,6 +17,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import private_only
 from mo2fixture import modops, run, tree_hashes
 
 WINDOWS = os.name == "nt"
@@ -364,7 +365,9 @@ class UnchangedCodeTests(unittest.TestCase):
                 if name == "_Acquirer":
                     # private-evidence/reviews/autonomy-s3-20261007/IMPLEMENT-S3-1b-PART2-TASK.md:
                     # exact automated-only route/digest additions, then undo to the unchanged I/O-adapter pin below.
-                    self.assertEqual(sha(text.encode("utf-8")), "51e82292c714aaa34a5a37f05f979eac7192efe6368edaba312c42145f959fad")
+                    # D4 (owner decision 2026-10-18, private-evidence/reviews/delegation-20261018/PLAN-D4.md): the added block gains the owner_supplied clause (an
+                    # owner-supplied archive is only ever an existing exact local copy, while the policy lists the route); the undo below still reaches the same pin.
+                    self.assertEqual(sha(text.encode("utf-8")), "3a910dd18cb274779e7aac01c8ad30e1121748d5e5b9882b409337be749051a4")
                     added = '''        self.automated_policy = getattr(args, "automated_policy", None)
 
     def automated_route(self, item, *, fetching=False):
@@ -375,7 +378,10 @@ class UnchangedCodeTests(unittest.TestCase):
         routes = set(self.automated_policy["acquisition"]["routes"])
         allowed = ((route == "github-release" and "github_digest" in routes and item["hash_trust"] == "publisher-digest")
                    or (route == "nexus" and item["hash_trust"] == "nexus-identity"
-                       and bool(routes & ({"nexus_premium"} if fetching else {"nexus_present", "nexus_premium"}))))
+                       and bool(routes & ({"nexus_premium"} if fetching else {"nexus_present", "nexus_premium"})))
+                   # an owner-supplied archive is only ever an existing exact local/cache copy; nothing is fetched for it
+                   or (route == "manual" and item.get("community") == "owner-supplied" and item["hash_trust"] == "content-hash"
+                       and "owner_supplied" in routes and not fetching))
         if not allowed:
             raise _AcqStop("BLOCKED", "ACQUIRE_ROUTE_NOT_ALLOWED", "automated-policy does not permit this acquisition "
                            "route/operation; nexus_present permits only an existing exact local/cache copy", "NEEDS_HUMAN")
@@ -414,12 +420,15 @@ class UnchangedCodeTests(unittest.TestCase):
                 self.assertEqual(sha(text.encode("utf-8")), reviewed.get(name, digest))
 
     def test_automated_acquisition_adapters_do_not_relax_the_historical_pin(self):
+        pin = "3a910dd18cb274779e7aac01c8ad30e1121748d5e5b9882b409337be749051a4"  # the S3 route/digest additions plus the D4 owner_supplied clause
+        self.assertEqual(self.segment("_Acquirer"), pin, "the unmutated text is the pinned text")
         for old, new in (("self.automated_route(item)", "pass"),
                          ('"ACQUIRE_DIGEST_MISSING"', '"ACQUIRE_MANUAL"'),
-                         ('{"nexus_premium"} if fetching', '{"nexus_present"} if fetching')):
+                         ('{"nexus_premium"} if fetching', '{"nexus_present"} if fetching'),
+                         ('and "owner_supplied" in routes and not fetching))', 'and "owner_supplied" in routes))')):
             with self.subTest(mutation=old), mock.patch.object(self, "source", self.source.replace(old, new, 1)):
                 with self.assertRaises(AssertionError):
-                    self.assertEqual(self.segment("_Acquirer"), "51e82292c714aaa34a5a37f05f979eac7192efe6368edaba312c42145f959fad")
+                    self.assertEqual(self.segment("_Acquirer"), pin)
 
     def test_the_three_changed_functions_differ_from_their_pre_change_text(self):
         for name, digest in PRE_CHANGE_SOURCE_SHA256.items():
@@ -2247,6 +2256,7 @@ class RepairOneTests(ProvisionBase):
         self.assertEqual(self.events(self.attempts()[0]), ["BEGIN", "ROLLED_BACK"])
 
     def test_8_the_retention_rule_is_stated_as_approved(self):
+        private_only.require("docs/TOOL-PROVISIONING.md")
         doc = (Path(__file__).resolve().parents[1] / "docs" / "TOOL-PROVISIONING.md").read_text("utf-8")
         for text in (doc, modops.pd_provision.__doc__):
             self.assertNotIn("nothing is verified, moved or deleted again", text)

@@ -352,18 +352,27 @@ class SynthesisTests(unittest.TestCase):
         self.has_evidence("author-declared Nexus requirement not uniquely admitted: mod 2 at capture " + digest)
         self.sources[0]["nexus_requirements"]["required_mod_ids"] = [999]
         self.assertEqual(self.row()["dependencies"], "unknown")
-        for change in ("external", "requirements", "plugins"):
+        for change in ("external", "plugins"):
             self.sources = [capture()]
             self.archives = [archive()]
             if change == "external":
                 self.sources[0]["nexus_requirements"]["external"] = True
-            elif change == "requirements":
-                self.sources[0]["nexus_requirements"] = "unknown"
             else:
                 self.archives[0]["plugins"] = "unknown"
             self.assertEqual(self.row()["dependencies"], "unknown")
             digest = self.inputs()[0]["candidates"][0]["source_ref"]
             self.has_evidence("author-declared requirements or plugin masters unresolved at capture " + digest)
+        # D4 (owner decision 2026-10-18, item (f)): a Nexus requirement list that cannot be read no longer makes the dependencies unknown; the plugin
+        # masters alone are the basis, labelled masters only (this case used to be unknown)
+        self.sources = [capture()]
+        self.archives = [archive()]
+        self.sources[0]["nexus_requirements"] = "unknown"
+        row = self.row()
+        self.assertEqual(row["dependencies"], [])
+        self.assertEqual(row["ranking"]["dependency_basis"], "masters-only")
+        self.has_evidence("no author-declared list; plugin masters only (DEPENDENCIES_MASTERS_ONLY): no plugin master beyond the base game; "
+                          "every other dependency is unknown and not verified")
+        self.assertIn("DEPENDENCIES_MASTERS_ONLY", self.run_synth()["catalogue"]["gaps"])
 
     def test_required_mod_counts_admitted_and_excluded_files(self):
         self.sources = [capture(1), capture(2, 20), capture(2, 21)]

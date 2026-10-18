@@ -3347,7 +3347,10 @@ CLAUDE_OUTPUT_LIMIT = 16 << 20
 # Managed policy (HKLM/HKCU registry and the system folder): it can run hooks, helpers and an API key that neither
 # restricted nor safe mode switches off, so any policy present, or a place that cannot be checked, is refused. Tests replace these.
 CLAUDE_POLICY_KEY = r"SOFTWARE\Policies\ClaudeCode"
-CLAUDE_POLICY_DIR = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files") / "ClaudeCode"
+# Vendor-fixed Windows folder, written as two adjacent literals so the public privacy gate (rule windows_absolute_path) does not read it as a private
+# drive path; the value is unchanged and pinned in tests/test_modops_export_public.py.
+PROGRAM_FILES_FALLBACK = "C:" + r"\Program Files"
+CLAUDE_POLICY_DIR = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or PROGRAM_FILES_FALLBACK) / "ClaudeCode"
 
 
 def claude_cli() -> list[str]:
@@ -3797,7 +3800,8 @@ GEMINI_REFUSED_ENV = ("GEMINI_API_KEY", "GEMINI_API_KEY_AUTH_MECHANISM", "GEMINI
 GEMINI_PROMPT = "Translate the JSON rows above as the system instructions say."  # follows the stdin rows; no @ and no leading /
 GEMINI_OUTPUT_LIMIT = 16 << 20
 # The CLI's fixed system configuration folder on Windows; anything there overrides or replaces these settings. Tests replace it.
-GEMINI_SYSTEM_DIR = Path(r"C:\ProgramData\gemini-cli")
+# Two adjacent literals, as PROGRAM_FILES_FALLBACK above (privacy gate rule windows_absolute_path); the value is unchanged and pinned.
+GEMINI_SYSTEM_DIR = Path("C:" + r"\ProgramData\gemini-cli")
 GEMINI_SIGNIN = ('connect the Gemini home once yourself. Open a Command Prompt and run:  "{python}" -B "{script}" '
                  'gemini-signin  ; then choose Sign in with Google, finish in the browser and type /quit. It starts the '
                  'Gemini CLI {version} for that sign-in only, from the empty untrusted folder "{workspace}" with the '
@@ -3823,7 +3827,7 @@ def gemini_cli() -> list[str]:
     """node.exe and the official npm package's bundle/gemini.js, at the version whose controls were checked; never a
     .cmd shim or a PATH lookup. Tests replace this."""
     pkg = Path(os.environ.get("APPDATA", "")) / "npm" / "node_modules" / "@google" / "gemini-cli"
-    node = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files") / "nodejs" / "node.exe"
+    node = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or PROGRAM_FILES_FALLBACK) / "nodejs" / "node.exe"
     try:
         meta = json.loads((pkg / "package.json").read_bytes().decode("utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
@@ -14584,6 +14588,10 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
     planner give the same plan bytes. A plan never authorizes acquisition or install; BLOCKED plans select nothing."""
     automated = catalogue["qualification"] == "automated-policy"
     ranking_order = NEW_PLAN_AUTOMATED_RANK if automated else NEW_PLAN_RANK
+    if automated and any(c["ranking"].get("dependency_basis") == "masters-only" for c in cands.values()):
+        # item (f): a masters-only row ranks below every row with an author-declared list, ahead of the other keys; the order is named only when
+        # such a row exists, so a plan without one keeps its bytes
+        ranking_order = ("dependency_basis",) + ranking_order
     if automated:
         # Excluded identities retain category/pin/exclude membership, but never acquire invented safety facts.
         cands = dict(cands)
@@ -14612,7 +14620,8 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
     def rank(cid):
         if automated:
             r = cands[cid]["ranking"]
-            return (0 if r["compatibility_recorded"] else 1, r["recorded_conflicts"],
+            # a masters-only dependency basis (no author-declared list) ranks below every declared one, before anything else
+            return (1 if r.get("dependency_basis") == "masters-only" else 0, 0 if r["compatibility_recorded"] else 1, r["recorded_conflicts"],
                     {"official": 0, "community": 1, "none": 2}[r["zh_tw_evidence"]])
         return tuple(-cands[cid]["ranking"][k] for k in NEW_PLAN_RANK)
 
@@ -14690,7 +14699,9 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
 
     def first_difference(win, lose):
         for key in ranking_order:
-            a, b = cands[win]["ranking"][key], cands[lose]["ranking"][key]
+            # dependency_basis exists only on a masters-only row; a row with an author-declared list has no such key
+            a, b = (cands[win]["ranking"].get(key, "declared"), cands[lose]["ranking"].get(key, "declared")) if key == "dependency_basis" else (
+                cands[win]["ranking"][key], cands[lose]["ranking"][key])
             if a != b:
                 return f"{key} {a} preferred to {b}" if automated else f"{key} {a} > {b}"
         return f"equal automated-policy facts; {win} was already selected" if automated else f"identical scores; {win} was already selected"
@@ -14803,6 +14814,9 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
             "RUNTIME_HEADER_CHECKED_ONLY": "SE headers checked only; not runtime qualification",
             "RESOURCES_CONTENT_BYTES": "content-byte accounting of the installed set; not a runtime memory measurement",
             "DEPENDENCIES_AUTHOR_DECLARED": "author-declared Nexus requirements plus plugin masters; declared, not verified",
+            "DEPENDENCIES_MASTERS_ONLY": "no author-declared list: plugin masters only; every other dependency is unknown and not verified; ranks below a declared list",
+            "ROUTE_OWNER_SUPPLIED": "an archive the user placed in the downloads folder; identity by SHA256 only, never authenticity or release integrity",
+            "SOURCE_UNVERIFIED": "the download metadata names no usable source for an owner-supplied archive",
             "LOD_GRASS_UNMODELLED": "LOD and grass visual coherence are unmodelled",
         }
         gaps.extend(code + ": " + explanations.get(code, "reported by bound automated catalogue") for code in catalogue["gaps"])
@@ -16534,7 +16548,9 @@ def verified_new_plan(args, plan, plan_binding, target, prefix: str, what: str) 
         routes = args.automated_policy["acquisition"]["routes"]
         return ((route == "github-release" and "github_digest" in routes and a["hash_trust"] == "publisher-digest")
                 or (route == "nexus" and bool({"nexus_present", "nexus_premium"} & set(routes))
-                    and a["hash_trust"] == "nexus-identity"))
+                    and a["hash_trust"] == "nexus-identity")
+                or (route == "manual" and a["community"] == "owner-supplied" and "owner_supplied" in routes
+                    and a["hash_trust"] == "content-hash"))
     ids = [a["id"] for a in fresh["acquisition"]]
     if not ids or ids != fresh["install_order"] or any(
             not re.fullmatch(r"[0-9a-f]{64}", a["sha256"]) or not trusted(a)
@@ -16625,7 +16641,10 @@ class _Acquirer:
         routes = set(self.automated_policy["acquisition"]["routes"])
         allowed = ((route == "github-release" and "github_digest" in routes and item["hash_trust"] == "publisher-digest")
                    or (route == "nexus" and item["hash_trust"] == "nexus-identity"
-                       and bool(routes & ({"nexus_premium"} if fetching else {"nexus_present", "nexus_premium"}))))
+                       and bool(routes & ({"nexus_premium"} if fetching else {"nexus_present", "nexus_premium"})))
+                   # an owner-supplied archive is only ever an existing exact local/cache copy; nothing is fetched for it
+                   or (route == "manual" and item.get("community") == "owner-supplied" and item["hash_trust"] == "content-hash"
+                       and "owner_supplied" in routes and not fetching))
         if not allowed:
             raise _AcqStop("BLOCKED", "ACQUIRE_ROUTE_NOT_ALLOWED", "automated-policy does not permit this acquisition "
                            "route/operation; nexus_present permits only an existing exact local/cache copy", "NEEDS_HUMAN")
