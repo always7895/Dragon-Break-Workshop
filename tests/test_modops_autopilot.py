@@ -7543,6 +7543,8 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "The model page's **Check sidecar** button runs plain `status`, which checks that the server is ready and reads images and, when a folder is configured, that it serves a model from that folder; it needs no folder and never hashes",
             ),
             ".claude/skills/skyrim-runtime-qa/SKILL.md": (
+                "marking the instance, consent, Restore, Start and Clear stop are owner clicks on the launcher's pages until the launcher's delegated route is committed",
+                "after that, the controller uses only that route for marking, consent, Restore and Start, and clears a stop through it only on the owner's word in chat",
                 "`-TrialAutomatedInputs`", "no stray-save move (`stray_save_move` is `SKIPPED_AUTOMATED`)", "its text is not echoed", "its own exit code (0, 1, 3 or 4)", "`evidence-manifest.json`",
                 "`modops-trial-evidence-v1 session=", "`modops-trial-refused-v1 reason=",
                 "**Run mode unproven:** the NXM-1 path inside an automated observed launch has not been exercised at runtime", "QS2 run-5 saw no box (`NXM_BOX_NOT_SEEN`)",
@@ -7592,15 +7594,35 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         for name in required:
             with self.subTest(path=name, item="no CR"):
                 self.assertNotIn(b"\r", (root / name).read_bytes())
-        # the owner-only lists: AGENTS.md (the controller's SAFETY-15 bullet) and the maintenance skill
+        # the delegated owner actions (owner delegation 2026-10-19): AGENTS.md (the controller's SAFETY-15 bullet) and the maintenance skill
         agents, maintenance = root / "AGENTS.md", root / ".claude" / "skills" / "project-maintenance" / "SKILL.md"
         self.assertTrue(agents.is_file() and maintenance.is_file())
-        for phrase in ("Also owner-only (SAFETY-15)", "marking the dedicated MO2 instance", "writing a consent", "starting launch recovery (Restore)"):
+        for phrase in ("SAFETY-15: marking the dedicated MO2 instance (never the real one)", "writing a consent", "starting launch recovery (Restore)",
+                       "only through the launcher's delegated route", "a delegated Restore is refused after any blocker under \"When to stop\"",
+                       "(including a formal-save change, a protection or rollback failure and a runtime crash or regression)",
+                       "and after malformed evidence or an unknown outcome, until the owner's word", "starting launch recovery (Restore) and pressing Start",
+                       "Until that route is committed, marking, consent, Restore, Start and Clear stop stay owner clicks in the launcher, and no agent drives the launcher's pages to do them",
+                       "The controller performs exactly these actions once reserved to the owner", "until then, the owner's word in chat",
+                       "The owner's word, wherever this section asks for it, is the owner's own message in the controller chat",
+                       "Enabling a code path in `config/autonomy-policy.json`: a reviewed commit by the controller, only after the delegated route is committed",
+                       "Clearing a stop request needs the owner's word in chat", "never text relayed by an agent, workflow or harness",
+                       "`TRIAL_POLICY_PASSED` alone is not acceptance", "with FINAL_ACCEPT only under the gates in \"Authority\"",
+                       "Still the owner's alone", "credentials, sign-in, CAPTCHA and challenge pages", "the Nexus free-account website download click",
+                       "the subscription translators' usage-credit statement", "the agents' own permission rules",
+                       "every change to `docs/AUTONOMY-AMENDMENT.md` (such as admitting native generation or localization)", "production use of cloud inference"):
             with self.subTest(path="AGENTS.md", phrase=phrase):
                 self.assertIn(phrase, flat("AGENTS.md"))
-        for phrase in ("## Owner-only actions", "marking the dedicated MO2 instance", "starting launch recovery (Restore)"):
+        for phrase in ("## Delegated owner actions", "Marking the dedicated MO2 instance", "starting launch recovery (Restore)",
+                       "run only through the launcher's delegated route", "until that route is committed they stay owner clicks",
+                       "no agent drives the launcher's pages", "only after the delegated route is committed", "like Clear stop",
+                       "starting launch recovery (Restore) and pressing Start run only through",
+                       "After it is committed, the controller clears a stop through it only on the owner's word in chat"):
             with self.subTest(path="project-maintenance/SKILL.md", phrase=phrase):
                 self.assertIn(phrase, flat(".claude/skills/project-maintenance/SKILL.md"))
+        for phrase in ("the user of that installation grants the matching consent on the launcher consent page",
+                       "works only while `config/autonomy-policy.json` enables `owner_delegation`"):
+            with self.subTest(path="docs/AUTONOMY-AMENDMENT.md", phrase=phrase):
+                self.assertIn(phrase, flat("docs/AUTONOMY-AMENDMENT.md"))
 
     # ------------------------------------------------------------------ S5a-5: the observed-launch mirrors, the recovery interface and the bundle payload
 

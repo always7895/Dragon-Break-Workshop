@@ -30,14 +30,18 @@ DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
 # policy enables autopilot, automated_review, network_capture and observed_launch, leaves localization_admission off, and binds exemption rule v1
 # (observed_launch_exemption_rule_sha256 = modops.EXEMPTION_RULE_SHA256). D4 (owner decision 2026-10-18, 「開放GitHub 來源、各大網站的MOD都開放權限」):
 # acquisition.routes gains owner_supplied and owner_amendment.sha256 is re-bound to the amendment section that adds the owner-supplied archive rules.
+# Owner delegation (2026-10-19, 「AGENTS.md 規定中只能由我做的全部改成自動化」): owner_amendment.sha256 is re-bound to the section whose consent clause admits
+# the launcher's delegated route; nothing else in the literal changes.
 # DEFAULT_SHA256 below is the sha256 of config/autonomy-policy.json with exactly those edits. Before 2026-10-18 it was
-# 967a9f25a4b2b3fe4c390f8663d0946ee75487041beafaecd2088501e65a072c.
-DEFAULT_SHA256 = "086e3345bfaef597f691ba4604180cb784b0d4ab8ad97f8c7eb0ae4e0955c669"
+# 967a9f25a4b2b3fe4c390f8663d0946ee75487041beafaecd2088501e65a072c; before 2026-10-19 it was
+# 086e3345bfaef597f691ba4604180cb784b0d4ab8ad97f8c7eb0ae4e0955c669.
+DEFAULT_SHA256 = "031b4954b1e26bb9101eaf0c055eb858779eec75a50af0feaa9163e9a254c4fc"
 V3_SCHEMA_EDIT = (b'"schema": "modops.autonomy-policy.v2",', b'"schema": "modops.autonomy-policy.v3",')
 V3_KEY_ANCHOR = b'                 "observed_launch": false, "localization_admission": false},\n'
 V3_KEY_LINE = b'  "observed_launch_exemption_rule_sha256": null,\n'
 AMENDMENT_SHA256_S0 = "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd442a85b5"  # 2026-10-08 binding of the AGENTS.md section; the derivation starts here
-AMENDMENT_SHA256 = "d1c49f62fb308e8107712719dfee45eea477f2e22037c2e825318eac83324be2"  # 2026-10-18 binding of docs/AUTONOMY-AMENDMENT.md (items E1 to E4)
+# 2026-10-18 binding of docs/AUTONOMY-AMENDMENT.md (items E1 to E4): d1c49f62fb308e8107712719dfee45eea477f2e22037c2e825318eac83324be2
+AMENDMENT_SHA256 = "a97e04e1dae51415c78ada5c359777535e1ce4a8ec019d428abd495510486a87"  # 2026-10-19 binding (owner delegation: the consent clause admits the launcher's delegated route)
 EXEMPTION_RULE_V1 = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
 QS4_EDITS = (
     (b'"code_paths": {"autopilot": false, "automated_review": false, "network_capture": false,\n                 "observed_launch": false, "localization_admission": false},',

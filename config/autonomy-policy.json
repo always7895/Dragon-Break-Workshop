@@ -1,6 +1,6 @@
 {
   "schema": "modops.autonomy-policy.v3",
-  "owner_amendment": {"heading": "## Autonomy amendment", "sha256": "d1c49f62fb308e8107712719dfee45eea477f2e22037c2e825318eac83324be2"},
+  "owner_amendment": {"heading": "## Autonomy amendment", "sha256": "a97e04e1dae51415c78ada5c359777535e1ce4a8ec019d428abd495510486a87"},
   "code_paths": {"autopilot": true, "automated_review": true, "network_capture": true,
                  "observed_launch": true, "localization_admission": false},
   "observed_launch_exemption_rule_sha256": "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6",

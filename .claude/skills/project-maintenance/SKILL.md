@@ -53,9 +53,9 @@ Identical bytes, age, clean `git status` or a missing text reference alone never
 4. Never remove linked worktrees, the shared `.git`, `private-evidence/` or unique evidence with filesystem commands. Prune a worktree only with `git worktree remove` after confirming its branch is pushed and clean.
 5. The owner pre-approves deleting unneeded files (AGENTS.md standing grant). Still list what went, what stayed and why, and how to restore it.
 
-## Owner-only actions
+## Delegated owner actions
 
-Agents prepare, document and test these but never perform them on a real instance or for the owner: FINAL_ACCEPT, merging to `main`, public release, enabling a code path in `config/autonomy-policy.json`, writing a consent, marking the dedicated MO2 instance, and starting launch recovery (Restore). Tests do them only in synthetic temp folders.
+Since the owner delegation of 2026-10-19 (`AGENTS.md`, Authority), the controller performs FINAL_ACCEPT, merging to `main` and public release, each only after its gates pass, and records each with its evidence. Marking the dedicated MO2 instance, writing a consent, starting launch recovery (Restore) and pressing Start run only through the launcher's delegated route; until that route is committed they stay owner clicks, like Clear stop, and no agent drives the launcher's pages to do them. After it is committed, the controller clears a stop through it only on the owner's word in chat. Enabling a code path in `config/autonomy-policy.json` is a reviewed commit by the controller, only after the delegated route is committed. Tests do them only in synthetic temp folders.
 
 ## Worker panes (Herdr)
 

@@ -16,9 +16,9 @@ Owner decision (2026-10-08). This section amends "Authority", "Roles" (catalogue
   - Disposable profiles are not security sandboxes.
 - **Two layers.** A code path runs only when both of these hold:
   - `config/autonomy-policy.json` enables it, committed and bound to this section's SHA256;
-  - the user of that installation has granted the matching consent on the launcher consent page.
+  - the user of that installation grants the matching consent on the launcher consent page, or the controller grants it through the launcher's delegated route.
 
-  No agent or command writes that consent.
+  Only the launcher writes that consent. Its delegated route (owner decision 2026-10-19: 「AGENTS.md 規定中只能由我做的全部改成自動化」) works only while `config/autonomy-policy.json` enables `owner_delegation`, runs the same checks as the page and leaves an audit record for every write.
 - **(a) Automated-policy review.**
   - **What it replaces.** Documents with `review_kind: "automated-policy"` and the policy SHA256 replace only these requirements, and only for trial profiles:
     - the trial catalogue review;
