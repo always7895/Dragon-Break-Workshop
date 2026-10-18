@@ -17,7 +17,7 @@ namespace SkyrimModOps
         const string Drive = "C" + ":";
         static string Rec(string leaf) { return "RecordFolder" + B + leaf; }
         const string GoldenRoot = "/ModOpsGolden/MO2-Autopilot";
-        const string ConsentHash = "cde209a4de32340f95d598837dd8e8cbcf49b42ad47c23f24e0062447087c7a1";
+        const string ConsentHash = "e7d47d5a350c7c47b6ee776297ec5c1e91b61164ae0287cae99430eb4ba534d3";
         const string RuleHash = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6";
 
         static void Check(bool ok, string what)
@@ -913,9 +913,9 @@ namespace SkyrimModOps
                 string zh = AutonomyConsent.Translation(ConsentHash);
                 Check(zh != Lang.T("autonomy.translation.missing") && zh.Contains(RuleHash), "the new observed_launch statement has a translation carrying the rule hash");
                 foreach (string token in new[] { "webcache", "SKSE", "既不會強制結束也不會接管它", "在它結束之前還原會拒絕執行", "只回報程式訊號，絕不回報 PASS",
-                                                 "先最多等待 30 分鐘，直到連續 10 分鐘沒有輸入", "任何輸入都會使等待重新計時", "否則，以及在其他情況下，該次執行改為延後結束" })
+                                                 "不會等我停止使用鍵盤或滑鼠", "在這些情況下，該次執行改為延後結束", "這段期間若使用鍵盤或滑鼠，原本正常的執行會改為延後結束" })
                 { Check(zh.Contains(token), "the zh-TW statement says " + token); }
-                Check(!zh.Contains("不會開始啟動；該次執行改為延後結束"), "the zh-TW statement no longer promises a deferral where the run now waits (B1-1)");
+                Check(!zh.Contains("等待") && !zh.Contains("10 分鐘"), "the zh-TW statement no longer describes a wait for the owner to be away (owner decision 2026-10-18)");
                 string zhAutopilot = AutonomyConsent.Translation("8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d");
                 Check(zhAutopilot != Lang.T("autonomy.translation.missing"), "the new autopilot statement has a translation");
                 foreach (string token in new[] { "來自任何模組網站的壓縮檔", "僅以其 SHA256 識別", "MO2 .meta 檔", "這既不能證明發布者是誰，也不能證明它是真品", "視為我自己下載、僅供個人使用" })
@@ -938,7 +938,7 @@ namespace SkyrimModOps
             {
                 Lang.English = true;
                 Check(Lang.T("ap.observed") == "Observed launch (code signals only)", "the checkbox label");
-                Check(Lang.T("ap.observed.idle") == "Leave the PC idle and unlocked. After the install and audit the run waits up to 30 minutes for 10 minutes without input before it launches; touching the PC restarts that wait, and a run that never sees 10 quiet minutes is deferred before the launch with nothing to restore.", "the idle note says the run waits (D5)");
+                Check(Lang.T("ap.observed.idle") == "The game starts right after the install and audit; the run does not wait for the PC to be idle. Keep the PC unlocked with Steam running, and do not use the keyboard or mouse during the roughly two minutes the game runs: input then makes the result deferred.", "the idle note says the run does not wait (owner decision 2026-10-18)");
                 Check(Lang.T("ap.dedicated.confirm") == "Never play in this instance; saves of disposable trial profiles here are exempt from formal-save baseline coverage (rule v1); it becomes the only automatic launch target.", "the mark dialog text is the plan's sentence");
                 Check(Lang.T("ap.restoreinstance") == "Restore the dedicated MO2 instance after an interrupted launch", "the Restore label is the plan's");
                 Check(Lang.T("ap.defer.interfered") == "The trial was launched; observation was deferred because owner interference was recorded. This is not PASS. A new Start creates a new installation.", "the F6 text is the plan's sentence");

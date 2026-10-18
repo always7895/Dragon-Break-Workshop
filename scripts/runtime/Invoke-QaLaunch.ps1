@@ -38,7 +38,7 @@ if ($PSVersionTable.PSEdition -ne 'Core') {
 # ---- Automated owned mode (S5a-2b): -TrialAutomatedInputs. Only tools/autopilot.py builds it (S5a-4b); a manual or legacy launch never binds it, and
 # without it nothing in this script changes. A refusal before the output folder exists is one ASCII line and exit 1 (the closed reasons of
 # tools/modops.py QA_REFUSAL_REASONS); Invoke-QaAutomatedLaunch (below) holds the rest of the mode and refuses unless observed_launch is honoured. ----
-$script:QaAutoRefusals = @('CONTRACT', 'ARGS', 'IDLE_THRESHOLD', 'MARKER_BINDING', 'DEDICATED', 'DISABLED', 'PATH', 'COVERAGE', 'INPUTS')
+$script:QaAutoRefusals = @('CONTRACT', 'ARGS', 'MARKER_BINDING', 'DEDICATED', 'DISABLED', 'PATH', 'COVERAGE', 'INPUTS')
 function Stop-QaPreRefusal([string]$Reason) {
   if ($script:QaAutoRefusals -cnotcontains $Reason) { $Reason = 'ARGS' }
   'modops-trial-refused-v1 reason=' + $Reason
@@ -47,10 +47,8 @@ function Stop-QaPreRefusal([string]$Reason) {
 $automated = $PSBoundParameters.ContainsKey('TrialAutomatedInputs')
 if (-not $automated -and $PSBoundParameters.ContainsKey('PreauditTimeoutSec')) { throw '-PreauditTimeoutSec is valid only together with -TrialAutomatedInputs' }
 $script:QaAutoClock = [Diagnostics.Stopwatch]::StartNew()
-$script:QaAutoIdleNeed = 600.0
 if ($automated) {
-  # ARGS: the closed argv of 2.1 and nothing else (no pilots, frames, scene, keep-running, install report, admission or initial owner stamp). IDLE_THRESHOLD is
-  # judged later, in plan order (2.3 step 3), by Invoke-QaAutomatedLaunch.
+  # ARGS: the closed argv of 2.1 and nothing else (no pilots, frames, scene, keep-running, install report, admission or initial owner stamp).
   $allowedParameters = @('ProfileName', 'OutDir', 'FormalSavesBaseline', 'TrialReceipt', 'TrialAutomatedInputs', 'PreauditTimeoutSec', 'ObserveSec', 'NoVision', 'KeepLogs')
   foreach ($boundName in @($PSBoundParameters.Keys)) { if ($allowedParameters -cnotcontains $boundName) { Stop-QaPreRefusal 'ARGS' } }
   foreach ($requiredName in 'TrialReceipt', 'FormalSavesBaseline', 'PreauditTimeoutSec') { if (-not $PSBoundParameters.ContainsKey($requiredName)) { Stop-QaPreRefusal 'ARGS' } }
@@ -742,12 +740,8 @@ function Invoke-QaAutomatedLaunch {
   if (Test-QaAutoDedicated $auto $true) { Stop-QaPreRefusal 'DEDICATED' }
   $gameData = Get-ModOpsSetting 'MODOPS_GAME_DATA' 'game_data'
   if (-not $gameData -or -not (Test-QaAutoSamePath $gameData $auto.doc.game_data)) { Stop-QaPreRefusal 'INPUTS' }
-  # IDLE_THRESHOLD (D10, 2.3 step 3): after the contract, the marker binding, the authorization and the dedicated assertions; the threshold must be given, finite and
-  # at least 600 seconds, and this producer enforces it at both idle gates.
-  $idleParsed = 0.0
-  if (-not $env:MODOPS_QA_IDLE_S -or -not [double]::TryParse($env:MODOPS_QA_IDLE_S, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$idleParsed) -or
-      [double]::IsNaN($idleParsed) -or [double]::IsInfinity($idleParsed) -or $idleParsed -lt 600) { Stop-QaPreRefusal 'IDLE_THRESHOLD' }
-  $script:QaAutoIdleNeed = $idleParsed
+  # No idle threshold (owner decision 2026-10-18): the automated launch does not wait for, require or read one. The owner's idle time is still read at the two
+  # points below, only to state it in result.json (owner_idle_s); it gates nothing.
   $trial = $null
   $script:QaTrialPhase = 'PATH'
   $stage = [Diagnostics.Stopwatch]::StartNew()
@@ -785,7 +779,7 @@ function Invoke-QaAutomatedLaunch {
   $mo2 = $trial.mo2_root
   $script:QaAutoIdle = 0.0
   try {
-    # 3: the idle gate (D10, 600 s); 4: the formal pre-check, bounded and read-only. A refusal here runs neither the pre-audit nor qa-verdict.
+    # 3: the owner's idle time is read for the result only (it gates nothing); 4: the formal pre-check, bounded and read-only. A refusal here runs neither the pre-audit nor qa-verdict.
     $script:QaAutoIdle = [double](Get-QaOwnerIdleSeconds)
     $formalBefore = $null
     try { $formalBefore = Test-QaFormalSavesBounded $trial.baseline.path } catch { $formalBefore = [pscustomobject]@{ Pass = $false; Current = 0; Unverified = 'ERROR' } }
@@ -795,7 +789,6 @@ function Invoke-QaAutomatedLaunch {
       if ($formalBefore.Unverified) { $script:QaR.formal_unverified_reason = $(if ($script:QaAutoFormalPrecheckReasons -ccontains [string]$formalBefore.Unverified) { [string]$formalBefore.Unverified } else { 'ERROR' }) }
       Stop-QaAutoNotStarted 'FORMAL_PRECHECK_FAILED' 1
     }
-    if ($script:QaAutoIdle -lt $script:QaAutoIdleNeed) { Stop-QaAutoNotStarted 'OWNER_ACTIVE' 4 }
     # 5: the pre-audit and the binding
     $script:QaAutoReason = $null
     $prepared = $null
@@ -824,7 +817,6 @@ function Invoke-QaAutomatedLaunch {
     if ($why) { Stop-QaAutoBinding 'SEED_INI' "the seeded Skyrim.ini or SkyrimCustom.ini changed before the launch ($why)" }
     if ($script:QaAutoClock.Elapsed.TotalSeconds + $script:QaAutoPostStart -gt $script:QaAutoStageLimit) { Stop-QaAutoBinding 'OTHER' 'too little of the stage budget is left for the launch' }
     $script:QaAutoIdle = [double](Get-QaOwnerIdleSeconds)
-    if ($script:QaAutoIdle -lt $script:QaAutoIdleNeed) { Stop-QaAutoNotStarted 'OWNER_ACTIVE' 4 }
     if (Test-QaSessionLocked) { Stop-QaAutoNotStarted 'SESSION_LOCKED' 4 }
     if (-not (Test-QaSteamAlive)) { Stop-QaAutoNotStarted 'STEAM_NOT_RUNNING' 4 }
     $busy = $true

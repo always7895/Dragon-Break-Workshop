@@ -428,82 +428,10 @@ def session_locked(state=None):
         return True
 
 
-# ---------------------------------------------------------------- D5: the observed launch waits for the owner to be away
-# The producer (Invoke-QaLaunch.ps1, MODOPS_QA_IDLE_S = QA_IDLE_SECONDS) checks the owner's input idle time once at each of two gates and never waits, and the Start click is
-# itself input. So runtime-prepare waits here, before DG3 and before anything the stage writes, until the idle time reaches the producer's requirement plus a margin; the
-# producer's own gates then pass without new input. The wait only delays: it ends in the existing DG3 DEFER (RUNTIME_OWNER_ACTIVE) when the bound is reached, with no marker,
-# no snapshot and nothing for the restore to do. It is part of the runtime-prepare stage, which has its own stage_wall_seconds clock that P21 already holds at
-# RUNTIME_STAGE_MIN or more: the bound plus RUNTIME_PREPARE_RESERVE (prepare's own bounded work) stays within RUNTIME_STAGE_MIN, so P21 needs no change.
-QA_IDLE_SECONDS = 600  # MODOPS_QA_IDLE_S the producer is given (and enforces at both gates, at least 600)
-OBSERVED_IDLE_MARGIN_S = 15
-OBSERVED_IDLE_REQUIRED_S = QA_IDLE_SECONDS + OBSERVED_IDLE_MARGIN_S
-OBSERVED_IDLE_WAIT_MAX_S = 1800
-RUNTIME_PREPARE_RESERVE = 600
-OBSERVED_IDLE_POLL_S = 1
-OBSERVED_IDLE_CHECK_S = 30  # the census, owner activity, Steam and the session are checked at least this often during the wait
-OBSERVED_IDLE_PLAUSIBLE_MAX_S = (1 << 32) / 1000  # the largest idle time a 32-bit millisecond tick difference can state
-OBSERVED_IDLE_DROP_S = 2  # a reading that falls by more than this since the last one is input during the wait
-IDLE_WAIT_SCHEMA = "modops.autopilot-idle-wait.v1"
-IDLE_WAIT_NAME = "idle-wait.json"
-IDLE_WAIT_KEYS = ("schema", "outcome", "required_s", "bound_s", "waited_s", "idle_ms", "input_seen", "unreadable", "polls")
-
-
-def owner_idle_seconds():
-    """Seconds since the last keyboard or mouse input in this interactive session, read as Get-QaOwnerIdleSeconds reads it: GetLastInputInfo against the 32-bit tick count
-    (tests replace this function). None when it cannot be read; the caller counts that as an active owner."""
-    if os.name != "nt":
-        return None
-    import ctypes
-    from ctypes import wintypes
-
-    class LASTINPUTINFO(ctypes.Structure):
-        _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
-    user32, k32 = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
-    user32.GetLastInputInfo.argtypes, user32.GetLastInputInfo.restype = [ctypes.POINTER(LASTINPUTINFO)], wintypes.BOOL
-    k32.GetTickCount.argtypes, k32.GetTickCount.restype = [], wintypes.DWORD
-    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
-    if not user32.GetLastInputInfo(ctypes.byref(info)):
-        return None
-    return ((k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000
-
-
-def idle_reading(read=None):
-    """The owner's idle seconds as a plain finite number in 0..OBSERVED_IDLE_PLAUSIBLE_MAX_S, else None. A failed, missing, non-numeric or implausible reading is None, and
-    the wait counts None as an active owner (fail closed)."""
-    try:
-        value = (read or owner_idle_seconds)()
-    except Exception:
-        return None
-    if type(value) not in (int, float) or value != value or not 0 <= value <= OBSERVED_IDLE_PLAUSIBLE_MAX_S:
-        return None
-    return float(value)
-
-
-def idle_wait_clock():
-    return time.monotonic()
-
-
-def idle_wait_sleep(seconds):
-    time.sleep(seconds)
-
-
-def idle_wait_problem(doc):
-    """None for a closed idle-wait document, else the fixed code of the first defect."""
-    if not isinstance(doc, dict) or set(doc) != set(IDLE_WAIT_KEYS):
-        return "SHAPE"
-    ints = [doc[k] for k in ("waited_s", "idle_ms", "input_seen", "unreadable", "polls")]
-    if (doc["schema"] != IDLE_WAIT_SCHEMA or doc["outcome"] != "IDLE_REACHED" or doc["required_s"] != OBSERVED_IDLE_REQUIRED_S or doc["bound_s"] != OBSERVED_IDLE_WAIT_MAX_S
-            or any(type(v) is not int for v in ints) or not 0 <= doc["waited_s"] < OBSERVED_IDLE_WAIT_MAX_S
-            or not OBSERVED_IDLE_REQUIRED_S * 1000 <= doc["idle_ms"] <= OBSERVED_IDLE_PLAUSIBLE_MAX_S * 1000 or not 0 <= doc["input_seen"] <= doc["polls"]
-            or not 0 <= doc["unreadable"] <= doc["polls"] or not 2 <= doc["polls"] <= OBSERVED_IDLE_WAIT_MAX_S + 2):
-        return "VALUES"
-    return None
-
-
-def idle_wait_sentence(doc):
-    """The one sentence the report states about a validated idle-wait document."""
-    return (f"The run waited {doc['waited_s']} s for the owner to be away: {doc['required_s']} s without keyboard or mouse input, bounded at {doc['bound_s']} s; "
-            f"input during the wait restarted it {doc['input_seen']} time(s). It delays the launch only and has no PASS meaning.")
+# ---------------------------------------------------------------- The observed launch does not wait for the owner to be away
+# Owner decision 2026-10-18: the launch starts right after the install and audit. Neither runtime-prepare nor the producer (Invoke-QaLaunch.ps1) waits for or requires
+# a period without keyboard or mouse input, and the producer is not given MODOPS_QA_IDLE_S. What still defers the run: a guarded process, an owner process or a modlist
+# change (DG3), Steam not running (DG4) and a locked session (DG4b); input during the observation defers the result (row F6, RUNTIME_OWNER_INTERFERED).
 
 
 # ---------------------------------------------------------------- S5a-0b: Table P, runtime plan and refusal document (read-only, OFF)
@@ -559,7 +487,7 @@ def launch_environment_overrides(p):
     """The overrides the observed launch's producer would add (plan 2.1): an estimate, since the job and session values are not known yet."""
     return {"MODOPS_MO2_ROOT": str(p.target), "MODOPS_GAME_DATA": str(p.game_data), "MODOPS_EVIDENCE": str(p.run),
             "MODOPS_LOCAL_SETTINGS": str(api.LOCAL_SETTINGS), "MODOPS_FORMAL_SAVES_BASELINE": str(p.formal.path),
-            "MODOPS_PYTHON": str(sys.executable), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "MODOPS_QA_IDLE_S": str(QA_IDLE_SECONDS),
+            "MODOPS_PYTHON": str(sys.executable), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
             "MODOPS_TRIAL_QA_JOB": "x" * 80, "MODOPS_TRIAL_QA_VERSION": "1", "MODOPS_TRIAL_QA_SESSION": "0" * 32}
 
 
@@ -5024,22 +4952,10 @@ class TerminalReport:
             raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
         return reference
 
-    @staticmethod
-    def idle_wait_reference(store, rel, record):
-        """The listed idle-wait document as the report names it (D5): its path, SHA256 and size and the closed document; a document that fails its validator refuses the
-        report (AUTOPILOT_EVIDENCE_INVALID)."""
-        try:
-            doc = _decode(store.read(rel))
-            if idle_wait_problem(doc) is not None:
-                raise ValueError("idle wait")
-        except (ValueError, KeyError, TypeError):
-            raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
-        return {"path": rel, "sha256": record["sha256"], "bytes": record["bytes"], "document": doc}
-
     @classmethod
     def project(cls, run, store, result, protections, *, interrupted=False, target_released=False, final=None):
         archives, exclusions, selected, gaps, findings = {}, {}, [], {"QUALITY_UNASSESSED", "DEPENDENCIES_AUTHOR_DECLARED"}, []
-        over_budget, ledger, stops, ini_seed, owner_taken, idle_wait = [], None, [], None, set(), None
+        over_budget, ledger, stops, ini_seed, owner_taken = [], None, [], None, set()
         v3, evidence, audit_codes = run.get("schema") == RUN_SCHEMA_V3, dict.fromkeys(RUNTIME_EVIDENCE_NAMES.values()), []  # S5a-4c: report v2 only for a run that asked for a launch
         completed_gates = {row["evidence"] for row in run["outcomes"]
                            if row["stage"] == "gate" and row["terminal"] is None}
@@ -5102,8 +5018,6 @@ class TerminalReport:
                 audit_codes = sorted({row["code"] for row in rep["human_actions"]} & AUDIT_INCOMPLETE_CODES)
             elif v3 and RUNTIME_EVIDENCE_RE.fullmatch(rel):
                 evidence[RUNTIME_EVIDENCE_NAMES[RUNTIME_EVIDENCE_RE.fullmatch(rel)[1]]] = cls.runtime_reference(store, rel, record)
-            elif v3 and re.fullmatch(r"stages/[0-9]{5}-runtime-prepare/" + re.escape(IDLE_WAIT_NAME), rel):  # D5: the owner-away wait, present only when the run waited
-                idle_wait = cls.idle_wait_reference(store, rel, record)
         for key in [k for k in archives if k[:2] in owner_taken and k[2] in ("NOT_FOUND", "AMBIGUOUS")]:
             del archives[key]  # the route took it; it is a candidate now (or an excluded candidate), not an unidentified archive
         if run["ledger"] is not None:
@@ -5128,8 +5042,6 @@ class TerminalReport:
             extra = {"runtime_reason": projected["runtime_reason"], "runtime_evidence": dict(evidence, formal_observations=formal_observations),
                      "runtime_disclosure": runtime_disclosure(signals, signals and runtime_nxm_closed(run, store)),
                      "audit_state": {"state": state, "codes": audit_codes if state == "INCOMPLETE" else []}}
-            if idle_wait is not None:
-                extra["idle_wait"] = idle_wait
         return {**extra, "schema": REPORT_V2 if v3 else cls.SCHEMA, "run_sha256": run["self_sha256"], "result": copy.deepcopy(result),
                 "finalization": cls.CONDITIONAL, "closure": RunClosure.NAME, "release_proof": RunClosure.RELEASE,
                 "runtime": runtime, "honesty": cls.HONESTY, "downloads": cls.DOWNLOADS,
@@ -5181,9 +5093,7 @@ class TerminalReport:
                  "", "## Protection observations", *["    " + text(v) for v in doc["protection_observations"]]]
         if doc["schema"] == REPORT_V2:
             lines += ["", "## Runtime observation", doc["runtime_disclosure"], "Audit state: " + text(doc["audit_state"]),
-                      *([idle_wait_sentence(doc["idle_wait"]["document"])] if "idle_wait" in doc else []), *["    " + k + ": " + text(v) for k, v in doc["runtime_evidence"].items()]]
-            if "idle_wait" in doc:
-                lines.append("    idle_wait: " + text(doc["idle_wait"]))
+                      *["    " + k + ": " + text(v) for k, v in doc["runtime_evidence"].items()]]
         return ("\n".join(lines) + "\n").encode("utf-8")
 
     @classmethod
@@ -7603,10 +7513,10 @@ def outside_changes(before, after):
 # facts (4.6). The cooperative guards (STOP, owner activity, the stage deadline) are facts, not exceptions, from the marker's write until the outcome is assessed (ASTRA-7).
 
 def runtime_environment(p):
-    """The environment overrides of the producer (plan 2.1): the dedicated instance, its marker root (F-2b-1, so --verify-launch-marker finds it) and the idle threshold."""
+    """The environment overrides of the producer (plan 2.1): the dedicated instance, its marker root (F-2b-1, so --verify-launch-marker finds it); it names no idle threshold (owner decision 2026-10-18)."""
     return {"MODOPS_MO2_ROOT": str(p.target), "MODOPS_GAME_DATA": str(p.game_data), "MODOPS_EVIDENCE": str(p.run), "MODOPS_LOCAL_SETTINGS": str(api.LOCAL_SETTINGS),
             "MODOPS_FORMAL_SAVES_BASELINE": str(p.formal.path), "MODOPS_PYTHON": str(sys.executable), "PSModulePath": None, "PYTHONUTF8": "1",
-            "PYTHONIOENCODING": "utf-8", "MODOPS_QA_IDLE_S": str(QA_IDLE_SECONDS), "MODOPS_AUTOPILOT_MO2_ROOT": str(p.target)}
+            "PYTHONIOENCODING": "utf-8", "MODOPS_AUTOPILOT_MO2_ROOT": str(p.target)}
 
 
 def instance_line(root, manifest):
@@ -7888,7 +7798,6 @@ class ObservedRuntime:
         driver.runtime_gate = self.fresh_status
         self.census = lambda: guarded_census()  # looked up at call time: the process census is a seam of the tests
         self.prepared_rel = self.launched_rel = None
-        self.idle_record = self.idle_note = None  # D5: the document and the reason note of the owner-away wait of the current runtime-prepare
 
     def run(self):
         d, t = self.d, self.trial
@@ -7905,8 +7814,6 @@ class ObservedRuntime:
     def reason(self, prefix, row, *, reasons=(), codes=(), paths=(), details=None, code=None):
         """The Stop of one outcome-table row; the variable reasons go into a listed document the failed row binds as its evidence."""
         stop = runtime_stop(row, details=details, code=code)
-        if self.idle_note is not None:
-            reasons = [*reasons, self.idle_note]  # D5: a refusal after the owner-away wait states that the run waited
         try:
             rel = prefix + "/runtime-reason.json"
             self.a.json(rel, {"schema": REASON_SCHEMA, "row": row, "code": stop.code, "reasons": [str(r)[:300] for r in list(reasons)[:64]],
@@ -7970,60 +7877,10 @@ class ObservedRuntime:
         return doc
 
     # ---- runtime-prepare (Table DG)
-    def idle_wait(self, prefix):
-        """D5: wait, before DG3 and before anything this stage writes, until the owner's input idle time reaches the producer's requirement plus the margin
-        (OBSERVED_IDLE_REQUIRED_S), so that the producer's own gates then pass without new input. Polls once a second; a stop request is a clean STOPPED at every poll; the
-        guarded-process census, owner activity (processes and modlist stamps), Steam and the session lock are checked on the first poll and then at least every
-        OBSERVED_IDLE_CHECK_S, with the existing DG3, DG4 and DG4b outcomes; the stage's journal guard (including its deadline) is asked at the same cadence. Input during the
-        wait restarts it (the idle time resets). An unreadable or implausible reading counts as an active owner. Bounded by OBSERVED_IDLE_WAIT_MAX_S, tested before the reading at every poll (so
-        a poll at or past the bound is never a success, whatever the reading): the end is the DG3 DEFER (RUNTIME_OWNER_ACTIVE) with nothing written to the instance, never a launch. Sets self.idle_record (the document the stage lists) only when it waited at least once."""
-        p, j = self.p, self.j
-        self.idle_record = self.idle_note = None
-        clock, sleep, start = idle_wait_clock, idle_wait_sleep, idle_wait_clock()
-        checked, polls, restarts, unreadable, last = None, 0, 0, 0, None
-        while True:
-            p.tick()  # a stop request is a clean STOPPED at every poll
-            now = clock()
-            waited, idle = max(0, int(now - start)), idle_reading()
-            polls += 1
-            if idle is None:
-                unreadable += 1
-            else:
-                if last is not None and idle + OBSERVED_IDLE_DROP_S < last:
-                    restarts += 1
-                last = idle
-            ready = idle is not None and idle >= OBSERVED_IDLE_REQUIRED_S
-            ms = int(idle * 1000) if idle is not None else -1
-            self.idle_note = None if polls == 1 else f"IDLE_WAIT:waited_s={waited},idle_ms={'UNREADABLE' if idle is None else ms}"
-            if waited >= OBSERVED_IDLE_WAIT_MAX_S:  # tested before the reading (B1-2 of review b-1): a poll at or past the bound always ends in the DEFER, even if the owner is idle now
-                raise self.reason(prefix, "DG3", reasons=["IDLE_WAIT_BOUND_REACHED", f"REQUIRED_S={OBSERVED_IDLE_REQUIRED_S}", f"BOUND_S={OBSERVED_IDLE_WAIT_MAX_S}"])
-            if ready:
-                break
-            if checked is None or now - checked >= OBSERVED_IDLE_CHECK_S:
-                checked = now
-                j.check()
-                if census_present(self.census()) or p.owner_active():
-                    raise self.reason(prefix, "DG3", reasons=["OWNER_ACTIVE"])
-                if not steam_alive():
-                    raise self.reason(prefix, "DG4", reasons=["STEAM_NOT_RUNNING"])
-                if session_locked():
-                    raise self.reason(prefix, "DG4b", reasons=["SESSION_LOCKED"])
-            sleep(OBSERVED_IDLE_POLL_S)
-        if polls > 1:
-            self.idle_record = {"schema": IDLE_WAIT_SCHEMA, "outcome": "IDLE_REACHED", "required_s": OBSERVED_IDLE_REQUIRED_S, "bound_s": OBSERVED_IDLE_WAIT_MAX_S,
-                                "waited_s": waited, "idle_ms": ms, "input_seen": restarts, "unreadable": unreadable, "polls": polls}
-
     def prepare(self, prefix):
-        try:
-            return self.prepare_stage(prefix)
-        finally:
-            self.idle_note = None  # the note belongs to this stage's refusals only
-
-    def prepare_stage(self, prefix):
         p, o, j, a, t = self.p, self.o, self.j, self.a, self.trial
         p.tick()  # DG1: a stop request is a clean STOPPED (the guards of begin() ran already)
         self.fresh_status()  # DG2
-        self.idle_wait(prefix)  # D5: the owner is away (10 minutes without input) before anything below is read or written
         if p.owner_active():
             raise self.reason(prefix, "DG3", reasons=["OWNER_ACTIVE"])
         if not steam_alive():
@@ -8062,8 +7919,6 @@ class ObservedRuntime:
                                                   trial=LaunchRestore.trial_observation(p.target, self.profile, self.iid, p.tick, keep=kept))
         manifest_raw, inputs_raw = canonical(manifest), canonical(self.launch_inputs())
         a.put(prefix + "/" + TRIAL_LISTS_BEFORE_NAME, canonical(LaunchRestore.lists_before_document(kept)), "runtime-prepare")  # evidence, never restored
-        if self.idle_record is not None:  # D5: the owner-away wait, when the run waited at all (a run that found the owner already away lists no such file)
-            a.put(prefix + "/" + IDLE_WAIT_NAME, canonical(self.idle_record), "runtime-prepare")
         a.put(prefix + "/rows.json", rows_raw, "runtime-prepare")
         a.put(prefix + "/snapshot-bundle.bin", bundle, "runtime-prepare")
         a.put(prefix + "/snapshot-manifest.json", manifest_raw, "runtime-prepare")

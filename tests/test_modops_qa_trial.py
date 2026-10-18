@@ -430,7 +430,7 @@ class World:
     def case(self, args=None, env=None, drop_args=(), drop_env=()) -> dict:
         a = {"ProfileName": TRIAL, "OutDir": str(self.out), "FormalSavesBaseline": str(self.baseline), "TrialReceipt": str(self.receipt),
              "TrialAutomatedInputs": str(self.inputs_path), "PreauditTimeoutSec": 600, "ObserveSec": 1, "NoVision": True, "KeepLogs": True}
-        e = {"MODOPS_MO2_ROOT": str(self.mo2), "MODOPS_GAME_DATA": str(self.game / "Data"), "MODOPS_QA_IDLE_S": "600", "MODOPS_LOCAL_SETTINGS": str(self.root / "none.json"),
+        e = {"MODOPS_MO2_ROOT": str(self.mo2), "MODOPS_GAME_DATA": str(self.game / "Data"), "MODOPS_LOCAL_SETTINGS": str(self.root / "none.json"),
              "MODOPS_PYTHON": sys.executable, "MODOPS_TRIAL_QA_JOB": JOB, "MODOPS_TRIAL_QA_JOB_VERSION": "1", "MODOPS_TRIAL_QA_SESSION": SESSION,
              "QA_TEST_STATE": str(self.state_path), "QA_TEST_EVENTS": str(self.events), "QA_TEST_MYGAMES": str(self.mygames)}
         a.update(args or {})
@@ -542,7 +542,7 @@ class AutomatedReaderTests(unittest.TestCase):
         self.assertEqual(modops.tf_result_automated_check(failed), "pre-start-not-started")
         early_failure = {k: v for k, v in failed.items() if k not in ("trial_binding", "profile_lists_sha256")}
         self.assertEqual(modops.tf_result_automated_check(early_failure), "pre-start-not-started")
-        self.assertEqual(modops.tf_result_automated_check(prestart("OWNER_ACTIVE")), "pre-start-not-started")  # the second idle gate has the binding
+        self.assertEqual(modops.tf_result_automated_check(prestart("OWNER_ACTIVE")), "pre-start-not-started")  # stored evidence of an earlier build; the producer no longer emits it
         refusal = started(pid=Ellipsis, creation_filetime=Ellipsis, verdict=Ellipsis, game_parent=Ellipsis, startup_refusal="OWNER_PROCESS_RUNNING")
         self.assertEqual(modops.tf_result_automated_check(refusal), "started")
 
@@ -824,11 +824,12 @@ def refusal_scenarios(base):
         add(f"args preaudit {value}", args={"PreauditTimeoutSec": value})
     for value in (0, 121):
         add(f"args observe {value}", args={"ObserveSec": value})
-    for value in ("599.9", "NaN", "soon"):
-        add("idle " + value, env={"MODOPS_QA_IDLE_S": value})
-    add("idle absent", drop_env=("MODOPS_QA_IDLE_S",))
-    add("idle 600", lambda w: (w.mo2 / "profiles/Other/saves").mkdir(parents=True), env={"MODOPS_QA_IDLE_S": "600"})  # the minimum passes this gate and is stopped at the next (COVERAGE)
-    # PLAN-S5a-R4 2.3 order: the contract, the marker binding, the inputs, the authorization, the dedicated assertions, then the idle threshold. Each case also lacks the
+    # Owner decision 2026-10-18: the automated mode reads no idle threshold, so whatever MODOPS_QA_IDLE_S holds (nothing, a low, a malformed or the old minimum) changes nothing:
+    # each call passes every gate up to the next refusal, which here is COVERAGE.
+    for value in ("599.9", "NaN", "soon", "0", "600"):
+        add("threshold " + value, lambda w: (w.mo2 / "profiles/Other/saves").mkdir(parents=True), env={"MODOPS_QA_IDLE_S": value})
+    add("threshold absent", lambda w: (w.mo2 / "profiles/Other/saves").mkdir(parents=True))
+    # PLAN-S5a-R4 2.3 order: the contract, the marker binding, the inputs, the authorization, the dedicated assertions, then the game data. Each case also lacks the
     # threshold (or holds a bad one), and must still be refused by its own gate.
     gone = base / "elsewhere"
     for label, setup, case in (
@@ -840,8 +841,7 @@ def refusal_scenarios(base):
             ("inputs", lambda w: w.inputs_path.unlink(), {"drop_env": ("MODOPS_QA_IDLE_S",)}),
             ("disabled", lambda w: w.state["status"]["code_paths"]["observed_launch"].update(honoured=False), {"drop_env": ("MODOPS_QA_IDLE_S",)}),
             ("dedicated", lambda w: (w.mo2 / "ModOrganizer.exe").write_bytes(b"other program"), {"env": {"MODOPS_QA_IDLE_S": "599"}}),
-            ("game data", None, {"env": {"MODOPS_GAME_DATA": str(gone)}, "drop_env": ("MODOPS_QA_IDLE_S",)}),
-            ("idle", None, {"env": {"MODOPS_QA_IDLE_S": "599"}})):
+            ("game data", None, {"env": {"MODOPS_GAME_DATA": str(gone)}, "drop_env": ("MODOPS_QA_IDLE_S",)})):
         add("order " + label, setup, **case)
     add("contract absent", lambda w: w.state.update(contract="absent"))
     add("contract partial", lambda w: w.state.update(contract="partial"))
@@ -917,18 +917,19 @@ class AutomatedRefusalTests(BatchCase):
             with self.subTest(label):
                 self.assertRefused(label, "ARGS")
 
-    def test_the_idle_threshold(self):
-        for label in self.labels("idle "):
-            if label != "idle 600":
-                with self.subTest(label):
-                    self.assertRefused(label, "IDLE_THRESHOLD")
-        self.assertRefused("idle 600", "COVERAGE")  # 600 passes the threshold; the next gate refuses
+    def test_no_idle_threshold_is_judged_whatever_the_variable_holds(self):
+        """Owner decision 2026-10-18: no value of MODOPS_QA_IDLE_S (or none) is refused for itself; each call reaches the COVERAGE gate."""
+        self.assertEqual(len(self.labels("threshold ")), 6)
+        for label in self.labels("threshold "):
+            with self.subTest(label):
+                self.assertRefused(label, "COVERAGE")
+        self.assertNotIn("IDLE_THRESHOLD", modops.QA_REFUSAL_REASONS)
 
     def test_the_gates_are_judged_in_the_plan_order(self):
-        """An automated call that fails an earlier gate is refused by that gate, whatever its idle threshold is (a missing, malformed or low one included)."""
+        """An automated call that fails an earlier gate is refused by that gate, whatever MODOPS_QA_IDLE_S holds (a missing, malformed or low value included)."""
         expected = {"order args": "ARGS", "order contract": "CONTRACT", "order contract and a malformed threshold": "CONTRACT", "order marker": "MARKER_BINDING",
                     "order marker and a malformed threshold": "MARKER_BINDING", "order inputs": "INPUTS", "order disabled": "DISABLED", "order dedicated": "DEDICATED",
-                    "order game data": "INPUTS", "order idle": "IDLE_THRESHOLD"}
+                    "order game data": "INPUTS"}
         self.assertEqual(set(expected), set(self.labels("order ")))
         for label, reason in expected.items():
             with self.subTest(label):
@@ -998,7 +999,6 @@ def binding_scenarios(base):
 
     def add(label, setup=None, **case):
         return add_scenario(items, base, label, setup, **case)
-    add("early owner refusal", lambda w: w.state.update(idle_first=100))
     add("formal changed", lambda w: w.put(w.saves_root / "a.ess", b"changed"))
     add("formal changed and owner active", lambda w: (w.put(w.saves_root / "a.ess", b"changed"), w.state.update(idle_first=100)))
     add("formal unverified", lambda w: w.state.update(formal_max_files=0))
@@ -1033,7 +1033,6 @@ def binding_scenarios(base):
         junction(w.mo2 / "plugins/link", outside)
     add("program link in plugins", linked)
     add("seed ini changed after the audit", lambda w: w.state.update(on_autonomy={"2": [append_to(w.profile / "Skyrim.ini", "x")]}))
-    add("second idle gate", lambda w: w.state.update(idle_second=100))
     add("session locked", lambda w: w.state.update(session_locked=True))
     add("steam absent", lambda w: w.state.update(steam_alive=False))
     add("guarded process running", lambda w: w.state.update(census=["ModOrganizer"]))
@@ -1052,15 +1051,8 @@ class AutomatedBindingTests(BatchCase):
     def setUpClass(cls):
         cls.run_scenarios(binding_scenarios)
 
-    def test_an_owner_at_the_pc_at_the_first_gate_runs_neither_the_audit_nor_the_verdict(self):
-        out = self.assertEvidence("early owner refusal", "early-owner-refusal", 4)
-        self.assertEqual(out.files, ["evidence-manifest.json", "result.json"])
-        self.assertEqual((out.result["not_started"], out.result["owner_idle_s"], out.result["formal_saves_before"]), ("OWNER_ACTIVE", 100.0, {"pass": True, "count": 1}))
-        self.assertFalse(any(e.startswith("modops audit-new-trial") or e.startswith("modops qa-verdict") for e in out.events))
-        self.assertNotIn("start", out.events)
-        self.assertEqual(set(out.result), set(modops.TF_AUTOMATED_EARLY))
-
-    def test_the_formal_precheck_failure_has_its_own_variant_and_wins_over_an_active_owner(self):
+    def test_the_formal_precheck_failure_has_its_own_variant_and_still_records_the_idle_reading(self):
+        """The first idle reading is kept for the record (owner_idle_s) and decides nothing: a changed formal save ends the run as FORMAL_PRECHECK_FAILED whatever it was."""
         for label in ("formal changed", "formal changed and owner active", "formal unverified", "formal deadline", "formal error"):
             with self.subTest(label):
                 out = self.assertEvidence(label, "formal-precheck-failure", 1)
@@ -1126,7 +1118,7 @@ class AutomatedBindingTests(BatchCase):
                 self.assertIn("trial_binding", out.result)
 
     def test_pre_start_refusals_are_deferrals_with_the_binding_recorded(self):
-        for label, reason in {"second idle gate": "OWNER_ACTIVE", "session locked": "SESSION_LOCKED", "steam absent": "STEAM_NOT_RUNNING",
+        for label, reason in {"session locked": "SESSION_LOCKED", "steam absent": "STEAM_NOT_RUNNING",
                               "guarded process running": "OWNER_PROCESS_RUNNING", "guarded census incomplete": "OWNER_PROCESS_RUNNING"}.items():
             with self.subTest(label):
                 out = self.assertEvidence(label, "pre-start-not-started", 4)
@@ -1155,6 +1147,8 @@ def launch_scenarios(base):
         w.put(w.mo2 / "modops/launch-restore-pending.json", b"{}")  # the pipeline's own pending marker: U1 does not apply to the automated producer
         w.state["audit"]["after"] = [{"write": str(w.mo2 / "plugins/__pycache__/b.pyc"), "text": "cache"}]  # outside the program manifest
     add("happy", happy)
+    # owner decision 2026-10-18: the owner used the PC a moment before both readings (100 s of idle time); the launch is neither refused nor deferred for it
+    add("owner at the PC before the start", lambda w: (happy(w), w.state.update(idle_first=100, idle_second=100)))
 
     def clean(w):
         w.state.update(audit={"findings": [], "human": []}, verdict={"status": "PASS"}, idle_loop=3, dialog_calls=2)
@@ -1226,6 +1220,18 @@ class AutomatedLaunchTests(BatchCase):
         self.assertEqual(len(roots), 8)
         self.assertEqual(out.text.count("modops-trial-evidence-v1"), 1)
         self.assertNotIn("qa-verdict:", out.text)  # the verdict text is not echoed
+
+    def test_an_owner_at_the_pc_before_the_start_does_not_stop_the_launch(self):
+        """The idle time is read at two points and never compared with anything: 100 s of idle time at both is the same flow as 100000 s, a started result without not_started."""
+        out = self.assertEvidence("owner at the PC before the start", "started", 1)
+        happy = self.out("happy")
+        flow = lambda o: [e.split(" ")[0] if not e.startswith("modops") else " ".join(e.split(" ")[:2]) for e in o.events]  # the steps; paths and marker names differ per world
+        self.assertEqual(flow(out), flow(happy))
+        self.assertIn("start", out.events)
+        self.assertNotIn("not_started", out.result)
+        self.assertEqual(sorted(out.files), sorted(happy.files))
+        self.assertEqual(set(out.result), set(happy.result))
+        self.assertNotIn("owner_input_at_s", out.result, "the loop reading is the third and is large here: nothing was recorded as input during the observation")
 
     def test_a_clean_audit_a_pass_verdict_owner_input_and_a_dialog(self):
         out = self.assertEvidence("clean pass", "started", 0)
@@ -1606,22 +1612,31 @@ class ScriptTextTests(unittest.TestCase):
         self.assertGreaterEqual(reasons, set(modops.QA_BINDING_REASONS) - {"COVERAGE", "PATH"})
         started = set(re.findall(r"Stop-QaAutoNotStarted '([A-Z_]+)'", self.text))
         self.assertLessEqual(started, set(modops.QA_NOT_STARTED))
-        self.assertEqual(started, set(modops.QA_NOT_STARTED))
+        # OWNER_ACTIVE stays in the reader's list (stored evidence of an earlier build, result schema unchanged) but the producer no longer emits it (owner decision 2026-10-18)
+        self.assertEqual(set(modops.QA_NOT_STARTED) - started, {"OWNER_ACTIVE"})
         formal = set(re.findall(r"'(FILE_LIMIT|DEADLINE|BASELINE_CHANGED|ERROR)'", self.text))
         self.assertEqual(formal, set(modops.QA_FORMAL_UNVERIFIED))
 
-    def test_the_idle_threshold_is_judged_in_plan_order_after_the_dedicated_assertions(self):
+    def test_the_automated_mode_judges_no_idle_threshold_and_reads_the_idle_time_only_for_the_record(self):
+        """Owner decision 2026-10-18: no IDLE_THRESHOLD refusal, no OWNER_ACTIVE deferral and no use of MODOPS_QA_IDLE_S in the automated mode; the two readings stay and are
+        recorded as owner_idle_s by Stop-QaAutoNotStarted, and the observation loop still records input during the observation (the autopilot's row F6)."""
         main = ps_function(self.text, "Invoke-QaAutomatedLaunch")
-        order = [main.index(f"Stop-QaPreRefusal '{reason}'") for reason in ("MARKER_BINDING", "INPUTS", "DISABLED", "DEDICATED")]
-        idle = main.index("Stop-QaPreRefusal 'IDLE_THRESHOLD'")
-        self.assertEqual(order, sorted(order))
-        self.assertLess(order[-1], main.index("MODOPS_GAME_DATA"))  # the dedicated assertions, then the game-data check ...
-        self.assertLess(main.index("MODOPS_GAME_DATA"), idle)  # ... then the threshold ...
-        self.assertLess(idle, main.index("Initialize-QaTrialBinding"))  # ... before the path guards
-        self.assertEqual(self.text.count("Stop-QaPreRefusal 'IDLE_THRESHOLD'"), 1)  # and nowhere in the parameter block
+        self.assertNotIn("IDLE_THRESHOLD", self.text)
+        self.assertNotIn("QaAutoIdleNeed", self.text)
+        self.assertNotIn("MODOPS_QA_IDLE_S", main, "the automated launch never reads the variable")
         early = self.text[self.text.index("if ($automated) {\n  # ARGS"):]
         self.assertNotIn("MODOPS_QA_IDLE_S", early[:early.index("\n}\n")])  # the argument gate does not look at the threshold
-        # a manual launch still parses the threshold exactly as before; an automated call leaves that to the gate above
+        self.assertEqual(main.count("$script:QaAutoIdle = [double](Get-QaOwnerIdleSeconds)"), 2, "the two readings of the idle time")
+        self.assertEqual(len(re.findall(r"\$script:QaAutoIdle\b", main)), 3, "the initial value and the two readings, nothing else")
+        self.assertEqual(self.text.count("$script:QaR.owner_idle_s = [math]::Round($script:QaAutoIdle, 1)"), 1)
+        self.assertNotRegex(self.text, r"QaAutoIdle\s+-(?:lt|le|gt|ge|eq|ne)\b", "no reading is compared with anything")
+        self.assertNotIn("Stop-QaAutoNotStarted 'OWNER_ACTIVE'", self.text)
+        self.assertIn("-not $result.Contains('owner_input_at_s') -and [double](Get-QaOwnerIdleSeconds) -lt $elapsed) { $result.owner_input_at_s = $elapsed }", self.text)
+        # the pre-start checks stay: the session lock, Steam and the guarded census
+        for kept in ("if (Test-QaSessionLocked) { Stop-QaAutoNotStarted 'SESSION_LOCKED' 4 }", "if (-not (Test-QaSteamAlive)) { Stop-QaAutoNotStarted 'STEAM_NOT_RUNNING' 4 }",
+                     "if ($busy) { Stop-QaAutoNotStarted 'OWNER_PROCESS_RUNNING' 4 }"):
+            self.assertIn(kept, main)
+        # a manual launch still parses the threshold exactly as before; an automated call leaves it alone
         self.assertEqual(self.text.count("if ($env:MODOPS_QA_IDLE_S -and -not $automated) {"), 1)
         self.assertIn("must be a finite number of seconds >= 0", self.text)
 

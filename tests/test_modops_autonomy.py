@@ -54,15 +54,18 @@ STATEMENT_SHA256 = {
     "autopilot": "8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d",
     "network_capture": "c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e",
     # S5a-5 (LAUNCH-3, PLAN-S5a-R4 section S5a-5 with PLAN-S5a-3m drafts 2 to 5): the restore, termination, webcache, SKSE-folder and trial-profile-rewrite sentences; rule v1 is inside it.
-    # Changed 2026-10-18 (review b-1, B1-1; D5): the statement discloses the wait for 10 minutes without input before the launch.
-    "observed_launch": "cde209a4de32340f95d598837dd8e8cbcf49b42ad47c23f24e0062447087c7a1",
+    # Changed 2026-10-18 (review b-1, B1-1; D5): the statement disclosed the wait for 10 minutes without input before the launch. Changed again 2026-10-18 (owner decision, IR-1):
+    # the launch starts right after the install and audit and does not wait for the owner to be away; input during the observation defers an otherwise clean run.
+    "observed_launch": "e7d47d5a350c7c47b6ee776297ec5c1e91b61164ae0287cae99430eb4ba534d3",
     "localization_admission": "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e",
 }
-# The two statements before 2026-10-18. A consent recorded under either one must read CONSENT_STATEMENT_CHANGED now.
+# The statements before the current ones. A consent recorded under any of them must read CONSENT_STATEMENT_CHANGED now. For observed_launch the earlier text is the D5
+# text of 2026-10-18 (the owner-away wait, which the owner may already have granted); the text before D5 is in OLDER_STATEMENT_SHA256.
 EARLIER_STATEMENT_SHA256 = {
     "autopilot": "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d",
-    "observed_launch": "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1",
+    "observed_launch": "cde209a4de32340f95d598837dd8e8cbcf49b42ad47c23f24e0062447087c7a1",
 }
+OLDER_STATEMENT_SHA256 = {"observed_launch": "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1"}
 
 
 def sha(raw):
@@ -543,18 +546,20 @@ class DeveloperTests(TempCase):
         self.assertEqual(result["autonomy"], "PARTIAL")
 
     def test_a_grant_recorded_under_an_earlier_autopilot_or_observed_launch_statement_honours_nothing(self):
-        """B1-1 (review b-1): the autopilot statement now discloses the owner-supplied route and the observed_launch statement the wait before the launch. A consent
-        file recorded under either earlier text reads CONSENT_STATEMENT_CHANGED, so autopilot (and with it automated_review and the owner-supplied route) and
+        """B1-1 (review b-1): the autopilot statement now discloses the owner-supplied route. The observed_launch statement disclosed the wait before the launch (D5) and,
+        by the owner decision of 2026-10-18, no longer does. A consent file recorded under either earlier text (for observed_launch: the D5 text or the one before it)
+        reads CONSENT_STATEMENT_CHANGED, so autopilot (and with it automated_review and the owner-supplied route) and
         observed_launch are not honoured until the user grants again on the launcher consent page; the grants that did not change stay honoured."""
         self.checkout(flags=True)
         fresh = a.status(root=self.root, consent_path=self.put(consent()))
         self.assertEqual({k: v["honoured"] for k, v in fresh["code_paths"].items()},
                          {"autopilot": True, "automated_review": True, "network_capture": True, "observed_launch": True, "localization_admission": True})
-        for names in (("autopilot",), ("observed_launch",), ("autopilot", "observed_launch")):
-            with self.subTest(names=names):
+        for names, earlier in ((("autopilot",), EARLIER_STATEMENT_SHA256), (("observed_launch",), EARLIER_STATEMENT_SHA256), (("observed_launch",), OLDER_STATEMENT_SHA256),
+                               (("autopilot", "observed_launch"), EARLIER_STATEMENT_SHA256)):
+            with self.subTest(names=names, earlier=earlier[names[0]][:8]):
                 doc = consent()
                 for name in names:
-                    doc["consents"][name]["statement_sha256"] = EARLIER_STATEMENT_SHA256[name]
+                    doc["consents"][name]["statement_sha256"] = earlier[name]
                 path = self.put(doc)
                 loaded = a.load_consent(path)["consents"]
                 for name in names:
@@ -1218,7 +1223,7 @@ class StatementPinTests(unittest.TestCase):
     def test_the_observed_launch_statement_carries_the_rule_and_the_disclosures_it_must(self):
         text = a.CONSENT_STATEMENTS["observed_launch"]
         self.assertTrue(text.isascii() and "\r" not in text and "\n" not in text and '"' not in text and "\\" not in text)
-        self.assertEqual(len(text), 2937)
+        self.assertEqual(len(text), 2961)
         self.assertEqual(text.count("SHA256 " + modops.EXEMPTION_RULE_SHA256 + ")"), 1, "exemption rule v1 is named once, by its digest")
         self.assertNotIn("<hex>", text)
         self.assertTrue(text.endswith("It reports code signals only, never a PASS."))
@@ -1228,12 +1233,15 @@ class StatementPinTests(unittest.TestCase):
                        "After a crash, a regression, a protection failure, malformed evidence or an unknown outcome it restores and deletes nothing",
                        "while Steam is not running", "any Steam process started during the launch is closed with the game",
                        "MO2, Steam and the game may use the network outside the toolkit's network budget",
-                       # D5 (review b-1, B1-1): the wait before the launch, and the deferral that remains for every other case
-                       "If I used the keyboard or mouse in the last 10 minutes, it first waits up to 30 minutes for 10 minutes without input, and any input restarts that wait; "
-                       "otherwise, and in the other cases, it ends that run as deferred instead, does not reuse the install, and never starts Steam."):
+                       # owner decision 2026-10-18: no wait for the owner to be away, and the cases that still defer the run
+                       "It starts the launch right after the install and audit and does not wait for me to stop using the keyboard or mouse. "
+                       "It does not start a launch while I am using Skyrim or MO2, while my session is locked or while Steam is not running; "
+                       "in those cases it ends that run as deferred instead, does not reuse the install, and never starts Steam.",
+                       "keyboard or mouse input during those minutes ends an otherwise clean run as deferred;"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
-        self.assertNotIn("while Steam is not running; it ends that run as deferred", text, "the earlier sentence, which promised a deferral where the run now waits")
+        for gone in ("waits up to 30 minutes", "10 minutes without input", "restarts that wait", "while I am using my PC"):
+            self.assertNotIn(gone, text, "the D5 wait is no longer in the statement")
 
     def test_the_autopilot_statement_discloses_the_owner_supplied_route(self):
         """D4 (review b-1, B1-1): the consent names what the committed owner_supplied route does, so a grant under the earlier text cannot cover it."""
@@ -1263,15 +1271,16 @@ class StatementPinTests(unittest.TestCase):
         zh = re.search(r'\{ "' + STATEMENT_SHA256["observed_launch"] + r'", "([^"]*)" \}', block)[1]
         self.assertEqual(zh.count(modops.EXEMPTION_RULE_SHA256), 1)
         for phrase in ("webcache", "SKSE", "既不會強制結束也不會接管它", "在它結束之前還原會拒絕執行",
-                       "先最多等待 30 分鐘，直到連續 10 分鐘沒有輸入，期間任何輸入都會使等待重新計時", "否則，以及在其他情況下，該次執行改為延後結束"):
+                       "不會等我停止使用鍵盤或滑鼠", "在這些情況下，該次執行改為延後結束", "這段期間若使用鍵盤或滑鼠，原本正常的執行會改為延後結束"):
             self.assertIn(phrase, zh)
-        self.assertNotIn("不會開始啟動；該次執行改為延後結束", zh, "the earlier sentence, which promised a deferral where the run now waits")
+        for gone in ("等待", "10 分鐘", "重新計時"):
+            self.assertNotIn(gone, zh, "the D5 wait is no longer in the translation")
         zh_autopilot = re.search(r'\{ "' + STATEMENT_SHA256["autopilot"] + r'", "([^"]*)" \}', block)[1]
         for phrase in ("來自任何模組網站的壓縮檔", "僅以其 SHA256 識別", "MO2 .meta 檔", "這既不能證明發布者是誰，也不能證明它是真品", "視為我自己下載、僅供個人使用",
                        "透過 Nexus 核對規劃的模組與檔案身分（這是身分檢查，不是密碼學完整性證明）", "不升格、不合併、不發行，也不輸入憑證"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, zh_autopilot)
-        for earlier in EARLIER_STATEMENT_SHA256.values():
+        for earlier in (*EARLIER_STATEMENT_SHA256.values(), *OLDER_STATEMENT_SHA256.values()):
             self.assertNotIn(earlier, block, "a translation keyed by an earlier statement hash is dead weight and would mislead")
 
 

@@ -7414,23 +7414,28 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 self.assertIn("the result comes from its summary", text)
                 self.assertIn("no machine-readable result; see REPORT.md", text)
 
-    def test_d5_docs_and_the_launcher_say_the_run_waits_for_the_owner_to_be_away_and_the_marker_reader_does_not_block_the_unlink(self):
-        """D5: the observed launch waits (bounded, stop-aware, fail closed) for 10 quiet minutes before the runtime stage writes anything; the launcher's marker reader opens
-        with FileShare.ReadWrite | FileShare.Delete. Line wraps do not matter."""
+    def test_d5_docs_and_the_launcher_say_the_run_does_not_wait_for_the_owner_to_be_away_and_the_marker_reader_does_not_block_the_unlink(self):
+        """Owner decision 2026-10-18 (D5 removed): the observed launch starts right after the install and audit and does not wait for the owner to be away; the launcher's
+        marker reader opens with FileShare.ReadWrite | FileShare.Delete. Line wraps do not matter."""
         root = Path(__file__).resolve().parents[1]
         private_only.require("docs/AUTOMATION-STATUS.md", "docs/NEW-MODLIST-LAUNCHER.md")
         flat = lambda name: " ".join((root / name).read_text(encoding="utf-8").split())
         for name, phrases in {
-                "docs/NEW-MODLIST-LAUNCHER.md": ("After the trial is installed and audited the run waits, before it writes anything for the launch, until the PC has had 10 minutes (plus a 15 s margin) "
-                                                "without keyboard or mouse input", "the Start click counts as input", "The wait is bounded at 30 minutes", "touching the PC restarts it",
-                                                "A run that never sees 10 quiet minutes ends DEFER (`RUNTIME_OWNER_ACTIVE`, `runtime` `DEFERRED`) before the launch, with no restore marker and nothing to restore"),
-                "docs/AUTOPILOT.md": ("waits up to 30 minutes for 10 minutes without keyboard or mouse input before it launches", "ends DEFER (`RUNTIME_OWNER_ACTIVE`) before the launch with no marker and nothing to restore",
+                "docs/NEW-MODLIST-LAUNCHER.md": ("After the trial is installed and audited the game starts right away: the run does not wait for the PC to be idle (owner decision 2026-10-18)",
+                                                "keyboard or mouse input during the roughly two minutes the game runs ends an otherwise clean run DEFER (`RUNTIME_OWNER_INTERFERED`)",
+                                                "found before the run writes anything for the launch, they end it with no restore marker and nothing to restore",
+                                                "found by the producer just before the game starts, after the restore marker is written, they also end it DEFER, and the run then restores the dedicated instance from its snapshot"),
+                "docs/AUTOPILOT.md": ("starts the launch right away: it does not wait for you to stop using the keyboard or mouse (owner decision 2026-10-18)",
+                                      "The `observed_launch` statement changed again the same day by your decision: it no longer waits for you to be away",
+                                      "found before the run writes anything for the launch, that leaves no marker and nothing to restore",
+                                      "found by the producer just before the game starts, after the restore marker is written, the run also ends DEFER and then restores the dedicated instance from its snapshot",
                                       # review b-1: B1-1 (the two consent statements), B1-3 (an incomplete list is not an absent one), B1-4 (a present but unusable meta value)
                                       "A consent recorded under the earlier text reads `CONSENT_STATEMENT_CHANGED`, honours nothing and has to be granted again on this page",
                                       "a list that is there but incomplete (another page, truncated, a count that differs, too many nodes) is not an absent list, so its dependencies stay unknown and the candidate is excluded",
                                       "any of the three values that is present but unusable (the next key is never used instead)"),
-                "docs/AUTOMATION-STATUS.md": ("D5 (observed launch, owner-away wait; in source, never run for real)", "reaches the producer's 600 s plus a 15 s margin",
-                                              "counts an unreadable or implausible reading as an active owner", "is bounded at 1800 s", "A run that waited lists `idle-wait.json` in that stage",
+                "docs/AUTOMATION-STATUS.md": ("D5 (observed launch; the owner-away wait was removed by owner decision on 2026-10-18; in source, never run for real)",
+                                              "`runtime-prepare` now reads no idle time and sleeps for none", "`idle-wait.json` and `idle_wait` no longer exist", "the producer is not given `MODOPS_QA_IDLE_S`",
+                                              "`owner_idle_s` is written to `result.json` only in a not-started result",
                                               "`FileShare.ReadWrite | FileShare.Delete`", "retries the marker's final unlink on a sharing violation (5 tries, 0.2 s apart)"),
         }.items():
             text = flat(name)
@@ -7438,12 +7443,17 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 with self.subTest(path=name, phrase=phrase):
                     self.assertIn(phrase, text)
         self.assertNotIn("any input in the 10 minutes before the launch defers the run", flat("docs/NEW-MODLIST-LAUNCHER.md"))
+        for name, gone in (("docs/NEW-MODLIST-LAUNCHER.md", "the run waits, before it writes anything for the launch"), ("docs/AUTOPILOT.md", "waits up to 30 minutes for 10 minutes without keyboard or mouse input before it launches"),
+                           ("docs/AUTOMATION-STATUS.md", "reaches the producer's 600 s plus a 15 s margin")):
+            with self.subTest(path=name, gone=gone):
+                self.assertNotIn(gone, flat(name))
         launcher = (root / "tools" / "Launcher" / "ObservedLaunch.cs").read_text(encoding="utf-8")
         self.assertIn("public const FileShare MarkerShare = FileShare.ReadWrite | FileShare.Delete;", launcher)
         self.assertIn("AutopilotRun.ReadPlain(path, 4096, MarkerShare)", launcher, "the one reader of launch-restore-pending.json opens it with the marker share")
         self.assertEqual(launcher.count("DedicatedMark.PendingPath("), 1, "ReadMarker is the launcher's only reader of launch-restore-pending.json")
         core = (root / "tools" / "Launcher" / "Core.cs").read_text(encoding="utf-8")
-        self.assertIn("After the install and audit the run waits up to 30 minutes for 10 minutes without input before it launches", core)
+        self.assertIn("The game starts right after the install and audit; the run does not wait for the PC to be idle.", core)
+        self.assertNotIn("waits up to 30 minutes", core)
         self.assertNotIn("Any input in the 10 minutes before the launch defers the run", core)
 
     def test_s5a5_docs_disclose_the_observed_launch_scoped_off_owner_only_and_unexercised(self):

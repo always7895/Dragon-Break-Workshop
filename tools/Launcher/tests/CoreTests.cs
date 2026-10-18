@@ -1223,7 +1223,7 @@ namespace SkyrimModOps
                 Lang.English = false;
                 Check(AutonomyConsent.Translation(hash).Contains("請求次數") && AutonomyConsent.Translation("network_capture") == "(無對應翻譯；以英文原文為準)",
                       "autonomy zh-TW translations are hash-keyed, never name-keyed");
-                foreach (string pin in new[] { "8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d", "cde209a4de32340f95d598837dd8e8cbcf49b42ad47c23f24e0062447087c7a1", "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e" })
+                foreach (string pin in new[] { "8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d", "e7d47d5a350c7c47b6ee776297ec5c1e91b61164ae0287cae99430eb4ba534d3", "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e" })
                 { Check(AutonomyConsent.Translation(pin) != Lang.T("autonomy.translation.missing"), "autonomy current statement has a translation: " + pin); }
                 Lang.English = true;
                 Check(AutonomyConsent.Translation("stale") == "(translation unavailable; the English text is authoritative)", "autonomy stale hash has an explicit English translation miss");
