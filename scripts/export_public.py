@@ -50,7 +50,7 @@ HARNESS_TESTS = (
 DEPENDENT_TESTS = (
     "tests/test_modops_autonomy_pipeline.py", "tests/test_modops_autonomy_synth_clashes.py", "tests/test_modops_autonomy_synth_rules.py",
     "tests/test_modops_autopilot_recovery.py", "tests/test_modops_newaudit.py", "tests/test_modops_packed_e2e.py", "tests/test_modops_qa_trial.py",
-    "tests/test_modops_owner_supplied.py", "tests/test_modops_records.py", "tests/test_modops_rootdown.py",
+    "tests/test_modops_owner_supplied.py", "tests/test_modops_records.py", "tests/test_modops_rootdown.py", "tests/test_modops_localize.py", "tests/test_modops_localize_stages.py",
 )
 EXCLUDE = ("tests/test_modops_chatgpt_review.py", "tests/test_modops_export_public.py",
            "tools/Launcher/Test-Launcher.ps1", "tools/Launcher/tests/CoreTests.cs", "tools/Launcher/tests/ObservedTests.cs") + HARNESS_TESTS + DEPENDENT_TESTS

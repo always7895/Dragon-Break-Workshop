@@ -1215,8 +1215,11 @@ namespace SkyrimModOps
                 Lang.English = false;
                 Check(AutonomyConsent.Translation(hash).Contains("請求次數") && AutonomyConsent.Translation("network_capture") == "(無對應翻譯；以英文原文為準)",
                       "autonomy zh-TW translations are hash-keyed, never name-keyed");
-                foreach (string pin in new[] { "8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d", "e7d47d5a350c7c47b6ee776297ec5c1e91b61164ae0287cae99430eb4ba534d3", "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e" })
+                foreach (string pin in new[] { "8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d", "e7d47d5a350c7c47b6ee776297ec5c1e91b61164ae0287cae99430eb4ba534d3", "fca23bb8eff75760f106d484a78c94fbbd41729df7717c0e4f7d7fc601e4b9a3" })
                 { Check(AutonomyConsent.Translation(pin) != Lang.T("autonomy.translation.missing"), "autonomy current statement has a translation: " + pin); }
+                // G4a (r5 3.5, T9b): the personal-use statement has a reviewed zh-TW rendering keyed by its new hash; the earlier hash has none.
+                Check(AutonomyConsent.Translation("fca23bb8eff75760f106d484a78c94fbbd41729df7717c0e4f7d7fc601e4b9a3").Contains("個人非商業使用"), "the personal-use localization statement has its zh-TW rendering");
+                Check(AutonomyConsent.Translation("37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e") == Lang.T("autonomy.translation.missing"), "the earlier localization statement hash has no rendering");
                 Lang.English = true;
                 Check(AutonomyConsent.Translation("stale") == "(translation unavailable; the English text is authoritative)", "autonomy stale hash has an explicit English translation miss");
             }

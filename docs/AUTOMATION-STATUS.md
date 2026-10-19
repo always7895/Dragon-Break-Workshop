@@ -163,3 +163,5 @@ The remaining implementation work includes broader semantic/tool/generator cover
 - The isolated lifecycle-trial entry and bounded loose-table and (explicitly selected, separately) plugin string-table or inline-plugin-text localization chains, and the optional explicit static font code-table membership check of their aliases (`--font-selection`; membership only), are written but unverified.
 - Launcher report sections were corrected to consume the backend's flat report shape; no execution has confirmed the integration.
 - These are actual missing capabilities, not merely missing validation of otherwise completed functionality.
+
+- G4a (localization in the automatic run, build only) is in source and inert: the personal-use clause, `rights.personal_use_translation` and the pinned section digest are not in the committed files. Four internal stages (`localize-queue`, `localize-translate`, `localize-build`, `localize-close`) produce an isolated `QUALITY_UNVERIFIED` artifact and install nothing; see [TRIAL-LOCALIZATION.md](TRIAL-LOCALIZATION.md). Not exercised against a real sidecar, trial or game.

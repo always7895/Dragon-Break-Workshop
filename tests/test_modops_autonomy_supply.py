@@ -172,7 +172,7 @@ class ArchiveTests(Fixture):
         out = self.inspect()
         self.assertEqual(out["verdict"], "PASS")
         self.assertEqual(out["members"], 2)
-        for name, reason in (("a.dll", "CODE_CONTENT"), ("a.pex", "CODE_CONTENT"), ("a.swf", "CODE_CONTENT"),
+        for name, reason in (("a.dll", "CODE_CONTENT"), ("a.pex", "CODE_CONTENT"), ("a.swf", "CODE_CONTENT"), ("a.gfx", "CODE_CONTENT"),
                              ("a.xml", "XML_LOCATION"), ("x/fomod/x.cs", "FOMOD_SCRIPT"), ("fomod/script.cs", "FOMOD_SCRIPT"),
                              ("a.zip", "NESTED_ARCHIVE"), ("a.7z", "NESTED_ARCHIVE"), ("a.rar", "NESTED_ARCHIVE"),
                              ("a.ba2", "BA2_UNINSPECTABLE"), ("readme", "EXTENSION_NOT_ALLOWED"),

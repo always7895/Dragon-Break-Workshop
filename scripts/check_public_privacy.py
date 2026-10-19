@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import json
 import os
 import re
 import stat
@@ -19,7 +20,8 @@ DEFAULT_MAX_ARCHIVE_ENTRIES = 4096
 DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 256 << 20
 FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 ARCHIVE_SUFFIXES = (".zip",)
-NESTED_ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".tar", ".tgz", ".gz", ".bz2", ".xz")
+NESTED_ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".zst")
+NON_ZIP_CONTAINER_SUFFIXES = (".7z", ".rar", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".zst", ".bsa", ".ba2")
 
 TEXT_RULES = (
     ("windows_absolute_path", re.compile(r"(?i)(?<![A-Za-z0-9])[A-Z]:[\\/][^\r\n\"']+")),
@@ -89,6 +91,97 @@ def normalized_forbidden_terms(owner: str, repository: str, extra_terms: List[st
     if len(terms) < 2:
         raise ValueError("distinct private owner and repository identities are required")
     return terms
+
+
+# ---------------------------------------------------------------- G4a (DESIGN-G4 r5 7.2): machine-translated output never leaves the machine
+# A localization artifact, queue, translated rows or a sidecar reply must never reach a public export, whatever it is named. The rules below look at what a
+# file is (its bytes and parsed content), not at one spelling of its name, and they are parsed here, never matched as source literals of this file.
+CONTAINER_MAGIC = (
+    (b"7z\xbc\xaf\x27\x1c", 0), (b"Rar!", 0), (b"\x1f\x8b", 0), (b"BZh", 0), (b"\xfd7zXZ", 0), (b"\x28\xb5\x2f\xfd", 0),
+    (b"ustar", 257), (b"BSA\x00", 0), (b"BTDX", 0),
+)
+ZIP_MAGIC = b"PK\x03\x04"
+BENIGN_SIGNATURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"\x00\x00\x01\x00", b"GIF87a", b"GIF89a")
+TRANSLATION_SCHEMA_PREFIXES = ("modops.trial-localization-", "modops.autopilot-localize-")
+TRANSLATION_FILE_NAMES = (re.compile(r"queue\.jsonl"), re.compile(r"translated[^/]*\.jsonl"), re.compile(r"[^/]*\.remaining\.jsonl"),
+                          re.compile(r"localize-part-[^/]*\.jsonl"))
+TABLE_LINE = re.compile(r"^\$[^\t\r\n]+\t", re.M)   # the builder's grammar: any non-empty key without a tab, then a tab and any value
+
+
+def strict_text(data: bytes) -> Optional[str]:
+    """The text of `data` when it is decodable text (strict UTF-8, or UTF-16 with a byte order mark; no NUL in the decoded text), else None."""
+    try:
+        if data.startswith(b"\xff\xfe"):
+            text = data[2:].decode("utf-16-le")
+        elif data.startswith(b"\xfe\xff"):
+            text = data[2:].decode("utf-16-be")
+        else:
+            text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return None if "\x00" in text else text
+
+
+def translation_path_findings(rel: str) -> Set[str]:
+    """Path rules (also applied to every ZIP member name): translation tables, string tables and localization queue/translated/part files."""
+    parts = [part.casefold() for part in PurePosixPath(rel.replace("\\", "/")).parts]
+    name = parts[-1] if parts else ""
+    findings: Set[str] = set()
+    if any(a == "interface" and b == "translations" for a, b in zip(parts, parts[1:])):
+        findings.add("translation_table_path")
+    if len(parts) >= 2 and parts[-2] == "strings" and name.endswith((".strings", ".dlstrings", ".ilstrings")):
+        findings.add("string_table_path")
+    if any(pattern.fullmatch(name) for pattern in TRANSLATION_FILE_NAMES):
+        findings.add("translation_artifact_name")
+    return findings
+
+
+def _row_objects(value):
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            yield item
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
+def translation_content_findings(rel: str, data: bytes, *, zip_allowed: bool) -> Set[str]:
+    """Content rules for one file or ZIP member: the allowlist, container magic, localization schemas, id/target rows and the translation-table shape."""
+    findings: Set[str] = set()
+    for magic, offset in CONTAINER_MAGIC:
+        if data[offset:offset + len(magic)] == magic:
+            findings.add("container_signature")
+    if data.startswith(ZIP_MAGIC) and not (zip_allowed and rel.casefold().endswith(".zip")):
+        findings.add("container_signature")
+    if rel.casefold().endswith(NON_ZIP_CONTAINER_SUFFIXES):
+        findings.add("container_suffix")
+    text = strict_text(data)
+    if text is None:
+        if not data.startswith(BENIGN_SIGNATURES) and not data.startswith(ZIP_MAGIC):
+            findings.add("binary_not_allowlisted")
+        return findings
+    documents = []
+    if text.lstrip("﻿ \t\r\n").startswith(("[", "{")):
+        try:
+            documents.append(json.loads(text.lstrip("﻿")))
+        except (ValueError, RecursionError):
+            for line in text.splitlines():
+                line = line.strip()
+                if line.startswith(("[", "{")):
+                    try:
+                        documents.append(json.loads(line))
+                    except (ValueError, RecursionError):
+                        continue
+    for document in documents:
+        if isinstance(document, dict) and isinstance(document.get("schema"), str) and document["schema"].startswith(TRANSLATION_SCHEMA_PREFIXES):
+            findings.add("localization_schema_json")
+        if any(isinstance(row.get("id"), str) and isinstance(row.get("target"), str) for row in _row_objects(document)):
+            findings.add("translation_rows_json")
+    if TABLE_LINE.search(text):
+        findings.add("translation_table_shape")
+    return findings
 
 
 def decode_views(data: bytes) -> List[str]:
@@ -208,7 +301,7 @@ def scan_zip_archive(
                 findings.append((member_rel, "casefold_archive_member_collision"))
                 continue
             seen_members[folded] = member_path.as_posix()
-            for code in sorted(scan_text(member_path.as_posix(), forbidden_terms)):
+            for code in sorted(scan_text(member_path.as_posix(), forbidden_terms) | translation_path_findings(member_path.as_posix())):
                 findings.append((member_rel, code))
             if info.flag_bits & 0x1:
                 findings.append((member_rel, "encrypted_archive_member_not_allowed"))
@@ -247,6 +340,7 @@ def scan_zip_archive(
                 codes: Set[str] = set()
                 for view in decode_views(member_data):
                     codes.update(scan_text(view, forbidden_terms))
+                codes.update(translation_content_findings(_normalized, member_data, zip_allowed=False))
                 for code in sorted(codes):
                     findings.append((member_rel, code))
     return findings
@@ -317,7 +411,7 @@ def scan(
                 findings.append((rel, "casefold_path_collision"))
             else:
                 seen_casefold_paths[folded_rel] = rel
-            for code in sorted(scan_text(rel, forbidden_terms)):
+            for code in sorted(scan_text(rel, forbidden_terms) | translation_path_findings(rel)):
                 findings.append((rel, code))
             parts_folded = [part.casefold() for part in relative_path.parts]
             name_folded = entry.name.casefold()
@@ -362,6 +456,7 @@ def scan(
             codes: Set[str] = set()
             for view in decode_views(data):
                 codes.update(scan_text(view, forbidden_terms))
+            codes.update(translation_content_findings(rel, data, zip_allowed=True))
             for code in sorted(codes):
                 findings.append((rel, code))
             if Path(entry.name).suffix.casefold() in ARCHIVE_SUFFIXES:

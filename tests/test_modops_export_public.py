@@ -342,6 +342,46 @@ class ExcludedFilesTests(unittest.TestCase):
                 self.assertEqual(sorted(imported_modules(ROOT / name) & excluded), [])
 
 
+class TranslatedOutputGateTests(unittest.TestCase):
+    """G4a T28 through the same loaded gate module the export uses: machine-translated output, queues, replies and containers never pass."""
+
+    def codes(self, files):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, data in files.items():
+                path = root.joinpath(*name.split("/"))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            return {code for _, code in gate.scan(root, ["private-owner", "private-repository"], 1 << 20)}
+
+    def test_each_spelling_of_a_translation_artifact_is_a_finding(self):
+        row = json.dumps({"id": "a" * 40, "target": "測試"}, ensure_ascii=False).encode("utf-8") + b"\n"
+        for label, files, code in (
+                ("translations path", {"x/Interface/Translations/A_english.txt": b"t"}, "translation_table_path"),
+                ("strings file", {"x/strings/a_english.dlstrings": b"t"}, "string_table_path"),
+                ("queue", {"queue.jsonl": row}, "translation_artifact_name"),
+                ("translated", {"translated.jsonl": row}, "translation_artifact_name"),
+                ("remaining", {"a.remaining.jsonl": row}, "translation_artifact_name"),
+                ("part", {"localize-part-002.jsonl": row}, "translation_artifact_name"),
+                ("renamed rows", {"docs/notes.txt": row}, "translation_rows_json"),
+                ("schema", {"a.json": b'{"schema": "modops.autopilot-localize-build.v1"}'}, "localization_schema_json"),
+                ("reply rows", {"docs/reply.json": b'[{"id": "a", "target": "b"}]'}, "translation_rows_json"),
+                ("bsa", {"docs/a.bsa": b"BSA\x00xxxx"}, "container_signature"),
+                ("zstd", {"docs/notes.dat": b"\x28\xb5\x2f\xfdxxxx"}, "container_signature"),
+                ("gz", {"docs/a.gz": b"\x1f\x8bxxxx"}, "container_signature"),
+                ("blob", {"docs/readme.txt": b"\x80\x81\x82\x83"}, "binary_not_allowlisted"),
+                ("renamed table", {"docs/guide.txt": "$Key\tHello\n".encode("utf-16")}, "translation_table_shape"),
+                ("dotted key", {"docs/dotted.txt": "$Mod.Title\t標題\n".encode("utf-8")}, "translation_table_shape"),
+                ("leading whitespace value", {"docs/lead.txt": "$Key\t  value\n".encode("utf-8")}, "translation_table_shape")):
+            with self.subTest(label):
+                self.assertIn(code, self.codes(files))
+
+    def test_an_ordinary_tree_has_none_of_these_findings(self):
+        found = self.codes({"README.md": b"# t\n", "docs/a.json": b'{"id": 1}', "tools/x.py": b"print(1)\n", "icon.png": b"\x89PNG\r\n\x1a\n\x00\x00"})
+        self.assertFalse(found & {"translation_table_path", "string_table_path", "translation_artifact_name", "translation_rows_json", "localization_schema_json",
+                                  "container_signature", "binary_not_allowlisted", "translation_table_shape"})
+
+
 class PrivacyGateTests(unittest.TestCase):
     def test_a_fresh_export_of_the_working_tree_passes_the_public_privacy_gate(self):
         """The gate on a real export (export_public.build over a temporary commit of this tree), not on a copy of its patterns.

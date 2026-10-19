@@ -315,6 +315,18 @@ class UnchangedCodeTests(unittest.TestCase):
         '    p.add_argument("--request", help="receipt-bound request for automated catalogue recomputation only")\n',
     )
 
+    # G4a (private-evidence/reviews/gap-slices-20261019, DESIGN-G4 r5 3.4, 7.3, 8; T31): the optional parser flags of the two localization commands that carry the autopilot's
+    # automated mode (the receipt-bound facts, sources and request, as audit-new-trial takes them) and the formal baseline the run bound; exactly these bytes. They are
+    # inside the loop that registers both commands, so each text occurs once in main(); undoing them retains the qualified main digest. The commands stay refused for an
+    # automated catalogue without --facts (tests/test_modops_autonomy_pipeline.py::NonAdmissibleTests).
+    ADDED_LOCALIZE_AUTOMATED = (
+        '        p.add_argument("--facts", help="receipt-bound facts bundle: the automated mode of the autopilot\'s localization stages only (G4a)")\n',
+        '        p.add_argument("--sources", help="read-only capture directory named by --facts: the automated mode of the autopilot\'s localization stages only (G4a)")\n',
+        '        p.add_argument("--request", help="receipt-bound request for the automated recomputation: the automated mode of the autopilot\'s localization stages only (G4a)")\n',
+        '        p.add_argument("--formal-baseline-path", help="the formal-save baseline the autopilot run bound (G4a); needs --formal-baseline-sha256, mutates no environment")\n',
+        '        p.add_argument("--formal-baseline-sha256", help="SHA256 of that baseline; a different file is refused (G4a)")\n',
+    )
+
     @classmethod
     def setUpClass(cls):
         text = Path(modops.__file__).read_text("utf-8")
@@ -343,7 +355,7 @@ class UnchangedCodeTests(unittest.TestCase):
         stripped = main.replace(self.ADDED_MAIN, "", 1).replace(self.ADDED_MAIN_2, "", 1)
         self.assertEqual(stripped.count(self.ADDED_RECORDS), 1)
         stripped = stripped.replace(self.ADDED_RECORDS, "", 1)
-        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_DEDICATED_INSTANCE + self.ADDED_ROUTE_STATE + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT:
+        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_DEDICATED_INSTANCE + self.ADDED_ROUTE_STATE + self.ADDED_LOCALIZE_AUTOMATED + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT:
             self.assertEqual(stripped.splitlines(keepends=True).count(declaration), 1)
             stripped = stripped.replace(declaration, "", 1)
         guard = '    p.set_defaults(func=cmd_plan_new_modlist, guard=new_plan_destinations)\n'
@@ -365,7 +377,7 @@ class UnchangedCodeTests(unittest.TestCase):
                          *((line, line.replace('diagnostic only', 'admission', 1)) for line in self.ADDED_AUTONOMY_INSPECT[:1]),
                          *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_AUTONOMY_INSPECT[1:]),
                          *((line, line + '    p.add_argument("--unbound-facts", action="store_true")\n') for line in self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT),
-                         *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_DEDICATED_INSTANCE + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_ROUTE_STATE),
+                         *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_DEDICATED_INSTANCE + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_ROUTE_STATE + self.ADDED_LOCALIZE_AUTOMATED),
                          ('guard=catalog_export_destinations', 'guard=plan_destinations'),
                          ('guard=new_plan_destinations', 'guard=plan_destinations'),
                          ('            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")\n', ""),

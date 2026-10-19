@@ -27,7 +27,7 @@ INTEGRITY = "MD5 identity check via Nexus; download transport not observed; not 
 # nexus_mcp's fileHash query supplies no field documentation establishing units.
 # Do not infer bytes from modFiles.sizeInBytes (a different field/type).
 NEXUS_FILE_SIZE_UNIT = None
-CODE = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf".split())
+CODE = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf gfx".split())  # gfx (G4a, r5 6.2 (1)): a Scaleform library is code like swf
 OWNER = "owner-supplied"  # source.community of an archive the user placed in the downloads folder (policy route owner_supplied)
 GITHUB_ID = r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}"
 NEXUS_ID = r"mod:[1-9][0-9]{0,9}"

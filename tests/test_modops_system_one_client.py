@@ -792,5 +792,44 @@ class ModuleRuleTests(unittest.TestCase):
         self.assertNotIn(b"\r", (ROOT / "tools" / "system_one_client.py").read_bytes())
 
 
+class ChatTextTests(unittest.TestCase):
+    """G4a: the one chat request shape of the free local translator."""
+
+    def setUp(self):
+        self.fake = FakeLlama().start()
+        self.addCleanup(self.fake.stop)
+        self.client = sc.SystemOneClient(url=self.fake.url)
+
+    def test_the_request_shape_and_the_parsed_reply(self):
+        reply = self.client.chat_text([{"role": "system", "content": "s"}, {"role": "user", "content": json.dumps([{"id": "a", "source": "Hello"}])}], max_tokens=300, timeout=5)
+        payload = self.fake.chat_requests[0]
+        self.assertEqual((payload["model"], payload["temperature"], payload["max_tokens"], payload["chat_template_kwargs"]), ("xor", 0, 300, {"enable_thinking": False}))
+        self.assertEqual((reply["finish_reason"], reply["reasoning_content"]), ("stop", ""))
+        self.assertIn("a", reply["content"])
+        self.assertEqual((reply["prompt_tokens"], reply["completion_tokens"]), (10, 5))
+
+    def test_bad_inputs_and_replies_are_typed_errors(self):
+        for messages, tokens, timeout in (([], 10, 5), ([{"role": "user", "content": ""}], 10, 5), ([{"role": "tool", "content": "x"}], 10, 5),
+                                          ([{"role": "user", "content": "x"}], 0, 5), ([{"role": "user", "content": "x"}], True, 5), ([{"role": "user", "content": "x"}], 10, 0),
+                                          ([{"role": "user", "content": "a\x00b"}], 10, 5)):
+            with self.subTest(messages=messages, tokens=tokens, timeout=timeout), self.assertRaises(sc.SystemOneError) as raised:
+                self.client.chat_text(messages, max_tokens=tokens, timeout=timeout)
+            self.assertEqual(raised.exception.code, "BAD_INPUT")
+        self.fake.chat = lambda payload, rows: (200, {"choices": []})
+        with self.assertRaises(sc.SystemOneError) as raised:
+            self.client.chat_text([{"role": "user", "content": "x"}], max_tokens=10, timeout=5)
+        self.assertEqual(raised.exception.code, "RESPONSE_FIELDS")
+        self.fake.chat = lambda payload, rows: (503, {"error": "x"})
+        with self.assertRaises(sc.SystemOneError) as raised:
+            self.client.chat_text([{"role": "user", "content": "x"}], max_tokens=10, timeout=5)
+        self.assertEqual((raised.exception.code, raised.exception.status), ("HTTP_STATUS", 503))
+
+    def test_the_chat_config_digest_binds_the_server_and_the_template(self):
+        one = sc.chat_config_sha256("m", "b", 1, {"a": 1})
+        self.assertNotEqual(one, sc.chat_config_sha256("m2", "b", 1, {"a": 1}))
+        self.assertNotEqual(one, sc.chat_config_sha256("m", "b", 1, {"a": 2}))
+        self.assertEqual(one, sc.chat_config_sha256("m", "b", 1, {"a": 1}))
+
+
 if __name__ == "__main__":
     unittest.main()

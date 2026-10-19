@@ -98,7 +98,7 @@ def toolkit_sibling(name):
     """Load only a named bundled sibling, even under embedded Python's isolated ._pth."""
     import importlib.util
     if name not in ("nexus_mcp", "trial_localization",
-                    "container_layer", "localization_binary", "localization_inline", "font_coverage", "trial_qa_native", "autonomy", "autonomy_supply", "autonomy_synth", "autopilot"):
+                    "container_layer", "localization_binary", "localization_inline", "font_coverage", "trial_qa_native", "autonomy", "autonomy_supply", "autonomy_synth", "autopilot", "system_one_client"):
         raise ValueError("unsupported toolkit sibling")
     path = Path(__file__).resolve().with_name(name + ".py")
     module_key = "_modops_bundled_" + name
@@ -19580,13 +19580,15 @@ def audit_destinations(args):
 def trial_localization_destinations(args):
     ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
                     ("report", "target_mo2", "receipt", "plan", "candidates", "out_root",
-                     "translation_rules", "font_selection", "queue_root", "translated") if (text := getattr(args, label, None))])
-    refuse_automated_inputs(args, ("candidates", "receipt"))
+                     "translation_rules", "font_selection", "queue_root", "translated", "facts", "sources", "request") if (text := getattr(args, label, None))])
+    if not getattr(args, "facts", None):  # G4a: only the receipt-bound automated mode (--facts) reads an automated catalogue here; without it the refusal stands
+        refuse_automated_inputs(args, ("candidates", "receipt"))
     toolkit_sibling("trial_localization").destinations(sys.modules[__name__], args)
 
 
 def cmd_trial_localization(args):
-    refuse_automated_inputs(args, ("candidates", "receipt"))
+    if not getattr(args, "facts", None):
+        refuse_automated_inputs(args, ("candidates", "receipt"))
     try:
         return toolkit_sibling("trial_localization").run(sys.modules[__name__], args)
     except (_AuditShape, _AuditChanged, OSError, ValueError, KeyError, TypeError, AttributeError, struct.error) as exc:
@@ -22164,6 +22166,11 @@ def main(argv=None):
                             "manifests and reports code-table membership of the corpus per selected alias. Export gives advisory SOURCE-text results, build "
                             "binds the exact accepted translated rows and must be given the same file. Never glyph shapes, rendering, the game's real font "
                             "selection, text-to-alias mapping or language acceptance; installs and changes no font")
+        p.add_argument("--facts", help="receipt-bound facts bundle: the automated mode of the autopilot's localization stages only (G4a)")
+        p.add_argument("--sources", help="read-only capture directory named by --facts: the automated mode of the autopilot's localization stages only (G4a)")
+        p.add_argument("--request", help="receipt-bound request for the automated recomputation: the automated mode of the autopilot's localization stages only (G4a)")
+        p.add_argument("--formal-baseline-path", help="the formal-save baseline the autopilot run bound (G4a); needs --formal-baseline-sha256, mutates no environment")
+        p.add_argument("--formal-baseline-sha256", help="SHA256 of that baseline; a different file is refused (G4a)")
         if name == "build-trial-localization":
             p.add_argument("--package", action="store_true", help="also create per-source private ZIPs and an unreviewed candidate catalogue; never activate")
             p.add_argument("--queue-root", required=True)

@@ -37,6 +37,9 @@ class FakeLlama:
         self.omit_evaluated = False
         self.always_tokenize_error = False
         self.count = lambda text: max(1, len(text) // 4)
+        self.header_log = []        # (path, lower-cased request headers) of every request
+        self.chat_requests = []     # the payload of every POST /v1/chat/completions (G4a: the free local translator)
+        self.chat = None            # callable(payload, rows) -> (status, body) replacing the default translating reply
         self.server = None
 
     # -- life cycle
@@ -58,7 +61,10 @@ class FakeLlama:
                 for name, value in extra:
                     self.send_header(name, value)
                 self.end_headers()
-                self.wfile.write(raw)
+                try:
+                    self.wfile.write(raw)
+                except OSError:
+                    pass   # the client gave up (a timeout or an oversize reply the test provoked on purpose)
 
             def do_GET(self):
                 self.route("GET", None)
@@ -69,6 +75,7 @@ class FakeLlama:
 
             def route(self, method, payload):
                 fake.requests.append((method, self.path, payload))
+                fake.header_log.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
                 if fake.hook is not None:
                     replaced = fake.hook(method, self.path, payload)
                     if replaced is not None:
@@ -83,6 +90,8 @@ class FakeLlama:
                     self.send(200, {"tokens": list(range(fake.count(payload["content"])))})
                 elif (method, self.path) == ("POST", "/completion"):
                     self.send(*fake.complete(payload))
+                elif (method, self.path) == ("POST", "/v1/chat/completions"):
+                    self.send(*fake.chat_reply(payload))
                 else:
                     self.send(404, {"error": {"code": 404, "message": "not found"}})
 
@@ -145,3 +154,16 @@ class FakeLlama:
         if not self.omit_evaluated:
             reply["tokens_evaluated"] = evaluated
         return 200, reply
+
+    def chat_reply(self, payload):
+        """The default translator: every {id, source} row answers {id, target: <zh-TW marker> + source}; `self.chat` replaces the whole reply."""
+        self.chat_requests.append(payload)
+        try:
+            rows = json.loads(payload["messages"][-1]["content"])
+        except (ValueError, KeyError, IndexError, TypeError):
+            rows = []
+        if self.chat is not None:
+            return self.chat(payload, rows)
+        content = json.dumps([{"id": row["id"], "target": "測試" + row["source"]} for row in rows], ensure_ascii=False)
+        return 200, {"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}],
+                     "usage": {"prompt_tokens": 10 * len(rows), "completion_tokens": 5 * len(rows)}}

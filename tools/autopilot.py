@@ -3254,7 +3254,7 @@ def planning_outcome(artifacts, result_rel):
     return autopilot_outcome(artifacts, result_rel)["document"]
 
 
-def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=None, expected_install=None, launch_follows=False):
+def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=None, expected_install=None, launch_follows=False, localize_follows=False):
     """Closed command table. A classifier label alone never admits a table row.
 
     Exit 1/FAIL is normally unlisted/HARD_STOP; only the exact TOOLS_RUNNING and
@@ -3368,7 +3368,11 @@ def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=
                 again = autonomy.classify(autonomy.Outcome(stage, TERMINAL_EXITS[terminal], sorted(causal)[0] if causal else codes[0] if codes else None, (), facts))
                 detail.update(exit=TERMINAL_EXITS[terminal], classification={"kind": again.kind, "reason": again.reason})
             detail["launch_gate"] = launch_gate
-    if stage == "audit" and launch_follows and terminal is None:  # A-3 and A-4: a non-terminal row that names the audit
+    localized = (stage == "audit" and localize_follows and not launch_follows
+                 and terminal in ("TRIAL_INSTALLED_AUDITED", "TRIAL_INSTALLED_AUDIT_INCOMPLETE"))
+    if localized:  # G4a: the localization stages follow; this row is not terminal and names the audit, and localize-close carries the terminal
+        code, terminal = terminal, None
+    elif stage == "audit" and launch_follows and terminal is None:  # A-3 and A-4: a non-terminal row that names the audit
         code = "TRIAL_INSTALLED_AUDITED" if detail["launch_gate"]["verdict"] == "LAUNCHABLE_PASS" else "TRIAL_INSTALLED_AUDIT_INCOMPLETE"
     else:
         code = terminal or ("INSTALL_ALREADY_COMPLETE" if stage in ("install", "install-probe") and "INSTALL_ALREADY_COMPLETE" in codes
@@ -3805,6 +3809,7 @@ class TrialStages:
         self.paths["candidates"] = f"{parent}/catalogue.json"
         self.sources = f"{parent}/sources"
         self.trial, self.install_exit_five = trial, False
+        self.localize_follows = False  # G4a: set by the driver when the localization stages may follow the audit (personal use admitted, not a launch run)
         self.game, self.my_games, self.ini_seed_rel, self.launch_follows = game, my_games, None, False  # launch_follows: set by the driver of a run that asked for an observed launch (Table A)
         self.plan, self.catalogue, self.rows = self.recheck()
         plan_sha = digest(artifacts.read(plan_rel))
@@ -3874,7 +3879,8 @@ class TrialStages:
             raise
         try:
             out = autopilot_outcome(self.a, result, owner_active=self.owner_active,
-                                    expected_install=self.install if installed else None, launch_follows=self.launch_follows)
+                                    expected_install=self.install if installed else None, launch_follows=self.launch_follows,
+                                    localize_follows=self.localize_follows)
             if validate is not None:
                 try:
                     validate(out)
@@ -4095,7 +4101,10 @@ INTERNAL_CODES = {"ownership": "OWNERSHIP_COMPLETE", "preflight": "PREFLIGHT_COM
                   "quarantine": "QUARANTINE_COMPLETE", "gate": "GATE_COMPLETE", "facts": "FACTS_COMPLETE",
                   "synthesize": "SYNTHESIS_COMPLETE", "resolve": "RESOLUTION_COMPLETE",
                   # S5a-4b: the observed-launch stages (only a run that asked for a launch, run schema v3, ever reaches them)
-                  "runtime-prepare": "RUNTIME_PREPARED", "runtime": "LAUNCH_RECORDED", "runtime-feedback": "FEEDBACK_ASSESSED"}
+                  "runtime-prepare": "RUNTIME_PREPARED", "runtime": "LAUNCH_RECORDED", "runtime-feedback": "FEEDBACK_ASSESSED",
+                  # G4a (DESIGN-G4 r5 4.1): exactly these four localization stages; COMMANDS is not extended (the commands run inside the adapter)
+                  "localize-queue": "LOCALIZE_QUEUED", "localize-translate": "LOCALIZE_TRANSLATED", "localize-build": "LOCALIZE_BUILT", "localize-close": "LOCALIZE_CLOSED"}
+LOCALIZE_STAGES = ("localize-queue", "localize-translate", "localize-build", "localize-close")
 RUN_STAGES = frozenset(COMMANDS) | frozenset(INTERNAL_CODES) | {"quarantine", "resolve", "report", "guard"}
 TERMINAL_EXITS = {"HARD_STOP": 1, "FAIL": 1, "ROLLBACK_FAILED": 5, "DEFER": 4,
                   "TRIAL_INSTALLED_AUDITED": 0, **dict.fromkeys(("TRIAL_INSTALLED_AUDIT_INCOMPLETE", "AUDIT_FINDINGS",
@@ -4268,10 +4277,16 @@ def internal_outcome(artifacts, stage, evidence_rel, run_schema=None):
             runtime_outcome_check(artifacts, doc, evidence_rel)
         elif stage == "runtime-feedback":
             merged = runtime_feedback_check(artifacts, doc, evidence_rel)  # raises the Stop of every merged row but the one terminal below
+        elif stage in LOCALIZE_STAGES:
+            localize_terminal = localize_evidence_check(artifacts, stage, doc, evidence_rel)
     except (ValueError, TypeError, KeyError, IndexError, api.ModopsError):
         raise Stop("AUTOPILOT_EVIDENCE_INVALID") from None
     autonomy = api.toolkit_sibling("autonomy")
     code = INTERNAL_CODES[stage]
+    if stage == "localize-close":  # the close row carries the audit's terminal: the run ends exactly as it would have without localization
+        verdict = autonomy.classify(autonomy.Outcome(stage, TERMINAL_EXITS[localize_terminal], localize_terminal, (), frozenset()))
+        return {"stage": stage, "exit": TERMINAL_EXITS[localize_terminal], "code": localize_terminal, "terminal": localize_terminal, "report_sha256": digest(raw),
+                "classification": {"kind": verdict.kind, "reason": verdict.reason}, "document": doc}
     if stage == "runtime-feedback":  # the one terminal that is not a failure: the observation stayed clean (exit 3, never a PASS)
         verdict = autonomy.classify(autonomy.Outcome(stage, 3, merged["code"], (), frozenset()))
         return {"stage": stage, "exit": 3, "code": merged["code"], "terminal": merged["terminal"], "report_sha256": digest(raw),
@@ -4375,6 +4390,7 @@ class RunJournal:
         self.root, self.caps, self._check = root.resolve(), copy.deepcopy(caps), check
         self._head, self._broken, self._deadline = None, False, None
         self.guard = None  # S5a-4b: the PostLaunchGuard while post-launch guard mode is on (ASTRA-7)
+        self.localize_follows = False  # G4a: the driver sets it when the localization stages may follow the audit row
         self._ownership = ownership
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         self.state = {"schema": RUN_SCHEMA, "policy_sha256": snapshot["policy_sha256"],
@@ -4867,7 +4883,7 @@ class RunJournal:
             if not isinstance(evidence, str) or not evidence.startswith(prefix + "/"):
                 raise Stop("AUTOPILOT_EVIDENCE_INVALID")
             out = (autopilot_outcome(self.artifacts, evidence, owner_active=owner_active, expected_install=expected_install,
-                                     launch_follows=self.state["schema"] == RUN_SCHEMA_V3)
+                                     launch_follows=self.state["schema"] == RUN_SCHEMA_V3, localize_follows=self.localize_follows)
                    if stage in COMMANDS else internal_outcome(self.artifacts, stage, evidence, self.state["schema"]))
             if out["stage"] != stage:
                 raise Stop("AUTOPILOT_EVIDENCE_INVALID")
@@ -5016,6 +5032,11 @@ class TerminalReport:
                 collect_gaps(rep.get("audit", {}))
                 gaps.update(row["code"] for row in rep["human_actions"])
                 audit_codes = sorted({row["code"] for row in rep["human_actions"]} & AUDIT_INCOMPLETE_CODES)
+            elif LOCALIZE_CLOSE_RE.fullmatch(rel):  # G4a: the localization result as gaps; a run without localization has no such file and its report is unchanged
+                doc = _decode(store.read(rel))
+                if localize_document_problem("localize-close", doc) is not None:
+                    raise Stop("AUTOPILOT_REPORT_INVALID")
+                gaps.update(doc["gaps"])
             elif v3 and RUNTIME_EVIDENCE_RE.fullmatch(rel):
                 evidence[RUNTIME_EVIDENCE_NAMES[RUNTIME_EVIDENCE_RE.fullmatch(rel)[1]]] = cls.runtime_reference(store, rel, record)
         for key in [k for k in archives if k[:2] in owner_taken and k[2] in ("NOT_FOUND", "AMBIGUOUS")]:
@@ -5188,14 +5209,16 @@ class RunClosure:
     # The recorded terminals over which a closure owner DEFER is HARD_STOP RUNTIME_CLOSURE_UNOBSERVED (C-4, OQ7): the closure's final observation of a launch that did not fail
     # was not made. A recorded AUTONOMY_DISABLED or TOOL_MISSING row launched nothing (the stage ended before the marker), so a DEFER stays a DEFER there.
     C4_RECORDED = ("TRIAL_CODE_SIGNALS_ONLY", "DEFER", "STOPPED", "CAP_REACHED")
+    localize_busy = False  # G4a (r5 5.6): set per closure by finish; the class default keeps every closure built without it exactly as before
 
     def __init__(self, owned):
         self.o, self.j = owned, owned.j
         self.path, self.head = owned.p.run / self.NAME, None
         self.doc, self.launched, self.recorded = None, False, None  # launched, recorded: the journal context of Table C and the journal's last row, set by finish (S5a-4c)
+        self.localize_busy = False  # G4a (r5 5.6): the journal's localize-close row says GAME_RUNNING and nothing was launched; set by finish
 
     @staticmethod
-    def outcome(previous, error=None, *, completion=False, launched=False, recorded=None, driver=False):
+    def outcome(previous, error=None, *, completion=False, launched=False, recorded=None, driver=False, localize_busy=False):
         """The closure's result over a recorded one. `launched` is the journal context of Table C (S5a-4c, runtime_launched: a runtime row exists), `recorded` the journal's last
         row when `previous` is already a provisional closure result (default: `previous` is the recorded row), `driver` marks the error of the driver's own refusal that finish
         passes in. A recorded HARD_STOP, safety fact or ROLLBACK_FAILED is preserved whatever the closure observes about owner activity, STOP or the deadline (C-2, C-3, C-3b:
@@ -5217,6 +5240,10 @@ class RunClosure:
         recorded = previous if recorded is None else recorded
         if (launched and not driver and stop.terminal == "DEFER" and stop.code == "NO_OBSERVATION_OWNER_ACTIVE" and recorded["terminal"] in RunClosure.C4_RECORDED):
             stop = Stop("RUNTIME_CLOSURE_UNOBSERVED")  # C-4: the final observation of a launched run was not made; HARD_STOP, never a retryable DEFER
+        if (localize_busy and not launched and not driver and stop.terminal == "DEFER" and stop.code == "NO_OBSERVATION_OWNER_ACTIVE"):
+            # G4a (r5 5.6): the owner-activity boundary is not weakened (the closure still sees the owner and reports DEFER, exit 4), but the code is the non-retryable
+            # LOCALIZE_OWNER_ACTIVE, so the launcher starts no retry that re-queues the translation. Switching to the retryable code is this one line.
+            stop = Stop(LOCALIZE_OWNER_ACTIVE, "DEFER", 4)
         if (stop.code, stop.terminal, stop.exit_code) == (result["code"], result["terminal"], result["exit"]):
             return result  # the already-classified driver refusal is not a new closure outcome
         safety = frozenset({SAFETY_FACTS[stop.code]}) if stop.code in SAFETY_FACTS else frozenset()
@@ -5239,7 +5266,7 @@ class RunClosure:
             return result  # C-5, section 4.6: CAP_REACHED over STOPPED over DEFER
         allowed = (stop.terminal in FINAL_FAILURES or stop.code == stop.terminal and stop.terminal in
                    ("STOPPED", "CAP_REACHED", "TOOL_MISSING")
-                   or stop.terminal == "DEFER" and (stop.code == "NO_OBSERVATION_OWNER_ACTIVE" or stop.code in RUNTIME_DEFER_CODES))
+                   or stop.terminal == "DEFER" and (stop.code in ("NO_OBSERVATION_OWNER_ACTIVE", LOCALIZE_OWNER_ACTIVE) or stop.code in RUNTIME_DEFER_CODES))
         if safety or not allowed or TERMINAL_EXITS.get(stop.terminal) != stop.exit_code:
             stop = Stop("AUTOPILOT_SAFETY_FACT" if safety else "AUTOPILOT_CLOSE_EXCEPTION")
         autonomy = api.toolkit_sibling("autonomy")
@@ -5380,7 +5407,7 @@ class RunClosure:
                     if (result["classification"] != {"kind": verdict.kind, "reason": verdict.reason}
                             or not (result["terminal"] in FINAL_FAILURES or result["code"] == result["terminal"] and
                                     result["terminal"] in ("STOPPED", "CAP_REACHED", "TOOL_MISSING")
-                                    or result["terminal"] == "DEFER" and (result["code"] == "NO_OBSERVATION_OWNER_ACTIVE" or result["code"] in RUNTIME_DEFER_CODES))
+                                    or result["terminal"] == "DEFER" and (result["code"] in ("NO_OBSERVATION_OWNER_ACTIVE", LOCALIZE_OWNER_ACTIVE) or result["code"] in RUNTIME_DEFER_CODES))
                             or result["code"] == "AUTOPILOT_SAFETY_FACT" and not facts):
                         raise ValueError("unlisted closure outcome")
                 prior = result
@@ -5506,21 +5533,21 @@ class RunClosure:
             stop = Stop("AUTOPILOT_CLOSE_INVALID")
         elif self.launched and result["terminal"] not in FINAL_FAILURES and api.launch_restore_pending(self.o.p.target):
             stop = Stop("AUTOPILOT_LAUNCH_RESTORE_PENDING")
-        return result if stop is None else self.outcome(result, stop, launched=self.launched)
+        return result if stop is None else self.outcome(result, stop, launched=self.launched, localize_busy=getattr(self, "localize_busy", False))
 
     def boundary_result(self, result, *, observe=False):
         # These two are the closure's own observations: only their Stops can be converted by C-4, judged on the recorded row (self.recorded), not on `result`.
         try:
             self.o.boundary()
         except Exception as exc:
-            result = self.outcome(result, exc, launched=self.launched, recorded=self.recorded)
+            result = self.outcome(result, exc, launched=self.launched, localize_busy=getattr(self, "localize_busy", False), recorded=self.recorded)
         # One closure observation, after target release, also covers interference
         # during release. It runs even after a cooperative STOP/activity refusal.
         if observe:
             try:
                 self.observe_target()
             except Exception as exc:
-                result = self.outcome(result, exc, launched=self.launched, recorded=self.recorded)
+                result = self.outcome(result, exc, launched=self.launched, localize_busy=getattr(self, "localize_busy", False), recorded=self.recorded)
         return result
 
     def finish(self, *, error=None):
@@ -5539,10 +5566,11 @@ class RunClosure:
         if o.reporting:
             self.doc["reports"] = None
         self.launched, self.recorded = runtime_launched(inspected), inspected["outcomes"][-1]
-        result = self.outcome(self.recorded, error, launched=self.launched, driver=True)  # `error` is the driver's own refusal: C-4 converts only what the closure observes
+        self.localize_busy = localize_game_running(inspected, j.artifacts)
+        result = self.outcome(self.recorded, error, launched=self.launched, localize_busy=getattr(self, "localize_busy", False), driver=True)  # `error` is the driver's own refusal: C-4 converts only what the closure observes
         result = self.launch_checks(inspected, result)
         protection, failed = self.protection()
-        result = self.outcome(result, failed, completion=True, launched=self.launched)
+        result = self.outcome(result, failed, completion=True, launched=self.launched, localize_busy=getattr(self, "localize_busy", False))
         o.closure_result, o.closure_protection = result, copy.deepcopy(protection)
         try:
             # STOP/activity/byte checks can change a provisional audit result,
@@ -5555,7 +5583,7 @@ class RunClosure:
                 o.lease.release()
             self.publish("TARGET_RELEASED", result, protection)
             protection, failed = self.protection()  # include interference during release
-            result = self.outcome(result, failed, completion=True, launched=self.launched)
+            result = self.outcome(result, failed, completion=True, launched=self.launched, localize_busy=getattr(self, "localize_busy", False))
             o.closure_result, o.closure_protection = result, copy.deepcopy(protection)
             result = self.boundary_result(result, observe=True)
             o.closure_result = result
@@ -5573,9 +5601,9 @@ class RunClosure:
         except Exception as exc:
             # If ownership is gone or journal bytes drifted, even failure writes
             # are prohibited. Preserve the incomplete intent for inspection.
-            o.closure_result = self.outcome(result, exc, launched=self.launched)
+            o.closure_result = self.outcome(result, exc, launched=self.launched, localize_busy=getattr(self, "localize_busy", False))
             o.run_lease.verify()
-            result = self.outcome(o.closure_result, Stop("AUTOPILOT_RELEASE_FAILED"), launched=self.launched)
+            result = self.outcome(o.closure_result, Stop("AUTOPILOT_RELEASE_FAILED"), launched=self.launched, localize_busy=getattr(self, "localize_busy", False))
             self.publish("FAILED", result, protection)
             raise exc
         result = self.inspect(j.root, o.p.snapshot, o.p.policy, o.p.inputs)
@@ -5653,7 +5681,7 @@ class ResumeInspection:
 SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset({
     "HARD_STOP_INTERRUPTED", "FORMAL_BASELINE_INVALID", "FORMAL_BASELINE_SOURCE_MISMATCH", "ARCHIVE_CHANGED",
     "POLICY_ATTEMPTS_TOO_LOW", "LOOKUP_FAILED", "NO_OBSERVATION_OWNER_ACTIVE", "STAGE_DEFER", "TOOLS_RUNNING",
-    "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED"}) | frozenset(TABLE_P.values()) | RUNTIME_CODES | RUNTIME_DEFER_CODES | frozenset("AUTOPILOT_" + name for name in (
+    "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "LOCALIZE_OWNER_ACTIVE", "FORMAL_BASELINE_MISMATCH"}) | frozenset(TABLE_P.values()) | RUNTIME_CODES | RUNTIME_DEFER_CODES | frozenset("AUTOPILOT_" + name for name in (
     "ACCOUNTING_INVALID ACTIVITY_UNKNOWN ARGS_CONFLICT ARTIFACT_MISSING BASE_PLUGINS_UNKNOWN CLOSE_CHANGED CLOSE_EXCEPTION "
     "CLOSE_INCOMPLETE CLOSE_INVALID CLOSE_UNCONFIGURED COMMAND_EXIT_INVALID COMMAND_INVALID COMMAND_OUTPUT_LIMIT "
     "EVIDENCE_INVALID FACTS_INVALID FILE_CHANGED FILE_UNSAFE FINAL GAME_UNKNOWN GATE_INVALID GUARD_MISSING "
@@ -5939,6 +5967,15 @@ class OwnedSession:
         self.reporting = reporting
         self.durable_close, self.result, self._closure_started = durable_close, None, False
         self.p = DownloadsPreflight.inspect(run, downloads, target, trial, runtime, series_spent=series_spent, runtime_request=runtime_request)
+        # G4a (r5 5.1, 8): admitted at run start and not a launch run: the localization stages may follow, and the model environment is scrubbed once, here.
+        self.localize, self.scrubbed = False, {}
+        if runtime_request is None:
+            self.localize = api.toolkit_sibling("autonomy").personal_use_admitted(self.p.snapshot, *self.p.policy)
+            if self.localize:
+                # r5 7.1: translated text is written into the run folder, so the run folder may not lie in a Git tree or the checkout
+                if api.toolkit_sibling("trial_localization").git_tree_problem(self.p.run) is not None:
+                    raise Stop("AUTOPILOT_ROOT_OVERLAP")
+                self.scrubbed = scrub_model_environment()
         self.run_lease = RunOwnership(self.p)
         self.j, self.lease, self.preflight_rel, self.ownership_rel = None, None, None, None
         self.started, self.closed = False, False
@@ -6033,6 +6070,9 @@ class OwnedSession:
 
     def bindings(self):
         if self.guard is not None:  # post-launch: the launch rewrote the instance; the policy, consent and plugin-slot bindings were checked before the marker
+            recheck = getattr(self.guard, "bindings", None)  # G4a: the localization guard re-runs the policy and consent comparison of r5 3.3 here
+            if recheck is not None:
+                recheck()
             return
         autonomy = api.toolkit_sibling("autonomy")
         if (autonomy.load_policy(self.p.toolkit / autonomy.POLICY_PATH)[0] != self.p.policy[0]
@@ -6068,6 +6108,13 @@ class OwnedSession:
         if self.guard is not None or self.j is None:
             raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
         self.guard = self.j.guard = PostLaunchGuard(self, root, marker)
+        return self.guard
+
+    def enter_localize_guard(self):
+        """G4a (r5 5.4): the localization stages run under a LocalizeGuard in BOTH slots, so none of the owner-activity DEFER sites is reached; the adapter observes the game itself."""
+        if self.guard is not None or self.j is None:
+            raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
+        self.guard = self.j.guard = LocalizeGuard(self)
         return self.guard
 
     def leave_guard(self):
@@ -6129,6 +6176,8 @@ class OwnedSession:
             self.closed = True
         finally:
             self.release_runtime()
+            restore_model_environment(self.scrubbed)
+            self.scrubbed = {}
 
     def __exit__(self, kind, value, tb):
         if kind is not None and not issubclass(kind, Exception):
@@ -6165,6 +6214,7 @@ class DownloadsDriver:
         self.native, self.producer_script = native, producer_script  # S5a-4b test seams: the native session module, and the script a test substitutes for the producer
 
     runtime_gate = None  # set by ObservedRuntime: the authorization check the wrapper of a runtime stage runs before the bindings
+    localize_gate = None  # G4a: set by LocalizeStages: the fresh personal-use check (r5 3.3) the wrapper of a localization stage runs first
 
     def stage(self, name, operation, *, inputs=(), validate=None, expected_install=None):
         if self.bootstrap is not None:
@@ -6174,6 +6224,8 @@ class DownloadsDriver:
             nonlocal evidence
             if name in RUNTIME_GATED and self.runtime_gate is not None:
                 self.runtime_gate()  # a policy or consent change before the marker is AUTONOMY_DISABLED (DG2), not the generic bindings mismatch
+            if name in LOCALIZE_STAGES and self.localize_gate is not None:
+                self.localize_gate()  # G4a: a change of the personal-use admission, the policy or the consent is AUTONOMY_DISABLED before the stage runs
             if self.bootstrap is not None:
                 self.bootstrap.boundary()
             evidence = operation(prefix)
@@ -6342,6 +6394,8 @@ class DownloadsDriver:
                                 self.policy, before_mutation=self.before_mutation, owner_active=self.owner_active,
                                 game=self.game_data.parent)
             trial.launch_follows = launch
+            if self.localize_possible(doc):  # G4a: the localization stages may follow a clean or incomplete audit (r5 4.1)
+                trial.localize_follows = j.localize_follows = True
         self.stage("plan", plan, inputs=[hardware_rel, resolution_rel, *plan_inputs], validate=selected)
         bound_inputs = [*trial.paths.values(), *[trial.sources + "/" + s["file"] for s in plan_sources]]
         _, acquired = self.stage("acquire", lambda prefix: trial.acquire(prefix, main=self.main)["outcome"], inputs=bound_inputs)
@@ -6364,7 +6418,784 @@ class DownloadsDriver:
         if launch and audited["terminal"] is None:  # A-3 / A-4: launchable, so the run goes on
             final = ObservedRuntime(self, trial, audited, audited_rel, receipt_rel).run()
             return dict(done, terminal=final["terminal"], exit=TERMINAL_EXITS[final["terminal"]])
+        if j.localize_follows and audited["terminal"] is None:  # G4a: the audit row named the audit and went on; localize-close carries its terminal
+            final = LocalizeStages(self, trial, audited, receipt_rel).run()
+            return dict(done, terminal=final["terminal"], exit=TERMINAL_EXITS[final["terminal"]])
         return dict(done, terminal=audited["terminal"], exit=TERMINAL_EXITS[audited["terminal"]])
+
+    def localize_possible(self, plan):
+        """r5 4.1: personal use admitted at run start and still now (the same policy and consent), not a launch run, run schema not v3, and at least one planned item."""
+        o = self.bootstrap
+        if (o is None or not getattr(o, "localize", False) or self.j.state["schema"] == RUN_SCHEMA_V3 or self.localize_gate_problem(o) is not None):
+            return False
+        return bool(plan.get("acquisition"))
+
+    @staticmethod
+    def localize_gate_problem(o):
+        """None while the fresh status still admits the personal-use translation for this exact run; else the reason (the stage wrapper turns it into AUTONOMY_DISABLED)."""
+        autonomy = api.toolkit_sibling("autonomy")
+        try:
+            snapshot = autonomy.status()
+            raw, policy = autonomy.load_policy(o.p.toolkit / autonomy.POLICY_PATH)
+        except (autonomy.AutonomyPolicyError, OSError, ValueError, KeyError, TypeError):
+            return "STATUS_UNREADABLE"
+        if not autonomy.personal_use_admitted(snapshot, raw, policy):
+            state = snapshot.get("code_paths", {}).get("localization_admission", {}) if isinstance(snapshot, dict) else {}
+            return str(state.get("reason", "NOT_ADMITTED")) if isinstance(state, dict) and state.get("honoured") is not True else "NOT_ADMITTED"
+        if snapshot.get("policy_sha256") != o.j.state["policy_sha256"] or snapshot.get("consent_sha256") != o.j.state["consent_sha256"]:
+            return "POLICY_OR_CONSENT_CHANGED"
+        return None
+
+
+# ---------------------------------------------------------------- G4a: zh-TW localization in the automatic run (DESIGN-G4 r5; build only, nothing is installed)
+# Four internal stages follow a clean or incomplete audit of a run that is not a launch run, only while the owner's personal-use clause is admitted
+# (autonomy.personal_use_admitted): localize-queue, localize-translate (one per table), localize-build and localize-close. The text is made only by the owner's
+# loopback sidecar; the isolated artifact is labelled QUALITY_UNVERIFIED, nothing reaches the trial, and the run ends exactly as it would have without localization.
+LOCALIZE_OWNER_ACTIVE = "LOCALIZE_OWNER_ACTIVE"  # r5 5.6: the closure code of a game still running; non-retryable. Switching to the plain retryable code is the line in RunClosure.outcome.
+LOCALIZE_SCHEMAS = {stage: "modops.autopilot-localize-" + stage.split("-", 1)[1] + ".v1" for stage in LOCALIZE_STAGES}
+LOCALIZE_REASONS = frozenset({"QUEUE_EMPTY", "RULES_UNAVAILABLE", "SIDECAR_UNAVAILABLE", "SIDECAR_IDENTITY", "SIDECAR_LOST", "SERVER_CHANGED", "GAME_RUNNING",
+                              "TIME_CAP", "FONT_SELECTION_MISSING", "FONT_NOT_QUALIFIED", "FORMAL_BASELINE_UNCONFIGURED", "TRANSLATION_INCOMPLETE", "BUILD_REFUSED"})
+LOCALIZE_STATES = {"localize-queue": ("QUEUED", "NOT_ADMITTED"), "localize-translate": ("TRANSLATED", "NOT_ADMITTED"), "localize-build": ("BUILT", "NOT_ADMITTED"),
+                   "localize-close": ("BUILT_NOT_INSTALLED", "NOT_ADMITTED", "NOT_APPLICABLE")}   # ADMITTED is reserved for G4b
+LOCALIZE_KEYS = {
+    "localize-queue": ("schema", "state", "reason", "basis", "queue_sha256", "rows", "files", "rules_sha256", "font_selection_sha256", "policy_sha256",
+                       "consent_sha256", "amendment_section_sha256", "flag", "sidecar", "models_stat_sha256", "queue", "manifest", "tables", "gaps"),
+    "localize-translate": ("schema", "state", "reason", "table", "file", "rows", "validated", "remaining", "requests", "seconds", "prompt_tokens",
+                           "completion_tokens", "part", "part_sha256"),
+    "localize-build": ("schema", "state", "reason", "label", "files", "manifest_sha256", "font"),
+    "localize-close": ("schema", "state", "reason", "audit_terminal", "gaps")}
+LOCALIZE_SIDECAR_KEYS = ("url", "model_path", "build_info", "n_ctx", "weights_sha256", "chat_config_sha256")
+# Every HARD_STOP code a localization stage can raise itself; each must be a listed summary code (a code outside SUMMARY_CODES leaves the run without a summary).
+LOCALIZE_HARD_STOP_CODES = frozenset({"FORMAL_BASELINE_MISMATCH", "AUTOPILOT_OUTCOME_UNLISTED", "AUTOPILOT_EVIDENCE_INVALID", "AUTOPILOT_REPORT_STACK_CHANGED",
+                                      "AUTOPILOT_COMMAND_EXIT_INVALID", "AUTOPILOT_REPORT_MISSING", "AUTOPILOT_UNLISTED_FILE", "AUTOPILOT_COMMAND_OUTPUT_LIMIT",
+                                      "AUTOPILOT_FILE_CHANGED", "AUTOPILOT_GUARD_MISSING", "AUTOPILOT_INTENT_AMBIGUOUS", "AUTOPILOT_RUN_CHANGED", "AUTOPILOT_ROOT_OVERLAP",
+                                      "AUTOPILOT_REPORT_INVALID"})
+LOCALIZE_REQUEST_SECONDS = 300      # per request (r5 5.5)
+LOCALIZE_TOKEN_CAP = 4096           # the output budget of one request, and the bound the batches are sized to
+LOCALIZE_TOKENS_PER_ROW = 64        # the id, the JSON wrapper and the separators of one answered row
+LOCALIZE_TOKENS_PER_CHAR = 2        # an upper estimate of the zh-TW output tokens for one source character
+LOCALIZE_TOKEN_BASE = 256
+LOCALIZE_MARGIN_SECONDS = 120       # the stage deadline must keep this much beyond one request
+LOCALIZE_RUN_SECONDS = 4 * 3600     # the run-level cap, summed from the listed translate evidence
+LOCALIZE_BATCH_ROWS = 20
+LOCALIZE_BATCH_CHARS = 8000
+LOCALIZE_TRANSLATE_RE = re.compile(r"stages/[0-9]{5}-localize-translate/localize-translate\.json")
+LOCALIZE_CLOSE_RE = re.compile(r"stages/[0-9]{5}-localize-close/localize-close\.json")
+LOCALIZE_MODEL_ENV = ("MODOPS_SYSTEM_ONE_URL", "MODOPS_SYSTEM_ONE_DIR")
+
+
+def model_environment_names(environ=None):
+    environ = os.environ if environ is None else environ
+    return sorted(name for name in environ if name.upper().startswith("MODOPS_LLM_") or name.upper() in LOCALIZE_MODEL_ENV)
+
+
+def scrub_model_environment():
+    """r5 5.1: no model configuration may reach a localization stage. Removes MODOPS_LLM_* and the System-One URL and folder variables and sets
+    MODOPS_NO_MODEL_CONFIG=1 (MODOPS_LOCAL_SETTINGS stays: it is the launcher's route to the sidecar). Returns the previous values for restore_model_environment."""
+    previous = {name: os.environ.get(name) for name in [*model_environment_names(), "MODOPS_NO_MODEL_CONFIG"]}
+    for name in model_environment_names():
+        del os.environ[name]
+    os.environ["MODOPS_NO_MODEL_CONFIG"] = "1"
+    return previous
+
+
+def restore_model_environment(previous):
+    for name, value in previous.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
+def localize_document_problem(stage, doc):
+    """None when `doc` is a well-formed evidence document of `stage` (closed keys, enums, hex digests, bounded lists); else a short reason."""
+    if not isinstance(doc, dict) or set(doc) != set(LOCALIZE_KEYS[stage]) or doc.get("schema") != LOCALIZE_SCHEMAS[stage]:
+        return "keys"
+    hexed = lambda v: isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) is not None
+    maybe_hex = lambda v: v is None or hexed(v)
+    if doc["state"] not in LOCALIZE_STATES[stage]:
+        return "state"
+    if (doc["state"] == "NOT_ADMITTED") != (doc["reason"] in LOCALIZE_REASONS) or doc["state"] != "NOT_ADMITTED" and doc["reason"] is not None and stage != "localize-close":
+        return "reason"
+    if stage == "localize-queue":
+        sidecar = doc["sidecar"]
+        if (doc["basis"] != "OWNER_PERSONAL_USE" or doc["flag"] is not True or not all(maybe_hex(doc[k]) for k in (
+                "queue_sha256", "rules_sha256", "font_selection_sha256", "policy_sha256", "consent_sha256", "amendment_section_sha256", "models_stat_sha256"))
+                or type(doc["rows"]) is not int or not 0 <= doc["rows"] <= 10000 or type(doc["files"]) is not int or doc["files"] < 0
+                or not (sidecar is None or isinstance(sidecar, dict) and set(sidecar) == set(LOCALIZE_SIDECAR_KEYS))
+                or not (doc["queue"] is None or isinstance(doc["queue"], str)) or not (doc["manifest"] is None or isinstance(doc["manifest"], str))
+                or not isinstance(doc["tables"], list) or len(doc["tables"]) > 256
+                or any(not isinstance(t, dict) or set(t) != {"file", "rows"} or not isinstance(t["file"], str) or type(t["rows"]) is not int or t["rows"] < 1
+                       for t in doc["tables"])
+                or doc["state"] == "QUEUED" and sum(t["rows"] for t in doc["tables"]) != doc["rows"]):
+            return "queue"
+        if doc["state"] == "QUEUED" and (not doc["tables"] or doc["queue"] is None or doc["manifest"] is None or sidecar is None or not all(
+                hexed(doc[k]) for k in ("queue_sha256", "rules_sha256", "font_selection_sha256", "policy_sha256", "consent_sha256", "amendment_section_sha256"))):
+            return "queued"
+    elif stage == "localize-translate":
+        if (type(doc["table"]) is not int or doc["table"] < 1 or not isinstance(doc["file"], str) or type(doc["rows"]) is not int or doc["rows"] < 0
+                or type(doc["validated"]) is not int or not 0 <= doc["validated"] <= doc["rows"] or not isinstance(doc["remaining"], list)
+                or any(not isinstance(v, str) for v in doc["remaining"]) or len(doc["remaining"]) > doc["rows"]
+                or type(doc["requests"]) is not int or doc["requests"] < 0 or not isinstance(doc["seconds"], (int, float)) or isinstance(doc["seconds"], bool)
+                or doc["seconds"] < 0 or any(type(doc[k]) is not int or doc[k] < 0 for k in ("prompt_tokens", "completion_tokens"))
+                or not (doc["part"] is None or isinstance(doc["part"], str)) or not maybe_hex(doc["part_sha256"]) or (doc["part"] is None) != (doc["part_sha256"] is None)):
+            return "translate"
+        if doc["state"] == "TRANSLATED" and (doc["validated"] + len(doc["remaining"]) != doc["rows"] or (doc["part"] is None) != bool(doc["remaining"])):
+            return "translated"
+    elif stage == "localize-build":
+        if (doc["label"] != "QUALITY_UNVERIFIED" or not maybe_hex(doc["manifest_sha256"]) or not isinstance(doc["files"], list) or len(doc["files"]) > 1024
+                or any(not isinstance(f, dict) or set(f) != {"path", "bytes", "sha256"} or not isinstance(f["path"], str) or type(f["bytes"]) is not int
+                       or not hexed(f["sha256"]) for f in doc["files"]) or not (doc["font"] is None or isinstance(doc["font"], dict))):
+            return "build"
+    else:
+        if (doc["audit_terminal"] not in ("TRIAL_INSTALLED_AUDITED", "TRIAL_INSTALLED_AUDIT_INCOMPLETE") or not isinstance(doc["gaps"], list)
+                or len(doc["gaps"]) > 600 or any(not isinstance(g, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}(:[A-Z][A-Z0-9_]{0,63})?", g) for g in doc["gaps"])
+                or doc["state"] == "NOT_ADMITTED" and "LOCALIZATION_NOT_ADMITTED:" + str(doc["reason"]) not in doc["gaps"]):
+            return "close"
+        if doc["state"] != "NOT_ADMITTED" and doc["reason"] is not None:
+            return "close reason"
+    return None
+
+
+def localize_evidence_check(artifacts, stage, doc, evidence_rel):
+    """The closed read-back of one localization evidence document. Returns the audit terminal for localize-close (the row carries it), else None."""
+    problem = localize_document_problem(stage, doc)
+    if problem is not None:
+        raise ValueError("localize evidence " + problem)
+    if not re.fullmatch(r"stages/[0-9]{5}-" + stage + "/" + stage + r"\.json", evidence_rel):
+        raise ValueError("localize evidence path")
+    return doc["audit_terminal"] if stage == "localize-close" else None
+
+
+def localize_game_running(run, store):
+    """r5 5.6: True when the run launched nothing and its localize-close row recorded NOT_ADMITTED(GAME_RUNNING). Any unreadable evidence is False."""
+    try:
+        rows = [row for row in run["outcomes"] if row["stage"] == "localize-close"]
+        if not rows or runtime_launched(run):
+            return False
+        doc = _decode(store.read(rows[-1]["evidence"]))
+        return localize_document_problem("localize-close", doc) is None and (doc["state"], doc["reason"]) == ("NOT_ADMITTED", "GAME_RUNNING")
+    except (Stop, ValueError, KeyError, TypeError, OSError, api.ModopsError):
+        return False
+
+
+class LocalizeGuard:
+    """r5 5.4: the guard of the localization stages, installed in BOTH OwnedSession.guard and RunJournal.guard, so none of the owner-activity DEFER sites of
+    DownloadsPreflight is reached. verify() keeps the run claim, the target lock, the run.json head and the STOP controls (STOPPED, or AUTOPILOT_STOP_UNREADABLE);
+    owner activity is not raised here (the adapter observes it and ends the stage NOT_ADMITTED(GAME_RUNNING)) and the stage deadline is a recorded fact
+    (each stage maps it to NOT_ADMITTED(TIME_CAP)). bindings() re-runs the policy and consent comparison of r5 3.3, which OwnedSession.bindings skips under a guard."""
+
+    def __init__(self, owned):
+        self.o = owned
+        self.facts = {"deadline_exceeded": False}
+
+    def verify(self):
+        o, j = self.o, self.o.j
+        o.run_lease.verify()
+        if o.lease is not None:
+            o.lease.verify_lock()
+        try:
+            head = _read_created(j.root / "run.json", RUN_LIMIT)
+        except (OSError, Stop):
+            raise Stop("AUTOPILOT_RUN_CHANGED") from None
+        if j._head is None or head != j._head:
+            raise Stop("AUTOPILOT_RUN_CHANGED")
+        check_stops(o.p.run, o.p.launcher_stop)
+        if j._deadline is not None and time.monotonic() > j._deadline:
+            self.facts["deadline_exceeded"] = True
+
+    def bindings(self):
+        problem = DownloadsDriver.localize_gate_problem(self.o)
+        if problem is not None:
+            raise Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, details={"localization_admission": problem})
+
+
+class LocalizeAbort(Exception):
+    """One localization stage ends NOT_ADMITTED(reason): a normal outcome (the stage is PASS and the run continues), never a failure."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class LocalizeStages:
+    """The four localization stages of one run (r5 4). Everything that talks to a model or runs the localization commands is here; the commands run in-process
+    through api.main with the report-stack isolation of _command, and the in-process token of trial_localization is set only around those calls."""
+
+    def __init__(self, driver, trial, audited, receipt_rel):
+        owned = driver.bootstrap
+        if not isinstance(owned, OwnedSession) or owned.j is not driver.j:
+            raise Stop("AUTOPILOT_GUARD_MISSING")
+        self.d, self.o, self.p, self.j, self.a, self.trial = driver, owned, owned.p, driver.j, driver.a, trial
+        self.audited, self.receipt_rel = audited, receipt_rel
+        self.audit_terminal = audited["code"]
+        self.tl = api.toolkit_sibling("trial_localization")
+        self.sysone = api.toolkit_sibling("system_one_client")
+        self.client = self.identity = self.models_stat = None
+        self.queue_rows = None
+        self.docs = {}
+        driver.localize_gate = self.gate
+
+    # ---- the run
+    def gate(self):
+        problem = DownloadsDriver.localize_gate_problem(self.o)
+        if problem is not None:
+            raise Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, details={"localization_admission": problem})
+
+    def run(self):
+        d = self.d
+        self.o.enter_localize_guard()
+        try:
+            t = self.trial
+            sources = [f"{t.sources}/{row['file']}" for row in _decode(self.a.read(t.paths["facts"]))["sources"]]
+            base = [*t.paths.values(), *sources, self.receipt_rel]
+            _, queue_rel = d.stage("localize-queue", self.queue, inputs=base)
+            queue = self.docs["queue"] = _decode(self.a.read(queue_rel))
+            parts, translate_rels = [], []
+            if queue["state"] == "QUEUED":
+                for number, table in enumerate(queue["tables"], 1):
+                    _, rel = d.stage("localize-translate", lambda prefix, n=number, tab=table: self.translate(prefix, n, tab, queue),
+                                     inputs=[queue_rel, queue["queue"], queue["manifest"], *translate_rels])
+                    translate_rels.append(rel)
+                    doc = _decode(self.a.read(rel))
+                    if doc["state"] != "TRANSLATED" or doc["remaining"]:
+                        break   # the build is all-or-nothing: no later table is translated once one is left incomplete (L2F5)
+                    parts.append(doc)
+            self.docs["translate"] = [_decode(self.a.read(r)) for r in translate_rels]
+            built_rel = None
+            if queue["state"] == "QUEUED" and len(parts) == len(queue["tables"]):
+                _, built_rel = d.stage("localize-build", lambda prefix: self.build(prefix, queue, parts), inputs=[queue_rel, queue["queue"], queue["manifest"], *translate_rels,
+                                       *[p["part"] for p in parts if p["part"]]])
+                self.docs["build"] = _decode(self.a.read(built_rel))
+            last = [r for r in (queue_rel, *translate_rels, built_rel) if r]
+            out, close_rel = d.stage("localize-close", self.close, inputs=last)
+            return out
+        finally:
+            self.o.leave_guard()
+            d.localize_gate = None
+
+    # ---- shared helpers
+    def blank(self, stage, state, reason, **fields):
+        doc = {"schema": LOCALIZE_SCHEMAS[stage], "state": state, "reason": reason}
+        if stage == "localize-queue":
+            doc.update(basis="OWNER_PERSONAL_USE", queue_sha256=None, rows=0, files=0, rules_sha256=None, font_selection_sha256=None, policy_sha256=None,
+                       consent_sha256=None, amendment_section_sha256=None, flag=True, sidecar=None, models_stat_sha256=None, queue=None, manifest=None, tables=[], gaps=[])
+        elif stage == "localize-translate":
+            doc.update(table=0, file="", rows=0, validated=0, remaining=[], requests=0, seconds=0, prompt_tokens=0, completion_tokens=0, part=None, part_sha256=None)
+        elif stage == "localize-build":
+            doc.update(label="QUALITY_UNVERIFIED", files=[], manifest_sha256=None, font=None)
+        doc.update(fields)
+        return doc
+
+    def write(self, prefix, stage, doc):
+        problem = localize_document_problem(stage, doc)
+        if problem is not None:
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID", details={"cause": "LOCALIZE_" + problem.upper()})
+        rel = f"{prefix}/{stage}.json"
+        self.a.json(rel, doc, stage)
+        return rel
+
+    def begin_stage(self):
+        """The guard's deadline fact belongs to one stage: it is cleared when a stage's operation starts, so an overrun is charged to the stage that overran (L2F1)."""
+        if self.o.guard is not None:
+            self.o.guard.facts["deadline_exceeded"] = False
+
+    @staticmethod
+    def output_tokens(rows):
+        """The output budget of one request for `rows`, from their characters (L2F3): per-row overhead plus an upper estimate per source character, at most the cap."""
+        return min(LOCALIZE_TOKEN_CAP, LOCALIZE_TOKENS_PER_ROW * len(rows) + LOCALIZE_TOKENS_PER_CHAR * sum(len(r["source"]) for r in rows) + LOCALIZE_TOKEN_BASE)
+
+    def over_deadline(self):
+        guard = self.o.guard
+        return (guard is not None and guard.facts["deadline_exceeded"]) or (self.j._deadline is not None and time.monotonic() > self.j._deadline)
+
+    def owner_busy(self):
+        """True when the game, MO2 or a tool runs or a modlist stamp changed; a failed process check is also True (fail closed). A STOP raised by the observation propagates."""
+        try:
+            return bool(self.p.owner_active())
+        except Stop as exc:
+            if exc.code == "AUTOPILOT_PROCESS_CHECK_FAILED":
+                return True
+            raise
+
+    def pre_request(self, seconds_so_far=0.0):
+        """Before the stage, every batch and every retry: STOP first (it raises), then the game, then the stage deadline and the run-level seconds."""
+        self.o.guard.verify()
+        if self.owner_busy():
+            raise LocalizeAbort("GAME_RUNNING")
+        remaining = (self.j._deadline - time.monotonic()) if self.j._deadline is not None else float("inf")
+        if remaining < LOCALIZE_REQUEST_SECONDS + LOCALIZE_MARGIN_SECONDS or self.run_seconds() + seconds_so_far >= LOCALIZE_RUN_SECONDS:
+            raise LocalizeAbort("TIME_CAP")
+
+    def run_seconds(self):
+        total = 0.0
+        for record in list(self.a.files):
+            if LOCALIZE_TRANSLATE_RE.fullmatch(record["path"]):
+                total += float(_decode(self.a.read(record["path"]))["seconds"])
+        return total
+
+    def model_environment_present(self):
+        return bool(model_environment_names())
+
+    def rules_bytes(self):
+        path = Path(api.RULES_FILE)
+        try:
+            if plain_file(path).st_size > self.tl.LIMIT:
+                return None
+            return path.read_bytes()
+        except (OSError, Stop):
+            return None
+
+    @staticmethod
+    def rules_parse(raw):
+        """True when the rules bytes load exactly as the export loads them (L2F6): a malformed file is RULES_UNAVAILABLE, not a failing export."""
+        try:
+            api.plan_input(api.RULES_FILE, "translation rules", data=raw)
+            api.load_rules(Path(api.RULES_FILE), data=raw)
+        except (api.ModopsError, OSError, ValueError, KeyError, TypeError, RecursionError):
+            return False
+        return True
+
+    def models_signature(self, folder):
+        """names, sizes and mtimes of the sidecar's models folder (r5 5.2); more than 20000 entries or an unreadable entry is a change."""
+        root, rows = Path(folder) / "models", []
+        pending = [root]
+        while pending:
+            current = pending.pop()
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if len(rows) > 20000:
+                        raise OSError("too many entries")
+                    info = entry.stat(follow_symlinks=False)
+                    rows.append([Path(entry.path).relative_to(root).as_posix(), info.st_size, info.st_mtime_ns, stat.S_ISDIR(info.st_mode)])
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(Path(entry.path))
+        return digest(canonical(sorted(rows)))
+
+    def template(self):
+        return {"system": api.LLM_SYSTEM, "user": "json array of {id, source}", "batch_rows": LOCALIZE_BATCH_ROWS, "batch_chars": LOCALIZE_BATCH_CHARS,
+                "max_tokens": {"cap": LOCALIZE_TOKEN_CAP, "per_row": LOCALIZE_TOKENS_PER_ROW, "per_char": LOCALIZE_TOKENS_PER_CHAR, "base": LOCALIZE_TOKEN_BASE,
+                               "rule": "min(cap, per_row * rows + per_char * source characters + base); batches split before the estimate reaches the cap; finish_reason length splits"}}
+
+    def bind_sidecar(self):
+        """First contact (queue stage): loopback URL only, a configured folder, weights bound. Raises LocalizeAbort."""
+        sc = self.sysone
+        try:
+            client = sc.SystemOneClient(settings=api.LOCAL_SETTINGS)
+            if urllib.parse.urlsplit(client.url).hostname not in ("127.0.0.1", "::1"):
+                raise LocalizeAbort("SIDECAR_IDENTITY")
+            client.require_folder()
+            identity = client.identity(hash_weights=True)
+            if identity["weights_state"] != "bound" or not identity.get("weights_sha256"):
+                raise LocalizeAbort("SIDECAR_IDENTITY")
+            self.models_stat = self.models_signature(client.folder)
+        except sc.SystemOneError as exc:
+            raise LocalizeAbort("SIDECAR_UNAVAILABLE" if exc.code in ("UNREACHABLE", "HTTP_STATUS", "NOT_READY", "RESPONSE_FIELDS", "RESPONSE_MALFORMED",
+                                                                      "RESPONSE_TOO_LARGE") else "SIDECAR_IDENTITY") from None
+        except OSError:
+            raise LocalizeAbort("SIDECAR_IDENTITY") from None
+        self.client, self.identity = client, identity
+        return {"url": identity["url"], "model_path": identity["model_path"], "build_info": identity["build_info"], "n_ctx": identity["n_ctx"],
+                "weights_sha256": identity["weights_sha256"],
+                "chat_config_sha256": sc.chat_config_sha256(identity["model_path"], identity["build_info"], identity["n_ctx"], self.template())}
+
+    def reverify_sidecar(self):
+        """r5 5.2: before and after every table stage /props is re-read and the models folder re-stat'ed."""
+        sc = self.sysone
+        if self.model_environment_present():
+            raise LocalizeAbort("SIDECAR_IDENTITY")
+        try:
+            now = self.client.identity(hash_weights=False)
+            signature = self.models_signature(self.client.folder)
+        except sc.SystemOneError:
+            raise LocalizeAbort("SIDECAR_LOST") from None
+        except OSError:
+            raise LocalizeAbort("SERVER_CHANGED") from None
+        if any(now[k] != self.identity[k] for k in ("model_path", "build_info", "n_ctx")) or signature != self.models_stat:
+            raise LocalizeAbort("SERVER_CHANGED")
+
+    def scratch(self, prefix, name):
+        folder = self.a.path(f"work/{prefix}/{name}/anchor", mkdir=True).parent
+        if any(folder.iterdir()):
+            raise Stop("AUTOPILOT_UNLISTED_FILE")
+        return folder
+
+    def run_command(self, command, args, scratch, token):
+        """api.main in-process under the report-stack isolation of _command; returns (exit code, the validated stage report, stdout, stderr)."""
+        self.a.check()
+        report_path = scratch / "command-report.json"
+        stack = list(api._REPORTS)
+        sink = api.StageReport("autopilot-command")
+        api._REPORTS.append(sink)
+        stdout, stderr = _BoundedText(), _BoundedText()
+        code = None
+        try:
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                try:
+                    with self.tl.localize_token(token):
+                        code = (self.d.main or api.main)(["--report", str(report_path), command, *map(str, args)])
+                except SystemExit as exc:
+                    code = exc.code
+                    if isinstance(code, str):
+                        stderr.write(code[:65536])
+                        code = 1
+        finally:
+            expected = stack + [sink]
+            intact = len(api._REPORTS) == len(expected) and all(x is y for x, y in zip(api._REPORTS, expected))
+            api._REPORTS[:] = stack
+            if not intact:
+                raise Stop("AUTOPILOT_REPORT_STACK_CHANGED")
+        code = 0 if code is None else code
+        if type(code) is not int or code not in (0, 1, 2, 3, 4, 5):
+            raise Stop("AUTOPILOT_COMMAND_EXIT_INVALID")
+        if api.ni_lookup(report_path) == "absent":
+            raise Stop("AUTOPILOT_REPORT_MISSING", details={"stage": command, "exit": code})
+        return code, self.stage_report(_read_created(report_path, REPORT_LIMIT * 16), command), stdout.getvalue(), stderr.getvalue()
+
+    @staticmethod
+    def stage_report(raw, command):
+        """_stage_report for a localization command: the same strict derivation, with the two report sections these commands add."""
+        rep = _decode(raw)
+        required = {"schema", "stage", "status", "started", "finished", "inputs", "outputs", "findings", "human_actions", "rollback"}
+        if (not isinstance(rep, dict) or not required <= set(rep) <= required | {"trial_localization", "localization_source_audit"}):
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+        shell = {k: rep[k] for k in required}
+        return dict(_stage_report(canonical(shell), command), sections={k: rep[k] for k in rep if k not in required})
+
+    @staticmethod
+    def codes(rep):
+        return [f["code"] for f in rep["findings"]] + [h["code"] for h in rep["human_actions"]]
+
+    def classify(self, command, code, rep, allowed_info, refusals):
+        """r5 4.2 closed table. Returns None for the success row, a LocalizeAbort reason for a NOT_ADMITTED row; anything else is HARD_STOP."""
+        codes = self.codes(rep)
+        errors = {f["code"] for f in rep["findings"] if f["severity"] == "error"}
+        if "TRIAL_LOCALIZATION_FORMAL_BASELINE_MISMATCH" in codes:
+            raise Stop("FORMAL_BASELINE_MISMATCH")
+        if (code, rep["status"]) == (0, "PASS") and set(codes) <= allowed_info:
+            return None
+        if code == 3 and rep["status"] == "NEEDS_HUMAN":
+            human = {h["code"] for h in rep["human_actions"]}
+            if len(human) == 1 and not errors:
+                found = next(iter(human))
+                if found in refusals:
+                    return refusals[found]
+        raise Stop("AUTOPILOT_OUTCOME_UNLISTED", details={"stage": command, "exit": code, "status": rep["status"], "codes": codes})
+
+    def common_args(self, rules_path, selection_path):
+        t = self.trial
+        formal = self.p.formal
+        try:   # the bound baseline is re-read here exactly as FormalSaves.verify reads it (bounded, deadline-ticked, no reparse point), so a changed (and perhaps malformed) file ends as its own code (L1F0 round 4, L0F1 round 5)
+            reader = api._TfRun()
+            reader.tick = formal.check
+            current = api.tf_read(reader, formal.path, api.TF_JSON_LIMIT, "formal-save baseline", "formal_baseline")
+        except (api.ModopsError, OSError):
+            current = None
+        if current is None or current != formal.raw:
+            raise Stop("FORMAL_BASELINE_MISMATCH")
+        return [*t.args(audit=True), "--receipt", str(t.install["path"]), "--translation-rules", str(rules_path), "--execute",
+                "--font-selection", str(selection_path), "--formal-baseline-path", str(formal.path), "--formal-baseline-sha256", digest(formal.raw)]
+
+    def token(self, parts=None, translated=None):
+        sidecar = (self.docs.get("queue") or {}).get("sidecar") or self.docs.get("sidecar")
+        return {"run": self.j.state["started"], "policy_sha256": self.j.state["policy_sha256"], "consent_sha256": self.j.state["consent_sha256"],
+                "sidecar": dict(sidecar) if sidecar else {}, "parts": parts or [], "translated_sha256": digest(translated) if translated is not None else None}
+
+    # ---- localize-queue
+    def queue(self, prefix):
+        a, p = self.a, self.p
+        def refuse(reason, **fields):
+            return self.write(prefix, "localize-queue", self.blank("localize-queue", "NOT_ADMITTED", reason, **fields))
+        snapshot, policy = self.p.snapshot, self.p.policy
+        common = dict(policy_sha256=self.j.state["policy_sha256"], consent_sha256=self.j.state["consent_sha256"],
+                      amendment_section_sha256=snapshot.get("amendment_section_sha256"))
+        try:
+            self.pre_request()
+            if self.model_environment_present():
+                raise LocalizeAbort("SIDECAR_IDENTITY")
+            self.begin_stage()
+            rules = self.rules_bytes()
+            if rules is None or not self.rules_parse(rules):
+                raise LocalizeAbort("RULES_UNAVAILABLE")
+            common["rules_sha256"] = digest(rules)
+            selection = policy[1].get("localization_font")
+            if selection is None:
+                raise LocalizeAbort("FONT_SELECTION_MISSING")
+            selection_rel = prefix + "/font-selection.json"
+            a.json(selection_rel, selection, "localize-queue")
+            common["font_selection_sha256"] = a.record(selection_rel)["sha256"]
+            if not p.formal.configured:
+                raise LocalizeAbort("FORMAL_BASELINE_UNCONFIGURED")
+            sidecar = self.bind_sidecar()
+            self.docs["sidecar"] = sidecar
+            common.update(sidecar=sidecar, models_stat_sha256=self.models_stat)
+            rules_path = a.path(prefix + "/translation-rules.json")
+            a.put(prefix + "/translation-rules.json", rules, "localize-queue")
+            scratch = self.scratch(prefix, "export")
+            a.charge(2 * (COMMAND_LIMIT + REPORT_LIMIT))
+            out_root = scratch / "export"
+            args = [*self.common_args(rules_path, a.path(selection_rel)), "--out-root", str(out_root)]
+            code, rep, _, _ = self.run_command("export-trial-localization", args, scratch, self.token())
+            if self.over_deadline() or (self.j._deadline is not None and time.monotonic() > self.j._deadline):
+                raise LocalizeAbort("TIME_CAP")
+            refusal = self.classify("export-trial-localization", code, rep, {"TRIAL_LOCALIZATION_SCOPE", "TRIAL_LOCALIZATION_FONT_SCOPE"},
+                                    {"TRIAL_LOCALIZATION_TRIAL_UNQUALIFIED": "BUILD_REFUSED", "TRIAL_LOCALIZATION_FILE_FOLDER_CLASH": "BUILD_REFUSED"})
+            if refusal is not None:
+                raise LocalizeAbort(refusal)
+            raw_queue = _read_created(out_root / "queue.jsonl", COMMAND_LIMIT)
+            raw_manifest = _read_created(out_root / "manifest.json", COMMAND_LIMIT)
+            manifest = _decode(raw_manifest)
+            if (manifest.get("schema") != self.tl.QUEUE or manifest.get("queue", {}).get("sha256") != digest(raw_queue)
+                    or manifest.get("accepted") is not False or manifest.get("runtime_ready") is not False):
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+            personal = manifest["inputs"].get("personal_use")
+            if (not isinstance(personal, dict) or personal.get("policy_sha256") != common["policy_sha256"] or personal.get("consent_sha256") != common["consent_sha256"]
+                    or personal.get("amendment_section_sha256") != common["amendment_section_sha256"]):
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+            queue_rel, manifest_rel = prefix + "/queue.jsonl", prefix + "/queue-manifest.json"
+            a.put(queue_rel, raw_queue, "localize-queue")
+            a.put(manifest_rel, raw_manifest, "localize-queue")
+            rows = [json.loads(line) for line in raw_queue.decode("utf-8").splitlines() if line.strip()]
+            tables = [{"file": f["path"], "rows": f["queued"]} for f in manifest["source_files"] if f["queued"]]
+            if sum(t["rows"] for t in tables) != len(rows) or [r["file"] for r in rows] != [t["file"] for t in tables for _ in range(t["rows"])]:
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+            common["gaps"] = sorted({"TABLE_REFUSED:" + g["code"].split(":", 1)[1] for g in manifest["gaps"] if g["code"].startswith("TABLE_REFUSED:")})
+            if not rows:
+                raise LocalizeAbort("QUEUE_EMPTY")
+            self.queue_rows = rows
+            if self.over_deadline():   # the final check comes after the stage's last write (L2F1)
+                raise LocalizeAbort("TIME_CAP")
+            doc = self.blank("localize-queue", "QUEUED", None, queue_sha256=digest(raw_queue), rows=len(rows), files=len(manifest["source_files"]),
+                             queue=queue_rel, manifest=manifest_rel, tables=tables, **common)
+            return self.write(prefix, "localize-queue", doc)
+        except LocalizeAbort as abort:
+            return refuse(abort.reason, **{k: v for k, v in common.items()})
+
+    # ---- localize-translate
+    def table_rows(self, queue, table):
+        if self.queue_rows is None:
+            self.queue_rows = [json.loads(line) for line in self.a.read(queue["queue"]).decode("utf-8").splitlines() if line.strip()]
+        return [row for row in self.queue_rows if row["file"] == table["file"]]
+
+    def batches(self, rows):
+        batch, chars = [], 0
+        for row in rows:
+            size = len(row["source"])
+            if batch and (len(batch) >= LOCALIZE_BATCH_ROWS or chars + size > LOCALIZE_BATCH_CHARS or self.output_tokens([*batch, row]) >= LOCALIZE_TOKEN_CAP):
+                yield batch
+                batch, chars = [], 0
+            batch.append(row)
+            chars += size
+        if batch:
+            yield batch
+
+    def request(self, batch, usage, rules):
+        """One batch (split on HTTP 400). Returns ({id: target} of rows that passed the deterministic validator, [ids that failed])."""
+        sc = self.sysone
+        self.pre_request(usage["seconds"])
+        payload = json.dumps([{"id": row["id"], "source": row["source"]} for row in batch], ensure_ascii=False)
+        messages = [{"role": "system", "content": api.LLM_SYSTEM}, {"role": "user", "content": payload}]
+        started = time.monotonic()
+        usage["requests"] += 1
+        try:
+            reply = self.client.chat_text(messages, max_tokens=self.output_tokens(batch), timeout=LOCALIZE_REQUEST_SECONDS)
+        except sc.SystemOneError as exc:
+            usage["seconds"] += time.monotonic() - started
+            if exc.code in ("UNREACHABLE", "NOT_READY"):
+                try:
+                    self.client.identity(hash_weights=False)
+                except sc.SystemOneError:
+                    raise LocalizeAbort("SIDECAR_LOST") from None
+                return {}, [row["id"] for row in batch]
+            if exc.code == "HTTP_STATUS":
+                if exc.status == 400:
+                    if len(batch) == 1:
+                        return {}, [batch[0]["id"]]
+                    middle = len(batch) // 2
+                    done, failed = {}, []
+                    for half in (batch[:middle], batch[middle:]):
+                        ok, bad = self.request(half, usage, rules)
+                        done.update(ok)
+                        failed += bad
+                    return done, failed
+                raise LocalizeAbort("SIDECAR_LOST") from None
+            return {}, [row["id"] for row in batch]
+        usage["seconds"] += time.monotonic() - started
+        usage["prompt_tokens"] += reply["prompt_tokens"]
+        usage["completion_tokens"] += reply["completion_tokens"]
+        content = reply["content"]
+        if reply["reasoning_content"] or re.search(r"</?think>", content, re.I):
+            raise LocalizeAbort("SIDECAR_IDENTITY")   # a reasoning block: the sidecar is not the qualified no-thinking model
+        if reply["finish_reason"] == "length":   # the answer did not fit its budget: a retryable batch outcome (split, then a row failure), never an identity verdict (L2F3)
+            if len(batch) == 1:
+                return {}, [batch[0]["id"]]
+            middle = len(batch) // 2
+            done, failed = {}, []
+            for half in (batch[:middle], batch[middle:]):
+                ok, bad = self.request(half, usage, rules)
+                done.update(ok)
+                failed += bad
+            return done, failed
+        wanted = {row["id"]: row for row in batch}
+        items = api.first_json_array(content) if reply["finish_reason"] == "stop" and len(content) <= self.sysone.REPLY_LIMIT else None
+        if (items is None or any(not isinstance(i, dict) or set(i) != {"id", "target"} or not isinstance(i["id"], str) or not isinstance(i["target"], str) for i in items)
+                or len({i["id"] for i in items}) != len(items) or {i["id"] for i in items} - set(wanted)):
+            return {}, [row["id"] for row in batch]
+        done = {}
+        for item in items:
+            if self.tl.translated_row_problem(api, wanted[item["id"]], item["target"], rules, False) is None and self.tl.value_line_ok(item["target"]):
+                done[item["id"]] = item["target"]   # exactly the build's own translated-row acceptance (L0F0 round 3), plus the table line predicate (L2F2)
+        return done, [row["id"] for row in batch if row["id"] not in done]
+
+    def translate(self, prefix, number, table, queue):
+        usage = {"requests": 0, "seconds": 0.0, "prompt_tokens": 0, "completion_tokens": 0}
+        self.begin_stage()
+        doc = self.blank("localize-translate", "NOT_ADMITTED", None, table=number, file=table["file"], rows=table["rows"])
+        rows = self.table_rows(queue, table)
+        rules = api.load_rules(Path(self.a.path(queue["queue"]).parent / "translation-rules.json"))
+        validated = {}
+        try:
+            self.reverify_sidecar()
+            self.pre_request()
+            pending = rows
+            for _attempt in (1, 2):   # one retry of the rows that failed
+                failed = []
+                for batch in self.batches(pending):
+                    ok, bad = self.request(batch, usage, rules)
+                    validated.update(ok)
+                    failed += bad
+                pending = [row for row in pending if row["id"] in set(failed)]
+                if not pending:
+                    break
+            self.reverify_sidecar()
+            if self.over_deadline():
+                raise LocalizeAbort("TIME_CAP")
+            remaining = [row["id"] for row in rows if row["id"] not in validated]
+            part = part_sha = None
+            if not remaining:
+                part = f"{prefix}/localize-part-{number:03d}.jsonl"
+                raw = self.tl.jsonl([dict(row, target=validated[row["id"]]) for row in rows])
+                self.a.put(part, raw, "localize-translate")
+                part_sha = self.a.record(part)["sha256"]
+                if self.over_deadline():   # the final check comes after the stage's last write (L1F2): the listed part stays, the stage is not admitted
+                    raise LocalizeAbort("TIME_CAP")
+            doc.update(state="TRANSLATED", reason=None, validated=len(validated), remaining=remaining, part=part, part_sha256=part_sha)
+        except LocalizeAbort as abort:
+            doc.update(state="NOT_ADMITTED", reason=abort.reason, validated=0, remaining=[], part=None, part_sha256=None)
+        doc.update(requests=usage["requests"], seconds=round(usage["seconds"], 3), prompt_tokens=usage["prompt_tokens"], completion_tokens=usage["completion_tokens"])
+        return self.write(prefix, "localize-translate", doc)
+
+    # ---- localize-build
+    def build(self, prefix, queue, parts):
+        a = self.a
+        def refuse(reason, **fields):
+            return self.write(prefix, "localize-build", self.blank("localize-build", "NOT_ADMITTED", reason, **fields))
+        self.begin_stage()
+        try:
+            self.pre_request()
+            if any(p["remaining"] for p in parts) or any(p["part"] is None for p in parts):
+                raise LocalizeAbort("TRANSLATION_INCOMPLETE")
+            records, chunks = [], []
+            for doc in parts:
+                raw = a.read(doc["part"])
+                if a.record(doc["part"])["sha256"] != doc["part_sha256"]:
+                    raise Stop("AUTOPILOT_FILE_CHANGED")
+                records.append({"name": doc["part"], "sha256": doc["part_sha256"], "lines": len(raw.splitlines())})
+                chunks.append(raw)
+            translated = b"".join(chunks)
+            scratch = self.scratch(prefix, "build")
+            a.charge(4 * COMMAND_LIMIT + 2 * REPORT_LIMIT)
+            queue_root = scratch / "queue"
+            queue_root.mkdir()
+            (queue_root / "queue.jsonl").write_bytes(a.read(queue["queue"]))
+            (queue_root / "manifest.json").write_bytes(a.read(queue["manifest"]))
+            translated_path = scratch / "translated.jsonl"
+            translated_path.write_bytes(translated)
+            rules_path = a.path(queue["queue"].rsplit("/", 1)[0] + "/translation-rules.json")
+            selection_path = a.path(queue["queue"].rsplit("/", 1)[0] + "/font-selection.json")
+            out_root = scratch / "artifact"
+            args = [*self.common_args(rules_path, selection_path), "--out-root", str(out_root), "--queue-root", str(queue_root), "--translated", str(translated_path)]
+            code, rep, _, _ = self.run_command("build-trial-localization", args, scratch, self.token(records, translated))
+            if self.over_deadline():
+                raise LocalizeAbort("TIME_CAP")
+            if code == 3 and {h["code"] for h in rep["human_actions"]} == {"TRIAL_LOCALIZATION_UNACCEPTED"}:
+                self.accept_build(rep)
+                refusal = None
+            elif code == 0:
+                raise Stop("AUTOPILOT_OUTCOME_UNLISTED", details={"stage": "build-trial-localization", "exit": 0, "status": rep["status"], "codes": self.codes(rep)})
+            else:
+                refusal = self.classify("build-trial-localization", code, rep, set(),
+                                        {"TRIAL_LOCALIZATION_TRIAL_UNQUALIFIED": "BUILD_REFUSED", "TRIAL_LOCALIZATION_FILE_FOLDER_CLASH": "BUILD_REFUSED"})
+            if refusal is not None:
+                raise LocalizeAbort(refusal)
+            return self.publish_build(prefix, out_root)
+        except LocalizeAbort as abort:
+            return refuse(abort.reason)
+
+    @staticmethod
+    def accept_build(rep):
+        """The success row of the build: exit 3 NEEDS_HUMAN with the human code TRIAL_LOCALIZATION_UNACCEPTED and only the three info findings."""
+        if rep["status"] != "NEEDS_HUMAN" or any(f["severity"] != "info" or f["code"] not in (
+                "TRIAL_LOCALIZATION_SCOPE", "TRIAL_LOCALIZATION_FONT_SCOPE", "TRIAL_LOCALIZATION_INLINE_SELECTION") for f in rep["findings"]):
+            raise Stop("AUTOPILOT_OUTCOME_UNLISTED", details={"stage": "build-trial-localization", "exit": 3, "status": rep["status"], "codes": LocalizeStages.codes(rep)})
+        return None
+
+    def publish_build(self, prefix, out_root):
+        a = self.a
+        listed, total = [], 0
+        for folder, _, names in os.walk(out_root):
+            for name in sorted(names):
+                path = Path(folder) / name
+                rel = path.relative_to(out_root).as_posix()
+                raw = _read_created(path, COMMAND_LIMIT)
+                total += len(raw)
+                if total > 4 * COMMAND_LIMIT or len(listed) >= 1024:
+                    raise Stop("AUTOPILOT_COMMAND_OUTPUT_LIMIT")
+                a.put(f"{prefix}/artifact/{rel}", raw, "localize-build")
+                listed.append({"path": f"{prefix}/artifact/{rel}", "bytes": len(raw), "sha256": digest(raw)})
+        manifest_rel = f"{prefix}/artifact/manifest.json"
+        manifest = _decode(a.read(manifest_rel))
+        if (manifest.get("accepted") is not False or manifest.get("runtime_ready") is not False or manifest.get("label") != "QUALITY_UNVERIFIED"
+                or manifest.get("basis") != "OWNER_PERSONAL_USE" or manifest.get("activated") is not False):
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+        status = manifest.get("status")
+        if status not in ("BUILT_UNVERIFIED", "NO_TEXT_WORK"):
+            raise Stop("AUTOPILOT_OUTCOME_UNLISTED", details={"stage": "build-trial-localization", "status": str(status)[:40]})
+        font = manifest.get("font_target_coverage")
+        summary = font.get("summary") if isinstance(font, dict) else None
+        qualified = (isinstance(summary, dict) and summary.get("static_table_membership_all_present") is True
+                     and summary.get("aliases_not_evaluated") == 0 and summary.get("aliases_with_dependency_gaps") == 0)
+        font_doc = {k: summary.get(k) for k in ("aliases", "aliases_evaluated", "aliases_not_evaluated", "aliases_with_dependency_gaps",
+                                                 "static_table_membership_all_present")} if isinstance(summary, dict) else None
+        state, reason = ("BUILT", None) if status == "BUILT_UNVERIFIED" and qualified else ("NOT_ADMITTED", "QUEUE_EMPTY" if status == "NO_TEXT_WORK" else "FONT_NOT_QUALIFIED")
+        if self.over_deadline():   # the final check comes after the stage's last write (L2F1)
+            raise LocalizeAbort("TIME_CAP")
+        doc = self.blank("localize-build", state, reason, files=listed, manifest_sha256=digest(a.read(manifest_rel)), font=font_doc)
+        return self.write(prefix, "localize-build", doc)
+
+    # ---- localize-close
+    def close(self, prefix):
+        self.begin_stage()
+        queue = self.docs.get("queue")
+        built = self.docs.get("build")
+        reason, state = None, "BUILT_NOT_INSTALLED"
+        if self.over_deadline():   # the final check of the last stage (L2F1): even the close cannot pass after its own deadline
+            state, reason = "NOT_ADMITTED", "TIME_CAP"
+        elif built is not None and built["state"] == "BUILT":
+            pass
+        else:
+            state = "NOT_ADMITTED"
+            if built is not None:
+                reason = built["reason"]
+            else:
+                bad = next((d for d in self.docs.get("translate", []) if d["state"] == "NOT_ADMITTED"), None)
+                reason = queue["reason"] if queue["state"] != "QUEUED" else bad["reason"] if bad is not None else "TRANSLATION_INCOMPLETE"
+        gaps = set(queue.get("gaps", []))
+        if state == "NOT_ADMITTED":
+            gaps.add("LOCALIZATION_NOT_ADMITTED:" + reason)
+        else:
+            gaps.add("LOCALIZATION_BUILT_NOT_INSTALLED:QUALITY_UNVERIFIED")
+        return self.write(prefix, "localize-close", self.blank("localize-close", state, reason, audit_terminal=self.audit_terminal, gaps=sorted(gaps)))
 
 
 # ---------------------------------------------------------------- S5a-3: launch snapshot, restore engine, recovery guard, binding validator

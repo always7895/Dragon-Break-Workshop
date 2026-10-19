@@ -59,11 +59,13 @@ STATEMENT_SHA256 = {
     # Changed 2026-10-18 (review b-1, B1-1; D5): the statement disclosed the wait for 10 minutes without input before the launch. Changed again 2026-10-18 (owner decision, IR-1):
     # the launch starts right after the install and audit and does not wait for the owner to be away; input during the observation defers an otherwise clean run.
     "observed_launch": "e7d47d5a350c7c47b6ee776297ec5c1e91b61164ae0287cae99430eb4ba534d3",
-    "localization_admission": "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e",
+    # G4a (r5 3.5, owner decision 2026-10-19): machine translations made only by the local loopback model, for personal use.
+    "localization_admission": "fca23bb8eff75760f106d484a78c94fbbd41729df7717c0e4f7d7fc601e4b9a3",
 }
 # The statements before the current ones. A consent recorded under any of them must read CONSENT_STATEMENT_CHANGED now. For observed_launch the earlier text is the D5
 # text of 2026-10-18 (the owner-away wait, which the owner may already have granted); the text before D5 is in OLDER_STATEMENT_SHA256.
 EARLIER_STATEMENT_SHA256 = {
+    "localization_admission": "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e",
     "autopilot": "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d",
     "observed_launch": "cde209a4de32340f95d598837dd8e8cbcf49b42ad47c23f24e0062447087c7a1",
 }
@@ -175,7 +177,8 @@ class PolicyTests(TempCase):
                     if operation == "add":
                         node["unexpected"] = False
                     elif operation == "remove":
-                        del node[next(iter(node))]
+                        # a required key, named explicitly: the optional G4a keys (personal_use_translation, localization_font) may sit anywhere in the committed file
+                        del node[next(k for k in node if k not in ("personal_use_translation", "localization_font"))]
                     elif path:
                         p[path[0]] = []
                     else:
@@ -224,7 +227,7 @@ class PolicyTests(TempCase):
                 p = policy()
                 p["code_paths"][name] = value
                 self.refuse(p)
-        for ext in "dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf 7z zip rar".split():
+        for ext in "dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf gfx 7z zip rar".split():
             p = policy()
             p["acquisition"]["data_extensions"] = [ext]
             self.refuse(p)

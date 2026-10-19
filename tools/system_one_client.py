@@ -80,6 +80,12 @@ SHORT_TIMEOUT = 15.0       # seconds: /health, /props and /tokenize
 COMPLETION_TIMEOUT = 300.0 # seconds: one /completion (a CPU server prefills the image on the first request of a frame)
 FRAME_MEMORY = 4096        # frames whose image-token count is remembered by one client
 NEAR_ZERO = 1e-6
+CHAT_PATH = "/v1/chat/completions"   # G4a: the free local translator's one request shape (the owner's llama-server serves it on loopback)
+CHAT_MODEL = "xor"
+CHAT_TOKENS_MAX = 4096
+CHAT_MESSAGE_LIMIT = 64000   # characters of one message
+CHAT_MESSAGES_MAX = 8
+CHAT_SHAPE = {"path": CHAT_PATH, "model": CHAT_MODEL, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False}, "answer": "choices[0].message.content"}
 
 PLACEHOLDER = "\x00MEDIA\x00"  # caller text may not hold a NUL, so no text can forge it; replaced by the server's media marker at send time
 SYSTEM_PROMPT = "You are a careful System One classifier."
@@ -262,6 +268,13 @@ def config_sha256(model_path, build_info, n_ctx):
                               "letters": LETTERS},
                 "sampling": dict(SAMPLING), "cache_prompt": {"first_request_of_a_frame": False, "otherwise": True}, "debias": DEBIAS,
                 "min_confidence": MIN_CONFIDENCE, "label_mass_floor": LABEL_MASS_FLOOR, "min_image_tokens": MIN_IMAGE_TOKENS,
+                "model_path": model_path, "build_info": build_info, "n_ctx": n_ctx}
+    return hashlib.sha256(json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")).hexdigest()
+
+
+def chat_config_sha256(model_path, build_info, n_ctx, template):
+    """SHA-256 of the canonical JSON of the chat request shape, the caller's prompt template and the server's model, build and context size (G4a)."""
+    document = {"client": CLIENT_VERSION, "chat": CHAT_SHAPE, "max_tokens_cap": CHAT_TOKENS_MAX, "template": template,
                 "model_path": model_path, "build_info": build_info, "n_ctx": n_ctx}
     return hashlib.sha256(json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")).hexdigest()
 
@@ -465,6 +478,33 @@ class SystemOneClient:
                 "probabilities": dict(zip(options, mean)), "forward": dict(zip(options, distribution_forward)),
                 "reverse": dict(zip(options, distribution_reverse)), "label_mass": [mass_forward, mass_reverse],
                 "image_tokens": image_tokens, "infer_ms": int((time.monotonic() - started) * 1000)}
+
+    def chat_text(self, messages, *, max_tokens, timeout):
+        """One plain-text chat completion (the local translator, G4a): POST /v1/chat/completions through the same no-proxy, no-redirect opener, temperature 0 and no
+        thinking block. Returns {content, finish_reason, reasoning_content, prompt_tokens, completion_tokens}; the caller judges the content. A reply without the
+        expected shape is RESPONSE_FIELDS; there is no other endpoint and no fallback."""
+        if (not isinstance(messages, (list, tuple)) or not 1 <= len(messages) <= CHAT_MESSAGES_MAX or not all(
+                isinstance(m, dict) and set(m) == {"role", "content"} and m["role"] in ("system", "user", "assistant") and
+                isinstance(m["content"], str) and 1 <= len(m["content"]) <= CHAT_MESSAGE_LIMIT and "\x00" not in m["content"] for m in messages)):
+            raise SystemOneError("BAD_INPUT", "messages: 1 to 8 {role, content} texts of at most 64000 characters")
+        if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or not 1 <= max_tokens <= CHAT_TOKENS_MAX:
+            raise SystemOneError("BAD_INPUT", f"max_tokens: an integer from 1 to {CHAT_TOKENS_MAX}")
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 0 < timeout <= 3600:
+            raise SystemOneError("BAD_INPUT", "timeout: seconds, above 0 and at most 3600")
+        body = {"model": CHAT_MODEL, "temperature": 0, "max_tokens": max_tokens, "chat_template_kwargs": {"enable_thinking": False},
+                "messages": [dict(m) for m in messages]}
+        reply = self._call("POST", CHAT_PATH, body, float(timeout))
+        choices = reply.get("choices")
+        choice = choices[0] if isinstance(choices, list) and len(choices) == 1 else None
+        message = choice.get("message") if isinstance(choice, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        finish = choice.get("finish_reason") if isinstance(choice, dict) else None
+        reasoning = message.get("reasoning_content") if isinstance(message, dict) else None
+        if not isinstance(content, str) or not isinstance(finish, str) or not (reasoning is None or isinstance(reasoning, str)):
+            raise SystemOneError("RESPONSE_FIELDS", f"{CHAT_PATH}: no choices[0].message.content and finish_reason")
+        usage = reply.get("usage") if isinstance(reply.get("usage"), dict) else {}
+        tokens = {key: usage.get(key) if _count(usage.get(key)) else 0 for key in ("prompt_tokens", "completion_tokens")}
+        return {"content": content, "finish_reason": finish, "reasoning_content": reasoning or "", **tokens}
 
     def require_folder(self):
         """NO_FOLDER unless a System-One folder is configured and its models folder exists. Never contacts the server and never hashes.

@@ -287,3 +287,5 @@ A terminal limited pipeline is **not full modlist completion**.
 - An audit's NEEDS_HUMAN result remains visible even after installation succeeds.
 
 See [acquisition](NEW-MODLIST-ACQUISITION.md), [installation](NEW-MODLIST-INSTALL.md) and [audit](NEW-MODLIST-AUDIT.md) for the underlying artifact contracts and limitations. Tests use explicitly synthetic catalogues/archives and do not establish production rankings or runtime acceptance.
+
+The summary code `LOCALIZE_OWNER_ACTIVE` (G4a) is a closure `DEFER` that is not in the launcher's retryable list: a series does not start a new run for it.

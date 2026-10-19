@@ -28,11 +28,16 @@ LEDGER_SCHEMA = "modops.autonomy-exclusions.v1"
 CODE_CONSENTS = {"autopilot": "autopilot", "automated_review": "autopilot",
                  "network_capture": "network_capture", "observed_launch": "observed_launch",
                  "localization_admission": "localization_admission"}
-CODE_EXTENSIONS = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf 7z zip rar".split())
+# gfx (G4a, r5 6.2 (1)): a Scaleform library is code like swf; a code change that only refuses more, whatever the owner decides on the font route.
+CODE_EXTENSIONS = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf gfx 7z zip rar".split())
 CAP_RANGES = {"attempts": (1, 50), "exclusions": (1, 500), "stage_wall_seconds": (60, 86400),
               "download_bytes": (1, 2**40), "disk_bytes": (1, 2**42), "nexus_requests": (1, 2000),
               "network_requests": (1, 20000), "network_bytes": (1, 2**40)}
 # S3a: the optional policy key system_one holds the gates of the System-One questions (tools/system_one.py reads them).
+# G4a (r5 3.2, 3.3): the approved amendment-section digests, pinned in code. Empty until the owner's patch (r5 3.6 step 5) sets the digest of the section
+# that holds the personal-use clause; while it is empty, personal_use_admitted is never true and the whole localization feature is inert.
+PERSONAL_USE_AMENDMENT_SHA256 = frozenset()
+FONT_SELECTION_SCHEMA = "modops.font-selection.v1"
 GATE_KEY = r"[a-z][a-z0-9_]{0,39}"
 GATE_KINDS = ("defect", "positive")
 GATE_FIELDS = ("kind", "decision_threshold", "min_precision", "min_recall", "max_false_negative_rate", "min_frames_per_class")
@@ -45,7 +50,8 @@ CONSENT_STATEMENTS = {
     "autopilot": "I allow Skyrim-ModOps to run the automatic pipeline (automated-policy candidate review, planning, acquisition, installation and audit) into a new disposable trial profile only, without asking me at each step. Acquisition uses only GitHub files whose bytes match their published SHA256 digest, Nexus files that are already downloaded or that my Premium account can download through its API key, or archives that I put into its downloads folder myself from any mod site; Nexus files are quarantined, matched to the planned mod and file by Nexus (an identity check, not a cryptographic integrity proof) and hashed before use; an archive I supplied myself is quarantined and identified only by its SHA256 (with the source named in its MO2 .meta file when there is one), which proves neither who published it nor that it is genuine, and it counts as downloaded by me for my personal use. Automated review never claims human review or measured quality. It never changes my formal profile or saves, never promotes, merges or releases, and never enters credentials.",
     "network_capture": "I allow Skyrim-ModOps to fetch public author pages and API facts (GitHub, Nexus) for candidate discovery and rights checks within the configured request and byte caps, without asking me at each fetch. It never signs in, solves challenges or buys anything.",
     "observed_launch": "I allow Skyrim-ModOps to launch Skyrim through Mod Organizer 2 for automated code-signal checks, without asking me at each launch, only on a disposable trial profile that its automatic pipeline created and only in the separate MO2 instance I marked for it, never in my own MO2 instance or on my formal profile. It re-hashes my formal saves before and after each launch and never changes them. It starts the launch right after the install and audit and does not wait for me to stop using the keyboard or mouse. It does not start a launch while I am using Skyrim or MO2, while my session is locked or while Steam is not running; in those cases it ends that run as deferred instead, does not reuse the install, and never starts Steam. Once the game has started it runs in front of my desktop for about two minutes and takes no screenshots; keyboard or mouse input during those minutes ends an otherwise clean run as deferred; any Steam process started during the launch is closed with the game. Before each launch it copies the marked instance's own MO2 files that MO2 or the game may change (such as ModOrganizer.ini and logs); afterwards, only when the launch ended cleanly, it restores them and deletes new files in overwrite, logs, webcache and crash dumps, keeping bounded copies of new logs and crash dumps as evidence. After a crash, a regression, a protection failure, malformed evidence or an unknown outcome it restores and deletes nothing, keeps the evidence, and the marked instance stays blocked until I run the restore. It does not restore the launched trial profile, which keeps its new saves and settings; MO2 and the game rewrite its lists and INI files at each launch. Saves of disposable trial profiles in the marked instance are not covered by my formal-save baseline (exemption rule v1, SHA256 230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6). Each launch also lets SKSE and its plugins write files, such as their logs and data, in my My Games SKSE folder, which it does not check for changes or restore; after each launch attempt it keeps bounded copies of the files written at that folder's top level since the attempt began, even by a game I started myself, as evidence. It does not restore files outside the marked instance: if the launch changed my Skyrim INI files in My Games, Mod Organizer registry settings or MO2's application data, it stops and leaves them to me. If the restore fails or is interrupted, including when I confirm closing the launcher while it owns a launch (which kills MO2 and Skyrim; closing a restored or unknown-ownership session neither kills nor adopts it) or the PC shuts down or crashes, the marked instance stays blocked until I run the restore. If only the launcher is killed, the launch may continue in the background, and the restore refuses until it has ended. MO2, Steam and the game may use the network outside the toolkit's network budget. It reports code signals only, never a PASS.",
-    "localization_admission": "I allow Skyrim-ModOps to add machine translations that pass its deterministic checks into the disposable trial profile only, labelled QUALITY_UNVERIFIED. They are not linguistically reviewed.",
+    # G4a (r5 3.5, owner decision 2026-10-19): machine translations made only by the local loopback model, for the owner's personal use. A grant under the earlier text reads CONSENT_STATEMENT_CHANGED.
+    "localization_admission": "I allow Skyrim-ModOps to add machine translations made only by the local loopback model into the disposable trial profile, for my own personal non-commercial use, without the permission of the mod authors. They are never shared, committed or exported, are labelled QUALITY_UNVERIFIED, and are not linguistically reviewed.",
 }
 LIMITS = {
     "consent": "Consent is a procedural record of the user's decision, not a defence against a process with the user's write access. Only the launcher writes consent: the user's two clicks on the consent page, or the delegated route on the owner's word. No CLI command writes it.",
@@ -170,13 +176,70 @@ def gates_sha256(policy):
     return _sha(_canonical(system_one_gates(policy)))
 
 
+def _encodable(text):
+    """plan_input's rule for any string of a document it reads: it must encode as UTF-8 (no lone surrogate)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _validate_font_selection(section):
+    """The closed schema of the optional localization_font policy key: one Interface/ fontconfig (.txt) and distinct aliases, as tools/font_coverage.py parses
+    the same bytes (modops.font-selection.v1); the optional descriptive evidence list is bounded plain text."""
+    _require(isinstance(section, dict) and {"schema", "config", "aliases"} <= set(section) <= {"schema", "config", "aliases", "evidence"},
+             "localization_font: wrong fields")
+    _require(section["schema"] == FONT_SELECTION_SCHEMA, "localization_font.schema")
+    config = section["config"]
+    _require(isinstance(config, str) and 1 <= len(config) <= 260 and "\\" not in config and not any(ord(c) < 32 or ord(c) == 127 for c in config) and
+             _encodable(config) and config.casefold().endswith(".txt"), "localization_font.config")
+    parts = config.split("/")
+    _require(2 <= len(parts) <= 8 and parts[0].casefold() == "interface", "localization_font.config path")
+    for part in parts:   # the rule of font_coverage._interface_parts through modops._pv_file_name: a plain Windows name of at most 120 characters
+        _require(0 < len(part) <= 120 and part == part.strip() and not part.startswith(".") and not part.endswith(".") and
+                 re.search(r'[<>:"/\\|?*\x00-\x1f]', part) is None and
+                 re.fullmatch(r"(?i)(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]) *(\..*)?", part) is None, "localization_font.config name")
+    aliases = section["aliases"]
+    _require(isinstance(aliases, list) and 1 <= len(aliases) <= 64, "localization_font.aliases")
+    seen = set()
+    for alias in aliases:
+        _require(isinstance(alias, str) and 1 <= len(alias) <= 128 and alias == alias.strip() and '"' not in alias and
+                 not any(ord(c) < 32 or 0x7F <= ord(c) < 0xA0 or 0xD800 <= ord(c) <= 0xDFFF or ord(c) in (0x2028, 0x2029) for c in alias) and
+                 alias.casefold() not in seen, "localization_font alias")
+        seen.add(alias.casefold())
+    evidence = section.get("evidence", [])
+    _require(isinstance(evidence, list) and len(evidence) <= 16 and all(isinstance(v, str) and 1 <= len(v) <= 512 and
+             not any(ord(c) < 32 or 0x7F <= ord(c) < 0xA0 or 0xD800 <= ord(c) <= 0xDFFF or ord(c) in (0x2028, 0x2029) for c in v) for v in evidence), "localization_font.evidence")
+
+
+def personal_use_admitted(snapshot, policy_raw, policy):
+    """True only while every gate of r5 3.3 holds: the snapshot's amendment is bound to a section digest that the toolkit's code pins, the policy bytes are the
+    ones the snapshot read, rights.personal_use_translation is literally true, and the localization_admission code path is honoured (configured, consented).
+    Anything malformed is False; this never raises."""
+    try:
+        if not isinstance(snapshot, dict) or snapshot.get("amendment_bound") is not True:
+            return False
+        section = snapshot.get("amendment_section_sha256")
+        if not _hex(section) or section not in PERSONAL_USE_AMENDMENT_SHA256:
+            return False
+        if not isinstance(policy_raw, (bytes, bytearray)) or _sha(bytes(policy_raw)) != snapshot.get("policy_sha256"):
+            return False
+        if not isinstance(policy, dict) or not isinstance(policy.get("rights"), dict) or policy["rights"].get("personal_use_translation") is not True:
+            return False
+        return code_path_status("localization_admission", snapshot)["honoured"] is True
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def _validate_policy(p):
     # v3 (S5a-0b) adds observed_launch_exemption_rule_sha256: null until the owner binds exemption rule v1. A v2 document lacks it.
     _require(not isinstance(p, dict) or p.get("schema") != "modops.autonomy-policy.v2", "schema v2 superseded")
     # owner_delegation (route-1, owner decision 2026-10-19): an optional boolean; absent means false. It is not a code path and stays outside CODE_CONSENTS.
     _object(p, ("schema", "owner_amendment", "code_paths", "observed_launch_exemption_rule_sha256", "rights", "acquisition", "owner_pins", "caps") +
             (("system_one",) if isinstance(p, dict) and "system_one" in p else ()) +
-            (("owner_delegation",) if isinstance(p, dict) and "owner_delegation" in p else ()), "policy")
+            (("owner_delegation",) if isinstance(p, dict) and "owner_delegation" in p else ()) +
+            (("localization_font",) if isinstance(p, dict) and "localization_font" in p else ()), "policy")
     _require("owner_delegation" not in p or isinstance(p["owner_delegation"], bool), "owner_delegation: boolean required")
     _require(p["schema"] != "modops.autonomy-policy.v1", "schema v1 superseded")
     _require(p["schema"] == POLICY_SCHEMA, "schema")
@@ -189,7 +252,9 @@ def _validate_policy(p):
     _object(p["code_paths"], CODE_CONSENTS, "code_paths")
     _require(all(isinstance(v, bool) for v in p["code_paths"].values()), "code_paths: booleans required")
     r = p["rights"]
-    _object(r, ("spdx", "nexus_allowlist", "github_allowlist"), "rights")
+    # personal_use_translation (G4a, r5 3.2): optional, a literal true (a bool only: 1, "true" and null are refused); absent means false.
+    _object(r, ("spdx", "nexus_allowlist", "github_allowlist") + (("personal_use_translation",) if isinstance(r, dict) and "personal_use_translation" in r else ()), "rights")
+    _require("personal_use_translation" not in r or r["personal_use_translation"] is True, "rights.personal_use_translation: literal true required")
     _require(isinstance(r["spdx"], dict) and len(r["spdx"]) <= 200, "rights.spdx")
     _require(all(_match(r"[A-Za-z0-9][A-Za-z0-9.+-]{0,63}", k) and v == "ALLOW"
                  for k, v in r["spdx"].items()), "rights.spdx entry")
@@ -237,6 +302,8 @@ def _validate_policy(p):
     _require(p["caps"]["nexus_requests"] <= p["caps"]["network_requests"], "nexus_requests exceeds network_requests")
     if "system_one" in p:
         _validate_gates(p["system_one"])
+    if "localization_font" in p:
+        _validate_font_selection(p["localization_font"])
 
 
 def load_policy(path):

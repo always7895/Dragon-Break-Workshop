@@ -393,3 +393,11 @@ Base-game/Creation Club/external providers, plugin text outside the inline allow
 - Archive-loading rules beyond the two exact names above, INI-listed archives and the game's own precedence are not established.
 - Two matching source observations are not an atomic/exclusive VFS snapshot.
 - This is not complete localization or full project automation.
+
+## Localization in the automatic run (G4a, build only)
+
+Source only, inert in the committed state: it needs the owner's personal-use clause in the Autonomy amendment (its section digest pinned in `tools/autonomy.py`), the policy key `rights.personal_use_translation` set to `true`, `localization_admission` enabled and consented, and the optional policy key `localization_font`. None of these is set in the committed files, so no run localizes, no model variable is touched and no request is made.
+
+When all of them hold and the run is not a launch run, four internal stages follow a clean or incomplete audit: `localize-queue` (an automated-mode `export-trial-localization` run in-process), `localize-translate` (one stage per table, through the loopback sidecar only, every returned string checked by the deterministic validator), `localize-build` and `localize-close`. The result is an isolated artifact labelled `QUALITY_UNVERIFIED` inside the run folder; nothing is installed, the target is never written, and the run ends with the audit's own result. Until a Traditional font library is admitted (owner decision still open) every build ends `NOT_ADMITTED(FONT_NOT_QUALIFIED)`, a labelled dry run. The basis recorded for a table whose modify or translate right was `unknown` is `OWNER_PERSONAL_USE`, never author permission; a recorded `restricted` right still excludes it. The output never leaves the machine: the public-export privacy gate refuses translation tables, queues, replies and containers by content, not by name.
+
+If the localization stages themselves see the game (a stage ends `NOT_ADMITTED(GAME_RUNNING)`, recorded in `localize-close`) and the owner is still active at the closure, the closure reports the non-retryable `LOCALIZE_OWNER_ACTIVE` (exit 4) and the launcher starts no retry. Owner activity that only appears after the stages, with another close result, is the usual retryable `NO_OBSERVATION_OWNER_ACTIVE` DEFER.

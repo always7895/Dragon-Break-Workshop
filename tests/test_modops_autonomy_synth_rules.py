@@ -245,7 +245,7 @@ class SynthesisTests(unittest.TestCase):
                 self.assertEqual(out["catalogue"]["excluded"], [{"id": "nexus.1.10", "code": code}])
                 self.assertEqual(out["catalogue"]["excluded_rows"], [{"id": "nexus.1.10", "family": "family.1", "categories": ["textures"], "code": code}])
         self.gates = []
-        for field in ("dll", "pex", "swf", "exe"):
+        for field in ("dll", "pex", "swf", "gfx", "exe"):
             self.archives[0]["inspection"]["extensions"] = {field: 1}
             self.assertEqual(self.run_synth()["catalogue"]["excluded"][0]["code"], "CODE_CONTENT")
         self.archives[0] = archive()

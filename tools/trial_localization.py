@@ -30,6 +30,8 @@ here acquires, rewrites or installs a font. Without --font-selection every path 
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import io
 import json
@@ -72,6 +74,105 @@ PACKED_MODEL_ENTRIES = 10000
 PACKED_MODEL_ID = "skyrim-se-archive-precedence.v1"
 
 
+# ---------------------------------------------------------------- G4a: the owner's personal-use basis (DESIGN-G4 r5 3.3, 3.4)
+# The only thing that lets an `unknown` modify/translate right queue a table is this basis. It is true only while ALL of these hold: the automated mode
+# (--facts), the exact v1 loose mode, a fresh autonomy status that admits it (autonomy.personal_use_admitted), and an in-process token that only the
+# autopilot's LocalizeAdapter sets. The token travels in a ContextVar, never in an environment variable, file, argument or parser option, so a hand-made
+# or cloud-made --translated file given on a command line can never build anything under it.
+PERSONAL_BASIS = "OWNER_PERSONAL_USE"
+PERSONAL_LABEL = "QUALITY_UNVERIFIED"
+_TOKEN = contextvars.ContextVar("modops_localize_token", default=None)
+SKIPPABLE_TABLE_CODES = ("ENCODING", "TABLE_SHAPE", "TABLE_KEY")   # decode refusals that the automated export records as a gap instead of failing
+
+
+@contextlib.contextmanager
+def localize_token(token):
+    """Set the in-process token for the duration of one adapter call; reset in `finally` on every exit path."""
+    handle = _TOKEN.set(token)
+    try:
+        yield
+    finally:
+        _TOKEN.reset(handle)
+
+
+class TableRefused(Exception):
+    """Internal: under the personal basis one third-party table is skipped and recorded as a gap TABLE_REFUSED:<code>, never a failure of the run."""
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def token_shape_ok(token):
+    """The token the adapter sets: closed keys, hex digests, bounded parts. Anything else grants no basis."""
+    hexed = lambda v: isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) is not None
+    if not isinstance(token, dict) or set(token) != {"run", "policy_sha256", "consent_sha256", "sidecar", "parts", "translated_sha256"}:
+        return False
+    if (not isinstance(token["run"], str) or not token["run"] or not hexed(token["policy_sha256"]) or not hexed(token["consent_sha256"]) or
+            not (token["translated_sha256"] is None or hexed(token["translated_sha256"])) or not isinstance(token["sidecar"], dict) or
+            not isinstance(token["parts"], list) or len(token["parts"]) > MAX_FILES):
+        return False
+    return all(isinstance(p, dict) and set(p) == {"name", "sha256", "lines"} and isinstance(p["name"], str) and hexed(p["sha256"]) and
+               type(p["lines"]) is int and 0 <= p["lines"] <= MAX_ROWS for p in token["parts"])
+
+
+def git_tree_problem(path):
+    """None, or why `path` (a run folder or --out-root) may not hold machine-translated output (r5 7.1): after resolving links and junctions it or any ancestor holds a
+    .git entry (a file or a directory), or it lies in the toolkit checkout. Both the given and the resolved spelling are walked; an unresolvable path is refused."""
+    spelled = Path(os.path.abspath(path))
+    try:
+        resolved = Path(os.path.realpath(spelled))
+    except (OSError, ValueError):
+        return "UNRESOLVABLE"
+    checkout = Path(__file__).resolve().parents[1]
+    for candidate in dict.fromkeys((resolved, spelled)):
+        for folder in (candidate, *candidate.parents):
+            try:
+                if os.path.lexists(folder / ".git"):
+                    return "GIT_ENTRY"
+            except OSError:
+                return "UNINSPECTABLE"
+    if resolved == checkout or checkout in resolved.parents:
+        return "CHECKOUT"
+    return None
+
+
+def personal_context(api, args, options):
+    """None unless every precondition of the basis holds right now; otherwise {"inputs": the hashes that go into queue inputs and are recomputed at build,
+    "token": the adapter's token}. Never raises for a missing precondition (the caller then simply has no basis)."""
+    token = _TOKEN.get()
+    if (token is None or not token_shape_ok(token) or not getattr(args, "facts", None) or options is not None or getattr(args, "package", False) or
+            not (getattr(args, "cmd", None) in ("export-trial-localization", "build-trial-localization"))):
+        return None
+    autonomy = api.toolkit_sibling("autonomy")
+    try:
+        snapshot = autonomy.status()
+        raw, policy = autonomy.load_policy(Path(autonomy.__file__).resolve().parents[1] / autonomy.POLICY_PATH)
+    except (autonomy.AutonomyPolicyError, OSError, ValueError, KeyError, TypeError):
+        return None
+    if not autonomy.personal_use_admitted(snapshot, raw, policy):
+        return None
+    if snapshot.get("policy_sha256") != token["policy_sha256"] or snapshot.get("consent_sha256") != token["consent_sha256"]:
+        return None
+    return {"inputs": {"basis": PERSONAL_BASIS, "flag": True, "policy_sha256": snapshot["policy_sha256"], "consent_sha256": snapshot["consent_sha256"],
+                       "amendment_section_sha256": snapshot["amendment_section_sha256"]}, "token": token}
+
+
+def check_assembly(api, token, translated):
+    """The build recomputes the assembly of the translate stage's part files: the translated bytes must hash to the token's assembly digest and split, in order,
+    into exactly the parts the run's Artifacts recorded at write time (their recorded digests, not a re-read of anything the build could be handed)."""
+    if token["translated_sha256"] != hashlib.sha256(translated).hexdigest():
+        fail(api, "TRANSLATION_RIGHTS_UNRESOLVED", "the translated rows are not the assembly of the translate stage's recorded part files", "NEEDS_HUMAN")
+    lines = translated.splitlines(keepends=True)
+    index = 0
+    for part in token["parts"]:
+        chunk = b"".join(lines[index:index + part["lines"]])
+        if len(lines[index:index + part["lines"]]) != part["lines"] or hashlib.sha256(chunk).hexdigest() != part["sha256"]:
+            fail(api, "TRANSLATION_RIGHTS_UNRESOLVED", "a translated part differs from the one the translate stage recorded", "NEEDS_HUMAN")
+        index += part["lines"]
+    if index != len(lines):
+        fail(api, "TRANSLATION_RIGHTS_UNRESOLVED", "the translated rows hold lines that no recorded part has", "NEEDS_HUMAN")
+
+
 def fail(api, code, text, status="FAIL"):
     raise api.ModopsError("TRIAL_LOCALIZATION_" + code, text, status)
 
@@ -97,11 +198,30 @@ def output_guard(api, args, extra_inputs=(), extra_roots=()):
     protected = api.audit_protected_roots(Path(args.target_mo2), hashes) + list(extra_roots)
     formal_roots = []
     inputs = [(key, Path(value)) for key, value in named if key in ("receipt", "candidates", "plan", "translation_rules") + tuple(extra_inputs)]
-    baseline = Path(os.environ.get("MODOPS_FORMAL_SAVES_BASELINE") or api.FORMAL_BASELINE)
-    baseline_digest = None
-    if baseline.exists() or os.environ.get("MODOPS_FORMAL_SAVES_BASELINE"):
+    if any(getattr(args, key, None) for key in ("facts", "sources", "request")):
+        # G4a, the automated mode: the same receipt-bound automated inputs and the one enablement snapshot that audit-new-trial binds before any report is authorized
+        # (automated_audit_context refuses an unreadable, unbound or inconsistent set). Its capture directory is protected like the audit's.
+        automated_inputs, _ = api.automated_audit_context(args, hashes)
+        if automated_inputs:
+            roots = api.ni_named_roots(named + automated_inputs)
+            inputs += automated_inputs
+            protected.append(("the read-only capture directory", Path(args.sources)))
+    explicit = getattr(args, "formal_baseline_path", None)
+    expected_digest = getattr(args, "formal_baseline_sha256", None)
+    if bool(explicit) != bool(expected_digest) or expected_digest is not None and re.fullmatch(r"[0-9a-f]{64}", str(expected_digest)) is None:
+        fail(api, "FORMAL_BASELINE_ARGS", "--formal-baseline-path and --formal-baseline-sha256 (64 lower-case hex digits) are given together or not at all")
+    if explicit:
+        # The autopilot passes the baseline its run bound, by path and digest; no environment variable is read or changed, and a missing or different file is a refusal.
+        baseline = Path(explicit)
+        if not baseline.is_absolute() or not baseline.is_file():
+            fail(api, "FORMAL_BASELINE_UNCONFIGURED", "the named formal baseline is not an absolute path to a file")
+    else:
+        baseline = Path(os.environ.get("MODOPS_FORMAL_SAVES_BASELINE") or api.FORMAL_BASELINE)
+    baseline_digest, mismatch = None, False
+    if explicit or baseline.exists() or os.environ.get("MODOPS_FORMAL_SAVES_BASELINE"):
         raw = api.audit_read(baseline, hashes, api.NEW_PLAN_INPUT_LIMIT, "formal baseline root declarations")
         baseline_digest = hashlib.sha256(raw).hexdigest()
+        mismatch = bool(explicit) and baseline_digest != expected_digest   # refused below, after the report writer exists, so the stage report carries the code
         data, _ = api.plan_input(baseline, "formal baseline root declarations", allow_null=True, data=raw.removeprefix(b"\xef\xbb\xbf"))
         formal = data.get("roots") if isinstance(data, dict) else None
         if not isinstance(formal, list) or not 1 <= len(formal) <= 512 or not all(isinstance(p, str) and Path(p).is_absolute() for p in formal):
@@ -110,6 +230,10 @@ def output_guard(api, args, extra_inputs=(), extra_roots=()):
         protected += formal_roots
         inputs.append(("formal baseline", baseline))
     out = Path(args.out_root).absolute()
+    if getattr(args, "facts", None):  # G4a (r5 7.1): the automated output never lands in a Git tree
+        why = git_tree_problem(out)
+        if why is not None:
+            fail(api, "OUTPUT_IN_GIT_TREE", "the automated output folder must not lie in a Git working tree or the toolkit checkout (" + why + ")")
     if not out.parent.is_dir():
         fail(api, "OUTPUT_PARENT", "create the isolated output's parent first; the output directory itself must be new")
     pins = []
@@ -149,6 +273,8 @@ def output_guard(api, args, extra_inputs=(), extra_roots=()):
     args.audit_hash_budget = hashes
     args.audit_guarded = True
     args.semantic_guard = (out, pins, check_output)
+    if mismatch:
+        fail(api, "FORMAL_BASELINE_MISMATCH", "the formal baseline differs from the one the run bound")
 
 
 def context_ok(api, context):
@@ -182,6 +308,52 @@ def audit_context(api, args):
     if nested.status in ("FAIL", "DEFER", "ROLLBACK_FAILED") or context["doc"].get("invalidated"):
         fail(api, "SOURCE_UNSTABLE", "the receipt-bound source audit did not establish stable source observations")
     return context
+
+
+def value_line_ok(text):
+    """True when `text` as a table value stays one line of a table that decode_table reads back: the decoder splits with str.splitlines (which also breaks at VT, FF,
+    FS, GS, RS, NEL, LS and PS) and refuses NUL; the table is written as UTF-8 or UTF-16, so a lone surrogate (not encodable) is refused too. The adapter's
+    validator and the build's round trip share this one predicate."""
+    line = "$k\t" + text
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return "\x00" not in line and len(line.splitlines()) == 1
+
+
+def translated_row_problem(api, original, target, rules, inline):
+    """None when the build accepts `target` as the translation of the queued row `original`, else (code, message). This is the one acceptance the build applies
+    to a translated row after it parses the line (the strict planner-input rule on the row exactly as the part file writes it, the validator, and the reversible
+    escape checks); the adapter calls it before it keeps a target, so no character class passes the adapter and fails the build (L0F0 round 3)."""
+    try:
+        line = jsonl([{**original, "target": target}]).rstrip(b"\n")
+    except (UnicodeEncodeError, TypeError, ValueError):
+        return "PLAN_INPUT_INVALID", "the row cannot be written as the part file writes it"
+    try:
+        api.plan_input("translated row", "translated row", data=line)
+    except api.ModopsError as exc:
+        return "PLAN_INPUT_INVALID", str(exc)
+    errors = api.validate_translation(original["source"], target, rules)
+    if errors:
+        return "TRANSLATED_INVALID", original["id"] + ": " + ", ".join(errors)
+    if inline and original.get("format") == inline_module(api).FORMAT:  # inline-text rows: one reversible line each
+        codec = inline_module(api)
+        try:
+            codec.unescape_line(target)
+        except codec.CodecError as exc:
+            return "TRANSLATED_INVALID", original["id"] + ": " + exc.code
+        if codec.control_tokens(original["source"]) != codec.control_tokens(target):
+            return "TRANSLATED_INVALID", original["id"] + ": tab escapes differ"
+    elif original.get("format") is not None:  # string-table rows: reversible escapes must survive exactly
+        codec = codec_module(api)
+        try:
+            codec.unescape_text(target)
+        except codec.CodecError as exc:
+            return "TRANSLATED_INVALID", original["id"] + ": " + exc.code
+        if codec.control_tokens(original["source"]) != codec.control_tokens(target):
+            return "TRANSLATED_INVALID", original["id"] + ": line-break/tab escapes differ"
+    return None
 
 
 def decode_table(api, raw, label):
@@ -1331,10 +1503,14 @@ def binary_view(binary):
     return None if binary is None else {key: binary[key] for key in ("sources", "containers", "gaps") if key in binary}
 
 
-def translation_source(api, context, rules, mod, rel, size, digest, table, used_rows, packed=None):
-    """The unchanged loose-table queue/rights projection, shared with packed sources."""
+def translation_source(api, context, rules, mod, rel, size, digest, table, used_rows, packed=None, personal=None):
+    """The unchanged loose-table queue/rights projection, shared with packed sources. With the personal basis (G4a) a right that is `unknown` (never a recorded
+    `restricted`) also permits the table, the entry records basis OWNER_PERSONAL_USE, and a table that breaks a bound is refused as TableRefused (the caller
+    records a gap) instead of failing the run."""
     rights = context["declared"]["candidates"][mod["id"]]["rights"]
-    permitted = rights["translate"] == "allowed" and rights["modify"] == "allowed" and bool(rights["evidence"])
+    catalogue_allowed = rights["translate"] == "allowed" and rights["modify"] == "allowed" and bool(rights["evidence"])
+    personal_allowed = personal is not None and "restricted" not in (rights["translate"], rights["modify"])
+    permitted = catalogue_allowed or personal_allowed
     rows, gaps, queued, needs = [], [], 0, 0
     for key, source in table:
         if api.is_untranslatable(source, rules) or not api.validate_translation(source, source, rules):
@@ -1343,6 +1519,8 @@ def translation_source(api, context, rules, mod, rel, size, digest, table, used_
         if not permitted:
             continue
         if len(source) > 8192 or len(key) > 512 or any(ord(ch) < 32 or ord(ch) == 127 for ch in source + key):
+            if personal is not None:
+                raise TableRefused("STRING_SHAPE")
             fail(api, "STRING_SHAPE", "a queued key/value exceeds the bounded, control-free translation format")
         identifier = api.queue_id(rel, key)
         rows.append({"id": identifier, "profile": context["receipt"]["profile"]["name"], "mod": mod["folder"],
@@ -1350,18 +1528,26 @@ def translation_source(api, context, rules, mod, rel, size, digest, table, used_
                      "issues": api.validate_translation(source, source, rules)})
         queued += 1
         if used_rows + len(rows) > MAX_ROWS:
+            if personal is not None:
+                raise TableRefused("ROW_LIMIT")
             fail(api, "LIMIT", "translation queue exceeds the row limit")
     state = "QUEUED" if queued else "RIGHTS_UNRESOLVED" if needs else "NO_TEXT_WORK"
     if needs and not permitted:
         gaps.append({"code": "TRANSLATION_RIGHTS_UNRESOLVED", "candidate": mod["id"], "path": rel, "strings": needs})
     entry = {"path": rel, "candidate": mod["id"], "mod": mod["folder"], "bytes": size,
              "sha256": digest, "keys": len(table), "queued": queued, "state": state}
+    if queued and personal_allowed and not catalogue_allowed:
+        entry["basis"] = PERSONAL_BASIS   # the owner's own acceptance of risk, never author permission
     if packed is not None:
         entry.update({"packed": packed["packed"], "precedence": packed["precedence"]})
     return rows, entry, gaps
 
 
-def collect(api, context, rules, options=None):
+def refused_entry(mod, rel, size, digest):
+    return {"path": rel, "candidate": mod["id"], "mod": mod["folder"], "bytes": size, "sha256": digest, "keys": 0, "queued": 0, "state": "TABLE_REFUSED"}
+
+
+def collect(api, context, rules, options=None, personal=None):
     mode = localization_mode(options)
     by_folder = {v["folder"]: v for v in context["verified"]}
     priority = context["doc"].get("profile", {}).get("enabled")
@@ -1382,24 +1568,46 @@ def collect(api, context, rules, options=None):
     if interface is not None:
         for low, item in interface["packed"].items():
             winners[low] = (item["mod"], item["path"], item["bytes"], item["sha256"])
+    over_count = 0
     if len(winners) > MAX_FILES:
-        fail(api, "LIMIT", "too many winning loose translation tables")
+        if personal is None:
+            fail(api, "LIMIT", "too many winning loose translation tables")
+        kept = sorted(winners)[:MAX_FILES]   # the personal basis: the first MAX_FILES tables, the rest one recorded gap
+        over_count = len(winners) - MAX_FILES
+        winners = {low: winners[low] for low in kept}
     parent_paths = {str(parent).casefold() for low in winners for parent in PurePosixPath(low).parents if str(parent) != "."}
     for mod in context["verified"]:
         if any(rel.casefold() in winners for rel in mod["dirs"]) or any(rel.casefold() in parent_paths for rel in mod["inventory"]):
             fail(api, "FILE_FOLDER_CLASH", "a table or its parent has ambiguous file/folder providers", "NEEDS_HUMAN")
     rows, files, originals, gaps, total = [], [], {}, [] if interface is None else list(interface["gaps"]), 0
+    if over_count:
+        gaps.append({"code": "TABLE_REFUSED:FILE_COUNT", "strings": over_count})
+    def refuse(mod, rel, size, digest, code):
+        files.append(refused_entry(mod, rel, size, digest))
+        gaps.append({"code": "TABLE_REFUSED:" + code, "candidate": mod["id"], "path": rel})
     for low, (mod, rel, size, digest) in sorted(winners.items()):
         total += size
         if size > FILE_LIMIT or total > LIMIT:
-            fail(api, "LIMIT", "loose translation input exceeds bounded file/total byte limits")
+            if personal is None:
+                fail(api, "LIMIT", "loose translation input exceeds bounded file/total byte limits")
+            total -= size
+            refuse(mod, rel, size, digest, "FILE_LIMIT" if size > FILE_LIMIT else "LIMIT")
+            continue
         packed = None if interface is None else interface["packed"].get(low)
         path = mod["path"].joinpath(*PurePosixPath(rel).parts)
         if packed is None:
             raw = api.audit_read(path, context["hashes"], size, "winning translation " + rel)
             if hashlib.sha256(raw).hexdigest() != digest:
                 fail(api, "SOURCE_CHANGED", "translation bytes differ from the audited inventory")
-            table = decode_table(api, raw, rel)
+            try:
+                table = decode_table(api, raw, rel)
+            except api.ModopsError as exc:
+                code = str(getattr(exc, "code", "")).removeprefix("TRIAL_LOCALIZATION_")
+                if personal is None or code not in SKIPPABLE_TABLE_CODES:
+                    raise
+                api.report().inputs[str(path)] = digest
+                refuse(mod, rel, size, digest, code)
+                continue
         else:
             raw, table = packed["raw"], packed["table"]
         if interface is not None and low in interface["withheld"]:
@@ -1408,7 +1616,12 @@ def collect(api, context, rules, options=None):
             originals[low] = (raw, table)
             api.report().inputs[str(path)] = digest
             continue
-        queued_rows, entry, rights_gaps = translation_source(api, context, rules, mod, rel, size, digest, table, len(rows), packed)
+        try:
+            queued_rows, entry, rights_gaps = translation_source(api, context, rules, mod, rel, size, digest, table, len(rows), packed, personal)
+        except TableRefused as skipped:
+            api.report().inputs[str(path)] = digest
+            refuse(mod, rel, size, digest, skipped.code)
+            continue
         rows.extend(queued_rows)
         files.append(entry)
         gaps.extend(rights_gaps)
@@ -1430,7 +1643,7 @@ def collect(api, context, rules, options=None):
     return rows, files, originals, gaps, raw_queue, binary
 
 
-def source_inputs(api, context, rule_sha, options=None, font_in=None):
+def source_inputs(api, context, rule_sha, options=None, font_in=None, personal=None):
     mode = localization_mode(options)
     inputs = {"receipt_sha256": context["receipt_sha256"], "rules_sha256": rule_sha,
               "modops_sha256": context["doc"]["auditor"]["sha256"],
@@ -1449,6 +1662,8 @@ def source_inputs(api, context, rule_sha, options=None, font_in=None):
     if font_in is not None:  # the exact selection bytes and the static inspector are pinned through queue and build
         inputs["font_selection_sha256"] = font_in["sha256"]
         inputs["font_coverage_sha256"] = hashlib.sha256(Path(font_module(api).__file__).read_bytes()).hexdigest()
+    if personal is not None:  # the policy, consent and amendment-section hashes and the flag: any change between export and build is QUEUE_STALE
+        inputs["personal_use"] = dict(personal["inputs"])
     return inputs
 
 
@@ -1456,9 +1671,10 @@ def recheck(api, args, context, rule_sha, source, rows, files, options=None, bin
     font_in = None if font_run is None else font_run["input"]
     rules, later_sha = rules_snapshot(api, args)
     later = audit_context(api, args)
-    later_rows, later_files, _, later_gaps, _, later_binary = collect(api, later, rules, options)
+    later_personal = personal_context(api, args, options)   # a fresh status: a policy, consent or amendment change meanwhile changes the inputs below
+    later_rows, later_files, _, later_gaps, _, later_binary = collect(api, later, rules, options, later_personal)
     if (later["snapshot"] != context["snapshot"] or later_sha != rule_sha or
-            source_inputs(api, later, later_sha, options, font_in) != source or later_rows != rows or later_files != files or
+            source_inputs(api, later, later_sha, options, font_in, later_personal) != source or later_rows != rows or later_files != files or
             (gaps is not None and later_gaps != gaps) or binary_view(later_binary) != binary_view(binary)):
         fail(api, "SOURCE_CHANGED", "source trial, rules, tables or producer changed; no completion marker may be published")
     if font_run is not None:  # selection bytes/identity, then the whole config/library observation, must be the frozen one
@@ -1637,8 +1853,9 @@ def run(api, args):
     font_in, font_run = font_options(api, args), None
     rules, rule_sha = rules_snapshot(api, args)
     context = audit_context(api, args)
-    rows, files, originals, gaps, raw_queue, binary = collect(api, context, rules, options)
-    source = source_inputs(api, context, rule_sha, options, font_in)
+    personal = personal_context(api, args, options)   # None for every direct command line: only the autopilot's adapter sets the token
+    rows, files, originals, gaps, raw_queue, binary = collect(api, context, rules, options, personal)
+    source = source_inputs(api, context, rule_sha, options, font_in, personal)
     manifest = {"schema": QUEUE, "status": "QUEUE_READY" if rows else "NO_TEXT_WORK", "inputs": source,
                 "source_files": files, "queue": {"name": "queue.jsonl", "bytes": len(raw_queue),
                 "sha256": hashlib.sha256(raw_queue).hexdigest(), "rows": len(rows)}, "gaps": gaps,
@@ -1714,6 +1931,8 @@ def run(api, args):
         if saved_queue != raw_queue:
             fail(api, "QUEUE_CHANGED", "queue rows no longer match their source manifest")
         translated, translated_id = api.tm_plain_file(Path(args.translated), LIMIT, "translated rows", args.audit_hash_budget)
+        if personal is not None:
+            check_assembly(api, personal["token"], translated)
         expected, received = {row["id"]: row for row in rows}, {}
         for number, line in enumerate(translated.splitlines(), 1):
             if not line.strip():
@@ -1724,25 +1943,9 @@ def run(api, args):
             original = expected[row["id"]]
             if set(row) != set(original) or any(row[k] != original[k] for k in original if k != "target"):
                 fail(api, "TRANSLATED_CHANGED", "translation changed source or routing metadata")
-            errors = api.validate_translation(original["source"], row["target"], rules)
-            if errors:
-                fail(api, "TRANSLATED_INVALID", row["id"] + ": " + ", ".join(errors), "NEEDS_HUMAN")
-            if inline and original.get("format") == inline_module(api).FORMAT:  # inline-text rows: one reversible line each
-                codec = inline_module(api)
-                try:
-                    codec.unescape_line(row["target"])
-                except codec.CodecError as exc:
-                    fail(api, "TRANSLATED_INVALID", row["id"] + ": " + exc.code, "NEEDS_HUMAN")
-                if codec.control_tokens(original["source"]) != codec.control_tokens(row["target"]):
-                    fail(api, "TRANSLATED_INVALID", row["id"] + ": tab escapes differ", "NEEDS_HUMAN")
-            elif original.get("format") is not None:  # string-table rows: reversible escapes must survive exactly
-                codec = codec_module(api)
-                try:
-                    codec.unescape_text(row["target"])
-                except codec.CodecError as exc:
-                    fail(api, "TRANSLATED_INVALID", row["id"] + ": " + exc.code, "NEEDS_HUMAN")
-                if codec.control_tokens(original["source"]) != codec.control_tokens(row["target"]):
-                    fail(api, "TRANSLATED_INVALID", row["id"] + ": line-break/tab escapes differ", "NEEDS_HUMAN")
+            problem = translated_row_problem(api, original, row["target"], rules, inline)
+            if problem:
+                fail(api, problem[0], problem[1], "NEEDS_HUMAN")
             received[row["id"]] = row
         if set(received) != set(expected):
             fail(api, "TRANSLATION_INCOMPLETE", "not every permitted queued string has a valid target", "NEEDS_HUMAN")
@@ -1828,6 +2031,8 @@ def run(api, args):
                         status="BUILT_UNVERIFIED" if written or binary_written or inline_written else "NO_TEXT_WORK",
                         queue_manifest_sha256=queue_binding["sha256"], translated_sha256=hashlib.sha256(translated).hexdigest(),
                         files=written)
+        if personal is not None:  # the label travels with the artifact; the translator identity is the sidecar the token names
+            manifest.update(basis=PERSONAL_BASIS, label=PERSONAL_LABEL, translator=dict(personal["token"]["sidecar"]))
         if inline:
             manifest["inline_files"] = inline_written
         elif mode == "binary":
