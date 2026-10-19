@@ -1,10 +1,11 @@
 {
   "schema": "modops.autonomy-policy.v3",
-  "owner_amendment": {"heading": "## Autonomy amendment", "sha256": "a97e04e1dae51415c78ada5c359777535e1ce4a8ec019d428abd495510486a87"},
+  "owner_amendment": {"heading": "## Autonomy amendment", "sha256": "cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"},
   "code_paths": {"autopilot": true, "automated_review": true, "network_capture": true,
-                 "observed_launch": true, "localization_admission": false},
+                 "observed_launch": true, "localization_admission": true},
   "observed_launch_exemption_rule_sha256": "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6",
   "rights": {
+    "personal_use_translation": true,
     "spdx": {
       "MIT": "ALLOW", "BSD-2-Clause": "ALLOW", "BSD-3-Clause": "ALLOW", "Apache-2.0": "ALLOW", "MPL-2.0": "ALLOW",
       "GPL-2.0": "ALLOW", "GPL-2.0-only": "ALLOW", "GPL-2.0-or-later": "ALLOW",

@@ -34,9 +34,9 @@ CAP_RANGES = {"attempts": (1, 50), "exclusions": (1, 500), "stage_wall_seconds":
               "download_bytes": (1, 2**40), "disk_bytes": (1, 2**42), "nexus_requests": (1, 2000),
               "network_requests": (1, 20000), "network_bytes": (1, 2**40)}
 # S3a: the optional policy key system_one holds the gates of the System-One questions (tools/system_one.py reads them).
-# G4a (r5 3.2, 3.3): the approved amendment-section digests, pinned in code. Empty until the owner's patch (r5 3.6 step 5) sets the digest of the section
-# that holds the personal-use clause; while it is empty, personal_use_admitted is never true and the whole localization feature is inert.
-PERSONAL_USE_AMENDMENT_SHA256 = frozenset()
+# G4a (r5 3.2, 3.3): the approved amendment-section digests, pinned in code. Set by the G4a enable (2026-10-20) to the digest of the section
+# that holds the personal-use clause; were it empty, personal_use_admitted would never be true and the whole localization feature would be inert.
+PERSONAL_USE_AMENDMENT_SHA256 = frozenset({"cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"})
 FONT_SELECTION_SCHEMA = "modops.font-selection.v1"
 GATE_KEY = r"[a-z][a-z0-9_]{0,39}"
 GATE_KINDS = ("defect", "positive")

@@ -7,7 +7,7 @@ The **建立新配單 / New modlist** page connects hardware, planner, acquirer,
 Built and checked by synthetic non-UI tests and static pins only. The page has not been exercised in a running launcher or against a real MO2 instance in this slice; there is no runtime QA or owner acceptance. The committed policy has enabled the paths since 2026-10-18 (owner delegation, QS4); exercising the page still requires the installation user to grant the matching consent, and the first real observed launch (QS5) has not run.
 
 The separate **自動安裝（試用） / Automatic install (trial)** page starts a downloads-only `autopilot` series of at most five runs (one user Start and four automatic dispatches), or, with the **Observed launch** checkbox, one single observed run in the dedicated MO2 instance (see *Observed launch* below), not the reviewed-catalogue chain below or Home's automatic update.
-- It is honoured only when the user has granted the consent for `autopilot`, `automated_review` and `network_capture`; the committed policy enables all three (2026-10-18), and `localization_admission` stays off.
+- It is honoured only when the user has granted the consent for `autopilot`, `automated_review` and `network_capture`; the committed policy enables all three (2026-10-18) and, since 2026-10-20, `localization_admission` (the personal-use clause), which needs its own consent.
 - On open and before Start it checks all three paths: `CODE_PATH_DISABLED` means policy enablement is missing, `CONSENT_*` points to **Automation consent** (autopilot consent also covers automated review), and `BUNDLE_*` means this launcher build is not bound and cannot enable the path.
 - No policy or consent is written by this page.
 
@@ -23,7 +23,7 @@ The target is **Settings' MO2 root** (with **Observed launch** ticked, the dedic
 
 Start generates a non-editable `Auto-<UTC yyyyMMdd-HHmmss>-<4 hex>` label and `run-<UTC yyyyMMddTHHmmssfffZ>-<8 hex>` id.
 - The run directory and sibling `<id>.summary.json` must both be absent, below the LocalAppData known folder's `SkyrimModOps/autopilot/`, not the checkout or RoamingAppData baseline folder.
-- It uses game version **1.7.104**, no localization and no runtime QA (an observed run adds one launch for code signals only, which is not runtime QA).
+- It uses game version **1.7.104** and no runtime QA; a run that is not a launch run may add the localization stages after the consent for `localization_admission`; until the policy has a font selection they end `NOT_ADMITTED` (`FONT_SELECTION_MISSING`) and produce no artifact (an observed run adds one launch for code signals only, which is not runtime QA).
 
 Each user Start opens a fresh budget.
 - The first member passes all four `--series-spent-*` flags as zero; each automatic member passes cumulative finalized network requests/bytes, Nexus requests and disk reservations.

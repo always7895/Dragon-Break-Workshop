@@ -1,13 +1,13 @@
 # Autopilot and autonomy status
 
-The downloads-only `autopilot` command and the autonomy layers around it (policy, consent, supply gates). Since 2026-10-18 (owner delegation, QS4) the committed `config/autonomy-policy.json` enables `autopilot`, `automated_review`, `network_capture` and `observed_launch` and binds exemption rule v1; `localization_admission` stays off. A path runs only after the installation user grants the matching consent; no agent or CLI writes consent. No runtime acceptance exists: the first real observed launch (QS5) has not run. The launcher's **Automatic install (trial)** page that starts these runs, its capped series and the observed launch are described in [the launcher page](NEW-MODLIST-LAUNCHER.md#automatic-install-trial). What exists in source, and what is still unqualified, is in [AUTOMATION-STATUS.md](AUTOMATION-STATUS.md).
+The downloads-only `autopilot` command and the autonomy layers around it (policy, consent, supply gates). Since 2026-10-18 (owner delegation, QS4) the committed `config/autonomy-policy.json` enables `autopilot`, `automated_review`, `network_capture` and `observed_launch` and binds exemption rule v1; since 2026-10-20 it also enables `localization_admission` (the owner's personal-use clause). A path runs only after the installation user grants the matching consent; no agent or CLI writes consent. No runtime acceptance exists: the first real observed launch (QS5) has not run. The launcher's **Automatic install (trial)** page that starts these runs, its capped series and the observed launch are described in [the launcher page](NEW-MODLIST-LAUNCHER.md#automatic-install-trial). What exists in source, and what is still unqualified, is in [AUTOMATION-STATUS.md](AUTOMATION-STATUS.md).
 
 ## Policy, consent and bundle stamp
 
 ### Status command
 
 - `python -B tools/modops.py autonomy-status [--json PATH]` reports the strict v2 policy, unsigned-HEAD amendment binding and installation consent without network access or running the pipeline.
-- Four of the five flags ship enabled since 2026-10-18 (owner delegation, QS4: `autopilot`, `automated_review`, `network_capture`, `observed_launch`; `localization_admission` stays off). The amendment hash is bound to the owner-approved section in `docs/AUTONOMY-AMENDMENT.md` (approved 2026-10-08, re-bound on 2026-10-18 for the owner-supplied archive rules), and the exemption rule key binds rule v1.
+- All five flags ship enabled: four since 2026-10-18 (owner delegation, QS4: `autopilot`, `automated_review`, `network_capture`, `observed_launch`) and `localization_admission` since 2026-10-20. The amendment hash is bound to the owner-approved section in `docs/AUTONOMY-AMENDMENT.md` (approved 2026-10-08, re-bound on 2026-10-18 for the owner-supplied archive rules and on 2026-10-20 for the personal-use translation clause), and the exemption rule key binds rule v1.
 - The v2 policy requires scanning and shared request/byte caps across acquisition routes.
 
 ### Consent page
@@ -19,7 +19,7 @@ The downloads-only `autopilot` command and the autonomy layers around it (policy
 - Two statements changed on 2026-10-18 (review b-1): the `autopilot` statement now says that archives you put into the downloads folder yourself, from any mod site, are used and identified only by their SHA256, and the `observed_launch` statement said that the run first waits up to 30 minutes for 10 minutes without input. The `observed_launch` statement changed again the same day by your decision: it no longer waits for you to be away, and says that keyboard or mouse input during the roughly two minutes the game runs ends an otherwise clean run as deferred. A consent recorded under the earlier text reads `CONSENT_STATEMENT_CHANGED`, honours nothing and has to be granted again on this page.
 - The `autopilot` consent also covers `automated_review`.
 - Saving consent does not enable a disabled code path.
-- The owner approved the autonomy amendment on 2026-10-08; the committed policy has enabled four code paths since 2026-10-18, each honoured only after the user's matching consent, and no agent or CLI writes consent.
+- The owner approved the autonomy amendment on 2026-10-08; the committed policy has enabled four code paths since 2026-10-18 and `localization_admission` since 2026-10-20, each honoured only after the user's matching consent, and no agent or CLI writes consent.
 
 ### Build stamp and procedural limits
 
@@ -204,11 +204,11 @@ python -B tools/modops.py autopilot --run <new-dir> --downloads <dir> --target-m
 ### Rights and scope
 
 - Gate PASS covers acquisition/personal installation only.
-- Modification/translation is always UNKNOWN (prohibited downstream) in S2, even with an owner allowlist entry; redistribution is always excluded.
+- Modification/translation is always UNKNOWN (prohibited downstream) in S2, even with an owner allowlist entry, except loose Interface translation tables in the automatic run's localization mode under the owner's personal-use clause (basis `OWNER_PERSONAL_USE`; a recorded `restricted` right still excludes them; see "Localization stages (G4a)"); redistribution is always excluded.
 - The SPDX table lists **allowlistable licences**, not permission grants.
 - Modification needs a later evidence-bearing owner allowlist schema bound to the exact release and affected files; current bare source entries grant nothing.
 - S3 must also re-check the final FOMOD placement map before staging.
-- Four autonomy paths are enabled in the committed policy (2026-10-18) and run only after the user's consent; `localization_admission` stays off, and runtime QA is not accepted (the first real observed launch, QS5, has not run).
+- Five autonomy paths are enabled in the committed policy (four on 2026-10-18, `localization_admission` on 2026-10-20) and run only after the user's consent, and runtime QA is not accepted (the first real observed launch, QS5, has not run).
 - The launcher's **Automatic install (trial)** page ([launcher page](NEW-MODLIST-LAUNCHER.md#automatic-install-trial)) starts only while those paths are honoured.
 
 ## Owner-supplied archives
@@ -224,4 +224,4 @@ Owner decision 2026-10-18 (「開放GitHub 來源、各大網站的MOD都開放�
 
 ## Localization stages (G4a)
 
-Off in the committed state. When the owner's personal-use clause is admitted and consented, a run that is not a launch run adds four stages after a clean or incomplete audit and scrubs the model environment variables once at run start (`MODOPS_LLM_*`, `MODOPS_SYSTEM_ONE_URL` and `_DIR` are removed, `MODOPS_NO_MODEL_CONFIG=1`, `MODOPS_LOCAL_SETTINGS` kept). The `localization_admission` consent statement changed; a grant under the earlier text reads `CONSENT_STATEMENT_CHANGED`. The stages never install anything. When a localization stage saw the game (`localize-close` recorded `GAME_RUNNING`) and the owner is still active at the closure, the run ends `DEFER` with the code `LOCALIZE_OWNER_ACTIVE`, which the launcher does not retry; owner activity that appears only later keeps the usual retryable `NO_OBSERVATION_OWNER_ACTIVE`. Details: [TRIAL-LOCALIZATION.md](TRIAL-LOCALIZATION.md).
+Enabled in the committed policy since 2026-10-20 (the owner's personal-use clause is admitted), and run only after the user's consent for `localization_admission`; in the committed state the first stage ends `FONT_SELECTION_MISSING` (no `localization_font` key yet) and produces no artifact; with a font selection and no qualified library a build ends `NOT_ADMITTED:FONT_NOT_QUALIFIED`; any artifact is `QUALITY_UNVERIFIED`. When the clause is admitted and consented, a run that is not a launch run adds four stages after a clean or incomplete audit and scrubs the model environment variables once at run start (`MODOPS_LLM_*`, `MODOPS_SYSTEM_ONE_URL` and `_DIR` are removed, `MODOPS_NO_MODEL_CONFIG=1`, `MODOPS_LOCAL_SETTINGS` kept). The `localization_admission` consent statement changed; a grant under the earlier text reads `CONSENT_STATEMENT_CHANGED`. The stages never install anything. When a localization stage saw the game (`localize-close` recorded `GAME_RUNNING`) and the owner is still active at the closure, the run ends `DEFER` with the code `LOCALIZE_OWNER_ACTIVE`, which the launcher does not retry; owner activity that appears only later keeps the usual retryable `NO_OBSERVATION_OWNER_ACTIVE`. Details: [TRIAL-LOCALIZATION.md](TRIAL-LOCALIZATION.md).

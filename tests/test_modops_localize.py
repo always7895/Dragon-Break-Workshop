@@ -564,6 +564,22 @@ class RunVariantTests(LocalizeFixture):
             result = self.go()
         self.assertEqual((result["terminal"], result["code"]), ("DEFER", "NO_OBSERVATION_OWNER_ACTIVE"))
 
+    def test_l2f2_owner_active_with_no_font_key_ends_a_retryable_defer_never_localize_owner_active(self):
+        """Run-level effect of deciding the font policy before the owner observation: the game is running when localize-queue starts and no font key exists, so the stage
+        records FONT_SELECTION_MISSING (not GAME_RUNNING) and the closure keeps the retryable DEFER NO_OBSERVATION_OWNER_ACTIVE; LOCALIZE_OWNER_ACTIVE needs a GAME_RUNNING row."""
+        self.mod()
+        self.policy.pop("localization_font")
+        original = ap.LocalizeStages.run
+        def run_with_game(stages):
+            self.owner(GAME)
+            return original(stages)
+        with mock.patch.object(ap.LocalizeStages, "run", run_with_game):
+            result = self.go()
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("DEFER", 4, "NO_OBSERVATION_OWNER_ACTIVE"))
+        queue = self.docs("localize-queue")[0]
+        self.assertEqual((queue["state"], queue["reason"]), ("NOT_ADMITTED", "FONT_SELECTION_MISSING"))
+        self.assertEqual(self.fake.chat_requests, [])
+
     def test_t15_the_game_between_two_localize_stages_is_seen_by_the_next_one(self):
         self.mod()
         def appear(argv):

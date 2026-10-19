@@ -1582,12 +1582,13 @@ class RuleDocumentTests(unittest.TestCase):
 
     def test_the_shipped_policy_binds_rule_v1_and_enables_exactly_the_qs4_paths(self):
         # QS4 (owner delegation 2026-10-18): before it the shipped policy bound nothing (rule key null, every path false)
+        # G4a enable (2026-10-20): localization_admission is on too, so these are all five paths (the method name keeps its QS4 spelling)
         autonomy = modops.toolkit_sibling("autonomy")
         _, policy = autonomy.load_policy(ROOT / autonomy.POLICY_PATH)
         self.assertEqual(policy["observed_launch_exemption_rule_sha256"], RULE_SHA)
         self.assertEqual(policy["observed_launch_exemption_rule_sha256"], modops.EXEMPTION_RULE_SHA256)
         self.assertEqual(policy["code_paths"], {"autopilot": True, "automated_review": True, "network_capture": True,
-                                                "observed_launch": True, "localization_admission": False})
+                                                "observed_launch": True, "localization_admission": True})
 
 
 class PathMirrorTests(unittest.TestCase):

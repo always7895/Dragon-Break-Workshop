@@ -475,6 +475,23 @@ class QueueTests(StageUnit):
         self.assertEqual(self.commands[0][2]["sidecar"], doc["sidecar"], "the token carries the sidecar identity")
         self.assertEqual(self.commands[0][2]["parts"], [])
 
+    def test_l2f2_a_stop_comes_before_the_font_policy_check_and_the_check_before_the_owner_observation(self):
+        self.s.p.policy = (b"{}", {})
+        self.stop.append(1)
+        self.busy = True
+        with self.assertRaises(ap.Stop) as raised:
+            self.s.queue("s/00001-localize-queue")
+        self.assertEqual(raised.exception.code, "STOPPED")
+        self.stop.clear()
+        doc = self.doc(self.s.queue("s/00002-localize-queue"))
+        self.assertEqual((doc["state"], doc["reason"]), ("NOT_ADMITTED", "FONT_SELECTION_MISSING"))
+
+    def test_l2f2_a_passed_deadline_is_time_cap_before_the_missing_font_key(self):
+        self.s.p.policy = (b"{}", {})
+        self.skew[0] += 7300
+        doc = self.doc(self.s.queue("s/00001-localize-queue"))
+        self.assertEqual((doc["state"], doc["reason"]), ("NOT_ADMITTED", "TIME_CAP"))
+
     def test_the_refusals_before_the_export_never_run_it(self):
         cases = {}
         def case(label, reason, prepare):
@@ -485,6 +502,8 @@ class QueueTests(StageUnit):
         case("rules wrong schema", "RULES_UNAVAILABLE", lambda: self.rules.write_bytes(b'{"schema": "other"}'))
         case("rules unknown key", "RULES_UNAVAILABLE", lambda: self.rules.write_bytes(b'{"schema": "modops.rules.v1", "nope": 1}'))
         case("font selection missing", "FONT_SELECTION_MISSING", lambda: setattr(self.s.p, "policy", (b"{}", {})))
+        case("font selection missing with the owner active", "FONT_SELECTION_MISSING",   # L2F2: the policy fact comes before the owner observation
+             lambda: (setattr(self, "busy", True), setattr(self.s.p, "policy", (b"{}", {}))))
         case("formal baseline", "FORMAL_BASELINE_UNCONFIGURED", lambda: setattr(self.s.p.formal, "configured", False))
         case("game running", "GAME_RUNNING", lambda: setattr(self, "busy", True))
         case("no folder", "SIDECAR_IDENTITY", lambda: self.use_settings({"system_one_url": self.fake.url}))

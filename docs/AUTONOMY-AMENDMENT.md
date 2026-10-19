@@ -89,6 +89,24 @@ Owner decision (2026-10-08). This section amends "Authority", "Roles" (catalogue
     - Repository default-branch metadata alone is not enough where it is unresolved whether the licence applies to that release or to bundled files.
     - Unknown permission prohibits the corresponding modification or derived output.
   - **Redistribution** of third-party bytes is never allowed.
+  - **Personal-use machine translation** (owner decision 2026-10-19: 「我的翻譯全程自用，沒有任何商業行為，請核准許可，並開啟自動化」).
+    Notwithstanding item (d) and the Modification-or-translation bullet above, under the conditions below this clause satisfies item (d)'s
+    condition that modification permission exists, and it replaces the permission-evidence requirement of that bullet for an `unknown` right only:
+    1. Scope. The text is made by the item (d) loopback local model, only for receipt-known loose `Interface/Translations/*_english.txt` tables of a
+       disposable trial profile of the user's own installation, in the automatic pipeline's localization mode, for the user's own non-commercial
+       play. It applies only while the bound policy has `rights.personal_use_translation` literally `true` and `localization_admission` is enabled
+       and consented. It does not cover plugin string tables, inline plugin text, packed sources, package archives, derived patches or generated
+       output; for those the rules above stay.
+    2. A recorded `restricted` modify or translate right still excludes the file. This clause replaces only `unknown`.
+    3. Archives the user supplied count as the user's own download for personal use (see above) and are covered like any other archive.
+    4. It is the owner's own acceptance of risk. It grants no right of any mod author or third party. The record says `OWNER_PERSONAL_USE`, never
+       author permission.
+    5. The output never leaves this machine: it is never committed, exported, uploaded, packaged, shared, published, included in a launcher bundle
+       or public export, or sent to a non-loopback endpoint, and the public-export privacy gate refuses it. Redistribution of third-party bytes
+       stays forbidden.
+    6. It binds only to this committed section: automation honours it only when this section's SHA256 is in the approved set pinned in the
+       toolkit's code. Any later edit of the section fails closed until a reviewed commit updates that set.
+    The output is labelled `QUALITY_UNVERIFIED`, is never PASS, and the subscriptions are never a fallback.
 - **Failures.**
   - Before `classify` is called, each stage adapter validates a closed set of expected result schemas, codes and required evidence. Unknown combinations are HARD_STOP, whatever the exit code.
   - A `classify` PASS is only a stage-control result. It is never enough evidence for `TRIAL_POLICY_PASSED`.

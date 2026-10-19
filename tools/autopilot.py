@@ -6910,6 +6910,9 @@ class LocalizeStages:
         common = dict(policy_sha256=self.j.state["policy_sha256"], consent_sha256=self.j.state["consent_sha256"],
                       amendment_section_sha256=snapshot.get("amendment_section_sha256"))
         try:
+            self.o.guard.verify()   # STOP first (it raises)
+            if policy[1].get("localization_font") is None:   # a pure policy fact, decided before the owner observation: a run that can never localize ends here, never as GAME_RUNNING (L2F2)
+                raise LocalizeAbort("TIME_CAP" if self.over_deadline() else "FONT_SELECTION_MISSING")   # a passed deadline is named first, as pre_request would have (L0F0 round 2)
             self.pre_request()
             if self.model_environment_present():
                 raise LocalizeAbort("SIDECAR_IDENTITY")

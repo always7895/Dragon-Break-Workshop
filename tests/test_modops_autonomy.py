@@ -25,30 +25,35 @@ DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
 # S5a-0b (private-evidence/reviews/autonomy-s5a-20261009/PLAN-S5a-R4.md 0b.3): schema v3 changes that literal in exactly two places, the schema
 # string and the new top-level key observed_launch_exemption_rule_sha256, which stays null until the owner binds exemption rule v1 (QS4).
 # QS4 (owner delegation 2026-10-18, items 1 and 2 of 「1~9都授權你進行」; triage private-evidence/reviews/delegation-20261018/QS4-TRIAGE.md): the committed
-# policy enables autopilot, automated_review, network_capture and observed_launch, leaves localization_admission off, and binds exemption rule v1
+# policy enables autopilot, automated_review, network_capture and observed_launch, leaves localization_admission off (until the G4a enable, below), and binds exemption rule v1
 # (observed_launch_exemption_rule_sha256 = modops.EXEMPTION_RULE_SHA256). D4 (owner decision 2026-10-18, 「開放GitHub 來源、各大網站的MOD都開放權限」):
 # acquisition.routes gains owner_supplied and owner_amendment.sha256 is re-bound to the amendment section that adds the owner-supplied archive rules.
 # Owner delegation (2026-10-19, 「AGENTS.md 規定中只能由我做的全部改成自動化」): owner_amendment.sha256 is re-bound to the section whose consent clause admits
 # the launcher's delegated route; nothing else in the literal changes.
+# G4a enable (2026-10-20, owner personal-use clause): owner_amendment.sha256 is re-bound to the section that adds the clause, code_paths.localization_admission is on,
+# and rights gains personal_use_translation: true (its first key); tools/autonomy.py pins the same section digest in PERSONAL_USE_AMENDMENT_SHA256.
 # DEFAULT_SHA256 below is the sha256 of config/autonomy-policy.json with exactly those edits. Before 2026-10-18 it was
 # 967a9f25a4b2b3fe4c390f8663d0946ee75487041beafaecd2088501e65a072c; before 2026-10-19 it was
-# 086e3345bfaef597f691ba4604180cb784b0d4ab8ad97f8c7eb0ae4e0955c669.
-DEFAULT_SHA256 = "031b4954b1e26bb9101eaf0c055eb858779eec75a50af0feaa9163e9a254c4fc"
+# 086e3345bfaef597f691ba4604180cb784b0d4ab8ad97f8c7eb0ae4e0955c669; before the G4a enable it was
+# 031b4954b1e26bb9101eaf0c055eb858779eec75a50af0feaa9163e9a254c4fc.
+DEFAULT_SHA256 = "bbc6a32674b611ac66dc95d3ed8158db6904b7e87e51d072db02f623d399eede"
 V3_SCHEMA_EDIT = (b'"schema": "modops.autonomy-policy.v2",', b'"schema": "modops.autonomy-policy.v3",')
 V3_KEY_ANCHOR = b'                 "observed_launch": false, "localization_admission": false},\n'
 V3_KEY_LINE = b'  "observed_launch_exemption_rule_sha256": null,\n'
 AMENDMENT_SHA256_S0 = "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd442a85b5"  # 2026-10-08 binding of the AGENTS.md section; the derivation starts here
 # 2026-10-18 binding of docs/AUTONOMY-AMENDMENT.md (items E1 to E4): d1c49f62fb308e8107712719dfee45eea477f2e22037c2e825318eac83324be2
-AMENDMENT_SHA256 = "a97e04e1dae51415c78ada5c359777535e1ce4a8ec019d428abd495510486a87"  # 2026-10-19 binding (owner delegation: the consent clause admits the launcher's delegated route)
+# 2026-10-19 binding (owner delegation: the consent clause admits the launcher's delegated route): a97e04e1dae51415c78ada5c359777535e1ce4a8ec019d428abd495510486a87
+AMENDMENT_SHA256 = "cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"  # 2026-10-20 binding (G4a: the personal-use translation clause)
 EXEMPTION_RULE_V1 = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
 QS4_EDITS = (
     (b'"code_paths": {"autopilot": false, "automated_review": false, "network_capture": false,\n                 "observed_launch": false, "localization_admission": false},',
-     b'"code_paths": {"autopilot": true, "automated_review": true, "network_capture": true,\n                 "observed_launch": true, "localization_admission": false},'),
+     b'"code_paths": {"autopilot": true, "automated_review": true, "network_capture": true,\n                 "observed_launch": true, "localization_admission": true},'),
     (b'"observed_launch_exemption_rule_sha256": null,', b'"observed_launch_exemption_rule_sha256": "' + EXEMPTION_RULE_V1.encode() + b'",'),
     (b'"sha256": "' + AMENDMENT_SHA256_S0.encode() + b'"}', b'"sha256": "' + AMENDMENT_SHA256.encode() + b'"}'),
     (b'"routes": ["github_digest", "nexus_present"],', b'"routes": ["github_digest", "nexus_present", "owner_supplied"],'),
+    (b'  "rights": {\n    "spdx": {', b'  "rights": {\n    "personal_use_translation": true,\n    "spdx": {'),  # G4a enable: the first key of rights
 )
-ENABLED_PATHS = {"autopilot": True, "automated_review": True, "network_capture": True, "observed_launch": True, "localization_admission": False}
+ENABLED_PATHS = {"autopilot": True, "automated_review": True, "network_capture": True, "observed_launch": True, "localization_admission": True}
 # The literal consent statements of PLAN-R5 P3-5 (S1 code review P3-2); an edit makes recorded consents stale.
 STATEMENT_SHA256 = {
     # autonomy-s1b-20261007/PLAN-R3.md P3-h supersedes the R5 and R2 autopilot literals. Changed 2026-10-18 (review b-1, B1-1; D4): the statement discloses the
@@ -135,8 +140,10 @@ class PolicyTests(TempCase):
         self.assertTrue(DEFAULT.endswith(b"\n"))
         raw, p = a.load_policy(ROOT / a.POLICY_PATH)
         self.assertEqual(raw, DEFAULT)
-        self.assertEqual(p["code_paths"], ENABLED_PATHS)  # exactly the four QS4 paths on; localization_admission stays off (owner-only, separate amendment)
-        self.assertFalse(p["code_paths"]["localization_admission"])
+        self.assertEqual(p["code_paths"], ENABLED_PATHS)  # the four QS4 paths and, since the G4a enable, localization_admission
+        self.assertTrue(p["code_paths"]["localization_admission"])
+        self.assertIs(p["rights"]["personal_use_translation"], True)
+        self.assertEqual(a.PERSONAL_USE_AMENDMENT_SHA256, frozenset({AMENDMENT_SHA256}))
         self.assertEqual(p["owner_amendment"]["sha256"], AMENDMENT_SHA256)
         self.assertEqual(p["schema"], "modops.autonomy-policy.v3")
         self.assertIn("observed_launch_exemption_rule_sha256", p)
@@ -314,7 +321,7 @@ class PolicyTests(TempCase):
         with self.assertRaisesRegex(a.AutonomyPolicyError, "schema v2 superseded"):
             a.load_policy(self.put(p))
         self.assertEqual(a.POLICY_SCHEMA, "modops.autonomy-policy.v3")
-        for name in a.CODE_CONSENTS:  # the shipped policy enables exactly the four QS4 paths; the key alone enables nothing without the user's consent
+        for name in a.CODE_CONSENTS:  # the shipped policy enables the four QS4 paths and localization_admission; the key alone enables nothing without the user's consent
             self.assertEqual(policy()["code_paths"][name], ENABLED_PATHS[name], name)
 
     def test_owner_delegation_is_an_optional_boolean_outside_the_code_paths(self):
@@ -546,7 +553,7 @@ class DeveloperTests(TempCase):
 
     def test_the_committed_policy_paths_are_enabled_but_every_one_still_needs_the_users_consent(self):  # D2 item 4
         """QS4 (2026-10-18): the shipped policy and amendment, committed to a synthetic repository, bind; with an empty consent store the four
-        enabled paths are configured but refuse for the missing consent (layer two), and localization_admission stays off. Nothing reads %APPDATA%."""
+        enabled paths (all five since the G4a enable) are configured but refuse for the missing consent (layer two). Nothing reads %APPDATA%."""
         private_only.require(a.AMENDMENT_PATH)
         self.git("init", "--quiet")
         self.git("config", "core.autocrlf", "false")

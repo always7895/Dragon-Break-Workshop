@@ -2,8 +2,8 @@
 
 Rows T3, T3a-c, T3d, T4, T5, T6, T9, T10 and T33 of the design, plus the carried rows L0F0 (the assembly of the translated rows) and L0F2 (tables skipped as gaps).
 Everything is synthetic: invented policies, snapshots, amendment digests and translation tables in temporary folders. The real
-docs/AUTONOMY-AMENDMENT.md and config/autonomy-policy.json are never edited, copied or consulted here; the clause hash CLAUSE_SHA256 below is only an
-expected constant, and the clause text is a stand-in fixture."""
+docs/AUTONOMY-AMENDMENT.md and config/autonomy-policy.json are never edited or copied here. The committed policy is only read (committed_policy() goes through the real
+load_policy), and the amendment is only read by the one test that pins the clause bytes to CLAUSE_SHA256; every other test uses a stand-in clause text."""
 import copy
 import hashlib
 import json
@@ -200,6 +200,15 @@ class PredicateTests(unittest.TestCase):
                     autonomy._validate_policy(policy)
         for name in ("autonomy_supply", "autonomy_synth"):
             self.assertIn("gfx", modops.toolkit_sibling(name).CODE, name)
+
+    def test_the_committed_clause_bytes_are_the_reviewed_ones(self):
+        """The clause block of docs/AUTONOMY-AMENDMENT.md (from the Personal-use bullet to the next top-level bullet) is exactly the reviewed text: a later edit of the
+        clause cannot be re-pinned silently (the section digest in the policy follows whatever the file holds, this hash does not)."""
+        lines = (ROOT / "docs/AUTONOMY-AMENDMENT.md").read_bytes().split(b"\n")
+        start = next(i for i, line in enumerate(lines) if line.startswith(b"  - **Personal-use machine translation**"))
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith(b"- "))
+        block = b"\n".join(lines[start:end]) + b"\n"
+        self.assertEqual((len(block), hashlib.sha256(block).hexdigest()), (CLAUSE_LENGTH, CLAUSE_SHA256))
 
     def test_the_clause_hash_constant_is_the_reviewed_one(self):
         self.assertEqual((len(CLAUSE_SHA256), CLAUSE_LENGTH), (64, 2184))
