@@ -8902,3 +8902,157 @@ def recover_launch_command(run_dir, out):
     if result.get("next_action"):
         print(result["next_action"])
     return result["exit"]
+
+
+# ---------------------------------------------------------------- route-1: `route-state` (read-only; the clean-start fact of the delegated launcher route)
+# modops.py route-state --data <launcher data folder> --json <new file>. SKSE rewrites <Documents>\My Games\Skyrim Special Edition\SKSE\skse64.log at every start of the
+# game, so its bytes identify one start. An observed run keeps a copy of that log in its launch folder. The document says whether the current log is byte-equal to the copy
+# in exactly one launch folder of a run under <data>\autopilot\. The launcher judges that run (its summary, its anchor, the difference); this command only reads. Its only
+# write is the document, create-only. Standard library only.
+ROUTE_STATE_SCHEMA = "modops.route-state.v1"
+ROUTE_STATE_REASONS = ("MATCH", "NO_SKSE_LOG", "LOG_READONLY", "NO_MATCH", "AMBIGUOUS", "GAME_RUNNING", "TOO_MANY_RUNS", "BAD_DATA", "ERROR")
+ROUTE_LOG_LIMIT = 16 << 20  # bytes of the current log or of one copy
+ROUTE_MAX_RUNS = 4096  # run folders read at most
+ROUTE_MAX_COPIES = 64  # launch folders read at most in one run
+ROUTE_DOCUMENT_LIMIT = 4096
+ROUTE_RUN_NAME = re.compile(r"run-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}")
+ROUTE_GAME_NAMES = ("skyrimse.exe", "skse64_loader.exe")  # compared with casefold, as guarded_census does
+
+
+def route_game_present(processes=None):
+    """True unless the process census completed and holds neither SkyrimSE.exe nor skse64_loader.exe. An exception, an incomplete enumeration, a malformed row, a
+    non-str or empty name all count as present (the wrapper never says 'no game' on a doubt). `processes` and toolhelp_processes are the tests' seams."""
+    try:
+        complete, listing = (processes or toolhelp_processes)()
+        if complete is not True:
+            return True
+        for row in listing:
+            name = row[0]
+            if not isinstance(name, str) or not name or name.casefold() in ROUTE_GAME_NAMES:
+                return True
+    except Exception:
+        return True
+    return False
+
+
+def route_read_plain(path, limit=ROUTE_LOG_LIMIT):
+    """The bytes of a regular file of at most `limit` bytes with no reparse point or cloud placeholder in its ancestry or at the file itself.
+    FileNotFoundError when it is absent; ValueError for an unsafe, oversized or shifting file; OSError from the file system."""
+    problem = api.qa_plain_problem(path)
+    if problem is not None:
+        raise ValueError(problem)
+    long = api.win_long(path)
+    before = os.lstat(long)
+    if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+        raise ValueError("NOT_REGULAR_OR_OVER_LIMIT")
+    with open(long, "rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) != before.st_size:
+        raise ValueError("CHANGED_WHILE_READ")
+    return data
+
+
+def route_state(data, *, documents=None, processes=None):
+    """The route-state document (a dict of at most ROUTE_DOCUMENT_LIMIT bytes) for the launcher data folder `data`. It never raises."""
+    doc = {"schema": ROUTE_STATE_SCHEMA, "reason": "ERROR", "run_id": None, "skse64_sha256": None, "unreadable": 0}
+    try:
+        if not isinstance(data, str) or not data or "\0" in data or not os.path.isabs(data) or not re.match(r"[A-Za-z]:[\\/]", data):
+            doc["reason"] = "BAD_DATA"
+            return doc
+        if api.qa_plain_problem(Path(data)) is not None:
+            doc["reason"] = "BAD_DATA"
+            return doc
+        if route_game_present(processes):
+            doc["reason"] = "GAME_RUNNING"
+            return doc
+        folder = (documents or api.qa_documents_dir)()
+        log = Path(folder) / "My Games" / "Skyrim Special Edition" / "SKSE" / "skse64.log"
+        try:
+            attributes = getattr(os.lstat(api.win_long(log)), "st_file_attributes", 0)
+        except FileNotFoundError:
+            doc["reason"] = "NO_SKSE_LOG"
+            return doc
+        if attributes & stat.FILE_ATTRIBUTE_READONLY:
+            doc["reason"] = "LOG_READONLY"
+            return doc
+        current = route_read_plain(log, ROUTE_LOG_LIMIT)
+        doc["skse64_sha256"] = digest(current)
+        runs = []
+        root = Path(data) / "autopilot"
+        try:
+            with os.scandir(api.win_long(root)) as entries:
+                for entry in entries:
+                    if ROUTE_RUN_NAME.fullmatch(entry.name):
+                        if len(runs) >= ROUTE_MAX_RUNS:
+                            doc["reason"] = "TOO_MANY_RUNS"
+                            return doc
+                        runs.append(entry.name)
+        except (FileNotFoundError, NotADirectoryError):
+            runs = []
+        matches, unreadable = [], 0
+        for name in sorted(runs):
+            copies = []
+            try:
+                stages = root / name / "work" / "stages"
+                with os.scandir(api.win_long(stages)) as entries:
+                    stage_names = sorted(entry.name for entry in entries if re.fullmatch(r"[0-9]+-runtime", entry.name))
+                for stage in stage_names:
+                    with os.scandir(api.win_long(stages / stage)) as entries:
+                        copies += [stages / stage / entry.name / "skse64.log" for entry in sorted(entries, key=lambda e: e.name) if entry.name.startswith("trial-launch-")]
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            except OSError:
+                unreadable += 1
+            if len(copies) > ROUTE_MAX_COPIES:
+                unreadable += len(copies) - ROUTE_MAX_COPIES
+                copies = copies[:ROUTE_MAX_COPIES]
+            for copy in copies:
+                try:
+                    if route_read_plain(copy, ROUTE_LOG_LIMIT) == current:
+                        matches.append(name)
+                except FileNotFoundError:
+                    continue
+                except (OSError, ValueError):
+                    unreadable += 1
+        doc["unreadable"] = unreadable
+        if len(matches) == 1:
+            doc["reason"], doc["run_id"] = "MATCH", matches[0]
+        else:
+            doc["reason"] = "NO_MATCH" if not matches else "AMBIGUOUS"
+    except Exception:
+        doc["reason"], doc["run_id"] = "ERROR", None
+    return doc
+
+
+def route_state_command(data, json_out, *, documents=None, processes=None):
+    """modops.py route-state --data <launcher data folder> --json <new file>. Exit 0 whenever the document is produced; 2 for a usage error, an existing file, an unsafe
+    destination or a failed write (then no document and nothing on stdout)."""
+    if not isinstance(data, str) or not data or not isinstance(json_out, str) or not json_out or "\0" in json_out or not os.path.isabs(json_out):
+        print("route-state: needs --data and an absolute --json", file=sys.stderr)
+        return 2
+    target = Path(json_out)
+    try:
+        if api.qa_plain_problem(target) is not None or not target.parent.is_dir():
+            print("route-state: the --json destination is unsafe or its folder is absent", file=sys.stderr)
+            return 2
+        raw = canonical(route_state(data, documents=documents, processes=processes)) + b"\n"
+        if len(raw) > ROUTE_DOCUMENT_LIMIT:
+            return 2
+        created = False
+        try:
+            with open(api.win_long(target), "xb") as stream:
+                created = True
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except OSError:
+            if created:  # a partial document is no document
+                try:
+                    os.unlink(api.win_long(target))
+                except OSError:
+                    pass
+            raise
+    except OSError as exc:
+        print(f"route-state: the document was not written ({type(exc).__name__})", file=sys.stderr)
+        return 2
+    return 0

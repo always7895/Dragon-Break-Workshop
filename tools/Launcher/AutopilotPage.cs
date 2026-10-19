@@ -121,7 +121,7 @@ namespace SkyrimModOps
         {
             if (!Visible) { return; }
             AutopilotRun.Entry pending = AutopilotRun.PendingStop(Places.Data);
-            stop.Enabled = host.AutopilotRunning || host.SeriesWaiting;
+            stop.Enabled = true;
             cancel.Enabled = host.HasAutopilotSeries;
             clear.Visible = pending.Pending; clear.Enabled = !host.AutopilotRunning;
             refresh.Enabled = !checking && !host.AutopilotOccupied && !starting;

@@ -41,6 +41,9 @@ namespace SkyrimModOps
             public bool Finished, Orphan;
             public bool SeriesNext;  // the window's series will start the next run itself (display only)
             public bool ObservedLaunch;  // one observed launch in the dedicated instance (summary v4); never a series member
+            public string StartedBy = ClickStart;  // who started the run: ClickStart, SeriesStart or RouteStart; the start record says so
+            public string RequestId;  // the delegated request that started a route run; null for every other start (the start record carries it)
+            public RouteBase AnchorBase;  // the accepted run and Restore states when an observed click or route run started; null: no anchor is written
 
             public Session Snapshot()
             {
@@ -59,6 +62,18 @@ namespace SkyrimModOps
                 }
                 return copy;
             }
+        }
+
+        public const string ClickStart = "click", SeriesStart = "series", RouteStart = "route";
+
+        // The runs and Restores that were accepted when an observed run started (route anchors, DelegatedRoute): run id to the canonical run-state JSON, Restore name
+        // to the canonical Restore-state JSON, plus one listing of the press records (PressNames, ordinally sorted) and the sha256 that was computed from that same listing.
+        public sealed class RouteBase
+        {
+            public readonly SortedDictionary<string, string> Runs = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            public readonly SortedDictionary<string, string> Restores = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            public string[] PressNames;
+            public string PressesSha256;
         }
 
         public sealed class Entry
@@ -667,6 +682,7 @@ namespace SkyrimModOps
             if (!accounted || Runs >= SERIES_MAX_RUNS) { return null; }
             Runs++; accounted = false; // count before construction/dispatch, even if either refuses
             AutopilotRun.Session next = AutopilotRun.NewSession(dataRoot, first.Target, first.Downloads, utc);
+            next.StartedBy = AutopilotRun.SeriesStart;
             next.SeriesSpent = Total; RunId = next.RunId;
             return next;
         }

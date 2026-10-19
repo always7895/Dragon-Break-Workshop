@@ -314,6 +314,31 @@ class PolicyTests(TempCase):
         for name in a.CODE_CONSENTS:  # the shipped policy enables exactly the four QS4 paths; the key alone enables nothing without the user's consent
             self.assertEqual(policy()["code_paths"][name], ENABLED_PATHS[name], name)
 
+    def test_owner_delegation_is_an_optional_boolean_outside_the_code_paths(self):
+        """route-1 (owner decision 2026-10-19): the optional top-level key owner_delegation is absent (false), true or false; anything else is invalid; the committed policy has no key."""
+        self.assertNotIn("owner_delegation", policy())
+        self.assertNotIn("owner_delegation", a.CODE_CONSENTS)
+        for value in (True, False):
+            with self.subTest(value=value):
+                p = policy()
+                p["owner_delegation"] = value
+                self.put(p)
+                raw, loaded = a.load_policy(self.path)
+                self.assertIs(loaded["owner_delegation"], value)
+        for value in (None, "true", 1, 0, [], {}, [True], {"enabled": True}):
+            with self.subTest(value=value):
+                p = policy()
+                p["owner_delegation"] = value
+                self.refuse(p)
+        p = policy()
+        p["code_paths"]["owner_delegation"] = True
+        self.refuse(p)
+
+    def test_the_consent_limit_names_the_launcher_and_its_delegated_route(self):
+        self.assertEqual(a.LIMITS["consent"], "Consent is a procedural record of the user's decision, not a defence against a process with the user's write access. "
+                         "Only the launcher writes consent: the user's two clicks on the consent page, or the delegated route on the owner's word. No CLI command writes it.")
+        self.assertNotIn("No agent", a.LIMITS["consent"])
+
     def test_v1_superseded_message_and_required_scan(self):
         p = policy()
         p["schema"] = "modops.autonomy-policy.v1"
@@ -451,13 +476,15 @@ class DeveloperTests(TempCase):
         return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, timeout=20,
                               shell=False, env={k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}).stdout
 
-    def checkout(self, blob=b"# Contract\n## Autonomy amendment\nApproved.\n", expected=None, flags=False, path=None):
+    def checkout(self, blob=b"# Contract\n## Autonomy amendment\nApproved.\n", expected=None, flags=False, path=None, delegation=None):
         self.git("init", "--quiet")
         self.git("config", "core.autocrlf", "false")
         (self.root / "config").mkdir(exist_ok=True)
         p = policy()
         p["owner_amendment"]["sha256"] = expected or sha(b"## Autonomy amendment\nApproved.\n")
         p["code_paths"] = dict.fromkeys(a.CODE_CONSENTS, flags)
+        if delegation is not None:
+            p["owner_delegation"] = delegation
         raw = canonical(p)
         (self.root / a.POLICY_PATH).write_bytes(raw)
         path = path or a.AMENDMENT_PATH
@@ -576,6 +603,47 @@ class DeveloperTests(TempCase):
                 if "observed_launch" in names:
                     self.assertEqual(result["code_paths"]["observed_launch"]["reason"], "CONSENT_STATEMENT_CHANGED")
                     self.assertFalse(a.enabled("observed_launch", root=self.root, consent_path=path))
+
+    def test_status_reports_owner_delegation_as_policy_valid_bound_and_configured(self):
+        """route-1: owner_delegation = {configured, honoured, reason}; honoured only when the policy is valid, the amendment binds and the key is true. code_paths and autonomy are unchanged."""
+        cp = self.put(consent())
+        expected = {None: (False, False, "OWNER_DELEGATION_DISABLED"), False: (False, False, "OWNER_DELEGATION_DISABLED"), True: (True, True, "ENABLED")}
+        for delegation, (configured, honoured, reason) in expected.items():
+            with self.subTest(delegation=delegation):
+                self.checkout(flags=True, delegation=delegation)
+                result = a.status(root=self.root, consent_path=cp)
+                self.assertEqual(result["owner_delegation"], {"configured": configured, "honoured": honoured, "reason": reason})
+                self.assertEqual(list(result["code_paths"]), list(a.CODE_CONSENTS))
+                self.assertEqual(result["autonomy"], "ENABLED")
+                self.assertFalse(a.enabled("owner_delegation", root=self.root, consent_path=cp))
+        # without the consent file the route is still honoured by the policy alone: the route's consent is the owner's word, not a code path
+        self.checkout(flags=False, delegation=True)
+        off = a.status(root=self.root, consent_path=self.root / "absent-consent.json")
+        self.assertEqual(off["autonomy"], "DISABLED")
+        self.assertEqual(off["owner_delegation"], {"configured": True, "honoured": True, "reason": "ENABLED"})
+        # the amendment does not bind: configured but not honoured, with the binding reason
+        self.checkout(expected="0" * 64, delegation=True)
+        unbound = a.status(root=self.root, consent_path=cp)
+        self.assertEqual(unbound["owner_delegation"], {"configured": True, "honoured": False, "reason": "AMENDMENT_SHA256_MISMATCH"})
+        # a bundle without a stamp
+        nested = self.root / "nested"
+        nested.mkdir(exist_ok=True)
+        (nested / "config").mkdir(exist_ok=True)
+        (nested / a.POLICY_PATH).write_bytes((self.root / a.POLICY_PATH).read_bytes())
+        bundle = a.status(root=nested, consent_path=cp)
+        self.assertEqual(bundle["owner_delegation"], {"configured": True, "honoured": False, "reason": "BUNDLE_STAMP_MISSING"})
+        # an invalid policy
+        (self.root / a.POLICY_PATH).write_bytes(b"{}")
+        invalid = a.status(root=self.root, consent_path=cp)
+        self.assertEqual(invalid["owner_delegation"], {"configured": False, "honoured": False, "reason": "POLICY_INVALID"})
+        # a non-boolean key makes the whole policy invalid
+        self.checkout(flags=True, delegation=True)
+        p = json.loads((self.root / a.POLICY_PATH).read_bytes())
+        p["owner_delegation"] = "true"
+        (self.root / a.POLICY_PATH).write_bytes(canonical(p))
+        broken = a.status(root=self.root, consent_path=cp)
+        self.assertEqual(broken["owner_delegation"], {"configured": False, "honoured": False, "reason": "POLICY_INVALID"})
+        self.assertEqual(broken["autonomy"], "DISABLED")
 
     def test_bounded_git_environment_and_failures(self):
         raw, p = self.checkout()

@@ -694,10 +694,13 @@ function Invoke-QaAutoPreaudit([System.Collections.IDictionary]$T, $Auto, [strin
 # (whole paths by device key, case-insensitive, never a string prefix), $OutDir lies strictly inside $RunDir, and $OutDir and $RunDir are plain (no link, junction or alias
 # anywhere in the existing ancestry). $Keep names the roots of other roles (Roaming AppData, the real instance) that must stay protected whatever they name: a missing or empty $Keep, an
 # entry that is not an absolute drive path or cannot be normalised, and an entry whose device key equals the data root's all return $Roots unchanged. Any other case, and any error, returns
-# $Roots unchanged, so the copy then refuses exactly as before. No other root is ever removed.
+# $Roots unchanged, so the copy then refuses exactly as before. No other root is ever removed. A raw ~digit component (an 8.3 short-name form, as written) in $DataRoot, $RunDir, $OutDir
+# or any $Keep entry returns $Roots unchanged, and a protected root with one is never taken for the data root: only its plain absolute spellings are removed.
 function Get-QaAutoCopyProtected([string[]]$Roots, [string]$DataRoot, [string]$RunDir, [string]$OutDir, [string[]]$Keep) {
   try {
     foreach ($given in @($DataRoot, $RunDir, $OutDir)) { if ([string]::IsNullOrEmpty($given) -or $given -cnotmatch '^[A-Za-z]:[\\/]') { return , $Roots } }
+    # A ~digit short-name form is refused as written: GetFullPath expands it where the volume keeps 8.3 names, so the later component check would see the long name on one machine and not on another.
+    foreach ($given in @($DataRoot, $RunDir, $OutDir) + @($Keep)) { if ($null -ne $given -and @($given -split '[\\/]' | Where-Object { $_ -match '~[0-9]' }).Count -gt 0) { return , $Roots } }
     $data = Get-QaTrialFullPath $DataRoot 'the data root'
     $run = Get-QaTrialFullPath $RunDir 'the run folder'
     $out = Get-QaTrialFullPath $OutDir 'the output folder'
@@ -717,7 +720,7 @@ function Get-QaAutoCopyProtected([string[]]$Roots, [string]$DataRoot, [string]$R
     $kept = New-Object System.Collections.Generic.List[string]
     foreach ($root in @($Roots)) {
       $names = $false
-      try { $names = ($root -cmatch '^[A-Za-z]:[\\/]') -and [string]::Equals((Get-QaTrialDeviceKey (Get-QaTrialFullPath $root 'a protected root') 'a protected root'), $dataKey, [StringComparison]::OrdinalIgnoreCase) } catch { $names = $false }
+      try { $names = ($root -cmatch '^[A-Za-z]:[\\/]') -and @($root -split '[\\/]' | Where-Object { $_ -match '~[0-9]' }).Count -eq 0 -and [string]::Equals((Get-QaTrialDeviceKey (Get-QaTrialFullPath $root 'a protected root') 'a protected root'), $dataKey, [StringComparison]::OrdinalIgnoreCase) } catch { $names = $false }
       if (-not $names) { $kept.Add($root) }
     }
     return , $kept.ToArray()

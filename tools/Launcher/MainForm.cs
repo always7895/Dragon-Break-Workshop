@@ -84,6 +84,18 @@ namespace SkyrimModOps
         internal string RestoreResultText { get; private set; }
         internal bool NewRunsBlocked { get; private set; }
         internal string NewRunsBlockKey { get; private set; }  // the block text that holds for this launcher window (the formal-save sentence outranks the general one); never cleared
+        // The delegated route (DelegatedRoute.cs): `delegated` is null in an ordinary window. In a delegated window the request is active from the constructor until this process
+        // has written its result; every owner act in that time sets requestCancelled before any write.
+        readonly DelegatedRoute.Startup delegated;
+        DelegatedRoute.Context routeContext;
+        readonly List<string[]> routeCodes = new List<string[]>();
+        bool requestCancelled, requestResultWritten, requestFinished, routeDispatched, routeClosing, runRecordFound, stopEntryFailed, pressUnrecorded;
+        FormClosingEventArgs pressClose;  // the close whose press was already recorded, so the close hook records exactly one press per close
+        System.Windows.Forms.Timer routeCloseTimer;
+        bool lastEntryWritten = true, lastPressRecorded = true;  // the result of the most recent WriteStopEntry call alone (the sticky process flags are separate)
+        string auditExe, auditHead, auditEnv;
+        bool RequestActive { get { return delegated != null && !requestResultWritten; } }
+        bool StopUnrecorded { get { return stopEntryFailed || pressUnrecorded; } }
         sealed class AutopilotStartTicket
         {
             public readonly object Epoch;
@@ -97,8 +109,11 @@ namespace SkyrimModOps
             return ticket != null && object.ReferenceEquals(ticket.Epoch, autopilotStartToken);
         }
 
-        public MainForm()
+        public MainForm() : this(null) { }
+
+        public MainForm(DelegatedRoute.Startup startup)
         {
+            delegated = startup;
             state = LauncherState.Load();
             object lang;
             Lang.English = state.TryGetValue("language", out lang) ? Convert.ToString(lang) == "en"
@@ -124,6 +139,7 @@ namespace SkyrimModOps
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
                 if (autopilotRunning && !ConfirmAutopilotKill()) { e.Cancel = true; return; }
+                DelegatedClose(e);
                 autopilotStartToken = new object();
                 EndSeries();
                 newList = null;  // revoke fresh-list callbacks before ending its job
@@ -136,6 +152,7 @@ namespace SkyrimModOps
             };
             ResizeEnd += delegate { ResizeCards(); };  // a rebuild would drop unsaved input (review 2026-09-28)
             autopilotPoll.Tick += delegate { PollAutopilot(); };
+            runRecordFound = delegated != null && state.ContainsKey("autopilot_run");  // a launcher record of an earlier run (read before RestoreAutopilot can remove it): the delegated request is refused (RUN_RECORD)
             RestoreAutopilot();
             Build();
             Shown += delegate { Prepare(); };
@@ -159,6 +176,7 @@ namespace SkyrimModOps
             nav.Clear();
             Font = Theme.Body;
             Text = Lang.T("title");
+            if (delegated != null) { Text += " - " + Lang.F("ap.route.window", delegated.Request.RequestId); }
 
             Panel side = new Panel { Dock = DockStyle.Left, Width = Ui.S(210), BackColor = Theme.Nav };
             Button language = new NavButton(Lang.English ? "中文" : "English") { Dock = DockStyle.Bottom };
@@ -322,9 +340,9 @@ namespace SkyrimModOps
                 }
             }
             catch (Exception ex) { Log("toolkit: " + ex.Message); ShowLog(); }
-            if (!autopilotRunning && !File.Exists(Places.SettingsFile)) { AutoConfigure(); }
+            if (!autopilotRunning && delegated == null && !File.Exists(Places.SettingsFile)) { AutoConfigure(); }  // a delegated window configures nothing and shows no box
             python = PythonRuntime.Find();
-            if (python == null && MessageBox.Show(this, Lang.T("python.missing"), Lang.T("python.get"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+            if (python == null && delegated == null && MessageBox.Show(this, Lang.T("python.missing"), Lang.T("python.get"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
                 ThreadPool.QueueUserWorkItem(delegate
                 {
@@ -333,7 +351,8 @@ namespace SkyrimModOps
                 });
             }
             ShowPage(autopilotRunning ? "autopilot" : "home");
-            if (!autopilotRunning) { ScheduleRepeat(); }
+            if (!autopilotRunning && delegated == null) { ScheduleRepeat(); }
+            if (delegated != null) { ComputeAuditFacts(); BeginInvoke(new Action(BeginDelegatedRequest)); }  // only after Shown and Prepare; the window is visible and shows the request id
         }
 
         // First run on a machine: find MO2 and the game; with exactly one profile, give it a QA copy, so "Start" works without
@@ -417,12 +436,12 @@ namespace SkyrimModOps
         }
 
         // The same command as RunModops, with a copy of its stdout and stderr lines for the caller (the lines still go to the log).
-        internal bool RunModopsTapped(string args, LineTaps taps, Action<int> onExit)
+        internal bool RunModopsTapped(string args, LineTaps taps, Action<int> onExit, string childRecord = null)
         {
             if (python == null) { Log(Lang.T("check.python") + "：" + Lang.T("notfound")); ShowLog(); return false; }
             if (Settings.Load().Invalid) { Log(Lang.T("settings.invalid") + Places.SettingsFile); ShowLog(); return false; }
             if (Places.Root == null) { Log("toolkit: " + Lang.T("notfound")); ShowLog(); return false; }
-            return RunProcess(python, "-B tools\\modops.py " + args, "python tools\\modops.py " + args, onExit, false, null, taps);
+            return RunProcess(python, "-B tools\\modops.py " + args, "python tools\\modops.py " + args, onExit, false, null, taps, childRecord);
         }
 
         internal sealed class LineTaps
@@ -446,7 +465,7 @@ namespace SkyrimModOps
         }
 
         // `pinned` sets environment variables after the usual cleanup, for a command bound to values checked beforehand.
-        bool RunProcess(string exe, string args, string shown, Action<int> onExit, bool keepAfterSuccess, Dictionary<string, string> pinned, LineTaps taps = null)
+        bool RunProcess(string exe, string args, string shown, Action<int> onExit, bool keepAfterSuccess, Dictionary<string, string> pinned, LineTaps taps = null, string childRecord = null)
         {
             lock (gate)
             {
@@ -459,6 +478,7 @@ namespace SkyrimModOps
             ProcessStartInfo psi = Start(exe, args);
             if (pinned != null) { foreach (KeyValuePair<string, string> kv in pinned) { psi.EnvironmentVariables[kv.Key] = kv.Value; } }
             bool isAutopilot = onExit == (Action<int>)AfterAutopilot;
+            if (isAutopilot) { childRecord = DelegatedRoute.RunChildPath(Places.Data, autopilotSession.RunId); }
             ThreadPool.QueueUserWorkItem(delegate
             {
                 int code = -1;
@@ -475,6 +495,7 @@ namespace SkyrimModOps
                         p = ChildProcess.Start(exe, args, psi.WorkingDirectory, psi.EnvironmentVariables, job);  // in the job before it runs
                         running = p; started = true;
                     }
+                    if (childRecord != null) { DelegatedRoute.TryWriteChild(childRecord, p, Log); }
                     if (isAutopilot)
                     {
                         try
@@ -502,6 +523,7 @@ namespace SkyrimModOps
                 }
                 catch (OperationCanceledException ex) { Log(ex.Message); }
                 catch (Exception ex) { Log(ex.Message); }
+                if (!started && childRecord != null) { DelegatedRoute.TryWriteNotStarted(childRecord, Log); }
                 bool cleanupProven = false;
                 lock (gate)
                 {
@@ -558,6 +580,7 @@ namespace SkyrimModOps
             EndSeries();
             newList = null;  // retain replayable artifacts, but revoke the stopped run's continuations
             autoMode = false;
+            WriteStopEntry();
             retryTimer.Stop();
             suiteTimer.Stop();
             suiteWaiting = null;
@@ -714,9 +737,11 @@ namespace SkyrimModOps
                 MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }
             List<string> outLines = new List<string>(), errLines = new List<string>();
             LineTaps taps = new LineTaps { Out = delegate(string line) { lock (outLines) { outLines.Add(line); } }, Err = delegate(string line) { lock (errLines) { errLines.Add(line); } } };
+            string restoreStem = DelegatedRoute.TryWriteRestoreIntent(Places.Data, marker.RunId, outDir, Log); if (restoreStem == null) { ShowLog(); return; }
             bool started = RunModopsTapped(LaunchRecovery.Arguments(marker.RunDir, outDir), taps, delegate(int exit) {
                 LaunchRecovery.Result result;
                 lock (outLines) { lock (errLines) { result = LaunchRecovery.Parse(outLines.ToArray(), errLines.ToArray(), exit); } }
+                if (!DelegatedRoute.TryWriteRestoreResult(Places.Data, restoreStem, marker.RunId, exit, result, outDir, Log)) { NewRunsBlocked = true; BeginInvoke(new Action(ShowRestoreUnrecordedBox)); }
                 string text = LaunchRecovery.Text(result);
                 RestoreResultText = text;
                 if (LaunchRecovery.BlocksNewRuns(result)) { NewRunsBlocked = true; }
@@ -724,8 +749,8 @@ namespace SkyrimModOps
                 Log(text); SetState(text);
                 if (LaunchRecovery.NeedsAlarm(result)) { ShowLog(); MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
                 if (page == "autopilot") { ShowPage("autopilot"); }
-            });
-            if (!started) { Log(Lang.T("busy")); }
+            }, DelegatedRoute.RestoreChildPath(Places.Data, restoreStem));
+            if (!started) { DelegatedRoute.TryWriteRestoreNotStarted(Places.Data, restoreStem, marker.RunId, outDir, Log); Log(Lang.T("busy")); }
         }
 
         public bool StartAutopilot(AutopilotRun.Session s)
@@ -735,6 +760,8 @@ namespace SkyrimModOps
             {
                 if (!Path.IsPathRooted(s.Target) || !Settings.IsMo2(s.Target)) { throw new IOException(Lang.T("settings.mo2bad")); }
                 AutopilotRun.Prepare(s);
+                if (s.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart) { s.AnchorBase = DelegatedRoute.TryBase(Places.Data, Places.RecoveryRoot); }
+                DelegatedRoute.WriteStart(Places.Data, s);
                 autopilotSession = s.Snapshot();
                 autopilotStateSaveFailed = false;
                 AutopilotStopMessage = "";
@@ -746,9 +773,10 @@ namespace SkyrimModOps
                     autopilotRunning = true;
                     return true;
                 }
+                DelegatedRoute.TryWriteNotStarted(DelegatedRoute.RunChildPath(Places.Data, s.RunId), Log);
                 state.Remove("autopilot_run"); LauncherState.Save(state);
             }
-            catch (Exception ex) { Log(Lang.T("ap.start.failed") + "\n" + ex.Message); ShowLog(); }
+            catch (Exception ex) { Log(Lang.T("ap.start.failed") + "\n" + ex.Message); ShowLog(); DelegatedRoute.TryWriteNotStartedAfterFailure(Places.Data, s.RunId, Log); }
             return false;
         }
 
@@ -758,11 +786,13 @@ namespace SkyrimModOps
             EndSeries();
             if (action == AutopilotRun.StopAction.Clear)
             {
+                CancelDelegated();
                 if (autopilotRunning) { return; }
                 if (MessageBox.Show(this, Lang.T("ap.clear.confirm"), Lang.T("nav.autopilot"), MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }
                 try { AutopilotRun.ClearStop(Places.Data, autopilotRunning); AutopilotStopMessage = ""; }
                 catch (Exception ex) { AutopilotStopMessage = Lang.T("ap.clear.failed") + "\n" + ex.Message; Log(AutopilotStopMessage); ShowLog(); }
+                RecordClear();
                 return;
             }
             if (action == AutopilotRun.StopAction.ForgetRecord)
@@ -784,9 +814,11 @@ namespace SkyrimModOps
                 if (page == "autopilot") { ShowPage("autopilot"); }
                 return;
             }
-            if (!autopilotRunning) { return; }
+            CancelDelegated();
+            if (!autopilotRunning) { WriteStopEntry(); return; }
             try { AutopilotRun.RequestStop(Places.Data); AutopilotStopMessage = Lang.T("ap.stop.requested"); }
             catch (Exception ex) { AutopilotStopMessage = Lang.T("ap.stop.failed") + "\n" + ex.Message; }
+            RecordStopPress();
             Log(AutopilotStopMessage); SetState(AutopilotStopMessage); ShowLog();
             // The page polls only this in-memory state, never the run journal.
         }
@@ -814,6 +846,7 @@ namespace SkyrimModOps
             finally { inMemberExit = false; }
             string text = autopilotSession == null ? AutopilotRun.ResultText(result, code) : AutopilotRun.ResultText(autopilotSession);
             Log(text); SetState(text);
+            DelegatedRoute.TryWriteAnchor(Places.Data, autopilotSession, code, Log);
             if (alarm) { MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
             if (page == "autopilot") { ShowPage("autopilot"); }
         }
@@ -932,6 +965,308 @@ namespace SkyrimModOps
             if (autopilotOrphan == null) { return; }
             try { if (autopilotOrphan.HasExited) { AfterAutopilot(autopilotOrphan.ExitCode); } }
             catch (Exception ex) { autopilotPoll.Stop(); autopilotOrphanUnknown = true; Log(ex.Message); }
+        }
+
+        // ------------------------------------------------------------------ the delegated route (the host half; the logic and the records are in DelegatedRoute.cs)
+
+        // An owner act during a request (a Stop press, an owner Clear, a consent click, an owner close) ends the request: the flag is set before any write. It never throws and writes nothing.
+        void CancelDelegated()
+        {
+            if (RequestActive) { requestCancelled = true; }
+        }
+
+        // The error boxes are only ever posted (BeginInvoke from the three stop writers below), so no modal loop runs before the timers stop and the job ends.
+        void ShowUnrecordedBox(bool entryFailed)
+        {
+            MessageBox.Show(this, Lang.T(entryFailed ? "ap.stop.unrecorded.entry" : "ap.stop.unrecorded.record"), Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        void ShowRestoreUnrecordedBox()
+        {
+            MessageBox.Show(this, Lang.T("ap.restore.unrecorded"), Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        // Stop without a running autopilot, and the close hook: the kill-switch entry is written or verified and, with recordPress, one press record is created. A failure logs
+        // ap.stop.failed and sets the flags (stopEntryFailed: the entry; pressUnrecorded: the record, plus a press-failure marker); the box is posted, never shown here.
+        void WriteStopEntry(bool suppressBox = false, bool recordPress = true)
+        {
+            CancelDelegated();
+            if (recordPress) { pressClose = closingEvent; }
+            bool entryWritten, pressRecorded;
+            DelegatedRoute.WriteStop(Places.Data, recordPress, out entryWritten, out pressRecorded);
+            lastEntryWritten = entryWritten; lastPressRecorded = pressRecorded;
+            if (!entryWritten) { stopEntryFailed = true; }
+            if (!pressRecorded) { pressUnrecorded = true; DelegatedRoute.RecordPressFailure(Places.Data, "stop"); }
+            if (entryWritten && pressRecorded) { return; }
+            Log(Lang.T("ap.stop.failed"));
+            bool entryFailed = !entryWritten;
+            if (!suppressBox) { try { BeginInvoke(new Action(delegate { ShowUnrecordedBox(entryFailed); })); } catch (Exception) { } }
+        }
+
+        // The running path of a Stop press: one press record, and a read-only check that the entry exists (the existing RequestStop line and its catch stay as they are).
+        void RecordStopPress()
+        {
+            CancelDelegated();
+            pressClose = closingEvent;
+            bool recorded = DelegatedRoute.RecordPress(Places.Data, "stop"), entryFailed = false;
+            if (!recorded) { pressUnrecorded = true; DelegatedRoute.RecordPressFailure(Places.Data, "stop"); }
+            if (DelegatedRoute.StopEntryMissing(AutopilotRun.PendingStop(Places.Data))) { stopEntryFailed = true; entryFailed = true; }
+            if (recorded && !entryFailed) { return; }
+            Log(Lang.T("ap.stop.failed"));
+            try { BeginInvoke(new Action(delegate { ShowUnrecordedBox(entryFailed); })); } catch (Exception) { }
+        }
+
+        // An owner Clear leaves one record too, so every owner Clear changes presses_sha256.
+        void RecordClear()
+        {
+            CancelDelegated();
+            if (DelegatedRoute.RecordPress(Places.Data, "clear")) { return; }
+            pressUnrecorded = true;
+            DelegatedRoute.RecordPressFailure(Places.Data, "clear");
+            Log(Lang.T("ap.stop.failed"));
+            try { BeginInvoke(new Action(delegate { ShowUnrecordedBox(false); })); } catch (Exception) { }
+        }
+
+        // The consent page's Save or Withdraw click: during a request it ends the request and leaves the kill-switch entry; otherwise it does nothing.
+        internal void ConsentClicked()
+        {
+            CancelDelegated();
+            if (RequestActive) { DelegatedRoute.ProtectiveStop(ProtectiveAudit(), "consent_click", AutopilotRun.StopPath(Places.Data), delegate { WriteStopEntry(); }, StopResult); }
+        }
+
+        // The audit of a protective stop write: the request's own audit once the request runs, else one for the request before its claim.
+        DelegatedRoute.Audit ProtectiveAudit()
+        {
+            if (routeContext != null && routeContext.Audit != null) { return routeContext.Audit; }
+            DelegatedRoute.Audit audit = new DelegatedRoute.Audit(Places.Data, delegated.Request.RequestId, delegated.Request.Sha256);
+            ApplyAuditFacts(audit);
+            return audit;
+        }
+
+        void ApplyAuditFacts(DelegatedRoute.Audit audit) { audit.ExeSha256 = auditExe; audit.SourceHead = auditHead; audit.EnvironmentSha256 = auditEnv; }
+
+        // Computed once at startup (never on a stop path), so a protective write before the claim carries the same build facts as the request's own records.
+        void ComputeAuditFacts()
+        {
+            try
+            {
+                auditExe = DelegatedRoute.Sha(File.ReadAllBytes(Application.ExecutablePath));
+                Dictionary<string, object> stamp = Places.Root == null ? null : Json.ReadObject(Path.Combine(Places.Root, "config", "autonomy-build.json"));
+                auditHead = stamp == null ? null : Json.Str(stamp, "source_head");
+                auditEnv = DelegatedRoute.EnvironmentSha256(DelegatedRoute.CurrentEnvironment());
+            }
+            catch (Exception ex) { Log(ex.Message); }
+        }
+
+        // The outcome of this write alone; the sticky process flags are separate fields of the record.
+        DelegatedRoute.ProtectiveResult StopResult()
+        {
+            return new DelegatedRoute.ProtectiveResult { Outcome = !lastEntryWritten ? "FAILED:ENTRY" : !lastPressRecorded ? "FAILED:PRESS" : "OK", ProcessStopEntryFailed = stopEntryFailed, ProcessPressUnrecorded = pressUnrecorded };
+        }
+
+        // The second statement of FormClosing, after the owner's confirmation: an owner close at any time before this process has written the request's result ends the request,
+        // writes or verifies the entry (a press only when the first statement did not already record one for this close) and writes the result create-only: DISPATCHED_UNRECORDED
+        // when this process dispatched a run, else REFUSED:OWNER_STOP. A close after the result, and the route's own close, are ordinary closes.
+        void DelegatedClose(FormClosingEventArgs e)
+        {
+            if (!RequestActive || routeClosing) { return; }
+            CancelDelegated();
+            DelegatedRoute.ProtectiveStop(ProtectiveAudit(), "close", AutopilotRun.StopPath(Places.Data), delegate { WriteStopEntry(true, !ReferenceEquals(pressClose, e)); }, StopResult);
+            DelegatedRoute.TryWriteCloseResult(Places.Data, delegated.Request.RequestId, delegated.Request.Sha256, routeDispatched, pressUnrecorded, stopEntryFailed, Log);
+            requestResultWritten = true;
+        }
+
+        void BeginDelegatedRequest()
+        {
+            if (!RequestActive || requestFinished) { return; }
+            DelegatedRoute.Request request = delegated.Request;
+            SetState(Lang.F("ap.route.window", request.RequestId));
+            routeContext = new DelegatedRoute.Context { DataRoot = Places.Data, RecoveryRoot = Places.RecoveryRoot, ConsentPath = AutonomyConsent.Path, Request = request,
+                Late = delegate { return requestCancelled || StopUnrecorded ? "REFUSED:OWNER_STOP" : null; } };
+            routeContext.Audit = new DelegatedRoute.Audit(Places.Data, request.RequestId, request.Sha256);
+            ApplyAuditFacts(routeContext.Audit);
+            int pid;
+            using (Process me = Process.GetCurrentProcess()) { pid = me.Id; }
+            string claim = DelegatedRoute.Claim(Places.Data, request, pid, routeContext.Audit);
+            if (claim == "REPLAY")
+            {
+                // the request belongs to an earlier process: this one writes only its side result and never a result of the request
+                requestResultWritten = true; requestFinished = true;
+                DelegatedRoute.TryWriteSideResult(Places.Data, request.RequestId, "replay", "REFUSED:REPLAY");
+                Environment.ExitCode = 4;
+                ScheduleRouteClose();
+                return;
+            }
+            if (claim != null) { FinishRequest(claim == "WORD_USED" ? "REFUSED:WORD_USED" : "FAILED:" + claim); return; }
+            if (runRecordFound) { FinishRequest("REFUSED:RUN_RECORD"); return; }
+            if (!File.Exists(Places.SettingsFile)) { FinishRequest("REFUSED:SETTINGS_ABSENT"); return; }
+            if (python == null) { FinishRequest("REFUSED:PYTHON_MISSING"); return; }
+            RunRouteActions(0);
+        }
+
+        void RouteGuard(Action body)
+        {
+            try { body(); }
+            catch (Exception ex) { Log(ex.Message); FinishRequest("FAILED:EXCEPTION"); }
+        }
+
+        // The gate at the start of every action: no cancel, no press-failure entry, an idle launcher, and a fresh autonomy-status that honours owner_delegation.
+        void RouteGate(Action<string, Dictionary<string, object>> then)
+        {
+            string late = routeContext.LateCheck();
+            if (late != null) { then(late, null); return; }
+            if (Occupied || series != null || autopilotOrphan != null || autopilotOrphanUnknown) { then("REFUSED:BUSY", null); return; }
+            ReadAutopilotStatus(delegate(int exit, Dictionary<string, object> status) {
+                string problem = exit == AutopilotRun.StatusBusy ? "REFUSED:BUSY" : exit != 0 ? "REFUSED:STATUS" : DelegatedRoute.GateStatus(status);
+                if (problem == null) { problem = routeContext.LateCheck(); }
+                then(problem, status);
+            });
+        }
+
+        void RunRouteActions(int index)
+        {
+            if (!RequestActive || requestFinished) { return; }
+            DelegatedRoute.Request request = delegated.Request;
+            if (index >= request.Actions.Count) { FinishRequest("OK"); return; }
+            DelegatedRoute.ActionSpec a = request.Actions[index];
+            RouteGate(delegate(string refusal, Dictionary<string, object> status) { RouteGuard(delegate {
+                if (refusal != null) { RouteActionDone(index, a, refusal); return; }
+                if (routeContext.Audit.PolicySha256 == null && status != null) { routeContext.Audit.PolicySha256 = Json.Str(status, "policy_sha256"); }
+                routeContext.ActiveRunId = autopilotRunning && autopilotSession != null ? autopilotSession.RunId : null;
+                if (a.Name == "grant_consent") { RouteGrant(index, a, status); return; }
+                if (a.Name == "start_observed") { RouteStart(index, a); return; }
+                string code = a.Name == "resolve_run" ? DelegatedRoute.ResolveRun(routeContext, a) : a.Name == "clear_stop" ? DelegatedRoute.ClearStopAction(routeContext, a) : DelegatedRoute.ResumeAction(routeContext, a);
+                RouteActionDone(index, a, code);
+            }); });
+        }
+
+        // The action's code (null: done) goes into the result; a refusal or failure ends the request, the dispatch of start_observed ends it with DISPATCHED.
+        void RouteActionDone(int index, DelegatedRoute.ActionSpec a, string code)
+        {
+            routeCodes.Add(new[] { a.Name, code ?? (a.Name == "start_observed" ? "DISPATCHED" : "OK") });
+            if (code != null) { FinishRequest(code); return; }
+            if (a.Name == "start_observed") { FinishRequest("DISPATCHED"); return; }
+            RunRouteActions(index + 1);
+        }
+
+        // grant_consent: the checks against the fresh status, the write through the third production consent site (behind the gate), then the status read again to verify.
+        void RouteGrant(int index, DelegatedRoute.ActionSpec a, Dictionary<string, object> status)
+        {
+            DelegatedRoute.GrantPlan plan;
+            string code = DelegatedRoute.GrantPrepare(routeContext, a, status, out plan);
+            if (code == null) { code = DelegatedRoute.GrantWrite(routeContext, plan, delegate(Dictionary<string, object> doc) { AutonomyConsent.Save(AutonomyConsent.Path, doc); }); }
+            if (code != null) { RouteActionDone(index, a, code); return; }
+            ReadAutopilotStatus(delegate(int exit, Dictionary<string, object> after) { RouteGuard(delegate {
+                RouteActionDone(index, a, exit == 0 ? DelegatedRoute.GrantVerify(plan, after) : "FAILED:CONSENT_VERIFY");
+            }); });
+        }
+
+        bool RouteAbort(object ticket) { return requestCancelled || StopUnrecorded || !AutopilotTokenValid(ticket); }
+
+        // The saved dedicated root is still the folder this start captured (the host-side equivalent of the page's SavedRootIs).
+        static bool RouteSavedRootIs(string target)
+        {
+            try
+            {
+                string saved = Settings.Load().AutopilotMo2Root;
+                return !string.IsNullOrEmpty(saved) && Settings.Relation(saved, target) == 1;
+            }
+            catch (Exception) { return false; }
+        }
+
+        int routeStateSeq;
+
+        // start_observed: the route's own start chain. It calls the same guards as the click chain in the same order and adds the clean-start rule (steps 9 to 12 of the design); the
+        // click chain in AutopilotPage.cs is untouched. Every asynchronous continuation checks the abort predicate again.
+        void RouteStart(int index, DelegatedRoute.ActionSpec a)
+        {
+            Action<string> done = delegate(string code) { RouteGuard(delegate { RouteActionDone(index, a, code); }); };
+            Settings saved = Settings.Load();
+            if (Occupied || series != null || autopilotOrphan != null || autopilotOrphanUnknown) { done("REFUSED:BUSY"); return; }
+            if (NewRunsBlocked) { done("REFUSED:NEW_RUNS_BLOCKED"); return; }
+            string target = saved.AutopilotMo2Root;
+            if (saved.Invalid || string.IsNullOrEmpty(target) || !Path.IsPathRooted(target) || !Settings.IsMo2(target)) { done("REFUSED:TARGET"); return; }
+            try { if (!Path.IsPathRooted(a.Downloads) || !Directory.Exists(a.Downloads)) { throw new IOException(); } AutopilotRun.PlainFolders(a.Downloads, false); }
+            catch (Exception) { done("REFUSED:DOWNLOADS"); return; }
+            string seven = Environment.GetEnvironmentVariable("MODOPS_7Z_ROOT");
+            if (string.IsNullOrEmpty(seven)) { seven = Path.Combine(Places.Data, "tools", "7zip"); }
+            if (!Directory.Exists(seven)) { done("REFUSED:TOOLS"); return; }
+            AutopilotRun.Session s = AutopilotRun.NewObservedSession(Places.Data, target, a.Downloads, DateTime.UtcNow);
+            if (AutopilotRun.PendingStop(Places.Data).Pending) { done("REFUSED:OWNER_STOP"); return; }
+            if (!AutopilotRun.Fresh(s)) { done("REFUSED:ROUTE_STATE"); return; }
+            object ticket = AutopilotStartToken();
+            ReadAutopilotStatus(delegate(int exit, Dictionary<string, object> status) { RouteGuard(delegate {
+                string problem = RouteAbort(ticket) ? "REFUSED:OWNER_STOP" : routeContext.LateCheck();
+                if (problem == null)
+                {
+                    problem = exit == AutopilotRun.StatusBusy ? "REFUSED:BUSY" : exit != 0 ? "REFUSED:STATUS" : !AutopilotRun.StartAllowed(status) ? "REFUSED:NOT_HONOURED" :
+                        AutopilotOccupied ? "REFUSED:BUSY" : AutopilotRun.PendingStop(Places.Data).Pending ? "REFUSED:OWNER_STOP" : !AutopilotRun.Fresh(s) ? "REFUSED:ROUTE_STATE" : DelegatedRoute.GateStatus(status);
+                }
+                if (problem != null) { done(problem); return; }
+                string stateFile = DelegatedRoute.StatePath(Places.Data, delegated.Request.RequestId, ++routeStateSeq);
+                DelegatedRoute.EnsureFolder(DelegatedRoute.StateFolder(Places.Data));
+                if (!RunModops("route-state --data " + Quote(Places.Data) + " --json " + Quote(stateFile), delegate(int stateExit) { RouteGuard(delegate {
+                    string refusal = RouteAbort(ticket) ? "REFUSED:OWNER_STOP" : routeContext.LateCheck();
+                    DelegatedRoute.RouteVerdict verdict = null;
+                    DelegatedRoute.RouteStateDoc doc = stateExit == 0 ? DelegatedRoute.ReadRouteStateFile(stateFile) : null;
+                    if (refusal == null) { verdict = DelegatedRoute.RouteCheck(routeContext, doc); refusal = verdict.Code; }
+                    if (refusal != null) { done(refusal); return; }
+                    ReadDedicatedCheck(target, false, delegate(int dedicatedExit, byte[] dedicatedBytes) { RouteGuard(delegate {
+                        string stop = RouteAbort(ticket) ? "REFUSED:OWNER_STOP" : routeContext.LateCheck();
+                        if (stop == null && dedicatedExit == AutopilotRun.StatusBusy) { stop = "REFUSED:ROUTE_STATE"; }
+                        bool dedicatedOk = dedicatedExit == 0 && DedicatedMark.CheckPassed(dedicatedBytes, target);
+                        if (stop == null && !dedicatedOk) { stop = "REFUSED:DEDICATED"; }
+                        if (stop != null) { done(stop); return; }
+                        LaunchRecovery.Marker pending;
+                        stop = RouteAbort(ticket) ? "REFUSED:OWNER_STOP" : routeContext.LateCheck();
+                        if (stop == null) {
+                            stop = NewRunsBlocked ? "REFUSED:NEW_RUNS_BLOCKED" : AutopilotRun.PendingStop(Places.Data).Pending ? "REFUSED:OWNER_STOP" : !AutopilotRun.Fresh(s) ? "REFUSED:ROUTE_STATE" :
+                                AutopilotRun.ObservedGuard(status, dedicatedOk, File.Exists(Places.Baseline), AutopilotOccupied, HasAutopilotSeries) != null ? "REFUSED:GUARD" :
+                                !RouteSavedRootIs(target) ? "REFUSED:TARGET" : LaunchRecovery.ReadMarker(target, out pending) != LaunchRecovery.MarkerKind.Absent ? "REFUSED:RESTORE_PENDING" : null;
+                        }
+                        if (stop != null) { done(stop); return; }
+                        int number = routeContext.Audit.Next();
+                        Dictionary<string, object> checks = new Dictionary<string, object> { { "route_state_run", doc.RunId }, { "skse64_sha256", doc.SkseSha }, { "summary_sha256", verdict.SummarySha }, { "presses_sha256", verdict.Base.PressesSha256 } };
+                        if (!routeContext.Intent(number, "start_observed", checks, s.RunDir, "absent", null)) { done("FAILED:AUDIT"); return; }
+                        s.StartedBy = AutopilotRun.RouteStart; s.RequestId = delegated.Request.RequestId; s.AnchorBase = verdict.Base;
+                        if (StartAutopilot(s)) { routeDispatched = true; routeContext.Outcome(number, "start_observed", checks, s.RunDir, "absent", null, null, "DISPATCHED"); done(null); }
+                        else { routeContext.Outcome(number, "start_observed", checks, s.RunDir, "absent", null, null, "FAILED:START"); done("FAILED:START"); }
+                    }); });
+                }); })) { done("REFUSED:BUSY"); }
+            }); });
+        }
+
+        // The result is written once: after the last action, at the first refusal or failure, or at DISPATCHED. It carries the two process-wide flags. exit_when_done then closes the
+        // window through Close() once nothing is open.
+        void FinishRequest(string code)
+        {
+            if (requestFinished || delegated == null) { return; }
+            requestFinished = true;
+            if (DelegatedRoute.TryWriteResult(Places.Data, delegated.Request.RequestId, delegated.Request.Sha256, code, routeCodes, routeDispatched, pressUnrecorded, stopEntryFailed, Log)) { requestResultWritten = true; }
+            Environment.ExitCode = code == "OK" || code == "DISPATCHED" ? 0 : code.StartsWith("REFUSED", StringComparison.Ordinal) ? 4 : 5;
+            SetState(code);
+            if (requestResultWritten) { ScheduleRouteClose(); }
+        }
+
+        // After the result, a 2 s timer checks for up to 30 minutes and closes through Close() only when the launcher is idle, no run, orphan or callback remains, no alarm was logged
+        // by this process and the UI thread owns no visible top-level window other than the main form (a MessageBox or a folder dialog is one). Never Environment.Exit.
+        void ScheduleRouteClose()
+        {
+            if (delegated == null || !delegated.Request.ExitWhenDone || routeCloseTimer != null) { return; }
+            DateTime until = DateTime.UtcNow.AddMinutes(30);
+            routeCloseTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+            routeCloseTimer.Tick += delegate
+            {
+                if (IsDisposed || Disposing || DateTime.UtcNow > until) { routeCloseTimer.Stop(); return; }
+                bool alarm = NewRunsBlocked || StopUnrecorded || (autopilotSession != null && autopilotSession.Finished && AutopilotRun.Alarm(autopilotSession));
+                bool live = autopilotRunning || autopilotOrphan != null || autopilotOrphanUnknown || series != null;
+                int others = DelegatedRoute.OtherVisibleWindows(DelegatedRoute.WindowApi, DelegatedRoute.CurrentThreadId(), Handle);
+                if (!DelegatedRoute.CloseAllowed(Occupied, live, alarm, others)) { return; }
+                routeCloseTimer.Stop();
+                routeClosing = true;
+                Close();
+            };
+            routeCloseTimer.Start();
         }
 
         // ------------------------------------------------------------------ automation
@@ -1254,16 +1589,65 @@ namespace SkyrimModOps
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         static extern bool SetProcessDPIAware();
 
+        // `SkyrimModOps.exe --delegate <request.json>`: the path after the switch ("" when it is missing); null for an ordinary start.
+        static string DelegatedArgument(string[] args)
+        {
+            for (int i = 1; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--delegate", StringComparison.Ordinal)) { return i + 1 < args.Length ? args[i + 1] : ""; }
+            }
+            return null;
+        }
+
+        // Before the mutex, with no write but the early result: not a checkout (DevMode), the environment CreateEnvironmentBlock(own token) builds, no job, and a plain request file
+        // directly in the requests folder that parses as the closed request. A refusal writes delegation\results\<request_id>.early-<utc>-<pid>.json when a valid request_id was
+        // parsed, sets the exit code 4 and returns null.
+        static DelegatedRoute.Startup DelegatedStartup(string requestPath)
+        {
+            string refusal = null;
+            List<string> names = null;
+            if (Places.FindCheckout() != null) { refusal = "DEV_MODE"; }
+            else
+            {
+                Dictionary<string, string> expected = DelegatedRoute.ExpectedEnvironment();
+                if (expected == null) { refusal = "ENVIRONMENT"; }
+                else
+                {
+                    names = DelegatedRoute.EnvironmentDifferences(DelegatedRoute.CurrentEnvironment(), expected);
+                    if (names.Count > 0) { refusal = "ENVIRONMENT"; }
+                }
+                if (refusal == null && !DelegatedRoute.NotInJob()) { refusal = "JOB"; }
+            }
+            byte[] bytes;
+            string fileRefusal = DelegatedRoute.ReadRequestFile(Places.Data, requestPath, out bytes);
+            DelegatedRoute.Request request = refusal == null && fileRefusal == null ? DelegatedRoute.ParseRequest(bytes) : null;
+            if (refusal == null && request == null) { refusal = "REQUEST"; }
+            if (refusal != null)
+            {
+                DelegatedRoute.TryWriteSideResult(Places.Data, bytes == null ? null : DelegatedRoute.PeekRequestId(bytes), "early", "REFUSED:" + refusal, refusal == "ENVIRONMENT" ? names : null);
+                Environment.ExitCode = 4;
+                return null;
+            }
+            return new DelegatedRoute.Startup { RequestPath = requestPath, Request = request };
+        }
+
         [STAThread]
         public static void Main()
         {
             SetProcessDPIAware();  // crisp text on high-DPI screens instead of a stretched bitmap
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            DelegatedRoute.Startup startup = null;
+            string requestPath = DelegatedArgument(Environment.GetCommandLineArgs());
+            if (requestPath != null) { startup = DelegatedStartup(requestPath); if (startup == null) { return; } }
             using (LauncherMutex instance = new LauncherMutex())
             {
-                if (!instance.Acquired) { MessageBox.Show(Lang.Both("ap.window"), "Skyrim ModOps"); return; }
-                Application.Run(new MainForm());
+                if (!instance.Acquired)
+                {
+                    if (startup != null) { DelegatedRoute.TryWriteSideResult(Places.Data, startup.Request.RequestId, "busy", "REFUSED:BUSY"); Environment.ExitCode = 3; return; }
+                    MessageBox.Show(Lang.Both("ap.window"), "Skyrim ModOps"); return;
+                }
+                Application.Run(new MainForm(startup));
             }
         }
     }

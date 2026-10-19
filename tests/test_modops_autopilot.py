@@ -10,6 +10,7 @@ import getpass
 import inspect
 import io
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -9009,6 +9010,360 @@ class SeriesSpentTests(ProtectionFixture):
         result = self.entry(report=self.root / "forbidden.json")
         self.assertEqual(result["code"], "AUTOPILOT_SERIES_SPENT_INVALID")
         self.assertFalse((self.root / "forbidden.json").exists())
+
+
+class RouteStateTests(unittest.TestCase):
+    """route-1 (private-evidence/reviews/delegated-route-20261019): `modops.py route-state`, the clean-start fact of the delegated launcher route. Synthetic folders and the
+    two seams (the Documents folder and the process census) only: no game, no SKSE, no real Documents folder, no real process list."""
+    LOG = b"SKSE64 runtime: initialize (version = 2.3.1 01070680 01DD5A36E1639B62, image base = 00007FF6)\r\nplugin one loaded\r\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.data = self.root / "data"
+        self.docs = self.root / "docs"
+        self.skse = self.docs / "My Games" / "Skyrim Special Edition" / "SKSE"
+        self.skse.mkdir(parents=True)
+        (self.data / "autopilot").mkdir(parents=True)
+        self.log = self.skse / "skse64.log"
+
+    @staticmethod
+    def idle():
+        return True, [("explorer.exe", 4), ("python.exe", 8)]
+
+    @staticmethod
+    def run_name(n, tail="0123abcd"):
+        return "run-20261019T1234567%02dZ-%s" % (n, tail)
+
+    def copy(self, run, content, stage="00003-runtime", launch=None):
+        launch = launch or "trial-launch-" + "%032x" % len(content)
+        folder = self.data / "autopilot" / run / "work" / "stages" / stage / launch
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "skse64.log").write_bytes(content)
+        return folder / "skse64.log"
+
+    def state(self, processes=None, data=None):
+        return ap.route_state(str(data or self.data), documents=lambda: self.docs, processes=processes or self.idle)
+
+    def junction(self, link, target):
+        done = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_the_document_is_closed_and_every_reason_is_listed(self):
+        doc = self.state()
+        self.assertEqual(set(doc), {"schema", "reason", "run_id", "skse64_sha256", "unreadable"})
+        self.assertEqual(doc["schema"], "modops.route-state.v1")
+        self.assertEqual(ap.ROUTE_STATE_REASONS, ("MATCH", "NO_SKSE_LOG", "LOG_READONLY", "NO_MATCH", "AMBIGUOUS", "GAME_RUNNING", "TOO_MANY_RUNS", "BAD_DATA", "ERROR"))
+        self.assertEqual(ap.ROUTE_LOG_LIMIT, 16 << 20)
+        self.assertEqual((ap.ROUTE_MAX_RUNS, ap.ROUTE_MAX_COPIES, ap.ROUTE_DOCUMENT_LIMIT), (4096, 64, 4096))
+
+    def test_a_missing_log_is_no_skse_log(self):
+        doc = self.state()
+        self.assertEqual((doc["reason"], doc["run_id"], doc["skse64_sha256"], doc["unreadable"]), ("NO_SKSE_LOG", None, None, 0))
+
+    def test_a_log_and_no_runs_is_no_match(self):
+        self.log.write_bytes(self.LOG)
+        shutil.rmtree(self.data / "autopilot")
+        doc = self.state()
+        self.assertEqual((doc["reason"], doc["run_id"]), ("NO_MATCH", None))
+        self.assertEqual(doc["skse64_sha256"], ap.digest(self.LOG))
+
+    def test_one_match_names_its_run(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG + b"older start\r\n")  # another start's log: not equal
+        self.copy(self.run_name(2), self.LOG)
+        doc = self.state()
+        self.assertEqual((doc["reason"], doc["run_id"], doc["unreadable"]), ("MATCH", self.run_name(2), 0))
+        self.assertEqual(doc["skse64_sha256"], ap.digest(self.LOG))
+
+    def test_two_matching_launch_folders_are_ambiguous_in_one_run_or_in_two(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG, stage="00003-runtime", launch="trial-launch-" + "a" * 32)
+        self.copy(self.run_name(1), self.LOG, stage="00005-runtime", launch="trial-launch-" + "b" * 32)
+        self.assertEqual(self.state()["reason"], "AMBIGUOUS")
+        shutil.rmtree(self.data / "autopilot" / self.run_name(1) / "work" / "stages" / "00005-runtime")
+        self.assertEqual(self.state()["reason"], "MATCH")
+        self.copy(self.run_name(2), self.LOG)
+        doc = self.state()
+        self.assertEqual((doc["reason"], doc["run_id"]), ("AMBIGUOUS", None))
+
+    def test_a_log_rewritten_after_the_match_matches_nothing(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG)
+        self.assertEqual(self.state()["reason"], "MATCH")
+        self.log.write_bytes(self.LOG.replace(b"01DD5A36E1639B62", b"01DD5A36E1639B63"))  # a later start by any path rewrites the log
+        doc = self.state()
+        self.assertEqual((doc["reason"], doc["run_id"]), ("NO_MATCH", None))
+
+    def test_a_copy_outside_the_launch_folder_shape_is_not_a_candidate(self):
+        self.log.write_bytes(self.LOG)
+        run = self.data / "autopilot" / self.run_name(1)
+        for rel in ("work/stages/00003-runtime/other-folder/skse64.log", "work/stages/00003-stage/trial-launch-x/skse64.log", "work/skse64.log", "skse64.log",
+                    "work/stages/x-runtime/trial-launch-x/skse64.log", "work/stages/00003-runtime-extra/trial-launch-x/skse64.log", "work/stages/runtime/trial-launch-x/skse64.log"):
+            (run / rel).parent.mkdir(parents=True, exist_ok=True)
+            (run / rel).write_bytes(self.LOG)
+        self.assertEqual(self.state()["reason"], "NO_MATCH")
+        self.copy("not-a-run-name", self.LOG)
+        self.assertEqual(self.state()["reason"], "NO_MATCH")
+
+    def test_a_read_only_log_is_refused_because_skse_could_not_rewrite_it(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG)
+        os.chmod(self.log, stat.S_IREAD)
+        self.addCleanup(os.chmod, self.log, stat.S_IWRITE | stat.S_IREAD)
+        doc = self.state()
+        self.assertEqual((doc["reason"], doc["run_id"], doc["skse64_sha256"]), ("LOG_READONLY", None, None))
+
+    def test_a_game_process_is_game_running_in_any_case_and_never_a_match(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG)
+        for name in ("SkyrimSE.exe", "skyrimse.EXE", "SKYRIMSE.EXE", "skse64_loader.exe", "SKSE64_Loader.EXE"):
+            with self.subTest(name=name):
+                doc = self.state(processes=lambda name=name: (True, [("explorer.exe", 4), (name, 99)]))
+                self.assertEqual((doc["reason"], doc["run_id"]), ("GAME_RUNNING", None))
+        self.assertEqual(self.state()["reason"], "MATCH")
+
+    def test_an_incomplete_or_malformed_census_is_game_running_never_a_match(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG)
+
+        def boom():
+            raise OSError("census")
+        for label, seam in (("not complete, empty", lambda: (False, [])),
+                            ("not complete, partial list", lambda: (False, [("explorer.exe", 4)])),
+                            ("complete is a truthy non-True", lambda: (1, [("explorer.exe", 4)])),
+                            ("complete is None", lambda: (None, [])),
+                            ("an exception", boom),
+                            ("a non-str name", lambda: (True, [(b"SkyrimSE.exe", 9)])),
+                            ("an integer name", lambda: (True, [(7, 9)])),
+                            ("an empty name", lambda: (True, [("", 9)])),
+                            ("a malformed row", lambda: (True, [()])),
+                            ("a non-iterable list", lambda: (True, None)),
+                            ("not a pair", lambda: 5)):
+            with self.subTest(label):
+                self.assertEqual(self.state(processes=seam)["reason"], "GAME_RUNNING")
+        with mock.patch.object(ap, "toolhelp_processes", lambda: (False, [])):  # the listed seam itself, through the wrapper's default
+            self.assertEqual(ap.route_state(str(self.data), documents=lambda: self.docs)["reason"], "GAME_RUNNING")
+        self.assertTrue(ap.route_game_present(lambda: (False, [])))
+        self.assertFalse(ap.route_game_present(self.idle))
+
+    def test_a_reparse_point_in_the_logs_or_a_copys_ancestry_is_never_read(self):
+        elsewhere = self.root / "elsewhere"
+        (elsewhere / "SKSE").mkdir(parents=True)
+        (elsewhere / "SKSE" / "skse64.log").write_bytes(self.LOG)
+        shutil.rmtree(self.skse)
+        self.junction(self.skse, elsewhere / "SKSE")
+        self.addCleanup(lambda: os.rmdir(self.skse) if self.skse.exists() and os.path.isjunction(self.skse) else None)
+        doc = self.state()
+        self.assertEqual(doc["reason"], "ERROR")
+        self.assertIsNone(doc["skse64_sha256"])
+        os.rmdir(self.skse)
+        self.skse.mkdir()
+        self.log.write_bytes(self.LOG)
+        real = self.root / "real-stage"
+        (real / ("trial-launch-" + "c" * 32)).mkdir(parents=True)
+        (real / ("trial-launch-" + "c" * 32) / "skse64.log").write_bytes(self.LOG)
+        stages = self.data / "autopilot" / self.run_name(1) / "work" / "stages"
+        stages.mkdir(parents=True)
+        self.junction(stages / "00003-runtime", real)
+        self.addCleanup(lambda: os.rmdir(stages / "00003-runtime") if os.path.isjunction(stages / "00003-runtime") else None)
+        doc = self.state()
+        self.assertEqual((doc["reason"], doc["run_id"], doc["unreadable"]), ("NO_MATCH", None, 1))
+
+    def test_too_many_runs(self):
+        self.log.write_bytes(self.LOG)
+        with mock.patch.object(ap, "ROUTE_MAX_RUNS", 3):
+            for n in range(3):
+                self.copy(self.run_name(n), self.LOG + bytes([n]))
+            self.assertEqual(self.state()["reason"], "NO_MATCH")
+            self.copy(self.run_name(3), self.LOG)
+            doc = self.state()
+            self.assertEqual((doc["reason"], doc["run_id"]), ("TOO_MANY_RUNS", None))
+            self.assertEqual(doc["skse64_sha256"], ap.digest(self.LOG))
+
+    def test_an_oversized_log_or_copy(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG)
+        with mock.patch.object(ap, "ROUTE_LOG_LIMIT", len(self.LOG) - 1):
+            doc = self.state()
+            self.assertEqual((doc["reason"], doc["run_id"]), ("ERROR", None))  # the current log itself is over the limit
+        with mock.patch.object(ap, "ROUTE_LOG_LIMIT", len(self.LOG)):
+            self.assertEqual(self.state()["reason"], "MATCH")  # exactly at the limit
+            self.copy(self.run_name(2), self.LOG + b"x")  # a copy over the limit is skipped and counted
+            doc = self.state()
+            self.assertEqual((doc["reason"], doc["run_id"], doc["unreadable"]), ("MATCH", self.run_name(1), 1))
+
+    def test_an_unreadable_copy_is_skipped_and_counted_never_matched(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG)
+        bad = self.data / "autopilot" / self.run_name(2) / "work" / "stages" / "00003-runtime" / ("trial-launch-" + "d" * 32)
+        (bad / "skse64.log").mkdir(parents=True)  # a folder where the copy should be
+        doc = self.state()
+        self.assertEqual((doc["reason"], doc["run_id"], doc["unreadable"]), ("MATCH", self.run_name(1), 1))
+        shutil.rmtree(self.data / "autopilot" / self.run_name(1))
+        doc = self.state()
+        self.assertEqual((doc["reason"], doc["unreadable"]), ("NO_MATCH", 1))
+
+    def test_more_than_64_launch_folders_in_a_run_are_counted_not_read(self):
+        self.log.write_bytes(self.LOG)
+        with mock.patch.object(ap, "ROUTE_MAX_COPIES", 2):
+            for n in range(3):
+                self.copy(self.run_name(1), self.LOG if n == 2 else self.LOG + bytes([n]), launch="trial-launch-%032x" % n)
+            doc = self.state()
+            self.assertEqual((doc["reason"], doc["unreadable"]), ("NO_MATCH", 1))  # the third folder, the matching one, was beyond the bound
+
+    def test_a_folder_that_only_starts_like_a_run_name_is_not_a_run(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1) + "-extra", self.LOG)
+        self.copy(self.run_name(2) + "x", self.LOG)
+        doc = self.state()
+        self.assertEqual((doc["reason"], doc["run_id"], doc["unreadable"]), ("NO_MATCH", None, 0))
+
+    def test_every_launch_folder_beyond_the_bound_is_counted(self):
+        self.log.write_bytes(self.LOG)
+        with mock.patch.object(ap, "ROUTE_MAX_COPIES", 2):
+            for n in range(5):
+                self.copy(self.run_name(1), self.LOG + bytes([n]), launch="trial-launch-%032x" % n)
+            doc = self.state()
+            self.assertEqual((doc["reason"], doc["unreadable"]), ("NO_MATCH", 3))  # five folders, two read, three counted
+
+    def test_a_stage_listing_that_fails_is_counted_never_matched(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG)
+        real = os.scandir
+
+        def failing(path, *args, **kwargs):
+            if str(path).endswith("stages"):
+                raise PermissionError("denied")
+            return real(path, *args, **kwargs)
+        with mock.patch.object(ap.os, "scandir", failing):
+            doc = self.state()
+        self.assertEqual((doc["reason"], doc["run_id"], doc["unreadable"]), ("NO_MATCH", None, 1))
+
+    def test_a_file_that_changes_while_it_is_read_is_refused(self):
+        self.log.write_bytes(self.LOG)
+
+        class Shifting:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, count):
+                return b"shorter than its size"[:3]
+        with mock.patch.object(ap, "open", create=True, return_value=Shifting()):
+            with self.assertRaises(ValueError):
+                ap.route_read_plain(self.log)
+            self.assertEqual(self.state()["reason"], "ERROR")
+        self.assertEqual(ap.route_read_plain(self.log), self.LOG)
+
+    def test_bad_data_roots(self):
+        for label, value in (("relative", "data"), ("empty", ""), ("not a string", None), ("drive relative", "C:data"), ("rooted without a drive", "\\data\\x"), ("NUL", "C:\\a\0b")):
+            with self.subTest(label):
+                self.assertEqual(ap.route_state(value, documents=lambda: self.docs, processes=self.idle)["reason"], "BAD_DATA")
+        target = self.root / "real-data"
+        target.mkdir()
+        link = self.root / "linked-data"
+        self.junction(link, target)
+        self.addCleanup(lambda: os.rmdir(link) if os.path.isjunction(link) else None)
+        self.assertEqual(self.state(data=link)["reason"], "BAD_DATA")
+        self.assertEqual(self.state(data=self.root / "absent-data")["reason"], "NO_SKSE_LOG")  # an absent folder is plain; only the log decides
+
+    def test_the_documents_folder_failing_is_error(self):
+        def unresolved():
+            raise ValueError("DOCUMENTS_UNRESOLVED")
+        self.assertEqual(ap.route_state(str(self.data), documents=unresolved, processes=self.idle)["reason"], "ERROR")
+
+    def test_the_document_goes_to_the_json_file_create_only_and_nothing_to_stdout(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG)
+        out = self.root / "state.json"
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = ap.route_state_command(str(self.data), str(out), documents=lambda: self.docs, processes=self.idle)
+        self.assertEqual((code, stdout.getvalue()), (0, ""))
+        raw = out.read_bytes()
+        self.assertLessEqual(len(raw), 4096)
+        self.assertEqual(json.loads(raw), {"schema": "modops.route-state.v1", "reason": "MATCH", "run_id": self.run_name(1), "skse64_sha256": ap.digest(self.LOG), "unreadable": 0})
+        self.assertTrue(raw.endswith(b"\n"))
+        # an existing file is never replaced: exit 2, no document, nothing on stdout
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = ap.route_state_command(str(self.data), str(out), documents=lambda: self.docs, processes=self.idle)
+        self.assertEqual((code, stdout.getvalue(), out.read_bytes()), (2, "", raw))
+        # a document that reports a failure (no log) is still a document: exit 0
+        other = self.root / "state2.json"
+        self.log.unlink()
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = ap.route_state_command(str(self.data), str(other), documents=lambda: self.docs, processes=self.idle)
+        self.assertEqual((code, json.loads(other.read_bytes())["reason"]), (0, "NO_SKSE_LOG"))
+
+    def test_usage_errors_and_a_failed_write_exit_two_with_no_document(self):
+        out = self.root / "never.json"
+        for label, data, target in (("no data", "", str(out)), ("no json", str(self.data), ""), ("relative json", str(self.data), "never.json"),
+                                    ("absent folder", str(self.data), str(self.root / "absent" / "never.json")), ("NUL in the path", str(self.data), str(out) + "\0")):
+            with self.subTest(label):
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+                    code = ap.route_state_command(data, target, documents=lambda: self.docs, processes=self.idle)
+                self.assertEqual((code, stdout.getvalue()), (2, ""))
+        self.assertFalse(out.exists())
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()), mock.patch.object(ap.os, "fsync", side_effect=OSError("disk")):
+            code = ap.route_state_command(str(self.data), str(out), documents=lambda: self.docs, processes=self.idle)
+        self.assertEqual((code, stdout.getvalue(), out.exists()), (2, "", False))  # a partial document is removed
+        link = self.root / "linked-out"
+        target = self.root / "real-out"
+        target.mkdir()
+        self.junction(link, target)
+        self.addCleanup(lambda: os.rmdir(link) if os.path.isjunction(link) else None)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = ap.route_state_command(str(self.data), str(link / "never.json"), documents=lambda: self.docs, processes=self.idle)
+        self.assertEqual((code, (target / "never.json").exists()), (2, False))  # a reparse point in the destination's ancestry
+
+    def test_an_absent_destination_folder_is_refused_before_the_document_is_built(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr), mock.patch.object(ap, "route_state", side_effect=AssertionError("must not run")):
+            code = ap.route_state_command(str(self.data), str(self.root / "absent" / "never.json"), documents=lambda: self.docs, processes=self.idle)
+        self.assertEqual(code, 2)
+        self.assertIn("unsafe or its folder is absent", stderr.getvalue())
+
+    def test_a_document_over_its_size_bound_is_not_written(self):
+        out = self.root / "big.json"
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()), mock.patch.object(ap, "ROUTE_DOCUMENT_LIMIT", 10):
+            code = ap.route_state_command(str(self.data), str(out), documents=lambda: self.docs, processes=self.idle)
+        self.assertEqual((code, stdout.getvalue(), out.exists()), (2, "", False))
+
+    def test_the_command_is_reachable_through_the_parser_and_prints_nothing(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG)
+        out = self.root / "cli.json"
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(ap, "toolhelp_processes", self.idle), mock.patch.object(modops, "qa_documents_dir", lambda: self.docs), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+            modops.main(["route-state", "--data", str(self.data), "--json", str(out)])
+        self.assertEqual((caught.exception.code, stdout.getvalue()), (0, ""))
+        self.assertEqual(json.loads(out.read_bytes())["reason"], "MATCH")
+        for missing, given in (("--json", ["--data", str(self.data)]), ("--data", ["--json", str(self.root / "never.json")])):
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+                modops.main(["route-state"] + given)
+            self.assertEqual(caught.exception.code, 2)  # the parser itself requires both arguments
+            self.assertIn("required: " + missing, stderr.getvalue())
+
+    def test_the_command_reads_and_writes_nothing_else(self):
+        self.log.write_bytes(self.LOG)
+        self.copy(self.run_name(1), self.LOG)
+        before = sorted(str(q.relative_to(self.root)) for q in self.root.rglob("*"))
+        digests = {q: ap.digest(q.read_bytes()) for q in self.root.rglob("*") if q.is_file()}
+        out = self.root / "state.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ap.route_state_command(str(self.data), str(out), documents=lambda: self.docs, processes=self.idle), 0)
+        self.assertEqual(sorted(str(q.relative_to(self.root)) for q in self.root.rglob("*") if q != out), before)
+        self.assertEqual({q: ap.digest(q.read_bytes()) for q in self.root.rglob("*") if q.is_file() and q != out}, digests)
 
 
 if __name__ == "__main__":

@@ -53,6 +53,7 @@ namespace SkyrimModOps
             withdrawButton.Enabled = rooted;
             Button refreshButton = Theme.Secondary(Lang.T("autonomy.refresh"));
             saveButton.Click += delegate {
+                host.ConsentClicked();
                 if (!rooted || statements == null || !saveButton.Enabled) { return; }
                 try {
                     HashSet<string> granted = new HashSet<string>(StringComparer.Ordinal);
@@ -62,6 +63,7 @@ namespace SkyrimModOps
                 } catch (Exception ex) { Refuse(Lang.T("autonomy.write_failed") + ex.Message); }
             };
             withdrawButton.Click += delegate {
+                host.ConsentClicked();
                 if (!rooted) { return; }
                 try {
                     AutonomyConsent.Save(AutonomyConsent.Path, AutonomyConsent.Withdraw());

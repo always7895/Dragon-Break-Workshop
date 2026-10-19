@@ -21895,6 +21895,10 @@ def cmd_autonomy_status(args):
     return 0
 
 
+def cmd_route_state(args):
+    return toolkit_sibling("autopilot").route_state_command(args.data, args.json)
+
+
 def main(argv=None):
     utf8_streams()
     apply_model_config()  # the launcher's model choice, unless the environment names a model
@@ -22200,6 +22204,9 @@ def main(argv=None):
     p.set_defaults(func=cmd_autopilot, guard=lambda args: setattr(args, "write_report", None), series_spent_error=p.error)
     p = sub.add_parser("autonomy-status", help="read-only autonomy policy, unsigned-HEAD binding and consent status")
     p.add_argument("--json", help="also write the status JSON here"); p.set_defaults(func=cmd_autonomy_status)
+    p = sub.add_parser("route-state", help="read-only: does the current skse64.log equal the copy in exactly one autopilot launch folder (the delegated launcher route's clean-start fact); writes only its new --json document")
+    p.add_argument("--data", required=True, help="the launcher data folder (an absolute path)"); p.add_argument("--json", required=True, help="new file for the route-state document")
+    p.set_defaults(func=cmd_route_state)
     p = sub.add_parser("status"); p.add_argument("--cycle", help="cycle.json of the open update cycle")
     p.add_argument("--qa-profile"); p.add_argument("--formal-profile"); p.set_defaults(func=cmd_status)
     p = sub.add_parser("next"); p.add_argument("--cycle", help="cycle.json of the open update cycle"); p.set_defaults(func=cmd_next)

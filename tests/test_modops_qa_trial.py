@@ -1715,6 +1715,8 @@ class SkseCopyAdmissionTests(unittest.TestCase):
         add("admitted respelled", data=str(data) + "\\", run=str(run).upper(), out=str(out).replace("\\", "/") + "/")
         # kept roots that name other folders, inside or around the data root, do not stop the admission: only a root equal to the data root does
         add("keep control: kept roots inside and around the data root", data=str(data), run=str(run), out=str(out), keep=[str(data / "mo2"), str(h / "Local")])
+        # CI fix 1: a '~' not followed by a digit is a plain name character and still admits
+        add("keep control: a kept root with '~' not followed by a digit", data=str(data), run=str(run), out=str(out), keep=[str(h / "Roaming" / "a~b"), n["real"]])
         # a role root that is the data root (Roaming AppData redirected to the same folder, or the real instance naming it) must stay protected whatever it names: the raw list is returned
         for role, index in (("roaming", 4), ("real", 1)):
             for how, spelled in (("exact", str(data)), ("respelled", spellings[0] if role == "roaming" else spellings[1])):
@@ -1726,6 +1728,16 @@ class SkseCopyAdmissionTests(unittest.TestCase):
         add("kept root is null", data=str(data), run=str(run), out=str(out), keep=[None, n["real"]])
         add("kept root is relative, naming another folder", data=str(data), run=str(run), out=str(out), keep=[(h / "Roaming" / "SkyrimModOps").relative_to(cls.base).as_posix(), n["real"]])
         add("kept root has an ambiguous 8.3 component", data=str(data), run=str(run), out=str(out), keep=[str(h / "Roaming") + "\\SKYRIM~1", n["real"]])
+        # CI fix 1: a ~digit component is refused as written, even where '..' removes it before normalisation, so these refuse on every volume (8.3 names or not)
+        dotted = "\\X~1\\..\\"
+        add("kept root has a ~digit component that '..' removes", data=str(data), run=str(run), out=str(out), keep=[str(h / "Roaming") + dotted + "SkyrimModOps", n["real"]])
+        add("data root has a ~digit component that '..' removes", data=str(h / "Local") + "\\X~0\\..\\SkyrimModOps", run=str(run), out=str(out))  # ~0: a ~[1-9] rule would miss it
+        add("run folder has a ~digit component that '..' removes", data=str(data), run=str(data / "autopilot") + dotted + "run-1", out=str(out))
+        add("output folder has a ~digit component that '..' removes", data=str(data), run=str(run), out=str(run / "work") + dotted + "stages\\00001-runtime\\trial-launch-s")
+        # a protected root that names the data root through a ~digit component is never taken for the data root: it stays protected on every volume
+        add("admitted, a protected root names the data root through a ~digit component", roots=[*cls.protected, str(h / "Local") + dotted + "SkyrimModOps"], data=str(data), run=str(run), out=str(out))
+        # ...while a '~' not followed by a digit is a plain spelling: that alias of the data root is removed like the others
+        add("admitted, a protected root names the data root through a '~' not followed by a digit", roots=[*cls.protected, str(h / "Local") + "\\a~b\\..\\SkyrimModOps"], data=str(data), run=str(run), out=str(out))
         add("no kept roots are given", data=str(data), run=str(run), out=str(out), keep=None)
         add("the kept roots are an empty list", data=str(data), run=str(run), out=str(out), keep=[])
         # the run folder is not a direct child of <data root>\autopilot
@@ -1816,11 +1828,20 @@ class SkseCopyAdmissionTests(unittest.TestCase):
         self.assertEqual(self.result("keep control: kept roots inside and around the data root"), self.kept)
 
     def refused(self):
-        return [label for label in self.index if not label.startswith(("control: ", "keep control: ")) and label not in ("admitted", "admitted respelled", "copy")]
+        return [label for label in self.index if not label.startswith(("control: ", "keep control: ", "admitted, ")) and label not in ("admitted", "admitted respelled", "copy")]
+
+    def test_a_protected_root_spelled_with_a_tilde_digit_stays_protected(self):
+        """CI fix 1: the data root is removed in its plain spellings only; an entry that names it through a ~digit component stays, whatever the volume does with 8.3 names."""
+        label = "admitted, a protected root names the data root through a ~digit component"
+        self.assertEqual(self.result(label), [*self.kept, self.roots[label][-1]])
+        self.assertEqual(self.result("admitted, a protected root names the data root through a '~' not followed by a digit"), self.kept)
+
+    def test_a_tilde_not_followed_by_a_digit_still_admits(self):
+        self.assertEqual(self.result("keep control: a kept root with '~' not followed by a digit"), self.kept)
 
     def test_every_refused_case_returns_the_roots_unchanged(self):
         refused_labels = self.refused()
-        self.assertGreaterEqual(len(refused_labels), 35)
+        self.assertGreaterEqual(len(refused_labels), 36)  # 36 without the junction cases (CI fix 1 added four)
         for label in refused_labels:
             with self.subTest(label):
                 self.assertTrue(self.results[label].startswith("["), self.results[label])

@@ -48,7 +48,7 @@ CONSENT_STATEMENTS = {
     "localization_admission": "I allow Skyrim-ModOps to add machine translations that pass its deterministic checks into the disposable trial profile only, labelled QUALITY_UNVERIFIED. They are not linguistically reviewed.",
 }
 LIMITS = {
-    "consent": "Consent is a procedural record of the user's decision, not a defence against a process with the user's write access. No agent or CLI command writes consent.",
+    "consent": "Consent is a procedural record of the user's decision, not a defence against a process with the user's write access. Only the launcher writes consent: the user's two clicks on the consent page, or the delegated route on the owner's word. No CLI command writes it.",
     "amendment_bound": "amendment_bound binds the text of an unsigned HEAD commit: a procedural record, not authentication.",
     "ledger": "self_sha256 detects corruption; it does not authenticate the ledger.",
     "marker": "The dedicated-instance marker records the owner's confirmation that one MO2 folder is the dedicated instance for observed launches. Only the launcher writes it, after a confirmation whose default is No; no agent or CLI command writes it. It is a procedural record, not authentication: a process with the user's write access can forge the marker together with the instance it names.",
@@ -173,8 +173,11 @@ def gates_sha256(policy):
 def _validate_policy(p):
     # v3 (S5a-0b) adds observed_launch_exemption_rule_sha256: null until the owner binds exemption rule v1. A v2 document lacks it.
     _require(not isinstance(p, dict) or p.get("schema") != "modops.autonomy-policy.v2", "schema v2 superseded")
+    # owner_delegation (route-1, owner decision 2026-10-19): an optional boolean; absent means false. It is not a code path and stays outside CODE_CONSENTS.
     _object(p, ("schema", "owner_amendment", "code_paths", "observed_launch_exemption_rule_sha256", "rights", "acquisition", "owner_pins", "caps") +
-            (("system_one",) if isinstance(p, dict) and "system_one" in p else ()), "policy")
+            (("system_one",) if isinstance(p, dict) and "system_one" in p else ()) +
+            (("owner_delegation",) if isinstance(p, dict) and "owner_delegation" in p else ()), "policy")
+    _require("owner_delegation" not in p or isinstance(p["owner_delegation"], bool), "owner_delegation: boolean required")
     _require(p["schema"] != "modops.autonomy-policy.v1", "schema v1 superseded")
     _require(p["schema"] == POLICY_SCHEMA, "schema")
     _require(p["observed_launch_exemption_rule_sha256"] is None or _hex(p["observed_launch_exemption_rule_sha256"]),
@@ -460,6 +463,12 @@ def status(root=None, consent_path=None):
         result["code_paths"][name] = {"configured": configured, "honoured": reason == "ENABLED", "reason": reason}
     count = sum(row["honoured"] for row in result["code_paths"].values())
     result["autonomy"] = "ENABLED" if count == len(CODE_CONSENTS) else "PARTIAL" if count else "DISABLED"
+    # The delegated launcher route works only while this is honoured: policy valid, amendment bound and the key true. It is not a code path.
+    configured = policy is not None and policy.get("owner_delegation", False) is True
+    reason = (result["policy_error"]["code"] if policy is None else
+              result["amendment_reason"] if not result["amendment_bound"] else
+              "OWNER_DELEGATION_DISABLED" if not configured else "ENABLED")
+    result["owner_delegation"] = {"configured": configured, "honoured": reason == "ENABLED", "reason": reason}
     return result
 
 

@@ -116,7 +116,7 @@ class ShippedSetTests(unittest.TestCase):
 
     LAUNCHER_SHIPPED = [
         "tools/Launcher/Advisor.cs", "tools/Launcher/AutonomyPage.cs", "tools/Launcher/AutopilotPage.cs", "tools/Launcher/AutopilotRun.cs", "tools/Launcher/Build-Launcher.ps1",
-        "tools/Launcher/Core.cs", "tools/Launcher/MainForm.cs", "tools/Launcher/ModelTab.cs", "tools/Launcher/NewModlist.cs", "tools/Launcher/NewModlistPage.cs",
+        "tools/Launcher/Core.cs", "tools/Launcher/DelegatedRoute.cs", "tools/Launcher/MainForm.cs", "tools/Launcher/ModelTab.cs", "tools/Launcher/NewModlist.cs", "tools/Launcher/NewModlistPage.cs",
         "tools/Launcher/ObservedLaunch.cs", "tools/Launcher/Pages.cs", "tools/Launcher/Theme.cs", "tools/Launcher/tests/NewModlistChecks.cs",
         "tools/Launcher/tests/autopilot-summary-EXISTING.json", "tools/Launcher/tests/autopilot-summary-FINAL.json", "tools/Launcher/tests/autopilot-summary-INTERRUPTED.json",
         "tools/Launcher/tests/autopilot-summary-REFUSED.json", "tools/Launcher/tests/autopilot-summary-v3-EXHAUSTED.json", "tools/Launcher/tests/autopilot-summary-v3-FINAL-AUDITED.json",
